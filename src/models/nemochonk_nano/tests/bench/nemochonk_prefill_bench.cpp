@@ -132,6 +132,64 @@ DevQ8 MakeQ8(int n, int k, std::uint64_t seed) {
   return q;
 }
 
+struct DevQ6 {
+  hipk::Q6Matrix m{};
+  std::uint8_t* ql{nullptr};
+  std::uint8_t* qh{nullptr};
+  std::int8_t* scales{nullptr};
+  __half* d{nullptr};
+};
+
+DevQ6 MakeQ6(int n, int k, std::uint64_t seed) {
+  DevQ6 q;
+  const int ld_ql = hipk::Q6RowStride(k);
+  const std::size_t ql_sz = static_cast<std::size_t>(n) * ld_ql;
+  const std::size_t qh_sz = static_cast<std::size_t>(n) * hipk::Q6QhStride(k);
+  const std::size_t sc_sz = static_cast<std::size_t>(n) * hipk::Q6ScStride(k);
+  const std::size_t d_sz = static_cast<std::size_t>(n) * (k / 256);
+  q.ql = DevAlloc<std::uint8_t>(ql_sz);
+  q.qh = DevAlloc<std::uint8_t>(qh_sz);
+  q.scales = DevAlloc<std::int8_t>(sc_sz);
+  q.d = DevAlloc<__half>(d_sz);
+  Rng r(seed);
+  auto fill_bytes = [&](std::uint8_t* dst, std::size_t sz) {
+    const std::size_t chunk = std::size_t{64} << 20;
+    std::vector<std::uint8_t> h;
+    for (std::size_t o = 0; o < sz; o += chunk) {
+      const std::size_t nb = std::min(chunk, sz - o);
+      h.resize(nb);
+      for (std::size_t i = 0; i < nb; i += 8) {
+        const std::uint64_t v = r.Next();
+        for (int b = 0; b < 8 && i + b < nb; ++b)
+          h[i + b] = static_cast<std::uint8_t>(v >> (8 * b));
+      }
+      HIPC(hipMemcpy(dst + o, h.data(), nb, hipMemcpyHostToDevice));
+    }
+  };
+  fill_bytes(q.ql, ql_sz);
+  fill_bytes(q.qh, qh_sz);
+  fill_bytes(reinterpret_cast<std::uint8_t*>(q.scales), sc_sz);
+  std::vector<std::uint16_t> hd(d_sz);
+  const float base = 1.0f / (40.0f * 64.0f * std::sqrt(static_cast<float>(k)));
+  for (auto& d : hd)
+    d = HalfBits(base * (0.5f + r.Uniform()));
+  HIPC(hipMemcpy(q.d, hd.data(), d_sz * 2, hipMemcpyHostToDevice));
+  q.m = {q.ql, q.qh, q.scales, q.d, n, k, ld_ql, false};
+  q.m.fold_ok = hipk::Q6ScaleFoldExact(nullptr, q.m);
+  if (!q.m.fold_ok) {
+    std::fprintf(stderr, "MakeQ6(%d, %d): expected fold_ok=true\n", n, k);
+    std::exit(1);
+  }
+  return q;
+}
+
+void FreeQ6(DevQ6& q) {
+  (void)hipFree(q.ql);
+  (void)hipFree(q.qh);
+  (void)hipFree(q.scales);
+  (void)hipFree(q.d);
+}
+
 void FreeQ8(DevQ8& q) {
   (void)hipFree(q.qs);
   (void)hipFree(q.d);
@@ -693,6 +751,66 @@ bool g_quick = false;
 // --packed: activation rows at stride k instead of hipk::ActStride(k).
 bool g_packed = false;
 
+void BenchDenseQ6() {
+  const int max_rows = 2 * kTokens;
+  float* x = DevAlloc<float>(static_cast<std::size_t>(max_rows) *
+                             hipk::ActStride(12288));
+  Up(x, Activations(max_rows, hipk::ActStride(12288), Dist::kNormal, 3));
+  float* y = DevAlloc<float>(std::max(std::size_t{kTokens} * 262144,
+                                      std::size_t{2 * kTokens} * 18528));
+  HIPC(hipMemset(y, 0,
+                 std::max(std::size_t{kTokens} * 262144,
+                          std::size_t{2 * kTokens} * 18528) *
+                     sizeof(float)));
+  std::printf(
+      "\nQ6_K dense prefill:\n%-11s %6s %5s %4s | %9s %6s | %9s %6s | "
+      "%9s %6s\n",
+      "shape", "n", "k", "rows", "fold us", "TF/s", "nofold us", "TF/s",
+      "f16x2 us", "TF/s");
+  for (const Shape& sh : kShapes) {
+    if (g_quick && sh.n == 262144)
+      continue;
+    const int ldx = g_packed ? sh.k : hipk::ActStride(sh.k);
+    const int ldy = g_packed || sh.n == 262144 ? sh.n : hipk::ActStride(sh.n);
+    const std::size_t bytes = static_cast<std::size_t>(sh.n) * sh.k * 210 / 256;
+    const int copies = static_cast<int>(
+        std::max<std::size_t>(1, (std::size_t{160} << 20) / bytes));
+    std::vector<DevQ6> m;
+    for (int c = 0; c < copies; ++c)
+      m.push_back(MakeQ6(sh.n, sh.k, 50 + c));
+    const hipk::Epilogue ep = std::string(sh.name) == "latent_up"
+                                  ? hipk::Epilogue::kAdd
+                                  : hipk::Epilogue::kStore;
+    for (int rows : {4096, 2048, 512, 64, 1}) {
+      if ((g_quick && rows < 512) || (rows > kTokens && sh.n == 262144))
+        continue;
+      const double flop = 2.0 * sh.n * sh.k * rows;
+      double us[3] = {0, 0, 0};
+      for (int v = 0; v < 3; ++v) {
+        const int iters = std::max(copies * 2, rows == 512 ? 10 : 30);
+        us[v] = TimeUs(
+            [&](int i) {
+              hipk::Q6Matrix w = m[i % copies].m;
+              if (v == 1)
+                w.fold_ok = false;
+              hipk::GemmQ6(nullptr, w, x, ldx, y, ldy, rows, ep,
+                           v == 2 ? hipk::ActPrecision::kF16x2
+                                  : hipk::ActPrecision::kF16);
+            },
+            iters);
+      }
+      std::printf(
+          "%-11s %6d %5d %4d | %9.1f %6.2f | %9.1f %6.2f | %9.1f %6.2f\n",
+          sh.name, sh.n, sh.k, rows, us[0], flop / us[0] / 1e6, us[1],
+          flop / us[1] / 1e6, us[2], flop / us[2] / 1e6);
+    }
+    for (auto& w : m)
+      FreeQ6(w);
+  }
+  (void)hipFree(x);
+  (void)hipFree(y);
+}
+
 void BenchDense() {
   const int max_rows = 2 * kTokens;
   float* x = DevAlloc<float>(static_cast<std::size_t>(max_rows) *
@@ -700,6 +818,10 @@ void BenchDense() {
   Up(x, Activations(max_rows, hipk::ActStride(12288), Dist::kNormal, 3));
   float* y = DevAlloc<float>(std::max(std::size_t{kTokens} * 262144,
                                       std::size_t{2 * kTokens} * 18528));
+  HIPC(hipMemset(y, 0,
+                 std::max(std::size_t{kTokens} * 262144,
+                          std::size_t{2 * kTokens} * 18528) *
+                     sizeof(float)));
   std::printf("\n%-11s %6s %5s %4s | %9s %6s | %9s %6s | %9s %6s\n", "shape",
               "n", "k", "rows", "f16 us", "TF/s", "f16x2 us", "TF/s", "gemv us",
               "TF/s");
@@ -1310,7 +1432,7 @@ void BenchConv(ConvBufs& b) {
 
 int main(int argc, char** argv) {
   bool check = true, bench = true, dense = true, moe = true, attn = true,
-       conv = false;
+       conv = false, q6k = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--check-only")
@@ -1334,8 +1456,13 @@ int main(int argc, char** argv) {
     else if (a == "--conv") {
       dense = moe = attn = false;
       conv = true;
+    } else if (a == "--q6k") {
+      dense = moe = attn = false;
+      q6k = true;
     }
   }
+  if (bench && q6k)
+    BenchDenseQ6();
   if (check && dense) {
     for (const Shape& sh : kShapes)
       CheckDense(sh);

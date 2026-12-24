@@ -79,7 +79,7 @@ __global__ __launch_bounds__(256) void ColumnEnergyQ6Kernel(
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= k)
     return;
-  const int k_qh = k / 4, k_sc = k / 16, k_sb = k / 256;
+  const int k_qh = Q6QhStride(k), k_sc = Q6ScStride(k), k_sb = k / 256;
   float e = 0.0f, m = 0.0f;
   for (int row = 0; row < n; row += 16) {
     const auto r = static_cast<std::size_t>(row);
@@ -106,8 +106,8 @@ __global__ __launch_bounds__(256) void BuildSignQ6Kernel(
   const int row = SignRow(slot, n);
   const auto r = static_cast<std::size_t>(row);
   const std::uint8_t* ql_r = ql + r * ld_ql;
-  const std::uint8_t* qh_r = qh + r * (k / 4);
-  const std::int8_t* sc_r = scales + r * (k / 16);
+  const std::uint8_t* qh_r = qh + r * Q6QhStride(k);
+  const std::int8_t* sc_r = scales + r * Q6ScStride(k);
   const __half* d_r = d + r * (k / 256);
   float sum = 0.0f;
   for (int w = lane; w < kSignDims / 32; w += kWave) {
@@ -304,7 +304,7 @@ __global__ __launch_bounds__(256) void GatherGemvQ6Kernel(
   x += static_cast<std::size_t>(blockIdx.y) * ldx;
   y += static_cast<std::size_t>(blockIdx.y) * m;
   const auto row = static_cast<std::size_t>(rows[j]);
-  const int k_qh = k / 4, k_sc = k / 16, k_sb = k / 256;
+  const int k_qh = Q6QhStride(k), k_sc = Q6ScStride(k), k_sb = k / 256;
   const int lane_off = lane * 16;
   const int ql_lane = Q6QlOffset16(lane_off);
   const int qh_lane = Q6QhOffset16(lane_off);

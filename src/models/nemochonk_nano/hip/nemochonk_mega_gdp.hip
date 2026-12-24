@@ -152,6 +152,82 @@ __device__ __forceinline__ void OutGemvStriped(
   }
 }
 
+/// Q6_K counterpart of OutGemvStriped: loads and SWAR-unpacks all kGroups x
+/// kStripes Q6_K slices into registers before waiting on wait(s), matching
+/// GemvQ6Rows<1, 1, kMegaWaves, true> bit-for-bit.
+template<int kGroups, class Wait>
+__device__ __forceinline__ void OutGemvStripedQ6(
+    int row0, int lane, const std::uint8_t* __restrict__ ql,
+    const std::uint8_t* __restrict__ qh,
+    const std::int8_t* __restrict__ scales, const __half* __restrict__ d,
+    int ld_ql, const float* __restrict__ x, float* __restrict__ y, Wait wait) {
+  constexpr int k_qh = Q6QhStride(kGdpOutK);
+  constexpr int k_sc = Q6ScStride(kGdpOutK);
+  constexpr int k_sb = kGdpOutK / 256;
+  const int lane_off = lane * 16;
+  const int ql_lane = Q6QlOffset16(lane_off);
+  const int qh_lane = Q6QhOffset16(lane_off);
+  const int ql_shift = Q6QlShift(lane_off);
+  const int qh_shift = Q6QhShift(lane_off);
+  int4 q[kGroups][kStripes];
+  float sc[kGroups][kStripes];
+#pragma unroll
+  for (int g = 0; g < kGroups; ++g) {
+    const std::size_t row = row0 + g * kMegaWaves;
+#pragma unroll
+    for (int it = 0; it < kStripes; ++it) {
+      const int off0 = it * 512;
+      const int off = off0 + lane_off;
+      const uint4 ql4 = *reinterpret_cast<const uint4*>(
+          ql + row * ld_ql + (off0 >> 1) + ql_lane);
+      const uint4 qh4 = *reinterpret_cast<const uint4*>(
+          qh + row * k_qh + (off0 >> 2) + qh_lane);
+      q[g][it] = Q6Unpack16(ql4, qh4, ql_shift, qh_shift);
+      sc[g][it] = __half2float(d[row * k_sb + (off >> 8)]) *
+                  static_cast<float>(scales[row * k_sc + (off >> 4)]);
+    }
+  }
+  float acc[kGroups] = {};
+#pragma unroll
+  for (int it = 0; it < kStripes; ++it) {
+    const int off = it * 512 + lane_off;
+    wait(it);
+    const float4* xp = reinterpret_cast<const float4*>(x + off);
+    float xv[16];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      const float4 v = xp[i];
+      xv[4 * i] = v.x;
+      xv[4 * i + 1] = v.y;
+      xv[4 * i + 2] = v.z;
+      xv[4 * i + 3] = v.w;
+    }
+#pragma unroll
+    for (int g = 0; g < kGroups; ++g) {
+      const int w4[4] = {q[g][it].x, q[g][it].y, q[g][it].z, q[g][it].w};
+      float s = 0.0f;
+#pragma unroll
+      for (int i = 0; i < 16; ++i) {
+        const float qv = static_cast<float>(
+            static_cast<std::int8_t>(w4[i / 4] >> (8 * (i % 4))));
+        s = fmaf(qv, xv[i], s);
+      }
+      acc[g] = fmaf(sc[g][it], s, acc[g]);
+    }
+  }
+#pragma unroll
+  for (int g = 0; g < kGroups; ++g) {
+    const float v = WaveSum(acc[g]);
+    if (lane == 0)
+      y[row0 + g * kMegaWaves] = v;
+  }
+}
+
+/// Compile-time k for Q6_K projection at one row (unrolls the stripe loop
+/// without spilling on R >= 2).
+template<int R>
+constexpr int kProjQ6K = R == 1 ? kEmbd : 0;
+
 /// Stripes of the projection whose weight loads issue together
 /// (GemvQ8Rows): all at one row, which has the registers.
 template<int R>
@@ -182,7 +258,8 @@ constexpr unsigned kMegaMinWaves = R == 1   ? 1
 /// counters. kLog: a verification's row log (delta) and the replay of the
 /// last one's kept rows, which the conv and recurrence waves do before they
 /// wait for this launch's rows.
-template<int R, bool kLog, bool kTail>
+template<int R, bool kLog, bool kTail, bool kProjQ6 = false,
+         bool kOutQ6 = false>
 __global__ __launch_bounds__(kMegaThreads) __attribute__((
     amdgpu_waves_per_eu(kMegaMinWaves<R>))) void GdpMegaKernel(GdpMegaArgs A) {
   // GemvQ8's shapes: rows 3 runs the 4-token block, inexact.
@@ -265,11 +342,19 @@ __global__ __launch_bounds__(kMegaThreads) __attribute__((
     word = sync + kSyncGate + (b0 - kPairsEnd) / kStripeGateBlocks;
   }
   if (row_base >= 0) {
-    GemvQ8Rows<kPT, kGemvRowsPerWave, kMegaWaves, R != 3, kEmbd, true,
-               kProjAhead<R>>(row_base, 0, lane, wave, sx, A.proj_w.qs,
-                              A.proj_w.d, A.proj_w.n, A.proj_w.k, A.proj_w.ldq,
-                              A.x, A.ldx, A.proj, A.ld_proj, R,
-                              static_cast<int>(Epilogue::kStore));
+    if constexpr (kProjQ6) {
+      GemvQ6Rows<kPT, kGemvRowsPerWave, kMegaWaves, R != 3, kProjQ6K<R>>(
+          row_base, 0, lane, wave, sx, A.proj_w.q6.ql, A.proj_w.q6.qh,
+          A.proj_w.q6.scales, A.proj_w.q6.d, A.proj_w.q6.n, A.proj_w.q6.k,
+          A.proj_w.q6.ld_ql, A.x, A.ldx, A.proj, A.ld_proj, R,
+          static_cast<int>(Epilogue::kStore));
+    } else {
+      GemvQ8Rows<kPT, kGemvRowsPerWave, kMegaWaves, R != 3, kEmbd, true,
+                 kProjAhead<R>>(
+          row_base, 0, lane, wave, sx, A.proj_w.q8.qs, A.proj_w.q8.d,
+          A.proj_w.q8.n, A.proj_w.q8.k, A.proj_w.q8.ldq, A.x, A.ldx, A.proj,
+          A.ld_proj, R, static_cast<int>(Epilogue::kStore));
+    }
     block_done(word);
     return;
   }
@@ -342,11 +427,20 @@ __global__ __launch_bounds__(kMegaThreads) __attribute__((
   if constexpr (kTail) {
     if (b < kOutBlocks) {
       static_assert(R == 1, "gdp_out of one row");
-      OutGemvStriped<kOutGroups>(
-          b * kMegaWaves * kOutGroups + wave, lane, A.out_w.qs, A.out_w.d,
-          A.out_w.ldq, A.out, A.y, [&](int st) {
-            MegaBlockWait(sync + kSyncNorm + st, kMegaWaves, waits);
-          });
+      if constexpr (kOutQ6) {
+        OutGemvStripedQ6<kOutGroups>(
+            b * kMegaWaves * kOutGroups + wave, lane, A.out_w.q6.ql,
+            A.out_w.q6.qh, A.out_w.q6.scales, A.out_w.q6.d, A.out_w.q6.ld_ql,
+            A.out, A.y, [&](int st) {
+              MegaBlockWait(sync + kSyncNorm + st, kMegaWaves, waits);
+            });
+      } else {
+        OutGemvStriped<kOutGroups>(
+            b * kMegaWaves * kOutGroups + wave, lane, A.out_w.q8.qs,
+            A.out_w.q8.d, A.out_w.q8.ldq, A.out, A.y, [&](int st) {
+              MegaBlockWait(sync + kSyncNorm + st, kMegaWaves, waits);
+            });
+      }
       block_done(sync + kSyncOut);
       return;
     }
@@ -382,20 +476,41 @@ void GdpWaitPairs(hipStream_t s, const unsigned* pairs_done, unsigned target) {
 GdpMegaRan GdpLayerMega(hipStream_t s, const GdpMegaArgs& a) {
   const int rows = a.rows;
   if (rows < 1 || rows > kMaxRows || a.sync == nullptr ||
-      a.waits.gave_up == nullptr || a.proj_w.n != kGdpProjRows ||
-      a.proj_w.k != kEmbd || !a.proj_w.tail)
+      a.waits.gave_up == nullptr || a.proj_w.empty() ||
+      a.proj_w.n() != kGdpProjRows || a.proj_w.k() != kEmbd ||
+      (!a.proj_w.is_q6 && !a.proj_w.q8.tail))
     return GdpMegaRan::kNo;
   // gdp_out and the HC write in the launch: one row (with more, holding
   // the gdp_out rows' weights costs the projection occupancy, and the tail
   // gains nothing over its own launches).
-  const bool tail = rows == 1 && a.out_w.qs != nullptr &&
-                    a.streams != nullptr && a.out_w.n == kEmbd &&
-                    a.out_w.k == kGdpOutK;
+  const bool tail = rows == 1 && !a.out_w.empty() && a.streams != nullptr &&
+                    a.out_w.n() == kEmbd && a.out_w.k() == kGdpOutK;
+  const bool proj_q6 = a.proj_w.is_q6;
+  const bool out_q6 = tail && a.out_w.is_q6;
   const unsigned blocks = static_cast<unsigned>(
       kAbBlocks + 1 + kGdpPairs * kPairBlocks + kGateBlocks + kNormBlocks +
       (tail ? kOutBlocks + rows : 0));
-  const auto run = [&]<int kR, bool kLog, bool kTail>() {
-    GdpMegaKernel<kR, kLog, kTail><<<blocks, kMegaThreads, 0, s>>>(a);
+  const auto run_no_tail = [&]<int kR, bool kLog>() {
+    if (proj_q6)
+      GdpMegaKernel<kR, kLog, false, true, false>
+          <<<blocks, kMegaThreads, 0, s>>>(a);
+    else
+      GdpMegaKernel<kR, kLog, false, false, false>
+          <<<blocks, kMegaThreads, 0, s>>>(a);
+  };
+  const auto run_tail = [&]<bool kLog>() {
+    if (proj_q6 && out_q6)
+      GdpMegaKernel<1, kLog, true, true, true>
+          <<<blocks, kMegaThreads, 0, s>>>(a);
+    else if (proj_q6)
+      GdpMegaKernel<1, kLog, true, true, false>
+          <<<blocks, kMegaThreads, 0, s>>>(a);
+    else if (out_q6)
+      GdpMegaKernel<1, kLog, true, false, true>
+          <<<blocks, kMegaThreads, 0, s>>>(a);
+    else
+      GdpMegaKernel<1, kLog, true, false, false>
+          <<<blocks, kMegaThreads, 0, s>>>(a);
   };
   switch (rows) {
     case 1:
@@ -403,33 +518,33 @@ GdpMegaRan GdpLayerMega(hipStream_t s, const GdpMegaArgs& a) {
         return GdpMegaRan::kNo;  // one row: always kept
       if (a.replay.n > 0) {
         if (tail)
-          run.template operator()<1, true, true>();
+          run_tail.template operator()<true>();
         else
-          run.template operator()<1, true, false>();
+          run_no_tail.template operator()<1, true>();
       } else {
         if (tail)
-          run.template operator()<1, false, true>();
+          run_tail.template operator()<false>();
         else
-          run.template operator()<1, false, false>();
+          run_no_tail.template operator()<1, false>();
       }
       break;
     case 2:
-      run.template operator()<2, true, false>();
+      run_no_tail.template operator()<2, true>();
       break;
     case 3:
-      run.template operator()<3, true, false>();
+      run_no_tail.template operator()<3, true>();
       break;
     case 4:
-      run.template operator()<4, true, false>();
+      run_no_tail.template operator()<4, true>();
       break;
     case 5:
-      run.template operator()<5, true, false>();
+      run_no_tail.template operator()<5, true>();
       break;
     case 6:
-      run.template operator()<6, true, false>();
+      run_no_tail.template operator()<6, true>();
       break;
     default:
-      run.template operator()<7, true, false>();
+      run_no_tail.template operator()<7, true>();
       break;
   }
   return tail ? GdpMegaRan::kAll : GdpMegaRan::kMixer;

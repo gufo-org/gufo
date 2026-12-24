@@ -238,7 +238,7 @@ __device__ inline float ExactLogitQ6(const std::uint8_t* __restrict__ ql,
                                      const __half* __restrict__ d, int k,
                                      int ld_ql, int row,
                                      const float* __restrict__ x, int lane) {
-  const int k_qh = k / 4, k_sc = k / 16, k_sb = k / 256;
+  const int k_qh = Q6QhStride(k), k_sc = Q6ScStride(k), k_sb = k / 256;
   const int lane_off = lane * 16;
   const int ql_lane = Q6QlOffset16(lane_off);
   const int qh_lane = Q6QhOffset16(lane_off);
@@ -410,9 +410,9 @@ __global__ __launch_bounds__(kThreads) void ScreenBuildQ6Kernel(
   const int row = blockIdx.x;
   const std::uint8_t* ql_r = ql + static_cast<std::size_t>(row) * ld_ql;
   const std::uint8_t* qh_r =
-      qh + static_cast<std::size_t>(row) * (kCols / 4);
+      qh + static_cast<std::size_t>(row) * Q6QhStride(kCols);
   const std::int8_t* sc_r =
-      qscales + static_cast<std::size_t>(row) * (kCols / 16);
+      qscales + static_cast<std::size_t>(row) * Q6ScStride(kCols);
   const __half* d_r = d6 + static_cast<std::size_t>(row) * (kCols / 256);
   const auto scaled = [&](int i) {
     return Q6DequantElement(ql_r, qh_r, sc_r, d_r, i) * columns[i];

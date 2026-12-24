@@ -35,8 +35,8 @@ struct GdpBatchArgs {
   int rows{0};  // all lanes' rows
   int nlanes{0};
   GdpBatchLane lane[kBatchMaxLanes]{};
-  // GemvQ8(proj_w, x) -> proj [rows][ld_proj]
-  Q8Matrix proj_w{};
+  // Gemv(proj_w, x) -> proj [rows][ld_proj] (Q8_0 or Q6_K)
+  QuantMatrix proj_w{};
   const float* x{};
   int ldx{0};
   float* proj{};

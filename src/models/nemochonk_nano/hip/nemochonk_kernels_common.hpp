@@ -349,8 +349,8 @@ __device__ __forceinline__ void GemvQ6Rows(
   const int row0 = row_base + wave * kRows;
   const int nt = kExact ? kTokens : min(kTokens, rows - t0);
   const int k = kK > 0 ? kK : k_arg;
-  const int k_qh = k / 4;
-  const int k_sc = k / 16;
+  const int k_qh = Q6QhStride(k);
+  const int k_sc = Q6ScStride(k);
   const int k_sb = k / 256;
   // Loop-invariant within-512-stripe offsets and shifts for this lane's 16
   // elements (two 256-value superblocks per 512-value stripe).

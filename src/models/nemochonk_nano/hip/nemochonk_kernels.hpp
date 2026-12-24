@@ -52,34 +52,48 @@ struct Q8Matrix {
   return k % 1024 == 0 ? k + 256 : k;
 }
 
+/// Row strides of repacked Q6_K planes with `k` columns (k % 256 == 0):
+/// +64 bytes whenever the packed row size is a multiple of 256 to avoid
+/// DRAM channel and L2 set aliasing across adjacent rows.
+[[nodiscard]] __host__ __device__ constexpr int Q6RowStride(int k) {
+  const int half = k / 2;
+  return half % 256 == 0 ? half + 64 : half;
+}
+[[nodiscard]] __host__ __device__ constexpr int Q6QhStride(int k) {
+  const int quarter = k / 4;
+  return quarter % 512 == 0 ? quarter + 64 : quarter;
+}
+[[nodiscard]] __host__ __device__ constexpr int Q6ScStride(int k) {
+  const int sc = k / 16;
+  return sc % 256 == 0 ? sc + 64 : sc;
+}
+
 /// Repacked Q6_K matrix (256-value superblocks, 16-value sub-scales): lossless
 /// structure-of-arrays repack of GGML block_q6_K with aligned per-row planes.
 struct Q6Matrix {
-  const std::uint8_t* ql{nullptr};     // [n][ld_ql], k/2 bytes/row + pad
-  const std::uint8_t* qh{nullptr};     // [n][k / 4]
-  const std::int8_t* scales{nullptr};  // [n][k / 16]
+  const std::uint8_t* ql{nullptr};     // [n][ld_ql], Q6RowStride(k) bytes/row
+  const std::uint8_t* qh{nullptr};     // [n][Q6QhStride(k)]
+  const std::int8_t* scales{nullptr};  // [n][Q6ScStride(k)]
   const __half* d{nullptr};            // [n][k / 256]
   int n{0};                            // rows (outputs)
   int k{0};                            // columns (inputs), a multiple of 256
   int ld_ql{0};                        // bytes between rows of ql (>= k / 2)
+  // Every nonzero sub-block |d * scale| lies in [kQ6FoldMinScale,
+  // kQ6FoldMaxScale] so prefill WMMA can fold (d * scale * 256) into normal
+  // F16 without overflow or subnormal precision loss (verified at load time).
+  bool fold_ok{false};
   [[nodiscard]] Q6Matrix SliceRows(int row0, int rows) const {
     const auto r = static_cast<std::size_t>(row0);
     return {ql + r * ld_ql,
-            qh + r * (k / 4),
-            scales + r * (k / 16),
+            qh + r * Q6QhStride(k),
+            scales + r * Q6ScStride(k),
             d + r * (k / 256),
             rows,
             k,
-            ld_ql};
+            ld_ql,
+            fold_ok};
   }
 };
-
-/// Row stride of a repacked Q6_K `ql` plane with `k` columns: k / 2, plus 64
-/// bytes when k / 2 is a multiple of 256 to avoid DRAM channel aliasing.
-[[nodiscard]] constexpr int Q6RowStride(int k) {
-  const int half = k / 2;
-  return half % 256 == 0 ? half + 64 : half;
-}
 
 /// Tagged quantized dense weight matrix (Q8_0 or Q6_K).
 struct QuantMatrix {
@@ -89,7 +103,9 @@ struct QuantMatrix {
   [[nodiscard]] int n() const { return is_q6 ? q6.n : q8.n; }
   [[nodiscard]] int k() const { return is_q6 ? q6.k : q8.k; }
   [[nodiscard]] bool empty() const {
-    return is_q6 ? (q6.ql == nullptr) : (q8.qs == nullptr);
+    return is_q6 ? (q6.ql == nullptr || q6.qh == nullptr ||
+                    q6.scales == nullptr || q6.d == nullptr)
+                 : (q8.qs == nullptr || q8.d == nullptr);
   }
   [[nodiscard]] QuantMatrix SliceRows(int row0, int rows) const {
     if (is_q6)

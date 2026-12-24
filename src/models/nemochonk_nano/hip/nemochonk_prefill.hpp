@@ -123,6 +123,21 @@ void GemmQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx,
 void GemmQ8(hipStream_t s, const Q8Matrix& w, const _Float16* x, int ldx,
             _Float16* y, int ldy, int rows, Epilogue ep);
 
+/// Q6_K prefill scale-fold constants: multiplying (d * scale) by kQ6FoldScale
+/// (exact power of two, 2^8) before F16 conversion keeps every nonzero
+/// sub-block in [kQ6FoldMinScale, kQ6FoldMaxScale] a normal F16 (with
+/// |q * ds| <= 32 * 2047 = 65504) and undoes the power of two exactly in F32
+/// before the epilogue.
+inline constexpr float kQ6FoldScale = 256.0f;
+inline constexpr float kQ6FoldInv = 1.0f / 256.0f;
+inline constexpr float kQ6FoldMinScale = 6.103515625e-5f / 256.0f;  // 2^-22
+inline constexpr float kQ6FoldMaxScale = 2047.0f / 256.0f;
+
+/// True when every superblock d of `w` is finite and every nonzero 16-element
+/// sub-block scale satisfies |d * scale| in [kQ6FoldMinScale, kQ6FoldMaxScale]
+/// (synchronous; for load time).
+[[nodiscard]] bool Q6ScaleFoldExact(hipStream_t s, const Q6Matrix& w);
+
 /// Q6_K counterparts of GemmQ8 / GemmQ8GdpConv (w.k a multiple of 256).
 void GemmQ6(hipStream_t s, const Q6Matrix& w, const float* x, int ldx, float* y,
             int ldy, int rows, Epilogue ep,

@@ -17,8 +17,8 @@ namespace gufo::models::nemochonk::hipk {
 
 struct GdpMegaArgs {
   int rows{0};
-  // GemvQ8(proj_w, x) -> proj [rows][ld_proj]
-  Q8Matrix proj_w{};
+  // Gemv(proj_w, x) -> proj [rows][ld_proj] (Q8_0 or Q6_K)
+  QuantMatrix proj_w{};
   const float* x{};
   int ldx{0};
   float* proj{};
@@ -45,8 +45,8 @@ struct GdpMegaArgs {
   int ld_gate{0};
   const float* norm{};
   float eps{0.0f};
-  // GemvQ8(out_w, out) -> y [rows][ldy] (kStore).
-  Q8Matrix out_w{};
+  // Gemv(out_w, out) -> y [rows][ldy] (kStore; Q8_0 or Q6_K).
+  QuantMatrix out_w{};
   float* y{};
   int ldy{0};
   // HcWriteReadDeferred(streams, mix, write, y, hc_read, hc_norm, xf).

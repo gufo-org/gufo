@@ -113,11 +113,16 @@ __device__ inline BatchPairBlock BatchPairAt(int b, int proj, int gdp) {
 /// kOne: every lane has one row (decode), a constant that keeps the
 /// recurrence in few registers.
 /// kLog: a verification (delta, replays), as GdpMegaKernel's.
-template<int kPT, int kPR, bool kExact, bool kLog, bool kOne, bool kTail>
-__global__ __launch_bounds__(kBThreads) __attribute__((
-    amdgpu_waves_per_eu(kPR == 4 ? 8
-                        : kLog   ? 12
-                                 : 16))) void GdpBatchKernel(GdpBatchArgs A) {
+/// kProjQ6 && !kExact uses waves_per_eu(1) to avoid VGPR spills on the inexact
+/// tail path while letting the compiler choose occupancy freely.
+template<int kPT, int kPR, bool kExact, bool kLog, bool kOne, bool kTail,
+         bool kProjQ6 = false>
+__global__ __launch_bounds__(kBThreads)
+    __attribute__((amdgpu_waves_per_eu(kProjQ6 ? (kExact ? (kLog ? 10 : 12) : 1)
+                                       : kPR == 4 ? 8
+                                       : kLog     ? 12
+                                                  : 16))) void GdpBatchKernel(
+        GdpBatchArgs A) {
   using P = BatchProj<kPR>;
   constexpr int kLds = kPT >= 3 ? kPT * 4 * kWave : 2 * kWave;  // float4s
   __shared__ __attribute__((aligned(16))) float4 lds[kLds];
@@ -182,11 +187,21 @@ __global__ __launch_bounds__(kBThreads) __attribute__((
   }
   if (pb >= 0) {
     // Block-uniform: keep the GEMV's addressing in scalar registers.
-    GemvQ8Rows<kPT, kPR, kBWaves, kExact, 0, kTail, 0, kPR == 4>(
-        __builtin_amdgcn_readfirstlane(row_base),
-        __builtin_amdgcn_readfirstlane((pb % nch) * kPT), lane, wave, sx,
-        A.proj_w.qs, A.proj_w.d, A.proj_w.n, A.proj_w.k, A.proj_w.ldq, A.x,
-        A.ldx, A.proj, A.ld_proj, R, static_cast<int>(Epilogue::kStore));
+    if constexpr (kProjQ6) {
+      GemvQ6Rows<kPT, kPR, kBWaves, kExact>(
+          __builtin_amdgcn_readfirstlane(row_base),
+          __builtin_amdgcn_readfirstlane((pb % nch) * kPT), lane, wave, sx,
+          A.proj_w.q6.ql, A.proj_w.q6.qh, A.proj_w.q6.scales, A.proj_w.q6.d,
+          A.proj_w.q6.n, A.proj_w.q6.k, A.proj_w.q6.ld_ql, A.x, A.ldx, A.proj,
+          A.ld_proj, R, static_cast<int>(Epilogue::kStore));
+    } else {
+      GemvQ8Rows<kPT, kPR, kBWaves, kExact, 0, kTail, 0, kPR == 4>(
+          __builtin_amdgcn_readfirstlane(row_base),
+          __builtin_amdgcn_readfirstlane((pb % nch) * kPT), lane, wave, sx,
+          A.proj_w.q8.qs, A.proj_w.q8.d, A.proj_w.q8.n, A.proj_w.q8.k,
+          A.proj_w.q8.ldq, A.x, A.ldx, A.proj, A.ld_proj, R,
+          static_cast<int>(Epilogue::kStore));
+    }
     __threadfence();
     __syncthreads();
     if (tid == 0) {
@@ -271,8 +286,9 @@ bool GdpBatchMega(hipStream_t s, const GdpBatchArgs& a) {
   const bool log = a.delta != nullptr;
   if (rows < (log ? 1 : 2) || rows > kBMaxRows || a.nlanes < 1 ||
       a.nlanes > kBatchMaxLanes || a.sync == nullptr ||
-      a.waits.gave_up == nullptr || a.proj_w.n != kBProjRows ||
-      a.proj_w.k % 512 != 0)
+      a.waits.gave_up == nullptr || a.proj_w.empty() ||
+      a.proj_w.n() != kBProjRows || a.proj_w.k() <= 0 ||
+      a.proj_w.k() % 512 != 0)
     return false;
   bool one = true;
   int next = 0;
@@ -291,7 +307,8 @@ bool GdpBatchMega(hipStream_t s, const GdpBatchArgs& a) {
   if (!log && (!one || (rows > 4 && rows < 8)))
     return false;
   const auto launch =
-      [&]<int kPT, int kPR, bool kExact, bool kLog, bool kTail>() {
+      [&]<int kPT, int kPR, bool kExact, bool kLog, bool kTail,
+          bool kProjQ6 = false>() {
         using P = BatchProj<kPR>;
         const int nch = (rows + kPT - 1) / kPT;
         const int pair_units = (kBPairConv + kBPairRecur) * a.nlanes;
@@ -301,11 +318,16 @@ bool GdpBatchMega(hipStream_t s, const GdpBatchArgs& a) {
             P::kAb * nch + (rows + kBWaves - 1) / kBWaves +
             kBPairs * pair_blocks + P::kGate * nch +
             (rows * kGdpHeads + kBWaves - 1) / kBWaves);
-        GdpBatchKernel<kPT, kPR, kExact, kLog, !kLog, kTail>
+        GdpBatchKernel<kPT, kPR, kExact, kLog, !kLog, kTail, kProjQ6>
             <<<blocks, kBThreads, 0, s>>>(a);
       };
   const auto run = [&]<bool kLog>() {
-    if (!a.proj_w.tail)
+    if (a.proj_w.is_q6) {
+      if (rows % 8 == 0)
+        return launch.template operator()<8, 2, true, kLog, false, true>();
+      return launch.template operator()<8, 2, false, kLog, false, true>();
+    }
+    if (!a.proj_w.q8.tail)
       return launch.template operator()<8, 2, false, kLog, false>();
     // Up to 10 tokens in one block, which reads and decodes each weight once;
     // past it (verifications), two blocks of 8 tokens with four rows a wave

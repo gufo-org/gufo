@@ -13,7 +13,8 @@
       "StreamsConcurrent": [1, "freed before the function returns"]
     },
     "hip/nemochonk_prefill.hip": {
-      "Mxfp4ScaleRange": [1, "freed before the function returns"]
+      "Mxfp4ScaleRange": [1, "freed before the function returns"],
+      "Q6ScaleFoldExact": [1, "freed before the function returns"]
     },
     "nemochonk_engine.cpp": {
       "Mxfp4Stored": [2, "WeightLoader::Begin: the upload's staging, freed by Finish"],

@@ -283,7 +283,8 @@ std::size_t Q8Bytes(std::size_t n, std::size_t k) {
 std::size_t Q6Bytes(std::size_t n, std::size_t k) {
   const std::size_t ld_ql =
       static_cast<std::size_t>(hipk::Q6RowStride(static_cast<int>(k)));
-  return Up(n * ld_ql) + Up(n * (k / 4)) + Up(n * (k / 16)) +
+  return Up(n * ld_ql) + Up(n * hipk::Q6QhStride(static_cast<int>(k))) +
+         Up(n * hipk::Q6ScStride(static_cast<int>(k))) +
          Up(n * (k / 256) * sizeof(__half));
 }
 
@@ -308,22 +309,29 @@ public:
   /// read (Engine::TakeBuffers asks which matrices there are).
   hipk::Q8Matrix PlanQ8(std::size_t n, std::size_t k) {
     static constexpr std::int8_t kPlanned{};
+    static const __half kPlannedD{};
     total_ += Q8Bytes(n, k);
     hipk::Q8Matrix m;
     m.n = static_cast<int>(n);
     m.k = static_cast<int>(k);
     m.ldq = hipk::Q8RowStride(m.k);
     m.qs = &kPlanned;
+    m.d = &kPlannedD;
     return m;
   }
   hipk::Q6Matrix PlanQ6(std::size_t n, std::size_t k) {
     static constexpr std::uint8_t kPlannedQ6{};
+    static constexpr std::int8_t kPlannedSc{};
+    static const __half kPlannedD{};
     total_ += Q6Bytes(n, k);
     hipk::Q6Matrix m;
     m.n = static_cast<int>(n);
     m.k = static_cast<int>(k);
     m.ld_ql = hipk::Q6RowStride(m.k);
     m.ql = &kPlannedQ6;
+    m.qh = &kPlannedQ6;
+    m.scales = &kPlannedSc;
+    m.d = &kPlannedD;
     return m;
   }
   hipk::QuantMatrix PlanQuant(std::size_t n, std::size_t k,
@@ -396,8 +404,10 @@ public:
     m.ld_ql = hipk::Q6RowStride(k);
     const auto rn = static_cast<std::size_t>(n);
     m.ql = static_cast<std::uint8_t*>(Take(rn * m.ld_ql));
-    m.qh = static_cast<std::uint8_t*>(Take(rn * (k / 4)));
-    m.scales = static_cast<std::int8_t*>(Take(rn * (k / 16)));
+    m.qh = static_cast<std::uint8_t*>(
+        Take(rn * hipk::Q6QhStride(static_cast<int>(k))));
+    m.scales = static_cast<std::int8_t*>(
+        Take(rn * hipk::Q6ScStride(static_cast<int>(k))));
     m.d = static_cast<__half*>(Take(rn * (k / 256) * sizeof(__half)));
     return m;
   }
@@ -406,8 +416,9 @@ public:
     const std::size_t blocks = t->size_bytes / 210;
     const auto r = static_cast<std::size_t>(row0);
     auto* ql = const_cast<std::uint8_t*>(m.ql) + r * m.ld_ql;
-    auto* qh = const_cast<std::uint8_t*>(m.qh) + r * (m.k / 4);
-    auto* scales = const_cast<std::int8_t*>(m.scales) + r * (m.k / 16);
+    auto* qh = const_cast<std::uint8_t*>(m.qh) + r * hipk::Q6QhStride(m.k);
+    auto* scales =
+        const_cast<std::int8_t*>(m.scales) + r * hipk::Q6ScStride(m.k);
     auto* d = const_cast<__half*>(m.d) + r * (m.k / 256);
     const int k = m.k, ld_ql = m.ld_ql;
     Stage(t, [=, this](const void* raw) {
@@ -699,8 +710,8 @@ const hipk::Q8Matrix* Relu2Down(const DeviceBlock& b) {
   const hipk::QuantMatrix* down = b.kind.ffn == Ffn::kMoe     ? &b.down_shexp
                                   : b.kind.ffn == Ffn::kDense ? &b.dense_down
                                                               : nullptr;
-  return down != nullptr && !down->empty() && !down->is_q6 ? &down->q8
-                                                           : nullptr;
+  return down != nullptr && !down->is_q6 && down->q8.qs != nullptr ? &down->q8
+                                                                   : nullptr;
 }
 
 /// Scales of `w` in the GEMMs' order (hipk::ChunkQ8Scales).
@@ -1244,9 +1255,13 @@ std::unique_ptr<Engine> Engine::Load(
     e->output_norm_ = L.F32(w.output_norm);
     e->hc_head_read_ = L.F32(w.hc_head_read);
     L.Finish();
-    for (DeviceBlock& b : e->blocks_)
+    for (DeviceBlock& b : e->blocks_) {
       if (b.moe_layer < 0)
         e->CheckMoeFold(b);
+      e->CheckQ6Fold(b);
+    }
+    if (e->output_.is_q6)
+      e->output_.q6.fold_ok = hipk::Q6ScaleFoldExact(e->stream_, e->output_.q6);
     if (stream) {
       e->CreateExpertStore(w.blocks, streaming.cache_bytes);
       Check(hipEventCreateWithFlags(&e->route_ev_, hipEventDisableTiming),
@@ -1274,6 +1289,10 @@ std::unique_ptr<Engine> Engine::Load(
       e->mtp_head_norm_ = M.F32(mtp->shared_head_norm);
       M.Finish();
       e->CheckMoeFold(e->mtp_block_);
+      e->CheckQ6Fold(e->mtp_block_);
+      if (e->mtp_eh_proj_.is_q6)
+        e->mtp_eh_proj_.q6.fold_ok =
+            hipk::Q6ScaleFoldExact(e->stream_, e->mtp_eh_proj_.q6);
       for (const auto& region : e->mtp_reader_->GetMappedRegions())
         platform::ReleaseMappedPages(region.data, region.size);
       e->mtp_loaded_ = true;
@@ -1827,6 +1846,24 @@ void Engine::CheckMoeFold(DeviceBlock& b) const {
       hipk::Mxfp4ScaleRange(stream_, b.down_exps, experts).FoldExact();
 }
 
+void Engine::CheckQ6Fold(DeviceBlock& b) const {
+  const auto check = [&](hipk::QuantMatrix& m) {
+    if (m.is_q6)
+      m.q6.fold_ok = hipk::Q6ScaleFoldExact(stream_, m.q6);
+  };
+  check(b.gdp_proj);
+  check(b.gdp_out);
+  check(b.mqa_proj);
+  check(b.mqa_out);
+  check(b.idx_q_b);
+  check(b.dense_up);
+  check(b.dense_down);
+  check(b.latent_down);
+  check(b.latent_up);
+  check(b.up_shexp);
+  check(b.down_shexp);
+}
+
 void Engine::Mm(Scratch& sc, const hipk::QuantMatrix& w, const float* x,
                 int ldx, float* y, int ldy, int rows, hipk::Epilogue ep) {
   if (sc.prefill)
@@ -2378,10 +2415,11 @@ const hipk::QuantMatrix* Engine::NextInput(const DeviceBlock& b) const {
 }
 
 void Engine::PrefetchInput(const DeviceBlock& b, int rows) {
-  // Wider passes have no idle DRAM there: their experts end last.
+  // Wider passes have no idle DRAM there: their experts end last. Only paced
+  // by down_done_ when ColGemvQ8 actually ran on b's down matrix.
   const hipk::QuantMatrix* const w = NextInput(b);
   if (!side_concurrent_ || side_ == nullptr || w == nullptr ||
-      rows > hipk::kColGemvTokens)
+      b.down_col.qs == nullptr || rows > hipk::kColGemvTokens)
     return;
   hipk::PrefetchRanges p;
   AddHead(p, *w, kPrefetchInputBytes);
@@ -2840,11 +2878,9 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
   if (b.kind.mixer == Mixer::kGdp && sc.log)
     log = RowLog(logs_, gdp_ordinal_[il], sc.log_side);
   const auto gdp_mega = [&](Session::Gdp& g) {
-    if (b.gdp_proj.is_q6)
-      return false;
     hipk::GdpMegaArgs a;
     a.rows = rows;
-    a.proj_w = b.gdp_proj.q8;
+    a.proj_w = b.gdp_proj;
     a.x = sc.xa;
     a.ldx = kLdE;
     a.proj = log.proj;
@@ -2872,8 +2908,8 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
     a.waits = waits_;
     // An updated output projection follows the launch.
     if (b.kind.ffn != Ffn::kNone && !gdp_out_adapted &&
-        il + 1 < static_cast<int>(blocks_.size()) && !b.gdp_out.is_q6) {
-      a.out_w = b.gdp_out.q8;
+        il + 1 < static_cast<int>(blocks_.size())) {
+      a.out_w = b.gdp_out;
       a.y = sc.upd;
       a.ldy = kLdU;
       a.streams = sc.streams;
@@ -2898,7 +2934,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
   // Batched lanes: the projection and every lane's conv, prep, recurrence
   // and gated norm in one launch.
   const auto gdp_batch = [&]() {
-    if (gdp_sync_ == nullptr || gdp_proj_adapted || b.gdp_proj.is_q6)
+    if (gdp_sync_ == nullptr || gdp_proj_adapted)
       return false;
     hipk::GdpBatchArgs a;
     a.rows = rows;
@@ -2908,7 +2944,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
       a.lane[l] = {L.s->gdp[il].conv, L.s->gdp[il].state,
                    ReplayOf(sc.replay[l], gdp_ordinal_[il]), L.row0, L.rows};
     }
-    a.proj_w = b.gdp_proj.q8;
+    a.proj_w = b.gdp_proj;
     a.x = sc.xa;
     a.ldx = kLdE;
     a.proj = log.proj;
@@ -2959,10 +2995,9 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
     } else if (sc.lanes != nullptr && gdp_batch()) {
       fused = true;
     } else if (sc.lanes != nullptr && sc.log) {
-      // Logged lanes with an adapted or Q6_K input projection: project all
-      // rows, add the updates, then run each lane's logged recurrence on its
-      // own history and state. GdpBatchMega fuses the base projection, which an
-      // adapted projection replaces.
+      // Logged lanes with an adapted input projection (or a batch shape
+      // GdpBatchMega declines): project all rows, add the updates, then run
+      // each lane's logged recurrence on its own history and state.
       float* const proj = log.proj;
       Mm(sc, b.gdp_proj, sc.xa, kLdE, proj, Fused::kGdpRows, rows,
          hipk::Epilogue::kStore);

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <stdexcept>
 
+#include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_misc.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_q6k.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_waits.hpp"
@@ -187,8 +188,8 @@ __global__ __launch_bounds__(256) void EmbedRowQ6Kernel(
   const int t = blockIdx.x;
   const std::size_t row = static_cast<std::size_t>(ids[t]);
   const std::uint8_t* ql_row = ql + row * ld_ql;
-  const std::uint8_t* qh_row = qh + row * (kRowDim / 4);
-  const std::int8_t* sc_row = scales + row * (kRowDim / 16);
+  const std::uint8_t* qh_row = qh + row * Q6QhStride(kRowDim);
+  const std::int8_t* sc_row = scales + row * Q6ScStride(kRowDim);
   const __half* d_row = d + row * (kRowDim / 256);
   float v[kRowPer];
 #pragma unroll
@@ -257,8 +258,8 @@ __global__ __launch_bounds__(256) void MtpInputQ6Kernel(
     const std::size_t row =
         static_cast<std::size_t>(ids != nullptr ? ids[t] : args.id[t]);
     const std::uint8_t* ql_row = ql + row * ld_ql;
-    const std::uint8_t* qh_row = qh + row * (kMtpDim / 4);
-    const std::int8_t* sc_row = scales + row * (kMtpDim / 16);
+    const std::uint8_t* qh_row = qh + row * Q6QhStride(kMtpDim);
+    const std::int8_t* sc_row = scales + row * Q6ScStride(kMtpDim);
     const __half* d_row = d + row * (kMtpDim / 256);
     float* e = emb + static_cast<std::size_t>(t) * kMtpDim;
 #pragma unroll

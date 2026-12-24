@@ -219,7 +219,7 @@ void Gdp() {
 
   const auto fill = [&](auto& A) {
     A.rows = kRows;
-    A.proj_w = w;
+    A.proj_w = {w, {}, false};
     A.x = x;
     A.ldx = C::kEmbd;
     A.proj = proj;

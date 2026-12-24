@@ -696,6 +696,8 @@ private:
   [[nodiscard]] static hipk::GdpReplay TakeReplay(Session& s);
   /// Sets b.fold_up / b.fold_down from the expert scale ranges (load time).
   void CheckMoeFold(DeviceBlock& b) const;
+  /// Sets q6.fold_ok on any Q6_K dense matrices in `b` (load time).
+  void CheckQ6Fold(DeviceBlock& b) const;
   /// The streamed experts' store over the trunk's MoE blocks (Load).
   void CreateExpertStore(const std::vector<BlockWeights>& blocks,
                          std::uint64_t cache_bytes);

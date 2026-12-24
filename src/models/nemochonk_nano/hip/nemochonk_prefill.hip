@@ -1091,18 +1091,21 @@ __global__ __launch_bounds__(NW* kWave) __attribute__((amdgpu_waves_per_eu(
   }
 }
 
-/// Q6_K Reg-W prefill GEMM: mirrors GemmQ8RegWKernel with 16-element sub-block
-/// F32 scaling (exact over any Q6_K scale range, no F16 scale overflow or
-/// subnormal loss), supporting kF16, kF16x2 (Split), XH, YH, and fused GDP
-/// ConvEpilogue.
+/// Q6_K Reg-W prefill GEMM: mirrors GemmQ8RegWKernel. When Fold == true
+/// (guarded at load time by Q6ScaleFoldExact), multiplies (d * scale) by
+/// kQ6FoldScale (2^8) into F16 weights for a single WMMA chain per K-step and
+/// undoes the exact power of two before the epilogue; otherwise applies
+/// 16-element sub-block scaling in F32 (exact over any scale range and used
+/// unconditionally for kF16x2).
 template<int TMW, int NW, int NA, bool Full, bool XH = false, bool Conv = false,
-         bool YH = false, bool Split = false>
+         bool YH = false, bool Split = false, bool Fold = false>
 __global__ __launch_bounds__(NW* kWave) __attribute__((amdgpu_waves_per_eu(
     Full && !Split ? kRegWWaves : 4))) void GemmQ6RegWKernel(GemmArgs g) {
   static_assert(!(YH && Conv), "F16 output: plain epilogue");
   static_assert(!(Split && XH), "Split requires F32 activations");
   static_assert(!(Split && Conv), "Conv runs at kF16");
   static_assert(!(Split && YH), "YH runs at kF16");
+  static_assert(!(Fold && Split), "Fold runs at kF16");
   constexpr int kKc = 64, kStride = kKc + 8;  // halves
   constexpr int kThreads = NW * kWave;
   constexpr int kBm = 16 * TMW, kBn = NW * kWave;
@@ -1133,8 +1136,8 @@ __global__ __launch_bounds__(NW* kWave) __attribute__((amdgpu_waves_per_eu(
   }
   const unsigned row = min(r0 + tid, g.n - 1);
   unsigned r_ql = row * static_cast<unsigned>(g.ld_ql);
-  unsigned r_qh = row * static_cast<unsigned>(g.k / 4);
-  unsigned r_sc = row * static_cast<unsigned>(g.k / 16);
+  unsigned r_qh = row * static_cast<unsigned>(Q6QhStride(g.k));
+  unsigned r_sc = row * static_cast<unsigned>(Q6ScStride(g.k));
   unsigned r_d = row * static_cast<unsigned>(g.k / 256) * sizeof(__half);
 
   // One 32-element quadrant b (two 16-element Q6_K sub-blocks).
@@ -1143,8 +1146,6 @@ __global__ __launch_bounds__(NW* kWave) __attribute__((amdgpu_waves_per_eu(
     uint4 qh[2];
     unsigned short sc2;
     unsigned short d;
-    int ql_shift;
-    int qh_shift;
   };
   const auto load_w = [&](int b, WB6& w) {
     b = min(b, kb - 1);
@@ -1161,8 +1162,6 @@ __global__ __launch_bounds__(NW* kWave) __attribute__((amdgpu_waves_per_eu(
     w.qh[1] = __builtin_bit_cast(uint4, qhb.Load<u4>(r_qh, 16));
     w.sc2 = scb.Load<unsigned short>(r_sc);
     w.d = db.Load<unsigned short>(r_d);
-    w.ql_shift = 4 * (r >> 1);
-    w.qh_shift = 2 * r;
   };
 
   Elem av[kPf][kEl];
@@ -1207,15 +1206,17 @@ __global__ __launch_bounds__(NW* kWave) __attribute__((amdgpu_waves_per_eu(
     for (int j = 0; j < 2; ++j)
       acc[m][j] = v8f{0, 0, 0, 0, 0, 0, 0, 0};
 
-  const auto block = [&](int buf, int kk, const WB6& w) {
+  const auto block = [&](int buf, int kk, const WB6& w, int b) {
+    const int r = b & 3;
+    const int ql_shift = 4 * (r >> 1);
+    const int qh_shift = 2 * r;
     const float df = __half2float(__ushort_as_half(w.d));
+    const float df_fold = df * kQ6FoldScale;
 #pragma unroll
     for (int k16 = 0; k16 < 2; ++k16) {
       const std::int8_t sc_i8 =
           static_cast<std::int8_t>((w.sc2 >> (8 * k16)) & 0xFFu);
-      const float sc_own = df * static_cast<float>(sc_i8);
-      const float sc_other = SwapHalves(sc_own);
-      const int4 q4 = Q6Unpack16(w.ql[k16], w.qh[k16], w.ql_shift, w.qh_shift);
+      const int4 q4 = Q6Unpack16(w.ql[k16], w.qh[k16], ql_shift, qh_shift);
       uint4 q = __builtin_bit_cast(uint4, q4);
       int kofs = ln * kStride + kk + 16 * k16;
 #pragma unroll
@@ -1223,24 +1224,42 @@ __global__ __launch_bounds__(NW* kWave) __attribute__((amdgpu_waves_per_eu(
         asm volatile("" : "+v"(acc[m][0]), "+v"(acc[m][1]));
       asm volatile("" : "+v"(q.x), "+v"(q.y), "+v"(q.z), "+v"(q.w));
       Frag own, other;
-      own.v = Q8ToHalf(q);
-      other.v = SwapHalves(own.v);
+      if constexpr (Fold) {
+        const _Float16 ds =
+            static_cast<_Float16>(df_fold * static_cast<float>(sc_i8));
+        const v16h dsv = {ds, ds, ds, ds, ds, ds, ds, ds,
+                          ds, ds, ds, ds, ds, ds, ds, ds};
+        own.v = Q8ToHalf(q) * dsv;
+        other.v = SwapHalves(own.v);
 #pragma unroll
-      for (int m = 0; m < NA; ++m) {
-        const v16h ah = *reinterpret_cast<const v16h_a16*>(
-            &lds[buf][0][m * 16 * kStride + kofs]);
-        v8f t0 = WmmaFromZero(ah, own.v);
-        v8f t1 = WmmaFromZero(ah, other.v);
-        if constexpr (Split) {
-          const v16h al = *reinterpret_cast<const v16h_a16*>(
-              &lds[buf][1][m * 16 * kStride + kofs]);
-          t0 = Wmma(al, own.v, t0);
-          t1 = Wmma(al, other.v, t1);
+        for (int m = 0; m < NA; ++m) {
+          const v16h ah = *reinterpret_cast<const v16h_a16*>(
+              &lds[buf][0][m * 16 * kStride + kofs]);
+          acc[m][0] = Wmma(ah, own.v, acc[m][0]);
+          acc[m][1] = Wmma(ah, other.v, acc[m][1]);
         }
+      } else {
+        const float sc_own = df * static_cast<float>(sc_i8);
+        const float sc_other = SwapHalves(sc_own);
+        own.v = Q8ToHalf(q);
+        other.v = SwapHalves(own.v);
 #pragma unroll
-        for (int e = 0; e < 8; ++e) {
-          acc[m][0][e] = __builtin_fmaf(sc_own, t0[e], acc[m][0][e]);
-          acc[m][1][e] = __builtin_fmaf(sc_other, t1[e], acc[m][1][e]);
+        for (int m = 0; m < NA; ++m) {
+          const v16h ah = *reinterpret_cast<const v16h_a16*>(
+              &lds[buf][0][m * 16 * kStride + kofs]);
+          v8f t0 = WmmaFromZero(ah, own.v);
+          v8f t1 = WmmaFromZero(ah, other.v);
+          if constexpr (Split) {
+            const v16h al = *reinterpret_cast<const v16h_a16*>(
+                &lds[buf][1][m * 16 * kStride + kofs]);
+            t0 = Wmma(al, own.v, t0);
+            t1 = Wmma(al, other.v, t1);
+          }
+#pragma unroll
+          for (int e = 0; e < 8; ++e) {
+            acc[m][0][e] = __builtin_fmaf(sc_own, t0[e], acc[m][0][e]);
+            acc[m][1][e] = __builtin_fmaf(sc_other, t1[e], acc[m][1][e]);
+          }
         }
       }
     }
@@ -1268,12 +1287,21 @@ __global__ __launch_bounds__(NW* kWave) __attribute__((amdgpu_waves_per_eu(
   LdsBarrier();
   for (int c = 0; c < nc; ++c) {
     load_a(c + 1);
-    block(c & 1, 0, w0);
+    block(c & 1, 0, w0, 2 * c);
     load_w(2 * c + 2, w0);
-    block(c & 1, 32, w1);
+    block(c & 1, 32, w1, 2 * c + 1);
     load_w(2 * c + 3, w1);
     store_a((c + 1) & 1);
     LdsBarrier();
+  }
+  if constexpr (Fold) {
+#pragma unroll
+    for (int m = 0; m < NA; ++m)
+#pragma unroll
+      for (int j = 0; j < 2; ++j)
+#pragma unroll
+        for (int e = 0; e < 8; ++e)
+          acc[m][j][e] *= kQ6FoldInv;
   }
 #pragma unroll
   for (int i = 0; i < kPref; ++i)
@@ -2573,20 +2601,21 @@ void DispatchQ8(hipStream_t s, const GemmArgs& g) {
 }
 
 template<int TMW, int NW, bool XH, bool Conv = false, bool YH = false,
-         bool Split = false, int NA = Conv ? TMW : TMW - 1>
+         bool Split = false, bool Fold = false, int NA = Conv ? TMW : TMW - 1>
 void LaunchQ6RegWTail(hipStream_t s, const GemmArgs& g, int na) {
   if constexpr (NA > 0) {
     if (na != NA)
-      return LaunchQ6RegWTail<TMW, NW, XH, Conv, YH, Split, NA - 1>(s, g, na);
+      return LaunchQ6RegWTail<TMW, NW, XH, Conv, YH, Split, Fold, NA - 1>(s, g,
+                                                                          na);
     GemmArgs a = g;
     a.panel = 1;
-    GemmQ6RegWKernel<TMW, NW, NA, false, XH, Conv, YH, Split>
+    GemmQ6RegWKernel<TMW, NW, NA, false, XH, Conv, YH, Split, Fold>
         <<<Blocks(g.n, NW * kWave), NW * kWave, 0, s>>>(a);
   }
 }
 
 template<int TMW, int NW, bool XH = false, bool Conv = false, bool YH = false,
-         bool Split = false>
+         bool Split = false, bool Fold = false>
 void LaunchQ6RegWX(hipStream_t s, const GemmArgs& g) {
   constexpr int kBm = 16 * TMW, kBn = NW * kWave;
   const int full = g.rows / kBm, rem = g.rows % kBm;
@@ -2594,7 +2623,7 @@ void LaunchQ6RegWX(hipStream_t s, const GemmArgs& g) {
     GemmArgs a = g;
     a.rows = full * kBm;
     a.panel = PanelTiles(a, kBm);
-    GemmQ6RegWKernel<TMW, NW, TMW, true, XH, Conv, YH, Split>
+    GemmQ6RegWKernel<TMW, NW, TMW, true, XH, Conv, YH, Split, Fold>
         <<<full * Blocks(g.n, kBn), NW * kWave, 0, s>>>(a);
   }
   const auto tail = [&](int first, int rows) {
@@ -2614,7 +2643,8 @@ void LaunchQ6RegWX(hipStream_t s, const GemmArgs& g) {
       a.cout += off * g.cch;
     a.row0 += first;
     a.rows = rows;
-    LaunchQ6RegWTail<TMW, NW, XH, Conv, YH, Split>(s, a, Blocks(rows, 16));
+    LaunchQ6RegWTail<TMW, NW, XH, Conv, YH, Split, Fold>(s, a,
+                                                         Blocks(rows, 16));
   };
   const int first = full * kBm;
   if (!Conv && Blocks(rem, 16) == TMW) {
@@ -2622,6 +2652,38 @@ void LaunchQ6RegWX(hipStream_t s, const GemmArgs& g) {
     tail(first + kBm / 2, rem - kBm / 2);
   } else if (rem > 0) {
     tail(first, rem);
+  }
+}
+
+__global__ __launch_bounds__(256) void Q6ScaleFoldCheckKernel(
+    const std::int8_t* __restrict__ scales, const __half* __restrict__ d,
+    std::size_t total_sbs, int nsb, int ld_sc, unsigned* __restrict__ fail) {
+  const std::size_t stride =
+      static_cast<std::size_t>(gridDim.x) * static_cast<std::size_t>(blockDim.x);
+  for (std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x +
+                         threadIdx.x;
+       idx < total_sbs; idx += stride) {
+    const float df = __half2float(d[idx]);
+    if (!isfinite(df)) {
+      atomicOr(fail, 1u);
+      return;
+    }
+    if (df == 0.0f)
+      continue;
+    const std::size_t row = idx / static_cast<std::size_t>(nsb);
+    const std::size_t sb = idx % static_cast<std::size_t>(nsb);
+    const std::int8_t* sc = scales + row * ld_sc + sb * 16;
+#pragma unroll
+    for (int sub = 0; sub < 16; ++sub) {
+      const int s = static_cast<int>(sc[sub]);
+      if (s == 0)
+        continue;
+      const float v = fabsf(df * static_cast<float>(s));
+      if (!(v >= kQ6FoldMinScale && v <= kQ6FoldMaxScale)) {
+        atomicOr(fail, 1u);
+        return;
+      }
+    }
   }
 }
 
@@ -2636,7 +2698,7 @@ GemmArgs MakeQ6Args(const Q6Matrix& w, const void* x, bool xh, int ldx,
   g.n = w.n;
   g.k = w.k;
   // Approximate per-row byte size for MALL PanelTiles sizing.
-  g.ldq = w.ld_ql + w.k / 4 + w.k / 16 + (w.k / 256) * 2;
+  g.ldq = w.ld_ql + Q6QhStride(w.k) + Q6ScStride(w.k) + (w.k / 256) * 2;
   g.x = static_cast<const float*>(x);
   g.xh = xh ? 1 : 0;
   g.ldx = ldx;
@@ -3470,15 +3532,47 @@ void GemmQ8(hipStream_t s, const Q8Matrix& w, const _Float16* x, int ldx,
   LaunchQ8RegWX<8, 8, true, false, true>(s, g);
 }
 
+bool Q6ScaleFoldExact(hipStream_t s, const Q6Matrix& w) {
+  if (w.n <= 0 || w.k <= 0 || w.k % 256 != 0 || w.d == nullptr ||
+      w.scales == nullptr)
+    return false;
+  unsigned* dev = nullptr;
+  if (hipMalloc(&dev, sizeof(unsigned)) != hipSuccess)
+    return false;
+  unsigned host = 0;
+  if (hipMemcpyAsync(dev, &host, sizeof(unsigned), hipMemcpyHostToDevice, s) !=
+      hipSuccess) {
+    (void)hipFree(dev);
+    return false;
+  }
+  const int nsb = w.k / 256;
+  const std::size_t total_sbs = static_cast<std::size_t>(w.n) * nsb;
+  const unsigned blocks =
+      static_cast<unsigned>(std::min<std::size_t>(1024, (total_sbs + 255) / 256));
+  Q6ScaleFoldCheckKernel<<<blocks, 256, 0, s>>>(w.scales, w.d, total_sbs, nsb,
+                                                Q6ScStride(w.k), dev);
+  const hipError_t le = hipGetLastError();
+  const hipError_t cp =
+      (le == hipSuccess)
+          ? hipMemcpyAsync(&host, dev, sizeof(unsigned), hipMemcpyDeviceToHost,
+                           s)
+          : le;
+  const hipError_t sy = hipStreamSynchronize(s);
+  (void)hipFree(dev);
+  return le == hipSuccess && cp == hipSuccess && sy == hipSuccess && host == 0;
+}
+
 void GemmQ6(hipStream_t s, const Q6Matrix& w, const float* x, int ldx, float* y,
             int ldy, int rows, Epilogue ep, ActPrecision p) {
   if (rows <= 0)
     return;
   const GemmArgs g = MakeQ6Args(w, x, false, ldx, y, ldy, rows, ep);
   if (p == ActPrecision::kF16x2)
-    LaunchQ6RegWX<4, 8, false, false, false, true>(s, g);
+    LaunchQ6RegWX<4, 8, false, false, false, true, false>(s, g);
+  else if (w.fold_ok)
+    LaunchQ6RegWX<8, 8, false, false, false, false, true>(s, g);
   else
-    LaunchQ6RegWX<8, 8, false, false, false, false>(s, g);
+    LaunchQ6RegWX<8, 8, false, false, false, false, false>(s, g);
 }
 
 void GemmQ6(hipStream_t s, const Q6Matrix& w, const _Float16* x, int ldx,
@@ -3486,7 +3580,10 @@ void GemmQ6(hipStream_t s, const Q6Matrix& w, const _Float16* x, int ldx,
   if (rows <= 0)
     return;
   const GemmArgs g = MakeQ6Args(w, x, true, ldx, y, ldy, rows, ep);
-  LaunchQ6RegWX<8, 8, true, false, false, false>(s, g);
+  if (w.fold_ok)
+    LaunchQ6RegWX<8, 8, true, false, false, false, true>(s, g);
+  else
+    LaunchQ6RegWX<8, 8, true, false, false, false, false>(s, g);
 }
 
 void GemmQ6(hipStream_t s, const Q6Matrix& w, const float* x, int ldx,
@@ -3495,7 +3592,10 @@ void GemmQ6(hipStream_t s, const Q6Matrix& w, const float* x, int ldx,
     return;
   const GemmArgs g =
       MakeQ6Args(w, x, false, ldx, y, ldy, rows, Epilogue::kStore);
-  LaunchQ6RegWX<8, 8, false, false, true, false>(s, g);
+  if (w.fold_ok)
+    LaunchQ6RegWX<8, 8, false, false, true, false, true>(s, g);
+  else
+    LaunchQ6RegWX<8, 8, false, false, true, false, false>(s, g);
 }
 
 void GemmQ6(hipStream_t s, const Q6Matrix& w, const _Float16* x, int ldx,
@@ -3503,7 +3603,10 @@ void GemmQ6(hipStream_t s, const Q6Matrix& w, const _Float16* x, int ldx,
   if (rows <= 0)
     return;
   const GemmArgs g = MakeQ6Args(w, x, true, ldx, y, ldy, rows, ep);
-  LaunchQ6RegWX<8, 8, true, false, true, false>(s, g);
+  if (w.fold_ok)
+    LaunchQ6RegWX<8, 8, true, false, true, false, true>(s, g);
+  else
+    LaunchQ6RegWX<8, 8, true, false, true, false, false>(s, g);
 }
 
 namespace {
@@ -3525,10 +3628,17 @@ void GdpConvGemmQ6(hipStream_t s, const Q6Matrix& w, const void* x, bool xh,
     for (int i = 0; i < cap->n; ++i)
       g.cap_rows[i] = cap->rows[i];
   }
-  if (xh)
-    LaunchQ6RegWX<8, 8, true, true, false, false>(s, g);
-  else
-    LaunchQ6RegWX<8, 8, false, true, false, false>(s, g);
+  if (xh) {
+    if (w.fold_ok)
+      LaunchQ6RegWX<8, 8, true, true, false, false, true>(s, g);
+    else
+      LaunchQ6RegWX<8, 8, true, true, false, false, false>(s, g);
+  } else {
+    if (w.fold_ok)
+      LaunchQ6RegWX<8, 8, false, true, false, false, true>(s, g);
+    else
+      LaunchQ6RegWX<8, 8, false, true, false, false, false>(s, g);
+  }
   GdpConvFixKernel<<<dim3(channels / 128, Blocks(rows, 128)), 128, 0, s>>>(
       proj, ldp, hist, conv_w, conv_out, channels, norm_channels, rows);
   if (caps)

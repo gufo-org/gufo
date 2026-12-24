@@ -199,8 +199,8 @@ __global__ __launch_bounds__(256) void EmbedQ6Kernel(
   const int t = blockIdx.x;
   const std::size_t row = static_cast<std::size_t>(ids[t]);
   const std::uint8_t* ql_row = ql + row * ld_ql;
-  const std::uint8_t* qh_row = qh + row * (k / 4);
-  const std::int8_t* sc_row = scales + row * (k / 16);
+  const std::uint8_t* qh_row = qh + row * Q6QhStride(k);
+  const std::int8_t* sc_row = scales + row * Q6ScStride(k);
   const __half* d_row = d + row * (k / 256);
   float* s = streams + static_cast<std::size_t>(t) * copies * k;
   for (int i = threadIdx.x; i < k; i += blockDim.x) {
@@ -3246,11 +3246,11 @@ __global__ __launch_bounds__(256) void RepackQ6Kernel(
   dst_ql[lane] = src_ql[lane];
   dst_ql[lane + 32] = src_ql[lane + 32];
   auto* dst_qh =
-      reinterpret_cast<std::uint16_t*>(qh + row * (k / 4) + blk * 64);
+      reinterpret_cast<std::uint16_t*>(qh + row * Q6QhStride(k) + blk * 64);
   const auto* src_qh = reinterpret_cast<const std::uint16_t*>(src + 128);
   dst_qh[lane] = src_qh[lane];
   if (lane < 16)
-    scales[row * (k / 16) + blk * 16 + lane] =
+    scales[row * Q6ScStride(k) + blk * 16 + lane] =
         static_cast<std::int8_t>(src[192 + lane]);
   if (lane == 0)
     d[row * bpr + blk] = *reinterpret_cast<const __half*>(src + 208);
