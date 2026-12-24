@@ -361,8 +361,22 @@ std::shared_ptr<Model> Model::Load(
     exec.all_reduce = std::move(reduce.reduce);
     exec.start_reduce = std::move(reduce.start);
     exec.finish_reduce = std::move(reduce.finish);
+    exec.finish_reduce_peer = std::move(reduce.finish_peer);
+    exec.sync_reduce_peer = std::move(reduce.sync_peer);
+    exec.all_gather = std::move(reduce.all_gather);
+    exec.all_gather_rows = std::move(reduce.all_gather_rows);
+    exec.tp_barrier = std::move(reduce.barrier);
+    exec.map_peer_ptr = std::move(reduce.map_peer_ptr);
+    exec.sp_signal = std::move(reduce.sp_signal);
+    exec.sp_wait = std::move(reduce.sp_wait);
     exec.reduce_status = std::move(reduce.status);
     exec.tp_device_graph = reduce.device_graph;
+    exec.tp_fast_ring = {
+        reduce.fast_ring.peer_slots,  reduce.fast_ring.local_slots,
+        reduce.fast_ring.slot_floats, reduce.fast_ring.slot_mask,
+        reduce.fast_ring.peer_flag,   reduce.fast_ring.local_flag,
+        reduce.fast_ring.d_seq,       reduce.fast_ring.timed_out,
+        reduce.fast_ring.wait_ticks};
   }
   m->executor_ =
       rocm::Executor::Create(*m->device_, m->ngram_.get(), exec, error_msg);
@@ -944,8 +958,6 @@ bool Session::Feed(std::span<const std::int32_t> tokens, std::string* error_msg,
         !DraftCatchUp(chunk[0], false, error_msg)) {
       return false;
     }
-    const auto mode = prefill ? rocm::Executor::ForwardMode::kPrefill
-                              : rocm::Executor::ForwardMode::kDecode;
     std::vector<std::unique_ptr<rocm::PrefillCheckpoint>> captures;
     std::vector<rocm::PrefillCheckpoint*> views;
     for (auto i = next_boundary; !live && i < last_boundary; ++i) {
@@ -969,6 +981,10 @@ bool Session::Feed(std::span<const std::int32_t> tokens, std::string* error_msg,
       views.push_back(capture.get());
       captures.push_back(std::move(capture));
     }
+    const bool run_prefill = prefill && (n > 8 || !views.empty() ||
+                                         MtpEnabled() || exec.HasLayerHook());
+    const auto mode = run_prefill ? rocm::Executor::ForwardMode::kPrefill
+                                  : rocm::Executor::ForwardMode::kDecode;
     const auto chunk_rows = tokens.subspan(off, n);
     // The chunk this loop, or the following Sync, takes next.
     const auto rest = off + n < tokens.size() ? tokens.subspan(off + n) : after;
@@ -977,10 +993,10 @@ bool Session::Feed(std::span<const std::int32_t> tokens, std::string* error_msg,
                                         : model_->PassChunk(),
         rest.size()));
     if (D2Enabled())
-      exec.ClearDflashFeatures(prefill);
+      exec.ClearDflashFeatures(run_prefill);
     // Only a decoded token's row feeds an announced selection.
     const auto screen =
-        prefill ? std::nullopt : std::exchange(expected_selection_, {});
+        run_prefill ? std::nullopt : std::exchange(expected_selection_, {});
     if (!exec.Forward(*session_, chunk_rows, 1, MutableLogits(), mode,
                       error_msg, views, next, screen ? &*screen : nullptr))
       return false;
@@ -994,7 +1010,7 @@ bool Session::Feed(std::span<const std::int32_t> tokens, std::string* error_msg,
       AssignError(error_msg, "DFlash2 checkpoint window failed");
       return false;
     }
-    D2Commit(prefill, tokens_.size(), static_cast<std::uint32_t>(n));
+    D2Commit(run_prefill, tokens_.size(), static_cast<std::uint32_t>(n));
     const auto kept = !views.empty() && views.back()->tokens < n
                           ? n - views.back()->tokens
                           : n;

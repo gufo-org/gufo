@@ -5,10 +5,10 @@
 #include <stdint.h>
 
 // Whether slot rows of k values have a down view, the kernels that read them
-// in expert order: Flash-Next (640) and Qwen4-35B-A3B (512). The 320 rows of a
-// Flash-Next TP rank have none.
+// in expert order: Flash-Next (640) and Qwen4-35B-A3B (512, TP=2 256). The 320
+// rows of a Flash-Next TP rank have none.
 constexpr bool qwen4exp_mmq_moe_down_view(int k) {
-  return k == 640 || k == 512;
+  return k == 640 || k == 512 || k == 256;
 }
 
 extern "C" {
@@ -217,13 +217,18 @@ int qwen4exp_mmq_moe_gated_vec_routed(int weight_type, const void* gate,
                                       int32_t* groups, float* out, int m,
                                       int k, int tokens, int experts,
                                       int experts_used, hipStream_t stream);
-// gfx1151 Wave32, 4..8 tokens with 8 slots each, Q5_K/Q6_K 512 -> 2048.
-// scratch: 576 bytes per slot. groups: aligned int4 array, count in x of
-// record zero, then (expert, first slot, low slot mask, high slot mask).
+// gfx1151/gfx12 Wave32, 4..8 tokens with 8 slots each, Q5_K/Q6_K k -> 2048
+// (k = 512 or TP=2 k = 256). scratch: 576 bytes per slot. groups: aligned
+// int4 array, count in x of record zero, then (expert, first slot, low slot
+// mask, high slot mask).
 int qwen4exp_mmq_moe_down_vec_masks(int weight_type, const void* W,
                                     const float* x, void* scratch,
                                     const int32_t* groups, float* out,
                                     int slots, hipStream_t stream);
+int qwen4exp_mmq_moe_down_vec_masks_k(int weight_type, const void* W,
+                                      const float* x, void* scratch,
+                                      const int32_t* groups, float* out,
+                                      int k, int slots, hipStream_t stream);
 
 // The down projection of `slots` one-expert rows (qwen4exp_mmq_moe_vec with
 // one expert per row) with the slot order and runs the caller already wrote
@@ -274,6 +279,15 @@ int qwen4exp_mmq_quantize_q8_1(const float* X_f32, void* X_q8, int N, int K,
 int qwen4exp_mmq_q8_0_dense_vec_preq(const void* W_q8_0, const void* W_gate,
                                 const void* X_q8, float* out_f32, int M, int N,
                                 int K, hipStream_t stream);
+
+// Single-launch fused Q8_0 shared expert (gate + up + SwiGLU + Q8_1 + down)
+// for 1 decode token (hidden=2048, inter=256 or 512). state must hold
+// qwen4exp_mmq_shexp_fused_state_bytes() zeroed bytes and is left zero.
+size_t qwen4exp_mmq_shexp_fused_state_bytes(void);
+int qwen4exp_mmq_q8_0_shexp_fused_preq(const void* W_gate, const void* W_up,
+                                       const void* W_down, const void* X_q8,
+                                       float* out_f32, void* state, int hidden,
+                                       int inter, hipStream_t stream);
 
 int qwen4exp_mmq_build_ids_maps(
         const int32_t * ids, int32_t * ids_src1, int32_t * ids_dst, int32_t * expert_bounds,

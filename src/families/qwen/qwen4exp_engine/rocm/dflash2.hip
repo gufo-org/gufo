@@ -49,10 +49,32 @@ void AtFormat(RowFormat fmt, F&& f) {
   throw std::runtime_error("dflash2: row format");
 }
 
+__device__ __forceinline__ int d2_xor_lane(int v, int o) {
+#if defined(__gfx1150__) || defined(__gfx1151__) || defined(__GFX12__)
+  switch (o) {
+    case 1:
+      return __builtin_amdgcn_update_dpp(0, v, 0x161, 0xF, 0xF, false);
+    case 2:
+      return __builtin_amdgcn_update_dpp(0, v, 0x162, 0xF, 0xF, false);
+    case 4:
+      return __builtin_amdgcn_update_dpp(0, v, 0x164, 0xF, 0xF, false);
+    case 8:
+      return __builtin_amdgcn_update_dpp(0, v, 0x168, 0xF, 0xF, false);
+    case 16:
+      return __builtin_amdgcn_permlanex16(v, v, 0x76543210, 0xfedcba98, false,
+                                          false);
+  }
+#endif
+  return __shfl_xor(v, o, 32);
+}
+__device__ __forceinline__ float d2_xor_lane(float v, int o) {
+  return __builtin_bit_cast(float,
+                            d2_xor_lane(__builtin_bit_cast(int, v), o));
+}
 __device__ __forceinline__ float wsum(float v) {
 #pragma unroll
   for (int o = 16; o > 0; o >>= 1)
-    v += __shfl_xor(v, o, 32);
+    v += d2_xor_lane(v, o);
   return v;
 }
 __device__ __forceinline__ float bsum256(float v, float* red) {
@@ -524,7 +546,7 @@ __global__ void __launch_bounds__(256) k_attn_kv(AttnBatch b) {
       float mt = x;
 #pragma unroll
       for (int y = 16; y > 0; y >>= 1)
-        mt = fmaxf(mt, __shfl_xor(mt, y, 32));
+        mt = fmaxf(mt, d2_xor_lane(mt, y));
       // a causal tile may hold no key of this row yet: m stays -inf
       const float mn = fmaxf(m[r], mt);
       const float al = mn == -INFINITY ? 1.f : __expf(m[r] - mn);
@@ -592,7 +614,7 @@ __global__ void __launch_bounds__(128) k_attn_combine2(AttnBatch b) {
   float v = mx;
 #pragma unroll
   for (int o = 16; o > 0; o >>= 1)
-    v = fmaxf(v, __shfl_xor(v, o, 32));
+    v = fmaxf(v, d2_xor_lane(v, o));
   if (d == 0)
     smax = v;
   __syncthreads();
@@ -899,7 +921,7 @@ __global__ void __launch_bounds__(256) k_select(float cap, SelectBatch b) {
       float mx = sc;
 #pragma unroll
       for (int o = 8; o > 0; o /= 2)
-        mx = fmaxf(mx, __shfl_xor(mx, o, 32));
+        mx = fmaxf(mx, d2_xor_lane(mx, o));
       // the first candidate with the best score
       const int best = __ffsll((long long)__ballot(sc == mx && l < kTopK)) - 1;
       const float e = __expf(sc - mx);
@@ -1053,11 +1075,11 @@ __global__ void __launch_bounds__(256)
   float mx = fabsf(v), s16 = v;
 #pragma unroll
   for (int o = 8; o > 0; o >>= 1)
-    s16 += __shfl_xor(s16, o, 32);
-  const float sum = s16 + __shfl_xor(s16, 16, 32);
+    s16 += d2_xor_lane(s16, o);
+  const float sum = s16 + d2_xor_lane(s16, 16);
 #pragma unroll
   for (int o = 16; o > 0; o >>= 1)
-    mx = fmaxf(mx, __shfl_xor(mx, o, 32));
+    mx = fmaxf(mx, d2_xor_lane(mx, o));
   if (xs16 && (l & 15) == 0)
     xs16[row_slot(2 * tb + l / 16, r)] = s16;
   const float inv = mx > 0.f ? 127.f / mx : 0.f;
@@ -1080,11 +1102,11 @@ __device__ __forceinline__ void act_q32(const KqOut& q, _Float16 h, int row,
   float mx = fabsf(v), s16 = v;
 #pragma unroll
   for (int o = 8; o > 0; o >>= 1)
-    s16 += __shfl_xor(s16, o, 32);
-  const float sum = s16 + __shfl_xor(s16, 16, 32);
+    s16 += d2_xor_lane(s16, o);
+  const float sum = s16 + d2_xor_lane(s16, 16);
 #pragma unroll
   for (int o = 16; o > 0; o >>= 1)
-    mx = fmaxf(mx, __shfl_xor(mx, o, 32));
+    mx = fmaxf(mx, d2_xor_lane(mx, o));
   const float inv = mx > 0.f ? 127.f / mx : 0.f;
   const size_t tb = (size_t)(row / 16) * nb + b;
   const int r = row % 16;
@@ -1588,8 +1610,8 @@ __global__ void __launch_bounds__(256)
   float mn = x, mx = x;
 #pragma unroll
   for (int o = 8; o > 0; o >>= 1) {
-    mn = fminf(mn, __shfl_xor(mn, o, 32));
-    mx = fmaxf(mx, __shfl_xor(mx, o, 32));
+    mn = fminf(mn, d2_xor_lane(mn, o));
+    mx = fmaxf(mx, d2_xor_lane(mx, o));
   }
   mn = fminf(mn, 0.f);
   if (t % 16 == 0) {
@@ -1789,8 +1811,8 @@ __global__ void __launch_bounds__(32)
     }
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) {
-      const float ov = __shfl_xor(bv, o, 32);
-      const int oi = __shfl_xor(bi, o, 32);
+      const float ov = d2_xor_lane(bv, o);
+      const int oi = d2_xor_lane(bi, o);
       if (before(ov, oi, bv, bi)) {
         bv = ov;
         bi = oi;

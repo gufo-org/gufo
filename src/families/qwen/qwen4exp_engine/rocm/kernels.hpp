@@ -206,10 +206,15 @@ bool HcCombineF16(float* res, const float* block_out, const float* inject,
                   float* defer_w = nullptr, float* inject_out = nullptr,
                   const float* inject_w = nullptr,
                   const std::uint16_t* res16 = nullptr,
-                  const hip::SteeringTerm& steer = {}, std::size_t xn_pad = 0);
+                  const hip::SteeringTerm& steer = {}, std::size_t xn_pad = 0,
+                  std::uint16_t* res16_out = nullptr, bool res16_in = false,
+                  const float* peer_block_out = nullptr);
 /// res16 (BF16 bits of `count` residual values, count % 4 == 0) as F32.
 void ExpandRes16(const std::uint16_t* src, float* dst, std::size_t count,
                  hipStream_t stream);
+void ExpandHalfToF32(const __half* src, float* dst, std::uint32_t rows,
+                     std::uint32_t cols, std::size_t src_stride,
+                     hipStream_t stream);
 /// Applies the residual update a deferring HcCombineF16 left out (four
 /// streams), with the same arithmetic.
 void HcApplyDeferred(float* res, const float* block_out, const float* w,
@@ -361,7 +366,8 @@ bool HcMixF16Gemm(const void* up, const __half* low_rank, const __half* xn,
                   const float* inject_w, float* mixed, __half* mixed_half,
                   void* mixed_q8, float* inject, std::uint32_t n_tokens,
                   std::uint32_t hidden, std::uint32_t rank, hipStream_t stream,
-                  std::size_t half_stride = 0, std::size_t xn_pad = 0);
+                  std::size_t half_stride = 0, std::size_t xn_pad = 0,
+                  __half* peer_mixed_half = nullptr);
 /// F16 activation rows [batch][k], Q8_0 weights dequantized to F16 in LDS,
 /// F32 accumulation. out is [batch][m]. Unsupported shapes launch nothing.
 bool UnquantizedF16Gemm(const void* w, const __half* x, float* out,
@@ -439,7 +445,8 @@ void RoutedCompact(const std::int32_t* ids, const std::uint32_t* counts,
                    std::int32_t* pad_bounds, std::int32_t* cursors,
                    std::int32_t* rows_token, std::int32_t* rows_slot,
                    std::uint32_t n_tokens, std::uint32_t k,
-                   std::uint32_t n_experts, hipStream_t stream);
+                   std::uint32_t n_experts, hipStream_t stream,
+                   std::int32_t* tiles = nullptr, std::uint32_t max_tiles = 0);
 
 /// Routed expert GEMM on the F16 WMMA cores over F16 activation rows
 /// `x` ([rows][k]): the weights are dequantized to F16 after the LDS read

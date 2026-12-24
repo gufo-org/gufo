@@ -679,7 +679,8 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
     float* conv_out = nullptr, AttentionProjectionOutput attention = {},
     PassCheckpoints checkpoint_rows = {}, std::size_t input_stride = 0,
     std::uint32_t first_row_tile = 0, std::uint32_t conv_channels = 0,
-    std::size_t mixed_stride = 0, std::size_t xn_pad = 0) {
+    std::size_t mixed_stride = 0, std::size_t xn_pad = 0,
+    __half* peer_mixed_half = nullptr) {
   static_assert(WM * WN == 8, "256 threads is 8 waves");
   static_assert(BM % (16 * WM) == 0 && BN % (16 * WN) == 0);
   static_assert(!(kBf16 && kHalfWeights));
@@ -1285,10 +1286,16 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
             *reinterpret_cast<float4*>(y + token * hidden + h) = value;
           if (mixed_half != nullptr) {
             __half* half_row = mixed_half + token * mixed_stride + h;
-            *reinterpret_cast<__half2*>(half_row) =
-                __floats2half2_rn(value.x, value.y);
-            *reinterpret_cast<__half2*>(half_row + 2) =
-                __floats2half2_rn(value.z, value.w);
+            const __half2 h0 = __floats2half2_rn(value.x, value.y);
+            const __half2 h1 = __floats2half2_rn(value.z, value.w);
+            uint2 packed;
+            __builtin_memcpy(&packed.x, &h0, sizeof(h0));
+            __builtin_memcpy(&packed.y, &h1, sizeof(h1));
+            *reinterpret_cast<uint2*>(half_row) = packed;
+            if (peer_mixed_half != nullptr) {
+              *reinterpret_cast<uint2*>(peer_mixed_half + token * mixed_stride +
+                                        h) = packed;
+            }
           }
           if (mixed_q8 != nullptr) {
             float max_abs = fmaxf(fmaxf(fabsf(value.x), fabsf(value.y)),
@@ -1467,11 +1474,11 @@ void LaunchDense(dim3 grid, dim3 block, hipStream_t stream, const void* w,
                  PassCheckpoints checkpoint_rows = {},
                  std::size_t input_stride = 0, std::uint32_t first_row_tile = 0,
                  std::uint32_t conv_channels = 0, std::size_t mixed_stride = 0,
-                 std::size_t xn_pad = 0) {
+                 std::size_t xn_pad = 0, __half* peer_mixed_half = nullptr) {
   hipLaunchKernelGGL(kKernel, grid, block, 0, stream, w, x, y, batch, m, k, xn,
                      mixed_half, mixed_q8, conv_w, conv_out, attention,
                      checkpoint_rows, input_stride, first_row_tile,
-                     conv_channels, mixed_stride, xn_pad);
+                     conv_channels, mixed_stride, xn_pad, peer_mixed_half);
 }
 
 /// Runs `launch.template operator()<kW>()` for the weight rows' storage: 0
@@ -1589,7 +1596,8 @@ bool HcMixF16Gemm(const void* up, const __half* low_rank, const __half* xn,
                   const float* inject_w, float* mixed, __half* mixed_half,
                   void* mixed_q8, float* inject, std::uint32_t n_tokens,
                   std::uint32_t hidden, std::uint32_t rank, hipStream_t stream,
-                  std::size_t half_stride, std::size_t xn_pad) {
+                  std::size_t half_stride, std::size_t xn_pad,
+                  __half* peer_mixed_half) {
   half_stride = half_stride != 0 ? half_stride : hidden;
   if (n_tokens < 96 || hidden == 0 || hidden % 64 != 0 || rank == 0 ||
       rank % 32 != 0 || up == nullptr || low_rank == nullptr || xn == nullptr ||
@@ -1605,13 +1613,13 @@ bool HcMixF16Gemm(const void* up, const __half* low_rank, const __half* xn,
         grid, dim3(kThreads), stream, up, low_rank, mixed, n_tokens, 4 * hidden,
         rank, xn, mixed_half, mixed_q8, nullptr, nullptr,
         AttentionProjectionOutput{}, PassCheckpoints{}, 0, 0, 0, half_stride,
-        xn_pad);
+        xn_pad, peer_mixed_half);
   } else {
     LaunchDense<DenseKernel<0, 256, 128, 1, 4, 2, 8, true>>(
         grid, dim3(kThreads), stream, up, low_rank, mixed, n_tokens, 4 * hidden,
         rank, xn, mixed_half, mixed_q8, nullptr, nullptr,
         AttentionProjectionOutput{}, PassCheckpoints{}, 0, 0, 0, half_stride,
-        xn_pad);
+        xn_pad, peer_mixed_half);
   }
   if (inject_w != nullptr) {
     const dim3 inject_grid(HcInjectPartsVec4(hidden), n_tokens);

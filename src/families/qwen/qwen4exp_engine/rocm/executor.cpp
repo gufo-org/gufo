@@ -822,6 +822,8 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   s.ctx_q8_1 = q8_1(c.AttentionQDim());
   e->hc_fused_state_ = Alloc<std::uint8_t>(
       a, e->options_.ops->hc_mix_q8_fused_state_bytes(), error_msg);
+  e->shexp_fused_state_ =
+      Alloc<std::uint8_t>(a, qwen4exp_mmq_shexp_fused_state_bytes(), error_msg);
   e->gdn_fused_state_ = Alloc<std::uint8_t>(a, GdnFusedStateBytes(), error_msg);
   // One per request of a decode batch (GatedDeltaNetBatch, up to eight).
   e->gdn_batch_fused_state_ =
@@ -915,6 +917,8 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
       pair.res16 = Alloc<std::uint16_t>(a, Tn * hc_dim, error_msg);
     pair.inject = f32(Tn * c.hc_count * HcInjectParts(hidden));
     pair.block_out = f32(Tn * hidden);
+    pair.x_half =
+        Alloc<__half>(a, Tn * (model.max_half_cols() + kHalfRowPad), error_msg);
     e->pair_.control = Alloc<Session::Control>(a, 1, error_msg);
   }
   // A prefill pass's head also takes its checkpoints' last rows.
@@ -1021,6 +1025,19 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   }
   e->narrow_s_ = s;
   e->scratch_rows_ = e->narrow_batch_;
+  if (model.tp_world_size() > 1 && e->options_.map_peer_ptr &&
+      e->narrow_s_.x_half != nullptr && e->pair_.scratch.x_half != nullptr) {
+    void* peer0 = nullptr;
+    void* peer1 = nullptr;
+    std::string map_err;
+    if (e->options_.map_peer_ptr(e->narrow_s_.x_half, &peer0, e->stream_,
+                                 &map_err) &&
+        e->options_.map_peer_ptr(e->pair_.scratch.x_half, &peer1, e->stream_,
+                                 &map_err)) {
+      e->peer_x_half_[0] = static_cast<__half*>(peer0);
+      e->peer_x_half_[1] = static_cast<__half*>(peer1);
+    }
+  }
   if (e->scratch_arena_) {
     // Wide passes run on further sets of the row buffers, one per width,
     // whose pages are mapped only while such passes run; every other
@@ -1058,7 +1075,7 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
       e->greedy_mapped_ = static_cast<ArgmaxCandidate*>(mapped);
     }
     if (e->halo_mtp_ && e->default_stages_ && model.has_mtp() &&
-        model.tp_world_size() == 1 && c.hc_count == 4 &&
+        c.hidden_size == 2048 && c.hc_count == 4 &&
         model.token_embd().type == GgmlType::kQ8_0 &&
         !model.token_embd().format_state) {
       const auto& fc = model.mtp().nextn_fc_embedding;

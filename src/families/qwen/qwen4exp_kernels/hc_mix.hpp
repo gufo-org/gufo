@@ -53,6 +53,41 @@ struct HcFusedMix {
   /// Optional: the steering term of block_out's write, applied to the row as
   /// the combine reads it (a null direction leaves it unsteered).
   ::gufo::hip::SteeringTerm steer{};
+  /// Optional: GPU-autonomous TP=2 IPC fast ring. When `tp_reduce.peer_slots`
+  /// is non-null, one block runs the in-place float32 AllReduce over `tp_data`
+  /// (which must alias `block_out`, after MoeEpilogue when `moe_out` is set)
+  /// before HcCombine reads `block_out`, while all other blocks preload the
+  /// mixer's down/up Q8_0 weights from GDDR6.
+  struct HcFusedTpReduce {
+    float* peer_slots{nullptr};
+    const float* local_slots{nullptr};
+    std::size_t slot_floats{0};
+    std::uint32_t slot_mask{0};
+    std::uint64_t* peer_flag{nullptr};
+    const std::uint64_t* local_flag{nullptr};
+    std::uint64_t* d_seq{nullptr};
+    std::uint32_t* timed_out{nullptr};
+    std::uint64_t wait_ticks{0};
+  };
+  float* tp_data{nullptr};
+  HcFusedTpReduce tp_reduce{};
+  /// Optional: fused decode router (SmallGemmRow + RouterTopKToken +
+  /// ExpertCounts + RouterGroups) run immediately after the mix units write
+  /// `mixed`, deleting 40 RouterFusedKernel launches and gaps per decode step.
+  /// `type`: 0 = disabled, 1 = F32, 2 = BF16, 3 = F16.
+  struct HcFusedRouter {
+    const void* w{nullptr};
+    std::uint32_t type{0};
+    float* logits{nullptr};
+    std::int32_t* ids{nullptr};
+    float* weights{nullptr};
+    std::uint32_t* counts{nullptr};
+    std::int32_t* groups{nullptr};
+    std::uint32_t m{0};
+    std::uint32_t n_experts{0};
+    std::uint32_t top_k{0};
+  };
+  HcFusedRouter router{};
 };
 /// Device bytes of HcMixQ8Fused's counters and intermediates. Allocate them
 /// zeroed once; every launch leaves its counters zero again, so captured

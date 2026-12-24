@@ -93,6 +93,8 @@ __launch_bounds__(256) __global__
       reinterpret_cast<uint4*>(lds + kCodeBytes + kHighBytes + kScaleBytes);
 
   const std::int32_t tile = tiles[blockIdx.y];
+  if (tile < 0)
+    return;
   const int expert = tile & 0xFFFF;
   const int t_local = (tile >> 16) * BN;
   const int bucket_begin = pad_bounds[expert];
@@ -622,6 +624,8 @@ __launch_bounds__(256) __global__
   auto* s_act = reinterpret_cast<uint4*>(lds);
 
   const std::int32_t tile = tiles[blockIdx.y];
+  if (tile < 0)
+    return;
   const int expert = tile & 0xFFFF;
   const int t_local = (tile >> 16) * BN;
   const int bucket_begin = pad_bounds[expert];
@@ -998,6 +1002,8 @@ __launch_bounds__(256) __global__
   auto* s_act = reinterpret_cast<uint4*>(lds);
 
   const std::int32_t tile = tiles[blockIdx.y];
+  if (tile < 0)
+    return;
   const int expert = tile & 0xFFFF;
   const int t_local = (tile >> 16) * BN;
   const int bucket_begin = pad_bounds[expert];
