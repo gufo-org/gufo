@@ -32,10 +32,9 @@ faster: at temperature 0, and with the default sampling (temperature with or
 without min-p) for the same seed, tool calls and JSON output included. With
 top-k, top-p, penalties or logprobs (or tool calls and JSON output with min-p
 set to 0), sampled answers follow the same distribution, but the same seed
-gives different text with and without MTP. When more than two
-requests decode at once, Gufo checks no guesses and runs their tokens
-together, which is faster for that many users. Pass `--speculative off`
-to generate one token at a time.
+gives different text with and without MTP. Requests that decode at once draft
+too, and one step checks their guesses together. Pass `--speculative off` to
+generate one token at a time.
 
 ## Systems with 64 GB of memory
 

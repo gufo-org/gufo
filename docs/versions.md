@@ -25,11 +25,11 @@ Extensions have a separate version; see the
 
 | Channel | Tags | Contents |
 | --- | --- | --- |
-| [GitHub releases](https://github.com/gufo-org/gufo/releases) | `vX.Y.Z` | Source, the Debian package and the Windows ZIP |
-| [APT repository](https://github.com/gufo-org/apt#install) | `X.Y.Z-1` | Releases, as the `gufo` Debian package for Debian 13 |
+| [GitHub releases](https://github.com/gufo-org/gufo/releases) | `vX.Y.Z` | Source, the Debian packages, the Linux archive and the Windows ZIP |
+| [APT repository](https://github.com/gufo-org/apt#install) | `X.Y.Z-1`, `X.Y.Z-1deb14` | Releases, as the `gufo` package for Debian 13 and Debian 14 |
 | [AUR package](https://aur.archlinux.org/packages/gufo) | `X.Y.Z-1` | Releases, as the community-maintained `gufo` package, updated after each release is published; a recipe fix raises the last number |
 | Container images | `X.Y.Z`, `X.Y`, `latest` | Releases; `latest` is the newest |
-| Container images | `edge`, `sha-<revision>` | Development builds, updated continuously |
+| Container images | `edge` | Development builds, updated daily |
 | Nix flake | `github:gufo-org/gufo/vX.Y.Z` | Any release or revision |
 
 A released version never changes. Development builds report their exact Git

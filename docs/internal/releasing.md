@@ -90,7 +90,7 @@ tag, reads `version.txt` and reports `gufo version X.Y.Z (<revision>)`.
 Toolboxes' `publish_release.yml` handles the dispatch:
 
 - **Container images:** builds from the tag and pushes `X.Y.Z`, `X.Y` and
-  `latest`. Rolling images follow `main` as `edge` and `sha-<revision>`.
+  `latest`. Rolling images follow `main` as `edge`.
 - **Windows ZIP:** sends the tag as a `windows-release` dispatch to Gufo's
   `windows-release.yml`, which builds it on `main`'s caches with the reusable
   `windows-build.yml`: it sets the version and revision, builds `gufo.exe` without
