@@ -820,12 +820,22 @@ TEST_CASE("TestAdapterCapacityFinalization") {
          "fit once with the actual pool size after validating all defaults");
 }
 
+// One token per byte, so a prompt has a requested length.
+class BenchRunner final : public AdapterRunner {
+public:
+  using AdapterRunner::AdapterRunner;
+  [[nodiscard]] std::vector<TextRunnerToken> Tokenize(
+      std::string_view text) const override {
+    return {text.begin(), text.end()};
+  }
+};
+
 TEST_CASE("TestSharedBenchWithAndWithoutAdapters") {
   using namespace gufo;
   for (bool adapted : {false, true}) {
     auto control = std::make_shared<FakeControl>();
-    control->max_context = 8;
-    auto runner = std::make_shared<AdapterRunner>(control);
+    control->max_context = 24;
+    auto runner = std::make_shared<BenchRunner>(control);
     server::InferenceBackend backend;
     ext::TextLoraOptions lora;
     if (adapted)
@@ -841,26 +851,28 @@ TEST_CASE("TestSharedBenchWithAndWithoutAdapters") {
     if (!adapted) {
       std::ostringstream stock;
       cli::RunBenchSession(backend, options, stock);
-      Expect(stock.str().find("| tg4 |") != std::string::npos,
+      Expect(stock.str().find(" tg4 |") != std::string::npos,
              "stock decode-only benchmark reports its measurement");
       options.n_prompts = {1};
       options.n_gens = {1};
       cli::RunBenchSession(backend, options, stock);
-      Expect(stock.str().find("| tg1 | 0 |") != std::string::npos,
+      Expect(stock.str().find(" tg1 |                     0 |") !=
+                 std::string::npos,
              "stock empty timing sample reports zero");
       continue;
     }
     std::ostringstream decode;
     cli::RunBenchSession(backend, options, decode);
-    Expect(decode.str().find("| tg4 |") != std::string::npos,
+    Expect(decode.str().find(" tg4 |") != std::string::npos,
            "decode-only shared benchmark reports its measurement");
     const auto events = control->Events();
-    Expect(std::ranges::count(events, EventKind::kAdvance, &Event::kind) == 4,
-           "the shared decode benchmark generated four tokens");
+    Expect(std::ranges::count(events, EventKind::kAdvance, &Event::kind) == 8,
+           "an untimed and a timed pass generated four tokens each");
     options.n_gens = {1};
     std::ostringstream single;
     cli::RunBenchSession(backend, options, single);
-    Expect(single.str().find("| tg1 | n/a |") != std::string::npos,
+    Expect(single.str().find(" tg1 |                   n/a |") !=
+               std::string::npos,
            "one token has no decode interval");
     options.n_gens = {16};
     std::ostringstream capped;
@@ -868,7 +880,7 @@ TEST_CASE("TestSharedBenchWithAndWithoutAdapters") {
       cli::RunBenchSession(backend, options, capped);
       Expect(false, "capped benchmark must fail");
     } catch (const std::runtime_error& error) {
-      Expect(std::string_view(error.what()).find("ran 1 and 7") !=
+      Expect(std::string_view(error.what()).find("ran 16 and 8") !=
                      std::string_view::npos &&
                  capped.str().find("tg16") == std::string::npos,
              "capped run reports actual workload");
@@ -881,12 +893,49 @@ TEST_CASE("TestSharedBenchWithAndWithoutAdapters") {
     const auto after_prefill = control->Events();
     const auto ran = std::span(after_prefill).subspan(before_prefill);
     Expect(
-        std::ranges::count(ran, EventKind::kPrefill, &Event::kind) == 1 &&
+        std::ranges::count(ran, EventKind::kPrefill, &Event::kind) == 2 &&
             std::ranges::find(ran, EventKind::kPrefill, &Event::kind)->count ==
                 1 &&
-            prefill.str().find("| pp1 |") != std::string::npos,
+            prefill.str().find(" pp1 |") != std::string::npos,
         "prefill-only shared benchmark reports its measurement");
   }
+}
+
+// `--n-depth` prefills the context once; each pass then continues it and
+// prefills only its own prompt, or generates right after the context.
+TEST_CASE("TestSharedBenchDepth") {
+  using namespace gufo;
+  auto control = std::make_shared<FakeControl>();
+  control->snapshots = true;
+  server::InferenceBackend backend;
+  std::string error;
+  Expect(backend.load(std::make_shared<BenchRunner>(control), &error),
+         "load benchmark backend");
+  ext::TextBenchOptions options;
+  options.repetitions = 2;
+  options.n_prompts = {8};
+  options.n_gens = {4};
+  options.n_depths = {0, 40};
+  std::ostringstream out;
+  cli::RunBenchSession(backend, options, out);
+  std::vector<std::pair<std::size_t, std::size_t>> prefills;
+  for (const auto& event : control->Events())
+    if (event.kind == EventKind::kPrefill)
+      prefills.emplace_back(event.index, event.count);
+  Expect(prefills == std::vector<std::pair<std::size_t, std::size_t>>{{0, 8},
+                                                                      {0, 8},
+                                                                      {0, 8},
+                                                                      {0, 16},
+                                                                      {0, 16},
+                                                                      {0, 16},
+                                                                      {0, 40},
+                                                                      {40, 8},
+                                                                      {40, 8},
+                                                                      {40, 8}},
+         "each pass prefills its own prompt at its depth");
+  for (const auto* row : {" pp8 |", " tg4 |", " pp8 @ d40 |", " tg4 @ d40 |"})
+    Expect(out.str().find(row) != std::string::npos,
+           "every depth reports its rows");
 }
 
 std::string GeneratedContent(const std::string& response, std::string_view path,
