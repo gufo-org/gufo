@@ -746,8 +746,10 @@ constexpr float kBatchPassMs[Engine::kMaxVerifyBatch][Engine::kMaxBatchRows] = {
 constexpr float kBatchDraftMs[Engine::kMaxVerifyBatch] = {
     0.85F, 0.95F, 1.14F, 1.24F, 1.44F, 1.56F, 1.73F, 1.81F,
     2.2F,  2.4F,  2.5F,  2.6F,  2.9F,  3.0F,  3.2F,  3.3F};
-/// Of a further row, about.
-constexpr float kBatchRowMs = 2.4F;
+/// Of a further row by sessions, about.
+constexpr float BatchRowMs(int sessions) {
+  return sessions <= 8 ? 2.4F : 1.8F;
+}
 /// What a token is worth by sessions: about the time it takes them
 /// (simulated on draft traces of 16 prompts; 1 ms more or less loses 1%).
 constexpr float kBatchTokenMs[Engine::kMaxVerifyBatch] = {
@@ -802,7 +804,8 @@ void BatchVerifyPlanner::Found(std::size_t l, int drafts) {
 
 bool BatchVerifyPlanner::Worth(std::size_t l, float p) const {
   return sessions_ + kept_ < Engine::kMaxBatchRows &&
-         lanes_[l].last() * p * kBatchTokenMs[sessions_ - 1] > kBatchRowMs;
+         lanes_[l].last() * p * kBatchTokenMs[sessions_ - 1] >
+             BatchRowMs(sessions_);
 }
 
 std::vector<std::size_t> BatchVerifyPlanner::Next() const {
@@ -828,7 +831,7 @@ std::vector<std::size_t> BatchVerifyPlanner::Next() const {
   for (std::size_t i = 0; i < std::min(next.size(), room); ++i)
     gain += lanes_[next[i]].last() * (pick ? kPickedDraft : kNextDraft) *
                 kBatchTokenMs[sessions_ - 1] -
-            kBatchRowMs;
+            BatchRowMs(sessions_);
   if (next.empty() || gain <= kBatchDraftMs[next.size() - 1])
     return {};
   std::sort(next.begin(), next.end());

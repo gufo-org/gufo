@@ -663,8 +663,8 @@ void BatchPlanner() {
     for (const float p : {0.0f, 0.3f, 0.6f, 0.9f, 1.0f})
       for (const bool keep : {false, true})
         (void)run(n, most, std::vector<float>(lanes, p), keep);
-    // A draft step of 14 sessions or more is not worth the rows left.
-    const int fill = n < 14 ? std::min(n * (Engine::kMaxVerifyRows - 1),
+    // A draft step of 15 sessions or more is not worth the rows left.
+    const int fill = n < 15 ? std::min(n * (Engine::kMaxVerifyRows - 1),
                                        Engine::kMaxBatchRows - n)
                             : 0;
     full = full &&
