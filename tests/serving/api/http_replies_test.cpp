@@ -218,9 +218,9 @@ std::shared_ptr<server::RerankService> Rerank() {
   });
 }
 
-/// Sets `started`, and scores only once the client has gone.
-std::shared_ptr<server::RerankService> PatientRerank(
-    std::atomic<bool>& started) {
+/// Sets `started`, and scores only once the client has gone, which sets `left`.
+std::shared_ptr<server::RerankService> PatientRerank(std::atomic<bool>& started,
+                                                     std::atomic<bool>& left) {
   return std::make_shared<server::RerankService>(server::RerankServiceOptions{
       .model_root = {},
       .provider_options = {},
@@ -228,14 +228,15 @@ std::shared_ptr<server::RerankService> PatientRerank(
       .model_id = "rerank-test",
       .model_aliases = {},
       .runner =
-          [&started](const server::RerankInput&,
-                     std::span<const server::RerankInput> documents,
-                     const server::RerankRequestOptions&,
-                     const std::function<bool()>& cancelled,
-                     server::RerankScores* out, std::string*) {
+          [&started, &left](const server::RerankInput&,
+                            std::span<const server::RerankInput> documents,
+                            const server::RerankRequestOptions&,
+                            const std::function<bool()>& cancelled,
+                            server::RerankScores* out, std::string*) {
             started = true;
             while (!cancelled())
               std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            left = true;
             out->scores.assign(documents.size(), 1.0F);
             out->token_counts.assign(documents.size(), 1);
             return server::RerankStatus::kOk;
@@ -1111,7 +1112,8 @@ void LogsAndTrace(const fs::path& base) {
   transcript << "--- rerank: wrong methods, then a client that leaves\n";
   transcript << Visible(ByRequest(stable(capture(LogLevel::kInfo, [&] {
     std::atomic<bool> started{false};
-    const Served served(Make({.rerank = PatientRerank(started)}));
+    std::atomic<bool> left{false};
+    const Served served(Make({.rerank = PatientRerank(started, left)}));
     (void)served.Raw("DELETE /v1/rerank HTTP/1.1\r\n\r\n");
     (void)served.Raw("GET /v1/rerank HTTP/1.1\r\n\r\n");
     const std::string body = R"({"query":"q","documents":["a"]})";
@@ -1122,6 +1124,9 @@ void LogsAndTrace(const fs::path& base) {
     while (!started)
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
     net::CloseSocket(fd);
+    // A server stop cancels the request too, so it must come after the client.
+    while (!left)
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }))));
   transcript << "--- trace\n";
   if (const auto error = server::Trace::Open(trace.string()))
