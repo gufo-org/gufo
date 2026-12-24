@@ -173,7 +173,9 @@ constexpr int kProjK = R == 1 ? kEmbd : 0;
 /// Waves per SIMD the kernel is compiled for (at least): 12 (120 VGPRs)
 /// where that spills nothing.
 template<int R>
-constexpr unsigned kMegaMinWaves = R == 1 ? 1 : R == 3 ? 10 : 12;
+constexpr unsigned kMegaMinWaves = R == 1   ? 1
+                                   : R == 3 ? 10
+                                            : 12;
 
 /// Blocks run in index order, so a wave only waits for lower-indexed blocks
 /// (or its own block's waves), which are resident or done:
@@ -194,9 +196,8 @@ constexpr unsigned kMegaMinWaves = R == 1 ? 1 : R == 3 ? 10 : 12;
 /// last one's kept rows, which the conv and recurrence waves do before they
 /// wait for this launch's rows.
 template<int R, bool kLog, bool kTail>
-__global__ __launch_bounds__(kMegaThreads)
-    __attribute__((amdgpu_waves_per_eu(kMegaMinWaves<R>))) void GdpMegaKernel(
-        GdpMegaArgs A) {
+__global__ __launch_bounds__(kMegaThreads) __attribute__((
+    amdgpu_waves_per_eu(kMegaMinWaves<R>))) void GdpMegaKernel(GdpMegaArgs A) {
   // GemvQ8's shapes: rows 3 runs the 4-token block, inexact.
   constexpr int kPT = R == 3 ? 4 : R;
   // One row: the recurrence of a known row count unrolls into few
@@ -236,9 +237,14 @@ __global__ __launch_bounds__(kMegaThreads)
     __threadfence();
     __syncthreads();
     if (tid == 0) {
-      if (word != nullptr)
-        __hip_atomic_fetch_add(word, 1u, __ATOMIC_RELEASE,
-                               __HIP_MEMORY_SCOPE_AGENT);
+      if (word != nullptr) {
+        const unsigned old = __hip_atomic_fetch_add(word, 1u, __ATOMIC_RELEASE,
+                                                    __HIP_MEMORY_SCOPE_AGENT);
+        if (A.pairs_done != nullptr && word >= sync + kSyncPair &&
+            word < sync + kSyncConv && old == kPairProjBlocks - 1)
+          __hip_atomic_fetch_add(A.pairs_done, 1u, __ATOMIC_RELAXED,
+                                 __HIP_MEMORY_SCOPE_AGENT);
+      }
       finish(kMegaWaves);
     }
   };
@@ -312,8 +318,8 @@ __global__ __launch_bounds__(kMegaThreads)
       const int by = r % kRecurBlocksPerHead;
       if constexpr (!kLog) {
         ready();
-        GdpRecurBlock<kAhead>(h, by, lane, wl + wave * kWave, A.state,
-                                     A.conv, A.beta, A.g, A.out, A.ldo, R);
+        GdpRecurBlock<kAhead>(h, by, lane, wl + wave * kWave, A.state, A.conv,
+                              A.beta, A.g, A.out, A.ldo, R);
       } else {
         float* parent = kParentLds > 0
                             ? wl + kRecLds * 4 + wave * kWave * kRecurKeys
@@ -321,9 +327,8 @@ __global__ __launch_bounds__(kMegaThreads)
         const GdpRecurLog<decltype(ready)> log{A.replay, A.delta, parent,
                                                ready};
         if constexpr (!kLdsRec)
-          GdpRecurBlock<kAhead>(h, by, lane, wl + wave * kWave, A.state,
-                                       A.conv, A.beta, A.g, A.out, A.ldo, R,
-                                       A.tree_mode, log);
+          GdpRecurBlock<kAhead>(h, by, lane, wl + wave * kWave, A.state, A.conv,
+                                A.beta, A.g, A.out, A.ldo, R, A.tree_mode, log);
         else
           GdpRecurBlockLds(h, by, lane, wl + wave * kRecurLdsFloats, A.state,
                            A.conv, A.beta, A.g, A.out, A.ldo, R, log);
@@ -368,7 +373,24 @@ __global__ __launch_bounds__(kMegaThreads)
   }
 }
 
+static_assert(kGdpMegaPairs == kGdpPairs);
+
+__global__ __launch_bounds__(kWave) void GdpWaitPairsKernel(
+    const unsigned* done, unsigned target) {
+  for (int i = 0; i < (1 << 16); ++i) {
+    if (static_cast<int>(__hip_atomic_load(done, __ATOMIC_RELAXED,
+                                           __HIP_MEMORY_SCOPE_AGENT) -
+                         target) >= 0)
+      return;
+    __builtin_amdgcn_s_sleep(4);
+  }
+}
+
 }  // namespace
+
+void GdpWaitPairs(hipStream_t s, const unsigned* pairs_done, unsigned target) {
+  GdpWaitPairsKernel<<<1, kWave, 0, s>>>(pairs_done, target);
+}
 
 GdpMegaRan GdpLayerMega(hipStream_t s, const GdpMegaArgs& a) {
   const int rows = a.rows;

@@ -58,6 +58,9 @@ struct GdpMegaArgs {
   float* xf{};
   int ldxf{0};
   float hc_eps{0.0f};
+  /// Counts the head pairs whose q, k and v rows are done, kGdpMegaPairs a
+  /// launch and never reset (GdpWaitPairs); null: not counted.
+  unsigned* pairs_done{nullptr};
   /// GdpMegaSyncBytes() of zeroed device memory; the launch leaves it zeroed.
   unsigned* sync{};
 };
@@ -72,5 +75,11 @@ enum class GdpMegaRan {
 /// when out_w and streams are given.
 GdpMegaRan GdpLayerMega(hipStream_t s, const GdpMegaArgs& a);
 std::size_t GdpMegaSyncBytes();
+
+inline constexpr unsigned kGdpMegaPairs = 12;
+
+/// Holds `s` until `pairs_done` reaches `target` (modulo 2^32), some
+/// milliseconds at most: a schedule, not a dependency.
+void GdpWaitPairs(hipStream_t s, const unsigned* pairs_done, unsigned target);
 
 }  // namespace gufo::models::nemochonk::hipk

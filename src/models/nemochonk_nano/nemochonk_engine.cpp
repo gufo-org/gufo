@@ -1122,6 +1122,9 @@ std::unique_ptr<Engine> Engine::Load(
         Alloc<unsigned>(sync_bytes / sizeof(unsigned), "GDP decode counters");
     e->owned_.push_back(e->gdp_sync_);
     Check(hipMemset(e->gdp_sync_, 0, sync_bytes), "GDP decode counters");
+    e->gdp_pairs_ = Alloc<unsigned>(1, "GDP pair count");
+    e->owned_.push_back(e->gdp_pairs_);
+    Check(hipMemset(e->gdp_pairs_, 0, sizeof(unsigned)), "GDP pair count");
     return e;
   } catch (const std::exception& ex) {
     if (error != nullptr)
@@ -1649,31 +1652,37 @@ void Engine::BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows) {
 }
 
 bool Engine::QueueExperts(const DeviceBlock& b, Scratch& sc, int rows,
-                          const float* xs, bool add_later, const float* mx) {
+                          const float* xs, bool add_later, const float* mx,
+                          bool routes_only) {
   if (sc.prefill || b.moe_layer >= 0 || side_ == nullptr || !sc.route_own)
     return false;
-  const float eps = config_.rms_eps;
   Check(hipEventRecord(fork_ev_, stream_), "experts fork");
   Check(hipStreamWaitEvent(side_, fork_ev_, 0), "experts fork");
   if (mx != nullptr)
     hipk::RmsNorm(side_, mx, kLdU, b.pre_exp_norm, sc.xs, kLdE, Config::kEmbd,
-                  rows, eps);
+                  rows, config_.rms_eps);
   // The router, its selection and latent_down as three launches: a
   // one-launch router that waits on its own blocks stalls beside the GDP
   // mixer's grid.
   Route(b, sc, rows, xs, side_);
   hipk::GemvQ8(side_, b.latent_down, xs, kLdE, sc.lat, Config::kLatent, rows,
                hipk::Epilogue::kStore);
+  if (!routes_only)
+    RunExperts(b, sc, rows, add_later);
+  return true;
+}
+
+void Engine::RunExperts(const DeviceBlock& b, Scratch& sc, int rows,
+                        bool add_later) {
   hipk::MoeUp(side_, b.up_exps, sc.lat, sc.ids, sc.h, rows);
   hipk::MoeDown(side_, b.down_exps, sc.h, sc.ids, sc.wts, sc.yslot,
-                b.routed_norm, sc.latn, kLdLat, eps, rows);
+                b.routed_norm, sc.latn, kLdLat, config_.rms_eps, rows);
   if (add_later) {
     hipk::GemvQ8(side_, b.latent_up, sc.latn, kLdLat, sc.lup, kLdU, rows,
                  hipk::Epilogue::kStore);
     sc.upd_add = sc.lup;
   }
   Check(hipEventRecord(lat_ev_, side_), "experts");
-  return true;
 }
 
 void Engine::Route(const DeviceBlock& b, Scratch& sc, int rows, const float* xs,
@@ -1842,9 +1851,14 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
   // The routed experts read xs, made with the block's reads, not the mixer's
   // output: they run on side_ beside the mixer and the shared expert (MoeFfn
   // joins them).
+  // One row beside a GDP mixer: the projection alone keeps the DRAM busy, but
+  // not the rest of the mixer, so the experts wait for the projection's end.
+  const bool add_later = il + 1 < static_cast<int>(blocks_.size());
+  bool hold = !sc.prefill && rows == 1 && sc.lanes == nullptr &&
+              b.kind.mixer == Mixer::kGdp;
   if (moe && !f16_reads)
-    sc.routed = QueueExperts(b, sc, rows, sc.xs,
-                             il + 1 < static_cast<int>(blocks_.size()));
+    sc.routed = QueueExperts(b, sc, rows, sc.xs, add_later, nullptr, hold);
+  hold = hold && moe && sc.routed;
   // The block's last write also makes the next block's reads.
   auto write_out = [&](const float* mix, const float* w) {
     if (il + 1 == static_cast<int>(blocks_.size())) {
@@ -1915,6 +1929,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
       a.ldxf = kLdE;
       a.hc_eps = eps;
     }
+    a.pairs_done = hold ? gdp_pairs_ : nullptr;
     mega = hipk::GdpLayerMega(st, a);
     return mega != hipk::GdpMegaRan::kNo;
   };
@@ -2053,6 +2068,12 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
         o16 != nullptr && b.kind.ffn == Ffn::kDense) {
       FinishRows(b, sc, reinterpret_cast<const _Float16*>(o16));
       return;
+    }
+    if (hold) {
+      if (mega != hipk::GdpMegaRan::kNo)
+        hipk::GdpWaitPairs(side_, gdp_pairs_,
+                           ++gdp_launches_ * hipk::kGdpMegaPairs);
+      RunExperts(b, sc, rows, add_later);
     }
     if (mega != hipk::GdpMegaRan::kAll)
       MmRead(sc, b.gdp_out, o16 != nullptr ? o16 : sc.o, o16 != nullptr, kLdGdp,

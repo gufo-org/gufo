@@ -598,8 +598,11 @@ private:
   /// shared expert; false, queueing nothing, when not supported. With
   /// `add_later` also their latent_up, to sc.lup: the caller's next residual
   /// write adds sc.upd_add to the update. With `mx`, first makes xs, its norm.
+  /// With `routes_only` just the routes and the latent: RunExperts follows.
   bool QueueExperts(const DeviceBlock& b, Scratch& sc, int rows,
-                    const float* xs, bool add_later, const float* mx = nullptr);
+                    const float* xs, bool add_later, const float* mx = nullptr,
+                    bool routes_only = false);
+  void RunExperts(const DeviceBlock& b, Scratch& sc, int rows, bool add_later);
   /// Routed + shared experts into sc.upd (shared on `xf`, F16 values when
   /// `xf_f16`; routed on `xs`).
   void MoeFfn(const DeviceBlock& b, Scratch& sc, int rows, const float* xf,
@@ -654,7 +657,9 @@ private:
   // The MQA indexer's head weights (idx_ev_), beside side_'s experts.
   hipStream_t idx_side_{};
   hipEvent_t idx_ev_{};
-  unsigned* gdp_sync_{nullptr};  // hipk::GdpDecodeFused counters (stream_)
+  unsigned* gdp_sync_{nullptr};   // hipk::GdpDecodeFused counters (stream_)
+  unsigned* gdp_pairs_{nullptr};  // hipk::GdpMegaArgs::pairs_done
+  unsigned gdp_launches_{0};      // that count into it
   std::unique_ptr<Scratch> prefill_scratch_;  // kNarrowPassRows, resident
   std::unique_ptr<mem::ScratchArena> prefill_arena_;  // wide_scratch_'s rows
   std::unique_ptr<Scratch> wide_scratch_;             // kPassRows
