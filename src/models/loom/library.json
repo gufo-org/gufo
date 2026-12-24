@@ -7,6 +7,7 @@
   "consumers": [],
   "checks": [
     "loom_package_test",
+    "loom_image_wait_test",
     "loom_runner_logits_test"
   ]
 }
