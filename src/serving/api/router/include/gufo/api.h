@@ -847,7 +847,8 @@ typedef struct GufoApiHost {
   void* context;
   /* What a lost device answers. */
   GufoHttpSliceView device_lost_message;
-  /* Answers a request that no Rust route takes, on a blocking thread. */
+  /* Answers a request that no Rust route takes, on a blocking thread. NULL
+     without such a handler: the request then gets a 404. */
   GufoHttpHandlerFn handle;
   /* Whether the device is lost; the first call that finds it so runs the
      shutdown hook. Called from the listener too, so it must not wait. */

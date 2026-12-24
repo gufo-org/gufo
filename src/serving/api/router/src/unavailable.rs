@@ -41,3 +41,8 @@ pub fn voice_page<'a>(_host: &'a Host, _call: &'a Call<'a>) -> Result<Answered<'
         ..Answer::ok(copy(gufo_audio::VOICE_PAGE)?)
     })
 }
+
+/// The answer for a path that no route takes.
+pub fn no_route<'a>(_host: &'a Host, _call: &'a Call<'a>) -> Result<Answered<'a>, Raised> {
+    Ok(Answer::error(404, b"no route for this path", "invalid_request_error", "not_found"))
+}

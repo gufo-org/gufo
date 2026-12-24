@@ -19,7 +19,7 @@ use gufo_embed::{Capability, GufoEmbedService, Prompts, Service};
 use gufo_embedding_request::GufoEmbeddingOptions;
 use gufo_ffi::testing::{OneRefusal, pause_refusal, refuse_nth};
 use gufo_http_server::{
-    GufoHttpBytesSink, GufoHttpRequestView, GufoHttpResponder, GufoHttpServer,
+    GufoHttpBytesSink, GufoHttpHandlerFn, GufoHttpRequestView, GufoHttpResponder, GufoHttpServer,
     GufoHttpServerConfig, GufoHttpSliceView, gufo_http_server_port, gufo_http_server_run,
     gufo_http_server_stop,
 };
@@ -269,8 +269,16 @@ impl Server {
     }
 
     fn with_body_limit(max_connections: usize, max_request_body_bytes: usize) -> Self {
+        Self::with_handler(Some(handle), max_connections, max_request_body_bytes)
+    }
+
+    fn with_handler(
+        handle: GufoHttpHandlerFn,
+        max_connections: usize,
+        max_request_body_bytes: usize,
+    ) -> Self {
         let gate = Arc::new(Gate::default());
-        let table = table(Arc::as_ptr(&gate).cast_mut().cast());
+        let table = GufoApiHost { handle, ..table(Arc::as_ptr(&gate).cast_mut().cast()) };
         let address = "127.0.0.1";
         let config = GufoHttpServerConfig {
             host: address.as_ptr(),
@@ -1067,4 +1075,20 @@ fn a_refused_allocation_raises_in_the_image_routes() {
         refusals += refuse_each(&host, path, &body, status);
     }
     assert!(refusals > 40, "{refusals}");
+}
+
+#[test]
+fn a_path_without_a_route_gets_404() {
+    let server = Server::with_handler(None, 4, 1024);
+    let missing = r#"{"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}"#;
+    for request in [
+        "GET /nowhere HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n",
+        "POST /nowhere HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}",
+        // A route of another method.
+        "DELETE /ready HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n",
+    ] {
+        let reply = read(server.send(request));
+        assert!(reply.starts_with("HTTP/1.1 404 "), "{reply}");
+        assert!(reply.ends_with(missing), "{reply}");
+    }
 }

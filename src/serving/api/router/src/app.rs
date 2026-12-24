@@ -553,25 +553,32 @@ fn no_exchange() -> Response {
 
 async fn fallback(State(host): State<Arc<Host>>, request: Request) -> Response {
     match take_exchange(request) {
-        (head, Some(exchange)) => handle_in_cpp(host, head, exchange).await.map(Body::new),
+        (head, Some(exchange)) if host.has_handler() => {
+            handle_in_cpp(host, head, exchange).await.map(Body::new)
+        }
+        (head, Some(exchange)) => run_route(host, head, exchange, unavailable::no_route).await,
         (_, None) => no_exchange(),
     }
 }
 
 /// A route, registered for every method: axum would answer HEAD with a GET
-/// route and other methods with 405. A method the route does not take goes to
-/// the C++ route table, which answers 404.
+/// route and other methods with 405. A method the route does not take gets
+/// the 404 of a path without a route.
 fn handler(methods: Methods, route: Route) -> MethodRouter<Arc<Host>> {
     any(move |State(host): State<Arc<Host>>, request: Request| async move {
         if !methods.take(request.method().as_str()) {
             return fallback(State(host), request).await;
         }
         let (head, Some(exchange)) = take_exchange(request) else { return no_exchange() };
-        exchange
-            .run(head, move |request, responder| answer(&host, request, responder, false, route))
-            .await
-            .map(Body::new)
+        run_route(host, head, exchange, route).await
     })
+}
+
+async fn run_route(host: Arc<Host>, head: Parts, exchange: Exchange, route: Route) -> Response {
+    exchange
+        .run(head, move |request, responder| answer(&host, request, responder, false, route))
+        .await
+        .map(Body::new)
 }
 
 pub struct Api {

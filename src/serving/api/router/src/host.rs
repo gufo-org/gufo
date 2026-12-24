@@ -134,7 +134,6 @@ impl Host {
     /// The callbacks and their context must stay valid for the host's
     /// lifetime, for concurrent calls from any thread.
     pub unsafe fn new(table: &GufoApiHost) -> Option<Self> {
-        table.handle?;
         table.device_lost?;
         table.jobs?;
         table.ready?;
@@ -159,6 +158,11 @@ impl Host {
 
     pub fn has_metrics(&self) -> bool {
         self.table.metrics.is_some()
+    }
+
+    /// Whether C++ answers the requests that no Rust route takes.
+    pub fn has_handler(&self) -> bool {
+        self.table.handle.is_some()
     }
 
     /// Answers a request in C++.

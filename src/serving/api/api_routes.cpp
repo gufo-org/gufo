@@ -412,7 +412,8 @@ GufoApiHost HttpServer::ApiHost(GufoHttpHandlerFn handle) const {
   GufoApiHost host{};
   host.context = const_cast<HttpServer*>(this);
   host.device_lost_message = Slice(kDeviceLostMessage);
-  host.handle = handle;
+  // Only tests add routes.
+  host.handle = routes_.empty() ? nullptr : handle;
   host.device_lost = [](void* context) noexcept -> int {
     try {
       return static_cast<HttpServer*>(context)->device_lost() ? 1 : 0;
