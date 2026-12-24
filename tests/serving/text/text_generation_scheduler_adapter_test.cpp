@@ -1,4 +1,4 @@
-#include "src/cli/text/text_model.hpp"
+#include "src/cli/text/measure_run.hpp"
 #include "tests/serving/text/text_generation_scheduler_test_support.hpp"
 #include "tests/support/doctest.hpp"
 

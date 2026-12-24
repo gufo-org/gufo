@@ -690,6 +690,7 @@ endif()
 add_subdirectory(src/tooling/logit_compare)
 
 add_library(gufo_llm_cli STATIC
+  src/cli/text/measure_run.cpp
   src/cli/text/text_engine.cpp
   src/cli/provider_options.cpp)
 # text_engine.cpp loads the server backend for `prompt`, `chat` and `bench`.

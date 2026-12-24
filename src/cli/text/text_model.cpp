@@ -5,10 +5,13 @@
 #include <filesystem>
 #include <optional>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "src/cli/cli_host.hpp"
+#include "src/cli/text/measure_run.hpp"
 #include "src/cli/text/text_engine.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/platform/os/mapped_file.hpp"
@@ -436,18 +439,6 @@ void NativeText(GufoCliBytes text, void* context, Result result) noexcept {
 }
 
 }  // namespace
-
-server::TextGenerationBackend::Result MeasureRun(
-    server::TextGenerationBackend& backend, std::string_view prompt,
-    std::size_t tokens, const sampling::SamplingConfig& sampling,
-    RunCache cache) {
-  return backend
-      .start_complete(prompt, tokens, sampling, {}, /*stream_output=*/false,
-                      /*ignore_eos=*/true, "bench", {}, false,
-                      /*cache_prompt=*/cache.reuse, /*cache_persist=*/false,
-                      /*cache_capture=*/cache.capture)
-      ->Wait();
-}
 
 // Exceptions the commands never caught escape as before: noexcept turns them
 // into std::terminate.

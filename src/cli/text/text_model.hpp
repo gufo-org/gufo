@@ -2,17 +2,14 @@
 #define GUFO_CLI_TEXT_TEXT_MODEL_HPP_
 
 #include <chrono>
-#include <cstddef>
 #include <memory>
 #include <string>
-#include <string_view>
 #include <variant>
 
 #include "gufo/cli.h"
 #include "gufo/ext/registry.hpp"
 #include "gufo/ext/text.hpp"
 #include "src/cli/provider_options.hpp"
-#include "src/runtime/sampling/sampling.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
 
 /// The model of one `gufo prompt`, `gufo chat` or `gufo bench`, which run in
@@ -37,20 +34,6 @@ namespace gufo::cli {
 
 /// `GufoCliHost::text`.
 extern const GufoCliTextHost kTextHost;
-
-/// What a benchmark run does with the prompt cache. Without `capture` it takes
-/// no checkpoint, which could split a prefill pass.
-struct RunCache {
-  bool reuse = false;
-  bool capture = false;
-};
-
-/// One run of `gufo bench` on a loaded backend: no answer text and no end of
-/// text.
-server::TextGenerationBackend::Result MeasureRun(
-    server::TextGenerationBackend& backend, std::string_view prompt,
-    std::size_t tokens, const sampling::SamplingConfig& sampling,
-    RunCache cache);
 
 }  // namespace gufo::cli
 
