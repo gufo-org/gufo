@@ -396,6 +396,7 @@ dependencies = [
  "gufo-api",
  "gufo-crypto",
  "gufo-decision",
+ "gufo-embed",
  "gufo-eval",
  "gufo-extension-manager",
  "gufo-ffi",

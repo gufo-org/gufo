@@ -1,8 +1,8 @@
-// Runs fixed scenarios through the decision service, its HTTP route and its
-// `gufo serve` launcher with an injected provider, and compares the
-// transcript with decision_scenarios.golden. The golden was first recorded from
-// the C++ service that the gufo-decision crate replaced. `--record` prints a
-// new one.
+// Runs fixed scenarios through the decision service and its HTTP route with an
+// injected provider, and compares the transcript with
+// decision_scenarios.golden. tests/cli/serve has the launches. The golden was
+// first recorded from the C++ service that the gufo-decision crate replaced.
+// `--record` prints a new one.
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -21,8 +21,6 @@
 
 #include "gufo/ext/registry.hpp"
 #include "src/platform/os/os_info.hpp"
-#include "src/serving/decision/cpp/decision_serve_launch.hpp"
-#include "src/serving/launch/serve_launch_context.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
 #include "tests/serving/api/route_answer.hpp"
 #include "tests/support/serve_scenario.hpp"
@@ -110,24 +108,46 @@ std::unique_ptr<gufo::ext::DecisionRunner> Create(
 }
 
 void Describe(const server::DecisionService& service) {
-  transcript << "  service: id='" << service.model_id()
-             << "' multimodal=" << service.multimodal() << " aliases=";
-  for (const auto& alias : service.model_aliases())
-    transcript << '[' << alias << ']';
+  GufoApiHost host{};
+  host.decisions = service.host();
+  server::HttpRequest request;
+  request.method = "GET";
+  request.path = "/v1/models";
+  const auto listed =
+      gufo::json::parse(gufo::test::RouteAnswer(host, request).body);
+  const auto& models = listed.find("data")->items();
+  transcript << "  service: id='" << models.at(0).find("id")->str()
+             << "' multimodal=" << service.host().multimodal << " aliases=";
+  for (std::size_t i = 1; i < models.size(); ++i)
+    transcript << '[' << models[i].find("id")->str() << ']';
   transcript << '\n';
 }
 
-/// Calls the service as `gufo decide` does.
+/// Calls the model as `gufo decide` does.
 void Call(const server::DecisionService& service, std::string_view body) {
+  const auto& host = service.host();
+  const auto add = [](void* out, const std::uint8_t* data,
+                      std::size_t size) noexcept {
+    static_cast<std::string*>(out)->append(reinterpret_cast<const char*>(data),
+                                           size);
+  };
+  GufoApiDecision* request = nullptr;
+  std::string text;
+  host.parse(server::Slice(body), &request, add, &text);
+  double milliseconds = -1.0;
+  const int outcome =
+      host.decide(host.context, request, {}, &milliseconds, add, add, &text);
+  host.free(request);
   transcript << "  decide " << body << ": ";
-  try {
-    transcript << service.decide(gufo::json::parse(std::string(body))).dump();
-  } catch (const std::invalid_argument& thrown) {
-    transcript << "refused '" << thrown.what() << '\'';
-  } catch (const std::exception& thrown) {
-    transcript << "failed '" << thrown.what() << '\'';
-  }
-  transcript << '\n';
+  if (outcome == GUFO_API_DECIDE_ANSWERED)
+    transcript << text;
+  else
+    transcript << (outcome == GUFO_API_DECIDE_INVALID_REQUEST ? "refused '"
+                                                              : "failed '")
+               << text << '\'';
+  transcript << (milliseconds < 0.0 && outcome == GUFO_API_DECIDE_ANSWERED
+                     ? " without a time\n"
+                     : "\n");
 }
 
 constexpr std::string_view kBodies[] = {
@@ -207,94 +227,6 @@ void Services() {
   Register(Create);
 }
 
-// ---- `gufo serve decision` ----
-
-void Launches(const fs::path& base) {
-  Section("decision launch");
-  const auto run =
-      [&](std::string_view name, server::DecisionServeConfig config,
-          server::ServeServerConfig shared = {}, bool check_only = false,
-          std::vector<std::string> tokens = {}) {
-        transcript << name << ":\n";
-        std::ostringstream captured;
-        auto* cerr = std::cerr.rdbuf(captured.rdbuf());
-        auto* clog = std::clog.rdbuf(captured.rdbuf());
-        std::string result;
-        std::ostringstream after;
-        {
-          gufo::ext::Registry registry;
-          registry.BeginExtension({.name = "fake-extension"});
-          registry.AddProvider({.id = "fake"});
-          server::ServeLaunchContext context(
-              registry, std::move(shared),
-              {.command = "serve decision", .tokens = std::move(tokens)},
-              check_only);
-          try {
-            const auto returned = server::LaunchDecisionServer(context, config);
-            result = returned
-                         ? "exit=" + std::to_string(returned->exit_code) +
-                               " usage=" + std::to_string(returned->print_usage)
-                         : "serves";
-          } catch (const std::exception& thrown) {
-            result = "threw " + std::string(thrown.what());
-          }
-          if (const auto& service = context.services().decisions) {
-            std::swap(transcript, after);
-            Describe(*service);
-            Call(*service, R"({"q":1})");
-            std::swap(transcript, after);
-          }
-        }
-        std::cerr.rdbuf(cerr);
-        std::clog.rdbuf(clog);
-        RecordLog(captured.str(), base);
-        transcript << "  " << result << '\n' << after.str();
-      };
-  server::DecisionServeConfig model;
-  model.model = base / "plain";
-  run("no model", {});
-  run("check without a model", {}, {}, true);
-  auto config = model;
-  config.context = 0;
-  run("no context", config);
-  run("check without a context", config, {}, true);
-  run("check", model, {}, true);
-  run("unknown provider option", model, {}, false, {"--nope"});
-  run("a provider option", model, {}, false, {"--provider", "fake"});
-  server::ServeServerConfig shared;
-  shared.log_level = server::LogLevel::kError;
-  run("quiet", model, shared);
-  shared.port = 70000;
-  run("a bad port", model, shared);
-  run("a bad port without a model", {}, shared);
-  run("plain", model);
-  config.context = 4096;
-  config.mmproj = "side.gguf";
-  config.served_model_names = {"first", "second", "third"};
-  provider.multimodal = true;
-  provider.id = "runner-name";
-  run("every option", config);
-  config.served_model_names = {"a-served-name-longer-than-an-inline-buffer",
-                               "an-alias-longer-than-an-inline-buffer"};
-  run("long names", config);
-  config.served_model_names = {"", "second"};
-  run("an empty served name", config);
-  run("runner's name", model);
-  provider = {};
-  provider.probe = false;
-  run("another model", model);
-  provider = {};
-  provider.resolve = "tokenizer.json is missing";
-  run("incomplete files", model);
-  provider = {};
-  provider.create = false;
-  run("a failed load", model);
-  provider = {};
-  provider.throws = 1;
-  run("a load that throws", model);
-  provider = {};
-}
-
 // ---- HTTP ----
 
 /// The status line and the body; headers carry the date and a request ID.
@@ -343,23 +275,18 @@ struct Running {
   std::thread worker;
 };
 
-std::shared_ptr<server::DecisionService> Launched() {
-  gufo::ext::Registry registry;
-  server::ServeServerConfig shared;
-  shared.log_level = server::LogLevel::kError;
-  server::ServeLaunchContext context(
-      registry, shared, {.command = "serve decision", .tokens = {}}, false);
-  server::DecisionServeConfig config;
-  config.model = "models/plain";
-  config.served_model_names = {"first", "second"};
-  (void)server::LaunchDecisionServer(context, config);
-  return context.services().decisions;
+std::shared_ptr<server::DecisionService> Served() {
+  std::string name;
+  auto runner = server::OpenDecisionRunner(
+      {.model_root = "models/plain", .maximum_context_tokens = 8192}, &name);
+  return std::make_shared<server::DecisionService>(
+      std::move(runner), name, "first", std::vector<std::string>{"second"});
 }
 
 void Routes() {
   Section("decision routes");
   provider.multimodal = true;
-  Running serving(Launched());
+  Running serving(Served());
   const int port = serving.http.port();
   const auto get = [&](const std::string& path) {
     transcript << path << ": "
@@ -390,10 +317,9 @@ void Routes() {
 /// What the log records of a request that nobody waits for.
 void Cancelled() {
   Section("a cancelled decision request");
-  const auto service = Launched();
+  const auto service = Served();
   GufoApiHost host{};
-  host.decisions = server::DecisionHost(service->runner());
-  host.decisions.service = service->service();
+  host.decisions = service->host();
   server::HttpRequest request;
   request.method = "POST";
   request.path = "/v1/systemone";
@@ -409,7 +335,7 @@ void Cancelled() {
 
 void ConcurrentRequests() {
   Section("decision requests at once");
-  Running serving(Launched());
+  Running serving(Served());
   const int port = serving.http.port();
   calls = most_running = 0;
   std::atomic<int> answered{0};
@@ -468,7 +394,7 @@ void ConcurrentRequests() {
 
 void Shutdown() {
   Section("decision shutdown");
-  Running serving(Launched());
+  Running serving(Served());
   calls = 0;
   std::vector<net::Socket> clients;
   for (const std::string body : {R"({"do":"wait"})", R"({"do":"nap"})"}) {
@@ -507,12 +433,8 @@ void Unconfigured() {
 }  // namespace
 
 int main(int argc, char** argv) {
-  const fs::path base =
-      fs::temp_directory_path() /
-      ("gufo-decision-scenario-" + std::to_string(gufo::platform::ProcessId()));
   Register(Create);
   Services();
-  Launches(base);
   Routes();
   Cancelled();
   ConcurrentRequests();

@@ -10,9 +10,7 @@
 #include <vector>
 
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/decision/cpp/decision_service.hpp"
-#include "src/serving/embed/cpp/embedding_service.hpp"
-#include "src/serving/embed/cpp/rerank_service.hpp"
+#include "src/serving/embed/cpp/embed_runner.hpp"
 
 /// The inputs of one request, and what the runner made of them.
 struct GufoApiInputs {
@@ -36,12 +34,11 @@ using ext::EmbeddingStatus;
 using ext::RerankInput;
 using ext::RerankStatus;
 
-static_assert(GUFO_API_MAX_INPUT_TOKENS == EmbeddingService::kMaxInputTokens);
-static_assert(GUFO_API_MAX_DOCUMENTS == RerankService::kMaxDocuments);
-static_assert(GUFO_EMBEDDING_MAX_IMAGES == EmbeddingService::kMaxImages);
-static_assert(GUFO_EMBEDDING_MAX_AUDIO == EmbeddingService::kMaxAudio);
-static_assert(GUFO_EMBEDDING_MAX_VIDEOS == EmbeddingService::kMaxVideos);
-static_assert(GUFO_EMBEDDING_MAX_IMAGE_SOFT_TOKENS == kMaxImageSoftTokens);
+static_assert(GUFO_API_MAX_INPUT_TOKENS == ext::kMaxInputTokens);
+static_assert(GUFO_EMBEDDING_MAX_IMAGES == ext::kMaxImages);
+static_assert(GUFO_EMBEDDING_MAX_AUDIO == ext::kMaxAudio);
+static_assert(GUFO_EMBEDDING_MAX_VIDEOS == ext::kMaxVideos);
+static_assert(GUFO_EMBEDDING_MAX_IMAGE_SOFT_TOKENS == ext::kMaxImageSoftTokens);
 static_assert(static_cast<unsigned>(EmbeddingPart::Type::kText) ==
               GUFO_API_PART_TEXT);
 static_assert(static_cast<unsigned>(EmbeddingPart::Type::kImage) ==
@@ -105,12 +102,10 @@ int Allocating(const F& call) noexcept {
 }
 
 /// The parts that both kinds of model share.
-template<class Service>
-GufoApiModelRunner CommonRunner(const Service& service) {
+GufoApiModelRunner CommonRunner(void* runner, std::string_view backend) {
   GufoApiModelRunner host{};
-  host.service = service.service();
-  host.context = service.runner();
-  host.backend = Slice(service.backend_name());
+  host.context = runner;
+  host.backend = Slice(backend);
   host.inputs_new = [](std::size_t expected) noexcept -> GufoApiInputs* {
     try {
       auto inputs = std::make_unique<GufoApiInputs>();
@@ -168,8 +163,9 @@ GufoEmbeddingOptions EmbeddingDefaults() {
   };
 }
 
-GufoApiModelRunner EmbeddingHost(const EmbeddingService& service) {
-  auto host = CommonRunner(service);
+GufoApiModelRunner EmbeddingHost(ext::EmbeddingRunner* runner,
+                                 std::string_view backend) {
+  auto host = CommonRunner(runner, backend);
   host.embed = [](void* context, GufoApiInputs* inputs,
                   const GufoEmbeddingOptions* decoded, GufoApiCancel cancel,
                   GufoApiReport* report, GufoHttpBytesSink error,
@@ -210,8 +206,9 @@ GufoApiModelRunner EmbeddingHost(const EmbeddingService& service) {
   return host;
 }
 
-GufoApiModelRunner RerankHost(const RerankService& service) {
-  auto host = CommonRunner(service);
+GufoApiModelRunner RerankHost(ext::RerankRunner* runner,
+                              std::string_view backend) {
+  auto host = CommonRunner(runner, backend);
   host.rerank = [](void* context, GufoApiInputs* inputs,
                    GufoHttpSliceView instruction, bool truncate,
                    GufoApiCancel cancel, GufoApiReport* report,

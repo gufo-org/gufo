@@ -8,6 +8,7 @@ mod decision;
 mod embedding;
 mod image;
 mod media;
+mod model;
 mod rerank;
 mod speech;
 mod text;
@@ -26,11 +27,9 @@ pub(crate) use crate::values::{
     GufoCliSigned, GufoCliString, GufoCliUnsigned, signed, string, texts, unsigned,
 };
 
-pub(crate) use decision::GufoCliServeDecision;
-pub(crate) use embedding::GufoCliServeEmbedding;
 pub(crate) use image::GufoCliServeImage;
 pub(crate) use media::GufoCliServeMedia;
-pub(crate) use rerank::GufoCliServeRerank;
+pub(crate) use model::GufoCliServeModel;
 pub(crate) use speech::GufoCliServeSpeech;
 pub(crate) use text::GufoCliServeLlm;
 pub(crate) use video::GufoCliServeVideo;
@@ -56,9 +55,8 @@ pub struct GufoCliServeRequest {
     pub video: *const GufoCliServeVideo,
     pub image: *const GufoCliServeImage,
     pub speech: *const GufoCliServeSpeech,
-    pub embedding: *const GufoCliServeEmbedding,
-    pub decision: *const GufoCliServeDecision,
-    pub rerank: *const GufoCliServeRerank,
+    /// An embedding, rerank or decision model.
+    pub model: *const GufoCliServeModel,
     pub media: *const GufoCliServeMedia,
     /// Only check the request, before its model is downloaded.
     pub check_only: bool,
@@ -89,9 +87,7 @@ impl Request {
             video: std::ptr::null(),
             image: std::ptr::null(),
             speech: std::ptr::null(),
-            embedding: std::ptr::null(),
-            decision: std::ptr::null(),
-            rerank: std::ptr::null(),
+            model: std::ptr::null(),
             media: std::ptr::null(),
             check_only: missing.is_some(),
             model_provider: missing.map_or(GufoCliBytes::EMPTY, |m| GufoCliBytes::new(&m.provider)),
@@ -119,21 +115,18 @@ impl Request {
                 request.speech = &config;
                 run(&request)
             }
-            Modality::Embedding(config) => {
-                let (config, _arrays) = config.ffi();
-                request.embedding = &config;
+            Modality::Embedding(config) => config.serve(|model| {
+                request.model = model;
                 run(&request)
-            }
-            Modality::Decision(config) => {
-                let (config, _arrays) = config.ffi();
-                request.decision = &config;
+            }),
+            Modality::Decision(config) => config.serve(|model| {
+                request.model = model;
                 run(&request)
-            }
-            Modality::Rerank(config) => {
-                let (config, _arrays) = config.ffi();
-                request.rerank = &config;
+            }),
+            Modality::Rerank(config) => config.serve(|model| {
+                request.model = model;
                 run(&request)
-            }
+            }),
             Modality::Media(config) => {
                 let (config, _arrays) = config.ffi();
                 request.media = &config;

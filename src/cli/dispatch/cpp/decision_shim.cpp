@@ -12,7 +12,7 @@
 #include "gufo/ext/options.hpp"
 #include "src/cli/cli_host.hpp"
 #include "src/serving/api/model_service_host.hpp"
-#include "src/serving/decision/cpp/decision_service.hpp"
+#include "src/serving/decision/cpp/decision_runner.hpp"
 
 void Decide(GufoCliRegistry* registry, const GufoCliDecideRequest* request,
             void* context, GufoCliDecisionRunFn run,

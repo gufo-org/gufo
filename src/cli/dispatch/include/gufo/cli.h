@@ -7,6 +7,7 @@
 
 #include "gufo/api.h"
 #include "gufo/extension_manager.h"
+#include "gufo/serve_host.h"
 #include "gufo/video_parameters.h"
 
 #ifdef __cplusplus
@@ -422,29 +423,25 @@ typedef struct GufoCliServeSpeech {
   size_t voice_language_count;
 } GufoCliServeSpeech;
 
-typedef struct GufoCliServeEmbedding {
-  GufoCliBytes model;
-  const GufoCliBytes* served_model_names;
-  size_t served_model_name_count;
-  GufoCliBytes default_prompt_name;
-} GufoCliServeEmbedding;
+typedef enum GufoCliModelKind {
+  GUFO_CLI_MODEL_EMBEDDING = 0,
+  GUFO_CLI_MODEL_RERANK = 1,
+  GUFO_CLI_MODEL_DECISION = 2,
+} GufoCliModelKind;
 
-typedef struct GufoCliServeDecision {
+/* An embedding, rerank or decision model. The command owns its service, a
+   GufoDecisionService or else a GufoEmbedService. */
+typedef struct GufoCliServeModel {
+  GufoCliModelKind kind;
+  GufoServeLaunch launch;
   GufoCliBytes model;
+  /* The first --served-model-name; empty without one. */
+  GufoCliBytes served_model_name;
+  /* Of a decision model. */
   GufoCliBytes mmproj;
-  const GufoCliBytes* served_model_names;
-  size_t served_model_name_count;
-  GufoCliUnsigned context;
-} GufoCliServeDecision;
+  size_t context;
+} GufoCliServeModel;
 
-typedef struct GufoCliServeRerank {
-  GufoCliBytes model;
-  const GufoCliBytes* served_model_names;
-  size_t served_model_name_count;
-} GufoCliServeRerank;
-
-/* An experimental media modality: `modality` is the subcommand,
-   "audio-generation", "frame-postprocess" or "object-generation". */
 typedef struct GufoCliServeMedia {
   GufoCliBytes modality;
   GufoCliBytes model;
@@ -466,9 +463,7 @@ typedef struct GufoCliServeRequest {
   const GufoCliServeVideo* video;
   const GufoCliServeImage* image;
   const GufoCliServeSpeech* speech;
-  const GufoCliServeEmbedding* embedding;
-  const GufoCliServeDecision* decision;
-  const GufoCliServeRerank* rerank;
+  const GufoCliServeModel* model;
   const GufoCliServeMedia* media;
   /* Only check the request, before its model is downloaded: every error that
      needs no model file, and whether `model_provider` (or, when that is

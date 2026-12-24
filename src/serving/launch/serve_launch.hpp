@@ -11,8 +11,7 @@
 
 #include "gufo/ext/registry.hpp"
 #include "src/serving/audio/cpp/speech_serve_launch.hpp"
-#include "src/serving/decision/cpp/decision_serve_launch.hpp"
-#include "src/serving/embed/cpp/embed_serve_launch.hpp"
+#include "src/serving/launch/model_serve_launch.hpp"
 #include "src/serving/launch/serve_config.hpp"
 #include "src/serving/media/media_service/cpp/media_serve_launch.hpp"
 #include "src/serving/text/launch/cpp/text_serve_launch.hpp"
@@ -23,8 +22,7 @@ namespace gufo::server {
 
 using ServeModalityConfig =
     std::variant<TextServeConfig, VideoServeConfig, ImageServeConfig,
-                 SpeechServeConfig, EmbeddingServeConfig, DecisionServeConfig,
-                 RerankServeConfig, MediaServeConfig>;
+                 SpeechServeConfig, ModelServeConfig, MediaServeConfig>;
 
 struct ServeConfig {
   ServeServerConfig server;

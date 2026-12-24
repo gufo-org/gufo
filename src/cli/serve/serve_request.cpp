@@ -153,31 +153,17 @@ server::SpeechServeConfig SpeechOf(const GufoCliServeSpeech& options) {
   return speech;
 }
 
-server::EmbeddingServeConfig EmbeddingOf(const GufoCliServeEmbedding& options) {
-  server::EmbeddingServeConfig embedding;
-  embedding.model = PathOf(options.model);
-  embedding.served_model_names =
-      Strings(options.served_model_names, options.served_model_name_count);
-  embedding.default_prompt_name = Native(options.default_prompt_name);
-  return embedding;
-}
-
-server::DecisionServeConfig DecisionOf(const GufoCliServeDecision& options) {
-  server::DecisionServeConfig decision;
-  decision.model = PathOf(options.model);
-  decision.mmproj = PathOf(options.mmproj);
-  decision.served_model_names =
-      Strings(options.served_model_names, options.served_model_name_count);
-  Set(options.context, &decision.context);
-  return decision;
-}
-
-server::RerankServeConfig RerankOf(const GufoCliServeRerank& options) {
-  server::RerankServeConfig rerank;
-  rerank.model = PathOf(options.model);
-  rerank.served_model_names =
-      Strings(options.served_model_names, options.served_model_name_count);
-  return rerank;
+server::ModelServeConfig ModelOf(const GufoCliServeModel& options) {
+  const auto capability =
+      options.kind == GUFO_CLI_MODEL_EMBEDDING ? ext::Capability::kEmbeddings
+      : options.kind == GUFO_CLI_MODEL_RERANK  ? ext::Capability::kRerank
+                                               : ext::Capability::kDecision;
+  return {.capability = capability,
+          .model = PathOf(options.model),
+          .launch = &options.launch,
+          .served_model_name = Native(options.served_model_name),
+          .projector = Native(options.mmproj),
+          .context = options.context};
 }
 
 server::MediaServeConfig MediaOf(const GufoCliServeMedia& options) {
@@ -203,12 +189,8 @@ server::ServeModalityConfig ModalityOf(const GufoCliServeRequest& request) {
     return ImageOf(*request.image);
   if (request.speech != nullptr)
     return SpeechOf(*request.speech);
-  if (request.embedding != nullptr)
-    return EmbeddingOf(*request.embedding);
-  if (request.decision != nullptr)
-    return DecisionOf(*request.decision);
-  if (request.rerank != nullptr)
-    return RerankOf(*request.rerank);
+  if (request.model != nullptr)
+    return ModelOf(*request.model);
   if (request.media != nullptr)
     return MediaOf(*request.media);
   return TextOf(*request.llm);

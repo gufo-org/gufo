@@ -18,9 +18,6 @@
 #include "src/serving/audio/cpp/speech_runner.hpp"
 #include "src/serving/audio/cpp/transcription_runner.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
-#include "src/serving/decision/cpp/decision_service.hpp"
-#include "src/serving/embed/cpp/embedding_service.hpp"
-#include "src/serving/embed/cpp/rerank_service.hpp"
 #include "src/serving/media/media_service/cpp/media_service.hpp"
 #include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
@@ -143,14 +140,9 @@ GufoApiHost ApiHost::Table() const {
     };
   }
   host.embedding_defaults = EmbeddingDefaults();
-  if (models_.embeddings != nullptr)
-    host.embeddings = EmbeddingHost(*models_.embeddings);
-  if (models_.rerank != nullptr)
-    host.rerank = RerankHost(*models_.rerank);
-  if (models_.decisions != nullptr) {
-    host.decisions = DecisionHost(models_.decisions->runner());
-    host.decisions.service = models_.decisions->service();
-  }
+  host.embeddings = models_.embeddings;
+  host.rerank = models_.rerank;
+  host.decisions = models_.decisions;
   if (text_host_)
     host.text = TextHost(*text_host_);
   if (models_.images)

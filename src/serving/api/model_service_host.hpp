@@ -15,12 +15,10 @@
 
 namespace gufo::server {
 
-class EmbeddingService;
 class ImageService;
 class AsrService;
 class MediaService;
 class VideoJobService;
-class RerankService;
 
 inline GufoHttpSliceView Slice(std::string_view text) {
   return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
@@ -56,12 +54,15 @@ int Ask(GufoHttpBytesSink error, void* out, const F& body) noexcept {
 /// The check a runner gets. A copy it keeps stays valid after the request.
 std::function<bool()> Cancellation(GufoApiCancel cancel);
 
-/// A model's Rust service and the calls of its runner, for the Rust routes.
-/// The service must outlive them.
-GufoApiModelRunner EmbeddingHost(const EmbeddingService& service);
-GufoApiModelRunner RerankHost(const RerankService& service);
-/// Without the Rust service, which the caller adds.
+/// The calls of a model for the Rust routes, without its Rust service, which
+/// the caller adds. The runner and `backend` must outlive them.
+GufoApiModelRunner EmbeddingHost(ext::EmbeddingRunner* runner,
+                                 std::string_view backend);
+GufoApiModelRunner RerankHost(ext::RerankRunner* runner,
+                              std::string_view backend);
 GufoApiDecisionRunner DecisionHost(ext::DecisionRunner* runner);
+/// The same for a model's C++ service and what it owns; the service must
+/// outlive them.
 GufoApiImageRunner ImageHost(const ImageService& service);
 GufoApiMediaRunner MediaHost(MediaService& service);
 GufoApiVideoRunner VideoHost(VideoJobService& service);

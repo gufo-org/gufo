@@ -1,9 +1,12 @@
 #ifndef GUFO_SERVING_LAUNCH_SERVE_LAUNCH_CONTEXT_HPP_
 #define GUFO_SERVING_LAUNCH_SERVE_LAUNCH_CONTEXT_HPP_
 
-// What a modality launcher (src/serving/<context>/*_serve_launch.cpp)
+// What a modality launcher (src/serving/**/*_serve_launch.cpp)
 // receives from `RunServer`: the registry, the shared server options, the
 // provider options from the command line and the services it loads.
+#include <gufo/api.h>
+#include <gufo/serve_host.h>
+
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -19,14 +22,28 @@
 namespace gufo::server {
 
 class AsrService;
-class DecisionService;
-class EmbeddingService;
 class ImageService;
 class InferenceBackend;
 class MediaService;
-class RerankService;
 class TtsService;
 class VideoJobService;
+
+/// A model whose Rust service belongs to the serve command. The table of its
+/// kind has a service.
+struct OwnedModel {
+  struct Release {
+    void operator()(const GufoServeLaunch* launch) const noexcept {
+      launch->release(launch->context);
+    }
+  };
+
+  std::shared_ptr<void> runner;
+  /// Drops the service, before `runner` goes.
+  std::unique_ptr<const GufoServeLaunch, Release> service;
+  GufoApiModelRunner embeddings{};
+  GufoApiModelRunner rerank{};
+  GufoApiDecisionRunner decisions{};
+};
 
 /// The services one modality loads; the server answers for whichever are set.
 struct ServeServices {
@@ -35,9 +52,7 @@ struct ServeServices {
   std::shared_ptr<TtsService> tts;
   std::shared_ptr<AsrService> asr;
   std::shared_ptr<ImageService> images;
-  std::shared_ptr<EmbeddingService> embeddings;
-  std::shared_ptr<DecisionService> decisions;
-  std::shared_ptr<RerankService> rerank;
+  OwnedModel model;
   std::shared_ptr<MediaService> media;
   /// TP=2 rank 0: the watch that exits once the pair broke. It holds the
   /// backend only while it checks it; Serve stops and joins it first.

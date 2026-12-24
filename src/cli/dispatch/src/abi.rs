@@ -1063,11 +1063,10 @@ mod tests {
     ) -> i32 {
         // SAFETY: run_command_line lends a valid request for the call.
         let request = unsafe { &*request };
-        assert!(request.llm.is_null() && !request.rerank.is_null());
+        assert!(request.llm.is_null() && !request.model.is_null());
         // SAFETY: as above.
-        let rerank = unsafe { &*request.rerank };
-        let names = i32::try_from(rerank.served_model_name_count).unwrap();
-        i32::try_from(request.server.port.value).unwrap() + names
+        let name = unsafe { (*request.model).served_model_name.get() }.unwrap();
+        i32::try_from(request.server.port.value).unwrap() + i32::try_from(name.len()).unwrap()
     }
 
     unsafe extern "C" fn exit_on_signal(_: bool) {}

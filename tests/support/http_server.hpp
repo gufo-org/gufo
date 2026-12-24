@@ -19,6 +19,7 @@
 #include "src/serving/api/api_host.hpp"
 #include "src/serving/api/api_server.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
+#include "tests/support/model_services.hpp"
 
 namespace gufo::server {
 
@@ -122,14 +123,17 @@ public:
              std::shared_ptr<DecisionService> decisions = nullptr,
              std::shared_ptr<RerankService> rerank = nullptr,
              std::shared_ptr<MediaService> media = nullptr)
-      : routes_({.backend = std::move(backend),
+      : embeddings_(std::move(embeddings)),
+        decisions_(std::move(decisions)),
+        rerank_(std::move(rerank)),
+        routes_({.backend = std::move(backend),
                  .video_jobs = std::move(video_jobs),
                  .tts = std::move(tts),
                  .asr = std::move(asr),
                  .images = std::move(images),
-                 .embeddings = std::move(embeddings),
-                 .decisions = std::move(decisions),
-                 .rerank = std::move(rerank),
+                 .embeddings = HostOf<GufoApiModelRunner>(embeddings_),
+                 .rerank = HostOf<GufoApiModelRunner>(rerank_),
+                 .decisions = HostOf<GufoApiDecisionRunner>(decisions_),
                  .media = std::move(media)},
                 {.max_request_body_bytes = options.max_request_body_bytes,
                  .max_connections = options.max_connections},
@@ -161,7 +165,15 @@ private:
     return config;
   }
 
+  template<class Host, class Service>
+  static Host HostOf(const std::shared_ptr<Service>& service) {
+    return service ? service->host() : Host{};
+  }
+
   // The server stops before what its routes use goes.
+  std::shared_ptr<EmbeddingService> embeddings_;
+  std::shared_ptr<DecisionService> decisions_;
+  std::shared_ptr<RerankService> rerank_;
   ApiHost routes_;
   ApiServer server_;
 };

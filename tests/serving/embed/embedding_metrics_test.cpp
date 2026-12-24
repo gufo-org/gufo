@@ -11,10 +11,10 @@
 #include <vector>
 
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/embed/cpp/embedding_service.hpp"
 #include "tests/serving/api/http_server_test_support.hpp"
 #include "tests/serving/api/route_answer.hpp"
 #include "tests/serving/metrics/metrics_scrape.hpp"
+#include "tests/support/model_services.hpp"
 
 namespace {
 
