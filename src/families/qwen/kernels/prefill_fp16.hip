@@ -15,7 +15,31 @@ RoundActivation(float value) {  // Keep the FP32 rounding boundary before the
   return __float2half_rn(value);
 }
 using v16bf = __attribute__((__vector_size__(16 * sizeof(_Float16)))) _Float16;
+using v8bf = __attribute__((__vector_size__(8 * sizeof(_Float16)))) _Float16;
 using v8f = __attribute__((__vector_size__(8 * sizeof(float)))) float;
+
+#if defined(__GFX12__)
+using WmmaHalfFrag = v8bf;
+
+__device__ __forceinline__ v8f WmmaHalf(v8bf a, v8bf b, v8f c) {
+  return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(a, b, c);
+}
+
+// Permute 16-byte halves and the LDS row to avoid repeated bank conflicts.
+__device__ __forceinline__ v8bf LoadSwizzled(const short* p) {
+  union {
+    v8bf f;
+    uint4 q;
+  } bits;
+  const unsigned lane = threadIdx.x & 31;
+  const unsigned row = lane & 15;
+  const unsigned half_id = lane >> 4;
+  const unsigned shift = (row ^ (row >> 2)) & 1;
+  bits.q = reinterpret_cast<const uint4*>(p)[shift ^ half_id];
+  return bits.f;
+}
+#else
+using WmmaHalfFrag = v16bf;
 
 __device__ __forceinline__ v8f WmmaHalf(v16bf a, v16bf b, v8f c) {
   return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, c);
@@ -32,6 +56,7 @@ __device__ __forceinline__ v16bf LoadSwizzled(const short* p) {
   bits.q[1] = reinterpret_cast<const uint4*>(p)[shift ^ 1];
   return bits.f;
 }
+#endif
 __device__ __forceinline__ void StoreSwizzled(short* p, uint4 lo, uint4 hi,
                                               unsigned row) {
   const unsigned shift = (row ^ (row >> 2)) & 1;
@@ -513,7 +538,7 @@ __launch_bounds__(WM * WN * 32) __global__
       // array to one <32 x half> vector and extracts each fragment through
       // i256, which costs 16 extra VALU instructions per fragment load.
       struct Fragment {
-        v16bf v;
+        WmmaHalfFrag v;
       } a[WRS];
 #pragma unroll
       for (int i = 0; i < WRS; ++i) {
@@ -521,7 +546,7 @@ __launch_bounds__(WM * WN * 32) __global__
       }
 #pragma unroll
       for (int j = 0; j < WTS; ++j) {
-        const v16bf b =
+        const WmmaHalfFrag b =
             LoadSwizzled(&s_b[ks][(wt * WTS) + j][sl ^ (ks & 3)][0]);
 #pragma unroll
         for (int i = 0; i < WRS; ++i) {
@@ -573,7 +598,11 @@ __launch_bounds__(WM * WN * 32) __global__
         const int t0 = t_block + (wt * WTS + j) * 16;
 #pragma unroll
         for (int l = 0; l < 8; ++l) {
+#if defined(__GFX12__)
+          const int token = t0 + hi * 8 + l;
+#else
           const int token = t0 + 2 * l + hi;
+#endif
           if (Complete || (row < m && token < batch)) {
             const float g = acc[i][j][l], u = acc[i + 1][j][l];
             const float sig = 1.0F / (1.0F + expf(-g));
@@ -592,7 +621,11 @@ __launch_bounds__(WM * WN * 32) __global__
         const int t0 = t_block + ((wt * WTS + j) * 16);
 #pragma unroll
         for (int l = 0; l < 8; ++l) {
+#if defined(__GFX12__)
+          const int token = t0 + hi * 8 + l;
+#else
           const int token = t0 + 2 * l + hi;
+#endif
           if (Complete || (row < m && token < batch))
             store(std::size_t(token) * m + row, acc[i][j][l]);
         }
@@ -614,7 +647,11 @@ __launch_bounds__(WM * WN * 32) __global__
       for (int j = 0; j < WTS; ++j) {
 #pragma unroll
         for (int l = 0; l < 256 / WaveSize; ++l) {
+#if defined(__GFX12__)
+          scratch[(sl * 16) + (hi * 8) + l] = acc[i][j][l];
+#else
           scratch[(sl * 16) + ((WaveSize / 16) * l) + hi] = acc[i][j][l];
+#endif
         }
         __builtin_amdgcn_wave_barrier();
         const int r0 = r_block + (((wr * WRS) + i) * 16);

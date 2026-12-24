@@ -22,6 +22,12 @@ void mul_mat_vec_q8_dispatch(const void* weights, const void* gate,
                             const block_q8_1* input, float* output,
                             int k, int rows, int tokens, int input_stride,
                             hipStream_t stream);
+size_t mul_mat_vec_q8_shexp_fused_state_bytes();
+bool mul_mat_vec_q8_shexp_fused_dispatch(const void* gate, const void* up,
+                                         const void* down,
+                                         const block_q8_1* input, float* output,
+                                         void* state, int hidden, int inter,
+                                         hipStream_t stream);
 // mul_mat_vec_q8_dispatch's ungated matrix-shape routes over a planar Q8_0
 // head (q8_planar.hpp): the same logits bit for bit.
 void mul_mat_vec_q8p_dispatch(const void* weights, const block_q8_1* input,

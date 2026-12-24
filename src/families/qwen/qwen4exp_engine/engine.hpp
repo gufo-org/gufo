@@ -235,6 +235,9 @@ public:
   /// and calls `yield` between them, where other sessions may decode. One
   /// group, or an empty `yield`, restores unsplit passes.
   void SetPrefillYield(std::size_t groups, std::function<void()> yield) const;
+  [[nodiscard]] const Dflash2PolicyTable& D2Policy() const noexcept {
+    return d2_policy_;
+  }
   [[nodiscard]] const std::shared_ptr<qwen::vision::Encoder>& VisionEncoder()
       const noexcept {
     return vision_;
@@ -258,6 +261,8 @@ private:
   /// `planar_head`: output() becomes planar (MakeHeadPlanar) after it.
   [[nodiscard]] bool OpenDflash2(const std::string& path, bool planar_head,
                                  std::string* error_msg);
+  /// Calibrates `d2_policy_` for discrete RDNA 4 GPUs (engine_plan.cpp).
+  void CalibrateDflash2Policy();
   std::unique_ptr<tokenization::QwenTokenizer> tokenizer_;
   std::int32_t think_end_token_{-1};
   // Per token: bit 0 line break, bit 1 blank (filled on first use).
@@ -273,6 +278,7 @@ private:
   MtpBatchController mixed_policy_;
   /// Set by the first mixed pass; a restored chain can then be a mixed one.
   bool mixed_decoded_{false};
+  Dflash2PolicyTable d2_policy_;
   MaskBuilder mask_builder_;
   /// MTP drafts may use the small head (draft_vocab.hpp).
   bool draft_subset_{false};
@@ -748,9 +754,9 @@ private:
   /// requests; sampled per request, so a seeded request replays the same
   /// widths).
   Dflash2::State d2_{};
-  Dflash2Costs d2_costs_{model_->traits().dflash2_policy()};
-  Dflash2Calibration d2_cal_{model_->traits().dflash2_policy(), false};
-  Dflash2Calibration d2_cal_sampled_{model_->traits().dflash2_policy(), true};
+  Dflash2Costs d2_costs_{model_->D2Policy()};
+  Dflash2Calibration d2_cal_{model_->D2Policy(), false};
+  Dflash2Calibration d2_cal_sampled_{model_->D2Policy(), true};
   Dflash2Rate d2_rate_{d2_costs_};
   Dflash2Rate d2_rate_sampled_{d2_costs_};
   /// P(every DFlash2 draft survives | its calibrated estimate), observed on
@@ -772,8 +778,7 @@ private:
   std::unique_ptr<hip::SelectionFeedback<D2Estimates>> d2_adapted_;
   /// Sampled widths learn within the request only.
   void ResetSampledDraftPolicy() {
-    d2_cal_sampled_ =
-        Dflash2Calibration{model_->traits().dflash2_policy(), true};
+    d2_cal_sampled_ = Dflash2Calibration{model_->D2Policy(), true};
     d2_rate_sampled_ = Dflash2Rate{d2_costs_};
     d2_chain_cal_sampled_ = Dflash2Calibration{Dflash2ChainPrior()};
     d2_free_sampled_ = Dflash2ChainRatio{};

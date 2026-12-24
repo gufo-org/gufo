@@ -352,7 +352,8 @@ std::optional<cache::CostEstimate> ContinuationAdapter::Cost() const {
 cache::Capabilities ContinuationAdapter::GetCapabilities() const {
   return {.continuation = true,
           .persistent_encoding = true,
-          .shared_restore = park_ != nullptr};
+          .shared_restore = park_ != nullptr,
+          .grid_on_pass_ends = model_->TpCommunicator() != nullptr};
 }
 std::span<const cache::ComponentDescriptor> ContinuationAdapter::Components()
     const {
@@ -384,11 +385,16 @@ std::vector<Rows> ContinuationAdapter::PlanPrefill(const cache::Slot& slot,
   if (!state.IsValid() || first > end || end > context_)
     throw std::invalid_argument("invalid qwen4exp prefill plan");
   std::vector<Rows> result;
+  const bool tp = model_->TpCommunicator() != nullptr;
+  const std::size_t through =
+      tp ? std::min<std::size_t>(model_->PlannedThrough(), 8064)
+         : model_->PlannedThrough();
+  const std::size_t chunk =
+      tp ? std::min<std::size_t>(model_->PlannedChunk(), 8064)
+         : model_->PlannedChunk();
   while (first < end) {
     const auto remaining = end - first;
-    const auto capacity = remaining <= model_->PlannedThrough()
-                              ? model_->PlannedThrough()
-                              : model_->PlannedChunk();
+    const auto capacity = remaining <= through ? through : chunk;
     first += std::min<Rows>(remaining, capacity);
     result.push_back(first);
   }

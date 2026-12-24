@@ -457,9 +457,11 @@ static int moe_vector_projection(int weight_type, const void* W,
   // Leave caller-provided routes and forced benchmark paths untouched.
   const bool fuse_runs =
       by_expert && !routes &&
-      (type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K) && K == 512 &&
+      (((type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K) && K == 512) ||
+       (type == GGML_TYPE_Q6_K && K == 256)) &&
       M == 2048 && n_tokens >= 16 && n_tokens <= 64 && g_moe_down_route == -1 &&
-      ggml_hip_info().devices[dev].cc == GGML_HIP_CC_OFFSET_AMD + 0x1151 &&
+      (ggml_hip_info().devices[dev].cc == GGML_HIP_CC_OFFSET_AMD + 0x1151 ||
+       GGML_HIP_CC_IS_RDNA4(ggml_hip_info().devices[dev].cc)) &&
       ggml_hip_info().devices[dev].warp_size == 32;
   if (by_expert) {
     quantize_row_q8_1_by_expert_hip(X_f32, ids, (void*)src1_q8_1_ptr,
@@ -679,12 +681,15 @@ extern "C" int qwen4exp_mmq_moe_gated_vec_routed(
     const void* x_q8, const int32_t* ids, int32_t* groups, float* out, int m,
     int k, int tokens, int experts, int experts_used, hipStream_t stream) {
   const bool narrow = tokens >= 4 && tokens <= MMVQ_MAX_BATCH_SIZE &&
-                      m == 512 && k == 2048 && experts_used == 8 &&
+                      (m == 512 || m == 256) && k == 2048 &&
+                      experts_used == 8 &&
                       (weight_type == GGML_TYPE_Q4_K ||
                        weight_type == GGML_TYPE_Q5_K);
   if (narrow) {
     const auto& device = ggml_hip_info().devices[ggml_hip_get_device()];
-    if (device.cc != GGML_HIP_CC_OFFSET_AMD + 0x1151 || device.warp_size != 32)
+    if ((device.cc != GGML_HIP_CC_OFFSET_AMD + 0x1151 &&
+         !GGML_HIP_CC_IS_RDNA4(device.cc)) ||
+        device.warp_size != 32)
       return -1;
   }
   if (!groups || (tokens <= MMVQ_MAX_BATCH_SIZE && !narrow)) {
@@ -997,6 +1002,22 @@ extern "C" int qwen4exp_mmq_q8_0_dense_vec_preq(const void* W, const void* W_gat
   const int input_stride = GGML_PAD(K, MATRIX_ROW_PADDING) / QK8_1;
   mul_mat_vec_q8_dispatch(W, W_gate, static_cast<const block_q8_1*>(X_q8),
                           out_f32, K, M, N, input_stride, stream);
+  return hipGetLastError() == hipSuccess ? 0 : -3;
+}
+
+extern "C" size_t qwen4exp_mmq_shexp_fused_state_bytes(void) {
+  return mul_mat_vec_q8_shexp_fused_state_bytes();
+}
+
+extern "C" int qwen4exp_mmq_q8_0_shexp_fused_preq(
+    const void* W_gate, const void* W_up, const void* W_down, const void* X_q8,
+    float* out_f32, void* state, int hidden, int inter, hipStream_t stream) {
+  if (!W_gate || !W_up || !W_down || !X_q8 || !out_f32 || !state)
+    return -1;
+  if (!mul_mat_vec_q8_shexp_fused_dispatch(
+          W_gate, W_up, W_down, static_cast<const block_q8_1*>(X_q8), out_f32,
+          state, hidden, inter, stream))
+    return -2;
   return hipGetLastError() == hipSuccess ? 0 : -3;
 }
 template void mul_mat_q_case<GGML_TYPE_Q8_0>(

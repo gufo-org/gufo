@@ -68,13 +68,33 @@ template<std::uint32_t kGroup, std::uint32_t kRows>
 constexpr std::uint32_t kPositions = kRows / kGroup;
 
 using v16h = __attribute__((__vector_size__(16 * sizeof(_Float16)))) _Float16;
+using v8h = __attribute__((__vector_size__(8 * sizeof(_Float16)))) _Float16;
 using v8f = __attribute__((__vector_size__(8 * sizeof(float)))) float;
+
+#if defined(__GFX12__)
+using WmmaFrag = v8h;
+
+__device__ __forceinline__ v8f Wmma(v8h a, v8h b, v8f c) {
+  return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(a, b, c);
+}
+
+__device__ __forceinline__ v8h LoadFrag(const __half* p,
+                                        std::uint32_t half_id) {
+  union {
+    v8h f;
+    uint4 u;
+  } cvt;
+  cvt.u = *reinterpret_cast<const uint4*>(p + half_id * 8);
+  return cvt.f;
+}
+#else
+using WmmaFrag = v16h;
 
 __device__ __forceinline__ v8f Wmma(v16h a, v16h b, v8f c) {
   return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, c);
 }
 
-__device__ __forceinline__ v16h LoadFrag(const __half* p) {
+__device__ __forceinline__ v16h LoadFrag(const __half* p, std::uint32_t) {
   union {
     v16h f;
     uint4 u[2];
@@ -83,6 +103,7 @@ __device__ __forceinline__ v16h LoadFrag(const __half* p) {
   cvt.u[1] = *reinterpret_cast<const uint4*>(p + 8);
   return cvt.f;
 }
+#endif
 
 // Keys per partition for a context of `length` positions: at least 256 and a
 // power of two times 256, with at most kMaxBlocks blocks over the KV heads (32
@@ -153,7 +174,7 @@ __launch_bounds__(kThreads, 2) __global__ void WmmaDecodeAttentionPartials(
 
   // Score tile t = wave + kWaves * i is row block t % kRowBlocks over
   // head-dimension quarter t / kRowBlocks.
-  v16h q_frag[kTilesPerWave][kKStepsPerSplit];
+  WmmaFrag q_frag[kTilesPerWave][kKStepsPerSplit];
 #pragma unroll
   for (std::uint32_t i = 0; i < kTilesPerWave; ++i) {
     const std::uint32_t tile = wave + kWaves * i;
@@ -166,10 +187,18 @@ __launch_bounds__(kThreads, 2) __global__ void WmmaDecodeAttentionPartials(
         static_cast<std::size_t>(live ? row_head(row) : 0) * kHeadDim;
 #pragma unroll
     for (std::uint32_t ks = 0; ks < kKStepsPerSplit; ++ks) {
+#if defined(__GFX12__)
+      const std::uint32_t d0 =
+          (quarter * kKStepsPerSplit + ks) * 16 + half_id * 8;
+      const auto* qp = reinterpret_cast<const float4*>(q_row + d0);
+#pragma unroll
+      for (std::uint32_t v = 0; v < 2; ++v) {
+#else
       const std::uint32_t d0 = (quarter * kKStepsPerSplit + ks) * 16;
       const auto* qp = reinterpret_cast<const float4*>(q_row + d0);
 #pragma unroll
       for (std::uint32_t v = 0; v < 4; ++v) {
+#endif
         const float4 f = live ? qp[v] : make_float4(0.0F, 0.0F, 0.0F, 0.0F);
         q_frag[i][ks][(v * 4) + 0] =
             static_cast<_Float16>(f.x * attention_scale);
@@ -259,12 +288,17 @@ __launch_bounds__(kThreads, 2) __global__ void WmmaDecodeAttentionPartials(
 #pragma unroll
         for (std::uint32_t ks = 0; ks < kKStepsPerSplit; ++ks) {
           const std::uint32_t d0 = (quarter * kKStepsPerSplit + ks) * 16;
-          s_acc = Wmma(q_frag[i][ks], LoadFrag(&kv_lds[sub * kKStride + d0]),
-                       s_acc);
+          s_acc = Wmma(q_frag[i][ks],
+                       LoadFrag(&kv_lds[sub * kKStride + d0], half_id), s_acc);
         }
 #pragma unroll
-        for (std::uint32_t r = 0; r < 8; ++r)
+        for (std::uint32_t r = 0; r < 8; ++r) {
+#if defined(__GFX12__)
+          s_lds[quarter][tile % kRowBlocks][(half_id * 8) + r][sub] = s_acc[r];
+#else
           s_lds[quarter][tile % kRowBlocks][(2 * r) + half_id][sub] = s_acc[r];
+#endif
+        }
       }
     }
     __syncthreads();
@@ -325,7 +359,11 @@ __launch_bounds__(kThreads, 2) __global__ void WmmaDecodeAttentionPartials(
     for (std::uint32_t rb = 0; rb < kRowBlocks; ++rb) {
 #pragma unroll
       for (std::uint32_t i = 0; i < 8; ++i) {
+#if defined(__GFX12__)
+        const float scale = row_scale[(rb * 16) + (half_id * 8) + i];
+#else
         const float scale = row_scale[(rb * 16) + (2 * i) + half_id];
+#endif
         o_acc[rb][0][i] *= scale;
         o_acc[rb][1][i] *= scale;
       }
@@ -347,10 +385,11 @@ __launch_bounds__(kThreads, 2) __global__ void WmmaDecodeAttentionPartials(
 #pragma unroll
     for (std::uint32_t t = 0; t < 2; ++t) {
       const std::uint32_t dim_tile = wave + t * 8;
-      const v16h v_frag = LoadFrag(&kv_lds[(dim_tile * 16 + sub) * kVtStride]);
+      const WmmaFrag v_frag =
+          LoadFrag(&kv_lds[(dim_tile * 16 + sub) * kVtStride], half_id);
 #pragma unroll
       for (std::uint32_t rb = 0; rb < kRowBlocks; ++rb) {
-        const v16h p_frag = LoadFrag(&p_lds[(rb * 16) + sub][0]);
+        const WmmaFrag p_frag = LoadFrag(&p_lds[(rb * 16) + sub][0], half_id);
         v8f next = Wmma(p_frag, v_frag, o_acc[rb][t]);
         // Row block rb starts at position 16 rb / kGroup. A row whose own
         // position falls inside this tile sums only its visible keys, in
@@ -362,18 +401,32 @@ __launch_bounds__(kThreads, 2) __global__ void WmmaDecodeAttentionPartials(
           v8f tail = o_acc[rb][t];
 #pragma unroll
           for (std::uint32_t key = 0; key < kKeys; ++key) {
+#if defined(__GFX12__)
+            const float value =
+                __half2float(kv_lds[(dim_tile * 16 + sub) * kVtStride + key]);
+#else
             const float value = static_cast<float>(v_frag[key]);
+#endif
 #pragma unroll
             for (std::uint32_t i = 0; i < 8; ++i) {
+#if defined(__GFX12__)
+              const std::uint32_t row = rb * 16 + (half_id * 8) + i;
+#else
               const std::uint32_t row = rb * 16 + 2 * i + half_id;
+#endif
               if (key_start + key <= start_pos + row_position(row))
                 tail[i] = fmaf(__half2float(p_lds[row][key]), value, tail[i]);
             }
           }
 #pragma unroll
           for (std::uint32_t i = 0; i < 8; ++i) {
+#if defined(__GFX12__)
+            const std::uint32_t limit =
+                start_pos + row_position(rb * 16 + (half_id * 8) + i);
+#else
             const std::uint32_t limit =
                 start_pos + row_position(rb * 16 + 2 * i + half_id);
+#endif
             if (key_start > limit)
               next[i] = o_acc[rb][t][i];
             else if (key_start + kKeys - 1 > limit)
@@ -414,7 +467,11 @@ __launch_bounds__(kThreads, 2) __global__ void WmmaDecodeAttentionPartials(
       const std::uint32_t dim = (wave + t * 8) * 16 + sub;
 #pragma unroll
       for (std::uint32_t i = 0; i < 8; ++i) {
+#if defined(__GFX12__)
+        const std::uint32_t row = rb * 16 + (half_id * 8) + i;
+#else
         const std::uint32_t row = rb * 16 + 2 * i + half_id;
+#endif
         if (row_position(row) >= positions)
           continue;
         float* base = scratch + row_position(row) * row_scratch;

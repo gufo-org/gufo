@@ -116,5 +116,20 @@ int main() {
          "generic gfx1150 name");
   Expect(Rdna35MarketingName("gfx1030") == "unsupported AMD GPU",
          "unsupported name");
+
+  // RDNA 4 discrete GPUs (gfx1201 / gfx1200).
+  Expect(gufo::hip::IsRdna4("gfx1201:sramecc-:xnack-"), "gfx1201 is RDNA 4");
+  Expect(gufo::hip::IsRdna4("gfx1200"), "gfx1200 is RDNA 4");
+  Expect(!gufo::hip::IsRdna4("gfx1151"), "gfx1151 is not RDNA 4");
+  Expect(gufo::hip::IsSupportedGpu("gfx1201"), "gfx1201 is supported");
+  Expect(gufo::hip::SupportedGpuPciArch("1002:7551") == "gfx1201",
+         "R9700 PCI id maps to gfx1201");
+  Expect(gufo::hip::SupportedGpuPciArch("1002:7590") == "gfx1200",
+         "Navi 44 PCI id maps to gfx1200");
+  Expect(gufo::hip::GpuMarketingName("gfx1201", "AMD Radeon AI PRO R9700") ==
+             "AMD Radeon AI PRO R9700 (gfx1201)",
+         "R9700 marketing name");
+  Expect(gufo::hip::GpuMemoryType("gfx1201") == "GDDR6 (Discrete)",
+         "RDNA 4 reports discrete GDDR6 memory");
   return 0;
 }

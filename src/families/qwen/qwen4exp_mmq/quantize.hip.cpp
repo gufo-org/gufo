@@ -289,9 +289,9 @@ void quantize_row_q8_1_by_expert_hip(
         const int64_t ne0, const int slots, hipStream_t stream, int32_t * runs) {
     GGML_ASSERT(ne0 % QK8_1 == 0 && slots > 0);
     if (runs) {
-        GGML_ASSERT(ne00 == 512 && s01 == 512 && ne0 == 512 && slots >= 16 && slots <= 64);
+        GGML_ASSERT((ne00 == 512 || ne00 == 256) && s01 == ne00 && ne0 == 512 && slots >= 16 && slots <= 64);
         quantize_q8_1_by_expert<true><<<dim3(1, slots + 1), HIP_QUANTIZE_BLOCK_SIZE, 0, stream>>>(
-            x, ids, vy, sorted_ids, slot_of_rank, 512, 512, 512, slots, runs);
+            x, ids, vy, sorted_ids, slot_of_rank, ne00, s01, ne0, slots, runs);
         return;
     }
     const int64_t block_num_x = ne0 <= 1024 ? 1 : (ne0 + HIP_QUANTIZE_BLOCK_SIZE - 1) / HIP_QUANTIZE_BLOCK_SIZE;

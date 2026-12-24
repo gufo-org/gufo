@@ -34,11 +34,21 @@ namespace gufo::hip {
 // prevent.
 inline constexpr std::string_view kGfx1150 = "gfx1150";
 inline constexpr std::string_view kGfx1151 = "gfx1151";
+inline constexpr std::string_view kGfx1200 = "gfx1200";
+inline constexpr std::string_view kGfx1201 = "gfx1201";
 
 // gcnArchName carries feature suffixes ("gfx1150:sramecc+:xnack-"), so match
 // on the prefix rather than the whole string.
 [[nodiscard]] constexpr bool IsRdna35(std::string_view arch) noexcept {
   return arch.starts_with(kGfx1150) || arch.starts_with(kGfx1151);
+}
+
+[[nodiscard]] constexpr bool IsRdna4(std::string_view arch) noexcept {
+  return arch.starts_with(kGfx1200) || arch.starts_with(kGfx1201);
+}
+
+[[nodiscard]] constexpr bool IsSupportedGpu(std::string_view arch) noexcept {
+  return IsRdna35(arch) || IsRdna4(arch);
 }
 
 // The GPU target alone: true for the refresh too (Gorgon Point, Gorgon Halo).
@@ -251,6 +261,60 @@ enum class Rdna35Product {
     return kGfx1151;
   }
   return {};
+}
+
+// Discrete RDNA 4 PCI IDs (Navi 48: Radeon AI PRO R9700 / RX 9070 series;
+// Navi 44: gfx1200).
+[[nodiscard]] constexpr bool IsRdna4PciId(std::string_view pci_id) noexcept {
+  return pci_id.find("1002:7550") != std::string_view::npos ||
+         pci_id.find("1002:7551") != std::string_view::npos ||
+         pci_id.find("1002:7552") != std::string_view::npos ||
+         pci_id.find("1002:7590") != std::string_view::npos;
+}
+
+[[nodiscard]] constexpr std::string_view Rdna4PciArch(
+    std::string_view pci_id) noexcept {
+  if (pci_id.find("1002:7590") != std::string_view::npos) {
+    return kGfx1200;
+  }
+  if (IsRdna4PciId(pci_id)) {
+    return kGfx1201;
+  }
+  return {};
+}
+
+[[nodiscard]] constexpr std::string_view SupportedGpuPciArch(
+    std::string_view pci_id) noexcept {
+  if (const auto arch = Rdna35PciArch(pci_id); !arch.empty()) {
+    return arch;
+  }
+  return Rdna4PciArch(pci_id);
+}
+
+[[nodiscard]] constexpr std::string_view GpuMarketingName(
+    std::string_view arch, std::string_view gpu_name = {},
+    std::string_view cpu_model = {}) noexcept {
+  if (IsRdna35(arch)) {
+    return Rdna35MarketingName(arch, gpu_name, cpu_model);
+  }
+  if (arch.starts_with(kGfx1201)) {
+    if (detail::ContainsWord(gpu_name, "R9700")) {
+      return "AMD Radeon AI PRO R9700 (gfx1201)";
+    }
+    return "AMD RDNA 4 GPU (gfx1201)";
+  }
+  if (arch.starts_with(kGfx1200)) {
+    return "AMD RDNA 4 GPU (gfx1200)";
+  }
+  return "unsupported AMD GPU";
+}
+
+[[nodiscard]] constexpr std::string_view GpuMemoryType(
+    std::string_view arch) noexcept {
+  if (IsRdna4(arch)) {
+    return "GDDR6 (Discrete)";
+  }
+  return Rdna35MemoryType(arch);
 }
 
 }  // namespace gufo::hip

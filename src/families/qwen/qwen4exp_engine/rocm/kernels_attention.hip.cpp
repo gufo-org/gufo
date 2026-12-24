@@ -978,7 +978,7 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
   const std::uint32_t s_rb = s_tile % kRowBlocks;
   const std::uint32_t s_kb = s_tile / kRowBlocks;
 
-  v16h q_frag[kKStepsPerWave];
+  WmmaHalfFrag q_frag[kKStepsPerWave];
   if (wave < 2 * kSTiles) {
     const std::uint32_t local_query = row_query(s_rb, sub);
     const bool live = row_live(s_rb, sub);
@@ -987,10 +987,18 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
         (static_cast<std::size_t>(live ? row_head(s_rb, sub) : 0) * kHeadDim);
 #pragma unroll
     for (std::uint32_t ks = 0; ks < kKStepsPerWave; ++ks) {
+#if defined(__GFX12__)
+      const std::uint32_t d0 =
+          ((s_kh * kKStepsPerWave) + ks) * 16 + half_id * 8;
+      const auto* qp = reinterpret_cast<const float4*>(q_row + d0);
+#pragma unroll
+      for (std::uint32_t v = 0; v < 2; ++v) {
+#else
       const std::uint32_t d0 = ((s_kh * kKStepsPerWave) + ks) * 16;
       const auto* qp = reinterpret_cast<const float4*>(q_row + d0);
 #pragma unroll
       for (std::uint32_t v = 0; v < 4; ++v) {
+#endif
         const float4 f = live ? qp[v] : make_float4(0.0F, 0.0F, 0.0F, 0.0F);
         q_frag[ks][(v * 4) + 0] = static_cast<_Float16>(f.x * attention_scale);
         q_frag[ks][(v * 4) + 1] = static_cast<_Float16>(f.y * attention_scale);
@@ -1339,7 +1347,7 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
 #pragma unroll
       for (std::uint32_t ks = 0; ks < kKStepsPerWave; ++ks) {
         const std::uint32_t d0 = ((s_kh * kKStepsPerWave) + ks) * 16;
-        const v16h k_frag =
+        const WmmaHalfFrag k_frag =
             LoadFrag(&k_lds[(((s_kb * 16) + sub) * kWmmaKStride) + d0]);
         s_acc = Wmma(q_frag[ks], k_frag, s_acc);
         if constexpr (kPackHeads) {
@@ -1351,7 +1359,11 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
       }
 #pragma unroll
       for (std::uint32_t i = 0; i < 8; ++i) {
+#if defined(__GFX12__)
+        s_lds[s_kh][s_tile][(half_id * 8) + i][sub] = s_acc[i];
+#else
         s_lds[s_kh][s_tile][(2 * i) + half_id][sub] = s_acc[i];
+#endif
       }
     }
   };
@@ -1462,8 +1474,12 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
       // fast-math cannot reassociate the reduction into the update.
       running_sum = __fmaf_rn(prior_scale, running_sum, part_sum);
       if (seg == 0) {
+#if defined(__GFX12__)
+        row_scale[rg] = prior_scale;
+#else
         row_scale[kVectorSoftmax ? (rb * 16) + ((row % 2) * 8) + (row / 2)
                                  : rg] = prior_scale;
+#endif
       }
     }
   };
@@ -1484,8 +1500,13 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
         scale[4] = f1.x, scale[5] = f1.y, scale[6] = f1.z, scale[7] = f1.w;
       } else {
 #pragma unroll
-        for (std::uint32_t i = 0; i < 8; ++i)
+        for (std::uint32_t i = 0; i < 8; ++i) {
+#if defined(__GFX12__)
+          scale[i] = row_scale[(rb * 16) + (half_id * 8) + i];
+#else
           scale[i] = row_scale[(rb * 16) + (2 * i) + half_id];
+#endif
+        }
       }
 #pragma unroll
       for (std::uint32_t t = 0; t < 2; ++t) {
@@ -1498,7 +1519,7 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
 #pragma unroll
     for (std::uint32_t t = 0; t < 2; ++t) {
       const std::uint32_t dim_tile = wave + (t * 8);
-      v16h v_frag[kKeyBlocks];
+      WmmaHalfFrag v_frag[kKeyBlocks];
 #pragma unroll
       for (std::uint32_t kb = 0; kb < kKeyBlocks; ++kb) {
         v_frag[kb] =
@@ -1508,7 +1529,8 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
       for (std::uint32_t rb = 0; rb < kRowBlocks; ++rb) {
 #pragma unroll
         for (std::uint32_t kb = 0; kb < kKeyBlocks; ++kb) {
-          const v16h p_frag = LoadFrag(&p_lds[(rb * 16) + sub][kb * 16]);
+          const WmmaHalfFrag p_frag =
+              LoadFrag(&p_lds[(rb * 16) + sub][kb * 16]);
           v8f next = Wmma(p_frag, v_frag[kb], o_acc[rb][t]);
           if constexpr (!kPackHeads) {
             const std::uint32_t first_key = tile.block[0] * ratio;
@@ -1520,7 +1542,11 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
             if (first_key + kKeys - 1 > start_pos + query_start) {
 #pragma unroll
               for (std::uint32_t i = 0; i < 8; ++i) {
+#if defined(__GFX12__)
+                const std::uint32_t row = (half_id * 8) + i;
+#else
                 const std::uint32_t row = (2 * i) + half_id;
+#endif
                 const std::uint32_t absolute_query =
                     start_pos + row_query(rb, row);
                 if (absolute_query < first_key + kKeys - 1) {
@@ -1621,7 +1647,11 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
       const std::uint32_t dim_tile = wave + (t * 8);
 #pragma unroll
       for (std::uint32_t i = 0; i < 8; ++i) {
+#if defined(__GFX12__)
+        const std::uint32_t row = (half_id * 8) + i;
+#else
         const std::uint32_t row = (2 * i) + half_id;
+#endif
         if (!row_live(rb, row)) {
           continue;
         }
@@ -1860,11 +1890,12 @@ std::uint32_t WmmaCausalAttentionContextLimit(std::uint32_t heads,
                                               std::uint32_t d,
                                               std::uint32_t ratio) {
   // Flash-Next packs 24 query heads, Qwen4-35B-A3B 16, over two KV heads. A
-  // Flash-Next TP2 rank holds one KV head with its 12 query heads.
+  // TP2 rank holds one KV head with its 12 (Flash-Next) or 8 (Qwen4-35B-A3B)
+  // query heads.
   const bool whole =
       kv_heads == kWmmaKvHeads &&
       AnyKnownGeometry([&](const Geometry& g) { return heads == g.heads; });
-  const bool tp_rank = kv_heads == 1 && heads == 12;
+  const bool tp_rank = kv_heads == 1 && (heads == 12 || heads == 8);
   if (!(whole || tp_rank) || d != kWmmaHeadDim || ratio != kWmmaRatio)
     return 0;
   return (std::uint32_t{1} << kWmmaMemberShift) * kWmmaRatio;
@@ -1926,9 +1957,15 @@ bool WmmaCausalAttention(const float* q, const float* gate,
       return false;
   }
   if (kv_heads == 1) {
-    LaunchWmmaCausalAttention<24, 1>(q, gate, k_cache, v_cache, mask,
-                                     mask_words, out, n_tokens, start_pos,
-                                     stream, last_only);
+    if (heads == 12) {
+      LaunchWmmaCausalAttention<24, 1>(q, gate, k_cache, v_cache, mask,
+                                       mask_words, out, n_tokens, start_pos,
+                                       stream, last_only);
+    } else {
+      LaunchWmmaCausalAttention<16, 1>(q, gate, k_cache, v_cache, mask,
+                                       mask_words, out, n_tokens, start_pos,
+                                       stream, last_only);
+    }
   } else if (heads == 24) {
     LaunchWmmaCausalAttention<24>(q, gate, k_cache, v_cache, mask, mask_words,
                                   out, n_tokens, start_pos, stream, last_only);

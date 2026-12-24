@@ -386,7 +386,13 @@ public:
         .sampling_defaults = model_->traits().SamplingDefaults(),
         .scheduling =
             TextSchedulingProfile{
-                .pass_tokens = model_->PrefillCapacity(),
+                // Under TP=2, ForwardPair overlaps two narrow lanes (up to
+                // 8,320 tokens); capping at 8,064 keeps grid_on_pass_ends
+                // from splitting each 8K paired pass in half.
+                .pass_tokens =
+                    model_->TpCommunicator() != nullptr
+                        ? std::min<std::size_t>(model_->PlannedChunk(), 8064)
+                        : model_->PrefillCapacity(),
                 .max_layer_groups = kMaxPrefillLayerGroups,
                 .max_yield_decode_width = kMaxBatchWidth,
             },
@@ -762,7 +768,7 @@ public:
       TextRunnerState& state, std::size_t max_tokens,
       const sampling::SamplerState& sampler,
       std::size_t occupancy) const override {
-    if (!use_mtp_ || max_tokens <= 1)
+    if (!speculative_ || max_tokens <= 1)
       return std::nullopt;
     return RequireQwen4expState(state).session().PlanDecode(
         max_tokens, sampler,

@@ -5,6 +5,11 @@
 #include <cstdint>
 
 static __device__ __forceinline__ int get_int_b1(const void * x, const int & i32) {
+#if defined(__GFX12__)
+    int x32;
+    __builtin_memcpy(&x32, static_cast<const char *>(x) + 4 * i32, sizeof(x32));
+    return x32;
+#else
     const uint8_t * x8 = (const uint8_t *) x;
 
     int x32  = x8[4*i32 + 0] <<  0;
@@ -13,15 +18,22 @@ static __device__ __forceinline__ int get_int_b1(const void * x, const int & i32
     x32     |= x8[4*i32 + 3] << 24;
 
     return x32;
+#endif
 }
 
 static __device__ __forceinline__ int get_int_b2(const void * x, const int & i32) {
+#if defined(__GFX12__)
+    int x32;
+    __builtin_memcpy(&x32, static_cast<const char *>(x) + 4 * i32, sizeof(x32));
+    return x32;
+#else
     const uint16_t * x16 = (const uint16_t *) x; // assume at least 2 byte alignment
 
     int x32  = x16[2*i32 + 0] <<  0;
     x32     |= x16[2*i32 + 1] << 16;
 
     return x32;
+#endif
 }
 
 static __device__ __forceinline__ int get_int_b4(const void * x, const int & i32) {
@@ -821,9 +833,9 @@ static __device__ __forceinline__ float vec_dot_q3_K_q8_1(
 // both packings are formed before a select: with a branch on j, the third
 // word's load was sunk into the j >= 2 side, whose wait then covered every
 // load the wave had in flight. The 16-bit words and masks are the usual ones.
-static __device__ __forceinline__ void q4_K_scale_pair(
-    const block_q4_K * __restrict__ b, const int j, uint16_t * __restrict__ aux) {
-    const uint32_t * words = (const uint32_t *)b->scales;
+static __device__ __forceinline__ void qk_scale_pair_6bit(
+    const uint8_t * __restrict__ scales_ptr, const int j, uint16_t * __restrict__ aux) {
+    const uint32_t * words = (const uint32_t *)scales_ptr;
     const int shift = 16*(j & 1);
     const uint32_t lo  = (words[0] >> shift) & 0xffff; // scales[j % 2]
     const uint32_t mid = (words[1] >> shift) & 0xffff; // scales[j % 2 + 2]
@@ -834,6 +846,11 @@ static __device__ __forceinline__ void q4_K_scale_pair(
     const uint32_t high1 = ((hi >> 4) & 0x0f0f) | ((mid & 0xc0c0) >> 2);
     aux[0] = j < 2 ? low0 : high0;
     aux[1] = j < 2 ? low1 : high1;
+}
+
+static __device__ __forceinline__ void q4_K_scale_pair(
+    const block_q4_K * __restrict__ b, const int j, uint16_t * __restrict__ aux) {
+    qk_scale_pair_6bit(b->scales, j, aux);
 }
 
 static __device__ __forceinline__ float vec_dot_q4_K_q8_1(
@@ -894,16 +911,8 @@ static __device__ __forceinline__ float vec_dot_q5_K_q8_1(
     vh[0] = qh[0] >> bq8_offset;
     vh[1] = qh[4] >> bq8_offset;
 
-    const uint16_t * scales = (const uint16_t *)bq5_K->scales;
     uint16_t aux[2];
-    const int j = bq8_offset/2;
-    if (j < 2) {
-        aux[0] = scales[j+0] & 0x3f3f;
-        aux[1] = scales[j+2] & 0x3f3f;
-    } else {
-        aux[0] = ((scales[j+2] >> 0) & 0x0f0f) | ((scales[j-2] & 0xc0c0) >> 2);
-        aux[1] = ((scales[j+2] >> 4) & 0x0f0f) | ((scales[j-0] & 0xc0c0) >> 2);
-    }
+    qk_scale_pair_6bit(bq5_K->scales, bq8_offset/2, aux);
     const uint8_t * sc = (const uint8_t *)aux;
     const uint8_t * m  = sc + 2;
 

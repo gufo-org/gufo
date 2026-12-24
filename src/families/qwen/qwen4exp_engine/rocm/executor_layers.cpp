@@ -155,9 +155,12 @@ bool Executor::DenseF16Route(const DeviceTensor& w,
                              std::uint32_t n_tokens) const {
   // A BF16 projection uploaded as F16 has no integer route: every shape
   // takes the F16 one.
+  const std::uint32_t min_rows =
+      sp_force_f16_shexp_ ? std::min<std::uint32_t>(kDenseF16MinRows, 256U)
+                          : kDenseF16MinRows;
   return MatrixRows(n_tokens) && w.cols <= model_->max_half_cols() &&
          (w.f16_projection ||
-          (w.type == GgmlType::kQ8_0 && w.rows >= kDenseF16MinRows &&
+          (w.type == GgmlType::kQ8_0 && w.rows >= min_rows &&
            w.cols <= kDenseF16MaxCols));
 }
 
@@ -597,10 +600,18 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
   // The term of the write this combine reads (a fused steering pass).
   const hip::SteeringTerm steer = std::exchange(steer_, {});
   const bool moe_vec = std::exchange(moe_vec_pending_, false);
-  const bool fuse_next =
-      next != nullptr && gamma != nullptr && FusedMixer(*next, n_tokens);
+  const bool tp_red = std::exchange(tp_reduce_pending_, false);
+  const bool fuse_next = next != nullptr && gamma != nullptr &&
+                         FusedMixer(*next, n_tokens) &&
+                         (!tp_red || steer.v == nullptr);
   if (moe_vec && !fuse_next)
     PendingMoeEpilogue(n_tokens);
+  if (tp_red && !fuse_next) {
+    std::string ignored;
+    (void)options_.all_reduce(
+        s_.block_out, std::size_t{n_tokens} * c.hidden_size * sizeof(float),
+        stream_, &ignored);
+  }
   // Wide batches hand the next mixer an F16 norm for its epilogue and the
   // same norm quantized into the tiled Q8 layout for its W8A8 down
   // projection: half the bytes for the combine and the epilogue, and no
@@ -646,9 +657,17 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
                        s_.block_out, n_tokens, c.num_experts_used,
                        c.hidden_size, stream_, expert_stride_);
   }
+  const float* peer_out = std::exchange(peer_block_out_, nullptr);
   const bool defer_now = xn_half_ && defer && c.hc_count == 4;
-  // A deferring F16 combine only reads the residual: it may stay BF16.
-  const bool read16 = res16_live_ && !deferred && defer_now && res == s_.res;
+  // On TP=2 wide prefill (where defer_now is false because AllReduce precedes
+  // Combine), keep the residual in BF16 across layers and add peer_out in
+  // registers inside HcCombineF16.
+  const bool write16 = xn_half_ && !defer_now && !deferred && res16_ok_ &&
+                       res == s_.res && s_.res16 != nullptr &&
+                       c.hc_count == 4 && c.hidden_size % 128 == 0 &&
+                       c.hidden_size <= kMaxKnownHidden;
+  const bool read16 =
+      res16_live_ && !deferred && (defer_now || write16) && res == s_.res;
   if (!read16)
     EnsureRes32(n_tokens);
   if (deferred) {
@@ -658,25 +677,26 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
                     stream_);
   }
   if (xn_half_) {
-    // The FFN combine that follows rereads this block output (42 MB at
-    // 4,096 tokens) instead of this combine writing the residual and the
-    // next reading it back (168 MB each).
-    res_deferred_ =
-        HcCombineF16(res, s_.block_out, s_.inject, inject_parts_, gamma,
-                     s_.xn_half, s_.xn_q8t, n_tokens, c.hidden_size, c.hc_count,
-                     c.rms_eps, stream_, defer_now ? s_.hc_defer_w : nullptr,
-                     s_.inject, defer_now ? fused_inject : nullptr,
-                     read16 ? s_.res16 : nullptr, steer, XnHalfPad());
-    if (res_deferred_)
+    const bool write16_inject = write16 && fused_inject != nullptr;
+    res_deferred_ = HcCombineF16(
+        res, s_.block_out, s_.inject, inject_parts_, gamma, s_.xn_half,
+        s_.xn_q8t, n_tokens, c.hidden_size, c.hc_count, c.rms_eps, stream_,
+        defer_now ? s_.hc_defer_w : nullptr, s_.inject,
+        (defer_now || write16_inject) ? fused_inject : nullptr,
+        (defer_now && read16) ? s_.res16 : nullptr, steer, XnHalfPad(),
+        write16 ? s_.res16 : nullptr, write16 && read16, peer_out);
+    if (write16)
+      res16_live_ = true;
+    if (res_deferred_ || write16_inject)
       inject_fused_ = fused_inject;
     return;
   }
   // A decode batch's next mixer quantizes xn for its down projection: the
   // combine writes those rows as well, or joins that mixer's single launch.
   if (fuse_next) {
-    pending_combine_ = {next,      res,           gamma, s_.block_out,
-                        s_.inject, inject_parts_, s_.xn, s_.xn_q8_1,
-                        n_tokens,  moe_vec,       steer};
+    pending_combine_ = {next,      res,           gamma,  s_.block_out,
+                        s_.inject, inject_parts_, s_.xn,  s_.xn_q8_1,
+                        n_tokens,  moe_vec,       tp_red, steer};
     xn_q8_ready_ = {s_.xn, s_.xn_q8_1, n_tokens, c.HcDim()};
     return;
   }
@@ -699,6 +719,10 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
   if (!normed)
     EnsureRes32(n_tokens);  // the mixer's grouped norm reads the residual
   mixed_q8_ready_ = {};     // `mixed` is rewritten below
+  const PendingRouter pr = std::exchange(pending_router_, {});
+  __half* const peer_half = std::exchange(peer_mixed_half_, nullptr);
+  router_fused_done_ = false;
+  router_fused_groups_ = nullptr;
   if (pending_combine_.mixer != nullptr) {
     const PendingCombine p = pending_combine_;
     pending_combine_ = {};
@@ -747,6 +771,31 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
         mix.moe_k = c.num_experts_used;
         mix.moe_block_out = s_.block_out;
       }
+      if (p.tp_reduce) {
+        mix.tp_data = const_cast<float*>(p.block_out);
+        mix.tp_reduce = options_.tp_fast_ring;
+      }
+      if (pr.router != nullptr && p.steer.v == nullptr &&
+          n_tokens <= kVecBatch) {
+        const auto& rw = *pr.router;
+        const std::uint32_t rtype = rw.type == GgmlType::kF16    ? 3u
+                                    : rw.type == GgmlType::kBF16 ? 2u
+                                    : rw.type == GgmlType::kF32  ? 1u
+                                                                 : 0u;
+        if (rtype != 0 && rw.format_state == nullptr &&
+            rw.rows == c.num_experts + 1 && rw.cols == c.hidden_size &&
+            c.num_experts <= 512 && c.num_experts_used <= 32 &&
+            c.hidden_size % (32 * 4 * 4) == 0 &&
+            ((reinterpret_cast<std::uintptr_t>(rw.data) |
+              reinterpret_cast<std::uintptr_t>(mixed)) %
+             16) == 0) {
+          mix.router = {rw.data,       rtype,
+                        s_.router,     s_.ids,
+                        s_.weights,    s_.expert_counts,
+                        pr.groups,     rw.rows,
+                        c.num_experts, c.num_experts_used};
+        }
+      }
       // Past a vector batch the projections that follow quantize their own
       // input.
       const bool vec_rows = n_tokens <= kVecBatch;
@@ -759,6 +808,10 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
         half_src_ = nullptr;
         if (vec_rows)
           mixed_q8_ready_ = {mixed, s_.mixed_q8_1, n_tokens, c.hidden_size};
+        if (mix.router.w != nullptr) {
+          router_fused_done_ = true;
+          router_fused_groups_ = pr.groups;
+        }
         inject_parts_ = fused_inject ? HcInjectParts(c.hidden_size) : 1;
         return inject == nullptr || m.inject.empty() || fused_inject ||
                Dense(m.inject, s_.xn, inject, n_tokens, error_msg);
@@ -773,6 +826,10 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
     // Another mixer follows after all: run the combine Combine left.
     if (p.moe)
       PendingMoeEpilogue(p.n);
+    if (p.tp_reduce &&
+        !AllReduce(const_cast<float*>(p.block_out), p.n, error_msg)) {
+      return false;
+    }
     HcCombineQ8_1(p.res, p.block_out, p.inject, p.inject_parts, p.gamma, p.xn,
                   p.xn_q8, p.n, c.hidden_size, c.hc_count, c.rms_eps, stream_,
                   p.steer);
@@ -855,6 +912,7 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
   q8t_src_ = nullptr;
   half_src_ = nullptr;
   if (xn_half_) {
+    const std::size_t x_stride = HalfStride(c.hidden_size);
     if (fused_projection) {
       if (!HcMixF16Gemm(m.up.data, reinterpret_cast<const __half*>(s_.hc_gate),
                         s_.xn_half,
@@ -862,17 +920,25 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
                         half_only || no_f32 ? nullptr : mixed,
                         static_cast<__half*>(s_.x_half),
                         half_only ? nullptr : s_.x_q8t, inject, n_tokens,
-                        c.hidden_size, c.hc_low_rank, stream_,
-                        HalfStride(c.hidden_size), XnHalfPad())) {
+                        c.hidden_size, c.hc_low_rank, stream_, x_stride,
+                        XnHalfPad(), peer_half)) {
         AssignError(error_msg, "fused HC projection failed");
         return false;
       }
     } else {
-      HcMixEpilogueVec4F16(
-          s_.xn_half, s_.hc_gate, fused_inject ? m.inject.f32() : nullptr,
-          mixed, extras ? static_cast<__half*>(s_.x_half) : nullptr,
-          extras ? s_.x_q8t : nullptr, inject, n_tokens, c.hidden_size, stream_,
-          HalfStride(c.hidden_size), XnHalfPad());
+      HcMixEpilogueVec4F16(s_.xn_half, s_.hc_gate,
+                           fused_inject ? m.inject.f32() : nullptr, mixed,
+                           extras ? static_cast<__half*>(s_.x_half) : nullptr,
+                           extras ? s_.x_q8t : nullptr, inject, n_tokens,
+                           c.hidden_size, stream_, x_stride, XnHalfPad());
+      if (peer_half != nullptr && extras &&
+          !Check(
+              hipMemcpyAsync(peer_half, s_.x_half,
+                             std::size_t{n_tokens} * x_stride * sizeof(__half),
+                             hipMemcpyDeviceToDevice, stream_),
+              "SP-HC peer x_half fallback copy", error_msg)) {
+        return false;
+      }
     }
     if (extras) {
       half_src_ = mixed;
@@ -1324,7 +1390,9 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
       const bool split =
           halo_wave32_ && default_stages_ && n_tokens >= 2 && n_tokens <= 8 &&
           !MatrixRows(n_tokens) && gdn_fused_state_ && !checkpoint.count &&
-          c.ssm_conv_kernel == 4 && heads.ssm_k == 16 && heads.ssm_v == 32 &&
+          c.ssm_conv_kernel == 4 &&
+          ((heads.ssm_k == 16 && heads.ssm_v == 32) ||
+           (heads.ssm_k == 8 && heads.ssm_v == 16)) &&
           heads.ssm_dim == 128 && w.rows == channels + heads.SsmValueDim() &&
           w.cols == GdnZTail::kCols && w.type == GgmlType::kQ8_0 &&
           !w.format_state && !HasMixerInputLora(l) && !ab.format_state &&
@@ -1685,8 +1753,11 @@ bool Executor::DefaultAttention(
           checkpoints.count == 0 && n_tokens <= 8 && !MatrixRows(n_tokens) &&
           key.type == GgmlType::kBF16 && !key.format_state && !key.c12 &&
           key.rows == 128 && key.cols == 2048 && c.indexer_head_dim == 128 &&
-          heads.attn == 16 && heads.attn_kv == 2 && heads.attn_dim == 256 &&
-          c.rotary_dim == 64 && l.attn_qkv.rows == 9216 &&
+          ((heads.attn == 16 && heads.attn_kv == 2 &&
+            l.attn_qkv.rows == 9216) ||
+           (heads.attn == 8 && heads.attn_kv == 1 &&
+            l.attn_qkv.rows == 4608)) &&
+          heads.attn_dim == 256 && c.rotary_dim == 64 &&
           (reinterpret_cast<std::uintptr_t>(key.data) |
            reinterpret_cast<std::uintptr_t>(x)) %
                   16 ==
@@ -2118,24 +2189,31 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
   const auto& up = l.ffn_up_exps;
   const bool group =
       halo_wave32_ && default_stages_ && !last_only && n_tokens >= 4 &&
-      n_tokens <= 8 && used == 8 && c.num_experts == 256 && gate.rows == 512 &&
-      gate.cols == 2048 && gate.format_state == nullptr &&
-      up.format_state == nullptr && up.type == gate.type &&
-      up.rows == gate.rows && up.cols == gate.cols &&
+      n_tokens <= 8 && used == 8 && c.num_experts == 256 &&
+      (gate.rows == 512 || gate.rows == 256) && gate.cols == 2048 &&
+      gate.format_state == nullptr && up.format_state == nullptr &&
+      up.type == gate.type && up.rows == gate.rows && up.cols == gate.cols &&
       up.experts == gate.experts &&
       (gate.type == GgmlType::kQ4_K || gate.type == GgmlType::kQ5_K);
-  auto* groups = group ? reinterpret_cast<std::int32_t*>(s_.up_e) : nullptr;
+  const bool pre_fused = std::exchange(router_fused_done_, false);
+  std::int32_t* const pre_groups = std::exchange(router_fused_groups_, nullptr);
+  auto* groups =
+      pre_fused && !last_only
+          ? pre_groups
+          : (group ? reinterpret_cast<std::int32_t*>(s_.up_e) : nullptr);
   // Router logits and the shared-expert gate come out of one GEMM.
-  // A decode pass projects and selects in one launch (see RouterFusedKernel).
+  // A decode pass projects and selects in one launch (see RouterFusedKernel),
+  // or already ran inside the preceding HcMixQ8Fused launch.
   const bool fused =
-      l.router.format_state == nullptr && !MatrixRows(n_tokens) &&
-      l.router.rows == c.num_experts + 1 &&
-      (l.router.type == GgmlType::kF32 || l.router.type == GgmlType::kF16 ||
-       l.router.type == GgmlType::kBF16) &&
-      RouterFused(l.router.data, SmallType(l.router.type), x, s_.router, s_.ids,
-                  s_.weights, n_tokens, l.router.rows, l.router.cols,
-                  c.num_experts, used, router_fused_state_, stream_,
-                  s_.expert_counts, groups);
+      (pre_fused && !last_only) ||
+      (l.router.format_state == nullptr && !MatrixRows(n_tokens) &&
+       l.router.rows == c.num_experts + 1 &&
+       (l.router.type == GgmlType::kF32 || l.router.type == GgmlType::kF16 ||
+        l.router.type == GgmlType::kBF16) &&
+       RouterFused(l.router.data, SmallType(l.router.type), x, s_.router,
+                   s_.ids, s_.weights, n_tokens, l.router.rows, l.router.cols,
+                   c.num_experts, used, router_fused_state_, stream_,
+                   s_.expert_counts, groups));
   if (!fused) {
     if (!Dense(l.router, x, s_.router, n_tokens, error_msg)) {
       return false;
@@ -2153,7 +2231,11 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
   if (!fused)
     ExpertCounts(s_.ids, s_.expert_counts, n_tokens, c.num_experts, used,
                  stream_);
-  if (ExpertMatrixRows(n_tokens)) {
+  const bool use_gpu_tiles = default_stages_ && prefill_phase && !last_only &&
+                             WmmaExperts(l, n_tokens) &&
+                             c.num_experts <= 1024 && !pass_lora_;
+  gpu_routed_tiles_ = use_gpu_tiles;
+  if (ExpertMatrixRows(n_tokens) && !use_gpu_tiles) {
     counts_tokens_ = n_tokens;
     if (!Check(hipMemcpyAsync(counts_host_, s_.expert_counts,
                               c.num_experts * sizeof(std::uint32_t),
@@ -2192,6 +2274,7 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
       const Executor* executor;
       ~JoinGuard() {
         executor->gate_groups_ = nullptr;
+        executor->gpu_routed_tiles_ = false;
         (void)executor->JoinSide(nullptr);
       }
     } join_guard{this};
@@ -2215,11 +2298,17 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
     }
   }
   // Every trunk layer's experts are split; the draft block is whole.
-  if (model_->tp_world_size() > 1 && &l != &model_->mtp() &&
-      !AllReduce(
-          last_only ? out + std::size_t{n_tokens - 1} * c.hidden_size : out,
-          last_only ? 1 : n_tokens, error_msg))
-    return false;
+  if (model_->tp_world_size() > 1 && &l != &model_->mtp()) {
+    const bool prev_defer = tp_reduce_defer_ok_;
+    tp_reduce_defer_ok_ = !last_only && (moe_vec_pending_ || moe_defer_ok_) &&
+                          CanDeferTpReduce(n_tokens);
+    const bool ok = AllReduce(
+        last_only ? out + std::size_t{n_tokens - 1} * c.hidden_size : out,
+        last_only ? 1 : n_tokens, error_msg);
+    tp_reduce_defer_ok_ = prev_defer;
+    if (!ok)
+      return false;
+  }
   SteerOutput(l, out, n_tokens, true);
   if (reduce_output_hook_ && &l != &model_->mtp()) {
     return stages_->ReduceOutput(StageCtx(&l, n_tokens, error_msg), out,
@@ -2265,6 +2354,26 @@ bool Executor::SharedExpertRows(const DeviceLayer& l, const float* x,
   shexp_half_ready_ = false;
   // The tiled Q8 SwiGLU keeps no rows an adapted down projection can read.
   const auto lora = LoraAt(l, kLoraSharedDown);
+  if (!MatrixRows(n_tokens) && n_tokens == 1 && !lora &&
+      !HasSharedInputLora(l) && shexp_fused_state_ != nullptr &&
+      l.shexp_gate.type == GgmlType::kQ8_0 &&
+      l.shexp_up.type == GgmlType::kQ8_0 &&
+      l.shexp_down.type == GgmlType::kQ8_0 && l.shexp_gate.cols == 2048 &&
+      l.shexp_up.cols == 2048 && l.shexp_down.rows == 2048 &&
+      l.shexp_gate.rows == l.shexp_up.rows &&
+      l.shexp_down.cols == l.shexp_gate.rows &&
+      (l.shexp_gate.rows == 256 || l.shexp_gate.rows == 512)) {
+    Q8Input xq;
+    if (!Quantize(x, 1, l.shexp_gate.cols, &xq, error_msg))
+      return false;
+    if (qwen4exp_mmq_q8_0_shexp_fused_preq(
+            l.shexp_gate.data, l.shexp_up.data, l.shexp_down.data, xq.data,
+            s_.shexp_out, shexp_fused_state_,
+            static_cast<int>(l.shexp_down.rows),
+            static_cast<int>(l.shexp_gate.rows), stream_) == 0) {
+      return ClearPeerSharedExpert(l, s_.shexp_out, n_tokens, error_msg);
+    }
+  }
   // Decode rows of a 12.25-bit 512-wide down projection form SwiGLU as they
   // read their input. Adapted shared experts materialize the activation.
   const bool fused_swiglu =
@@ -2310,10 +2419,39 @@ bool Executor::SharedExpertRows(const DeviceLayer& l, const float* x,
   return ClearPeerSharedExpert(l, s_.shexp_out, n_tokens, error_msg);
 }
 
+bool Executor::CanDeferTpReduce(std::uint32_t rows) const noexcept {
+  return model_->tp_world_size() > 1 &&
+         options_.tp_fast_ring.peer_slots != nullptr && !prefill_phase &&
+         !pair_sums_ && !reduce_output_hook_ && pass_lora_ == nullptr &&
+         rows > 0 && rows <= kVecBatch &&
+         std::size_t{rows} * config().hidden_size <=
+             options_.tp_fast_ring.slot_floats;
+}
+
 bool Executor::AllReduce(float* data, std::uint32_t rows,
                          std::string* error_msg) const {
   if (model_->tp_world_size() == 1 || rows == 0)
     return true;
+  if (tp_reduce_defer_ok_ && !pair_sums_ && data == s_.block_out &&
+      CanDeferTpReduce(rows)) {
+    tp_reduce_pending_ = true;
+    return true;
+  }
+  if (sp_reduce_scatter_ && data == s_.block_out) {
+    const std::uint32_t r0 = rows / 2;
+    const std::uint32_t r1 = rows - r0;
+    const std::uint32_t peer_off = model_->tp_rank() == 0 ? r0 : 0U;
+    const std::size_t xfer_bytes =
+        std::size_t{r1} * config().hidden_size * sizeof(float);
+    if (!options_.start_reduce(
+            data + std::size_t{peer_off} * config().hidden_size, xfer_bytes,
+            stream_, error_msg)) {
+      if (error_msg != nullptr && error_msg->empty())
+        *error_msg = "TP SP-HC reduce-scatter start failed";
+      return false;
+    }
+    return true;
+  }
   const std::size_t bytes =
       std::size_t{rows} * config().hidden_size * sizeof(float);
   const auto& sum = pair_sums_ ? options_.start_reduce : options_.all_reduce;
@@ -2568,7 +2706,15 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
   const std::uint32_t slots = n_tokens * used;
   // This rank's share of each expert under TP=2; the draft block's whole.
   const std::uint32_t expert_ff = l.ffn_gate_exps.rows;
-  if (!RouteHints(n_tokens, error_msg)) {
+  const bool wmma_experts = WmmaExperts(l, n_tokens);
+  if (gpu_routed_tiles_ && wmma_experts) {
+    routed_max_rows_ = 0;
+    routed_n_tiles_ = 0;
+    routed_down_tiles_ = 0;
+    routed_wide_tiles_ = static_cast<std::uint32_t>(std::min<std::size_t>(
+        std::min<std::size_t>(std::size_t{c.num_experts} + slots / 128, slots),
+        3 * RoutedTileCapacity(slots, c)));
+  } else if (!RouteHints(n_tokens, error_msg)) {
     const auto index = LayerHandle(l).index();
     if (error_msg)
       *error_msg += index == ext::qwen::qwen4exp::Layer::kMtp
@@ -2582,11 +2728,11 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
   // Tiled batches take the WMMA route: assignments compacted by expert
   // into 16-row padded buckets, token rows narrowed to F16 once, then the
   // F16 matrix-core GEMM per (expert, row tile).
-  const bool wmma_experts = WmmaExperts(l, n_tokens);
   if (wmma_experts) {
     RoutedCompact(s_.ids, s_.expert_counts, s_.routed_bounds, s_.routed_cursors,
                   s_.rows_token, s_.rows_slot, n_tokens, used, c.num_experts,
-                  stream_);
+                  stream_, gpu_routed_tiles_ ? s_.routed_tiles : nullptr,
+                  gpu_routed_tiles_ ? routed_wide_tiles_ : 0U);
     // The GEMMs read F16 token rows: the router's F16 GEMM (or the mix)
     // usually left them in s_.x_half already.
     PrepareHalfInput(x, n_tokens, c.hidden_size);
@@ -2689,12 +2835,13 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
     // half has 1024 bytes per slot, enough for a 576-byte Q8_1 row.
     const auto& down = l.ffn_down_exps;
     if (!down_ready_ && !gated_ready_ && gate_groups_ &&
-        down.format_state == nullptr && down.cols == 512 && down.rows == 2048 &&
+        down.format_state == nullptr &&
+        (down.cols == 512 || down.cols == 256) && down.rows == 2048 &&
         (down.type == GgmlType::kQ5_K || down.type == GgmlType::kQ6_K)) {
-      if (qwen4exp_mmq_moe_down_vec_masks(
+      if (qwen4exp_mmq_moe_down_vec_masks_k(
               static_cast<int>(down.type), down.data, s_.gate_e,
               s_.up_e + slots * 256, gate_groups_ + slots * kRouterDownOffset,
-              s_.down_e, slots, stream_) != 0) {
+              s_.down_e, static_cast<int>(down.cols), slots, stream_) != 0) {
         AssignError(error_msg, "grouped down projection failed");
         return false;
       }
@@ -2730,8 +2877,8 @@ void Executor::MoeEpilogueRows(float* out, std::uint32_t n_tokens,
     MoeEpilogueVec4(s_.down_e, s_.weights, s_.shexp_out,
                     s_.router + c.num_experts, c.num_experts + 1, out, n_tokens,
                     used, c.hidden_size, stream_);
-  } else if (!KeepsOutputs() && moe_defer_ok_ && out == s_.block_out &&
-             used <= kFusedMoeEpilogueSlots) {
+  } else if ((!KeepsOutputs() || CanDeferTpReduce(n_tokens)) && moe_defer_ok_ &&
+             out == s_.block_out && used <= kFusedMoeEpilogueSlots) {
     // The combine that follows computes it inside the next fused mixer
     // (Combine), or launches it there.
     moe_vec_pending_ = true;

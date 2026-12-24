@@ -1030,9 +1030,11 @@ int Run(std::span<const char* const> args) {
   HIP_CHECK(hipGetDevice(&device));
   hipDeviceProp_t properties{};
   HIP_CHECK(hipGetDeviceProperties(&properties, device));
-  if (!gufo::hip::IsRdna35(properties.gcnArchName)) {
+  if (!gufo::hip::IsRdna35(properties.gcnArchName) &&
+      !gufo::hip::IsRdna4(properties.gcnArchName)) {
     throw std::runtime_error(
-        "gufo-kernel-bench requires an RDNA 3.5 GPU (gfx1151 or gfx1150)");
+        "gufo-kernel-bench requires an RDNA 3.5 or RDNA 4 GPU "
+        "(gfx1151, gfx1150, or gfx1201)");
   }
 
   const auto inventory = gufo::diagnostics::CollectSystemInventory();

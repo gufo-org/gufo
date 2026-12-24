@@ -573,8 +573,11 @@ __global__ void RoutedPadBoundsKernel(const std::uint32_t* __restrict__ counts,
                                       std::int32_t* __restrict__ cursors,
                                       std::int32_t* __restrict__ rows_token,
                                       std::int32_t* __restrict__ rows_slot,
-                                      std::uint32_t n_experts) {
+                                      std::uint32_t n_experts,
+                                      std::int32_t* __restrict__ tiles,
+                                      std::uint32_t max_tiles) {
   __shared__ std::int32_t padded[1024];
+  __shared__ std::uint32_t s_nt;
   for (std::uint32_t e = threadIdx.x; e < n_experts; e += blockDim.x) {
     padded[e] = static_cast<std::int32_t>((counts[e] + 15u) / 16u * 16u);
     cursors[e] = 0;
@@ -582,13 +585,27 @@ __global__ void RoutedPadBoundsKernel(const std::uint32_t* __restrict__ counts,
   __syncthreads();
   if (threadIdx.x == 0) {
     std::int32_t running = 0;
+    std::uint32_t nt = 0;
     for (std::uint32_t e = 0; e < n_experts; ++e) {
       pad_bounds[e] = running;
       running += padded[e];
+      if (tiles != nullptr) {
+        const std::uint32_t n_e = (counts[e] + 127u) / 128u;
+        for (std::uint32_t j = 0; j < n_e; ++j) {
+          if (nt < max_tiles)
+            tiles[nt++] = static_cast<std::int32_t>(e | (j << 16));
+        }
+      }
     }
     pad_bounds[n_experts] = running;
+    s_nt = nt;
   }
   __syncthreads();
+  if (tiles != nullptr) {
+    for (std::uint32_t k = s_nt + threadIdx.x; k < max_tiles; k += blockDim.x) {
+      tiles[k] = -1;
+    }
+  }
   // Scatter overwrites every occupied row. Only the padding can retain a
   // previous batch's assignments; clear it while the bucket bounds are hot.
   for (std::uint32_t e = threadIdx.x; e < n_experts; e += blockDim.x) {
@@ -629,11 +646,12 @@ void RoutedCompact(const std::int32_t* ids, const std::uint32_t* counts,
                    std::int32_t* pad_bounds, std::int32_t* cursors,
                    std::int32_t* rows_token, std::int32_t* rows_slot,
                    std::uint32_t n_tokens, std::uint32_t k,
-                   std::uint32_t n_experts, hipStream_t stream) {
+                   std::uint32_t n_experts, hipStream_t stream,
+                   std::int32_t* tiles, std::uint32_t max_tiles) {
   const std::size_t slots = static_cast<std::size_t>(n_tokens) * k;
   hipLaunchKernelGGL(RoutedPadBoundsKernel, dim3(1), dim3(1024), 0, stream,
                      counts, pad_bounds, cursors, rows_token, rows_slot,
-                     n_experts);
+                     n_experts, tiles, max_tiles);
   hipLaunchKernelGGL(RoutedScatterKernel, dim3(Blocks(slots)), dim3(kThreads),
                      0, stream, ids, pad_bounds, cursors, rows_token, rows_slot,
                      static_cast<std::uint32_t>(slots), k);

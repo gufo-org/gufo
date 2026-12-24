@@ -63,6 +63,7 @@ struct Mat {
 }  // namespace
 
 struct Dflash2::Impl {
+  int device = 0;
   std::unique_ptr<GgufReader> reader;
   std::unique_ptr<::gufo::hip::WeightUpload> upload;
   Target target{};
@@ -197,6 +198,7 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
   try {
     auto ip = std::make_unique<Impl>();
     Impl& D = *ip;
+    (void)hipGetDevice(&D.device);
     std::string err;
     D.reader = GgufReader::OpenFile(path, &err);
     if (!D.reader)
@@ -322,7 +324,7 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
     D.vraw = D.Alloc<float>(static_cast<std::size_t>(kLayers) * kInjectRows *
                             sh.kv());
     constexpr unsigned kShared = hipHostMallocMapped | hipHostMallocCoherent;
-    Check(hipHostMalloc(reinterpret_cast<void**>(&D.h_in), 2 * S * sizeof(int),
+    Check(hipHostMalloc(reinterpret_cast<void**>(&D.h_in), 3 * S * sizeof(int),
                         kShared),
           "pinned");
     D.h_out_bytes = R * (3 * sizeof(int) + d2::kTopK * 2 * sizeof(int));
@@ -501,6 +503,7 @@ void Dflash2::StoreContext(hipStream_t s, State& st, const _Float16* c16,
 void Dflash2::Inject(hipStream_t s, State& st, const _Float16* feats,
                      std::size_t pos0, int n) {
   Impl& D = *impl_;
+  (void)hipSetDevice(D.device);
   const d2::Shape& sh = D.sh;
   const int E = sh.embd;
   if (n <= 0)
@@ -530,6 +533,7 @@ void Dflash2::Inject(hipStream_t s, State& st, const _Float16* feats,
 void Dflash2::Encode(hipStream_t s, const _Float16* feats, int n,
                      _Float16* out) {
   Impl& D = *impl_;
+  (void)hipSetDevice(D.device);
   const d2::Shape& sh = D.sh;
   const int E = sh.embd;
   for (int done = 0; done < n; done += kInjectRows) {
@@ -543,6 +547,7 @@ void Dflash2::Encode(hipStream_t s, const _Float16* feats, int n,
 }
 
 void Dflash2::Rebuild(hipStream_t s, State& st) {
+  (void)hipSetDevice(impl_->device);
   if (st.pending == 0)
     return;
   const std::size_t n = std::min(st.pending, kWindow);
@@ -556,6 +561,7 @@ void Dflash2::Rebuild(hipStream_t s, State& st) {
 void Dflash2::Propose(hipStream_t s, std::span<Request> req,
                       const std::function<void()>& queued) {
   Impl& D = *impl_;
+  (void)hipSetDevice(D.device);
   const d2::Shape& sh = D.sh;
   const int E = sh.embd;
   const int ns = static_cast<int>(req.size());
@@ -571,13 +577,15 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req,
     invariant = invariant || (ns > 1 && req[g].sampled);
     D.h_in[g] = req[g].anchor;
     D.h_in[S + g] = static_cast<int>(req[g].pos);
+    D.h_in[2 * S + g] = static_cast<int>(req[g].st->table_count);
   }
   if (nmax == 0)
     return;
-  // The kernels read the anchors and positions, and write the proposals, in
-  // host memory: every copy cost a launch of its own.
+  // The kernels read the anchors, positions, and table counts, and write the
+  // proposals, in host memory: every copy cost a launch of its own.
   const int* anchor = D.h_in;
   const int* position = D.h_in + S;
+  const int* tcount = D.h_in + 2 * S;
   const auto row = [](int g) { return static_cast<std::size_t>(g) * B; };
   const int rows = B * ns;
   // The head and the selector read only the rows proposals come from:
@@ -686,14 +694,28 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req,
       d2::Rescore(s, sh, D.target.output, HeadFormat(D.target),
                   D.target.output_planar, hh, D.cand_i, hrows, D.cand_x);
       if (subset) {
+        auto table_bucket = [](int c) {
+          if (c <= 0)
+            return 0;
+          if (c <= 64)
+            return 64;
+          if (c <= 128)
+            return 128;
+          if (c <= 256)
+            return 256;
+          if (c <= 512)
+            return 512;
+          return d2::kTableRows;
+        };
         d2::TableBatch tb{};
         for (int g = 0; g < ns; ++g)
           if (req[g].n > 0)
             tb.seq[tb.count++] = {
                 .ids = req[g].st->table,
-                .count = static_cast<int>(req[g].st->table_count),
+                .count = table_bucket(static_cast<int>(req[g].st->table_count)),
                 .row0 = off[g],
-                .rows = req[g].n};
+                .rows = req[g].n,
+                .count_ptr = tcount + g};
         d2::RescoreTable(s, sh, D.target.output, HeadFormat(D.target),
                          D.target.output_planar, hh, tb, D.tab_x);
         d2::Top16OfListTable(s, D.cand_x, D.cand_i, D.tab_x, tb, hrows,
@@ -718,14 +740,28 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req,
     const int lo =
         std::max(first_i, std::max(0, pos_i - (static_cast<int>(kWindow) - 1)));
     const int nsplits = d2::AttnSplits(std::max(0, pos_i - lo) + B);
-    const Impl::ProposeKey key{st.graph_id,
-                               st.k[0],
-                               subset ? st.table : nullptr,
-                               req[0].n,
-                               first_i,
-                               nsplits,
-                               subset ? static_cast<int>(st.table_count) : -1,
-                               subset};
+    auto table_bucket = [](int c) {
+      if (c <= 0)
+        return 0;
+      if (c <= 64)
+        return 64;
+      if (c <= 128)
+        return 128;
+      if (c <= 256)
+        return 256;
+      if (c <= 512)
+        return 512;
+      return d2::kTableRows;
+    };
+    const Impl::ProposeKey key{
+        st.graph_id,
+        st.k[0],
+        subset ? st.table : nullptr,
+        req[0].n,
+        first_i,
+        nsplits,
+        subset ? table_bucket(static_cast<int>(st.table_count)) : -1,
+        subset};
     auto it = D.propose_graphs.find(key);
     if (it == D.propose_graphs.end()) {
       if (D.propose_graphs.size() >= 32)

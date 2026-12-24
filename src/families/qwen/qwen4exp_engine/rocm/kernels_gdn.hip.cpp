@@ -1017,7 +1017,11 @@ __launch_bounds__(kGdnPrefillWaves * 32) __global__
   // Only LDS needs ordering at the window barriers; a full __syncthreads
   // would also drain the loads still in flight for later windows.
   const auto lds_barrier = [] {
+#if defined(__GFX12__)
+    asm volatile("s_wait_dscnt 0" ::: "memory");
+#else
     asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
+#endif
     __builtin_amdgcn_s_barrier();
     asm volatile("" ::: "memory");
   };

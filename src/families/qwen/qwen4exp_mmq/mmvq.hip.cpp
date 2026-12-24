@@ -208,13 +208,12 @@ __launch_bounds__(32, 1) static __global__
 
 // Two waves per shared-expert row: independent gate and up loads can run
 // alongside the routed projection. Only the reduced gate crosses LDS.
-template<int tokens>
+template<int tokens, int rows = 512>
 __launch_bounds__(128, 1) static __global__
     void mul_mat_q8_gate_pair(const void* __restrict__ up,
                               const void* __restrict__ gate,
                               const block_q8_1* __restrict__ input,
                               float* __restrict__ output) {
-  constexpr int rows = 512;
   constexpr int blocks = 2048 / QK8_0;
   const int pair = threadIdx.x / 64;
   const int lane = threadIdx.x % 32;
@@ -373,7 +372,11 @@ __launch_bounds__(256) static __global__ void mul_mat_q8_decode_batch(
     float scales[8];
 #pragma unroll
     for (int i = 0; i < 8; ++i)
+#if defined(__GFX12__)
+      scales[i] = __shfl(scale, half * 8 + i, 32);
+#else
       scales[i] = __shfl(scale, 2 * i + half, 32);
+#endif
     float bias[8];
 #pragma unroll
     for (int i = 0; i < 8; ++i)
@@ -401,8 +404,18 @@ __launch_bounds__(256) static __global__ void mul_mat_q8_decode_batch(
                    : Int4{get_int_b4(x->qs, 2 * part),
                           get_int_b4(x->qs, 2 * part + 1), 0, 0};
         Int8 dots = start;
+#if defined(__GFX12__)
+        using Int2 = __attribute__((ext_vector_type(2))) int;
+        const Int2 w2 =
+            half == 0 ? Int2{codes[part][0], codes[part][1]} : Int2{0, 0};
+        const Int2 x2 =
+            half == 0 ? Int2{values[0], values[1]} : Int2{0, 0};
+        dots = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(
+            true, w2, true, x2, dots, false);
+#else
         dots = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
             true, codes[part], true, values, dots, false);
+#endif
 #pragma unroll
         for (int i = 0; i < 8; ++i)
           acc[tile][part][i] =
@@ -425,8 +438,18 @@ __launch_bounds__(256) static __global__ void mul_mat_q8_decode_batch(
                               : get_int_b4(x->qs, 2 * part + 1);
         const Int4 values = odd ? Int4{0, 0, a0, a1} : Int4{a0, a1, 0, 0};
         Int8 dots = start;
+#if defined(__GFX12__)
+        using Int2 = __attribute__((ext_vector_type(2))) int;
+        const Int2 w2 =
+            half == 0 ? Int2{codes[2 * pair][0], codes[2 * pair][1]}
+                      : Int2{codes[2 * pair + 1][0], codes[2 * pair + 1][1]};
+        const Int2 x2 = half == odd ? Int2{a0, a1} : Int2{0, 0};
+        dots = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(
+            true, w2, true, x2, dots, false);
+#else
         dots = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
             true, two_parts, true, values, dots, false);
+#endif
 #pragma unroll
         for (int i = 0; i < 8; ++i)
           acc_packed[pair][i] =
@@ -444,7 +467,11 @@ __launch_bounds__(256) static __global__ void mul_mat_q8_decode_batch(
       for (int part = 0; part < 4; ++part) {
 #pragma unroll
         for (int i = 0; i < 8; ++i) {
+#if defined(__GFX12__)
+          const int out = sub * 16 + half * 8 + i;
+#else
           const int out = sub * 16 + 2 * i + half;
+#endif
           const int swizzle = (out ^ (out >> 4)) & 31;
           partial[out * 32 + ((wave * 4 + part) ^ swizzle)] =
               acc[tile][part][i];
@@ -455,7 +482,11 @@ __launch_bounds__(256) static __global__ void mul_mat_q8_decode_batch(
       for (int pair = 0; pair < 2; ++pair) {
 #pragma unroll
         for (int i = 0; i < 8; ++i) {
+#if defined(__GFX12__)
+          const int out = sub % 8 * 16 + half * 8 + i;
+#else
           const int out = sub % 8 * 16 + 2 * i + half;
+#endif
           const int swizzle = (out ^ (out >> 4)) & 31;
           partial[out * 32 + ((wave * 4 + 2 * pair + odd) ^ swizzle)] =
               acc_packed[pair][i];
@@ -699,7 +730,9 @@ static __global__ void group_moe_down_runs(const int32_t* __restrict__ sorted_id
 
 static bool is_gfx1151_wave32() {
   const auto& device = ggml_hip_info().devices[ggml_hip_get_device()];
-  return device.cc == GGML_HIP_CC_OFFSET_AMD + 0x1151 && device.warp_size == 32;
+  return (device.cc == GGML_HIP_CC_OFFSET_AMD + 0x1151 ||
+          GGML_HIP_CC_IS_RDNA4(device.cc)) &&
+         device.warp_size == 32;
 }
 
 // Four packed bytes per word. q + 96 is in [96,159], so no carry;
@@ -1071,8 +1104,10 @@ bool mul_mat_vec_moe_down_runs_dispatch(
     const int32_t* sorted_ids, const int32_t* slot_of_rank, int32_t* runs,
     float* output, int k, int rows, int slots, int input_stride,
     hipStream_t stream, bool runs_ready) {
-  if ((type != GGML_TYPE_Q5_K && type != GGML_TYPE_Q6_K) || k != 512 ||
-      slots > kMoeDownMaxSlots || slots >= (1 << 16))
+  const bool valid_shape =
+      (k == 512 && (type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K)) ||
+      (k == 256 && type == GGML_TYPE_Q6_K);
+  if (!valid_shape || slots > kMoeDownMaxSlots || slots >= (1 << 16))
     return false;
   int route = g_moe_down_route;
   if (route == 0)
@@ -1130,27 +1165,7 @@ bool mul_mat_vec_moe_down_runs_dispatch(
   GGML_ABORT("unsupported down run route");
 }
 
-// Keep activations in slot order and walk the masks RouterFused already
-// computed. Each wave reuses its weight fragments for all matching slots.
-extern "C" int qwen4exp_mmq_moe_down_vec_masks(
-    int type, const void* w, const float* x, void* scratch, const int32_t* groups,
-    float* out, int slots, hipStream_t stream) {
-  if ((type != GGML_TYPE_Q5_K && type != GGML_TYPE_Q6_K) || slots < 32 ||
-      slots > 64 || slots % 8 != 0 || !is_gfx1151_wave32())
-    return -1;
-  if (qwen4exp_mmq_quantize_q8_1(x, scratch, slots, 512, stream) != 0)
-    return -2;
-  const auto* q = static_cast<const block_q8_1*>(scratch);
-  if (type == GGML_TYPE_Q5_K)
-    mul_mat_vec_moe_down_runs<GGML_TYPE_Q5_K, 4, 1, 2, true, true>
-        <<<dim3(256, slots), dim3(32, 2), 0, stream>>>(
-            w, q, nullptr, nullptr, groups, out, 512, 2048, 512 / QK8_1);
-  else
-    mul_mat_vec_moe_down_runs<GGML_TYPE_Q6_K, 8, 2, 0, false, true>
-        <<<dim3(128, slots), dim3(32, 2), 0, stream>>>(
-            w, q, nullptr, nullptr, groups, out, 512, 2048, 512 / QK8_1);
-  return hipGetLastError() == hipSuccess ? 0 : -3;
-}
+#include "mmvq_rdna4.hpp"
 
 // Keep one anchor per expert and a slot mask for each token. Duplicate
 // experts share their weights; inactive slots still get explicit zeroes.
@@ -1236,7 +1251,7 @@ static __global__ void group_moe_slots(const int32_t* ids, int32_t* groups,
 constexpr int kVoteTokens = 3;
 
 template<ggml_type type, int tokens, bool single_request = false,
-         bool reuse = false, bool coupled = false>
+         bool reuse = false, bool coupled = false, int coupled_rows = 512>
 __launch_bounds__(64) static __global__
     void mul_mat_vec_moe_grouped(const void* __restrict__ gate,
                                  const void* __restrict__ up,
@@ -1257,7 +1272,7 @@ __launch_bounds__(64) static __global__
   if constexpr (coupled) {
     static_assert(reuse && !single_request);
     k = 2048;
-    rows = 512;
+    rows = coupled_rows;
     experts_used = 8;
   }
   constexpr bool vote = reuse && tokens <= kVoteTokens;
@@ -1491,7 +1506,11 @@ static void launch_moe_grouped(const void* gate, const void* up,
         const auto* list = tokens <= kVoteTokens ? nullptr
                                                  : groups + anchors * (tokens + 1);
         if (k == 2048 && rows == 512 && experts_used == 8) {
-          mul_mat_vec_moe_grouped<type, tokens, false, true, true>
+          mul_mat_vec_moe_grouped<type, tokens, false, true, true, 512>
+              <<<grid, 64, 0, stream>>>(gate, up, input, groups, list, output,
+                                        k, rows, experts_used, input_stride);
+        } else if (k == 2048 && rows == 256 && experts_used == 8) {
+          mul_mat_vec_moe_grouped<type, tokens, false, true, true, 256>
               <<<grid, 64, 0, stream>>>(gate, up, input, groups, list, output,
                                         k, rows, experts_used, input_stride);
         } else {
@@ -1567,12 +1586,19 @@ static void launch_q8(const void* weights, const void* gate, const block_q8_1* i
       }
       return;
     }
-    if constexpr (tokens == 2 || tokens == 3) {
-        if (gate && k == 2048 && rows == 512 && input_stride == 64 &&
-            is_gfx1151_wave32()) {
-            mul_mat_q8_gate_pair<tokens><<<rows / 2, 128, 0, stream>>>(
-                weights, gate, input, output);
-            return;
+    if constexpr (tokens >= 2 && tokens <= 8) {
+        if (gate && k == 2048 && input_stride == 64 &&
+            ((tokens <= 3 && is_gfx1151_wave32()) || is_rdna4_wave32())) {
+            if (rows == 512) {
+                mul_mat_q8_gate_pair<tokens, 512><<<rows / 2, 128, 0, stream>>>(
+                    weights, gate, input, output);
+                return;
+            }
+            if (rows == 256) {
+                mul_mat_q8_gate_pair<tokens, 256><<<rows / 2, 128, 0, stream>>>(
+                    weights, gate, input, output);
+                return;
+            }
         }
     }
     if (gate && tokens > 1) {
@@ -1581,6 +1607,9 @@ static void launch_q8(const void* weights, const void* gate, const block_q8_1* i
     } else if (gate) {
         mul_mat_vec_q8<tokens, true><<<rows, 32, 0, stream>>>(
             weights, gate, input, output, k, rows, input_stride);
+    } else if (launch_q8_rdna4_rpw<tokens>(weights, input, output, k, rows,
+                                           input_stride, stream)) {
+        return;
     } else if (tokens == 1 && rows <= 64 && k % (32 * 8 * 20) == 0) {
         // Few rows cannot hide a lane's load latency behind other waves.
         mul_mat_vec_q8_ahead<20><<<rows, 32, 0, stream>>>(weights, input,
@@ -1957,13 +1986,29 @@ __launch_bounds__(64 * groups) static __global__
 #pragma unroll
     for (int g = 0; g < 8; ++g) {
       const int* wsrc = lds_w + crow * kHeadWmmaStride + 4 * g;
-      const Int4 w = {wsrc[0], wsrc[1], wsrc[2], wsrc[3]};
       const float ds = lds_s[crow * 8 + g];
       const int q0 = (g % 2) * 4;
       const block_q8_1* x = xrow + kb0 + g / 2;
+      const float d8_own = __low2float(x->ds);
+#if defined(__GFX12__)
+      using Int2 = __attribute__((ext_vector_type(2))) int;
+      const Int2 w = {wsrc[half * 2], wsrc[half * 2 + 1]};
+      const Int2 a = {get_int_b4(x->qs, q0 + half * 2),
+                      get_int_b4(x->qs, q0 + half * 2 + 1)};
+      const Int8 dots = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(
+          true, a, true, w, Int8{}, false);
+#pragma unroll
+      for (int i = 0; i < 8; ++i) {
+        const float d8 = __shfl(d8_own, half * 8 + i, 32);
+        if (group * 16 + half * 8 + i < tokens) {
+          acc[i] = __fmaf_rn(static_cast<float>(dots[i]), __fmul_rn(d8, ds),
+                             acc[i]);
+        }
+      }
+#else
+      const Int4 w = {wsrc[0], wsrc[1], wsrc[2], wsrc[3]};
       const Int4 a = {get_int_b4(x->qs, q0), get_int_b4(x->qs, q0 + 1),
                       get_int_b4(x->qs, q0 + 2), get_int_b4(x->qs, q0 + 3)};
-      const float d8_own = __low2float(x->ds);
       const Int8 dots = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
           true, a, true, w, Int8{}, false);
       // Pairs of inputs past the launch's last skip their scale exchange
@@ -1976,6 +2021,7 @@ __launch_bounds__(64 * groups) static __global__
         acc[i] = __fmaf_rn(static_cast<float>(dots[i]), __fmul_rn(d8, ds),
                            acc[i]);
       }
+#endif
     }
     __syncthreads();
   };
@@ -1994,7 +2040,11 @@ __launch_bounds__(64 * groups) static __global__
     return;
 #pragma unroll
   for (int i = 0; i < 8; ++i) {
+#if defined(__GFX12__)
+    const int token = group * 16 + half * 8 + i;
+#else
     const int token = group * 16 + 2 * i + half;
+#endif
     if (token < tokens)
       output[static_cast<std::size_t>(token) * rows + row] = acc[i];
   }
@@ -2041,11 +2091,25 @@ __launch_bounds__(32) static __global__
         const UInt4 hi = (high[g % 2] >> (2 * (g / 2))) & 0x03030303u;
         const UInt4 codes = q6_signed_codes(lo | (hi << 4));
         const auto& y = x[b * 8 + h * 4 + g / 2];
-        Int4 a;
-        __builtin_memcpy(&a, y.qs + (g % 2) * 16, 16);
         const auto sc = (g < 4 ? scales.x : scales.y) >> (8 * (g % 4));
         const float ds = d * static_cast<int8_t>(sc);
         const float d8 = __low2float(y.ds);
+#if defined(__GFX12__)
+        using Int2 = __attribute__((ext_vector_type(2))) int;
+        Int2 a;
+        __builtin_memcpy(&a, y.qs + (g % 2) * 16 + half * 8, 8);
+        const Int2 w2 = {static_cast<int>(codes[half * 2]),
+                         static_cast<int>(codes[half * 2 + 1])};
+        const Int8 dot = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(
+            true, a, true, w2, Int8{}, false);
+#pragma unroll
+        for (int p = 0; p < 8; ++p) {
+          const float prod = __fmul_rn(__shfl(d8, half * 8 + p, 32), ds);
+          acc[p] = __fmaf_rn(static_cast<float>(dot[p]), prod, acc[p]);
+        }
+#else
+        Int4 a;
+        __builtin_memcpy(&a, y.qs + (g % 2) * 16, 16);
         const Int8 dot = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
             true, a, true, __builtin_bit_cast(Int4, codes), Int8{}, false);
 #pragma unroll
@@ -2053,12 +2117,17 @@ __launch_bounds__(32) static __global__
           const float prod = __fmul_rn(__shfl(d8, 2 * p + half, 32), ds);
           acc[p] = __fmaf_rn(static_cast<float>(dot[p]), prod, acc[p]);
         }
+#endif
       }
     }
   }
 #pragma unroll
   for (int p = 0; p < 8; ++p) {
+#if defined(__GFX12__)
+    const int token = half * 8 + p;
+#else
     const int token = 2 * p + half;
+#endif
     if (row < rows && token < tokens)
       output[static_cast<std::size_t>(token) * rows + row] = acc[p];
   }
@@ -2569,6 +2638,15 @@ void mul_mat_vec_q8_dispatch(const void* weights, const void* gate,
             input_stride, 32);
     return;
   }
+  if (!gate && matrix_shape && tokens >= 2 && tokens <= 8 &&
+      is_rdna4_wave32()) {
+    // Bit-exact K8-packed INT8 WMMA for 2..8 speculative verify tokens.
+    mul_mat_q8_decode_batch<0, false, false, true, false>
+        <<<(rows + 15) / 16, 256, 0, stream>>>(
+            static_cast<const block_q8_0*>(weights), input, output, k, rows,
+            input_stride, tokens);
+    return;
+  }
   if (!gate && matrix_shape && tokens >= 9 && tokens <= 48) {
     // 17-24 and 33-40 inputs: full tiles and a packed one
     if (tokens <= 24)
@@ -2787,6 +2865,17 @@ void mul_mat_vec_moe_dispatch(const void* weights, ggml_type type,
             break;
         case GGML_TYPE_Q5_K:
           if (down_view) {
+            if (k == 256 && rows % 4 == 0 && is_gfx1151_wave32()) {
+              constexpr int kMaxWpb = 8;
+              const int block_tokens = std::min(tokens, kMaxWpb);
+              mul_mat_vec_q5k_down_k256<2, kMaxWpb>
+                  <<<dim3(rows / 4, 1,
+                          (tokens + block_tokens - 1) / block_tokens),
+                     dim3(32, block_tokens), 0, stream>>>(
+                      weights, input, ids, output, rows, input_stride, tokens,
+                      dst_slots);
+              break;
+            }
             launch_moe<GGML_TYPE_Q5_K, 4>(weights, input, ids, output, k, rows,
                                           tokens, experts_used, input_stride,
                                           stream, dst_slots);
@@ -2842,7 +2931,7 @@ void mul_mat_vec_moe_gated(const void* gate, const void* up, ggml_type type,
     GGML_ASSERT(anchors <= kMoeGroupAnchors);
     const bool reuse =
         (((type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K) &&
-          k == 2048 && rows == 512 && experts_used == 8) ||
+          k == 2048 && (rows == 512 || rows == 256) && experts_used == 8) ||
          (type == GGML_TYPE_Q4_K && k == 2560 && rows == 640 &&
           experts_used == 10 && tokens >= 3)) &&
         is_gfx1151_wave32();
@@ -2874,6 +2963,10 @@ void mul_mat_vec_moe_gated(const void* gate, const void* up, ggml_type type,
     return;
   }
   const int row_stride = k / ggml_blck_size(type);
+  if (launch_moe_gated_fused32(gate, up, type, input, ids, output, k, rows,
+                               row_stride, experts_used, stream, down_q8)) {
+    return;
+  }
   const dim3 grid((rows + 1) / 2, experts_used);
   const dim3 block(32, 2);
   if (type == GGML_TYPE_Q4_K) {

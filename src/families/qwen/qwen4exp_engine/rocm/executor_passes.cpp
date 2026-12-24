@@ -126,6 +126,10 @@ struct Executor::PinnedInputGuard {
       executor->defer_residual_ = false;
       executor->res_deferred_ = false;
       executor->moe_pending_ = false;
+      executor->moe_vec_pending_ = false;
+      executor->tp_reduce_pending_ = false;
+      executor->tp_reduce_defer_ok_ = false;
+      executor->peer_block_out_ = nullptr;
       executor->DropReadyQ8();
     }
   }
@@ -380,9 +384,13 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   }
   // PLE first consumes the disk rows at its injection layer. Queue the
   // preceding layers before waiting, including on captured graph replay.
-  // Both pieces use the same stream and arithmetic as the unsplit graph.
+  // When the n-gram table is RAM-resident, WaitPle decodes decode rows on the
+  // host in ~1 us, so capture all layers in a single decode graph.
+  const bool resident_ple = ngram_ != nullptr && ngram_->Resident();
   const std::uint32_t first_layer =
-      graph && c.ple_layer > 0 ? static_cast<std::uint32_t>(c.ple_layer) : 0;
+      graph && c.ple_layer > 0 && !resident_ple
+          ? static_cast<std::uint32_t>(c.ple_layer)
+          : 0;
   // The trunk layers apply the plan's updates. LoraAt skips the draft block
   // (Layer::kMtp), so MTP's catch-up at the end of this pass takes none.
   const PassLora pass_lora{*this, plan, true};
@@ -740,14 +748,107 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
   // layer groups); an early return drops it with the pass.
   struct Res16Scope {
     const Executor* executor;
+    Scratch base;
     ~Res16Scope() {
       executor->res16_ok_ = false;
       executor->res16_live_ = false;
+      executor->sp_reduce_scatter_ = false;
+      executor->sp_force_f16_shexp_ = false;
+      executor->peer_block_out_ = nullptr;
+      executor->peer_mixed_half_ = nullptr;
+      executor->UseScratch(base);
     }
-  } res16_scope{this};
+  } res16_scope{this, s_};
+  const Scratch base_scratch = s_;
   const bool res16_pass = options_.bf16_prefill_residual && s_.res16 &&
                           prefill_phase && wide_mixer_ && !prompt_layer_hook_ &&
                           !reduce_output_hook_;
+  const std::uint32_t sp_start =
+      c.ple_layer > 0 ? static_cast<std::uint32_t>(c.ple_layer) : 0U;
+  const bool sp_eligible =
+      model_->tp_world_size() > 1 && prefill_phase && !speculative &&
+      first_layer == 0 && end_layer == c.num_layers && checkpoints.empty() &&
+      !hook_ && !prompt_layer_hook_ && !reduce_output_hook_ &&
+      options_.start_reduce && options_.finish_reduce_peer &&
+      options_.all_gather && options_.sp_signal && options_.sp_wait &&
+      peer_x_half_[0] != nullptr && s_.x_half == narrow_s_.x_half &&
+      wide_mixer_ && default_stages_ && pass_lora_ == nullptr &&
+      (!dflash2() || options_.dflash2_mixed) && c.hc_count == 4 &&
+      c.hidden_size % 128 == 0 && c.hidden_size <= kMaxKnownHidden &&
+      (session.mtp_enabled_ || n_logits <= n - n / 2) && n >= 256 &&
+      sp_start + 1 < c.num_layers;
+  bool sp_active = false;
+  bool sp_ready = false;
+  if (model_->tp_world_size() > 1 && prefill_phase && first_layer == 0 &&
+      options_.tp_barrier && !options_.tp_barrier(stream_, error_msg)) {
+    return false;
+  }
+  const auto sp_hc_step = [&](const DeviceMixer* next_hc, bool next_res16,
+                              bool need_mixed_f32) -> bool {
+    const std::uint32_t r0 = n / 2;
+    const std::uint32_t r1 = n - r0;
+    const std::uint32_t rank = model_->tp_rank();
+    const std::uint32_t my_off = rank == 0 ? 0U : r0;
+    const std::uint32_t my_rows = rank == 0 ? r0 : r1;
+    const std::uint32_t peer_off = rank == 0 ? r0 : 0U;
+    const std::size_t hc_dim = c.HcDim();
+    const std::size_t hidden = c.hidden_size;
+    const std::size_t x_stride = HalfStride(hidden);
+    const std::size_t xfer_bytes = std::size_t{r1} * hidden * sizeof(float);
+    const float* peer = options_.finish_reduce_peer(
+        base_scratch.block_out + std::size_t{peer_off} * hidden, xfer_bytes,
+        stream_, error_msg);
+    if (peer == nullptr)
+      return false;
+    Scratch sub = base_scratch;
+    sub.res = base_scratch.res + std::size_t{my_off} * hc_dim;
+    sub.res16 = base_scratch.res16 != nullptr
+                    ? base_scratch.res16 + std::size_t{my_off} * hc_dim
+                    : nullptr;
+    sub.inject =
+        base_scratch.inject + std::size_t{my_off} * c.hc_count * inject_parts_;
+    sub.block_out = base_scratch.block_out + std::size_t{my_off} * hidden;
+    sub.x_half = static_cast<__half*>(base_scratch.x_half) +
+                 std::size_t{my_off} * x_stride;
+    UseScratch(sub);
+    peer_block_out_ = peer;
+    res16_ok_ = next_res16;
+    if (next_hc == nullptr) {
+      Combine(sub.res, nullptr, my_rows, nullptr, nullptr);
+      UseScratch(base_scratch);
+      return true;
+    }
+    Combine(sub.res, next_hc->norm.f32(), my_rows, InjectWeights(*next_hc),
+            next_hc);
+    peer_mixed_half_ = peer_x_half_[0] + std::size_t{my_off} * x_stride;
+    const bool ok =
+        HcMix(*next_hc, sub.res, true, sub.mixed, sub.inject, my_rows,
+              error_msg, /*half_only=*/true, /*no_f32=*/true);
+    peer_mixed_half_ = nullptr;
+    UseScratch(base_scratch);
+    if (!ok)
+      return false;
+    if (options_.tp_barrier) {
+      if (!options_.tp_barrier(stream_, error_msg))
+        return false;
+    } else {
+      const std::uint64_t seq = ++sp_seq_;
+      if (!options_.sp_signal(seq, stream_, error_msg) ||
+          !options_.sp_wait(seq, stream_, error_msg))
+        return false;
+    }
+    half_src_ = s_.mixed;
+    half_rows_ = n;
+    half_cols_ = c.hidden_size;
+    half_stride_ = x_stride;
+    half_bf16_ = false;
+    q8t_src_ = nullptr;
+    if (need_mixed_f32) {
+      ExpandHalfToF32(static_cast<const __half*>(s_.x_half), s_.mixed, n,
+                      hidden, x_stride, stream_);
+    }
+    return true;
+  };
   for (std::uint32_t il = first_layer; il < end_layer; ++il) {
     if (!session.CheckCancellation(error_msg))
       return false;
@@ -764,17 +865,28 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
                                  embeddings_ready, checkpoints)) {
       return false;
     }
-    if (!MixerInput(l, il, n, normed, sparse, error_msg))
+    if (sp_ready) {
+      sp_ready = false;
+    } else if (!MixerInput(l, il, n, normed, sparse, error_msg)) {
       return false;
+    }
     // The mixer settled the residual (a decode pass's last combine runs in
     // it) and wrote this layer's mixed read: the drafter's features.
     if (dflash2())
       CaptureDflash(il, s_.res, s_.mixed, n, prefill_phase, checkpoints);
+    if (!sp_active && sp_eligible && il >= sp_start && l.mixer_split) {
+      sp_active = true;
+      sp_reduce_scatter_ = true;
+      sp_force_f16_shexp_ = true;
+    }
     // The last target layer's query outputs have no later cache consumer.
     // Preserve all K/V/indexer rows and the final query's original tile.
     const bool last_attention = prefill_phase && !session.mtp_enabled_ &&
                                 il + 1 == c.num_layers && n_logits == 1 &&
                                 checkpoints.empty();
+    const bool defer_mixer_tp = CanDeferTpReduce(n) && FusedMixer(l.hc_ffn, n);
+    tp_reduce_defer_ok_ = defer_mixer_tp;
+    bool mixer_ok = true;
     if (l.linear) {
       GdnCheckpoint capture;
       for (const auto* checkpoint : checkpoints) {
@@ -783,16 +895,40 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
             checkpoint->state->linear_[il].conv_state;
         capture.tokens[capture.count++] = checkpoint->tokens;
       }
-      if (!LinearAttention(l, session.linear_[il], s_.mixed, s_.block_out, n,
-                           speculative, error_msg, false, true, capture)) {
-        return false;
-      }
-    } else if (!Attention(l, session.attention_[il], s_.mixed, s_.block_out, n,
-                          &session.control_->position,
-                          &session.control_->blocks, start_pos, pool_grid,
-                          session.max_context_, sparse, error_msg,
-                          last_attention, false, true, pass_rows)) {
+      mixer_ok =
+          LinearAttention(l, session.linear_[il], s_.mixed, s_.block_out, n,
+                          speculative, error_msg, false, true, capture);
+    } else {
+      mixer_ok =
+          Attention(l, session.attention_[il], s_.mixed, s_.block_out, n,
+                    &session.control_->position, &session.control_->blocks,
+                    start_pos, pool_grid, session.max_context_, sparse,
+                    error_msg, last_attention, false, true, pass_rows);
+    }
+    tp_reduce_defer_ok_ = false;
+    if (!mixer_ok) {
+      tp_reduce_pending_ = false;
       return false;
+    }
+
+    if (sp_active) {
+      const bool next_res16_ffn = res16_pass && il + 1 < c.num_layers;
+      if (!sp_hc_step(&l.hc_ffn, next_res16_ffn, false))
+        return false;
+      if (!Moe(l, s_.mixed, s_.block_out, n, error_msg))
+        return false;
+      const DeviceMixer* next_attn =
+          il + 1 < c.num_layers ? &layers[il + 1].hc_attn : nullptr;
+      const bool next_res16_attn = res16_pass && il + 2 < c.num_layers;
+      const bool next_need_f32 =
+          next_attn != nullptr &&
+          (!layers[il + 1].linear ||
+           (options_.dflash2_mixed && DflashLayer(il + 1)));
+      if (!sp_hc_step(next_attn, next_res16_attn, next_need_f32))
+        return false;
+      sp_ready = next_attn != nullptr;
+      normed = false;
+      continue;
     }
 
     const float* next_norm = NextNorm(il);
@@ -878,7 +1014,56 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
     }
   }
   res16_ok_ = false;
+  sp_reduce_scatter_ = false;
+  sp_force_f16_shexp_ = false;
   EnsureRes32(n);
+  if (sp_active) {
+    const std::size_t hc_dim = c.HcDim();
+    if (session.mtp_enabled_) {
+      const std::uint32_t rank = model_->tp_rank();
+      const std::uint32_t r0 = n / 2;
+      const std::uint32_t r1 = n - r0;
+      const std::uint32_t my_off = rank == 0 ? 0U : r0;
+      const std::uint32_t peer_off = rank == 0 ? r0 : 0U;
+      const std::uint32_t peer_rows = rank == 0 ? r1 : r0;
+      const std::uint32_t chunk_rows = std::max<std::uint32_t>(
+          1U, static_cast<std::uint32_t>((std::size_t{8} << 20) /
+                                         (hc_dim * sizeof(float))));
+      for (std::uint32_t off = 0; off < r1; off += chunk_rows) {
+        const std::uint32_t xfer = std::min(chunk_rows, r1 - off);
+        const std::size_t xfer_bytes =
+            std::size_t{xfer} * hc_dim * sizeof(float);
+        float* my_ptr = s_.res + std::size_t{my_off + off} * hc_dim;
+        if (!options_.start_reduce(my_ptr, xfer_bytes, stream_, error_msg))
+          return false;
+        const float* peer_src =
+            options_.finish_reduce_peer(my_ptr, xfer_bytes, stream_, error_msg);
+        if (peer_src == nullptr)
+          return false;
+        if (off < peer_rows) {
+          const std::uint32_t copy_rows = std::min(chunk_rows, peer_rows - off);
+          const std::size_t copy_bytes =
+              std::size_t{copy_rows} * hc_dim * sizeof(float);
+          float* peer_dst = s_.res + std::size_t{peer_off + off} * hc_dim;
+          if (!Check(hipMemcpyAsync(peer_dst, peer_src, copy_bytes,
+                                    hipMemcpyDeviceToDevice, stream_),
+                     "single SP-HC final res gather", error_msg))
+            return false;
+        }
+      }
+    } else if (n_logits > 0) {
+      float* tail_res = s_.res + std::size_t{n - n_logits} * hc_dim;
+      const std::size_t tail_bytes =
+          std::size_t{n_logits} * hc_dim * sizeof(float);
+      const bool ok = model_->tp_rank() == 1
+                          ? options_.all_gather(tail_res, s_.block_out,
+                                                tail_bytes, stream_, error_msg)
+                          : options_.all_gather(s_.block_out, tail_res,
+                                                tail_bytes, stream_, error_msg);
+      if (!ok)
+        return false;
+    }
+  }
   if (end_layer < c.num_layers) {
     return true;
   }
@@ -1032,7 +1217,8 @@ bool Executor::FfnOutput(const DeviceLayer& l, std::uint32_t rows,
       l.shexp_gate.f16_projection && l.shexp_up.f16_projection &&
       l.shexp_down.f16_projection && DenseF16Route(l.shexp_gate, rows) &&
       DenseF16Route(l.shexp_up, rows) && DenseF16Route(l.shexp_down, rows);
-  const bool no_f32 = default_stages_ && prefill_phase && defer_residual_ &&
+  const bool no_f32 = default_stages_ && prefill_phase &&
+                      (defer_residual_ || WmmaExperts(l, rows)) &&
                       rows <= options_.max_batch &&
                       l.router.type == GgmlType::kF16 &&
                       ((l.shexp_gate.type == GgmlType::kQ8_0 &&
@@ -1041,13 +1227,31 @@ bool Executor::FfnOutput(const DeviceLayer& l, std::uint32_t rows,
                       !HasSharedInputLora(l);
   Combine(s_.res, l.hc_ffn.norm.f32(), rows, InjectWeights(l.hc_ffn),
           &l.hc_ffn);
+  if (!MatrixRows(rows) && rows <= kVecBatch) {
+    const Config& c = config();
+    const auto& gate = l.ffn_gate_exps;
+    const auto& up = l.ffn_up_exps;
+    const bool group =
+        halo_wave32_ && default_stages_ && rows >= 4 && rows <= 8 &&
+        c.num_experts_used == 8 && c.num_experts == 256 &&
+        (gate.rows == 512 || gate.rows == 256) && gate.cols == 2048 &&
+        gate.format_state == nullptr && up.format_state == nullptr &&
+        up.type == gate.type && up.rows == gate.rows && up.cols == gate.cols &&
+        up.experts == gate.experts &&
+        (gate.type == GgmlType::kQ4_K || gate.type == GgmlType::kQ5_K);
+    pending_router_ = {
+        &l.router, group ? reinterpret_cast<std::int32_t*>(s_.up_e) : nullptr};
+  }
   mix_next_ = &l.router;
   const bool mixed_ok = HcMix(l.hc_ffn, s_.res, true, s_.mixed, s_.inject, rows,
                               error_msg, no_f32 && shexp_half, no_f32);
   mix_next_ = nullptr;
+  pending_router_ = {};
   moe_defer_ok_ = defer_epilogue;
   const bool ok = mixed_ok && Moe(l, s_.mixed, s_.block_out, rows, error_msg);
   moe_defer_ok_ = false;
+  router_fused_done_ = false;
+  router_fused_groups_ = nullptr;
   if (!ok)
     moe_vec_pending_ = false;
   return ok;

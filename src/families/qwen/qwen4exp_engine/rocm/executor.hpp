@@ -427,9 +427,38 @@ public:
         start_reduce;
     std::function<bool(float*, std::size_t, hipStream_t, std::string*)>
         finish_reduce;
+    /// Optional peer-pointer variant of `finish_reduce` that skips
+    /// AddPeerPartial so HcCombineF16 can add the peer partial in registers.
+    std::function<const float*(float*, std::size_t, hipStream_t, std::string*)>
+        finish_reduce_peer;
+    /// Synchronous single-stream StagePartial + WaitValue returning peer ptr
+    /// for single-pass SP-HC.
+    std::function<const float*(float*, std::size_t, hipStream_t, std::string*)>
+        sync_reduce_peer;
     /// After the stream has drained: false with the first failure of a
     /// queued exchange.
     std::function<bool(std::string*)> reduce_status;
+    /// TP=2 AllGather hooks.
+    std::function<bool(const float*, float*, std::size_t, hipStream_t,
+                       std::string*)>
+        all_gather;
+    std::function<bool(const float*, float*, std::size_t, std::size_t,
+                       hipStream_t, std::string*)>
+        all_gather_rows;
+    /// Optional 0-byte GPU-to-GPU barrier (used at the start of overlapped
+    /// prefill to eliminate inter-rank start skew).
+    std::function<bool(hipStream_t, std::string*)> tp_barrier;
+    /// Optional IPC peer pointer mapping and SP-HC direct-write signal/wait.
+    std::function<bool(const void*, void**, hipStream_t, std::string*)>
+        map_peer_ptr;
+    std::function<bool(std::uint64_t, hipStream_t, std::string*)> sp_signal;
+    std::function<bool(std::uint64_t, hipStream_t, std::string*)> sp_wait;
+    /// True when the TP communicator runs purely on the device (HIP P2P IPC)
+    /// and is safe to capture and replay inside HIP decode graphs.
+    bool tp_device_graph{false};
+    /// Device-resident IPC fast ring for inline TP=2 AllReduce inside
+    /// HcMixQ8Fused.
+    HcFusedMix::HcFusedTpReduce tp_fast_ring{};
   };
 
   /// Target feature rows of the last pass (DFlash2): F16 [rows][5 x hidden],
@@ -618,6 +647,7 @@ public:
     hook_layers_ = std::move(after_layers);
     hook_ = std::move(between);
   }
+  [[nodiscard]] bool HasLayerHook() const noexcept { return bool(hook_); }
 
   /// Request adapter sites: each trunk layer's `slot` projections take site
   /// LoraSite(layer, slot) of a session's plan.
@@ -1373,6 +1403,8 @@ private:
                    std::string* error_msg) const;
   /// Finishes the lane's sum in flight and the layer it ends.
   bool FinishLaneSum(PairLane& lane, std::string* error_msg) const;
+  /// Finishes the lane's sequence-parallel AllGather of x_half.
+  bool FinishLaneSpGather(PairLane& lane, std::string* error_msg) const;
   void EnterLane(const PairLane& lane) const;
   void LeaveLane(PairLane& lane) const;
   bool MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
@@ -1394,7 +1426,8 @@ private:
                     res_deferred_, shexp_half_ready_, q8t_src_, q8t_rows_,
                     q8t_cols_, half_src_, half_rows_, half_cols_, half_stride_,
                     half_bf16_, xn_half_, inject_parts_, inject_fused_,
-                    q8_slot_, xn_q8_ready_, mixed_q8_ready_, pending_combine_);
+                    q8_slot_, xn_q8_ready_, mixed_q8_ready_, pending_combine_,
+                    tp_reduce_pending_);
   }
   /// A copy of the DispatchState values, to assign back to it.
   [[nodiscard]] auto SavedDispatch() const {
@@ -1415,6 +1448,9 @@ private:
   // Stages (stages.hpp). GGUF projections never reach them; tensors with a
   // format_state go through Linear / LinearGroup.
   ext::qwen::qwen4exp::Stages* stages_{nullptr};
+  /// Whether a decode-sized TP=2 AllReduce on s_.block_out can be deferred
+  /// into the following HcMixQ8Fused launch.
+  [[nodiscard]] bool CanDeferTpReduce(std::uint32_t rows) const noexcept;
   /// Sums a split block's `rows` partial rows at `data` with the peer's;
   /// nothing on one rank. Inside ForwardPair it only starts the sum,
   /// which the pass finishes after the other lane's part.
@@ -1767,12 +1803,25 @@ private:
     bool sparse{false};
     const Session::Control* control{nullptr};  ///< device
     std::uint32_t part{0};                     ///< the next part: two per layer
-    bool pending{false};  ///< the last part's sum is in flight
+    bool pending{false};         ///< the last part's sum is in flight
+    bool gather_pending{false};  ///< SP-HC AllGather of x_half is in flight
+    bool sp_eligible{false};     ///< SP-HC allowed once past ple_layer
+    bool sp_active{false};  ///< residual is split across TP ranks (half rows)
+    bool sp_ready{false};   ///< x_half already holds gathered mixed input
+    std::uint32_t sp_start_layer{0};
     bool normed{false};
     bool res16_ok{false};
     bool res16_live{false};
+    bool is_tail{false};
     std::uint32_t inject_parts{1};
+    const float* peer_block_out{nullptr};
+    __half* peer_x_half{nullptr};
+    std::uint64_t gather_seq{0};
   };
+  mutable const float* peer_block_out_{nullptr};
+  mutable __half* peer_mixed_half_{nullptr};
+  std::array<__half*, 2> peer_x_half_{nullptr, nullptr};
+  mutable std::uint64_t sp_seq_{0};
   /// What the second batch of a TP=2 prompt pass keeps beside the first's
   /// (PairLane): its tokens, residual, inject partials and block output, at
   /// the narrow width, and its control block. Null on one host.
@@ -1783,6 +1832,10 @@ private:
   PairStorage pair_{};
   /// Set while ForwardPair runs a lane's parts (see AllReduce).
   mutable bool pair_sums_{false};
+  /// Set during SP-HC reduce-scatter in AllReduce (half rows instead of full).
+  mutable bool sp_reduce_scatter_{false};
+  /// Set during SP-HC FFN so shexp_gate/up use DenseF16 on gathered x_half.
+  mutable bool sp_force_f16_shexp_{false};
   std::unique_ptr<gufo::mem::ScratchArena> scratch_arena_;
   std::uint32_t narrow_batch_{1};
   /// Rows of the set s_ belongs to: the mapped wide set's during a wide pass.
@@ -1964,6 +2017,7 @@ private:
   mutable std::uint32_t routed_down_tiles_{0};
   mutable std::uint32_t routed_tile_rows_{48};  ///< token rows per tile
   mutable int routed_tile_cols_{0};
+  mutable bool gpu_routed_tiles_{false};  ///< GPU-built prefill tile map
   float* logits_host_{nullptr};
   /// Destinations of the rows staged since BeginDeferredRows, by row of
   /// logits_host_ (empty when not deferring).
@@ -2008,6 +2062,19 @@ private:
   mutable std::int32_t* gate_groups_{nullptr};
   /// Set by MoeEpilogueRows when it left the F32 epilogue to Combine.
   mutable bool moe_vec_pending_{false};
+  /// Set around a decode mixer/MoE call whose TP=2 AllReduce may be deferred
+  /// into the following HcMixQ8Fused launch.
+  mutable bool tp_reduce_defer_ok_{false};
+  /// Set by AllReduce when it deferred the TP=2 sum on s_.block_out to Combine.
+  mutable bool tp_reduce_pending_{false};
+  /// Set before FFN HcMix when the decode router can fuse into HcMixQ8Fused.
+  struct PendingRouter {
+    const DeviceTensor* router{nullptr};
+    std::int32_t* groups{nullptr};
+  };
+  mutable PendingRouter pending_router_{};
+  mutable bool router_fused_done_{false};
+  mutable std::int32_t* router_fused_groups_{nullptr};
   /// Set before an attention-side combine whose FFN combine fuses the MoE
   /// epilogue: that combine may then leave its residual update to the next
   /// one (res_deferred_), which reads s_.block_out and s_.hc_defer_w.
@@ -2061,6 +2128,8 @@ private:
     /// block_out is the MoE epilogue's, still to be computed from its slot
     /// rows (see MoeEpilogueRows).
     bool moe{false};
+    /// block_out still needs its TP=2 IPC AllReduce before HcCombine reads it.
+    bool tp_reduce{false};
     /// The steering term of block_out's write (steer_).
     hip::SteeringTerm steer{};
   };
@@ -2074,8 +2143,9 @@ private:
   /// The next chunk's n-gram prefetch waits for this pass's first yield.
   mutable bool prefetch_deferred_{false};
   bool RunLayerHook(Session& session, std::string* error_msg) const;
-  void* hc_fused_state_{nullptr};   ///< HcMixQ8Fused's counters (zeroed)
-  void* gdn_fused_state_{nullptr};  ///< GatedDeltaNet's fused-pass counters
+  void* hc_fused_state_{nullptr};     ///< HcMixQ8Fused's counters (zeroed)
+  void* shexp_fused_state_{nullptr};  ///< Fused Q8_0 shared-expert counters
+  void* gdn_fused_state_{nullptr};    ///< GatedDeltaNet's fused-pass counters
   void* gdn_batch_fused_state_{nullptr};  ///< the same, per batched request
   void* router_fused_state_{nullptr};     ///< RouterFused's counters
   void* router_batch_state_{nullptr};     ///< RouterBatch's counters
@@ -2097,6 +2167,7 @@ private:
   void* moe_down_q8_state_{nullptr};
   static constexpr std::uint32_t kMoeDownQ8Rows = 1024;
   void* indexer_fused_state_{nullptr};  ///< IndexerDecodeFused's counters
+  int device_{0};
 };
 
 }  // namespace gufo::models::qwen4exp::rocm

@@ -27,6 +27,17 @@ TpAllReduce MakeTpAllReduce(std::shared_ptr<TpCommunicator> communicator) {
       return false;
     }
     TpCommunicator::QueuedPartial queued;
+    std::string start_err;
+    if (communicator->QueueStartPartial(data, bytes, stream, &queued,
+                                        &start_err)) {
+      started->push_back({queued, data, bytes});
+      return true;
+    }
+    if (!start_err.empty()) {
+      if (error != nullptr)
+        *error = std::move(start_err);
+      return false;
+    }
     if (!communicator->QueuePartial(bytes, &queued, error))
       return false;
     StagePartial(data, queued.send, bytes / sizeof(float), queued.arrivals,
@@ -46,15 +57,112 @@ TpAllReduce MakeTpAllReduce(std::shared_ptr<TpCommunicator> communicator) {
     started->pop_front();
     WaitValue(queued.arrived, queued.value, queued.wait_ticks, queued.timed_out,
               stream);
+    if (queued.send_done != nullptr) {
+      if (const hipError_t e = hipStreamWaitEvent(stream, queued.send_done, 0);
+          e != hipSuccess) {
+        if (error != nullptr)
+          *error = std::string("TP finish hipStreamWaitEvent failed: ") +
+                   hipGetErrorString(e);
+        return false;
+      }
+    }
     AddPeerPartial(queued.peer, data, bytes / sizeof(float), stream);
     return true;
   };
-  result.reduce = [start = result.start, finish = result.finish](
-                      float* data, std::size_t bytes, hipStream_t stream,
-                      std::string* error) {
-    return start(data, bytes, stream, error) &&
-           finish(data, bytes, stream, error);
+  result.finish_peer = [started](float* data, std::size_t bytes,
+                                 hipStream_t stream,
+                                 std::string* error) -> const float* {
+    if (started->empty() || started->front().data != data ||
+        started->front().bytes != bytes) {
+      if (error != nullptr)
+        *error = "TP sums finished out of order";
+      return nullptr;
+    }
+    const auto queued = started->front().partial;
+    started->pop_front();
+    WaitValue(queued.arrived, queued.value, queued.wait_ticks, queued.timed_out,
+              stream);
+    static const bool skip_send_done = [] {
+      const char* v = std::getenv("GUFO_SKIP_SEND_DONE");
+      return v == nullptr || v[0] != '0';
+    }();
+    if (!skip_send_done && queued.send_done != nullptr) {
+      if (const hipError_t e = hipStreamWaitEvent(stream, queued.send_done, 0);
+          e != hipSuccess) {
+        if (error != nullptr)
+          *error = std::string("TP finish hipStreamWaitEvent failed: ") +
+                   hipGetErrorString(e);
+        return nullptr;
+      }
+    }
+    return queued.peer;
   };
+  result.sync_peer = [communicator](float* data, std::size_t bytes,
+                                    hipStream_t stream,
+                                    std::string* error) -> const float* {
+    TpCommunicator::QueuedPartial queued;
+    if (!communicator->QueuePartial(bytes, &queued, error))
+      return nullptr;
+    StagePartial(data, queued.send, bytes / sizeof(float), queued.arrivals,
+                 queued.ready, queued.arrived, queued.value, stream);
+    WaitValue(queued.arrived, queued.value, queued.wait_ticks, queued.timed_out,
+              stream);
+    return queued.peer;
+  };
+  result.device_graph = communicator->SupportsDeviceGraph();
+  if (result.device_graph) {
+    (void)communicator->GetDeviceFastRing(&result.fast_ring);
+    result.barrier = [communicator](hipStream_t stream, std::string* error) {
+      return communicator->QueueBarrier(stream, error);
+    };
+    result.map_peer_ptr = [communicator](const void* local_ptr, void** peer_out,
+                                         hipStream_t stream,
+                                         std::string* error) {
+      return communicator->MapPeerPointer(local_ptr, peer_out, stream, error);
+    };
+    result.sp_signal = [communicator](std::uint64_t seq, hipStream_t stream,
+                                      std::string* error) {
+      return communicator->QueueSpSignal(seq, stream, error);
+    };
+    result.sp_wait = [communicator](std::uint64_t seq, hipStream_t stream,
+                                    std::string* error) {
+      return communicator->QueueSpWait(seq, stream, error);
+    };
+    result.reduce = [communicator, start = result.start,
+                     finish = result.finish](float* data, std::size_t bytes,
+                                             hipStream_t stream,
+                                             std::string* error) {
+      if (communicator->QueueFusedAllReduce(data, bytes, stream, error)) {
+        return true;
+      }
+      // Fallback for oversized payloads outside the fast graph ring.
+      if (error != nullptr) {
+        error->clear();
+      }
+      return start(data, bytes, stream, error) &&
+             finish(data, bytes, stream, error);
+    };
+    result.all_gather = [communicator](const float* local_src, float* peer_dst,
+                                       std::size_t bytes, hipStream_t stream,
+                                       std::string* error) {
+      return communicator->QueueAllGather(local_src, peer_dst, bytes, stream,
+                                          error);
+    };
+    result.all_gather_rows = [communicator](
+                                 const float* local_packed, float* full_out,
+                                 std::size_t rows, std::size_t half_cols,
+                                 hipStream_t stream, std::string* error) {
+      return communicator->QueueAllGatherRows(local_packed, full_out, rows,
+                                              half_cols, stream, error);
+    };
+  } else {
+    result.reduce = [start = result.start, finish = result.finish](
+                        float* data, std::size_t bytes, hipStream_t stream,
+                        std::string* error) {
+      return start(data, bytes, stream, error) &&
+             finish(data, bytes, stream, error);
+    };
+  }
   result.status = [communicator = std::move(communicator)](std::string* error) {
     return communicator->CheckQueued(error);
   };

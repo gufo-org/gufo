@@ -93,6 +93,8 @@ __launch_bounds__(256) __global__
       reinterpret_cast<uint4*>(lds + kCodeBytes + kHighBytes + kScaleBytes);
 
   const std::int32_t tile = tiles[blockIdx.y];
+  if (tile < 0)
+    return;
   const int expert = tile & 0xFFFF;
   const int t_local = (tile >> 16) * BN;
   const int bucket_begin = pad_bounds[expert];
@@ -326,8 +328,8 @@ __launch_bounds__(256) __global__
     }
 #pragma unroll
     for (int kb = 0; kb < BK; ++kb) {
-      v16h a_lo[kWaveRowTiles];
-      v16h a_hi[kWaveRowTiles];
+      WmmaHalfFrag a_lo[kWaveRowTiles];
+      WmmaHalfFrag a_hi[kWaveRowTiles];
 #pragma unroll
       for (int u = 0; u < kWaveRowTiles; ++u) {
         const int row = (wave_id * 16) + (u * 128) + sub_lane;
@@ -395,8 +397,13 @@ __launch_bounds__(256) __global__
         for (int i = 0; i < 8; ++i) {
           CodesToHalves(nib[i], magic, scale2, bias2, h[2 * i], h[2 * i + 1]);
         }
+#if defined(__GFX12__)
+        __builtin_memcpy(&a_lo[u], &h[half_id * 4], 16);
+        __builtin_memcpy(&a_hi[u], &h[8 + half_id * 4], 16);
+#else
         __builtin_memcpy(&a_lo[u], &h[0], 32);
         __builtin_memcpy(&a_hi[u], &h[8], 32);
+#endif
       }
 #pragma unroll
       for (int j = 0; j < kTokTiles; ++j) {
@@ -414,6 +421,11 @@ __launch_bounds__(256) __global__
         }
         const uint4* frag =
             s_act + ((kb * 4) * kActStride) + (j * 16) + sub_lane;
+#if defined(__GFX12__)
+        const v8h b_lo = __builtin_bit_cast(v8h, frag[half_id * kActStride]);
+        const v8h b_hi =
+            __builtin_bit_cast(v8h, frag[(2 + half_id) * kActStride]);
+#else
         uint4 b[4];
 #pragma unroll
         for (int q = 0; q < 4; ++q) {
@@ -423,6 +435,7 @@ __launch_bounds__(256) __global__
         v16h b_hi;
         __builtin_memcpy(&b_lo, &b[0], 32);
         __builtin_memcpy(&b_hi, &b[2], 32);
+#endif
 #pragma unroll
         for (int u = 0; u < kWaveRowTiles; ++u) {
           acc[u][j] = Wmma(a_lo[u], b_lo, acc[u][j]);
@@ -460,8 +473,13 @@ __launch_bounds__(256) __global__
         for (int u = 0; u < kWaveRowTiles; ++u) {
 #pragma unroll
           for (int l = 0; l < 8; ++l)
+#if defined(__GFX12__)
+            scratch[sub_lane * stride + wave_id * 16 + u * 128 + half_id * 8 +
+                    l] = acc[u][j][l];
+#else
             scratch[sub_lane * stride + wave_id * 16 + u * 128 + 2 * l +
                     half_id] = acc[u][j][l];
+#endif
         }
         __syncthreads();
 #pragma unroll
@@ -506,7 +524,11 @@ __launch_bounds__(256) __global__
     for (int j = 0; j < kTokTiles; ++j) {
 #pragma unroll
       for (int l = 0; l < 8; ++l) {
+#if defined(__GFX12__)
+        tile_scratch[(sub_lane * 16) + (half_id * 8) + l] = acc[u][j][l];
+#else
         tile_scratch[(sub_lane * 16) + (2 * l) + half_id] = acc[u][j][l];
+#endif
       }
       __builtin_amdgcn_wave_barrier();
       const int t0 = t_local + (j * 16);
@@ -602,6 +624,8 @@ __launch_bounds__(256) __global__
   auto* s_act = reinterpret_cast<uint4*>(lds);
 
   const std::int32_t tile = tiles[blockIdx.y];
+  if (tile < 0)
+    return;
   const int expert = tile & 0xFFFF;
   const int t_local = (tile >> 16) * BN;
   const int bucket_begin = pad_bounds[expert];
@@ -622,7 +646,11 @@ __launch_bounds__(256) __global__
   const int r_block = static_cast<int>(blockIdx.x) * 128;
   // The K16 half this lane decodes: lo where the WMMA reads A, hi in the
   // partner lane.
+#if defined(__GFX12__)
+  const int f_c = half_id;
+#else
   const int f_c = half_id ^ (sub_lane & 1);
+#endif
   const int row = r_block + (wave_id * 16) + sub_lane;
   const bool row_live = row < m_i;
   const std::uint8_t* w_row =
@@ -809,6 +837,20 @@ __launch_bounds__(256) __global__
         }
         CodesToHalves(nib, magic, scale2, bias2, h[2 * i], h[2 * i + 1]);
       }
+#if defined(__GFX12__)
+      using v4u = __attribute__((__vector_size__(16))) std::uint32_t;
+      v4u own0;
+      v4u own1;
+      __builtin_memcpy(&own0, &h[0], 16);
+      __builtin_memcpy(&own1, &h[4], 16);
+      const v4u send = half_id == 0 ? own1 : own0;
+      v4u recv;
+#pragma unroll
+      for (int i = 0; i < 4; ++i)
+        recv[i] = SwapHalves(send[i]);
+      const v8h a_lo = __builtin_bit_cast(v8h, half_id == 0 ? own0 : recv);
+      const v8h a_hi = __builtin_bit_cast(v8h, half_id == 0 ? recv : own1);
+#else
       using v8u = __attribute__((__vector_size__(32))) std::uint32_t;
       v8u own;
       __builtin_memcpy(&own, &h[0], 32);
@@ -818,6 +860,7 @@ __launch_bounds__(256) __global__
         peer[i] = SwapHalves(own[i]);
       const v16h a_lo = __builtin_bit_cast(v16h, own);
       const v16h a_hi = __builtin_bit_cast(v16h, peer);
+#endif
 #pragma unroll
       for (int j = 0; j < kTokTiles; ++j) {
         // One token tile's LDS fragments live at a time (a compiler
@@ -827,6 +870,11 @@ __launch_bounds__(256) __global__
           continue;
         const uint4* frag =
             s_act + ((kb * 4) * kActStride) + (j * 16) + sub_lane;
+#if defined(__GFX12__)
+        const v8h b_lo = __builtin_bit_cast(v8h, frag[half_id * kActStride]);
+        const v8h b_hi =
+            __builtin_bit_cast(v8h, frag[(2 + half_id) * kActStride]);
+#else
         uint4 b[4];
 #pragma unroll
         for (int q = 0; q < 4; ++q)
@@ -835,6 +883,7 @@ __launch_bounds__(256) __global__
         v16h b_hi;
         __builtin_memcpy(&b_lo, &b[0], 32);
         __builtin_memcpy(&b_hi, &b[2], 32);
+#endif
         acc[j] = Wmma(a_lo, b_lo, acc[j]);
         acc[j] = Wmma(a_hi, b_hi, acc[j]);
       }
@@ -873,8 +922,13 @@ __launch_bounds__(256) __global__
       const int j = part * (kEpiTokens / 16) + jj;
 #pragma unroll
       for (int i = 0; i < 8; ++i)
+#if defined(__GFX12__)
+        scratch[((jj * 16) + sub_lane) * kOutStride + (wave_id * 16) +
+                (half_id * 8) + i] = __float2half(acc[j][i]);
+#else
         scratch[((jj * 16) + sub_lane) * kOutStride + (wave_id * 16) + (2 * i) +
                 half_id] = __float2half(acc[j][i]);
+#endif
     }
     __syncthreads();
 #pragma unroll
@@ -948,6 +1002,8 @@ __launch_bounds__(256) __global__
   auto* s_act = reinterpret_cast<uint4*>(lds);
 
   const std::int32_t tile = tiles[blockIdx.y];
+  if (tile < 0)
+    return;
   const int expert = tile & 0xFFFF;
   const int t_local = (tile >> 16) * BN;
   const int bucket_begin = pad_bounds[expert];
@@ -967,7 +1023,11 @@ __launch_bounds__(256) __global__
   // Tile rows 0-7 are gate rows, 8-15 the matching up rows.
   const int row = r_block + (wave_id * 8) + (sub_lane % 8);
   const bool row_live = row < m_i;
+#if defined(__GFX12__)
+  const int f_c = half_id;
+#else
   const int f_c = half_id ^ (sub_lane & 1);
+#endif
   const std::uint8_t* w_row =
       static_cast<const std::uint8_t*>(sub_lane < 8 ? w_gate : w_up) +
       (static_cast<std::size_t>(expert) * m +
@@ -1107,6 +1167,20 @@ __launch_bounds__(256) __global__
           nib |= SpreadHighBits((high >> (4 * i)) & 0xFU);
         CodesToHalves(nib, magic, scale2, bias2, h[2 * i], h[2 * i + 1]);
       }
+#if defined(__GFX12__)
+      using v4u = __attribute__((__vector_size__(16))) std::uint32_t;
+      v4u own0;
+      v4u own1;
+      __builtin_memcpy(&own0, &h[0], 16);
+      __builtin_memcpy(&own1, &h[4], 16);
+      const v4u send = half_id == 0 ? own1 : own0;
+      v4u recv;
+#pragma unroll
+      for (int i = 0; i < 4; ++i)
+        recv[i] = SwapHalves(send[i]);
+      const v8h a_lo = __builtin_bit_cast(v8h, half_id == 0 ? own0 : recv);
+      const v8h a_hi = __builtin_bit_cast(v8h, half_id == 0 ? recv : own1);
+#else
       using v8u = __attribute__((__vector_size__(32))) std::uint32_t;
       v8u own;
       __builtin_memcpy(&own, &h[0], 32);
@@ -1116,6 +1190,7 @@ __launch_bounds__(256) __global__
         peer[i] = SwapHalves(own[i]);
       const v16h a_lo = __builtin_bit_cast(v16h, own);
       const v16h a_hi = __builtin_bit_cast(v16h, peer);
+#endif
 #pragma unroll
       for (int j = 0; j < kTokTiles; ++j) {
         // One token tile's LDS fragments live at a time (a compiler
@@ -1125,6 +1200,11 @@ __launch_bounds__(256) __global__
           continue;
         const uint4* frag =
             s_act + ((kb * 4) * kActStride) + (j * 16) + sub_lane;
+#if defined(__GFX12__)
+        const v8h b_lo = __builtin_bit_cast(v8h, frag[half_id * kActStride]);
+        const v8h b_hi =
+            __builtin_bit_cast(v8h, frag[(2 + half_id) * kActStride]);
+#else
         uint4 b[4];
 #pragma unroll
         for (int q = 0; q < 4; ++q)
@@ -1133,6 +1213,7 @@ __launch_bounds__(256) __global__
         v16h b_hi;
         __builtin_memcpy(&b_lo, &b[0], 32);
         __builtin_memcpy(&b_hi, &b[2], 32);
+#endif
         acc[j] = Wmma(a_lo, b_lo, acc[j]);
         acc[j] = Wmma(a_hi, b_hi, acc[j]);
       }
@@ -1165,6 +1246,28 @@ __launch_bounds__(256) __global__
   for (int j = 0; j < kTokTiles; ++j) {
     if (j >= live_tok_tiles)
       continue;
+#if defined(__GFX12__)
+    // On gfx12, half_id 0 holds all 8 gate rows (0..7) and half_id 1 holds
+    // all 8 matching up rows (8..15). Exchange across half-waves.
+    float vals[8];
+    __builtin_memcpy(vals, &acc[j], sizeof(vals));
+    float peers[8];
+#pragma unroll
+    for (int l = 0; l < 8; ++l) {
+      peers[l] = XorLane(vals[l], 16);
+    }
+    if (half_id == 0) {
+#pragma unroll
+      for (int l = 0; l < 8; ++l) {
+        float product = peers[l] * vals[l];
+        asm volatile("" : "+v"(product));
+        float value = product * SigmoidF(vals[l]);
+        asm volatile("" : "+v"(value));
+        scratch[(j * 16 + sub_lane) * kPairStride + wave_id * 8 + l] =
+            __float2half(value);
+      }
+    }
+#else
 #pragma unroll
     for (int l = 0; l < 4; ++l) {
       float product = acc[j][l + 4] * acc[j][l];
@@ -1174,6 +1277,7 @@ __launch_bounds__(256) __global__
       scratch[(j * 16 + sub_lane) * kPairStride + wave_id * 8 + 2 * l +
               half_id] = __float2half(value);
     }
+#endif
   }
   __syncthreads();
 #pragma unroll

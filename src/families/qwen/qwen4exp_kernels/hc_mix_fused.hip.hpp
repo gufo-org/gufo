@@ -53,7 +53,7 @@ __device__ __forceinline__ float Materialize(float v) {
 /// transport differs, so reductions stay bitwise; every lane must be active,
 /// as the shuffle's callers already require.
 __device__ __forceinline__ int XorLane(int v, int offset) {
-#if defined(__gfx1150__) || defined(__gfx1151__)
+#if defined(__gfx1150__) || defined(__gfx1151__) || defined(__GFX12__)
   switch (offset) {
     case 1:
       return __builtin_amdgcn_update_dpp(0, v, 0x161, 0xF, 0xF, false);
@@ -211,11 +211,15 @@ constexpr std::uint32_t kFusedMaxTokens = 12;
 constexpr std::uint32_t kFusedMoeSlots = 10;
 
 struct HcFusedState {
-  unsigned taken[5];  ///< items taken: combine rows, down tiles, mix units,
-                      ///< next-weight chunks, MoE epilogue chunks
-  unsigned done[3];   ///< combine rows, down tiles and MoE epilogue chunks
-                      ///< finished
+  unsigned taken[9];  ///< items taken: combine rows, down tiles, mix units,
+                      ///< next-weight chunks, MoE epilogue chunks, TP stage,
+                      ///< router GEMM tiles, router TopK tokens, TP reduce
+  unsigned done[7];   ///< combine rows, down tiles, MoE epilogue chunks,
+                      ///< TP stage/sync, mixed rows written, router GEMM tiles,
+                      ///< TP reduce
   unsigned exited;    ///< blocks finished
+  unsigned router_exited;       ///< router TopK tokens finished
+  unsigned tp_slot;             ///< active TP ring slot (or ~0u on abort)
   unsigned parts[kFusedParts];  ///< mix units finished per inject part
   float down[kFusedMaxTokens * kFusedRank];  ///< down projection outputs
   /// Epilogue wave sums [t][o][unit], totalled per part of eight units.
@@ -310,8 +314,225 @@ __device__ __forceinline__ void FusedCodes(const std::int8_t* qs, int i,
   __builtin_memcpy(v, qs + 4 * i, sizeof(v));
 }
 
+__device__ __forceinline__ float FusedBf16ToF32(std::uint16_t h) {
+  return __uint_as_float(static_cast<std::uint32_t>(h) << 16);
+}
+
+__device__ inline float FusedBlockMax(float v, float* shared) {
+#pragma unroll
+  for (int offset = 16; offset > 0; offset >>= 1) {
+    v = fmaxf(v, XorLane(v, offset));
+  }
+  const int lane = threadIdx.x % warpSize;
+  const int warp = threadIdx.x / warpSize;
+  __syncthreads();
+  if (lane == 0) {
+    shared[warp] = v;
+  }
+  __syncthreads();
+  float total = -INFINITY;
+  for (int w = 0; w < static_cast<int>(blockDim.x / warpSize); ++w) {
+    total = fmaxf(total, shared[w]);
+  }
+  return total;
+}
+
+/// Bit-exact copy of SmallGemmRow<type, tokens, true, 4> for fused router.
+/// `kRouterType`: 1 = F32, 2 = BF16, 3 = F16.
+template<int kRouterType, unsigned kTokens>
+__device__ __forceinline__ void FusedRouterGemmRow(
+    const void* w, const float* x, float* out, std::uint32_t m, std::uint32_t k,
+    std::uint32_t row, std::uint32_t lane) {
+  constexpr std::size_t kElemBytes = kRouterType == 1 ? 4 : 2;
+  const auto* wrow = static_cast<const std::uint8_t*>(w) +
+                     static_cast<std::size_t>(k) * kElemBytes * row;
+  constexpr unsigned kSteps = kTokens <= 2 ? 4 : (kTokens <= 4 ? 2 : 1);
+  const std::uint32_t stride = warpSize * 4;
+  float acc[kTokens] = {};
+  for (std::uint32_t i_base = lane * 4; i_base < k; i_base += stride * kSteps) {
+    float wv[kSteps][4];
+    float xv[kSteps][kTokens][4];
+#pragma unroll
+    for (unsigned st = 0; st < kSteps; ++st) {
+      const std::uint32_t i0 = i_base + st * stride;
+      if constexpr (kRouterType == 1) {
+        const float4 w4 = reinterpret_cast<const float4*>(
+            static_cast<const void*>(wrow))[i0 / 4];
+        wv[st][0] = w4.x;
+        wv[st][1] = w4.y;
+        wv[st][2] = w4.z;
+        wv[st][3] = w4.w;
+      } else {
+        const ushort4 h4 = reinterpret_cast<const ushort4*>(
+            static_cast<const void*>(wrow))[i0 / 4];
+        if constexpr (kRouterType == 2) {
+          wv[st][0] = FusedBf16ToF32(h4.x);
+          wv[st][1] = FusedBf16ToF32(h4.y);
+          wv[st][2] = FusedBf16ToF32(h4.z);
+          wv[st][3] = FusedBf16ToF32(h4.w);
+        } else {
+          wv[st][0] = __half2float(__ushort_as_half(h4.x));
+          wv[st][1] = __half2float(__ushort_as_half(h4.y));
+          wv[st][2] = __half2float(__ushort_as_half(h4.z));
+          wv[st][3] = __half2float(__ushort_as_half(h4.w));
+        }
+      }
+#pragma unroll
+      for (unsigned j = 0; j < kTokens; ++j) {
+        const float4 x4 = reinterpret_cast<const float4*>(
+            x + static_cast<std::size_t>(j) * k)[i0 / 4];
+        xv[st][j][0] = x4.x;
+        xv[st][j][1] = x4.y;
+        xv[st][j][2] = x4.z;
+        xv[st][j][3] = x4.w;
+      }
+    }
+#pragma unroll
+    for (unsigned st = 0; st < kSteps; ++st) {
+#pragma unroll
+      for (unsigned j = 0; j < kTokens; ++j) {
+        float a = acc[j];
+#pragma unroll
+        for (unsigned r = 0; r < 4; ++r) {
+          a = __builtin_fmaf(wv[st][r], xv[st][j][r], a);
+        }
+        acc[j] = Materialize(a);
+      }
+    }
+  }
+#pragma unroll
+  for (unsigned j = 0; j < kTokens; ++j) {
+    const float total = WaveSum(acc[j]);
+    if (lane == 0) {
+      out[static_cast<std::size_t>(j) * m + row] = total;
+    }
+  }
+}
+
+/// Bit-exact copy of RouterTopKToken<512>.
+template<unsigned MaxExperts>
+__device__ __forceinline__ void FusedRouterTopKToken(
+    const float* logits, std::uint32_t stride, std::int32_t* ids,
+    float* weights, std::uint32_t n_experts, std::uint32_t k, std::uint32_t t,
+    float* probs, float* shared, std::uint32_t* chosen, float* chosen_p) {
+  const float* src = logits + static_cast<std::size_t>(t) * stride;
+  float local_max = -INFINITY;
+  for (std::uint32_t e = threadIdx.x; e < n_experts; e += blockDim.x) {
+    local_max = fmaxf(local_max, src[e]);
+  }
+  const float max_logit = FusedBlockMax(local_max, shared);
+  float local_sum = 0.0f;
+  for (std::uint32_t e = threadIdx.x; e < n_experts; e += blockDim.x) {
+    probs[e] = __expf(src[e] - max_logit);
+    local_sum += probs[e];
+  }
+  const float denom = BlockSum(local_sum, shared);
+  for (std::uint32_t e = threadIdx.x; e < n_experts; e += blockDim.x) {
+    probs[e] /= denom;
+  }
+  __syncthreads();
+
+  if (threadIdx.x >= 32)
+    return;
+  constexpr unsigned Items = MaxExperts / 32;
+  float values[Items];
+#pragma unroll
+  for (unsigned j = 0; j < Items; ++j) {
+    unsigned e = threadIdx.x + j * 32;
+    values[j] = e < n_experts ? probs[e] : -1.0f;
+  }
+  for (unsigned slot = 0; slot < k; ++slot) {
+    float best = -1.0f;
+    unsigned index = 0xffffffffu;
+#pragma unroll
+    for (unsigned j = 0; j < Items; ++j) {
+      unsigned e = threadIdx.x + j * 32;
+      if (values[j] > best) {
+        best = values[j];
+        index = e;
+      }
+    }
+#pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+      float other = XorLane(best, offset);
+      unsigned oi = XorLane(index, offset);
+      if (other > best || (other == best && oi < index)) {
+        best = other;
+        index = oi;
+      }
+    }
+    if (threadIdx.x == 0) {
+      chosen[slot] = index;
+      chosen_p[slot] = best;
+    }
+#pragma unroll
+    for (unsigned j = 0; j < Items; ++j) {
+      if (threadIdx.x + j * 32 == index)
+        values[j] = -1.0f;
+    }
+  }
+  if (threadIdx.x == 0) {
+    float sum = 0.0f;
+    for (std::uint32_t slot = 0; slot < k; ++slot) {
+      sum = Materialize(sum + chosen_p[slot]);
+    }
+    sum = fmaxf(sum, 6.103515625e-5f);
+    for (std::uint32_t slot = 0; slot < k; ++slot) {
+      ids[t * k + slot] = static_cast<std::int32_t>(chosen[slot]);
+      weights[t * k + slot] = chosen_p[slot] / sum;
+    }
+  }
+}
+
+/// Bit-exact copy of RouterGroups<tokens> (kRouterDownOffset == 12).
+template<unsigned tokens>
+__device__ __forceinline__ void FusedRouterGroups(const std::int32_t* ids,
+                                                  std::int32_t* groups,
+                                                  unsigned masks[2][256]) {
+  static_assert(tokens >= 4 && tokens <= 8 && kThreads == 256);
+  constexpr std::size_t kDownOffset = 12;
+  constexpr unsigned slots = tokens * 8;
+  const unsigned a = threadIdx.x;
+  masks[0][a] = masks[1][a] = 0;
+  const int expert = a < slots ? ids[a] : -1;
+  __syncthreads();
+  if (expert >= 0)
+    atomicOr(&masks[a / 32][expert], 1u << (a % 32));
+  __syncthreads();
+  const unsigned lo = expert >= 0 ? masks[0][expert] : 0;
+  const unsigned hi = expert >= 0 ? masks[1][expert] : 0;
+  const bool owner =
+      a < slots && (expert < 0 || a + 1 == (lo ? __ffs(lo) : 32 + __ffs(hi)));
+  const unsigned members = __ballot(owner);
+  __shared__ unsigned totals[2];
+  if (a == 0 || a == 32)
+    totals[a / 32] = __popc(members);
+  if (a < slots) {
+    auto* group = groups + a * (tokens + 1);
+    group[0] = expert < 0 ? -2 : owner ? expert : -1;
+    if (owner && expert >= 0) {
+#pragma unroll
+      for (unsigned t = 0; t < tokens; ++t)
+        group[t + 1] = ((t < 4 ? lo : hi) >> (8 * (t % 4))) & 255u;
+    }
+  }
+  __syncthreads();
+  auto* list = groups + slots * (tokens + 1);
+  auto* down = groups + slots * kDownOffset;
+  if (a == 0)
+    list[0] = down[0] = totals[0] + totals[1];
+  if (owner) {
+    const unsigned rank =
+        __popc(members & ((1u << (a % 32)) - 1)) + (a >= 32 ? totals[0] : 0);
+    list[rank + 1] = a;
+    reinterpret_cast<int4*>(down)[rank + 1] =
+        make_int4(expert, static_cast<int>(a), static_cast<int>(lo),
+                  static_cast<int>(hi));
+  }
+}
+
 template<int kTokens, std::uint32_t kGeomHidden, std::uint32_t kGeomRank,
-         bool kSteer = false>
+         bool kSteer = false, int kRouterType = 0>
 __launch_bounds__(kThreads) __global__
     void HcMixQ8FusedKernel(HcFusedMix a, HcFusedState* st) {
   // This launch's geometry (Flash-Next 2560 x rank 320, Qwen4-35B-A3B 2048 x
@@ -337,7 +558,14 @@ __launch_bounds__(kThreads) __global__
   __shared__ unsigned item;
   __shared__ unsigned last;
   __shared__ Q8_1Block lo_s[kTokens * kFusedRankBlocks];
-  __shared__ float gate_s[kTokens][kFusedStreams][32];
+  __shared__ union {
+    float gate_s[kTokens][kFusedStreams][32];
+    float probs[kRouterType != 0 ? 512 : 1];
+    unsigned masks[2][kRouterType != 0 ? 256 : 1];
+  } stage_s;
+  __shared__ std::uint32_t router_chosen[kRouterType != 0 ? 32 : 1];
+  __shared__ float router_chosen_p[kRouterType != 0 ? 32 : 1];
+  auto& gate_s = stage_s.gate_s;
   const auto* down = static_cast<const Q8_0Block*>(a.down);
   const auto* up = static_cast<const Q8_0Block*>(a.up);
   const int lane = static_cast<int>(threadIdx.x % 32);
@@ -345,7 +573,7 @@ __launch_bounds__(kThreads) __global__
   constexpr unsigned kRows = kTokens * kFusedStreams;
 
   // MoeEpilogueKernel, grid (t, hidden / kThreads), its k <= 16 route: the
-  // block_out rows the combine reads.
+  // block_out rows the combine reads (8 parallel coalesced blocks).
   constexpr unsigned kMoeChunks = kFusedHidden / kThreads;
   if (a.moe_out != nullptr) {
     for (unsigned e;
@@ -381,10 +609,236 @@ __launch_bounds__(kThreads) __global__
     }
   }
 
+  // Optional TP=2 fused IPC AllReduce over a.tp_data (which aliases
+  // block_out). For kTokens == 1, a single block holds the 8 KiB vector in
+  // registers across the peer exchange and writes the sum once into L2-cached
+  // block_out. For kTokens >= 2, kTokens blocks stage their 8 KiB slices to
+  // peer_slots in parallel, the last arriving block syncs flags, and kTokens
+  // blocks add local_slots once per token into L2-cached block_out (avoiding
+  // 4x uncached reads across the 4 HC streams). Bit-identical to
+  // FusedIpcAllReduceSmallKernel.
+  if (a.tp_reduce.peer_slots != nullptr) {
+    if constexpr (kTokens == 1) {
+      for (unsigned tp; (tp = FusedTake(&st->taken[5], &item)) < 1u;) {
+        if (a.moe_out != nullptr) {
+          FusedWait(&st->done[2], kTokens * kMoeChunks);
+        }
+        __shared__ std::uint64_t tp_seq;
+        __shared__ bool tp_abort;
+        constexpr std::uint64_t kTpFailed = ~0ULL;
+        if (threadIdx.x == 0) {
+          const std::uint64_t cur =
+              __hip_atomic_load(a.tp_reduce.local_flag, __ATOMIC_ACQUIRE,
+                                __HIP_MEMORY_SCOPE_SYSTEM);
+          if (cur == kTpFailed) {
+            tp_abort = true;
+            tp_seq = 0;
+          } else {
+            tp_abort = false;
+            const std::uint64_t next = *a.tp_reduce.d_seq + 1ULL;
+            *a.tp_reduce.d_seq = next;
+            tp_seq = next;
+          }
+        }
+        __syncthreads();
+        if (!tp_abort) {
+          const std::uint64_t seq = tp_seq;
+          const std::size_t slot =
+              static_cast<std::size_t>((seq - 1ULL) & a.tp_reduce.slot_mask);
+          constexpr std::size_t kVec4 = kFusedHidden / 4;
+          constexpr std::size_t kPerThread = (kVec4 + kThreads - 1) / kThreads;
+          float4* __restrict__ dst_peer = reinterpret_cast<float4*>(
+              a.tp_reduce.peer_slots + slot * a.tp_reduce.slot_floats);
+          const float4* __restrict__ src_peer = reinterpret_cast<const float4*>(
+              a.tp_reduce.local_slots + slot * a.tp_reduce.slot_floats);
+          float4* __restrict__ inout = reinterpret_cast<float4*>(a.tp_data);
+          float4 lv[kPerThread];
+#pragma unroll
+          for (std::size_t c = 0; c < kPerThread; ++c) {
+            const std::size_t idx = threadIdx.x + c * kThreads;
+            if (idx < kVec4) {
+              lv[c] = inout[idx];
+              dst_peer[idx] = lv[c];
+            }
+          }
+          __threadfence_system();
+          __syncthreads();
+          if (threadIdx.x == 0) {
+            __hip_atomic_store(a.tp_reduce.peer_flag, seq, __ATOMIC_RELEASE,
+                               __HIP_MEMORY_SCOPE_SYSTEM);
+            const std::uint64_t start = wall_clock64();
+            std::uint32_t polls = 0;
+            for (;;) {
+              const std::uint64_t got =
+                  __hip_atomic_load(a.tp_reduce.local_flag, __ATOMIC_ACQUIRE,
+                                    __HIP_MEMORY_SCOPE_SYSTEM);
+              if (got >= seq) {
+                if (got == kTpFailed) {
+                  tp_abort = true;
+                }
+                break;
+              }
+              if (++polls > 256u) {
+                __builtin_amdgcn_s_sleep(1);
+              }
+              if ((polls & 31u) == 0u && a.tp_reduce.wait_ticks != 0 &&
+                  wall_clock64() - start > a.tp_reduce.wait_ticks) {
+                if (a.tp_reduce.timed_out != nullptr) {
+                  __hip_atomic_store(a.tp_reduce.timed_out, 1u,
+                                     __ATOMIC_RELAXED,
+                                     __HIP_MEMORY_SCOPE_SYSTEM);
+                }
+                tp_abort = true;
+                break;
+              }
+            }
+          }
+          __syncthreads();
+          if (!tp_abort) {
+#pragma unroll
+            for (std::size_t c = 0; c < kPerThread; ++c) {
+              const std::size_t idx = threadIdx.x + c * kThreads;
+              if (idx < kVec4) {
+                const float4 p = src_peer[idx];
+                lv[c].x += p.x;
+                lv[c].y += p.y;
+                lv[c].z += p.z;
+                lv[c].w += p.w;
+                inout[idx] = lv[c];
+              }
+            }
+          }
+        }
+        FusedDone(&st->done[3]);
+      }
+    } else {
+      constexpr std::size_t kTokVec4 = kFusedHidden / 4;
+      for (unsigned tk; (tk = FusedTake(&st->taken[5], &item)) <
+                        static_cast<unsigned>(kTokens);) {
+        if (a.moe_out != nullptr) {
+          FusedWait(&st->done[2], kTokens * kMoeChunks);
+        }
+        __shared__ std::uint64_t tp_seq;
+        __shared__ bool tp_abort;
+        constexpr std::uint64_t kTpFailed = ~0ULL;
+        if (threadIdx.x == 0) {
+          const std::uint64_t cur =
+              __hip_atomic_load(a.tp_reduce.local_flag, __ATOMIC_ACQUIRE,
+                                __HIP_MEMORY_SCOPE_SYSTEM);
+          if (cur == kTpFailed) {
+            tp_abort = true;
+            tp_seq = 0;
+          } else {
+            tp_abort = false;
+            tp_seq = *a.tp_reduce.d_seq + 1ULL;
+          }
+        }
+        __syncthreads();
+        const std::uint64_t seq = tp_seq;
+        if (!tp_abort) {
+          const std::size_t slot =
+              static_cast<std::size_t>((seq - 1ULL) & a.tp_reduce.slot_mask);
+          float4* __restrict__ dst_peer =
+              reinterpret_cast<float4*>(a.tp_reduce.peer_slots +
+                                        slot * a.tp_reduce.slot_floats) +
+              std::size_t{tk} * kTokVec4;
+          const float4* __restrict__ inout =
+              reinterpret_cast<const float4*>(a.tp_data) +
+              std::size_t{tk} * kTokVec4;
+#pragma unroll
+          for (std::size_t idx = threadIdx.x; idx < kTokVec4; idx += kThreads) {
+            dst_peer[idx] = inout[idx];
+          }
+          __threadfence_system();
+          __syncthreads();
+        }
+        if (threadIdx.x == 0) {
+          const unsigned arrived =
+              __hip_atomic_fetch_add(&st->done[3], 1u, __ATOMIC_ACQ_REL,
+                                     __HIP_MEMORY_SCOPE_AGENT) +
+              1u;
+          if (arrived == static_cast<unsigned>(kTokens)) {
+            bool ok = !tp_abort;
+            if (ok) {
+              *a.tp_reduce.d_seq = seq;
+              __hip_atomic_store(a.tp_reduce.peer_flag, seq, __ATOMIC_RELEASE,
+                                 __HIP_MEMORY_SCOPE_SYSTEM);
+              const std::uint64_t start = wall_clock64();
+              std::uint32_t polls = 0;
+              for (;;) {
+                const std::uint64_t got =
+                    __hip_atomic_load(a.tp_reduce.local_flag, __ATOMIC_ACQUIRE,
+                                      __HIP_MEMORY_SCOPE_SYSTEM);
+                if (got >= seq) {
+                  if (got == kTpFailed) {
+                    ok = false;
+                  }
+                  break;
+                }
+                if (++polls > 256u) {
+                  __builtin_amdgcn_s_sleep(1);
+                }
+                if ((polls & 31u) == 0u && a.tp_reduce.wait_ticks != 0 &&
+                    wall_clock64() - start > a.tp_reduce.wait_ticks) {
+                  if (a.tp_reduce.timed_out != nullptr) {
+                    __hip_atomic_store(a.tp_reduce.timed_out, 1u,
+                                       __ATOMIC_RELAXED,
+                                       __HIP_MEMORY_SCOPE_SYSTEM);
+                  }
+                  ok = false;
+                  break;
+                }
+              }
+            }
+            st->tp_slot =
+                ok ? static_cast<unsigned>((seq - 1ULL) & a.tp_reduce.slot_mask)
+                   : 0xffffffffu;
+            __threadfence();
+            __hip_atomic_store(&st->done[3],
+                               static_cast<unsigned>(kTokens) + 1u,
+                               __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_AGENT);
+          }
+        }
+      }
+      for (unsigned tk; (tk = FusedTake(&st->taken[8], &item)) <
+                        static_cast<unsigned>(kTokens);) {
+        FusedWait(&st->done[3], static_cast<unsigned>(kTokens) + 1u);
+        const unsigned slot = st->tp_slot;
+        if (slot != 0xffffffffu) {
+          const float4* __restrict__ src_peer =
+              reinterpret_cast<const float4*>(a.tp_reduce.local_slots +
+                                              static_cast<std::size_t>(slot) *
+                                                  a.tp_reduce.slot_floats) +
+              std::size_t{tk} * kTokVec4;
+          float4* __restrict__ inout =
+              reinterpret_cast<float4*>(a.tp_data) + std::size_t{tk} * kTokVec4;
+#pragma unroll
+          for (std::size_t idx = threadIdx.x; idx < kTokVec4; idx += kThreads) {
+            float4 lv = inout[idx];
+            const float4 p = src_peer[idx];
+            lv.x += p.x;
+            lv.y += p.y;
+            lv.z += p.z;
+            lv.w += p.w;
+            inout[idx] = lv;
+          }
+        }
+        FusedDone(&st->done[6]);
+      }
+    }
+  }
+
   // HcCombineKernel, grid (t, s), for rows of up to kHeld * kThreads.
   for (unsigned u; (u = FusedTake(&st->taken[0], &item)) < kRows;) {
-    if (a.moe_out != nullptr)
+    if (a.tp_reduce.peer_slots != nullptr) {
+      if constexpr (kTokens == 1) {
+        FusedWait(&st->done[3], 1u);
+      } else {
+        FusedWait(&st->done[6], static_cast<unsigned>(kTokens));
+      }
+    } else if (a.moe_out != nullptr) {
       FusedWait(&st->done[2], kTokens * kMoeChunks);
+    }
     const std::uint32_t hidden = a.hidden;
     const std::uint32_t streams = a.streams;
     const std::uint32_t t = u / kFusedStreams;
@@ -442,112 +896,160 @@ __launch_bounds__(kThreads) __global__
     FusedDone(&st->done[0]);
   }
 
-  // qwen4exp_q8_hc_down_kernel<kTokens>: one row per wave, iterations of loads
-  // ahead, the MMVQ products and FMA chain.
-  for (unsigned tile;
-       (tile = FusedTake(&st->taken[1], &item)) < kFusedDownTiles;) {
-    // One row keeps four iterations of loads in flight: its down tiles
-    // are latency bound (320 waves). Wider batches hold more registers.
-    constexpr int kPrefetch = kTokens == 1 ? 4 : 2;
-    const unsigned row = tile * kFusedWaves + wave;
+  // Keep 32 down tiles + 64 up units (96 blocks) with bit-exact sudot4 so
+  // kTokens = 2..8 matches kTokens = 1 token-for-token and all 64 up units
+  // preload hc.up weights behind the TP P2P wait.
+  constexpr bool kSplitDown64 = false;
+  constexpr unsigned kDownTiles =
+      kSplitDown64 ? (kFusedRank / (kFusedWaves / 2)) : kFusedDownTiles;
+  __shared__ float down_part[kSplitDown64 ? (kFusedWaves / 2) : 1][2];
+
+  for (unsigned tile; (tile = FusedTake(&st->taken[1], &item)) < kDownTiles;) {
     const auto* input = static_cast<const Q8_1Block*>(a.xn_q8);
-    const int part = (lane & 3) * 2;
-    // The first iteration's weights do not depend on the combine: they load
-    // while it runs (one token: tg128 +0.2%, +0.3% at depth 8,192).
-    int v[kPrefetch][2];
-    __half dw[kPrefetch];
-    const auto load_weights = [&](int first) {
+    {
+      constexpr int kPrefetch = kTokens == 1 ? 4 : 2;
+      const int part = (lane & 3) * 2;
+      if constexpr (kSplitDown64) {
+        const unsigned row = tile * (kFusedWaves / 2) + (wave >> 1);
+        const int half = static_cast<int>(wave & 1);
+        const int kb_begin = half * 128 + lane / 4;
+        const int kb_end = half * 128 + 128;
+        int v[kPrefetch][2];
+        __half dw[kPrefetch];
+        const auto load_weights = [&](int first) {
 #pragma unroll
-      for (int j = 0; j < kPrefetch; ++j) {
-        const Q8_0Block& wb = down[row * kFusedDimBlocks + first + 8 * j];
-        dw[j] = wb.d;
-        FusedCodes(wb.qs, part, v[j]);
-      }
-    };
-    load_weights(lane / 4);
-    FusedWait(&st->done[0], kRows);
-    float sum[kTokens] = {};
-    for (int first = lane / 4; first < static_cast<int>(kFusedDimBlocks);
-         first += 8 * kPrefetch) {
-      int u[kPrefetch][kTokens][2];
-      __half dx[kPrefetch][kTokens];
-      if (first != lane / 4)
-        load_weights(first);
+          for (int j = 0; j < kPrefetch; ++j) {
+            const Q8_0Block& wb = down[row * kFusedDimBlocks + first + 8 * j];
+            dw[j] = wb.d;
+            FusedCodes(wb.qs, part, v[j]);
+          }
+        };
+        load_weights(kb_begin);
+        FusedWait(&st->done[0], kRows);
+        float sum = 0.0f;
+        for (int first = kb_begin; first < kb_end; first += 8 * kPrefetch) {
+          int u[kPrefetch][2];
+          __half dx[kPrefetch];
+          if (first != kb_begin)
+            load_weights(first);
 #pragma unroll
-      for (int j = 0; j < kPrefetch; ++j) {
-        const int kb = first + 8 * j;
+          for (int j = 0; j < kPrefetch; ++j) {
+            const Q8_1Block& x = input[first + 8 * j];
+            dx[j] = __low2half(x.ds);
+            FusedCodes(x.qs, part, u[j]);
+          }
+          __builtin_amdgcn_sched_barrier(0);
 #pragma unroll
-        for (int t = 0; t < kTokens; ++t) {
-          const Q8_1Block& x = input[t * kFusedDimBlocks + kb];
-          dx[j][t] = __low2half(x.ds);
-          FusedCodes(x.qs, part, u[j][t]);
-        }
-      }
-      __builtin_amdgcn_sched_barrier(0);
-#pragma unroll
-      for (int j = 0; j < kPrefetch; ++j) {
-#pragma unroll
-        for (int t = 0; t < kTokens; ++t) {
-          int dot = __builtin_amdgcn_sudot4(true, v[j][0], true, u[j][t][0], 0,
-                                            false);
-          dot = __builtin_amdgcn_sudot4(true, v[j][1], true, u[j][t][1], dot,
-                                        false);
-          if constexpr (kTokens == 1) {
-            // What fast-math compiles qwen4exp_q8_hc_down_kernel<1>'s
-            // sum + (dw * dx) * dot to, spelled out: one accumulator,
-            // fma(dw * dot, dx, sum) in block order.
+          for (int j = 0; j < kPrefetch; ++j) {
+            int dot =
+                __builtin_amdgcn_sudot4(true, v[j][0], true, u[j][0], 0, false);
+            dot = __builtin_amdgcn_sudot4(true, v[j][1], true, u[j][1], dot,
+                                          false);
             const float product =
                 __fmul_rn(__half2float(dw[j]), static_cast<float>(dot));
-            sum[t] = __fmaf_rn(product, __half2float(dx[j][t]), sum[t]);
-            asm volatile("" : "+v"(sum[t]));
-          } else {
-            const float product =
-                __fmul_rn(__half2float(dw[j]), static_cast<float>(dot));
-            sum[t] = __fmaf_rn(__half2float(dx[j][t]), product, sum[t]);
+            sum = __fmaf_rn(product, __half2float(dx[j]), sum);
+            asm volatile("" : "+v"(sum));
           }
         }
-      }
-    }
+        sum = WaveSum(sum);
+        if (lane == 0) {
+          down_part[wave >> 1][half] = sum;
+        }
+        __syncthreads();
+        if (threadIdx.x < kFusedWaves / 2) {
+          st->down[tile * (kFusedWaves / 2) + threadIdx.x] =
+              down_part[threadIdx.x][0] + down_part[threadIdx.x][1];
+        }
+        FusedDone(&st->done[1]);
+      } else {
+        const unsigned row = tile * kFusedWaves + wave;
+        int v[kPrefetch][2];
+        __half dw[kPrefetch];
+        const auto load_weights = [&](int first) {
 #pragma unroll
-    for (int t = 0; t < kTokens; ++t) {
-      sum[t] = WaveSum(sum[t]);
-      if (lane == 0) {
-        st->down[t * kFusedRank + row] = sum[t];
+          for (int j = 0; j < kPrefetch; ++j) {
+            const Q8_0Block& wb = down[row * kFusedDimBlocks + first + 8 * j];
+            dw[j] = wb.d;
+            FusedCodes(wb.qs, part, v[j]);
+          }
+        };
+        load_weights(lane / 4);
+        FusedWait(&st->done[0], kRows);
+        float sum[kTokens] = {};
+        for (int first = lane / 4; first < static_cast<int>(kFusedDimBlocks);
+             first += 8 * kPrefetch) {
+          int u[kPrefetch][kTokens][2];
+          __half dx[kPrefetch][kTokens];
+          if (first != lane / 4)
+            load_weights(first);
+#pragma unroll
+          for (int j = 0; j < kPrefetch; ++j) {
+            const int kb = first + 8 * j;
+#pragma unroll
+            for (int t = 0; t < kTokens; ++t) {
+              const Q8_1Block& x = input[t * kFusedDimBlocks + kb];
+              dx[j][t] = __low2half(x.ds);
+              FusedCodes(x.qs, part, u[j][t]);
+            }
+          }
+          __builtin_amdgcn_sched_barrier(0);
+#pragma unroll
+          for (int j = 0; j < kPrefetch; ++j) {
+#pragma unroll
+            for (int t = 0; t < kTokens; ++t) {
+              int dot = __builtin_amdgcn_sudot4(true, v[j][0], true, u[j][t][0],
+                                                0, false);
+              dot = __builtin_amdgcn_sudot4(true, v[j][1], true, u[j][t][1],
+                                            dot, false);
+              if constexpr (kTokens == 1) {
+                const float product =
+                    __fmul_rn(__half2float(dw[j]), static_cast<float>(dot));
+                sum[t] = __fmaf_rn(product, __half2float(dx[j][t]), sum[t]);
+                asm volatile("" : "+v"(sum[t]));
+              } else {
+                const float product =
+                    __fmul_rn(__half2float(dw[j]), static_cast<float>(dot));
+                sum[t] = __fmaf_rn(__half2float(dx[j][t]), product, sum[t]);
+              }
+            }
+          }
+        }
+#pragma unroll
+        for (int t = 0; t < kTokens; ++t) {
+          sum[t] = WaveSum(sum[t]);
+          if (lane == 0) {
+            st->down[t * kFusedRank + row] = sum[t];
+          }
+        }
+        FusedDone(&st->done[1]);
       }
     }
-    FusedDone(&st->done[1]);
   }
 
   // SiluScaleQ8Kernel into LDS (and, for the first unit, the F32 and Q8_1
   // rows), then mul_mat_vec_q8 over the unit's 4 x 32 up rows and the
-  // unit's HcMixEpilogueKernel<4> wave. A unit loads its weights as soon as
-  // it takes the unit: the combine's few reads then queue behind them, but
-  // DRAM no longer idles through the MoE epilogue and the combine (one
-  // token: 30.6 -> 28.8 us per launch on rotating weights). Its inject
-  // weights and norm wait for the combine.
-  constexpr int kAhead = kTokens <= 4 ? 16 : 8;
+  // unit's HcMixEpilogueKernel<4> wave.
+  constexpr int kAhead = kSplitDown64 ? 4 : (kTokens <= 4 ? 16 : 8);
   bool lo_ready = false;
   bool took_unit = false;
   for (unsigned unit; (unit = FusedTake(&st->taken[2], &item)) < kFusedUnits;) {
     took_unit = true;
-    // Four lanes per Q8 block; past eight blocks (rank 320: two more) the
-    // first lanes also take the row's remaining blocks.
-    const int kb0 = lane / 4;
-    const int kqs = (lane % 4) * 2;
-    // Rank 320 needs a second Q8 block per lane; rank 256 does not, and the
-    // whole second set of loads is dead code there.
-    constexpr bool kSecondBlock = kFusedRankBlocks > 8;
-    const bool second =
-        kSecondBlock && lane < static_cast<int>(kFusedRankBlocks - 8) * 4;
-    const int kb1 = second ? kb0 + 8 : kb0;
     const unsigned s = wave / 2;
     const unsigned e0 = (wave % 2) * 16;
     const Q8_0Block* rows =
         up +
         (std::size_t{s} * kFusedHidden + unit * 32 + e0) * kFusedRankBlocks;
+    // Four lanes per Q8 block; past eight blocks (rank 320: two more) the
+    // first lanes also take the row's remaining blocks.
+    constexpr bool kSecondBlock = kFusedRankBlocks > 8;
+    const int kb0 = lane / 4;
+    const int kqs = (lane % 4) * 2;
+    const bool second =
+        kSecondBlock && lane < static_cast<int>(kFusedRankBlocks - 8) * 4;
+    const int kb1 = second ? kb0 + 8 : kb0;
     int v0[kAhead][2], v1[kSecondBlock ? kAhead : 1][2];
     __half w0[kAhead], w1[kSecondBlock ? kAhead : 1];
-    const auto load = [&](int r0) {
+    const auto load_sudot = [&](int r0) {
 #pragma unroll
       for (int r = 0; r < kAhead; ++r) {
         const Q8_0Block* wr = rows + (r0 + r) * kFusedRankBlocks;
@@ -559,7 +1061,7 @@ __launch_bounds__(kThreads) __global__
         }
       }
     };
-    load(0);
+    load_sudot(0);
     FusedWait(&st->done[0], kRows);
     // The epilogue's operands: wave t's norm and inject weights.
     const std::uint32_t hidden = a.hidden;
@@ -592,7 +1094,7 @@ __launch_bounds__(kThreads) __global__
       }
     }
     if (!lo_ready) {
-      FusedWait(&st->done[1], kFusedDownTiles);
+      FusedWait(&st->done[1], kDownTiles);
       // Whole 32-lane groups, which stay within a 320-wide row.
       for (std::uint32_t k = threadIdx.x; k < kTokens * kFusedRank;
            k += kThreads) {
@@ -607,77 +1109,79 @@ __launch_bounds__(kThreads) __global__
       __syncthreads();
       lo_ready = true;
     }
-    int u0[kTokens][2], u1[kSecondBlock ? kTokens : 1][2];
-    float d10[kTokens], d11[kSecondBlock ? kTokens : 1];
+    {
+      int u0[kTokens][2], u1[kSecondBlock ? kTokens : 1][2];
+      float d10[kTokens], d11[kSecondBlock ? kTokens : 1];
 #pragma unroll
-    for (int t = 0; t < kTokens; ++t) {
-      const Q8_1Block& x0 = lo_s[t * kFusedRankBlocks + kb0];
-      FusedCodes(x0.qs, kqs, u0[t]);
-      d10[t] = __low2float(x0.ds);
-      if constexpr (kSecondBlock) {
-        const Q8_1Block& x1 = lo_s[t * kFusedRankBlocks + kb1];
-        FusedCodes(x1.qs, kqs, u1[t]);
-        d11[t] = __low2float(x1.ds);
+      for (int t = 0; t < kTokens; ++t) {
+        const Q8_1Block& x0 = lo_s[t * kFusedRankBlocks + kb0];
+        FusedCodes(x0.qs, kqs, u0[t]);
+        d10[t] = __low2float(x0.ds);
+        if constexpr (kSecondBlock) {
+          const Q8_1Block& x1 = lo_s[t * kFusedRankBlocks + kb1];
+          FusedCodes(x1.qs, kqs, u1[t]);
+          d11[t] = __low2float(x1.ds);
+        }
       }
-    }
-    const float zero = Materialize(0.0f);
+      const float zero = Materialize(0.0f);
 #pragma unroll
-    for (int r0 = 0; r0 < 16; r0 += kAhead) {
-      if (r0 != 0) {
-        load(r0);
-      }
+      for (int r0 = 0; r0 < 16; r0 += kAhead) {
+        if (r0 != 0) {
+          load_sudot(r0);
+        }
 #pragma unroll
-      for (int r = 0; r < kAhead; ++r) {
-        float sum[kTokens];
+        for (int r = 0; r < kAhead; ++r) {
+          float sum[kTokens];
 #pragma unroll
-        for (int t = 0; t < kTokens; ++t) {
-          int dot =
-              __builtin_amdgcn_sudot4(true, v0[r][0], true, u0[t][0], 0, false);
-          dot = __builtin_amdgcn_sudot4(true, v0[r][1], true, u0[t][1], dot,
-                                        false);
-          sum[t] =
-              __fmaf_rn(__fmul_rn(__half2float(w0[r]), static_cast<float>(dot)),
-                        d10[t], zero);
-          if constexpr (kSecondBlock) {
-            if (second) {
-              dot = __builtin_amdgcn_sudot4(true, v1[r][0], true, u1[t][0], 0,
-                                            false);
-              dot = __builtin_amdgcn_sudot4(true, v1[r][1], true, u1[t][1], dot,
-                                            false);
-              sum[t] = __fmaf_rn(
-                  __fmul_rn(__half2float(w1[r]), static_cast<float>(dot)),
-                  d11[t], sum[t]);
+          for (int t = 0; t < kTokens; ++t) {
+            int dot = __builtin_amdgcn_sudot4(true, v0[r][0], true, u0[t][0], 0,
+                                              false);
+            dot = __builtin_amdgcn_sudot4(true, v0[r][1], true, u0[t][1], dot,
+                                          false);
+            sum[t] = __fmaf_rn(
+                __fmul_rn(__half2float(w0[r]), static_cast<float>(dot)), d10[t],
+                zero);
+            if constexpr (kSecondBlock) {
+              if (second) {
+                dot = __builtin_amdgcn_sudot4(true, v1[r][0], true, u1[t][0], 0,
+                                              false);
+                dot = __builtin_amdgcn_sudot4(true, v1[r][1], true, u1[t][1],
+                                              dot, false);
+                sum[t] = __fmaf_rn(
+                    __fmul_rn(__half2float(w1[r]), static_cast<float>(dot)),
+                    d11[t], sum[t]);
+              }
             }
           }
-        }
-        if constexpr (kTokens == 1) {
-          const float value = WaveSum(sum[0]);
-          if (lane == 0) {
-            gate_s[0][s][e0 + r0 + r] = value;
-          }
-        } else if constexpr (kTokens <= 8) {
-          constexpr int kShift = 5 - FusedScatterLevels(kTokens);
-          const float value = FusedScatterSum(sum, lane);
-          const int t = lane >> kShift;
-          if ((lane & ((1 << kShift) - 1)) == 0 && t < kTokens) {
-            gate_s[t][s][e0 + r0 + r] = value;
-          }
-        } else {
-          // Two groups of eight tokens, each the eight-token reduction (a
-          // row's sum is the scalar projection's at any width).
-          float lo8[8], hi8[8];
+          if constexpr (kTokens == 1) {
+            const float value = WaveSum(sum[0]);
+            if (lane == 0) {
+              gate_s[0][s][e0 + r0 + r] = value;
+            }
+          } else if constexpr (kTokens <= 8) {
+            constexpr int kShift = 5 - FusedScatterLevels(kTokens);
+            const float value = FusedScatterSum(sum, lane);
+            const int t = lane >> kShift;
+            if ((lane & ((1 << kShift) - 1)) == 0 && t < kTokens) {
+              gate_s[t][s][e0 + r0 + r] = value;
+            }
+          } else {
+            // Two groups of eight tokens, each the eight-token reduction (a
+            // row's sum is the scalar projection's at any width).
+            float lo8[8], hi8[8];
 #pragma unroll
-          for (int t = 0; t < 8; ++t) {
-            lo8[t] = sum[t];
-            hi8[t] = t + 8 < kTokens ? sum[t + 8] : 0.0f;
-          }
-          const float v_lo = FusedScatterSum(lo8, lane);
-          const float v_hi = FusedScatterSum(hi8, lane);
-          const int t = lane >> 2;
-          if ((lane & 3) == 0) {
-            gate_s[t][s][e0 + r0 + r] = v_lo;
-            if (t + 8 < kTokens)
-              gate_s[t + 8][s][e0 + r0 + r] = v_hi;
+            for (int t = 0; t < 8; ++t) {
+              lo8[t] = sum[t];
+              hi8[t] = t + 8 < kTokens ? sum[t + 8] : 0.0f;
+            }
+            const float v_lo = FusedScatterSum(lo8, lane);
+            const float v_hi = FusedScatterSum(hi8, lane);
+            const int t = lane >> 2;
+            if ((lane & 3) == 0) {
+              gate_s[t][s][e0 + r0 + r] = v_lo;
+              if (t + 8 < kTokens)
+                gate_s[t + 8][s][e0 + r0 + r] = v_hi;
+            }
           }
         }
       }
@@ -720,6 +1224,9 @@ __launch_bounds__(kThreads) __global__
         }
       }
     }
+    if constexpr (kRouterType != 0) {
+      FusedDone(&st->done[4]);
+    }
     if (a.inject_w == nullptr) {
       continue;
     }
@@ -755,7 +1262,7 @@ __launch_bounds__(kThreads) __global__
   // epilogue, which read nothing from DRAM: once the down tiles are done
   // they warm the cache with the head of the weights the next kernel reads.
   if (!took_unit && a.next_bytes != 0) {
-    FusedWait(&st->done[1], kFusedDownTiles);
+    FusedWait(&st->done[1], kDownTiles);
     constexpr unsigned kChunk = kThreads * 16 * 4;
     const auto* next = static_cast<const uint4*>(a.next);
     unsigned acc = 0;
@@ -773,6 +1280,62 @@ __launch_bounds__(kThreads) __global__
     }
     asm volatile("" : : "v"(acc));  // keeps the loads
   }
+  if constexpr (kRouterType != 0) {
+    // Wait for every mix unit to publish a.mixed before starting the router.
+    // Every block has already exited the taken[2] loop, so all kFusedUnits
+    // items are owned by running blocks or already finished (deadlock-free).
+    FusedWait(&st->done[4], kFusedUnits);
+    constexpr std::uint32_t kRouterRows = kTokens == 1 ? 4 : kFusedWaves;
+    const std::uint32_t gemm_blocks =
+        (a.router.m + kRouterRows - 1) / kRouterRows;
+    for (unsigned rt; (rt = FusedTake(&st->taken[6], &item)) < gemm_blocks;) {
+      if (wave < kRouterRows) {
+        const std::uint32_t row = rt * kRouterRows + wave;
+        if (row < a.router.m) {
+          FusedRouterGemmRow<kRouterType, static_cast<unsigned>(kTokens)>(
+              a.router.w, a.mixed, a.router.logits, a.router.m, a.hidden, row,
+              static_cast<std::uint32_t>(lane));
+        }
+      }
+      if (a.router.counts != nullptr && rt == 0) {
+        for (std::uint32_t e = threadIdx.x; e < a.router.n_experts;
+             e += blockDim.x) {
+          a.router.counts[e] = 0;
+        }
+      }
+      FusedDone(&st->done[5]);
+    }
+    for (unsigned tok; (tok = FusedTake(&st->taken[7], &item)) <
+                       static_cast<unsigned>(kTokens);) {
+      FusedWait(&st->done[5], gemm_blocks);
+      FusedRouterTopKToken<512>(a.router.logits, a.router.m, a.router.ids,
+                                a.router.weights, a.router.n_experts,
+                                a.router.top_k, tok, stage_s.probs, shared,
+                                router_chosen, router_chosen_p);
+      __syncthreads();
+      if (a.router.counts != nullptr && threadIdx.x < a.router.top_k) {
+        atomicAdd(a.router.counts + router_chosen[threadIdx.x], 1u);
+      }
+      if constexpr (kTokens >= 4 && kTokens <= 8) {
+        if (a.router.groups != nullptr) {
+          __threadfence();
+          __syncthreads();
+          if (threadIdx.x == 0) {
+            last =
+                __hip_atomic_fetch_add(&st->router_exited, 1u, __ATOMIC_ACQ_REL,
+                                       __HIP_MEMORY_SCOPE_AGENT) ==
+                static_cast<unsigned>(kTokens) - 1u;
+          }
+          __syncthreads();
+          if (last) {
+            __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
+            FusedRouterGroups<static_cast<unsigned>(kTokens)>(
+                a.router.ids, a.router.groups, stage_s.masks);
+          }
+        }
+      }
+    }
+  }
   __syncthreads();
   if (threadIdx.x == 0 &&
       __hip_atomic_fetch_add(&st->exited, 1u, __ATOMIC_ACQ_REL,
@@ -783,23 +1346,27 @@ __launch_bounds__(kThreads) __global__
     for (unsigned& counter : st->done) {
       FusedClear(&counter);
     }
+    FusedClear(&st->router_exited);
     FusedClear(&st->exited);
   }
 }
 
 template<int kTokens, std::uint32_t kHidden, std::uint32_t kRank,
-         bool kSteer = false>
+         bool kSteer = false, int kRouterType = 0>
 inline void LaunchHcMixQ8Fused(const HcFusedMix& mix, HcFusedState* state,
                                std::uint32_t n_tokens, hipStream_t stream) {
   if (n_tokens == kTokens) {
     // A block per down tile and mix unit, so every unit can load its
     // weights early; the first blocks take the combine rows before units.
-    hipLaunchKernelGGL((HcMixQ8FusedKernel<kTokens, kHidden, kRank, kSteer>),
-                       dim3(kRank / kFusedWaves + kHidden / 32), dim3(kThreads),
-                       0, stream, mix, state);
-  } else if constexpr (kTokens < static_cast<int>(kFusedMaxTokens)) {
-    LaunchHcMixQ8Fused<kTokens + 1, kHidden, kRank, kSteer>(mix, state,
-                                                            n_tokens, stream);
+    hipLaunchKernelGGL(
+        (HcMixQ8FusedKernel<kTokens, kHidden, kRank, kSteer, kRouterType>),
+        dim3(kRank / kFusedWaves + kHidden / 32), dim3(kThreads), 0, stream,
+        mix, state);
+  } else if constexpr (kTokens < (kRouterType != 0
+                                      ? 8
+                                      : static_cast<int>(kFusedMaxTokens))) {
+    LaunchHcMixQ8Fused<kTokens + 1, kHidden, kRank, kSteer, kRouterType>(
+        mix, state, n_tokens, stream);
   }
 }
 
@@ -827,8 +1394,47 @@ bool HcMixQ8Fused(void* state, const HcFusedMix& mix, std::uint32_t n_tokens,
       mix.lo_q8_cols < mix.rank || mix.lo_q8_cols % 32 != 0 ||
       (mix.inject_w != nullptr && mix.inject_out == nullptr) ||
       (mix.moe_out != nullptr &&
-       (mix.moe_k > kFusedMoeSlots || mix.moe_block_out != mix.block_out))) {
+       (mix.moe_k > kFusedMoeSlots || mix.moe_block_out != mix.block_out)) ||
+      (mix.tp_reduce.peer_slots != nullptr &&
+       (mix.tp_data != mix.block_out || mix.hidden % 4 != 0 ||
+        (reinterpret_cast<std::uintptr_t>(mix.tp_data) & 15U) != 0 ||
+        std::size_t{n_tokens} * mix.hidden > mix.tp_reduce.slot_floats ||
+        mix.tp_reduce.local_slots == nullptr ||
+        mix.tp_reduce.peer_flag == nullptr ||
+        mix.tp_reduce.local_flag == nullptr ||
+        mix.tp_reduce.d_seq == nullptr))) {
     return false;
+  }
+  if (mix.router.w != nullptr) {
+    const bool router_aligned =
+        ((reinterpret_cast<std::uintptr_t>(mix.router.w) |
+          reinterpret_cast<std::uintptr_t>(mix.mixed)) %
+         16) == 0;
+    const bool router_ok =
+        mix.steer.v == nullptr && n_tokens <= 8 && router_aligned &&
+        (mix.hidden % (32 * 4 * 4) == 0) && mix.router.type >= 1 &&
+        mix.router.type <= 3 && mix.router.logits != nullptr &&
+        mix.router.ids != nullptr && mix.router.weights != nullptr &&
+        mix.router.n_experts > 0 && mix.router.n_experts <= 512 &&
+        mix.router.n_experts <= mix.router.m && mix.router.top_k > 0 &&
+        mix.router.top_k <= 32 &&
+        (mix.router.groups == nullptr ||
+         (n_tokens >= 4 && n_tokens <= 8 && mix.router.top_k == 8 &&
+          mix.router.n_experts == 256));
+    if (!router_ok) {
+      return false;
+    }
+    if (mix.router.type == 3) {
+      LaunchHcMixQ8Fused<1, G.hidden, G.hc_rank, false, 3>(
+          mix, static_cast<HcFusedState*>(state), n_tokens, stream);
+    } else if (mix.router.type == 2) {
+      LaunchHcMixQ8Fused<1, G.hidden, G.hc_rank, false, 2>(
+          mix, static_cast<HcFusedState*>(state), n_tokens, stream);
+    } else {
+      LaunchHcMixQ8Fused<1, G.hidden, G.hc_rank, false, 1>(
+          mix, static_cast<HcFusedState*>(state), n_tokens, stream);
+    }
+    return true;
   }
   if (mix.steer.v != nullptr)
     LaunchHcMixQ8Fused<1, G.hidden, G.hc_rank, true>(

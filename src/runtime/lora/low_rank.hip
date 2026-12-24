@@ -308,7 +308,11 @@ constexpr unsigned kTileOutputs = 64;
 constexpr unsigned kTileAheadPasses = kTileAhead;
 #endif
 
-using Half16 = __attribute__((__vector_size__(16 * sizeof(_Float16)))) _Float16;
+#if defined(__GFX12__)
+using HalfFrag = __attribute__((__vector_size__(8 * sizeof(_Float16)))) _Float16;
+#else
+using HalfFrag = __attribute__((__vector_size__(16 * sizeof(_Float16)))) _Float16;
+#endif
 using Float8 = __attribute__((__vector_size__(8 * sizeof(float)))) float;
 
 __device__ __forceinline__ unsigned Peer(unsigned v) {
@@ -316,17 +320,40 @@ __device__ __forceinline__ unsigned Peer(unsigned v) {
                                       false);
 }
 
-// A WMMA operand: lanes l and l ^ 16 hold the same 16 halves. Each lane
-// loads the 8 that `hi` selects and takes the other 8 from its peer.
-__device__ __forceinline__ Half16 Operand(uint4 own, unsigned hi) {
+__device__ __forceinline__ unsigned WmmaRow(unsigned l, unsigned hi) {
+#if defined(__GFX12__)
+  return 8 * hi + l;
+#else
+  return 2 * l + hi;
+#endif
+}
+
+// A WMMA operand: on gfx11 lanes l and l ^ 16 hold the same 16 halves; on
+// gfx12 each half-wave holds its own 8 halves directly.
+__device__ __forceinline__ HalfFrag Operand(uint4 own, unsigned hi) {
+#if defined(__GFX12__)
+  (void)hi;
+  HalfFrag h;
+  __builtin_memcpy(&h, &own, sizeof(h));
+  return h;
+#else
   const uint4 peer{Peer(own.x), Peer(own.y), Peer(own.z), Peer(own.w)};
   union {
-    Half16 h;
+    HalfFrag h;
     uint4 u[2];
   } c;
   c.u[0] = hi ? peer : own;
   c.u[1] = hi ? own : peer;
   return c.h;
+#endif
+}
+
+__device__ __forceinline__ Float8 WmmaF16(HalfFrag a, HalfFrag b, Float8 c) {
+#if defined(__GFX12__)
+  return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(a, b, c);
+#else
+  return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, c);
+#endif
 }
 
 __device__ __forceinline__ uint4 Keep(uint4 v, bool valid) {
@@ -499,12 +526,11 @@ __global__ __launch_bounds__(kThreads) void TiledLowRankAdd(
       }
       Float8 acc[4] = {};
       const auto step = [&](uint4 xo, const uint4(&ao)[4]) {
-        const Half16 xf = Operand(Keep(xo, x_valid), hi);
+        const HalfFrag xf = Operand(Keep(xo, x_valid), hi);
 #pragma unroll
         for (unsigned q = 0; q < 4; ++q)
           if (q < nq)
-            acc[q] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
-                xf, Operand(Keep(ao[q], a_valid[q]), hi), acc[q]);
+            acc[q] = WmmaF16(xf, Operand(Keep(ao[q], a_valid[q]), hi), acc[q]);
       };
       unsigned s = first;
       for (; s + ahead <= end; s += ahead) {
@@ -533,7 +559,7 @@ __global__ __launch_bounds__(kThreads) void TiledLowRankAdd(
       for (unsigned q = 0; q < 4; ++q)
 #pragma unroll
         for (unsigned l = 0; l < 8; ++l)
-          part[c][2 * l + hi][16 * q + sl] = acc[q][l];
+          part[c][WmmaRow(l, hi)][16 * q + sl] = acc[q][l];
     }
     __syncthreads();
     // Sum the classes in order, undoing each class's input scale.
@@ -582,7 +608,7 @@ __global__ __launch_bounds__(kThreads) void TiledLowRankAdd(
     float sum[8][kQ];
 #pragma unroll
     for (unsigned l = 0; l < 8; ++l) {
-      const unsigned r = min(2 * l + hi, tile_rows - 1);
+      const unsigned r = min(WmmaRow(l, hi), tile_rows - 1);
       const unsigned pair = Indexed ? dest[r] : row0 + r;
 #pragma unroll
       for (unsigned q = 0; q < kQ; ++q)
@@ -597,21 +623,24 @@ __global__ __launch_bounds__(kThreads) void TiledLowRankAdd(
 #pragma unroll
       for (unsigned s = 0; s < 4; ++s) {
         if (s < nq) {
-          Half16 tf;
+          HalfFrag tf;
+#if defined(__GFX12__)
+          __builtin_memcpy(&tf, &th[p][sl][16 * s + 8 * hi], sizeof(tf));
+#else
           __builtin_memcpy(&tf, &th[p][sl][16 * s], sizeof(tf));
+#endif
           uint4 bo[kQ];
 #pragma unroll
           for (unsigned q = 0; q < kQ; ++q)
             bo[q] = LoadB<Chunk>(br[q], k0 + 16 * s + 8 * hi, rank, b_valid[q]);
 #pragma unroll
           for (unsigned q = 0; q < kQ; ++q)
-            acc[q] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
-                tf, Operand(bo[q], hi), acc[q]);
+            acc[q] = WmmaF16(tf, Operand(bo[q], hi), acc[q]);
         }
       }
 #pragma unroll
       for (unsigned l = 0; l < 8; ++l) {
-        const unsigned r = 2 * l + hi;
+        const unsigned r = WmmaRow(l, hi);
 #pragma unroll
         for (unsigned q = 0; q < kQ; ++q) {
           float delta = ldexpf(multiplier * acc[q][l], -t_shift[p][r]);
@@ -625,7 +654,7 @@ __global__ __launch_bounds__(kThreads) void TiledLowRankAdd(
     }
 #pragma unroll
     for (unsigned l = 0; l < 8; ++l) {
-      const unsigned r = 2 * l + hi;
+      const unsigned r = WmmaRow(l, hi);
       if (r < tile_rows && (!Indexed || dest[r] >= 0)) {
         const unsigned pair = Indexed ? dest[r] : row0 + r;
         Output* yr = y + std::size_t{pair} * pitch + o0;

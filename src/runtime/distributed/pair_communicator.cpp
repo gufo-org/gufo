@@ -6,6 +6,9 @@
 #include <utility>
 #include <vector>
 
+#if !defined(_WIN32)
+#include "src/runtime/distributed/ipc_communicator.hpp"
+#endif
 #include "src/runtime/distributed/rdma_communicator.hpp"
 
 namespace gufo::distributed {
@@ -41,7 +44,7 @@ std::shared_ptr<TpCommunicator> CreatePairCommunicator(
     return nullptr;
   };
   if (pair.world_size != 2 || pair.rank > 1 || pair.bootstrap == nullptr) {
-    return fail("TP runs two ranks over an RDMA communicator");
+    return fail("TP runs two ranks over an RDMA or HIP IPC communicator");
   }
   int device = 0;
   if (hipGetDevice(&device) != hipSuccess) {
@@ -57,13 +60,22 @@ std::shared_ptr<TpCommunicator> CreatePairCommunicator(
   auto transport = std::make_shared<Transport>();
   transport->bootstrap = std::make_shared<PairBootstrap>(pair.bootstrap);
   std::string transport_error;
-  transport->communicator =
-      CreateRdmaCommunicator({.rank = pair.rank,
-                              .hip_device = device,
-                              .rdma_device = pair.rdma_device,
-                              .rdma_port = pair.rdma_port,
-                              .gid_index = pair.gid_index},
-                             *transport->bootstrap, &transport_error);
+#if !defined(_WIN32)
+  if (pair.use_ipc) {
+    transport->communicator =
+        CreateIpcCommunicator({.rank = pair.rank, .hip_device = device},
+                              *transport->bootstrap, &transport_error);
+  } else
+#endif
+  {
+    transport->communicator =
+        CreateRdmaCommunicator({.rank = pair.rank,
+                                .hip_device = device,
+                                .rdma_device = pair.rdma_device,
+                                .rdma_port = pair.rdma_port,
+                                .gid_index = pair.gid_index},
+                               *transport->bootstrap, &transport_error);
+  }
   if (transport->communicator == nullptr) {
     return fail("TP=2 communicator: " + transport_error);
   }
