@@ -8,13 +8,24 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
+#include "src/formats/image/image.hpp"
+#include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/model_service_host.hpp"
 #include "src/serving/embed/cpp/embedding_service.hpp"
 #include "src/serving/embed/cpp/rerank_service.hpp"
+#include "src/serving/media/media_service/cpp/media_jobs.hpp"
+#include "src/serving/vision/image_service/cpp/image_service.hpp"
 
 namespace gufo::test {
+
+inline std::vector<std::uint8_t> EncodePng(const ext::ImageBuffer& image) {
+  return core::EncodePngRgba(static_cast<std::uint32_t>(image.width),
+                             static_cast<std::uint32_t>(image.height),
+                             image.rgba);
+}
 
 /// The reason phrases that the recorded transcripts hold; the server sends its
 /// own.
@@ -52,7 +63,11 @@ inline std::optional<server::HttpResponse> FindRouteAnswer(
     return 0;
   };
   host.log_enabled = [](void*, std::uint32_t) { return 0; };
-  host.log = [](void*, std::uint32_t, GufoHttpSliceView, GufoHttpSliceView) {};
+  host.log = [](void*, std::uint32_t level, GufoHttpSliceView component,
+                GufoHttpSliceView message) {
+    server::Logger::Log(static_cast<server::LogLevel>(level),
+                        server::Text(component), server::Text(message));
+  };
   host.log_request = [](void*, const GufoApiRequestLog*) {};
   host.device_lost_message = server::Slice("");
   host.embedding_defaults = server::EmbeddingDefaults();
@@ -67,8 +82,14 @@ inline std::optional<server::HttpResponse> FindRouteAnswer(
         return cancelled && cancelled() ? 1 : 0;
       },
       &request, nullptr, nullptr};
+  std::vector<GufoHttpSliceView> headers;
+  for (const auto& [name, value] : request.headers) {
+    headers.push_back(server::Slice(name));
+    headers.push_back(server::Slice(value));
+  }
   const int answered = gufo_api_answer(
-      &host, server::Slice(request.method), server::Slice(request.path),
+      &host, server::Slice(request.request_id), server::Slice(request.method),
+      server::Slice(request.path), headers.data(), headers.size(),
       server::Slice(request.body), cancel,
       [](void* context, int status, const GufoHttpSliceView* headers,
          std::size_t headers_len, GufoHttpSliceView body,
@@ -135,6 +156,40 @@ inline server::HttpResponse HandleRerankApiRequest(
   GufoApiHost host{};
   host.rerank = server::RerankHost(service);
   return RouteAnswer(host, request);
+}
+
+/// Every image route: OpenAI's and A1111's.
+inline server::HttpResponse HandleImageRoute(const server::HttpRequest& request,
+                                             server::ImageService& service) {
+  GufoApiHost host{};
+  host.images = server::ImageHost(service);
+  return RouteAnswer(host, request);
+}
+
+/// `method` on the job `id` of `store`, whose kind must be "object", as the
+/// clients of a model for 3D objects send it.
+inline server::HttpResponse HandleJobRoute(const server::MediaJobStore& store,
+                                           std::string_view method,
+                                           std::string_view id) {
+  GufoApiHost host{};
+  // The routes of an existing job use the store alone.
+  host.media.context = &host;
+  host.media.jobs = store.jobs();
+  host.media.capability = GUFO_API_OBJECT_GENERATION;
+  server::HttpRequest request;
+  request.method = method;
+  request.path = "/v1/3d/generations/" + std::string(id);
+  return RouteAnswer(host, request);
+}
+
+/// Whether an image server has a Rust route for `path`.
+inline bool IsImagePath(std::string_view path, server::ImageService& service) {
+  GufoApiHost host{};
+  host.images = server::ImageHost(service);
+  server::HttpRequest request;
+  request.method = "HEAD";
+  request.path = path;
+  return FindRouteAnswer(host, request).has_value();
 }
 
 }  // namespace gufo::test

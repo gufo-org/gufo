@@ -650,6 +650,16 @@ TEST_CASE("A rerank request that throws and one after the device is lost") {
   worker.join();
 }
 
+/// How many image requests hold or wait for the model.
+int PendingImages(int port) {
+  const std::string reply =
+      SendParts("127.0.0.1", port, {"GET /sdapi/v1/progress HTTP/1.1\r\n\r\n"});
+  constexpr std::string_view kCount = "\"job_count\":";
+  const auto at = reply.find(kCount);
+  assert(at != std::string::npos);
+  return std::stoi(reply.substr(at + kCount.size()));
+}
+
 TEST_CASE("A lost device answers running and queued image requests") {
   struct Runner final : gufo::ext::ImageRunner {
     gufo::ext::ImageResult Generate(
@@ -706,9 +716,10 @@ TEST_CASE("A lost device answers running and queued image requests") {
     const std::jthread queued_sdapi([&] { third = post(sdapi); });
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (images->pending() < 3 && std::chrono::steady_clock::now() < deadline)
+    while (PendingImages(server.port()) < 3 &&
+           std::chrono::steady_clock::now() < deadline)
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    const int pending = images->pending();
+    const int pending = PendingImages(server.port());
     runner->fail.release();
     assert(pending == 3);
   }
@@ -723,6 +734,108 @@ TEST_CASE("A lost device answers running and queued image requests") {
   ExpectStatus(post(sdapi, "{}"), 400);
   assert(runner->runs == 1);
   assert(hook_calls == 1);
-  assert(images->pending() == 0);
+  assert(PendingImages(server.port()) == 0);
   server.stop();
+  worker.join();
+}
+
+TEST_CASE("An image runner may keep its cancellation check") {
+  std::function<bool()> kept;
+  const auto images = std::make_shared<gufo::server::ImageService>(
+      std::make_shared<gufo::server::CallbackImageRunner>(
+          [&](const gufo::ext::ImageRequest&,
+              const gufo::ext::CancellationCheck& cancelled) {
+            kept = cancelled;
+            return gufo::ext::ImageResult{
+                .image = {.width = 1, .height = 1, .rgba = {1, 2, 3, 255}},
+                .metrics = {}};
+          },
+          gufo::ext::ImageCapabilities{}),
+      "image-test");
+  HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr, {},
+                    images);
+  std::string error;
+  assert(server.start(&error));
+  std::jthread worker([&] { server.run(false); });
+  const std::string body = R"({"prompt":"a","size":"64x64"})";
+  const std::string reply =
+      SendParts("127.0.0.1", server.port(),
+                {"POST /v1/images/generations HTTP/1.1\r\nContent-Type: "
+                 "application/json\r\nContent-Length: " +
+                 std::to_string(body.size()) + "\r\n\r\n" + body});
+  ExpectStatus(reply, 200);
+  assert(kept);
+  assert(!kept());
+  // A stop cancels every request, also one that has ended.
+  server.stop();
+  worker.join();
+  assert(kept());
+}
+
+TEST_CASE("A lost device that stops the server names the loss or nothing") {
+  struct Runner final : gufo::ext::ImageRunner {
+    gufo::ext::ImageResult Generate(
+        const gufo::ext::ImageRequest&,
+        const gufo::ext::CancellationCheck&) override {
+      ++runs;
+      running.release();
+      fail.acquire();
+      lost = true;
+      throw std::runtime_error("the driver failed");
+    }
+    bool DeviceLost() const override { return lost; }
+
+    std::binary_semaphore running{0};
+    std::binary_semaphore fail{0};
+    std::atomic<int> runs{0};
+    std::atomic<bool> lost{false};
+  };
+  const auto runner = std::make_shared<Runner>();
+  const auto images =
+      std::make_shared<gufo::server::ImageService>(runner, "image-test");
+  std::atomic<HttpServer*> served{nullptr};
+  std::jthread stopping;
+  // The loss shuts the server down, which cancels every request and closes the
+  // connections whose reply is not written yet. `gufo serve` stops a moment
+  // after its hook; here nothing waits, so a client may get no reply.
+  HttpServer server(
+      "127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr,
+      {.on_device_lost =
+           [&] { stopping = std::jthread([&] { served.load()->stop(); }); }},
+      images);
+  served = &server;
+  std::string error;
+  assert(server.start(&error));
+  std::jthread worker([&] { server.run(false); });
+  std::array<std::string, 4> replies;
+  {
+    std::vector<std::jthread> clients;
+    const auto post = [&](std::size_t at, std::string_view path) {
+      clients.emplace_back([&, at, path] {
+        replies[at] = EmbeddingPost(server.port(), R"({"prompt":"a cat"})",
+                                    "Content-Type: application/json\r\n", path);
+      });
+    };
+    post(0, "/v1/images/generations");
+    runner->running.acquire();
+    post(1, "/v1/images/generations");
+    post(2, "/sdapi/v1/txt2img");
+    post(3, "/v1/images/generations");
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (PendingImages(server.port()) < 4 &&
+           std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const int pending = PendingImages(server.port());
+    runner->fail.release();
+    assert(pending == 4);
+  }
+  for (const auto& reply : replies) {
+    if (reply.empty())
+      continue;
+    ExpectStatus(reply, 503);
+    assert(reply.find("device_lost") != std::string::npos);
+  }
+  assert(runner->runs == 1);
+  worker.join();
 }

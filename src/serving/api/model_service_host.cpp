@@ -138,6 +138,8 @@ GufoApiModelRunner CommonRunner(const Service& service) {
   return host;
 }
 
+}  // namespace
+
 std::function<bool()> Cancellation(GufoApiCancel cancel) {
   if (cancel.retain == nullptr)
     return [cancel] { return cancel.cancelled(cancel.context) != 0; };
@@ -148,8 +150,6 @@ std::function<bool()> Cancellation(GufoApiCancel cancel) {
     return cancelled(held.get()) != 0;
   };
 }
-
-}  // namespace
 
 GufoEmbeddingOptions EmbeddingDefaults() {
   const EmbeddingRequestOptions defaults;

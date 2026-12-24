@@ -768,18 +768,18 @@ endif()
 
 add_library(gufo_http STATIC
   src/serving/audio/cpp/audio_buffer.cpp
-  src/serving/api/image_api.cpp
   src/serving/vision/image_service/cpp/image_service.cpp
   src/serving/vision/image_service/cpp/image_service_abi.cpp
-  src/serving/api/sdapi.cpp
   src/serving/api/audio_asr_api.cpp
   src/serving/audio/cpp/audio_service.cpp
   src/serving/audio/cpp/asr_service.cpp
+  src/serving/api/image_runner_host.cpp
+  src/serving/api/media_runner_host.cpp
   src/serving/api/model_service_host.cpp
   src/serving/embed/cpp/embed_service.cpp
   src/serving/embed/cpp/embedding_service.cpp
   src/serving/embed/cpp/rerank_service.cpp
-  src/serving/api/media_api.cpp
+  src/serving/api/media_model.cpp
   src/serving/media/media_service/cpp/media_jobs.cpp
   src/serving/media/media_service/cpp/media_service.cpp
   src/serving/media/media_service/cpp/media_video.cpp

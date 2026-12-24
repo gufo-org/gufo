@@ -7,7 +7,7 @@
 // encoding, WAV and MP4 output). The gufo-media-service crate owns the job
 // store and those steps (include/gufo/media_service.h); these classes own the
 // runner and its inputs and results. HTTP parsing lives in
-// src/serving/api/media_api.cpp.
+// src/serving/api/router/src/media.rs.
 
 #include <chrono>
 #include <cstddef>

@@ -1,12 +1,12 @@
 //! The C interface, `include/gufo/image_service.h`: a service behind an
-//! opaque handle, and the caller's callbacks behind [`Model`] and [`Job`].
+//! opaque handle, and the caller's callbacks behind [`Model`].
 
 use crate::Failure;
 use crate::adapters::{Adapter, Adapters};
-use crate::generate::{Job, Label, Metrics, Raised, Rendered};
+use crate::generate::Raised;
 use crate::launch::{LaunchConfig, SelectFailure, launch as run_launch};
-use crate::pixels::{Pixels, encode_png, write_mask};
-use crate::request::{Background, Lora, Request, check};
+use crate::pixels::write_mask;
+use crate::request::Lora;
 use crate::service::{AdapterInfo, Capabilities, Model, Service};
 use gufo_ffi::{guard_or, input, output, pointer, try_box};
 use gufo_serve_host::{
@@ -19,6 +19,18 @@ pub struct GufoImageService {
     service: Service,
 }
 
+impl From<Service> for GufoImageService {
+    fn from(service: Service) -> Self {
+        Self { service }
+    }
+}
+
+impl GufoImageService {
+    pub fn service(&self) -> &Service {
+        &self.service
+    }
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GufoImageServiceStatus {
@@ -29,43 +41,11 @@ pub enum GufoImageServiceStatus {
     Internal = 4,
 }
 
-/// As a raw integer: the C++ side writes it.
-pub type GufoImageServiceBackground = u32;
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoImageServicePixels {
-    pub width: i32,
-    pub height: i32,
-    pub bytes: GufoServeBytes,
-}
-
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct GufoImageServiceLora {
     pub name: GufoServeBytes,
     pub scale: f32,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoImageServiceRequest {
-    pub prompt: GufoServeBytes,
-    pub negative_prompt: GufoServeBytes,
-    pub width: i32,
-    pub height: i32,
-    pub steps: i32,
-    pub seed: u64,
-    pub background: GufoImageServiceBackground,
-    pub strength: f64,
-    pub has_guidance_scale: bool,
-    pub guidance_scale: f32,
-    pub images: *const GufoImageServicePixels,
-    pub image_count: usize,
-    pub init_image: *const GufoImageServicePixels,
-    pub mask: *const GufoImageServicePixels,
-    pub loras: *const GufoImageServiceLora,
-    pub lora_count: usize,
 }
 
 #[repr(C)]
@@ -125,55 +105,6 @@ pub struct GufoImageServiceModel {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct GufoImageServiceMetrics {
-    pub prompt_ms: f64,
-    pub denoise_ms: f64,
-    pub vae_ms: f64,
-    pub total_ms: f64,
-    pub lora_ms: f64,
-    pub resident_weight_bytes: usize,
-    pub steps: i32,
-    pub has_guidance_scale: bool,
-    pub guidance_scale: f32,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoImageServiceRendered {
-    pub width: i32,
-    pub height: i32,
-    pub rgba: *mut u8,
-    pub rgba_len: usize,
-    pub metrics: GufoImageServiceMetrics,
-}
-
-type RunFn = unsafe extern "C" fn(
-    context: *mut c_void,
-    seed: u64,
-    prompt: GufoServeBytes,
-    out: *mut GufoImageServiceRendered,
-) -> bool;
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoImageServiceJob {
-    pub context: *mut c_void,
-    pub cancelled: Option<unsafe extern "C" fn(context: *mut c_void) -> c_int>,
-    pub run: Option<
-        unsafe extern "C" fn(
-            context: *mut c_void,
-            seed: u64,
-            prompt: GufoServeBytes,
-            out: *mut GufoImageServiceRendered,
-        ) -> bool,
-    >,
-    pub image:
-        Option<unsafe extern "C" fn(context: *mut c_void, seed: u64, png: GufoServeBytes) -> bool>,
-    pub log: Option<unsafe extern "C" fn(context: *mut c_void, line: GufoServeBytes)>,
-}
-
-#[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct GufoImageServiceLaunch {
     pub model: GufoServeBytes,
@@ -202,15 +133,6 @@ fn collect<T>(items: impl ExactSizeIterator<Item = Option<T>>) -> Option<Vec<T>>
 }
 
 /// # Safety
-/// `pixels` and its range are valid for the lifetime the caller picks.
-#[allow(unsafe_code)]
-unsafe fn pixels<'a>(pixels: &GufoImageServicePixels) -> Option<Pixels<&'a [u8]>> {
-    // SAFETY: as the caller guarantees.
-    let bytes = unsafe { pixels.bytes.get() }?;
-    Some(Pixels { width: pixels.width, height: pixels.height, bytes })
-}
-
-/// # Safety
 /// `data` holds `count` adapters whose names are valid for the lifetime the
 /// caller picks.
 #[allow(unsafe_code)]
@@ -220,44 +142,6 @@ unsafe fn loras<'a>(data: *const GufoImageServiceLora, count: usize) -> Option<V
         let read =
             |lora: &GufoImageServiceLora| Some(Lora { name: lora.name.get()?, scale: lora.scale });
         collect(input(data, count)?.iter().map(read))
-    }
-}
-
-impl GufoImageServiceRequest {
-    /// # Safety
-    /// Every range is valid for the lifetime the caller picks.
-    #[allow(unsafe_code)]
-    unsafe fn read<'a>(&self) -> Option<Request<'a>> {
-        let background = match self.background {
-            0 => Background::Auto,
-            1 => Background::Opaque,
-            2 => Background::Transparent,
-            _ => return None,
-        };
-        // SAFETY: as the caller guarantees, for every range; `as_ref`
-        // rejects null.
-        unsafe {
-            let optional = |image: *const GufoImageServicePixels| match image.as_ref() {
-                None => Some(None),
-                Some(image) => pixels(image).map(Some),
-            };
-            let images = input(self.images, self.image_count)?;
-            Some(Request {
-                prompt: self.prompt.get()?,
-                negative_prompt: self.negative_prompt.get()?,
-                width: self.width,
-                height: self.height,
-                steps: self.steps,
-                seed: self.seed,
-                background,
-                strength: self.strength,
-                guidance_scale: self.has_guidance_scale.then_some(self.guidance_scale),
-                images: collect(images.iter().map(|image| pixels(image)))?,
-                init_image: optional(self.init_image)?,
-                mask: optional(self.mask)?,
-                loras: loras(self.loras, self.lora_count)?,
-            })
-        }
     }
 }
 
@@ -392,83 +276,6 @@ impl Model for ModelRef {
     }
 }
 
-/// A caller's job with every callback present, for one call.
-struct JobRef {
-    context: *mut c_void,
-    cancelled: unsafe extern "C" fn(*mut c_void) -> c_int,
-    run: RunFn,
-    image: unsafe extern "C" fn(*mut c_void, u64, GufoServeBytes) -> bool,
-    log: LogFn,
-}
-
-impl JobRef {
-    fn new(job: &GufoImageServiceJob) -> Option<Self> {
-        Some(Self {
-            context: job.context,
-            cancelled: job.cancelled?,
-            run: job.run?,
-            image: job.image?,
-            log: job.log?,
-        })
-    }
-}
-
-#[allow(unsafe_code)]
-impl Job for JobRef {
-    fn cancelled(&self) -> Result<bool, Raised> {
-        // SAFETY: the caller's callback and context, valid during the call.
-        match unsafe { (self.cancelled)(self.context) } {
-            0 => Ok(false),
-            1 => Ok(true),
-            _ => Err(Raised),
-        }
-    }
-
-    fn run(&self, seed: u64, prompt: Option<&[u8]>) -> Result<Rendered<'_>, Raised> {
-        let mut out = GufoImageServiceRendered {
-            width: 0,
-            height: 0,
-            rgba: std::ptr::null_mut(),
-            rgba_len: 0,
-            metrics: GufoImageServiceMetrics::default(),
-        };
-        let prompt = prompt.map_or(GufoServeBytes::EMPTY, GufoServeBytes::new);
-        // SAFETY: as above, with `prompt` and `out` valid for the call.
-        if !unsafe { (self.run)(self.context, seed, prompt, &raw mut out) } {
-            return Err(Raised);
-        }
-        // SAFETY: the caller keeps the pixels, which nothing else touches,
-        // until `image` takes their PNG or the call ends. The service reads
-        // them no more once it has encoded them.
-        let bytes = unsafe { output(out.rgba, out.rgba_len) }.unwrap_or_default();
-        let metrics = Metrics {
-            prompt_ms: out.metrics.prompt_ms,
-            denoise_ms: out.metrics.denoise_ms,
-            vae_ms: out.metrics.vae_ms,
-            total_ms: out.metrics.total_ms,
-            lora_ms: out.metrics.lora_ms,
-            resident_weight_bytes: out.metrics.resident_weight_bytes,
-            steps: out.metrics.steps,
-            guidance_scale: out.metrics.has_guidance_scale.then_some(out.metrics.guidance_scale),
-        };
-        Ok(Rendered { image: Pixels { width: out.width, height: out.height, bytes }, metrics })
-    }
-
-    fn image(&self, seed: u64, png: &[u8]) -> Result<(), Raised> {
-        // SAFETY: as above, with a range that outlives the call.
-        if unsafe { (self.image)(self.context, seed, GufoServeBytes::new(png)) } {
-            Ok(())
-        } else {
-            Err(Raised)
-        }
-    }
-
-    fn log(&self, line: &[u8]) {
-        // SAFETY: as above, with a range that outlives the call.
-        unsafe { (self.log)(self.context, GufoServeBytes::new(line)) }
-    }
-}
-
 // ---- Exports ----
 
 /// Checks adapter names and defaults.
@@ -488,44 +295,6 @@ pub unsafe extern "C" fn gufo_image_service_check_adapters(
         // SAFETY: as the caller guarantees.
         let adapters = unsafe { adapters.as_ref()?.read() }?;
         Some(writer.status(adapters.check()))
-    })
-}
-
-/// Applies the bounds of every image API to a request.
-///
-/// # Safety
-/// As `gufo_image_service_check_adapters`, for `request`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_image_service_check_request(
-    request: *const GufoImageServiceRequest,
-    write: Option<GufoServeWriteFn>,
-    write_ctx: *mut c_void,
-) -> GufoImageServiceStatus {
-    guard_or(GufoImageServiceStatus::Internal, || {
-        let writer = Writer { write: write?, context: write_ctx };
-        // SAFETY: as the caller guarantees.
-        let request = unsafe { request.as_ref()?.read() }?;
-        Some(writer.status(check(&request)))
-    })
-}
-
-/// Encodes an RGBA image as a PNG.
-///
-/// # Safety
-/// As `gufo_image_service_check_adapters`, for `image`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_image_service_encode_png(
-    image: *const GufoImageServicePixels,
-    write: Option<GufoServeWriteFn>,
-    write_ctx: *mut c_void,
-) -> GufoImageServiceStatus {
-    guard_or(GufoImageServiceStatus::Internal, || {
-        let writer = Writer { write: write?, context: write_ctx };
-        // SAFETY: as the caller guarantees.
-        let image = unsafe { pixels(image.as_ref()?) }?;
-        Some(writer.status(encode_png(&image).map(|png| writer.put(&png))))
     })
 }
 
@@ -611,115 +380,6 @@ pub unsafe extern "C" fn gufo_image_service_serves(
         // SAFETY: as the caller guarantees.
         let (service, name) = unsafe { (service.as_ref()?, name.get()?) };
         Some(service.service.names().serves(name))
-    })
-}
-
-/// Requests that wait for the model or hold it.
-///
-/// # Safety
-/// `service` is null or live.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_image_service_pending(service: *const GufoImageService) -> usize {
-    // SAFETY: as the caller guarantees.
-    guard_or(0, || Some(unsafe { service.as_ref() }?.service.pending()))
-}
-
-/// Writes the path and the display path of each adapter, one per call.
-///
-/// # Safety
-/// `service` is null or live; `write` is null or accepts `write_ctx`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_image_service_listings(
-    service: *const GufoImageService,
-    write: Option<GufoServeWriteFn>,
-    write_ctx: *mut c_void,
-) -> bool {
-    guard_or(false, || {
-        let writer = Writer { write: write?, context: write_ctx };
-        // SAFETY: as the caller guarantees.
-        for listing in unsafe { service.as_ref() }?.service.listings() {
-            writer.put(&listing.path);
-            writer.put(&listing.display_path);
-        }
-        Some(true)
-    })
-}
-
-/// Whether the model can do what `request` asks.
-///
-/// # Safety
-/// `service` is null or live; the rest as
-/// `gufo_image_service_check_request`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_image_service_check_capabilities(
-    service: *const GufoImageService,
-    request: *const GufoImageServiceRequest,
-    write: Option<GufoServeWriteFn>,
-    write_ctx: *mut c_void,
-) -> GufoImageServiceStatus {
-    guard_or(GufoImageServiceStatus::Internal, || {
-        let writer = Writer { write: write?, context: write_ctx };
-        // SAFETY: as the caller guarantees.
-        let (service, request) = unsafe { (service.as_ref()?, request.as_ref()?.read()?) };
-        Some(writer.status(service.service.check(&request)))
-    })
-}
-
-/// Waits for the model and runs `job` once.
-///
-/// # Safety
-/// As `gufo_image_service_generate`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_image_service_run(
-    service: *const GufoImageService,
-    request: *const GufoImageServiceRequest,
-    job: *const GufoImageServiceJob,
-    write: Option<GufoServeWriteFn>,
-    write_ctx: *mut c_void,
-) -> GufoImageServiceStatus {
-    guard_or(GufoImageServiceStatus::Internal, || {
-        let writer = Writer { write: write?, context: write_ctx };
-        // SAFETY: as the caller guarantees.
-        let (service, request, job) =
-            unsafe { (service.as_ref()?, request.as_ref()?.read()?, JobRef::new(job.as_ref()?)?) };
-        Some(writer.status(service.service.run(&request, request.seed, &job).map(drop)))
-    })
-}
-
-/// Generates the images of a request.
-///
-/// # Safety
-/// `service` is null or live. `request`, `request_id`, `mode` and `job` are
-/// null or valid for the call, and the job's callbacks accept its context.
-/// `write` is null or accepts `write_ctx`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_image_service_generate(
-    service: *const GufoImageService,
-    request: *const GufoImageServiceRequest,
-    count: usize,
-    request_id: GufoServeBytes,
-    mode: GufoServeBytes,
-    job: *const GufoImageServiceJob,
-    write: Option<GufoServeWriteFn>,
-    write_ctx: *mut c_void,
-) -> GufoImageServiceStatus {
-    guard_or(GufoImageServiceStatus::Internal, || {
-        let writer = Writer { write: write?, context: write_ctx };
-        // SAFETY: as the caller guarantees.
-        let (service, request, job, label) = unsafe {
-            (
-                service.as_ref()?,
-                request.as_ref()?.read()?,
-                JobRef::new(job.as_ref()?)?,
-                Label { request_id: request_id.get()?, mode: mode.get()? },
-            )
-        };
-        Some(writer.status(service.service.generate(&request, count, label, &job)))
     })
 }
 

@@ -9,8 +9,6 @@
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/audio_asr_api.hpp"
 #include "src/serving/api/audio_tts_api.hpp"
-#include "src/serving/api/image_api.hpp"
-#include "src/serving/api/sdapi.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/audio_stream.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"

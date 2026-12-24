@@ -16,9 +16,6 @@
 extern "C" {
 #endif
 
-/* core::kMaxImagePixels; the caller checks it. */
-#define GUFO_IMAGE_SERVICE_MAX_PIXELS 33554432
-
 typedef struct GufoImageService GufoImageService;
 
 typedef enum GufoImageServiceStatus {
@@ -33,45 +30,11 @@ typedef enum GufoImageServiceStatus {
   GUFO_IMAGE_SERVICE_INTERNAL = 4,
 } GufoImageServiceStatus;
 
-/* ext::ImageBackground. */
-typedef enum GufoImageServiceBackground {
-  GUFO_IMAGE_SERVICE_AUTO = 0,
-  GUFO_IMAGE_SERVICE_OPAQUE = 1,
-  GUFO_IMAGE_SERVICE_TRANSPARENT = 2,
-} GufoImageServiceBackground;
-
-/* An RGBA image, or a mask of one byte per pixel. */
-typedef struct GufoImageServicePixels {
-  int32_t width;
-  int32_t height;
-  GufoServeBytes bytes;
-} GufoImageServicePixels;
-
 /* An adapter to apply, by name. */
 typedef struct GufoImageServiceLora {
   GufoServeBytes name;
   float scale;
 } GufoImageServiceLora;
-
-/* An ext::ImageRequest; every range is valid for the call. */
-typedef struct GufoImageServiceRequest {
-  GufoServeBytes prompt;
-  GufoServeBytes negative_prompt;
-  int32_t width;
-  int32_t height;
-  int32_t steps;
-  uint64_t seed;
-  GufoImageServiceBackground background;
-  double strength;
-  bool has_guidance_scale;
-  float guidance_scale;
-  const GufoImageServicePixels* images;
-  size_t image_count;
-  const GufoImageServicePixels* init_image; /* null: none */
-  const GufoImageServicePixels* mask;       /* null: none */
-  const GufoImageServiceLora* loras;
-  size_t lora_count;
-} GufoImageServiceRequest;
 
 /* An adapter to register: its name, the last component of its path, and the
  * path with forward slashes. */
@@ -119,58 +82,11 @@ typedef struct GufoImageServiceModel {
   void (*log)(void* context, GufoServeBytes line);
 } GufoImageServiceModel;
 
-/* ext::ImageMetrics. */
-typedef struct GufoImageServiceMetrics {
-  double prompt_ms;
-  double denoise_ms;
-  double vae_ms;
-  double total_ms;
-  double lora_ms;
-  size_t resident_weight_bytes;
-  int32_t steps;
-  bool has_guidance_scale;
-  float guidance_scale;
-} GufoImageServiceMetrics;
-
-/* The runner's image, valid until `image` takes its PNG or the call ends. The
- * service may write to its pixels. */
-typedef struct GufoImageServiceRendered {
-  int32_t width;
-  int32_t height;
-  uint8_t* rgba;
-  size_t rgba_len;
-  GufoImageServiceMetrics metrics;
-} GufoImageServiceRendered;
-
-/* The caller's side of one request. */
-typedef struct GufoImageServiceJob {
-  void* context;
-  /* 1 when the client left, 0 when not, anything else failed. */
-  int (*cancelled)(void* context);
-  /* Generates one image with `seed`, and with `prompt` in place of the
-   * request's when it is not empty. */
-  bool (*run)(void* context, uint64_t seed, GufoServeBytes prompt,
-              GufoImageServiceRendered* out);
-  /* Takes the PNG of the image `run` returned last, and may free that image. */
-  bool (*image)(void* context, uint64_t seed, GufoServeBytes png);
-  void (*log)(void* context, GufoServeBytes line);
-} GufoImageServiceJob;
-
 /* In every call, `write` receives the reason of INVALID and FAILED. */
 
 /* Checks adapter names and defaults; reads no file. */
 GufoImageServiceStatus gufo_image_service_check_adapters(
     const GufoImageServiceAdapters* adapters, GufoServeWriteFn write,
-    void* write_ctx);
-
-/* The bounds every image API applies to a request. */
-GufoImageServiceStatus gufo_image_service_check_request(
-    const GufoImageServiceRequest* request, GufoServeWriteFn write,
-    void* write_ctx);
-
-/* The PNG of an RGBA image, through `write` as well. */
-GufoImageServiceStatus gufo_image_service_encode_png(
-    const GufoImageServicePixels* image, GufoServeWriteFn write,
     void* write_ctx);
 
 /* Fills `mask`, one byte per pixel of `rgba`, with the pixels to repaint: the
@@ -193,31 +109,6 @@ void gufo_image_service_free(GufoImageService* handle);
 /* Whether a request may ask for the model `name`. */
 bool gufo_image_service_serves(const GufoImageService* service,
                                GufoServeBytes name);
-
-/* Requests that wait for the model or hold it. */
-size_t gufo_image_service_pending(const GufoImageService* service);
-
-/* Writes the path and the display path of each adapter, one per call. */
-bool gufo_image_service_listings(const GufoImageService* service,
-                                 GufoServeWriteFn write, void* write_ctx);
-
-/* Whether the model can do what `request` asks; the runner's own check comes
- * next. */
-GufoImageServiceStatus gufo_image_service_check_capabilities(
-    const GufoImageService* service, const GufoImageServiceRequest* request,
-    GufoServeWriteFn write, void* write_ctx);
-
-/* Waits for the model and calls `job->run` once. */
-GufoImageServiceStatus gufo_image_service_run(
-    const GufoImageService* service, const GufoImageServiceRequest* request,
-    const GufoImageServiceJob* job, GufoServeWriteFn write, void* write_ctx);
-
-/* Generates `count` images, the seed one higher for each, and logs each one
- * under `request_id` with `mode`. */
-GufoImageServiceStatus gufo_image_service_generate(
-    const GufoImageService* service, const GufoImageServiceRequest* request,
-    size_t count, GufoServeBytes request_id, GufoServeBytes mode,
-    const GufoImageServiceJob* job, GufoServeWriteFn write, void* write_ctx);
 
 /* The command line of `gufo serve image`. */
 typedef struct GufoImageServiceLaunch {

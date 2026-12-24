@@ -1,24 +1,14 @@
 //! The job store behind an opaque handle.
 
 use super::{Writer, accepted, lend};
-use crate::jobs::{Host, Job, NewJob, Refusal, Running, Status, Store};
+use crate::jobs::{Host, Job, NewJob, Record, Refusal, Running, Store};
 use crate::os;
 use gufo_ffi::{export_free, guard, guard_or, try_box};
 use gufo_serve_host::{GufoServeBytes, GufoServeWriteFn};
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GufoMediaJobStatus {
-    Queued = 0,
-    InProgress = 1,
-    Completed = 2,
-    Failed = 3,
-    Cancelled = 4,
-}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,28 +23,11 @@ pub enum GufoMediaJobResult {
     Internal = 7,
 }
 
-#[repr(C)]
-pub struct GufoMediaJobFile {
-    pub name: GufoServeBytes,
-    pub media_type: GufoServeBytes,
-}
-
+/// A new job.
 #[repr(C)]
 pub struct GufoMediaJob {
     pub id: GufoServeBytes,
-    pub kind: GufoServeBytes,
-    pub model: GufoServeBytes,
-    pub status: GufoMediaJobStatus,
     pub created_at: i64,
-    pub completed_at: i64,
-    pub expires_at: i64,
-    pub phase: GufoServeBytes,
-    pub completed: u64,
-    pub total: u64,
-    pub error_code: GufoServeBytes,
-    pub error_message: GufoServeBytes,
-    pub files: *const GufoMediaJobFile,
-    pub file_count: usize,
     pub payload: *mut c_void,
 }
 
@@ -87,6 +60,12 @@ type RunFn = unsafe extern "C" fn(
 ) -> bool;
 type ReleaseFn = unsafe extern "C" fn(context: *mut c_void, payload: *mut c_void);
 type LogFn = unsafe extern "C" fn(context: *mut c_void, warning: bool, text: GufoServeBytes);
+type MetadataFn = unsafe extern "C" fn(
+    context: *mut c_void,
+    payload: *mut c_void,
+    write: GufoServeWriteFn,
+    write_ctx: *mut c_void,
+) -> bool;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -96,6 +75,7 @@ pub struct GufoMediaJobsHost {
     pub run: Option<RunFn>,
     pub release: Option<ReleaseFn>,
     pub log: Option<LogFn>,
+    pub metadata: Option<MetadataFn>,
 }
 
 #[repr(C)]
@@ -139,6 +119,7 @@ struct HostRef {
     run: RunFn,
     release: ReleaseFn,
     log: LogFn,
+    metadata: MetadataFn,
 }
 
 #[allow(unsafe_code)]
@@ -262,59 +243,87 @@ impl Host for HostRef {
 /// The store behind the C handle.
 pub struct GufoMediaJobs(Store<HostRef>);
 
-/// Reports a job, borrowed for the call.
+/// A job of the store, for the routes in Rust.
+pub struct JobView<'a> {
+    host: &'a HostRef,
+    job: Arc<Job<Payload>>,
+}
+
+impl JobView<'_> {
+    pub fn id(&self) -> &[u8] {
+        &self.job.id
+    }
+
+    pub fn kind(&self) -> &[u8] {
+        &self.job.kind
+    }
+
+    pub fn model(&self) -> &[u8] {
+        &self.job.model
+    }
+
+    /// Unix seconds.
+    pub fn created_at(&self) -> i64 {
+        self.job.created_at
+    }
+
+    /// The part that changes, as it is now.
+    pub fn record(&self) -> Record {
+        self.job.record().clone()
+    }
+
+    /// The kind's own public fields, a JSON object, or why there are none.
+    pub fn metadata(&self) -> Result<Vec<u8>, Vec<u8>> {
+        let (host, payload) = (self.host, self.job.payload.payload);
+        // SAFETY: the host's callback and context; the job keeps its payload.
+        #[allow(unsafe_code)]
+        accepted(|write, context| unsafe { (host.metadata)(host.context, payload, write, context) })
+    }
+}
+
+impl GufoMediaJobs {
+    fn view(&self, job: Option<Arc<Job<Payload>>>) -> Option<JobView<'_>> {
+        job.map(|job| JobView { host: self.0.host(), job })
+    }
+
+    pub fn get(&self, id: &[u8]) -> Option<JobView<'_>> {
+        self.view(self.0.get(id))
+    }
+
+    /// The path and media type of a file that a completed job published.
+    pub fn file(&self, id: &[u8], name: &[u8]) -> Result<(PathBuf, Vec<u8>), Refusal> {
+        self.0.file(id, name).map(|(path, media_type, _)| (path, media_type))
+    }
+
+    /// Forgets the job and cancels it.
+    pub fn delete(&self, id: &[u8]) -> Option<JobView<'_>> {
+        self.view(self.0.delete(id))
+    }
+
+    /// Waits until the job ended, `timeout` passed or `stop` returned true;
+    /// `None` once the job is gone.
+    pub fn wait(
+        &self,
+        id: &[u8],
+        timeout: Duration,
+        stop: impl Fn() -> bool,
+    ) -> Option<JobView<'_>> {
+        self.view(self.0.wait(id, timeout, stop))
+    }
+}
+
+/// Reports a new job, borrowed for the call.
 #[allow(unsafe_code)]
 fn report(emit: Option<GufoMediaJobFn>, context: *mut c_void, job: &Job<Payload>) {
     let Some(emit) = emit else { return };
-    let record = job.record();
-    let files: Vec<GufoMediaJobFile> = record
-        .files
-        .iter()
-        .map(|(name, media_type)| GufoMediaJobFile {
-            name: lend(name),
-            media_type: lend(media_type),
-        })
-        .collect();
     let view = GufoMediaJob {
         id: lend(&job.id),
-        kind: lend(&job.kind),
-        model: lend(&job.model),
-        status: match record.status {
-            Status::Queued => GufoMediaJobStatus::Queued,
-            Status::InProgress => GufoMediaJobStatus::InProgress,
-            Status::Completed => GufoMediaJobStatus::Completed,
-            Status::Failed => GufoMediaJobStatus::Failed,
-            Status::Cancelled => GufoMediaJobStatus::Cancelled,
-        },
         created_at: job.created_at,
-        completed_at: record.completed_at,
-        expires_at: record.expires_at,
-        phase: lend(&record.phase),
-        completed: record.completed,
-        total: record.total,
-        error_code: lend(&record.error_code),
-        error_message: lend(&record.error_message),
-        files: files.as_ptr(),
-        file_count: files.len(),
         payload: job.payload.payload,
     };
     // SAFETY: the caller's callback and context; `view` and what it borrows
     // outlive the call.
     unsafe { emit(context, &raw const view) }
-}
-
-fn found(
-    emit: Option<GufoMediaJobFn>,
-    context: *mut c_void,
-    job: Option<Arc<Job<Payload>>>,
-) -> GufoMediaJobResult {
-    match job {
-        Some(job) => {
-            report(emit, context, &job);
-            GufoMediaJobResult::Ok
-        }
-        None => GufoMediaJobResult::NotFound,
-    }
 }
 
 /// Starts a store; null on failure.
@@ -340,6 +349,7 @@ pub unsafe extern "C" fn gufo_media_jobs_new(
             run: host.run?,
             release: host.release?,
             log: host.log?,
+            metadata: host.metadata?,
         };
         let store = Store::new(host, root, options.queue_capacity, options.ttl_seconds).ok()?;
         Some(try_box(GufoMediaJobs(store)))
@@ -409,30 +419,11 @@ pub unsafe extern "C" fn gufo_media_jobs_create(
     })
 }
 
-/// Reports a job.
-///
-/// # Safety
-/// `jobs` is null or live, `id` as `gufo_ffi::input` requires, and `emit`
-/// accepts `emit_ctx`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_media_jobs_get(
-    jobs: *mut GufoMediaJobs,
-    id: GufoServeBytes,
-    emit: Option<GufoMediaJobFn>,
-    emit_ctx: *mut c_void,
-) -> GufoMediaJobResult {
-    guard_or(GufoMediaJobResult::Internal, || {
-        // SAFETY: as the caller guarantees.
-        let (GufoMediaJobs(store), id) = unsafe { (jobs.as_ref()?, id.get()?) };
-        Some(found(emit, emit_ctx, store.get(id)))
-    })
-}
-
 /// Reports a file of a completed job.
 ///
 /// # Safety
-/// As `gufo_media_jobs_get`, for `name` as well.
+/// `jobs` is null or live, `id` and `name` as `gufo_ffi::input` requires, and
+/// `emit` accepts `emit_ctx`.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gufo_media_jobs_file(
@@ -455,49 +446,6 @@ pub unsafe extern "C" fn gufo_media_jobs_file(
             Err(Refusal::NotReady) => GufoMediaJobResult::NotReady,
             Err(_) => GufoMediaJobResult::IoError,
         })
-    })
-}
-
-/// Forgets a job and cancels it.
-///
-/// # Safety
-/// As `gufo_media_jobs_get`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_media_jobs_delete(
-    jobs: *mut GufoMediaJobs,
-    id: GufoServeBytes,
-    emit: Option<GufoMediaJobFn>,
-    emit_ctx: *mut c_void,
-) -> GufoMediaJobResult {
-    guard_or(GufoMediaJobResult::Internal, || {
-        // SAFETY: as the caller guarantees.
-        let (GufoMediaJobs(store), id) = unsafe { (jobs.as_ref()?, id.get()?) };
-        Some(found(emit, emit_ctx, store.delete(id)))
-    })
-}
-
-/// Waits for a job to end.
-///
-/// # Safety
-/// As `gufo_media_jobs_get`; `stop` is null or accepts `stop_ctx`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_media_jobs_wait(
-    jobs: *mut GufoMediaJobs,
-    id: GufoServeBytes,
-    timeout_ms: u64,
-    stop_ctx: *mut c_void,
-    stop: Option<unsafe extern "C" fn(stop_ctx: *mut c_void) -> bool>,
-    emit: Option<GufoMediaJobFn>,
-    emit_ctx: *mut c_void,
-) -> GufoMediaJobResult {
-    guard_or(GufoMediaJobResult::Internal, || {
-        // SAFETY: as the caller guarantees.
-        let (GufoMediaJobs(store), id) = unsafe { (jobs.as_ref()?, id.get()?) };
-        // SAFETY: as above.
-        let stop = || stop.is_some_and(|stop| unsafe { stop(stop_ctx) });
-        Some(found(emit, emit_ctx, store.wait(id, Duration::from_millis(timeout_ms), stop)))
     })
 }
 

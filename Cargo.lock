@@ -315,7 +315,10 @@ dependencies = [
  "gufo-ffi",
  "gufo-http",
  "gufo-http-server",
+ "gufo-image-request",
+ "gufo-image-service",
  "gufo-json",
+ "gufo-media-service",
  "gufo-serve-host",
  "http",
  "http-body-util",
@@ -522,6 +525,7 @@ dependencies = [
 name = "gufo-image-service"
 version = "0.0.0"
 dependencies = [
+ "gufo-crypto",
  "gufo-ffi",
  "gufo-png",
  "gufo-serve-host",
@@ -616,7 +620,6 @@ dependencies = [
  "gufo-http",
  "gufo-http-client",
  "gufo-http-server",
- "gufo-image-request",
  "gufo-image-service",
  "gufo-jpeg-decode",
  "gufo-json",

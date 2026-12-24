@@ -2,21 +2,33 @@
 
 use crate::host::Raised;
 use crate::json;
+use std::borrow::Cow;
+use std::fs::File;
 
 #[derive(Debug)]
 pub struct Answer {
     pub status: u16,
     pub headers: Vec<(&'static str, Vec<u8>)>,
     pub body: Vec<u8>,
+    /// Sent instead of `body`, from its start. The open file stays readable
+    /// when it is deleted meanwhile, and never sits in memory as a whole.
+    pub file: Option<File>,
     /// What the log line of a success adds.
     pub details: Vec<u8>,
     /// The `code` of an error body, for the log.
-    pub error_code: Option<&'static str>,
+    pub error_code: Option<Cow<'static, str>>,
 }
 
 impl Answer {
     pub fn ok(body: Vec<u8>) -> Self {
-        Self { status: 200, headers: Vec::new(), body, details: Vec::new(), error_code: None }
+        Self {
+            status: 200,
+            headers: Vec::new(),
+            body,
+            file: None,
+            details: Vec::new(),
+            error_code: None,
+        }
     }
 
     /// An error in the API's shape, whose `message` is one of the server's
@@ -44,7 +56,7 @@ impl Answer {
                 e.key("code").string(code.as_bytes());
             });
         })?;
-        Ok(Self { status, headers: Vec::new(), body, details: Vec::new(), error_code: Some(code) })
+        Ok(Self { status, error_code: Some(code.into()), ..Self::ok(body) })
     }
 
     /// An error of the embedding and rerank routes with a fixed text.
@@ -74,7 +86,7 @@ impl Answer {
             });
         })?;
         let headers = vec![("Content-Type", b"application/json".to_vec())];
-        Ok(Self { status, headers, body, details: Vec::new(), error_code: Some(code) })
+        Ok(Self { status, headers, error_code: Some(code.into()), ..Self::ok(body) })
     }
 
     /// Health and readiness share this body with every model route once the

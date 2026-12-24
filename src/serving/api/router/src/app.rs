@@ -6,7 +6,7 @@ use crate::ffi::{
 };
 use crate::host::{Host, Raised, view};
 use crate::reply::Answer;
-use crate::{decision, embeddings, health, llama, models, rerank, wire};
+use crate::{decision, embeddings, health, images, llama, media, models, rerank, sdapi, wire};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -17,10 +17,13 @@ use gufo_http_server::{
     Application, Exchange, GufoHttpResponder, HandlerRequest, Reply, ReplyFuture, ResponseBody,
     gufo_http_cancel_is_cancelled, gufo_http_cancel_release, gufo_http_cancel_retain,
 };
-use http::Method;
+use http::header::{AsHeaderName, CONTENT_TYPE};
 use http::request::Parts;
+use http::{HeaderMap, HeaderValue, Method};
 use http_body_util::BodyExt;
 use std::ffi::{c_int, c_void};
+use std::fs::File;
+use std::io::{ErrorKind, Read};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -35,11 +38,44 @@ fn next_request() -> u64 {
 
 /// A request as a route sees it.
 pub struct Call<'a> {
+    /// As the log and `X-Request-Id` call it.
+    pub id: &'a str,
     pub method: &'a str,
     pub path: &'a str,
     pub query: &'a str,
+    pub headers: &'a HeaderMap,
     pub body: &'a [u8],
     pub cancel: GufoApiCancel,
+}
+
+impl Call<'_> {
+    /// The first header of that name, empty without one.
+    pub fn header(&self, name: impl AsHeaderName) -> &[u8] {
+        self.headers.get(name).map_or(b"", HeaderValue::as_bytes)
+    }
+
+    pub fn content_type(&self) -> &[u8] {
+        self.header(CONTENT_TYPE)
+    }
+}
+
+/// How much of a file is read at a time.
+const FILE_CHUNK: usize = 1 << 16;
+
+/// Sends `file` until its end, a read error, or the client leaves.
+fn send_file(mut file: File, write: &mut dyn FnMut(&[u8]) -> bool) {
+    let mut chunk = vec![0; FILE_CHUNK];
+    loop {
+        match file.read(&mut chunk) {
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Ok(0) | Err(_) => return,
+            Ok(count) => {
+                if !write(&chunk[..count]) {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 /// Answers a request on a blocking thread: the callbacks may take locks.
@@ -79,7 +115,44 @@ fn routes(host: &Host) -> Vec<Entry> {
         let paths = &["/v1/rerank", "/v1/reranking", "/rerank", "/reranking", "/v2/rerank"];
         routes.push((paths, Methods::Any, rerank::rerank));
     }
+    if host.images().is_some() {
+        routes.push((
+            &["/v1/images/generations", "/v1/images/edits"],
+            Methods::Any,
+            images::images,
+        ));
+        routes.push((&["/sdapi/v1/", "/sdapi/v1/{*route}"], Methods::Any, sdapi::sdapi));
+    }
+    if host.media().is_some() {
+        let paths = &[
+            "/v1/images/upscale",
+            "/v1/audio/music",
+            "/v1/audio/music/",
+            "/v1/audio/music/{*job}",
+            "/v1/audio/sound-effects",
+            "/v1/audio/sound-effects/",
+            "/v1/audio/sound-effects/{*job}",
+            "/v1/videos/upscale",
+            "/v1/videos/upscale/",
+            "/v1/videos/upscale/{*job}",
+            "/v1/videos/interpolate",
+            "/v1/videos/interpolate/",
+            "/v1/videos/interpolate/{*job}",
+            "/v1/3d/generations",
+            "/v1/3d/generations/",
+            "/v1/3d/generations/{*job}",
+        ];
+        routes.push((paths, Methods::Any, media::media));
+    }
     routes
+}
+
+/// Whether the router's `pattern` takes `path`.
+fn takes(pattern: &str, path: &str) -> bool {
+    match pattern.split_once("{*") {
+        Some((prefix, _)) => path.len() > prefix.len() && path.starts_with(prefix),
+        None => path == pattern,
+    }
 }
 
 /// Runs the Rust route of a request, if it has one.
@@ -87,7 +160,8 @@ pub fn answer_call(host: &Host, call: &Call<'_>) -> Option<Result<Answer, Raised
     routes(host)
         .into_iter()
         .find(|(paths, methods, _)| {
-            paths.contains(&call.path) && (*methods == Methods::Any || call.method == "GET")
+            paths.iter().any(|path| takes(path, call.path))
+                && (*methods == Methods::Any || call.method == "GET")
         })
         .map(|(_, _, route)| route(host, call))
 }
@@ -171,12 +245,18 @@ fn answer(
     };
     let send = |responder: &mut GufoHttpResponder, answer: Answer| {
         let headers = wire::header_list(&answer, &id);
+        if let Some(file) = answer.file {
+            return responder
+                .respond_stream(answer.status, headers, |write| send_file(file, write));
+        }
         responder.respond_buffered(answer.status, headers, Bytes::from(answer.body))
     };
     let call = Call {
+        id: &id,
         method,
         path,
         query: request.query(),
+        headers: request.headers(),
         body: request.body(),
         cancel: request_cancel(request),
     };
@@ -185,7 +265,7 @@ fn answer(
             let _ = host.device_lost();
             let status = answer.status;
             let mut details = std::mem::take(&mut answer.details);
-            if let Some(code) = answer.error_code {
+            if let Some(code) = answer.error_code.take() {
                 details.extend_from_slice(format!(" error_code={code}").as_bytes());
             }
             let connected = send(responder, answer);
@@ -316,5 +396,31 @@ impl Application for Api {
 
     fn liveness(&self) -> Option<Vec<u8>> {
         Some(wire::frame(&health::answer(&self.host)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_deleted_file_is_sent_to_its_end_unless_the_client_leaves() {
+        let path = std::env::temp_dir().join(format!("gufo-send-file-{}", std::process::id()));
+        let content: Vec<u8> = (0..=250u8).cycle().take(3 * FILE_CHUNK + 5).collect();
+        std::fs::write(&path, &content).unwrap();
+        let (whole, cut) = (File::open(&path).unwrap(), File::open(&path).unwrap());
+        std::fs::remove_file(&path).unwrap();
+        let mut sent = Vec::new();
+        send_file(whole, &mut |data| {
+            sent.extend_from_slice(data);
+            true
+        });
+        assert!(sent == content);
+        let mut pieces = 0;
+        send_file(cut, &mut |_| {
+            pieces += 1;
+            pieces < 2
+        });
+        assert_eq!(pieces, 2);
     }
 }

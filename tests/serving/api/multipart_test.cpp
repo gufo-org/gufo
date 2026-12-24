@@ -28,7 +28,7 @@ using gufo::server::MultipartStatus;
 
 constexpr std::size_t kNever = std::numeric_limits<std::size_t>::max();
 
-// As audio_asr_api.cpp, video_api.cpp and image_api.cpp set them.
+// As audio_asr_api.cpp and the Rust image and media routes set them.
 constexpr MultipartLimits kAsr{.max_fields = 12, .unique_names = true};
 constexpr MultipartLimits kVideo{.max_fields = 16, .unique_names = true};
 constexpr MultipartLimits kImage{.max_fields = 32, .unique_names = false};

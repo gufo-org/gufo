@@ -20,8 +20,10 @@ mod request;
 mod service;
 
 pub use adapters::{Adapter, Adapters, Listing};
-pub use generate::{Job, Metrics, Raised, Rendered};
+pub use ffi::GufoImageService;
+pub use generate::{Job, Label, Metrics, Raised, Rendered};
 pub use launch::{LaunchConfig, SelectFailure, launch};
+pub use numbers::shortest;
 pub use pixels::{Pixels, encode_png, write_mask};
 pub use request::{Background, Lora, Request, check};
 pub use service::{AdapterInfo, Capabilities, Model, Service};
@@ -46,5 +48,7 @@ pub(crate) fn invalid<T>(message: impl Into<Vec<u8>>) -> Result<T, Failure> {
     Err(Failure::Invalid(message.into()))
 }
 
+#[cfg(test)]
+mod recorded;
 #[cfg(test)]
 mod tests;

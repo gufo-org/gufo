@@ -27,14 +27,6 @@ extern "C" {
  * under the root. */
 typedef struct GufoMediaJobs GufoMediaJobs;
 
-typedef enum GufoMediaJobStatus {
-  GUFO_MEDIA_JOB_QUEUED = 0,
-  GUFO_MEDIA_JOB_IN_PROGRESS = 1,
-  GUFO_MEDIA_JOB_COMPLETED = 2,
-  GUFO_MEDIA_JOB_FAILED = 3,
-  GUFO_MEDIA_JOB_CANCELLED = 4,
-} GufoMediaJobStatus;
-
 typedef enum GufoMediaJobResult {
   GUFO_MEDIA_JOB_OK = 0,
   GUFO_MEDIA_JOB_QUEUE_FULL = 1,
@@ -48,28 +40,10 @@ typedef enum GufoMediaJobResult {
   GUFO_MEDIA_JOB_INTERNAL = 7,
 } GufoMediaJobResult;
 
-/* A file a job published. */
-typedef struct GufoMediaJobFile {
-  GufoServeBytes name;
-  GufoServeBytes media_type;
-} GufoMediaJobFile;
-
+/* A new job. */
 typedef struct GufoMediaJob {
   GufoServeBytes id;
-  GufoServeBytes kind;
-  GufoServeBytes model;
-  GufoMediaJobStatus status;
-  /* Unix seconds; 0 before the job ends. */
-  int64_t created_at;
-  int64_t completed_at;
-  int64_t expires_at;
-  GufoServeBytes phase;
-  uint64_t completed;
-  uint64_t total;
-  GufoServeBytes error_code;
-  GufoServeBytes error_message;
-  const GufoMediaJobFile* files;
-  size_t file_count;
+  int64_t created_at; /* Unix seconds. */
   void* payload;
 } GufoMediaJob;
 
@@ -102,6 +76,10 @@ typedef struct GufoMediaJobsHost {
   /* Frees a payload; called once for each. */
   void (*release)(void* context, void* payload);
   void (*log)(void* context, bool warning, GufoServeBytes text);
+  /* Writes the public fields of a payload as a JSON object, in one piece.
+   * Returns false after writing why not. */
+  bool (*metadata)(void* context, void* payload, GufoServeWriteFn write,
+                   void* write_ctx);
 } GufoMediaJobsHost;
 
 typedef struct GufoMediaJobsOptions {
@@ -145,24 +123,11 @@ GufoMediaJobResult gufo_media_jobs_create(GufoMediaJobs* jobs,
                                           GufoMediaJobFn emit, void* emit_ctx,
                                           GufoServeWriteFn set_error,
                                           void* error_ctx);
-GufoMediaJobResult gufo_media_jobs_get(GufoMediaJobs* jobs, GufoServeBytes id,
-                                       GufoMediaJobFn emit, void* emit_ctx);
 /* A file of a completed job. */
 GufoMediaJobResult gufo_media_jobs_file(GufoMediaJobs* jobs, GufoServeBytes id,
                                         GufoServeBytes name,
                                         GufoMediaJobFileFn emit,
                                         void* emit_ctx);
-/* Forgets the job and cancels it. A running job's directory goes once its
- * work returned. */
-GufoMediaJobResult gufo_media_jobs_delete(GufoMediaJobs* jobs,
-                                          GufoServeBytes id,
-                                          GufoMediaJobFn emit, void* emit_ctx);
-/* Waits until the job ended, `timeout_ms` passed or `stop`, polled at least
- * every 100 ms and null for never, returned true. */
-GufoMediaJobResult gufo_media_jobs_wait(GufoMediaJobs* jobs, GufoServeBytes id,
-                                        uint64_t timeout_ms, void* stop_ctx,
-                                        bool (*stop)(void* stop_ctx),
-                                        GufoMediaJobFn emit, void* emit_ctx);
 /* Does not wait for other calls. A deleted job counts as running until its
  * work returned and its directory is gone. */
 bool gufo_media_jobs_counts(const GufoMediaJobs* jobs, uint64_t* queued,
