@@ -21,8 +21,19 @@ public:
     std::size_t bytes{0};
   };
 
+  /// The pinned chunks between disk and device. The HIP runtime keeps their
+  /// memory, and 16 MiB of device memory for every stream, after the upload.
+  enum class Staging {
+    /// 16 chunks of 16 MiB with a stream each: half a gigabyte.
+    kLarge,
+    /// 8 chunks of 4 MiB with one stream: 48 MiB. Loads files of a few
+    /// gigabytes at the same rate.
+    kSmall,
+  };
+
   static std::unique_ptr<WeightUpload> Create(
-      std::span<const core::GgufMappedRegion> shards, std::string* error);
+      std::span<const core::GgufMappedRegion> shards, std::string* error,
+      Staging staging = Staging::kLarge);
   ~WeightUpload();
   WeightUpload(const WeightUpload&) = delete;
   WeightUpload& operator=(const WeightUpload&) = delete;

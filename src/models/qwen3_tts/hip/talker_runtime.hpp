@@ -22,6 +22,18 @@ struct TalkerPrefillOutput {
   std::vector<float> layer0_output;
 };
 
+struct TalkerPrefillRequest {
+  /// An independent KV slot (0..kMaxBatchSlots-1).
+  std::size_t slot{0};
+  std::span<const float> input_embeddings;
+  std::size_t tokens{0};
+  TalkerPrefillOutput* output{nullptr};
+  /// Leading tokens that earlier calls put in the slot.
+  std::size_t prefilled{0};
+  bool ok{false};
+  std::string error{};
+};
+
 using TalkerPromptOutput = ::gufo::models::qwen3_tts::PromptOutput;
 using CustomVoicePromptOutput = TalkerPromptOutput;
 
@@ -181,15 +193,15 @@ public:
   [[nodiscard]] std::size_t TalkerCodeGroups() const noexcept;
   [[nodiscard]] std::uint32_t TalkerEosTokenId() const noexcept;
 
-  /// Prefills one request into an independent KV slot (0..kMaxBatchSlots-1).
-  /// Slot 0 aliases the primary KV cache; higher slots allocate lazily from
-  /// the prompt length and grow on demand during decode up to
-  /// `maximum_tokens`.
-  [[nodiscard]] bool PrefillSlot(std::size_t slot,
-                                 std::span<const float> input_embeddings,
-                                 std::size_t tokens,
-                                 TalkerPrefillOutput* output,
-                                 std::string* error = nullptr);
+  /// Prefills requests for different slots, sharing one weight pass per layer.
+  /// Each gets the bits it would get alone, and `ok` or its own `error`, or
+  /// neither when more of it is left: a call runs all short prompts or, when
+  /// there is none, a part of a long one, and `prefilled` tells where the next
+  /// call goes on. It asks `may_run` first, with the tokens of the pass. The
+  /// slots allocate lazily from the prompt length and grow on demand during
+  /// decode up to `maximum_tokens`. Returns the tokens it has run.
+  std::size_t PrefillSlots(std::span<TalkerPrefillRequest> requests,
+                           const std::function<bool(std::size_t)>& may_run);
 
   /// Frees lazy KV caches allocated for extra batch slots (1..kMaxBatchSlots-1)
   /// once the worker goes idle so steady-state device memory matches C == 1.
@@ -234,11 +246,13 @@ private:
       CodePredictorOutput* output, bool collect_logits, std::string* error,
       std::span<const std::uint32_t> reference_codes = {});
 
-  [[nodiscard]] bool PrefillInternal(std::span<const float> input_embeddings,
-                                     std::size_t tokens,
-                                     TalkerPrefillOutput* output,
-                                     std::string* error, bool capture_layer0,
-                                     bool reuse_prefix);
+  std::size_t PrefillRequests(std::span<TalkerPrefillRequest> requests,
+                              bool capture_layer0, bool reuse_prompts,
+                              std::size_t part_rows,
+                              const std::function<bool(std::size_t)>& may_run);
+  [[nodiscard]] bool PrefillOne(TalkerPrefillRequest request,
+                                bool capture_layer0, bool reuse_prompts,
+                                std::string* error);
 
   [[nodiscard]] bool BuildConditionedPrompt(
       std::span<const std::uint32_t> input_ids,

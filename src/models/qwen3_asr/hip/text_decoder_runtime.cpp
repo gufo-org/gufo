@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/mapped_prefetch.hpp>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <ranges>
@@ -23,16 +24,22 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "src/families/qwen/eager/causal_attention.hpp"
+#include "src/families/qwen/eager/decode_program.hpp"
+#include "src/families/qwen/eager/packed_rows.hpp"
+#include "src/families/qwen/eager/tiled_gemm.hpp"
 #include "src/models/qwen3_asr/hip/blas.hpp"
+#include "src/models/qwen3_asr/hip/draft_decoder.hpp"
 #include "src/models/qwen3_asr/hip/text_ops.hpp"
 #include "src/models/qwen3_asr/loader.hpp"
 
 namespace gufo::models::qwen3_asr::hip {
 namespace {
+
+namespace eager = ::gufo::qwen::eager;
 
 constexpr std::uint32_t kAudioPadToken = 151676;
 constexpr std::uint32_t kEndOfTextToken = 151643;
@@ -114,7 +121,7 @@ class DeviceRegion {
 public:
   DeviceRegion() = default;
   ~DeviceRegion() {
-    if (owns_device_ && allocation_ != nullptr) {
+    if (allocation_ != nullptr) {
       (void)hipFree(allocation_);
     }
     if (registered_ && host_ != nullptr) {
@@ -129,11 +136,44 @@ public:
   /// fallback): its host pages must then stay resident.
   [[nodiscard]] bool host_mapped() const noexcept { return registered_; }
 
-  [[nodiscard]] bool Initialize(MappedRegion region, const LoadResult& model) {
+  /// Sets device memory for `region` aside, for `Load` to fill.
+  void Reserve(MappedRegion region) {
     host_ = region.data;
     size_ = region.size;
-    payload_offset_ = region.payload_offset;
-    return TryCopy(model) || TryMap();
+    constexpr std::size_t kLoadAlignment = 16U;
+    const std::size_t shift =
+        (kLoadAlignment - (region.payload_offset % kLoadAlignment)) %
+        kLoadAlignment;
+    if (hipMalloc(&allocation_, size_ + shift) != hipSuccess) {
+      allocation_ = nullptr;
+      return;
+    }
+    device_ = static_cast<std::byte*>(allocation_) + shift;
+  }
+
+  /// The memory set aside, for any use until `Load`.
+  [[nodiscard]] std::span<std::byte> reserved() const noexcept {
+    return {static_cast<std::byte*>(allocation_),
+            allocation_ != nullptr ? size_ : 0U};
+  }
+
+  /// Copies the region with `upload` when there is memory for it, or else has
+  /// the GPU read the mapping.
+  [[nodiscard]] bool Load(gufo::hip::WeightUpload* upload) {
+    // Never expose the file mapping to HIP's pageable-copy registration cache:
+    // its HMM restore work can repopulate pages after MADV_DONTNEED.
+    std::string error;
+    if (allocation_ != nullptr && upload != nullptr &&
+        upload->CopyMapped(host_, size_, device_, &error) &&
+        upload->Finish(&error)) {
+      return true;
+    }
+    if (allocation_ != nullptr) {
+      (void)hipFree(allocation_);
+    }
+    allocation_ = nullptr;
+    device_ = nullptr;
+    return TryMap();
   }
 
   [[nodiscard]] const void* Resolve(const std::byte* pointer) const noexcept {
@@ -164,41 +204,10 @@ private:
     return false;
   }
 
-  [[nodiscard]] bool TryCopy(const LoadResult& model) {
-    constexpr std::size_t kLoadAlignment = 16U;
-    const std::size_t shift =
-        (kLoadAlignment - (payload_offset_ % kLoadAlignment)) % kLoadAlignment;
-    if (hipMalloc(&allocation_, size_ + shift) != hipSuccess) {
-      allocation_ = nullptr;
-      return false;
-    }
-    owns_device_ = true;
-    device_ = static_cast<std::byte*>(allocation_) + shift;
-    // Never expose the file mapping to HIP's pageable-copy registration cache:
-    // its HMM restore work can repopulate pages after MADV_DONTNEED.
-    const bool copied = [&] {
-      std::string error;
-      auto upload =
-          gufo::hip::WeightUpload::Create(model.WeightUploadRegions(), &error);
-      return upload && upload->CopyMapped(host_, size_, device_, &error) &&
-             upload->Finish(&error);
-    }();
-    if (copied) {
-      return true;
-    }
-    (void)hipFree(allocation_);
-    allocation_ = nullptr;
-    device_ = nullptr;
-    owns_device_ = false;
-    return false;
-  }
-
   const std::byte* host_{nullptr};
   void* device_{nullptr};
   void* allocation_{nullptr};
   std::size_t size_{0U};
-  std::size_t payload_offset_{0U};
-  bool owns_device_{false};
   bool registered_{false};
 };
 
@@ -268,8 +277,6 @@ bool IsStopToken(std::uint32_t token) {
 static_assert(kTextMaxBatchSlots == TextDecoderHipRuntime::kMaxBatchSlots,
               "TextDecoderHipRuntime and text_ops batch limits must match");
 
-constexpr std::uint32_t kMaxGraphSharedTokens = 15360U;
-
 constexpr std::size_t kMinExtraSlotCapacity = 128U;
 constexpr std::size_t kInitialExtraSlotHeadroom = 32U;
 
@@ -282,23 +289,6 @@ std::size_t NextPow2Capacity(std::size_t needed, std::size_t limit) {
     capacity *= 2U;
   }
   return std::min(capacity, limit);
-}
-
-std::uint32_t SelectGraphBucket(std::size_t sequence,
-                                std::size_t maximum_tokens) {
-  const std::size_t cap =
-      std::min<std::size_t>(maximum_tokens, kMaxGraphSharedTokens);
-  if (sequence == 0U || sequence > cap) {
-    return 0U;
-  }
-  static constexpr std::uint32_t kBuckets[] = {
-      64U, 128U, 256U, 512U, 1024U, 2048U, 4096U, 8192U, kMaxGraphSharedTokens};
-  for (const std::uint32_t bucket : kBuckets) {
-    if (sequence <= bucket) {
-      return static_cast<std::uint32_t>(std::min<std::size_t>(bucket, cap));
-    }
-  }
-  return static_cast<std::uint32_t>(cap);
 }
 
 struct ExtraSlotCache {
@@ -325,7 +315,7 @@ struct TextDecoderHipRuntime::Impl {
         gate(token_capacity * model.config.text.intermediate_size),
         up(token_capacity * model.config.text.intermediate_size),
         feed_forward(token_capacity * model.config.text.hidden_size),
-        bfloat16_scratch(token_capacity *
+        bfloat16_scratch(eager::TiledGemmTokenCapacity(token_capacity) *
                          std::max(model.config.text.hidden_size,
                                   model.config.text.intermediate_size)),
         gemv_input(std::max(model.config.text.hidden_size,
@@ -342,8 +332,8 @@ struct TextDecoderHipRuntime::Impl {
         argmax_scratch(TextArgmaxScratchElements()),
         token_ids(token_capacity),
         selected_token(1U),
-        decode_graph_params(2U),
-        batched_selected_tokens(kMaxBatchSlots) {
+        choices(kMaxBatchSlots),
+        choice_scratch(TextChoiceScratchElements(kMaxBatchSlots)) {
     if (maximum_tokens == 0U) {
       throw std::invalid_argument(
           "Qwen3-ASR maximum text token count must be positive");
@@ -356,17 +346,9 @@ struct TextDecoderHipRuntime::Impl {
     RequireHipblas(hipblasSetAtomicsMode(blas, HIPBLAS_ATOMICS_NOT_ALLOWED),
                    "hipblasSetAtomicsMode Qwen3-ASR text");
     prefill_lt = std::make_unique<GemmLt>();
-    weight_regions.reserve(model.mapped_regions.size());
-    for (const MappedRegion region :
-         model.RegionsFor({"thinker.model.", "thinker.lm_head."})) {
-      auto device_region = std::make_unique<DeviceRegion>();
-      if (!device_region->Initialize(region, model)) {
-        throw std::runtime_error(
-            "cannot make Qwen3-ASR safetensors GPU-visible");
-      }
-      weight_regions.push_back(std::move(device_region));
-    }
+    LoadRegions();
     LoadWeights();
+    PrepareWeightLayouts();
     // Complete any derived weight work before dropping the host pages.
     RequireHip(hipStreamSynchronize(stream),
                "hipStreamSynchronize Qwen3-ASR text weights");
@@ -377,19 +359,81 @@ struct TextDecoderHipRuntime::Impl {
   }
 
   ~Impl() {
-    for (auto& [bucket, exec] : decode_graphs) {
-      (void)bucket;
-      if (exec != nullptr) {
-        (void)hipGraphExecDestroy(exec);
-      }
-    }
-    decode_graphs.clear();
     if (blas != nullptr) {
       (void)hipblasDestroy(blas);
     }
     if (stream != nullptr) {
       (void)hipStreamDestroy(stream);
     }
+  }
+
+  /// Makes the tensors GPU-visible: the token tables only as packed copies,
+  /// which the memory of the other tensors serves to make, or as rows when
+  /// there is none.
+  void LoadRegions() {
+    std::string error;
+    const auto upload = gufo::hip::WeightUpload::Create(
+        model.WeightUploadRegions(), &error,
+        gufo::hip::WeightUpload::Staging::kSmall);
+    const auto reserve = [&](std::initializer_list<std::string_view> names) {
+      for (const MappedRegion region : model.RegionsFor(names)) {
+        weight_regions.push_back(std::make_unique<DeviceRegion>());
+        weight_regions.back()->Reserve(region);
+      }
+    };
+    reserve({"thinker.model.layers.", "thinker.model.norm."});
+    if (upload == nullptr || !PackTables(*upload)) {
+      reserve({"thinker.model.embed_tokens.", "thinker.lm_head."});
+    }
+    for (const auto& region : weight_regions) {
+      if (!region->Load(upload.get())) {
+        throw std::runtime_error(
+            "cannot make Qwen3-ASR safetensors GPU-visible");
+      }
+    }
+  }
+
+  /// Packs the head and the embedding, which is mostly the same matrix.
+  bool PackTables(gufo::hip::WeightUpload& upload) {
+    const TextConfig& config = model.config.text;
+    const std::array<std::uint64_t, 2> shape{config.vocab_size,
+                                             config.hidden_size};
+    const Tensor& head =
+        RequireTensor(*model.store, "thinker.lm_head.weight", shape);
+    const Tensor& tokens =
+        RequireTensor(*model.store, "thinker.model.embed_tokens.weight", shape);
+    std::span<std::byte> memory;
+    for (const auto& region : weight_regions) {
+      if (region->reserved().size() > memory.size()) {
+        memory = region->reserved();
+      }
+    }
+    const std::size_t size =
+        config.vocab_size * config.hidden_size * sizeof(hip_bfloat16);
+    if (memory.size() < 2U * size) {
+      return false;
+    }
+    std::string error;
+    if (!upload.CopyMapped(head.data, size, memory.data(), &error) ||
+        !upload.CopyMapped(tokens.data, size, memory.data() + size, &error) ||
+        !upload.Finish(&error)) {
+      return false;
+    }
+    const std::array<eager::PackedSource, 2> sources{
+        {{memory.data(), config.vocab_size, config.hidden_size},
+         {memory.data() + size, config.vocab_size, config.hidden_size}}};
+    if (!packed_tables.Pack(std::span(sources).first(1U), stream)) {
+      return false;
+    }
+    if (!packed_tables.Matches(*packed_tables.Find(memory.data()), sources[1],
+                               stream) &&
+        !packed_tables.Pack(sources, stream)) {
+      return false;
+    }
+    packed_head = *packed_tables.Find(memory.data());
+    const eager::PackedMatrix* own = packed_tables.Find(memory.data() + size);
+    packed_embedding = own != nullptr ? *own : packed_head;
+    return true;
   }
 
   void LoadWeights() {
@@ -451,6 +495,9 @@ struct TextDecoderHipRuntime::Impl {
     }
     final_norm = UploadNorm(store, weight_regions, "thinker.model.norm.weight",
                             config.hidden_size, stream);
+    if (packed_head.units != nullptr) {
+      return;
+    }
     embedding = ResolveTensor(
         store, weight_regions, "thinker.model.embed_tokens.weight",
         std::array<std::uint64_t, 2>{config.vocab_size, config.hidden_size});
@@ -459,11 +506,175 @@ struct TextDecoderHipRuntime::Impl {
         std::array<std::uint64_t, 2>{config.vocab_size, config.hidden_size});
   }
 
-  struct GemmProjection {
-    const void* weights{nullptr};
-    float* output{nullptr};
-    std::size_t rows{0U};
-  };
+  /// Builds the 12-bit decode copies (`packed_rows.hpp`) of the projections, so
+  /// a token reads three quarters of the weight bytes, and rearranges the BF16
+  /// projections, then only read by prompts, into the tiles of
+  /// `tiled_gemm.hpp`. Everything keeps using the row-major tensors when the
+  /// device has no 2 GiB left for the copies.
+  void PrepareWeightLayouts() {
+    const TextConfig& config = model.config.text;
+    const std::size_t hidden_size = config.hidden_size;
+    const std::size_t query = config.num_attention_heads * config.head_dim;
+    const std::size_t key = config.num_key_value_heads * config.head_dim;
+    const std::size_t wide = config.intermediate_size;
+    std::vector<eager::PackedSource> sources;
+    for (const LayerWeights& weights : layers) {
+      sources.insert(sources.end(), {{weights.q, query, hidden_size},
+                                     {weights.k, key, hidden_size},
+                                     {weights.v, key, hidden_size},
+                                     {weights.o, hidden_size, query},
+                                     {weights.gate, wide, hidden_size},
+                                     {weights.up, wide, hidden_size},
+                                     {weights.down, hidden_size, wide}});
+    }
+    CreateDraftDecoder();
+    if (!packed_weights.Pack(sources, stream)) {
+      return;
+    }
+    CreateDecodeProgram();
+    if (std::ranges::none_of(weight_regions, [](const auto& region) {
+          return region->host_mapped();
+        })) {
+      (void)tiled_weights.Tile(sources, stream);
+    }
+  }
+
+  void CreateDecodeProgram() {
+    const TextConfig& config = model.config.text;
+    const auto packed = [&](const void* weights) {
+      return *packed_weights.Find(weights);
+    };
+    std::vector<eager::DecodeProgramLayer> sources;
+    sources.reserve(layers.size());
+    for (const LayerWeights& weights : layers) {
+      sources.push_back({.query = packed(weights.q),
+                         .key = packed(weights.k),
+                         .value = packed(weights.v),
+                         .output = packed(weights.o),
+                         .gate = packed(weights.gate),
+                         .up = packed(weights.up),
+                         .down = packed(weights.down),
+                         .input_norm = weights.input_norm.values.get(),
+                         .post_norm = weights.post_norm.values.get(),
+                         .query_norm = weights.q_norm.values.get(),
+                         .key_norm = weights.k_norm.values.get()});
+    }
+    (void)decode_program.Create(
+        {.layers = sources,
+         .final_norm = final_norm.values.get(),
+         .order = eager::PackedOrder::kOneWave,
+         .hidden_size = config.hidden_size,
+         .intermediate_size = config.intermediate_size,
+         .num_attention_heads = config.num_attention_heads,
+         .num_key_value_heads = config.num_key_value_heads,
+         .head_dim = config.head_dim,
+         .positions = static_cast<std::uint32_t>(maximum_tokens),
+         .rope_theta = config.rope_theta,
+         .epsilon = config.rms_norm_eps},
+        stream);
+  }
+
+  /// Copies the weights for the drafts, 0.7 GiB, while they still have rows.
+  void CreateDraftDecoder() {
+    const TextConfig& config = model.config.text;
+    std::vector<DraftSourceLayer> sources;
+    sources.reserve(layers.size());
+    for (const LayerWeights& weights : layers) {
+      sources.push_back({.query = weights.q,
+                         .key = weights.k,
+                         .value = weights.v,
+                         .output = weights.o,
+                         .gate = weights.gate,
+                         .up = weights.up,
+                         .down = weights.down,
+                         .input_norm = weights.input_norm.values.get(),
+                         .post_norm = weights.post_norm.values.get(),
+                         .query_norm = weights.q_norm.values.get(),
+                         .key_norm = weights.k_norm.values.get()});
+    }
+    (void)draft_decoder.Create(
+        {.layers = sources,
+         .final_norm = final_norm.values.get(),
+         .embedding = packed_embedding,
+         .lm_head = packed_head,
+         .stop_tokens = {kEndOfTextToken, kImEndToken},
+         .vocab_size = config.vocab_size,
+         .hidden_size = config.hidden_size,
+         .intermediate_size = config.intermediate_size,
+         .num_attention_heads = config.num_attention_heads,
+         .num_key_value_heads = config.num_key_value_heads,
+         .head_dim = config.head_dim,
+         .rope_theta = config.rope_theta,
+         .epsilon = config.rms_norm_eps},
+        stream);
+  }
+
+  void DraftImpl(std::span<const std::size_t> slots,
+                 std::span<const std::uint32_t> input_tokens, std::size_t count,
+                 std::span<std::uint32_t> drafts,
+                 std::span<std::size_t> lengths) {
+    std::array<DraftSequence, DraftDecoder::kMaxSequences> sequences{};
+    if (slots.size() > sequences.size() ||
+        input_tokens.size() != slots.size()) {
+      throw std::invalid_argument("Qwen3-ASR draft batch is invalid");
+    }
+    for (std::size_t i = 0U; i < slots.size(); ++i) {
+      const std::size_t slot = slots[i];
+      if (slot_cache_tokens.at(slot) + count > SlotCapacity(slot)) {
+        throw std::runtime_error("Qwen3-ASR drafts exceed the slot's cache");
+      }
+      sequences[i] = {
+          .key_cache = SlotKeyCache(slot),
+          .value_cache = SlotValueCache(slot),
+          .capacity = static_cast<std::uint32_t>(SlotCapacity(slot)),
+          .position = static_cast<std::uint32_t>(slot_cache_tokens[slot]),
+          .token = input_tokens[i]};
+    }
+    draft_decoder.Draft(std::span(sequences).first(slots.size()), count, drafts,
+                        lengths, stream);
+  }
+
+  /// `LaunchTextDecodeGemv` and its batched form, over the packed copies when
+  /// all of `tensors` have one: the results are the same.
+  bool LaunchDecodeGemv(std::span<const TextDecodeGemvTensor> tensors,
+                        const void* inputs_bfloat16, std::size_t batch,
+                        std::size_t columns) {
+    std::array<eager::PackedGemvGroup, eager::kPackedGemvMaxGroups> packed{};
+    std::size_t count = 0U;
+    for (const TextDecodeGemvTensor& tensor : tensors) {
+      const eager::PackedMatrix* matrix =
+          packed_weights.Find(tensor.weights_bfloat16);
+      if (matrix == nullptr || count == packed.size()) {
+        break;
+      }
+      packed[count++] = {*matrix, tensor.output, tensor.rows};
+    }
+    if (count == tensors.size() &&
+        eager::LaunchPackedGemv(std::span(packed).first(count), inputs_bfloat16,
+                                batch, columns, eager::PackedOrder::kOneWave,
+                                stream)) {
+      return true;
+    }
+    for (const TextDecodeGemvTensor& tensor : tensors) {
+      RequireRowMajor(tensor.weights_bfloat16);
+    }
+    const auto tensor_count = static_cast<std::uint32_t>(tensors.size());
+    return batch == 1U ? LaunchTextDecodeGemv(tensors.data(), tensor_count,
+                                              inputs_bfloat16, columns, stream)
+                       : LaunchTextDecodeGemvBatched(
+                             tensors.data(), tensor_count, inputs_bfloat16,
+                             batch, columns, stream);
+  }
+
+  /// The kernels of last resort read rows. Every shape of the tiled
+  /// projections has a kernel of its own, so they never get here.
+  void RequireRowMajor(const void* weights) const {
+    if (tiled_weights.Contains(weights)) {
+      throw std::logic_error("Qwen3-ASR projection holds tiles, not rows");
+    }
+  }
+
+  using GemmProjection = eager::TiledProduct;
 
   void Gemm(const void* weights, const void* inputs_bfloat16, float* output,
             std::size_t batch, std::size_t rows, std::size_t columns) {
@@ -474,8 +685,8 @@ struct TextDecoderHipRuntime::Impl {
 
   /// Runs projections that share one activation vector. Batch-one decode takes
   /// them as a single fused dispatch over their concatenated rows; prefill
-  /// still issues one hipBLAS GEMM per tensor because it is matrix-throughput
-  /// bound rather than occupancy bound.
+  /// still issues one GEMM per tensor because it is matrix-throughput bound
+  /// rather than occupancy bound.
   void GemmFused(const GemmProjection* projections, std::uint32_t count,
                  const void* inputs_bfloat16, std::size_t batch,
                  std::size_t columns) {
@@ -493,13 +704,22 @@ struct TextDecoderHipRuntime::Impl {
             .output = projections[index].output,
             .rows = static_cast<std::uint32_t>(projections[index].rows)};
       }
-      if (representable &&
-          LaunchTextDecodeGemv(tensors.data(), count, inputs_bfloat16, columns,
-                               stream)) {
+      if (representable && LaunchDecodeGemv(std::span(tensors).first(count),
+                                            inputs_bfloat16, 1U, columns)) {
         return;
       }
     }
+    const std::span all(projections, count);
+    if (std::ranges::all_of(all,
+                            [&](const GemmProjection& projection) {
+                              return tiled_weights.Contains(projection.weights);
+                            }) &&
+        eager::LaunchTiledGemm(all, inputs_bfloat16, batch, columns,
+                               eager::TiledGemmOrder::kPairs, stream)) {
+      return;
+    }
     for (std::uint32_t index = 0U; index < count; ++index) {
+      RequireRowMajor(projections[index].weights);
       if (batch == 1U) {
         // Retained fallback for a geometry the fused kernel rejects.
         LaunchTextBfloat16ToFloat(inputs_bfloat16, gemv_input.get(), columns,
@@ -519,6 +739,37 @@ struct TextDecoderHipRuntime::Impl {
                      projections[index].output, batch, projections[index].rows,
                      columns, stream);
     }
+  }
+
+  /// The logits of `batch` rows, all summed in the order of decode.
+  void LaunchHead(const void* inputs_bfloat16, float* output,
+                  std::size_t batch) {
+    const TextConfig& config = model.config.text;
+    if (packed_head.units != nullptr) {
+      const eager::PackedGemvGroup head{packed_head, output, config.vocab_size};
+      if (!eager::LaunchPackedGemv(std::span(&head, 1U), inputs_bfloat16, batch,
+                                   config.hidden_size,
+                                   eager::PackedOrder::kOneWave, stream)) {
+        throw std::logic_error("Qwen3-ASR head shape is unsupported");
+      }
+      return;
+    }
+    const GemmProjection head{
+        .weights = lm_head, .output = output, .rows = config.vocab_size};
+    GemmFusedBatchedDecode(&head, 1U, inputs_bfloat16, batch,
+                           config.hidden_size);
+  }
+
+  /// Writes the embeddings of the first `count` of `token_ids` to `hidden`.
+  void LookUpEmbeddings(std::size_t count) {
+    const std::size_t width = model.config.text.hidden_size;
+    if (packed_embedding.units != nullptr) {
+      eager::LaunchPackedRowLookup(packed_embedding, token_ids.get(),
+                                   hidden.get(), count, width, stream);
+      return;
+    }
+    LaunchTextEmbeddingLookup(embedding, token_ids.get(), hidden.get(), count,
+                              width, stream);
   }
 
   void PreparePrompt(std::span<const std::uint32_t> prompt_ids,
@@ -556,8 +807,7 @@ struct TextDecoderHipRuntime::Impl {
                               prompt_ids.size() * sizeof(std::uint32_t),
                               hipMemcpyHostToDevice, stream),
                "hipMemcpyAsync Qwen3-ASR prompt ids");
-    LaunchTextEmbeddingLookup(embedding, token_ids.get(), hidden.get(),
-                              prompt_ids.size(), config.hidden_size, stream);
+    LookUpEmbeddings(prompt_ids.size());
     float* audio_destination =
         hidden.get() + (audio_offset * config.hidden_size);
     RequireHip(hipMemcpyAsync(audio_destination, audio_embeddings,
@@ -568,26 +818,13 @@ struct TextDecoderHipRuntime::Impl {
                             stream);
   }
 
-  void PrepareToken(std::uint32_t token) {
-    const TextConfig& config = model.config.text;
-    if (token >= config.vocab_size) {
-      throw std::out_of_range("Qwen3-ASR generated token is out of range");
-    }
-    RequireHip(hipMemcpyAsync(token_ids.get(), &token, sizeof(token),
-                              hipMemcpyHostToDevice, stream),
-               "hipMemcpyAsync Qwen3-ASR generated token");
-    LaunchTextEmbeddingLookup(embedding, token_ids.get(), hidden.get(), 1U,
-                              config.hidden_size, stream);
-  }
-
   void RunTokens(std::size_t tokens, std::uint32_t start_position,
                  std::vector<float>* layer0_trace) {
     RunTransformerLayersSlot(0U, tokens, start_position, layer0_trace);
     const TextConfig& config = model.config.text;
     const auto* last_hidden =
         bfloat16_scratch.get() + ((tokens - 1U) * config.hidden_size);
-    Gemm(lm_head, last_hidden, logits.get(), 1U, config.vocab_size,
-         config.hidden_size);
+    LaunchHead(last_hidden, logits.get(), 1U);
     LaunchTextRoundBfloat16(logits.get(), config.vocab_size, stream);
   }
 
@@ -697,6 +934,13 @@ struct TextDecoderHipRuntime::Impl {
     }
   }
 
+  /// The distance between two layers of a slot's caches.
+  std::size_t CacheLayerElements(std::size_t slot) const {
+    const TextConfig& config = model.config.text;
+    return static_cast<std::size_t>(config.num_key_value_heads) *
+           SlotCapacity(slot) * config.head_dim;
+  }
+
   float* SlotKeyCache(std::size_t slot) const noexcept {
     return slot == 0U ? key_cache.get()
                       : extra_slots[slot - 1U].key_cache.get();
@@ -711,6 +955,14 @@ struct TextDecoderHipRuntime::Impl {
     return slot == 0U ? maximum_tokens : extra_slots[slot - 1U].capacity;
   }
 
+  /// Grows an extra slot's KV cache, when needed, for its next `tokens`.
+  void ReserveSlotForDecode(std::size_t slot, std::size_t tokens) {
+    const std::size_t end = slot_cache_tokens.at(slot) + tokens;
+    if (slot != 0U && end <= maximum_tokens && end > SlotCapacity(slot)) {
+      GrowSlotForDecode(slot, end);
+    }
+  }
+
   void EnsureBatchedLogits(std::size_t rows) {
     if (rows <= batched_logits_rows) {
       return;
@@ -719,12 +971,31 @@ struct TextDecoderHipRuntime::Impl {
     batched_logits_rows = rows;
   }
 
-  void EnsureVerifyTokens(std::size_t count) {
-    if (count <= verify_tokens_capacity) {
-      return;
+  void EnsureChoices(std::size_t count) {
+    if (count > choices_capacity) {
+      choices.Reset(count);
+      choices_capacity = count;
     }
-    verify_tokens.Reset(count);
-    verify_tokens_capacity = count;
+  }
+
+  /// The greedy tokens after `logits` of `rows` rows, from choice `first` on.
+  void Choose(const float* values, std::size_t rows, std::size_t first = 0U) {
+    LaunchTextChoose(values, static_cast<std::uint32_t>(rows),
+                     model.config.text.vocab_size, choices.get() + first,
+                     choice_scratch.get(), stream);
+  }
+
+  /// Waits for the first `count` choices.
+  std::vector<TextChoice> ReadChoices(std::size_t count) {
+    std::vector<TextChoice> result(count);
+    RequireHip(
+        hipMemcpyAsync(result.data(), choices.get(), count * sizeof(TextChoice),
+                       hipMemcpyDeviceToHost, stream),
+        "hipMemcpyAsync Qwen3-ASR selected tokens");
+    RequireHip(hipStreamSynchronize(stream),
+               "hipStreamSynchronize Qwen3-ASR selected tokens");
+    RequireHip(hipGetLastError(), "Qwen3-ASR text generation");
+    return result;
   }
 
   void GemmFusedBatchedDecode(const GemmProjection* projections,
@@ -745,9 +1016,8 @@ struct TextDecoderHipRuntime::Impl {
             .output = projections[index].output,
             .rows = static_cast<std::uint32_t>(projections[index].rows)};
       }
-      if (representable &&
-          LaunchTextDecodeGemvBatched(tensors.data(), count, inputs_bfloat16,
-                                      batch, columns, stream)) {
+      if (representable && LaunchDecodeGemv(std::span(tensors).first(count),
+                                            inputs_bfloat16, batch, columns)) {
         return;
       }
     }
@@ -798,13 +1068,17 @@ struct TextDecoderHipRuntime::Impl {
         throw std::runtime_error(
             "Qwen3-ASR text q/k normalization shape is unsupported");
       }
-      if (tokens != 1U ||
-          !LaunchTextDecodeAttention(
-              q.get(), slot_keys, slot_values, attention.get(),
-              bfloat16_scratch.get(), static_cast<std::uint32_t>(layer),
-              start_position, static_cast<std::uint32_t>(slot_capacity),
-              config.num_attention_heads, config.num_key_value_heads,
-              config.head_dim, stream)) {
+      const std::size_t cache_offset = layer * CacheLayerElements(slot);
+      const eager::CausalSpan span{
+          .keys = slot_keys + cache_offset,
+          .values = slot_values + cache_offset,
+          .capacity = static_cast<std::uint32_t>(slot_capacity),
+          .position = start_position,
+          .tokens = static_cast<std::uint32_t>(tokens)};
+      if (!eager::LaunchCausalAttention(
+              q.get(), attention.get(), bfloat16_scratch.get(),
+              std::span(&span, 1U), config.num_attention_heads,
+              config.num_key_value_heads, config.head_dim, stream)) {
         LaunchTextBatchedAttention(
             q.get(), slot_keys, slot_values, attention.get(),
             bfloat16_scratch.get(), static_cast<std::uint32_t>(layer),
@@ -825,11 +1099,19 @@ struct TextDecoderHipRuntime::Impl {
           GemmProjection{.weights = weights.up,
                          .output = up.get(),
                          .rows = config.intermediate_size}};
-      GemmFused(gate_up.data(), 2U, bfloat16_scratch.get(), tokens,
-                config.hidden_size);
-      LaunchTextSwiGLU(gate.get(), up.get(), bfloat16_scratch.get(),
-                       ffn_elements, stream);
-      Gemm(weights.down, bfloat16_scratch.get(), feed_forward.get(), tokens,
+      const void* activated = gate.get();
+      if (!tiled_weights.Contains(weights.gate) ||
+          !tiled_weights.Contains(weights.up) ||
+          !eager::LaunchTiledSwiGLU(
+              weights.gate, weights.up, bfloat16_scratch.get(), gate.get(),
+              tokens, config.intermediate_size, config.hidden_size, stream)) {
+        GemmFused(gate_up.data(), 2U, bfloat16_scratch.get(), tokens,
+                  config.hidden_size);
+        LaunchTextSwiGLU(gate.get(), up.get(), bfloat16_scratch.get(),
+                         ffn_elements, stream);
+        activated = bfloat16_scratch.get();
+      }
+      Gemm(weights.down, activated, feed_forward.get(), tokens,
            config.hidden_size, config.intermediate_size);
       LaunchTextResidualAddRMSNorm(
           hidden.get(), feed_forward.get(),
@@ -849,174 +1131,6 @@ struct TextDecoderHipRuntime::Impl {
     }
   }
 
-  hipGraphExec_t GetOrCaptureDecodeGraph(std::uint32_t shared_capacity) {
-    if (const auto found = decode_graphs.find(shared_capacity);
-        found != decode_graphs.end()) {
-      return found->second;
-    }
-    const TextConfig& config = model.config.text;
-    if (hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal) !=
-        hipSuccess) {
-      decode_graphs.emplace(shared_capacity, nullptr);
-      return nullptr;
-    }
-    bool ok = true;
-    const std::uint32_t* device_token = decode_graph_params.get();
-    const std::uint32_t* device_pos = decode_graph_params.get() + 1U;
-    LaunchTextEmbeddingLookup(embedding, device_token, hidden.get(), 1U,
-                              config.hidden_size, stream);
-    LaunchTextRMSNorm(hidden.get(), layers.front().input_norm.values.get(),
-                      bfloat16_scratch.get(), 1U, config.hidden_size,
-                      config.rms_norm_eps, stream);
-    for (std::size_t layer = 0; layer < layers.size() && ok; ++layer) {
-      const LayerWeights& weights = layers[layer];
-      const std::array<TextDecodeGemvTensor, 3> qkv{
-          TextDecodeGemvTensor{
-              .weights_bfloat16 = weights.q,
-              .output = q.get(),
-              .rows = static_cast<std::uint32_t>(config.num_attention_heads *
-                                                 config.head_dim)},
-          TextDecodeGemvTensor{
-              .weights_bfloat16 = weights.k,
-              .output = k.get(),
-              .rows = static_cast<std::uint32_t>(config.num_key_value_heads *
-                                                 config.head_dim)},
-          TextDecodeGemvTensor{
-              .weights_bfloat16 = weights.v,
-              .output = v.get(),
-              .rows = static_cast<std::uint32_t>(config.num_key_value_heads *
-                                                 config.head_dim)}};
-      ok = LaunchTextDecodeGemv(qkv.data(), 3U, bfloat16_scratch.get(),
-                                config.hidden_size, stream) &&
-           LaunchTextQkNormRoPEIndirectPos(
-               q.get(), k.get(), v.get(), weights.q_norm.values.get(),
-               weights.k_norm.values.get(), config.num_attention_heads,
-               config.num_key_value_heads, config.head_dim, device_pos,
-               config.rope_theta, config.rms_norm_eps, key_cache.get(),
-               value_cache.get(), static_cast<std::uint32_t>(layer),
-               static_cast<std::uint32_t>(maximum_tokens), stream) &&
-           LaunchTextDecodeAttentionIndirectPos(
-               q.get(), key_cache.get(), value_cache.get(), attention.get(),
-               bfloat16_scratch.get(), static_cast<std::uint32_t>(layer),
-               device_pos, static_cast<std::uint32_t>(maximum_tokens),
-               shared_capacity, config.num_attention_heads,
-               config.num_key_value_heads, config.head_dim, stream);
-      if (!ok) {
-        break;
-      }
-      const TextDecodeGemvTensor o_proj{
-          .weights_bfloat16 = weights.o,
-          .output = projection.get(),
-          .rows = static_cast<std::uint32_t>(config.hidden_size)};
-      ok = LaunchTextDecodeGemv(&o_proj, 1U, bfloat16_scratch.get(),
-                                config.num_attention_heads * config.head_dim,
-                                stream);
-      if (!ok) {
-        break;
-      }
-      LaunchTextResidualAddRMSNorm(
-          hidden.get(), projection.get(), weights.post_norm.values.get(),
-          bfloat16_scratch.get(), 1U, config.hidden_size, config.rms_norm_eps,
-          stream);
-      const std::array<TextDecodeGemvTensor, 2> gate_up{
-          TextDecodeGemvTensor{
-              .weights_bfloat16 = weights.gate,
-              .output = gate.get(),
-              .rows = static_cast<std::uint32_t>(config.intermediate_size)},
-          TextDecodeGemvTensor{
-              .weights_bfloat16 = weights.up,
-              .output = up.get(),
-              .rows = static_cast<std::uint32_t>(config.intermediate_size)}};
-      ok = LaunchTextDecodeGemv(gate_up.data(), 2U, bfloat16_scratch.get(),
-                                config.hidden_size, stream);
-      if (!ok) {
-        break;
-      }
-      LaunchTextSwiGLU(gate.get(), up.get(), bfloat16_scratch.get(),
-                       config.intermediate_size, stream);
-      const TextDecodeGemvTensor down_proj{
-          .weights_bfloat16 = weights.down,
-          .output = feed_forward.get(),
-          .rows = static_cast<std::uint32_t>(config.hidden_size)};
-      ok = LaunchTextDecodeGemv(&down_proj, 1U, bfloat16_scratch.get(),
-                                config.intermediate_size, stream);
-      if (!ok) {
-        break;
-      }
-      LaunchTextResidualAddRMSNorm(
-          hidden.get(), feed_forward.get(),
-          layer + 1U < layers.size()
-              ? layers[layer + 1U].input_norm.values.get()
-              : final_norm.values.get(),
-          bfloat16_scratch.get(), 1U, config.hidden_size, config.rms_norm_eps,
-          stream);
-    }
-    if (ok) {
-      const TextDecodeGemvTensor lm_proj{
-          .weights_bfloat16 = lm_head,
-          .output = logits.get(),
-          .rows = static_cast<std::uint32_t>(config.vocab_size)};
-      ok = LaunchTextDecodeGemv(&lm_proj, 1U, bfloat16_scratch.get(),
-                                config.hidden_size, stream);
-    }
-    if (ok) {
-      LaunchTextRoundBfloat16(logits.get(), config.vocab_size, stream);
-      LaunchTextArgmax(logits.get(), selected_token.get(), config.vocab_size,
-                       argmax_scratch.get(), stream);
-    }
-    hipGraph_t graph = nullptr;
-    const hipError_t end_status = hipStreamEndCapture(stream, &graph);
-    if (!ok || end_status != hipSuccess || graph == nullptr) {
-      if (graph != nullptr) {
-        (void)hipGraphDestroy(graph);
-      }
-      decode_graphs.emplace(shared_capacity, nullptr);
-      return nullptr;
-    }
-    hipGraphExec_t exec = nullptr;
-    const hipError_t inst_status =
-        hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0);
-    (void)hipGraphDestroy(graph);
-    if (inst_status != hipSuccess || exec == nullptr) {
-      decode_graphs.emplace(shared_capacity, nullptr);
-      return nullptr;
-    }
-    decode_graphs.emplace(shared_capacity, exec);
-    return exec;
-  }
-
-  std::uint32_t RunDecodeGraphSlot0(std::uint32_t input_token,
-                                    std::uint32_t position) {
-    const TextConfig& config = model.config.text;
-    if (input_token >= config.vocab_size) {
-      throw std::out_of_range("Qwen3-ASR generated token is out of range");
-    }
-    const std::size_t sequence = static_cast<std::size_t>(position) + 1U;
-    const std::uint32_t bucket = SelectGraphBucket(sequence, maximum_tokens);
-    hipGraphExec_t exec =
-        bucket != 0U ? GetOrCaptureDecodeGraph(bucket) : nullptr;
-    if (exec == nullptr) {
-      PrepareToken(input_token);
-      RunTokens(1U, position, nullptr);
-      return SelectToken();
-    }
-    host_decode_params[0] = input_token;
-    host_decode_params[1] = position;
-    RequireHip(hipMemcpyAsync(
-                   decode_graph_params.get(), host_decode_params.data(),
-                   sizeof(host_decode_params), hipMemcpyHostToDevice, stream),
-               "hipMemcpyAsync Qwen3-ASR decode graph params");
-    RequireHip(hipGraphLaunch(exec, stream), "hipGraphLaunch Qwen3-ASR decode");
-    std::uint32_t result = 0U;
-    RequireHip(hipMemcpyAsync(&result, selected_token.get(), sizeof(result),
-                              hipMemcpyDeviceToHost, stream),
-               "hipMemcpyAsync Qwen3-ASR selected token");
-    RequireHip(hipStreamSynchronize(stream),
-               "hipStreamSynchronize Qwen3-ASR decode graph");
-    RequireHip(hipGetLastError(), "Qwen3-ASR decode graph");
-    return result;
-  }
-
   std::uint32_t PrefillSlotDeviceImpl(std::size_t slot,
                                       std::span<const std::uint32_t> prompt_ids,
                                       const float* audio_embeddings,
@@ -1029,13 +1143,9 @@ struct TextDecoderHipRuntime::Impl {
     RunTransformerLayersSlot(slot, prompt_ids.size(), 0U, nullptr);
     const auto* last_hidden = bfloat16_scratch.get() +
                               ((prompt_ids.size() - 1U) * config.hidden_size);
-    Gemm(lm_head, last_hidden, logits.get(), 1U, config.vocab_size,
-         config.hidden_size);
+    LaunchHead(last_hidden, logits.get(), 1U);
     LaunchTextRoundBfloat16(logits.get(), config.vocab_size, stream);
     slot_cache_tokens[slot] = prompt_ids.size();
-    if (slot == 0U) {
-      cache_tokens = prompt_ids.size();
-    }
     return SelectToken();
   }
 
@@ -1084,7 +1194,7 @@ struct TextDecoderHipRuntime::Impl {
     if (max_chunk > 1U) {
       EnsureBatchedLogits(max_chunk);
     }
-    EnsureVerifyTokens(verify_count);
+    EnsureChoices(verify_count);
 
     for (std::size_t offset = 0U; offset < verify_count;
          offset += kMaxBatchSlots) {
@@ -1096,29 +1206,16 @@ struct TextDecoderHipRuntime::Impl {
       const auto* rows_in =
           bfloat16_scratch.get() + (row_start * config.hidden_size);
       float* out_logits = chunk == 1U ? logits.get() : batched_logits.get();
-      const GemmProjection lm_proj{
-          .weights = lm_head, .output = out_logits, .rows = config.vocab_size};
-      GemmFusedBatchedDecode(&lm_proj, 1U, rows_in, chunk, config.hidden_size);
-      LaunchTextRoundBfloat16(out_logits, chunk * config.vocab_size, stream);
-      for (std::size_t row = 0U; row < chunk; ++row) {
-        LaunchTextArgmax(out_logits + (row * config.vocab_size),
-                         verify_tokens.get() + offset + row, config.vocab_size,
-                         argmax_scratch.get(), stream);
-      }
+      LaunchHead(rows_in, out_logits, chunk);
+      Choose(out_logits, chunk, offset);
     }
 
-    std::vector<std::uint32_t> predicted(verify_count);
-    RequireHip(hipMemcpyAsync(predicted.data(), verify_tokens.get(),
-                              verify_count * sizeof(std::uint32_t),
-                              hipMemcpyDeviceToHost, stream),
-               "hipMemcpyAsync Qwen3-ASR verified tokens");
-    RequireHip(hipStreamSynchronize(stream),
-               "hipStreamSynchronize Qwen3-ASR prefix verify");
-    RequireHip(hipGetLastError(), "Qwen3-ASR prefix verification");
+    const std::vector<TextChoice> predicted = ReadChoices(verify_count);
 
+    float lead = predicted[0].lead;
     std::size_t accepted = 0U;
     while (accepted < valid_draft) {
-      const std::uint32_t tok = predicted[accepted];
+      const std::uint32_t tok = predicted[accepted].token;
       if (tok >= config.vocab_size) {
         throw std::runtime_error(
             "Qwen3-ASR decoder produced non-finite verify logits");
@@ -1127,17 +1224,15 @@ struct TextDecoderHipRuntime::Impl {
         break;
       }
       ++accepted;
+      lead = std::min(lead, predicted[accepted].lead);
     }
-    const std::uint32_t next_token = predicted[accepted];
+    const std::uint32_t next_token = predicted[accepted].token;
     if (next_token >= config.vocab_size) {
       throw std::runtime_error(
           "Qwen3-ASR decoder produced non-finite verify logits");
     }
     slot_cache_tokens[slot] = prompt_ids.size() + accepted;
-    if (slot == 0U) {
-      cache_tokens = slot_cache_tokens[0];
-    }
-    return {.accepted = accepted, .next_token = next_token};
+    return {.accepted = accepted, .next_token = next_token, .lead = lead};
   }
 
   void DecodeStepBatchImpl(std::span<const std::size_t> slots,
@@ -1151,38 +1246,29 @@ struct TextDecoderHipRuntime::Impl {
     if (cancellation && cancellation()) {
       throw std::runtime_error("Qwen3-ASR generation cancelled");
     }
-    if (batch == 1U && slots[0] == 0U) {
-      const std::size_t pos = slot_cache_tokens[0];
-      if (pos >= maximum_tokens) {
-        throw std::length_error("Qwen3-ASR generation exceeds KV capacity");
-      }
-      next_tokens[0] =
-          RunDecodeGraphSlot0(input_tokens[0], static_cast<std::uint32_t>(pos));
-      slot_cache_tokens[0] = pos + 1U;
-      cache_tokens = slot_cache_tokens[0];
-      return;
-    }
-
     const TextConfig& config = model.config.text;
     TextSlotAttentionArgs slot_args{};
     slot_args.slots = static_cast<std::uint32_t>(batch);
-    std::uint32_t max_sequence = 0U;
-    std::array<bool, kMaxBatchSlots> seen_slots{};
+    std::array<eager::CausalSpan, kMaxBatchSlots> spans{};
+    std::array<std::size_t, kMaxBatchSlots> span_slots{};
+    std::size_t span_count = 0U;
+    std::array<std::size_t, kMaxBatchSlots> slot_rows{};
     for (std::size_t b = 0U; b < batch; ++b) {
       const std::size_t slot = slots[b];
-      if (slot >= kMaxBatchSlots || seen_slots[slot]) {
+      if (slot >= kMaxBatchSlots ||
+          (slot_rows[slot] != 0U && slots[b - 1U] != slot)) {
         throw std::out_of_range("Qwen3-ASR decode slot out of range");
       }
-      seen_slots[slot] = true;
       if (input_tokens[b] >= config.vocab_size) {
         throw std::out_of_range("Qwen3-ASR generated token is out of range");
       }
-      const std::size_t pos = slot_cache_tokens[slot];
+      if (slot_rows[slot] == 0U) {
+        ReserveSlotForDecode(
+            slot, static_cast<std::size_t>(std::ranges::count(slots, slot)));
+      }
+      const std::size_t pos = slot_cache_tokens[slot] + slot_rows[slot]++;
       if (pos >= maximum_tokens) {
         throw std::length_error("Qwen3-ASR generation exceeds KV capacity");
-      }
-      if (slot != 0U && pos >= SlotCapacity(slot)) {
-        GrowSlotForDecode(slot, pos + 1U);
       }
       const std::size_t cap = SlotCapacity(slot);
       if (pos >= cap) {
@@ -1192,22 +1278,37 @@ struct TextDecoderHipRuntime::Impl {
       slot_args.value_caches[b] = SlotValueCache(slot);
       slot_args.positions[b] = static_cast<std::uint32_t>(pos);
       slot_args.capacities[b] = static_cast<std::uint32_t>(cap);
-      max_sequence =
-          std::max(max_sequence, static_cast<std::uint32_t>(pos + 1U));
+      if (slot_rows[slot] == 1U) {
+        span_slots[span_count] = slot;
+        spans[span_count++] = {.capacity = static_cast<std::uint32_t>(cap),
+                               .position = static_cast<std::uint32_t>(pos)};
+      }
+      ++spans[span_count - 1U].tokens;
     }
 
     RequireHip(hipMemcpyAsync(token_ids.get(), input_tokens.data(),
                               batch * sizeof(std::uint32_t),
                               hipMemcpyHostToDevice, stream),
                "hipMemcpyAsync Qwen3-ASR batched tokens");
-    LaunchTextEmbeddingLookup(embedding, token_ids.get(), hidden.get(), batch,
-                              config.hidden_size, stream);
-    LaunchTextRMSNorm(hidden.get(), layers.front().input_norm.values.get(),
-                      bfloat16_scratch.get(), batch, config.hidden_size,
-                      config.rms_norm_eps, stream);
+    LookUpEmbeddings(batch);
+    std::array<eager::DecodeRow, kMaxBatchSlots> rows{};
+    for (std::size_t b = 0U; b < batch; ++b) {
+      rows[b] = {.keys = slot_args.key_caches[b],
+                 .values = slot_args.value_caches[b],
+                 .capacity = slot_args.capacities[b],
+                 .position = slot_args.positions[b]};
+    }
+    const bool programmed = decode_program.Launch(
+        hidden.get(), std::span(rows).first(batch), stream);
+    if (!programmed) {
+      LaunchTextRMSNorm(hidden.get(), layers.front().input_norm.values.get(),
+                        bfloat16_scratch.get(), batch, config.hidden_size,
+                        config.rms_norm_eps, stream);
+    }
 
     const std::size_t ffn_elements = batch * config.intermediate_size;
-    for (std::size_t layer = 0U; layer < layers.size(); ++layer) {
+    for (std::size_t layer = 0U; !programmed && layer < layers.size();
+         ++layer) {
       if (cancellation && cancellation()) {
         throw std::runtime_error("Qwen3-ASR generation cancelled");
       }
@@ -1233,11 +1334,16 @@ struct TextDecoderHipRuntime::Impl {
         throw std::runtime_error(
             "Qwen3-ASR batched q/k normalization shape is unsupported");
       }
-      if (!LaunchTextAttentionBatched(
-              q.get(), attention.get(), bfloat16_scratch.get(), slot_args,
-              static_cast<std::uint32_t>(layer), config.num_attention_heads,
-              config.num_key_value_heads, config.head_dim, max_sequence,
-              stream)) {
+      for (std::size_t index = 0U; index < span_count; ++index) {
+        const std::size_t slot = span_slots[index];
+        const std::size_t cache_offset = layer * CacheLayerElements(slot);
+        spans[index].keys = SlotKeyCache(slot) + cache_offset;
+        spans[index].values = SlotValueCache(slot) + cache_offset;
+      }
+      if (!eager::LaunchCausalAttention(
+              q.get(), attention.get(), bfloat16_scratch.get(),
+              std::span(spans).first(span_count), config.num_attention_heads,
+              config.num_key_value_heads, config.head_dim, stream)) {
         const std::size_t q_stride =
             static_cast<std::size_t>(config.num_attention_heads) *
             config.head_dim;
@@ -1299,28 +1405,17 @@ struct TextDecoderHipRuntime::Impl {
       EnsureBatchedLogits(batch);
       out_logits = batched_logits.get();
     }
-    const GemmProjection lm_proj{
-        .weights = lm_head, .output = out_logits, .rows = config.vocab_size};
-    GemmFusedBatchedDecode(&lm_proj, 1U, bfloat16_scratch.get(), batch,
-                           config.hidden_size);
-    LaunchTextRoundBfloat16(out_logits, batch * config.vocab_size, stream);
-    for (std::size_t b = 0U; b < batch; ++b) {
-      LaunchTextArgmax(out_logits + (b * config.vocab_size),
-                       batched_selected_tokens.get() + b, config.vocab_size,
-                       argmax_scratch.get(), stream);
-    }
-    RequireHip(hipMemcpyAsync(next_tokens.data(), batched_selected_tokens.get(),
-                              batch * sizeof(std::uint32_t),
-                              hipMemcpyDeviceToHost, stream),
-               "hipMemcpyAsync Qwen3-ASR batched selected tokens");
-    RequireHip(hipStreamSynchronize(stream),
-               "hipStreamSynchronize Qwen3-ASR batched decode");
-    RequireHip(hipGetLastError(), "Qwen3-ASR batched decode");
+    LaunchHead(programmed ? static_cast<const hip_bfloat16*>(
+                                decode_program.normalized())
+                          : bfloat16_scratch.get(),
+               out_logits, batch);
+    Choose(out_logits, batch);
+    const std::vector<TextChoice> chosen = ReadChoices(batch);
+    std::ranges::transform(chosen, next_tokens.begin(), &TextChoice::token);
 
     for (std::size_t b = 0U; b < batch; ++b) {
       ++slot_cache_tokens[slots[b]];
     }
-    cache_tokens = slot_cache_tokens[0];
   }
 
   void Prefill(std::span<const std::uint32_t> prompt_ids,
@@ -1330,7 +1425,6 @@ struct TextDecoderHipRuntime::Impl {
                   audio_tokens, hipMemcpyHostToDevice);
     RunTokens(prompt_ids.size(), 0U,
               trace != nullptr ? &trace->layer0 : nullptr);
-    cache_tokens = prompt_ids.size();
     slot_cache_tokens[0] = prompt_ids.size();
     if (trace != nullptr) {
       trace->logits.resize(model.config.text.vocab_size);
@@ -1350,7 +1444,6 @@ struct TextDecoderHipRuntime::Impl {
                   audio_tokens * model.config.text.hidden_size, audio_tokens,
                   hipMemcpyDeviceToDevice);
     RunTokens(prompt_ids.size(), 0U, nullptr);
-    cache_tokens = prompt_ids.size();
     slot_cache_tokens[0] = prompt_ids.size();
   }
 
@@ -1369,27 +1462,31 @@ struct TextDecoderHipRuntime::Impl {
   }
 
   std::uint32_t DecodeAndSelect(std::uint32_t input_token) {
-    if (cache_tokens >= maximum_tokens) {
-      throw std::length_error("Qwen3-ASR generation exceeds KV capacity");
-    }
-    const std::uint32_t next = RunDecodeGraphSlot0(
-        input_token, static_cast<std::uint32_t>(cache_tokens));
-    ++cache_tokens;
-    slot_cache_tokens[0] = cache_tokens;
+    constexpr std::size_t kSlot = 0U;
+    std::uint32_t next = 0U;
+    DecodeStepBatchImpl(std::span(&kSlot, 1U), std::span(&input_token, 1U),
+                        std::span(&next, 1U));
     return next;
   }
 
   LoadResult model;
   std::size_t maximum_tokens;
   CancellationCheck cancellation;
-  std::size_t cache_tokens{0U};
   std::array<std::size_t, kMaxBatchSlots> slot_cache_tokens{};
   std::array<ExtraSlotCache, kMaxBatchSlots - 1U> extra_slots;
   std::vector<std::unique_ptr<DeviceRegion>> weight_regions;
   std::vector<LayerWeights> layers;
   DeviceNorm final_norm;
+  // The rows of the token tables, unless they are packed.
   const void* embedding{nullptr};
   const void* lm_head{nullptr};
+  eager::PackedWeights packed_tables;
+  eager::PackedMatrix packed_embedding;
+  eager::PackedMatrix packed_head;
+  eager::PackedWeights packed_weights;
+  eager::DecodeProgram decode_program;
+  DraftDecoder draft_decoder;
+  eager::TiledWeights tiled_weights;
   hipStream_t stream{nullptr};
   hipblasHandle_t blas{nullptr};
   std::unique_ptr<GemmLt> prefill_lt;
@@ -1412,12 +1509,9 @@ struct TextDecoderHipRuntime::Impl {
   DeviceBuffer<float> argmax_scratch;
   DeviceBuffer<std::uint32_t> token_ids;
   DeviceBuffer<std::uint32_t> selected_token;
-  DeviceBuffer<std::uint32_t> decode_graph_params;
-  DeviceBuffer<std::uint32_t> batched_selected_tokens;
-  DeviceBuffer<std::uint32_t> verify_tokens;
-  std::size_t verify_tokens_capacity{0U};
-  std::array<std::uint32_t, 2> host_decode_params{};
-  std::unordered_map<std::uint32_t, hipGraphExec_t> decode_graphs;
+  DeviceBuffer<TextChoice> choices;
+  std::size_t choices_capacity{kMaxBatchSlots};
+  DeviceBuffer<float> choice_scratch;
 };
 
 TextDecoderHipRuntime::TextDecoderHipRuntime(std::unique_ptr<Impl> impl)
@@ -1642,19 +1736,41 @@ bool TextDecoderHipRuntime::DecodeStepBatch(
 }
 
 bool TextDecoderHipRuntime::ReserveDecodeSlot(std::size_t slot,
+                                              std::size_t tokens,
                                               std::string* error) {
   try {
-    const std::size_t pos = impl_->slot_cache_tokens.at(slot);
-    if (slot != 0U && pos < impl_->maximum_tokens &&
-        pos >= impl_->SlotCapacity(slot)) {
-      impl_->GrowSlotForDecode(slot, pos + 1U);
-    }
+    impl_->ReserveSlotForDecode(slot, tokens);
     return true;
   } catch (const std::exception& exception) {
     (void)hipStreamSynchronize(impl_->stream);
     SetError(error, exception.what());
     return false;
   }
+}
+
+bool TextDecoderHipRuntime::CanDraft() const noexcept {
+  return static_cast<bool>(impl_->draft_decoder);
+}
+
+bool TextDecoderHipRuntime::Draft(std::span<const std::size_t> slots,
+                                  std::span<const std::uint32_t> input_tokens,
+                                  std::size_t count,
+                                  std::span<std::uint32_t> drafts,
+                                  std::span<std::size_t> lengths,
+                                  std::string* error) {
+  try {
+    impl_->DraftImpl(slots, input_tokens, count, drafts, lengths);
+    return true;
+  } catch (const std::exception& exception) {
+    (void)hipStreamSynchronize(impl_->stream);
+    SetError(error, exception.what());
+    return false;
+  }
+}
+
+void TextDecoderHipRuntime::RewindSlot(std::size_t slot, std::size_t tokens) {
+  std::size_t& cached = impl_->slot_cache_tokens.at(slot);
+  cached -= std::min(tokens, cached);
 }
 
 void TextDecoderHipRuntime::ReleaseExtraSlots(bool release_batched_logits) {
@@ -1741,12 +1857,26 @@ bool TextDecoderHipRuntime::DecodeStepBatch(std::span<const std::size_t>,
   return false;
 }
 
-bool TextDecoderHipRuntime::ReserveDecodeSlot(std::size_t, std::string* error) {
+bool TextDecoderHipRuntime::ReserveDecodeSlot(std::size_t, std::size_t,
+                                              std::string* error) {
   if (error != nullptr) {
     *error = "Qwen3-ASR text decoder requires ENGINE_ENABLE_HIP";
   }
   return false;
 }
+
+bool TextDecoderHipRuntime::CanDraft() const noexcept {
+  return false;
+}
+
+bool TextDecoderHipRuntime::Draft(std::span<const std::size_t>,
+                                  std::span<const std::uint32_t>, std::size_t,
+                                  std::span<std::uint32_t>,
+                                  std::span<std::size_t>, std::string*) {
+  return false;
+}
+
+void TextDecoderHipRuntime::RewindSlot(std::size_t, std::size_t) {}
 
 void TextDecoderHipRuntime::ReleaseExtraSlots(bool) {}
 

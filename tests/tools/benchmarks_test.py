@@ -390,6 +390,13 @@ class RecordTest(unittest.TestCase):
         return apply_record(document, record, REGISTRY, model_id="demo", source=self.SOURCE,
                             fingerprint=self.FINGERPRINT, patch_id="c" * 40, **kwargs)
 
+    def test_a_command_is_published_without_paths(self):
+        for binary, weights in (("/opt/gufo/gufo", "/data/models/Demo-1B"),
+                                (r"C:\gufo\gufo", r"C:\models\Demo-1B")):
+            command = [binary, "serve", "tts", "--weights", weights, f"--mmproj={weights}", "--port=80"]
+            self.assertEqual(bench.public_command(command),
+                             ["gufo", "serve", "tts", "--weights", "Demo-1B", "--mmproj=Demo-1B", "--port=80"])
+
     def test_record_adds_a_run_and_replaces_results(self):
         original = minimal()
         document, run_id = self.apply(original, self.record())

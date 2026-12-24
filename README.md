@@ -63,8 +63,8 @@ beside it; the table below gives each model's peak memory.
 | [Inkling 2 Mini](docs/models/inkling-2-mini.md) | Medium MoE | 31-32 GiB | Text and images | Apache 2.0 |
 | [EmbeddingGemma 2](docs/models/embeddinggemma-2.md) | Embedding | 1.1 GiB | Embeddings for text, images, audio and video | Apache 2.0 |
 | [Qwen3-Reranker 0.6B](docs/models/qwen3-reranker-0.6b.md) | Reranking | 3.0 GiB | Reranking search results | Apache 2.0 |
-| [Qwen3-ASR 1.7B](docs/models/qwen3-asr.md) | Speech to text | 5.1 GiB | Speech to text | Apache 2.0 |
-| [Qwen3-TTS 1.7B](docs/models/qwen3-tts.md) | Text to speech | 6.5 GiB | Text to speech and voice cloning | Apache 2.0 |
+| [Qwen3-ASR 1.7B](docs/models/qwen3-asr.md) | Speech to text | 7.1 GiB | Speech to text | Apache 2.0 |
+| [Qwen3-TTS 1.7B](docs/models/qwen3-tts.md) | Text to speech | 7.9 GiB | Text to speech and voice cloning | Apache 2.0 |
 | Work in progress | Decision | | Typed answers about text and media | |
 | [Qwen-Image-2.1](docs/models/qwen-image-2.1.md) | Image | 30-35 GiB | Image generation and editing | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE), non-commercial |
 | [Qwen-Image-2.1-Turbo](docs/models/qwen-image-2.1.md#qwen-image-21-turbo) | Image | 30-35 GiB | Eight-step image generation and editing | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/main/LICENSE), non-commercial |

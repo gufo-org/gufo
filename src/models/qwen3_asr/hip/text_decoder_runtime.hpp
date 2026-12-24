@@ -31,6 +31,8 @@ public:
     /// Exact greedy token immediately following the verified prefix (may be a
     /// stop token).
     std::uint32_t next_token{0U};
+    /// The smallest lead among these tokens over the logit of the runner-up.
+    float lead{0.0F};
   };
 
   ~TextDecoderHipRuntime();
@@ -89,20 +91,38 @@ public:
       std::span<const std::uint32_t> draft_ids, PrefixVerifyResult* result,
       std::string* error = nullptr, const CancellationCheck& is_cancelled = {});
 
-  /// Advances `slots.size()` active decode slots (`1..kMaxBatchSlots`) by one
-  /// greedy token in a single shared pass over the decoder and lm_head weights.
-  /// Single-slot decode on slot 0 executes the captured HIP decode graph.
+  /// Runs `slots.size()` rows (`1..kMaxBatchSlots`), one token each, in a
+  /// single shared pass over the decoder and lm_head weights and returns the
+  /// greedy token after each. Adjacent rows of one slot are its next tokens in
+  /// order, so drafts can follow a slot's token: every row gets the bits it
+  /// would get in a step of its own.
   [[nodiscard]] bool DecodeStepBatch(
       std::span<const std::size_t> slots,
       std::span<const std::uint32_t> input_tokens,
       std::span<std::uint32_t> next_tokens, std::string* error = nullptr,
       const CancellationCheck& is_cancelled = {});
 
-  /// Grows `slot`'s KV cache, when needed, to hold its next decode token.
-  /// `DecodeStepBatch` would grow it too, but there a failed allocation fails
-  /// every slot of the step; calling this first fails only `slot`.
-  [[nodiscard]] bool ReserveDecodeSlot(std::size_t slot,
+  /// Grows `slot`'s KV cache, when needed, to hold its next `tokens` decode
+  /// tokens. `DecodeStepBatch` would grow it too, but there a failed allocation
+  /// fails every slot of the step; calling this first fails only `slot`.
+  [[nodiscard]] bool ReserveDecodeSlot(std::size_t slot, std::size_t tokens,
                                        std::string* error = nullptr);
+
+  /// Whether `Draft` has weights to draft with.
+  [[nodiscard]] bool CanDraft() const noexcept;
+
+  /// Guesses up to `count` tokens after `input_tokens`, the next token of each
+  /// of `slots`, for `DecodeStepBatch` to check; `drafts` receives those of
+  /// `slots[i]` from `i * count` on, `lengths` how many are worth checking. The
+  /// slots keep their positions and need room for `count` tokens.
+  [[nodiscard]] bool Draft(std::span<const std::size_t> slots,
+                           std::span<const std::uint32_t> input_tokens,
+                           std::size_t count, std::span<std::uint32_t> drafts,
+                           std::span<std::size_t> lengths,
+                           std::string* error = nullptr);
+
+  /// Forgets the last `tokens` tokens of `slot`: the drafts that did not hold.
+  void RewindSlot(std::size_t slot, std::size_t tokens);
 
   /// Frees the KV caches of extra batch slots (`slot >= 1`), and optionally the
   /// batched logits buffer once the worker goes idle, so steady-state device

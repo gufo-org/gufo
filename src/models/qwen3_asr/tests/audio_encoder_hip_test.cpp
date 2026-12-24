@@ -60,6 +60,7 @@ void CheckConvolutions() {
     const int pixels = oh * ow;
     std::vector<std::uint16_t> input(2 * channels * height * width);
     std::vector<std::uint16_t> weight(480 * channels * 9);
+    std::vector<std::uint16_t> bias(480);
     std::vector<std::uint16_t> output(2 * 480 * pixels + 16);
     for (std::size_t i = 0; i < input.size(); ++i)
       input[i] =
@@ -67,22 +68,28 @@ void CheckConvolutions() {
     for (std::size_t i = 0; i < weight.size(); ++i)
       weight[i] =
           encode(static_cast<float>(int((i * 13 + i / 7) % 9) - 4) / 16.0F);
-    std::uint16_t *x = nullptr, *w = nullptr, *packed = nullptr, *y = nullptr;
+    for (std::size_t i = 0; i < bias.size(); ++i)
+      bias[i] = encode(static_cast<float>(int(i % 5) - 2) / 8.0F);
+    std::uint16_t *x = nullptr, *w = nullptr, *packed = nullptr, *b = nullptr,
+                  *y = nullptr;
     Check(hipMalloc(&x, input.size() * 2) == hipSuccess &&
               hipMalloc(&w, weight.size() * 2) == hipSuccess &&
               hipMalloc(&packed, weight.size() * 2) == hipSuccess &&
+              hipMalloc(&b, bias.size() * 2) == hipSuccess &&
               hipMalloc(&y, output.size() * 2) == hipSuccess,
           "allocate convolution check");
     Check(hipMemcpy(x, input.data(), input.size() * 2, hipMemcpyHostToDevice) ==
                   hipSuccess &&
               hipMemcpy(w, weight.data(), weight.size() * 2,
                         hipMemcpyHostToDevice) == hipSuccess &&
+              hipMemcpy(b, bias.data(), bias.size() * 2,
+                        hipMemcpyHostToDevice) == hipSuccess &&
               hipMemset(y, 0x5a, output.size() * 2) == hipSuccess,
           "initialize convolution check");
     if (channels == 480)
       qwen3_asr_hip::LaunchPackConvolutionWeights(w, packed, nullptr);
-    qwen3_asr_hip::LaunchConvolution3x3(x, channels == 480 ? packed : w, y, 2,
-                                        channels, height, width, nullptr);
+    qwen3_asr_hip::LaunchConvolution3x3(x, channels == 480 ? packed : w, b, y,
+                                        2, channels, height, width, nullptr);
     Check(hipMemcpy(output.data(), y, output.size() * 2,
                     hipMemcpyDeviceToHost) == hipSuccess,
           "copy convolution check");
@@ -104,67 +111,84 @@ void CheckConvolutions() {
                       decode(
                           weight[(channel * channels + c) * 9 + dy * 3 + dx]);
               }
+          const double value = Bfloat16(Bfloat16(static_cast<float>(expected)) +
+                                        decode(bias[channel]));
+          const double activated =
+              0.5 * value * (1.0 + std::erf(value * std::sqrt(0.5)));
           Check(output[(batch * 480 + channel) * pixels + pixel] ==
-                    encode(static_cast<float>(expected)),
+                    encode(static_cast<float>(activated)),
                 "native convolution differs from independent formula");
         }
     for (std::size_t i = output.size() - 16; i < output.size(); ++i)
       Check(output[i] == 0x5a5a, "convolution overwrote output guard");
     Check(hipFree(x) == hipSuccess && hipFree(w) == hipSuccess &&
-              hipFree(packed) == hipSuccess && hipFree(y) == hipSuccess,
+              hipFree(packed) == hipSuccess && hipFree(b) == hipSuccess &&
+              hipFree(y) == hipSuccess,
           "free convolution check");
   }
 }
 
 void CheckAttentionTails() {
-  constexpr std::size_t tokens = 209;
-  constexpr std::size_t dim = 64;
-  constexpr std::size_t elements = tokens * dim;
-  float* device = nullptr;
-  Check(hipMalloc(&device, elements * 5 * sizeof(float)) == hipSuccess,
-        "allocate attention check");
-  std::vector<float> input(elements * 3);
-  std::vector<float> output(elements);
-  for (const float scale : {0.125F, 8.0F}) {
-    for (std::size_t i = 0; i < elements; ++i) {
-      input[i] = 1.0F;
-      input[elements + i] = scale;
-      input[2 * elements + i] = static_cast<float>((i / dim) % 13) / 16.0F;
-    }
-    Check(hipMemcpy(device, input.data(), input.size() * sizeof(float),
-                    hipMemcpyHostToDevice) == hipSuccess,
-          "copy attention check");
-    for (const std::size_t window : {std::size_t{104}, std::size_t{209}}) {
+  constexpr std::size_t kHeads = 16;
+  constexpr std::size_t kDim = 64;
+  constexpr std::size_t kHidden = kHeads * kDim;
+  for (const std::size_t tokens : {1, 26, 63, 104, 209}) {
+    const std::size_t elements = tokens * kHidden;
+    const std::size_t split = qwen3_asr_hip::AttentionHeadsSize(tokens);
+    float* device = nullptr;
+    std::uint16_t *bias = nullptr, *heads = nullptr, *result = nullptr;
+    Check(hipMalloc(&device, elements * 3 * sizeof(float)) == hipSuccess &&
+              hipMalloc(&bias, kHidden * 2) == hipSuccess &&
+              hipMalloc(&heads, split * 2) == hipSuccess &&
+              hipMalloc(&result, elements * 2) == hipSuccess,
+          "allocate attention check");
+    // Every projection lacks its bias of 0.5.
+    const std::vector<std::uint16_t> half(kHidden, 0x3F00);
+    Check(hipMemcpy(bias, half.data(), kHidden * 2, hipMemcpyHostToDevice) ==
+              hipSuccess,
+          "copy attention bias");
+    const auto value = [](std::size_t token, std::size_t column) {
+      return static_cast<float>((token + column) % 13) / 16.0F;
+    };
+    std::vector<float> input(elements * 3);
+    std::vector<std::uint16_t> output(elements);
+    for (const float scale : {0.125F, 8.0F}) {
+      for (std::size_t i = 0; i < elements; ++i) {
+        input[i] = 0.5F;
+        input[elements + i] = scale - 0.5F;
+        input[2 * elements + i] = value(i / kHidden, i % kHidden) - 0.5F;
+      }
+      Check(hipMemcpy(device, input.data(), input.size() * sizeof(float),
+                      hipMemcpyHostToDevice) == hipSuccess,
+            "copy attention check");
       for (int replay = 0; replay < 4; ++replay) {
-        qwen3_asr_hip::LaunchSegmentedSelfAttention(
-            device, device + elements, device + 2 * elements,
-            device + 3 * elements, device + 4 * elements, tokens, window, 1,
-            dim, nullptr);
-        Check(hipMemcpy(output.data(), device + 3 * elements,
-                        elements * sizeof(float),
+        qwen3_asr_hip::LaunchSplitAttentionHeads(
+            {device, device + elements, device + 2 * elements},
+            {bias, bias, bias}, heads, tokens, nullptr);
+        qwen3_asr_hip::LaunchSelfAttention(heads, result, tokens, nullptr);
+        Check(hipMemcpy(output.data(), result, elements * 2,
                         hipMemcpyDeviceToHost) == hipSuccess,
               "copy attention result");
-        for (std::size_t token = 0; token < tokens; ++token) {
-          const std::size_t begin = (token / window) * window;
-          const std::size_t end = std::min(begin + window, tokens);
-          const float probability =
-              Bfloat16(1.0F / static_cast<float>(end - begin));
+        const float probability = Bfloat16(1.0F / static_cast<float>(tokens));
+        for (std::size_t column = 0; column < kHidden; ++column) {
           float expected = 0;
-          for (std::size_t p = begin; p < end; ++p) {
-            expected =
-                std::fma(probability, input[2 * elements + p * dim], expected);
+          for (std::size_t p = 0; p < tokens; ++p) {
+            expected = std::fma(probability, value(p, column), expected);
           }
-          expected = Bfloat16(expected);
-          for (std::size_t d = 0; d < dim; ++d) {
-            Check(output[token * dim + d] == expected,
+          for (std::size_t token = 0; token < tokens; ++token) {
+            Check(std::bit_cast<float>(
+                      std::uint32_t(output[token * kHidden + column]) << 16U) ==
+                      Bfloat16(expected),
                   "uniform attention matches independent BF16 formula at "
                   "ragged tails");
           }
         }
       }
     }
+    Check(hipFree(device) == hipSuccess && hipFree(bias) == hipSuccess &&
+              hipFree(heads) == hipSuccess && hipFree(result) == hipSuccess,
+          "free attention check");
   }
-  Check(hipFree(device) == hipSuccess, "free attention check");
 }
 
 std::uint16_t ReadU16(std::istream& input) {

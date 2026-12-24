@@ -35,6 +35,7 @@ gufo_extension_target(
     provider.cpp
   LINK_LIBRARIES
     gufo_qwen3_asr
+    gufo_qwen_eager
     gufo_qwen_npu
     hip::host
     roc::hipblas
@@ -48,6 +49,7 @@ if(TARGET gufo_qwen3_asr_hip)
       hip/audio_ops.hip
       hip/convolution.hip
       hip/blas.cpp
+      hip/draft_decoder.hip
       hip/text_decoder_runtime.cpp
       hip/text_ops.hip
   )

@@ -82,8 +82,8 @@ each model page recommends. A machine needs this much free memory per model.
 | Inkling 2 Mini | Medium MoE | 32-34 GiB | Q4, 128K context |
 | EmbeddingGemma 2 | Companion | 1.1 GiB | One text request |
 | Qwen3-Reranker 0.6B | Companion | 3.0 GiB | 40 documents |
-| Qwen3-ASR 1.7B | Companion | 5.1 GiB | 1,024-token context, one clip |
-| Qwen3-TTS 1.7B | Companion | 6.5 GiB | 4,096-token context, one request |
+| Qwen3-ASR 1.7B | Companion | 7.1 GiB | 1,024-token context, one clip, on Windows |
+| Qwen3-TTS 1.7B | Companion | 7.9 GiB | 4,096-token context, one request with a cloned voice, on Windows |
 | Qwen-Image-2.1-Turbo | Studio | 32 GiB | One 1024x1024 image |
 | MiniMax H3 | Studio | 45-51 GiB | One video job, `fast` to `exact-1344x768` |
 | YuE2 3B | Studio | about 10 GiB | Estimate: 7.3 GiB of files plus decoding copies |

@@ -35,6 +35,7 @@ import urllib.request
 import uuid
 import wave
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection, HTTPResponse
 from pathlib import Path
 from typing import Any, Callable
 
@@ -72,6 +73,23 @@ class Response:
         return json.loads(self.body.decode("utf-8"))
 
 
+class Connection(HTTPConnection):
+    """Connects without a timeout: with one, Python waits up to 25 ms on Windows, even on loopback."""
+
+    def connect(self) -> None:
+        timeout, self.timeout = self.timeout, None
+        super().connect()
+        self.sock.settimeout(timeout)
+
+
+class ConnectionHandler(urllib.request.HTTPHandler):
+    def http_open(self, request: urllib.request.Request) -> HTTPResponse:
+        return self.do_open(Connection, request)
+
+
+OPENER = urllib.request.build_opener(ConnectionHandler)
+
+
 def http(url: str, *, data: bytes | None = None, headers: dict[str, str] | None = None,
          first: Callable[[bytes], bool] | None = None) -> Response:
     """One request; `first` marks the time of the first body chunk it accepts (streams)."""
@@ -81,7 +99,7 @@ def http(url: str, *, data: bytes | None = None, headers: dict[str, str] | None 
     first_at: float | None = None
     chunks: list[bytes] = []
     try:
-        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
+        with OPENER.open(request, timeout=REQUEST_TIMEOUT) as response:
             status, response_headers = response.status, {k.lower(): v for k, v in response.headers.items()}
             pending = b""
             while True:
@@ -131,7 +149,8 @@ class WebSocket:
 
     def __init__(self, base_url: str, path: str, timeout: float = 600):
         url = urllib.parse.urlsplit(base_url)
-        self.socket = socket.create_connection((url.hostname, url.port), timeout=timeout)
+        self.socket = socket.create_connection((url.hostname, url.port))
+        self.socket.settimeout(timeout)
         self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         key = base64.b64encode(os.urandom(16)).decode()
         self.socket.sendall((f"GET {path} HTTP/1.1\r\nHost: {url.netloc}\r\nUpgrade: websocket\r\n"
@@ -714,11 +733,12 @@ def asr_multi(session: Session, table: TableSpec) -> None:
     suite = suite_of(table)
     if not any("gtt_peak_extra_bytes" in r["metrics"] for r in results):
         suite["metrics"] = [m for m in suite["metrics"] if not m.startswith("gtt_")]
+    note = "first text = first transcript.text.delta; real-time speed together = C x audio / burst wall time"
+    if idle_gtt is not None:
+        note += "; GTT extra = mem_info_gtt_used over the warm server's"
     session.record(table, suite, results, server.command, [
         f"C identical streamed requests of {SPEECH_FIXTURE.name} ({audio_s:g} s) per burst; "
-        f"{session.warmups(table.spec)} warm-up burst then {session.reps(table.spec, 3)} timed per level",
-        "first text = first transcript.text.delta; real-time speed together = C x audio / burst wall time; "
-        "GTT extra = mem_info_gtt_used over the warm server's"])
+        f"{session.warmups(table.spec)} warm-up burst then {session.reps(table.spec, 3)} timed per level", note])
 
 
 def run_asr(session: Session, table: TableSpec) -> None:
