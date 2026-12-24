@@ -29,6 +29,11 @@ class RegistrationTest(unittest.TestCase):
             if (ROOT / member / 'include').is_dir():
                 (self.root / member / 'include').mkdir(parents=True)
 
+    def replace(self, path, old, new):
+        text = path.read_text()
+        self.assertIn(old, text)
+        path.write_text(text.replace(old, new, 1))
+
     def test_complete_registration(self):
         self.assertEqual(checker.check(self.root), [])
 
@@ -43,17 +48,17 @@ class RegistrationTest(unittest.TestCase):
         target.parent.mkdir()
         target.write_text('[package]\nname = "unlinked"\n')
         path = self.root / 'Cargo.toml'
-        path.write_text(path.read_text().replace('members = [', 'members = ["src/protocol/unlinked", ', 1))
+        self.replace(path, 'members = [', 'members = ["src/protocol/unlinked", ')
         self.assertEqual(checker.check(self.root), ["crates not linked through gufo-rust: {'unlinked'}"])
 
     def test_missing_extern(self):
         path = self.root / 'src/platform/ffi/rust_bundle/src/lib.rs'
-        path.write_text(path.read_text().replace('extern crate gufo_http;', ''))
+        self.replace(path, 'extern crate gufo_json;', '')
         self.assertTrue(any('extern crates differ' in error for error in checker.check(self.root)))
 
     def test_missing_header_directory(self):
         path = self.root / 'src/platform/ffi/rust_bundle/CMakeLists.txt'
-        path.write_text(path.read_text().replace('${PROJECT_SOURCE_DIR}/src/protocol/http/include;', ''))
+        self.replace(path, '${PROJECT_SOURCE_DIR}/src/formats/base64/include;', '')
         self.assertTrue(any('include directories differ' in error for error in checker.check(self.root)))
 
 
