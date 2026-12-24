@@ -588,8 +588,16 @@ def validate_registry(registry: Any) -> list[str]:
         drafter = profile.get("drafter", [])
         if not isinstance(drafter, list) or not all(_in(d, suites) for d in drafter):
             problems.append(f"{where}.drafter: must list suites of the profile")
+        shown = []
         for index, item in enumerate(profile.get("highlights", [])):
-            at = f"{where}.highlights[{index}]"
+            shown.append((f"{where}.highlights[{index}]", item))
+            if isinstance(item, dict) and "drafted" in item:
+                at = f"{where}.highlights[{index}].drafted"
+                if not isinstance(item["drafted"], dict) or not _in(item["drafted"].get("suite"), drafter):
+                    problems.append(f"{at}: needs a drafter suite of the profile")
+                else:
+                    shown.append((at, {**item, **item["drafted"]}))
+        for at, item in shown:
             hint = suites.get(item.get("suite")) if isinstance(item, dict) and _in(item.get("suite"), suites) else None
             if hint is None or not _text(item.get("label")):
                 problems.append(f"{at}: needs a label and a suite of the profile")
@@ -1504,9 +1512,10 @@ def highlights(document: dict[str, Any], registry: dict[str, Any]) -> list[dict[
     None (not measured yet). All highlights show the default variant
     (`default_variant`), whose id "$variant" in a profile's params stands for. A
     highlight of a suite the model neither has nor requires is left out; a
-    required one, or one it has for other variants only, shows no results. The drafter
-    highlight shows the served drafter (`model.drafter`) only, never another
-    drafter's numbers. Without `model.max_context` (an extension's /1 file), a
+    required one, or one it has for other variants only, shows no results. When
+    the model serves a drafter (`model.drafter`), a highlight's `drafted` suite
+    and params replace its own: the served drafter's numbers, never another
+    drafter's and never those without one. Without `model.max_context` (an extension's /1 file), a
     curve runs over the grid values the suite measured.
     """
     spec = profile(document, registry)
@@ -1516,6 +1525,8 @@ def highlights(document: dict[str, Any], registry: dict[str, Any]) -> list[dict[
     served = model_drafter(document)
     shown = []
     for item in spec.get("highlights", []):
+        if served and isinstance(item.get("drafted"), dict):
+            item = {**item, **item["drafted"]}
         suite_id, suite = _highlight_suite(document, item["suite"], variant)
         if not matching_suites(document, item["suite"]) and item["suite"] not in required:
             continue
