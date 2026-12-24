@@ -788,6 +788,11 @@ the change.
 Changes to `docs/`, `.github/`, `tools/ci/`, tests, Markdown and a model's
 `functional/`, `reference/` and `tools/` directories under `src/models/<model>/`
 are never measured; `gufo.benchmarks.CODE_PATHSPEC` defines that list once.
+A changed file also has to differ in content:
+[`tools/ci/code_content.py`](../../tools/ci/code_content.py) leaves out files whose
+only changes are comments, spacing, test registration in CMake, or the test and
+documentation fields of a manifest. Files it can't compare count as changed, and
+the summary lists the ones it left out.
 
 - **Direct models**: a changed file matches the model's `model.sources` in
   `docs/internal/models/<model>/benchmarks.json`. They must be fresh. A changed
@@ -797,11 +802,10 @@ are never measured; `gufo.benchmarks.CODE_PATHSPEC` defines that list once.
   listed; models that only include one (the include graph of
   `tools/ci/review-risk.py`) are counted.
 - **Fresh run**: a `gufo` run new to the model's `benchmarks.json` (a new id,
-  or an existing id with a new version or patch-id) whose `patch_id` is the
-  pull request's code patch-id, or whose clean `version` is a commit of the
-  pull request with no later commit changing measured code. A merge of main
-  counts only where a file differs from every parent, so merging main keeps
-  the run fresh; a run measured at a merge counts.
+  or an existing id with a new version, date or patch-id). For a release it must
+  also be dated on or after the previous release's day. Code merged after the
+  measurement doesn't make it stale, so models can be measured one by one
+  while other pull requests land.
 - **Fresh model**: its fresh runs, together, hold a result at every measured
   point of its highlights (the headline curves and cells the category profile
   derives, which the website shows) at depths up to 131,072
@@ -814,20 +818,13 @@ are never measured; `gufo.benchmarks.CODE_PATHSPEC` defines that list once.
   summary lists the points still missing. A fresh run on any platform (Strix
   Halo, Gorgon Halo, ...) counts, and the summary names the run's platform.
 
-The **code patch-id** hashes the diff from the merge base to the measured code
-with pinned diff options, so user Git config does not change it. model-bench
-records it for the working copy it measured, uncommitted and untracked
-unignored files included, so a dirty measurement still matches the commit that
-later holds the same content; the `version` rule rejects dirty runs. Committing
-only the results keeps the run fresh. A rebase keeps the id unless main changed
-lines within 3 lines of the pull request's hunks; then re-measure. A rebase
-also rewrites the measured commit, so the `version` rule no longer applies
-after it; merging main instead keeps a `version` run fresh.
+model-bench also records the **code patch-id** of the working copy it measured, a
+hash of the diff from the merge base to the measured code. It identifies the
+code behind a run; the gate doesn't compare it.
 
 ```sh
-# The id model-bench records (working copy) and the one the gate computes (HEAD)
+# The patch-id model-bench records for the working copy
 python3 tools/ci/check-benchmarks-fresh.py --print-patch-id --base origin/main
-python3 tools/ci/check-benchmarks-fresh.py --print-patch-id --base origin/main --head HEAD
 # The gate itself
 python3 tools/ci/check-benchmarks-fresh.py --base origin/main --head HEAD \
   --title "perf(qwen38_flash_next): faster decode" --labels '[]'
