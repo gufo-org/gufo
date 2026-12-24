@@ -570,8 +570,9 @@ or 0400)",
                 b"",
                 b"--tp-transport",
                 b"MODE",
-                b"How the pair's control and cache connections carry frames: tcp or rdma \
-(default: rdma when the ranks find an RDMA device pair, otherwise tcp)",
+                b"How the pair exchanges tensors and control frames: tcp, rdma, or ipc \
+(ipc uses single-host HIP P2P IPC for tensors over PCIe and TCP for control; \
+default: rdma when an RDMA device pair is found, otherwise tcp)",
                 TP,
                 Kind::Bytes,
             ),

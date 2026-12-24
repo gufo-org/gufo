@@ -32,6 +32,22 @@ void WaitValue(const std::uint64_t* flag, std::uint64_t value,
                std::uint64_t ticks, std::uint32_t* timed_out,
                hipStream_t stream);
 
+/// Publishes `value` into `*ready` at system scope unless `*arrived` holds
+/// kArrivedFailed. Used after an async SDMA P2P copy on a dedicated comm
+/// stream.
+void SignalValue(std::uint64_t* ready, const std::uint64_t* arrived,
+                 std::uint64_t value, hipStream_t stream);
+
+/// Publishes kArrivedFailed into `*flag` at system scope (used on a dedicated
+/// non-blocking abort stream so a blocked WaitValue releases immediately).
+void WriteAbortFlag(std::uint64_t* flag, hipStream_t stream);
+
+/// Graph-capturable 1-thread GPU-to-GPU barrier over the IPC fast sequence
+/// ring. Synchronizes both ranks on `stream` in ~2 us without host calls.
+void IpcBarrier(std::uint64_t* peer_flag, const std::uint64_t* local_flag,
+                std::uint64_t* d_seq, std::uint32_t* timed_out,
+                std::uint64_t wait_ticks, hipStream_t stream);
+
 /// Adds `count` floats of the peer's partial to this rank's in place. Both
 /// ranks add the same two operands, so their sums are bit-identical.
 void AddPeerPartial(const float* peer, float* data, std::size_t count,
@@ -48,6 +64,43 @@ void GatherColumns(const void* own, const void* peer, void* out,
                    std::size_t rows, std::size_t cols0, std::size_t cols1,
                    std::size_t element_bytes, std::uint32_t rank,
                    hipStream_t stream);
+
+/// Graph-capturable, device-autonomous fused HIP P2P IPC AllReduce (sum) of
+/// `count` floats in place. Advances `*d_seq` on the GPU so repeated launches
+/// (including HIP graph replays) stay in lockstep with zero host calls.
+/// `num_slots` must be a power of two; `slot_stride_floats` is the stride in
+/// floats between ring slots.
+void FusedIpcAllReduceF32(float* data, float* peer_slots,
+                          const float* local_slots,
+                          std::size_t slot_stride_floats,
+                          std::uint32_t num_slots, std::uint64_t* peer_flag,
+                          const std::uint64_t* local_flag, std::uint64_t* d_seq,
+                          std::uint32_t* arrivals, std::uint32_t* timed_out,
+                          std::uint64_t wait_ticks, std::size_t count,
+                          hipStream_t stream);
+
+/// Graph-capturable HIP P2P IPC AllGather of `count` floats: sends `local_src`
+/// to the peer and copies the peer's `count` floats into `peer_dst`.
+void IpcAllGatherF32(const float* local_src, float* peer_dst, float* peer_slots,
+                     const float* local_slots, std::size_t slot_stride_floats,
+                     std::uint32_t num_slots, std::uint64_t* peer_flag,
+                     const std::uint64_t* local_flag, std::uint64_t* d_seq,
+                     std::uint32_t* arrivals, std::uint32_t* timed_out,
+                     std::uint64_t wait_ticks, std::size_t count,
+                     hipStream_t stream);
+
+/// Graph-capturable HIP P2P IPC AllGather for `rows` x `half_cols` float
+/// blocks packed in `local_packed`, scattering rank 0's and rank 1's halves
+/// into row-major `full_out` (`rows` x `2 * half_cols`).
+void IpcAllGatherRowsF32(const float* local_packed, float* full_out,
+                         float* peer_slots, const float* local_slots,
+                         std::size_t slot_stride_floats,
+                         std::uint32_t num_slots, std::uint64_t* peer_flag,
+                         const std::uint64_t* local_flag, std::uint64_t* d_seq,
+                         std::uint32_t* arrivals, std::uint32_t* timed_out,
+                         std::uint64_t wait_ticks, std::size_t rows,
+                         std::size_t half_cols, std::uint32_t rank,
+                         hipStream_t stream);
 
 }  // namespace gufo::distributed
 

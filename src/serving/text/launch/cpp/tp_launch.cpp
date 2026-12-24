@@ -8,6 +8,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#if defined(ENGINE_ENABLE_HIP)
+#include <hip/hip_runtime_api.h>
+#endif
 #include <iostream>
 #include <mutex>
 #include <stop_token>
@@ -113,12 +116,23 @@ std::optional<std::string> ReadTpTokenFile(const std::filesystem::path& path,
 }
 
 std::shared_ptr<TpServePair> PairTp(const TextServeConfig& config) {
+#if defined(ENGINE_ENABLE_HIP)
+  if (config.tp_transport == "ipc") {
+    if (const hipError_t err = hipSetDevice(static_cast<int>(config.tp_rank));
+        err != hipSuccess) {
+      std::cerr << "Error: hipSetDevice(" << config.tp_rank
+                << ") failed: " << hipGetErrorString(err) << "\n";
+      return nullptr;
+    }
+  }
+#endif
   TpServeOptions options{
       .world_size = config.tp_world_size,
       .rank = config.tp_rank,
       .bind = config.tp_bind,
       .peer = config.tp_peer,
       .transport = TpTransportRequested(config),
+      .ipc_tensors = config.tp_transport == "ipc",
       .rdma_device = config.tp_rdma_device,
       .rdma_port = static_cast<std::uint8_t>(config.tp_rdma_port),
       .gid_index = config.tp_gid_index,
