@@ -18,8 +18,8 @@ from model_hub import (FILES, REVISION, TOKEN, broken, component, extension, loc
 binary = sys.argv[1]
 
 
-def gufo(*args, check=True, encoding="utf-8"):
-    result = subprocess.run([binary, *args], text=True, encoding=encoding,
+def gufo(*args, check=True):
+    result = subprocess.run([binary, *args], text=True, encoding="utf-8",
                             capture_output=True, env=env)
     if check and result.returncode != 0:
         raise AssertionError(f"gufo {' '.join(args)} failed:\n{result.stdout}\n{result.stderr}")
@@ -282,14 +282,12 @@ with tempfile.TemporaryDirectory() as temporary:
     gufo("model", "remove", "gated-model")
     assert not list((store / "blobs").iterdir())
 
-    # A store path with a character the Windows code page can represent.
-    env["GUFO_MODELS_DIR"] = str(root / "modèles")
+    # A store path with characters outside the usual Windows code pages.
+    env["GUFO_MODELS_DIR"] = str(root / "modèles 模型")
     gufo("model", "install", "gated-model")
-    accented = root / "modèles" / "gated-model" / "gated.bin"
+    accented = root / "modèles 模型" / "gated-model" / "gated.bin"
     assert accented.read_bytes() == FILES["gated.bin"]
-    prompt_encoding = "mbcs" if os.name == "nt" else "utf-8"
-    assert loaded(gufo("prompt", "--model", "gated-model", check=False,
-                       encoding=prompt_encoding)) == str(accented)
+    assert loaded(gufo("prompt", "--model", "gated-model", check=False)) == str(accented)
 for server in servers:
     server.shutdown()
 print("model CLI test passed")

@@ -15,6 +15,7 @@
 #include "src/cli/text/text_engine.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/platform/os/mapped_file.hpp"
+#include "src/platform/os/utf8_console.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/sched/policy.hpp"
 #include "src/serving/text/speculative_settings.hpp"
@@ -235,6 +236,7 @@ std::int32_t Drive(Model* model) noexcept {
     const auto driver = model->provider_options.command() == "chat"
                             ? provider.chat_driver
                             : provider.prompt_driver;
+    const platform::Utf8Console console;
     code = driver(std::get<ext::TextPromptOptions>(model->options),
                   *model->reader, model->load_start);
   }
