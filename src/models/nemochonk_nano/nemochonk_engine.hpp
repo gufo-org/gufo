@@ -590,9 +590,10 @@ private:
             std::optional<float> screen = {});
   void MmRead(Scratch& sc, const hipk::Q8Matrix& w, const float* x, bool x_f16,
               int ldx, float* y, int ldy, int rows, hipk::Epilogue ep);
-  /// Attention mixer of an MQA block on `xa` into sc.upd.
+  /// Attention mixer of an MQA block on `xa` into sc.upd. Runs held experts
+  /// (Scratch::experts_held, with `add_later`) once the keys are selected.
   void MqaMixer(const DeviceBlock& b, Session::Mqa& kv, Scratch& sc, int rows,
-                std::size_t pos0, const float* xa);
+                std::size_t pos0, const float* xa, bool add_later = false);
   /// Queues the block's routed experts, from the router to the normed latent
   /// (sc.latn), on side_ (joined by lat_ev_), beside the block's mixer and
   /// shared expert; false, queueing nothing, when not supported. With

@@ -510,6 +510,9 @@ struct Engine::Scratch {
   // session).
   const Lane* lanes{nullptr};
   int nlanes{0};
+  // The block's routed experts are queued up to their latent; the mixer
+  // releases them (RunExperts).
+  bool experts_held{false};
   // In-pass checkpoints (PrefillThrough): the pass-relative last row of each
   // boundary, ascending.
   int captures{0};
@@ -1082,8 +1085,8 @@ std::unique_ptr<Engine> Engine::Load(
                                   Scratch::Carve{}, nullptr, stream);
     // Decode reads the scales of its wide matrices with their rows.
     for (auto& b : e->blocks_)
-      for (hipk::Q8Matrix* w : {&b.gdp_proj, &b.mqa_proj, &b.dense_up,
-                                &b.up_shexp, &b.latent_down})
+      for (hipk::Q8Matrix* w :
+           {&b.gdp_proj, &b.mqa_proj, &b.dense_up, &b.up_shexp, &b.latent_down})
         w->tail = hipk::PackQ8Tails(e->stream_, *w);
     // Column copies of the relu2 down matrices for decode.
     for (auto& b : e->blocks_) {
@@ -1382,7 +1385,8 @@ void Engine::MqaStoreKv(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
 }
 
 void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
-                      int rows, std::size_t pos0, const float* xa) {
+                      int rows, std::size_t pos0, const float* xa,
+                      bool add_later) {
   using C = Config;
   const hipStream_t st = stream_;
   const int p0 = static_cast<int>(pos0);
@@ -1461,6 +1465,11 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
     } else {
       run_dense(0, rows);
     }
+  }
+  if (sc.experts_held) {
+    Check(hipEventRecord(fork_ev_, st), "experts fork");
+    Check(hipStreamWaitEvent(side_, fork_ev_, 0), "experts fork");
+    RunExperts(b, sc, rows, add_later);
   }
   if (sc.prefill)
     hipk::AttentionPrefill(st, sc.proj, Fused::kMqaRows, m.k, m.v, p0, rows,
@@ -1679,6 +1688,7 @@ bool Engine::QueueExperts(const DeviceBlock& b, Scratch& sc, int rows,
 
 void Engine::RunExperts(const DeviceBlock& b, Scratch& sc, int rows,
                         bool add_later) {
+  sc.experts_held = false;
   hipk::MoeUp(side_, b.up_exps, sc.lat, sc.ids, sc.h, rows);
   hipk::MoeDown(side_, b.down_exps, sc.h, sc.ids, sc.wts, sc.yslot,
                 b.routed_norm, sc.latn, kLdLat, config_.rms_eps, rows);
@@ -1856,14 +1866,14 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
   // The routed experts read xs, made with the block's reads, not the mixer's
   // output: they run on side_ beside the mixer and the shared expert (MoeFfn
   // joins them).
-  // One row beside a GDP mixer: the projection alone keeps the DRAM busy, but
-  // not the rest of the mixer, so the experts wait for the projection's end.
+  // One row: a mixer's projection alone keeps the DRAM busy, but not what
+  // follows it, so the experts wait for that. (Beside the attention's small
+  // launches they would also take every wave slot first.)
   const bool add_later = il + 1 < static_cast<int>(blocks_.size());
-  bool hold = !sc.prefill && rows == 1 && sc.lanes == nullptr &&
-              b.kind.mixer == Mixer::kGdp;
+  const bool hold = !sc.prefill && rows == 1 && sc.lanes == nullptr;
   if (moe && !f16_reads)
     sc.routed = QueueExperts(b, sc, rows, sc.xs, add_later, nullptr, hold);
-  hold = hold && moe && sc.routed;
+  sc.experts_held = hold && moe && sc.routed;
   // The block's last write also makes the next block's reads.
   auto write_out = [&](const float* mix, const float* w) {
     if (il + 1 == static_cast<int>(blocks_.size())) {
@@ -1934,7 +1944,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
       a.ldxf = kLdE;
       a.hc_eps = eps;
     }
-    a.pairs_done = hold ? gdp_pairs_ : nullptr;
+    a.pairs_done = sc.experts_held ? gdp_pairs_ : nullptr;
     mega = hipk::GdpLayerMega(st, a);
     return mega != hipk::GdpMegaRan::kNo;
   };
@@ -2074,7 +2084,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
       FinishRows(b, sc, reinterpret_cast<const _Float16*>(o16));
       return;
     }
-    if (hold) {
+    if (sc.experts_held) {
       if (mega != hipk::GdpMegaRan::kNo)
         hipk::GdpWaitPairs(side_, gdp_pairs_,
                            ++gdp_launches_ * hipk::kGdpMegaPairs);
@@ -2086,7 +2096,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
   } else if (sc.lanes != nullptr) {
     BatchMixer(b, il, sc, rows);
   } else {
-    MqaMixer(b, s.mqa[il], sc, rows, pos0, sc.xa);
+    MqaMixer(b, s.mqa[il], sc, rows, pos0, sc.xa, add_later);
   }
   if (b.kind.ffn == Ffn::kNone) {
     write_out(b.hc_attn_mix, b.hc_attn_write);
