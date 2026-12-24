@@ -101,7 +101,8 @@ the limits and the file layouts Gufo reads.
 
 ## Performance
 
-As of December 24, 2026, on Gorgon Halo, one 1024 × 1024 image takes:
+As of December 24, 2026, one 1024 × 1024 image takes the following on Gorgon
+Halo; Strix Halo gave matching times:
 
 | Checkpoint | Steps | Time |
 | --- | --- | --- |

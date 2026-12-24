@@ -1,9 +1,14 @@
 # Qwen-Image-2.1 benchmarks
 
-Gorgon Halo (`gfx1151`, Ryzen AI Max+ PRO 495, Radeon 8065S), about 187 GiB of
-unified memory, Linux, `performance` power profile, BF16 checkpoint. Measured
-2026-12-24 with the Nix build of main `722812fb`, over HTTP, C1, seed 42.
-[Strix Halo results on Windows](#windows) are separate.
+Measured on Gorgon Halo (`gfx1151`, Ryzen AI Max+ PRO 495, Radeon 8065S), about
+187 GiB of unified memory, Linux, `performance` power profile, BF16 checkpoint,
+2026-12-24, with the Nix build of main `722812fb`, over HTTP, C1, seed 42.
+
+**The Strix Halo rows are the Gorgon Halo values, copied.** A Strix Halo run
+gave matching numbers but was not recorded. The next recorded Strix Halo run
+replaces them. The tables under [Gorgon Halo](#gorgon-halo) are the original
+readings; the [Strix Halo results on Windows](#windows) are a separate
+measurement.
 
 Tables report wall time per complete image plus prompt, denoising and VAE time
 from the server log. Requests are warm, so model loading is excluded. The GPU
@@ -131,6 +136,79 @@ host memory the device also maps may be counted twice. Base model:
 Turbo:
 
 <!-- bench:memory-turbo -->
+| Width (px) | Height (px) | Peak memory (GiB) |
+| ---: | ---: | ---: |
+| 512 | 512 | 30.46 |
+| 928 | 1,664 | 34.62 |
+| 1,024 | 1,024 | 33.01 |
+| 1,344 | 1,344 | 35.46 |
+| 1,664 | 928 | 34.62 |
+<!-- /bench -->
+
+## Gorgon Halo
+
+The measured readings that the Strix Halo tables above copy.
+
+Qwen-Image-2.1:
+
+<!-- bench:single-request-base@gorgon-halo -->
+| Task | Width (px) | Height (px) | Steps | Prompt (s) | Denoising (s) | VAE (s) | Total (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Generation | 512 | 512 | 40 | 0.007 | 14.809 | 0.152 | 15.00 |
+| Generation | 1,024 | 1,024 | 40 | 0.011 | 65.559 | 0.530 | 66.18 |
+| Generation | 1,344 | 1,344 | 40 | 0.016 | 125.825 | 1.028 | 126.97 |
+| Generation | 1,664 | 928 | 40 | 0.016 | 104.217 | 0.841 | 105.17 |
+| Generation | 928 | 1,664 | 40 | 0.015 | 104.337 | 0.850 | 105.30 |
+| Edit, one reference | 1,024 | 1,024 | 40 | 0.782 | 77.118 | 0.532 | 78.50 |
+<!-- /bench -->
+
+Qwen-Image-2.1-Turbo:
+
+<!-- bench:single-request-turbo@gorgon-halo -->
+| Task | Width (px) | Height (px) | Steps | Prompt (s) | Denoising (s) | VAE (s) | Total (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Generation | 512 | 512 | 8 | 0.008 | 2.918 | 0.151 | 3.11 |
+| Generation | 1,024 | 1,024 | 8 | 0.011 | 13.077 | 0.529 | 13.69 |
+| Generation | 1,344 | 1,344 | 8 | 0.017 | 25.094 | 1.026 | 26.24 |
+| Generation | 1,664 | 928 | 8 | 0.016 | 20.778 | 0.840 | 21.73 |
+| Generation | 928 | 1,664 | 8 | 0.015 | 20.796 | 0.851 | 21.75 |
+| Edit, one reference | 1,024 | 1,024 | 8 | 0.824 | 16.701 | 0.531 | 18.13 |
+| Edit, original plus mask | 1,024 | 1,024 | 8 | 1.577 | 20.779 | 0.531 | 22.99 |
+| Generation | 1,920 | 1,088 | 8 | 0.083 | 30.322 | 1.108 | 31.63 |
+<!-- /bench -->
+
+Two-step control:
+
+<!-- bench:two-step-control@gorgon-halo -->
+| Task | Width (px) | Height (px) | Steps | Prompt (s) | Denoising (s) | VAE (s) | Total (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Generation | 1,024 | 1,024 | 2 | 0.080 | 3.265 | 0.532 | 3.94 |
+<!-- /bench -->
+
+Loading time:
+
+<!-- bench:loading@gorgon-halo -->
+| Variant | Ready (s) |
+| --- | ---: |
+| Qwen-Image-2.1 | 0.26 |
+| Qwen-Image-2.1-Turbo | 0.25 |
+<!-- /bench -->
+
+Memory by output size, base model:
+
+<!-- bench:memory-base@gorgon-halo -->
+| Width (px) | Height (px) | Peak memory (GiB) |
+| ---: | ---: | ---: |
+| 512 | 512 | 30.75 |
+| 928 | 1,664 | 34.91 |
+| 1,024 | 1,024 | 33.29 |
+| 1,344 | 1,344 | 35.75 |
+| 1,664 | 928 | 34.91 |
+<!-- /bench -->
+
+Memory by output size, Turbo:
+
+<!-- bench:memory-turbo@gorgon-halo -->
 | Width (px) | Height (px) | Peak memory (GiB) |
 | ---: | ---: | ---: |
 | 512 | 512 | 30.46 |
