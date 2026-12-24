@@ -25,7 +25,7 @@ jobs:
       statuses: read
       pull-requests: read
       issues: write
-      # Starts arch-package.yml on main after a release (see its last step).
+      # Starts arch-package.yml and release-summary.yml after a release (see the last steps).
       actions: write
     steps:
       - name: Create release token
@@ -239,3 +239,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run arch-package.yml --repo "$GITHUB_REPOSITORY" --ref main
+
+      # The release is still a draft: its text can be edited until Toolboxes
+      # has attached the packages and publishes it (release-summary.yml).
+      - name: Write the draft's summary and benchmark charts
+        if: >-
+          ${{ steps.release-please.outputs.release_created == 'true' ||
+              steps.publish-release.outputs.release_created == 'true' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release-please.outputs.tag_name || steps.publish-release.outputs.tag_name }}
+        run: >-
+          gh workflow run release-summary.yml --repo "$GITHUB_REPOSITORY" --ref main
+          -f tag="$RELEASE_TAG" -f dry_run=false
