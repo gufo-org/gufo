@@ -791,6 +791,7 @@ add_library(gufo_http STATIC
   src/serving/api/video_api.cpp
   src/serving/vision/video_jobs/cpp/video_jobs.cpp
   src/serving/api/api_routes.cpp
+  src/serving/launch/loading_responder.cpp
   src/serving/api/cache_events_host.cpp
   src/serving/api/websocket_upgrade.cpp
   src/protocol/websocket/cpp/websocket.cpp

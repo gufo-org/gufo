@@ -1,3 +1,4 @@
+#include "src/serving/launch/loading_responder.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
 #include "tests/support/doctest.hpp"
 

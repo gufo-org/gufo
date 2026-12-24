@@ -32,6 +32,7 @@
 #include "src/serving/text/speculative_settings.hpp"
 #if defined(GUFO_HAS_TP2)
 #include "src/platform/os/shutdown_signal.hpp"
+#include "src/serving/launch/loading_responder.hpp"
 #include "src/serving/text/launch/cpp/tp_launch.hpp"
 #include "src/serving/text/tp_serve.hpp"
 #endif
