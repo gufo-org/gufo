@@ -391,7 +391,7 @@ public:
   void Decode(Session& s, std::span<const std::int32_t> tokens,
               float* logits_out, std::optional<float> screen = std::nullopt);
   /// Most sessions one DecodeBatch runs.
-  static constexpr int kMaxDecodeBatch = 8;
+  static constexpr int kMaxDecodeBatch = 16;
   /// One token for each of `sessions` (distinct, at most kMaxDecodeBatch) in
   /// one pass: row r is token r of session r, and its logits go to that
   /// session's logits(). The weights are read once for all rows; each row's

@@ -32,7 +32,7 @@ struct MqaCacheLane {
   int pos0{0};
   int row0{0};
 };
-inline constexpr int kMqaMaxLanes = 8;
+inline constexpr int kMqaMaxLanes = 16;
 struct MqaCacheLanes {
   int n{0};
   MqaCacheLane lane[kMqaMaxLanes]{};
@@ -104,7 +104,7 @@ struct TopKLane {
   int rows{0};
 };
 struct TopKLanes {
-  static constexpr int kMax = 8;
+  static constexpr int kMax = 16;
   int n{0};
   TopKLane lane[kMax]{};
 };
@@ -137,7 +137,7 @@ struct AttnLane {
   int rows{0};
   bool sparse{false};
 };
-inline constexpr int kAttnMaxLanes = 8;
+inline constexpr int kAttnMaxLanes = 16;
 struct AttnLanes {
   int n{0};
   AttnLane lane[kAttnMaxLanes]{};

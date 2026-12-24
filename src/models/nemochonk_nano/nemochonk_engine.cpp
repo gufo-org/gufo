@@ -517,7 +517,8 @@ struct Engine::Scratch {
   bool log{false};         // record the GDP blocks' rows (verification)
   // The kept rows this pass applies first (Session::PendingRollback), by
   // lane (one session: [0]), and the log it writes (with `log`).
-  hipk::GdpReplay replay[Engine::kMaxVerifyBatch];
+  hipk::GdpReplay
+      replay[std::max(Engine::kMaxVerifyBatch, Engine::kMaxDecodeBatch)];
   int log_side{0};
   std::optional<float> screen;  // screened head margin (Verify)
   // DecodeBatch / VerifyBatch: the pass's rows, lane by lane (null: one
@@ -1041,7 +1042,7 @@ std::unique_ptr<Engine> Engine::Load(
         Alloc<float>(static_cast<std::size_t>(kMaxBatchRows) * Config::kVocab,
                      "batch logits");
     e->lane_h_ = Alloc<float>(
-        static_cast<std::size_t>(kMaxVerifyRows) * Config::kEmbd, "lane h");
+        static_cast<std::size_t>(kMaxBatchRows) * Config::kEmbd, "lane h");
     // Verification row logs (MTP or any other drafts).
     e->logs_ = Alloc<float>(gdp_blocks * kLogStride, "verify row logs");
     e->gdp_blocks_ = gdp_blocks;
@@ -2775,7 +2776,7 @@ bool Engine::LanesFollowOne(std::span<const Lane> lanes) {
   using C = Config;
   Scratch& sc = *decode_scratch_;
   const int n = static_cast<int>(lanes.size());
-  if (n < 1 || n > kMaxVerifyRows)  // lane_h_ rows
+  if (n < 1 || n > kMaxBatchRows)  // lane_h_ rows
     return false;
   // Each lane's MtpRows of LaneFollow(L, 1): MTP row pos0 - 1 from h_last
   // and the lane's token, kv only.
@@ -3154,7 +3155,7 @@ void Engine::MtpDraftBatch(std::span<Session* const> sessions,
   if (step < 0 || step >= kMaxVerifyRows)
     throw std::logic_error("nemochonk: MTP draft step out of range");
   static_assert(kMaxVerifyBatch <= kMaxVerifyRows);  // lane_h_ rows
-  static_assert(kMaxVerifyBatch <= hipk::kBatchMaxLanes);
+  static_assert(kMaxVerifyBatch <= hipk::kSignMaxLanes);
   Scratch& sc = *decode_scratch_;
   const std::size_t ld = C::kEmbd;
   float* hid =

@@ -326,13 +326,9 @@ bool GdpBatchMega(hipStream_t s, const GdpBatchArgs& a) {
         return launch.template operator()<8, 2, true, kLog, true>();
       case 9:
       case 10:
-        if constexpr (kLog)
-          return launch.template operator()<10, 2, false, true, true>();
-        break;
+        return launch.template operator()<10, 2, false, kLog, true>();
       default:
-        if constexpr (kLog)
-          return launch.template operator()<8, 4, false, true, true>();
-        break;
+        return launch.template operator()<8, 4, false, kLog, true>();
     }
   };
   if (log)
@@ -514,7 +510,7 @@ __global__ __launch_bounds__(kSThreads, 1) void SignChunkTopLanesKernel(
 void SignScoresChunkTopLanes(hipStream_t s, const SignMatrix& w, const float* x,
                              int ldx, int lanes, int k, std::int32_t* ids,
                              int ld_ids) {
-  if (w.n <= 0 || w.n % 2 != 0 || k <= 0 || lanes < 1 || lanes > kBatchMaxLanes)
+  if (w.n <= 0 || w.n % 2 != 0 || k <= 0 || lanes < 1 || lanes > kSignMaxLanes)
     return;
   // SignScoresChunkTop's grid: at most one block a WGP, the same number of
   // chunks each.
