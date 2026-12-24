@@ -185,23 +185,32 @@ class GateTest(unittest.TestCase):
         self.assertIn("is not JSON", result["errors"][0])
         self.assertIn("FAIL", GATE.markdown(result))
 
-    def test_run_with_patch_id_is_fresh_across_rebase(self):
-        self.code(2)
-        # model-bench measures the working copy, the gate the head commit.
-        patch_id = GATE.bench.code_patch_id(self.repo.path, base="main")
-        self.assertEqual(GATE.bench.code_patch_id(self.repo.path, "HEAD", "main"), patch_id)
-        self.add_run("gufo-a", version="0" * 40, patch_id=patch_id)
+    def test_a_run_stays_fresh_when_code_changes_afterwards(self):
+        self.add_run("gufo-a", version=self.code(2))
         self.assertEqual(self.direct(self.run_gate()), {"foo": True})
-        # main moves on; rebasing the pull request keeps the patch-id.
-        self.repo.git("checkout", "-q", "main")
-        self.repo.commit({"src/runtime/core/other.cpp": "int other();\n"}, "main moves")
-        self.repo.git("checkout", "-q", "pr")
-        self.repo.git("rebase", "-q", "main")
-        self.assertTrue(self.run_gate()["ok"])
         self.code(3)
-        result = self.run_gate()
-        self.assertFalse(result["ok"])
-        self.assertIn("stale", result["direct"][0]["detail"])
+        self.repo.commit({"src/models/bar/bar.cpp": "int bar();\n"})
+        self.assertEqual(self.direct(self.run_gate()), {"foo": True, "bar": False})
+
+    def test_a_run_measured_on_a_squashed_branch_counts(self):
+        self.code(2)
+        self.add_run("gufo-a", version="f" * 40, dirty=True)
+        self.assertTrue(self.run_gate()["ok"])
+
+    def test_a_release_needs_runs_since_the_last_one(self):
+        with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": "2026-12-20T12:00:00Z"}):
+            self.repo.commit({"notes.txt": "released\n"}, "release")
+        self.repo.git("tag", "v1.0.0")
+        self.code(2)
+        gate = lambda: GATE.evaluate("v1.0.0", "HEAD", "chore(main): release 1.1.0", [], self.repo.path, release=True)
+        self.assertIn("unchanged", gate()["direct"][0]["detail"])
+        self.add_run("gufo-early", date="2026-12-19")
+        self.assertIn("before the last release (2026-12-20)", gate()["direct"][0]["detail"])
+        self.add_run("gufo-undated", date="")
+        self.assertFalse(gate()["ok"])
+        self.add_run("gufo-same-day", date="2026-12-20")
+        self.code(3)
+        self.assertTrue(gate()["ok"])
 
     def test_fresh_runs_must_cover_the_highlights(self):
         depth0, c8 = ("single-ar", {"depth": 0}), ("multi-ar", {"concurrency": 8})
@@ -221,10 +230,6 @@ class GateTest(unittest.TestCase):
         result = self.run_gate()
         self.assertTrue(result["ok"])
         self.assertIn("re-measures `single-ar[depth=0]`, `multi-ar[concurrency=8]`", result["direct"][0]["detail"])
-        # A result left from main's run does not count.
-        self.code(3)
-        self.add_run("gufo-new", points=[depth0], patch_id=GATE.bench.code_patch_id(self.repo.path, "HEAD", "main"))
-        self.assertFalse(self.run_gate()["ok"])
 
     def test_deep_highlight_points_are_left_to_campaigns(self):
         path = self.repo.path / "docs/internal/models/foo/benchmarks.json"
@@ -285,45 +290,6 @@ class GateTest(unittest.TestCase):
         self.add_run("gufo-old", version=code)
         self.assertTrue(self.run_gate()["ok"])
 
-    def test_run_at_last_code_commit_is_fresh(self):
-        code = self.code(2)
-        self.add_run("gufo-b", version=code)
-        self.repo.commit({"docs/internal/models/foo/README.md": "notes\n",
-                          ".github/workflows/x.yml": "on: push\n",
-                          "tools/ci/x.py": "pass\n"}, "not measured")
-        self.assertTrue(self.run_gate()["ok"])
-        self.add_run("gufo-c", version=code, dirty=True)
-        self.code(3)
-        result = self.run_gate()
-        self.assertFalse(result["ok"])
-        self.assertIn("1 later code commit", result["direct"][0]["detail"])
-        self.assertIn("dirty working copy", result["direct"][0]["detail"])
-        # A run copied from main is not a measurement of this pull request.
-        self.repo.git("reset", "-q", "--hard", "main")
-        self.code(2)
-        self.add_run("gufo-d", version=self.base)
-        self.assertFalse(self.run_gate()["ok"])
-
-    def test_merging_main_keeps_a_version_run_fresh(self):
-        code = self.code(2)
-        self.add_run("gufo-e", version=code)
-        self.repo.git("checkout", "-q", "main")
-        self.repo.commit({"src/runtime/core/core.cpp": "int core() { return 9; }\n"}, "main code")
-        self.repo.git("checkout", "-q", "pr")
-        self.repo.git("merge", "-q", "--no-edit", "main")
-        self.assertTrue(self.run_gate()["ok"])
-        # An edit made inside a merge changes code against both parents.
-        self.repo.git("checkout", "-q", "main")
-        self.repo.commit({"src/runtime/core/more.cpp": "int more();\n"}, "main again")
-        self.repo.git("checkout", "-q", "pr")
-        self.repo.git("merge", "-q", "--no-commit", "main")
-        self.repo.write({"src/runtime/core/more.cpp": "int more(int);\n"})
-        self.repo.git("commit", "-q", "-am", "evil merge")
-        self.assertFalse(self.run_gate()["ok"])
-        # A run measured at that merge counts.
-        self.add_run("gufo-f", version=self.repo.git("rev-parse", "HEAD"))
-        self.assertTrue(self.run_gate()["ok"])
-
     def test_nearby_and_including_models_are_advisory(self):
         self.repo.commit({"src/runtime/core/core.cpp": "int core() { return 1; }\n"})
         result = self.run_gate()
@@ -351,7 +317,6 @@ class GateTest(unittest.TestCase):
         result = self.run_gate()
         self.assertTrue(result["ok"])
         self.assertEqual(result["direct"], [])
-        self.assertIsNone(result["patch_id"])
 
     def test_cli_writes_the_step_summary(self):
         self.code(2)

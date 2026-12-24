@@ -795,9 +795,9 @@ prose. 3D uses the same shape with axis `preset`.
 
 A `perf` pull request, or a `feat` one whose diff touches kernel paths
 (`*.hip`, kernel directories), must update the `benchmarks.json` of every
-model whose `model.sources` it changes, with a Gufo run of the pull request's
-code: its `patch_id` equals the code patch-id of the branch, or its `version`
-is a commit of the branch with no later code change. Its fresh runs must hold
+model whose `model.sources` it changes, with a new Gufo run. Before a release,
+each of these models needs a run made since the previous release; code merged
+after the run does not make it stale. The fresh runs must hold
 a result at every measured point of its derived highlights at depths up to
 131,072; a model with none measured needs one in a required suite of its
 profile. Deeper canonical depths, up to `max_context`, are measured in
