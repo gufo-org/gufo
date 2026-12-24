@@ -1209,6 +1209,20 @@ class ComparisonTest(unittest.TestCase):
             errors, _ = module.drafter_problems(root, model, document)
             self.assertIn("match no src/models/*/extension.json", errors[0])
 
+    def test_a_package_names_the_drafter_it_brings(self):
+        module = self.check_benchmarks()
+        document = minimal()
+        document["model"]["drafter"] = "mtp"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / "src" / "models" / "demo" / "extension.json"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(json.dumps({"providers": [{"serving": {"hip": False}}]}), encoding="utf-8")
+            errors, _ = module.drafter_problems(root, root / "docs" / "demo", document)
+            self.assertIn("the model's extension installs no drafter", errors[0])
+            document["model"]["package"] = {"repo": "owner/name", "revision": "0" * 40}
+            self.assertEqual(module.drafter_problems(root, root / "docs" / "demo", document), ([], []))
+
     def test_bench_json_tables_of_another_drafter_are_named_for_it(self):
         module = self.check_benchmarks()
         document = minimal()
