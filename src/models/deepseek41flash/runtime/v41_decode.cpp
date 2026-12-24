@@ -27,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include "drive_keeper.h"
 #include "ds41_v41.h"
 #include "engram_row_cache.h"
 #include "expert_store.h"
@@ -378,6 +379,8 @@ public:
   uint64_t Submit(const ds41_engine* engine, const int64_t* rows, uint32_t n,
                   HostRows out) {
     const uint64_t count = (uint64_t)n * DS41_ENGRAM_COLS;
+    if (!engine->expert_store)
+      keeper_.Touch(engine->engram->file.shard_fd[0]);
     std::unique_lock<std::mutex> lock(mu_);
     EnsureWorkersLocked();
     done_cv_.wait(lock, [&] { return tail_ - completed_ < kRing; });
@@ -413,6 +416,7 @@ public:
   }
 
   void Shutdown() {
+    keeper_.Stop();
     {
       std::lock_guard<std::mutex> lock(mu_);
       stop_ = true;
@@ -551,6 +555,7 @@ private:
     }
   }
 
+  DriveKeeper keeper_;
   std::mutex mu_;
   std::condition_variable work_cv_;
   std::condition_variable done_cv_;
