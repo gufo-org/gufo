@@ -1,15 +1,25 @@
-// The screened output head of greedy verification: a Q4 copy of the Q8
+// The screened output head of greedy verification: a two-bit sketch of the Q8
 // head bounds every logit, and only the rows that can be a row's maximum are
 // computed with the Q8 head, in the arithmetic of GemvQ8. Every other logit
 // is -inf, so a screened row's argmax (lowest index on ties) and the logits
 // of its candidates are those of the full head.
 //
-// Bound: the Q4 copy w4 of a row w8 satisfies |w8.x - w4.x| <= |w8 - w4| |x|
-// (Cauchy-Schwarz); each row stores c >= |w8 - w4| plus a margin for the
-// float rounding of both dot products (relative to |w| |x|). The threshold
-// is the exact logit of each shard's best screened row (a logit of the row,
-// so at most its maximum): a row whose screened value plus c |x| stays below
-// it cannot win, and only the others are computed exactly.
+// Codes: values come in groups of 32 with a scale s >= max |w|. With u_j a
+// fixed number in [0, 1) that belongs to column j, a value's code is
+//   c = floor(1.5 (w / s + 1) + u_j), 0 to 3,
+// and stands for w' = s ((c + 0.5 - u_j) / 1.5 - 1), a dithered quantizer
+// with the dither subtracted again.
+//
+// Bound: the input is rounded to 8 bits, x', which costs at most
+// |w| |x - x'|. Over the draw of u_j, w - w' is uniform in +-s / 3 whatever w
+// is, and independent between columns, so (w - w').x' is a sum of
+// independent sub-Gaussian terms: it exceeds
+// z sqrt(sum_b s_b^2 |x'_b|^2 / 27) with a probability of at most
+// exp(-z^2 / 2), here 2^-50 for a row and an input. The draw depends on
+// neither weights nor inputs, and only a row that reaches the threshold can
+// be lost. The threshold is the exact logit of each shard's best screened
+// row (a logit of the row, so at most its maximum): a row whose bound stays
+// below it cannot win, and only the others are computed exactly.
 #pragma once
 
 #include <hip/hip_fp16.h>
@@ -22,13 +32,12 @@
 
 namespace gufo::models::nemochonk::hipk {
 
-/// Q4 copy of a Q8 matrix: per row k / 2 nibble bytes (byte j holds values
-/// 2 j (low) and 2 j + 1, each q + 8 for q in [-8, 7]), a scale per 32
-/// values, and each row's bound coefficient.
+/// Two-bit sketch of a Q8 matrix (BuildScreen).
 struct ScreenMatrix {
-  const std::uint8_t* qs{nullptr};  // [n][k / 2]
-  const __half* d{nullptr};         // [n][k / 32]
-  const float* c{nullptr};          // [n]
+  const uint4* codes{nullptr};           // [n][k / 64]
+  const std::uint16_t* scales{nullptr};  // [n][k / 64], two scale codes each
+  const float* norms{nullptr};           // [n]
+  std::uint32_t base{0};                 // float bits of scale code 0
   int n{0};
   int k{0};
 };
@@ -36,9 +45,11 @@ struct ScreenMatrix {
 /// Device bytes of the screen of an n x k matrix.
 [[nodiscard]] std::size_t ScreenBytes(int n, int k);
 
-/// The screen of `src` into qs, d and c (ScreenBytes laid out by the caller).
-void BuildScreen(hipStream_t s, const Q8Matrix& src, std::uint8_t* qs,
-                 __half* d, float* c);
+/// The screen of `src` in `memory` (ScreenBytes), which must stay allocated;
+/// an empty one when the head has a value that is not finite, or only tiny
+/// ones. Synchronizes `s`.
+[[nodiscard]] ScreenMatrix BuildScreen(hipStream_t s, const Q8Matrix& src,
+                                       void* memory);
 
 /// Scratch of ScreenHead for up to `rows` rows of an n-row head.
 [[nodiscard]] std::size_t ScreenScratchBytes(int n, int rows);

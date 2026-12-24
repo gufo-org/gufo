@@ -995,20 +995,15 @@ std::unique_ptr<Engine> Engine::Load(
       e->mtp_loaded_ = true;
     }
     // Greedy and min-p rows (decode, batched decode, verification) screen
-    // the head with its Q4 copy.
+    // the head with its two-bit sketch.
     {
       using C = Config;
       const int n = static_cast<int>(C::kVocab), k = static_cast<int>(C::kEmbd);
-      const std::size_t q4 = static_cast<std::size_t>(n) * (k / 2);
-      const std::size_t d4 = static_cast<std::size_t>(n) * (k / 32);
-      auto* qs = Alloc<std::uint8_t>(q4, "screen head");
-      auto* d = Alloc<__half>(d4, "screen head");
-      auto* c = Alloc<float>(C::kVocab, "screen head");
-      hipk::BuildScreen(e->stream_, e->output_, qs, d, c);
-      e->screen_head_ = {qs, d, c, n, k};
+      auto* sketch = Alloc<std::byte>(hipk::ScreenBytes(n, k), "screen head");
+      e->screen_head_ = hipk::BuildScreen(e->stream_, e->output_, sketch);
       const std::size_t scratch = hipk::ScreenScratchBytes(n, kMaxVerifyRows);
       e->screen_scratch_ = Alloc<std::byte>(scratch, "screen scratch");
-      e->owned_.insert(e->owned_.end(), {qs, d, c, e->screen_scratch_});
+      e->owned_.insert(e->owned_.end(), {sketch, e->screen_scratch_});
       Check(hipStreamSynchronize(e->stream_), "screen head");
       e->weight_bytes_ += hipk::ScreenBytes(n, k) + scratch;
     }
@@ -1312,7 +1307,7 @@ void Engine::Down(Scratch& sc, const DeviceBlock& b, const hipk::Q8Matrix& w,
 
 void Engine::Head(Scratch& sc, const float* x, float* logits, int rows,
                   std::optional<float> screen) {
-  if (screen && screen_head_.qs != nullptr && rows <= kMaxVerifyRows) {
+  if (screen && screen_head_.codes != nullptr && rows <= kMaxVerifyRows) {
     hipk::ScreenHead(stream_, output_, screen_head_, x, Config::kEmbd, logits,
                      Config::kVocab, rows, screen_scratch_, *screen);
     return;
@@ -2566,7 +2561,7 @@ void Engine::Decode(Session& s, std::span<const std::int32_t> tokens,
     sc.screen.reset();
     throw;
   }
-  if (sc.screen && screen_head_.qs != nullptr) {
+  if (sc.screen && screen_head_.codes != nullptr) {
     s.logits_screened_ = true;
     s.logits_margin_ = *sc.screen;
     if (!mtp_loaded_)  // with MTP, MtpFollow keeps it in h_last_
@@ -2751,7 +2746,7 @@ void Engine::DecodeBatch(std::span<Session* const> sessions,
     sc.screen.reset();
     throw;
   }
-  const bool screened = sc.screen && screen_head_.qs != nullptr;
+  const bool screened = sc.screen && screen_head_.codes != nullptr;
   sc.screen.reset();
   for (const Lane& L : lanes) {
     Check(hipMemcpyAsync(
@@ -2854,7 +2849,7 @@ void Engine::SetFrontierLogits(Session& s, const float* row, bool screened) {
   Check(hipMemcpyAsync(s.logits_, row, Config::kVocab * sizeof(float),
                        hipMemcpyDeviceToDevice, stream_),
         "frontier logits");
-  s.logits_screened_ = screened && screen_head_.qs != nullptr;
+  s.logits_screened_ = screened && screen_head_.codes != nullptr;
   s.logits_margin_ = 0.0f;
 }
 
