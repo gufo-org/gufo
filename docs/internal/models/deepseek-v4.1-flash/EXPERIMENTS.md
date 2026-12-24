@@ -62,9 +62,20 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Decode | The token is selected without computing the whole output head. A two-bit sketch of the head (186 MB) bounds every row's score; only the rows that can still be the largest compute their logit, with the head's own row code. Up to eight verification rows share one pass over the sketch. The probability of losing the true maximum is at most 2^-50 per row and input | Same greedy text. `Q6_K` head with a clear winner, us at 1 / 2 / 4 / 6 / 8 rows: 841 / 847 / 853 / 892 / 966, against 2,250-2,560 for the whole head at any of them |
 | Sampling | A plain sampled request (temperature only) draws by key: the token is the argmax of `logit + T * g(key, token)`, with `g` seeded Gumbel noise, which has the softmax's distribution. The screen and the greedy path serve it unchanged, and the drafter proposes with the same noise. Grammar masks, top-k, top-p, min-p, penalties and TP=2 keep the earlier draw | A seed gives the same text with and without DSpark, but not the text earlier versions gave for it |
 | Decode | Kernels that depend on one earlier kernel start without the queue's barrier and wait on a counter in device memory that the earlier kernel posts (`ds41_launch.hpp`): `o_a`/`o_b` to the HC expand, and the expand to the router, HC mix and shared expert. A kernel may only wait for launches ahead of it in its own queue. The HC mix no longer needs a side stream. Counting only `o_a`/`o_b` to the expand moved the 6.6 us gap behind the expand instead of removing it | Bit-identical (`mmq_typed` overlapped chains, 300 rounds; `hc_state_pass`; greedy text). `UD-IQ2_XXS` token 44.9 → 44.7 ms for the last step |
-| Streaming | While a resident model generates, a thread reads one page past the OS cache every 10 ms, until 250 ms after the last token (`drive_keeper.h`), as the expert store does for a streamed one. The drive falls asleep otherwise, and a cold Engram row takes 4.7 ms instead of 0.5 | At a 50 ms period, stalled tokens per 200 sampled ones 6-8 → 0-3, mean token 45.20-45.24 → 45.04-45.17 ms |
+| Streaming | While a resident model generates, a thread reads one page past the OS cache every 10 ms, until 250 ms after the last token (`drive_keeper.h`), as the expert store does for a streamed one. The drive falls asleep otherwise, and a cold Engram row takes 4.7 ms instead of 0.5 | At a 50 ms period, stalled tokens per 200 sampled ones 6-8 → 0-3, mean token 45.20-45.24 → 45.04-45.17 ms. 10 and 50 ms perform the same here (44.8-44.9 ms sampled at 0.3-0.5 ms per read); 10 ms covers drives that sleep after 30 ms. It cannot help while the drive itself is slow: at 1.5-2.3 ms per read, in the first requests after some model loads, sampled tokens averaged up to 46.7 ms |
 
-With all four on `UD-Q2_K_XL` (192 GiB host, December 2026): six chat requests
+With the sketch, keyed draws, unordered launches, draft widths and drive reads
+together (December 24, 2026, two alternated pairs, same greedy text), tok/s:
+
+| Setup | Greedy | Default sampling |
+| --- | --- | --- |
+| `UD-IQ2_XXS`, AR | 21.30 / 21.30 → 22.37 / 22.37 | 21.14 / 21.16 → 22.33 / 21.31 (slow drive) |
+| `UD-IQ2_XXS`, DSpark | 36.79 / 37.28 → 38.74 / 38.88 | 35.56 / 35.83 → 37.27 / 36.78 |
+| `UD-Q2_K_XL`, 160 GB expert cache, AR | 16.73 → 17.23; slow drive 14.25 → 15.06 | 17.80 / 17.98 → 18.53 / 18.51 |
+| `UD-Q2_K_XL`, 160 GB expert cache, DSpark | 23.77 / 23.78 → 24.12 / 24.65 | 26.82 / 20.77 (slow drive) → 26.84 / 27.38 |
+
+With the HC split, device argmax, fused attention and early embedding reads on
+`UD-Q2_K_XL` (192 GiB host, December 2026): six chat requests
 of 256 tokens over HTTP 19.07 → 19.65 tok/s on an alternated pair with a
 rested drive; a second pair, run while the drive throttled random reads, is
 inconclusive (16.67 → 18.47). `gufo bench` tg256 20.10 ± 0.21 → 20.24 ± 0.18,
