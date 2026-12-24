@@ -1,9 +1,9 @@
-// Runs fixed scenarios through the media job store, the media jobs, their HTTP
-// routes, the FFmpeg calls and the media launches of `gufo serve`, with
-// injected runners, providers and FFmpeg programs, and compares the
-// transcript with media_scenarios.golden. The golden was recorded from the
-// C++ service and launch that the gufo-media-service crate replaced. `--record`
-// prints a new one.
+// Runs fixed scenarios through a media service with injected runners, through
+// the programs it starts and through the media launches of `gufo serve`, and
+// compares the transcript with media_scenarios.golden: what the C++ side does
+// for the gufo-media-service crate. The jobs themselves are tested there, with
+// media_jobs.golden. Both were recorded from the C++ service and launch that
+// the crate replaced. `--record` prints a new one.
 //
 // Started by itself as FFmpeg or FFprobe (`GUFO_MEDIA_SCENARIO_FAKE` names a
 // directory), this program records its arguments and answers from that
@@ -22,6 +22,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -37,15 +38,17 @@
 #include <vector>
 
 #include "gufo/ext/registry.hpp"
+#include "src/formats/base64/cpp/base64.hpp"
 #include "src/platform/crypto/sha256.hpp"
 #include "src/platform/os/env.hpp"
 #include "src/platform/os/os_info.hpp"
+#include "src/serving/launch/model_serve_launch.hpp"
 #include "src/serving/launch/serve_launch.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
-#include "src/serving/media/media_service/cpp/media_serve_launch.hpp"
-#include "src/serving/media/media_service/cpp/media_service.hpp"
+#include "src/serving/media/media_service/cpp/media_host.hpp"
 #include "tests/serving/api/http_server_test_support.hpp"
 #include "tests/serving/api/route_answer.hpp"
+#include "tests/support/media_service.hpp"
 #include "tests/support/serve_scenario.hpp"
 
 namespace {
@@ -60,14 +63,9 @@ using gufo::test::RecordLog;
 using gufo::test::Section;
 using gufo::test::transcript;
 using gufo::test::Write;
-using server::MediaJobContext;
-using server::MediaJobStore;
 using server::MediaService;
 using Cancel = ext::CancellationCheck;
 using namespace std::chrono_literals;
-
-constexpr float kNan = std::numeric_limits<float>::quiet_NaN();
-constexpr float kInf = std::numeric_limits<float>::infinity();
 
 /// Takes stderr and the log while it lives.
 class Capture {
@@ -143,136 +141,6 @@ std::string List(const fs::path& directory) {
   return out;
 }
 
-/// A job as its route shows it. The route gives no media types: the files' own
-/// routes do.
-struct JobView {
-  std::string id;
-  std::string status;
-  std::string model;
-  std::int64_t created_at{0};
-  std::int64_t completed_at{0};
-  std::int64_t expires_at{0};
-  std::string phase;
-  std::int64_t completed{0};
-  std::int64_t total{0};
-  std::string error_code;
-  std::string error_message;
-  json::Value metadata = json::Value::object();
-  std::vector<std::string> files;
-
-  bool terminal() const {
-    return status != "queued" && status != "in_progress";
-  }
-};
-
-/// `real_clock` hides the times and keeps the TTL.
-std::string Show(const JobView& job, bool real_clock = false) {
-  std::ostringstream out;
-  out << job.id << " model=" << job.model << ' ' << job.status << " phase='"
-      << job.phase << "' " << job.completed << '/' << job.total;
-  if (real_clock)
-    out << " created=" << (job.created_at > 0)
-        << " completed=" << (job.completed_at >= job.created_at)
-        << " ttl=" << job.expires_at - job.completed_at;
-  else
-    out << " created=" << job.created_at << " completed=" << job.completed_at
-        << " expires=" << job.expires_at;
-  if (!job.error_code.empty() || !job.error_message.empty())
-    out << " error=" << job.error_code << " '" << job.error_message << '\'';
-  out << " metadata=" << job.metadata.dump() << " files=[";
-  for (const auto& name : job.files)
-    out << ' ' << name;
-  out << " ]";
-  return out.str();
-}
-
-/// Nothing when the route finds no job.
-std::optional<JobView> Find(const MediaJobStore& store, std::string_view id) {
-  if (!store.ready())
-    return std::nullopt;
-  const auto response = gufo::test::HandleJobRoute(store, "GET", id);
-  if (response.status == 404)
-    return std::nullopt;
-  if (response.status != 200)
-    throw std::runtime_error(response.body);
-  const auto body = json::parse(response.body);
-  const auto count = [](const json::Value& value) {
-    return static_cast<std::int64_t>(value.as_double());
-  };
-  const auto field = [&](const char* name) { return *body.find(name); };
-  JobView job;
-  job.id = field("id").str();
-  job.status = field("status").str();
-  job.model = field("model").str();
-  job.created_at = count(field("created_at"));
-  job.completed_at = count(field("completed_at"));
-  job.expires_at = count(field("expires_at"));
-  if (const auto error = field("error"); !error.is_null()) {
-    job.error_code = error.member_str("code");
-    job.error_message = error.member_str("message");
-  }
-  const auto own = field("gufo");
-  for (const auto& [name, value] : own.members()) {
-    if (name == "phase")
-      job.phase = value.str();
-    else if (name == "completed")
-      job.completed = count(value);
-    else if (name == "total")
-      job.total = count(value);
-    else if (name == "files")
-      for (const auto& file : value.items())
-        job.files.push_back(file.str());
-    else
-      job.metadata[name] = value;
-  }
-  return job;
-}
-
-/// Whether the route deleted the job.
-bool Delete(const MediaJobStore& store, std::string_view id) {
-  return gufo::test::HandleJobRoute(store, "DELETE", id).status == 200;
-}
-
-void DeleteFound(const MediaJobStore& store, std::string_view id) {
-  if (!Delete(store, id))
-    throw std::runtime_error("no such job");
-}
-
-/// The job once it ended. Its log line is written by then: the last look takes
-/// the store's lock, which the worker holds until it logged.
-JobView Ended(const MediaJobStore& store, std::string_view id) {
-  for (int i = 0; i < 20'000; ++i) {
-    const auto job = Find(store, id);
-    if (!job)
-      throw std::runtime_error("no such job");
-    if (job->terminal())
-      return Find(store, id).value();
-    std::this_thread::sleep_for(1ms);
-  }
-  throw std::runtime_error("the job did not end within 20 s");
-}
-
-std::string_view Name(server::MediaJobResult result) {
-  using enum server::MediaJobResult;
-  switch (result) {
-    case kOk:
-      return "ok";
-    case kQueueFull:
-      return "queue_full";
-    case kNotFound:
-      return "not_found";
-    case kNotReady:
-      return "not_ready";
-    case kExists:
-      return "exists";
-    case kStageFailed:
-      return "stage_failed";
-    case kIoError:
-      return "io_error";
-  }
-  return "?";
-}
-
 /// Holds work until it is opened.
 class Gate {
 public:
@@ -308,464 +176,68 @@ void Until(Condition condition) {
     throw std::runtime_error("nothing happened within 20 s");
 }
 
-// ---- The job store ----
+/// `/v1/models` of `service`.
+json::Value Models(const GufoMediaService* service) {
+  server::HttpRequest request;
+  request.method = "GET";
+  request.path = "/v1/models";
+  return json::parse(gufo::test::HandleMediaRoute(request, service).body);
+}
 
-struct Store {
-  explicit Store(fs::path directory, std::size_t capacity = 4)
-      : root(std::move(directory)),
-        store({.root = root,
-               .queue_capacity = capacity,
-               .ttl = 10s,
-               .id_factory = [this] { return "made" + std::to_string(++ids); },
-               .now = [this] { return now.load(); }}) {}
+/// A client of the jobs below `path`.
+struct Client {
+  const MediaService& service;
+  std::string path;
+  static inline int made{0};
 
-  server::MediaJobStore::Created Create(server::MediaWork work,
-                                        std::string suffix = {},
-                                        server::MediaStage stage = {},
-                                        json::Value metadata = {}) {
-    return store.Create("job", "object", "model", std::move(metadata), stage,
-                        std::move(work), std::move(suffix));
+  server::HttpResponse Send(const std::string& method,
+                            const std::string& target,
+                            const std::string& body = {},
+                            const std::string& id = {}) const {
+    server::HttpRequest request;
+    request.method = method;
+    request.path = target;
+    request.body = body;
+    request.headers = {{"Content-Type", "application/json"},
+                       {"X-Gufo-Job-ID", id}};
+    return gufo::test::HandleMediaRoute(request, service);
   }
-  std::string Counts() const {
-    const auto counts = store.counts();
-    return "queued=" + std::to_string(counts.queued) +
-           " running=" + std::to_string(counts.running);
+  /// Makes a job and returns its ID.
+  std::string Start(const std::string& body) {
+    const std::string digits = std::to_string(++made);
+    const auto response =
+        Send("POST", path, body, std::string(24 - digits.size(), '0') + digits);
+    if (response.status != 202)
+      throw std::runtime_error(response.body);
+    return json::parse(response.body).member_str("id");
   }
-  std::string Get(std::string_view id) {
-    const auto job = Find(store, id);
-    return job ? Show(*job) : "none";
+  bool Delete(const std::string& id) const {
+    return Send("DELETE", path + '/' + id).status == 200;
   }
-  /// Waits for the end of a job; its log line is written by then.
-  std::string End(std::string_view id) { return Show(Ended(store, id)); }
-  std::string File(std::string_view id, std::string_view name) {
-    server::MediaJobFile file;
-    const auto result = store.File(id, name, &file);
-    std::string out(Name(result));
-    if (result == server::MediaJobResult::kOk)
-      out += ' ' + fs::relative(file.path, root).generic_string() + ' ' +
-             file.media_type + ' ' + std::to_string(file.bytes);
-    return out;
+  /// Waits for a job and records it with what it left.
+  void End(std::string_view name, const std::string& id) const {
+    json::Value job;
+    Until([&] {
+      job = json::parse(Send("GET", path + '/' + id).body);
+      const auto status = job.member_str("status");
+      return status != "queued" && status != "in_progress";
+    });
+    transcript << name << ": " << job.member_str("status");
+    if (const auto& error = *job.find("error"); !error.is_null())
+      transcript << ' ' << error.member_str("code") << " '"
+                 << error.member_str("message") << '\'';
+    transcript << ' ' << job.find("gufo")->dump() << '\n';
+    if (job.member_str("status") != "completed")
+      return;
+    const auto content = Send("GET", path + '/' + id + "/content");
+    transcript << "  content: " << content.body.size() << ' '
+               << Hash(content.body) << '\n';
   }
-
-  fs::path root;
-  int ids{0};
-  std::atomic<std::int64_t> now{1000};
-  MediaJobStore store;
+  void Run(std::string_view name, const std::string& body) {
+    transcript << name << ":\n";
+    End("  job", Start(body));
+  }
 };
-
-std::string Show(const server::MediaJobStore::Created& created) {
-  return std::string(Name(created.result)) + " '" + created.error + "' " +
-         (created.job ? created.job->id + " created=" +
-                            std::to_string(created.job->created_at) +
-                            " metadata=" + created.job->metadata.dump()
-                      : "no job");
-}
-
-bool Nothing(MediaJobContext&, std::string*) {
-  return true;
-}
-
-void Jobs(const fs::path& base) {
-  Section("jobs");
-  std::string log;
-  {
-    const Capture capture;
-    Store jobs(base / "store");
-    transcript << "ready=" << jobs.store.ready() << " error='"
-               << jobs.store.initialization_error() << "' " << jobs.Counts()
-               << " root:" << List(jobs.root) << '\n';
-
-    auto metadata = json::Value::object();
-    metadata["seed"] = 1.0;
-    metadata["name"] = "a";
-    // What the worker saw; printed once the job ended.
-    std::ostringstream notes;
-    transcript
-        << "create: "
-        << Show(jobs.Create(
-               [&](MediaJobContext& context, std::string* error) {
-                 const auto& directory = context.directory();
-                 notes << "work: in "
-                       << fs::relative(directory, jobs.root).generic_string()
-                       << " cancelled=" << context.cancelled()
-                       << " files:" << List(directory) << " error='" << *error
-                       << "'\n";
-                 jobs.now = 1005;
-                 notes << "progress=" << context.Progress("step", 1, 4) << '\n';
-                 Write(directory / "content", "the content");
-                 Write(directory / "unpublished", "x");
-                 Write(directory / "scratch" / "deep" / "file", "x");
-                 auto members = json::Value::object();
-                 members["seed"] = 2.0;
-                 members["added"] = json::Value::array();
-                 context.SetMetadata(members);
-                 context.SetMetadata(json::Value("not an object"));
-                 context.Publish("content", "text/first");
-                 context.Publish("content", "text/plain");
-                 context.Publish("absent", "text/none");
-                 context.SetErrorCode("unused");
-                 *error = "unused";
-                 return true;
-               },
-               "one",
-               [&](const fs::path& directory, std::string*) {
-                 Write(directory / "input", "staged");
-                 transcript << "stage: files:" << List(directory) << ' '
-                            << jobs.Counts() << '\n';
-                 return true;
-               },
-               metadata))
-        << '\n';
-    const auto ended = jobs.End("job_one");
-    transcript << notes.str() << "end: " << ended << '\n'
-               << "kept:" << List(jobs.root / "job_one") << '\n';
-    for (const char* name : {"content", "absent", "unpublished", ""})
-      transcript << "file '" << name << "': " << jobs.File("job_one", name)
-                 << '\n';
-    transcript << "file of no job: " << jobs.File("job_two", "content") << '\n'
-               << "the same ID: " << Show(jobs.Create(Nothing, "one")) << '\n';
-
-    // The work goes once it returned: it can hold a decoded upload.
-    auto held = std::make_shared<int>(1);
-    const std::weak_ptr<int> input = held;
-    static_cast<void>(jobs.Create(
-        [held = std::move(held)](MediaJobContext&, std::string*) {
-          return held != nullptr;
-        },
-        "held"));
-    static_cast<void>(jobs.End("job_held"));
-    transcript << "its input is freed: " << input.expired() << '\n';
-    DeleteFound(jobs.store, "job_held");
-
-    // Failures.
-    transcript << "metadata that is no object: "
-               << Show(jobs.Create(
-                      [](MediaJobContext& context, std::string* error) {
-                        context.Publish("content", "text/plain");
-                        Write(context.directory() / "content", "partial");
-                        *error = "the reason";
-                        return false;
-                      },
-                      {}, {}, json::Value("text")))
-               << '\n'
-               << "failed: " << jobs.End("job_made1") << '\n'
-               << "kept:" << List(jobs.root / "job_made1") << '\n'
-               << "file: " << jobs.File("job_made1", "content") << '\n';
-    const auto fails = [&](std::string_view name, server::MediaWork work) {
-      const auto created = jobs.Create(std::move(work));
-      transcript << name << ": " << jobs.End(created.job->id) << '\n';
-    };
-    fails("no reason", [](MediaJobContext&, std::string*) { return false; });
-    fails("a code", [](MediaJobContext& context, std::string* error) {
-      context.SetErrorCode("first");
-      context.SetErrorCode("invalid_input");
-      *error = "bad video";
-      return false;
-    });
-    fails("an empty code", [](MediaJobContext& context, std::string*) {
-      context.SetErrorCode("");
-      return false;
-    });
-    fails("throws", [](MediaJobContext&, std::string* error) -> bool {
-      *error = "replaced";
-      throw std::runtime_error("thrown");
-    });
-    fails("throws nothing known",
-          [](MediaJobContext&, std::string*) -> bool { throw 5; });
-    fails("throws an empty message",
-          [](MediaJobContext&, std::string*) -> bool {
-            throw std::runtime_error("");
-          });
-    transcript << "refused stage: "
-               << Show(jobs.Create(
-                      Nothing, "stage",
-                      [](const fs::path& directory, std::string* error) {
-                        Write(directory / "input", "x");
-                        *error = "no space";
-                        return false;
-                      }))
-               << '\n'
-               << "its directory:" << List(jobs.root / "job_stage") << '\n'
-               << "stage that throws: "
-               << Show(jobs.Create(Nothing, "stage",
-                                   [](const fs::path&, std::string*) -> bool {
-                                     throw std::runtime_error("stage threw");
-                                   }))
-               << '\n'
-               << "after both: " << jobs.Counts() << '\n';
-    fs::create_directories(jobs.root / "job_foreign");
-    transcript << "a directory of the same name: "
-               << Show(jobs.Create(Nothing, "foreign")) << '\n';
-    transcript << "an ID below no directory: "
-               << (jobs.Create(Nothing, "missing/below").result ==
-                   server::MediaJobResult::kIoError)
-               << '\n';
-    log = capture.str();
-  }
-  RecordLog(std::move(log), base);
-  transcript << "after the store:" << List(base / "store") << '\n';
-}
-
-void Queue(const fs::path& base) {
-  Section("queue and cancellation");
-  std::string log;
-  {
-    const Capture capture;
-    Store jobs(base / "queue", 2);
-    auto gate = std::make_shared<Gate>();
-    std::atomic<bool> saw_cancel{false};
-    std::ostringstream notes;
-    (void)jobs.Create(
-        [&, gate](MediaJobContext& context, std::string*) {
-          context.Progress("half", 1, 2);
-          Write(context.directory() / "content", "x");
-          context.Publish("content", "text/plain");
-          gate->Enter();
-          saw_cancel = context.cancelled();
-          notes << "running job: cancelled=" << context.cancelled()
-                << " progress=" << context.Progress("late", 2, 2)
-                << " directory:" << List(context.directory()) << '\n';
-          return true;
-        },
-        "a");
-    gate->WaitEntered();
-    transcript << "running: " << jobs.Get("job_a") << '\n'
-               << jobs.Counts() << '\n'
-               << "file of a running job: " << jobs.File("job_a", "content")
-               << '\n';
-    transcript << "b: " << Show(jobs.Create(Nothing, "b")) << '\n';
-    transcript << "c: " << Show(jobs.Create(Nothing, "c")) << '\n';
-    transcript << "file of a queued job: " << jobs.File("job_b", "content")
-               << '\n';
-    int staged = 0;
-    transcript << "d: "
-               << Show(jobs.Create(Nothing, "d",
-                                   [&](const fs::path&, std::string*) {
-                                     ++staged;
-                                     return true;
-                                   }))
-               << " staged=" << staged
-               << " directory:" << List(jobs.root / "job_d") << '\n';
-    // An ID the store holds is reported only when the queue has room.
-    transcript << "b again: " << Show(jobs.Create(Nothing, "b")) << '\n';
-
-    transcript << "delete b: " << Delete(jobs.store, "job_b") << ' '
-               << jobs.Counts() << " directory:" << List(jobs.root / "job_b")
-               << '\n';
-    transcript << "delete b again: " << Delete(jobs.store, "job_b") << '\n';
-    // The queue filled while the input was staged.
-    transcript << "filled while staging: "
-               << Show(jobs.Create(Nothing, "e",
-                                   [&](const fs::path&, std::string*) {
-                                     transcript
-                                         << "b with room: "
-                                         << Show(jobs.Create(Nothing, "b"))
-                                         << '\n';
-                                     return true;
-                                   }))
-               << " directory:" << List(jobs.root / "job_e") << '\n';
-
-    // The running job goes from the list now and from the disk later.
-    transcript << "delete a: " << Delete(jobs.store, "job_a") << ' '
-               << jobs.Counts() << " directory:" << List(jobs.root / "job_a")
-               << '\n'
-               << "get a: " << jobs.Get("job_a") << '\n'
-               << "a while its files remain: "
-               << Name(jobs.Create(Nothing, "a").result) << '\n';
-    gate->Open();
-    const auto ended = jobs.End("job_c");
-    transcript << notes.str() << "c: " << ended << '\n';
-    transcript << "b: " << jobs.End("job_b") << '\n';
-    transcript << "saw the cancellation=" << saw_cancel
-               << " a:" << List(jobs.root / "job_a") << ' ' << jobs.Counts()
-               << '\n';
-    // A deleted job's ID is free once its files are gone.
-    transcript << "a: " << Show(jobs.Create(Nothing, "a")) << '\n';
-    transcript << "a: " << jobs.End("job_a") << '\n';
-    log = capture.str();
-  }
-  RecordLog(std::move(log), base);
-}
-
-void Expiry(const fs::path& base) {
-  Section("expiry");
-  const Capture quiet;
-  Store jobs(base / "expiry");
-  for (const char* id : {"a", "b", "c", "d", "e"}) {
-    (void)jobs.Create(
-        [](MediaJobContext& context, std::string*) {
-          Write(context.directory() / "content", "x");
-          context.Publish("content", "text/plain");
-          return true;
-        },
-        id);
-    (void)jobs.End("job_" + std::string(id));
-    ++jobs.now;
-  }
-  // Their times are 1000 to 1004, the TTL 10 s. Every request sweeps.
-  jobs.now = 1009;
-  transcript << "before: " << jobs.Get("job_a") << '\n';
-  jobs.now = 1010;
-  transcript << "get at the expiry: " << jobs.Get("job_a")
-             << List(jobs.root / "job_a") << '\n';
-  jobs.now = 1011;
-  transcript << "file at the expiry: " << jobs.File("job_b", "content")
-             << List(jobs.root / "job_b") << '\n';
-  jobs.now = 1012;
-  transcript << "create on an expired ID: " << Show(jobs.Create(Nothing, "c"))
-             << '\n';
-  transcript << "the new c: " << jobs.End("job_c") << '\n';
-  jobs.now = 1014;
-  transcript << "delete at the expiry: " << Delete(jobs.store, "job_e")
-             << List(jobs.root / "job_e") << '\n';
-}
-
-void Shutdown(const fs::path& base) {
-  Section("shutdown");
-  std::string log;
-  std::future<std::string> waiting;
-  {
-    const Capture capture;
-    auto jobs = std::make_unique<Store>(base / "shutdown");
-    auto gate = std::make_shared<Gate>();
-    (void)jobs->Create(
-        [gate](MediaJobContext& context, std::string* error) {
-          gate->Enter();
-          while (context.Progress("poll", 0, 0))
-            std::this_thread::sleep_for(1ms);
-          Write(context.directory() / "partial", "x");
-          *error = "stopped by the server";
-          return false;
-        },
-        "running");
-    gate->WaitEntered();
-    bool released = false;
-    auto held =
-        std::shared_ptr<bool>(&released, [](bool* flag) { *flag = true; });
-    (void)jobs->Create(
-        [held](MediaJobContext&, std::string*) {
-          transcript << "a queued job ran\n";
-          return true;
-        },
-        "queued");
-    held.reset();
-    transcript << "before: " << jobs->Counts() << " released=" << released
-               << '\n';
-    gate->Open();
-    // Wait() returns once the store stops; the server joins its connections
-    // before it drops the store, so nothing waits here.
-    jobs.reset();
-    transcript << "released=" << released << " root:" << List(base / "shutdown")
-               << "\nrunning:" << List(base / "shutdown" / "job_running")
-               << "\nqueued:" << List(base / "shutdown" / "job_queued") << '\n';
-    log = capture.str();
-  }
-  RecordLog(std::move(log), base);
-
-  // The next store removes what a store marked, and nothing else.
-  Write(base / "shutdown" / "job_foreign" / "file", "x");
-  Write(base / "shutdown" / "file", "x");
-  Write(base / "shutdown" / "job_marker_directory" / ".gufo-media-job" / "x",
-        "x");
-  {
-    const Capture capture;
-    Store jobs(base / "shutdown");
-    transcript << "the next store:" << List(jobs.root) << '\n';
-    // The store holds its root.
-    std::string error;
-    const bool free = server::CheckMediaJobRoot(jobs.root, &error);
-    transcript << "check: " << free << ' '
-               << std::regex_replace(Clean(error, base),
-                                     std::regex("process \\d+"), "process N")
-               << '\n';
-    Store second(jobs.root);
-    const auto created = second.Create(Nothing, "x");
-    transcript << "a second store: ready=" << second.store.ready() << ' '
-               << std::regex_replace(Clean(Show(created), base),
-                                     std::regex("process \\d+"), "process N")
-               << ' ' << second.Counts() << ' ' << second.Get("job_x") << '\n';
-    log = capture.str();
-  }
-  RecordLog(std::move(log), base);
-  std::string error;
-  transcript << "check a free root: "
-             << server::CheckMediaJobRoot(base / "shutdown", &error) << error
-             << '\n';
-  transcript << "check creates the root: "
-             << server::CheckMediaJobRoot(base / "new" / "root", &error)
-             << error << List(base / "new" / "root") << '\n';
-  Write(base / "plain-file", "x");
-  const bool usable =
-      server::CheckMediaJobRoot(base / "plain-file" / "r", &error);
-  transcript << "a root below a file: " << usable << ' '
-             << Clean(error, base).substr(0, 48) << '\n';
-}
-
-void RandomIds(const fs::path& base) {
-  Section("random IDs");
-  const Capture quiet;
-  MediaJobStore store({.root = base / "random", .id_factory = {}, .now = {}});
-  std::vector<std::string> ids;
-  for (int i = 0; i < 3; ++i) {
-    const auto job = store.Create("audio", "object", "m", {}, {}, Nothing).job;
-    transcript << std::regex_match(job->id, std::regex("audio_[0-9a-f]{24}"));
-    ids.push_back(job->id);
-    (void)Ended(store, job->id);
-  }
-  std::ranges::sort(ids);
-  transcript << " distinct=" << (std::ranges::adjacent_find(ids) == ids.end())
-             << ' ' << Show(Find(store, ids.front()).value(), true).substr(30)
-             << '\n';
-}
-
-// ---- WAV and media types ----
-
-void Wav() {
-  Section("WAV");
-  const auto wav = [](std::string_view name, media::MediaAudio audio) {
-    transcript << name << ':';
-    for (const bool float32 : {false, true}) {
-      const auto bytes = server::EncodeMediaWav(audio, float32);
-      transcript << ' ' << bytes.size() << ' ';
-      for (const unsigned char byte : bytes.substr(0, 80)) {
-        constexpr std::string_view kHex = "0123456789abcdef";
-        transcript << kHex[byte >> 4U] << kHex[byte & 15U];
-      }
-    }
-    transcript << '\n';
-  };
-  const std::vector<float> samples = {
-      0.0F,  -0.0F, 1.0F,  -1.0F,           1.5F,
-      -7.0F, 0.5F,  -0.5F, 1.0F / 65534.0F, -1.0F / 65534.0F,
-      0.1F,  1e-40F};
-  wav("mono", {48000, 1, samples});
-  wav("stereo", {44100, 2, samples});
-  wav("eight channels", {192000, 8, std::vector<float>(8, 0.25F)});
-  wav("empty", {48000, 2, {}});
-  wav("no channels", {48000, 0, samples});
-  wav("nine channels", {48000, 9, std::vector<float>(9, 0.0F)});
-  wav("no rate", {0, 1, samples});
-  wav("half a frame", {48000, 2, std::vector<float>(3, 0.0F)});
-  wav("not a number", {48000, 1, {0.0F, kNan}});
-  wav("infinite", {48000, 1, {kInf}});
-  // Rounding over the whole range, away from zero at halves.
-  media::MediaAudio ramp{16000, 1, {}};
-  for (int i = -70000; i <= 70000; ++i)
-    ramp.samples.push_back(static_cast<float>(i) / 65534.0F);
-  for (const bool float32 : {false, true})
-    transcript << "ramp: " << Hash(server::EncodeMediaWav(ramp, float32))
-               << '\n';
-  for (const auto capability : {server::MediaCapability::kAudioGeneration,
-                                server::MediaCapability::kFramePostprocess,
-                                server::MediaCapability::kObjectGeneration})
-    transcript << CapabilityName(capability) << ' '
-               << MediaSubcommand(capability) << ' '
-               << (server::MediaProviderCapability(capability) ==
-                           ext::Capability::kAudioGeneration
-                       ? "audio"
-                       : "other")
-               << '\n';
-}
 
 // ---- Fake runners ----
 
@@ -955,32 +427,13 @@ struct ObjectRunner final : media::ObjectGenerationRunner {
   bool DeviceLost() const override { return lost; }
 };
 
-// ---- Jobs on a fake video codec ----
-
-/// Writes the frames it is given; every call is recorded.
+/// Decodes every video to `info` and `frames`, and joins what it is given.
 struct VideoIo final : server::MediaVideoIo {
-  fs::path base;
   server::MediaVideoInfo info{2, 1, 10.0, 3, true};
-  /// Values of the decoded frames; fewer than `info.frames` ends early.
   std::vector<std::uint8_t> frames{10, 20, 30};
-  std::string fault;
 
-  bool Decode(const fs::path& input,
-              const server::MediaVideoDecodeOptions& options,
-              const fs::path& raw, server::MediaVideoInfo* out,
-              std::string* error,
-              const std::function<bool()>& /*is_cancelled*/) override {
-    transcript << "  decode " << Name(input) << " -> " << Name(raw)
-               << " fps=" << options.fps << " max=" << options.max_width << 'x'
-               << options.max_height << " limits=" << options.limits.max_frames
-               << ',' << options.limits.max_frame_pixels << ','
-               << options.limits.max_total_pixels << '\n';
-    if (fault == "decode") {
-      *error = "not a video";
-      return false;
-    }
-    if (fault == "decode throws")
-      throw std::runtime_error("the codec threw");
+  bool Decode(const fs::path&, const fs::path& raw, server::MediaVideoInfo* out,
+              std::string*) override {
     std::ofstream file(raw, std::ios::binary);
     for (const auto value : frames)
       file << std::string(static_cast<std::size_t>(info.width) *
@@ -989,83 +442,17 @@ struct VideoIo final : server::MediaVideoIo {
     *out = info;
     return true;
   }
-  bool Encode(const fs::path& raw, int width, int height, double fps,
-              const fs::path& audio_source, const fs::path& output,
-              std::string* error,
-              const std::function<bool()>& /*is_cancelled*/) override {
-    const auto bytes = Read(raw);
-    transcript << "  encode " << Name(raw) << ' ' << width << 'x' << height
-               << " fps=" << fps << " audio='" << Name(audio_source) << "' -> "
-               << Name(output) << " frames:";
-    const auto frame =
-        static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4;
-    for (std::size_t at = 0; at + frame <= bytes.size(); at += frame)
-      transcript << ' '
-                 << static_cast<int>(static_cast<unsigned char>(bytes[at]));
-    transcript << " of " << bytes.size()
-               << " files:" << List(output.parent_path()) << '\n';
-    if (fault == "encode") {
-      *error = "ffmpeg exited with status 1";
-      return false;
-    }
-    Write(output, "MP4 " + Hash(bytes));
+  bool Encode(const fs::path& raw, int, int, double, const fs::path&,
+              const fs::path& output, std::string*) override {
+    Write(output, "MP4 " + Hash(Read(raw)));
     return true;
   }
-  bool ReplaceAudio(const fs::path& video, const fs::path& audio_wav,
-                    const fs::path& output, std::string* error,
-                    const std::function<bool()>& /*is_cancelled*/) override {
-    transcript << "  replace audio of " << Name(video) << " by "
-               << Name(audio_wav) << ' ' << fs::file_size(audio_wav) << " -> "
-               << Name(output) << '\n';
-    if (fault == "encode") {
-      *error = "ffmpeg exited with status 1";
-      return false;
-    }
+  bool ReplaceAudio(const fs::path&, const fs::path&, const fs::path& output,
+                    std::string*) override {
     Write(output, "MP4 with audio");
     return true;
   }
-
-private:
-  static std::string Name(const fs::path& path) {
-    return path.filename().string();
-  }
 };
-
-/// Creates the job, waits for it and records it with what it left.
-void Run(std::string_view name, MediaService& service, server::MediaWork work,
-         bool video_input = false) {
-  static int number = 0;
-  const std::string suffix = std::to_string(++number);
-  transcript << name << ":\n";
-  auto& store = service.store();
-  const auto created = store.Create(
-      "job", "object", service.model_id(), {},
-      [&](const fs::path& directory, std::string*) {
-        if (video_input)
-          Write(directory / "input-video", "upload");
-        return true;
-      },
-      std::move(work), suffix);
-  if (!created.job)
-    throw std::runtime_error(created.error);
-  const auto job = Ended(store, created.job->id);
-  auto shown = Show(job, true);
-  transcript << "  " << shown.substr(shown.find(' ') + 1) << '\n';
-  for (const auto& file : job.files) {
-    server::MediaJobFile found;
-    if (store.File(job.id, file, &found) != server::MediaJobResult::kOk) {
-      transcript << "  " << file << " cannot be read\n";
-      continue;
-    }
-    const auto bytes = Read(found.path);
-    transcript << "  " << file << ": " << found.media_type << ' ' << found.bytes
-               << ' '
-               << (bytes.size() < 60 && !bytes.starts_with("RIFF")
-                       ? std::regex_replace(bytes, std::regex("[^ -~]"), ".")
-                       : Hash(bytes))
-               << '\n';
-  }
-}
 
 server::MediaServiceOptions Options(const fs::path& root,
                                     std::shared_ptr<VideoIo> io) {
@@ -1079,397 +466,51 @@ server::MediaServiceOptions Options(const fs::path& root,
           .video_limits = {}};
 }
 
-void AudioJobs(const fs::path& base) {
-  Section("audio jobs");
+const std::string kVideo = R"("video":"data:video/mp4;base64,dXBsb2Fk")";
+
+// ---- The directory of the jobs ----
+
+void JobRoot(const fs::path& base) {
+  Section("job root");
   const Capture quiet;
-  auto io = std::make_shared<VideoIo>();
-  auto owned = std::make_unique<AudioRunner>();
-  auto& runner = *owned;
-  runner.capabilities.score_output = true;
-  runner.capabilities.plan_only = true;
-  runner.capabilities.video = media::MediaSupport::kOptional;
-  runner.capabilities.video_format = {4.0, 64, 32};
-  runner.capabilities.max_seconds = 30;
-  MediaService service(std::move(owned), Options(base / "audio", io));
-
-  media::AudioGenerationResult result;
-  const auto answer = [&](const auto&, const Cancel& cancelled,
-                          const media::MediaProgress& progress,
-                          media::AudioGenerationResult* out, std::string*) {
-    transcript << "  progress=" << progress("sing", 3, 4)
-               << " cancelled=" << cancelled() << '\n';
-    *out = result;
-    return true;
+  const auto shown = [&](std::string text) {
+    return std::regex_replace(Clean(std::move(text), base),
+                              std::regex("process \\d+"), "process N");
   };
-  runner.answer = answer;
-  const media::MediaAudio tone{1000, 2, std::vector<float>(3000, 0.25F)};
-  server::AudioJob job;
-  job.request.prompt = "a song";
-  job.request.duration_seconds = 1.5;
-  const auto run = [&](std::string_view name, const server::AudioJob& with) {
-    Run(
-        name, service,
-        [&service, with](MediaJobContext& context, std::string* error) {
-          return RunAudioJob(service, with, context, error);
-        },
-        with.video_input);
+  const auto check = [&](const fs::path& root) {
+    const auto host = server::MediaJobsHost();
+    const std::string path = server::ServePathBytes(root);
+    server::ServeSink error;
+    void* lock = host.lock_root(server::ServeBytes(path),
+                                server::ServeSink::Write, &error);
+    if (lock == nullptr)
+      return "0 " + shown(error.items.at(0));
+    host.unlock_root(lock);
+    return std::string("1");
   };
-  const auto with = [&](std::string_view name, auto change) {
-    result = {.audio = tone,
-              .score = {},
-              .score_format = {},
-              .finish = {},
-              .seed = {},
-              .telemetry_json = {}};
-    auto changed = job;
-    change(changed, result);
-    run(name, changed);
-  };
-  with("wav", [](auto&, auto&) {});
-  with("float wav", [](auto& job, auto&) { job.float32 = true; });
-  with("score, seed and telemetry", [](auto&, auto& result) {
-    result.score = "X:1\nK:C\n";
-    result.score_format = "abc";
-    result.finish = media::AudioGenerationFinish::kTruncated;
-    result.seed = std::numeric_limits<std::uint64_t>::max();
-    result.telemetry_json = R"({"b":1,"a":{"x":[1.5,null]},"b":2})";
-  });
-  with("telemetry that is no object",
-       [](auto&, auto& result) { result.telemetry_json = "[1]"; });
-  with("broken telemetry",
-       [](auto&, auto& result) { result.telemetry_json = "{\"a\":"; });
-  with("rate and channels of the runner", [](auto&, auto& result) {
-    result.audio.sample_rate = 0;
-    result.audio.channels = 0;
-    result.seed = 7;
-  });
-  with("another rate",
-       [](auto&, auto& result) { result.audio.sample_rate = 48000; });
-  with("plan only", [](auto& job, auto& result) {
-    job.request.plan_only = true;
-    result.score = "X:1\n";
-    result.score_format = "abc";
-    result.seed = 5;
-    result.telemetry_json = R"({"steps":3})";
-  });
-  with("plan only without a score",
-       [](auto& job, auto&) { job.request.plan_only = true; });
-  with("no samples", [](auto&, auto& result) { result.audio.samples = {}; });
-  with("half a frame",
-       [](auto&, auto& result) { result.audio.samples.pop_back(); });
-  with("other channels",
-       [](auto&, auto& result) { result.audio.channels = 1; });
-  with("a rate too high",
-       [](auto&, auto& result) { result.audio.sample_rate = 192001; });
-  with("not a number", [](auto&, auto& result) {
-    result.score = "kept?";
-    result.audio.samples[7] = kNan;
-  });
-
-  const auto video = [](auto& job, auto&) {
-    job.video_input = true;
-    job.request.duration_seconds.reset();
-    job.request.video.emplace();
-  };
-  with("video", video);
-  with("video with a duration", [](auto& job, auto&) {
-    job.video_input = true;
-    job.request.duration_seconds = 2;
-  });
-  with("mp4", [&](auto& job, auto& result) {
-    video(job, result);
-    job.mp4 = true;
-  });
-  io->fault = "encode";
-  with("a failed encode", [&](auto& job, auto& result) {
-    video(job, result);
-    job.mp4 = true;
-    result.score = "X:1\n";
-  });
-  io->fault = "decode";
-  with("a failed decode", video);
-  io->fault = "decode throws";
-  with("a decode that throws", video);
-  io->fault.clear();
-  io->frames.pop_back();
-  with("a video that ends early", video);
-  io->frames.push_back(30);
-  io->info.fps = 0.05;
-  with("a video too long", video);
-  io->info.fps = 10;
-  runner.validate = [](const auto& request, std::string*, std::string* error) {
-    transcript << "  validate duration=" << *request.duration_seconds
-               << " frames=" << request.video->frames.size() << '\n';
-    *error = "not this one";
-    return false;
-  };
-  with("a video the runner refuses", video);
-  runner.validate = {};
-
-  runner.answer = [](const auto&, const auto&, const auto&, auto*,
-                     std::string* error) {
-    *error = "out of memory";
-    return false;
-  };
-  run("a failed generation", job);
-  runner.answer = [](const auto&, const auto&, const auto&, auto*,
-                     std::string*) { return false; };
-  run("a failure without a reason", job);
-  runner.answer = [](const auto&, const auto&, const auto&, auto*,
-                     std::string*) -> bool {
-    throw std::runtime_error("the runner threw");
-  };
-  run("a runner that throws", job);
-  Cancel kept;
-  media::MediaProgress progress;
-  runner.answer = [&](const auto& request, const Cancel& cancelled,
-                      const media::MediaProgress& running, auto* result,
-                      std::string* error) {
-    kept = cancelled;
-    progress = running;
-    return answer(request, cancelled, running, result, error);
-  };
-  run("a check that is kept", job);
-  transcript << "it says after the job: " << kept() << '\n'
-             << "progress after the job: " << progress("late", 1, 2) << '\n';
-  transcript << "lost=" << service.device_lost();
-  runner.lost = true;
-  transcript << ' ' << service.device_lost() << '\n';
+  const auto root = base / "shutdown";
+  {
+    const MediaService holder(std::make_unique<ObjectRunner>(),
+                              Options(root, nullptr));
+    transcript << "check: " << check(root) << '\n' << "a second service: ";
+    try {
+      const MediaService second(std::make_unique<ObjectRunner>(),
+                                Options(root, nullptr));
+      transcript << "started\n";
+    } catch (const std::invalid_argument& error) {
+      transcript << shown(error.what()) << '\n';
+    }
+  }
+  transcript << "check a free root: " << check(root) << '\n';
+  const auto deep = base / "deep" / "er" / "root";
+  transcript << "check creates the root: " << check(deep) << List(deep) << '\n';
+  Write(base / "plain-file", "x");
+  const auto below = check(base / "plain-file" / "root");
+  transcript << "a root below a file: " << below.substr(0, below.find(": "))
+             << '\n';
 }
 
-void FrameJobs(const fs::path& base) {
-  Section("frame jobs");
-  const Capture quiet;
-  auto io = std::make_shared<VideoIo>();
-  auto owned = std::make_unique<FrameRunner>();
-  auto& runner = *owned;
-  runner.capabilities = {.upscale_factors = {2, 4},
-                         .interpolate = true,
-                         .max_interpolation_times = 2,
-                         .max_input_width = 64,
-                         .max_input_height = 48,
-                         .request_options = {}};
-  MediaService service(std::move(owned), Options(base / "frames", io));
-  const ext::ParsedOptions options{{"denoise", std::int64_t{3}}};
-  const auto upscale = [&](std::string_view name, int factor = 2) {
-    Run(
-        name, service,
-        [&service, &options, factor](MediaJobContext& context,
-                                     std::string* error) {
-          return RunVideoUpscaleJob(service, {factor, options}, context, error);
-        },
-        true);
-  };
-  const auto interpolate = [&](std::string_view name, double fps,
-                               double multiplier) {
-    Run(
-        name, service,
-        [&service, &options, fps, multiplier](MediaJobContext& context,
-                                              std::string* error) {
-          return RunVideoInterpolateJob(service, {fps, multiplier, options},
-                                        context, error);
-        },
-        true);
-  };
-  const auto both = [&](const std::string& name) {
-    upscale("upscale: " + name);
-    interpolate("interpolate: " + name, 0, 2);
-  };
-  upscale("upscale");
-  upscale("upscale by 4", 4);
-  interpolate("20 fps", 20, 0);
-  interpolate("25 fps", 25, 0);
-  interpolate("2x", 0, 2);
-  interpolate("4x", 0, 4);
-  interpolate("2.5x", 0, 2.5);
-  interpolate("the source rate", 10, 0);
-  interpolate("below the source rate", 5, 0);
-  interpolate("neither", 0, 0);
-  interpolate("241 fps", 241, 0);
-  interpolate("240 fps", 240, 0);
-  interpolate("not a number", kNan, 2);
-  const auto original = io->info;
-  io->info.has_audio = false;
-  both("no audio");
-  io->info = original;
-  io->info.fps = 30000.0 / 1001;
-  both("a fractional rate");
-  io->info = original;
-  io->info.width = 65;
-  both("too wide");
-  io->info = original;
-  io->info.height = 49;
-  both("too high");
-  io->info = original;
-  io->info.frames = 3601;
-  io->info.width = 64;
-  io->info.height = 48;
-  io->frames.clear();
-  both("no decoded frames");
-  io->info = original;
-  io->frames = {10, 20};
-  both("frames that end early");
-  io->frames = {10, 20, 30};
-  io->info.frames = 1;
-  both("one frame");
-  io->info = original;
-  io->info.frames = 0;
-  upscale("upscale: zero frames");
-  io->info = original;
-  for (const char* fault : {"decode", "encode", "decode throws"}) {
-    io->fault = fault;
-    both(fault);
-  }
-  io->fault.clear();
-  for (const char* fault : {"prepare", "prepare without a reason", "upscale",
-                            "upscale without a reason", "interpolate", "size",
-                            "bytes", "count", "throw"}) {
-    runner.fault = fault;
-    both(fault);
-  }
-  runner.fault.clear();
-
-  // Output limits.
-  auto limited = std::make_unique<FrameRunner>();
-  auto small = Options(base / "limited", io);
-  small.video_limits = {
-      .max_frames = 3, .max_frame_pixels = 8, .max_total_pixels = 40};
-  MediaService limits(std::move(limited), std::move(small));
-  const auto bounded = [&](std::string_view name, int factor, double fps) {
-    Run(
-        name, limits,
-        [&, factor, fps](MediaJobContext& context, std::string* error) {
-          return factor > 0
-                     ? RunVideoUpscaleJob(limits, {factor, {}}, context, error)
-                     : RunVideoInterpolateJob(limits, {fps, 0, {}}, context,
-                                              error);
-        },
-        true);
-  };
-  bounded("frames at the limit", 2, 0);
-  bounded("frames too large", 3, 0);
-  bounded("a video at the limit", 0, 90);
-  bounded("a video too large", 0, 100);
-  bounded("too many frames", 0, 130);
-
-  // Cancelled between two frames.
-  auto gate = std::make_shared<Gate>();
-  runner.on_frame = [gate] { gate->Enter(); };
-  (void)service.store().Create(
-      "job", "object", "model", {}, {},
-      [&service](MediaJobContext& context, std::string* error) {
-        const bool ok = RunVideoUpscaleJob(service, {2, {}}, context, error);
-        transcript << "cancelled upscale: ok=" << ok << ' ' << *error
-                   << " files:" << List(context.directory()) << '\n';
-        return ok;
-      },
-      "cancelled");
-  gate->WaitEntered();
-  // An image request waits for the runner until its client goes.
-  int polls = 0;
-  Record("an image behind the video", [&] {
-    (void)UpscaleImage(service, {1, 1, {1, 2, 3, 4}}, 2, {},
-                       [&] { return ++polls == 3; });
-    return "upscaled";
-  });
-  DeleteFound(service.store(), "job_cancelled");
-  gate->Open();
-  Until([&] { return service.job_counts().running == 0; });
-  runner.on_frame = {};
-
-  const auto image = [&](std::string_view name) {
-    Record(name, [&] {
-      const auto out = UpscaleImage(
-          service, {2, 1, std::vector<std::uint8_t>(8, 9)}, 4, options, {});
-      return std::to_string(out.width) + "x" + std::to_string(out.height) +
-             ' ' + std::to_string(out.rgba.size());
-    });
-  };
-  image("image");
-  (void)UpscaleImage(service, {1, 1, {1, 2, 3, 4}}, 2, {},
-                     [] { return false; });
-  transcript << "a check kept from an image: " << runner.kept() << '\n';
-  Run(
-      "a video whose check is kept", service,
-      [&](MediaJobContext& context, std::string* error) {
-        return RunVideoUpscaleJob(service, {2, {}}, context, error);
-      },
-      true);
-  transcript << "its check: " << runner.kept() << '\n';
-  Run(
-      "an interpolation whose check is kept", service,
-      [&](MediaJobContext& context, std::string* error) {
-        return RunVideoInterpolateJob(service, {0, 2, {}}, context, error);
-      },
-      true);
-  transcript << "its check: " << runner.kept() << '\n';
-  for (const char* fault :
-       {"prepare", "prepare without a reason", "upscale",
-        "upscale without a reason", "size", "bytes", "throw"}) {
-    runner.fault = fault;
-    image(fault);
-  }
-}
-
-void ObjectJobs(const fs::path& base) {
-  Section("object jobs");
-  const Capture quiet;
-  auto owned = std::make_unique<ObjectRunner>();
-  auto& runner = *owned;
-  MediaService service(std::move(owned),
-                       Options(base / "objects", std::make_shared<VideoIo>()));
-  transcript << "model=" << service.model_id() << '\n';
-  media::ObjectGenerationRequest request;
-  request.prompt = "chair";
-  request.steps = 4;
-  request.options = {{"faces", std::int64_t{9}}};
-  const auto run = [&](std::string_view name) {
-    Run(name, service,
-        [&service, request](MediaJobContext& context, std::string* error) {
-          return RunObjectJob(service, request, context, error);
-        });
-  };
-  run("glb");
-  request.format = "stl";
-  runner.answer = [](const Cancel& cancelled, const media::MediaProgress&,
-                     media::ObjectGenerationResult* result, std::string*) {
-    transcript << "  cancelled=" << cancelled() << '\n';
-    result->data.assign(100'000, 7);
-    result->seed = 11;
-    result->telemetry_json = R"({"faces":12})";
-    return true;
-  };
-  run("stl with a seed");
-  for (const char* format : {"gltf", "obj", "GLB", ""}) {
-    request.format = format;
-    run("format '" + std::string(format) + "'");
-  }
-  runner.answer = [](const auto&, const auto&, auto*, std::string*) {
-    return true;
-  };
-  run("no data");
-  runner.answer = [](const auto&, const auto&, auto*, std::string* error) {
-    *error = "no mesh";
-    return false;
-  };
-  run("a failure");
-  Cancel kept;
-  media::MediaProgress progress;
-  runner.answer = [&](const Cancel& cancelled,
-                      const media::MediaProgress& running,
-                      media::ObjectGenerationResult* result, std::string*) {
-    kept = cancelled;
-    progress = running;
-    result->data = {'m'};
-    return true;
-  };
-  run("a check that is kept");
-  transcript << "it says after the job: " << kept() << '\n'
-             << "progress after the job: " << progress("late", 1, 2) << '\n';
-  transcript << "lost=" << service.device_lost();
-  runner.lost = true;
-  transcript << ' ' << service.device_lost() << '\n';
-}
+// ---- What a runner declares ----
 
 void Construction(const fs::path& base) {
   Section("construction");
@@ -1477,17 +518,25 @@ void Construction(const fs::path& base) {
   const auto io = std::make_shared<VideoIo>();
   const auto root = base / "construction";
   const auto show = [](const MediaService& service) {
-    std::string out(CapabilityName(service.capability()));
-    out += " model=" + service.model_id() +
-           " ready=" + std::to_string(service.ready()) + " serves=";
-    for (const std::string_view name :
+    const auto models = Models(service.get());
+    const auto& model = models.find("data")->items().front();
+    const auto capability = model.member_str("capability");
+    const std::string path =
+        capability == "audio_generation"    ? "/v1/audio/music"
+        : capability == "frame_postprocess" ? "/v1/videos/upscale"
+                                            : "/v1/3d/generations";
+    std::string out(capability);
+    out += " model=" + std::string(model.member_str("id")) + " serves=";
+    for (const std::string name :
          {"chosen", "alias", "fake-audio", "default", ""})
-      out += std::to_string(service.serves_model(name));
-    return out + " rate=" + std::to_string(service.sample_rate()) + 'x' +
-           std::to_string(service.channels()) +
-           " runners=" + std::to_string(service.audio() != nullptr) +
-           std::to_string(service.frames() != nullptr) +
-           std::to_string(service.objects() != nullptr);
+      out += std::to_string(
+          Client{service, path}
+              .Send("POST", path, R"({"model":")" + name + R"("})")
+              .status != 404);
+    const auto& facts = *model.find("gufo");
+    if (const auto* rate = facts.find("sample_rate"))
+      out += " rate=" + rate->dump() + 'x' + facts.find("channels")->dump();
+    return out;
   };
   const auto audio = [&](std::string_view name, auto change) {
     Record(name, [&] {
@@ -1519,18 +568,6 @@ void Construction(const fs::path& base) {
   audio("an option twice", options({{"a", ext::OptionType::kNumber, {}, ""},
                                     {"b", ext::OptionType::kNumber, {}, ""},
                                     {"a", ext::OptionType::kInteger, {}, ""}}));
-  Record("no audio runner", [&] {
-    return show(MediaService(std::unique_ptr<media::AudioGenerationRunner>(),
-                             Options(root, io)));
-  });
-  Record("no frame runner", [&] {
-    return show(MediaService(std::unique_ptr<media::FramePostprocessRunner>(),
-                             Options(root, io)));
-  });
-  Record("no object runner", [&] {
-    return show(MediaService(std::unique_ptr<media::ObjectGenerationRunner>(),
-                             Options(root, io)));
-  });
   for (const int factor : {1, 2, 16, 17})
     Record("factor " + std::to_string(factor), [&] {
       auto runner = std::make_unique<FrameRunner>();
@@ -1542,16 +579,187 @@ void Construction(const fs::path& base) {
     runner->capabilities.formats.clear();
     return show(MediaService(std::move(runner), Options(root, io)));
   });
-  // A service whose root is taken exists, and is not ready.
-  Record("a root in use", [&] {
-    const MediaService first(std::make_unique<ObjectRunner>(),
-                             Options(root, io));
-    const MediaService second(std::make_unique<ObjectRunner>(),
-                              Options(root, io));
-    return show(second) + ' ' +
-           std::regex_replace(Clean(second.initialization_error(), base),
-                              std::regex("process \\d+"), "process N");
-  });
+}
+
+// ---- Runner calls ----
+
+void AudioCalls(const fs::path& base) {
+  Section("audio runner");
+  const Capture quiet;
+  auto io = std::make_shared<VideoIo>();
+  auto owned = std::make_unique<AudioRunner>();
+  auto& runner = *owned;
+  runner.capabilities.score_output = true;
+  runner.capabilities.plan_only = true;
+  runner.capabilities.video = media::MediaSupport::kOptional;
+  runner.capabilities.video_format = {4.0, 64, 32};
+  runner.capabilities.max_seconds = 30;
+  const MediaService service(std::move(owned), Options(base / "audio", io));
+  Client client{service, "/v1/audio/music"};
+  const std::string song = R"({"prompt":"a song","duration":1.5})";
+  const std::string scene = R"({"prompt":"a song",)" + kVideo + "}";
+
+  Cancel kept;
+  media::MediaProgress progress;
+  const media::MediaAudio tone{1000, 2, std::vector<float>(3000, 0.25F)};
+  runner.answer = [&](const auto&, const Cancel& cancelled,
+                      const media::MediaProgress& running,
+                      media::AudioGenerationResult* result, std::string*) {
+    kept = cancelled;
+    progress = running;
+    transcript << "  progress=" << running("sing", 3, 4)
+               << " cancelled=" << cancelled() << '\n';
+    *result = {.audio = tone,
+               .score = "X:1\nK:C\n",
+               .score_format = "abc",
+               .finish = media::AudioGenerationFinish::kTruncated,
+               .seed = std::numeric_limits<std::uint64_t>::max(),
+               .telemetry_json = R"({"b":1})"};
+    return true;
+  };
+  client.Run("a check that is kept", song);
+  transcript << "it says after the job: " << kept() << '\n'
+             << "progress after the job: " << progress("late", 1, 2) << '\n';
+  client.Run("video", scene);
+  io->frames.pop_back();
+  client.Run("a video that ends early", scene);
+  // The runner takes 4 frames a second and at most 30 s.
+  io->frames.assign(121, 10);
+  client.Run("a video too long", scene);
+  io->frames = {10, 20, 30};
+  // The request passes without its video, the video does not.
+  runner.validate = [](const auto& request, std::string*, std::string* error) {
+    if (!request.duration_seconds)
+      return true;
+    transcript << "  validate duration=" << *request.duration_seconds
+               << " frames=" << request.video->frames.size() << '\n';
+    *error = "not this one";
+    return false;
+  };
+  client.Run("a video the runner refuses", scene);
+  runner.validate = {};
+
+  runner.answer = [](const auto&, const auto&, const auto&, auto*,
+                     std::string* error) {
+    *error = "out of memory";
+    return false;
+  };
+  client.Run("a failed generation", song);
+  runner.answer = [](const auto&, const auto&, const auto&, auto*,
+                     std::string*) { return false; };
+  client.Run("a failure without a reason", song);
+  runner.answer = [](const auto&, const auto&, const auto&, auto*,
+                     std::string*) -> bool {
+    throw std::runtime_error("the runner threw");
+  };
+  client.Run("a runner that throws", song);
+  runner.answer = [](const auto&, const auto&, const auto&, auto*,
+                     std::string*) -> bool { throw 5; };
+  client.Run("a runner that throws nothing known", song);
+  runner.lost = true;
+  transcript << "lost: " << client.Send("GET", client.path + "/a").body << '\n';
+}
+
+void FrameCalls(const fs::path& base) {
+  Section("frame runner");
+  const Capture quiet;
+  auto owned = std::make_unique<FrameRunner>();
+  auto& runner = *owned;
+  runner.capabilities = {.upscale_factors = {2, 4},
+                         .interpolate = true,
+                         .max_interpolation_times = 2,
+                         .max_input_width = 64,
+                         .max_input_height = 48,
+                         .request_options = {{.name = "denoise",
+                                              .type = ext::OptionType::kInteger,
+                                              .commands = {},
+                                              .help = ""}}};
+  const MediaService service(
+      std::move(owned), Options(base / "frames", std::make_shared<VideoIo>()));
+  Client videos{service, "/v1/videos/upscale"};
+  Client between{service, "/v1/videos/interpolate"};
+  const std::string options = R"(,"gufo":{"denoise":3}})";
+  const auto upscale = [&](const std::string& name) {
+    videos.Run("upscale: " + name, "{" + kVideo + options);
+  };
+  const auto interpolate = [&](const std::string& name) {
+    between.Run("interpolate: " + name,
+                R"({"multiplier":4,)" + kVideo + options);
+  };
+  const auto png = gufo::test::EncodePng({2, 1, {9, 9, 9, 9, 9, 9, 9, 9}});
+  const std::string picture =
+      R"({"image":"data:image/png;base64,)" +
+      gufo::core::EncodeBase64(std::span<const std::uint8_t>(png)) +
+      R"(","scale":4)" + options;
+  const auto image = [&](const std::string& name) {
+    const auto response = videos.Send("POST", "/v1/images/upscale", picture);
+    transcript << "image: " << name << ": " << response.status << ' '
+               << (response.status == 200
+                       ? Hash(json::parse(response.body).find("data")->dump())
+                       : response.body)
+               << '\n';
+  };
+  for (const auto& call : std::vector<std::function<void(std::string)>>{
+           upscale, interpolate, image}) {
+    call("a check that is kept");
+    transcript << "it says afterwards: " << runner.kept() << '\n';
+  }
+  for (const char* fault :
+       {"prepare", "prepare without a reason", "upscale",
+        "upscale without a reason", "interpolate", "throw"}) {
+    runner.fault = fault;
+    upscale(fault);
+    interpolate(fault);
+    image(fault);
+  }
+  runner.fault.clear();
+  runner.lost = true;
+  transcript << "lost: " << videos.Send("GET", videos.path + "/a").body << '\n';
+}
+
+void ObjectCalls(const fs::path& base) {
+  Section("object runner");
+  const Capture quiet;
+  auto owned = std::make_unique<ObjectRunner>();
+  auto& runner = *owned;
+  runner.capabilities.request_options = {{.name = "faces",
+                                          .type = ext::OptionType::kInteger,
+                                          .commands = {},
+                                          .help = ""}};
+  const MediaService service(std::move(owned),
+                             Options(base / "objects", nullptr));
+  Client client{service, "/v1/3d/generations"};
+  const std::string chair =
+      R"({"prompt":"chair","steps":4,"response_format":"stl",)"
+      R"("gufo":{"faces":9}})";
+  Cancel kept;
+  media::MediaProgress progress;
+  runner.answer = [&](const Cancel& cancelled,
+                      const media::MediaProgress& running,
+                      media::ObjectGenerationResult* result, std::string*) {
+    kept = cancelled;
+    progress = running;
+    transcript << "  progress=" << running("mesh", 1, 1)
+               << " cancelled=" << cancelled() << '\n';
+    result->data.assign(100'000, 7);
+    result->seed = 11;
+    result->telemetry_json = R"({"faces":12})";
+    return true;
+  };
+  client.Run("a check that is kept", chair);
+  transcript << "it says after the job: " << kept() << '\n'
+             << "progress after the job: " << progress("late", 1, 2) << '\n';
+  runner.answer = [](const auto&, const auto&, auto*, std::string*) {
+    return true;
+  };
+  client.Run("no data", chair);
+  runner.answer = [](const auto&, const auto&, auto*, std::string* error) {
+    *error = "no mesh";
+    return false;
+  };
+  client.Run("a failure", chair);
+  runner.lost = true;
+  transcript << "lost: " << client.Send("GET", client.path + "/a").body << '\n';
 }
 
 // ---- FFmpeg ----
@@ -1587,184 +795,112 @@ int FakeProgram(const fs::path& directory, int argc, char** argv) {
   return 0;
 }
 
-void Ffmpeg(const fs::path& base, const fs::path& self) {
-  Section("ffmpeg");
+/// Runs FFmpeg, or FFprobe, as a job does.
+std::string RunProgram(
+    bool probe, const std::vector<std::string>& arguments,
+    const fs::path& output, const gufo::platform::ProcessLimits& limits = {},
+    const std::function<bool()>& cancelled = [] { return false; }) {
+  std::vector<GufoServeBytes> views;
+  for (const auto& argument : arguments)
+    views.push_back(server::ServeBytes(argument));
+  const GufoMediaControl control{
+      .job = &cancelled,
+      .cancelled = [](const void* job) noexcept -> bool {
+        return (*static_cast<const std::function<bool()>*>(job))();
+      },
+      .progress = [](const void*, GufoServeBytes, std::uint64_t,
+                     std::uint64_t) noexcept -> bool { return false; }};
+  const std::string file = server::ServePathBytes(output);
+  const GufoMediaProgram program{.probe = probe,
+                                 .arguments = views.data(),
+                                 .count = views.size(),
+                                 .output = server::ServeBytes(file),
+                                 .control = &control};
+  std::int32_t status = -1;
+  server::ServeSink text;
+  server::ServeSink error;
+  const int result =
+      server::RunMediaProgram(&program, &status, server::ServeSink::Write,
+                              &text, server::ServeSink::Write, &error, limits);
+  if (result == GUFO_MEDIA_OK) {
+    const auto& printed = text.items.at(0);
+    return "ok status=" + std::to_string(status) + " '" +
+           (printed.size() < 100 ? printed : std::to_string(printed.size())) +
+           '\'';
+  }
+  return (result == GUFO_MEDIA_FAILED ? "failed '" : "raised '") +
+         error.items.at(0) + '\'';
+}
+
+/// Makes this program FFmpeg and FFprobe while it lives.
+class FakePrograms {
+public:
+  FakePrograms(const fs::path& directory, const fs::path& self) {
+    fs::create_directories(directory);
+    (void)gufo::platform::SetEnv("GUFO_MEDIA_SCENARIO_FAKE",
+                                 directory.string());
+    (void)gufo::platform::SetEnv("GUFO_FFMPEG", self.string());
+    (void)gufo::platform::SetEnv("GUFO_FFPROBE", self.string());
+  }
+  ~FakePrograms() {
+    for (const char* name :
+         {"GUFO_MEDIA_SCENARIO_FAKE", "GUFO_FFMPEG", "GUFO_FFPROBE"})
+      (void)gufo::platform::UnsetEnv(name);
+  }
+  FakePrograms(const FakePrograms&) = delete;
+  FakePrograms& operator=(const FakePrograms&) = delete;
+};
+
+void Programs(const fs::path& base, const fs::path& self) {
+  Section("programs");
   const auto directory = base / "ffmpeg";
-  fs::create_directories(directory);
-  using gufo::platform::SetEnv;
-  using gufo::platform::UnsetEnv;
-  (void)SetEnv("GUFO_MEDIA_SCENARIO_FAKE", directory.string());
-  (void)SetEnv("GUFO_FFMPEG", self.string());
-  (void)SetEnv("GUFO_FFPROBE", self.string());
-  const auto io = server::MakeFfmpegVideoIo();
-  const auto input = base / "in put.mp4";
-  const auto raw = base / "raw";
-  const auto calls = [&] {
-    transcript << Clean(Read(directory / "calls"), base);
+  const FakePrograms fake(directory, self);
+  const auto output = base / "out put";
+  const auto run = [&](std::string_view name, bool probe) {
+    const auto shown = RunProgram(
+        probe,
+        {probe ? "-show_entries" : "-i", "", "a \"b\" $c", output.string()},
+        output);
+    transcript << name << ": "
+               << Clean(std::regex_replace(
+                            shown, std::regex("'.*" + self.filename().string()),
+                            "'<self>"),
+                        base)
+               << '\n'
+               << Clean(Read(directory / "calls"), base);
     std::error_code ignored;
     fs::remove(directory / "calls", ignored);
   };
-  const auto decode = [&](std::string_view name, const std::string& probe,
-                          std::size_t bytes,
-                          server::MediaVideoDecodeOptions options = {}) {
-    std::error_code ignored;
-    fs::remove(raw, ignored);
-    Write(directory / "probe", probe);
-    Write(directory / "output", std::string(bytes, 'x'));
-    server::MediaVideoInfo info;
-    std::string error;
-    const bool ok = io->Decode(input, options, raw, &info, &error, {});
-    transcript << name << ": " << ok << ' ' << info.width << 'x' << info.height
-               << " fps=" << info.fps << " frames=" << info.frames
-               << " audio=" << info.has_audio << " '"
-               << Clean(std::regex_replace(
-                            error,
-                            std::regex("^(.*): .*" + self.filename().string()),
-                            "$1: <self>"),
-                        base)
-               << "'\n";
-    calls();
-  };
-  const auto stream = [](int width, int height, std::string rate,
-                         std::string more = {}) {
-    return R"({"streams":[{"codec_type":"video","width":)" +
-           std::to_string(width) + R"(,"height":)" + std::to_string(height) +
-           R"(,"avg_frame_rate":")" + rate + "\"" + more + "}]}";
-  };
-  const std::size_t frame = std::size_t{4} * 2 * 4;
-  decode("plain", stream(4, 2, "25/1"), 3 * frame);
-  decode("audio first",
-         R"({"streams":[{"codec_type":"audio"},{"codec_type":"video",
-             "width":4,"height":2,"avg_frame_rate":"30000/1001"},
-             {"codec_type":"video","width":9,"height":9,
-             "avg_frame_rate":"1/1"}]})",
-         frame);
-  decode("a sampled rate and a smaller size", stream(4, 2, "25"), 2 * 8,
-         {.fps = 12.5, .max_width = 2, .max_height = 9, .limits = {}});
-  decode("a lower height", stream(101, 51, "25"), 20 * 10 * 4,
-         {.fps = 0, .max_width = 100, .max_height = 10, .limits = {}});
-  decode("a size below one", stream(1000, 1, "25"), 4,
-         {.fps = 0, .max_width = 1, .max_height = 0, .limits = {}});
-  decode("the nominal rate", stream(4, 2, "0/0", R"(,"r_frame_rate":"24/1")"),
-         frame);
-  for (const char* rate :
-       {"0/0", "", "x", "25x", "25/", "/2", "-5", "25/-1", "1e1", " 25", "+25",
-        "nan", "inf", "0.1", "0.09", "1000", "1000.5", "1/10", "0x10"})
-    decode("rate '" + std::string(rate) + "'", stream(4, 2, rate), frame);
-  for (const char* rotation :
-       {"90", "-90", "180", "270", "89.6", "\"90\"", "null", "45"})
-    decode("rotation " + std::string(rotation),
-           stream(4, 2, "25",
-                  R"(,"side_data_list":[{"rotation":)" + std::string(rotation) +
-                      "}]"),
-           frame);
-  decode("rotated twice",
-         stream(4, 2, "25",
-                R"(,"side_data_list":[{"rotation":90},{},{"rotation":-90}])"),
-         frame);
-  decode("no width", R"({"streams":[{"codec_type":"video","height":2,
-         "avg_frame_rate":"25"}]})",
-         frame);
-  decode("text sizes", R"({"streams":[{"codec_type":"video","width":"4",
-         "height":2,"avg_frame_rate":"25"}]})",
-         frame);
-  decode("a negative width", stream(-4, 2, "25"), frame);
-  decode("a rate that is a number", R"({"streams":[{"codec_type":"video",
-         "width":4,"height":2,"avg_frame_rate":25}]})",
-         frame);
-  decode("only audio", R"({"streams":[{"codec_type":"audio"}]})", frame);
-  decode("no streams", "{}", frame);
-  decode("streams that are no list", R"({"streams":5})", frame);
-  decode("a stream that is no object",
-         R"({"streams":[5,{"codec_type":"video","width":4,"height":2,
-             "avg_frame_rate":"25"}]})",
-         frame);
-  decode("an answer that is no object", "[]", frame);
-  decode("a broken answer", "{", frame);
-  decode("an empty answer", "", frame);
-  decode("no frames", stream(4, 2, "25"), 0);
-  decode("half a frame", stream(4, 2, "25"), frame + 1);
-  const server::MediaVideoLimits limits{
-      .max_frames = 3, .max_frame_pixels = 8, .max_total_pixels = 16};
-  decode("at the limits", stream(4, 2, "25"), 2 * frame,
-         {.fps = 0, .max_width = 0, .max_height = 0, .limits = limits});
-  decode("too many frames", stream(4, 2, "25"), 3 * frame,
-         {.fps = 0, .max_width = 0, .max_height = 0, .limits = limits});
-  decode("frames too large", stream(3, 3, "25"), frame,
-         {.fps = 0, .max_width = 0, .max_height = 0, .limits = limits});
-  decode("no whole frame allowed", stream(4, 2, "25"), frame,
-         {.fps = 0,
-          .max_width = 0,
-          .max_height = 0,
-          .limits = {
-              .max_frames = 3, .max_frame_pixels = 8, .max_total_pixels = 7}});
+  Write(directory / "probe", R"({"streams":[]})");
+  Write(directory / "output", "made");
+  run("ffprobe", true);
+  run("ffmpeg", false);
+  transcript << "it wrote: " << Read(output) << '\n';
   // The answer is read up to 1 MiB.
-  decode("a long answer",
-         stream(4, 2, "25") + std::string((std::size_t{1} << 20U) - 200, ' '),
-         frame);
-  decode("too long an answer",
-         stream(4, 2, "25") + std::string(std::size_t{1} << 20U, ' '), frame);
+  Write(directory / "probe", std::string(std::size_t{1} << 20U, ' '));
+  run("a long answer", true);
+  Write(directory / "probe", std::string((std::size_t{1} << 20U) + 1, ' '));
+  run("too long an answer", true);
   Write(directory / "probe-status", "3");
-  decode("a failed probe", stream(4, 2, "25"), frame);
-  fs::remove(directory / "probe-status");
+  run("a failed probe", true);
   Write(directory / "status", "4");
-  decode("a failed decode", stream(4, 2, "25"), frame);
-
-  const auto run = [&](std::string_view name, const auto& call) {
-    std::string error;
-    const bool ok = call(&error);
-    transcript << name << ": " << ok << " '" << Clean(error, base) << "'\n";
-    calls();
-  };
-  const auto encode = [&](int width, int height, double fps, bool audio) {
-    return [&, width, height, fps, audio](std::string* error) {
-      return io->Encode(raw, width, height, fps, audio ? input : fs::path(),
-                        base / "out", error, {});
-    };
-  };
-  const auto replace = [&](std::string* error) {
-    return io->ReplaceAudio(input, base / "audio.wav", base / "out", error, {});
-  };
-  run("a failed encode", encode(4, 2, 25, false));
-  run("a failed audio change", replace);
-  fs::remove(directory / "status");
-  run("encode", encode(4, 2, 25, false));
-  for (const double fps : {30000.0 / 1001, 1.0 / 3, 0.1, 100000.0, 1234567.0,
-                           59.94005994, 2.0 / 3, 0.00001})
-    run("encode with audio", encode(5, 3, fps, true));
-  run("change the audio", replace);
+  run("a failed decode", false);
 
   const auto missing = (base / "no-such-program").string();
-  (void)SetEnv("GUFO_FFMPEG", missing);
-  const auto start = [&](std::string_view name, const auto& call) {
-    std::string error;
-    const bool ok = call(&error);
-    // The system's reason differs by platform.
-    transcript << name << ": " << ok << " '" << Clean(error, base).substr(0, 40)
-               << "'\n";
-  };
-  start("no ffmpeg", encode(4, 2, 25, false));
-  (void)SetEnv("GUFO_FFPROBE", missing);
-  start("no ffprobe", [&](std::string* error) {
-    server::MediaVideoInfo info;
-    return io->Decode(input, {}, raw, &info, error, {});
-  });
-  (void)UnsetEnv("GUFO_MEDIA_SCENARIO_FAKE");
-  (void)UnsetEnv("GUFO_FFMPEG");
-  (void)UnsetEnv("GUFO_FFPROBE");
+  (void)gufo::platform::SetEnv("GUFO_FFMPEG", missing);
+  (void)gufo::platform::SetEnv("GUFO_FFPROBE", missing);
+  // The system's reason differs by platform.
+  for (const bool probe : {false, true})
+    transcript << (probe ? "no ffprobe: " : "no ffmpeg: ")
+               << RunProgram(probe, {"-version"}, output).substr(0, 8) << '\n';
 }
 
 /// Video jobs whose FFmpeg hangs: it is ended, the job's files go, and the
 /// next job runs.
 void StuckFfmpeg(const fs::path& base, const fs::path& self) {
   Section("stuck ffmpeg");
-  using gufo::platform::SetEnv;
-  using gufo::platform::UnsetEnv;
   const auto directory = base / "stuck";
-  fs::create_directories(directory);
-  (void)SetEnv("GUFO_MEDIA_SCENARIO_FAKE", directory.string());
-  (void)SetEnv("GUFO_FFMPEG", self.string());
-  (void)SetEnv("GUFO_FFPROBE", self.string());
+  const FakePrograms fake(directory, self);
   Write(directory / "probe",
         R"({"streams":[{"codec_type":"video","width":4,"height":2,)"
         R"("avg_frame_rate":"25/1"}]})");
@@ -1781,88 +917,60 @@ void StuckFfmpeg(const fs::path& base, const fs::path& self) {
     auto runner = std::make_unique<FrameRunner>();
     runner->capabilities.upscale_factors = {2};
     auto options = Options(base / root, nullptr);
-    options.video_io = server::MakeFfmpegVideoIo({.stall = stall});
+    options.process_limits = {.stall = stall};
     return std::make_unique<MediaService>(std::move(runner),
                                           std::move(options));
   };
-  const ext::ParsedOptions options;
-  const auto work = [&options](MediaService& service) {
-    return [&service, &options](MediaJobContext& context, std::string* error) {
-      return RunVideoUpscaleJob(service, {2, options}, context, error);
-    };
-  };
+  const std::string body = "{" + kVideo + "}";
   {
     // Which of two jobs logs first is open.
     const Capture quiet;
     // It stops working: not the client's fault.
     auto service = make("stalled", 2s);
+    Client client{*service, "/v1/videos/upscale"};
     for (const char* program : {"probe-hangs", "hangs"}) {
       hang(program, true);
-      Run(program, *service, work(*service), true);
+      client.Run(program, body);
       hang(program, false);
     }
-    Run("the next job", *service, work(*service), true);
+    client.Run("the next job", body);
 
     // The client or the server gives up on it, long before the limit.
     service = make("cancelled", 60s);
-    const auto start = [&](const std::string& suffix) {
+    Client patient{*service, "/v1/videos/upscale"};
+    const auto start = [&] {
       hang("hangs", true);
-      const auto created = service->store().Create(
-          "job", "object", service->model_id(), {},
-          [](const fs::path& files, std::string*) {
-            Write(files / "input-video", "upload");
-            return true;
-          },
-          work(*service), suffix);
+      auto id = patient.Start(body);
       while (!fs::exists(directory / "hanging"))
         std::this_thread::sleep_for(1ms);
       hang("hangs", false);
-      return created.job->id;
+      return id;
     };
     const auto soon = [](std::chrono::steady_clock::time_point since) {
       return std::chrono::steady_clock::now() - since < 20s;
     };
-    const auto id = start("deleted");
+    const auto id = start();
     auto since = std::chrono::steady_clock::now();
-    DeleteFound(service->store(), id);
-    Run("after a deleted job", *service, work(*service), true);
+    transcript << "deleted: " << patient.Delete(id) << '\n';
+    patient.Run("after a deleted job", body);
     transcript << "  soon=" << soon(since)
                << " its files:" << List(base / "cancelled" / id) << '\n';
     // A program that writes the result is ended as well.
-    const auto io = server::MakeFfmpegVideoIo({.stall = 60s});
-    const auto cancel = [&](std::string_view name, const auto& call) {
-      hang("hangs", true);
-      const auto begun = std::chrono::steady_clock::now();
-      std::string error;
-      bool ok = false;
-      try {
-        ok = call(&error, [&] { return fs::exists(directory / "hanging"); });
-      } catch (const std::exception& exception) {
-        error = std::string("thrown: ") + exception.what();
-      }
-      hang("hangs", false);
-      transcript << name << ": " << ok << " '" << error
-                 << "' soon=" << soon(begun) << '\n';
-    };
-    const auto input = directory / "input";
-    const auto output = directory / "result.mp4";
-    cancel("a cancelled encode", [&](std::string* error, const auto& check) {
-      return io->Encode(input, 4, 2, 25, {}, output, error, check);
-    });
-    cancel("a cancelled audio change",
-           [&](std::string* error, const auto& check) {
-             return io->ReplaceAudio(input, input, output, error, check);
-           });
+    hang("hangs", true);
+    since = std::chrono::steady_clock::now();
+    const auto ended = RunProgram(
+        false, {(directory / "result.mp4").string()}, directory / "result.mp4",
+        {.stall = 60s}, [&] { return fs::exists(directory / "hanging"); });
+    hang("hangs", false);
+    transcript << "a cancelled program: " << ended << " soon=" << soon(since)
+               << '\n';
 
-    const auto last = start("shutdown");
+    const auto last = start();
     since = std::chrono::steady_clock::now();
     service.reset();
     transcript << "shutdown: soon=" << soon(since)
                << " its files:" << List(base / "cancelled" / last) << '\n';
   }
-  (void)UnsetEnv("GUFO_MEDIA_SCENARIO_FAKE");
-  (void)UnsetEnv("GUFO_FFMPEG");
-  (void)UnsetEnv("GUFO_FFPROBE");
 }
 
 // ---- HTTP ----
@@ -1972,14 +1080,14 @@ void Routes(const fs::path& base) {
   auto held = std::async(std::launch::async, [&] {
     return send("POST", jobs, chosen('d', "Prefer: wait\r\n"), body);
   });
-  Until([&] { return service->job_counts().queued == 1; });
+  Until([&] { return gufo::test::CountMediaJobs(*service).queued == 1; });
   RecordResponse("cancel d", send("DELETE", jobs + "/object_" + id('d')));
   RecordResponse("d, whose POST waited", held.get());
   RecordResponse("cancel a", send("DELETE", jobs + "/object_" + id('a')));
   state("a cancelled job that still runs");
   hold = false;
   gate->Open();
-  Until([&] { return service->job_counts().running == 0; });
+  Until([&] { return gufo::test::CountMediaJobs(*service).running == 0; });
   state("after it");
   RecordResponse("a deleted job", send("GET", jobs + "/object_" + id('a')));
   RecordResponse("e, waited for",
@@ -2133,15 +1241,58 @@ void AddProviders(void (*add)(Provided), decltype(Provided::create) create) {
        .create = create});
 }
 
-void Launches(const fs::path& base, server::MediaCapability capability) {
-  const std::string subcommand(MediaSubcommand(capability));
+/// One of the three media servers.
+struct Kind {
+  ext::Capability capability;
+  std::uint32_t code;
+  std::string subcommand;
+};
+
+struct LaunchConfig {
+  fs::path model;
+  fs::path root{"media-jobs"};
+  std::uint64_t ttl_seconds{3600};
+  std::vector<std::string> served_model_names;
+};
+
+/// The launch of the serve command, which owns the service it starts.
+struct Launch {
+  const LaunchConfig& config;
+  std::uint32_t capability;
+  GufoMediaService* service{nullptr};
+
+  static int Run(void* context, const GufoServeHost* host,
+                 const void** service) noexcept {
+    auto& self = *static_cast<Launch*>(context);
+    const std::string model = server::ServePathBytes(self.config.model);
+    const std::string root = server::ServePathBytes(self.config.root);
+    std::vector<GufoServeBytes> names;
+    for (const auto& name : self.config.served_model_names)
+      names.push_back(server::ServeBytes(name));
+    GufoMediaServiceOptions options{};
+    options.root = server::ServeBytes(root);
+    options.ttl_seconds = static_cast<std::int64_t>(self.config.ttl_seconds);
+    options.names = names.data();
+    options.names_len = names.size();
+    const int exit = gufo_media_service_launch(host, self.capability,
+                                               server::ServeBytes(model),
+                                               &options, &self.service);
+    *service = self.service;
+    return exit;
+  }
+  static void Release(void* context) noexcept {
+    gufo_media_service_free(static_cast<Launch*>(context)->service);
+  }
+};
+
+void Launches(const fs::path& base, const Kind& kind) {
+  const auto& subcommand = kind.subcommand;
   Section("launch " + subcommand);
   const std::string command = "serve " + subcommand;
-  const auto run = [&](std::string_view name, server::MediaServeConfig config,
+  const auto run = [&](std::string_view name, const LaunchConfig& config,
                        std::vector<std::string> tokens = {},
                        server::ServeServerConfig shared = {},
                        bool check_only = false) {
-    config.capability = capability;
     transcript << name << ":\n";
     std::string result;
     std::string log;
@@ -2151,11 +1302,10 @@ void Launches(const fs::path& base, server::MediaCapability capability) {
       registry.BeginExtension({.name = "fake-extension"});
       const auto add = [&](std::string id, std::vector<ext::OptionSpec> options,
                            bool available = true) {
-        registry.AddProvider(
-            {.id = std::move(id),
-             .capability = server::MediaProviderCapability(capability),
-             .options = std::move(options),
-             .available = available});
+        registry.AddProvider({.id = std::move(id),
+                              .capability = kind.capability,
+                              .options = std::move(options),
+                              .available = available});
       };
       registry.AddProvider({.id = "bare-image",
                             .capability = ext::Capability::kImageGeneration,
@@ -2168,28 +1318,36 @@ void Launches(const fs::path& base, server::MediaCapability capability) {
       add("fake", {{"--vae", ext::OptionType::kPath, {command}, ""},
                    {"--threads", ext::OptionType::kInteger, {command}, ""}});
       add("bare", {});
+      Launch launch{config, kind.code};
+      const GufoServeLaunch owner{.context = &launch,
+                                  .launch = Launch::Run,
+                                  .release = Launch::Release};
       {
         server::ServeLaunchContext context(
             registry, std::move(shared),
             {.command = command, .tokens = std::move(tokens)}, check_only);
         result = Outcome([&]() -> std::string {
-          const auto returned = LaunchMediaServer(context, config);
+          server::ModelServeConfig model{.capability = kind.capability,
+                                         .model = config.model,
+                                         .launch = &owner,
+                                         .served_model_name = {},
+                                         .projector = {}};
+          const auto returned = server::LaunchModelServer(context, model);
+          const auto* service = context.services().model.media;
           if (returned)
             return "exit=" + std::to_string(returned->exit_code) +
                    " usage=" + std::to_string(returned->print_usage) +
-                   " media=" +
-                   std::to_string(context.services().media != nullptr);
-          const auto& service = *context.services().media;
-          std::string out = "serves " +
-                            std::string(CapabilityName(service.capability())) +
-                            " model='" + service.model_id() + "' aliases=";
-          for (const auto& alias : service.model_aliases())
-            out += '[' + alias + ']';
-          const auto& limits = service.video_limits();
-          return out + " limits=" + std::to_string(limits.max_frames) + ',' +
-                 std::to_string(limits.max_frame_pixels) + ',' +
-                 std::to_string(limits.max_total_pixels) +
-                 " root:" + List(config.root);
+                   " media=" + std::to_string(service != nullptr);
+          const auto models = Models(service);
+          std::string out;
+          for (const auto& entry : models.find("data")->items())
+            out += out.empty()
+                       ? "serves " +
+                             std::string(entry.member_str("capability")) +
+                             " model='" + std::string(entry.member_str("id")) +
+                             "' aliases="
+                       : '[' + std::string(entry.member_str("id")) + ']';
+          return out + " root:" + List(config.root);
         });
         std::clog << "launch returned\n";
       }
@@ -2204,7 +1362,7 @@ void Launches(const fs::path& base, server::MediaCapability capability) {
     transcript << "  " << result << '\n';
   };
   const auto model = [&](const char* directory) {
-    server::MediaServeConfig config;
+    LaunchConfig config;
     config.model = base / directory;
     config.root = base / ("launch-" + subcommand);
     return config;
@@ -2229,8 +1387,8 @@ void Launches(const fs::path& base, server::MediaCapability capability) {
   auto held = model("fake");
   {
     const Capture quiet;
-    const MediaJobStore holder(
-        {.root = held.root, .id_factory = {}, .now = {}});
+    const MediaService holder(std::make_unique<ObjectRunner>(),
+                              Options(held.root, nullptr));
     run("a root in use", held);
     run("check a root in use", held, {}, {}, true);
     held.model.clear();
@@ -2296,10 +1454,14 @@ void AllLaunches(const fs::path& base) {
   AddProviders(media::RegisterObjectGenerationProvider,
                &CreateRunner<LaunchedObjects, media::ObjectGenerationRunner,
                              media::ObjectGenerationRunnerOptions>);
-  for (const auto capability : {server::MediaCapability::kAudioGeneration,
-                                server::MediaCapability::kFramePostprocess,
-                                server::MediaCapability::kObjectGeneration})
-    Launches(base, capability);
+  for (const Kind& kind :
+       {Kind{ext::Capability::kAudioGeneration, GUFO_MEDIA_AUDIO_GENERATION,
+             "audio-generation"},
+        Kind{ext::Capability::kFramePostprocess, GUFO_MEDIA_FRAME_POSTPROCESS,
+             "frame-postprocess"},
+        Kind{ext::Capability::kObjectGeneration, GUFO_MEDIA_OBJECT_GENERATION,
+             "object-generation"}})
+    Launches(base, kind);
 }
 
 }  // namespace
@@ -2312,17 +1474,12 @@ int main(int argc, char** argv) {
       fs::temp_directory_path() /
       ("gufo-media-scenario-" + std::to_string(gufo::platform::ProcessId()));
   fs::create_directories(base);
-  Jobs(base);
-  Queue(base);
-  Expiry(base);
-  Shutdown(base);
-  RandomIds(base);
-  Wav();
+  JobRoot(base);
   Construction(base);
-  AudioJobs(base);
-  FrameJobs(base);
-  ObjectJobs(base);
-  Ffmpeg(base, fs::absolute(argv[0]));
+  AudioCalls(base);
+  FrameCalls(base);
+  ObjectCalls(base);
+  Programs(base, fs::absolute(argv[0]));
   StuckFfmpeg(base, fs::absolute(argv[0]));
   Routes(base);
   AllLaunches(base);

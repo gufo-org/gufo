@@ -5,10 +5,9 @@ use crate::app::{Api, Call, Entry, Methods, answer_call, route_of, routes};
 use crate::ffi::{
     GUFO_API_IMAGE_OK, GUFO_API_RUN_INVALID, GUFO_API_RUN_OK, GufoApiCacheEvents, GufoApiCancel,
     GufoApiDecisionRunner, GufoApiFloats, GufoApiHost, GufoApiImage, GufoApiImageMetrics,
-    GufoApiImageOptions, GufoApiImageRunner, GufoApiInputs, GufoApiJobs, GufoApiMediaRunner,
-    GufoApiModelFn, GufoApiModelRunner, GufoApiPixels, GufoApiReport, GufoApiRequestLog,
-    GufoApiSocketModels, GufoApiSpeechRunner, GufoApiTextRunner, GufoApiTranscriptionRunner,
-    GufoApiVideoRunner,
+    GufoApiImageOptions, GufoApiImageRunner, GufoApiInputs, GufoApiJobs, GufoApiModelFn,
+    GufoApiModelRunner, GufoApiPixels, GufoApiReport, GufoApiRequestLog, GufoApiSocketModels,
+    GufoApiSpeechRunner, GufoApiTextRunner, GufoApiTranscriptionRunner, GufoApiVideoRunner,
 };
 use crate::host::{Host, Raised, bytes, view};
 use crate::reply::{Answer, Answered};
@@ -165,22 +164,6 @@ extern "C" fn gate_record(context: *mut c_void, _: *const GufoApiRequestLog) {
 pub const NO_SPEECH: GufoApiSpeechRunner =
     GufoApiSpeechRunner { service: std::ptr::null(), runner: GufoSpeechRunner::NONE };
 
-pub const NO_MEDIA: GufoApiMediaRunner = GufoApiMediaRunner {
-    context: std::ptr::null_mut(),
-    jobs: std::ptr::null(),
-    capability: 0,
-    facts: None,
-    serves: None,
-    decode_image: None,
-    image_free: None,
-    decode_audio: None,
-    audio_free: None,
-    create_audio: None,
-    create_upscale: None,
-    create_interpolate: None,
-    create_object: None,
-    upscale: None,
-};
 pub const NO_VIDEO: GufoApiVideoRunner = GufoApiVideoRunner {
     context: std::ptr::null_mut(),
     jobs: std::ptr::null(),
@@ -241,7 +224,7 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
             model: None,
             decide: None,
         },
-        media: NO_MEDIA,
+        media: std::ptr::null(),
         video: NO_VIDEO,
         speech: NO_SPEECH,
         transcription: GufoApiTranscriptionRunner {
@@ -860,8 +843,8 @@ pub fn refuse_each(host: &Host, path: &str, body: &str, status: u16) -> usize {
         let ((status, text), refused) = refuse_nth(nth, run);
         if !refused {
             assert_eq!((status, text.len()), (whole.0, whole.1.len()), "{start}");
-            // `created` is the time, and each video job has its own ID.
-            let varies = path.starts_with("/v1/images") || path == "/v1/videos";
+            // `created` is the time, and each job has its own ID.
+            let varies = path.starts_with("/v1/images") || path == "/v1/videos" || status == 202;
             assert!(text == whole.1 || varies, "{start}");
             return nth - 1;
         }

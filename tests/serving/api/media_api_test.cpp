@@ -29,12 +29,10 @@
 #include "src/formats/base64/cpp/base64.hpp"
 #include "src/formats/image/image.hpp"
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/api/media_model.hpp"
 #include "src/serving/api/model_service_host.hpp"
-#include "src/serving/media/media_service/cpp/media_jobs.hpp"
-#include "src/serving/media/media_service/cpp/media_service.hpp"
 #include "tests/serving/api/route_answer.hpp"
 #include "tests/support/http_server.hpp"
+#include "tests/support/media_service.hpp"
 
 namespace {
 
@@ -45,7 +43,6 @@ using gufo::server::HttpRequest;
 using gufo::server::HttpResponse;
 using gufo::server::MediaService;
 using gufo::server::MediaServiceOptions;
-using gufo::server::MediaVideoDecodeOptions;
 using gufo::server::MediaVideoInfo;
 using gufo::server::MediaVideoIo;
 
@@ -117,10 +114,8 @@ class FakeVideoIo final : public MediaVideoIo {
 public:
   std::atomic<int> encodes{0};
   bool Decode(const std::filesystem::path& input,
-              const MediaVideoDecodeOptions& options,
               const std::filesystem::path& raw, MediaVideoInfo* info,
-              std::string* error,
-              const std::function<bool()>& /*is_cancelled*/) override {
+              std::string* error) override {
     FakeHeader header;
     if (!ReadFake(input, &header)) {
       *error = "not a video";
@@ -129,10 +124,6 @@ public:
     const std::size_t frame =
         static_cast<std::size_t>(header.width) * header.height * 4;
     const std::size_t frames = header.frames.size() / frame;
-    if (frames > options.limits.max_frames) {
-      *error = "too many frames";
-      return false;
-    }
     std::ofstream(raw, std::ios::binary) << header.frames;
     *info = {.width = header.width,
              .height = header.height,
@@ -143,9 +134,8 @@ public:
   }
   bool Encode(const std::filesystem::path& raw, int width, int height,
               double fps, const std::filesystem::path& audio_source,
-              const std::filesystem::path& output, std::string* error,
-              const std::function<bool()>& /*is_cancelled*/) override {
-    (void)error;
+              const std::filesystem::path& output,
+              std::string* /*error*/) override {
     ++encodes;
     std::ifstream input(raw, std::ios::binary);
     std::string frames((std::istreambuf_iterator<char>(input)), {});
@@ -157,9 +147,8 @@ public:
   }
   bool ReplaceAudio(const std::filesystem::path& video,
                     const std::filesystem::path& audio_wav,
-                    const std::filesystem::path& output, std::string* error,
-                    const std::function<bool()>& /*is_cancelled*/) override {
-    (void)error;
+                    const std::filesystem::path& output,
+                    std::string* /*error*/) override {
     std::ifstream input(video, std::ios::binary);
     std::string bytes((std::istreambuf_iterator<char>(input)), {});
     std::ofstream(output, std::ios::binary)
@@ -280,6 +269,7 @@ private:
 
 class FakeFrameRunner final : public experimental::FramePostprocessRunner {
 public:
+  std::shared_ptr<Gate> gate = std::make_shared<Gate>();
   std::shared_ptr<std::vector<std::vector<float>>> times =
       std::make_shared<std::vector<std::vector<float>>>();
   std::shared_ptr<std::vector<std::pair<int, int>>> prepared =
@@ -306,8 +296,10 @@ public:
   }
   bool Upscale(const ImageBuffer& input, int factor,
                const gufo::ext::ParsedOptions&,
-               const gufo::ext::CancellationCheck&, ImageBuffer* output,
-               std::string*) override {
+               const gufo::ext::CancellationCheck& cancelled,
+               ImageBuffer* output, std::string*) override {
+    if (!gate->Pass(cancelled))
+      return false;
     output->width = input.width * factor;
     output->height = input.height * factor;
     output->rgba.assign(
@@ -379,9 +371,7 @@ HttpRequest Request(
 
 // The answer of the Rust route, with a file as its body.
 HttpResponse Handle(const HttpRequest& request, MediaService& service) {
-  GufoApiHost host{};
-  host.media = gufo::server::MediaHost(service);
-  return gufo::test::RouteAnswer(host, request);
+  return gufo::test::HandleMediaRoute(request, service);
 }
 
 HttpResponse Post(MediaService& service, const std::string& path,
@@ -443,9 +433,9 @@ json::Value WaitJob(MediaService& service, const std::string& path,
   }
 }
 
-void CheckCounts(const MediaService& service, std::uint64_t queued,
-                 std::uint64_t running, const std::string& what) {
-  const auto counts = service.job_counts();
+void CheckCounts(const MediaService& service, int queued, int running,
+                 const std::string& what) {
+  const auto counts = gufo::test::CountMediaJobs(service);
   Check(counts.queued == queued && counts.running == running,
         what + ": queued " + std::to_string(counts.queued) + " running " +
             std::to_string(counts.running));
@@ -483,6 +473,29 @@ std::string Multipart(
             value + "\r\n";
   body += "--XyZ--\r\n";
   return body;
+}
+
+/// `count` 16-bit samples of 0.5.
+std::string MonoWav(std::uint32_t rate, std::uint32_t count) {
+  std::string out = "RIFF";
+  const auto number = [&](std::uint32_t value, int bytes) {
+    for (int i = 0; i < bytes; ++i)
+      out += static_cast<char>((value >> (8 * i)) & 0xff);
+  };
+  number(36 + 2 * count, 4);
+  out += "WAVEfmt ";
+  number(16, 4);
+  number(1, 2);
+  number(1, 2);
+  number(rate, 4);
+  number(2 * rate, 4);
+  number(2, 2);
+  number(16, 2);
+  out += "data";
+  number(2 * count, 4);
+  for (std::uint32_t i = 0; i < count; ++i)
+    number(16384, 2);
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -551,7 +564,6 @@ AudioFixture MakeAudio(experimental::AudioGenerationCapabilities caps,
                                              .model_aliases = {"music-alias"},
                                              .video_io = fixture.io,
                                              .video_limits = {}});
-  Check(fixture.service->ready(), "audio service ready");
   return fixture;
 }
 
@@ -601,7 +613,7 @@ void TestSchedule() {
 void TestPaths() {
   auto fixture = MakeAudio(MusicCapabilities(), "paths");
   GufoApiHost host{};
-  host.media = gufo::server::MediaHost(*fixture.service);
+  host.media = fixture.service->get();
   const auto routed = [&](const std::string& path) {
     return gufo::test::FindRouteAnswer(host, Request("GET", path, "", {}))
         .has_value();
@@ -625,22 +637,26 @@ void TestPaths() {
 
 void TestRootLock() {
   // Startup removes every marked job directory under the root, so a second
-  // live store on the same root must refuse to start instead.
+  // live service on the same root must refuse to start instead.
   const auto root = TempRoot("root-lock");
-  std::string free_error;
-  Check(gufo::server::CheckMediaJobRoot(root, &free_error),
-        "a free root passes the launch check: " + free_error);
-  gufo::server::MediaJobStore first({.root = root});
-  Check(first.ready(), "first store starts: " + first.initialization_error());
-  std::string busy;
-  Check(!gufo::server::CheckMediaJobRoot(root, &busy) &&
-            busy.find("in use") != std::string::npos,
-        "launchers see a held root before loading: " + busy);
-  gufo::server::MediaJobStore second({.root = root});
-  Check(!second.ready() &&
-            second.initialization_error().find("in use") != std::string::npos,
-        "second store on the same root refuses: " +
-            second.initialization_error());
+  const auto start = [&root]() -> std::string {
+    try {
+      const MediaService service(std::make_unique<FakeObjectRunner>(),
+                                 MediaServiceOptions{.storage_root = root});
+      return {};
+    } catch (const std::invalid_argument& error) {
+      return error.what();
+    }
+  };
+  {
+    const MediaService first(std::make_unique<FakeObjectRunner>(),
+                             MediaServiceOptions{.storage_root = root});
+    const std::string busy = start();
+    Check(busy.find("in use") != std::string::npos,
+          "a second service on the same root refuses: " + busy);
+  }
+  const std::string free_error = start();
+  Check(free_error.empty(), "the root is free afterwards: " + free_error);
 }
 
 void TestUnreadableRootEntry() {
@@ -660,34 +676,42 @@ void TestUnreadableRootEntry() {
   bool ready = false;
   std::string message;
   try {
-    gufo::server::MediaJobStore store({.root = root});
-    ready = store.ready();
-    message = store.initialization_error();
+    const MediaService service(std::make_unique<FakeObjectRunner>(),
+                               MediaServiceOptions{.storage_root = root});
+    ready = true;
   } catch (const std::exception& exception) {
     message = exception.what();
   }
   std::filesystem::permissions(root / "locked",
                                std::filesystem::perms::owner_all);
-  Check(ready, "a store starts beside an unreadable entry: " + message);
+  Check(ready, "a service starts beside an unreadable entry: " + message);
+}
+
+/// The served names as `GET /v1/models` lists them.
+std::vector<json::Value> Models(MediaService& service) {
+  const auto listed = Json(Get(service, "/v1/models"));
+  const auto& items = listed.find("data")->items();
+  return {items.begin(), items.end()};
 }
 
 void TestMusicModelJson() {
   auto fixture = MakeAudio(MusicCapabilities(), "model-json");
   auto& service = *fixture.service;
-  Check(service.model_id() == "fake-music", "runner model ID");
-  Check(service.serves_model("music-alias"), "alias");
-  const auto model = gufo::server::MediaModelJson(service);
-  Check(model.find("experimental")->as_bool(), "experimental flag");
-  const auto& fields = *model.find("fields");
+  const auto model = Models(service).front();
+  Check(model.member_str("id") == "fake-music", "runner model ID");
+  Check(Models(service).at(1).member_str("id") == "music-alias", "alias");
+  const auto& description = *model.find("gufo");
+  Check(description.find("experimental")->as_bool(), "experimental flag");
+  const auto& fields = *description.find("fields");
   Check(fields.member_str("prompt") == "required", "prompt required");
   Check(fields.member_str("lyrics") == "optional", "lyrics optional");
   Check(fields.member_str("bpm") == "optional", "bpm listed");
   Check(fields.find("video") == nullptr, "undeclared video not listed");
   Check(fields.find("guidance") == nullptr, "undeclared guidance not listed");
-  Check(model.member_str("duration") == "exact", "duration control");
-  Check(model.find("routes")->size() == 1, "music route only");
-  Check(model.find("options")->size() == 2, "request options listed");
-  Check(model.find("sample_rate")->as_double() == 1000, "sample rate");
+  Check(description.member_str("duration") == "exact", "duration control");
+  Check(description.find("routes")->size() == 1, "music route only");
+  Check(description.find("options")->size() == 2, "request options listed");
+  Check(description.find("sample_rate")->as_double() == 1000, "sample rate");
 }
 
 void TestMusicMapping() {
@@ -870,10 +894,7 @@ void TestMusicRejections() {
 void TestMultipart() {
   auto fixture = MakeAudio(MusicCapabilities(), "music-multipart");
   auto& service = *fixture.service;
-  experimental::MediaAudio reference{.sample_rate = 8000,
-                                     .channels = 1,
-                                     .samples = std::vector<float>(800, 0.5F)};
-  const std::string wav = gufo::server::EncodeMediaWav(reference);
+  const std::string wav = MonoWav(8000, 800);
   const auto response = Handle(
       Request("POST", "/v1/audio/music",
               Multipart({{"prompt", "jazz"},
@@ -1232,21 +1253,23 @@ void TestImageUpscaleWaitIsCancellable() {
   // behind it must still end when its client goes away or the server stops.
   auto fixture = MakeFrames("image-wait");
   auto& service = *fixture.service;
-  ImageBuffer input{
-      .width = 2, .height = 2, .rgba = std::vector<std::uint8_t>(16)};
-  const std::unique_lock held(service.runner_mutex());
-  auto finished = std::make_shared<std::atomic<bool>>(false);
-  std::thread([&service, input, finished] {
-    try {
-      (void)gufo::server::UpscaleImage(service, input, 2, {},
-                                       [] { return true; });
-    } catch (const std::runtime_error&) {
-    }
-    finished->store(true);
-  }).detach();
-  for (int i = 0; i < 400 && !finished->load(); ++i)
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  Check(finished->load(), "a cancelled image request stops waiting");
+  fixture.runner->gate->block = true;
+  const auto video = Post(
+      service, "/v1/videos/upscale",
+      R"({"video":")" + DataUrl("video/mp4", FakeVideo(1, 1, 1.0, {1}, false)) +
+          R"("})");
+  Check(video.status == 202, "a video job: " + video.body);
+  fixture.runner->gate->WaitEntered();
+  auto request = Request("POST", "/v1/images/upscale",
+                         R"({"image":")" + PngDataUrl(2, 2, 1) + R"("})");
+  request.is_cancelled = [] { return true; };
+  auto answer = std::async(std::launch::async,
+                           [&] { return Handle(request, service).status; });
+  const bool finished =
+      answer.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+  fixture.runner->gate->Release();
+  Check(finished, "a cancelled image request stops waiting");
+  Check(answer.get() != 200, "and was not upscaled");
 }
 
 void TestVideoUpscaleAndInterpolate() {
@@ -1380,7 +1403,8 @@ void TestObjects() {
                           .model_aliases = {},
                           .video_io = std::make_shared<FakeVideoIo>(),
                           .video_limits = {}});
-  Check(service.model_id() == "fake-3d", "default model ID");
+  Check(Models(service).front().member_str("id") == "fake-3d",
+        "default model ID");
   const auto created =
       Post(service, "/v1/3d/generations",
            R"({"image":")" + PngDataUrl(5, 5, 1) + R"(","seed":9})");
@@ -1413,8 +1437,8 @@ void TestObjects() {
                    R"({"response_format":"usdz","image":")" +
                        PngDataUrl(1, 1, 1) + R"("})"),
               400, "response_format", "undeclared format");
-  const auto model = gufo::server::MediaModelJson(service);
-  Check(model.find("fields")->member_str("image") == "required",
+  Check(Models(service).front().find("gufo")->find("fields")->member_str(
+            "image") == "required",
         "3d fields listed");
 }
 

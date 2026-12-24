@@ -17,7 +17,6 @@ namespace gufo::server {
 
 class ImageService;
 class AsrService;
-class MediaService;
 class VideoJobService;
 
 inline GufoHttpSliceView Slice(std::string_view text) {
@@ -64,7 +63,6 @@ GufoApiDecisionRunner DecisionHost(ext::DecisionRunner* runner);
 /// The same for a model's C++ service and what it owns; the service must
 /// outlive them.
 GufoApiImageRunner ImageHost(const ImageService& service);
-GufoApiMediaRunner MediaHost(MediaService& service);
 GufoApiVideoRunner VideoHost(VideoJobService& service);
 /// The models behind /v1/realtime; the service must outlive them.
 GufoApiSocketModels SocketModelsHost(AsrService& service);

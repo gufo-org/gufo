@@ -2,7 +2,10 @@
 //! after parsing: the checks, the model load and what users read when one of
 //! them fails.
 
+use crate::ffi::{GUFO_MEDIA_OPEN_INVALID, GUFO_MEDIA_OPENED};
+use crate::model::Capability;
 use gufo_serve_host::{Exit, LaunchHost, prepare};
+use std::ffi::c_int;
 
 const MAX_TTL_SECONDS: u64 = 365 * 24 * 60 * 60;
 
@@ -10,10 +13,7 @@ const MAX_TTL_SECONDS: u64 = 365 * 24 * 60 * 60;
 pub struct LaunchConfig<'a> {
     pub model: &'a [u8],
     pub ttl_seconds: u64,
-    /// For example "audio-generation".
-    pub subcommand: &'a str,
-    /// For example "audio_generation".
-    pub capability: &'a str,
+    pub capability: Capability,
 }
 
 /// Why the model is not served; each with its reason.
@@ -26,25 +26,42 @@ pub enum OpenError {
     NotReady(Vec<u8>),
 }
 
-/// The C++ side of the launch.
+impl OpenError {
+    /// What a callback that returned `GufoMediaOpen` wrote, or as an error.
+    pub fn check(status: c_int, text: Vec<u8>) -> Result<Vec<u8>, Self> {
+        match status {
+            GUFO_MEDIA_OPENED => Ok(text),
+            GUFO_MEDIA_OPEN_INVALID => Err(Self::Invalid(text)),
+            _ => Err(Self::Failed(text)),
+        }
+    }
+
+    pub fn into_reason(self) -> Vec<u8> {
+        let (Self::Invalid(reason) | Self::Failed(reason) | Self::NotReady(reason)) = self;
+        reason
+    }
+}
+
+/// What the launch does around the model.
 pub trait MediaHost {
+    type Service;
     /// Whether a job store could use the root now.
     fn check_root(&self) -> Result<(), Vec<u8>>;
     /// Finds the provider that claims the model and returns its ID.
     fn select_provider(&self) -> Result<Vec<u8>, OpenError>;
-    /// Loads the runner, starts and keeps the service, and returns the served
-    /// model ID.
-    fn open_service(&self) -> Result<Vec<u8>, OpenError>;
+    /// Loads the model and starts the service, returned with the served model
+    /// ID: that of `provider` for a model without one.
+    fn open_service(&self, provider: &[u8]) -> Result<(Self::Service, Vec<u8>), OpenError>;
 }
 
-/// Starts the server's service, or returns the exit status after the error
+/// Returns the server's service, or the exit status after the error
 /// was reported.
-pub fn launch(
+pub fn launch<M: MediaHost>(
     host: &impl LaunchHost,
-    media: &impl MediaHost,
+    media: &M,
     config: &LaunchConfig<'_>,
-) -> Result<(), Exit> {
-    let subcommand = config.subcommand;
+) -> Result<M::Service, Exit> {
+    let subcommand = config.capability.subcommand();
     let report = |label: &str, reason: &[u8], exit| {
         host.print_error(&[label.as_bytes(), reason].concat());
         exit
@@ -73,10 +90,10 @@ pub fn launch(
     if host.check_only() {
         return Err(Exit::CHECKED);
     }
-    host.load_started(config.capability, config.model);
+    host.load_started(config.capability.name(), config.model);
     let provider = media.select_provider().map_err(stopped)?;
-    let model_id = media.open_service().map_err(stopped)?;
+    let (service, model_id) = media.open_service(&provider).map_err(stopped)?;
     let details = [b"model=", &model_id[..], b" provider=", &provider, b" experimental=true"];
     host.load_completed(&details.concat(), true);
-    Ok(())
+    Ok(service)
 }

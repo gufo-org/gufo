@@ -1,9 +1,8 @@
-//! Video files through the `ffmpeg` and `ffprobe` programs, which the C++
-//! side runs.
+//! Video files through the `ffmpeg` and `ffprobe` programs, which C++ runs.
 
 use crate::number;
 use crate::os;
-use crate::work::{DecodeOptions, VideoInfo};
+use crate::work::{DecodeOptions, Stop, VideoInfo, fail};
 use gufo_json::{Limits, Value, access, parse_value};
 use std::path::Path;
 
@@ -11,22 +10,28 @@ use std::path::Path;
 /// short clip into millions of scheduled frames.
 const MIN_FPS: f64 = 0.1;
 const MAX_FPS: f64 = 1000.0;
-const UNREADABLE: &str = "the video cannot be read";
-const TOO_LARGE: &str = "the video frames are too large";
 
 /// Runs the two programs with arguments in UTF-8, or native bytes on POSIX.
 pub trait Programs {
     /// FFmpeg's exit status, or why it did not run.
-    fn ffmpeg(&self, arguments: &[&[u8]]) -> Result<i32, Vec<u8>>;
+    fn ffmpeg(&self, arguments: &[&[u8]]) -> Result<i32, Stop>;
     /// What FFprobe printed, or why it failed.
-    fn ffprobe(&self, arguments: &[&[u8]]) -> Result<Vec<u8>, Vec<u8>>;
+    fn ffprobe(&self, arguments: &[&[u8]]) -> Result<Vec<u8>, Stop>;
 }
 
-fn run(programs: &impl Programs, arguments: &[&[u8]]) -> Result<(), Vec<u8>> {
+/// Names a failure; what a program raised stays as it is.
+fn prefixed(prefix: &str, stop: Stop) -> Stop {
+    match stop {
+        Stop::Failed(reason) => Stop::Failed([prefix.as_bytes(), &reason].concat()),
+        raised @ Stop::Raised { .. } => raised,
+    }
+}
+
+fn run(programs: &impl Programs, arguments: &[&[u8]]) -> Result<(), Stop> {
     match programs.ffmpeg(arguments) {
         Ok(0) => Ok(()),
-        Ok(status) => Err(format!("ffmpeg exited with status {status}").into_bytes()),
-        Err(reason) => Err([b"ffmpeg is not available: ", &reason[..]].concat()),
+        Ok(status) => fail(format!("ffmpeg exited with status {status}")),
+        Err(stop) => Err(prefixed("ffmpeg is not available: ", stop)),
     }
 }
 
@@ -68,7 +73,7 @@ fn read_stream(stream: &Value) -> (i32, i32, f64) {
     (width, height, fps)
 }
 
-fn probe(programs: &impl Programs, input: &Path) -> Result<Probed, Vec<u8>> {
+fn probe(programs: &impl Programs, input: &Path) -> Result<Probed, Stop> {
     let output = programs
         .ffprobe(&[
             b"-v",
@@ -80,17 +85,17 @@ fn probe(programs: &impl Programs, input: &Path) -> Result<Probed, Vec<u8>> {
             b"json",
             os::bytes(input),
         ])
-        .map_err(|reason| [UNREADABLE.as_bytes(), b": ", &reason].concat())?;
-    let root = parse_value(&output, Limits::NONE).map_err(|_| UNREADABLE)?;
+        .map_err(|stop| prefixed("the video cannot be read: ", stop))?;
+    let root = parse_value(&output, Limits::NONE).or_else(|_| fail("the video cannot be read"))?;
     let streams = root.get("streams").and_then(Value::as_array).unwrap_or_default();
     let of_type =
         |kind| streams.iter().find(move |stream| access::member_str(*stream, "codec_type") == kind);
     let (width, height, fps) = of_type("video").map_or((0, 0, 0.0), read_stream);
     if width <= 0 || height <= 0 || fps.is_nan() || fps <= 0.0 {
-        return Err(b"the upload has no readable video stream".to_vec());
+        return fail("the upload has no readable video stream");
     }
     if !(MIN_FPS..=MAX_FPS).contains(&fps) {
-        return Err(b"the video frame rate must be between 0.1 and 1000 fps".to_vec());
+        return fail("the video frame rate must be between 0.1 and 1000 fps");
     }
     Ok(Probed { width, height, fps, has_audio: of_type("audio").is_some() })
 }
@@ -101,7 +106,7 @@ pub fn decode(
     input: &Path,
     options: &DecodeOptions,
     raw: &Path,
-) -> Result<VideoInfo, Vec<u8>> {
+) -> Result<VideoInfo, Stop> {
     let probed = probe(programs, input)?;
     let mut scale = 1.0f64;
     for (side, bound) in [(probed.width, options.max_width), (probed.height, options.max_height)] {
@@ -118,7 +123,7 @@ pub fn decode(
     let limits = &options.limits;
     let max_frames = limits.max_frames.min(limits.max_total_pixels / pixels);
     if pixels > limits.max_frame_pixels || max_frames == 0 {
-        return Err(TOO_LARGE.into());
+        return fail("the video frames are too large");
     }
     // No estimate from the probed length: containers disagree on it (MKV and
     // WebM report the longest track, or none), so a short clip with a long
@@ -157,11 +162,11 @@ pub fn decode(
         .map_or(0, |metadata| metadata.len());
     let frame_bytes = pixels * 4;
     if bytes == 0 || !bytes.is_multiple_of(frame_bytes) {
-        return Err(b"the video decoded to no whole frames".to_vec());
+        return fail("the video decoded to no whole frames");
     }
     let frames = bytes / frame_bytes;
     if frames > max_frames {
-        return Err(format!("the video has more than {max_frames} frames at this size").into());
+        return fail(format!("the video has more than {max_frames} frames at this size"));
     }
     Ok(VideoInfo { width, height, fps, frames, has_audio: probed.has_audio })
 }
@@ -175,7 +180,7 @@ pub fn encode(
     fps: f64,
     audio_source: Option<&Path>,
     output: &Path,
-) -> Result<(), Vec<u8>> {
+) -> Result<(), Stop> {
     let size = format!("{width}x{height}");
     let rate = number::general(fps);
     let mut arguments: Vec<&[u8]> = vec![
@@ -236,7 +241,7 @@ pub fn replace_audio(
     video: &Path,
     wav: &Path,
     output: &Path,
-) -> Result<(), Vec<u8>> {
+) -> Result<(), Stop> {
     run(
         programs,
         &[

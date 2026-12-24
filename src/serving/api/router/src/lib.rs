@@ -22,7 +22,6 @@ mod llama;
 mod logprobs;
 mod media;
 mod media_request;
-mod media_runner;
 mod memory;
 mod models;
 mod painter;

@@ -13,7 +13,6 @@
 #include "src/serving/audio/cpp/speech_serve_launch.hpp"
 #include "src/serving/launch/model_serve_launch.hpp"
 #include "src/serving/launch/serve_config.hpp"
-#include "src/serving/media/media_service/cpp/media_serve_launch.hpp"
 #include "src/serving/text/launch/cpp/text_serve_launch.hpp"
 #include "src/serving/vision/image_service/cpp/image_serve_launch.hpp"
 #include "src/serving/vision/video_serve_launch.hpp"
@@ -22,7 +21,7 @@ namespace gufo::server {
 
 using ServeModalityConfig =
     std::variant<TextServeConfig, VideoServeConfig, ImageServeConfig,
-                 SpeechServeConfig, ModelServeConfig, MediaServeConfig>;
+                 SpeechServeConfig, ModelServeConfig>;
 
 struct ServeConfig {
   ServeServerConfig server;

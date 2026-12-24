@@ -2,6 +2,7 @@
 //! video codec, the runner's turn and the files a job writes.
 
 use crate::os;
+use gufo_json::{Value, parse_value};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -11,8 +12,15 @@ use std::path::{Path, PathBuf};
 pub enum Stop {
     /// The reason, empty when the runner gave none.
     Failed(Vec<u8>),
-    /// The C++ side keeps an exception and rethrows it.
-    Raised,
+    /// A callback threw; `is_invalid` when the exception blames the request.
+    Raised { reason: Vec<u8>, is_invalid: bool },
+}
+
+impl Stop {
+    pub fn into_reason(self) -> Vec<u8> {
+        let (Self::Failed(reason) | Self::Raised { reason, .. }) = self;
+        reason
+    }
 }
 
 pub fn fail<T>(reason: impl Into<Vec<u8>>) -> Result<T, Stop> {
@@ -32,6 +40,7 @@ pub const INPUT_VIDEO: &str = "input-video";
 pub enum Member {
     Text(Vec<u8>),
     Number(f64),
+    Json(Value),
 }
 
 impl Member {
@@ -49,6 +58,13 @@ pub trait Task {
     fn publish(&self, name: &str, media_type: &str);
     fn set_error_code(&self, code: &str);
     fn set_metadata(&self, members: &[(&str, Member)]);
+
+    /// Adds what a runner measured, when it is a JSON object.
+    fn set_telemetry(&self, json: &[u8]) {
+        if let Ok(value @ Value::Object(_)) = parse_value(json, gufo_json::Limits::NONE) {
+            self.set_metadata(&[("telemetry", Member::Json(value))]);
+        }
+    }
 
     fn file(&self, name: &str) -> PathBuf {
         self.directory().join(name)

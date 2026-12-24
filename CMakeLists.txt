@@ -776,15 +776,12 @@ add_library(gufo_http STATIC
   src/serving/api/image_runner_host.cpp
   src/serving/api/generation_host.cpp
   src/serving/api/text_runner_host.cpp
-  src/serving/api/media_runner_host.cpp
   src/serving/api/video_runner_host.cpp
   src/serving/api/model_service_host.cpp
   src/serving/embed/cpp/embed_runner.cpp
-  src/serving/api/media_model.cpp
-  src/serving/media/media_service/cpp/media_jobs.cpp
-  src/serving/media/media_service/cpp/media_service.cpp
-  src/serving/media/media_service/cpp/media_video.cpp
-  src/serving/media/media_service/cpp/media_work.cpp
+  src/serving/media/media_service/cpp/media_description.cpp
+  src/serving/media/media_service/cpp/media_host.cpp
+  src/serving/media/media_service/cpp/media_model.cpp
   src/serving/audio/cpp/speech_runner.cpp
   src/serving/audio/cpp/transcription_runner.cpp
   src/serving/audio/cpp/tts_service.cpp

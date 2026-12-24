@@ -2,18 +2,14 @@
 //! route takes, and the order in which they are checked.
 
 use crate::app::Call;
-use crate::ffi::{
-    GufoApiAudioJob, GufoApiMediaJobRequest, GufoApiMediaOption, GufoApiMediaVideo,
-    GufoApiObjectJob,
-};
 use crate::form::{Checked, Form, Refusal, concat, reject, reject_field};
-use crate::host::view;
 use crate::json::Json;
 use crate::media::{Family, job_suffix};
-use crate::media_runner::{Created, Facts, Media, Support, Work, option_views, pointer};
 use crate::reply::Answer;
-use gufo_media_service::GufoMediaJobs;
-use std::borrow::Cow;
+use gufo_media_service::{
+    Audio, AudioRequest, Created, Facts, GufoMediaService, Image, ObjectRequest, OptionValue,
+    Prepared, Support, Upscaled, Video,
+};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MUSIC_FIELDS: [&str; 21] = [
@@ -64,35 +60,27 @@ const OBJECT_FIELDS: [&str; 8] =
 /// `core::kMaxImagePixels`.
 const MAX_PIXELS: u64 = 32 << 20;
 
-/// The store and what the model accepts, for one request.
+/// What a request asks, and what the model accepts.
 pub struct Request<'a> {
-    pub media: &'a Media<'a>,
-    pub jobs: &'a GufoMediaJobs,
+    pub media: &'a GufoMediaService,
     pub facts: &'a Facts,
     pub call: &'a Call<'a>,
 }
 
-/// An input video: the bytes of an upload or data URL, or the content of a
-/// completed video job of this server.
-enum Video<'f> {
-    None,
-    Bytes(Cow<'f, [u8]>),
-    Job(&'f [u8]),
+/// Refuses a field the model does not take, or lacks.
+fn check(support: Support, present: bool, name: &str) -> Checked<()> {
+    let (problem, code) = match (support, present) {
+        (Support::Unsupported, true) => ("does not accept", "unsupported_parameter"),
+        (Support::Required, false) => ("requires", "missing_parameter"),
+        _ => return Ok(()),
+    };
+    let name = name.as_bytes();
+    reject(name, &[b"this model ", problem.as_bytes(), b" '", name, b"'"], code)
 }
 
-impl Video<'_> {
-    fn view(&self) -> GufoApiMediaVideo {
-        let (bytes, job): (&[u8], &[u8]) = match self {
-            Self::None => (b"", b""),
-            Self::Bytes(bytes) => (bytes, b""),
-            Self::Job(id) => (b"", id),
-        };
-        GufoApiMediaVideo { bytes: view(bytes), job: view(job) }
-    }
-
-    fn is_present(&self) -> bool {
-        !matches!(self, Self::None)
-    }
+/// What a decoder said of `name`.
+fn undecodable<T>(name: &str, reason: &[u8], code: &'static str) -> Checked<T> {
+    reject(name.as_bytes(), &[name.as_bytes(), b": ", reason], code)
 }
 
 #[allow(clippy::cast_possible_truncation)] // As `static_cast<float>`.
@@ -105,7 +93,7 @@ impl Request<'_> {
         let form = Form::read(self.call.content_type(), self.call.body)?;
         form.check_known(fields)?;
         if let Some(model) = form.string("model")?
-            && !self.media.serves(model)
+            && !self.media.names().serves(model)
         {
             return Err(Refusal::Request {
                 status: 404,
@@ -117,9 +105,11 @@ impl Request<'_> {
         Ok(form)
     }
 
-    fn options(&self, form: &Form<'_>) -> Checked<Vec<GufoApiMediaOption>> {
-        // The views borrow from `form`, which outlives every use of them.
-        Ok(option_views(&form.options(|name| self.facts.option(name))?)?)
+    fn options<'f>(&self, form: &'f Form<'_>) -> Checked<Vec<(&'f str, OptionValue<'f>)>> {
+        let known = &self.facts.options;
+        form.options(|name| {
+            known.iter().find(|(known, _)| known == name.as_bytes()).map(|(_, kind)| *kind)
+        })
     }
 
     fn video<'f>(&self, form: &'f Form<'_>) -> Checked<Video<'f>> {
@@ -131,7 +121,7 @@ impl Request<'_> {
             }
             (Some(bytes), None) => Ok(Video::Bytes(bytes)),
             (None, None) => Ok(Video::None),
-            (None, Some(id)) => match self.jobs.file(id, b"content") {
+            (None, Some(id)) => match self.media.file(id, "content") {
                 Ok((_, media_type)) if media_type == b"video/mp4" => Ok(Video::Job(id)),
                 _ => reject_field("video_id", " must name a completed video job", "invalid_value"),
             },
@@ -148,7 +138,11 @@ impl Request<'_> {
 
     /// Refuses the request because the model lacks what the route needs.
     fn model_lacks<T>(&self, problem: &[u8]) -> Checked<T> {
-        reject(b"model", &[b"model ", &self.facts.model, problem], "unsupported_parameter")
+        reject(
+            b"model",
+            &[b"model ", &self.media.names().primary, problem],
+            "unsupported_parameter",
+        )
     }
 
     fn factor(&self, form: &Form<'_>) -> Checked<i32> {
@@ -163,24 +157,18 @@ impl Request<'_> {
         reject(b"scale", &message, "unsupported_parameter")
     }
 
-    /// Queues the job. The model checks the request before the header is.
-    fn create(
-        &self,
-        video: &Video<'_>,
-        options: &[GufoApiMediaOption],
-        work: &Work<'_>,
-    ) -> Checked<Created> {
-        let suffix = job_suffix(self.call.header("x-gufo-job-id"));
-        let request = GufoApiMediaJobRequest {
-            suffix: view(suffix.as_ref().map_or(b"", |suffix| suffix)),
-            check_only: suffix.is_err(),
-            video: video.view(),
-            options: options.as_ptr(),
-            options_len: options.len(),
-        };
-        let created = self.media.create(&request, work)?;
-        suffix?;
-        created.ok_or_else(|| Refusal::Raised(crate::host::Raised(Vec::new())))
+    /// Queues the job. The model checked the request before the header is.
+    fn create(&self, job: Prepared<'_>) -> Checked<Created> {
+        let suffix = job_suffix(self.call.header("x-gufo-job-id"))?;
+        Ok(self.media.create(job, suffix)?)
+    }
+
+    fn image(&self, name: &str, data: &[u8]) -> Checked<Image> {
+        self.media.decode_image(data).or_else(|reason| undecodable(name, &reason, "invalid_image"))
+    }
+
+    fn audio(&self, name: &str, data: &[u8]) -> Checked<Audio> {
+        self.media.decode_audio(data).or_else(|reason| undecodable(name, &reason, "invalid_audio"))
     }
 
     pub fn create_job(&self, family: &Family) -> Checked<Created> {
@@ -200,9 +188,9 @@ impl Request<'_> {
         let prompt = text("prompt")?;
         let negative_prompt = text("negative_prompt")?;
         let lyrics = text("lyrics")?;
-        let language = form.string("language")?.map(view);
+        let language = form.string("language")?;
         let bpm = form.number("bpm")?;
-        let key = form.string("key")?.map(view);
+        let key = form.string("key")?;
         let beats = match form.integer("beats_per_bar")?.map(i32::try_from) {
             None => None,
             Some(Ok(beats @ 1..=64)) => Some(beats),
@@ -239,44 +227,44 @@ impl Request<'_> {
         }
         if video.is_present() {
             // Report the field the client used.
-            facts.video.check(true, if form.has("video") { "video" } else { "video_id" })?;
+            check(facts.video, true, if form.has("video") { "video" } else { "video_id" })?;
         }
         let image = match form.media("image")? {
             None => None,
             Some(data) => {
-                facts.image.check(true, "image")?;
-                Some(self.media.decode_image("image", &data)?)
+                check(facts.image, true, "image")?;
+                Some(self.image("image", &data)?)
             }
         };
         let audio = match form.media("reference_audio")? {
             None => None,
             Some(data) => {
-                facts.reference_audio.check(true, "reference_audio")?;
-                Some(self.media.decode_audio("reference_audio", &data)?)
+                check(facts.reference_audio, true, "reference_audio")?;
+                Some(self.audio("reference_audio", &data)?)
             }
         };
         let options = self.options(&form)?;
-        let job = GufoApiAudioJob {
+        let request = AudioRequest {
             music,
-            prompt: view(prompt),
-            negative_prompt: view(negative_prompt),
-            lyrics: view(lyrics),
-            language: pointer(language.as_ref()),
-            bpm: pointer(bpm.as_ref()),
-            key: pointer(key.as_ref()),
-            beats_per_bar: pointer(beats.as_ref()),
-            duration: pointer(duration.as_ref()),
-            score: view(score),
-            score_format: view(score_format),
+            prompt,
+            negative_prompt,
+            lyrics,
+            language,
+            bpm,
+            key,
+            beats_per_bar: beats,
+            duration,
+            score,
+            score_format,
             plan_only,
-            guidance: pointer(guidance.as_ref()),
-            steps: pointer(steps.as_ref()),
-            seed: pointer(seed.as_ref()),
-            response_format: view(format),
-            image: image.as_ref().map_or(std::ptr::null_mut(), |image| image.handle()),
-            reference_audio: audio.as_ref().map_or(std::ptr::null_mut(), |audio| audio.handle()),
+            guidance,
+            steps,
+            seed,
+            image,
+            reference_audio: audio,
+            options: &options,
         };
-        self.create(&video, &options, &Work::Audio(&job))
+        self.create(self.media.audio(&request, format, video)?)
     }
 
     fn create_upscale(&self) -> Checked<Created> {
@@ -284,7 +272,7 @@ impl Request<'_> {
         let factor = self.factor(&form)?;
         let options = self.options(&form)?;
         let video = self.required_video(&form)?;
-        self.create(&video, &options, &Work::Upscale(factor))
+        self.create(self.media.upscale(factor, &options, video)?)
     }
 
     fn create_interpolate(&self) -> Checked<Created> {
@@ -309,17 +297,17 @@ impl Request<'_> {
         }
         let options = self.options(&form)?;
         let video = self.required_video(&form)?;
-        self.create(&video, &options, &Work::Interpolate { fps, multiplier })
+        self.create(self.media.interpolate(fps, multiplier, &options, video)?)
     }
 
     fn create_object(&self) -> Checked<Created> {
         let (form, facts) = (self.read(&OBJECT_FIELDS)?, self.facts);
         let prompt = form.string("prompt")?.unwrap_or_default();
-        facts.prompt.check(!prompt.is_empty(), "prompt")?;
+        check(facts.prompt, !prompt.is_empty(), "prompt")?;
         let data = form.media("image")?;
-        facts.image.check(data.is_some(), "image")?;
+        check(facts.image, data.is_some(), "image")?;
         let takes = |accepted: bool, present: bool, name: &str| {
-            if accepted { Ok(()) } else { Support::Unsupported.check(present, name) }
+            if accepted { Ok(()) } else { check(Support::Unsupported, present, name) }
         };
         let seed = form.seed()?;
         takes(facts.seed, seed.is_some(), "seed")?;
@@ -336,17 +324,11 @@ impl Request<'_> {
         let options = self.options(&form)?;
         let image = match &data {
             None => None,
-            Some(data) => Some(self.media.decode_image("image", data)?),
+            Some(data) => Some(self.image("image", data)?),
         };
-        let job = GufoApiObjectJob {
-            prompt: view(prompt),
-            image: image.as_ref().map_or(std::ptr::null_mut(), |image| image.handle()),
-            seed: pointer(seed.as_ref()),
-            steps: pointer(steps.as_ref()),
-            guidance: pointer(guidance.as_ref()),
-            format: view(format),
-        };
-        self.create(&Video::None, &options, &Work::Object(&job))
+        let request =
+            ObjectRequest { prompt, image, seed, steps, guidance, format, options: &options };
+        self.create(self.media.object(&request)?)
     }
 
     /// `POST /v1/images/upscale`, which answers with the image.
@@ -360,7 +342,7 @@ impl Request<'_> {
             return reject_field("image", " is required", "missing_parameter");
         };
         let options = self.options(&form)?;
-        let image = self.media.decode_image("image", &data)?;
+        let image = self.image("image", &data)?;
         if (facts.max_width > 0 && image.width > facts.max_width)
             || (facts.max_height > 0 && image.height > facts.max_height)
         {
@@ -371,30 +353,26 @@ impl Request<'_> {
         if side(image.width).saturating_mul(side(image.height)) > MAX_PIXELS {
             return reject(b"image", &[b"the upscaled image would be too large"], "invalid_value");
         }
-        let body = self.media.upscale(
-            &image,
-            factor,
-            &options,
-            self.call.cancel,
-            |width, height, png| {
-                let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-                let mut body = Json::default();
-                body.reserve(png.len().div_ceil(3).saturating_mul(4).saturating_add(160));
-                body.object(|o| {
-                    o.key("created").raw(now.as_secs().to_string().as_bytes());
-                    o.key("data").array(|data| {
-                        data.object(|item| {
-                            item.key("b64_json").base64_bytes(png);
-                        });
-                    });
-                    o.key("gufo").object(|gufo| {
-                        gufo.key("size").string(format!("{width}x{height}").as_bytes());
-                        gufo.key("scale").raw(factor.to_string().as_bytes());
-                    });
+        let cancel = self.call.cancel;
+        let cancelled = || cancel.is_cancelled();
+        let Upscaled { width, height, png } =
+            self.media.upscale_image(&image, factor, &options, &cancelled)?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let mut body = Json::default();
+        body.reserve(png.len().div_ceil(3).saturating_mul(4).saturating_add(160));
+        body.object(|o| {
+            o.key("created").raw(now.as_secs().to_string().as_bytes());
+            o.key("data").array(|data| {
+                data.object(|item| {
+                    item.key("b64_json").base64_bytes(&png);
                 });
-                body.into_bytes()
-            },
-        )?;
+            });
+            o.key("gufo").object(|gufo| {
+                gufo.key("size").string(format!("{width}x{height}").as_bytes());
+                gufo.key("scale").raw(factor.to_string().as_bytes());
+            });
+        });
+        let body = body.into_bytes()?;
         let headers = vec![("Content-Type", b"application/json".to_vec())];
         Ok(Answer { headers, ..Answer::ok(body) })
     }

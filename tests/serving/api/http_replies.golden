@@ -6086,11 +6086,11 @@ Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 Content-Type: application/json\r\n
 Location: /v1/audio/sound-effects/audio_000000000000000000000103\r\n
 X-Request-Id: r6443\r\n
-Content-Length: 102\r\n
+Content-Length: 128\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
-{"error":{"message":"not a video","type":"invalid_request_error","code":"invalid_input","param":null}}
+{"error":{"message":"the video cannot be read: not a video","type":"invalid_request_error","code":"invalid_input","param":null}}
 --- GET /v1/audio/sound-effects/audio_000000000000000000000103
 HTTP/1.1 200 OK\r\n
 Access-Control-Allow-Origin: *\r\n
@@ -6099,11 +6099,11 @@ Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 Content-Type: application/json\r\n
 Location: /v1/audio/sound-effects/audio_000000000000000000000103\r\n
 X-Request-Id: r6444\r\n
-Content-Length: 338\r\n
+Content-Length: 364\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
-{"id":"audio_000000000000000000000103","object":"audio.sound_effects","created_at":<time>,"status":"failed","model":"media-test","progress":0,"completed_at":<time>,"expires_at":<time>,"error":{"code":"invalid_input","message":"not a video"},"gufo":{"response_format":"wav","phase":"decode","completed":0,"total":0,"files":[]}}
+{"id":"audio_000000000000000000000103","object":"audio.sound_effects","created_at":<time>,"status":"failed","model":"media-test","progress":0,"completed_at":<time>,"expires_at":<time>,"error":{"code":"invalid_input","message":"the video cannot be read: not a video"},"gufo":{"response_format":"wav","phase":"decode","completed":0,"total":0,"files":[]}}
 --- lyrics: POST /v1/audio/sound-effects
 HTTP/1.1 400 Bad Request\r\n
 Access-Control-Allow-Origin: *\r\n
@@ -8490,11 +8490,11 @@ Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 Content-Type: application/json\r\n
 Location: /v1/videos/upscale/video_000000000000000000000005\r\n
 X-Request-Id: r6588\r\n
-Content-Length: 102\r\n
+Content-Length: 128\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
-{"error":{"message":"not a video","type":"invalid_request_error","code":"invalid_input","param":null}}
+{"error":{"message":"the video cannot be read: not a video","type":"invalid_request_error","code":"invalid_input","param":null}}
 --- frames too large: POST /v1/videos/upscale
 HTTP/1.1 400 Bad Request\r\n
 Access-Control-Allow-Origin: *\r\n
@@ -9245,11 +9245,11 @@ Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 Content-Type: application/json\r\n
 X-Request-Id: r6645\r\n
-Content-Length: 142\r\n
+Content-Length: 137\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
-{"error":{"message":"this model does not accept 'video_id'","type":"invalid_request_error","code":"unsupported_parameter","param":"video_id"}}
+{"error":{"message":"video_id must name a completed video job","type":"invalid_request_error","code":"invalid_value","param":"video_id"}}
 === limits of an upscaled image ===
 --- the largest size: POST /v1/images/upscale
 HTTP/1.1 200 OK\r\n

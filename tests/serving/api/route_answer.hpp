@@ -12,15 +12,16 @@
 #include <vector>
 
 #include "src/formats/image/image.hpp"
+#include "src/formats/json/cpp/json.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/model_service_host.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/speech_runner.hpp"
 #include "src/serving/audio/cpp/transcription_runner.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
-#include "src/serving/media/media_service/cpp/media_jobs.hpp"
 #include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "tests/support/http_server.hpp"
+#include "tests/support/media_service.hpp"
 #include "tests/support/model_services.hpp"
 
 namespace gufo::test {
@@ -114,7 +115,8 @@ inline std::optional<server::HttpResponse> AskRoute(
 
 /// Gives `host` what a server adds to its services.
 inline void CompleteHost(GufoApiHost& host) {
-  host.device_lost = [](void*, bool) { return 0; };
+  if (host.device_lost == nullptr)
+    host.device_lost = [](void*, bool) { return 0; };
   host.jobs = [](void*, GufoApiJobs*) {};
   host.ready = [](void*, GufoHttpBytesSink, GufoHttpBytesSink, void*) {
     return 0;
@@ -217,20 +219,33 @@ inline server::HttpResponse HandleImageRoute(const server::HttpRequest& request,
   return RouteAnswer(host, request);
 }
 
-/// `method` on the job `id` of `store`, whose kind must be "object", as the
-/// clients of a model for 3D objects send it.
-inline server::HttpResponse HandleJobRoute(const server::MediaJobStore& store,
-                                           std::string_view method,
-                                           std::string_view id) {
+inline server::HttpResponse HandleMediaRoute(const server::HttpRequest& request,
+                                             const GufoMediaService* service) {
   GufoApiHost host{};
-  // The routes of an existing job use the store alone.
-  host.media.context = &host;
-  host.media.jobs = store.jobs();
-  host.media.capability = GUFO_API_OBJECT_GENERATION;
-  server::HttpRequest request;
-  request.method = method;
-  request.path = "/v1/3d/generations/" + std::string(id);
+  host.media = service;
+  host.device_lost = [](void*, bool lost) { return lost ? 1 : 0; };
   return RouteAnswer(host, request);
+}
+
+inline server::HttpResponse HandleMediaRoute(
+    const server::HttpRequest& request, const server::MediaService& service) {
+  return HandleMediaRoute(request, service.get());
+}
+
+/// The jobs that wait and that run, as `GET /health` counts them.
+struct MediaJobCounts {
+  int queued{0};
+  int running{0};
+};
+inline MediaJobCounts CountMediaJobs(const server::MediaService& service) {
+  server::HttpRequest request;
+  request.method = "GET";
+  request.path = "/health";
+  const auto health = json::parse(HandleMediaRoute(request, service).body);
+  const auto count = [&](const char* name) {
+    return static_cast<int>(health.find(name)->as_double());
+  };
+  return {.queued = count("jobs_queued"), .running = count("jobs_running")};
 }
 
 /// Whether an image server has a Rust route for `path`.

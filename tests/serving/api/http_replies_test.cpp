@@ -32,13 +32,13 @@
 #include "src/formats/base64/cpp/base64.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
-#include "src/serving/media/media_service/cpp/media_service.hpp"
-#include "src/serving/media/media_service/cpp/media_video.hpp"
 #include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 #include "tests/serving/api/http_replies_models.hpp"
 #include "tests/serving/api/http_replies_server.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
+#include "tests/serving/api/route_answer.hpp"
+#include "tests/support/media_service.hpp"
 
 namespace {
 
@@ -1579,7 +1579,7 @@ void AudioReplies(const fs::path& base) {
       const std::string job = "audio_000000000000000000000004";
       // Not over HTTP, which would count request IDs. The first job still
       // runs, so this one is the only one that waits.
-      while (media->job_counts().queued == 0)
+      while (gufo::test::CountMediaJobs(*media).queued == 0)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
       music.Ask("DELETE", "/v1/audio/music/" + job);
     }
@@ -1775,22 +1775,22 @@ void ObjectReplies(const fs::path& base) {
 
 // ---- Requests the transport refuses or reads in an unusual form ----
 
-/// A finished job "music" of the store with one file "content".
-void PutJob(server::MediaService& service, std::string_view id,
-            std::string media_type) {
-  const auto made = service.store().Create(
-      "audio", "music", "media-test", {}, {},
-      [media_type](server::MediaJobContext& context, std::string*) {
-        std::ofstream(context.directory() / "content", std::ios::binary)
-            << "FAKEVID 2 1 10 0\n12345678";
-        context.Publish("content", media_type);
-        return true;
-      },
-      std::string(id));
-  if (made.result != server::MediaJobResult::kOk)
-    throw std::runtime_error(made.error);
-  while (service.job_counts().queued + service.job_counts().running > 0)
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+/// The ID of a finished job with a video, made past the server: its requests
+/// are counted.
+std::string VideoJob(const server::MediaService& service) {
+  server::HttpRequest request;
+  request.method = "POST";
+  request.path = "/v1/audio/music";
+  request.body = FormBody({{"video", FakeVideo(2, 1, "10", true, {1}), "a.mp4"},
+                           {"response_format", "mp4"}});
+  const std::string id(24, 'a');
+  request.headers = {{"Content-Type", "multipart/form-data; boundary=B"},
+                     {"X-Gufo-Job-ID", id},
+                     {"Prefer", "wait"}};
+  const auto made = gufo::test::HandleMediaRoute(request, service);
+  if (made.status != 200)
+    throw std::runtime_error(made.body);
+  return "audio_" + id;
 }
 
 /// Cases that need a certain state of the server.
@@ -1835,10 +1835,9 @@ void StateReplies(const fs::path& base) {
     const std::string id = "audio_" + music.Id();
     music.Refused("the video_id of a song",
                   R"({"duration":1,"video_id":")" + id + "\"}");
-    PutJob(*media, "video", "video/mp4");
     music.Refused("the video_id of a video",
-                  R"({"duration":1,"response_format":"mp4",)"
-                  R"("video_id":"audio_video","plan_only":true})");
+                  R"({"duration":1,"response_format":"mp4","video_id":")" +
+                      VideoJob(*media) + R"(","plan_only":true})");
     music.RefusedForm("a plan in a video",
                       {{"video", FakeVideo(2, 1, "10", true, {1}), "a.mp4"},
                        {"response_format", "mp4"},
@@ -1855,7 +1854,6 @@ void StateReplies(const fs::path& base) {
         std::make_unique<ReportingAudioRunner>(plain, std::make_shared<Gate>()),
         base / "no-video");
     const Served served(Make({.media = media}));
-    PutJob(*media, "video", "video/mp4");
     const MediaClient music{.served = served, .path = "/v1/audio/music"};
     music.Refused("video_id", R"({"prompt":"a","video_id":"audio_video"})");
   }
