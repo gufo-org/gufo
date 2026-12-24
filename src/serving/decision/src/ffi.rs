@@ -14,6 +14,12 @@ pub struct GufoDecisionService {
     service: Service,
 }
 
+impl From<Service> for GufoDecisionService {
+    fn from(service: Service) -> Self {
+        Self { service }
+    }
+}
+
 impl GufoDecisionService {
     pub fn service(&self) -> &Service {
         &self.service

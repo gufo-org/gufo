@@ -66,9 +66,10 @@ public:
   [[nodiscard]] GufoApiHost Table() const;
 
 private:
-  /// The ID of a model that can serve now, if any.
+  /// The ID of a model that can serve now, if any; like `device_lost`, without
+  /// the models whose Rust service the routes ask. `lost` is what those say.
   std::optional<std::string> ready_model() const;
-  bool device_lost();
+  bool device_lost(bool lost);
 
   ServedModels models_;
   std::function<void()> on_device_lost_;

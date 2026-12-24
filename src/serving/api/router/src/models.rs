@@ -46,7 +46,7 @@ pub fn models(host: &Host, _request: &Call<'_>) -> Result<Answer, Raised> {
     #[allow(clippy::cast_precision_loss)]
     let created =
         SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |now| now.as_secs() as f64);
-    let mut outcome = Ok(true);
+    let mut outcome = Ok(());
     let mut body = Json::default();
     body.object(|o| {
         o.key("object").string(b"list");

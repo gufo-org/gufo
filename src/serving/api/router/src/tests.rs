@@ -10,10 +10,11 @@ use crate::ffi::{
     GufoApiSocketModels, GufoApiSpeechRunner, GufoApiTextRunner, GufoApiTranscriptionRunner,
     GufoApiVideoRunner,
 };
-use crate::host::{Host, Raised, view};
+use crate::host::{Host, Raised, bytes, view};
 use crate::reply::{Answer, Answered};
 use gufo_audio::clip::GufoTranscriptionRunner;
 use gufo_audio::speech::GufoSpeechRunner;
+use gufo_decision::GufoDecisionService;
 use gufo_embed::{Capability, GufoEmbedService, Prompts, Service};
 use gufo_embedding_request::GufoEmbeddingOptions;
 use gufo_ffi::testing::{OneRefusal, pause_refusal, refuse_nth};
@@ -103,13 +104,13 @@ fn gated<'a>(host: &'a Host, _: &'a Call<'a>) -> Result<Answered<'a>, Raised> {
     Ok(Answer::ok(b"gated".to_vec()))
 }
 
-extern "C" fn device_lost(_: *mut c_void) -> c_int {
-    0
+extern "C" fn device_lost(_: *mut c_void, lost: bool) -> c_int {
+    lost.into()
 }
 
 /// The state of the gate, which is the context of a `Server`'s table.
 #[allow(unsafe_code)]
-extern "C" fn gate_lost(context: *mut c_void) -> c_int {
+extern "C" fn gate_lost(context: *mut c_void, _: bool) -> c_int {
     // SAFETY: as in `enter`.
     let gate = unsafe { &*context.cast::<Gate>() };
     let lost = gate.lost.load(Ordering::SeqCst);
@@ -214,6 +215,7 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
         decisions: GufoApiDecisionRunner {
             service: std::ptr::null(),
             context: std::ptr::null_mut(),
+            multimodal: false,
             parse: None,
             free: None,
             model: None,
@@ -492,7 +494,7 @@ fn announced_bodies_that_never_arrive_use_no_memory() {
 }
 
 #[allow(unsafe_code)]
-extern "C" fn flagged(context: *mut c_void) -> c_int {
+extern "C" fn flagged(context: *mut c_void, _: bool) -> c_int {
     // SAFETY: the context is the test's flag.
     c_int::from(unsafe { &*context.cast::<AtomicBool>() }.load(Ordering::Relaxed))
 }
@@ -627,6 +629,67 @@ fn a_device_lost_during_a_request_replaces_its_answer() {
     assert_eq!(answer.status, 200, "{}", String::from_utf8_lossy(&answer.body));
     let answer = embed(&service, answers_and_loses_device, new_inputs).unwrap();
     assert_eq!((answer.status, answer.error_code), (503, Some("device_lost".into())));
+}
+
+extern "C" fn not_ready(
+    _: *mut c_void,
+    _: GufoHttpBytesSink,
+    _: GufoHttpBytesSink,
+    _: *mut c_void,
+) -> c_int {
+    0
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn the_services_say_what_they_serve() {
+    let embed = |capability, name: &str, runner| -> GufoEmbedService {
+        let names = ServedNames::new([name.into(), b"alias".to_vec()]);
+        Service::new(capability, names, Prompts::default(), runner).into()
+    };
+    let unready = embed(Capability::Embedding, "e", Err(b"no model".to_vec()));
+    let ready = embed(Capability::Embedding, "e", Ok(()));
+    let rerank = embed(Capability::Rerank, "r", Ok(()));
+    let decision = gufo_decision::Service::new(ServedNames::new([b"d".to_vec()]), Vec::new());
+    let decision = GufoDecisionService::from(decision);
+    let facts = |edit: &dyn Fn(&mut GufoApiHost)| {
+        let mut table = table(std::ptr::null_mut());
+        table.ready = Some(not_ready);
+        edit(&mut table);
+        // SAFETY: the callbacks and the services outlive the host.
+        let host = unsafe { Host::new(&table) }.unwrap();
+        let mut models = Vec::new();
+        host.models(|model| {
+            let id = String::from_utf8_lossy(bytes(&model.id)).into_owned();
+            models.push(format!("{id} {}", model.modalities));
+        })
+        .unwrap();
+        let ready = host.ready().unwrap().map(|id| String::from_utf8(id).unwrap());
+        let metrics = String::from_utf8(host.metrics().unwrap()).unwrap();
+        let kind = ["gufo_embedding", "gufo_rerank"].into_iter().find(|k| metrics.contains(k));
+        assert_eq!(host.has_metrics(), kind.is_some());
+        (ready.unwrap_or_default(), models.join(","), kind.unwrap_or_default())
+    };
+    assert_eq!(facts(&|_| {}), (String::new(), String::new(), ""));
+    assert_eq!(
+        facts(&|table| table.embeddings.service = &raw const unready),
+        (String::new(), String::new(), "gufo_embedding")
+    );
+    let every = |table: &mut GufoApiHost| {
+        table.embeddings.service = &raw const ready;
+        table.rerank.service = &raw const rerank;
+        table.decisions.service = &raw const decision;
+        table.decisions.multimodal = true;
+    };
+    assert_eq!(facts(&every), ("e".into(), "e 0,alias 0,r 0,alias 0,d 7".into(), "gufo_embedding"));
+    assert_eq!(
+        facts(&|table| {
+            every(table);
+            table.embeddings.service = &raw const unready;
+            table.decisions.multimodal = false;
+        }),
+        ("r".into(), "r 0,alias 0,d 1".into(), "gufo_embedding")
+    );
 }
 
 #[test]

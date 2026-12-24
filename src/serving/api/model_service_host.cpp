@@ -249,6 +249,7 @@ GufoApiDecisionRunner DecisionHost(const DecisionService& service) {
   GufoApiDecisionRunner host{};
   host.service = service.service();
   host.context = service.runner();
+  host.multimodal = service.multimodal();
   host.parse = [](GufoHttpSliceView body, GufoApiDecision** request,
                   GufoHttpBytesSink error, void* out) noexcept -> int {
     return Ask(error, out, [&] {

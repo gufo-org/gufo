@@ -115,7 +115,7 @@ inline std::optional<server::HttpResponse> AskRoute(
 
 /// Gives `host` what a server adds to its services.
 inline void CompleteHost(GufoApiHost& host) {
-  host.device_lost = [](void*) { return 0; };
+  host.device_lost = [](void*, bool) { return 0; };
   host.jobs = [](void*, GufoApiJobs*) {};
   host.ready = [](void*, GufoHttpBytesSink, GufoHttpBytesSink, void*) {
     return 0;

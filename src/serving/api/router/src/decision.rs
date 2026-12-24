@@ -11,6 +11,7 @@ use crate::memory::copy;
 use crate::reply::Answer;
 use gufo_decision::Service;
 use gufo_http_server::GufoHttpSliceView;
+use gufo_serve_host::ServedNames;
 
 /// The decision model of the server.
 #[derive(Clone, Copy)]
@@ -60,6 +61,15 @@ impl<'a> Decider<'a> {
         // SAFETY: the caller guarantees the service.
         let service = unsafe { runner.service.as_ref() }?.service();
         Some(Self { runner, service })
+    }
+
+    pub fn names(self) -> &'a ServedNames {
+        self.service.names()
+    }
+
+    /// Whether requests may hold images and audio besides text.
+    pub fn multimodal(self) -> bool {
+        self.runner.multimodal
     }
 
     fn parse(self, body: &[u8]) -> Result<Parsed<'a>, Raised> {

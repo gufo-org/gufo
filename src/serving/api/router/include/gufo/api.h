@@ -22,9 +22,9 @@
 extern "C" {
 #endif
 
-/* The HTTP routes. Routes ported to Rust answer from the data the callbacks
-   below pass; every other request goes to GufoApiHost.handle. All callbacks
-   may run on several threads at once and must not unwind.
+/* The HTTP routes. They answer from the Rust services and the data that the
+   callbacks below pass. All callbacks may run on several threads at once and
+   must not unwind.
 
    A callback that returns int and takes `error` gives 1 after passing its
    data, 0 when there is none, and -1 after passing a message to `error`,
@@ -208,6 +208,8 @@ typedef struct GufoApiDecisionRunner {
   /* NULL without a decision model. */
   const GufoDecisionService* service;
   void* context;
+  /* Takes images and audio besides text. */
+  bool multimodal;
   /* 1 with `request`, or -1 with `error` when `body` is not JSON. */
   int (*parse)(GufoHttpSliceView body, GufoApiDecision** request,
                GufoHttpBytesSink error, void* out);
@@ -847,12 +849,15 @@ typedef struct GufoApiHost {
   void* context;
   /* What a lost device answers. */
   GufoHttpSliceView device_lost_message;
-  /* Whether the device is lost; the first call that finds it so runs the
-     shutdown hook. Called from the listener too, so it must not wait. */
-  int (*device_lost)(void* context);
+  /* Whether the device is lost, which `lost` says of the models with a Rust
+     service here; the first call that finds it so runs the shutdown hook.
+     Called from the listener too, so it must not wait. */
+  int (*device_lost)(void* context, bool lost);
   /* Must not wait. */
   void (*jobs)(void* context, GufoApiJobs* jobs);
-  /* Whether a model can serve; `model` receives its ID. */
+  /* These three leave out the embedding, rerank and decision models, whose
+     services tell the routes. `ready` is whether a model can serve; `model`
+     receives its ID. */
   int (*ready)(void* context, GufoHttpBytesSink model, GufoHttpBytesSink error,
                void* out);
   int (*models)(void* context, GufoApiModelFn model, GufoHttpBytesSink error,
@@ -862,7 +867,7 @@ typedef struct GufoApiHost {
                void* out);
   int (*slots)(void* context, GufoApiSlotFn slot, GufoHttpBytesSink error,
                void* out);
-  /* Renders the Prometheus text. NULL without metrics: no route then. */
+  /* Renders the Prometheus text. NULL without metrics. */
   int (*metrics)(void* context, GufoHttpBytesSink text, GufoHttpBytesSink error,
                  void* out);
   GufoApiModelRunner embeddings;
