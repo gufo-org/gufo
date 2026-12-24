@@ -58,9 +58,13 @@ def request(url, payload=None, *, body=None, content_type=None, timeout=300, raw
     if payload is not None:
         body, content_type = json.dumps(payload).encode(), "application/json"
     headers = {"Content-Type": content_type} if content_type else {}
-    with urllib.request.urlopen(urllib.request.Request(url, body, headers),
-                                timeout=timeout) as response:
-        return response.read() if raw else json.load(response)
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, body, headers),
+                                    timeout=timeout) as response:
+            return response.read() if raw else json.load(response)
+    except urllib.error.HTTPError as error:
+        reply = error.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"{error}: {reply}") from error
 
 
 def multipart(fields, name, filename, data, mime):
