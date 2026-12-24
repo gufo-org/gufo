@@ -6,6 +6,8 @@
 #include <array>
 #include <cmath>
 #include <gufo/ext/experimental/device_error.hpp>
+#include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -807,29 +809,41 @@ std::vector<speculative::DraftProposal> NemoChonkMtpDraftBackend::ProposeBatch(
       else
         planner.Stop(i);
     }
+    // The sampled drafts, which must be verified once drawn, get their rows
+    // in order of their acceptance: known before the draw, so no draft is
+    // dropped for the token it is, which would bias the reply.
+    std::vector<std::optional<SampledDraftRow>> drawn(live.size());
+    std::vector<std::size_t> order(live.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
     for (std::size_t j = 0; j < live.size(); ++j) {
+      const auto& r = requests[live[j]];
+      const auto* lane_ids = ids.data() + j * Engine::kMaxDraftTop;
+      const auto* lane_vals = vals.data() + j * Engine::kMaxDraftTop;
+      if (jobs[live[j]].sampled && std::isfinite(lane_vals[0]) &&
+          std::none_of(lane_ids, lane_ids + kK, [&](std::int32_t id) {
+            return id < 0 || static_cast<std::size_t>(id) >= vocab;
+          }))
+        drawn[j].emplace(lane_vals, r.temperature,
+                         r.sampler ? &r.sampler->config() : nullptr);
+    }
+    const auto likely = [&](std::size_t j) {
+      return drawn[j] ? drawn[j]->Acceptance(d > 0) : 0.0F;
+    };
+    std::stable_sort(
+        order.begin(), order.end(),
+        [&](std::size_t a, std::size_t b) { return likely(a) > likely(b); });
+    for (const std::size_t j : order) {
       const std::size_t i = live[j];
       const auto* lane_ids = ids.data() + j * Engine::kMaxDraftTop;
       const auto* lane_vals = vals.data() + j * Engine::kMaxDraftTop;
       const auto pos = requests[i].position + 1 + static_cast<std::uint32_t>(d);
       if (jobs[i].sampled) {
-        // Decided before the draw: a draft dropped for the token it is would
-        // bias the reply.
-        const auto* sampler = requests[i].sampler;
-        if (!std::isfinite(lane_vals[0]) ||
-            std::any_of(lane_ids, lane_ids + kK, [&](std::int32_t id) {
-              return id < 0 || static_cast<std::size_t>(id) >= vocab;
-            })) {
+        const float p = likely(j);
+        if (!drawn[j] || !planner.Worth(i, p)) {
           planner.Stop(i);
           continue;
         }
-        const SampledDraftRow row(lane_vals, requests[i].temperature,
-                                  sampler ? &sampler->config() : nullptr);
-        const float p = row.Acceptance(d > 0);
-        if (!planner.Worth(i, p)) {
-          planner.Stop(i);
-          continue;
-        }
+        const SampledDraftRow& row = *drawn[j];
         const std::size_t chosen = row.Draw(requests[i].rng_state);
         for (std::size_t c = 0; c < SampledDraftRow::kK; ++c) {
           proposals[i].candidate_ids.push_back(

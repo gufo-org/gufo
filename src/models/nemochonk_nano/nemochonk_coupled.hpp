@@ -299,7 +299,7 @@ public:
   /// The lanes to draft one more token for in one MTP pass; none: done.
   [[nodiscard]] std::vector<std::size_t> Next() const;
   /// Whether a draft of lane `l` accepted with probability `p` (after its
-  /// drafts so far) is worth a row.
+  /// drafts so far) is worth a row, and one is left for a kept draft.
   [[nodiscard]] bool Worth(std::size_t l, float p) const;
   /// The next draft of lane `l`, accepted with probability `p` after the
   /// ones before it. `keep`: it must be verified (a random draw dropped for
@@ -322,6 +322,7 @@ private:
   };
   int sessions_;
   int drafted_{0};
+  int kept_{0};
   std::vector<Lane> lanes_;
 };
 

@@ -823,7 +823,7 @@ public:
   /// Several MTP sessions at once: each step is DecodeStep's, and the
   /// sessions' verifications run together (SpeculativeVerifier::VerifyBatch:
   /// up to Engine::kMaxVerifyBatch sessions and Engine::kMaxBatchRows rows a
-  /// pass). More sessions decode one token each.
+  /// pass).
   [[nodiscard]] std::vector<g::TextDecodeStep> DecodeBatch(
       std::span<const g::TextRunnerDecode> decodes) const override {
     if (!spec_ || decodes.size() < 2)
@@ -870,19 +870,6 @@ public:
       }
     }
     const auto group_width = static_cast<std::size_t>(Engine::kMaxVerifyBatch);
-    // More sessions than a verification takes: one pass of a token each is
-    // faster than two groups that draft (12 sessions: 207 against about 184
-    // tokens a second).
-    if (spec.size() > group_width) {
-      std::vector<g::TextRunnerAdvance> advances;
-      for (const std::size_t i : spec)
-        advances.push_back({decodes[i].state, steps[i].selections.front().token,
-                            &failures[i]});
-      AdvanceBatch(advances);
-      for (const std::size_t i : spec)
-        steps[i].failure = failures[i];
-      spec.clear();
-    }
     for (std::size_t g0 = 0; g0 < spec.size(); g0 += group_width) {
       const auto group =
           std::span(spec).subspan(g0, std::min(group_width, spec.size() - g0));

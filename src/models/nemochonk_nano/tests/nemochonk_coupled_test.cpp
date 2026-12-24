@@ -632,6 +632,11 @@ void BatchPlanner() {
     std::vector<int> made(most.size());
     for (auto next = planner.Next(); !next.empty(); next = planner.Next())
       for (const auto l : next) {
+        // A drawn draft needs a row that no other took.
+        if (keep && !planner.Worth(l, 1.0f)) {
+          planner.Stop(l);
+          continue;
+        }
         planner.Add(l, p[l], keep);
         ++made[l];
       }
@@ -658,9 +663,12 @@ void BatchPlanner() {
     for (const float p : {0.0f, 0.3f, 0.6f, 0.9f, 1.0f})
       for (const bool keep : {false, true})
         (void)run(n, most, std::vector<float>(lanes, p), keep);
-    full = full && sum(run(n, most, std::vector<float>(lanes, 1.0f), false)) ==
-                       std::min(n * (Engine::kMaxVerifyRows - 1),
-                                Engine::kMaxBatchRows - n);
+    // A draft step of 14 sessions or more is not worth the rows left.
+    const int fill = n < 14 ? std::min(n * (Engine::kMaxVerifyRows - 1),
+                                       Engine::kMaxBatchRows - n)
+                            : 0;
+    full = full &&
+           sum(run(n, most, std::vector<float>(lanes, 1.0f), false)) == fill;
     hopeless = hopeless &&
                sum(run(n, most, std::vector<float>(lanes, 0.01f), false)) == 0;
   }
@@ -673,6 +681,13 @@ void BatchPlanner() {
   const auto uneven = run(4, {7, 7, 7, 7}, {0.99f, 0.2f, 0.99f, 0.2f}, false);
   Expect(uneven[0] > 1 && uneven[2] > 1 && uneven[1] == 0 && uneven[3] == 0,
          "batch planner: rows go to the likelier drafts");
+  std::vector<float> crowd(12, 0.3f);
+  for (const std::size_t l : {2, 5, 8, 11})
+    crowd[l] = 0.95f;
+  const auto picked = run(12, std::vector<int>(12, 7), crowd, false);
+  Expect(
+      picked[2] + picked[5] + picked[8] + picked[11] == 4 && sum(picked) == 4,
+      "batch planner: more sessions than rows left");
   BatchVerifyPlanner found(2, std::vector<int>{7, 2});
   found.Found(0, 7);
   const auto next = found.Next();

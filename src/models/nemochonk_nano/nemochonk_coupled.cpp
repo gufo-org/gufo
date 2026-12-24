@@ -656,6 +656,8 @@ constexpr float kDraftCost = 0.04F;
 constexpr float kTokenCost = 0.6F;
 /// The acceptance expected of a draft not made yet.
 constexpr float kNextDraft = 0.6F;
+/// The same of the likeliest drafts among more sessions than rows left.
+constexpr float kPickedDraft = 0.9F;
 
 float Logit(float p) {
   const float c = std::clamp(p, 1e-3F, 0.999F);
@@ -711,7 +713,7 @@ VerifyPlanner::Plan VerifyPlanner::Choose() const {
 
 namespace {
 
-/// Milliseconds of a pass by its sessions (1 to 8) and rows (1 to 16).
+/// Milliseconds of a pass by its sessions and rows (1 to 16 each).
 constexpr float kBatchPassMs[Engine::kMaxVerifyBatch][Engine::kMaxBatchRows] = {
     {18.8F, 22.2F, 24.4F, 26.2F, 27.7F, 30.6F, 32.6F, 34.2F, 0, 0, 0, 0, 0, 0,
      0, 0},
@@ -729,16 +731,28 @@ constexpr float kBatchPassMs[Engine::kMaxVerifyBatch][Engine::kMaxBatchRows] = {
      59.8F, 61.8F},
     {0, 0, 0, 0, 0, 0, 0, 42.5F, 46.9F, 48.6F, 52.6F, 54.3F, 56.8F, 58.3F,
      61.1F, 62.1F},
+    {0, 0, 0, 0, 0, 0, 0, 0, 47.6F, 48.4F, 53.4F, 55.3F, 57.8F, 58.8F, 60.7F,
+     61.7F},
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 50.7F, 53.1F, 56.2F, 58.5F, 60.2F, 61.4F,
+     63.4F},
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 55.5F, 56.0F, 59.0F, 61.2F, 62.8F, 64.0F},
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 58.6F, 59.0F, 61.6F, 63.3F, 65.5F},
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 61.4F, 61.9F, 64.2F, 66.2F},
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64.1F, 64.6F, 67.2F},
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 66.5F, 67.0F},
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 69.3F},
 };
 /// Of an MTP step by its sessions.
 constexpr float kBatchDraftMs[Engine::kMaxVerifyBatch] = {
-    0.85F, 0.95F, 1.14F, 1.24F, 1.44F, 1.56F, 1.73F, 1.81F};
+    0.85F, 0.95F, 1.14F, 1.24F, 1.44F, 1.56F, 1.73F, 1.81F,
+    2.2F,  2.4F,  2.5F,  2.6F,  2.9F,  3.0F,  3.2F,  3.3F};
 /// Of a further row, about.
 constexpr float kBatchRowMs = 2.4F;
 /// What a token is worth by sessions: about the time it takes them
 /// (simulated on draft traces of 16 prompts; 1 ms more or less loses 1%).
 constexpr float kBatchTokenMs[Engine::kMaxVerifyBatch] = {
-    8.0F, 7.5F, 6.5F, 6.0F, 5.5F, 5.5F, 5.5F, 5.0F};
+    8.0F, 7.5F, 6.5F, 6.0F, 5.5F, 5.5F, 5.5F, 5.0F,
+    4.6F, 4.5F, 4.4F, 4.3F, 4.3F, 4.2F, 4.2F, 4.1F};
 /// The acceptance of a token found in the context, at any match length.
 constexpr float kFoundDraft = 0.88F;
 
@@ -787,7 +801,8 @@ void BatchVerifyPlanner::Found(std::size_t l, int drafts) {
 }
 
 bool BatchVerifyPlanner::Worth(std::size_t l, float p) const {
-  return lanes_[l].last() * p * kBatchTokenMs[sessions_ - 1] > kBatchRowMs;
+  return sessions_ + kept_ < Engine::kMaxBatchRows &&
+         lanes_[l].last() * p * kBatchTokenMs[sessions_ - 1] > kBatchRowMs;
 }
 
 std::vector<std::size_t> BatchVerifyPlanner::Next() const {
@@ -798,16 +813,21 @@ std::vector<std::size_t> BatchVerifyPlanner::Next() const {
         Worth(l, kNextDraft))
       next.push_back(l);
   }
-  // The likeliest first; every draft made fits the pass.
+  // The likeliest first.
   std::stable_sort(next.begin(), next.end(), [&](std::size_t a, std::size_t b) {
     return lanes_[a].last() > lanes_[b].last();
   });
-  const int room = Engine::kMaxBatchRows - sessions_ - drafted_;
-  next.resize(
-      std::min(next.size(), static_cast<std::size_t>(std::max(room, 0))));
+  // Every draft made fits the pass, but for the first of more sessions than
+  // it has rows left: the likeliest of theirs get those.
+  const auto room = static_cast<std::size_t>(
+      std::max(Engine::kMaxBatchRows - sessions_ - drafted_, 0));
+  const bool pick = drafted_ == 0 && next.size() > room;
+  if (!pick)
+    next.resize(std::min(next.size(), room));
   float gain = 0.0F;
-  for (const std::size_t l : next)
-    gain += lanes_[l].last() * kNextDraft * kBatchTokenMs[sessions_ - 1] -
+  for (std::size_t i = 0; i < std::min(next.size(), room); ++i)
+    gain += lanes_[next[i]].last() * (pick ? kPickedDraft : kNextDraft) *
+                kBatchTokenMs[sessions_ - 1] -
             kBatchRowMs;
   if (next.empty() || gain <= kBatchDraftMs[next.size() - 1])
     return {};
@@ -818,11 +838,13 @@ std::vector<std::size_t> BatchVerifyPlanner::Next() const {
 void BatchVerifyPlanner::Add(std::size_t l, float p, bool keep) {
   auto& lane = lanes_[l];
   if (static_cast<int>(lane.reach.size()) >= lane.max ||
-      sessions_ + drafted_ >= Engine::kMaxBatchRows)
+      (keep && sessions_ + kept_ >= Engine::kMaxBatchRows))
     throw std::logic_error("nemochonk: more drafts than rows");
   lane.reach.push_back(lane.last() * p);
-  if (keep)
+  if (keep) {
     lane.keep = static_cast<int>(lane.reach.size());
+    ++kept_;
+  }
   ++drafted_;
 }
 

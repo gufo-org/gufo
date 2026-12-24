@@ -402,7 +402,7 @@ public:
                    std::span<const std::int32_t> tokens,
                    std::optional<float> screen = std::nullopt);
   /// Most sessions one VerifyBatch runs, and most rows of any batch.
-  static constexpr int kMaxVerifyBatch = 8;
+  static constexpr int kMaxVerifyBatch = 16;
   static constexpr int kMaxBatchRows = 16;
   /// Verify of several sessions in one pass: session l runs `tokens[l]`
   /// (1..kMaxVerifyRows), its rows after those of the sessions before it;

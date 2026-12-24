@@ -1028,7 +1028,7 @@ std::unique_ptr<Engine> Engine::Load(
       e->weight_bytes_ += hipk::ScreenBytes(n, k) + scratch;
     }
     e->pick_ids_ = Alloc<std::int32_t>(kMaxBatchRows, "argmax");
-    e->pick_prob_ = Alloc<float>(kMaxVerifyRows, "argmax");
+    e->pick_prob_ = Alloc<float>(kMaxBatchRows, "argmax");
     e->top_ids_ = Alloc<std::int32_t>(
         std::size_t{kMaxVerifyBatch} * kMaxDraftTop, "draft top");
     e->top_vals_ =
@@ -3154,8 +3154,7 @@ void Engine::MtpDraftBatch(std::span<Session* const> sessions,
     throw std::logic_error("nemochonk: draft batch size");
   if (step < 0 || step >= kMaxVerifyRows)
     throw std::logic_error("nemochonk: MTP draft step out of range");
-  static_assert(kMaxVerifyBatch <= kMaxVerifyRows);  // lane_h_ rows
-  static_assert(kMaxVerifyBatch <= hipk::kSignMaxLanes);
+  static_assert(kMaxVerifyBatch <= kMaxBatchRows);  // lane_h_ rows
   Scratch& sc = *decode_scratch_;
   const std::size_t ld = C::kEmbd;
   float* hid =
@@ -3249,9 +3248,12 @@ void Engine::MtpDraftBatch(std::span<Session* const> sessions,
   if (step == 0)
     for (int r = 0; r < n; ++r)
       sessions[r]->mtp_rows_ = sessions[r]->pos_;
-  hipk::SignScoresChunkTopLanes(st, sign_head_, hid, C::kEmbd, n,
-                                kShortlist / hipk::ChunkCount(C::kVocab),
-                                sl_ids_, kShortlist);
+  for (int r = 0; r < n; r += hipk::kSignMaxLanes)
+    hipk::SignScoresChunkTopLanes(
+        st, sign_head_, hid + static_cast<std::size_t>(r) * ld, C::kEmbd,
+        std::min(n - r, hipk::kSignMaxLanes),
+        kShortlist / hipk::ChunkCount(C::kVocab),
+        sl_ids_ + static_cast<std::size_t>(r) * kShortlist, kShortlist);
   hipk::GatherGemvQ8Lanes(st, output_, sl_ids_, kShortlist, hid, C::kEmbd, n,
                           sl_logits_);
 }
