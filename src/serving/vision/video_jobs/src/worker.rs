@@ -3,10 +3,11 @@
 
 use crate::host::{Generation, Host, LogLevel, Signals, Telemetry};
 use crate::model::{self, Output};
-use crate::service::{Flags, Shared};
+use crate::service::{Flags, Shared, system_now};
 use crate::snapshot::{Snapshot, Status};
 use crate::storage;
-use std::path::PathBuf;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -24,12 +25,58 @@ struct Started<P> {
     flags: Arc<Flags>,
 }
 
-/// Runs jobs until the service stops.
+/// Runs jobs until the service stops. A panic fails the job it struck and
+/// not the worker, which the queued jobs need.
 pub(crate) fn run<H: Host>(shared: &Shared<H>) {
-    while let Some(started) = next(shared) {
-        process(shared, started);
+    loop {
+        let ran = catch_unwind(AssertUnwindSafe(|| {
+            next(shared).map(|started| process(shared, started)).is_some()
+        }));
+        match ran {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(_) => {
+                let _ = catch_unwind(AssertUnwindSafe(|| abandon(shared)));
+            }
+        }
         shared.wake.notify_all();
     }
+}
+
+/// Fails the job a panic interrupted. The worker runs one at a time, so it is
+/// the one in progress, also when it no longer counts as active. The panic
+/// may be the host's, so the job fails without asking it for the time, and
+/// the log comes last.
+fn abandon<H: Host>(shared: &Shared<H>) {
+    let mut state = shared.lock();
+    let interrupted = state
+        .jobs
+        .iter()
+        .find(|(_, job)| job.snapshot.status == Status::InProgress)
+        .map(|(id, job)| (id.clone(), job.snapshot.clone()));
+    let Some((id, snapshot)) = interrupted else {
+        // Finished already, or deleted while it ran: then its directory goes.
+        let deleted = state.active.take().filter(|id| !state.jobs.contains_key(id));
+        shared.publish_counts(&state);
+        drop(state);
+        if let Some(id) = deleted {
+            crate::os::remove_all(&shared.storage_root.join(id));
+        }
+        return;
+    };
+    let message = "video generation failed";
+    shared.fail(&mut state, &id, snapshot, system_now(), "generation_failed", message);
+    drop(state);
+    remove_outputs(&shared.storage_root.join(&id));
+    shared.log(LogLevel::Error, &format!("job={id} event=worker_panicked"), true);
+}
+
+/// Removes what a generation that did not complete left in `directory`.
+fn remove_outputs(directory: &Path) {
+    crate::os::remove(&directory.join("output.mp4"));
+    crate::os::remove(&directory.join("output.ppm"));
+    crate::os::remove_all(&directory.join("frames"));
+    crate::os::remove(&directory.join("telemetry.json"));
 }
 
 /// Waits for the next job and marks it running; `None` once the service
@@ -56,7 +103,8 @@ fn next<H: Host>(shared: &Shared<H>) -> Option<Started<H::Payload>> {
         shared.publish_counts(&state);
         if shared.persist(&snapshot).is_err() {
             let message = "cannot persist video job transition";
-            shared.fail(&mut state, &id, snapshot, "storage_error", message);
+            let now = shared.now_or_system();
+            shared.fail(&mut state, &id, snapshot, now, "storage_error", message);
             shared.wake.notify_all();
             continue;
         }
@@ -147,7 +195,9 @@ fn process<H: Host>(shared: &Shared<H>, started: Started<H::Payload>) {
             if !written {
                 drop(payload);
                 let message = "cannot persist video job parameters";
-                let kept = shared.fail(&mut shared.lock(), &id, snapshot, "storage_error", message);
+                let now = shared.now_or_system();
+                let kept =
+                    shared.fail(&mut shared.lock(), &id, snapshot, now, "storage_error", message);
                 // Deleted while it ran: its directory goes as at the end.
                 if !kept {
                     crate::os::remove_all(&directory);
@@ -251,6 +301,12 @@ fn process<H: Host>(shared: &Shared<H>, started: Started<H::Payload>) {
             }
         }
     };
+    // Before the log, so that nothing the host does there keeps the files.
+    if deleted {
+        crate::os::remove_all(&directory);
+    } else if finished.status != Status::Completed {
+        remove_outputs(&directory);
+    }
     let state = if deleted { "deleted" } else { finished.status.name() };
     let level = if finished.status == Status::Failed { LogLevel::Error } else { LogLevel::Info };
     shared.log(
@@ -262,12 +318,4 @@ fn process<H: Host>(shared: &Shared<H>, started: Started<H::Payload>) {
         ),
         true,
     );
-    if deleted {
-        crate::os::remove_all(&directory);
-    } else if finished.status != Status::Completed {
-        crate::os::remove(&directory.join("output.mp4"));
-        crate::os::remove(&directory.join("output.ppm"));
-        crate::os::remove_all(&directory.join("frames"));
-        crate::os::remove(&directory.join("telemetry.json"));
-    }
 }
