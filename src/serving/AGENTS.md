@@ -15,9 +15,9 @@ what it parsed into the `ServeConfig` that `launch/` runs.
 | `audio/` | ASR and TTS services, voice activity, voice and audio WebSockets, audio buffers |
 | `vision/` | The `gufo-image-service` crate (`vision/image_service/`): the image service both image APIs share and its launch. Its C++ side in `cpp/` selects and owns the model runner and keeps every image. The `gufo-video-jobs` crate (`vision/video_jobs/`): the MiniMax H3 job queue and storage and the video launch, with its C++ side in `cpp/` |
 | `embed/` | The `gufo-embed` crate: the embedding and rerank services, their metrics and their launch. The serve command owns the service it starts. `embed/cpp/` opens the model runners |
-| `media/` | The `gufo-media-service` crate (`media/media_service/`): the experimental media service (`audio_generation`, `frame_postprocess`, `object_generation`) with its capability-neutral job store, FFmpeg calls, the steps around a runner, and its launch. Its C++ side in `cpp/` selects and owns the model runner and runs the processes; its routes are `api/router/src/media.rs` |
+| `media/` | The `gufo-media-service` crate (`media/media_service/`): the experimental media service (`audio_generation`, `frame_postprocess`, `object_generation`) with its capability-neutral job store, FFmpeg calls, the steps around a runner, and its launch. The serve command owns the service it starts. `media/media_service/cpp/` opens and calls the model runner and runs the processes; its routes are `api/router/src/media.rs` |
 | `decision/` | The `gufo-decision` crate: the decision service, which gives requests their turns over the one loaded model, and its launch. The serve and decide commands own their service. `decision/cpp/` opens the model runner |
-| `launch/` | `gufo serve` after parsing: `RunServer` dispatches a `ServeConfig` to its modality's launcher and runs `ApiServer` until shutdown (`ServeLaunchContext`); `PrepareServeProcess` and `serve_process` hold the process handlers and the model load log. Each modality's launcher and configuration live with its context (`text/launch/cpp/text_serve_launch`, `audio/speech_serve_launch`, `vision/image_service/cpp/image_serve_launch`, `vision/video_serve_launch`, `media/media_service/cpp/media_serve_launch`) and are compiled into `gufo_serve_launch`. `launch/model_serve_launch` runs the launches whose service the Rust command owns (embedding, rerank, decision): it opens the model, and drops the service before the model unloads. A launcher written in Rust reaches the launch context through the `gufo-serve-host` crate (`launch/serve_host/`) |
+| `launch/` | `gufo serve` after parsing: `RunServer` dispatches a `ServeConfig` to its modality's launcher and runs `ApiServer` until shutdown (`ServeLaunchContext`); `PrepareServeProcess` and `serve_process` hold the process handlers and the model load log. Each modality's launcher and configuration live with its context (`text/launch/cpp/text_serve_launch`, `audio/speech_serve_launch`, `vision/image_service/cpp/image_serve_launch`, `vision/video_serve_launch`, `media/media_service/cpp/media_serve_launch`) and are compiled into `gufo_serve_launch`. `launch/model_serve_launch` runs the launches whose service the Rust command owns (embedding, rerank, decision, media): it opens the model, and drops the service before the model unloads. A launcher written in Rust reaches the launch context through the `gufo-serve-host` crate (`launch/serve_host/`) |
 | `metrics/` | The `gufo-metrics` crate and its C++ facade (`metrics/cpp/`) |
 
 Name a new file after its context and concept (`image_service.cpp`, not
@@ -41,9 +41,9 @@ already used elsewhere under `src/`.
   one answers 404. What a route needs from C++ is a callback that
   `api/api_host.cpp` fills in; see `src/platform/ffi/rust_bundle/AGENTS.md`.
 - The embedding, rerank, decision, image and media routes use their Rust
-  services directly. `api/model_service_host`, with `image_runner_host.cpp` and
-  `media_runner_host.cpp`, gives the router those services and the calls of the
-  C++ model runners behind them; it holds no request rules.
+  services directly. `api/model_service_host`, with `image_runner_host.cpp`,
+  gives the router those services and the calls of the C++ image runner; it
+  holds no request rules.
   `api/text_runner_host.cpp` does the same for the text model and the routes
   that answer with one JSON document. Tests call such a route without a server
   through `tests/serving/api/route_answer.hpp`.

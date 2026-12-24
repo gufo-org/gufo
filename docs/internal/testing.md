@@ -369,18 +369,20 @@ checks the one it has; record it as for `embed_scenario_test`. The crates' Rust
 tests cover edge values, compositing, launch order, overlapping and cancelled
 requests, and the log's number formats.
 
-`media_scenario_test` pins what the media job service
-(`src/serving/media/media_service`) and its launches do through the C++ API
-their callers use: job states, chosen IDs, cancellation, expiry and shutdown
-with a job running; the files, metadata and errors of music, frame and 3D jobs;
-the FFmpeg arguments and failures; an FFmpeg that hangs, for a job that waits, is
-deleted or is running at shutdown, and for a cancelled encode or audio change;
-the counts and job answers of a running server; and the log, error lines and
-exit status of each launch. Runners are fakes, and the test runs itself in place
-of `ffmpeg` and `ffprobe`.
-`tests/serving/media/media_scenarios.golden` was recorded from the C++ code the
-crate replaced; after an intended change, record it with `--record` and list the
-changed lines in the pull request. `media_video_test` runs the real programs.
+The Rust tests of the media job service
+(`src/serving/media/media_service/src/scenarios.rs`) pin job states, chosen IDs,
+cancellation, expiry and shutdown with a job running; the files, metadata and
+errors of music, frame and 3D jobs; and the FFmpeg arguments and failures.
+`media_scenario_test` pins what its C++ side does: the job root, what a runner
+declares, each call of a runner, the programs a job starts; an FFmpeg that
+hangs, for a job that waits, is deleted or is running at shutdown; the counts
+and job answers of a running server; and the log, error lines and exit status of
+each launch. Runners are fakes, and the test runs itself in place of `ffmpeg`
+and `ffprobe`. `tests/serving/media/media_jobs.golden` and
+`tests/serving/media/media_scenarios.golden` were recorded from the C++ code the
+crate replaced; after an intended change, record the second with `--record` and
+list the changed lines in the pull request. `media_video_test` runs the real
+programs.
 
 `text_generation_scheduler_scenario_test` records what the text scheduler
 (`src/serving/text/text_generation_scheduler`) does in scripted situations: the
