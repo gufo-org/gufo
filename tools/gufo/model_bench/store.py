@@ -347,7 +347,7 @@ def slot_results(document: dict[str, Any] | None, slot_: Slot, platform_: str | 
     fixed = slot_.fixed
     return [r for r in suite["results"] if r["engine"] == slot_.engine
             and all(r["params"].get(k) == v for k, v in fixed.items())
-            and (platform_ is None or bench.result_platform(document, r) == platform_)]
+            and (platform_ is None or bench.table_platform(document, r) == platform_)]
 
 
 def _params(slot_: Slot, value: Any) -> dict[str, Any]:
@@ -362,7 +362,7 @@ def _params(slot_: Slot, value: Any) -> dict[str, Any]:
 def same_cell(document: dict[str, Any], left: dict[str, Any], right: dict[str, Any]) -> bool:
     """One engine at the same params on the same platform: a result replaces the other."""
     return (left["engine"] == right["engine"] and left["params"] == right["params"]
-            and bench.result_platform(document, left) == bench.result_platform(document, right))
+            and bench.table_platform(document, left) == bench.table_platform(document, right))
 
 
 def upsert(document: dict[str, Any], suite: dict[str, Any], result: dict[str, Any]) -> None:

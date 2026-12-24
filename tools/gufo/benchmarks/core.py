@@ -447,6 +447,18 @@ def result_platform(document: dict[str, Any], result: dict[str, Any]) -> str:
     return host_platform(host) or default_platform(document)
 
 
+def table_platform(document: dict[str, Any], result: dict[str, Any]) -> str:
+    """The platform whose tables show a result: its own, except that references measured on
+    `model.reference_platform` stand beside the default platform's results."""
+    platform = result_platform(document, result)
+    model = document.get("model") if isinstance(document.get("model"), dict) else {}
+    engines = document.get("engines") if isinstance(document.get("engines"), dict) else {}
+    engine = engines.get(result.get("engine")) if isinstance(result.get("engine"), str) else None
+    if isinstance(engine, dict) and engine.get("role") == "reference" and platform == model.get("reference_platform"):
+        return default_platform(document)
+    return platform
+
+
 MEMORY_METRICS = ("peak_device_memory_bytes", "peak_resident_bytes")
 
 
@@ -475,12 +487,12 @@ def peak_memory_range(document: dict[str, Any], variant: str | None = None) -> t
 
 def platform_results(document: dict[str, Any], suite: dict[str, Any], platform: str) -> list[dict[str, Any]]:
     return [r for r in suite.get("results", []) if isinstance(r, dict)
-            and result_platform(document, r) == platform]
+            and table_platform(document, r) == platform]
 
 
 def suite_platforms(document: dict[str, Any], suite: dict[str, Any]) -> list[str]:
     """Platforms a suite has results on, the default first."""
-    found = {result_platform(document, r) for r in suite.get("results", []) if isinstance(r, dict)}
+    found = {table_platform(document, r) for r in suite.get("results", []) if isinstance(r, dict)}
     default = default_platform(document)
     return [default] * (default in found) + sorted(found - {default})
 
@@ -742,6 +754,8 @@ def validate(document: Any, registry: dict[str, Any], *, model_dir: str | None =
         problems.append("model.notes: must be a list of Markdown strings")
     if "platform" in model and not _text(model["platform"]):
         problems.append("model.platform: must be a non-empty platform name")
+    if "reference_platform" in model and model["reference_platform"] not in PLATFORMS:
+        problems.append(f"model.reference_platform: must be one of {', '.join(PLATFORMS)}")
     if "highlights" in model:
         problems.append("model.highlights: removed in gufo-benchmarks/2; highlights derive from the category "
                         "profile (`highlights` in benchmark-metrics.json)")
@@ -873,7 +887,7 @@ def validate(document: Any, registry: dict[str, Any], *, model_dir: str | None =
         else:
             seen_suites.add(suite_id)
         problems.extend(_validate_suite(suite, where, metrics_registry, parameters, engines, runs, variants,
-                                        lambda r: result_platform(document, r)))
+                                        lambda r: table_platform(document, r)))
 
     referenced = {r.get("run") for s in suites if isinstance(s, dict) and isinstance(s.get("results"), list)
                   for r in s["results"] if isinstance(r, dict) and isinstance(r.get("run"), str)}
@@ -1389,7 +1403,7 @@ def _cell_result(document: dict[str, Any], suite: dict[str, Any], cell: dict[str
         if (isinstance(result, dict) and result.get("engine") in subjects and result.get("status") in status
                 and isinstance(result.get("params"), dict)
                 and all(result["params"].get(k) == v for k, v in cell.items())
-                and result_platform(document, result) == platform):
+                and table_platform(document, result) == platform):
             return result
     return None
 
