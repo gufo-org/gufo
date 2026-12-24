@@ -72,18 +72,6 @@ impl HeartbeatCallback {
         Self(Box::new(call))
     }
 
-    pub(crate) fn new(
-        func: Option<extern "C" fn(*mut std::ffi::c_void, *const u8, usize)>,
-        ctx: *mut std::ffi::c_void,
-    ) -> Option<Self> {
-        let ctx = ctx as usize;
-        func.map(|f| {
-            Self::from_fn(move |bytes| {
-                f(ctx as *mut std::ffi::c_void, bytes.as_ptr(), bytes.len());
-            })
-        })
-    }
-
     fn notify(&self, bytes: &[u8]) {
         (self.0)(bytes);
     }

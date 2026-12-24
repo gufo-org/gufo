@@ -1027,7 +1027,6 @@
         "src/serving/audio/cpp/socket_models.hpp",
         "tests/serving/audio/audio_websocket*",
         "tests/functional/fixtures/audio/**",
-        "src/serving/api/websocket_upgrade.*",
         "src/cli/dispatch/src/serve/speech.rs"
       ],
       "owners": [

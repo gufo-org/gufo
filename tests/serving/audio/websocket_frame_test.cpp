@@ -30,7 +30,7 @@ std::string Action(std::string_view name, unsigned opcode,
   return out;
 }
 
-// src/protocol/websocket/cpp/websocket.cpp
+// The limits of the C++ reader that the differential test keeps.
 constexpr std::size_t kMaximumMessage = 4U << 20;
 constexpr std::size_t kMaximumQueue = 8U << 20;
 

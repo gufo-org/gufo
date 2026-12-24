@@ -11,8 +11,7 @@ extern "C" {
 /* The C interface of the Rust WebSocket component (RFC 6455): the frame
    reader for the frames a client sends (section 5), which the Rust HTTP
    server reads its connections with, and the Sec-WebSocket-Accept key of the
-   opening handshake (section 4.2.2), which
-   src/protocol/websocket/cpp/websocket.cpp answers upgrades with. */
+   opening handshake (section 4.2.2). */
 typedef struct GufoWsReader GufoWsReader;
 
 typedef enum GufoWsEventKind {

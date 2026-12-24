@@ -13,10 +13,9 @@ plain values behind a small C ABI; serving code sees C++ values, never JSON.
 
 Most crates have no C++ facade: serving calls their C ABI and builds its own
 types (`serving/text/chat_request.*` over `chat_request`). The Rust routes in
-`serving/api/router/` use `chat_response` directly. `websocket/cpp/` wraps a session and the handshake key;
-the HTTP upgrade itself is `serving/api/websocket_upgrade.*`. `speech_stream/` and
-`realtime_voice/` have no C ABI: the Rust sessions in `serving/audio/src/` use them
-directly.
+`serving/api/router/` use `chat_response` directly, and their `socket.rs`
+upgrades a connection to a WebSocket. `speech_stream/` and `realtime_voice/`
+have no C ABI: the Rust sessions in `serving/audio/src/` use them directly.
 
 ## Boundaries
 

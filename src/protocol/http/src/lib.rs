@@ -7,7 +7,7 @@ pub mod request;
 use gufo_ffi::guard_or;
 use std::ffi::{c_int, c_void};
 
-use request::{Lookup, Parsed};
+use request::Parsed;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,9 +43,6 @@ pub type GufoHttpFieldFn = unsafe extern "C" fn(
     value: *const u8,
     value_len: usize,
 ) -> c_int;
-
-/// Takes bytes valid during the call only.
-pub type GufoHttpBytesFn = unsafe extern "C" fn(context: *mut c_void, data: *const u8, len: usize);
 
 /// Parses the request head at the start of `buffer`. `known_partial` is a
 /// length of the same buffer that already parsed as `Partial` (0 at first),
@@ -103,66 +100,6 @@ pub unsafe extern "C" fn gufo_http_parse_head(
     })
 }
 
-/// Finds the first parameter of `query` whose decoded name is `key`, hands
-/// its decoded value to `sink` and returns 1; returns 0 if there is none, -1
-/// on a caller or library bug or when memory runs out.
-///
-/// # Safety
-/// `query` and `key` point to their lengths of readable bytes, or the length
-/// is 0; `sink` may be called with `context` until this returns.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_http_query_param(
-    query: *const u8,
-    query_len: usize,
-    key: *const u8,
-    key_len: usize,
-    sink: Option<GufoHttpBytesFn>,
-    context: *mut c_void,
-) -> c_int {
-    guard_or(-1, || {
-        // SAFETY: the caller guarantees `query_len` readable bytes.
-        let query = unsafe { gufo_ffi::input(query, query_len) }?;
-        // SAFETY: the caller guarantees `key_len` readable bytes.
-        let key = unsafe { gufo_ffi::input(key, key_len) }?;
-        let sink = sink?;
-        Some(match request::query_param(query, key) {
-            Lookup::Found(value) => {
-                // SAFETY: the caller allows calling `sink` with `context`;
-                // `value` lives during the call.
-                unsafe { sink(context, value.as_ptr(), value.len()) };
-                1
-            }
-            Lookup::Missing => 0,
-            Lookup::NoMemory => -1,
-        })
-    })
-}
-
-/// 1 if the comma-separated `value` lists the lowercase `token`, ignoring
-/// ASCII case and spaces and tabs around each item; 0 if not; -1 on a caller
-/// or library bug.
-///
-/// # Safety
-/// `value` and `token` point to their lengths of readable bytes, or the
-/// length is 0.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_http_has_token(
-    value: *const u8,
-    value_len: usize,
-    token: *const u8,
-    token_len: usize,
-) -> c_int {
-    guard_or(-1, || {
-        // SAFETY: the caller guarantees `value_len` readable bytes.
-        let value = unsafe { gufo_ffi::input(value, value_len) }?;
-        // SAFETY: the caller guarantees `token_len` readable bytes.
-        let token = unsafe { gufo_ffi::input(token, token_len) }?;
-        Some(c_int::from(request::has_token(value, token)))
-    })
-}
-
 #[cfg(test)]
 #[allow(unsafe_code)]
 mod tests {
@@ -189,14 +126,6 @@ mod tests {
         _value_len: usize,
     ) -> c_int {
         1
-    }
-
-    unsafe extern "C" fn keep_bytes(context: *mut c_void, data: *const u8, len: usize) {
-        // SAFETY: the tests pass a `Vec<u8>` as the context, and `data`
-        // holds `len` bytes during the call.
-        unsafe {
-            (*context.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(data, len))
-        };
     }
 
     fn parse(
@@ -248,56 +177,5 @@ mod tests {
             )
         };
         assert_eq!(null, GufoHttpParse::Internal);
-    }
-
-    #[test]
-    fn query_lookup_results() {
-        let lookup = |query: &[u8], key: &[u8]| {
-            let mut value = Vec::new();
-            // SAFETY: both inputs are readable; `keep_bytes` takes the `Vec`
-            // passed as the context.
-            let found = unsafe {
-                gufo_http_query_param(
-                    query.as_ptr(),
-                    query.len(),
-                    key.as_ptr(),
-                    key.len(),
-                    Some(keep_bytes),
-                    (&raw mut value).cast(),
-                )
-            };
-            (found, value)
-        };
-        assert_eq!(lookup(b"model=a%20b", b"model"), (1, b"a b".to_vec()));
-        assert_eq!(lookup(b"", b""), (0, Vec::new()));
-        assert_eq!(lookup(b"a&", b""), (0, Vec::new()));
-        assert_eq!(lookup(b"a&&b", b""), (1, Vec::new()));
-        assert_eq!(lookup(b"=x", b""), (1, b"x".to_vec()));
-        // SAFETY: a missing sink is the caller error under test.
-        let no_sink = unsafe {
-            gufo_http_query_param(b"a".as_ptr(), 1, b"a".as_ptr(), 1, None, std::ptr::null_mut())
-        };
-        assert_eq!(no_sink, -1);
-        // SAFETY: a null key with a length is the caller error under test.
-        let null = unsafe {
-            gufo_http_query_param(
-                b"a".as_ptr(),
-                1,
-                std::ptr::null(),
-                1,
-                Some(keep_bytes),
-                std::ptr::null_mut(),
-            )
-        };
-        assert_eq!(null, -1);
-    }
-
-    #[test]
-    fn token_caller_errors() {
-        // SAFETY: both inputs are readable.
-        let listed = unsafe { gufo_http_has_token(b"a, b".as_ptr(), 4, b"b".as_ptr(), 1) };
-        // SAFETY: a null value with a length is the caller error under test.
-        let null = unsafe { gufo_http_has_token(std::ptr::null(), 4, b"b".as_ptr(), 1) };
-        assert_eq!((listed, null), (1, -1));
     }
 }
