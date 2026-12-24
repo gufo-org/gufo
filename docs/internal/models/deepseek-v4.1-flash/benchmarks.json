@@ -62,6 +62,25 @@
       "rocmVersion": "10.1.0",
       "schemaVersion": "1.0.0",
       "platform": "Gorgon Halo"
+    },
+    "899dd03173a1b64c54f19427996a44df11d0cd33eb0acdc77413c164b3846242": {
+      "cppStandard": "C++20",
+      "cpuArchitecture": "x86_64",
+      "cpuLogicalCores": 32,
+      "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+      "cpuPhysicalCores": 16,
+      "cxxCompiler": "GCC 16.2.0",
+      "gpuArchitecture": "gfx1151",
+      "gpuComputeUnits": 40,
+      "gpuDriver": "amdgpu",
+      "gpuName": "AMD Radeon 8060S Graphics",
+      "gpuPciId": "1002:1586",
+      "kernelRelease": "7.3.7",
+      "memoryTotalBytes": 132566831104,
+      "memoryType": "LPDDR5X (Unified)",
+      "rocmVersion": "10.1.0",
+      "schemaVersion": "1.0.0",
+      "platform": "Strix Halo"
     }
   },
   "engines": {
@@ -245,19 +264,6 @@
         "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort"
       ]
     },
-    "gufo-2026-12-19-f87cc9d2-multi-mixed-ar": {
-      "engine": "gufo",
-      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-19",
-      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
-      "notes": [
-        "gufo serve --port 36165 --sessions 1 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
-        "one server for every concurrency level",
-        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
-      ]
-    },
     "gufo-2026-12-19-f87cc9d2-multi-repetition-ar": {
       "engine": "gufo",
       "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
@@ -321,19 +327,6 @@
         "gufo serve --port 53395 --sessions 6 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
         "fresh server per concurrency level",
         "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort"
-      ]
-    },
-    "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-5": {
-      "engine": "gufo",
-      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
-      "dirty": false,
-      "build": "nix-release",
-      "date": "2026-12-19",
-      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
-      "notes": [
-        "gufo serve --port 55985 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
-        "fresh server per concurrency level",
-        "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort"
       ]
     },
     "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark": {
@@ -1267,6 +1260,68 @@
         "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort",
         "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
       ]
+    },
+    "gufo-2026-12-24-c8e9575c-multi-mixed-ar": {
+      "engine": "gufo",
+      "version": "c8e9575c59f9ddd7c7225a2c84e25c54d401ad51",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-24",
+      "host": "899dd03173a1b64c54f19427996a44df11d0cd33eb0acdc77413c164b3846242",
+      "notes": [
+        "gufo serve --port 46701 --sessions 1 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-24-c8e9575c-multi-mixed-dspark": {
+      "engine": "gufo",
+      "version": "c8e9575c59f9ddd7c7225a2c84e25c54d401ad51",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-24",
+      "host": "899dd03173a1b64c54f19427996a44df11d0cd33eb0acdc77413c164b3846242",
+      "notes": [
+        "gufo serve --port 39563 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-24-c8e9575c-single-drafter": {
+      "engine": "gufo",
+      "version": "c8e9575c59f9ddd7c7225a2c84e25c54d401ad51",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-24",
+      "host": "899dd03173a1b64c54f19427996a44df11d0cd33eb0acdc77413c164b3846242",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "50201",
+        "--sessions",
+        "1",
+        "llm",
+        "--model",
+        "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
+        "--context",
+        "133760",
+        "--served-model-name",
+        "bench",
+        "--think",
+        "off",
+        "--max-pending-per-client",
+        "8",
+        "--speculative",
+        "dspark",
+        "--dspark-model",
+        "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf"
+      ],
+      "notes": [
+        "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
+        "synthetic text: 1.142 tokens/word, template overhead 4 tokens",
+        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)"
+      ]
     }
   },
   "suites": [
@@ -1288,15 +1343,6 @@
       ],
       "compare": "llama.cpp",
       "results": [
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 0
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
         {
           "engine": "gufo",
           "params": {
@@ -1336,15 +1382,6 @@
               "n": 1
             }
           }
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 4096
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
         },
         {
           "engine": "gufo",
@@ -1387,15 +1424,6 @@
           }
         },
         {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 8192
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
           "engine": "gufo",
           "params": {
             "depth": 12288
@@ -1434,15 +1462,6 @@
               "n": 1
             }
           }
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 12288
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
         },
         {
           "engine": "gufo",
@@ -1485,15 +1504,6 @@
           }
         },
         {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 16384
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
           "engine": "gufo",
           "params": {
             "depth": 32768
@@ -1532,15 +1542,6 @@
               "n": 1
             }
           }
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 32768
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
         },
         {
           "engine": "gufo",
@@ -1583,15 +1584,6 @@
           }
         },
         {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 65536
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
           "engine": "gufo",
           "params": {
             "depth": 131072
@@ -1630,15 +1622,6 @@
               "n": 1
             }
           }
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 131072
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
         },
         {
           "engine": "gufo",
@@ -1681,15 +1664,6 @@
           }
         },
         {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 262144
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
           "engine": "gufo",
           "params": {
             "depth": 524288
@@ -1728,15 +1702,6 @@
               "n": 1
             }
           }
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 524288
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
         },
         {
           "engine": "gufo",
@@ -1781,6 +1746,96 @@
         {
           "engine": "llama.cpp",
           "params": {
+            "depth": 0
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 4096
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 8192
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 12288
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 16384
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 32768
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 65536
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 131072
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 262144
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 524288
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
             "depth": 1000000
           },
           "status": "unsupported",
@@ -1810,62 +1865,21 @@
       "compare": "llama.cpp",
       "results": [
         {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 0,
-            "workload": "mixed"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 0,
-            "workload": "repetitive"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
           "engine": "gufo",
           "params": {
             "depth": 4096,
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter",
+          "run": "gufo-2026-12-24-c8e9575c-single-drafter",
           "metrics": {
             "prefill_tok_s": {
-              "value": 932.7,
+              "value": 965.1,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 23.45,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 4096,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1098.88,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 61.82,
+              "value": 23.08,
               "sd": null,
               "n": 1
             }
@@ -1899,6 +1913,27 @@
             "workload": "repetitive"
           },
           "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1098.88,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 61.82,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 4096,
+            "workload": "repetitive"
+          },
+          "status": "measured",
           "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
           "metrics": {
             "prefill_tok_s": {
@@ -1914,62 +1949,21 @@
           }
         },
         {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 4096,
-            "workload": "mixed"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 4096,
-            "workload": "repetitive"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
           "engine": "gufo",
           "params": {
             "depth": 8192,
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter",
+          "run": "gufo-2026-12-24-c8e9575c-single-drafter",
           "metrics": {
             "prefill_tok_s": {
-              "value": 1023.14,
+              "value": 1050.03,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 30.69,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 8192,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1085.05,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 65.82,
+              "value": 28.99,
               "sd": null,
               "n": 1
             }
@@ -2003,6 +1997,27 @@
             "workload": "repetitive"
           },
           "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1085.05,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 65.82,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192,
+            "workload": "repetitive"
+          },
+          "status": "measured",
           "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
           "metrics": {
             "prefill_tok_s": {
@@ -2018,62 +2033,21 @@
           }
         },
         {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 8192,
-            "workload": "mixed"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 8192,
-            "workload": "repetitive"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
           "engine": "gufo",
           "params": {
             "depth": 12288,
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter",
+          "run": "gufo-2026-12-24-c8e9575c-single-drafter",
           "metrics": {
             "prefill_tok_s": {
-              "value": 1030.33,
+              "value": 1064.85,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 30.53,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 12288,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1107.28,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 67.72,
+              "value": 31.89,
               "sd": null,
               "n": 1
             }
@@ -2107,6 +2081,27 @@
             "workload": "repetitive"
           },
           "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1107.28,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 67.72,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 12288,
+            "workload": "repetitive"
+          },
+          "status": "measured",
           "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
           "metrics": {
             "prefill_tok_s": {
@@ -2122,62 +2117,21 @@
           }
         },
         {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 12288,
-            "workload": "mixed"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 12288,
-            "workload": "repetitive"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
           "engine": "gufo",
           "params": {
             "depth": 16384,
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter",
+          "run": "gufo-2026-12-24-c8e9575c-single-drafter",
           "metrics": {
             "prefill_tok_s": {
-              "value": 1008.9,
+              "value": 1064.21,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 30.66,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 16384,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1093.79,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 66.58,
+              "value": 32.51,
               "sd": null,
               "n": 1
             }
@@ -2211,6 +2165,27 @@
             "workload": "repetitive"
           },
           "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1093.79,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 66.58,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384,
+            "workload": "repetitive"
+          },
+          "status": "measured",
           "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
           "metrics": {
             "prefill_tok_s": {
@@ -2226,62 +2201,21 @@
           }
         },
         {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 16384,
-            "workload": "mixed"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 16384,
-            "workload": "repetitive"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
           "engine": "gufo",
           "params": {
             "depth": 32768,
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter",
+          "run": "gufo-2026-12-24-c8e9575c-single-drafter",
           "metrics": {
             "prefill_tok_s": {
-              "value": 997.19,
+              "value": 1066.07,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 27.88,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 32768,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1054.0,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 66.23,
+              "value": 31.63,
               "sd": null,
               "n": 1
             }
@@ -2315,6 +2249,27 @@
             "workload": "repetitive"
           },
           "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1054.0,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 66.23,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768,
+            "workload": "repetitive"
+          },
+          "status": "measured",
           "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
           "metrics": {
             "prefill_tok_s": {
@@ -2330,62 +2285,21 @@
           }
         },
         {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 32768,
-            "workload": "mixed"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 32768,
-            "workload": "repetitive"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
           "engine": "gufo",
           "params": {
             "depth": 65536,
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter",
+          "run": "gufo-2026-12-24-c8e9575c-single-drafter",
           "metrics": {
             "prefill_tok_s": {
-              "value": 937.12,
+              "value": 1002.49,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 17.49,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 65536,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 998.69,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 56.79,
+              "value": 19.5,
               "sd": null,
               "n": 1
             }
@@ -2419,6 +2333,27 @@
             "workload": "repetitive"
           },
           "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 998.69,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 56.79,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536,
+            "workload": "repetitive"
+          },
+          "status": "measured",
           "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
           "metrics": {
             "prefill_tok_s": {
@@ -2434,62 +2369,21 @@
           }
         },
         {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 65536,
-            "workload": "mixed"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 65536,
-            "workload": "repetitive"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
           "engine": "gufo",
           "params": {
             "depth": 131072,
             "workload": "mixed"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter",
+          "run": "gufo-2026-12-24-c8e9575c-single-drafter",
           "metrics": {
             "prefill_tok_s": {
-              "value": 922.25,
+              "value": 967.65,
               "sd": null,
               "n": 1
             },
             "decode_tok_s": {
-              "value": 26.97,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 131072,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 908.39,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 55.48,
+              "value": 27.9,
               "sd": null,
               "n": 1
             }
@@ -2523,6 +2417,27 @@
             "workload": "repetitive"
           },
           "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 908.39,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 55.48,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072,
+            "workload": "repetitive"
+          },
+          "status": "measured",
           "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
           "metrics": {
             "prefill_tok_s": {
@@ -2536,26 +2451,6 @@
               "n": 1
             }
           }
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 131072,
-            "workload": "mixed"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 131072,
-            "workload": "repetitive"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
         },
         {
           "engine": "gufo",
@@ -2573,27 +2468,6 @@
             },
             "decode_tok_s": {
               "value": 19.87,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 262144,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 912.78,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 55.04,
               "sd": null,
               "n": 1
             }
@@ -2627,6 +2501,27 @@
             "workload": "repetitive"
           },
           "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 912.78,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 55.04,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 262144,
+            "workload": "repetitive"
+          },
+          "status": "measured",
           "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
           "metrics": {
             "prefill_tok_s": {
@@ -2640,26 +2535,6 @@
               "n": 1
             }
           }
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 262144,
-            "workload": "mixed"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 262144,
-            "workload": "repetitive"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
         },
         {
           "engine": "gufo",
@@ -2677,27 +2552,6 @@
             },
             "decode_tok_s": {
               "value": 21.11,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 524288,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 740.13,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 47.61,
               "sd": null,
               "n": 1
             }
@@ -2731,6 +2585,27 @@
             "workload": "repetitive"
           },
           "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 740.13,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 47.61,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 524288,
+            "workload": "repetitive"
+          },
+          "status": "measured",
           "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
           "metrics": {
             "prefill_tok_s": {
@@ -2744,26 +2619,6 @@
               "n": 1
             }
           }
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 524288,
-            "workload": "mixed"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 524288,
-            "workload": "repetitive"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
         },
         {
           "engine": "gufo",
@@ -2781,27 +2636,6 @@
             },
             "decode_tok_s": {
               "value": 16.15,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 1000000,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 594.19,
-              "sd": null,
-              "n": 1
-            },
-            "decode_tok_s": {
-              "value": 36.56,
               "sd": null,
               "n": 1
             }
@@ -2835,6 +2669,27 @@
             "workload": "repetitive"
           },
           "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 594.19,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 36.56,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 1000000,
+            "workload": "repetitive"
+          },
+          "status": "measured",
           "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
           "metrics": {
             "prefill_tok_s": {
@@ -2848,6 +2703,206 @@
               "n": 1
             }
           }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 0,
+            "workload": "mixed"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 0,
+            "workload": "repetitive"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 4096,
+            "workload": "mixed"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 4096,
+            "workload": "repetitive"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 8192,
+            "workload": "mixed"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 8192,
+            "workload": "repetitive"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 12288,
+            "workload": "mixed"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 12288,
+            "workload": "repetitive"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 16384,
+            "workload": "mixed"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 16384,
+            "workload": "repetitive"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 32768,
+            "workload": "mixed"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 32768,
+            "workload": "repetitive"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 65536,
+            "workload": "mixed"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 65536,
+            "workload": "repetitive"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 131072,
+            "workload": "mixed"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 131072,
+            "workload": "repetitive"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 262144,
+            "workload": "mixed"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 262144,
+            "workload": "repetitive"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 524288,
+            "workload": "mixed"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 524288,
+            "workload": "repetitive"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -2889,51 +2944,6 @@
       "compare": "llama.cpp",
       "results": [
         {
-          "engine": "llama.cpp",
-          "params": {
-            "concurrency": 1
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "concurrency": 2
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "concurrency": 4
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "concurrency": 6
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "concurrency": 8
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
           "engine": "gufo",
           "params": {
             "concurrency": 1
@@ -2943,62 +2953,6 @@
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 14.870829655275177,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 2
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-ar-2",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 31.350467273821224,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 4
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-ar-3",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 58.35671559092083,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 6
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-ar-4",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 73.4960217052806,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 8
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-ar-5",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 85.57701016060923,
               "n": 1
             }
           }
@@ -3023,10 +2977,38 @@
             "concurrency": 2
           },
           "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-ar-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 31.350467273821224,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2
+          },
+          "status": "measured",
           "run": "gufo-2026-12-19-f87cc9d2-multi-ar-ar-2-2",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 34.48378807097872,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-ar-3",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 58.35671559092083,
               "n": 1
             }
           }
@@ -3051,10 +3033,38 @@
             "concurrency": 6
           },
           "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-ar-4",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 73.4960217052806,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6
+          },
+          "status": "measured",
           "run": "gufo-2026-12-19-f87cc9d2-multi-ar-ar-4-2",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 72.53312165297636,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-ar-5",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 85.57701016060923,
               "n": 1
             }
           }
@@ -3072,6 +3082,51 @@
               "n": 1
             }
           }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 1
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 2
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 4
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 6
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 8
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
         }
       ]
     },
@@ -3095,116 +3150,6 @@
       "compare": "llama.cpp",
       "results": [
         {
-          "engine": "llama.cpp",
-          "params": {
-            "concurrency": 1,
-            "workload": "mixed",
-            "mode": "drafter"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "concurrency": 1,
-            "workload": "repetitive",
-            "mode": "drafter"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "concurrency": 2,
-            "workload": "mixed",
-            "mode": "drafter"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "concurrency": 2,
-            "workload": "repetitive",
-            "mode": "drafter"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "concurrency": 4,
-            "workload": "mixed",
-            "mode": "drafter"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "concurrency": 4,
-            "workload": "repetitive",
-            "mode": "drafter"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "concurrency": 6,
-            "workload": "mixed",
-            "mode": "drafter"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "concurrency": 6,
-            "workload": "repetitive",
-            "mode": "drafter"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "concurrency": 8,
-            "workload": "mixed",
-            "mode": "drafter"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "concurrency": 8,
-            "workload": "repetitive",
-            "mode": "drafter"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
           "engine": "gufo",
           "params": {
             "concurrency": 1,
@@ -3212,186 +3157,10 @@
             "mode": "ar"
           },
           "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-ar",
+          "run": "gufo-2026-12-24-c8e9575c-multi-mixed-ar",
           "metrics": {
             "aggregate_decode_tok_s": {
-              "value": 14.925022521602456,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 1,
-            "workload": "mixed",
-            "mode": "drafter"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 15.27120077252194,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 1,
-            "workload": "repetitive",
-            "mode": "ar"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-ar",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 45.590286079169815,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 1,
-            "workload": "repetitive",
-            "mode": "drafter"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 45.372377641534584,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 2,
-            "workload": "mixed",
-            "mode": "drafter"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-2",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 30.176691415916814,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 2,
-            "workload": "repetitive",
-            "mode": "drafter"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-2",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 64.79494982335856,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 4,
-            "workload": "mixed",
-            "mode": "drafter"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-3",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 51.06122867278316,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 4,
-            "workload": "repetitive",
-            "mode": "drafter"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-3",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 83.32393567211906,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 6,
-            "workload": "mixed",
-            "mode": "drafter"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-4",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 62.10713179192783,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 6,
-            "workload": "repetitive",
-            "mode": "drafter"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-4",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 97.9908028216237,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 8,
-            "workload": "mixed",
-            "mode": "drafter"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-5",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 77.5100139466814,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 8,
-            "workload": "repetitive",
-            "mode": "drafter"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-5",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 96.55227889693853,
+              "value": 15.007399191233269,
               "n": 1
             }
           }
@@ -3420,10 +3189,42 @@
             "mode": "drafter"
           },
           "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 15.27120077252194,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
           "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-6",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 27.289548851056686,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-ar",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 45.590286079169815,
               "n": 1
             }
           }
@@ -3452,10 +3253,42 @@
             "mode": "drafter"
           },
           "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 45.372377641534584,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
           "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-6",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 75.66772051859753,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 30.176691415916814,
               "n": 1
             }
           }
@@ -3484,10 +3317,42 @@
             "mode": "drafter"
           },
           "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 64.79494982335856,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
           "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-2-2",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 90.63795586139932,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-3",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 51.06122867278316,
               "n": 1
             }
           }
@@ -3516,10 +3381,42 @@
             "mode": "drafter"
           },
           "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-3",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 83.32393567211906,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
           "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-3-2",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 103.61017144530668,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-4",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 62.10713179192783,
               "n": 1
             }
           }
@@ -3548,10 +3445,42 @@
             "mode": "drafter"
           },
           "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-4",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 97.9908028216237,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
           "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-4-2",
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 114.41052848567239,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-24-c8e9575c-multi-mixed-dspark",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 80.2759701968756,
               "n": 1
             }
           }
@@ -3580,6 +3509,22 @@
             "mode": "drafter"
           },
           "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-5",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 96.55227889693853,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
           "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-5-2",
           "metrics": {
             "aggregate_decode_tok_s": {
@@ -3587,6 +3532,116 @@
               "n": 1
             }
           }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 1,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 1,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 2,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 2,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 4,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 4,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 6,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 6,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 8,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 8,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
         }
       ]
     },
@@ -3605,15 +3660,6 @@
       ],
       "compare": "llama.cpp",
       "results": [
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "model_variant": "default"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
         {
           "engine": "gufo",
           "params": {
@@ -3643,6 +3689,15 @@
               "n": 1
             }
           }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "model_variant": "default"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
         }
       ]
     },
@@ -3663,40 +3718,9 @@
       "compare": "llama.cpp",
       "results": [
         {
-          "engine": "llama.cpp",
-          "params": {
-            "workload": "16K prefix, pp4096 + tg128"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "workload": "pp2048 + tg128"
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
-        },
-        {
           "engine": "gufo",
           "params": {
             "workload": "16K prefix, pp4096 + tg128"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-19-f87cc9d2-memory",
-          "metrics": {
-            "peak_device_memory_bytes": {
-              "value": 131726646968.32
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "workload": "pp2048 + tg128"
           },
           "status": "measured",
           "run": "gufo-2026-12-19-f87cc9d2-memory",
@@ -3725,12 +3749,43 @@
             "workload": "pp2048 + tg128"
           },
           "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-memory",
+          "metrics": {
+            "peak_device_memory_bytes": {
+              "value": 131726646968.32
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "pp2048 + tg128"
+          },
+          "status": "measured",
           "run": "gufo-2026-12-19-f87cc9d2-memory-2",
           "metrics": {
             "peak_device_memory_bytes": {
               "value": 166838004613.12
             }
           }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "workload": "16K prefix, pp4096 + tg128"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "workload": "pp2048 + tg128"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
         }
       ]
     },
