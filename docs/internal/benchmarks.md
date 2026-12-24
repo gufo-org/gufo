@@ -332,8 +332,9 @@ drafter their TP=2 tables run, because a pair refuses DFlash2. When
 check also reads the model's `src/models/*/extension.json` and fails when a
 default-installed component that the provider names in
 `serving.draft_options` has no matching `model.drafter`, or when the model's
-`sources` match no manifest. A `bench.json` that measures another drafter
-names its drafter tables `<kind>-drafter-<drafter>` too, so model-bench never
+`sources` match no manifest. A model with a `package` may name the drafter
+the package brings, which no manifest lists. A `bench.json` that measures
+another drafter names its drafter tables `<kind>-drafter-<drafter>` too, so model-bench never
 stores them in the canonical suites; it is a notice for now. TODO: it becomes
 an error after the DFlash2 re-measurement campaign, once every `bench.json`
 measures its model's served drafter. A device comparison
