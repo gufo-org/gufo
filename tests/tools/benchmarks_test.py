@@ -1315,11 +1315,25 @@ class ComparisonTest(unittest.TestCase):
             "prefill_tok_s": {"value": 1.0}, "decode_tok_s": {"value": 2.0}})
         document["suites"] = [s for s in document["suites"] if s["id"] != "single-drafter"] + [other]
         # A file of the earlier rule (before migrate): its canonical suite still holds MTP.
-        drafter = next(h for h in bench.highlights(document, REGISTRY) if h["label"] == "Drafter decode")
-        self.assertEqual(drafter["suite"], "single-drafter")
-        self.assertEqual({p["result"] for p in drafter["points"]}, {None})
-        # A model serving no drafter shows no drafter highlight at all.
-        self.assertNotIn("Drafter decode", [h["label"] for h in bench.highlights(minimal(), REGISTRY)])
+        shown = {h["label"]: h for h in bench.highlights(document, REGISTRY)}
+        self.assertEqual({k: h["suite"] for k, h in shown.items()}, {
+            "Prefill": "single-drafter", "Decode": "single-drafter", "Decode, 8 users": "multi-drafter"})
+        self.assertEqual({p["result"] for p in shown["Decode"]["points"]}, {None})
+        # The served drafter's own numbers are shown, not the AR ones.
+        other["fixed"]["drafter"] = "dflash2"
+        shown = {h["label"]: h for h in bench.highlights(document, REGISTRY)}
+        self.assertIn(2.0, [p["result"]["metrics"]["decode_tok_s"]["value"]
+                            for p in shown["Decode"]["points"] if p["result"]])
+        # A model serving no drafter shows its AR suites.
+        self.assertEqual([h["suite"] for h in bench.highlights(minimal(), REGISTRY)],
+                         ["single-ar", "single-ar", "multi-ar"])
+
+    def test_a_drafted_highlight_names_a_drafter_suite(self):
+        registry = copy.deepcopy(REGISTRY)
+        self.assertEqual(bench.validate_registry(registry), [])
+        registry["profiles"]["llm"]["highlights"][0]["drafted"]["suite"] = "multi-ar"
+        self.assertTrue(any("highlights[0].drafted: needs a drafter suite" in p
+                            for p in bench.validate_registry(registry)))
 
     def test_curves_without_max_context_follow_the_measured_canonical_depths(self):
         legacy = self.legacy()  # /1: no max_context
