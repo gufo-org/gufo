@@ -312,51 +312,31 @@ fn messages_apply_tool_changes_and_references() {
 }
 
 #[test]
-fn fragments_start_from_the_request() {
+fn accepted_drafts_emit_their_steps() {
     let mut host = Fake::default();
-    let defaults = Defaults {
-        tool_names: vec![b"a".to_vec()],
-        tool_choice: ToolChoice::Required,
-        ..Defaults::default()
-    };
-    let draft = decode(
-        Api::ResponseControls,
-        br#"{"tool_choice":{"type":"function","name":"a"}}"#,
-        &defaults,
+    let draft = run_api(
+        Api::Responses,
+        r#"{"input":[{"role":"user","content":"hi","name":"n"}]}"#,
         &mut host,
     )
     .unwrap();
-    assert_eq!(draft.tools.selected, Some(0));
-    assert_eq!(draft.tools.constrained, Some(true));
-    let empty = Defaults { tool_choice: ToolChoice::Required, ..Defaults::default() };
-    assert_eq!(
-        decode(Api::AnthropicTools, br#"{"tool_choice":{"type":"auto"}}"#, &empty, &mut host).err(),
-        None
-    );
-    assert!(decode(Api::ResponseControls, b"{}", &empty, &mut host).is_err());
-}
-
-#[test]
-fn accepted_drafts_emit_their_steps() {
-    let mut host = Fake::default();
-    let draft =
-        run_api(Api::ResponseItem, r#"{"role":"user","content":"hi","name":"n"}"#, &mut host)
-            .unwrap();
     draft.emit(&mut host).unwrap();
     let ops: Vec<Op> = host.events.iter().map(|event| event.0).collect();
     assert_eq!(
         ops,
         [
+            Op::Stream,
             Op::ReasoningEnabled,
             Op::ReasoningEffort,
             Op::PreserveThinking,
             Op::BudgetTokens,
+            Op::ConstrainedTools,
             Op::Message,
             Op::Content,
             Op::Name
         ]
     );
-    assert_eq!(host.events[4].2, Role::User as i64);
+    assert_eq!(host.events[6].2, Role::User as i64);
 }
 
 #[test]
@@ -371,9 +351,6 @@ fn caller_errors_are_internal() {
             has_budget: 0,
             budget_tokens: 0,
         },
-        tool_names: std::ptr::null(),
-        tool_name_count: 0,
-        tool_choice: 0,
         lora_count: 0,
     };
     let empty = GufoChatHost {
@@ -397,7 +374,8 @@ fn caller_errors_are_internal() {
         assert_eq!(call(9, body.as_ptr(), 2, &defaults, host), GufoChatDecode::Internal);
         assert_eq!(call(0, std::ptr::null(), 2, &defaults, host), GufoChatDecode::Internal);
         assert_eq!(call(0, body.as_ptr(), 2, std::ptr::null(), host), GufoChatDecode::Internal);
-        let bad = GufoChatDefaults { tool_choice: 7, ..defaults };
+        let reasoning = GufoChatReasoning { effort: 99, ..defaults.reasoning };
+        let bad = GufoChatDefaults { reasoning, ..defaults };
         assert_eq!(call(0, body.as_ptr(), 2, &bad, host), GufoChatDecode::Internal);
     }
 }

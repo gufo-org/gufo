@@ -1,3 +1,4 @@
+#include "tests/support/chat_decode_support.hpp"
 #include "tests/support/doctest.hpp"
 #include "tests/support/openai_chat_test_support.hpp"
 
@@ -245,7 +246,7 @@ TEST_CASE("TestResponsesPromptProgress") {
     gufo::server::ChatRequest chat;
     const auto body = gufo::json::parse(std::string(R"({"return_progress":)") +
                                         setting + "}");
-    Expect(!gufo::server::DecodeResponseControls(body, &chat),
+    Expect(!gufo::test::DecodeResponseControls(body, &chat),
            "Responses accepts boolean and null progress settings");
     const auto response = gufo::test::CreateOpenAiResponse(
         Request(body.dump()), backend, chat, 8, {}, true);
@@ -275,7 +276,7 @@ TEST_CASE("TestResponsesPromptProgress") {
            "Responses progress is opt-in and preserves content");
   }
   gufo::server::ChatRequest chat;
-  Expect(gufo::server::DecodeResponseControls(
+  Expect(gufo::test::DecodeResponseControls(
              gufo::json::parse(R"({"return_progress":1})"), &chat)
              .has_value(),
          "Responses rejects non-boolean progress settings");
@@ -420,7 +421,7 @@ TEST_CASE("TestUnconstrainedQuoteFallbackChecksSchema") {
           gufo::server::ChatRequest chat;
           chat.reasoning.enabled = false;
           Expect(
-              !gufo::server::DecodeResponseControls(
+              !gufo::test::DecodeResponseControls(
                   gufo::json::parse(
                       R"({"tools":[{"type":"function","name":"f","parameters":{"type":"object","properties":{"text":{"type":"string","const":"42"}},"required":["text"],"additionalProperties":false}}]})"),
                   &chat),
@@ -511,7 +512,7 @@ TEST_CASE("TestUnfinishedInlineReasoningFallback") {
         gufo::server::ChatRequest chat;
         chat.reasoning.enabled = true;
         Expect(
-            !gufo::server::DecodeResponseControls(
+            !gufo::test::DecodeResponseControls(
                 gufo::json::parse(
                     R"({"tools":[{"type":"function","name":"f","parameters":{"type":"object","properties":{"text":{"type":"string","const":"42"}},"required":["text"],"additionalProperties":false}}]})"),
                 &chat),

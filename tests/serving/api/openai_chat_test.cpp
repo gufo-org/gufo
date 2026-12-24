@@ -1,3 +1,4 @@
+#include "tests/support/chat_decode_support.hpp"
 #include "tests/support/doctest.hpp"
 #include "tests/support/openai_chat_test_support.hpp"
 
@@ -568,7 +569,7 @@ TEST_CASE("TestResponsesToolStrictness") {
       }
       gufo::server::ChatRequest chat;
       Expect(
-          !gufo::server::DecodeResponseControls(body, &chat) &&
+          !gufo::test::DecodeResponseControls(body, &chat) &&
               chat.tools.size() == 1 && chat.constrained_tools,
           "Responses accepts each tool strictness without disabling grammar");
       auto expected = gufo::json::Value::object();
@@ -584,7 +585,7 @@ TEST_CASE("TestResponsesToolStrictness") {
     }
   }
   gufo::server::ChatRequest invalid;
-  Expect(gufo::server::DecodeResponseControls(
+  Expect(gufo::test::DecodeResponseControls(
              gufo::json::parse(R"({"tools":[{"type":"function","name":"todo",
                "strict":true,"parameters":{"type":"object","properties":{
                  "id":{"type":"integer"}},"required":[],
@@ -608,7 +609,7 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
           "name":"spawn"}]},
         {"type":"code_interpreter"}]})");
     gufo::server::ChatRequest chat;
-    Expect(!gufo::server::DecodeResponseControls(body, &chat),
+    Expect(!gufo::test::DecodeResponseControls(body, &chat),
            "Responses skips hosted tool types without failing");
     Expect(chat.tools.size() == 2 && chat.tools[0].name == "exec" &&
                chat.tools[1].name == "spawn",
@@ -618,7 +619,7 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
     // A namespace is a client-side grouping, not a hosted tool: its functions
     // must reach the model with their schema and strictness intact.
     gufo::server::ChatRequest chat;
-    Expect(!gufo::server::DecodeResponseControls(
+    Expect(!gufo::test::DecodeResponseControls(
                gufo::json::parse(R"({"tools":[{"type":"namespace","name":"crm",
                  "description":"Local customer tools","tools":[{"type":"function",
                  "name":"lookup","parameters":{"type":"object","properties":{},
@@ -631,15 +632,15 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
     // Rejected parses leave the request untouched, so every case parses into
     // fresh state instead of inheriting tools from a previous parse.
     gufo::server::ChatRequest ambiguous;
-    Expect(gufo::server::DecodeResponseControls(gufo::json::parse(R"({"tools":[
+    Expect(gufo::test::DecodeResponseControls(gufo::json::parse(R"({"tools":[
                  {"type":"function","name":"lookup"},
                  {"type":"namespace","name":"crm","tools":[{"type":"function",
                   "name":"lookup"}]}]})"),
-                                                &ambiguous)
+                                              &ambiguous)
                .has_value(),
            "Namespace routing is rejected when function names are ambiguous");
     gufo::server::ChatRequest malformed;
-    Expect(gufo::server::DecodeResponseControls(
+    Expect(gufo::test::DecodeResponseControls(
                gufo::json::parse(R"({"tools":[{"type":"namespace",
                  "name":"crm"}]})"),
                &malformed)
@@ -662,15 +663,15 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
                             ? R"({"tools":[)" + outside + "," + nested + "]}"
                             : R"({"tools":[)" + nested + "," + outside + "]}";
       gufo::server::ChatRequest accepted;
-      Expect(!gufo::server::DecodeResponseControls(gufo::json::parse(body),
-                                                   &accepted)
+      Expect(!gufo::test::DecodeResponseControls(gufo::json::parse(body),
+                                                 &accepted)
                      .has_value() &&
                  accepted.tools.size() == 129,
              "Both orderings accept a 129th flattened function");
     }
     const std::string duplicate = R"({"type":"function","name":"f127"})";
     gufo::server::ChatRequest repeated;
-    Expect(gufo::server::DecodeResponseControls(
+    Expect(gufo::test::DecodeResponseControls(
                gufo::json::parse(R"({"tools":[)" + nested + "," + duplicate +
                                  "]}"),
                &repeated)
@@ -689,7 +690,7 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
     }
     tools += "]";
     gufo::server::ChatRequest chat;
-    Expect(!gufo::server::DecodeAnthropicToolControls(
+    Expect(!gufo::test::DecodeAnthropicToolControls(
                 gufo::json::parse(R"({"tools":)" + tools + "}"), &chat)
                    .has_value() &&
                chat.tools.size() == 200 &&
@@ -699,7 +700,7 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
   {
     gufo::server::ChatRequest chat;
     Expect(
-        gufo::server::DecodeResponseControls(
+        gufo::test::DecodeResponseControls(
             gufo::json::parse(
                 R"({"tools":[{"type":"function","function":null,"name":"f"}]})"),
             &chat)
@@ -711,14 +712,14 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
   // genuinely unknown reasoning member still fails.
   {
     gufo::server::ChatRequest chat;
-    Expect(!gufo::server::DecodeResponseControls(
+    Expect(!gufo::test::DecodeResponseControls(
                gufo::json::parse(
                    R"({"reasoning":{"effort":"low","summary":"auto"}})"),
                &chat) &&
                chat.reasoning.enabled == true &&
                chat.reasoning.effort == gufo::ReasoningEffort::kLow,
            "reasoning.summary is accepted while effort still applies");
-    Expect(gufo::server::DecodeResponseControls(
+    Expect(gufo::test::DecodeResponseControls(
                gufo::json::parse(R"({"reasoning":{"effort":"low","bogus":1}})"),
                &chat)
                .has_value(),
@@ -729,19 +730,19 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
   // text.format still applies beside it; an unknown text member still fails.
   {
     gufo::server::ChatRequest chat;
-    Expect(!gufo::server::DecodeResponseControls(
+    Expect(!gufo::test::DecodeResponseControls(
                gufo::json::parse(R"({"text":{"verbosity":"low"}})"), &chat) &&
                !chat.response_format,
            "text.verbosity is accepted without forcing a response format");
     gufo::server::ChatRequest formatted;
-    Expect(!gufo::server::DecodeResponseControls(
+    Expect(!gufo::test::DecodeResponseControls(
                gufo::json::parse(R"({"text":{"format":{"type":"json_object"},
                  "verbosity":"low"}})"),
                &formatted) &&
                formatted.response_format,
            "text.format still applies alongside verbosity");
     gufo::server::ChatRequest rejected;
-    Expect(gufo::server::DecodeResponseControls(
+    Expect(gufo::test::DecodeResponseControls(
                gufo::json::parse(R"({"text":{"bogus":1}})"), &rejected)
                .has_value(),
            "Unknown text members are still rejected");
@@ -758,7 +759,7 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
          "parameters":{"type":"object","properties":{}}}]}]})");
     body["stream"] = stream;
     gufo::server::ChatRequest chat;
-    Expect(!gufo::server::DecodeResponseControls(body, &chat),
+    Expect(!gufo::test::DecodeResponseControls(body, &chat),
            "Responses accepts a namespace beside a function");
     FakeBackend backend;
     backend.pieces = {
@@ -909,7 +910,7 @@ TEST_CASE("TestToolNameCharacters") {
     gufo::tokenization::ChatMessage message;
     gufo::core::ImageReadBudget budget;
     std::string error;
-    Expect(gufo::server::DecodeResponseItem(item, &message, budget, &error) &&
+    Expect(gufo::test::DecodeResponseItem(item, &message, budget, &error) &&
                message.tool_calls.size() == 1 &&
                message.tool_calls[0].name == name &&
                message.tool_calls[0].id == "call_1" &&
@@ -928,7 +929,7 @@ TEST_CASE("TestHistoricalTypedArgumentsUseTojson") {
   gufo::tokenization::ChatMessage message;
   gufo::core::ImageReadBudget budget;
   std::string error;
-  Expect(gufo::server::DecodeResponseItem(item, &message, budget, &error) &&
+  Expect(gufo::test::DecodeResponseItem(item, &message, budget, &error) &&
              message.tool_calls.size() == 1 &&
              message.tool_calls[0].arguments.size() == 3 &&
              message.tool_calls[0].arguments[0].value == "a.txt" &&
@@ -943,7 +944,7 @@ TEST_CASE("TestHistoricalTypedArgumentsUseTojson") {
       R"({"type":"function_call","call_id":"call_1","name":"read",
           "arguments":"{\"limit\":100000,\"offsets\":[1000000]}"})");
   gufo::tokenization::ChatMessage replayed;
-  Expect(gufo::server::DecodeResponseItem(large, &replayed, budget, &error) &&
+  Expect(gufo::test::DecodeResponseItem(large, &replayed, budget, &error) &&
              replayed.tool_calls.size() == 1 &&
              replayed.tool_calls[0].arguments.size() == 2 &&
              replayed.tool_calls[0].arguments[0].value == "100000" &&
@@ -956,7 +957,7 @@ TEST_CASE("TestHistoricalTypedArgumentsUseTojson") {
           "arguments":"{\"id\":9007199254740993,\"ratio\":1.0,\"scale\":1e5,\"zero\":-0.0,\"pair\":[1.0,{\"x\":2.50}]}"})");
   gufo::tokenization::ChatMessage numbers;
   Expect(
-      gufo::server::DecodeResponseItem(spelled, &numbers, budget, &error) &&
+      gufo::test::DecodeResponseItem(spelled, &numbers, budget, &error) &&
           numbers.tool_calls.size() == 1 &&
           numbers.tool_calls[0].arguments.size() == 5 &&
           numbers.tool_calls[0].arguments[0].value == "9007199254740993" &&
@@ -980,7 +981,7 @@ TEST_CASE("TestSchemaCheckedNumbersKeepSpelling") {
       gufo::server::ChatRequest chat;
       chat.reasoning.enabled = true;
       Expect(
-          !gufo::server::DecodeResponseControls(
+          !gufo::test::DecodeResponseControls(
               gufo::json::parse(
                   R"({"tools":[{"type":"function","name":"f","parameters":{"type":"object","properties":{"count":{"type":"integer"},"id":{"type":"integer"},"ratio":{"type":"number"}},"required":["count","id","ratio"],"additionalProperties":false}}]})"),
               &chat),
@@ -1050,7 +1051,7 @@ TEST_CASE("TestMalformedHistoricalFunctions") {
     gufo::tokenization::ChatMessage message;
     gufo::core::ImageReadBudget budget;
     std::string error;
-    Expect(!gufo::server::DecodeResponseItem(item, &message, budget, &error) &&
+    Expect(!gufo::test::DecodeResponseItem(item, &message, budget, &error) &&
                !error.empty(),
            "Responses rejects malformed history with an explanation");
   }

@@ -71,19 +71,6 @@ std::optional<HttpResponse> DecodeChatRequest(
     ChatApi api, std::string_view body,
     const ChatDecodeEnvironment& environment, DecodedChatRequest* output);
 
-/// The Responses controls of `body` applied to `chat`, which keeps its value
-/// on a rejection (ParseOpenAiResponseControls).
-std::optional<HttpResponse> DecodeResponseControls(const json::Value& body,
-                                                   ChatRequest* chat);
-/// The Messages tools of `body` applied to `chat`
-/// (ParseAnthropicToolControls).
-std::optional<HttpResponse> DecodeAnthropicToolControls(const json::Value& body,
-                                                        ChatRequest* chat);
-/// One Responses item as a new message (ParseOpenAiResponseMessage).
-bool DecodeResponseItem(const json::Value& item,
-                        tokenization::ChatMessage* message,
-                        core::ImageReadBudget& budget, std::string* error);
-
 /// The body of a rejected request.
 HttpResponse ChatRejection(int status, std::string message,
                            std::string_view code);

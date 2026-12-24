@@ -106,22 +106,12 @@ pub struct Tool {
 }
 
 #[repr(i32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ToolChoice {
+    #[default]
     Auto = host::TOOL_CHOICE_AUTO,
     None = host::TOOL_CHOICE_NONE,
     Required = host::TOOL_CHOICE_REQUIRED,
-}
-
-impl ToolChoice {
-    pub fn from_raw(raw: i32) -> Option<Self> {
-        match raw {
-            host::TOOL_CHOICE_AUTO => Some(Self::Auto),
-            host::TOOL_CHOICE_NONE => Some(Self::None),
-            host::TOOL_CHOICE_REQUIRED => Some(Self::Required),
-            _ => None,
-        }
-    }
 }
 
 /// `ReasoningOptions`; `effort` holds a `ReasoningEffort` value.
@@ -133,11 +123,9 @@ pub struct Reasoning {
     pub budget_tokens: Option<u64>,
 }
 
-/// The request's tools: the ones it had (the fragments' callers pass them)
-/// and the ones decoded, until a forced choice keeps one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The request's tools, until a forced choice keeps one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tools {
-    pub current: Vec<Vec<u8>>,
     pub added: Vec<Tool>,
     pub selected: Option<usize>,
     pub choice: ToolChoice,
@@ -149,24 +137,10 @@ pub struct Tools {
 }
 
 impl Tools {
-    pub fn new(current: Vec<Vec<u8>>, choice: ToolChoice) -> Self {
-        Self {
-            current,
-            added: Vec::new(),
-            selected: None,
-            choice,
-            choice_changed: false,
-            forced_name: None,
-            parallel: None,
-            constrained: None,
-            namespaces: Vec::new(),
-        }
-    }
-
     pub fn len(&self) -> usize {
         match self.selected {
             Some(_) => 1,
-            None => self.current.len() + self.added.len(),
+            None => self.added.len(),
         }
     }
 
@@ -174,13 +148,9 @@ impl Tools {
         self.len() == 0
     }
 
-    /// The names of every tool, the request's own first.
+    /// The names of every tool.
     pub fn names(&self) -> impl Iterator<Item = &[u8]> {
-        let all = self
-            .current
-            .iter()
-            .map(Vec::as_slice)
-            .chain(self.added.iter().map(|tool| tool.name.as_bytes()));
+        let all = self.added.iter().map(|tool| tool.name.as_bytes());
         all.enumerate()
             .filter(|(index, _)| self.selected.is_none_or(|selected| selected == *index))
             .map(|(_, name)| name)
@@ -387,18 +357,19 @@ mod tests {
     }
 
     #[test]
-    fn selection_finds_the_first_tool_across_current_and_added() {
-        let mut tools = Tools::new(vec![b"a".to_vec(), b"b".to_vec()], ToolChoice::Auto);
-        tools.added.push(tool("b"));
-        tools.added.push(tool("c"));
+    fn selection_finds_the_first_tool_of_a_name() {
+        let named = |names: &[&str]| Tools {
+            added: names.iter().map(|name| tool(name)).collect(),
+            ..Tools::default()
+        };
+        let mut tools = named(&["a", "b", "b", "c"]);
         assert_eq!(tools.len(), 4);
         assert!(tools.select("c"));
         assert_eq!(tools.selected, Some(3));
         assert_eq!(tools.len(), 1);
         assert_eq!(tools.names().collect::<Vec<_>>(), [b"c".as_slice()]);
         assert!(!tools.select("a"));
-        let mut again = Tools::new(vec![b"b".to_vec()], ToolChoice::Auto);
-        again.added.push(tool("b"));
+        let mut again = named(&["b", "b"]);
         assert!(again.select("b"));
         assert_eq!(again.selected, Some(0));
     }
