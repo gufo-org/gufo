@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "src/models/nemochonk_nano/nemochonk_config.hpp"
+#include "src/models/nemochonk_nano/nemochonk_engine.hpp"
 
 namespace {
 
@@ -501,6 +502,89 @@ void DeviceLists() {
 
 }  // namespace
 
+/// Filtered sampling: the distribution of a row's device list is the
+/// sampler's of the whole row, entry for entry, or not given.
+void FilteredRowsMatch() {
+  int devices = 0;
+  if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0) {
+    std::printf("skip: no GPU for the filtered rows\n");
+    return;
+  }
+  constexpr int kRows = 8;
+  constexpr std::size_t kV = Config::kVocab, kUsed = 262000;
+  std::vector<float> host(kRows * kV);
+  std::uint64_t x = 99;
+  const auto next = [&] {
+    x = hipk::CoupledMix(x + 0x9E3779B97F4A7C15ULL);
+    return (static_cast<float>(x >> 40) + 0.5f) / 16777216.0f;
+  };
+  // Heavy-tailed rows from flat to peaked; the last two have equal logits.
+  for (int r = 0; r < kRows; ++r)
+    for (std::size_t i = 0; i < kV; ++i) {
+      float v = -(0.6f + 0.25f * static_cast<float>(r)) *
+                std::log(1.0f + next() * 200000.0f);
+      if (r >= 6)
+        v = std::round(v * 2.0f) / 2.0f;
+      host[r * kV + i] = v;
+    }
+  float* dev = nullptr;
+  if (hipMalloc(&dev, host.size() * sizeof(float)) != hipSuccess ||
+      hipMemcpy(dev, host.data(), host.size() * sizeof(float),
+                hipMemcpyHostToDevice) != hipSuccess) {
+    Expect(false, "device rows");
+    return;
+  }
+  CoupledPicker pk;
+  int given = 0, all = 0;
+  bool same = true;
+  for (const float t : {0.6f, 1.0f, 1.3f})
+    for (const int top_k : {0, 1, 5, 40})
+      for (const float top_p : {1.0f, 0.95f, 0.5f, 0.0f})
+        for (const float min_p : {0.0f, 0.005f, 0.05f})
+          for (const int min_keep : {1, 3}) {
+            gufo::sampling::SamplingConfig c;
+            c.temperature = t;
+            c.top_k = top_k;
+            c.top_p = top_p;
+            c.min_p = min_p;
+            c.min_keep = static_cast<decltype(c.min_keep)>(min_keep);
+            c.seed = 1;
+            const auto rule = MakeFilteredRows(c);
+            if (!rule)
+              continue;
+            std::vector<hipk::NearRule> rules;
+            for (int r = 0; r < kRows; ++r)
+              rules.push_back({.row = static_cast<std::uint32_t>(r),
+                               .window = rule->window,
+                               .inv_t = rule->inv_t});
+            const auto* near = pk.Near(nullptr, dev, kUsed, rules);
+            for (int r = 0; r < kRows; ++r) {
+              ++all;
+              const auto got =
+                  FilteredDistribution(c, *rule, MakeListedRow(near[r]));
+              if (!got)
+                continue;
+              ++given;
+              const auto want = gufo::sampling::SamplerState(c).Distribution(
+                  std::span<const float>(
+                      host.data() + static_cast<std::size_t>(r) * kV, kUsed));
+              const auto a = got->entries(), b = want.entries();
+              same =
+                  same && a.size() == b.size() &&
+                  std::equal(a.begin(), a.end(), b.begin(),
+                             [](const auto& p, const auto& q) {
+                               return p.token == q.token && p.value == q.value;
+                             });
+            }
+          }
+  (void)hipFree(dev);
+  char what[120];
+  std::snprintf(what, sizeof what,
+                "filtered lists == the sampler's whole rows (%d of %d given)",
+                given, all);
+  Expect(same && given > all / 2, what);
+}
+
 /// VerifyPlanner: rows follow the drafts' certainty and never pass
 /// max_rows; a tree needs a likely second-best token and four rows.
 void Planner() {
@@ -538,6 +622,79 @@ void Planner() {
   }
 }
 
+/// BatchVerifyPlanner: a pass never holds more rows than fit, drawn drafts
+/// are always verified, and rows go to the likelier drafts of any session.
+void BatchPlanner() {
+  bool fits = true, kept = true;
+  const auto run = [&](int sessions, std::vector<int> most,
+                       const std::vector<float>& p, bool keep) {
+    BatchVerifyPlanner planner(sessions, most);
+    std::vector<int> made(most.size());
+    for (auto next = planner.Next(); !next.empty(); next = planner.Next())
+      for (const auto l : next) {
+        // A drawn draft needs a row that no other took.
+        if (keep && !planner.Worth(l, 1.0f)) {
+          planner.Stop(l);
+          continue;
+        }
+        planner.Add(l, p[l], keep);
+        ++made[l];
+      }
+    const auto drafts = planner.Choose();
+    int rows = sessions;
+    for (std::size_t l = 0; l < drafts.size(); ++l) {
+      rows += drafts[l];
+      fits = fits && drafts[l] <= made[l] && made[l] <= most[l];
+      kept = kept && (!keep || drafts[l] == made[l]);
+    }
+    fits = fits && rows <= Engine::kMaxBatchRows;
+    return drafts;
+  };
+  const auto sum = [](const std::vector<int>& v) {
+    int n = 0;
+    for (const int x : v)
+      n += x;
+    return n;
+  };
+  bool full = true, hopeless = true;
+  for (int n = 1; n <= Engine::kMaxVerifyBatch; ++n) {
+    const auto lanes = static_cast<std::size_t>(n);
+    const std::vector<int> most(lanes, Engine::kMaxVerifyRows - 1);
+    for (const float p : {0.0f, 0.3f, 0.6f, 0.9f, 1.0f})
+      for (const bool keep : {false, true})
+        (void)run(n, most, std::vector<float>(lanes, p), keep);
+    // A draft step of 15 sessions or more is not worth the rows left.
+    const int fill = n < 15 ? std::min(n * (Engine::kMaxVerifyRows - 1),
+                                       Engine::kMaxBatchRows - n)
+                            : 0;
+    full = full &&
+           sum(run(n, most, std::vector<float>(lanes, 1.0f), false)) == fill;
+    hopeless = hopeless &&
+               sum(run(n, most, std::vector<float>(lanes, 0.01f), false)) == 0;
+  }
+  // Sessions that do not draft still hold a row each.
+  (void)run(8, {7, 7}, {1.0f, 1.0f}, false);
+  Expect(fits, "batch planner: within the pass and each session's limit");
+  Expect(kept, "batch planner: drawn drafts are verified");
+  Expect(full, "batch planner: sure drafts fill the pass");
+  Expect(hopeless, "batch planner: hopeless drafts");
+  const auto uneven = run(4, {7, 7, 7, 7}, {0.99f, 0.2f, 0.99f, 0.2f}, false);
+  Expect(uneven[0] > 1 && uneven[2] > 1 && uneven[1] == 0 && uneven[3] == 0,
+         "batch planner: rows go to the likelier drafts");
+  std::vector<float> crowd(12, 0.3f);
+  for (const std::size_t l : {2, 5, 8, 11})
+    crowd[l] = 0.95f;
+  const auto picked = run(12, std::vector<int>(12, 7), crowd, false);
+  Expect(
+      picked[2] + picked[5] + picked[8] + picked[11] == 4 && sum(picked) == 4,
+      "batch planner: more sessions than rows left");
+  BatchVerifyPlanner found(2, std::vector<int>{7, 2});
+  found.Found(0, 7);
+  const auto next = found.Next();
+  Expect(next.size() == 1 && next[0] == 1 && found.Choose()[0] > 2,
+         "batch planner: drafts found in the context");
+}
+
 int main() {
   // A peaked and a flat row, the default sampler (T 1, min-p 0.005) and
   // T 0.7 with min-p 0.05 (which drops the tail), and plain temperature.
@@ -555,7 +712,9 @@ int main() {
   Uniforms();
   DraftPick();
   Planner();
+  BatchPlanner();
   DevicePicks();
+  FilteredRowsMatch();
   {
     // The grammar refuses the two best tokens (and one in the middle): the
     // min-p set is relative to the best allowed one, so it reaches tokens

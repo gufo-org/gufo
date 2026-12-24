@@ -36,7 +36,10 @@ inline constexpr int kColGemvTokens = 4;
 [[nodiscard]] std::size_t ColGemvScratchBytes(int n);
 
 /// y[t][row] = GemvQ8's W x[t] (kStore) for t < rows <= kColGemvTokens.
-void ColGemvQ8(hipStream_t s, const ColQ8Matrix& w, const float* x, int ldx,
-               float* y, int ldy, int rows, float* scratch);
+/// `done`, when given, counts the finished blocks of its last launch and is
+/// never reset (Prefetch); the call returns how many it adds.
+unsigned ColGemvQ8(hipStream_t s, const ColQ8Matrix& w, const float* x, int ldx,
+                   float* y, int ldy, int rows, float* scratch,
+                   unsigned* done = nullptr);
 
 }  // namespace gufo::models::nemochonk::hipk

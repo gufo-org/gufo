@@ -69,6 +69,35 @@ constexpr int kGemvRowsPerWave = 2;
 /// way at either width.
 constexpr int kGemvTokensWide = 8;
 
+/// A row's tail (Q8Matrix::tail): the lanes 2p and 2p + 1 of a wave need the
+/// scales 16 i + p of the six stripes i, whose codes are word pair p: ten
+/// bits each, three a word. The words' last two bits are the row's exponent
+/// (Q8TailBase).
+///
+/// Q8_0 scales of BF16 weights are F16(m / 127), m the block's largest
+/// magnitude. A code is m's exponent above the row's (three bits) and its
+/// mantissa (seven). Exponent 0 of a row is so small that code 0 is the
+/// scale 0.
+constexpr std::uint32_t kQ8TailExponent = 108;
+
+__device__ __forceinline__ uint2 Q8TailWords(const std::int8_t* row, int lane) {
+  return *reinterpret_cast<const uint2*>(row + kQ8TailCols + lane / 2 * 8);
+}
+/// The row's exponent in place, as float bits.
+__device__ __forceinline__ std::uint32_t Q8TailBase(uint2 words) {
+  return (kQ8TailExponent + (words.x >> 30) + (words.y >> 30) * 4) << 23;
+}
+__device__ __forceinline__ float Q8TailValue(std::uint32_t base,
+                                             std::uint32_t code) {
+  return __half2float(
+      __float2half(__uint_as_float((code << 16) + base) * (1.0f / 127.0f)));
+}
+__device__ __forceinline__ float Q8TailScale(uint2 words, std::uint32_t base,
+                                             int stripe) {
+  const std::uint32_t w = stripe < 3 ? words.x : words.y;
+  return Q8TailValue(base, (w >> (10 * (stripe % 3))) & 1023u);
+}
+
 /// One wave computes kGemvRowsPerWave rows for up to kGemvTokens tokens.
 /// Lane l reads 16 consecutive values of each 512-value stripe; per stripe
 /// it forms the 16-term dot in order, scales it by the block scale and adds
@@ -78,28 +107,45 @@ constexpr int kGemvTokensWide = 8;
 /// float4s of LDS. Every wave of the block runs it (barriers at kTokens >= 3).
 /// kK > 0: k is kK (its stripe loop unrolls, so the loads of later stripes
 /// issue before earlier stripes' FMAs; the same products and sums).
-template<int kTokens, int kRows, int kWaves, bool kExact, int kK = 0>
+/// kAhead: that many stripes at a time only, which takes fewer registers.
+/// kTail: the scales from the rows' tails (Q8Matrix::tail), the same values.
+template<int kTokens, int kRows, int kWaves, bool kExact, int kK = 0,
+         bool kTail = false, int kAhead = kK / 512>
 __device__ __forceinline__ void GemvQ8Rows(
     int row_base, int t0, int lane, int wave, float4 (*sx)[4][kWave],
     const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int n,
     int k_arg, int ldq, const float* __restrict__ x, int ldx,
     float* __restrict__ y, int ldy, int rows, int ep) {
   const int row0 = row_base + wave * kRows;
-  const int nt = kExact ? kTokens : min(kTokens, rows - t0);
+  // Not kExact: the last block's missing tokens repeat the last row, unstored.
+  const auto x_row = [&](int tt) {
+    return static_cast<std::size_t>(kExact ? t0 + tt : min(t0 + tt, rows - 1));
+  };
   const int k = kK > 0 ? kK : k_arg;
   const int kb = k / 32;
   float acc[kRows][kTokens] = {};
-  constexpr int kUnroll = kK > 0 ? kK / 512 : 1;
+  uint2 tail[kRows];
+  if constexpr (kTail) {
+#pragma unroll
+    for (int r = 0; r < kRows; ++r)
+      tail[r] = Q8TailWords(
+          qs + static_cast<std::size_t>(min(row0 + r, n - 1)) * ldq, lane);
+  }
+  constexpr int kUnroll = kAhead > 0 ? kAhead : 1;
 #pragma unroll kUnroll
   for (int off0 = 0; off0 < k; off0 += 512) {
     const int off = off0 + lane * 16;
     if constexpr (kTokens >= 3) {
-      if (wave < kTokens && (kExact || wave < nt) && off < k) {
-        const float4* xp = reinterpret_cast<const float4*>(
-            x + static_cast<std::size_t>(t0 + wave) * ldx + off);
+      if (off < k) {
+        // Wave w loads tokens w, w + 8, ... (a block has 8 waves or more).
 #pragma unroll
-        for (int i = 0; i < 4; ++i)
-          sx[wave][i][lane] = xp[i];
+        for (int tt = wave; tt < kTokens; tt += 8) {
+          const float4* xp =
+              reinterpret_cast<const float4*>(x + x_row(tt) * ldx + off);
+#pragma unroll
+          for (int i = 0; i < 4; ++i)
+            sx[tt][i][lane] = xp[i];
+        }
       }
       __syncthreads();
     }
@@ -111,7 +157,11 @@ __device__ __forceinline__ void GemvQ8Rows(
         const int row = min(row0 + r, n - 1);
         q[r] = *reinterpret_cast<const int4*>(
             qs + static_cast<std::size_t>(row) * ldq + off);
-        sc[r] = __half2float(d[static_cast<std::size_t>(row) * kb + off / 32]);
+        if constexpr (kTail)
+          sc[r] = Q8TailScale(tail[r], Q8TailBase(tail[r]), off0 / 512);
+        else
+          sc[r] =
+              __half2float(d[static_cast<std::size_t>(row) * kb + off / 32]);
       }
       if constexpr (kTokens >= 3) {
         float qw[kRows][16];
@@ -125,10 +175,6 @@ __device__ __forceinline__ void GemvQ8Rows(
         }
 #pragma unroll
         for (int tt = 0; tt < kTokens; ++tt) {
-          if constexpr (!kExact) {
-            if (tt >= nt)
-              break;
-          }
           float s[kRows] = {};
 #pragma unroll
           for (int i = 0; i < 4; ++i) {
@@ -148,12 +194,8 @@ __device__ __forceinline__ void GemvQ8Rows(
       } else {
 #pragma unroll
         for (int tt = 0; tt < kTokens; ++tt) {
-          if constexpr (!kExact) {
-            if (tt >= nt)
-              break;
-          }
-          const float4* xp = reinterpret_cast<const float4*>(
-              x + static_cast<std::size_t>(t0 + tt) * ldx + off);
+          const float4* xp =
+              reinterpret_cast<const float4*>(x + x_row(tt) * ldx + off);
           float xv[16];
 #pragma unroll
           for (int i = 0; i < 4; ++i) {
@@ -187,7 +229,7 @@ __device__ __forceinline__ void GemvQ8Rows(
 #pragma unroll
     for (int tt = 0; tt < kTokens; ++tt) {
       const float v = WaveSum(acc[r][tt]);
-      if (lane == 0 && row < n && (kExact || tt < nt)) {
+      if (lane == 0 && row < n && (kExact || t0 + tt < rows)) {
         float* out = y + static_cast<std::size_t>(t0 + tt) * ldy + row;
         if (ep == static_cast<int>(Epilogue::kAdd))
           *out = *out + v;

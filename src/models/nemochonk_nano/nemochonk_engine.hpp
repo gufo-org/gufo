@@ -270,11 +270,10 @@ public:
   static constexpr int kLastPassRows = nemochonk::kLastPassRows;
   /// Most rows one Verify runs (the token plus its drafts).
   static constexpr int kMaxVerifyRows = 8;
-  /// Greedy MTP policy: up to kDraftDepth drafts, a further draft only after
-  /// one the MTP head gives at least kDraftGate probability. Measured (600
-  /// prompt tokens, 256 generated, wikitext / code): depth 2 54.0 / 51.2
-  /// tok/s, depth 3 ungated 51.8 / -, gated 0.5 54.3 / 51.6, 0.7 55.6 /
-  /// 52.8, 0.85 55.4 / 52.2.
+  /// Most MTP drafts a step (the layer was trained for three); how many of
+  /// them a pass verifies is up to VerifyPlanner and BatchVerifyPlanner. The
+  /// checks' fixed policy drafts on only after a draft of probability
+  /// kDraftGate.
   static constexpr int kDraftDepth = 3;
   /// Most drafts a long context match proposes (NemoChonkMtpDraftBackend).
   static constexpr int kLookupDepth = kMaxVerifyRows - 1;
@@ -391,7 +390,7 @@ public:
   void Decode(Session& s, std::span<const std::int32_t> tokens,
               float* logits_out, std::optional<float> screen = std::nullopt);
   /// Most sessions one DecodeBatch runs.
-  static constexpr int kMaxDecodeBatch = 8;
+  static constexpr int kMaxDecodeBatch = 16;
   /// One token for each of `sessions` (distinct, at most kMaxDecodeBatch) in
   /// one pass: row r is token r of session r, and its logits go to that
   /// session's logits(). The weights are read once for all rows; each row's
@@ -401,8 +400,9 @@ public:
   void DecodeBatch(std::span<Session* const> sessions,
                    std::span<const std::int32_t> tokens,
                    std::optional<float> screen = std::nullopt);
-  /// Most sessions one VerifyBatch runs, and most rows of any batch.
-  static constexpr int kMaxVerifyBatch = 8;
+  /// Most sessions one VerifyBatch runs, and most rows of any batch: rows
+  /// that the sessions' tokens leave free verify drafts.
+  static constexpr int kMaxVerifyBatch = 16;
   static constexpr int kMaxBatchRows = 16;
   /// Verify of several sessions in one pass: session l runs `tokens[l]`
   /// (1..kMaxVerifyRows), its rows after those of the sessions before it;
@@ -590,16 +590,26 @@ private:
             std::optional<float> screen = {});
   void MmRead(Scratch& sc, const hipk::Q8Matrix& w, const float* x, bool x_f16,
               int ldx, float* y, int ldy, int rows, hipk::Epilogue ep);
-  /// Attention mixer of an MQA block on `xa` into sc.upd.
+  /// Attention mixer of an MQA block on `xa` into sc.upd. Runs held experts
+  /// (Scratch::experts_held, with `add_later`) once the keys are selected.
   void MqaMixer(const DeviceBlock& b, Session::Mqa& kv, Scratch& sc, int rows,
-                std::size_t pos0, const float* xa);
+                std::size_t pos0, const float* xa, bool add_later = false);
   /// Queues the block's routed experts, from the router to the normed latent
   /// (sc.latn), on side_ (joined by lat_ev_), beside the block's mixer and
   /// shared expert; false, queueing nothing, when not supported. With
   /// `add_later` also their latent_up, to sc.lup: the caller's next residual
   /// write adds sc.upd_add to the update. With `mx`, first makes xs, its norm.
+  /// With `routes_only` just the routes and the latent: RunExperts follows.
   bool QueueExperts(const DeviceBlock& b, Scratch& sc, int rows,
-                    const float* xs, bool add_later, const float* mx = nullptr);
+                    const float* xs, bool add_later, const float* mx = nullptr,
+                    bool routes_only = false);
+  void RunExperts(const DeviceBlock& b, Scratch& sc, int rows, bool add_later);
+  /// Weight prefetches of narrow passes (hipk::Prefetch) on side_: the block
+  /// after `b`'s input projection once `b`'s last Down is done, and what
+  /// follows `b`'s GDP mixer once its projection is.
+  void PrefetchInput(const DeviceBlock& b, int rows);
+  void PrefetchAfterGdp(const DeviceBlock& b);
+  [[nodiscard]] const hipk::Q8Matrix* NextInput(const DeviceBlock& b) const;
   /// Routed + shared experts into sc.upd (shared on `xf`, F16 values when
   /// `xf_f16`; routed on `xs`).
   void MoeFfn(const DeviceBlock& b, Scratch& sc, int rows, const float* xf,
@@ -654,7 +664,11 @@ private:
   // The MQA indexer's head weights (idx_ev_), beside side_'s experts.
   hipStream_t idx_side_{};
   hipEvent_t idx_ev_{};
-  unsigned* gdp_sync_{nullptr};  // hipk::GdpDecodeFused counters (stream_)
+  unsigned* gdp_sync_{nullptr};   // hipk::GdpDecodeFused counters (stream_)
+  unsigned* gdp_pairs_{nullptr};  // hipk::GdpMegaArgs::pairs_done
+  unsigned gdp_launches_{0};      // that count into it
+  unsigned* down_done_{nullptr};  // hipk::ColGemvQ8's blocks done, and queued
+  unsigned down_queued_{0};
   std::unique_ptr<Scratch> prefill_scratch_;  // kNarrowPassRows, resident
   std::unique_ptr<mem::ScratchArena> prefill_arena_;  // wide_scratch_'s rows
   std::unique_ptr<Scratch> wide_scratch_;             // kPassRows

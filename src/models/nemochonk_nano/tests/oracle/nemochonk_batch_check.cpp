@@ -2,6 +2,7 @@
 //
 //   nemochonk_nano_batch_check --model GGUF --ids IDS [--mtp MTP_GGUF]
 //                              [--batch B] [--gen G] [--lengths L1,L2,...]
+//                              [--costs 1|ROWS]
 //
 // Prefills B sessions with prompts of different lengths (prefixes of IDS),
 // then generates G greedy tokens for each twice: one Decode per session and
@@ -18,7 +19,8 @@
 // and sampler: batched speculative steps (MtpDraftLanes drafts and one
 // VerifyBatch, as NemoChonkMtpDraftBackend::ProposeBatch and the runner's
 // DecodeBatch run them) must emit the tokens of one-token decoding of each
-// session alone. Prints the rates.
+// session alone. Prints the rates. --costs only prints the times of passes
+// by sessions and rows (1), or of ROWS rows of all B sessions.
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -55,7 +57,7 @@ using Trace = std::vector<std::vector<std::uint64_t>>;  // [session][step]
 
 std::vector<std::unique_ptr<Session>> Prefilled(
     Engine& e, std::span<const std::int32_t> ids,
-    const std::vector<std::size_t>& lengths) {
+    std::span<const std::size_t> lengths) {
   std::vector<std::unique_ptr<Session>> out;
   for (std::size_t n : lengths) {
     auto s = e.NewSession();
@@ -72,11 +74,89 @@ std::uint64_t HashLogits(Engine& e, const Session& s, std::vector<float>& h) {
   return Hash(h.data(), kV);
 }
 
+/// Median times of a greedy-screened pass by sessions and rows (as even as
+/// they go), and of one MTP step of every session: what the batch planner's
+/// constants come from. `only` above 1: just passes of that many rows of all
+/// sessions.
+void PrintCosts(Engine& e, std::span<const std::int32_t> ids,
+                std::span<const std::size_t> lengths, std::size_t only) {
+  const int runs = only > 1 ? 41 : 9;
+  float* vl = nullptr;
+  if (hipMalloc(&vl, std::size_t{Engine::kMaxBatchRows} * kV * 4) != hipSuccess)
+    return;
+  const auto median = [&](const auto& prepare, const auto& run) {
+    std::vector<double> ms;
+    for (int i = 0; i < runs; ++i) {
+      prepare();
+      (void)hipStreamSynchronize(e.stream());
+      const auto t0 = std::chrono::steady_clock::now();
+      run();
+      (void)hipStreamSynchronize(e.stream());
+      ms.push_back(std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now() - t0)
+                       .count());
+    }
+    std::sort(ms.begin(), ms.end());
+    return ms[ms.size() / 2];
+  };
+  for (std::size_t n = only > 1 ? lengths.size() : 1; n <= lengths.size();
+       ++n) {
+    auto ss = Prefilled(e, ids, lengths.first(n));
+    std::vector<Session*> ptrs;
+    for (auto& s : ss)
+      ptrs.push_back(s.get());
+    // Step 0 also runs the MTP row a verification needs.
+    const std::vector<std::int32_t> last(n, ids[lengths[0] - 1]);
+    const auto draft = [&](int step) {
+      std::vector<Engine::DraftPick> picks(n);
+      if (e.has_mtp())
+        e.MtpDraftGreedyBatch(ptrs, last, step, picks.data());
+    };
+    std::vector<std::vector<std::int32_t>> tokens(n);
+    const auto fill = [&](std::size_t rows) {
+      for (std::size_t i = 0; i < n; ++i) {
+        const auto at = ids.subspan(ss[i]->position() % (ids.size() - 8),
+                                    rows / n + (i < rows % n ? 1 : 0));
+        tokens[i].assign(at.begin(), at.end());
+      }
+      draft(0);
+    };
+    const auto pass = [&] {
+      const std::vector<std::span<const std::int32_t>> spans(tokens.begin(),
+                                                             tokens.end());
+      std::size_t rows = 0;
+      for (const auto& t : tokens)
+        rows += t.size();
+      std::vector<std::int32_t> best(rows);
+      if (n == 1)
+        e.Verify(*ptrs[0], spans[0], vl, 0.0F);
+      else
+        e.VerifyBatch(ptrs, spans, vl, 0.0F);
+      e.ArgmaxHost(vl, static_cast<int>(rows), best.data());
+      for (auto* s : ptrs)
+        e.Accept(*s, 1);
+    };
+    std::printf("sessions %zu:", n);
+    const std::size_t most = std::min<std::size_t>(n * Engine::kMaxVerifyRows,
+                                                   Engine::kMaxBatchRows);
+    for (std::size_t rows = n; rows <= most; ++rows)
+      if (only <= 1 || rows == only)
+        std::printf(" %zu:%.2f", rows, median([&] { fill(rows); }, pass));
+    fill(n);
+    std::printf(" draft0:%.2f", median(pass, [&] { draft(0); }));
+    std::printf(" draft1:%.2f", median([] {}, [&] { draft(1); }));
+    std::printf("\n");
+    std::fflush(stdout);
+  }
+  (void)hipFree(vl);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   std::string model, ids_path, mtp;
   std::size_t gen = 32;
+  std::size_t costs = 0;
   int batch = Engine::kMaxDecodeBatch;
   std::vector<std::size_t> lengths{300, 2040, 2047, 2100,
                                    777, 3000, 1500, 4096};
@@ -92,6 +172,8 @@ int main(int argc, char** argv) {
       gen = std::strtoull(v.c_str(), nullptr, 10);
     } else if (a == "--batch") {
       batch = std::atoi(v.c_str());
+    } else if (a == "--costs") {
+      costs = std::strtoull(v.c_str(), nullptr, 10);
     } else if (a == "--lengths") {
       lengths.clear();
       std::stringstream ss(v);
@@ -124,7 +206,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   std::string err;
-  // The speculative phase advances up to kMaxVerifyRows a step.
+  // The speculative phase advances up to kMaxVerifyRows a step; --costs one
+  // token a pass.
   auto e = Engine::Load(
       model, longest + gen * (Engine::kMaxVerifyRows + 1) + 16, &err, mtp);
   if (!e) {
@@ -134,6 +217,11 @@ int main(int argc, char** argv) {
   const std::span<const std::int32_t> all_ids(ids);
   std::vector<float> host(kV);
   const auto b = static_cast<std::size_t>(batch);
+
+  if (costs > 0) {
+    PrintCosts(*e, all_ids, lengths, costs);
+    return 0;
+  }
 
   // One Decode per session and token.
   Trace serial(b), batched(b);
@@ -459,6 +547,8 @@ int main(int argc, char** argv) {
           for (std::size_t i = 0; i < vb; ++i)
             if (d < chain_steps(i))
               lanes.push_back(i);
+          if (lanes.empty())
+            break;
           if (d % 2 == 1)
             std::reverse(lanes.begin(), lanes.end());
           std::vector<Session*> act;

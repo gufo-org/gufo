@@ -25,6 +25,8 @@ struct Q8Matrix {
   int k{0};    // columns (inputs), a multiple of 32
   int ldq{0};  // bytes between rows of qs (>= k; padded off DRAM channel
                // strides, see Q8RowStride)
+  /// The rows' padding holds their scales too (PackQ8Tails).
+  bool tail{false};
 };
 
 /// Row stride of a repacked Q8 matrix with `k` columns: k, plus 256 bytes
@@ -404,6 +406,15 @@ void TopRow(hipStream_t s, const float* x, int n, int k, std::int32_t* ids,
 /// stride ldq) and d.
 void RepackQ8(hipStream_t s, const void* raw, std::int8_t* qs, __half* d,
               std::size_t blocks, int k, int ldq);
+/// Columns of the matrices that PackQ8Tails takes, and the bytes behind a
+/// row's codes that its packed scales fill.
+inline constexpr int kQ8TailCols = 3072, kQ8TailBytes = 128;
+/// Writes every row's scales into its padding too, in ten bits each: a GEMV
+/// reads them with the row, 128 bytes for 192. False, and the matrix must
+/// keep to `d`, when it has other columns or a scale without a code (scales
+/// of BF16 weights have one). Synchronizes `s`.
+[[nodiscard]] bool PackQ8Tails(hipStream_t s, const Q8Matrix& w);
+
 /// Repacks raw MXFP4 blocks (17 bytes: E8M0, 16 nibble bytes) into SoA.
 void RepackMxfp4(hipStream_t s, const void* raw, std::uint8_t* qs,
                  std::uint8_t* e, std::size_t blocks, int n, int k);

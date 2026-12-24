@@ -658,9 +658,9 @@ struct RowKeys {
   }
 };
 
-__device__ __forceinline__ RowKeys KeysOf(
-    int t, int pos0, const std::int32_t* __restrict__ sel,
-    const std::int32_t* __restrict__ count, int sel_ld, int tree_mode) {
+__device__ __forceinline__ RowKeys
+KeysOf(int t, int pos0, const std::int32_t* __restrict__ sel,
+       const std::int32_t* __restrict__ count, int sel_ld, int tree_mode) {
   const bool alternate = tree_mode != 0 && t == 3;
   const int own = pos0 + (alternate ? tree_mode : t);
   // The indexer scores the skipped rows -inf; they are selected only when
@@ -692,11 +692,13 @@ struct AttnLds {
 };
 
 template<bool kFull>
-__device__ __forceinline__ void SplitBlock(
-    AttnLds& L, int sp, int t, int cnt, int j_begin,
-    const float* __restrict__ q, int ldq, const __half* __restrict__ kc,
-    const __half* __restrict__ vc, const RowKeys& keys, int rows,
-    float* __restrict__ part) {
+__device__ __forceinline__ void SplitBlock(AttnLds& L, int sp, int t, int cnt,
+                                           int j_begin,
+                                           const float* __restrict__ q, int ldq,
+                                           const __half* __restrict__ kc,
+                                           const __half* __restrict__ vc,
+                                           const RowKeys& keys, int rows,
+                                           float* __restrict__ part) {
   auto& ks = L.ks;
   auto& scores = L.scores;
   auto& key_s = L.key_s;
@@ -1106,8 +1108,8 @@ void MtpOutput(hipStream_t s, float* res, const float* upd, int ld, int rows,
                const float* w, float* out, float eps, bool every_row,
                const float* upd_add) {
   if (rows > 0)
-    MtpOutputKernel<<<rows, 256, 0, s>>>(res, upd, ld, w, out, eps,
-                                         every_row, upd_add);
+    MtpOutputKernel<<<rows, 256, 0, s>>>(res, upd, ld, w, out, eps, every_row,
+                                         upd_add);
 }
 
 bool ArgmaxFast(hipStream_t s, const float* x, int ld, int n, int rows,

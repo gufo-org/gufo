@@ -1270,7 +1270,8 @@ void TestConcurrentVerificationChunks() {
   using namespace gufo::speculative;
   class Draft final : public IDraftBackend {
   public:
-    explicit Draft(std::size_t accepted) : accepted_(accepted) {}
+    Draft(std::size_t accepted, bool single_pass)
+        : accepted_(accepted), single_pass_(single_pass) {}
     std::string_view Name() const noexcept override { return "chunk fixture"; }
     DraftProposal Propose(std::span<const TokenId>, std::uint32_t position,
                           std::uint32_t count) override {
@@ -1281,6 +1282,7 @@ void TestConcurrentVerificationChunks() {
       ++step_;
       DraftProposal result;
       result.start_pos = position;
+      result.single_pass = single_pass_;
       for (std::size_t row = 0; row < count; ++row)
         result.tokens.push_back(row < accepted ? 1U : 2U);
       return result;
@@ -1307,6 +1309,7 @@ void TestConcurrentVerificationChunks() {
 
   private:
     std::size_t accepted_;
+    bool single_pass_;
     std::size_t step_{0};
   };
   struct Observation {
@@ -1322,7 +1325,7 @@ void TestConcurrentVerificationChunks() {
   };
   const auto check_width = []<std::size_t count>() {
     for (int scenario = 0; scenario < 3; ++scenario) {
-      const auto run = [&](bool batched) {
+      const auto run = [&](bool batched, bool single_pass) {
         std::array<std::unique_ptr<SampledTargetExecutor>, count> targets;
         std::array<std::unique_ptr<SpeculativeVerifier>, count> verifiers;
         std::array<const Draft*, count> drafts{};
@@ -1337,8 +1340,8 @@ void TestConcurrentVerificationChunks() {
         for (std::size_t index = 0; index < count; ++index) {
           targets[index] = std::make_unique<SampledTargetExecutor>(
               std::vector<float>{-INFINITY, 0.0F, -INFINITY}, true);
-          auto draft =
-              std::make_unique<Draft>(index + 1 == count ? 7 : index + 1);
+          auto draft = std::make_unique<Draft>(
+              index + 1 == count ? 7 : index + 1, single_pass);
           drafts[index] = draft.get();
           verifiers[index] = std::make_unique<SpeculativeVerifier>(
               *targets[index], std::move(draft), options);
@@ -1415,9 +1418,9 @@ void TestConcurrentVerificationChunks() {
                           targets.back()->VerificationCalls()};
       };
       const auto [isolated, full_rows, full_calls, high_rows, high_calls] =
-          run(false);
+          run(false, false);
       const auto [batched, chunk_rows, chunk_calls, high_chunk_rows,
-                  high_chunk_calls] = run(true);
+                  high_chunk_calls] = run(true, false);
       Expect(batched == isolated,
              "verification chunks changed tokens, frontier, RNG, state or "
              "feedback");
@@ -1428,6 +1431,12 @@ void TestConcurrentVerificationChunks() {
       }
       Expect(high_chunk_rows == high_rows && high_chunk_calls == high_calls,
              "a rejecting peer must not split a fully accepted request");
+      // One row more than alone: a batch verifies the budget-1 token too.
+      const auto planned = run(true, true);
+      Expect(std::get<0>(planned) == isolated &&
+                 std::get<1>(planned) == full_rows + 1 &&
+                 std::get<2>(planned) == full_calls + 1,
+             "a proposal planned for one pass must not be split");
     }
   };
   check_width.template operator()<2>();
