@@ -557,7 +557,12 @@ impl Worker<'_> {
             shared.responding.store(false, SeqCst);
             return false;
         };
-        let replying = Replying { shared, sent: AtomicBool::new(true), calls: Mutex::default() };
+        let replying = Replying {
+            shared,
+            sent: AtomicBool::new(true),
+            refused: AtomicBool::new(false),
+            calls: Mutex::default(),
+        };
         let events = GufoAudioReplyEvents {
             call: (&raw const replying).cast_mut().cast(),
             on_reasoning,
@@ -583,6 +588,13 @@ impl Worker<'_> {
         if !replying.sent.load(SeqCst) || shared.socket.is_closed() {
             return false;
         }
+        // The model saw a client that takes no more audio.
+        let result = if replying.refused.load(SeqCst) {
+            reply.cancelled = false;
+            Err(Failure::Threw("std::bad_alloc".into()))
+        } else {
+            result
+        };
         let calls = std::mem::take(&mut *lock(&replying.calls));
         let status = if result.is_err() {
             "failed"
@@ -786,7 +798,22 @@ struct Replying<'a> {
     shared: &'a Shared<'a>,
     /// Everything reached the socket so far.
     sent: AtomicBool,
+    /// Memory for its audio was refused, which fails the reply.
+    refused: AtomicBool,
     calls: Mutex<Vec<FunctionCall>>,
+}
+
+/// The audio of `samples` as the client gets it: silence of no length when one
+/// is not finite. `None` after it noted refused memory.
+fn encoded(samples: &[f32], refused: &AtomicBool) -> Option<Vec<u8>> {
+    match pcm::encode(samples) {
+        Ok(pcm) => Some(pcm),
+        Err(pcm::Refused::Invalid) => Some(Vec::new()),
+        Err(pcm::Refused::NoMemory) => {
+            refused.store(true, SeqCst);
+            None
+        }
+    }
 }
 
 impl Replying<'_> {
@@ -833,8 +860,7 @@ unsafe extern "C" fn on_audio(call: *mut c_void, samples: *const f32, sample_cou
             unsafe { (call.cast::<Replying>().as_ref()?, input(samples, sample_count)?) };
         let shared = replying.shared;
         shared.plays(samples.len());
-        // Audio with a sample that is not finite is sent as silence of no length.
-        let pcm = pcm::encode(samples).unwrap_or_default();
+        let pcm = encoded(samples, &replying.refused)?;
         Some(replying.sent(shared.session.response_audio(&pcm, &mut |json| shared.send(json))))
     })
 }
@@ -929,3 +955,20 @@ pub unsafe fn serve_conversation(
 
 /// A browser client of the conversation socket, served at `/voice`.
 pub const VOICE_PAGE: &[u8] = include_bytes!("voice.html");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gufo_ffi::testing::refuse_nth;
+
+    #[test]
+    fn refused_memory_for_audio_is_no_silence() {
+        let samples = [0.5; 1024];
+        let refused = AtomicBool::new(false);
+        assert_eq!(encoded(&samples, &refused).map(|pcm| pcm.len()), Some(2048));
+        assert_eq!(encoded(&[f32::NAN], &refused), Some(Vec::new()));
+        assert!(!refused.load(SeqCst));
+        assert_eq!(refuse_nth(1, || encoded(&samples, &refused)), (None, true));
+        assert!(refused.load(SeqCst));
+    }
+}

@@ -46,3 +46,7 @@ pub use voices::{Named, Voice, VoiceSpecs};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: gufo_ffi::testing::OneRefusal = gufo_ffi::testing::OneRefusal;
