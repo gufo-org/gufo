@@ -424,7 +424,7 @@ class PlanTest(unittest.TestCase):
         self.assertNotIn('startup.*', production['models'][0]['timing_checks'])
 
     def test_dependency_downloads_are_plan_scoped(self):
-        self.assertEqual(devlab_models.asset_keys(self.plan('src/serving/api/audio_tts_api.cpp'), self.data),
+        self.assertEqual(devlab_models.asset_keys(self.plan('src/serving/audio/src/speech.rs'), self.data),
                          ['asr', 'tts-base', 'tts-custom', 'tts-design'])
         self.assertEqual(devlab_models.asset_keys(self.plan('src/models/deepseek41flash/model.cpp'), self.data),
                          ['deepseek41', 'deepseek41-dspark'])

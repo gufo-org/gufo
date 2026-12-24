@@ -12,16 +12,17 @@
 #include <utility>
 
 #include "src/models/qwen3_tts/synthesis.hpp"
+#include "tests/serving/api/route_answer.hpp"
 #include "tests/support/model_api_test_support.hpp"
 
 namespace {
 
 namespace qwen3_tts = gufo::models::qwen3_tts;
-using gufo::server::HandleAudioTtsApiRequest;
 using gufo::server::HttpRequest;
 using gufo::server::HttpResponse;
 using gufo::server::TtsService;
 using gufo::server::TtsServiceOptions;
+using gufo::test::HandleAudioTtsApiRequest;
 
 [[noreturn]] void Fail(const std::string& message) {
   std::cerr << "FAIL qwen3_tts_audio_api_test: " << message << '\n';

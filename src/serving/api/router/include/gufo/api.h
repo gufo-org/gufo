@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "gufo/audio.h"
 #include "gufo/decision.h"
 #include "gufo/embed.h"
 #include "gufo/embedding_request.h"
@@ -105,7 +106,8 @@ typedef void (*GufoApiModelFn)(void* out, const GufoApiModel* model);
 typedef void (*GufoApiPropsFn)(void* out, const GufoApiProps* props);
 typedef void (*GufoApiSlotFn)(void* out, const GufoApiSlot* slot);
 
-/* Whether the client gave the request up; asked while a service works. The
+/* Whether the client gave the request up; asked while a service works, from any
+   thread. The
    context is valid during the request, and beyond it while a reference that
    `retain` returned is not given back to `release`. Both are NULL for a context
    that outlives every use. */
@@ -490,6 +492,12 @@ typedef struct GufoApiMediaRunner {
                   GufoApiMediaRefuseFn refuse, void* out);
 } GufoApiMediaRunner;
 
+/* Speech, without a service unless the server speaks. */
+typedef struct GufoApiSpeechRunner {
+  const GufoAudioService* service;
+  GufoSpeechRunner runner;
+} GufoApiSpeechRunner;
+
 typedef struct GufoApiHost {
   void* context;
   /* What a lost device answers. */
@@ -520,6 +528,7 @@ typedef struct GufoApiHost {
   GufoApiDecisionRunner decisions;
   GufoApiImageRunner images;
   GufoApiMediaRunner media;
+  GufoApiSpeechRunner speech;
   int (*log_enabled)(void* context, uint32_t level);
   void (*log)(void* context, uint32_t level, GufoHttpSliceView component,
               GufoHttpSliceView message);
@@ -534,21 +543,33 @@ GufoHttpServer* gufo_api_server_start(const GufoHttpServerConfig* config,
                                       GufoHttpBytesSink error_sink,
                                       void* error_context);
 
-/* Whole answer of a route, before the headers every reply carries. `headers`
+/* The answer of a route, before the headers every reply carries. `headers`
    lists names and values by turns. */
-typedef void (*GufoApiAnswerFn)(void* out, int status,
-                                const GufoHttpSliceView* headers,
-                                size_t headers_len, GufoHttpSliceView body,
-                                GufoHttpSliceView log_details);
+typedef struct GufoApiAnswer {
+  int status;
+  const GufoHttpSliceView* headers;
+  size_t headers_len;
+  GufoHttpSliceView body;
+  GufoHttpSliceView log_details;
+  /* The body is a stream, with how it ended once it ran. */
+  bool streams;
+  GufoHttpSliceView stream_error;
+  bool stream_error_sent;
+} GufoApiAnswer;
+
+typedef void (*GufoApiAnswerFn)(void* out, const GufoApiAnswer* answer);
 
 /* Answers a request without a connection, for tests; Gufo itself does not
    call it. `id` is the request ID in the log; `headers` lists names and values
-   by turns. Returns 0 when no Rust route takes the path. */
+   by turns. `write` gets the pieces of a stream; without it, the stream does
+   not run. Returns 0 when no Rust route takes the path. */
 int gufo_api_answer(const GufoApiHost* host, GufoHttpSliceView id,
                     GufoHttpSliceView method, GufoHttpSliceView path,
                     const GufoHttpSliceView* headers, size_t headers_len,
                     GufoHttpSliceView body, GufoApiCancel cancel,
-                    GufoApiAnswerFn answer, GufoHttpBytesSink error, void* out);
+                    GufoApiAnswerFn answer,
+                    bool (*write)(void* out, GufoHttpSliceView piece),
+                    GufoHttpBytesSink error, void* out);
 
 #ifdef __cplusplus
 }

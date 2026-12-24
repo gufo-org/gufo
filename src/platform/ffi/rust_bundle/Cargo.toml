@@ -40,7 +40,6 @@ gufo-media-service = { path = "../../../serving/media/media_service" }
 gufo-metrics = { path = "../../../serving/metrics" }
 gufo-png = { path = "../../../formats/png" }
 gufo-safetensors = { path = "../../../formats/safetensors" }
-gufo-speech-request = { path = "../../../protocol/speech_request" }
 gufo-text-launch = { path = "../../../serving/text/launch" }
 gufo-tp-pair = { path = "../../../serving/text/tp_pair" }
 gufo-tp-wire = { path = "../../../protocol/tp_wire" }

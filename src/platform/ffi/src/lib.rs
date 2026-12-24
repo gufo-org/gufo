@@ -116,7 +116,7 @@ impl Text {
     pub const EMPTY: Self = Self { data: std::ptr::null(), len: 0 };
 
     /// Lends `bytes` to C for as long as they live.
-    pub fn new(bytes: &[u8]) -> Self {
+    pub const fn new(bytes: &[u8]) -> Self {
         Self { data: pointer(bytes), len: bytes.len() }
     }
 
@@ -148,7 +148,7 @@ impl Text {
 }
 
 /// The address of `bytes` for C: an empty slice's may dangle, so C gets null.
-pub fn pointer(bytes: &[u8]) -> *const u8 {
+pub const fn pointer(bytes: &[u8]) -> *const u8 {
     if bytes.is_empty() { std::ptr::null() } else { bytes.as_ptr() }
 }
 

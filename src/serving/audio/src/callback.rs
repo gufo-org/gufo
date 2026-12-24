@@ -16,9 +16,10 @@ pub(crate) fn model_thread() -> Builder {
 /// the C enum.
 pub type GufoAudioCall = u32;
 
-const CALL_OK: u32 = 0;
-const CALL_FAILED: u32 = 1;
-const CALL_THREW: u32 = 2;
+pub(crate) const CALL_OK: u32 = 0;
+pub(crate) const CALL_FAILED: u32 = 1;
+pub(crate) const CALL_THREW: u32 = 2;
+pub(crate) const CALL_RAISED: u32 = 3;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]

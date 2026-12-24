@@ -641,8 +641,8 @@ fn pcm16_keeps_every_value_a_float_can() {
     let values: Vec<i16> =
         encoded.as_chunks().0.iter().map(|&bytes| i16::from_le_bytes(bytes)).collect();
     assert_eq!(values, [-32767, -32767, 0, 16383, 32767, 32767]);
-    assert_eq!(pcm::encode(&[0.0, f32::NAN]), None);
-    assert_eq!(pcm::encode(&[f32::INFINITY]), None);
+    assert_eq!(pcm::encode(&[0.0, f32::NAN]), Err(pcm::Refused::Invalid));
+    assert_eq!(pcm::encode(&[f32::INFINITY]), Err(pcm::Refused::Invalid));
 }
 
 #[test]

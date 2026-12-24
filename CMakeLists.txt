@@ -784,7 +784,7 @@ add_library(gufo_http STATIC
   src/serving/media/media_service/cpp/media_service.cpp
   src/serving/media/media_service/cpp/media_video.cpp
   src/serving/media/media_service/cpp/media_work.cpp
-  src/serving/api/audio_tts_api.cpp
+  src/serving/audio/cpp/speech_runner.cpp
   src/serving/audio/cpp/tts_service.cpp
   src/serving/api/video_api.cpp
   src/serving/vision/video_jobs/cpp/video_jobs.cpp

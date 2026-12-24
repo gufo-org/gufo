@@ -8,6 +8,7 @@
  * overlap. */
 
 #include <gufo/serve_host.h>
+#include <gufo/speech_request.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -345,52 +346,66 @@ typedef enum GufoAudioInput {
   GUFO_AUDIO_INPUT_CANCELLED = 3,
 } GufoAudioInput;
 
-/* An utterance spoken while its text arrives, during one live_run call. Any
- * thread may call these. */
-typedef struct GufoAudioLiveSpeech {
+/* Audio of one run, valid during on_result. */
+typedef struct GufoSpeechAudio {
+  const float* samples;
+  size_t sample_count;
+  uint32_t sample_rate;
+  size_t codec_steps;
+} GufoSpeechAudio;
+
+/* What one run asks and reports. Any thread may call these. */
+typedef struct GufoSpeechEvents {
   void* call;
-  /* Waits for the next text and writes it in one call. */
+  bool (*cancelled)(void* call);
+  /* Takes samples as they are made; false stops the runner. NULL when only the
+   * whole audio is wanted. */
+  bool (*on_audio)(void* call, const float* samples, size_t sample_count);
+  /* Waits for the next text and writes it in one call. NULL when the request
+   * has its whole text. */
   GufoAudioInput (*next_text)(void* call, uint64_t wait_ms,
                               GufoServeWriteFn write, void* write_ctx);
-  /* Sends audio; false stops the runner. */
-  bool (*on_audio)(void* call, const float* samples, size_t sample_count);
-  bool (*cancelled)(void* call);
-} GufoAudioLiveSpeech;
+  /* All of the audio, once, before a run that succeeded returns. */
+  void (*on_result)(void* call, const GufoSpeechAudio* audio);
+} GufoSpeechEvents;
 
-/* The speech service behind one speech socket. `body` is that of a
- * /v1/audio/speech request. The callbacks run on the thread that serves the
- * socket, except live_run and live_free, with no lock held, and are
- * noexcept. */
-typedef struct GufoAudioSpeaker {
+/* The speech model behind the audio API. The callbacks may come from any
+ * thread and are noexcept; one thread at a time has a request. */
+typedef struct GufoSpeechRunner {
   void* context;
-  /* The task_type values the model accepts. */
-  bool task_base;
-  bool task_voice_design;
-  bool task_custom_voice;
-  /* One line, without the request's name. */
-  void (*log_info)(void* context, GufoServeBytes line);
-  /* Fails with the body of the error response. */
-  GufoAudioCall (*validate)(void* context, GufoServeBytes body,
-                            const GufoAudioSink* sink);
-  /* Speaks one request. Sets `chunked` before the first piece: the response
-   * streams its audio; otherwise its whole body is one piece. */
-  GufoAudioCall (*synthesize)(void* context, GufoServeBytes body, bool* chunked,
-                              const GufoAudioSink* sink);
-  /* Sets `live` to a request whose text is still to come, or fails. */
-  GufoAudioCall (*live_open)(void* context, GufoServeBytes body, void** live,
-                             const GufoAudioSink* sink);
-  /* Speaks it, on a thread of its own. */
-  GufoAudioCall (*live_run)(void* live, const GufoAudioLiveSpeech* speech,
-                            const GufoAudioSink* sink);
-  void (*live_free)(void* live);
-} GufoAudioSpeaker;
+  GufoServeBytes backend;
+  /* Without voices, which the service has. */
+  GufoSpeechConditioning conditioning;
+  /* The values of a request that sets none. */
+  GufoSpeechOptions defaults;
+  /* NULL without memory. */
+  void* (*request_new)(void);
+  void (*request_free)(void* request);
+  /* Takes the reference of a registered voice; fails for any other name. */
+  GufoAudioCall (*preset)(void* context, void* request, GufoServeBytes name,
+                          const GufoAudioSink* sink);
+  /* Takes a reference WAV; fails with the reason it is invalid. */
+  GufoAudioCall (*reference)(void* context, void* request,
+                             GufoServeBytes base64, const GufoAudioSink* sink);
+  /* Takes the rest of the request, once, after its voice. */
+  GufoAudioCall (*accept)(void* request, const GufoSpeechStrings* strings,
+                          const GufoSpeechOptions* options,
+                          const GufoAudioSink* sink);
+  /* Speaks an accepted request. */
+  GufoAudioCall (*run)(void* context, void* request,
+                       const GufoSpeechEvents* events, GufoAudioReport* report,
+                       const GufoAudioSink* sink);
+} GufoSpeechRunner;
 
 /* Serves one speech session on the calling thread until its client ends it or
- * its socket closes, and ends every thread it started. False when the session
- * failed: the caller closes the socket with 1011. */
-bool gufo_audio_serve_speech(const GufoAudioService* service,
-                             const struct GufoWsSession* socket,
-                             const GufoAudioSpeaker* speaker);
+ * its socket closes, and ends every thread it started. `log_info` takes one
+ * line, without the request's name. GUFO_AUDIO_CALL_RAISED when the runner
+ * raised, and GUFO_AUDIO_CALL_FAILED when the session failed otherwise: the
+ * caller then closes the socket with 1011. */
+GufoAudioCall gufo_audio_serve_speech(
+    const GufoAudioService* service, const struct GufoWsSession* socket,
+    const GufoSpeechRunner* runner, void* context,
+    void (*log_info)(void* context, GufoServeBytes line));
 
 /* A NAME=VALUE option. */
 typedef struct GufoAudioNamed {

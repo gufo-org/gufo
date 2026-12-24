@@ -308,6 +308,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "bytes",
+ "gufo-audio",
  "gufo-base64",
  "gufo-decision",
  "gufo-embed",
@@ -320,6 +321,7 @@ dependencies = [
  "gufo-json",
  "gufo-media-service",
  "gufo-serve-host",
+ "gufo-speech-request",
  "http",
  "http-body-util",
  "tower-service",
@@ -329,11 +331,13 @@ dependencies = [
 name = "gufo-audio"
 version = "0.0.0"
 dependencies = [
+ "gufo-base64",
  "gufo-ffi",
  "gufo-http-server",
  "gufo-metrics",
  "gufo-realtime-voice",
  "gufo-serve-host",
+ "gufo-speech-request",
  "gufo-speech-stream",
 ]
 
@@ -629,7 +633,6 @@ dependencies = [
  "gufo-metrics",
  "gufo-png",
  "gufo-safetensors",
- "gufo-speech-request",
  "gufo-text-launch",
  "gufo-tokenizer-json",
  "gufo-tp-pair",

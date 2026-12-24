@@ -40,7 +40,6 @@
 #include "src/runtime/logging/trace.hpp"
 #include "src/runtime/model/prompt_too_long.hpp"
 #include "src/serving/api/audio_asr_api.hpp"
-#include "src/serving/api/audio_tts_api.hpp"
 #include "src/serving/api/cache_events_api.hpp"
 #include "src/serving/api/media_model.hpp"
 #include "src/serving/api/model_service_host.hpp"
@@ -50,6 +49,7 @@
 #include "src/serving/api/websocket_upgrade.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/audio_websocket.hpp"
+#include "src/serving/audio/cpp/speech_runner.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
 #include "src/serving/decision/cpp/decision_service.hpp"
 #include "src/serving/embed/cpp/embedding_service.hpp"
@@ -1457,14 +1457,11 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
     }
     return HandleVideoApiRequest(req, *video_jobs_);
   }
-  if (IsAudioTtsApiPath(req.path)) {
-    if (tts_ == nullptr || !tts_->ready()) {
-      return Err(503, "Service Unavailable",
-                 "Qwen3-TTS audio service is not configured", "server_error",
-                 "tts_service_unavailable");
-    }
-    return HandleAudioTtsApiRequest(req, *tts_);
-  }
+  // The Rust router answers these when a speech service is ready.
+  if (req.path == "/v1/audio/speech" || req.path == "/v1/audio/voices")
+    return Err(503, "Service Unavailable",
+               "Qwen3-TTS audio service is not configured", "server_error",
+               "tts_service_unavailable");
   if (IsAudioAsrApiPath(req.path)) {
     if (asr_ == nullptr || !asr_->ready()) {
       return Err(503, "Service Unavailable",
@@ -1571,6 +1568,9 @@ GufoApiHost HttpServer::ApiHost(GufoHttpHandlerFn handle) const {
     host.images = ImageHost(*images_);
   if (media_ != nullptr)
     host.media = MediaHost(*media_);
+  if (tts_ != nullptr && tts_->ready())
+    host.speech = {.service = tts_->rust_service(),
+                   .runner = SpeechRunner(*tts_)};
   host.log_enabled = [](void*, std::uint32_t level) noexcept -> int {
     return Logger::Enabled(static_cast<LogLevel>(level)) ? 1 : 0;
   };

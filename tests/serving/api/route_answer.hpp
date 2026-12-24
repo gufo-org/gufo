@@ -3,6 +3,7 @@
 
 #include <gufo/api.h>
 
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -14,6 +15,8 @@
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/model_service_host.hpp"
+#include "src/serving/audio/cpp/speech_runner.hpp"
+#include "src/serving/audio/cpp/tts_service.hpp"
 #include "src/serving/embed/cpp/embedding_service.hpp"
 #include "src/serving/embed/cpp/rerank_service.hpp"
 #include "src/serving/media/media_service/cpp/media_jobs.hpp"
@@ -48,6 +51,66 @@ inline std::string Reason(int status) {
   }
 }
 
+/// One call of a route on a complete `host`. A stream runs when it has a
+/// `write`.
+inline std::optional<server::HttpResponse> AskRoute(
+    const GufoApiHost& host, const server::HttpRequest& request,
+    const server::HttpResponse::BodyWriter* write) {
+  struct Out {
+    const server::HttpResponse::BodyWriter* write;
+    server::HttpResponse response;
+    std::string error;
+  } out{.write = write, .response = {}, .error = {}};
+  const GufoApiCancel cancel{
+      [](const void* context) noexcept -> int {
+        const auto& cancelled =
+            static_cast<const server::HttpRequest*>(context)->is_cancelled;
+        return cancelled && cancelled() ? 1 : 0;
+      },
+      &request, nullptr, nullptr};
+  std::vector<GufoHttpSliceView> headers;
+  for (const auto& [name, value] : request.headers) {
+    headers.push_back(server::Slice(name));
+    headers.push_back(server::Slice(value));
+  }
+  const int answered = gufo_api_answer(
+      &host, server::Slice(request.request_id), server::Slice(request.method),
+      server::Slice(request.path), headers.data(), headers.size(),
+      server::Slice(request.body), cancel,
+      [](void* context, const GufoApiAnswer* answer) {
+        auto& response = static_cast<Out*>(context)->response;
+        response.status = answer->status;
+        response.reason = Reason(answer->status);
+        response.body = server::Text(answer->body);
+        response.log_details = server::Text(answer->log_details);
+        for (std::size_t i = 0; i + 1 < answer->headers_len; i += 2)
+          response.headers.emplace_back(server::Text(answer->headers[i]),
+                                        server::Text(answer->headers[i + 1]));
+        if (!answer->streams)
+          return;
+        response.stream_log =
+            std::make_shared<server::HttpResponse::StreamLog>();
+        response.stream_log->details = std::move(response.log_details);
+        response.stream_log->error_code = server::Text(answer->stream_error);
+        response.stream_log->error_event_sent = answer->stream_error_sent;
+      },
+      write == nullptr
+          ? nullptr
+          : +[](void* context, GufoHttpSliceView piece) {
+              return (*static_cast<Out*>(context)->write)(server::Text(piece));
+            },
+      [](void* context, const std::uint8_t* data, std::size_t len) {
+        static_cast<Out*>(context)->error.assign(
+            reinterpret_cast<const char*>(data), len);
+      },
+      &out);
+  if (answered == 0)
+    return std::nullopt;
+  if (answered < 0)
+    throw std::runtime_error(out.error);
+  return std::move(out.response);
+}
+
 /// Answers `request` with a Rust route on `host`'s services, without a server;
 /// nothing when no Rust route takes the path. Throws what a service threw,
 /// with its message.
@@ -71,48 +134,14 @@ inline std::optional<server::HttpResponse> FindRouteAnswer(
   host.log_request = [](void*, const GufoApiRequestLog*) {};
   host.device_lost_message = server::Slice("");
   host.embedding_defaults = server::EmbeddingDefaults();
-  struct Out {
-    server::HttpResponse response;
-    std::string error;
-  } out;
-  const GufoApiCancel cancel{
-      [](const void* context) noexcept -> int {
-        const auto& cancelled =
-            static_cast<const server::HttpRequest*>(context)->is_cancelled;
-        return cancelled && cancelled() ? 1 : 0;
-      },
-      &request, nullptr, nullptr};
-  std::vector<GufoHttpSliceView> headers;
-  for (const auto& [name, value] : request.headers) {
-    headers.push_back(server::Slice(name));
-    headers.push_back(server::Slice(value));
-  }
-  const int answered = gufo_api_answer(
-      &host, server::Slice(request.request_id), server::Slice(request.method),
-      server::Slice(request.path), headers.data(), headers.size(),
-      server::Slice(request.body), cancel,
-      [](void* context, int status, const GufoHttpSliceView* headers,
-         std::size_t headers_len, GufoHttpSliceView body,
-         GufoHttpSliceView log_details) {
-        auto& response = static_cast<Out*>(context)->response;
-        response.status = status;
-        response.reason = Reason(status);
-        response.body = server::Text(body);
-        response.log_details = server::Text(log_details);
-        for (std::size_t i = 0; i + 1 < headers_len; i += 2)
-          response.headers.emplace_back(server::Text(headers[i]),
-                                        server::Text(headers[i + 1]));
-      },
-      [](void* context, const std::uint8_t* data, std::size_t len) {
-        static_cast<Out*>(context)->error.assign(
-            reinterpret_cast<const char*>(data), len);
-      },
-      &out);
-  if (answered == 0)
-    return std::nullopt;
-  if (answered < 0)
-    throw std::runtime_error(out.error);
-  return std::move(out.response);
+  auto response = AskRoute(host, request, nullptr);
+  if (response && response->stream_log)
+    response->streaming_body =
+        [host, request, log = response->stream_log](
+            const server::HttpResponse::BodyWriter& write) {
+          *log = *AskRoute(host, request, &write)->stream_log;
+        };
+  return response;
 }
 
 inline server::HttpResponse RouteAnswer(const GufoApiHost& host,
@@ -155,6 +184,15 @@ inline server::HttpResponse HandleRerankApiRequest(
     const server::HttpRequest& request, server::RerankService& service) {
   GufoApiHost host{};
   host.rerank = server::RerankHost(service);
+  return RouteAnswer(host, request);
+}
+
+/// Speech and its voices.
+inline server::HttpResponse HandleAudioTtsApiRequest(
+    const server::HttpRequest& request, server::TtsService& service) {
+  GufoApiHost host{};
+  host.speech = {.service = service.rust_service(),
+                 .runner = server::SpeechRunner(service)};
   return RouteAnswer(host, request);
 }
 

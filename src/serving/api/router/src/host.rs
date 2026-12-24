@@ -9,6 +9,7 @@ use crate::memory::copy;
 use crate::painter::Painter;
 use crate::reply::Answer;
 use crate::service::Model;
+use gufo_audio::speech::Speaker;
 use gufo_embedding_request::GufoEmbeddingOptions;
 use gufo_ffi::guard;
 use gufo_http_server::{
@@ -254,6 +255,11 @@ impl Host {
     pub fn media(&self) -> Option<Media<'_>> {
         // SAFETY: as above.
         unsafe { Media::new(&self.table.media) }
+    }
+
+    pub fn speech(&self) -> Option<Speaker<'_>> {
+        // SAFETY: as above.
+        unsafe { Speaker::new(self.table.speech.service.as_ref()?, &self.table.speech.runner) }
     }
 
     pub fn embedding_defaults(&self) -> GufoEmbeddingOptions {

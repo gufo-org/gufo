@@ -32,13 +32,15 @@
 #include "src/platform/os/os_info.hpp"
 #include "src/runtime/diagnostics/gpu_queues.hpp"
 #include "src/serving/api/audio_asr_api.hpp"
-#include "src/serving/api/audio_tts_api.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/audio_buffer.hpp"
+#include "src/serving/audio/cpp/speech_runner.hpp"
 #include "src/serving/audio/cpp/speech_serve_launch.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
+#include "src/serving/launch/serve_host/cpp/serve_bytes.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
+#include "tests/serving/api/route_answer.hpp"
 #include "tests/support/serve_scenario.hpp"
 
 namespace {
@@ -459,7 +461,8 @@ void Describe(const server::TtsService& service) {
   const auto& cond = service.conditioning();
   transcript << "  ready=" << service.ready() << " error='"
              << service.initialization_error() << "' id='" << service.model_id()
-             << "' backend=" << service.backend_name()
+             << "' backend="
+             << server::ServeText(server::SpeechRunner(service).backend)
              << " rate=" << service.sample_rate()
              << " variant=" << static_cast<int>(service.variant())
              << " text_streaming=" << service.supports_text_streaming()
@@ -835,7 +838,8 @@ void TtsRoutes() {
     request.is_cancelled = std::move(cancelled);
     asked = "nothing";
     try {
-      Answer(name, server::HandleAudioTtsApiRequest(request, service), writes);
+      Answer(name, gufo::test::HandleAudioTtsApiRequest(request, service),
+             writes);
     } catch (const std::exception& thrown) {
       transcript << name << ": threw " << thrown.what() << '\n';
     }
@@ -844,7 +848,7 @@ void TtsRoutes() {
   server::HttpRequest voices;
   voices.method = "GET";
   voices.path = "/v1/audio/voices";
-  Answer("voices", server::HandleAudioTtsApiRequest(voices, service));
+  Answer("voices", gufo::test::HandleAudioTtsApiRequest(voices, service));
   post("no model", R"({"input":"Hey","voice":"narrator"})");
   post("a preset", R"({"model":"first","input":"Hi","voice":"narrator"})");
   post(

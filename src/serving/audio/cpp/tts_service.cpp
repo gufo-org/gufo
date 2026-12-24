@@ -184,10 +184,6 @@ const std::vector<std::string>& TtsService::model_aliases() const {
   return impl_->options.model_aliases;
 }
 
-std::string TtsService::backend_name() const {
-  return "native-hip";
-}
-
 std::vector<std::string> TtsService::voices() const {
   return impl_->options.voices;
 }
@@ -228,15 +224,20 @@ const GufoAudioService* TtsService::rust_service() const noexcept {
   return impl_->service.get();
 }
 
+bool TtsService::Speak(const ext::SynthesisRequest& request,
+                       const ext::CancellationCheck& cancelled,
+                       ext::SynthesisResult* result, std::string* error) const {
+  return impl_->native
+             ? impl_->native->Synthesize(request, cancelled, result, error)
+             : impl_->options.runner(request, cancelled, result, error);
+}
+
 bool TtsService::Synthesize(const ext::SynthesisRequest& request,
                             const ext::CancellationCheck& is_cancelled,
                             ext::SynthesisResult* result, std::string* error) {
   const LentCheck lent(is_cancelled);
   const auto run = [&](GufoAudioReport* report) {
-    report->ok =
-        impl_->native
-            ? impl_->native->Synthesize(request, lent.get(), result, error)
-            : impl_->options.runner(request, lent.get(), result, error);
+    report->ok = Speak(request, lent.get(), result, error);
     if (result == nullptr)
       return;
     report->has_result = true;

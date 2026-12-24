@@ -23,6 +23,10 @@ pub struct GufoAudioService {
 }
 
 impl GufoAudioService {
+    pub fn new(service: Started) -> Self {
+        Self { service }
+    }
+
     fn core(&self) -> &Core {
         match &self.service {
             Started::Transcription(service) => &service.core,
@@ -123,6 +127,35 @@ pub struct GufoAudioReport {
     pub total_ms: f64,
     pub audio_samples: u64,
     pub sample_rate: u32,
+}
+
+impl Default for GufoAudioReport {
+    fn default() -> Self {
+        Self {
+            ok: false,
+            invalid: false,
+            has_result: false,
+            queue_ms: -1.0,
+            total_ms: 0.0,
+            audio_samples: 0,
+            sample_rate: 0,
+        }
+    }
+}
+
+impl From<GufoAudioReport> for Report {
+    fn from(report: GufoAudioReport) -> Self {
+        let GufoAudioReport {
+            ok,
+            invalid,
+            has_result,
+            queue_ms,
+            total_ms,
+            audio_samples,
+            sample_rate,
+        } = report;
+        Self { ok, invalid, has_result, queue_ms, total_ms, audio_samples, sample_rate }
+    }
 }
 
 #[repr(C)]
@@ -245,28 +278,12 @@ impl Request for RequestRef {
     }
 
     fn run(&self) -> Result<Report, Raised> {
-        let mut report = GufoAudioReport {
-            ok: false,
-            invalid: false,
-            has_result: false,
-            queue_ms: -1.0,
-            total_ms: 0.0,
-            audio_samples: 0,
-            sample_rate: 0,
-        };
+        let mut report = GufoAudioReport::default();
         // SAFETY: as for `cancelled`, with `report` valid for the call.
         if !unsafe { (self.run)(self.context, &raw mut report) } {
             return Err(Raised);
         }
-        Ok(Report {
-            ok: report.ok,
-            invalid: report.invalid,
-            has_result: report.has_result,
-            queue_ms: report.queue_ms,
-            total_ms: report.total_ms,
-            audio_samples: report.audio_samples,
-            sample_rate: report.sample_rate,
-        })
+        Ok(report.into())
     }
 
     fn set_error(&self, message: &[u8]) {

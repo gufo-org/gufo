@@ -334,7 +334,7 @@ impl GufoHttpResponder {
         status: u16,
         headers: Vec<(HeaderName, HeaderValue)>,
         events: bool,
-        write: impl FnOnce(&mut dyn FnMut(&[u8]) -> bool) -> bool,
+        write: impl FnOnce(&mut (dyn FnMut(&[u8]) -> bool + Send)) -> bool,
     ) -> bool {
         let Some(mut stream) = self.respond_stream_begin(status, headers, events, false, None)
         else {

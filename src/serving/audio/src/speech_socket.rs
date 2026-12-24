@@ -1,20 +1,21 @@
 //! `/v1/audio/speech/stream`: the protocol session of one WebSocket, with the
-//! speech service behind the caller's callbacks. The session runs on the
-//! thread that serves the socket. An utterance whose text arrives while it is
+//! speech service behind it. The session runs on the thread that serves the
+//! socket. An utterance whose text arrives while it is
 //! spoken has a thread of its own, which sends the audio.
 
-use crate::callback::{Failure, GufoAudioCall, GufoAudioSink, model_thread, run};
+use crate::callback::{CALL_FAILED, CALL_OK, CALL_RAISED, GufoAudioCall, model_thread};
 use crate::ffi::GufoAudioService;
 use crate::pcm;
-use crate::synthesis::Synthesis;
+use crate::speech::{Fault, Format, GufoSpeechRunner, Listener, Reply, Speaker, Speech, Streamed};
 use crate::text_queue::{Input, TextQueue, has_words};
-use gufo_ffi::{guard, guard_or, input};
+use gufo_ffi::{guard, guard_or};
 use gufo_http_server::GufoWsSession;
-use gufo_serve_host::{GufoServeBytes, GufoServeWriteFn};
-use gufo_speech_stream::{Call, FAILED, Host, KEEP_READING, Service, Session, error_event};
+use gufo_serve_host::GufoServeBytes;
+use gufo_speech_stream::{
+    Audio, Call, FAILED, Host, KEEP_READING, Session, error_event, json_string,
+};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
-use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::{Scope, ScopedJoinHandle};
@@ -33,80 +34,7 @@ pub enum GufoAudioInput {
     Cancelled = 3,
 }
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoAudioLiveSpeech {
-    pub call: *mut c_void,
-    pub next_text: unsafe extern "C" fn(
-        call: *mut c_void,
-        wait_ms: u64,
-        write: GufoServeWriteFn,
-        write_ctx: *mut c_void,
-    ) -> GufoAudioInput,
-    pub on_audio:
-        unsafe extern "C" fn(call: *mut c_void, samples: *const f32, sample_count: usize) -> bool,
-    pub cancelled: unsafe extern "C" fn(call: *mut c_void) -> bool,
-}
-
 type LogFn = unsafe extern "C" fn(context: *mut c_void, line: GufoServeBytes);
-type ValidateFn = unsafe extern "C" fn(
-    context: *mut c_void,
-    body: GufoServeBytes,
-    sink: *const GufoAudioSink,
-) -> GufoAudioCall;
-type SynthesizeFn = unsafe extern "C" fn(
-    context: *mut c_void,
-    body: GufoServeBytes,
-    chunked: *mut bool,
-    sink: *const GufoAudioSink,
-) -> GufoAudioCall;
-type LiveOpenFn = unsafe extern "C" fn(
-    context: *mut c_void,
-    body: GufoServeBytes,
-    live: *mut *mut c_void,
-    sink: *const GufoAudioSink,
-) -> GufoAudioCall;
-type LiveRunFn = unsafe extern "C" fn(
-    live: *mut c_void,
-    speech: *const GufoAudioLiveSpeech,
-    sink: *const GufoAudioSink,
-) -> GufoAudioCall;
-type LiveFreeFn = unsafe extern "C" fn(live: *mut c_void);
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoAudioSpeaker {
-    pub context: *mut c_void,
-    pub task_base: bool,
-    pub task_voice_design: bool,
-    pub task_custom_voice: bool,
-    pub log_info: Option<LogFn>,
-    pub validate: Option<ValidateFn>,
-    pub synthesize: Option<SynthesizeFn>,
-    pub live_open: Option<LiveOpenFn>,
-    pub live_run: Option<LiveRunFn>,
-    pub live_free: Option<LiveFreeFn>,
-}
-
-/// A request of the caller whose text is still to come.
-struct LiveRequest {
-    handle: NonNull<c_void>,
-    run: LiveRunFn,
-    free: LiveFreeFn,
-}
-
-// SAFETY: the C contract lets another thread run and free the handle, and one
-// thread at a time has it.
-#[allow(unsafe_code)]
-unsafe impl Send for LiveRequest {}
-
-#[allow(unsafe_code)]
-impl Drop for LiveRequest {
-    fn drop(&mut self) {
-        // SAFETY: `live_open` gave the handle to this value alone.
-        unsafe { (self.free)(self.handle.as_ptr()) }
-    }
-}
 
 /// What the session and the thread that speaks an utterance share.
 #[derive(Default)]
@@ -120,9 +48,9 @@ struct Utterance {
 
 impl Utterance {
     /// Speaks `request` to its end, on the utterance's own thread.
-    fn speak(&self, socket: &GufoWsSession, request: LiveRequest) {
+    fn speak(&self, socket: &GufoWsSession, request: &Speech<'_>) {
         let failed = Err(GENERATION_FAILED.to_owned());
-        let result = guard(failed, move || Speaking::new(socket, &self.text).run(&request));
+        let result = guard(failed, move || Speaking::new(socket, &self.text).run(request));
         if let Err(reason) = &result {
             self.report(socket, reason);
         }
@@ -139,7 +67,7 @@ impl Utterance {
     }
 }
 
-/// One running `live_run` call. Its callbacks may come from any thread.
+/// The speech of one utterance.
 struct Speaking<'a> {
     socket: &'a GufoWsSession,
     text: &'a TextQueue,
@@ -152,27 +80,14 @@ impl<'a> Speaking<'a> {
         Self { socket, text, disconnected: AtomicBool::new(false), invalid: AtomicBool::new(false) }
     }
 
-    fn run(&self, request: &LiveRequest) -> Result<(), String> {
-        let speech = GufoAudioLiveSpeech {
-            call: (&raw const *self).cast_mut().cast(),
-            next_text,
-            on_audio,
-            cancelled,
+    fn run(&self, request: &Speech<'_>) -> Result<(), String> {
+        let (code, reason) = match request.run_live(self) {
+            Ok(()) => return Ok(()),
+            Err(Fault::Failed { code, message }) => (code, message),
+            Err(Fault::Threw(message)) => ("", message),
+            Err(_) => return Err(GENERATION_FAILED.into()),
         };
-        let result = run(&mut |_| false, |sink| {
-            // SAFETY: the callbacks of a live request, which with `speech` and
-            // the sink outlives the call.
-            #[allow(unsafe_code)]
-            unsafe {
-                (request.run)(request.handle.as_ptr(), &raw const speech, sink)
-            }
-        });
-        let reason = match result {
-            Ok(_) => return Ok(()),
-            Err(Failure::Raised) => return Err(GENERATION_FAILED.into()),
-            Err(Failure::Failed(reason) | Failure::Threw(reason)) => reason,
-        };
-        Err(if self.invalid.load(Ordering::Acquire) || reason == INVALID_AUDIO {
+        Err(if self.invalid.load(Ordering::Acquire) || code == INVALID_AUDIO {
             INVALID_AUDIO.into()
         } else if self.cancelled() {
             "cancelled".into()
@@ -182,16 +97,18 @@ impl<'a> Speaking<'a> {
             reason
         })
     }
+}
 
+impl Listener for Speaking<'_> {
     fn next_text(&self, wait: Duration) -> Input {
         if self.socket.is_closed() { Input::Cancelled } else { self.text.pull(wait) }
     }
 
-    fn send(&self, samples: &[f32]) -> bool {
+    fn on_audio(&self, samples: &[f32]) -> bool {
         if self.socket.is_closed() {
             return false;
         }
-        let Some(audio) = pcm::encode(samples) else {
+        let Ok(audio) = pcm::encode(samples) else {
             self.invalid.store(true, Ordering::Release);
             return false;
         };
@@ -209,84 +126,34 @@ impl<'a> Speaking<'a> {
     }
 }
 
-#[allow(unsafe_code)]
-unsafe extern "C" fn next_text(
-    call: *mut c_void,
-    wait_ms: u64,
-    write: GufoServeWriteFn,
-    write_ctx: *mut c_void,
-) -> GufoAudioInput {
-    guard_or(GufoAudioInput::Cancelled, || {
-        // SAFETY: `call` is the `Speaking` of the running call.
-        let speaking = unsafe { call.cast::<Speaking>().as_ref()? };
-        Some(match speaking.next_text(Duration::from_millis(wait_ms)) {
-            Input::Text(text) => {
-                // SAFETY: the caller's callback, valid with its context during
-                // the call; the range outlives it.
-                unsafe { write(write_ctx, text.as_ptr(), text.len()) };
-                GufoAudioInput::Text
-            }
-            Input::Waiting => GufoAudioInput::Waiting,
-            Input::End => GufoAudioInput::End,
-            Input::Cancelled => GufoAudioInput::Cancelled,
-        })
-    })
-}
-
-#[allow(unsafe_code)]
-unsafe extern "C" fn on_audio(call: *mut c_void, samples: *const f32, sample_count: usize) -> bool {
-    guard_or(false, || {
-        // SAFETY: as in `next_text`, and the caller lends the samples.
-        let (speaking, samples) =
-            unsafe { (call.cast::<Speaking>().as_ref()?, input(samples, sample_count)?) };
-        Some(speaking.send(samples))
-    })
-}
-
-#[allow(unsafe_code)]
-unsafe extern "C" fn cancelled(call: *mut c_void) -> bool {
-    // SAFETY: as in `next_text`.
-    guard_or(true, || Some(unsafe { call.cast::<Speaking>().as_ref()? }.cancelled()))
-}
-
 /// The utterance being spoken while its text arrives.
 struct Active<'scope> {
     utterance: Arc<Utterance>,
     thread: ScopedJoinHandle<'scope, ()>,
 }
 
-/// One socket and the callbacks of a [`GufoAudioSpeaker`], all present.
+/// One socket and the speech service behind it.
 struct SocketHost<'scope, 'env> {
     socket: &'env GufoWsSession,
     threads: &'scope Scope<'scope, 'env>,
     active: RefCell<Option<Active<'scope>>>,
-    context: *mut c_void,
-    log_info: LogFn,
-    validate: ValidateFn,
-    synthesize: SynthesizeFn,
-    live_open: LiveOpenFn,
-    live_run: LiveRunFn,
-    live_free: LiveFreeFn,
+    speaker: Speaker<'env>,
+    log: (*mut c_void, LogFn),
+    /// The runner raised an exception without a message.
+    raised: Cell<bool>,
 }
 
-impl<'scope, 'env> SocketHost<'scope, 'env> {
-    fn new(
-        socket: &'env GufoWsSession,
-        threads: &'scope Scope<'scope, 'env>,
-        speaker: &GufoAudioSpeaker,
-    ) -> Option<Self> {
-        Some(Self {
-            socket,
-            threads,
-            active: RefCell::default(),
-            context: speaker.context,
-            log_info: speaker.log_info?,
-            validate: speaker.validate?,
-            synthesize: speaker.synthesize?,
-            live_open: speaker.live_open?,
-            live_run: speaker.live_run?,
-            live_free: speaker.live_free?,
-        })
+impl SocketHost<'_, '_> {
+    fn answer(&self, result: Result<(), Fault>) -> Call {
+        let Err(fault) = result else { return Call::Ok };
+        if fault == Fault::Raised {
+            self.raised.set(true);
+            return Call::Raised;
+        }
+        match fault.reply() {
+            Ok(reply) => Call::Failed(error_body(&reply)),
+            Err(message) => Call::Threw(message.into()),
+        }
     }
 
     /// Ends the utterance without a report and waits for its thread.
@@ -306,19 +173,14 @@ impl Drop for SocketHost<'_, '_> {
     }
 }
 
-fn answer(result: Result<String, Failure>) -> Call {
-    match result {
-        Ok(_) => Call::Ok,
-        Err(Failure::Failed(reason)) => Call::Failed(reason),
-        Err(Failure::Threw(reason)) => Call::Threw(reason),
-        Err(Failure::Raised) => Call::Raised,
-    }
+/// The body of an error reply to a speech request.
+fn error_body(Reply { code, message, .. }: &Reply<'_>) -> String {
+    format!(
+        r#"{{"error":{{"message":{},"type":"invalid_request_error","code":"{code}"}}}}"#,
+        json_string(&String::from_utf8_lossy(message))
+    )
 }
 
-// The callbacks and their context are valid during the session, which
-// `gufo_audio_serve_speech`'s caller guarantees; every range and pointer passed
-// below outlives the call it is passed to.
-#[allow(unsafe_code)]
 impl Host for SocketHost<'_, '_> {
     fn send_text(&self, text: &str) -> bool {
         self.socket.send_text(text.as_bytes())
@@ -332,52 +194,48 @@ impl Host for SocketHost<'_, '_> {
         self.socket.is_closed()
     }
 
+    #[allow(unsafe_code)]
     fn log_info(&self, line: &str) {
-        // SAFETY: valid callback and context, as above.
-        unsafe { (self.log_info)(self.context, GufoServeBytes::new(line.as_bytes())) }
+        let (context, log) = self.log;
+        // SAFETY: valid during the session, as `gufo_audio_serve_speech`'s
+        // caller guarantees; the line outlives the call.
+        unsafe { log(context, GufoServeBytes::new(line.as_bytes())) }
     }
 
     fn validate(&self, body: &str) -> Call {
-        let body = GufoServeBytes::new(body.as_bytes());
-        // SAFETY: valid callback and context, as above.
-        answer(run(&mut |_| false, |sink| unsafe { (self.validate)(self.context, body, sink) }))
+        self.answer(self.speaker.check(body.as_bytes()))
     }
 
-    fn synthesize(
-        &self,
-        body: &str,
-        chunked: &Cell<bool>,
-        on_audio: &mut dyn FnMut(&[u8]) -> bool,
-    ) -> Call {
-        let body = GufoServeBytes::new(body.as_bytes());
-        answer(run(on_audio, |sink| {
-            // SAFETY: valid callback and context, as above.
-            unsafe { (self.synthesize)(self.context, body, chunked.as_ptr(), sink) }
+    fn synthesize(&self, body: &str, audio: &mut Audio) -> Call {
+        let (socket, body) = (self.socket, body.as_bytes());
+        let cancelled = || socket.is_closed();
+        let speech = match self.speaker.read(body) {
+            Ok(speech) => speech,
+            Err(fault) => return self.answer(Err(fault)),
+        };
+        if speech.format() != Format::Wav {
+            audio.chunked = true;
+            let mut take =
+                |piece: &[u8]| audio.take(piece, |bytes| socket.send_binary(bytes), cancelled);
+            return match speech.stream(&cancelled, &mut take) {
+                Ok(Streamed { error: Some(code), .. }) => Call::Failed(code.into()),
+                ended => self.answer(ended.map(drop)),
+            };
+        }
+        self.answer(speech.whole(&cancelled).map(|spoken| {
+            audio.take(&spoken.wav, |bytes| socket.send_binary(bytes), cancelled);
         }))
     }
 
     fn dual_track_start(&self, body: &str) -> Call {
         self.stop();
-        let body = GufoServeBytes::new(body.as_bytes());
-        let mut handle = std::ptr::null_mut();
-        let opened = run(&mut |_| false, |sink| {
-            // SAFETY: valid callback and context, as above.
-            unsafe { (self.live_open)(self.context, body, &raw mut handle, sink) }
-        });
-        // Taken first, so that a request never leaks.
-        let request = NonNull::new(handle).map(|handle| LiveRequest {
-            handle,
-            run: self.live_run,
-            free: self.live_free,
-        });
-        let request = match (opened, request) {
-            (Ok(_), Some(request)) => request,
-            (Ok(reason), None) => return Call::Failed(reason),
-            (Err(failure), _) => return answer(Err(failure)),
+        let request = match self.speaker.read_live(body.as_bytes()) {
+            Ok(request) => request,
+            Err(fault) => return self.answer(Err(fault)),
         };
         let (socket, utterance) = (self.socket, Arc::new(Utterance::default()));
         let shared = Arc::clone(&utterance);
-        let speak = move || shared.speak(socket, request);
+        let speak = move || shared.speak(socket, &request);
         match model_thread().spawn_scoped(self.threads, speak) {
             Ok(thread) => {
                 self.active.replace(Some(Active { utterance, thread }));
@@ -420,45 +278,50 @@ impl Host for SocketHost<'_, '_> {
     }
 }
 
-/// Serves one speech session until its client ends it or its socket closes;
-/// false when it failed.
+/// Serves one speech session until its client ends it or its socket closes.
+/// `GUFO_AUDIO_CALL_RAISED` when the runner raised an exception without a
+/// message, and `GUFO_AUDIO_CALL_FAILED` after any other failure.
 ///
 /// # Safety
-/// `service` and `socket` are null or live. `speaker` is null or valid, with
-/// its callbacks and context, until the call returns.
+/// `service` and `socket` are null or live. `runner` is null or valid, and so
+/// are its callbacks and context and those of the log, until the call returns.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gufo_audio_serve_speech(
     service: *const GufoAudioService,
     socket: *const GufoWsSession,
-    speaker: *const GufoAudioSpeaker,
-) -> bool {
-    guard_or(false, || {
+    runner: *const GufoSpeechRunner,
+    context: *mut c_void,
+    log_info: Option<LogFn>,
+) -> GufoAudioCall {
+    guard_or(CALL_FAILED, || {
         // SAFETY: as the caller guarantees.
-        let (service, socket, speaker) =
-            unsafe { (service.as_ref()?, socket.as_ref()?, speaker.as_ref()?) };
-        let service = facts(service.synthesis()?, speaker);
+        let (service, socket, runner) =
+            unsafe { (service.as_ref()?, socket.as_ref()?, runner.as_ref()?) };
+        // SAFETY: as above.
+        let speaker = unsafe { Speaker::new(service, runner) }?;
+        let log = (context, log_info?);
         std::thread::scope(|threads| {
-            let host = SocketHost::new(socket, threads, speaker)?;
-            let mut session = Session::new(service);
+            let host = SocketHost {
+                socket,
+                threads,
+                active: RefCell::default(),
+                speaker,
+                log,
+                raised: Cell::new(false),
+            };
+            let mut session = Session::new(speaker.facts());
             let mut close = KEEP_READING;
             while close == KEEP_READING
                 && let Some(message) = socket.receive()
             {
                 close = session.handle(&host, &message);
             }
-            Some(close != FAILED)
+            Some(match close {
+                _ if host.raised.get() => CALL_RAISED,
+                FAILED => CALL_FAILED,
+                _ => CALL_OK,
+            })
         })
     })
-}
-
-fn facts(service: &Synthesis, speaker: &GufoAudioSpeaker) -> Service {
-    Service {
-        model_id: String::from_utf8_lossy(&service.core.names.primary).into_owned(),
-        sample_rate: service.sample_rate(),
-        task_base: speaker.task_base,
-        task_voice_design: speaker.task_voice_design,
-        task_custom_voice: speaker.task_custom_voice,
-        supports_text_streaming: service.text_streaming(),
-    }
 }

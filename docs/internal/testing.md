@@ -426,9 +426,8 @@ broker. `tp_link_bench` (built with
 `-DGUFO_BUILD_TOOLS=ON`) times control round trips and bulk transfers.
 
 `speech_request_test` checks the Rust speech request decoder
-(`src/protocol/speech_request`) through its C++ caller in
-`src/serving/api/audio_tts_api.cpp`, through `POST /v1/audio/speech` and
-`ValidateAudioTtsRequest`, with a recording runner. The settings cover
+(`src/protocol/speech_request`) through `POST /v1/audio/speech`, with a
+recording runner. The settings cover
 CustomVoice, VoiceDesign, Base with presets, a hybrid conditioning, no voices
 and a preset the model cannot take. An accepted edge body pins its log line,
 the bytes written and streamed, and the whole synthesis request the runner

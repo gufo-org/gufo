@@ -11,6 +11,7 @@ license.workspace = true
 # bodies, or macros.
 axum = { version = "=0.8.9", default-features = false }
 bytes = { version = "=1.10.1", default-features = false, features = ["std"] }
+gufo-audio = { path = "../../audio" }
 gufo-base64 = { path = "../../../formats/base64" }
 gufo-decision = { path = "../../decision" }
 gufo-embed = { path = "../../embed" }
@@ -29,3 +30,4 @@ tower-service = { version = "=0.3.3", default-features = false }
 [dev-dependencies]
 gufo-ffi = { path = "../../../platform/ffi", features = ["testing"] }
 gufo-serve-host = { path = "../../launch/serve_host" }
+gufo-speech-request = { path = "../../../protocol/speech_request" }

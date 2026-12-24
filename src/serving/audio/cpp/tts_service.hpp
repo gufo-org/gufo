@@ -111,7 +111,6 @@ public:
   /// True for the primary ID, a built-in alias, or a configured alias.
   [[nodiscard]] bool serves_model(std::string_view name) const;
   [[nodiscard]] const std::vector<std::string>& model_aliases() const;
-  [[nodiscard]] std::string backend_name() const;
   [[nodiscard]] std::vector<std::string> voices() const;
   /// Registered preset for `name`, or nullptr when `name` is not a preset.
   [[nodiscard]] const TtsVoicePreset* voice_preset(
@@ -123,6 +122,12 @@ public:
   [[nodiscard]] bool supports_text_streaming() const noexcept;
   /// The Rust service, for a Rust session.
   [[nodiscard]] const GufoAudioService* rust_service() const noexcept;
+
+  /// Calls the runner, which the caller gave its turn.
+  [[nodiscard]] bool Speak(const ext::SynthesisRequest& request,
+                           const ext::CancellationCheck& cancelled,
+                           ext::SynthesisResult* result,
+                           std::string* error) const;
 
   [[nodiscard]] bool Synthesize(const ext::SynthesisRequest& request,
                                 const ext::CancellationCheck& is_cancelled,

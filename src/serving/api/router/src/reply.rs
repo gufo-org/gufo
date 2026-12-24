@@ -7,7 +7,7 @@ use std::fmt::{Debug, Formatter};
 use std::fs::File;
 
 /// Sends a piece of a streamed body; false once the client has left.
-pub type Write<'w> = dyn FnMut(&[u8]) -> bool + 'w;
+pub type Write<'w> = dyn FnMut(&[u8]) -> bool + Send + 'w;
 
 /// Makes a body and sends it piece by piece.
 pub type Run<'a> = dyn FnOnce(&mut Write<'_>) -> Result<Ended, Raised> + 'a;
