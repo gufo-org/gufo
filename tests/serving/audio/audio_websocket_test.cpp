@@ -9,7 +9,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <fstream>
 #include <initializer_list>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
@@ -76,14 +78,15 @@ std::string HttpPost(int port, std::string_view path, std::string_view body) {
 }
 
 // The raw response to a plain GET.
-std::string HttpGet(int port, std::string_view path) {
+std::string HttpGet(int port, std::string_view path,
+                    std::string_view method = "GET") {
   const net::Socket fd = net::CreateStreamSocket(AF_INET);
   assert(fd != net::kInvalidSocket && net::SetSocketTimeouts(fd, 3'000));
   sockaddr_in address{.sin_family = AF_INET, .sin_port = htons(port)};
   assert(::inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1);
   assert(::connect(fd, reinterpret_cast<sockaddr*>(&address),
                    sizeof(address)) == 0);
-  const std::string request = "GET " + std::string(path) +
+  const std::string request = std::string(method) + " " + std::string(path) +
                               " HTTP/1.1\r\nHost: localhost\r\nConnection: "
                               "close\r\n\r\n";
   assert(net::SendNoSignal(fd, request.data(), request.size()) ==
@@ -1759,6 +1762,26 @@ void VoiceSequences(std::vector<std::string>* lines) {
   }
 }
 
+// The page of the voice client. Its requests come after the recorded sessions,
+// which repeat their request IDs.
+void VoicePageReplies(int port) {
+  const auto page = HttpGet(port, "/voice");
+  std::ifstream file(GUFO_VOICE_PAGE, std::ios::binary);
+  const std::string body{std::istreambuf_iterator<char>(file), {}};
+  assert(!body.empty());
+  const std::string head =
+      "\r\nContent-Type: text/html; charset=utf-8\r\n"
+      "Cache-Control: no-store\r\n";
+  assert(page.find(head) != std::string::npos &&
+         page.ends_with("\r\n\r\n" + body));
+  assert(page.find("Content-Length: " + std::to_string(body.size())) !=
+         std::string::npos);
+  assert(HttpGet(port, "/voice?a=1").ends_with(body));
+  assert(HttpGet(port, "/voice", "HEAD").starts_with("HTTP/1.1 404"));
+  assert(HttpGet(port, "/voice", "POST").starts_with("HTTP/1.1 404"));
+  assert(HttpGet(port, "/voice/").starts_with("HTTP/1.1 404"));
+}
+
 // Spoken conversations again, with checks in place of a recording.
 void VoiceChecks() {
   using golden::Queue;
@@ -1775,6 +1798,7 @@ void VoiceChecks() {
                       std::string*) -> std::unique_ptr<VoiceConversation> {
             return std::make_unique<golden::ScriptedVoice>(true);
           }}));
+  VoicePageReplies(server.http.port());
   std::vector<std::string> seen;
   const auto session = [&] {
     seen.clear();

@@ -69,3 +69,11 @@ gufo_add_test(http_text_replies_test
   TIMEOUT 60)
 target_compile_definitions(http_text_replies_test PRIVATE
   GUFO_HTTP_TEXT_REPLIES="${PROJECT_SOURCE_DIR}/tests/serving/api/http_text_replies.golden")
+
+gufo_add_test(cache_events_replies_test
+  SOURCES cache_events_replies_test.cpp
+  LIBS gufo_http
+  LABELS cpu server http cache correctness
+  TIMEOUT 60)
+target_compile_definitions(cache_events_replies_test PRIVATE
+  GUFO_CACHE_EVENTS_REPLIES="${PROJECT_SOURCE_DIR}/tests/serving/api/cache_events_replies.golden")

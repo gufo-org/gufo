@@ -1,0 +1,1952 @@
+=== listing ===
+--- empty
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: application/json\r\n
+Cache-Control: no-store\r\n
+X-Request-Id: r1\r\n
+Content-Length: 82\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"object":"cache.listing","instance":"<instance>","sequence":0,"entries":[]}
+--- GET /cache
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: application/json\r\n
+Cache-Control: no-store\r\n
+X-Request-Id: r2\r\n
+Content-Length: 834\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"object":"cache.listing","instance":"<instance>","sequence":5,"entries":[{"id":"85b6b0d785360f80fb053c3838e3ba5b","parent_id":"9c7fd973c9f327d5ac08d47dc2a31916","depth_tokens":300,"tier":"disk","bytes":1228800,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303","last_used_at":1700000000},{"id":"f84537b1e9e1bf64fb40004348226e7c","parent_id":"9c7fd973c9f327d5ac08d47dc2a31916","depth_tokens":200,"tier":"ram","bytes":819200,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303","last_used_at":1700000000},{"id":"9c7fd973c9f327d5ac08d47dc2a31916","parent_id":null,"depth_tokens":100,"tier":"disk","bytes":409600,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303","last_used_at":1700000000}]}
+--- GET /cache?after=1
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: application/json\r\n
+Cache-Control: no-store\r\n
+X-Request-Id: r3\r\n
+Content-Length: 834\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"object":"cache.listing","instance":"<instance>","sequence":5,"entries":[{"id":"85b6b0d785360f80fb053c3838e3ba5b","parent_id":"9c7fd973c9f327d5ac08d47dc2a31916","depth_tokens":300,"tier":"disk","bytes":1228800,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303","last_used_at":1700000000},{"id":"f84537b1e9e1bf64fb40004348226e7c","parent_id":"9c7fd973c9f327d5ac08d47dc2a31916","depth_tokens":200,"tier":"ram","bytes":819200,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303","last_used_at":1700000000},{"id":"9c7fd973c9f327d5ac08d47dc2a31916","parent_id":null,"depth_tokens":100,"tier":"disk","bytes":409600,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303","last_used_at":1700000000}]}
+--- HEAD /cache
+HTTP/1.1 404 Not Found\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r4\r\n
+Content-Length: 96\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+--- POST /cache
+HTTP/1.1 404 Not Found\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r5\r\n
+Content-Length: 96\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}
+--- DELETE /cache
+HTTP/1.1 404 Not Found\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6\r\n
+Content-Length: 96\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}
+--- OPTIONS /cache
+HTTP/1.1 204 No Content\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Vary: Access-Control-Request-Headers\r\n
+X-Request-Id: r7\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+--- GET /cache/
+HTTP/1.1 404 Not Found\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r8\r\n
+Content-Length: 96\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}
+=== streams ===
+--- from the start
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r9\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":0}\n
+\n
+\r\n
+56B\r\n
+event: CheckpointStored\n
+id: 1\n
+data: {"sequence":1,"id":"9c7fd973c9f327d5ac08d47dc2a31916","parent_id":null,"child_ids":[],"depth_tokens":100,"tier":"ram","bytes":409600,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 2\n
+data: {"sequence":2,"id":"85b6b0d785360f80fb053c3838e3ba5b","parent_id":"9c7fd973c9f327d5ac08d47dc2a31916","child_ids":[],"depth_tokens":300,"tier":"disk","bytes":1228800,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 3\n
+data: {"sequence":3,"id":"f84537b1e9e1bf64fb40004348226e7c","parent_id":"9c7fd973c9f327d5ac08d47dc2a31916","child_ids":[],"depth_tokens":200,"tier":"ram","bytes":819200,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 4\n
+data: {"sequence":4,"id":"9c7fd973c9f327d5ac08d47dc2a31916","parent_id":null,"child_ids":[],"depth_tokens":100,"tier":"disk","bytes":409600,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointRemoved\n
+id: 5\n
+data: {"sequence":5,"id":"9c7fd973c9f327d5ac08d47dc2a31916","depth_tokens":100,"tier":"ram","purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303","reason":"byte_capacity"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- after the third
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r10\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":3}\n
+\n
+\r\n
+206\r\n
+event: CheckpointStored\n
+id: 4\n
+data: {"sequence":4,"id":"9c7fd973c9f327d5ac08d47dc2a31916","parent_id":null,"child_ids":[],"depth_tokens":100,"tier":"disk","bytes":409600,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointRemoved\n
+id: 5\n
+data: {"sequence":5,"id":"9c7fd973c9f327d5ac08d47dc2a31916","depth_tokens":100,"tier":"ram","purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303","reason":"byte_capacity"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- cleared
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r11\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":5}\n
+\n
+\r\n
+27C\r\n
+event: CheckpointStored\n
+id: 6\n
+data: {"sequence":6,"id":"c25a2dbf9d45a6381f8e351151961375","parent_id":null,"child_ids":[],"depth_tokens":50,"tier":"ram","bytes":204800,"purpose":"generated","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 7\n
+data: {"sequence":7,"id":"1caf517a77ed0bb525b6a0674e85b3e0","parent_id":"c25a2dbf9d45a6381f8e351151961375","child_ids":[],"depth_tokens":60,"tier":"disk","bytes":245760,"purpose":"grid","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CacheCleared\n
+id: 8\n
+data: {"sequence":8,"reason":"shutdown"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- the header wins
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r12\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":4}\n
+\n
+\r\n
+F8\r\n
+event: CheckpointRemoved\n
+id: 5\n
+data: {"sequence":5,"id":"9c7fd973c9f327d5ac08d47dc2a31916","depth_tokens":100,"tier":"ram","purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303","reason":"byte_capacity"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- 300 events
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r13\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":0}\n
+\n
+\r\n
+10000\r\n
+event: CheckpointStored\n
+id: 1\n
+data: {"sequence":1,"id":"41a596caf4111132ab16fb60246bc08f","parent_id":null,"child_ids":[],"depth_tokens":1,"tier":"ram","bytes":4096,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 2\n
+data: {"sequence":2,"id":"3cda453c944375ee76c5cacca00ebb34","parent_id":"41a596caf4111132ab16fb60246bc08f","child_ids":[],"depth_tokens":2,"tier":"ram","bytes":8192,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 3\n
+data: {"sequence":3,"id":"bdb4e86540b827bd4080e9b3a2f6c89a","parent_id":"3cda453c944375ee76c5cacca00ebb34","child_ids":[],"depth_tokens":3,"tier":"ram","bytes":12288,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 4\n
+data: {"sequence":4,"id":"d85b909f4727c60427fffb4dc9efbe82","parent_id":"bdb4e86540b827bd4080e9b3a2f6c89a","child_ids":[],"depth_tokens":4,"tier":"ram","bytes":16384,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 5\n
+data: {"sequence":5,"id":"a5d0a37bf8c9d329e99f32ec61c68001","parent_id":"d85b909f4727c60427fffb4dc9efbe82","child_ids":[],"depth_tokens":5,"tier":"ram","bytes":20480,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 6\n
+data: {"sequence":6,"id":"45880efcf2e9a13396d762fc8a97931b","parent_id":"a5d0a37bf8c9d329e99f32ec61c68001","child_ids":[],"depth_tokens":6,"tier":"ram","bytes":24576,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 7\n
+data: {"sequence":7,"id":"dafb49d319b7ada81fa5ae1909ff263d","parent_id":"45880efcf2e9a13396d762fc8a97931b","child_ids":[],"depth_tokens":7,"tier":"ram","bytes":28672,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 8\n
+data: {"sequence":8,"id":"b1ba3cfa80b1d347cd4e117908969199","parent_id":"dafb49d319b7ada81fa5ae1909ff263d","child_ids":[],"depth_tokens":8,"tier":"ram","bytes":32768,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 9\n
+data: {"sequence":9,"id":"2190e63b5c4a561a85d91c58ab6039da","parent_id":"b1ba3cfa80b1d347cd4e117908969199","child_ids":[],"depth_tokens":9,"tier":"ram","bytes":36864,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 10\n
+data: {"sequence":10,"id":"038d51a8abd4babfb51933c65ce5d13d","parent_id":"2190e63b5c4a561a85d91c58ab6039da","child_ids":[],"depth_tokens":10,"tier":"ram","bytes":40960,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 11\n
+data: {"sequence":11,"id":"72c907219c1b88dce74da8285468b1fa","parent_id":"038d51a8abd4babfb51933c65ce5d13d","child_ids":[],"depth_tokens":11,"tier":"ram","bytes":45056,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 12\n
+data: {"sequence":12,"id":"c5f4155b2fd212256d1bebc814bf410e","parent_id":"72c907219c1b88dce74da8285468b1fa","child_ids":[],"depth_tokens":12,"tier":"ram","bytes":49152,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 13\n
+data: {"sequence":13,"id":"ac57b7ab97101b7405ea61da487dc221","parent_id":"c5f4155b2fd212256d1bebc814bf410e","child_ids":[],"depth_tokens":13,"tier":"ram","bytes":53248,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 14\n
+data: {"sequence":14,"id":"0e4c21678a800506465c42898eec446d","parent_id":"ac57b7ab97101b7405ea61da487dc221","child_ids":[],"depth_tokens":14,"tier":"ram","bytes":57344,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 15\n
+data: {"sequence":15,"id":"b0a1ababea31f0201f158f095b08629a","parent_id":"0e4c21678a800506465c42898eec446d","child_ids":[],"depth_tokens":15,"tier":"ram","bytes":61440,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 16\n
+data: {"sequence":16,"id":"c9ac373e097179f7031e9a75aa46b8dc","parent_id":"b0a1ababea31f0201f158f095b08629a","child_ids":[],"depth_tokens":16,"tier":"ram","bytes":65536,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 17\n
+data: {"sequence":17,"id":"cbf6e67e2551c7e10434055d6ac7cc51","parent_id":"c9ac373e097179f7031e9a75aa46b8dc","child_ids":[],"depth_tokens":17,"tier":"ram","bytes":69632,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 18\n
+data: {"sequence":18,"id":"1f273caefa9f2d85e52f83e5b99d7d77","parent_id":"cbf6e67e2551c7e10434055d6ac7cc51","child_ids":[],"depth_tokens":18,"tier":"ram","bytes":73728,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 19\n
+data: {"sequence":19,"id":"a35ff14766520252ade014526445f018","parent_id":"1f273caefa9f2d85e52f83e5b99d7d77","child_ids":[],"depth_tokens":19,"tier":"ram","bytes":77824,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 20\n
+data: {"sequence":20,"id":"6e52f1759f0114c03330b136d1ea8bf8","parent_id":"a35ff14766520252ade014526445f018","child_ids":[],"depth_tokens":20,"tier":"ram","bytes":81920,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 21\n
+data: {"sequence":21,"id":"32ad8d00f7536b2f6f57abc98f2d12f4","parent_id":"6e52f1759f0114c03330b136d1ea8bf8","child_ids":[],"depth_tokens":21,"tier":"ram","bytes":86016,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 22\n
+data: {"sequence":22,"id":"36c99f71ecfe3e445c6a1d8fb6b9dd7e","parent_id":"32ad8d00f7536b2f6f57abc98f2d12f4","child_ids":[],"depth_tokens":22,"tier":"ram","bytes":90112,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 23\n
+data: {"sequence":23,"id":"40a6367a64fecc0b94adb4c112ad9b78","parent_id":"36c99f71ecfe3e445c6a1d8fb6b9dd7e","child_ids":[],"depth_tokens":23,"tier":"ram","bytes":94208,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 24\n
+data: {"sequence":24,"id":"c4a81f2d929150b39a05c299ec742a8f","parent_id":"40a6367a64fecc0b94adb4c112ad9b78","child_ids":[],"depth_tokens":24,"tier":"ram","bytes":98304,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 25\n
+data: {"sequence":25,"id":"2440e25dd21a64673c4163d25dd4d6f9","parent_id":"c4a81f2d929150b39a05c299ec742a8f","child_ids":[],"depth_tokens":25,"tier":"ram","bytes":102400,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 26\n
+data: {"sequence":26,"id":"8dbc8139902fb4560c8495eca9ee0220","parent_id":"2440e25dd21a64673c4163d25dd4d6f9","child_ids":[],"depth_tokens":26,"tier":"ram","bytes":106496,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 27\n
+data: {"sequence":27,"id":"41b7c73faa701084df8a4861a847865a","parent_id":"8dbc8139902fb4560c8495eca9ee0220","child_ids":[],"depth_tokens":27,"tier":"ram","bytes":110592,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 28\n
+data: {"sequence":28,"id":"4f6a24dbb847671ef7ac81bdf5a6c452","parent_id":"41b7c73faa701084df8a4861a847865a","child_ids":[],"depth_tokens":28,"tier":"ram","bytes":114688,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 29\n
+data: {"sequence":29,"id":"a4708004c7b6f61640e0bb4bcfb37ab1","parent_id":"4f6a24dbb847671ef7ac81bdf5a6c452","child_ids":[],"depth_tokens":29,"tier":"ram","bytes":118784,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 30\n
+data: {"sequence":30,"id":"b6c1a6c6310311a0131dfc311eb4ab93","parent_id":"a4708004c7b6f61640e0bb4bcfb37ab1","child_ids":[],"depth_tokens":30,"tier":"ram","bytes":122880,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 31\n
+data: {"sequence":31,"id":"73d2bbf0a0b8595c6a72ebf8f9a06695","parent_id":"b6c1a6c6310311a0131dfc311eb4ab93","child_ids":[],"depth_tokens":31,"tier":"ram","bytes":126976,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 32\n
+data: {"sequence":32,"id":"eab04005f8c7d345d59553e5fb27cdb1","parent_id":"73d2bbf0a0b8595c6a72ebf8f9a06695","child_ids":[],"depth_tokens":32,"tier":"ram","bytes":131072,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 33\n
+data: {"sequence":33,"id":"d7ad84252fb0ca5067c1cb4a05edef5a","parent_id":"eab04005f8c7d345d59553e5fb27cdb1","child_ids":[],"depth_tokens":33,"tier":"ram","bytes":135168,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 34\n
+data: {"sequence":34,"id":"547f25621e848cd2c531bd2abfce43d1","parent_id":"d7ad84252fb0ca5067c1cb4a05edef5a","child_ids":[],"depth_tokens":34,"tier":"ram","bytes":139264,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 35\n
+data: {"sequence":35,"id":"f48ebb443fef5eed1a4efcf1ff0d67a0","parent_id":"547f25621e848cd2c531bd2abfce43d1","child_ids":[],"depth_tokens":35,"tier":"ram","bytes":143360,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 36\n
+data: {"sequence":36,"id":"c3a97974ae9043fe8bdb151a845db1cc","parent_id":"f48ebb443fef5eed1a4efcf1ff0d67a0","child_ids":[],"depth_tokens":36,"tier":"ram","bytes":147456,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 37\n
+data: {"sequence":37,"id":"a5a12ce8356818eb3bd10fbd9c57a9d5","parent_id":"c3a97974ae9043fe8bdb151a845db1cc","child_ids":[],"depth_tokens":37,"tier":"ram","bytes":151552,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 38\n
+data: {"sequence":38,"id":"a22c2070902e6266dae583dcd10c5362","parent_id":"a5a12ce8356818eb3bd10fbd9c57a9d5","child_ids":[],"depth_tokens":38,"tier":"ram","bytes":155648,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 39\n
+data: {"sequence":39,"id":"17a06c83dd4d1f5075097e208ac229b8","parent_id":"a22c2070902e6266dae583dcd10c5362","child_ids":[],"depth_tokens":39,"tier":"ram","bytes":159744,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 40\n
+data: {"sequence":40,"id":"f7115b9e9e59cd22737ab6f44c45cbf4","parent_id":"17a06c83dd4d1f5075097e208ac229b8","child_ids":[],"depth_tokens":40,"tier":"ram","bytes":163840,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 41\n
+data: {"sequence":41,"id":"c5587d2acfa24c36cff648338326a3c5","parent_id":"f7115b9e9e59cd22737ab6f44c45cbf4","child_ids":[],"depth_tokens":41,"tier":"ram","bytes":167936,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 42\n
+data: {"sequence":42,"id":"58079026fa414d14c2ad73709c9cdd25","parent_id":"c5587d2acfa24c36cff648338326a3c5","child_ids":[],"depth_tokens":42,"tier":"ram","bytes":172032,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 43\n
+data: {"sequence":43,"id":"b638ab2bee844810507379511619700a","parent_id":"58079026fa414d14c2ad73709c9cdd25","child_ids":[],"depth_tokens":43,"tier":"ram","bytes":176128,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 44\n
+data: {"sequence":44,"id":"edaeb4cb3ec077c07c9cfaaeb2db9911","parent_id":"b638ab2bee844810507379511619700a","child_ids":[],"depth_tokens":44,"tier":"ram","bytes":180224,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 45\n
+data: {"sequence":45,"id":"c40bd9007c5db77ae526ec8d6bc4b92c","parent_id":"edaeb4cb3ec077c07c9cfaaeb2db9911","child_ids":[],"depth_tokens":45,"tier":"ram","bytes":184320,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 46\n
+data: {"sequence":46,"id":"953a8ca169cd16f2d1283ee6f7300a8d","parent_id":"c40bd9007c5db77ae526ec8d6bc4b92c","child_ids":[],"depth_tokens":46,"tier":"ram","bytes":188416,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 47\n
+data: {"sequence":47,"id":"9ddaea5c589a0b6dfbc2fed4ffb0c431","parent_id":"953a8ca169cd16f2d1283ee6f7300a8d","child_ids":[],"depth_tokens":47,"tier":"ram","bytes":192512,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 48\n
+data: {"sequence":48,"id":"2a7ff4ebfb614fb414096c0596caffd6","parent_id":"9ddaea5c589a0b6dfbc2fed4ffb0c431","child_ids":[],"depth_tokens":48,"tier":"ram","bytes":196608,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 49\n
+data: {"sequence":49,"id":"dd5d29d12c6e87644c772a73efb4ff9c","parent_id":"2a7ff4ebfb614fb414096c0596caffd6","child_ids":[],"depth_tokens":49,"tier":"ram","bytes":200704,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 50\n
+data: {"sequence":50,"id":"f01be87d522b632dac3d2f85652698b8","parent_id":"dd5d29d12c6e87644c772a73efb4ff9c","child_ids":[],"depth_tokens":50,"tier":"ram","bytes":204800,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 51\n
+data: {"sequence":51,"id":"cf8600a808c3fa2b01d73895cd9fdb29","parent_id":"f01be87d522b632dac3d2f85652698b8","child_ids":[],"depth_tokens":51,"tier":"ram","bytes":208896,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 52\n
+data: {"sequence":52,"id":"70c3976ee65266caab1da6fae0eca20c","parent_id":"cf8600a808c3fa2b01d73895cd9fdb29","child_ids":[],"depth_tokens":52,"tier":"ram","bytes":212992,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 53\n
+data: {"sequence":53,"id":"b8ddcc57a600c32d91fd07cbed81cbe7","parent_id":"70c3976ee65266caab1da6fae0eca20c","child_ids":[],"depth_tokens":53,"tier":"ram","bytes":217088,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 54\n
+data: {"sequence":54,"id":"eb34af1ef70c1ec1f236ca4d3510d0b9","parent_id":"b8ddcc57a600c32d91fd07cbed81cbe7","child_ids":[],"depth_tokens":54,"tier":"ram","bytes":221184,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 55\n
+data: {"sequence":55,"id":"a29ce1da5a9de4f8c8337ef211014c66","parent_id":"eb34af1ef70c1ec1f236ca4d3510d0b9","child_ids":[],"depth_tokens":55,"tier":"ram","bytes":225280,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 56\n
+data: {"sequence":56,"id":"bfc398d77465f9f799a98cd97c957bcc","parent_id":"a29ce1da5a9de4f8c8337ef211014c66","child_ids":[],"depth_tokens":56,"tier":"ram","bytes":229376,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 57\n
+data: {"sequence":57,"id":"a5a5181d0edbf47081fd11f29ab13a5f","parent_id":"bfc398d77465f9f799a98cd97c957bcc","child_ids":[],"depth_tokens":57,"tier":"ram","bytes":233472,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 58\n
+data: {"sequence":58,"id":"f90fdcad4c93be8dad41c0ec2bb1fa13","parent_id":"a5a5181d0edbf47081fd11f29ab13a5f","child_ids":[],"depth_tokens":58,"tier":"ram","bytes":237568,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 59\n
+data: {"sequence":59,"id":"1e71b7ee9eb4613d1b846e85bd973510","parent_id":"f90fdcad4c93be8dad41c0ec2bb1fa13","child_ids":[],"depth_tokens":59,"tier":"ram","bytes":241664,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 60\n
+data: {"sequence":60,"id":"d764c80c19d110dbc43f73491229c98e","parent_id":"1e71b7ee9eb4613d1b846e85bd973510","child_ids":[],"depth_tokens":60,"tier":"ram","bytes":245760,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 61\n
+data: {"sequence":61,"id":"9e3f458307d5d730bc5a38e015ca0292","parent_id":"d764c80c19d110dbc43f73491229c98e","child_ids":[],"depth_tokens":61,"tier":"ram","bytes":249856,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 62\n
+data: {"sequence":62,"id":"7db215f6dc4add1690d9e8713f4969d6","parent_id":"9e3f458307d5d730bc5a38e015ca0292","child_ids":[],"depth_tokens":62,"tier":"ram","bytes":253952,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 63\n
+data: {"sequence":63,"id":"6b9d2e102f5c172806cc7fd57ca3df7f","parent_id":"7db215f6dc4add1690d9e8713f4969d6","child_ids":[],"depth_tokens":63,"tier":"ram","bytes":258048,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 64\n
+data: {"sequence":64,"id":"aaf64d1b8ee9321ec169f1ee06400b73","parent_id":"6b9d2e102f5c172806cc7fd57ca3df7f","child_ids":[],"depth_tokens":64,"tier":"ram","bytes":262144,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 65\n
+data: {"sequence":65,"id":"a043caded7b74fea5461347c4e54e7f6","parent_id":"aaf64d1b8ee9321ec169f1ee06400b73","child_ids":[],"depth_tokens":65,"tier":"ram","bytes":266240,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 66\n
+data: {"sequence":66,"id":"2a6a4b9adfc6788897c841b07aff34c2","parent_id":"a043caded7b74fea5461347c4e54e7f6","child_ids":[],"depth_tokens":66,"tier":"ram","bytes":270336,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 67\n
+data: {"sequence":67,"id":"c7bc16d95b18e07f56676d45199cea69","parent_id":"2a6a4b9adfc6788897c841b07aff34c2","child_ids":[],"depth_tokens":67,"tier":"ram","bytes":274432,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 68\n
+data: {"sequence":68,"id":"c2434e353a41e7c702cc8d43a1386eed","parent_id":"c7bc16d95b18e07f56676d45199cea69","child_ids":[],"depth_tokens":68,"tier":"ram","bytes":278528,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 69\n
+data: {"sequence":69,"id":"cbfb602c50c6695bdff7b3072f3b2b7d","parent_id":"c2434e353a41e7c702cc8d43a1386eed","child_ids":[],"depth_tokens":69,"tier":"ram","bytes":282624,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 70\n
+data: {"sequence":70,"id":"a7d940e4e71d62f08fdea93b37fb58d9","parent_id":"cbfb602c50c6695bdff7b3072f3b2b7d","child_ids":[],"depth_tokens":70,"tier":"ram","bytes":286720,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 71\n
+data: {"sequence":71,"id":"820891af982aa352ccaa251f777813d6","parent_id":"a7d940e4e71d62f08fdea93b37fb58d9","child_ids":[],"depth_tokens":71,"tier":"ram","bytes":290816,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 72\n
+data: {"sequence":72,"id":"3259d519bf6f059c54dde1553b6bfb69","parent_id":"820891af982aa352ccaa251f777813d6","child_ids":[],"depth_tokens":72,"tier":"ram","bytes":294912,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 73\n
+data: {"sequence":73,"id":"873ff96814b67af7d865738d7b37858d","parent_id":"3259d519bf6f059c54dde1553b6bfb69","child_ids":[],"depth_tokens":73,"tier":"ram","bytes":299008,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 74\n
+data: {"sequence":74,"id":"7e83665c5f2d1aed488af04aaaac10d8","parent_id":"873ff96814b67af7d865738d7b37858d","child_ids":[],"depth_tokens":74,"tier":"ram","bytes":303104,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 75\n
+data: {"sequence":75,"id":"0e9952f830cc331920d15eb1a752c707","parent_id":"7e83665c5f2d1aed488af04aaaac10d8","child_ids":[],"depth_tokens":75,"tier":"ram","bytes":307200,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 76\n
+data: {"sequence":76,"id":"05e16200e5eeee3d599a296a8513b27b","parent_id":"0e9952f830cc331920d15eb1a752c707","child_ids":[],"depth_tokens":76,"tier":"ram","bytes":311296,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 77\n
+data: {"sequence":77,"id":"5bfbb04257db3bbdf35919ca11c57a04","parent_id":"05e16200e5eeee3d599a296a8513b27b","child_ids":[],"depth_tokens":77,"tier":"ram","bytes":315392,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 78\n
+data: {"sequence":78,"id":"256362e5c978be125ce55bb2867dd072","parent_id":"5bfbb04257db3bbdf35919ca11c57a04","child_ids":[],"depth_tokens":78,"tier":"ram","bytes":319488,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 79\n
+data: {"sequence":79,"id":"ecc3aa35ff8e49b61799ed83b9d384ca","parent_id":"256362e5c978be125ce55bb2867dd072","child_ids":[],"depth_tokens":79,"tier":"ram","bytes":323584,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 80\n
+data: {"sequence":80,"id":"d12b5bd83a6a99e1e9d74fc182f24abf","parent_id":"ecc3aa35ff8e49b61799ed83b9d384ca","child_ids":[],"depth_tokens":80,"tier":"ram","bytes":327680,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 81\n
+data: {"sequence":81,"id":"1ac8252c5fbd8109b22effb0d035dab0","parent_id":"d12b5bd83a6a99e1e9d74fc182f24abf","child_ids":[],"depth_tokens":81,"tier":"ram","bytes":331776,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 82\n
+data: {"sequence":82,"id":"539a1cdb0ea8311800f5f291d6a606f3","parent_id":"1ac8252c5fbd8109b22effb0d035dab0","child_ids":[],"depth_tokens":82,"tier":"ram","bytes":335872,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 83\n
+data: {"sequence":83,"id":"8ea0eb498ee86a0fb76bb3be89873af2","parent_id":"539a1cdb0ea8311800f5f291d6a606f3","child_ids":[],"depth_tokens":83,"tier":"ram","bytes":339968,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 84\n
+data: {"sequence":84,"id":"05a0935045c51dd30a50ef1f4bf4470e","parent_id":"8ea0eb498ee86a0fb76bb3be89873af2","child_ids":[],"depth_tokens":84,"tier":"ram","bytes":344064,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 85\n
+data: {"sequence":85,"id":"647f5ce47836b69f381983cf452eaaeb","parent_id":"05a0935045c51dd30a50ef1f4bf4470e","child_ids":[],"depth_tokens":85,"tier":"ram","bytes":348160,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 86\n
+data: {"sequence":86,"id":"20563591d4d5249247232c3c38bd4e99","parent_id":"647f5ce47836b69f381983cf452eaaeb","child_ids":[],"depth_tokens":86,"tier":"ram","bytes":352256,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 87\n
+data: {"sequence":87,"id":"834be9c21864e00fdb216ab181b03c6d","parent_id":"20563591d4d5249247232c3c38bd4e99","child_ids":[],"depth_tokens":87,"tier":"ram","bytes":356352,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 88\n
+data: {"sequence":88,"id":"d3dd6fb6152e09e1816a46456175ff73","parent_id":"834be9c21864e00fdb216ab181b03c6d","child_ids":[],"depth_tokens":88,"tier":"ram","bytes":360448,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 89\n
+data: {"sequence":89,"id":"0d38b903160115a46dcb7e0748e0cb6b","parent_id":"d3dd6fb6152e09e1816a46456175ff73","child_ids":[],"depth_tokens":89,"tier":"ram","bytes":364544,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 90\n
+data: {"sequence":90,"id":"36c9b81a110cf25ac435dba8e4bbd557","parent_id":"0d38b903160115a46dcb7e0748e0cb6b","child_ids":[],"depth_tokens":90,"tier":"ram","bytes":368640,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 91\n
+data: {"sequence":91,"id":"4efed8dc3e1f9ee4f7adae7b18f8edeb","parent_id":"36c9b81a110cf25ac435dba8e4bbd557","child_ids":[],"depth_tokens":91,"tier":"ram","bytes":372736,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 92\n
+data: {"sequence":92,"id":"538933c0a89b947d14a3ae494b6d80d1","parent_id":"4efed8dc3e1f9ee4f7adae7b18f8edeb","child_ids":[],"depth_tokens":92,"tier":"ram","bytes":376832,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 93\n
+data: {"sequence":93,"id":"fda1f9d79ec6ef8c05ac0e6220eadb1d","parent_id":"538933c0a89b947d14a3ae494b6d80d1","child_ids":[],"depth_tokens":93,"tier":"ram","bytes":380928,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 94\n
+data: {"sequence":94,"id":"bf33d542ab84d0ae76aa953225762d0a","parent_id":"fda1f9d79ec6ef8c05ac0e6220eadb1d","child_ids":[],"depth_tokens":94,"tier":"ram","bytes":385024,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 95\n
+data: {"sequence":95,"id":"ebbd9d8e5ec455d86ecf4d09dfad3b09","parent_id":"bf33d542ab84d0ae76aa953225762d0a","child_ids":[],"depth_tokens":95,"tier":"ram","bytes":389120,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 96\n
+data: {"sequence":96,"id":"eae1e0e3bcb33017fb3edfa25f4061da","parent_id":"ebbd9d8e5ec455d86ecf4d09dfad3b09","child_ids":[],"depth_tokens":96,"tier":"ram","bytes":393216,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 97\n
+data: {"sequence":97,"id":"b333de2420cc92d95e537f4a1189a50e","parent_id":"eae1e0e3bcb33017fb3edfa25f4061da","child_ids":[],"depth_tokens":97,"tier":"ram","bytes":397312,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 98\n
+data: {"sequence":98,"id":"7fb084dd0c3e11f28b93701bddf7ddaf","parent_id":"b333de2420cc92d95e537f4a1189a50e","child_ids":[],"depth_tokens":98,"tier":"ram","bytes":401408,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 99\n
+data: {"sequence":99,"id":"12eb1163c0c75c409b6d975f658ff6d6","parent_id":"7fb084dd0c3e11f28b93701bddf7ddaf","child_ids":[],"depth_tokens":99,"tier":"ram","bytes":405504,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 100\n
+data: {"sequence":100,"id":"9c7fd973c9f327d5ac08d47dc2a31916","parent_id":"12eb1163c0c75c409b6d975f658ff6d6","child_ids":[],"depth_tokens":100,"tier":"ram","bytes":409600,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 101\n
+data: {"sequence":101,"id":"66eeca8709743808b20498bdb59d5972","parent_id":"9c7fd973c9f327d5ac08d47dc2a31916","child_ids":[],"depth_tokens":101,"tier":"ram","bytes":413696,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 102\n
+data: {"sequence":102,"id":"9cbf77d412cc9071d52b79f56b7c7f2c","parent_id":"66eeca8709743808b20498bdb59d5972","child_ids":[],"depth_tokens":102,"tier":"ram","bytes":417792,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 103\n
+data: {"sequence":103,"id":"5fc85c73a96f620352a7159d85258c63","parent_id":"9cbf77d412cc9071d52b79f56b7c7f2c","child_ids":[],"depth_tokens":103,"tier":"ram","bytes":421888,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 104\n
+data: {"sequence":104,"id":"bbf5229b70de092829ce137b13ebdb40","parent_id":"5fc85c73a96f620352a7159d85258c63","child_ids":[],"depth_tokens":104,"tier":"ram","bytes":425984,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 105\n
+data: {"sequence":105,"id":"75f9e4305f115f83aba1af6e1c2e1514","parent_id":"bbf5229b70de092829ce137b13ebdb40","child_ids":[],"depth_tokens":105,"tier":"ram","bytes":430080,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 106\n
+data: {"sequence":106,"id":"bc09484d8537cf9e53683cd5d302a278","parent_id":"75f9e4305f115f83aba1af6e1c2e1514","child_ids":[],"depth_tokens":106,"tier":"ram","bytes":434176,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 107\n
+data: {"sequence":107,"id":"293a771aca76a235cee830f53ce7b392","parent_id":"bc09484d8537cf9e53683cd5d302a278","child_ids":[],"depth_tokens":107,"tier":"ram","bytes":438272,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 108\n
+data: {"sequence":108,"id":"9a48140a9a25bcb70f60cb62f3f7a8e5","parent_id":"293a771aca76a235cee830f53ce7b392","child_ids":[],"depth_tokens":108,"tier":"ram","bytes":442368,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 109\n
+data: {"sequence":109,"id":"a1338aa5e274502f00e8efd02cb91c57","parent_id":"9a48140a9a25bcb70f60cb62f3f7a8e5","child_ids":[],"depth_tokens":109,"tier":"ram","bytes":446464,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 110\n
+data: {"sequence":110,"id":"3db6b360902fede9d080b31398e5e74a","parent_id":"a1338aa5e274502f00e8efd02cb91c57","child_ids":[],"depth_tokens":110,"tier":"ram","bytes":450560,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 111\n
+data: {"sequence":111,"id":"73d2fbefbc41b7a4eae6544e51663cdf","parent_id":"3db6b360902fede9d080b31398e5e74a","child_ids":[],"depth_tokens":111,"tier":"ram","bytes":454656,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 112\n
+data: {"sequence":112,"id":"3330e5c25ce6fb0a78e422239cc3bd1f","parent_id":"73d2fbefbc41b7a4eae6544e51663cdf","child_ids":[],"depth_tokens":112,"tier":"ram","bytes":458752,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 113\n
+data: {"sequence":113,"id":"8e2e947f5096dd92f3e31c86486118fb","parent_id":"3330e5c25ce6fb0a78e422239cc3bd1f","child_ids":[],"depth_tokens":113,"tier":"ram","bytes":462848,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 114\n
+data: {"sequence":114,"id":"415ca81a2109c153a93b7d6f4ecd805c","parent_id":"8e2e947f5096dd92f3e31c86486118fb","child_ids":[],"depth_tokens":114,"tier":"ram","bytes":466944,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 115\n
+data: {"sequence":115,"id":"7498cb23e34bef265b53708eeaaaa55c","parent_id":"415ca81a2109c153a93b7d6f4ecd805c","child_ids":[],"depth_tokens":115,"tier":"ram","bytes":471040,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 116\n
+data: {"sequence":116,"id":"10ba6b9af6a3fa00011f7b5be2120593","parent_id":"7498cb23e34bef265b53708eeaaaa55c","child_ids":[],"depth_tokens":116,"tier":"ram","bytes":475136,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 117\n
+data: {"sequence":117,"id":"402d1e718183f7b6f83aa6c6fddfb91f","parent_id":"10ba6b9af6a3fa00011f7b5be2120593","child_ids":[],"depth_tokens":117,"tier":"ram","bytes":479232,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 118\n
+data: {"sequence":118,"id":"6d84a0292e4b0cc5d5e7c2815daa972d","parent_id":"402d1e718183f7b6f83aa6c6fddfb91f","child_ids":[],"depth_tokens":118,"tier":"ram","bytes":483328,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 119\n
+data: {"sequence":119,"id":"f00317063be05f7745b627cd3e972f70","parent_id":"6d84a0292e4b0cc5d5e7c2815daa972d","child_ids":[],"depth_tokens":119,"tier":"ram","bytes":487424,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 120\n
+data: {"sequence":120,"id":"138748e608858da53192c3a8a1ebb380","parent_id":"f00317063be05f7745b627cd3e972f70","child_ids":[],"depth_tokens":120,"tier":"ram","bytes":491520,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 121\n
+data: {"sequence":121,"id":"cf1e8235f2c737c850987cad06b6475c","parent_id":"138748e608858da53192c3a8a1ebb380","child_ids":[],"depth_tokens":121,"tier":"ram","bytes":495616,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 122\n
+data: {"sequence":122,"id":"3343d5a0fbdf6747a092946e368c6748","parent_id":"cf1e8235f2c737c850987cad06b6475c","child_ids":[],"depth_tokens":122,"tier":"ram","bytes":499712,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 123\n
+data: {"sequence":123,"id":"e99fdfb90b5dc244f94709d907693311","parent_id":"3343d5a0fbdf6747a092946e368c6748","child_ids":[],"depth_tokens":123,"tier":"ram","bytes":503808,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 124\n
+data: {"sequence":124,"id":"8e5732b57faa535b62c149cab477d6dc","parent_id":"e99fdfb90b5dc244f94709d907693311","child_ids":[],"depth_tokens":124,"tier":"ram","bytes":507904,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 125\n
+data: {"sequence":125,"id":"47e256f39039ee9f8456862508abc0bb","parent_id":"8e5732b57faa535b62c149cab477d6dc","child_ids":[],"depth_tokens":125,"tier":"ram","bytes":512000,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 126\n
+data: {"sequence":126,"id":"d908ce7d62b89ec1676d33794e6ced0e","parent_id":"47e256f39039ee9f8456862508abc0bb","child_ids":[],"depth_tokens":126,"tier":"ram","bytes":516096,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 127\n
+data: {"sequence":127,"id":"929225671facc495b30f8a56d4755b3a","parent_id":"d908ce7d62b89ec1676d33794e6ced0e","child_ids":[],"depth_tokens":127,"tier":"ram","bytes":520192,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 128\n
+data: {"sequence":128,"id":"e766d0bb5d8147b89de3f3eafc4e00fe","parent_id":"929225671facc495b30f8a56d4755b3a","child_ids":[],"depth_tokens":128,"tier":"ram","bytes":524288,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 129\n
+data: {"sequence":129,"id":"c3dfce95ceb322e56dceebb287a1f567","parent_id":"e766d0bb5d8147b89de3f3eafc4e00fe","child_ids":[],"depth_tokens":129,"tier":"ram","bytes":528384,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 130\n
+data: {"sequence":130,"id":"f946e93df226a60a65f4c21cfd9fa374","parent_id":"c3dfce95ceb322e56dceebb287a1f567","child_ids":[],"depth_tokens":130,"tier":"ram","bytes":532480,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 131\n
+data: {"sequence":131,"id":"731e234b605b8623670ce0c399f04f1e","parent_id":"f946e93df226a60a65f4c21cfd9fa374","child_ids":[],"depth_tokens":131,"tier":"ram","bytes":536576,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 132\n
+data: {"sequence":132,"id":"aadea341a9f7797e025bba5ea5f05880","parent_id":"731e234b605b8623670ce0c399f04f1e","child_ids":[],"depth_tokens":132,"tier":"ram","bytes":540672,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 133\n
+data: {"sequence":133,"id":"3cc30e457e492051233fe080bdcf4be6","parent_id":"aadea341a9f7797e025bba5ea5f05880","child_ids":[],"depth_tokens":133,"tier":"ram","bytes":544768,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 134\n
+data: {"sequence":134,"id":"200105d72a2dcdb738e4233bcae61cce","parent_id":"3cc30e457e492051233fe080bdcf4be6","child_ids":[],"depth_tokens":134,"tier":"ram","bytes":548864,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 135\n
+data: {"sequence":135,"id":"df3cf7e329e9ce77c45fe2f42d134d2b","parent_id":"200105d72a2dcdb738e4233bcae61cce","child_ids":[],"depth_tokens":135,"tier":"ram","bytes":552960,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 136\n
+data: {"sequence":136,"id":"f50e08555d5278f945f82fe97ee275eb","parent_id":"df3cf7e329e9ce77c45fe2f42d134d2b","child_ids":[],"depth_tokens":136,"tier":"ram","bytes":557056,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 137\n
+data: {"sequence":137,"id":"0088a171a499e7f262c6e941821ed91c","parent_id":"f50e08555d5278f945f82fe97ee275eb","child_ids":[],"depth_tokens":137,"tier":"ram","bytes":561152,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 138\n
+data: {"sequence":138,"id":"407be701fcca816d86549d0e82824298","parent_id":"0088a171a499e7f262c6e941821ed91c","child_ids":[],"depth_tokens":138,"tier":"ram","bytes":565248,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 139\n
+data: {"sequence":139,"id":"48c633170e966877e13a6e54098bed7f","parent_id":"407be701fcca816d86549d0e82824298","child_ids":[],"depth_tokens":139,"tier":"ram","bytes":569344,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 140\n
+data: {"sequence":140,"id":"1e5c26bfa7ce2d16eff52eb99758498c","parent_id":"48c633170e966877e13a6e54098bed7f","child_ids":[],"depth_tokens":140,"tier":"ram","bytes":573440,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 141\n
+data: {"sequence":141,"id":"455580fefc99913fe6f8ccc2c1e3bc5c","parent_id":"1e5c26bfa7ce2d16eff52eb99758498c","child_ids":[],"depth_tokens":141,"tier":"ram","bytes":577536,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 142\n
+data: {"sequence":142,"id":"316088df9661c4d90eab6db3fc0318c2","parent_id":"455580fefc99913fe6f8ccc2c1e3bc5c","child_ids":[],"depth_tokens":142,"tier":"ram","bytes":581632,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 143\n
+data: {"sequence":143,"id":"559866d389d555ff5c5013e9d84591b6","parent_id":"316088df9661c4d90eab6db3fc0318c2","child_ids":[],"depth_tokens":143,"tier":"ram","bytes":585728,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 144\n
+data: {"sequence":144,"id":"44ce6911c5eac200221621411aa13f9a","parent_id":"559866d389d555ff5c5013e9d84591b6","child_ids":[],"depth_tokens":144,"tier":"ram","bytes":589824,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 145\n
+data: {"sequence":145,"id":"b438270e8bfffde243d2924c67bb2491","parent_id":"44ce6911c5eac200221621411aa13f9a","child_ids":[],"depth_tokens":145,"tier":"ram","bytes":593920,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 146\n
+data: {"sequence":146,"id":"83d960ed91d2c6c7c85f6ced2a325017","parent_id":"b438270e8bfffde243d2924c67bb2491","child_ids":[],"depth_tokens":146,"tier":"ram","bytes":598016,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 147\n
+data: {"sequence":147,"id":"f3364c08e37829f0ce54207ce91bb583","parent_id":"83d960ed91d2c6c7c85f6ced2a325017","child_ids":[],"depth_tokens":147,"tier":"ram","bytes":602112,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 148\n
+data: {"sequence":148,"id":"18e5700a77665abee8bbc281e82e9b77","parent_id":"f3364c08e37829f0ce54207ce91bb583","child_ids":[],"depth_tokens":148,"tier":"ram","bytes":606208,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 149\n
+data: {"sequence":149,"id":"8147f7bee5224853b01dd66839b0e5d4","parent_id":"18e5700a77665abee8bbc281e82e9b77","child_ids":[],"depth_tokens":149,"tier":"ram","bytes":610304,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 150\n
+data: {"sequence":150,"id":"367c0b7ab28ab31c2ebbc1cbd60404b1","parent_id":"8147f7bee5224853b01dd66839b0e5d4","child_ids":[],"depth_tokens":150,"tier":"ram","bytes":614400,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 151\n
+data: {"sequence":151,"id":"015b9a324fcf1a815067a9312fa665fb","parent_id":"367c0b7ab28ab31c2ebbc1cbd60404b1","child_ids":[],"depth_tokens":151,"tier":"ram","bytes":618496,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 152\n
+data: {"sequence":152,"id":"6cabadecf4016c1dd913cda9a205a0a8","parent_id":"015b9a324fcf1a815067a9312fa665fb","child_ids":[],"depth_tokens":152,"tier":"ram","bytes":622592,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 153\n
+data: {"sequence":153,"id":"9f122198f3e58ad610ea4214fdcb5a88","parent_id":"6cabadecf4016c1dd913cda9a205a0a8","child_ids":[],"depth_tokens":153,"tier":"ram","bytes":626688,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 154\n
+data: {"sequence":154,"id":"979349ed7c6590f8c3581a7d5ff77c87","parent_id":"9f122198f3e58ad610ea4214fdcb5a88","child_ids":[],"depth_tokens":154,"tier":"ram","bytes":630784,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 155\n
+data: {"sequence":155,"id":"b92bfaa210cd391fb6a3d7338b5712c3","parent_id":"979349ed7c6590f8c3581a7d5ff77c87","child_ids":[],"depth_tokens":155,"tier":"ram","bytes":634880,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 156\n
+data: {"sequence":156,"id":"96f541fb9b4ca037e61414fa2ee56d2b","parent_id":"b92bfaa210cd391fb6a3d7338b5712c3","child_ids":[],"depth_tokens":156,"tier":"ram","bytes":638976,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 157\n
+data: {"sequence":157,"id":"22e8c592564e6dc30720a744d86ba1c2","parent_id":"96f541fb9b4ca037e61414fa2ee56d2b","child_ids":[],"depth_tokens":157,"tier":"ram","bytes":643072,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 158\n
+data: {"sequence":158,"id":"7fc7fc3c563dc28ff717f5d8bc0786f4","parent_id":"22e8c592564e6dc30720a744d86ba1c2","child_ids":[],"depth_tokens":158,"tier":"ram","bytes":647168,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 159\n
+data: {"sequence":159,"id":"b2fcb6d6cacfcc361fea87b2f6b0b0b0","parent_id":"7fc7fc3c563dc28ff717f5d8bc0786f4","child_ids":[],"depth_tokens":159,"tier":"ram","bytes":651264,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 160\n
+data: {"sequence":160,"id":"3defb1bb254d4f59e8405c2e610b5f20","parent_id":"b2fcb6d6cacfcc361fea87b2f6b0b0b0","child_ids":[],"depth_tokens":160,"tier":"ram","bytes":655360,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 161\n
+data: {"sequence":161,"id":"600c258473c64020f8946071c2fc5cfd","parent_id":"3defb1bb254d4f59e8405c2e610b5f20","child_ids":[],"depth_tokens":161,"tier":"ram","bytes":659456,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 162\n
+data: {"sequence":162,"id":"942306a0ac9c1f2911e1ffb38b7404a6","parent_id":"600c258473c64020f8946071c2fc5cfd","child_ids":[],"depth_tokens":162,"tier":"ram","bytes":663552,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 163\n
+data: {"sequence":163,"id":"1cdbd71fd6f7d9c5d4fb1b0342a4d5d5","parent_id":"942306a0ac9c1f2911e1ffb38b7404a6","child_ids":[],"depth_tokens":163,"tier":"ram","bytes":667648,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 164\n
+data: {"sequence":164,"id":"60101313d94fa7394cfcfbdc2e086bc3","parent_id":"1cdbd71fd6f7d9c5d4fb1b0342a4d5d5","child_ids":[],"depth_tokens":164,"tier":"ram","bytes":671744,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 165\n
+data: {"sequence":165,"id":"bd734f06fca516a70c77986b6d995d55","parent_id":"60101313d94fa7394cfcfbdc2e086bc3","child_ids":[],"depth_tokens":165,"tier":"ram","bytes":675840,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 166\n
+data: {"sequence":166,"id":"2631d67fd310965f3cc78348749454c3","parent_id":"bd734f06fca516a70c77986b6d995d55","child_ids":[],"depth_tokens":166,"tier":"ram","bytes":679936,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 167\n
+data: {"sequence":167,"id":"667b3d1aca32ddff917a0eadcdf3daf4","parent_id":"2631d67fd310965f3cc78348749454c3","child_ids":[],"depth_tokens":167,"tier":"ram","bytes":684032,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 168\n
+data: {"sequence":168,"id":"c68c45482b0cc823765cda905a8ecbff","parent_id":"667b3d1aca32ddff917a0eadcdf3daf4","child_ids":[],"depth_tokens":168,"tier":"ram","bytes":688128,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 169\n
+data: {"sequence":169,"id":"e74931ca065de68f67f776b08199b4d0","parent_id":"c68c45482b0cc823765cda905a8ecbff","child_ids":[],"depth_tokens":169,"tier":"ram","bytes":692224,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 170\n
+data: {"sequence":170,"id":"12d546d603f773b489708c63408b4f66","parent_id":"e74931ca065de68f67f776b08199b4d0","child_ids":[],"depth_tokens":170,"tier":"ram","bytes":696320,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 171\n
+data: {"sequence":171,"id":"2429afe975f7fd72447256bf9e623633","parent_id":"12d546d603f773b489708c63408b4f66","child_ids":[],"depth_tokens":171,"tier":"ram","bytes":700416,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 172\n
+data: {"sequence":172,"id":"da07446452a6af6c63f5d00b56b086ea","parent_id":"2429afe975f7fd72447256bf9e623633","child_ids":[],"depth_tokens":172,"tier":"ram","bytes":704512,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 173\n
+data: {"sequence":173,"id":"438570de86e1075421c2ca2ee7521407","parent_id":"da07446452a6af6c63f5d00b56b086ea","child_ids":[],"depth_tokens":173,"tier":"ram","bytes":708608,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 174\n
+data: {"sequence":174,"id":"e584575a5fbf484c4abdef596c06aeaa","parent_id":"438570de86e1075421c2ca2ee7521407","child_ids":[],"depth_tokens":174,"tier":"ram","bytes":712704,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 175\n
+data: {"sequence":175,"id":"5ab8d846e51fa603735ca2971adedc50","parent_id":"e584575a5fbf484c4abdef596c06aeaa","child_ids":[],"depth_tokens":175,"tier":"ram","bytes":716800,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 176\n
+data: {"sequence":176,"id":"c9b0cd32b677122c7ac9fb7883ea0b00","parent_id":"5ab8d846e51fa603735ca2971adedc50","child_ids":[],"depth_tokens":176,"tier":"ram","bytes":720896,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 177\n
+data: {"sequence":177,"id":"87eb61fa6767b3a1ab0ea0533792d357","parent_id":"c9b0cd32b677122c7ac9fb7883ea0b00","child_ids":[],"depth_tokens":177,"tier":"ram","bytes":724992,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 178\n
+data: {"sequence":178,"id":"9315d09ef2c7838e9e3b11fde8ac1abc","parent_id":"87eb61fa6767b3a1ab0ea0533792d357","child_ids":[],"depth_tokens":178,"tier":"ram","bytes":729088,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 179\n
+data: {"sequence":179,"id":"af16717f6ebb785046fec13ce356e126","parent_id":"9315d09ef2c7838e9e3b11fde8ac1abc","child_ids":[],"depth_tokens":179,"tier":"ram","bytes":733184,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 180\n
+data: {"sequence":180,"id":"b221c1d1299e62eb7e5535f5b43deffb","parent_id":"af16717f6ebb785046fec13ce356e126","child_ids":[],"depth_tokens":180,"tier":"ram","bytes":737280,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 181\n
+data: {"sequence":181,"id":"bb5481ca10017b6cf30de5e77b5e23fb","parent_id":"b221c1d1299e62eb7e5535f5b43deffb","child_ids":[],"depth_tokens":181,"tier":"ram","bytes":741376,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 182\n
+data: {"sequence":182,"id":"1a006f422ffce78af55aff861c422065","parent_id":"bb5481ca10017b6cf30de5e77b5e23fb","child_ids":[],"depth_tokens":182,"tier":"ram","bytes":745472,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 183\n
+data: {"sequence":183,"id":"a5eff62745f62e9387723ec84ee9eef0","parent_id":"1a006f422ffce78af55aff861c422065","child_ids":[],"depth_tokens":183,"tier":"ram","bytes":749568,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 184\n
+data: {"sequence":184,"id":"d2c94788f127946203b166e7fe196fa1","parent_id":"a5eff62745f62e9387723ec84ee9eef0","child_ids":[],"depth_tokens":184,"tier":"ram","bytes":753664,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 185\n
+data: {"sequence":185,"id":"933d24f804c98521a28319844de41c96","parent_id":"d2c94788f127946203b166e7fe196fa1","child_ids":[],"depth_tokens":185,"tier":"ram","bytes":757760,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 186\n
+data: {"sequence":186,"id":"dbca3317b635c09a3415f4a061bf6c36","parent_id":"933d24f804c98521a28319844de41c96","child_ids":[],"depth_tokens":186,"tier":"ram","bytes":761856,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 187\n
+data: {"sequence":187,"id":"b5f7744a508693c4ec5916376e4e8e85","parent_id":"dbca3317b635c09a3415f4a061bf6c36","child_ids":[],"depth_tokens":187,"tier":"ram","bytes":765952,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 188\n
+data: {"sequence":188,"id":"90648afcf2fac5bfe1c85165fc875c14","parent_id":"b5f7744a508693c4ec5916376e4e8e85","child_ids":[],"depth_tokens":188,"tier":"ram","bytes":770048,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 189\n
+data: {"sequence":189,"id":"ec13ab31a19476f200824b1a27da44a4","parent_id":"90648afcf2fac5bfe1c85165fc875c14","child_ids":[],"depth_tokens":189,"tier":"ram","bytes":774144,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 190\n
+data: {"sequence":190,"id":"67981e55e89633de12b93f84e7b96355","parent_id":"ec13ab31a19476f200824b1a27da44a4","child_ids":[],"depth_tokens":190,"tier":"ram","bytes":778240,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 191\n
+data: {"sequence":191,"id":"4b99d5a6df31d64e38dcafeb355ebaed","parent_id":"67981e55e89633de12b93f84e7b96355","child_ids":[],"depth_tokens":191,"tier":"ram","bytes":782336,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 192\n
+data: {"sequence":192,"id":"26d7a314b1516598c28fda6e3ad6eb1e","parent_id":"4b99d5a6df31d64e38dcafeb355ebaed","child_ids":[],"depth_tokens":192,"tier":"ram","bytes":786432,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 193\n
+data: {"sequence":193,"id":"5c3439ab597122b2d62be988565fb1d4","parent_id":"26d7a314b1516598c28fda6e3ad6eb1e","child_ids":[],"depth_tokens":193,"tier":"ram","bytes":790528,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 194\n
+data: {"sequence":194,"id":"c94997d994ef1a5b377298a69ace69a8","parent_id":"5c3439ab597122b2d62be988565fb1d4","child_ids":[],"depth_tokens":194,"tier":"ram","bytes":794624,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 195\n
+data: {"sequence":195,"id":"0626c09de86aa5085bb971fbc07db91e","parent_id":"c94997d994ef1a5b377298a69ace69a8","child_ids":[],"depth_tokens":195,"tier":"ram","bytes":798720,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 196\n
+data: {"sequence":196,"id":"17b1f237582460c8ed2384689e9d93ed","parent_id":"0626c09de86aa5085bb971fbc07db91e","child_ids":[],"depth_tokens":196,"tier":"ram","bytes":802816,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 197\n
+data: {"sequence":197,"id":"a288bdcaf48f95c70fde503d29395883","parent_id":"17b1f237582460c8ed2384689e9d93ed","child_ids":[],"depth_tokens":197,"tier":"ram","bytes":806912,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 198\n
+data: {"sequence":198,"id":"d2cdd134ec78557e5022695cdfed1102","parent_id":"a288bdcaf48f95c70fde503d29395883","child_ids":[],"depth_tokens":198,"tier":"ram","bytes":811008,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 199\n
+data: {"sequence":199,"id":"d649a32816dbe654a90ec27697587662","parent_id":"d2cdd134ec78557e5022695cdfed1102","child_ids":[],"depth_tokens":199,"tier":"ram","bytes":815104,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 200\n
+data: {"sequence":200,"id":"f84537b1e9e1bf64fb40004348226e7c","parent_id":"d649a32816dbe654a90ec27697587662","child_ids":[],"depth_tokens":200,"tier":"ram","bytes":819200,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 201\n
+data: {"sequence":201,"id":"5b2971f4d4562135c9b1c654fc71d4dc","parent_id":"f84537b1e9e1bf64fb40004348226e7c","child_ids":[],"depth_tokens":201,"tier":"ram","bytes":823296,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 202\n
+data: {"sequence":202,"id":"164c3068763cb5a830318bf103083ad0","parent_id":"5b2971f4d4562135c9b1c654fc71d4dc","child_ids":[],"depth_tokens":202,"tier":"ram","bytes":827392,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 203\n
+data: {"sequence":203,"id":"01203e085df30458839c1ce27f0e7e3c","parent_id":"164c3068763cb5a830318bf103083ad0","child_ids":[],"depth_tokens":203,"tier":"ram","bytes":831488,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 204\n
+data: {"sequence":204,"id":"d94d26f1ab1533ba846cddfcbc03499c","parent_id":"01203e085df30458839c1ce27f0e7e3c","child_ids":[],"depth_tokens":204,"tier":"ram","bytes":835584,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 205\n
+data: {"sequence":205,"id":"f87f12ba073f264ecfd616e13cf5c3c1","parent_id":"d94d26f1ab1533ba846cddfcbc03499c","child_ids":[],"depth_tokens":205,"tier":"ram","bytes":839680,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 206\n
+data: {"sequence":206,"id":"e47df6c507f19ca272b1ccaf926e9615","parent_id":"f87f12ba073f264ecfd616e13cf5c3c1","child_ids":[],"depth_tokens":206,"tier":"ram","bytes":843776,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 207\n
+data: {"sequence":207,"id":"7a9f26f059c371c91790edf637e7d7bf","parent_id":"e47df6c507f19ca272b1ccaf926e9615","child_ids":[],"depth_tokens":207,"tier":"ram","bytes":847872,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 208\n
+data: {"sequence":208,"id":"f80c7d9e598ce9cc5f672c760ee7c51b","parent_id":"7a9f26f059c371c91790edf637e7d7bf","child_ids":[],"depth_tokens":208,"tier":"ram","bytes":851968,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 209\n
+data: {"sequence":209,"id":"76ca945859511ca6020271b3e67c4cd0","parent_id":"f80c7d9e598ce9cc5f672c760ee7c51b","child_ids":[],"depth_tokens":209,"tier":"ram","bytes":856064,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 210\n
+data: {"sequence":210,"id":"7abd2c310ab803fc28104ecf47db5144","parent_id":"76ca945859511ca6020271b3e67c4cd0","child_ids":[],"depth_tokens":210,"tier":"ram","bytes":860160,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 211\n
+data: {"sequence":211,"id":"d0c22b30139f13596e32d21bd53d498c","parent_id":"7abd2c310ab803fc28104ecf47db5144","child_ids":[],"depth_tokens":211,"tier":"ram","bytes":864256,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 212\n
+data: {"sequence":212,"id":"441346690d7aa971a6c1273ec171c30b","parent_id":"d0c22b30139f13596e32d21bd53d498c","child_ids":[],"depth_tokens":212,"tier":"ram","bytes":868352,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 213\n
+data: {"sequence":213,"id":"1895055ea484ad0aa764277af5b20559","parent_id":"441346690d7aa971a6c1273ec171c30b","child_ids":[],"depth_tokens":213,"tier":"ram","bytes":872448,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 214\n
+data: {"sequence":214,"id":"85ca3b0acc1eea4e781b661253569af0","parent_id":"1895055ea484ad0aa764277af5b20559","child_ids":[],"depth_tokens":214,"tier":"ram","bytes":876544,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 215\n
+data: {"sequence":215,"id":"e0c71269b386575c308bc45c8da7cfb3","parent_id":"85ca3b0acc1eea4e781b661253569af0","child_ids":[],"depth_tokens":215,"tier":"ram","bytes":880640,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 216\n
+data: {"sequence":216,"id":"d05cb72388a83b88a487391ca3fd78c0","parent_id":"e0c71269b386575c308bc45c8da7cfb3","child_ids":[],"depth_tokens":216,"tier":"ram","bytes":884736,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 217\n
+data: {"sequence":217,"id":"021dd08382b1b8fb7d898e4801e8509a","parent_id":"d05cb72388a83b88a487391ca3fd78c0","child_ids":[],"depth_tokens":217,"tier":"ram","bytes":888832,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 218\n
+data: {"sequence":218,"id":"42fa96f4cedb8aa2ea5d665374e5bdeb","parent_id":"021dd08382b1b8fb7d898e4801e8509a","child_ids":[],"depth_to\r\n
+2D90\r\n
+kens":218,"tier":"ram","bytes":892928,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 219\n
+data: {"sequence":219,"id":"a4c5b3540ae82a6a45df852e5c8dc1cc","parent_id":"42fa96f4cedb8aa2ea5d665374e5bdeb","child_ids":[],"depth_tokens":219,"tier":"ram","bytes":897024,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 220\n
+data: {"sequence":220,"id":"a5b7e5eab0a31f91fe76793a2fcfaa9b","parent_id":"a4c5b3540ae82a6a45df852e5c8dc1cc","child_ids":[],"depth_tokens":220,"tier":"ram","bytes":901120,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 221\n
+data: {"sequence":221,"id":"217f7bc3bb81b08390bfb4f2277e4fcf","parent_id":"a5b7e5eab0a31f91fe76793a2fcfaa9b","child_ids":[],"depth_tokens":221,"tier":"ram","bytes":905216,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 222\n
+data: {"sequence":222,"id":"0f0fc9b4b7aa89320c9699f03a087fa6","parent_id":"217f7bc3bb81b08390bfb4f2277e4fcf","child_ids":[],"depth_tokens":222,"tier":"ram","bytes":909312,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 223\n
+data: {"sequence":223,"id":"f50bfc3dd72b7671149419f7cb20dd19","parent_id":"0f0fc9b4b7aa89320c9699f03a087fa6","child_ids":[],"depth_tokens":223,"tier":"ram","bytes":913408,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 224\n
+data: {"sequence":224,"id":"56d7cf88d05700e3dbe3ba2cb5208c61","parent_id":"f50bfc3dd72b7671149419f7cb20dd19","child_ids":[],"depth_tokens":224,"tier":"ram","bytes":917504,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 225\n
+data: {"sequence":225,"id":"12a4d5c36339b6bd4cbc107c728afde5","parent_id":"56d7cf88d05700e3dbe3ba2cb5208c61","child_ids":[],"depth_tokens":225,"tier":"ram","bytes":921600,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 226\n
+data: {"sequence":226,"id":"8a887a867a65c94a39ade817b18d3d55","parent_id":"12a4d5c36339b6bd4cbc107c728afde5","child_ids":[],"depth_tokens":226,"tier":"ram","bytes":925696,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 227\n
+data: {"sequence":227,"id":"310d5e62b9c7d6ee6ed5ce024499e8b7","parent_id":"8a887a867a65c94a39ade817b18d3d55","child_ids":[],"depth_tokens":227,"tier":"ram","bytes":929792,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 228\n
+data: {"sequence":228,"id":"389490be5cba5aa0c63b7e9c3286bd78","parent_id":"310d5e62b9c7d6ee6ed5ce024499e8b7","child_ids":[],"depth_tokens":228,"tier":"ram","bytes":933888,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 229\n
+data: {"sequence":229,"id":"7c6f193ce564c78e7fed34b84b97b7ff","parent_id":"389490be5cba5aa0c63b7e9c3286bd78","child_ids":[],"depth_tokens":229,"tier":"ram","bytes":937984,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 230\n
+data: {"sequence":230,"id":"1428002f20b2fdfa50b95b695dc464d6","parent_id":"7c6f193ce564c78e7fed34b84b97b7ff","child_ids":[],"depth_tokens":230,"tier":"ram","bytes":942080,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 231\n
+data: {"sequence":231,"id":"5fe137e1edd03cb7ea8cebc22c23b180","parent_id":"1428002f20b2fdfa50b95b695dc464d6","child_ids":[],"depth_tokens":231,"tier":"ram","bytes":946176,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 232\n
+data: {"sequence":232,"id":"83429131b93d82a3a4aa668d2d39d94e","parent_id":"5fe137e1edd03cb7ea8cebc22c23b180","child_ids":[],"depth_tokens":232,"tier":"ram","bytes":950272,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 233\n
+data: {"sequence":233,"id":"dfcb4a418f33173c5b135053b8a01d45","parent_id":"83429131b93d82a3a4aa668d2d39d94e","child_ids":[],"depth_tokens":233,"tier":"ram","bytes":954368,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 234\n
+data: {"sequence":234,"id":"11c197958c34250f683c451f57993564","parent_id":"dfcb4a418f33173c5b135053b8a01d45","child_ids":[],"depth_tokens":234,"tier":"ram","bytes":958464,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 235\n
+data: {"sequence":235,"id":"3d775a6c768031507a716dd6c56bcba2","parent_id":"11c197958c34250f683c451f57993564","child_ids":[],"depth_tokens":235,"tier":"ram","bytes":962560,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 236\n
+data: {"sequence":236,"id":"5d3698232852cc52096362f80c3da768","parent_id":"3d775a6c768031507a716dd6c56bcba2","child_ids":[],"depth_tokens":236,"tier":"ram","bytes":966656,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 237\n
+data: {"sequence":237,"id":"da62e5d812603c602a71122abf7e134e","parent_id":"5d3698232852cc52096362f80c3da768","child_ids":[],"depth_tokens":237,"tier":"ram","bytes":970752,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 238\n
+data: {"sequence":238,"id":"420b6b4eb6f3254d61308fe35e36fdd2","parent_id":"da62e5d812603c602a71122abf7e134e","child_ids":[],"depth_tokens":238,"tier":"ram","bytes":974848,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 239\n
+data: {"sequence":239,"id":"5d5ad2c17ae4d5b83c3ae0e45df183ae","parent_id":"420b6b4eb6f3254d61308fe35e36fdd2","child_ids":[],"depth_tokens":239,"tier":"ram","bytes":978944,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 240\n
+data: {"sequence":240,"id":"8dbaad6b52abc7cecd1f92b1dd7a8d01","parent_id":"5d5ad2c17ae4d5b83c3ae0e45df183ae","child_ids":[],"depth_tokens":240,"tier":"ram","bytes":983040,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 241\n
+data: {"sequence":241,"id":"7db25a43309020abfc89b16bb991c73d","parent_id":"8dbaad6b52abc7cecd1f92b1dd7a8d01","child_ids":[],"depth_tokens":241,"tier":"ram","bytes":987136,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 242\n
+data: {"sequence":242,"id":"59104ac3b1babf3fa7dc56238a1d511d","parent_id":"7db25a43309020abfc89b16bb991c73d","child_ids":[],"depth_tokens":242,"tier":"ram","bytes":991232,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 243\n
+data: {"sequence":243,"id":"d52a919106b4bd41a2f564a79441296d","parent_id":"59104ac3b1babf3fa7dc56238a1d511d","child_ids":[],"depth_tokens":243,"tier":"ram","bytes":995328,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 244\n
+data: {"sequence":244,"id":"9d1b9313c5aae121cffe29dd866ce653","parent_id":"d52a919106b4bd41a2f564a79441296d","child_ids":[],"depth_tokens":244,"tier":"ram","bytes":999424,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 245\n
+data: {"sequence":245,"id":"3650036a27eedd266aefbc512d9c2d43","parent_id":"9d1b9313c5aae121cffe29dd866ce653","child_ids":[],"depth_tokens":245,"tier":"ram","bytes":1003520,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 246\n
+data: {"sequence":246,"id":"bcdd9d77c39b808d5f14562e2187ff35","parent_id":"3650036a27eedd266aefbc512d9c2d43","child_ids":[],"depth_tokens":246,"tier":"ram","bytes":1007616,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 247\n
+data: {"sequence":247,"id":"a888456552ef9914153ab7ea0de332b5","parent_id":"bcdd9d77c39b808d5f14562e2187ff35","child_ids":[],"depth_tokens":247,"tier":"ram","bytes":1011712,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 248\n
+data: {"sequence":248,"id":"b56fecdb4e464e1ffa0df730a7d3bc04","parent_id":"a888456552ef9914153ab7ea0de332b5","child_ids":[],"depth_tokens":248,"tier":"ram","bytes":1015808,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 249\n
+data: {"sequence":249,"id":"5ef979c18077d48cb37cc9febd3a79a7","parent_id":"b56fecdb4e464e1ffa0df730a7d3bc04","child_ids":[],"depth_tokens":249,"tier":"ram","bytes":1019904,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 250\n
+data: {"sequence":250,"id":"afd7372db225ae754689449b78bbcf94","parent_id":"5ef979c18077d48cb37cc9febd3a79a7","child_ids":[],"depth_tokens":250,"tier":"ram","bytes":1024000,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 251\n
+data: {"sequence":251,"id":"1cea3b39fa381080f33b950947cf2844","parent_id":"afd7372db225ae754689449b78bbcf94","child_ids":[],"depth_tokens":251,"tier":"ram","bytes":1028096,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 252\n
+data: {"sequence":252,"id":"297e73bf9706bff8a7f741415c1946ba","parent_id":"1cea3b39fa381080f33b950947cf2844","child_ids":[],"depth_tokens":252,"tier":"ram","bytes":1032192,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 253\n
+data: {"sequence":253,"id":"1cf3bb2710c1c54a68c0e5ec5bfb8c93","parent_id":"297e73bf9706bff8a7f741415c1946ba","child_ids":[],"depth_tokens":253,"tier":"ram","bytes":1036288,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 254\n
+data: {"sequence":254,"id":"e2151e8929d63f910db3c7866c7a79de","parent_id":"1cf3bb2710c1c54a68c0e5ec5bfb8c93","child_ids":[],"depth_tokens":254,"tier":"ram","bytes":1040384,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 255\n
+data: {"sequence":255,"id":"45ee383d8d56b28a653cc107dde21f9e","parent_id":"e2151e8929d63f910db3c7866c7a79de","child_ids":[],"depth_tokens":255,"tier":"ram","bytes":1044480,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 256\n
+data: {"sequence":256,"id":"4ecfff81a6b7ad31c15896853c6d8d9d","parent_id":"45ee383d8d56b28a653cc107dde21f9e","child_ids":[],"depth_tokens":256,"tier":"ram","bytes":1048576,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+\r\n
+3440\r\n
+event: CheckpointStored\n
+id: 257\n
+data: {"sequence":257,"id":"fcc646f63214b11f4a73f062354666bd","parent_id":"4ecfff81a6b7ad31c15896853c6d8d9d","child_ids":[],"depth_tokens":257,"tier":"ram","bytes":1052672,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 258\n
+data: {"sequence":258,"id":"92cf403a8fb9c94ecbf9fa69f63cc79d","parent_id":"fcc646f63214b11f4a73f062354666bd","child_ids":[],"depth_tokens":258,"tier":"ram","bytes":1056768,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 259\n
+data: {"sequence":259,"id":"dbd0ddc2b8e2454181ff265ca0f4ded7","parent_id":"92cf403a8fb9c94ecbf9fa69f63cc79d","child_ids":[],"depth_tokens":259,"tier":"ram","bytes":1060864,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 260\n
+data: {"sequence":260,"id":"cba376dc90cd83ce7769d943486aa739","parent_id":"dbd0ddc2b8e2454181ff265ca0f4ded7","child_ids":[],"depth_tokens":260,"tier":"ram","bytes":1064960,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 261\n
+data: {"sequence":261,"id":"397adf5acd902f426395647d0bef1f87","parent_id":"cba376dc90cd83ce7769d943486aa739","child_ids":[],"depth_tokens":261,"tier":"ram","bytes":1069056,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 262\n
+data: {"sequence":262,"id":"c8e3112e3bb9106f90e69b94c4937bee","parent_id":"397adf5acd902f426395647d0bef1f87","child_ids":[],"depth_tokens":262,"tier":"ram","bytes":1073152,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 263\n
+data: {"sequence":263,"id":"77e2b3c0735d72e37a2f6dee9a2e1a90","parent_id":"c8e3112e3bb9106f90e69b94c4937bee","child_ids":[],"depth_tokens":263,"tier":"ram","bytes":1077248,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 264\n
+data: {"sequence":264,"id":"397cd5aa3ffd2e8fd4fb389329feae3b","parent_id":"77e2b3c0735d72e37a2f6dee9a2e1a90","child_ids":[],"depth_tokens":264,"tier":"ram","bytes":1081344,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 265\n
+data: {"sequence":265,"id":"2b516ac3de59b48f03ebb7e99bb35c11","parent_id":"397cd5aa3ffd2e8fd4fb389329feae3b","child_ids":[],"depth_tokens":265,"tier":"ram","bytes":1085440,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 266\n
+data: {"sequence":266,"id":"26d48f2774332e8c4fb03c9f317fb528","parent_id":"2b516ac3de59b48f03ebb7e99bb35c11","child_ids":[],"depth_tokens":266,"tier":"ram","bytes":1089536,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 267\n
+data: {"sequence":267,"id":"a6c913d03eb5f07b2f49a978e4baa1af","parent_id":"26d48f2774332e8c4fb03c9f317fb528","child_ids":[],"depth_tokens":267,"tier":"ram","bytes":1093632,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 268\n
+data: {"sequence":268,"id":"0a564c0b87ca019b60ef225d004286b4","parent_id":"a6c913d03eb5f07b2f49a978e4baa1af","child_ids":[],"depth_tokens":268,"tier":"ram","bytes":1097728,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 269\n
+data: {"sequence":269,"id":"6c1f79d8c07b5adb8928bd5181cee31f","parent_id":"0a564c0b87ca019b60ef225d004286b4","child_ids":[],"depth_tokens":269,"tier":"ram","bytes":1101824,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 270\n
+data: {"sequence":270,"id":"b71a35b1f2db239597902a1c7c0f3dab","parent_id":"6c1f79d8c07b5adb8928bd5181cee31f","child_ids":[],"depth_tokens":270,"tier":"ram","bytes":1105920,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 271\n
+data: {"sequence":271,"id":"f6fc3a4a751421395d379290b222231d","parent_id":"b71a35b1f2db239597902a1c7c0f3dab","child_ids":[],"depth_tokens":271,"tier":"ram","bytes":1110016,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 272\n
+data: {"sequence":272,"id":"8620df01715ec0b9d1fb01c441086b69","parent_id":"f6fc3a4a751421395d379290b222231d","child_ids":[],"depth_tokens":272,"tier":"ram","bytes":1114112,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 273\n
+data: {"sequence":273,"id":"48af3070067029c88bbb53c46a3c398a","parent_id":"8620df01715ec0b9d1fb01c441086b69","child_ids":[],"depth_tokens":273,"tier":"ram","bytes":1118208,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 274\n
+data: {"sequence":274,"id":"b49b3805b37930f9f2cc511a4e1e2a4e","parent_id":"48af3070067029c88bbb53c46a3c398a","child_ids":[],"depth_tokens":274,"tier":"ram","bytes":1122304,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 275\n
+data: {"sequence":275,"id":"ede4f17707dfb570655e2c95d4e8987b","parent_id":"b49b3805b37930f9f2cc511a4e1e2a4e","child_ids":[],"depth_tokens":275,"tier":"ram","bytes":1126400,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 276\n
+data: {"sequence":276,"id":"64480adeaa5e79e5d8ba410d5a432fb0","parent_id":"ede4f17707dfb570655e2c95d4e8987b","child_ids":[],"depth_tokens":276,"tier":"ram","bytes":1130496,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 277\n
+data: {"sequence":277,"id":"ed7c37c6973c58776240c4f50e127470","parent_id":"64480adeaa5e79e5d8ba410d5a432fb0","child_ids":[],"depth_tokens":277,"tier":"ram","bytes":1134592,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 278\n
+data: {"sequence":278,"id":"1b2a67d970b05889bdde28b19ba6300b","parent_id":"ed7c37c6973c58776240c4f50e127470","child_ids":[],"depth_tokens":278,"tier":"ram","bytes":1138688,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 279\n
+data: {"sequence":279,"id":"9900a00c98e8f50bb12aa227dd243221","parent_id":"1b2a67d970b05889bdde28b19ba6300b","child_ids":[],"depth_tokens":279,"tier":"ram","bytes":1142784,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 280\n
+data: {"sequence":280,"id":"2aac25dffb144fb98a7c769405c05dde","parent_id":"9900a00c98e8f50bb12aa227dd243221","child_ids":[],"depth_tokens":280,"tier":"ram","bytes":1146880,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 281\n
+data: {"sequence":281,"id":"dd8abf4e18ed1c7f1b802938c7804cb5","parent_id":"2aac25dffb144fb98a7c769405c05dde","child_ids":[],"depth_tokens":281,"tier":"ram","bytes":1150976,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 282\n
+data: {"sequence":282,"id":"bed81bb3c985bc0b6521427fbf900162","parent_id":"dd8abf4e18ed1c7f1b802938c7804cb5","child_ids":[],"depth_tokens":282,"tier":"ram","bytes":1155072,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 283\n
+data: {"sequence":283,"id":"c3c9ff56d62379b6113b564232734d13","parent_id":"bed81bb3c985bc0b6521427fbf900162","child_ids":[],"depth_tokens":283,"tier":"ram","bytes":1159168,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 284\n
+data: {"sequence":284,"id":"35e8ef8547cd1d508afef3108d5ea85f","parent_id":"c3c9ff56d62379b6113b564232734d13","child_ids":[],"depth_tokens":284,"tier":"ram","bytes":1163264,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 285\n
+data: {"sequence":285,"id":"069d2852af3a24f5558d018e4c32ceae","parent_id":"35e8ef8547cd1d508afef3108d5ea85f","child_ids":[],"depth_tokens":285,"tier":"ram","bytes":1167360,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 286\n
+data: {"sequence":286,"id":"43e7834317637459fff07390b9cc2b0c","parent_id":"069d2852af3a24f5558d018e4c32ceae","child_ids":[],"depth_tokens":286,"tier":"ram","bytes":1171456,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 287\n
+data: {"sequence":287,"id":"9c50f25d63b81fe1e4b1d7867add2b3f","parent_id":"43e7834317637459fff07390b9cc2b0c","child_ids":[],"depth_tokens":287,"tier":"ram","bytes":1175552,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 288\n
+data: {"sequence":288,"id":"064349b660a02549821a5f30c6ae7694","parent_id":"9c50f25d63b81fe1e4b1d7867add2b3f","child_ids":[],"depth_tokens":288,"tier":"ram","bytes":1179648,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 289\n
+data: {"sequence":289,"id":"264b669c2e851271fc2e522ae8215849","parent_id":"064349b660a02549821a5f30c6ae7694","child_ids":[],"depth_tokens":289,"tier":"ram","bytes":1183744,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 290\n
+data: {"sequence":290,"id":"c73300e584c276e1c8c83df43dbe69c9","parent_id":"264b669c2e851271fc2e522ae8215849","child_ids":[],"depth_tokens":290,"tier":"ram","bytes":1187840,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 291\n
+data: {"sequence":291,"id":"a112c1e7f9495643582e478b12fc4aee","parent_id":"c73300e584c276e1c8c83df43dbe69c9","child_ids":[],"depth_tokens":291,"tier":"ram","bytes":1191936,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 292\n
+data: {"sequence":292,"id":"80da75b878ee77de4da4cae2441dbb2b","parent_id":"a112c1e7f9495643582e478b12fc4aee","child_ids":[],"depth_tokens":292,"tier":"ram","bytes":1196032,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 293\n
+data: {"sequence":293,"id":"c94c22823474c3729b59fc057d8eaa0f","parent_id":"80da75b878ee77de4da4cae2441dbb2b","child_ids":[],"depth_tokens":293,"tier":"ram","bytes":1200128,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 294\n
+data: {"sequence":294,"id":"ff2c685dd9346ece723184d96a4d253a","parent_id":"c94c22823474c3729b59fc057d8eaa0f","child_ids":[],"depth_tokens":294,"tier":"ram","bytes":1204224,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 295\n
+data: {"sequence":295,"id":"a4b5ec59346965446152a6a47c52aaf4","parent_id":"ff2c685dd9346ece723184d96a4d253a","child_ids":[],"depth_tokens":295,"tier":"ram","bytes":1208320,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 296\n
+data: {"sequence":296,"id":"87fd189d793817a5a221920d0df00c5c","parent_id":"a4b5ec59346965446152a6a47c52aaf4","child_ids":[],"depth_tokens":296,"tier":"ram","bytes":1212416,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 297\n
+data: {"sequence":297,"id":"300e18247b9f8a5e76a8426c7b4a1f1d","parent_id":"87fd189d793817a5a221920d0df00c5c","child_ids":[],"depth_tokens":297,"tier":"ram","bytes":1216512,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 298\n
+data: {"sequence":298,"id":"31eafe305938beda3d8e7b4db37de454","parent_id":"300e18247b9f8a5e76a8426c7b4a1f1d","child_ids":[],"depth_tokens":298,"tier":"ram","bytes":1220608,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 299\n
+data: {"sequence":299,"id":"d61ef40fff0ce32ff778405231cc7bd5","parent_id":"31eafe305938beda3d8e7b4db37de454","child_ids":[],"depth_tokens":299,"tier":"ram","bytes":1224704,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+event: CheckpointStored\n
+id: 300\n
+data: {"sequence":300,"id":"85b6b0d785360f80fb053c3838e3ba5b","parent_id":"d61ef40fff0ce32ff778405231cc7bd5","child_ids":[],"depth_tokens":300,"tier":"ram","bytes":1228800,"purpose":"prompt","partition":"0303030303030303030303030303030303030303030303030303030303030303"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- lagged
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r14\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":2}\n
+\n
+\r\n
+2C\r\n
+event: lagged\n
+id: 20\n
+data: {"sequence":20}\n
+\n
+\r\n
+0\r\n
+\r\n
+=== where a stream resumes ===
+--- GET /cache/events 
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r15\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":5}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- GET /cache/events?after= 
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r16\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":5}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- GET /cache/events?after=2 
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r17\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":2}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- GET /cache/events?after=02 
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r18\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":2}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- GET /cache/events?after=%32 
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r19\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":2}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- GET /cache/events?after=+2 
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r20\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":5}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- GET /cache/events?after=-2 
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r21\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":5}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- GET /cache/events?after=2x 
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r22\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":5}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- GET /cache/events?after=9 
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r23\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":9}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- GET /cache/events?after=18446744073709551615 
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r24\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+54\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":18446744073709551616}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- GET /cache/events?after=18446744073709551616 
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r25\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":5}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- GET /cache/events?after=1&after=2 
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r26\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":1}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- GET /cache/events?After=2 
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r27\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":5}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- GET /cache/events?after=2 Last-Event-ID: 3\r\n
+
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r28\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":3}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- GET /cache/events?after=2 last-event-id: 3\r\n
+
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r29\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":3}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- GET /cache/events?after=2 Last-Event-ID: \r\n
+
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r30\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":2}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- GET /cache/events?after=2 Last-Event-ID: x\r\n
+
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r31\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":2}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- GET /cache/events?after=2 Last-Event-ID: 1\r\n
+Last-Event-ID: 3\r\n
+
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Request-Id: r32\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+41\r\n
+event: hello\n
+data: {"instance":"<instance>","sequence":1}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- HEAD /cache/events 
+HTTP/1.1 404 Not Found\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r33\r\n
+Content-Length: 96\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+--- DELETE /cache/events 
+HTTP/1.1 404 Not Found\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r34\r\n
+Content-Length: 96\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}
+--- OPTIONS /cache/events 
+HTTP/1.1 204 No Content\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Vary: Access-Control-Request-Headers\r\n
+X-Request-Id: r35\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+--- POST /cache/events Content-Length: 0\r\n
+
+HTTP/1.1 404 Not Found\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r36\r\n
+Content-Length: 96\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}
+=== no subscriber slot ===
+--- the only connection
+HTTP/1.1 503 Service Unavailable\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: application/json\r\n
+Cache-Control: no-store\r\n
+X-Request-Id: r37\r\n
+Content-Length: 188\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"a cache event stream would hold the only connection; start the server with --max-connections 2 or more","type":"server_error","code":"cache_events_busy","param":null}}
+--- taken
+HTTP/1.1 503 Service Unavailable\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: application/json\r\n
+Cache-Control: no-store\r\n
+Retry-After: 15\r\n
+X-Request-Id: r38\r\n
+Content-Length: 141\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"every cache event subscriber slot is taken; retry later","type":"server_error","code":"cache_events_busy","param":null}}
+=== without the option ===
+--- /cache
+HTTP/1.1 404 Not Found\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r39\r\n
+Content-Length: 96\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}
+--- /cache/events
+HTTP/1.1 404 Not Found\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r40\r\n
+Content-Length: 96\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}
+=== log lines ===
+INFO] [server] event=listening monotonic_us=<time> address=http://127.0.0.1:<port> max_connections=16 max_body_bytes=134217728

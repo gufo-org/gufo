@@ -1436,6 +1436,7 @@ endfunction()
   add_executable(audio_websocket_test tests/serving/audio/audio_websocket_test.cpp)
   target_link_libraries(audio_websocket_test PRIVATE gufo_http)
   target_compile_definitions(audio_websocket_test PRIVATE
+    GUFO_VOICE_PAGE="${PROJECT_SOURCE_DIR}/src/serving/audio/src/voice.html"
     GUFO_AUDIO_WEBSOCKET_GOLDEN="${PROJECT_SOURCE_DIR}/tests/serving/audio/audio_websocket_golden.jsonl")
   add_test(NAME audio_websocket_test COMMAND audio_websocket_test)
   set_tests_properties(audio_websocket_test PROPERTIES LABELS "cpu;server;audio" TIMEOUT 30)
