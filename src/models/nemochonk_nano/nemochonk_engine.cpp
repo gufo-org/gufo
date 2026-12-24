@@ -1318,9 +1318,13 @@ void Engine::Down(Scratch& sc, const DeviceBlock& b, const hipk::Q8Matrix& w,
 
 void Engine::Head(Scratch& sc, const float* x, float* logits, int rows,
                   std::optional<float> screen) {
-  if (screen && screen_head_.first != nullptr && rows <= kMaxVerifyRows) {
-    hipk::ScreenHead(stream_, output_, screen_head_, x, Config::kEmbd, logits,
-                     Config::kVocab, rows, screen_scratch_, *screen);
+  if (screen && screen_head_.first != nullptr && rows <= kMaxBatchRows) {
+    for (int r = 0; r < rows; r += kMaxVerifyRows)
+      hipk::ScreenHead(
+          stream_, output_, screen_head_,
+          x + static_cast<std::size_t>(r) * Config::kEmbd, Config::kEmbd,
+          logits + static_cast<std::size_t>(r) * Config::kVocab, Config::kVocab,
+          std::min(rows - r, int{kMaxVerifyRows}), screen_scratch_, *screen);
     return;
   }
   // A request's logits (its last row, in-pass checkpoint rows) read the
@@ -2827,7 +2831,7 @@ void Engine::VerifyBatch(std::span<Session* const> sessions,
     row0 += rows;
   }
   Scratch& sc = *decode_scratch_;
-  sc.screen = row0 <= kMaxVerifyRows ? screen : std::nullopt;
+  sc.screen = screen;
   sc.log = row0 > n;  // one row each: always kept
   try {
     LanesPass(lanes, all, logits_out);

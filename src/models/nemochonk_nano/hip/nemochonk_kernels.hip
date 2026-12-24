@@ -54,8 +54,8 @@ __global__ __launch_bounds__(kWaves* kWave) void GemvQ8Kernel(
     int ldy, int rows, int ep) {
   __shared__ float4 sx[kTokens >= 3 ? kTokens : 1][4][kWave];
   GemvQ8Rows<kTokens, kRows, kWaves, kExact, kK, kTail, kAhead>(
-      static_cast<int>(blockIdx.x) * kWaves * kRows,
-      static_cast<int>(blockIdx.y) * kTokens,
+      static_cast<int>(blockIdx.y) * kWaves * kRows,
+      static_cast<int>(blockIdx.x) * kTokens,
       static_cast<int>(threadIdx.x) % kWave,
       static_cast<int>(threadIdx.x) / kWave, sx, qs, d, n, k, ldq, x, ldx, y,
       ldy, rows, ep);
@@ -78,18 +78,21 @@ __global__ __launch_bounds__(256) void GemvDenseKernel(
     const void* __restrict__ w, int n, int k, const float* __restrict__ x,
     int ldx, float* __restrict__ y, int ldy, int rows) {
   const int lane = threadIdx.x % kWave, wave = threadIdx.x / kWave;
-  const int row = blockIdx.x * kGemvWaves + wave;
-  const int t0 = blockIdx.y * kTokens;
-  const int nt = kExact ? kTokens : min(kTokens, rows - t0);
+  const int row = blockIdx.y * kGemvWaves + wave;
+  const int t0 = blockIdx.x * kTokens;
+  // As GemvQ8Rows': missing tokens repeat the last row, unstored.
+  const auto x_row = [&](int tt) {
+    return static_cast<std::size_t>(kExact ? t0 + tt : min(t0 + tt, rows - 1));
+  };
   const int rr = min(row, n - 1);
   __shared__ float4 sx[kTokens >= 3 ? kTokens : 1][2][kWave];
   float acc[kTokens] = {};
   for (int off0 = 0; off0 < k; off0 += 256) {
     const int off = off0 + lane * 8;
     if constexpr (kTokens >= 3) {
-      if (wave < kTokens && (kExact || wave < nt) && off < k) {
-        const float4* xp = reinterpret_cast<const float4*>(
-            x + static_cast<std::size_t>(t0 + wave) * ldx + off);
+      if (wave < kTokens && off < k) {
+        const float4* xp =
+            reinterpret_cast<const float4*>(x + x_row(wave) * ldx + off);
         sx[wave][0][lane] = xp[0];
         sx[wave][1][lane] = xp[1];
       }
@@ -123,17 +126,13 @@ __global__ __launch_bounds__(256) void GemvDenseKernel(
       }
 #pragma unroll
       for (int tt = 0; tt < kTokens; ++tt) {
-        if constexpr (!kExact) {
-          if (tt >= nt)
-            break;
-        }
         float4 a, b;
         if constexpr (kTokens >= 3) {
           a = sx[tt][0][lane];
           b = sx[tt][1][lane];
         } else {
-          const float4* xp = reinterpret_cast<const float4*>(
-              x + static_cast<std::size_t>(t0 + tt) * ldx + off);
+          const float4* xp =
+              reinterpret_cast<const float4*>(x + x_row(tt) * ldx + off);
           a = xp[0];
           b = xp[1];
         }
@@ -151,7 +150,7 @@ __global__ __launch_bounds__(256) void GemvDenseKernel(
 #pragma unroll
   for (int tt = 0; tt < kTokens; ++tt) {
     const float v = WaveSum(acc[tt]);
-    if (lane == 0 && row < n && (kExact || tt < nt))
+    if (lane == 0 && row < n && (kExact || t0 + tt < rows))
       y[static_cast<std::size_t>(t0 + tt) * ldy + row] = v;
   }
 }
@@ -3749,9 +3748,23 @@ void GemvQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
   if (rows <= 0)
     return;
   const auto launch = [&](auto kernel, int block_rows, int tokens) {
-    const dim3 grid(Blocks(w.n, block_rows), Blocks(rows, tokens));
+    // The token blocks of the same rows start together: the later ones find
+    // the weights in cache.
+    const dim3 grid(Blocks(rows, tokens), Blocks(w.n, block_rows));
     kernel<<<grid, kGemvWaves * kWave, 0, s>>>(
         w.qs, w.d, w.n, w.k, w.ldq, x, ldx, y, ldy, rows, static_cast<int>(ep));
+  };
+  // More than 8 tokens: one block of them all up to 12, then two of 8.
+  const auto wide = [&]<int kK, bool kTail>() {
+    if (rows == 9 || rows == 10)
+      launch(GemvQ8Kernel<10, 2, kGemvWaves, false, kK, kTail, 1>,
+             kGemvWaves * 2, 10);
+    else if (rows == 11 || rows == 12)
+      launch(GemvQ8Kernel<12, 2, kGemvWaves, false, kK, kTail, 1>,
+             kGemvWaves * 2, 12);
+    else
+      launch(GemvQ8Kernel<8, 2, kGemvWaves, false, kK, kTail, 1>,
+             kGemvWaves * 2, 8);
   };
   if (w.tail) {
     // Two rows a wave and all six stripes at one token, two stripes at a time
@@ -3777,10 +3790,10 @@ void GemvQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
         return tail.template operator()<6, 2, true, 2>();
       case 7:
         return tail.template operator()<7, 2, true, 2>();
+      case 8:
+        return tail.template operator()<8, 2, true, 1>();
       default:
-        if (rows % 8 == 0)
-          return tail.template operator()<8, 2, true, 1>();
-        return tail.template operator()<8, 2, false, 1>();
+        return wide.template operator()<kQ8TailCols, true>();
     }
   }
   const auto run =
@@ -3829,11 +3842,11 @@ void GemvQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
     case 7:
       run.template operator()<7, 2, 8, true>();
       break;
+    case 8:
+      run.template operator()<8, 2, 8, true>();
+      break;
     default:
-      if (rows % 8 == 0)
-        run.template operator()<8, 2, 8, true>();
-      else
-        run.template operator()<8, 2, 8, false>();
+      wide.template operator()<0, false>();
       break;
   }
 }
@@ -3843,7 +3856,7 @@ void GemvDense(hipStream_t s, const DenseMatrix& w, const float* x, int ldx,
   if (rows <= 0)
     return;
   const auto run = [&]<int kTokens, bool kExact>() {
-    const dim3 grid(Blocks(w.n, kGemvWaves), Blocks(rows, kTokens));
+    const dim3 grid(Blocks(rows, kTokens), Blocks(w.n, kGemvWaves));
     if (w.bf16)
       GemvDenseKernel<true, kTokens, kExact>
           <<<grid, 256, 0, s>>>(w.data, w.n, w.k, x, ldx, y, ldy, rows);

@@ -340,13 +340,11 @@ NemoChonkTargetExecutor::ForwardVerificationBatch(
   for (std::size_t i = 0; i < items.size(); ++i) {
     auto* x = executors[i];
     const int n = static_cast<int>(items[i].tokens.size());
-    x->pending_ = Pending{
-        .pos0 = items[i].position,
-        .rows = n,
-        .row0 = row0,
-        .keep = 0,
-        .screened = screen.has_value() &&
-                    rows <= static_cast<std::size_t>(Engine::kMaxVerifyRows)};
+    x->pending_ = Pending{.pos0 = items[i].position,
+                          .rows = n,
+                          .row0 = row0,
+                          .keep = 0,
+                          .screened = screen.has_value()};
     x->last_row0_ = row0;
     shared_->pending_.push_back(x);
     auto& chunk = result.chunks.emplace_back();

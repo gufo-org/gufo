@@ -117,7 +117,10 @@ __device__ __forceinline__ void GemvQ8Rows(
     int k_arg, int ldq, const float* __restrict__ x, int ldx,
     float* __restrict__ y, int ldy, int rows, int ep) {
   const int row0 = row_base + wave * kRows;
-  const int nt = kExact ? kTokens : min(kTokens, rows - t0);
+  // Not kExact: the last block's missing tokens repeat the last row, unstored.
+  const auto x_row = [&](int tt) {
+    return static_cast<std::size_t>(kExact ? t0 + tt : min(t0 + tt, rows - 1));
+  };
   const int k = kK > 0 ? kK : k_arg;
   const int kb = k / 32;
   float acc[kRows][kTokens] = {};
@@ -133,12 +136,16 @@ __device__ __forceinline__ void GemvQ8Rows(
   for (int off0 = 0; off0 < k; off0 += 512) {
     const int off = off0 + lane * 16;
     if constexpr (kTokens >= 3) {
-      if (wave < kTokens && (kExact || wave < nt) && off < k) {
-        const float4* xp = reinterpret_cast<const float4*>(
-            x + static_cast<std::size_t>(t0 + wave) * ldx + off);
+      if (off < k) {
+        // Wave w loads tokens w, w + 8, ... (a block has 8 waves or more).
 #pragma unroll
-        for (int i = 0; i < 4; ++i)
-          sx[wave][i][lane] = xp[i];
+        for (int tt = wave; tt < kTokens; tt += 8) {
+          const float4* xp =
+              reinterpret_cast<const float4*>(x + x_row(tt) * ldx + off);
+#pragma unroll
+          for (int i = 0; i < 4; ++i)
+            sx[tt][i][lane] = xp[i];
+        }
       }
       __syncthreads();
     }
@@ -168,10 +175,6 @@ __device__ __forceinline__ void GemvQ8Rows(
         }
 #pragma unroll
         for (int tt = 0; tt < kTokens; ++tt) {
-          if constexpr (!kExact) {
-            if (tt >= nt)
-              break;
-          }
           float s[kRows] = {};
 #pragma unroll
           for (int i = 0; i < 4; ++i) {
@@ -191,12 +194,8 @@ __device__ __forceinline__ void GemvQ8Rows(
       } else {
 #pragma unroll
         for (int tt = 0; tt < kTokens; ++tt) {
-          if constexpr (!kExact) {
-            if (tt >= nt)
-              break;
-          }
-          const float4* xp = reinterpret_cast<const float4*>(
-              x + static_cast<std::size_t>(t0 + tt) * ldx + off);
+          const float4* xp =
+              reinterpret_cast<const float4*>(x + x_row(tt) * ldx + off);
           float xv[16];
 #pragma unroll
           for (int i = 0; i < 4; ++i) {
@@ -230,7 +229,7 @@ __device__ __forceinline__ void GemvQ8Rows(
 #pragma unroll
     for (int tt = 0; tt < kTokens; ++tt) {
       const float v = WaveSum(acc[r][tt]);
-      if (lane == 0 && row < n && (kExact || tt < nt)) {
+      if (lane == 0 && row < n && (kExact || t0 + tt < rows)) {
         float* out = y + static_cast<std::size_t>(t0 + tt) * ldy + row;
         if (ep == static_cast<int>(Epilogue::kAdd))
           *out = *out + v;
