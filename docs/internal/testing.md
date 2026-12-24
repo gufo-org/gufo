@@ -788,6 +788,11 @@ the change.
 Changes to `docs/`, `.github/`, `tools/ci/`, tests, Markdown and a model's
 `functional/`, `reference/` and `tools/` directories under `src/models/<model>/`
 are never measured; `gufo.benchmarks.CODE_PATHSPEC` defines that list once.
+A changed file also has to differ in content:
+[`tools/ci/code_content.py`](../../tools/ci/code_content.py) leaves out files whose
+only changes are comments, spacing, test registration in CMake, or the test and
+documentation fields of a manifest. Files it can't compare count as changed, and
+the summary lists the ones it left out.
 
 - **Direct models**: a changed file matches the model's `model.sources` in
   `docs/internal/models/<model>/benchmarks.json`. They must be fresh. A changed

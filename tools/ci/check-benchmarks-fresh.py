@@ -16,6 +16,10 @@ changed measured files (gufo.benchmarks.is_measured) to models:
   Models that only include a changed component (the include graph of
   tools/ci/review-risk.py) are counted.
 
+A changed file counts only when its content does (tools/ci/code_content.py):
+files that differ in comments, spacing, test registration or descriptions alone
+are listed and left out.
+
 A run is fresh when it is a `gufo` run new to the head's benchmarks.json (a
 new run id, or an existing id with a new version or patch-id) that either
 
@@ -74,6 +78,7 @@ def _load(name, filename):
 
 RISK = _load("review_risk", "review-risk.py")
 TITLE = _load("check_pr_title", "check-pr-title.py")
+CONTENT = _load("code_content", "code_content.py")
 
 
 def git(repo, *args, check=True, input=None):
@@ -181,6 +186,16 @@ def load_models(repo, head):
             paths[name] = f"{MODELS_DIR}/{name}/benchmarks.json"
     blobs = read_blobs(repo, head, list(paths.values())) if paths else {}
     return {name: parse_json(blobs[path], head, path) for name, path in paths.items()}
+
+
+def unchanged_content(repo, base, head, files):
+    """The changed measured files whose content still counts as the same."""
+    code = [p for p in files if bench.is_measured(p)]
+    if not code:
+        return []
+    start = git(repo, "merge-base", base, head).decode().strip()
+    before, after = read_blobs(repo, start, code), read_blobs(repo, head, code)
+    return [p for p in code if CONTENT.same_content(p, before[p], after[p])]
 
 
 def affected(files, models, tracked, graph):
@@ -347,7 +362,7 @@ def evaluate(base, head, title, labels, repo=ROOT, root=None, kernel=None, relea
     why = trigger(title, files, kernel, release)
     result = {"title": title, "trigger": why, "advisory": advisory, "escaped": ESCAPE_LABEL in labels,
               "files": len(files), "direct": [], "nearby": [], "including": 0, "pending": [],
-              "errors": []}
+              "unchanged": [], "errors": []}
     if why is None:
         result["ok"] = True
         return result
@@ -369,7 +384,9 @@ def evaluate(base, head, title, labels, repo=ROOT, root=None, kernel=None, relea
             docs[model], sources[model] = data, globs
     registry = bench.load_registry()
     tracked = names(repo, "ls-tree", "-z", "-r", "--name-only", head, "--", "src", "include")
-    direct, unclaimed, nearby, including = affected(files, sources, tracked,
+    result["unchanged"] = unchanged_content(repo, base, head, files)
+    skipped = set(result["unchanged"])
+    direct, unclaimed, nearby, including = affected([p for p in files if p not in skipped], sources, tracked,
                                                     RISK.include_graph(root))
     changed = set(files)
     for model, hits in sorted(direct.items()):
@@ -431,6 +448,9 @@ def markdown(result):
         lines.append("")
     else:
         lines += ["No model's `model.sources` match the changed files.", ""]
+    if result["unchanged"]:
+        lines += [f"Not counted, only comments, spacing, test registration or descriptions changed: "
+                  f"{_short(result['unchanged'], 5)}.", ""]
     if result["nearby"]:
         lines += ["### Advisory: models with sources in a changed component", "",
                   "| Model | Component | Status |", "| --- | --- | --- |"]

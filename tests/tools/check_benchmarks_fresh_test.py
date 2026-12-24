@@ -391,6 +391,72 @@ class GateTest(unittest.TestCase):
         self.assertIn("model-bench.py --model foo", out.getvalue())
 
 
+    def test_changes_without_effect_are_listed_but_not_counted(self):
+        self.repo.commit({"src/models/foo/kernels/k.hip": "// a better comment\n"})
+        result = self.run_gate()
+        self.assertEqual(self.direct(result), {})
+        self.assertEqual(result["unchanged"], ["src/models/foo/kernels/k.hip"])
+        self.assertTrue(result["ok"])
+        self.assertIn("Not counted", GATE.markdown(result))
+        self.code(2)
+        result = self.run_gate()
+        self.assertEqual(self.direct(result), {"foo": False})
+        self.assertEqual(result["direct"][0]["files"], ["src/models/foo/foo.cpp"])
+
+    def test_added_and_deleted_files_count(self):
+        self.repo.commit({"src/models/foo/new.hpp": "// only a comment\n"})
+        self.assertEqual(self.direct(self.run_gate()), {"foo": False})
+        (self.repo.path / "src/models/bar/bar.cpp").unlink()
+        self.repo.commit({})
+        self.assertEqual(self.direct(self.run_gate()), {"foo": False, "bar": False})
+
+
+class ContentTest(unittest.TestCase):
+    """Both directions matter, but a missed change is the worse mistake."""
+
+    def check(self, path, before, after, same):
+        with self.subTest(path=path, before=before, after=after):
+            self.assertIs(GATE.CONTENT.same_content(path, before.encode(), after.encode()), same)
+
+    def test_cpp(self):
+        for before, after in [("int a; // x\n", "int a;\n"), ("/* x\n y */ f();\n", "f();\n"),
+                              ("  f( a );\n\n", "f( a );\n"), ("f();\r\n", "f();\n"),
+                              ("int a = 1'000; // it's\n", "int a = 1'000; // its\n")]:
+            self.check("a.cpp", before, after, True)
+        for before, after in [("a + ++b;", "a++ + b;"), ('s = "a  b";', 's = "a b";'),
+                              ('s = "http://a";', 's = "http://b";'), ('s = R"(// a)";', 's = R"(// b)";'),
+                              ("#define A\nf();", "#define A f();"), ("c = '\"'; // \"\n g();", "c = '\"'; h();"),
+                              ("// x \\\n f();\n", "// x\n f();\n"), ("x = 1'0; f('a');", "x = 1'0; f('b');"),
+                              ("a /* x */ b", "ab")]:
+            self.check("a.hip", before, after, False)
+
+    def test_cmake(self):
+        for before, after in [
+                ("add_library(a b.cpp) # x\n", "add_library(a b.cpp)\n"),
+                ("f(a)\nset_tests_properties(t PROPERTIES LABELS cpu)\ng(b)", "f(a)\ng(b)"),
+                ("add_test(NAME a COMMAND a)\n", "add_test(NAME a COMMAND $<IF:$<CONFIG:Debug>,(b),c>)\n")]:
+            self.check("extension.cmake", before, after, True)
+        for before, after in [
+                ("target_compile_options(a PRIVATE -O3)", "target_compile_options(a PRIVATE -O2)"),
+                ("f(-a -b)", "f(-a-b)"), ('f("a  b")', 'f("a b")'), ("f([[# a]])", "f([[# b]])"),
+                ("set(x add_test a)", "set(x add_test b)"), ("add_test(a) f(b)", "add_test(a) f(c)"),
+                ("f(a", "f(a #x\n")]:
+            self.check("CMakeLists.txt", before, after, False)
+
+    def test_manifests(self):
+        base = {"name": "a", "tests": [1], "targets": {"a": 1}}
+        for change, same in [({"tests": []}, True), ({"docs": {}}, True), ({"targets": {"a": True}}, False),
+                             ({"unknown": 1}, False)]:
+            self.check("extension.json", json.dumps(base), json.dumps(base | change), same)
+        self.check("other.json", "{}", "{ }", False)
+        self.check("extension.json", '{"a": 1, "a": 2}', '{"a": 2, "a": 2}', False)
+        self.check("extension.json", "{", "{ ", False)
+
+    def test_unknown_types_and_encodings_count(self):
+        self.check("a.py", "a = 1  # x\n", "a = 1\n", False)
+        self.assertFalse(GATE.CONTENT.same_content("a.cpp", b"\xff//a", b"\xff//b"))
+
+
 class GlobTest(unittest.TestCase):
     def test_glob_semantics(self):
         match = GATE.matcher(["src/**/*.hip", "src/models/*/hip/**"])
