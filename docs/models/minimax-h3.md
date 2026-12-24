@@ -110,8 +110,8 @@ Saved job status keeps a hash of the prompt, never the prompt itself.
 
 ## Performance and quality
 
-As of November 2026, complete-video timings are still being measured. See the
-[benchmarks and memory notes](https://gufo.blog/benchmarks/minimax-h3).
+As of December 2026, a five-second video on a warm server takes 93 seconds with `fast`,
+11 minutes with `exact` and 72 with `exact-1344x768` ([benchmarks](https://gufo.blog/benchmarks/minimax-h3)).
 
 With the released schedule, each stage, from prompt encoder to audio and video
 decoders, matches the reference Diffusers implementation within its limits at

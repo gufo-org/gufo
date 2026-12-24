@@ -534,11 +534,11 @@
     "video": {
       "label": "Video generation",
       "required": ["single-request", "loading", "memory"],
-      "description": "Tracks single-request wall time and per-stage times per preset and output size, loading time and peak resident memory. Re-measure when the DiT, encoders, VAEs or scheduling change. Measured on release binaries with a fixed seed. Memory is the server's peak resident memory, host and device (`peak_resident_bytes`): a generator loads and releases components per phase and maps weights from files, so device-global use alone misses its footprint.",
+      "description": "Tracks wall time and per-stage times of one five-second clip per preset, loading time and peak resident memory. Each clip has a new prompt on a server that already holds the weights. Re-measure when the DiT, encoders, VAEs or scheduling change. Measured on release binaries with a fixed seed. Memory is the server's peak resident memory, host and device (`peak_resident_bytes`): a generator loads and releases components per phase and maps weights from files, so device-global use alone misses its footprint.",
       "suites": {
-        "single-request": {"axes": ["preset"], "metrics": ["wall_s"], "grid": {"preset": ["exact, 512x512", "exact-1344x768", "fast", "aggressive", "dev, selected frames"]}},
+        "single-request": {"axes": ["preset"], "metrics": ["prompt_encode_s", "denoise_s", "denoise_step_s", "vae_s", "audio_decode_s", "wall_s"], "fixed": {"frames": 124}, "grid": {"preset": ["exact, 512x512", "exact-1344x768", "fast"]}},
         "loading": {"axes": ["model_variant"], "metrics": ["load_ready_s"], "grid": {"model_variant": "$variants"}},
-        "memory": {"axes": ["preset"], "metrics": ["peak_resident_bytes"], "grid": {"preset": ["exact, 512x512", "exact-1344x768", "fast", "aggressive", "dev, selected frames"]}}
+        "memory": {"axes": ["preset"], "metrics": ["peak_resident_bytes"], "fixed": {"frames": 124}, "grid": {"preset": ["exact, 512x512", "exact-1344x768", "fast"]}}
       },
       "highlights": [
         {"suite": "single-request", "metric": "wall_s", "params": {"preset": "exact-1344x768"}, "label": "1344×768 video"}
