@@ -45,6 +45,15 @@ __device__ __forceinline__ void ds41_ticket_post(uint32_t* done) {
   __hip_atomic_fetch_add(done, 1u, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_AGENT);
 }
 
+/* Counts one step finished by the whole workgroup: each wave completes its own
+ * stores before the barrier, which orders the waves but not their memory. */
+__device__ __forceinline__ void ds41_ticket_post_group(uint32_t* done) {
+  __scoped_atomic_thread_fence(__ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
+  __syncthreads();
+  if (threadIdx.x == 0)
+    ds41_ticket_post(done);
+}
+
 /* Holds the workgroup until `done` has counted `count` steps, whose stores it
  * then sees. A kernel may wait only on launches ahead of it in its own queue:
  * the queue places all their workgroups first, so they always finish. */

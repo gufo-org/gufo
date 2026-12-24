@@ -35,7 +35,9 @@ int ds41_v41_matmul_bf16(const uint16_t* w, const float* x, float* out,
  * inputs complete, but for what the ticket's launches write, and the next
  * ordinary launch waits for it. The matvecs only add their steps to the
  * device counter `done` (zero at first) and to `count`; the route, plan and
- * expert launches first wait on the device until `done` reaches `count`. */
+ * expert launches first wait on the device until `done` reaches `count`.
+ * `after` is a copy of a ticket: the launch is unordered and waits for the
+ * steps counted when the copy was made. */
 typedef struct {
   uint32_t* done;
   uint32_t count;
@@ -68,12 +70,14 @@ int ds41_v41_gemv(int type, const void* w, const float* x, float* y, uint32_t m,
  * sums as in the separate launches. Returns 0, 1 when the launch failed, or
  * -1 without launching for other types, slices or shapes: the caller then
  * takes the two launches. */
-/* With a ticket, each finished tile of y2 counts one step. */
+/* With a ticket, each finished tile of y2 counts one step. An ordinary launch
+ * must separate a chain from the second one after it. */
 int ds41_v41_gemv_chain(int type, const void* wa, const void* wa_up,
                         float limit, const float* x, float* y1, uint32_t ma,
                         uint32_t ka, uint32_t rows_per_x, int slices_a,
                         const void* wb, float* y2, uint32_t mb, int slices_b,
-                        ds41_v41_ticket* ticket = nullptr);
+                        ds41_v41_ticket* ticket = nullptr,
+                        const ds41_v41_ticket* after = nullptr);
 /* Two matrices of one type and width k over the same x in one launch:
  * y1 = W1 x (m1 rows), y2 = W2 x (m2 rows), for n tokens of k floats (y1, y2
  * rows m1, m2 floats). */
@@ -85,7 +89,8 @@ int ds41_v41_gemv_pair(int type, const void* w1, float* y1, uint32_t m1,
  * clamp(up x, +-limit), for n tokens of k floats (y rows m floats). */
 int ds41_v41_gemv_swiglu(int type, const void* gate, const void* up,
                          const float* x, float* y, uint32_t m, uint32_t k,
-                         float limit, int slices, uint32_t n);
+                         float limit, int slices, uint32_t n,
+                         const ds41_v41_ticket* after = nullptr);
 /* Draft-only 2-bit symmetric LM head (Q2_S64: 72 bytes per 256 weights) and
  * MALL-resident 4-bit symmetric Markov W2 (Q4_M256: 128 B qs + 16 B scales per
  * 256-dim row) with top-128 exact target-head reranking. */
@@ -373,7 +378,8 @@ int ds41_v41_hc_mix(const float* fn, const float* h, const float* scale,
                     const float* base, float* mixes, float* pre, float* post,
                     float* comb, uint32_t hc, uint32_t dim, float eps,
                     uint32_t iters, float hc_eps, uint32_t n,
-                    hipStream_t stream, int unordered);
+                    hipStream_t stream, int unordered,
+                    const ds41_v41_ticket* after = nullptr);
 /* x[t, i] = sum_c pre[t, c] * h[t, c, i]; out[t] = weight * RMSNorm(x[t]). */
 int ds41_v41_hc_collapse_norm(const float* h, const float* pre,
                               const float* weight, float* out, uint32_t hc,
@@ -431,15 +437,13 @@ int ds41_v41_slot_sum(const float* x, const float* extra, uint32_t rows,
 /* Fused decode hc_expand + hc_collapse_norm (hc == 4): writes expanded state
  * `out` and immediately collapses+RMSNorms it with `pre` and `norm_w` into
  * `xn`. */
-/* With a ticket, the launch is unordered and waits on the device for the
- * ticket's steps: every other input must be ready behind an ordinary launch. */
-int ds41_v41_hc_expand_collapse_norm(const float* y, const float* residual,
-                                     const float* post, const float* comb,
-                                     float* out, const float* pre,
-                                     const float* norm_w, float* xn,
-                                     uint32_t hc, uint32_t dim, float eps,
-                                     uint32_t n,
-                                     const ds41_v41_ticket* ticket = nullptr);
+/* With a ticket, the launch is unordered, waits on the device for the ticket's
+ * steps and counts one for each token once `out` and `xn` are stored: every
+ * other input must be ready behind an ordinary launch. */
+int ds41_v41_hc_expand_collapse_norm(
+    const float* y, const float* residual, const float* post, const float* comb,
+    float* out, const float* pre, const float* norm_w, float* xn, uint32_t hc,
+    uint32_t dim, float eps, uint32_t n, ds41_v41_ticket* ticket = nullptr);
 int ds41_v41_hc_expand_sum_collapse_norm(const float* x, const float* extra,
                                          uint32_t rows, const float* residual,
                                          const float* post, const float* comb,
@@ -560,7 +564,8 @@ int ds41_v41_router_bf16_route(const uint16_t* w, const float* x, float* logits,
                                float route_scale, uint32_t n,
                                hipStream_t stream, int32_t* ranked,
                                uint32_t ranks,
-                               ds41_v41_ticket* ticket = nullptr);
+                               ds41_v41_ticket* ticket = nullptr,
+                               const ds41_v41_ticket* after = nullptr);
 
 /* out[s, i] = weight[s] * silu(min(gate, limit)) * clamp(up, -limit, limit);
  * weight may be NULL. */

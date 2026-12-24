@@ -1408,9 +1408,7 @@ __global__ void expert_plan_kernel(const int32_t* __restrict__ ids,
     }
   }
   if (done) {
-    __syncthreads();
-    if (s == 0)
-      ds41_ticket_post(done);
+    ds41_ticket_post_group(done);
   }
 }
 

@@ -926,7 +926,7 @@ bool SwigluCase(const TypeCase& t, int M, int K, std::mt19937& rng) {
  * token, over `groups` matrices with their own input columns. */
 // A chained launch against the two launches it replaces: o_a into o_b
 // (grouped inputs) and gate/up SwiGLU into down, bit for bit. Three rounds
-// cover both of the chain's alternating states.
+// reuse the chain's states.
 bool ChainCase(const TypeCase& t, int MA, int KA, int rows_per_x, int MB,
                bool swiglu, int slices_b, std::mt19937& rng) {
   constexpr float kLimit = 7.0f;
@@ -978,6 +978,68 @@ bool ChainCase(const TypeCase& t, int MA, int KA, int rows_per_x, int MB,
        {static_cast<void*>(da), static_cast<void*>(du), static_cast<void*>(db),
         static_cast<void*>(y1), static_cast<void*>(y2), static_cast<void*>(c1),
         static_cast<void*>(c2)})
+    (void)hipFree(p);
+  return ok;
+}
+
+// A chain that reads the previous chain's output, launched without a barrier
+// between them, against the ordered pair. Every round has its own input: a row
+// read before it was stored would be the last round's.
+bool OverlappedChainCase(const TypeCase& t, int slices_b, std::mt19937& rng) {
+  constexpr int kIn = 1024, kMid = 5120, kFf = 2304, kRounds = 300;
+  constexpr float kLimit = 7.0f;
+  const auto weights = [&](int m, int k) {
+    return Device(
+        RandomBlocks(t, static_cast<std::size_t>(m) * k / t.block_values, rng));
+  };
+  auto *a1 = weights(kIn, kIn), *b1 = weights(kMid, kIn);
+  auto *gate = weights(kFf, kMid), *up = weights(kFf, kMid),
+       *down = weights(kMid, kFf);
+  std::vector<float> x(static_cast<std::size_t>(kRounds) * kIn);
+  std::normal_distribution<float> normal;
+  for (auto& v : x)
+    v = normal(rng);
+  auto* dx = Device(x);
+  const std::size_t total = static_cast<std::size_t>(kRounds) * kMid;
+  float *y1 = nullptr, *y2 = nullptr, *y3 = nullptr, *want = nullptr,
+        *got = nullptr;
+  ds41_v41_ticket ticket{};
+  bool ok = Alloc(&y1, sizeof(float) * kIn) == hipSuccess &&
+            Alloc(&y2, sizeof(float) * kMid) == hipSuccess &&
+            Alloc(&y3, sizeof(float) * kFf) == hipSuccess &&
+            Alloc(&want, sizeof(float) * total) == hipSuccess &&
+            Alloc(&got, sizeof(float) * total) == hipSuccess &&
+            hipMalloc(&ticket.done, sizeof(uint32_t)) == hipSuccess &&
+            hipMemset(ticket.done, 0, sizeof(uint32_t)) == hipSuccess;
+  for (const bool overlapped : {false, true})
+    for (int r = 0; r < kRounds && ok; ++r) {
+      ok = ds41_v41_gemv_chain(t.type, a1, nullptr, 0.0f, dx + r * kIn, y1, kIn,
+                               kIn, 0, 8, b1, y2, kMid, 8,
+                               overlapped ? &ticket : nullptr) == 0;
+      const ds41_v41_ticket after = ticket;
+      ok = ok &&
+           ds41_v41_gemv_chain(
+               t.type, gate, up, kLimit, y2, y3, kFf, kMid, 0, 8, down,
+               (overlapped ? got : want) + static_cast<std::size_t>(r) * kMid,
+               kMid, slices_b, nullptr, overlapped ? &after : nullptr) == 0;
+    }
+  int wrong = 0;
+  if (ok) {
+    const auto w = Host(want, total), g = Host(got, total);
+    for (int r = 0; r < kRounds; ++r)
+      wrong += std::memcmp(&w[static_cast<std::size_t>(r) * kMid],
+                           &g[static_cast<std::size_t>(r) * kMid],
+                           sizeof(float) * kMid) != 0;
+    ok = wrong == 0 && std::isfinite(g[0]);
+  }
+  std::printf("overlapped chains %-8s %d rounds, %d differ: %s\n", t.name,
+              kRounds, wrong, ok ? "identical" : "DIFFERENT");
+  for (void* p : {static_cast<void*>(a1), static_cast<void*>(b1),
+                  static_cast<void*>(gate), static_cast<void*>(up),
+                  static_cast<void*>(down), static_cast<void*>(dx),
+                  static_cast<void*>(y1), static_cast<void*>(y2),
+                  static_cast<void*>(y3), static_cast<void*>(want),
+                  static_cast<void*>(got), static_cast<void*>(ticket.done)})
     (void)hipFree(p);
   return ok;
 }
@@ -1616,6 +1678,7 @@ int main(int argc, char** argv) {
     ok = ChainCase(t, 8192, 4096, 1024, 5120, false, 8, rng) && ok;
     ok =
         ChainCase(t, 2304, 5120, 0, 5120, true, t.type == 8 ? 4 : 2, rng) && ok;
+    ok = OverlappedChainCase(t, t.type == 8 ? 4 : 2, rng) && ok;
   }
   ok = GemvCase(kQ4K, 300, 1280, 0, rng) && ok;
   ok = GemvCase(kQ4K, 256, 5120, 0, rng) && ok;

@@ -249,7 +249,12 @@ bool ExpandCollapseCase(uint32_t n, int rows, std::mt19937& rng) {
   auto* got_h = Device(std::vector<float>(state));
   auto* want_xn = Device(std::vector<float>((std::size_t)n * kDim));
   auto* got_xn = Device(std::vector<float>((std::size_t)n * kDim));
+  const bool ticketed = !sum && n <= 16;
+  ds41_v41_ticket ticket{};
   bool ok =
+      (!ticketed ||
+       (hipMalloc(&ticket.done, sizeof(uint32_t)) == hipSuccess &&
+        hipMemset(ticket.done, 0, sizeof(uint32_t)) == hipSuccess)) &&
       (sum ? ds41_v41_hc_expand_sum(x, y, r, h, post, comb, want_h, kHc, kDim,
                                     n) == 0
            : ds41_v41_hc_expand(y, h, post, comb, want_h, kHc, kDim, n) == 0) &&
@@ -258,10 +263,19 @@ bool ExpandCollapseCase(uint32_t n, int rows, std::mt19937& rng) {
       (sum ? ds41_v41_hc_expand_sum_collapse_norm(x, y, r, h, post, comb, got_h,
                                                   pre, norm_w, got_xn, kHc,
                                                   kDim, eps, n) == 0
-           : ds41_v41_hc_expand_collapse_norm(y, h, post, comb, got_h, pre,
-                                              norm_w, got_xn, kHc, kDim, eps,
-                                              n) == 0) &&
+           : ds41_v41_hc_expand_collapse_norm(
+                 y, h, post, comb, got_h, pre, norm_w, got_xn, kHc, kDim, eps,
+                 n, ticketed ? &ticket : nullptr) == 0) &&
       hipDeviceSynchronize() == hipSuccess;
+  // The unordered form counts one step for each token.
+  if (ticketed) {
+    uint32_t steps = 0;
+    ok = ok &&
+         hipMemcpy(&steps, ticket.done, sizeof(steps), hipMemcpyDeviceToHost) ==
+             hipSuccess &&
+         steps == n && ticket.count == n;
+    (void)hipFree(ticket.done);
+  }
   const auto wh = Host(want_h, state), gh = Host(got_h, state);
   const auto wx = Host(want_xn, (std::size_t)n * kDim),
              gx = Host(got_xn, (std::size_t)n * kDim);

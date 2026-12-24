@@ -892,6 +892,9 @@ struct ds41_decoder : Activations {
   /* The attention's output comes from a launch the ticket counts, the last
    * one so far. */
   bool attn_chained = false;
+  /* The FFN's input comes from an unordered expand: the ticket right after it,
+   * for the launches that read it. */
+  ds41_v41_ticket ffn_ready{};
   /* The mix hc_mix left for start_mix; n = 0 for none. */
   struct Mix {
     const float *fn = nullptr, *h = nullptr, *scale = nullptr, *base = nullptr;
@@ -1352,13 +1355,13 @@ bool hc_mix(ds41_decoder* d, const ds41_tensor* fn, const ds41_tensor* scale,
 }
 
 /* Launches the waiting mix, if any: right after an ordinary launch (one that
- * waited for the mix's input), beside it. */
-bool start_mix(ds41_decoder* d) {
+ * waited for the mix's input), beside it, or waiting for `after`. */
+bool start_mix(ds41_decoder* d, const ds41_v41_ticket* after = nullptr) {
   const auto m = std::exchange(d->mix, {});
   return !m.n || ds41_v41_hc_mix(m.fn, m.h, m.scale, m.base, d->mixes, m.pre,
                                  m.post, m.comb, kHc, kDim, DS41_RMS_EPS,
                                  DS41_N_HC_SINKHORN_ITER, DS41_HC_EPS, m.n,
-                                 nullptr, 1) == 0;
+                                 nullptr, 1, after) == 0;
 }
 
 bool copy_dev(float* dst, const float* src, uint64_t count) {
@@ -2101,10 +2104,12 @@ static_assert(DS41_V41_GEMV_MAX_TOKENS <= DS41_V41_EXPERT_PLAN_COLS &&
 /* x16, when set, is the FFN input as FP16 rows (the dense FP16 kernel takes
  * those as it would round xn). */
 /* `act_only` (a TP2 rank): leaves the SwiGLU rows at the start of the
- * rank's scratch for moe() to gather beside the routed rows. */
+ * rank's scratch for moe() to gather beside the routed rows. `after` (one
+ * token): xn and the waiting mix's input are ready at that ticket. */
 bool shared_moe(ds41_decoder* d, const ds41_layer_weights* l, uint32_t n,
                 const uint16_t* x16, bool act_only = false,
-                const std::function<bool()>& beside = nullptr) {
+                const std::function<bool()>& beside = nullptr,
+                const ds41_v41_ticket* after = nullptr) {
   const ds41_tensor* sg = l->ffn_gate_shexp;
   const ds41_tensor* su = l->ffn_up_shexp;
   /* A TP2 rank's SwiGLU rows land in its scratch; the down projection takes
@@ -2130,24 +2135,26 @@ bool shared_moe(ds41_decoder* d, const ds41_layer_weights* l, uint32_t n,
           (int)sg->type, dev(d, sg), dev(d, su), kSwigluLimit, d->xn, sm, m, k,
           0, gemv_slices(sg->type, (uint32_t)ds41_tensor_full_rows(sg), k),
           dev(d, down), d->sd, down_rows,
-          gemv_slices(down->type, (uint32_t)ds41_tensor_full_rows(down), m));
+          gemv_slices(down->type, (uint32_t)ds41_tensor_full_rows(down), m),
+          nullptr, after);
       if (rc > 0)
         return false;
       if (rc == 0)
-        return (!beside || beside()) && start_mix(d) &&
+        return (!beside || beside()) && start_mix(d, after) &&
                lora_add(d, (uint32_t)(l - d->engine->weights->layer),
                         DS41_LORA_FFN_DOWN_SHEXP, d->sm, false, d->sd, 1);
     }
     if (ds41_v41_gemv_swiglu(
             (int)sg->type, dev(d, sg), dev(d, su), d->xn, sm, m, k,
             kSwigluLimit,
-            gemv_slices(sg->type, (uint32_t)ds41_tensor_full_rows(sg), k), n))
+            gemv_slices(sg->type, (uint32_t)ds41_tensor_full_rows(sg), k), n,
+            after))
       return false;
   } else if (!linear_pair(d, sg, d->sg, su, d->su, d->xn, n) ||
              ds41_v41_swiglu(d->sg, d->su, nullptr, sm, n, m, kSwigluLimit)) {
     return false;
   }
-  if ((beside && !beside()) || !start_mix(d))
+  if ((beside && !beside()) || !start_mix(d, after))
     return false;
   if (act_only)
     return true;
@@ -2308,6 +2315,12 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       beside && d->router_stream && d->routes_ready && d->engine->expert_store;
   const bool beside_router =
       beside && !d->engine->expert_store && d->route_ticket.done;
+  /* One token's shared expert, router and mix wait for the expand alone, not
+   * for the launch ahead of it to retire. Every other path's first launch is
+   * an ordinary one. */
+  const ds41_v41_ticket ready = std::exchange(d->ffn_ready, {});
+  const ds41_v41_ticket* const after =
+      beside_router && n == 1 && ready.done ? &ready : nullptr;
   /* Ranked rows for the store, written beside the routes by the same kernel
    * (routes and weights unchanged); not when image rows reroute or the last
    * layer drops rows after routing, which the ranked rows would not see. */
@@ -2330,13 +2343,14 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
                  w->router_bf16 + (uint64_t)il * n_expert(d) * DS41_N_EMBD,
                  d->xn, d->router, f32(d, l->ffn_exp_probs_b), d->route_ids,
                  d->route_w, n_expert(d), DS41_N_EMBD, used,
-                 DS41_EXPERT_WEIGHT_SCALE, n, stream, ranked, ranks,
-                 ticket) == 0 &&
+                 DS41_EXPERT_WEIGHT_SCALE, n, stream, ranked, ranks, ticket,
+                 after) == 0 &&
              (!ticket || !grouped ||
               ds41_v41_expert_plan(d->route_ids, (uint32_t)rows, d->expert_plan,
                                    ticket) == 0);
     };
-    if (beside_router ? !shared_moe(d, l, n, nullptr, false, route) : !route())
+    if (beside_router ? !shared_moe(d, l, n, nullptr, false, route, after)
+                      : !route())
       return false;
     if (side_router && hipEventRecord(d->routes_ready, stream) != hipSuccess)
       return false;
@@ -3052,12 +3066,15 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n,
       (!entered &&
        ds41_v41_hc_collapse_norm(d->h, d->pre[prev], f32(d, l->attn_norm),
                                  d->xn, kHc, kDim, eps, n)) ||
-      !adapted_attention(d, il, n, joint) || !start_mix(d) ||
-      ds41_v41_hc_expand_collapse_norm(
-          d->attn_out, d->h, d->post, d->comb, d->h2, d->pre[next],
-          f32(d, l->ffn_norm), d->xn, kHc, kDim, eps, n,
-          std::exchange(d->attn_chained, false) ? &d->route_ticket : nullptr))
+      !adapted_attention(d, il, n, joint) || !start_mix(d))
     return false;
+  const bool chained = std::exchange(d->attn_chained, false);
+  if (ds41_v41_hc_expand_collapse_norm(d->attn_out, d->h, d->post, d->comb,
+                                       d->h2, d->pre[next], f32(d, l->ffn_norm),
+                                       d->xn, kHc, kDim, eps, n,
+                                       chained ? &d->route_ticket : nullptr))
+    return false;
+  d->ffn_ready = chained ? d->route_ticket : ds41_v41_ticket{};
   /* The FFN uses this layer's attention pre-mix; its own pre-mix feeds the next
    * attention. */
   if (!hc_mix(d, l->hc_ffn_fn, l->hc_ffn_scale, l->hc_ffn_base, d->h2,

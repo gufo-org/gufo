@@ -252,7 +252,11 @@ __global__ void __launch_bounds__(kWave* kWaves)
                 float limit, const float* __restrict__ x, uint64_t x_stride,
                 float* __restrict__ y, uint32_t y_stride, uint32_t m,
                 uint32_t k, uint32_t rows_per_x, const uint8_t* __restrict__ w2,
-                float* __restrict__ y2, uint32_t m1, uint32_t n) {
+                float* __restrict__ y2, uint32_t m1, uint32_t n,
+                const uint32_t* after, uint32_t count) {
+  if constexpr (kSwiGLU && kCols == 1)
+    if (after)
+      ds41_ticket_wait(after, count);
   gemv_rows<kType, S, kSwiGLU, kCols>(blockIdx.x, w, w_up, limit, x, x_stride,
                                       y, y_stride, m, k, rows_per_x, w2, y2, m1,
                                       n);
@@ -272,9 +276,11 @@ struct ChainState {
  * claim B's. A workgroup that starts late finds the counters past the end
  * and leaves, so no workgroup waits on one that has not started. Each row
  * sums as in gemv_kernel<kType, SA, kSwiGLU, 1> and <kType, SB, false, 1>.
- * Launches alternate between two states and clear the other one's, which the
- * stream's previous launch has finished with. */
+ * Launches take kChainStates states in turn and clear the one two turns ahead:
+ * neighbouring launches may overlap (with tickets), but an ordinary launch
+ * always separates a launch from the second one after it. */
 constexpr uint32_t kChainBlocks = 48;
+constexpr uint32_t kChainStates = 4;
 
 template<int kType, int SA, bool kSwiGLU, int SB>
 __global__ void __launch_bounds__(kWave* kWaves)
@@ -284,7 +290,10 @@ __global__ void __launch_bounds__(kWave* kWaves)
                       uint32_t ma, uint32_t ka, uint32_t rows_per_x,
                       const uint8_t* __restrict__ wb, float* __restrict__ y2,
                       uint32_t mb, uint32_t tiles_a, uint32_t tiles_b,
-                      ChainState* state, ChainState* other, uint32_t* posted) {
+                      ChainState* state, ChainState* other, uint32_t* posted,
+                      const uint32_t* after, uint32_t count) {
+  if (after)
+    ds41_ticket_wait(after, count);
   __shared__ uint32_t tile;
   if (threadIdx.x == 0) {
     other->claim_a = 0;
@@ -311,12 +320,11 @@ __global__ void __launch_bounds__(kWave* kWaves)
     }
   }
   for (bool stored = false;; stored = true) {
+    if (stored && posted)
+      ds41_ticket_post_group(posted);
     __syncthreads();
-    if (threadIdx.x == 0) {
-      if (stored && posted)
-        ds41_ticket_post(posted);
+    if (threadIdx.x == 0)
       tile = atomicAdd(&state->claim_b, 1u);
-    }
     __syncthreads();
     const uint32_t block = tile;
     if (block >= tiles_b)
@@ -517,6 +525,8 @@ struct Tokens {
   uint32_t n;
   uint64_t x_stride;
   uint32_t y_stride;
+  /* One token's fused SwiGLU: launched unordered, waiting for these steps. */
+  const ds41_v41_ticket* after = nullptr;
 };
 
 template<int kType, int S, int kCols>
@@ -555,15 +565,22 @@ void launch(const void* w, const void* w_up, float limit, const float* x,
       }
     }
   }
-  if (w_up)
+  if (w_up && kCols == 1 && tokens.after)
+    (void)ds41_launch_unordered(
+        gemv_kernel<kType, S, true, kCols>, dim3(blocks), dim3(kWave * kWaves),
+        static_cast<const uint8_t*>(w), static_cast<const uint8_t*>(w_up),
+        limit, x, tokens.x_stride, y, tokens.y_stride, m, k, rows_per_x, w2,
+        second.y, second.m1, tokens.n, tokens.after->done, tokens.after->count);
+  else if (w_up)
     gemv_kernel<kType, S, true, kCols><<<blocks, kWave * kWaves>>>(
         static_cast<const uint8_t*>(w), static_cast<const uint8_t*>(w_up),
         limit, x, tokens.x_stride, y, tokens.y_stride, m, k, rows_per_x, w2,
-        second.y, second.m1, tokens.n);
+        second.y, second.m1, tokens.n, nullptr, 0);
   else
     gemv_kernel<kType, S, false, kCols><<<blocks, kWave * kWaves>>>(
         static_cast<const uint8_t*>(w), nullptr, 0.0f, x, tokens.x_stride, y,
-        tokens.y_stride, m, k, rows_per_x, w2, second.y, second.m1, tokens.n);
+        tokens.y_stride, m, k, rows_per_x, w2, second.y, second.m1, tokens.n,
+        nullptr, 0);
 }
 
 template<int kType, int kCols>
@@ -700,13 +717,13 @@ extern "C" int ds41_v41_gemv(int type, const void* w, const float* x, float* y,
 
 namespace {
 
-/* The two alternating states of the chain launches, zeroed; null when the
+/* The states of the chain launches, zeroed; null when the
  * allocation fails. */
 ChainState* chain_states() {
   static ChainState* const states = [] {
     ChainState* s = nullptr;
-    if (hipMalloc(&s, 2 * sizeof(ChainState)) != hipSuccess ||
-        hipMemset(s, 0, 2 * sizeof(ChainState)) != hipSuccess ||
+    if (hipMalloc(&s, kChainStates * sizeof(ChainState)) != hipSuccess ||
+        hipMemset(s, 0, kChainStates * sizeof(ChainState)) != hipSuccess ||
         hipDeviceSynchronize() != hipSuccess) {
       (void)hipGetLastError();
       s = nullptr;
@@ -723,28 +740,37 @@ template<int kType, int SA, bool kSwiGLU, int SB>
 int launch_chain(const void* wa, const void* wa_up, float limit, const float* x,
                  float* y1, uint32_t ma, uint32_t ka, uint32_t rows_per_x,
                  const void* wb, float* y2, uint32_t mb,
-                 ds41_v41_ticket* ticket) {
+                 ds41_v41_ticket* ticket, const ds41_v41_ticket* after) {
   constexpr uint32_t kRowsA = (kWave / Format<kType>::kTasks) * (kWaves / SA);
   constexpr uint32_t kRowsB = (kWave / Format<kType>::kTasks) * (kWaves / SB);
   ChainState* const states = chain_states();
   if (!states)
     return -1;
   /* Launch order is turn order: each launch finds its state cleared by the
-   * one before it. */
+   * one two before it. */
   std::lock_guard<std::mutex> lock(chain_mutex);
-  gemv_chain_kernel<kType, SA, kSwiGLU, SB><<<kChainBlocks, kWave * kWaves>>>(
-      static_cast<const uint8_t*>(wa), static_cast<const uint8_t*>(wa_up),
-      limit, x, y1, ma, ka, rows_per_x, static_cast<const uint8_t*>(wb), y2, mb,
-      (ma + kRowsA - 1) / kRowsA, (mb + kRowsB - 1) / kRowsB,
-      states + chain_turn, states + (chain_turn ^ 1),
-      ticket ? ticket->done : nullptr);
+  const auto kernel = gemv_chain_kernel<kType, SA, kSwiGLU, SB>;
+  const auto start = [&](auto&&... args) {
+    if (after)
+      (void)ds41_launch_unordered(kernel, dim3(kChainBlocks),
+                                  dim3(kWave * kWaves), args...);
+    else
+      gemv_chain_kernel<kType, SA, kSwiGLU, SB>
+          <<<kChainBlocks, kWave * kWaves>>>(args...);
+  };
+  start(static_cast<const uint8_t*>(wa), static_cast<const uint8_t*>(wa_up),
+        limit, x, y1, ma, ka, rows_per_x, static_cast<const uint8_t*>(wb), y2,
+        mb, (ma + kRowsA - 1) / kRowsA, (mb + kRowsB - 1) / kRowsB,
+        states + chain_turn, states + (chain_turn + 2) % kChainStates,
+        ticket ? ticket->done : nullptr, after ? after->done : nullptr,
+        after ? after->count : 0);
   const hipError_t err = hipGetLastError();
   if (err != hipSuccess) {
     fprintf(stderr, "ds41: gemv chain launch failed: %s\n",
             hipGetErrorString(err));
     return 1;
   }
-  chain_turn ^= 1;
+  chain_turn = (chain_turn + 1) % kChainStates;
   if (ticket)
     ticket->count += (mb + kRowsB - 1) / kRowsB;
   return 0;
@@ -757,7 +783,8 @@ extern "C" int ds41_v41_gemv_chain(int type, const void* wa, const void* wa_up,
                                    uint32_t ma, uint32_t ka,
                                    uint32_t rows_per_x, int slices_a,
                                    const void* wb, float* y2, uint32_t mb,
-                                   int slices_b, ds41_v41_ticket* ticket) {
+                                   int slices_b, ds41_v41_ticket* ticket,
+                                   const ds41_v41_ticket* after) {
   if (!wa || !wb || ka % 256 != 0 || ma % 256 != 0 || ma == 0 || mb == 0 ||
       slices_a != 8)
     return -1;
@@ -766,16 +793,16 @@ extern "C" int ds41_v41_gemv_chain(int type, const void* wa, const void* wa_up,
   int rc = -1;
   if (type == 8 && !wa_up && slices_b == 8)
     rc = launch_chain<8, 8, false, 8>(wa, nullptr, 0.0f, x, y1, ma, ka,
-                                      rows_per_x, wb, y2, mb, ticket);
+                                      rows_per_x, wb, y2, mb, ticket, after);
   else if (type == 14 && !wa_up && slices_b == 8)
     rc = launch_chain<14, 8, false, 8>(wa, nullptr, 0.0f, x, y1, ma, ka,
-                                       rows_per_x, wb, y2, mb, ticket);
+                                       rows_per_x, wb, y2, mb, ticket, after);
   else if (type == 8 && wa_up && slices_b == 4)
     rc = launch_chain<8, 8, true, 4>(wa, wa_up, limit, x, y1, ma, ka,
-                                     rows_per_x, wb, y2, mb, ticket);
+                                     rows_per_x, wb, y2, mb, ticket, after);
   else if (type == 14 && wa_up && slices_b == 2)
     rc = launch_chain<14, 8, true, 2>(wa, wa_up, limit, x, y1, ma, ka,
-                                      rows_per_x, wb, y2, mb, ticket);
+                                      rows_per_x, wb, y2, mb, ticket, after);
   return rc;
 }
 
@@ -793,12 +820,12 @@ extern "C" int ds41_v41_gemv_pair(int type, const void* w1, float* y1,
 extern "C" int ds41_v41_gemv_swiglu(int type, const void* gate, const void* up,
                                     const float* x, float* y, uint32_t m,
                                     uint32_t k, float limit, int slices,
-                                    uint32_t n) {
-  if (!up)
+                                    uint32_t n, const ds41_v41_ticket* after) {
+  if (!up || (after && n != 1))
     return 1;
   return run_bridged(2 * matrix_bytes(type, m, k), type, gate, up, limit, x, y,
                      m, k, 0, slices, Second{nullptr, nullptr, 0},
-                     Tokens{n, k, m});
+                     Tokens{n, k, m, after});
 }
 
 namespace {

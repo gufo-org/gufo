@@ -250,9 +250,7 @@ __global__ void matmul_f32_row_token_kernel(const float* w, const float* x,
   if (threadIdx.x % warpSize == 0)
     out[(uint64_t)t * rows + row] = acc;
   if (done) {
-    __syncthreads();
-    if (threadIdx.x == 0)
-      ds41_ticket_post(done);
+    ds41_ticket_post_group(done);
   }
 }
 
@@ -1356,7 +1354,10 @@ __global__ void __launch_bounds__(kMixSmallThreads)
     hc_mix_small_kernel(const float* fn, const float* h, const float* scale,
                         const float* base, float* all_mixes, float* all_pre,
                         float* all_post, float* all_comb, uint32_t n, float eps,
-                        uint32_t iters, float hc_eps) {
+                        uint32_t iters, float hc_eps, const uint32_t* after,
+                        uint32_t count) {
+  if (after)
+    ds41_ticket_wait(after, count);
   constexpr uint32_t kMix = 2 * hc + hc * hc;
   static_assert(kMix <= kMixMax, "mix rows");
   const uint32_t t = blockIdx.y;
@@ -4419,19 +4420,23 @@ extern "C" int ds41_v41_hc_mix(const float* fn, const float* h,
                                float* mixes, float* pre, float* post,
                                float* comb, uint32_t hc, uint32_t dim,
                                float eps, uint32_t iters, float hc_eps,
-                               uint32_t n, hipStream_t stream, int unordered) {
+                               uint32_t n, hipStream_t stream, int unordered,
+                               const ds41_v41_ticket* after) {
+  if (after && (!unordered || stream || n > kMixSmallTokens))
+    return 1;
   if (n <= kMixSmallTokens && hc == 4 && (hc * dim) % 4 == 0) {
     if (unordered && !stream) {
-      ds41_launch_unordered(hc_mix_small_kernel<4>,
-                            dim3((2 * hc + hc * hc) * kMixSlices, n),
-                            dim3(kMixSmallThreads), fn, h, scale, base, mixes,
-                            pre, post, comb, hc * dim, eps, iters, hc_eps);
+      ds41_launch_unordered(
+          hc_mix_small_kernel<4>, dim3((2 * hc + hc * hc) * kMixSlices, n),
+          dim3(kMixSmallThreads), fn, h, scale, base, mixes, pre, post, comb,
+          hc * dim, eps, iters, hc_eps, after ? after->done : nullptr,
+          after ? after->count : 0);
       return launch_ok("hc mix");
     }
     hc_mix_small_kernel<4>
         <<<dim3((2 * hc + hc * hc) * kMixSlices, n), kMixSmallThreads, 0,
            stream>>>(fn, h, scale, base, mixes, pre, post, comb, hc * dim, eps,
-                     iters, hc_eps);
+                     iters, hc_eps, nullptr, 0);
     return launch_ok("hc mix");
   }
   if (stream || unordered)
@@ -5162,7 +5167,7 @@ __global__ void __launch_bounds__(kCollapseThreads)
                                          float* out, const float* pre,
                                          const float* norm_w, float* xn,
                                          uint32_t dim, float eps,
-                                         const uint32_t* done, uint32_t count) {
+                                         uint32_t* done, uint32_t count) {
   if (done)
     ds41_ticket_wait(done, count);
   const uint64_t t = blockIdx.y;
@@ -5195,6 +5200,8 @@ __global__ void __launch_bounds__(kCollapseThreads)
   if (threadIdx.x == 0)
     g_collapse_done[t] = 0;
   hc_collapse_store(v, norm_w, xn, t, dim, eps);
+  if (done)
+    ds41_ticket_post_group(done);
 }
 
 __device__ uint32_t g_router_done[1];
@@ -5206,7 +5213,10 @@ __device__ uint32_t g_router_done[1];
 __global__ void __launch_bounds__(128) router_bf16_route_single_kernel(
     const uint16_t* w, const float* x, float* logits, const float* bias,
     int32_t* ids, float* weights, uint32_t n_experts, uint32_t dim, uint32_t k,
-    float route_scale, int32_t* ranked, uint32_t ranks, uint32_t* done) {
+    float route_scale, int32_t* ranked, uint32_t ranks, uint32_t* done,
+    const uint32_t* after, uint32_t count) {
+  if (after)
+    ds41_ticket_wait(after, count);
   constexpr uint32_t kThreads = 128;
   constexpr uint32_t kWaves = kThreads / 32;
   constexpr uint32_t kPerT = (kRouteMaxExperts + kThreads - 1u) / kThreads;
@@ -5437,9 +5447,7 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
     }
   }
   if (done) {
-    __syncthreads();
-    if (threadIdx.x == 0)
-      ds41_ticket_post(done);
+    ds41_ticket_post_group(done);
   }
 }
 
@@ -5448,15 +5456,15 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
 extern "C" int ds41_v41_hc_expand_collapse_norm(
     const float* y, const float* residual, const float* post, const float* comb,
     float* out, const float* pre, const float* norm_w, float* xn, uint32_t hc,
-    uint32_t dim, float eps, uint32_t n, const ds41_v41_ticket* ticket) {
+    uint32_t dim, float eps, uint32_t n, ds41_v41_ticket* ticket) {
   if (hc != 4 || dim > kCollapseThreads * kCollapsePer ||
       (ticket && n > kCollapseSplitTokens))
     return 1;
   if (n == 0)
     return 0;
   if (ticket)
-    (void)ds41_launch_unordered(
-        hc_expand_collapse_norm_split_kernel<false>,
+    (void)ds41_launch_ticket(
+        ticket, n, hc_expand_collapse_norm_split_kernel<false>,
         dim3((dim + kCollapseThreads - 1) / kCollapseThreads, n),
         dim3(kCollapseThreads), y, nullptr, 0, residual, post, comb, out, pre,
         norm_w, xn, dim, eps, ticket->done, ticket->count);
@@ -5499,25 +5507,26 @@ extern "C" int ds41_v41_router_bf16_route(
     const uint16_t* w, const float* x, float* logits, const float* bias,
     int32_t* ids, float* weights, uint32_t n_experts, uint32_t dim, uint32_t k,
     float route_scale, uint32_t n, hipStream_t stream, int32_t* ranked,
-    uint32_t ranks, ds41_v41_ticket* ticket) {
+    uint32_t ranks, ds41_v41_ticket* ticket, const ds41_v41_ticket* after) {
   if (n == 0)
     return 0;
   if (n > DS41_V41_ROUTER_FUSED_MAX_TOKENS || n_experts == 0 ||
       n_experts > kRouteMaxExperts || k == 0 || k > kRouteMaxK ||
       (dim % 8) != 0 || (ranked && (ranks <= k || ranks > kRouteMaxK)) ||
-      (ticket && stream))
+      (ticket && stream) || (after && (n != 1 || !ticket)))
     return 1;
   if (n == 1) {
     const uint32_t gx = (n_experts + 3u) / 4u;
     if (ticket)
-      (void)ds41_launch_ticket(ticket, 1, router_bf16_route_single_kernel,
-                               dim3(gx), dim3(128), w, x, logits, bias, ids,
-                               weights, n_experts, dim, k, route_scale, ranked,
-                               ranks, ticket->done);
+      (void)ds41_launch_ticket(
+          ticket, 1, router_bf16_route_single_kernel, dim3(gx), dim3(128), w, x,
+          logits, bias, ids, weights, n_experts, dim, k, route_scale, ranked,
+          ranks, ticket->done, after ? after->done : nullptr,
+          after ? after->count : 0);
     else
       router_bf16_route_single_kernel<<<gx, 128, 0, stream>>>(
           w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale,
-          ranked, ranks, nullptr);
+          ranked, ranks, nullptr, nullptr, 0);
     return launch_ok("router bf16 route");
   }
   const uint32_t threads = (n_experts + 31u) / 32u * 32u;
