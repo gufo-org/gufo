@@ -150,20 +150,25 @@ class Server:
                     raise
                 time.sleep(0.01)
 
-    def ask(self, method, path, data=None):
+    def polled(self, method, path, status):
+        """Whether an answer has no line in the log."""
+        return status != 404 and path in ("/health", "/ready", "/metrics")
+
+    def ask(self, method, path, data=None, headers=(), shown=()):
+        """The status, the `shown` headers and the body."""
         logged = f"event=completed method={method} path={path} "
         before = sum(logged in line for line in self.lines)
         connection = http.client.HTTPConnection("127.0.0.1", self.port,
                                                 timeout=30)
         with contextlib.closing(connection):
             connection.request(method, path, data,
-                               {"Connection": "close"})
+                               {"Connection": "close", **dict(headers)})
             response = connection.getresponse()
-            answer = f"{response.status} {response.read().decode()}"
-        # An answered poll has no line.
-        polled = path in ("/health", "/ready", "/metrics") and (
-            response.status != 404)
-        if self.logs and not polled:
+            answer = " ".join((str(response.status), *(
+                f"{name}={response.headers[name]}" for name in shown
+                if name in response.headers),
+                response.read().decode("utf-8", "backslashreplace")))
+        if self.logs and not self.polled(method, path, response.status):
             # The reply can be here before its line, and the next line first.
             with self.changed:
                 assert self.changed.wait_for(lambda: before < sum(
@@ -415,6 +420,23 @@ def sections(text):
     return dict(zip(parts[::2], parts[1::2]))
 
 
+def compare(actual, golden):
+    """Prints the sections, or how they differ from the recorded ones."""
+    if "--record" in sys.argv:
+        sys.stdout.write("".join(
+            f"=== {name} ===\n{text}" for name, text in actual.items()))
+        return 0
+    expected = sections(golden.read_text(encoding="utf-8"))
+    failed = [name for name, text in actual.items()
+              if expected.get(name) != text]
+    for name in failed:
+        sys.stdout.writelines(difflib.unified_diff(
+            expected.get(name, "").splitlines(True),
+            actual[name].splitlines(True), f"{name} (recorded)", name))
+    print(f"{len(actual) - len(failed)} of {len(actual)} sections match")
+    return 1 if failed else 0
+
+
 def main():
     program = os.path.abspath(sys.argv[1])
     with tempfile.TemporaryDirectory() as directory:
@@ -437,19 +459,7 @@ def main():
                 # A failed scenario leaves its server, which holds a thread.
                 for process in Server.running:
                     process.kill()
-    if "--record" in sys.argv:
-        sys.stdout.write("".join(
-            f"=== {name} ===\n{text}" for name, text in actual.items()))
-        return 0
-    expected = sections(GOLDEN.read_text(encoding="utf-8"))
-    failed = [name for name, text in actual.items()
-              if expected.get(name) != text]
-    for name in failed:
-        sys.stdout.writelines(difflib.unified_diff(
-            expected.get(name, "").splitlines(True),
-            actual[name].splitlines(True), f"{name} (recorded)", name))
-    print(f"{len(actual) - len(failed)} of {len(actual)} sections match")
-    return 1 if failed else 0
+    return compare(actual, GOLDEN)
 
 
 if __name__ == "__main__":
