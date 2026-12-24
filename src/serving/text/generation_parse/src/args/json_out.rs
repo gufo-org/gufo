@@ -2,6 +2,7 @@
 
 use super::{Argument, Call};
 use crate::config::Error;
+use crate::text::{copy_text, push_text};
 use gufo_json::{Limits, Numbers, Object, Value, ValueError, dump, parse_value};
 
 /// The arguments object. Numbers keep the spelling the model generated, as
@@ -14,17 +15,17 @@ pub fn arguments_json(arguments: &[Argument], numbers: Numbers) -> Result<String
     members.try_reserve(arguments.len())?;
     for argument in arguments {
         let value = if argument.is_string {
-            Value::String(argument.value.clone())
+            Value::String(copy_text(&argument.value)?)
         } else {
             match parse_value(argument.value.as_bytes(), Limits::NONE) {
                 Ok(value) => value,
                 Err(ValueError::NoMemory) => return Err(Error::NoMemory),
-                Err(_) => Value::String(argument.value.clone()),
+                Err(_) => Value::String(copy_text(&argument.value)?),
             }
         };
         match members.iter_mut().find(|(name, _)| *name == argument.name) {
             Some((_, slot)) => *slot = value,
-            None => members.push((argument.name.clone(), value)),
+            None => members.push((copy_text(&argument.name)?, value)),
         }
     }
     let mut object = Object::new();
@@ -50,13 +51,13 @@ pub fn partial_string(call: &mut Call, name: &str, value: &str) -> Result<(), Er
     }
     let mut out = prefix(call)?;
     if !call.arguments.is_empty() {
-        out.push(',');
+        push_text(&mut out, ",")?;
     }
-    out.push_str(&dump(&Value::String(name.to_owned()), Numbers::Canonical)?);
-    out.push(':');
-    let mut quoted = dump(&Value::String(value.to_owned()), Numbers::Canonical)?;
+    push_text(&mut out, &dump(&Value::String(copy_text(name)?), Numbers::Canonical)?)?;
+    push_text(&mut out, ":")?;
+    let mut quoted = dump(&Value::String(copy_text(value)?), Numbers::Canonical)?;
     quoted.pop();
-    out.push_str(&quoted);
+    push_text(&mut out, &quoted)?;
     call.partial_arguments = Some(out);
     Ok(())
 }

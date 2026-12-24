@@ -10,6 +10,7 @@ pub mod metrics;
 pub mod responses;
 
 use chat::FinishReason;
+pub use format::NoMemory;
 pub use gufo_ffi::Text as GufoChatBytes;
 pub use metrics::Metrics;
 

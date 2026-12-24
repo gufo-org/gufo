@@ -6,7 +6,7 @@ use crate::args::schema::{accepts, resolve, string_only};
 use crate::args::{Argument, Call};
 use crate::config::{Error, Host, QwenParameter, Tool};
 use crate::quote::QuoteTracker;
-use crate::text::{NPOS, find, trim, try_parse_json, utf8};
+use crate::text::{NPOS, copy_text, find, trim, try_parse_json, utf8};
 use gufo_json::{Numbers, Value, dump};
 
 /// The schema's exact key. A declared key with surrounding spaces is
@@ -59,7 +59,8 @@ fn interpret(
         typed = Some(value);
     }
     let mut is_string = string_allowed && typed.is_none();
-    let mut raw = if is_string { parameter.value.clone() } else { trim(&parameter.value).to_vec() };
+    let mut raw =
+        crate::parse::copy(if is_string { &parameter.value } else { trim(&parameter.value) })?;
     if !is_string && typed.is_none() {
         let (root, property) = property.and_then(typed_schema).ok_or(Error::Internal)?;
         let written = try_parse_json(&raw)?;
@@ -69,7 +70,7 @@ fn interpret(
             _ => None,
         };
         if parsed.is_none() {
-            let converted = python_literals::to_json(&raw);
+            let converted = python_literals::to_json(&raw)?;
             if let Some(alternative) = try_parse_json(&converted)?
                 && accepts(root, property, &alternative)?
             {
@@ -87,7 +88,7 @@ fn interpret(
             // A string schema whose `enum` lists no string has already streamed
             // the value as text.
             if !is_json || string_only(root, property)? {
-                raw.clone_from(&parameter.value);
+                raw = crate::parse::copy(&parameter.value)?;
                 is_string = true;
             }
         }
@@ -212,16 +213,17 @@ pub fn parse_calls(
         } else if syntax.complete
             && let Some(Value::Object(parsed)) = try_parse_json(&syntax.json_payload)?
         {
-            call.name = parsed.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+            call.name = copy_text(parsed.get("name").and_then(Value::as_str).unwrap_or_default())?;
             if !call.name.is_empty()
                 && let Some(Value::Object(arguments)) = parsed.get("arguments")
             {
                 for (name, value) in arguments.members() {
                     let (value, is_string) = match value {
-                        Value::String(text) => (text.clone(), true),
+                        Value::String(text) => (copy_text(text)?, true),
                         other => (dump(other, Numbers::AsParsed)?, false),
                     };
-                    call.arguments.push(Argument { name: name.clone(), value, is_string });
+                    call.arguments.try_reserve(1)?;
+                    call.arguments.push(Argument { name: copy_text(name)?, value, is_string });
                 }
                 complete = true;
             }

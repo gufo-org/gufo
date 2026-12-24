@@ -10,6 +10,12 @@ pub fn no_memory() -> Raised {
     Raised(b"std::bad_alloc".to_vec())
 }
 
+impl From<gufo_chat_response::NoMemory> for Raised {
+    fn from(_: gufo_chat_response::NoMemory) -> Self {
+        no_memory()
+    }
+}
+
 pub fn copy(bytes: &[u8]) -> Result<Vec<u8>, Raised> {
     let mut out = Vec::new();
     out.try_reserve_exact(bytes.len()).map_err(|_| no_memory())?;

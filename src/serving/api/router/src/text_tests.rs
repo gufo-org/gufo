@@ -12,7 +12,7 @@ use gufo_chat_request::GufoChatSampling;
 use gufo_http_server::GufoHttpSliceView;
 use std::ffi::{c_int, c_void};
 
-fn end(end: u32, text: &[u8]) -> GufoApiTextEnded {
+pub fn end(end: u32, text: &[u8]) -> GufoApiTextEnded {
     GufoApiTextEnded {
         end,
         text: view(text),
@@ -39,11 +39,11 @@ fn end_as_told(text: &[u8], ended: GufoApiTextEndedFn, out: *mut c_void) {
     ended(out, &end(how, text));
 }
 
-extern "C" fn serves(_: *mut c_void, name: GufoHttpSliceView) -> c_int {
+pub extern "C" fn serves(_: *mut c_void, name: GufoHttpSliceView) -> c_int {
     c_int::from(bytes(&name) == b"m")
 }
 
-extern "C" fn check(
+pub extern "C" fn check(
     _: *mut c_void,
     options: *const GufoChatSampling,
     ended: GufoApiTextEndedFn,

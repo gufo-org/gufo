@@ -9,7 +9,7 @@ use crate::ffi::{
 use crate::generation::{Generated, Generation, Listener, Output, Parser, Progress};
 use crate::host::{Host, Raised, bytes};
 use crate::logprobs::{self, Places};
-use crate::memory::copy;
+use crate::memory::{copy, no_memory};
 use crate::reply::{Answer, Answered, Broken, Ended, Stream, Write};
 use crate::text::{caller, lossy, missing, refused, stopped, stopped_openai};
 use crate::text_model::{Stop, silent};
@@ -73,7 +73,9 @@ impl Form {
             GUFO_API_BODY_RESPONSES => {
                 let mut tools = Vec::new();
                 for tool in generation.tools() {
-                    tools.push(lossy(bytes(tool))?);
+                    let tool = lossy(bytes(tool))?;
+                    tools.try_reserve(1).map_err(|_| no_memory())?;
+                    tools.push(tool);
                 }
                 let mut namespaces = std::collections::BTreeMap::new();
                 for entry in generation.namespaces() {
@@ -99,16 +101,16 @@ impl Form {
                     top_logprobs: generation.logprobs(),
                 };
                 Self::Responses {
-                    output: ResponsesOutput::new(config, streaming),
+                    output: ResponsesOutput::new(config, streaming)?,
                     open: None,
                     places: generation.logprobs().map(Places::new),
                 }
             }
             GUFO_API_BODY_MESSAGES => {
-                Self::Messages(AnthropicOutput::new(random_id("msg_"), model, streaming))
+                Self::Messages(AnthropicOutput::new(random_id("msg_"), model, streaming)?)
             }
             _ => Self::Chat {
-                stream: ChatStream::new(random_id("chatcmpl-"), now(), model),
+                stream: ChatStream::new(random_id("chatcmpl-"), now(), model)?,
                 pending: String::new(),
             },
         })
@@ -166,7 +168,7 @@ impl Reply<'_, '_> {
             Form::Responses { output, .. } => output.begin(write),
             Form::Messages(output) => output.begin(write),
         };
-        self.sent(Ok(sent))
+        self.sent(sent.map_err(Raised::from))
     }
 
     fn text(&mut self, reasoning: bool, text: &[u8], spans: &[Span]) -> Result<bool, Raised> {
@@ -178,7 +180,7 @@ impl Reply<'_, '_> {
                     return Ok(true);
                 }
                 let logprobs = std::mem::take(pending);
-                stream.emit_text_delta(reasoning, &text, &logprobs, write)
+                stream.emit_text_delta(reasoning, &text, &logprobs, write)?
             }
             Form::Responses { output, open, places } => {
                 let taken = match places {
@@ -198,9 +200,9 @@ impl Reply<'_, '_> {
                     Some((kept, sent)) => (lossy(&kept)?, lossy(&sent)?),
                     None => (String::new(), "[]".to_owned()),
                 };
-                output.append(&text, reasoning, &id, &kept, &sent, write)
+                output.append(&text, reasoning, &id, &kept, &sent, write)?
             }
-            Form::Messages(output) => output.append(&text, reasoning, write),
+            Form::Messages(output) => output.append(&text, reasoning, write)?,
         })
     }
 
@@ -221,17 +223,17 @@ impl Reply<'_, '_> {
         match &mut self.form {
             Form::Chat { stream, pending } => {
                 let logprobs = std::mem::take(pending);
-                Ok(stream.emit_tool_delta(&call, &logprobs, write))
+                Ok(stream.emit_tool_delta(&call, &logprobs, write)?)
             }
             Form::Responses { output, open, .. } => {
                 let item = if begin { random_id("fc_") } else { String::new() };
                 if begin {
                     *open = None;
                 }
-                Ok(output.tool(&call, &item, write))
+                Ok(output.tool(&call, &item, write)?)
             }
             Form::Messages(output) => {
-                let sent = output.tool(&call, write);
+                let sent = output.tool(&call, write)?;
                 // Complete arguments become the block's input object.
                 match output.take_invalid_arguments() {
                     Some(message) => Err(Raised(message.into_bytes())),
@@ -246,8 +248,8 @@ impl Reply<'_, '_> {
         let json = lossy(&json)?;
         let write = sender!(self);
         Ok(match &mut self.form {
-            Form::Chat { stream, .. } => stream.emit_progress(&json, write),
-            Form::Responses { output, .. } => output.progress(&json, write),
+            Form::Chat { stream, .. } => stream.emit_progress(&json, write)?,
+            Form::Responses { output, .. } => output.progress(&json, write)?,
             Form::Messages(_) => self.connected,
         })
     }
@@ -273,9 +275,9 @@ impl Reply<'_, '_> {
             Form::Chat { stream, pending } if !pending.is_empty() => {
                 stream.emit_empty_delta(&std::mem::take(pending), write)
             }
-            _ => true,
+            _ => Ok(true),
         };
-        self.sent(Ok(sent))
+        self.sent(sent.map_err(Raised::from))
     }
 
     /// Ends the reply; the body of a whole one.
@@ -288,22 +290,24 @@ impl Reply<'_, '_> {
         Ok(match &mut self.form {
             Form::Chat { stream, .. } => {
                 let (usage, persist) = (started.include_usage, started.cache_persist);
-                stream.finish(finish, calls, usage, persist, metrics, write);
+                stream.finish(finish, calls, usage, persist, metrics, write)?;
                 String::new()
             }
-            Form::Responses { output, .. } => output.complete(finish, metrics, write).0,
-            Form::Messages(output) => output.complete(finish, &stop, metrics, write).0,
+            Form::Responses { output, .. } => output.complete(finish, metrics, write)?.0,
+            Form::Messages(output) => output.complete(finish, &stop, metrics, write)?.0,
         })
     }
 
     /// Tells the client of an error within the stream.
     fn fail(&mut self, message: &str, code: &str) -> bool {
         let write = sender!(self);
-        match &mut self.form {
+        let sent = match &mut self.form {
             Form::Chat { .. } => stream_error_sse(message, code, write),
             Form::Responses { output, .. } => output.fail(message, write),
             Form::Messages(output) => output.fail(message, write),
-        }
+        };
+        // Without memory for the error, too, the stream only ends.
+        sent.unwrap_or(false)
     }
 }
 
@@ -409,7 +413,7 @@ fn follow(reply: &mut Reply<'_, '_>, facts: &mut Facts) -> Result<String, Stop> 
     generation.record();
     facts.timing = timing(&metrics);
     if generated.cancelled() || !follow.reply.begin() {
-        return Ok(String::new());
+        return follow.reply.failure.take().map_or(Ok(String::new()), Err);
     }
     let end = |follow: &mut Follow<'_, '_, '_>, ended: Result<bool, Stop>| {
         follow.reply.failure.take().map_or(ended, Err)
@@ -482,11 +486,12 @@ fn streamed(
         calls: 0,
         failure: None,
     };
-    if generation.started.return_progress && !reply.begin() {
-        return Ok(Ended::default());
-    }
     let mut facts = Facts::default();
-    let ended = follow(&mut reply, &mut facts);
+    let ended = if generation.started.return_progress && !reply.begin() {
+        reply.failure.take().map_or(Ok(String::new()), Err)
+    } else {
+        follow(&mut reply, &mut facts)
+    };
     let Facts { details, .. } = facts;
     let stop = match ended {
         Ok(_) => return Ok(Ended { details, ..Ended::default() }),
@@ -520,7 +525,7 @@ impl Parsed {
                     name: lossy(name)?,
                     arguments: lossy(arguments)?,
                 };
-                self.calls.try_reserve(1).map_err(|_| crate::memory::no_memory())?;
+                self.calls.try_reserve(1).map_err(|_| no_memory())?;
                 self.calls.push(call);
             }
             _ => {}
@@ -563,7 +568,8 @@ fn whole_chat(generation: &Generation<'_>) -> Result<(String, Facts), Stop> {
         finish_reason: generated.finish_reason().into(),
         cache_persist: generation.started.cache_persist,
         metrics: &metrics,
-    });
+    })
+    .map_err(|error| Stop::Threw(error.into()))?;
     generation.record();
     let details = copy(generated.log_details()).map_err(Stop::Threw)?;
     Ok((body, Facts { details, timing: timing(&metrics) }))
