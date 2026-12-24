@@ -1256,8 +1256,12 @@ private:
         break;
       }
     }
-    for (const auto& record : records_)
+    for (auto& record : records_) {
+      // Shortened only now: the hash must not depend on the ID.
+      if (record.member_str("dir") == "out" && record.find("text") != nullptr)
+        record["text"] = Short(Normalize(record.member_str("text"), id));
       lines_->push_back(Normalize(record.dump(), id));
+    }
     records_.clear();
   }
   json::Value Record(std::string_view direction) const {
@@ -1272,7 +1276,7 @@ private:
     auto [opcode, payload] = client_->Receive();
     auto record = Record(opcode == 8 ? "close" : "out");
     if (opcode == 1)
-      record["text"] = Short(payload);
+      record["text"] = payload;
     else if (opcode == 2)
       record["binary"] = Hex(payload);
     else if (opcode == 8)
@@ -1291,7 +1295,8 @@ private:
   static std::string Normalize(std::string text, const std::string& id) {
     if (id.empty())
       return text;
-    for (const std::string_view prefix : {"sess_", "event_", "item_"}) {
+    for (const std::string_view prefix :
+         {"sess_", "event_", "item_", "resp_", "conv_"}) {
       const auto needle = std::string(prefix) + id;
       for (auto at = text.find(needle); at != std::string::npos;
            at = text.find(needle, at + 1)) {
