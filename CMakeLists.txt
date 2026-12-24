@@ -791,7 +791,6 @@ add_library(gufo_http STATIC
   src/serving/vision/video_jobs/cpp/video_jobs.cpp
   src/serving/api/api_routes.cpp
   src/serving/api/cache_events_api.cpp
-  src/serving/api/multipart.cpp
   src/serving/api/websocket_upgrade.cpp
   src/protocol/websocket/cpp/websocket.cpp
   src/serving/audio/cpp/asr_websocket.cpp
@@ -1585,7 +1584,6 @@ endfunction()
     # device, model or job storage.
     add_executable(video_request_test
       tests/serving/api/video_request_test.cpp
-      src/serving/api/multipart.cpp
       src/serving/api/video_api.cpp
       src/serving/vision/video_jobs/cpp/video_jobs.cpp
     )

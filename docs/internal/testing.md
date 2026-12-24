@@ -169,14 +169,14 @@ no control bytes in targets or values, a 100-field limit, bare LF line ends
 and one leading empty line. Rust tests also check query parameters, header
 lists and caller errors. `http_server_test` checks parsing over a socket.
 
-`multipart_test` checks `ParseMultipart` with each API's limits: the forms
-captured from curl, Python requests, Node.js and Go in
-`tests/fixtures/multipart` give their exact fields, also when the API stops
-after one of the first three, and unique names reject the repeated `image[]`.
-Every status and message the parser returns, each API's field limit and a
-field consumer's exception are checked too, and a comment lists where 0.33.0
-read forms differently. It runs in the CPU suite; the parser's Rust unit tests
-check the RFC rules and the C ABI.
+The Rust unit tests of `src/protocol/http/src/multipart.rs` check the RFC rules
+of forms, their limits and messages, and that the forms captured from curl,
+Python requests, Node.js and Go in `tests/fixtures/multipart` give their exact
+fields.
+
+`transcription_request_test` sends generated forms to
+`/v1/audio/transcriptions` with generated results of the model, and compares
+the replies, stream events and log details with pinned ones.
 
 `websocket_frame_test` checks expected queued messages and reply frames through
 the C ABI: fragments, pings, close codes, UTF-8, length encodings, truncation

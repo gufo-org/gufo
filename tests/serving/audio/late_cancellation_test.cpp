@@ -15,6 +15,7 @@
 
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
+#include "tests/serving/api/route_answer.hpp"
 
 namespace {
 using namespace gufo;
@@ -130,12 +131,23 @@ void Speech() {
         return true;
       }});
   Caller caller;
-  ext::SynthesisResult result;
-  std::string error;
-  ext::SynthesisRequest request;
-  request.text = "hi";
-  assert(service.Synthesize(request, caller.check(), &result, &error));
+  server::HttpRequest request;
+  request.method = "POST";
+  request.path = "/v1/audio/speech";
+  request.headers = {{"content-type", "application/json"}};
+  request.body = R"({"model":")" + service.model_id() +
+                 R"(","input":"hi","voice":"vivian"})";
+  request.is_cancelled = caller.check();
+  const auto reply = test::HandleAudioTtsApiRequest(request, service);
+  assert(reply.status == 200);
   keeper.Ended(caller);
+}
+
+/// Four silent samples at 16 kHz.
+std::string Wav() {
+  using namespace std::string_literals;
+  return "RIFF\x2c\0\0\0WAVEfmt \x10\0\0\0\1\0\1\0\x80\x3e\0\0"s
+         "\0\x7d\0\0\2\0\x10\0data\x08\0\0\0\0\0\0\0\0\0\0\0"s;
 }
 
 void Transcription() {
@@ -154,6 +166,19 @@ void Transcription() {
   std::string error;
   assert(service.Transcribe({}, caller.check(), &result, &error));
   keeper.Ended(caller);
+
+  // The route lends the check of its request.
+  Caller client;
+  server::HttpRequest request;
+  request.method = "POST";
+  request.path = "/v1/audio/transcriptions";
+  request.headers = {{"content-type", "multipart/form-data; boundary=b"}};
+  request.body =
+      "--b\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\n" + Wav() +
+      "\r\n--b--\r\n";
+  request.is_cancelled = client.check();
+  assert(test::HandleAudioAsrApiRequest(request, service).status == 200);
+  keeper.Ended(client);
   // A caller without a check lends none.
   assert(service.Transcribe({}, {}, &result, &error) && !lent);
 }

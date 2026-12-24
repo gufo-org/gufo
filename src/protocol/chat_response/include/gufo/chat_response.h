@@ -140,13 +140,6 @@ GufoChatResponseStatus gufo_chat_text_generation_error_response(
     size_t required_bytes, bool has_remaining_bytes, size_t remaining_bytes,
     GufoChatWriteFn write_fn, void* write_ctx);
 
-GufoChatResponseStatus gufo_chat_input_tokens_response(size_t input_tokens,
-                                                       GufoChatWriteFn write_fn,
-                                                       void* write_ctx);
-
-GufoChatResponseStatus gufo_chat_rendered_prompt_response(
-    GufoChatBytes prompt, GufoChatWriteFn write_fn, void* write_ctx);
-
 GufoChatResponseStatus gufo_chat_non_streaming_response(
     const GufoChatNonStreamingInput* input, GufoChatWriteFn write_fn,
     void* write_ctx);

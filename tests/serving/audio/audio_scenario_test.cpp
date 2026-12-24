@@ -40,6 +40,7 @@
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
 #include "tests/serving/api/route_answer.hpp"
+#include "tests/serving/audio/synthesize.hpp"
 #include "tests/support/serve_scenario.hpp"
 
 namespace {
@@ -505,9 +506,9 @@ void Says(std::string_view name, server::TtsService& service,
   std::string error = "stale";
   Polls cancel{polls};
   try {
-    const bool ok = service.Synthesize(request, cancel.check(),
-                                       with_result ? &result : nullptr,
-                                       with_error ? &error : nullptr);
+    const bool ok = gufo::test::Synthesize(service, request, cancel.check(),
+                                           with_result ? &result : nullptr,
+                                           with_error ? &error : nullptr);
     transcript << (ok ? "ok" : "failed");
   } catch (const std::exception& thrown) {
     transcript << "threw " << thrown.what();
@@ -645,8 +646,8 @@ void TtsGate() {
       result.samples = {9, 9};
       std::string error;
       try {
-        const bool ok =
-            service.Synthesize({.text = name}, cancelled, &result, &error);
+        const bool ok = gufo::test::Synthesize(service, {.text = name},
+                                               cancelled, &result, &error);
         return (ok ? "ok '" : "failed '") + error +
                "' samples=" + std::to_string(result.samples.size());
       } catch (const std::exception& thrown) {

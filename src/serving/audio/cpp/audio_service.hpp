@@ -35,16 +35,17 @@ public:
   [[nodiscard]] std::string Text(GufoAudioText text) const;
   [[nodiscard]] std::vector<std::string> Voices() const;
 
-  /// Runs one request on this thread. `run` calls the runner and reports what
-  /// it answered; `error` may be null. Rethrows what `is_cancelled` and `run`
-  /// throw.
-  GufoAudioOutcome Run(const std::function<bool()>& is_cancelled,
-                       const std::function<void(GufoAudioReport*)>& run,
-                       std::string* error) const;
-
 private:
   std::unique_ptr<GufoAudioService, FreeAudioService> service_;
 };
+
+/// Runs one request of `service` on this thread. `run` calls the runner and
+/// reports what it answered; `error` may be null. Rethrows what `is_cancelled`
+/// and `run` throw.
+GufoAudioOutcome RunAudio(const GufoAudioService* service,
+                          const std::function<bool()>& is_cancelled,
+                          const std::function<void(GufoAudioReport*)>& run,
+                          std::string* error);
 
 }  // namespace gufo::server
 

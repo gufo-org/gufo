@@ -13,6 +13,7 @@
 
 #include "src/models/qwen3_tts/synthesis.hpp"
 #include "tests/serving/api/route_answer.hpp"
+#include "tests/serving/audio/synthesize.hpp"
 #include "tests/support/model_api_test_support.hpp"
 
 namespace {
@@ -291,7 +292,7 @@ void TestQueuedCancellation() {
   auto active = std::async(std::launch::async, [&] {
     qwen3_tts::SynthesisResult output;
     std::string error;
-    return service.Synthesize({}, {}, &output, &error);
+    return gufo::test::Synthesize(service, {}, {}, &output, &error);
   });
   entered.acquire();
   std::atomic<bool> cancel{false};
@@ -299,8 +300,8 @@ void TestQueuedCancellation() {
     qwen3_tts::SynthesisResult output;
     output.samples = {1};
     std::string error;
-    Check(!service.Synthesize(
-              {}, [&] { return cancel.load(); }, &output, &error) &&
+    Check(!gufo::test::Synthesize(
+              service, {}, [&] { return cancel.load(); }, &output, &error) &&
               output.samples.empty(),
           "queued cancellation clears the result");
   });
@@ -518,7 +519,8 @@ void TestSampleRateAndDuration() {
     Check(!invalid.ready(), "invalid output sample rate rejected at startup");
     qwen3_tts::SynthesisResult out;
     std::string error;
-    Check(!invalid.Synthesize({}, {}, &out, &error) && !error.empty(),
+    Check(!gufo::test::Synthesize(invalid, {}, {}, &out, &error) &&
+              !error.empty(),
           "unready service rejects synthesis");
   }
 

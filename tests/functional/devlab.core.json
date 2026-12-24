@@ -48,7 +48,6 @@
       "id": "shared-audio",
       "priority": 20,
       "paths": [
-        "src/serving/*/audio_stream*",
         "src/serving/*/audio_websocket*",
         "tests/serving/audio/audio_websocket*",
         "tests/functional/fixtures/audio/**",

@@ -1,5 +1,5 @@
-#ifndef GUFO_SERVER_AUDIO_STREAM_HPP_
-#define GUFO_SERVER_AUDIO_STREAM_HPP_
+#ifndef GUFO_TESTS_SUPPORT_AUDIO_STREAM_HPP_
+#define GUFO_TESTS_SUPPORT_AUDIO_STREAM_HPP_
 
 #include <algorithm>
 #include <cmath>
@@ -44,4 +44,4 @@ inline bool DecodeAudioBase64(std::string_view text, std::size_t limit,
 
 }  // namespace gufo::server
 
-#endif  // GUFO_SERVER_AUDIO_STREAM_HPP_
+#endif  // GUFO_TESTS_SUPPORT_AUDIO_STREAM_HPP_

@@ -327,7 +327,7 @@ class PlanTest(unittest.TestCase):
     def test_category_and_fixture_ownership(self):
         for path, expected in [
             ('src/models/embedding_gemma2/hip/ops.hip', {'embedding-gemma2', 'embedding-gemma2-npu'}),
-            ('src/serving/api/audio_asr_api.cpp', {'qwen3-asr', 'qwen3-asr-npu'}),
+            ('src/serving/api/router/src/transcription.rs', {'qwen3-asr', 'qwen3-asr-npu'}),
             # The WebSocket protocols' Rust homes and the shared turn detector (#1507).
             ('src/protocol/realtime_voice/src/session.rs', {'qwen3-asr', 'qwen3-asr-npu'}),
             ('src/serving/audio/src/voice_activity.rs', {'qwen3-asr', 'qwen3-asr-npu'}),
@@ -464,7 +464,7 @@ class PlanTest(unittest.TestCase):
 class ExecutionTest(unittest.TestCase):
     def test_ephemeral_download_fetches_only_selected_assets_and_checks_required_files(self):
         data = devlab_models.registry()
-        plan = devlab_plan.select(['src/serving/api/audio_asr_api.cpp'], data)
+        plan = devlab_plan.select(['src/serving/api/router/src/transcription.rs'], data)
         fetched = []
         def snapshot(**kwargs):
             fetched.append(kwargs)
@@ -484,7 +484,7 @@ class ExecutionTest(unittest.TestCase):
                     devlab_models.download(plan, Path(directory), data)
 
     def test_model_failure_does_not_hide_other_models_or_speed(self):
-        plan = devlab_plan.select(['src/serving/api/audio_asr_api.cpp', 'src/models/embedding_gemma2/model.cpp'],
+        plan = devlab_plan.select(['src/serving/api/router/src/transcription.rs', 'src/models/embedding_gemma2/model.cpp'],
                                   suites_only(devlab_models.registry()))
         plan.update(base='a'*40, head='b'*40)
         calls = []
@@ -1371,7 +1371,7 @@ class TimingTest(unittest.TestCase):
             self.assertIn('— → 120 ms', comment)
 
     def test_report_does_not_pass_missing_models_or_speed(self):
-        plan = devlab_plan.select(['src/serving/api/audio_asr_api.cpp'], without_npu(devlab_models.registry()))
+        plan = devlab_plan.select(['src/serving/api/router/src/transcription.rs'], without_npu(devlab_models.registry()))
         plan.update(base='a'*40, head='b'*40)
         row = {**plan['groups'][0], 'status': 'passed'}
         summary = {'groups': [row], 'models': [{'id': 'qwen3-asr', 'correctness': 'passed', 'timing': 'passed'}]}

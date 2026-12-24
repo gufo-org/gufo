@@ -314,7 +314,7 @@ bool AsrService::Transcribe(const ext::TranscriptionRequest& request,
     if (result != nullptr)
       FillReport(*result, report);
   };
-  const auto outcome = impl_->service.Run(is_cancelled, run, error);
+  const auto outcome = RunAudio(impl_->service.get(), is_cancelled, run, error);
   if (outcome == GUFO_AUDIO_REFUSED && result != nullptr)
     *result = {};
   return outcome == GUFO_AUDIO_OK;

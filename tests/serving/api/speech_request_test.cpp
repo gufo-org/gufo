@@ -27,9 +27,9 @@
 
 #include "gufo/ext/tts.hpp"
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/audio/cpp/audio_stream.hpp"
 #include "tests/serving/api/pinned_outcomes.hpp"
 #include "tests/serving/api/route_answer.hpp"
+#include "tests/support/audio_stream.hpp"
 
 namespace {
 

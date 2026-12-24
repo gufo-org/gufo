@@ -46,10 +46,10 @@ std::vector<std::string> AudioServiceHandle::Voices() const {
   return std::move(sink.items);
 }
 
-GufoAudioOutcome AudioServiceHandle::Run(
-    const std::function<bool()>& is_cancelled,
-    const std::function<void(GufoAudioReport*)>& run,
-    std::string* error) const {
+GufoAudioOutcome RunAudio(const GufoAudioService* service,
+                          const std::function<bool()>& is_cancelled,
+                          const std::function<void(GufoAudioReport*)>& run,
+                          std::string* error) {
   AudioCall call{.is_cancelled = is_cancelled, .run = run, .error = error};
   const GufoAudioRequest request{
       .context = &call,
@@ -72,7 +72,7 @@ GufoAudioOutcome AudioServiceHandle::Run(
             });
           },
   };
-  const auto outcome = gufo_audio_service_run(service_.get(), &request);
+  const auto outcome = gufo_audio_service_run(service, &request);
   call.failure.Rethrow();
   if (outcome == GUFO_AUDIO_RAISED || outcome == GUFO_AUDIO_INTERNAL)
     throw std::logic_error("Rust audio service failed internally");

@@ -32,13 +32,6 @@ gufo_add_test(speech_request_test
   LIBS gufo_http
   LABELS cpu server api audio correctness)
 
-gufo_add_test(multipart_test
-  SOURCES multipart_test.cpp
-  LIBS gufo_http
-  LABELS cpu server http correctness)
-target_compile_definitions(multipart_test PRIVATE
-  GUFO_MULTIPART_FIXTURES="${PROJECT_SOURCE_DIR}/tests/fixtures/multipart")
-
 gufo_add_test(media_api_test
   SOURCES media_api_test.cpp
   LIBS gufo_http
