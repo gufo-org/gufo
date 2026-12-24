@@ -384,9 +384,8 @@ def image(program, directory):
 
 
 def loads(program, kind, directory):
-    """Launches, with and without a server."""
-    command = COMMANDS[kind]
-    serve = ("serve", command)
+    """Launches that end without a server."""
+    serve = ("serve", COMMANDS[kind])
     root = ("--root", f"{directory}/root {kind}")
     model = (*serve, *root, "--model")
     lines = [(*serve, *root), (*model, f"{directory}/refused"),
@@ -397,11 +396,17 @@ def loads(program, kind, directory):
              (*model, f"{directory}/model", "--ttl", "31536001"),
              (*model, f"{directory}/model", "--host", "bad"),
              (*model, f"{directory}/refused", "--fake-size", "3"),
-             (*model, f"{directory}/refused", "--fake-size", "x"),
-             (*serve, "--model", f"{directory}/model", "--root",
-              f"{directory}/a file")]
-    out = "".join(services.command(program, directory, *line)
-                  for line in lines)
+             (*model, f"{directory}/refused", "--fake-size", "x")]
+    # The system words why it cannot make the root.
+    return "".join(services.command(program, directory, *line)
+                   for line in lines) + services.command(
+        program, directory, *serve, "--model", f"{directory}/model", "--root",
+        f"{directory}/a file", posix=True)
+
+
+def starts(program, kind, directory):
+    """Launches that end with a server."""
+    out = ""
     for name, *options in (
             ("model",), ("unnamed",),
             ("unnamed", "--served-model-name", "first",
@@ -413,8 +418,9 @@ def loads(program, kind, directory):
         models = server.first(lambda: server.ask("GET", "/v1/models"))
         out += f"{' '.join((name, *options))}: {models}\n"
         if name == "model" and not options:
-            other = services.command(program, directory, *model,
-                                     f"{directory}/model")
+            other = services.command(
+                program, directory, "serve", COMMANDS[kind], "--root",
+                f"{directory}/root {kind}", "--model", f"{directory}/model")
             out += "a second server: " + re.sub(r"process \d+", "process N",
                                                 other)
         out += server.end()
@@ -422,6 +428,12 @@ def loads(program, kind, directory):
 
 
 def scenarios(program):
+    for kind in COMMANDS:
+        yield f"{kind} loads", loads, (program, kind)
+    if not services.POSIX:
+        # The programs that stand in for FFmpeg are scripts, and no signal
+        # asks a server to stop there.
+        return
     for name in ROUTES:
         yield f"{name} lifecycle", lifecycle, (program, name)
         yield f"{name} queue", queue, (program, name)
@@ -435,7 +447,7 @@ def scenarios(program):
     yield "image upscale", image, (program,)
     yield "device lost beside ffmpeg", lost_beside_ffmpeg, (program,)
     for kind in COMMANDS:
-        yield f"{kind} loads", loads, (program, kind)
+        yield f"{kind} starts", starts, (program, kind)
 
 
 def run(work, args, base, number):
@@ -449,9 +461,6 @@ def run(work, args, base, number):
 
 
 def main():
-    if os.name != "posix":
-        print("SKIP: the programs that stand in for FFmpeg are scripts")
-        return 0
     program = os.path.abspath(sys.argv[1])
     with tempfile.TemporaryDirectory() as directory:
         for name in ("FFMPEG", "FFPROBE"):

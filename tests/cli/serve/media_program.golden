@@ -1,3 +1,135 @@
+=== audio loads ===
+serve audio-generation --root <dir>/root audio
+exit=2
+  err| Error: --model <DIR> is required for the audio-generation server
+serve audio-generation --root <dir>/root audio --model <dir>/refused
+exit=1
+  err| [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error loading audio-generation model: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+serve audio-generation --root <dir>/root audio --model <dir>/broken
+exit=1
+  err| [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/broken rss_mib=N host_available_mib=N
+  err| Error loading audio-generation model: the load threw
+  err| [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+serve audio-generation --root <dir>/root audio --model <dir>/incomplete
+exit=1
+  err| [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/incomplete rss_mib=N host_available_mib=N
+  err| Error loading audio-generation model: tokenizer.json is missing
+  err| [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+serve audio-generation --root <dir>/root audio --model <dir>/unknown
+exit=2
+  err| [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/unknown rss_mib=N host_available_mib=N
+  err| Error: no audio_generation provider claims <dir>/unknown
+  err| [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+serve audio-generation --root <dir>/root audio --model <dir>/model --ttl 0
+exit=2
+  err| Error: --ttl must be between 1 and 31536000 seconds
+serve audio-generation --root <dir>/root audio --model <dir>/model --ttl 31536001
+exit=2
+  err| Error: --ttl must be between 1 and 31536000 seconds
+serve audio-generation --root <dir>/root audio --model <dir>/model --host bad
+exit=2
+  err| Error: --host must be an IPv4 or IPv6 address
+serve audio-generation --root <dir>/root audio --model <dir>/refused --fake-size 3
+exit=1
+  err| [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error loading audio-generation model: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+serve audio-generation --root <dir>/root audio --model <dir>/refused --fake-size x
+exit=2
+  err| Error: invalid value for --fake-size: x
+[POSIX] serve audio-generation --model <dir>/model --root <dir>/a file
+exit=1
+  err| Error enabling the audio-generation service: cannot create media job root <dir>/a file: Not a directory
+=== frames loads ===
+serve frame-postprocess --root <dir>/root frames
+exit=2
+  err| Error: --model <DIR> is required for the frame-postprocess server
+serve frame-postprocess --root <dir>/root frames --model <dir>/refused
+exit=1
+  err| [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error loading frame-postprocess model: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+serve frame-postprocess --root <dir>/root frames --model <dir>/broken
+exit=1
+  err| [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/broken rss_mib=N host_available_mib=N
+  err| Error loading frame-postprocess model: the load threw
+  err| [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+serve frame-postprocess --root <dir>/root frames --model <dir>/incomplete
+exit=1
+  err| [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/incomplete rss_mib=N host_available_mib=N
+  err| Error loading frame-postprocess model: tokenizer.json is missing
+  err| [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+serve frame-postprocess --root <dir>/root frames --model <dir>/unknown
+exit=2
+  err| [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/unknown rss_mib=N host_available_mib=N
+  err| Error: no frame_postprocess provider claims <dir>/unknown
+  err| [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+serve frame-postprocess --root <dir>/root frames --model <dir>/model --ttl 0
+exit=2
+  err| Error: --ttl must be between 1 and 31536000 seconds
+serve frame-postprocess --root <dir>/root frames --model <dir>/model --ttl 31536001
+exit=2
+  err| Error: --ttl must be between 1 and 31536000 seconds
+serve frame-postprocess --root <dir>/root frames --model <dir>/model --host bad
+exit=2
+  err| Error: --host must be an IPv4 or IPv6 address
+serve frame-postprocess --root <dir>/root frames --model <dir>/refused --fake-size 3
+exit=1
+  err| [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error loading frame-postprocess model: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+serve frame-postprocess --root <dir>/root frames --model <dir>/refused --fake-size x
+exit=2
+  err| Error: invalid value for --fake-size: x
+[POSIX] serve frame-postprocess --model <dir>/model --root <dir>/a file
+exit=1
+  err| Error enabling the frame-postprocess service: cannot create media job root <dir>/a file: Not a directory
+=== object loads ===
+serve object-generation --root <dir>/root object
+exit=2
+  err| Error: --model <DIR> is required for the object-generation server
+serve object-generation --root <dir>/root object --model <dir>/refused
+exit=1
+  err| [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error loading object-generation model: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+serve object-generation --root <dir>/root object --model <dir>/broken
+exit=1
+  err| [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/broken rss_mib=N host_available_mib=N
+  err| Error loading object-generation model: the load threw
+  err| [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+serve object-generation --root <dir>/root object --model <dir>/incomplete
+exit=1
+  err| [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/incomplete rss_mib=N host_available_mib=N
+  err| Error loading object-generation model: tokenizer.json is missing
+  err| [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+serve object-generation --root <dir>/root object --model <dir>/unknown
+exit=2
+  err| [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/unknown rss_mib=N host_available_mib=N
+  err| Error: no object_generation provider claims <dir>/unknown
+  err| [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+serve object-generation --root <dir>/root object --model <dir>/model --ttl 0
+exit=2
+  err| Error: --ttl must be between 1 and 31536000 seconds
+serve object-generation --root <dir>/root object --model <dir>/model --ttl 31536001
+exit=2
+  err| Error: --ttl must be between 1 and 31536000 seconds
+serve object-generation --root <dir>/root object --model <dir>/model --host bad
+exit=2
+  err| Error: --host must be an IPv4 or IPv6 address
+serve object-generation --root <dir>/root object --model <dir>/refused --fake-size 3
+exit=1
+  err| [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error loading object-generation model: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+serve object-generation --root <dir>/root object --model <dir>/refused --fake-size x
+exit=2
+  err| Error: invalid value for --fake-size: x
+[POSIX] serve object-generation --model <dir>/model --root <dir>/a file
+exit=1
+  err| Error enabling the object-generation service: cannot create media job root <dir>/a file: Not a directory
 === music lifecycle ===
 GET /health: 200 {"status":"ok","jobs_queued":0,"jobs_running":0}
 GET /ready: 200 {"status":"ready","model":"fake-musician","jobs_queued":0,"jobs_running":0}
@@ -1171,50 +1303,7 @@ exit=0
 === device lost beside ffmpeg ===
 exit=75
 its program: still there
-=== audio loads ===
-serve audio-generation --root <dir>/root audio
-exit=2
-  err| Error: --model <DIR> is required for the audio-generation server
-serve audio-generation --root <dir>/root audio --model <dir>/refused
-exit=1
-  err| [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/refused rss_mib=N host_available_mib=N
-  err| Error loading audio-generation model: weights are missing
-  err| [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
-serve audio-generation --root <dir>/root audio --model <dir>/broken
-exit=1
-  err| [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/broken rss_mib=N host_available_mib=N
-  err| Error loading audio-generation model: the load threw
-  err| [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
-serve audio-generation --root <dir>/root audio --model <dir>/incomplete
-exit=1
-  err| [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/incomplete rss_mib=N host_available_mib=N
-  err| Error loading audio-generation model: tokenizer.json is missing
-  err| [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
-serve audio-generation --root <dir>/root audio --model <dir>/unknown
-exit=2
-  err| [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/unknown rss_mib=N host_available_mib=N
-  err| Error: no audio_generation provider claims <dir>/unknown
-  err| [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
-serve audio-generation --root <dir>/root audio --model <dir>/model --ttl 0
-exit=2
-  err| Error: --ttl must be between 1 and 31536000 seconds
-serve audio-generation --root <dir>/root audio --model <dir>/model --ttl 31536001
-exit=2
-  err| Error: --ttl must be between 1 and 31536000 seconds
-serve audio-generation --root <dir>/root audio --model <dir>/model --host bad
-exit=2
-  err| Error: --host must be an IPv4 or IPv6 address
-serve audio-generation --root <dir>/root audio --model <dir>/refused --fake-size 3
-exit=1
-  err| [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/refused rss_mib=N host_available_mib=N
-  err| Error loading audio-generation model: weights are missing
-  err| [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
-serve audio-generation --root <dir>/root audio --model <dir>/refused --fake-size x
-exit=2
-  err| Error: invalid value for --fake-size: x
-serve audio-generation --model <dir>/model --root <dir>/a file
-exit=1
-  err| Error enabling the audio-generation service: cannot create media job root <dir>/a file: Not a directory
+=== audio starts ===
 model: 200 {"object":"list","data":[{"id":"fake-musician","object":"model","created":N,"owned_by":"gufo","capability":"audio_generation","gufo":{"experimental":true,"duration":"exact","max_seconds":60,"score_formats":["abc"],"score_output":true,"sample_rate":8000,"channels":1,"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/audio/music","/v1/audio/sound-effects"],"fields":{"prompt":"required","video":"optional","video_id":"optional","plan_only":"optional","seed":"optional","duration":"required","response_format":"optional"}}}]}
 a second server: serve audio-generation --root <dir>/root audio --model <dir>/model
 exit=1
@@ -1258,50 +1347,7 @@ exit=0
   | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] unloaded
-=== frames loads ===
-serve frame-postprocess --root <dir>/root frames
-exit=2
-  err| Error: --model <DIR> is required for the frame-postprocess server
-serve frame-postprocess --root <dir>/root frames --model <dir>/refused
-exit=1
-  err| [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/refused rss_mib=N host_available_mib=N
-  err| Error loading frame-postprocess model: weights are missing
-  err| [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
-serve frame-postprocess --root <dir>/root frames --model <dir>/broken
-exit=1
-  err| [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/broken rss_mib=N host_available_mib=N
-  err| Error loading frame-postprocess model: the load threw
-  err| [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
-serve frame-postprocess --root <dir>/root frames --model <dir>/incomplete
-exit=1
-  err| [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/incomplete rss_mib=N host_available_mib=N
-  err| Error loading frame-postprocess model: tokenizer.json is missing
-  err| [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
-serve frame-postprocess --root <dir>/root frames --model <dir>/unknown
-exit=2
-  err| [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/unknown rss_mib=N host_available_mib=N
-  err| Error: no frame_postprocess provider claims <dir>/unknown
-  err| [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
-serve frame-postprocess --root <dir>/root frames --model <dir>/model --ttl 0
-exit=2
-  err| Error: --ttl must be between 1 and 31536000 seconds
-serve frame-postprocess --root <dir>/root frames --model <dir>/model --ttl 31536001
-exit=2
-  err| Error: --ttl must be between 1 and 31536000 seconds
-serve frame-postprocess --root <dir>/root frames --model <dir>/model --host bad
-exit=2
-  err| Error: --host must be an IPv4 or IPv6 address
-serve frame-postprocess --root <dir>/root frames --model <dir>/refused --fake-size 3
-exit=1
-  err| [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/refused rss_mib=N host_available_mib=N
-  err| Error loading frame-postprocess model: weights are missing
-  err| [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
-serve frame-postprocess --root <dir>/root frames --model <dir>/refused --fake-size x
-exit=2
-  err| Error: invalid value for --fake-size: x
-serve frame-postprocess --model <dir>/model --root <dir>/a file
-exit=1
-  err| Error enabling the frame-postprocess service: cannot create media job root <dir>/a file: Not a directory
+=== frames starts ===
 model: 200 {"object":"list","data":[{"id":"fake-painter","object":"model","created":N,"owned_by":"gufo","capability":"frame_postprocess","gufo":{"experimental":true,"scales":[2,4],"max_input_width":64,"max_input_height":64,"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/images/upscale","/v1/videos/upscale","/v1/videos/interpolate"],"fields":{"scale":"optional","fps":"optional","multiplier":"optional","image":"optional","video":"optional","video_id":"optional"}}}]}
 a second server: serve frame-postprocess --root <dir>/root frames --model <dir>/model
 exit=1
@@ -1345,50 +1391,7 @@ exit=0
   | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] unloaded
-=== object loads ===
-serve object-generation --root <dir>/root object
-exit=2
-  err| Error: --model <DIR> is required for the object-generation server
-serve object-generation --root <dir>/root object --model <dir>/refused
-exit=1
-  err| [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/refused rss_mib=N host_available_mib=N
-  err| Error loading object-generation model: weights are missing
-  err| [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
-serve object-generation --root <dir>/root object --model <dir>/broken
-exit=1
-  err| [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/broken rss_mib=N host_available_mib=N
-  err| Error loading object-generation model: the load threw
-  err| [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
-serve object-generation --root <dir>/root object --model <dir>/incomplete
-exit=1
-  err| [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/incomplete rss_mib=N host_available_mib=N
-  err| Error loading object-generation model: tokenizer.json is missing
-  err| [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
-serve object-generation --root <dir>/root object --model <dir>/unknown
-exit=2
-  err| [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/unknown rss_mib=N host_available_mib=N
-  err| Error: no object_generation provider claims <dir>/unknown
-  err| [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
-serve object-generation --root <dir>/root object --model <dir>/model --ttl 0
-exit=2
-  err| Error: --ttl must be between 1 and 31536000 seconds
-serve object-generation --root <dir>/root object --model <dir>/model --ttl 31536001
-exit=2
-  err| Error: --ttl must be between 1 and 31536000 seconds
-serve object-generation --root <dir>/root object --model <dir>/model --host bad
-exit=2
-  err| Error: --host must be an IPv4 or IPv6 address
-serve object-generation --root <dir>/root object --model <dir>/refused --fake-size 3
-exit=1
-  err| [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/refused rss_mib=N host_available_mib=N
-  err| Error loading object-generation model: weights are missing
-  err| [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
-serve object-generation --root <dir>/root object --model <dir>/refused --fake-size x
-exit=2
-  err| Error: invalid value for --fake-size: x
-serve object-generation --model <dir>/model --root <dir>/a file
-exit=1
-  err| Error enabling the object-generation service: cannot create media job root <dir>/a file: Not a directory
+=== object starts ===
 model: 200 {"object":"list","data":[{"id":"fake-sculptor","object":"model","created":N,"owned_by":"gufo","capability":"object_generation","gufo":{"experimental":true,"formats":["glb","stl"],"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/3d/generations"],"fields":{"prompt":"required","image":"optional","seed":"optional","response_format":"optional"}}}]}
 a second server: serve object-generation --root <dir>/root object --model <dir>/model
 exit=1
