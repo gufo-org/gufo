@@ -668,6 +668,19 @@ uint32_t best_width(const ds41_session* s, const float* accept, uint32_t limit,
   return best_w;
 }
 
+/* P(draft accepted | the drafts before it were) from the drafter's acceptance
+ * head and the draft's lead over the runner-up, in logits (negative: unknown).
+ * A logistic fit over 1,792 full-width cycles of eight kinds of text, greedy
+ * and drawn by key, whose separate fits agree. */
+float acceptance(float confidence, float margin) {
+  if (margin < 0.0f)
+    return confidence;
+  const float p = std::clamp(confidence, 1e-3f, 1.0f - 1e-3f);
+  const float z = 0.65f * std::log(p / (1.0f - p)) +
+                  0.42f * std::min(margin, 10.0f) - 0.75f;
+  return 1.0f / (1.0f + std::exp(-z));
+}
+
 /* Whether a learned cycle drafts: while a draft is expected to save more
  * time than it costs, and otherwise on probes that re-measure the saving. */
 bool learned_drafts(ds41_session* s) {
@@ -811,7 +824,8 @@ struct Cycle {
    * the drafter's outputs. */
   bool draft = false, learned = false, drafted = false;
   float gain = 0.0f;
-  float top[DS41_DSPARK_BLOCK] = {}, confidence[DS41_DSPARK_BLOCK] = {};
+  float top[DS41_DSPARK_BLOCK] = {}, margin[DS41_DSPARK_BLOCK] = {},
+        confidence[DS41_DSPARK_BLOCK] = {};
   std::chrono::steady_clock::time_point t0, t1;
   /* The verification's outcome (finish), which a TP2 drafting rank sends
    * its peer for a sampled block. */
@@ -972,13 +986,13 @@ ds41_dspark_draft_request draft_request(Cycle& c) {
   r.drafts = c.block + 1;
   r.count = c.tail;
   r.sampler = c.stochastic ? c.item->sampler : nullptr;
-  r.draws = c.keyed ? &c.draws : nullptr;
+  r.draws = c.stochastic ? nullptr : &c.draws;
   r.top = c.top;
+  r.margin = c.margin;
   r.confidence = c.learned ? c.confidence : nullptr;
   return r;
 }
 
-/* After the drafter pass: the cycle's width from its drafts. */
 /* After a learned cycle that drafted: gain_ms follows the time its draft
  * saved, the emitted tokens' time as plain steps minus the cycle's time after
  * the draft (zero when it verified none). A joint cycle's time is not its
@@ -1005,6 +1019,7 @@ void learned_outcome(ds41_session* s, const Cycle& c, uint32_t emitted,
   p.plain = 0;
 }
 
+/* After the drafter pass: the cycle's width from its drafts. */
 void finish_draft(Cycle& c, bool drafted) {
   ds41_session* s = c.item->session;
   if (!drafted)
@@ -1015,7 +1030,10 @@ void finish_draft(Cycle& c, bool drafted) {
     if (!c.shared)
       ema(p.draft_ms, ms(c.t0, c.t1));
     c.drafted = true;
-    c.tail = best_width(s, c.confidence, c.tail, true, &c.gain);
+    float accept[DS41_DSPARK_BLOCK] = {};
+    for (uint32_t i = 0; i < c.tail; i++)
+      accept[i] = acceptance(c.confidence[i], c.margin[i]);
+    c.tail = best_width(s, accept, c.tail, true, &c.gain);
   } else if (c.learned) {
     c.tail = 0;
   } else if (c.stochastic) {
