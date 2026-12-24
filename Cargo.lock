@@ -325,6 +325,9 @@ dependencies = [
  "gufo-media-service",
  "gufo-serve-host",
  "gufo-speech-request",
+ "gufo-video-jobs",
+ "gufo-video-parameters",
+ "gufo-video-request",
  "gufo-websocket",
  "http",
  "http-body-util",
@@ -721,6 +724,7 @@ dependencies = [
  "gufo-ffi",
  "gufo-json",
  "gufo-serve-host",
+ "gufo-video-parameters",
 ]
 
 [[package]]

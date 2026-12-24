@@ -18,6 +18,7 @@ class EmbeddingService;
 class ImageService;
 class AsrService;
 class MediaService;
+class VideoJobService;
 class RerankService;
 
 inline GufoHttpSliceView Slice(std::string_view text) {
@@ -61,6 +62,7 @@ GufoApiModelRunner RerankHost(const RerankService& service);
 GufoApiDecisionRunner DecisionHost(const DecisionService& service);
 GufoApiImageRunner ImageHost(const ImageService& service);
 GufoApiMediaRunner MediaHost(MediaService& service);
+GufoApiVideoRunner VideoHost(VideoJobService& service);
 /// The models behind /v1/realtime; the service must outlive them.
 GufoApiSocketModels SocketModelsHost(AsrService& service);
 /// What a request without options gets.

@@ -19,6 +19,8 @@ use gufo_http_server::{
 };
 use gufo_image_service::GufoImageService;
 use gufo_media_service::GufoMediaJobs;
+use gufo_video_jobs::GufoVideoJobs;
+use gufo_video_parameters::GufoVideoParameters;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use std::ffi::{c_int, c_void};
 use std::io::Read;
@@ -607,6 +609,59 @@ pub struct GufoApiMediaRunner {
     >,
 }
 
+pub type GufoApiVideoParametersFn =
+    unsafe extern "C" fn(out: *mut c_void, parameters: *const GufoVideoParameters);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoApiVideoRunner {
+    pub context: *mut c_void,
+    pub jobs: *const GufoVideoJobs,
+    pub serves:
+        Option<unsafe extern "C" fn(context: *mut c_void, model: GufoHttpSliceView) -> bool>,
+    pub preset: Option<
+        unsafe extern "C" fn(
+            name: GufoHttpSliceView,
+            parameters: GufoApiVideoParametersFn,
+            message: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> c_int,
+    >,
+    pub duration_frames: Option<
+        unsafe extern "C" fn(
+            seconds: GufoHttpSliceView,
+            frames: *mut i32,
+            message: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> c_int,
+    >,
+    pub validate: Option<
+        unsafe extern "C" fn(
+            parameters: *const GufoVideoParameters,
+            message: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> c_int,
+    >,
+    pub read_image_url: Option<
+        unsafe extern "C" fn(
+            url: GufoHttpSliceView,
+            bytes: GufoHttpBytesSink,
+            error: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> c_int,
+    >,
+    pub is_image: Option<unsafe extern "C" fn(bytes: GufoHttpSliceView) -> bool>,
+    pub payload: Option<
+        unsafe extern "C" fn(
+            prompt: GufoHttpSliceView,
+            parameters: *const GufoVideoParameters,
+            seed: u64,
+            error: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> *mut c_void,
+    >,
+}
+
 /// Transcription, without a service unless the server hears.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1166,6 +1221,7 @@ pub struct GufoApiHost {
     pub decisions: GufoApiDecisionRunner,
     pub images: GufoApiImageRunner,
     pub media: GufoApiMediaRunner,
+    pub video: GufoApiVideoRunner,
     pub speech: GufoApiSpeechRunner,
     pub transcription: GufoApiTranscriptionRunner,
     pub text: GufoApiTextRunner,

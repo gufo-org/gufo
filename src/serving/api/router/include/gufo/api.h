@@ -15,6 +15,8 @@
 #include "gufo/http_server.h"
 #include "gufo/image_service.h"
 #include "gufo/media_service.h"
+#include "gufo/video_jobs.h"
+#include "gufo/video_parameters.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -495,6 +497,37 @@ typedef struct GufoApiMediaRunner {
                   GufoApiMediaRefuseFn refuse, void* out);
 } GufoApiMediaRunner;
 
+/* The parameters of a preset, valid for the call. */
+typedef void (*GufoApiVideoParametersFn)(void* out,
+                                         const GufoVideoParameters* parameters);
+
+/* The video model. The calls that take `message` return 1 with their result,
+   0 after passing the provider's reason to refuse the request to `message`,
+   and -1 after passing the message of an exception to it. */
+typedef struct GufoApiVideoRunner {
+  /* NULL without a video service that started: the routes then answer 503. */
+  void* context;
+  const GufoVideoJobs* jobs;
+  /* Whether `model` is a name of this server or one of its aliases. */
+  bool (*serves)(void* context, GufoHttpSliceView model);
+  int (*preset)(GufoHttpSliceView name, GufoApiVideoParametersFn parameters,
+                GufoHttpBytesSink message, void* out);
+  int (*duration_frames)(GufoHttpSliceView seconds, int32_t* frames,
+                         GufoHttpBytesSink message, void* out);
+  int (*validate)(const GufoVideoParameters* parameters,
+                  GufoHttpBytesSink message, void* out);
+  /* Passes the bytes of an image data URL to `bytes`. Returns 1, 0 when it
+     cannot be read, or -1 after passing a message to `error`. */
+  int (*read_image_url)(GufoHttpSliceView url, GufoHttpBytesSink bytes,
+                        GufoHttpBytesSink error, void* out);
+  bool (*is_image)(GufoHttpSliceView bytes);
+  /* What the model needs to run a job, for GufoVideoJobRequest.payload: the
+     job store owns it. NULL after passing a message to `error`. */
+  void* (*payload)(GufoHttpSliceView prompt,
+                   const GufoVideoParameters* parameters, uint64_t seed,
+                   GufoHttpBytesSink error, void* out);
+} GufoApiVideoRunner;
+
 /* Transcription, without a service unless the server hears. */
 typedef struct GufoApiTranscriptionRunner {
   const GufoAudioService* service;
@@ -840,6 +873,7 @@ typedef struct GufoApiHost {
   GufoApiDecisionRunner decisions;
   GufoApiImageRunner images;
   GufoApiMediaRunner media;
+  GufoApiVideoRunner video;
   GufoApiSpeechRunner speech;
   GufoApiTranscriptionRunner transcription;
   GufoApiTextRunner text;

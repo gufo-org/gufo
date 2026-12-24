@@ -8,6 +8,7 @@ use crate::ffi::{
     GufoApiImageOptions, GufoApiImageRunner, GufoApiInputs, GufoApiJobs, GufoApiMediaRunner,
     GufoApiModelFn, GufoApiModelRunner, GufoApiPixels, GufoApiReport, GufoApiRequestLog,
     GufoApiSocketModels, GufoApiSpeechRunner, GufoApiTextRunner, GufoApiTranscriptionRunner,
+    GufoApiVideoRunner,
 };
 use crate::host::{Host, Raised, view};
 use crate::reply::{Answer, Answered};
@@ -154,6 +155,17 @@ pub const NO_MEDIA: GufoApiMediaRunner = GufoApiMediaRunner {
     create_object: None,
     upscale: None,
 };
+pub const NO_VIDEO: GufoApiVideoRunner = GufoApiVideoRunner {
+    context: std::ptr::null_mut(),
+    jobs: std::ptr::null(),
+    serves: None,
+    preset: None,
+    duration_frames: None,
+    validate: None,
+    read_image_url: None,
+    is_image: None,
+    payload: None,
+};
 const NO_MODEL: GufoApiModelRunner = GufoApiModelRunner {
     service: std::ptr::null(),
     context: std::ptr::null_mut(),
@@ -204,6 +216,7 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
             decide: None,
         },
         media: NO_MEDIA,
+        video: NO_VIDEO,
         speech: NO_SPEECH,
         transcription: GufoApiTranscriptionRunner {
             service: std::ptr::null(),
@@ -742,8 +755,9 @@ pub fn refuse_each(host: &Host, path: &str, body: &str, status: u16) -> usize {
         let ((status, text), refused) = refuse_nth(nth, run);
         if !refused {
             assert_eq!((status, text.len()), (whole.0, whole.1.len()), "{start}");
-            // `created` is the time.
-            assert!(text == whole.1 || path.starts_with("/v1/images"), "{start}");
+            // `created` is the time, and each video job has its own ID.
+            let varies = path.starts_with("/v1/images") || path == "/v1/videos";
+            assert!(text == whole.1 || varies, "{start}");
             return nth - 1;
         }
         let raised = status == 0 && text == b"std::bad_alloc";

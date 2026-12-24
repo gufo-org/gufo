@@ -456,22 +456,17 @@ cover size and number edges, adapter sums, the combined 32-megapixel upload
 limit, the C ABI and, under a failing allocator, rejections instead of an
 abort.
 
-`video_request_test` checks the Rust video request decoder
-(`src/protocol/video_request`) through `DecodeVideoRequest` in
-`src/serving/api/video_api.cpp`, against one real `VideoJobService` with the
-MiniMax H3 provider and two aliases. The service is never ready, so no job or
-storage is touched. An accepted edge case pins the job request it built,
-every field and both keyframes' bytes. Bodies come from seeded valid members,
-as JSON and as multipart forms, and seeded mutations (dropped, null and
-retyped members, number edges, unknown `gufo` members, preset mismatches,
-output formats and truncation), plus fixed edge cases: non-object bodies,
-conditioning, keyframe sources, media types, non-UTF-8 form fields, the
-form's field limits, malformed forms and an upload one byte over 20 MiB.
-`--timing N` also times two large bodies rejected at their last keyframe. It
-exists only when `minimax_h3` is selected, as in the default discovery build;
-it runs in the CPU suite. The crate's Rust tests cover media-type trimming,
-number edges, check order, callbacks, the C ABI and, under a failing
-allocator, rejections instead of an abort.
+`http_video_replies_test` sends fixed requests over sockets to a server of the
+MiniMax H3 video routes and compares every reply, log line and trace record,
+apart from clocks, with `tests/serving/api/http_video_replies.golden`, which was
+recorded from the C++ handlers. A stand-in for the model runs the jobs and
+records what reached it. The requests cover the members of a request as JSON
+and as a form, keyframe sources, a job's states, a restart, byte ranges, and a
+server without the service or the provider. `--record` prints a new recording.
+It exists only when `minimax_h3` is selected, as in the default discovery build;
+it runs in the CPU suite. Rust tests cover the decoder
+(`src/protocol/video_request`), and what the model's callbacks may answer
+(`src/serving/api/router/src/video_tests.rs`), both also with refused memory.
 
 `video_jobs_scenario_test` runs scenarios on the Rust video job service
 (`src/serving/vision/video_jobs`) with a fixed clock, IDs and runner

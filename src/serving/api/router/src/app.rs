@@ -8,7 +8,7 @@ use crate::host::{Host, Raised, view};
 use crate::reply::{Answer, Answered, Broken, Ended, Socket, SocketFailed, Stream};
 use crate::{
     cache_events, chat, completions, decision, embeddings, health, images, llama, media, models,
-    rerank, sdapi, socket, speech, text, transcription, unavailable, wire,
+    rerank, sdapi, socket, speech, text, transcription, unavailable, video, wire,
 };
 use axum::Router;
 use axum::body::Body;
@@ -200,6 +200,7 @@ fn routes(host: &Host) -> Vec<Entry> {
         ];
         routes.push((paths, Methods::Any, media::media));
     }
+    routes.push((&["/v1/videos", "/v1/videos/", "/v1/videos/{*job}"], Methods::Any, video::video));
     if host.transcriber().is_some() {
         routes.push((TRANSCRIPTIONS, Methods::Any, transcription::transcriptions));
         routes.push((REALTIME, Methods::Any, socket::realtime));

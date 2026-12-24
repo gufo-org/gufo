@@ -13,6 +13,7 @@ use crate::reply::Answer;
 use crate::service::Model;
 use crate::socket::Realtime;
 use crate::text_model::TextModel;
+use crate::video_runner::Video;
 use gufo_audio::clip::Transcriber;
 use gufo_audio::speech::Speaker;
 use gufo_embedding_request::GufoEmbeddingOptions;
@@ -260,6 +261,11 @@ impl Host {
     pub fn media(&self) -> Option<Media<'_>> {
         // SAFETY: as above.
         unsafe { Media::new(&self.table.media) }
+    }
+
+    pub fn video(&self) -> Option<Video<'_>> {
+        // SAFETY: as above.
+        unsafe { Video::new(&self.table.video) }
     }
 
     pub fn text(&self) -> Option<TextModel<'_>> {

@@ -29,7 +29,6 @@
 #include "src/serving/api/model_facts_host.hpp"
 #include "src/serving/api/model_service_host.hpp"
 #include "src/serving/api/text_runner_host.hpp"
-#include "src/serving/api/video_api.hpp"
 #include "src/serving/api/websocket_upgrade.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/speech_runner.hpp"
@@ -397,14 +396,6 @@ void HttpServer::stop() {
 }
 
 HttpResponse HttpServer::handle_request(const HttpRequest& req) {
-  if (IsVideoApiPath(req.path)) {
-    if (video_jobs_ == nullptr || !video_jobs_->ready()) {
-      return Err(503, "Service Unavailable",
-                 "MiniMax H3 video service is not configured", "server_error",
-                 "video_service_unavailable");
-    }
-    return HandleVideoApiRequest(req, *video_jobs_);
-  }
   for (const auto& entry : routes_) {
     if (entry.first.first == req.method && entry.first.second == req.path) {
       if (req.method == "POST" && device_lost())
@@ -505,6 +496,8 @@ GufoApiHost HttpServer::ApiHost(GufoHttpHandlerFn handle) const {
     host.images = ImageHost(*images_);
   if (media_ != nullptr)
     host.media = MediaHost(*media_);
+  if (video_jobs_ != nullptr && video_jobs_->ready())
+    host.video = VideoHost(*video_jobs_);
   if (asr_ != nullptr && asr_->ready()) {
     host.transcription = {.service = asr_->rust_service(),
                           .runner = TranscriptionRunner(*asr_)};

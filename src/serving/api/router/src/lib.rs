@@ -37,7 +37,10 @@ mod stod;
 mod text;
 mod text_model;
 mod transcription;
+mod unavailable;
 mod utf8;
+mod video;
+mod video_runner;
 mod wire;
 
 pub use ffi::*;
@@ -54,4 +57,5 @@ mod tests;
 mod text_tests;
 #[cfg(test)]
 mod transcription_tests;
-mod unavailable;
+#[cfg(test)]
+mod video_tests;

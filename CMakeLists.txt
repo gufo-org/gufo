@@ -776,6 +776,7 @@ add_library(gufo_http STATIC
   src/serving/api/generation_host.cpp
   src/serving/api/text_runner_host.cpp
   src/serving/api/media_runner_host.cpp
+  src/serving/api/video_runner_host.cpp
   src/serving/api/model_service_host.cpp
   src/serving/embed/cpp/embed_service.cpp
   src/serving/embed/cpp/embedding_service.cpp
@@ -788,7 +789,6 @@ add_library(gufo_http STATIC
   src/serving/audio/cpp/speech_runner.cpp
   src/serving/audio/cpp/transcription_runner.cpp
   src/serving/audio/cpp/tts_service.cpp
-  src/serving/api/video_api.cpp
   src/serving/vision/video_jobs/cpp/video_jobs.cpp
   src/serving/api/api_routes.cpp
   src/serving/api/chat_decode_host.cpp
@@ -1579,30 +1579,6 @@ endfunction()
       TIMEOUT 60)
     target_compile_definitions(http_video_replies_test PRIVATE
       GUFO_HTTP_VIDEO_REPLIES="${PROJECT_SOURCE_DIR}/tests/serving/api/http_video_replies.golden")
-
-    add_executable(video_api_test
-      tests/serving/api/video_api_test.cpp
-      src/serving/api/video_api.cpp
-      src/serving/vision/video_jobs/cpp/video_jobs.cpp
-    )
-    target_link_libraries(video_api_test PRIVATE gufo_logging gufo_core
-      ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
-    add_test(NAME video_api_test COMMAND video_api_test)
-    set_tests_properties(video_api_test PROPERTIES
-      LABELS "cpu;server;api;video;minimax-h3;quality")
-
-    # The Rust video request decoder with expected outcomes; no sockets,
-    # device, model or job storage.
-    add_executable(video_request_test
-      tests/serving/api/video_request_test.cpp
-      src/serving/api/video_api.cpp
-      src/serving/vision/video_jobs/cpp/video_jobs.cpp
-    )
-    target_link_libraries(video_request_test PRIVATE gufo_logging gufo_core
-      ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
-    add_test(NAME video_request_test COMMAND video_request_test)
-    set_tests_properties(video_request_test PROPERTIES
-      LABELS "cpu;server;api;video;minimax-h3;correctness")
   endif()
 
   add_subdirectory(tests/functional)

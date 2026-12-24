@@ -15,6 +15,7 @@
 #include <string_view>
 #include <vector>
 
+#include "gufo/video_jobs.h"
 #include "src/ext/video.hpp"
 
 namespace gufo::server {
@@ -141,11 +142,15 @@ public:
   [[nodiscard]] VideoJobCounts counts() const noexcept;
   [[nodiscard]] std::string initialization_error() const;
   /// True for a canonical `minimax-h3` name or a configured alias (#957).
-  [[nodiscard]] bool serves_model(std::string_view name) const;
-  /// The request name as a canonical model: aliases map to the root
-  /// `minimax-h3`, unknown names are returned unchanged for rejection.
-  [[nodiscard]] std::string normalize_model(std::string_view name) const;
+  [[nodiscard]] bool serves_model(std::string_view name) const noexcept;
   [[nodiscard]] const std::vector<std::string>& model_aliases() const;
+  /// The Rust service, or null when it did not start.
+  [[nodiscard]] const GufoVideoJobs* rust_service() const noexcept;
+  /// What the runner needs of a job. The Rust service takes it with the job,
+  /// and releases it.
+  [[nodiscard]] static void* MakePayload(std::string_view prompt,
+                                         ext::VideoParameters parameters,
+                                         std::uint64_t seed);
   [[nodiscard]] VideoJobCreateResult Create(const VideoJobRequest& request);
   [[nodiscard]] VideoJobLookupResult Get(std::string_view id);
   [[nodiscard]] VideoJobContentResult Content(std::string_view id);

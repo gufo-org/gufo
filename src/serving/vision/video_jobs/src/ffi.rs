@@ -5,10 +5,11 @@ use crate::host::{Generation, Host, HostFailed, LogLevel, Signals, Telemetry};
 use crate::launch::{self, LaunchConfig};
 use crate::model::{Output, Parameters};
 use crate::os;
-use crate::service::{Options, Refusal, Refused, Request, Service};
+use crate::service::{Content, Options, Refusal, Refused, Request, Service};
 use crate::snapshot::{Snapshot, Status};
 use gufo_ffi::{guard, guard_or, input, try_box};
 use gufo_serve_host::{Exit, GufoServeBytes, GufoServeHost, HostRef};
+use gufo_video_parameters::GufoVideoParameters;
 use std::ffi::c_void;
 use std::path::Path;
 
@@ -87,28 +88,12 @@ pub type GufoVideoJobContentFn = unsafe extern "C" fn(
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-pub struct GufoVideoJobParameters {
-    pub preset: GufoVideoJobsBytes,
-    pub frames: i32,
-    pub evaluations: i32,
-    pub internal_width: i32,
-    pub internal_height: i32,
-    pub output_width: i32,
-    pub output_height: i32,
-    pub mux: bool,
-    pub decode_audio: bool,
-    pub selected_frames: usize,
-    pub first_selected_frame: i32,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
 pub struct GufoVideoJobRequest {
     pub model: GufoVideoJobsBytes,
     pub size: GufoVideoJobsBytes,
     pub seconds: GufoVideoJobsBytes,
     pub output_format: GufoVideoJobsBytes,
-    pub parameters: GufoVideoJobParameters,
+    pub parameters: GufoVideoParameters,
     pub seed: u64,
     pub first_frame: GufoVideoJobsBytes,
     pub last_frame: GufoVideoJobsBytes,
@@ -528,21 +513,95 @@ fn refusal(
     }
 }
 
-/// The text of a C range; `None` for an invalid range or when memory runs
-/// out. Invalid UTF-8 reads as U+FFFD alone: no field that holds it names a
-/// model, size, duration, format or preset the service accepts.
-///
-/// # Safety
-/// As `gufo_ffi::input`.
-#[allow(unsafe_code)]
-unsafe fn text(bytes: GufoVideoJobsBytes) -> Option<String> {
-    // SAFETY: as the caller guarantees.
-    let bytes = unsafe { bytes.get() }?;
+/// `bytes` as text; `None` when memory runs out. Invalid UTF-8 reads as U+FFFD
+/// alone: no field that holds it names a model, size, duration, format or
+/// preset the service accepts.
+fn text(bytes: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(bytes).unwrap_or("\u{fffd}");
     let mut owned = String::new();
     owned.try_reserve_exact(text.len()).ok()?;
     owned.push_str(text);
     Some(owned)
+}
+
+/// A job for `GufoVideoJobs::create`, besides its prompt and parameters.
+#[derive(Debug, Clone, Copy)]
+pub struct Job<'a> {
+    pub model: &'a [u8],
+    pub size: &'a [u8],
+    pub seconds: &'a [u8],
+    pub output_format: &'a [u8],
+    pub seed: u64,
+    /// Encoded keyframes; empty when there is none.
+    pub first_frame: &'a [u8],
+    pub last_frame: &'a [u8],
+    /// The provider accepts the parameters, and the prompt has no NUL byte.
+    pub accepted: bool,
+}
+
+impl GufoVideoJobs {
+    fn own(&self, payload: *mut c_void) -> CPayload {
+        let host = self.service.host();
+        CPayload { payload, context: host.context, release: host.callbacks.release }
+    }
+
+    /// Queues a job.
+    ///
+    /// # Safety
+    /// `payload` is one for the host's callbacks. The service owns it from the
+    /// call on, and releases it whatever the call returns.
+    #[allow(unsafe_code)]
+    pub unsafe fn create(
+        &self,
+        job: &Job<'_>,
+        parameters: &gufo_video_parameters::Parameters,
+        payload: *mut c_void,
+    ) -> Result<Snapshot, Refused> {
+        // Owned first, so that it goes back to the host whatever happens.
+        let payload = self.own(payload);
+        let output = || {
+            Some(Output {
+                model: text(job.model)?,
+                size: text(job.size)?,
+                seconds: text(job.seconds)?,
+                output_format: text(job.output_format)?,
+                parameters: Parameters {
+                    preset: text(&parameters.preset)?,
+                    frames: parameters.frames,
+                    evaluations: parameters.evaluations,
+                    internal_width: parameters.internal_width,
+                    internal_height: parameters.internal_height,
+                    output_width: parameters.output_width,
+                    output_height: parameters.output_height,
+                    mux: parameters.mux,
+                    decode_audio: parameters.decode_audio,
+                    selected_frames: parameters.selected_frames.len(),
+                    first_selected_frame: parameters.selected_frames.first().copied().unwrap_or(0),
+                },
+                seed: job.seed,
+            })
+        };
+        let Some(output) = output() else {
+            let message = "std::bad_alloc".to_owned();
+            return Err(Refused { kind: Refusal::Internal, message });
+        };
+        let Job { first_frame, last_frame, accepted, .. } = *job;
+        self.service.create(Request { output, first_frame, last_frame, accepted, payload })
+    }
+
+    pub fn get(&self, id: &[u8]) -> Result<Snapshot, Refused> {
+        self.service.get(id)
+    }
+
+    /// A completed job's output.
+    pub fn content(&self, id: &[u8]) -> Result<Content, Refused> {
+        self.service.content(id)
+    }
+
+    /// Cancels a job that has not finished, and removes it.
+    pub fn delete(&self, id: &[u8]) -> Result<Snapshot, Refused> {
+        self.service.delete(id)
+    }
 }
 
 /// Whether `name` is a MiniMax H3 model name.
@@ -656,42 +715,28 @@ pub unsafe extern "C" fn gufo_video_jobs_create(
         let jobs = unsafe { jobs.as_ref() }?;
         // SAFETY: as the caller guarantees.
         let request = unsafe { request.as_ref() }?;
-        // Owned first, so that it goes back to the host whatever happens.
-        let payload = CPayload {
-            payload: request.payload,
-            context: jobs.service.host().context,
-            release: jobs.service.host().callbacks.release,
-        };
-        let p = &request.parameters;
         // SAFETY: as the caller guarantees for the request's ranges.
-        let output = unsafe {
-            Output {
-                model: text(request.model)?,
-                size: text(request.size)?,
-                seconds: text(request.seconds)?,
-                output_format: text(request.output_format)?,
-                parameters: Parameters {
-                    preset: text(p.preset)?,
-                    frames: p.frames,
-                    evaluations: p.evaluations,
-                    internal_width: p.internal_width,
-                    internal_height: p.internal_height,
-                    output_width: p.output_width,
-                    output_height: p.output_height,
-                    mux: p.mux,
-                    decode_audio: p.decode_audio,
-                    selected_frames: p.selected_frames,
-                    first_selected_frame: p.first_selected_frame,
-                },
-                seed: request.seed,
+        let parts = unsafe {
+            || {
+                let job = Job {
+                    model: request.model.get()?,
+                    size: request.size.get()?,
+                    seconds: request.seconds.get()?,
+                    output_format: request.output_format.get()?,
+                    seed: request.seed,
+                    first_frame: request.first_frame.get()?,
+                    last_frame: request.last_frame.get()?,
+                    accepted: request.accepted,
+                };
+                Some((job, gufo_video_parameters::Parameters::read(&request.parameters)?))
             }
         };
-        // SAFETY: as the caller guarantees for the request's ranges.
-        let (first_frame, last_frame) =
-            unsafe { (request.first_frame.get()?, request.last_frame.get()?) };
-        let request =
-            Request { output, first_frame, last_frame, accepted: request.accepted, payload };
-        Some(match jobs.service.create(request) {
+        let Some((job, parameters)) = parts() else {
+            drop(jobs.own(request.payload));
+            return None;
+        };
+        // SAFETY: the caller hands over the payload.
+        Some(match unsafe { jobs.create(&job, &parameters, request.payload) } {
             Ok(job) => {
                 report_job(on_job, job_ctx, &job);
                 GufoVideoJobResult::Ok

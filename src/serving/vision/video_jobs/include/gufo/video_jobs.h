@@ -9,6 +9,7 @@
  * opaque payload. */
 
 #include <gufo/serve_host.h>
+#include <gufo/video_parameters.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -84,29 +85,12 @@ typedef void (*GufoVideoJobContentFn)(void* context, GufoVideoJobsBytes path,
                                       GufoVideoJobsBytes media_type,
                                       uint64_t bytes);
 
-/* The generation parameters admission checks against the requested output,
- * read from the host's parameters. */
-typedef struct GufoVideoJobParameters {
-  GufoVideoJobsBytes preset;
-  int32_t frames;
-  int32_t evaluations;
-  int32_t internal_width;
-  int32_t internal_height;
-  int32_t output_width;
-  int32_t output_height;
-  bool mux;
-  bool decode_audio;
-  size_t selected_frames;
-  /* The first selected frame; read only when `selected_frames` > 0. */
-  int32_t first_selected_frame;
-} GufoVideoJobParameters;
-
 typedef struct GufoVideoJobRequest {
   GufoVideoJobsBytes model;
   GufoVideoJobsBytes size;
   GufoVideoJobsBytes seconds;
   GufoVideoJobsBytes output_format;
-  GufoVideoJobParameters parameters;
+  GufoVideoParameters parameters;
   uint64_t seed;
   /* Uploaded keyframe bytes, staged in the job directory; empty: none. */
   GufoVideoJobsBytes first_frame;

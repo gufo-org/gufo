@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "src/ext/video.hpp"
+#include "src/ext/video_parameters/cpp/video_parameters.hpp"
 #include "src/platform/crypto/sha256.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/runtime/logging/logging.hpp"
@@ -528,23 +529,31 @@ std::string VideoJobService::initialization_error() const {
                           : impl_->initialization_error;
 }
 
-bool VideoJobService::serves_model(std::string_view name) const {
+bool VideoJobService::serves_model(std::string_view name) const noexcept {
   return gufo_video_jobs_known_model(
              reinterpret_cast<const std::uint8_t*>(name.data()), name.size()) ||
-         std::find(impl_->options.model_aliases.begin(),
-                   impl_->options.model_aliases.end(),
-                   std::string(name)) != impl_->options.model_aliases.end();
-}
-
-std::string VideoJobService::normalize_model(std::string_view name) const {
-  if (gufo_video_jobs_known_model(
-          reinterpret_cast<const std::uint8_t*>(name.data()), name.size()))
-    return std::string(name);
-  return serves_model(name) ? "minimax-h3" : std::string(name);
+         std::ranges::find(impl_->options.model_aliases, name) !=
+             impl_->options.model_aliases.end();
 }
 
 const std::vector<std::string>& VideoJobService::model_aliases() const {
   return impl_->options.model_aliases;
+}
+
+const GufoVideoJobs* VideoJobService::rust_service() const noexcept {
+  return impl_ == nullptr ? nullptr : impl_->jobs;
+}
+
+void* VideoJobService::MakePayload(std::string_view prompt,
+                                   ext::VideoParameters parameters,
+                                   std::uint64_t seed) {
+  return new Payload{VideoJobRequest{
+      .prompt = std::string(prompt),
+      .parameters = std::move(parameters),
+      .seed = seed,
+      .first_frame_bytes = {},
+      .last_frame_bytes = {},
+  }};
 }
 
 VideoJobCreateResult VideoJobService::Create(const VideoJobRequest& request) {
@@ -571,28 +580,12 @@ VideoJobCreateResult VideoJobService::Create(const VideoJobRequest& request) {
       .last_frame_bytes = {},
   }};
   const VideoJobRequest& owned = payload->request;
-  const ext::VideoParameters& parameters = owned.parameters;
   const GufoVideoJobRequest c_request{
       .model = Bytes(owned.model),
       .size = Bytes(owned.size),
       .seconds = Bytes(owned.seconds),
       .output_format = Bytes(owned.output_format),
-      .parameters =
-          {
-              .preset = Bytes(parameters.preset),
-              .frames = parameters.frames,
-              .evaluations = parameters.evaluations,
-              .internal_width = parameters.internal_width,
-              .internal_height = parameters.internal_height,
-              .output_width = parameters.output_width,
-              .output_height = parameters.output_height,
-              .mux = parameters.mux,
-              .decode_audio = parameters.decode_audio,
-              .selected_frames = parameters.selected_frames.size(),
-              .first_selected_frame = parameters.selected_frames.empty()
-                                          ? 0
-                                          : parameters.selected_frames.front(),
-          },
+      .parameters = ext::LendVideoParameters(owned.parameters),
       .seed = owned.seed,
       .first_frame = Bytes(request.first_frame_bytes),
       .last_frame = Bytes(request.last_frame_bytes),
