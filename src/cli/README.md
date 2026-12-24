@@ -15,7 +15,7 @@ Each top-level command has its own dedicated subdirectory:
 
 ```
 src/cli/
-├── main.cpp              # C++ entry point and extension host for the dispatcher
+├── program_host.cpp      # Extension host and callback table for the Rust `main` and dispatcher
 ├── cli_host.cpp          # Registry, provider option and float callbacks, and typed request conversions for remaining C++ commands
 ├── dispatch/             # Rust dispatcher, parsers and Rust command implementations; C translation shims live in dispatch/cpp
 │   ├── src/banner.rs     # startup banner rendering and locale handling
@@ -42,5 +42,5 @@ src/cli/
 - **Adding a Command**:
   1. Add a Rust module under `dispatch/src/`; keep engine-specific work behind an opaque C ABI in `dispatch/cpp/`.
   2. Implement parsing, validation, output and exit policy in Rust, calling only the engine operations through the C ABI.
-  3. Add the C ABI declarations to `GufoCliHost`, fill them in `src/cli/main.cpp` or a shim, and route the command in `dispatch/src/dispatch.rs`.
+  3. Add the C ABI declarations to `GufoCliHost`, fill them in `src/cli/program_host.cpp` or a shim, and route the command in `dispatch/src/dispatch.rs`.
   4. Register any shim in `CMakeLists.txt` and write unit/parity tests in `tests/cli/<command>/`.

@@ -1,5 +1,5 @@
 //! Turns command-line bytes into the `OsString` arguments Rust commands take.
-//! The C++ `main` passes `argv` unchanged on POSIX and converted from the ANSI
+//! `program.rs` reads `argv` unchanged on POSIX and converted from the ANSI
 //! code page to UTF-8 on Windows, which this reads as UTF-8 (invalid
 //! sequences, which that conversion does not produce, are replaced).
 

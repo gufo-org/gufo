@@ -12,12 +12,12 @@ extern "C" {
 #endif
 
 /* The C interface of the Rust `gufo` command dispatcher (src/cli/dispatch).
-   src/cli/main.cpp hands the command line to gufo_cli_main, which replaces
-   `--model` values, prints the top-level help and version, runs the commands
-   written in Rust, reads the command lines of every other command with clap
-   and calls the host's engine shims. Host callbacks are noexcept and flush
-   their output before returning, so Rust and C++ output keeps its order.
-   Bytes are borrowed for the call. */
+   The program's `main` is Rust too; src/cli/program_host.cpp gives it a
+   GufoCliHost. The dispatcher replaces `--model` values, prints the top-level
+   help and version, runs the commands written in Rust, reads the command
+   lines of every other command with clap and calls the host's engine shims.
+   Host callbacks are noexcept and flush their output before returning, so
+   Rust and C++ output keeps its order. Bytes are borrowed for the call. */
 
 /* A byte range; `data` may be null only when `len` is 0. */
 typedef struct GufoCliBytes {
@@ -578,11 +578,6 @@ typedef struct GufoCliHost {
   GufoCliDiagnoseCollectFn diagnose_collect;
 } GufoCliHost;
 
-/* Runs the command line `args` (program name first) and returns the process
-   exit code. Returns 1 after printing an error on an internal failure. */
-int32_t gufo_cli_main(const GufoCliBytes* args, size_t count,
-                      const GufoCliHost* host);
-
 /* Receives what gufo_cli_parse_command read: `status` 0 with the request
    (a GufoCliTextRequest for `prompt` and `chat`, a GufoCliBenchRequest for
    `bench`), 1 with the help text, 2 with the parse error. */
@@ -590,7 +585,7 @@ typedef void (*GufoCliParsedFn)(void* context, int32_t status,
                                 GufoCliBytes text, const void* request);
 
 /* Reads the arguments after `command` (`prompt`, `chat` or `bench`) as
-   gufo_cli_main does, with the options `provider_options` lists for it from
+   the program does, with the options `provider_options` lists for it from
    `registry`, and calls `parsed` once with `context`. For tests that drive
    the C++ commands from argument lists. Returns false on invalid input or
    an unknown command. */

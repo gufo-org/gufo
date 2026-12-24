@@ -14,8 +14,9 @@
 #include "src/runtime/sampling/sampling.hpp"
 
 // What the C++ side gives the Rust dispatcher (include/gufo/cli.h) beyond
-// main.cpp: the registry, the provider options and float reading callbacks,
-// and the conversions of its typed requests into the commands' options.
+// program_host.cpp: the registry, the provider options and float reading
+// callbacks, and the conversions of its typed requests into the commands'
+// options.
 
 // The registry a command opens before reading its command line.
 struct GufoCliRegistry {

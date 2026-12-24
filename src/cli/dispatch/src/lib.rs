@@ -19,6 +19,7 @@ mod lora;
 mod parse_abi;
 mod parser;
 mod probe;
+mod program;
 mod prompt;
 mod provider;
 mod sampling;
@@ -28,5 +29,6 @@ mod transcribe;
 mod values;
 mod video;
 
-pub use abi::{GufoCliBytes, GufoCliHost, gufo_cli_main};
+pub use abi::{GufoCliBytes, GufoCliHost};
 pub use parse_abi::gufo_cli_parse_command;
+pub use program::{GufoCliArgumentFn, GufoCliRunFn, Program, run_program};

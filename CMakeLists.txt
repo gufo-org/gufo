@@ -826,8 +826,9 @@ endif()
 target_link_libraries(gufo_serve_launch PUBLIC gufo_http gufo_serving
   gufo_diagnostics gufo_logging gufo_core)
 
+# `main` is in gufo_rust (src/platform/ffi/rust_bundle/src/program.rs).
 add_executable(gufo
-  src/cli/main.cpp
+  src/cli/program_host.cpp
   src/cli/dispatch/cpp/decision_shim.cpp
   src/cli/dispatch/cpp/diagnose_shim.cpp
   src/cli/dispatch/cpp/speak_shim.cpp

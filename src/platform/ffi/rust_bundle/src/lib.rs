@@ -1,8 +1,11 @@
 //! The single static library that C++ links. Two Rust static libraries in one
 //! binary would each carry their own standard library, so every component
-//! crate is linked here instead.
+//! crate is linked here instead. `program.rs` holds the program's `main`.
 
 #![deny(unsafe_code)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+
+mod program;
 
 // Linking a component keeps its `#[unsafe(no_mangle)]` C functions in the
 // static library; an unused dependency would not be linked at all.

@@ -1,16 +1,15 @@
+#include "src/cli/program_host.hpp"
+
 #include <charconv>
 #include <cstdint>
 #include <cstdio>
-#include <filesystem>
 #include <iostream>
 #include <optional>
-#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
-#include <vector>
 
 #include "gufo/cli.h"
 #include "src/cli/bench/bench.hpp"
@@ -39,9 +38,9 @@
 #define GUFO_EVAL_INSTALLED_DATA ""
 #endif
 
-// The dispatcher is Rust (src/cli/dispatch); this file hands it the extension
-// host and the C translation shims for engine-backed commands. See
-// include/gufo/cli.h.
+// `main` and the dispatcher are Rust (src/cli/dispatch); this file gives them
+// the extension host and the C translation shims for engine-backed commands.
+// See include/gufo/cli.h.
 
 // C translation shims for the Rust command implementations.
 void ProbeHip(void* context, GufoCliHipProbe* probe,
@@ -82,13 +81,6 @@ std::string EvalInstalledData() {
 
 GufoCliBytes Bytes(std::string_view text) {
   return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
-}
-
-// Windows passes argv in the ANSI code page, while the dispatcher and the
-// extension crate read UTF-8: arguments cross as UTF-8 and C++ commands get
-// them back in the native encoding. On POSIX both conversions keep the bytes.
-std::string Utf8(const char* arg) {
-  return gufo::ext::extension_host::PathBytes(std::filesystem::path(arg));
 }
 
 using gufo::cli::Native;
@@ -235,15 +227,16 @@ std::int32_t Video(const GufoCliVideoRequest* request,
 
 }  // namespace
 
-int main(int argc, char* argv[]) {
-  std::vector<std::string> utf8;
-  utf8.reserve(static_cast<std::size_t>(argc));
-  for (const char* arg : std::span(argv, static_cast<std::size_t>(argc)))
-    utf8.push_back(Utf8(arg));
-  std::vector<GufoCliBytes> args;
-  args.reserve(utf8.size());
-  for (const auto& arg : utf8)
-    args.push_back(Bytes(arg));
+// Windows passes argv in the ANSI code page, while the dispatcher and the
+// extension crate read UTF-8: arguments cross as UTF-8 and C++ commands get
+// them back in the native encoding. On POSIX both conversions keep the bytes.
+void GufoCliArgument(const char* argument, void* context,
+                     GufoCliArgumentFn add) noexcept {
+  const auto text = gufo::ext::extension_host::PathBytes(argument);
+  add(context, reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
+}
+
+std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
   const gufo::ext::extension_host::Config extension_config;
   const gufo::ext::extension_host::Host extension_host(extension_config);
   const std::string eval_installed_data = EvalInstalledData();
@@ -279,5 +272,5 @@ int main(int argc, char* argv[]) {
       .diagnose_collect = DiagnoseCollect,
   };
   Flush();
-  return gufo_cli_main(args.data(), args.size(), &host);
+  return run(context, &host);
 }

@@ -106,8 +106,8 @@ int main(int argc, char** argv) {
   if (argc != 2) {
     return 2;
   }
-  // src/cli/main.cpp opens the registry this way before the command line is
-  // read; the run probes the providers it registered.
+  // src/cli/cli_host.cpp opens the registry this way before the command line
+  // is read; the run probes the providers it registered.
   gufo::ext::Registry registry;
   gufo::ext::RegisterBuiltExtensions(registry);
   std::ostringstream output;
