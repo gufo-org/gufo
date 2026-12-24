@@ -139,8 +139,10 @@ loading. The Engram table stays on disk on both. Qwen3.8-Flash-Next uses about
 when they load, and the drafter (about 5.4 GiB) loads on the machine with
 more. The log names the choice (`tp_drafter_placement`). That machine drafts
 and verifies sampled drafts, and the other one receives the drafts and the
-verified tokens over the link, so a seeded request gives the same tokens as on
-one machine. The pair fails to start when the drafter fits neither.
+verified tokens over the link. A seeded request that samples by temperature
+alone, without settings such as top-p or top-k, gives different tokens than on
+one machine, drawn from the same distribution. The pair fails to start when the
+drafter fits neither.
 
 **Prompt cache.** Rank 1 keeps its half of every checkpoint rank 0 caches, so
 rank 1 must fit rank 0's cache size. When they load, rank 1 tells rank 0 how

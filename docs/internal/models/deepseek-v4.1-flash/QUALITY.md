@@ -85,9 +85,10 @@ Measured on ISTA-DASLab's `IQ1_M` build during development.
   bit-identical to their isolated evaluations.
 - **Token selection.** `deepseek41flash.head_screen` checks the sketch's bound
   on every row and the selected token against the whole head, greedy and
-  drawn by key. A request sampled by temperature alone gives the same text
-  for a seed with and without DSpark; that text differs from the one versions
-  before December 24, 2026 gave.
+  drawn by key. On one machine, a request sampled by temperature alone gives
+  the same text for a seed with and without DSpark; that text differs from the
+  one versions before December 24, 2026 gave. A pair draws by key without
+  DSpark and keeps the earlier draw with it, so there the two texts differ.
 - **Drafter.** `dspark_reference.py` recomputes a draft on the CPU from the
   inputs `ds41_load_probe --dspark-dump` writes; the drafts match the GPU
   exactly, and the head logits agree to cosine 0.9995-0.9998.
