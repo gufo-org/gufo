@@ -3,11 +3,11 @@
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
-mod anthropic;
-mod chat;
+pub mod anthropic;
+pub mod chat;
 mod format;
-mod metrics;
-mod responses;
+pub mod metrics;
+pub mod responses;
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -15,7 +15,6 @@ use std::ffi::c_void;
 use anthropic::AnthropicOutput;
 use chat::{ChatStream, FinishReason, NonStreamingInput, ToolCall, ToolDelta};
 use gufo_ffi::{guard, guard_or, input};
-use metrics::Metrics;
 use responses::{ResponsesConfig, ResponsesOutput};
 
 pub struct GufoChatStream {
@@ -59,6 +58,7 @@ impl From<GufoChatFinishReason> for FinishReason {
 }
 
 pub use gufo_ffi::Text as GufoChatBytes;
+pub use metrics::Metrics;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -180,7 +180,7 @@ unsafe fn call_write(write_fn: GufoChatWriteFn, write_ctx: *mut c_void, text: &s
 /// # Safety
 /// `raw` must point to a valid `GufoChatMetrics` with readable byte slices.
 #[allow(unsafe_code)]
-unsafe fn read_metrics(raw: *const GufoChatMetrics) -> Option<Metrics> {
+pub unsafe fn read_metrics(raw: *const GufoChatMetrics) -> Option<Metrics> {
     // SAFETY: caller guarantees `raw` is readable or null.
     let m = unsafe { raw.as_ref() }?;
     // SAFETY: caller guarantees readable byte slices.

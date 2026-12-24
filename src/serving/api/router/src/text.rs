@@ -18,7 +18,7 @@ use gufo_chat_request::{Failure, GufoChatSampling, Outcome, Rejection, lora};
 const CLIENT: &str = "invalid_request_error";
 const INTERNAL: &str = "internal_error";
 
-fn missing() -> Answer {
+pub fn missing() -> Answer {
     let message = b"endpoint not implemented on this text model";
     Answer::error(501, message, "server_error", "not_implemented")
 }
@@ -63,12 +63,12 @@ fn rejected(failure: Failure) -> Result<Answer, Raised> {
 }
 
 /// The routes that render a chat replace bytes that are not UTF-8.
-fn lossy(bytes: &[u8]) -> Result<String, Raised> {
+pub fn lossy(bytes: &[u8]) -> Result<String, Raised> {
     gufo_ffi::try_lossy(bytes).map_err(|_| no_memory())
 }
 
 /// The scheduler's refusal, as every text route words it.
-fn refused(refusal: &Refusal) -> Result<Answer, Raised> {
+pub fn refused(refusal: &Refusal) -> Result<Answer, Raised> {
     let Refusal { status, code, message, required_bytes, remaining_bytes, .. } = refusal;
     let sizes = [("required_bytes", *required_bytes), ("remaining_bytes", *remaining_bytes)];
     let message = lossy(message)?;
@@ -106,7 +106,7 @@ fn refused(refusal: &Refusal) -> Result<Answer, Raised> {
 
 /// The answer to a call that ended without a result. A route that reads its
 /// own prompt calls a bad one the client's error.
-fn stopped(stop: Stop) -> Result<Answer, Raised> {
+pub fn stopped(stop: Stop) -> Result<Answer, Raised> {
     match stop {
         Stop::Missing => Ok(missing()),
         Stop::Streams => {
@@ -132,7 +132,7 @@ fn stopped(stop: Stop) -> Result<Answer, Raised> {
 }
 
 /// As `stopped`, for the routes that share the Chat Completions errors.
-fn stopped_openai(stop: Stop) -> Result<Answer, Raised> {
+pub fn stopped_openai(stop: Stop) -> Result<Answer, Raised> {
     stopped(match stop {
         Stop::TooLong(message) => Stop::TooLong(lossy(&message)?.into_bytes()),
         Stop::Invalid(message) => Stop::Invalid(lossy(&message)?.into_bytes()),
@@ -140,7 +140,7 @@ fn stopped_openai(stop: Stop) -> Result<Answer, Raised> {
     })
 }
 
-fn caller<'a>(call: &Call<'a>) -> Caller<'a> {
+pub fn caller<'a>(call: &Call<'a>) -> Caller<'a> {
     Caller { id: call.id, client: call.client }
 }
 

@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "gufo/chat_request.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -26,11 +28,6 @@ typedef enum GufoChatFinishReason {
   GUFO_CHAT_FINISH_LENGTH = 1,
   GUFO_CHAT_FINISH_STOP_SEQUENCE = 2,
 } GufoChatFinishReason;
-
-typedef struct GufoChatBytes {
-  const uint8_t* data;
-  size_t len;
-} GufoChatBytes;
 
 typedef struct GufoChatToolCall {
   GufoChatBytes id;

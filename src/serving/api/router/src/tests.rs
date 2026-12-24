@@ -1,7 +1,7 @@
 //! Limits, timeouts and shutdown hold alike for a route answered in Rust and
 //! one that falls through to C++. `http_replies_test` covers the replies.
 
-use crate::app::{Api, Call, answer_call};
+use crate::app::{Api, Call, answer_call, route_of};
 use crate::ffi::{
     GUFO_API_IMAGE_OK, GUFO_API_RUN_INVALID, GUFO_API_RUN_OK, GufoApiCancel, GufoApiDecisionRunner,
     GufoApiFloats, GufoApiHost, GufoApiImage, GufoApiImageMetrics, GufoApiImageOptions,
@@ -707,7 +707,9 @@ pub fn refuse_each(host: &Host, path: &str, body: &str, status: u16) -> usize {
         body: body.as_bytes(),
         cancel,
     };
-    let run = || match answer_call(host, &call).unwrap() {
+    // The table of routes has a fixed size, so its memory does not count.
+    let route = route_of(host, call.method, call.path).unwrap();
+    let run = || match route(host, &call) {
         Ok(answer) => (answer.status, answer.body),
         Err(Raised(text)) => (0, text),
     };

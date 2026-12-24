@@ -773,6 +773,7 @@ add_library(gufo_http STATIC
   src/serving/audio/cpp/audio_service.cpp
   src/serving/audio/cpp/asr_service.cpp
   src/serving/api/image_runner_host.cpp
+  src/serving/api/generation_host.cpp
   src/serving/api/text_runner_host.cpp
   src/serving/api/media_runner_host.cpp
   src/serving/api/model_service_host.cpp

@@ -15,6 +15,7 @@
 #include "src/serving/text/text_generation_backend.hpp"
 
 struct GufoGeneration;
+struct GufoGenerationConfig;
 
 namespace gufo::server {
 
@@ -111,6 +112,23 @@ public:
 private:
   std::unique_ptr<Host> host_;
   GufoGeneration* handle_{nullptr};
+};
+
+/// The parser's config for a caller in Rust, with what its callbacks need.
+/// `setup.tools` and the markup's spans must outlive it.
+class GenerationParse {
+public:
+  explicit GenerationParse(const GenerationSetup& setup);
+  ~GenerationParse();
+  GenerationParse(const GenerationParse&) = delete;
+  GenerationParse& operator=(const GenerationParse&) = delete;
+
+  [[nodiscard]] const GufoGenerationConfig& config() const;
+  /// Throws what stopped a callback, if anything did.
+  void Rethrow() const;
+
+private:
+  std::unique_ptr<GenerationStream::Host> host_;
 };
 
 struct GeneratedCall {

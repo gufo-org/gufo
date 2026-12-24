@@ -7,7 +7,7 @@ use crate::ffi::{
 use crate::host::{Host, Raised, view};
 use crate::reply::{Answer, Answered, Broken, Ended, Stream};
 use crate::{
-    decision, embeddings, health, images, llama, media, models, rerank, sdapi, speech, text,
+    chat, decision, embeddings, health, images, llama, media, models, rerank, sdapi, speech, text,
     transcription, wire,
 };
 use axum::Router;
@@ -133,6 +133,9 @@ fn routes(host: &Host) -> Vec<Entry> {
             routes.push((path, Methods::Post, route));
         };
         post(&["/completion"], text::completion);
+        post(&["/v1/chat/completions"], chat::completions);
+        post(&["/v1/responses"], chat::responses);
+        post(&["/v1/messages"], chat::messages);
         post(&["/tokenize"], text::tokenize);
         post(&["/apply-template"], text::apply_template);
         post(&["/v1/chat/completions/input_tokens"], text::count_chat);
@@ -206,14 +209,18 @@ fn takes(pattern: &str, path: &str) -> bool {
     }
 }
 
-/// Runs the Rust route of a request, if it has one.
-pub fn answer_call<'a>(host: &'a Host, call: &'a Call<'a>) -> Option<Result<Answered<'a>, Raised>> {
+/// The Rust route of a request, if it has one.
+pub fn route_of(host: &Host, method: &str, path: &str) -> Option<Route> {
     routes(host)
         .into_iter()
         .find(|(paths, methods, _)| {
-            paths.iter().any(|path| takes(path, call.path)) && methods.take(call.method)
+            paths.iter().any(|pattern| takes(pattern, path)) && methods.take(method)
         })
-        .map(|(_, _, route)| route(host, call))
+        .map(|(_, _, route)| route)
+}
+
+pub fn answer_call<'a>(host: &'a Host, call: &'a Call<'a>) -> Option<Result<Answered<'a>, Raised>> {
+    route_of(host, call.method, call.path).map(|route| route(host, call))
 }
 
 /// The exchange travels through the router beside the request, so its body is
@@ -426,8 +433,16 @@ fn answer(
             Err((Broken::Instead(answer), false)) => whole(responder, answer),
             Err((Broken::Raised(raised), false)) => failed(responder, raised),
             Err((broken, true)) => {
-                if let Broken::Raised(Raised(message)) = broken {
-                    log_raised(message, status, "stream_error");
+                match broken {
+                    Broken::Raised(Raised(message)) => {
+                        log_raised(message, status, "stream_error");
+                    }
+                    // Too late to send it; the log names its error.
+                    Broken::Instead(answer) => {
+                        let code = answer.error_code.unwrap_or_default();
+                        let details = format!("error_code={code}");
+                        log_request(status, details.as_bytes(), "stream_error", GUFO_API_LOG_INFO);
+                    }
                 }
                 trace("stream_error");
             }

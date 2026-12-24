@@ -343,19 +343,6 @@ std::optional<HttpResponse> ParseRequest(const HttpRequest& request,
 
 }  // namespace
 
-GenerationMarkup SelectGenerationMarkup(const std::optional<std::string>& id) {
-  const auto markup = SelectToolMarkup(id);
-  return {
-      .markers = markup.markers,
-      .reasoning_markers = markup.reasoning_markers,
-      .closers = markup.closers,
-      .dialect = markup.dialect,
-      .qwen_calls = markup.qwen_calls,
-      .native = markup.native,
-      .reasoning_separator = markup.reasoning_separator,
-  };
-}
-
 namespace {
 
 // The markup of the dialect `generation` was admitted with.

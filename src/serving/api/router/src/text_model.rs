@@ -117,7 +117,7 @@ extern "C" fn on_end<T, V>(out: *mut c_void, ended: *const GufoApiTextEnded) {
 }
 
 /// A runner that did not say how its call ended.
-fn silent() -> Stop {
+pub fn silent() -> Stop {
     Stop::Threw(Raised(b"the text model did not answer".to_vec()))
 }
 
@@ -134,7 +134,7 @@ pub struct Caller<'a> {
 }
 
 impl Caller<'_> {
-    fn views(self) -> GufoApiCaller {
+    pub fn views(self) -> GufoApiCaller {
         GufoApiCaller { request_id: view(self.id.as_bytes()), client: view(self.client.as_bytes()) }
     }
 }
@@ -150,6 +150,15 @@ impl<'a> TextModel<'a> {
     /// concurrent calls from any thread.
     pub unsafe fn new(runner: &'a GufoApiTextRunner) -> Option<Self> {
         (!runner.context.is_null()).then_some(Self { runner })
+    }
+
+    pub fn runner(self) -> &'a GufoApiTextRunner {
+        self.runner
+    }
+
+    /// Runs a call that ends without a value.
+    pub fn ended(call: impl FnOnce(GufoApiTextEndedFn, *mut c_void)) -> Result<(), Stop> {
+        Self::run(&mut no_value::<()>, &mut |_| Ok(()), call)
     }
 
     pub fn lora_count(self) -> usize {
