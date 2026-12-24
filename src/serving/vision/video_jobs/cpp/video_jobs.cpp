@@ -18,6 +18,7 @@
 #include "src/platform/crypto/sha256.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/runtime/logging/logging.hpp"
+#include "src/serving/launch/serve_host/cpp/lent_check.hpp"
 
 namespace gufo::server {
 namespace {
@@ -354,11 +355,13 @@ struct VideoJobService::Impl {
       std::string error;
       bool success = false;
       try {
-        success = impl.options.runner(
-            request,
-            [generation] { return generation->cancelled(generation->job); },
-            Progress, const_cast<GufoVideoJobGeneration*>(generation),
-            &telemetry, &error);
+        // The runner may keep a copy of the check.
+        const LentCheck lent(
+            [generation] { return generation->cancelled(generation->job); });
+        success =
+            impl.options.runner(request, lent.get(), Progress,
+                                const_cast<GufoVideoJobGeneration*>(generation),
+                                &telemetry, &error);
       } catch (const std::exception& exception) {
         error = exception.what();
       } catch (...) {

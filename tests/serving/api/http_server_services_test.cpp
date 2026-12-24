@@ -672,6 +672,11 @@ TEST_CASE("A lost device answers running and queued image requests") {
       lost = true;
       throw std::runtime_error("the driver failed");
     }
+    void ValidateRequest(
+        const gufo::ext::ImageRequest& request) const override {
+      if (request.prompt == "refused")
+        throw std::invalid_argument("the runner refuses this");
+    }
     bool DeviceLost() const override { return lost; }
 
     std::binary_semaphore running{0};
@@ -732,6 +737,8 @@ TEST_CASE("A lost device answers running and queued image requests") {
   expect_lost(post(sdapi), true);
   ExpectStatus(post(openai, "{}"), 400);
   ExpectStatus(post(sdapi, "{}"), 400);
+  ExpectStatus(post(openai, R"({"prompt":"refused"})"), 400);
+  ExpectStatus(post(sdapi, R"({"prompt":"refused"})"), 400);
   assert(runner->runs == 1);
   assert(hook_calls == 1);
   assert(PendingImages(server.port()) == 0);

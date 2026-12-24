@@ -451,7 +451,6 @@ void Routes() {
   fails("a late refusal", std::invalid_argument("runner refused"));
 }
 
-/// A real server around the service: the lost device and the readiness.
 /// Sends a request and records the status line and the body of its reply.
 void Send(int port, std::string_view name, const std::string& path,
           const std::string& body) {
@@ -564,6 +563,7 @@ void LostDevice() {
                  << '\n';
 }
 
+/// A real server around the service: the lost device and the readiness.
 void Server() {
   Section("image server");
   auto runner = std::make_shared<FakeRunner>();

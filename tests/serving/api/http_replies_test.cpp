@@ -270,8 +270,6 @@ std::shared_ptr<server::DecisionService> Decision() {
       std::vector<std::string>{"decision-alias-with-a-long-name"});
 }
 
-/// Tells what reached the model: the prompt "report" answers with every value
-/// of the request, any other with an image that shows the seed.
 /// Holds a job until the test lets it go on.
 struct Gate {
   std::mutex mutex;
@@ -306,6 +304,8 @@ struct Gate {
   }
 };
 
+/// Tells what reached the model: the prompt "report" answers with every value
+/// of the request, any other with an image that shows the seed.
 class ReportingImageRunner final : public ext::ImageRunner {
 public:
   explicit ReportingImageRunner(ext::ImageCapabilities capabilities)
