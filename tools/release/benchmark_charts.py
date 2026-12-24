@@ -100,7 +100,8 @@ def overview(models: list[dict], path: Path) -> Path | None:
     page = Page(100 + sum(row * len(g) + gap for _, g in shown) + 24)
     page.text(MARGIN, 42, "What got faster in this release", 24, BOLD)
     platforms = " and ".join(sorted({m["platform"] for m, _ in shown}))
-    page.text(MARGIN, 66, f"Compared with the previous release, measured on {platforms}.", color=INK_3)
+    page.text(MARGIN, 66, f"Compared with the previous release, measured on {platforms}."
+              + (" Text models run with their drafter." if any(m["drafter"] for m, _ in shown) else ""), color=INK_3)
     # The columns follow the longest model name, and the bars leave room for their labels.
     second = max(214, 68 + max(page.width(m["name"], 14.5, SEMIBOLD) for m, _ in shown))
     zero = second + 356

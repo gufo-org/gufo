@@ -35,7 +35,6 @@ MAX_AGE_DAYS = 30
 RECORDED_LATER = {"prompt_tokens"}
 # Plainer names for the profile's highlight labels.
 NAMES = {
-    "Drafter decode": "Decode with a drafter",
     "Decode, 8 users": "Decode, 8 users together",
     "One 128-word input": "One short text",
     "32 inputs per request": "32 texts at once",
@@ -167,7 +166,7 @@ def compare(old: dict[str, dict], new: dict[str, dict], since: str, registry: di
         if not benchmarks:
             left_out[name] = pairs.why_none()
             continue
-        models.append({"id": folder, "name": name, "category": info["category"],
+        models.append({"id": folder, "name": name, "category": info["category"], "drafter": info.get("drafter"),
                        "color": peers[info["category"]].index(name) if name in peers[info["category"]] else 0,
                        "platform": bench.default_platform(document), "benchmarks": benchmarks})
     models.sort(key=lambda m: (-max([g["median"] for g in gains(m)], default=-1), m["name"]))
@@ -238,6 +237,14 @@ def asset(model: dict) -> str:
 
 
 OVERVIEW = "benchmark-overview.png"
+DRAFTERS = {"mtp": "MTP", "dflash2": "DFlash2", "dspark": "DSpark"}
+
+
+def drafter_text(model: dict) -> str:
+    """How a text model was run: with the drafter it serves, or without one."""
+    if model["category"] != "llm":
+        return ""
+    return f"with {DRAFTERS.get(model['drafter'], model['drafter'])}" if model["drafter"] else "without a drafter"
 
 
 def section(models: list[dict], left_out: dict[str, str], images: dict[str, str]) -> str:
@@ -249,9 +256,12 @@ def section(models: list[dict], left_out: dict[str, str], images: dict[str, str]
         lines += [f"![What got faster in this release, compared with the previous one]({images[OVERVIEW]})", ""]
     platforms = sorted({m["platform"] for m in models})
     lines += ["### All measurements by model", "",
-              f"Measured on {' and '.join(platforms)}. Differences under {NOISE:.0f}% count as about the same.", ""]
+              f"Measured on {' and '.join(platforms)}. Differences under {NOISE:.0f}% count as about the same."
+              + (" Text models run with their drafter, if they have one." if any(m["category"] == "llm" for m in models)
+                 else ""), ""]
     for model in models:
-        lines += ["<details>", f"<summary><b>{model['name']}</b></summary>", ""]
+        how = drafter_text(model)
+        lines += ["<details>", f"<summary><b>{model['name']}</b>{', ' + how if how else ''}</summary>", ""]
         if len(platforms) > 1:
             lines += [f"Measured on {model['platform']}.", ""]
         if asset(model) in images:
