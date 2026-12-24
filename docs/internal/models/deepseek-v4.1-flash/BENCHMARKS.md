@@ -33,6 +33,17 @@ The December 4 rows came from another Strix Halo host (GCC 15.3, Linux
   routed experts streamed from disk;
 - loading takes 29.45 s (25.6% longer); peak memory is unchanged.
 
+The mixed-text DSpark rows for one user from 4,096 to 131,072 tokens and for
+eight users, and the one-user AR row beside them, were measured again December
+24, 2026 on `c8e9575c` (Nix release build), one run each. Against December 19:
+
+- one user: prefill 2.6-7.0% higher; decode 5.5% lower at 8,192 tokens, 1.6%
+  lower at 4,096 and 3.4-13.5% higher at the other depths;
+- eight users: 80.28 tok/s, 3.6% higher, with 10,451 experts in memory
+  instead of 10,633.
+
+The other rows keep their December 19 values.
+
 A Gorgon Halo host's results are in
 [their own section](#gorgon-halo-gfx1151-radeon-8065s).
 
@@ -69,13 +80,13 @@ most of its tokens. Greedy DSpark output equals AR at every depth.
 | DS4.1 Flash UD-IQ2_XXS DSpark<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | llama.cpp tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp tg repetitive (tok/s) | Gain repetitive |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 | 1079.36 ± 30.66 | N/A | N/A | 26.04 ± 1.21 | N/A | N/A | 64.57 ± 7.07 | N/A | N/A |
-| 4,096 | 1098.88 | N/A | N/A | 23.45 | N/A | N/A | 61.82 | N/A | N/A |
-| 8,192 | 1085.05 | N/A | N/A | 30.69 | N/A | N/A | 65.82 | N/A | N/A |
-| 12,288 | 1107.28 | N/A | N/A | 30.53 | N/A | N/A | 67.72 | N/A | N/A |
-| 16,384 | 1093.79 | N/A | N/A | 30.66 | N/A | N/A | 66.58 | N/A | N/A |
-| 32,768 | 1054.00 | N/A | N/A | 27.88 | N/A | N/A | 66.23 | N/A | N/A |
-| 65,536 | 998.69 | N/A | N/A | 17.49 | N/A | N/A | 56.79 | N/A | N/A |
-| 131,072 | 922.25 | N/A | N/A | 26.97 | N/A | N/A | 55.48 | N/A | N/A |
+| 4,096 | 1098.88 | N/A | N/A | 23.08 | N/A | N/A | 61.82 | N/A | N/A |
+| 8,192 | 1085.05 | N/A | N/A | 28.99 | N/A | N/A | 65.82 | N/A | N/A |
+| 12,288 | 1107.28 | N/A | N/A | 31.89 | N/A | N/A | 67.72 | N/A | N/A |
+| 16,384 | 1093.79 | N/A | N/A | 32.51 | N/A | N/A | 66.58 | N/A | N/A |
+| 32,768 | 1066.07 | N/A | N/A | 31.63 | N/A | N/A | 66.23 | N/A | N/A |
+| 65,536 | 1002.49 | N/A | N/A | 19.50 | N/A | N/A | 56.79 | N/A | N/A |
+| 131,072 | 967.65 | N/A | N/A | 27.90 | N/A | N/A | 55.48 | N/A | N/A |
 | 262,144 | 912.78 | N/A | N/A | 19.87 | N/A | N/A | 55.04 | N/A | N/A |
 | 524,288 | 740.13 | N/A | N/A | 21.11 | N/A | N/A | 47.61 | N/A | N/A |
 | 1,000,000 | 594.19 | N/A | N/A | 16.15 | N/A | N/A | 36.56 | N/A | N/A |
@@ -112,7 +123,7 @@ completion equals its isolated single-user AR run.
 | 2 | 30.18 | N/A | N/A | 64.79 | N/A | N/A |
 | 4 | 51.06 | N/A | N/A | 83.32 | N/A | N/A |
 | 6 | 62.11 | N/A | N/A | 97.99 | N/A | N/A |
-| 8 | 77.51 | N/A | N/A | 96.55 | N/A | N/A |
+| 8 | 80.28 | N/A | N/A | 96.55 | N/A | N/A |
 <!-- /bench -->
 
 ![Multiple users, DSpark](artifacts/charts/multi-drafter.svg)
