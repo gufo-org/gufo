@@ -26,25 +26,32 @@ COMMANDS = {"audio": "audio-generation", "frames": "frame-postprocess",
             "object": "object-generation"}
 # Stands in for ffprobe and ffmpeg: a video is text that says what happens.
 FFMPEG = r'''#!%s
-import pathlib, sys, time
+import os, pathlib, sys, time
+def hang():
+    print("began ffmpeg", os.getpid(), file=sys.stderr, flush=True)
+    time.sleep(60)
 arguments = sys.argv[1:]
 paths = [arguments[i + 1] for i, a in enumerate(arguments) if a == "-i"]
 source = pathlib.Path(paths[0] if paths else arguments[-1])
 text = source.read_bytes()
+upload = source.with_name("input-video")
 if "probe" in pathlib.Path(sys.argv[0]).name:
     if b"broken" in text:
         sys.exit("moov atom not found")
+    if b"probe" in text:
+        hang()
     print('{"streams":[{"codec_type":"video","width":4,"height":2,'
           '"avg_frame_rate":"2/1"}]}')
     sys.exit()
 if b"slow" in text:
     pathlib.Path(arguments[-1]).write_bytes(b"part")
-    print("began ffmpeg", file=sys.stderr, flush=True)
-    time.sleep(60)
+    hang()
 if arguments[-1].endswith(".rgba"):
     pathlib.Path(arguments[-1]).write_bytes(
         b"".join(bytes([10 * n]) * 32 for n in (1, 2, 3)))
 else:
+    if upload.exists() and b"late" in upload.read_bytes():
+        hang()
     pathlib.Path(arguments[-1]).write_bytes(
         b"an MP4 of %%d bytes" %% len(text))
 '''
@@ -138,7 +145,7 @@ def masked(text, directory):
         os.path.dirname(directory), "<base>")
     for old, new in ((r"\b([a-z]+[-_])[0-9a-f]{24}\b", r"\1<job>"),
                      (r'"(\w+_at)":\d+', r'"\1":N'),
-                     (r"[^\n]*began ffmpeg\n", "")):
+                     (r"[^\n]*began ffmpeg \d+\n", "")):
         text = re.sub(old, new, text)
     return re.sub(r"[^\n -~]", lambda byte: f"\\x{ord(byte[0]):02x}", text)
 
@@ -265,6 +272,70 @@ def videos(program, name, directory):
     return "".join(out) + quiet(server)
 
 
+def program_of(server, count=1):
+    """The process of the FFmpeg that hangs, the `count`th of the server."""
+    def found():
+        return re.findall(r"began ffmpeg (\d+)\n", "".join(server.lines))
+    with server.changed:
+        assert server.changed.wait_for(lambda: len(found()) >= count, 30)
+    return found()[count - 1]
+
+
+def gone(process):
+    """Whether a process ends soon, and is not left for its parent to reap."""
+    deadline = time.monotonic() + 5
+    while os.path.exists(f"/proc/{process}"):
+        if time.monotonic() > deadline:
+            os.kill(int(process), 9)
+            return "still there"
+        time.sleep(0.01)
+    return "gone"
+
+
+def ffmpeg_ends(program, name, directory):
+    """A job ends, and its server, while a program reads the video (probe),
+    decodes it (slow) or encodes the result (late)."""
+    kind, path, fields = ROUTES[name]
+    more = {"response_format": "mp4"} if kind == "audio" else {}
+    out = ""
+    for step in ("probe", "slow", "late"):
+        request = {**fields, **more, "video": video(step)}
+        server = Server(program, kind, directory, f"root {name}")
+        server.listening()
+        job = server.job(path, request)
+        process = program_of(server)
+        out += f"{step}: {server.ask('DELETE', f'{path}/{job}')}\n"
+        server.finished(job)
+        out += f"its program: {gone(process)}, files: {server.files()}\n"
+        server.job(path, request)
+        process = program_of(server, 2)
+        waiting = [server.job(path, fields) for _ in range(4)]
+        out += f"full: {server.make(path, fields)}\n"
+        server.ask("DELETE", f"{path}/{waiting[0]}")
+        out += f"one less: {server.make(path, fields)[:3]}\n"
+        server.end()
+        out += f"its program: {gone(process)}, files: {server.files()}\n"
+        out += quiet(server)
+    return out
+
+
+def lost_beside_ffmpeg(program, directory):
+    """An image loses the device while FFmpeg works for a job."""
+    _, path, fields = ROUTES["video upscale"]
+    server = Server(program, "frames", directory, "root lost")
+    server.listening()
+    server.job(path, {**fields, "video": video("slow")})
+    process = program_of(server)
+    server.job(path, fields)
+    with contextlib.suppress(OSError):
+        server.make(IMAGE, {"image": picture(), "scale": 2}, do="lose")
+    status = server.process.wait(30)
+    out = f"exit={status}\nits program: {gone(process)}\n"
+    server.reader.join()
+    server.process.stdout.close()
+    return out
+
+
 def image(program, directory):
     fields = {"image": picture(), "scale": 2}
     server = Server(program, "frames", directory, "root image")
@@ -345,7 +416,9 @@ def scenarios(program):
         yield f"{name} device lost", device_lost, (program, name)
         if "video" in ROUTES[name][2]:
             yield f"{name} videos", videos, (program, name)
+            yield f"{name} ffmpeg ends", ffmpeg_ends, (program, name)
     yield "image upscale", image, (program,)
+    yield "device lost beside ffmpeg", lost_beside_ffmpeg, (program,)
     for kind in COMMANDS:
         yield f"{kind} loads", loads, (program, kind)
 

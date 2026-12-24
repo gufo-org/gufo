@@ -346,6 +346,79 @@ exit=0
   | [INFO] [media] job=audio_<job> event=finished state=cancelled
   | [ERROR] [model] a late report does not count
   | [ERROR] [model] unloaded
+=== sound effects ffmpeg ends ===
+probe: 200 {"id":"audio_<job>","object":"audio.sound_effects.deleted","deleted":true}
+its program: gone, files: nothing
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+one less: 202
+its program: gone, files: audio .gufo-media-job; audio .gufo-media-job input-video; audio .gufo-media-job input-video; audio .gufo-media-job input-video; audio .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=fake-musician provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=finished state=in_progress
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=audio_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
+slow: 200 {"id":"audio_<job>","object":"audio.sound_effects.deleted","deleted":true}
+its program: gone, files: nothing
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+one less: 202
+its program: gone, files: audio .gufo-media-job; audio .gufo-media-job input-video; audio .gufo-media-job input-video; audio .gufo-media-job input-video; audio .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=fake-musician provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=finished state=in_progress
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=audio_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
+late: 200 {"id":"audio_<job>","object":"audio.sound_effects.deleted","deleted":true}
+its program: gone, files: nothing
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+one less: 202
+its program: gone, files: audio .gufo-media-job; audio .gufo-media-job input-video; audio .gufo-media-job input-video; audio .gufo-media-job input-video; audio .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=fake-musician provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [ERROR] [model] video frames=3 fps=2.000000
+  | [ERROR] [model] duration=1.500000
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=audio_<job> event=finished state=in_progress
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [ERROR] [model] video frames=3 fps=2.000000
+  | [ERROR] [model] duration=1.500000
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=audio_<job> event=finished state=cancelled
+  | [ERROR] [model] a late report does not count
+  | [ERROR] [model] unloaded
 === video upscale lifecycle ===
 GET /health: 200 {"status":"ok","jobs_queued":0,"jobs_running":0}
 GET /ready: 200 {"status":"ready","model":"fake-painter","jobs_queued":0,"jobs_running":0}
@@ -555,6 +628,84 @@ exit=0
   | [INFO] [server] event=shutdown_requested signal=15
   | [INFO] [media] job=video_<job> event=finished state=cancelled
   | [ERROR] [model] unloaded
+=== video upscale ffmpeg ends ===
+probe: 200 {"id":"video_<job>","object":"video.upscale.deleted","deleted":true}
+its program: gone, files: nothing
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+one less: 202
+its program: gone, files: video .gufo-media-job; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=finished state=in_progress
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=video_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
+slow: 200 {"id":"video_<job>","object":"video.upscale.deleted","deleted":true}
+its program: gone, files: nothing
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+one less: 202
+its program: gone, files: video .gufo-media-job; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=finished state=in_progress
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=video_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
+late: 200 {"id":"video_<job>","object":"video.upscale.deleted","deleted":true}
+its program: gone, files: nothing
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+one less: 202
+its program: gone, files: video .gufo-media-job; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=finished state=in_progress
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=video_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
 === interpolate lifecycle ===
 GET /health: 200 {"status":"ok","jobs_queued":0,"jobs_running":0}
 GET /ready: 200 {"status":"ready","model":"fake-painter","jobs_queued":0,"jobs_running":0}
@@ -750,6 +901,80 @@ exit=0
   | [INFO] [server] event=shutdown_requested signal=15
   | [INFO] [media] job=video_<job> event=finished state=cancelled
   | [ERROR] [model] unloaded
+=== interpolate ffmpeg ends ===
+probe: 200 {"id":"video_<job>","object":"video.interpolation.deleted","deleted":true}
+its program: gone, files: nothing
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+one less: 202
+its program: gone, files: video .gufo-media-job; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=finished state=in_progress
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=video_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
+slow: 200 {"id":"video_<job>","object":"video.interpolation.deleted","deleted":true}
+its program: gone, files: nothing
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+one less: 202
+its program: gone, files: video .gufo-media-job; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=finished state=in_progress
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=video_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
+late: 200 {"id":"video_<job>","object":"video.interpolation.deleted","deleted":true}
+its program: gone, files: nothing
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+one less: 202
+its program: gone, files: video .gufo-media-job; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=finished state=in_progress
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=video_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
 === object lifecycle ===
 GET /health: 200 {"status":"ok","jobs_queued":0,"jobs_running":0}
 GET /ready: 200 {"status":"ready","model":"fake-sculptor","jobs_queued":0,"jobs_running":0}
@@ -911,6 +1136,9 @@ exit=0
   | [INFO] [http] request=r12 event=completed method=POST path=/v1/images/upscale status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] unloaded
+=== device lost beside ffmpeg ===
+exit=75
+its program: still there
 === audio loads ===
 serve audio-generation --root <dir>/root audio
 exit=2
