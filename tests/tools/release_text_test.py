@@ -100,6 +100,26 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(models, [])
         self.assertIn("different weights", *left_out.values())
 
+    def test_settings_recorded_later_are_compared(self):
+        def users(old, new):
+            return [b for b in compare(old, new)[0][0]["benchmarks"] if b["axis"] == "concurrency"]
+
+        self.assertTrue(users(self.old, self.new))
+        for document, value in ((self.old, None), (self.new, 2048)):
+            for suite in document["suites"]:
+                fixed = suite.setdefault("fixed", {})
+                fixed.pop("prompt_tokens", None)
+                if value:
+                    fixed["prompt_tokens"] = value
+        self.assertTrue(users(self.old, self.new))
+        for suite in self.old["suites"]:
+            suite["fixed"]["prompt_tokens"] = 512
+        self.assertEqual(compare(self.old, self.new)[0], [])
+
+    def test_loom_packages_are_read(self):
+        for folder in gains.FOLDERS:
+            self.assertTrue(list((ROOT / folder).glob("*/benchmarks.json")), folder)
+
     def test_lower_is_better_for_durations(self):
         self.assertEqual(gains.improvement(2.0, 1.0, "lower"), 50)
         self.assertEqual(gains.improvement(2.0, 3.0, "higher"), 50)

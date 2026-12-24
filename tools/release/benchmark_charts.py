@@ -104,7 +104,7 @@ def overview(models: list[dict], path: Path) -> Path | None:
     page.text(MARGIN, 42, "What got faster in this release", 24, BOLD)
     platforms = " and ".join(sorted({m["platform"] for m, _ in shown}))
     page.text(MARGIN, 66, f"Compared with the previous release, measured on {platforms}. "
-              "Before and now: at the context size with the biggest gain.", color=INK_3)
+              "Before → now is where the gain is biggest.", color=INK_3)
     # The columns follow the longest model name, and the bars leave room for their labels.
     second = max(214, 68 + max(page.width(m["name"], 14.5, SEMIBOLD) for m, _ in shown))
     zero = second + 356
@@ -122,8 +122,9 @@ def overview(models: list[dict], path: Path) -> Path | None:
         for gain in found:
             best = gain["best"]
             page.text(second, y + 22, gain["name"], color=INK_2)
-            page.text(zero - 8, y + 22, f"{number(best['old'])} → {number(best['new'])} {best['unit']}", 11, MONO,
-                      INK_4, "right")
+            where = f" at {size(best)}" if size(best) else ""
+            page.text(zero - 8, y + 22, f"{number(best['old'])} → {number(best['new'])} {best['unit']}{where}", 11,
+                      MONO, INK_4, "right")
             high, low = (max(gain[k]["gain"] * scale, 5) for k in ("best", "least"))
             if high - low > 2:
                 page.box(zero, y + 8, high, 18, pale(color))

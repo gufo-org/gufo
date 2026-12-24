@@ -25,11 +25,13 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from gufo import benchmarks as bench  # noqa: E402
 
-MODELS = "docs/internal/models"
+FOLDERS = ("docs/internal/models", "docs/internal/loom")
 # Smaller differences are within what repeated runs of one build show.
 NOISE = 5.0
 # How long before the previous release its results may have been measured.
 MAX_AGE_DAYS = 30
+# Settings that older files leave out, although their runs used the same value.
+RECORDED_LATER = {"prompt_tokens"}
 # Plainer names for the profile's highlight labels.
 NAMES = {
     "Drafter decode": "Decode with a drafter",
@@ -49,19 +51,26 @@ def git(repo: Path, *args: str) -> str:
 
 def read_models(repo: Path, rev: str) -> dict[str, dict]:
     """Every model's benchmarks.json at `rev`, keyed by its folder."""
-    names = git(repo, "ls-tree", "-r", "--name-only", rev, "--", MODELS).splitlines()
+    names = git(repo, "ls-tree", "-r", "--name-only", rev, "--", *FOLDERS).splitlines()
     return {name.split("/")[-2]: json.loads(git(repo, "show", f"{rev}:{name}"))
             for name in names if name.endswith("/benchmarks.json")}
 
 
 def cell_key(suite: dict, params: dict, metric: str) -> tuple:
-    return suite["id"], json.dumps([suite.get("fixed"), params], sort_keys=True), metric
+    fixed = {k: v for k, v in (suite.get("fixed") or {}).items() if k not in RECORDED_LATER}
+    return suite["id"], json.dumps([fixed, params], sort_keys=True), metric
+
+
+def same_settings(old: dict, new: dict) -> bool:
+    """Whether the settings outside the key agree where both files record them."""
+    return all(old["later"].get(k, v) == v for k, v in new["later"].items())
 
 
 def cells(document: dict, platform: str) -> dict[tuple, dict]:
     """The Gufo values measured on `platform`."""
     found = {}
     for suite in document.get("suites", []):
+        later = {k: v for k, v in (suite.get("fixed") or {}).items() if k in RECORDED_LATER}
         for result in suite.get("results", []):
             if (result.get("engine") != "gufo" or result.get("status") != "measured"
                     or bench.result_platform(document, result) != platform):
@@ -69,7 +78,7 @@ def cells(document: dict, platform: str) -> dict[tuple, dict]:
             run = document.get("runs", {}).get(result.get("run")) or {}
             for metric, value in result.get("metrics", {}).items():
                 found[cell_key(suite, result["params"], metric)] = {
-                    "value": value["value"], "date": str(run.get("date") or ""),
+                    "value": value["value"], "later": later, "date": str(run.get("date") or ""),
                     "run": (result.get("run"), run.get("version"), run.get("date"))}
     return found
 
@@ -97,7 +106,7 @@ class Pairs:
     def get(self, suite: dict, params: dict, metric: str) -> dict | None:
         key = cell_key(suite, params, metric)
         old, new = self.before.get(key), self.after.get(key)
-        if (not old or not new or old["run"] == new["run"] or not old["value"]
+        if (not old or not new or not same_settings(old, new) or old["run"] == new["run"] or not old["value"]
                 or new["date"] < self.since or old["date"] < self.oldest):
             return None
         spec = self.registry["metrics"][metric]
@@ -133,7 +142,8 @@ def compare(old: dict[str, dict], new: dict[str, dict], since: str, registry: di
     """(the compared models, biggest gain first; {model: why it can't be compared})."""
     models, left_out = [], {}
     peers: dict[str, list[str]] = {}
-    for document in new.values():
+    for document in sorted(new.values(), key=lambda d: ("package" in d["model"], d["model"].get("name", ""))):
+        # Loom packages come last, so that they don't change the other models' colors.
         peers.setdefault(document["model"]["category"], []).append(document["model"].get("name", ""))
     for folder, document in sorted(new.items()):
         info = document["model"]
@@ -157,7 +167,7 @@ def compare(old: dict[str, dict], new: dict[str, dict], since: str, registry: di
             left_out[name] = pairs.why_none()
             continue
         models.append({"id": folder, "name": name, "category": info["category"],
-                       "color": sorted(peers[info["category"]]).index(name) if name in peers[info["category"]] else 0,
+                       "color": peers[info["category"]].index(name) if name in peers[info["category"]] else 0,
                        "platform": bench.default_platform(document), "benchmarks": benchmarks})
     models.sort(key=lambda m: (-max([g["best"]["gain"] for g in gains(m)], default=-1), m["name"]))
     return models, left_out
