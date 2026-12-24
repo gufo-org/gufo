@@ -110,6 +110,14 @@ void Planning() {
   assert(plan.size() == 2 && plan[1].boundary == 10000);
   assert(PlanCaptures(adapter, *slot, {10000, 0, 1500, 0, true, false, {}, 0})
              .size() == 2);
+  // Room for two or more also keeps the deepest, where another question about
+  // the same document resumes.
+  plan = PlanCaptures(adapter, *slot, {10000, 0, 1500, 0, true, false, {}, 2});
+  assert(plan.size() == 4 && plan[1].boundary == 2048 &&
+         plan[2].boundary == 8192);
+  plan = PlanCaptures(adapter, *slot, {10000, 0, 1500, 0, true, false, {}, 3});
+  assert(plan.size() == 5 && plan[2].boundary == 4096 &&
+         plan[3].boundary == 8192);
   // Grid points on pass ends, or halfway through a pass of 8192 rows or
   // more: each snaps to the stop before it, once, and one with none past the
   // reused prefix is dropped. Required and branch points still split passes.
@@ -153,6 +161,8 @@ void Planning() {
   assert(GridLimit(8ULL << 30, 133'100'000) == 4);
   assert(GridLimit(1ULL << 30, 133'100'000) == 0);
   assert(GridLimit(1ULL << 30, 0) == 4);
+  // NemoChonk's 1 GiB share beside streamed experts, about 33 MB each.
+  assert(GridLimit(1ULL << 30, 33'000'000) == 2);
 }
 void Branches() {
   for (bool branched : {false, true}) {

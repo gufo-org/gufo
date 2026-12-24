@@ -28,7 +28,8 @@ struct CapturePlanRequest {
   Rows prompt{}, reused{}, stable{}, common{};
   bool grid{true}, learn{true};
   std::span<const Rows> already_retained;
-  // Keeps the shallowest eligible grid points, including retained ones.
+  // Keeps the shallowest eligible grid points, including retained ones; with
+  // room for two or more, the last kept is the deepest.
   std::size_t grid_limit{4};
   // Boundaries other prompts are expected to share, such as the end of a
   // leading system message, planned like learned points. Unlike `common`,

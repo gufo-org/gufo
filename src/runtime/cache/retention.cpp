@@ -92,9 +92,9 @@ std::vector<CaptureCandidate> PlanCaptures(const Adapter& adapter,
     const auto& ends = on_passes ? stops : passes;
     const Rows grid = (r.prompt - 1) / 2048;
     const Rows count = std::min<Rows>(grid, 4);
-    std::size_t planned = 0;
+    std::vector<Rows> points;
     Rows snapped = 0;
-    for (Rows i = 1; i <= count && planned < r.grid_limit; ++i) {
+    for (Rows i = 1; i <= count; ++i) {
       Rows position = (grid / count * i + grid % count * i / count) * 2048;
       auto pass = std::ranges::upper_bound(ends, position);
       if (pass != ends.begin() &&
@@ -110,11 +110,18 @@ std::vector<CaptureCandidate> PlanCaptures(const Adapter& adapter,
         continue;
       snapped = position;
       if (position > r.reused && position - r.reused >= 2048 &&
-          r.prompt - position > 128) {
-        add(position, CheckpointPurpose::kGrid, false);
-        ++planned;
-      }
+          r.prompt - position > 128)
+        points.push_back(position);
     }
+    // Under a limit, the last kept point is the deepest: another question
+    // about the same long document resumes there. A single one stays shallow.
+    if (points.size() > r.grid_limit) {
+      if (r.grid_limit >= 2)
+        points[r.grid_limit - 1] = points.back();
+      points.resize(r.grid_limit);
+    }
+    for (const auto position : points)
+      add(position, CheckpointPurpose::kGrid, false);
   }
   const auto learned = [&](Rows position) {
     if (!std::ranges::binary_search(passes, position))
