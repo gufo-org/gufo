@@ -8,13 +8,13 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <future>
 #include <numeric>
 #include <optional>
 #include <thread>
 
 #include "src/runtime/cache/prefetch_cursor.hpp"
+#include "tests/runtime/cache/corrupt_file.hpp"
 #include "tests/runtime/cache/fake_adapter.hpp"
 #include "tests/support/temporary_directory.hpp"
 
@@ -26,21 +26,6 @@ struct Directory {
   TemporaryDirectory owner{"gufo-streaming-test"};
   fs::path path{owner.path()};
 };
-// Overwrites one byte of a payload file in place. The store skips the
-// checksum of a file it verified while its inode, size, mtime and ctime are
-// unchanged, and Linux stamps those times from a coarse clock, so a write in
-// the same tick as the file's last change can leave them all equal. Moving
-// mtime forward makes the store check the file again.
-void Corrupt(const fs::path& path, std::streamoff offset = 0,
-             char byte = '\xff') {
-  {
-    std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
-    file.seekp(offset);
-    file.put(byte);
-  }
-  fs::last_write_time(path,
-                      fs::last_write_time(path) + std::chrono::seconds(1));
-}
 struct Guard final : MutationGuard {
   void BeforeOverwrite(ComponentId, Rows, Rows) override {}
   void BeforeRelease(ComponentId, Rows, Rows) noexcept override {}
