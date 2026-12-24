@@ -1716,10 +1716,11 @@ __global__ void __launch_bounds__(256)
   constexpr int kEmbd = S.embd;
   const int g = blockIdx.y, l = threadIdx.x % 32;
   const TableSeq& q = tb.seq[g];
+  const int cnt = q.count_ptr ? *q.count_ptr : q.count;
   const int wid = blockIdx.x * 8 + threadIdx.x / 32;
-  if (wid >= q.rows * q.count)
+  if (wid >= q.rows * cnt)
     return;
-  const int r = q.row0 + wid / q.count, c = wid % q.count;
+  const int r = q.row0 + wid / cnt, c = wid % cnt;
   float acc;
   if constexpr (planar) {
     acc = PlanarHeadDot<F, kEmbd>(head, q.ids[c], h + (size_t)r * kEmbd, l);
@@ -1756,7 +1757,7 @@ __global__ void __launch_bounds__(32)
   const int* tid = nullptr;
   for (int g = 0; g < tb.count; ++g)
     if (row >= tb.seq[g].row0 && row < tb.seq[g].row0 + tb.seq[g].rows) {
-      tn = tb.seq[g].count;
+      tn = tb.seq[g].count_ptr ? *tb.seq[g].count_ptr : tb.seq[g].count;
       tid = tb.seq[g].ids;
     }
   const float* tv = tab + (size_t)row * kTableRows;

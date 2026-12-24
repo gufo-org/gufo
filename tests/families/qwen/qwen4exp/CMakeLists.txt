@@ -369,8 +369,8 @@ if (TARGET gufo_qwen38_flash_next_hip)
     gufo_qwen_qwen4exp_reference gufo_qwen38_flash_next_hip qwen4exp_test_hip)
 endif()
 
-# Two ranks of Flash-Next over RDMA against one host (tp_probe.cpp). It
-# pairs over the authenticated TP=2 link, which is Linux only.
+# Two ranks of Flash-Next over RDMA or HIP IPC against one host (tp_probe.cpp).
+# It pairs over the authenticated TP=2 link, which is Linux only.
 if (TARGET gufo_qwen38_flash_next_hip AND NOT WIN32)
   add_executable(qwen38_flash_next_tp_probe EXCLUDE_FROM_ALL tp_probe.cpp)
   target_compile_definitions(qwen38_flash_next_tp_probe PRIVATE
@@ -379,6 +379,27 @@ if (TARGET gufo_qwen38_flash_next_hip AND NOT WIN32)
     "QWEN4EXP_TEST_MODEL_NS=gufo::models::qwen38_flash_next")
   target_link_libraries(qwen38_flash_next_tp_probe PRIVATE
     gufo_qwen38_flash_next_hip qwen4exp_test_hip gufo_tp_control)
+endif()
+
+if (TARGET gufo_qwen4_35b_a3b_hip AND NOT WIN32)
+  add_executable(qwen4_35b_a3b_tp_probe EXCLUDE_FROM_ALL tp_probe.cpp)
+  target_compile_definitions(qwen4_35b_a3b_tp_probe PRIVATE
+    "QWEN4EXP_TEST_MODEL_OPS=\"src/models/qwen4_35b_a3b/kernels/rocm/model_ops.hpp\""
+    "QWEN4EXP_TEST_MODEL_TRAITS=\"src/models/qwen4_35b_a3b/traits.hpp\""
+    "QWEN4EXP_TEST_MODEL_NS=gufo::models::qwen4_35b_a3b")
+  target_link_libraries(qwen4_35b_a3b_tp_probe PRIVATE
+    gufo_qwen4_35b_a3b_hip qwen4exp_test_hip gufo_tp_control)
+endif()
+
+if (NOT WIN32)
+  add_executable(qwen4exp_tp_ipc_e2e_test tp_ipc_e2e_test.cpp)
+  target_include_directories(qwen4exp_tp_ipc_e2e_test PRIVATE ${PROJECT_SOURCE_DIR})
+  target_link_libraries(qwen4exp_tp_ipc_e2e_test PRIVATE qwen4exp_test_hip)
+  add_test(NAME qwen4exp.tp_ipc_e2e COMMAND qwen4exp_tp_ipc_e2e_test)
+  set_tests_properties(qwen4exp.tp_ipc_e2e PROPERTIES
+    LABELS "qwen4exp;families;qwen;hip;gpu;multi-gpu"
+    SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+  add_dependencies(qwen4exp_tests qwen4exp_tp_ipc_e2e_test)
 endif()
 
 # CTest reads QWEN38_FLASH_NEXT_MODEL and QWEN38_FLASH_NEXT_MTP_MODEL, else

@@ -1416,15 +1416,19 @@ struct Uploader {
   }
 };
 
-/// Whether `w` can be split as `partition` asks: the Flash-Next geometry,
-/// head counts that divide evenly, and plain Q8_0 trunk projections whose
-/// heads are whole rows and whole 32-value blocks.
+/// Whether `w` can be split as `partition` asks: a supported qwen4exp geometry
+/// (or compact test geometry with divisible hidden/expert dimensions), head
+/// counts that divide evenly, and plain Q8_0 trunk projections whose heads are
+/// whole rows and whole 32-value blocks.
 bool SplitFits(const ModelWeights& w, const distributed::TpPartition& partition,
                std::string* why) {
   const Config& c = w.config;
   const std::uint32_t world = partition.world_size;
-  if (c.MatchGeometry() != kFlashNextGeometry || world != 2) {
-    *why = "TP=2 supports the Qwen3.8-Flash-Next geometry only";
+  const bool geometry_ok = c.MatchGeometry().has_value() ||
+                           (c.hidden_size >= 64 && c.hidden_size % 32 == 0 &&
+                            c.expert_ff >= 64 && c.expert_ff % 64 == 0);
+  if (!geometry_ok || world != 2) {
+    *why = "TP=2 requires world_size == 2 and a divisible qwen4exp geometry";
     return false;
   }
   if (!partition.Valid() || partition.expert_ff != c.expert_ff) {
@@ -1632,7 +1636,7 @@ bool DeviceModel::PlanarHeadEligible(std::string* error_msg) const {
   const DeviceTensor& head = target_head();
   if (!head_planar_ && !output_q6k_.empty())
     return head.format_state == nullptr && head.experts == 1 &&
-           tp_world_size_ == 1 && head.data != token_embd_.data &&
+           head.data != token_embd_.data &&
            qwen4exp_mmq_q6_Kp_convertible(head.data,
                                           static_cast<int>(head.rows),
                                           static_cast<int>(head.cols)) != 0;
@@ -1641,8 +1645,7 @@ bool DeviceModel::PlanarHeadEligible(std::string* error_msg) const {
   if (head_planar_ || head.empty() || head.type != core::GgmlType::kQ8_0 ||
       head.format_state != nullptr || !output_q6k_.empty() ||
       head.f16_projection || head.c12 != nullptr || head.experts != 1 ||
-      tp_world_size_ != 1 || head.data == token_embd_.data ||
-      head.rows > (std::uint32_t{1} << 30))
+      head.data == token_embd_.data || head.rows > (std::uint32_t{1} << 30))
     return false;
   const int status =
       qwen4exp_mmq_q8_0p_convertible(head.data, static_cast<int>(head.rows),

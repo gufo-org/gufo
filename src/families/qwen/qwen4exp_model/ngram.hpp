@@ -237,7 +237,10 @@ private:
   /// Resident mode: every encoded row, indexed by row number. Set before the
   /// first gather and never cleared.
   bool resident_{false};
+  const std::uint8_t* resident_data_{nullptr};
   std::vector<std::uint8_t> resident_rows_;
+  void* resident_mmap_{nullptr};
+  std::size_t resident_mmap_bytes_{0};
 
   platform::PlatformFile file_{platform::kInvalidFile};
   /// Direct I/O for KeepWarm, whose reads must reach the device.
