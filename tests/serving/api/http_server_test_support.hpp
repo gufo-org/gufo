@@ -369,9 +369,6 @@ public:
       : backend(std::make_shared<FakeBackend>()),
         server(std::move(host), 0, selected ? selected : backend, nullptr,
                nullptr, nullptr, std::move(options)) {
-    server.add("GET", "/peer", [](const auto& request, auto&) {
-      return gufo::server::HttpResponse{.body = request.client_id};
-    });
     server.add("POST", "/echo", [](const auto& request, auto&) {
       return gufo::server::HttpResponse{.body = request.body};
     });
@@ -396,18 +393,6 @@ public:
                 log->error_event_sent = reported;
               },
           .stream_log = log,
-      };
-    });
-    server.add("POST", "/sse-idle", [](const auto&, auto&) {
-      return gufo::server::HttpResponse{
-          .headers = {{"Content-Type", "text/event-stream"}},
-          .streaming_body =
-              [](const auto& write) {
-                (void)write("data: first\n\n");
-                std::this_thread::sleep_for(std::chrono::milliseconds(90));
-                (void)write("data: last\n\n");
-                (void)write("data: [DONE]\n\n");
-              },
       };
     });
     // Streams one event, then holds the response open until the test
@@ -487,6 +472,15 @@ public:
   std::binary_semaphore run_finished{0};
   std::jthread worker;
 };
+
+/// A chat request with the header lines `headers`. The backend then names the
+/// client it was served for: `LastCall().client_id`.
+inline std::string HelloRequest(const std::string& headers) {
+  const std::string body =
+      R"({"model":"test","messages":[{"role":"user","content":"hi"}]})";
+  return "POST /v1/chat/completions HTTP/1.1\r\n" + headers +
+         "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+}
 
 inline void ExpectStatus(const std::string& response, int status) {
   if (!response.starts_with("HTTP/1.1 " + std::to_string(status) + " ")) {

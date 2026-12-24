@@ -532,12 +532,10 @@ TEST_CASE("TestForwardedClientPerRequest") {
   std::string buffered;
   for (const char* client : {"198.51.100.1", "198.51.100.2"}) {
     const std::string request =
-        "GET /peer HTTP/1.1\r\nX-Forwarded-For: " + std::string(client) +
-        "\r\n\r\n";
+        HelloRequest("X-Forwarded-For: " + std::string(client) + "\r\n");
     SendAll(fd, request);
-    const auto response = ReadFramedResponse(fd, buffered);
-    ExpectStatus(response, 200);
-    assert(response.substr(response.find("\r\n\r\n") + 4) == client);
+    ExpectStatus(ReadFramedResponse(fd, buffered), 200);
+    assert(server.backend->LastCall().client_id == client);
   }
   net::CloseSocket(fd);
 }
