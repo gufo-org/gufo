@@ -22,7 +22,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <ostream>
 #include <regex>
 #include <span>
 #include <sstream>
@@ -31,7 +30,6 @@
 #include <string_view>
 #include <thread>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include "src/ext/image.hpp"
@@ -42,15 +40,16 @@
 #include "src/serving/media/media_service/cpp/media_video.hpp"
 #include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
+#include "tests/serving/api/http_replies_models.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
 
 namespace {
 
+using namespace gufo::http_replies;
+
 namespace ext = gufo::ext;
 namespace fs = std::filesystem;
 namespace server = gufo::server;
-
-std::ostringstream transcript;
 
 void Section(std::string_view name) {
   transcript << "=== " << name << " ===\n";
@@ -174,7 +173,7 @@ struct Served {
 };
 
 struct Services {
-  std::shared_ptr<FakeBackend> text;
+  std::shared_ptr<server::TextGenerationBackend> text;
   std::shared_ptr<server::VideoJobService> video;
   std::shared_ptr<server::TtsService> tts;
   std::shared_ptr<server::AsrService> asr;
@@ -307,116 +306,6 @@ std::shared_ptr<server::DecisionService> Decision() {
       std::make_unique<Runner>(), "runner", "decision-test-with-a-long-name",
       std::vector<std::string>{"decision-alias-with-a-long-name"});
 }
-
-/// Holds a job until the test lets it go on.
-struct Gate {
-  std::mutex mutex;
-  std::condition_variable changed;
-  bool closed{false};
-  bool entered{false};
-
-  bool Pass(const ext::CancellationCheck& cancelled) {
-    std::unique_lock lock(mutex);
-    entered = true;
-    changed.notify_all();
-    while (closed) {
-      if (cancelled())
-        return false;
-      changed.wait_for(lock, std::chrono::milliseconds(5));
-    }
-    return true;
-  }
-  void Close() {
-    const std::lock_guard lock(mutex);
-    closed = true;
-    entered = false;
-  }
-  void WaitEntered() {
-    std::unique_lock lock(mutex);
-    changed.wait(lock, [&] { return entered; });
-  }
-  void Open() {
-    const std::lock_guard lock(mutex);
-    closed = false;
-    changed.notify_all();
-  }
-};
-
-/// Tells what reached the model: the prompt "report" answers with every value
-/// of the request, any other with an image that shows the seed.
-class ReportingImageRunner final : public ext::ImageRunner {
-public:
-  explicit ReportingImageRunner(ext::ImageCapabilities capabilities)
-      : capabilities_(capabilities) {}
-  ext::ImageResult Generate(const ext::ImageRequest& request,
-                            const ext::CancellationCheck& cancelled) override {
-    if (gate != nullptr)
-      (void)gate->Pass(cancelled);
-    if (request.prompt.starts_with("report"))
-      throw std::runtime_error(Report(request));
-    active_ = request.loras;
-    const auto seed = static_cast<std::uint8_t>(request.seed);
-    return {.image = {.width = 2,
-                      .height = 1,
-                      .rgba = {seed, 2, 3, 255, 4, 5, 6, 128}},
-            .metrics = {.total_ms = 12.5,
-                        .steps = request.steps ? request.steps : 20,
-                        .guidance_scale = 3.5F}};
-  }
-  std::optional<ext::ImageCapabilities> Capabilities() const override {
-    return capabilities_;
-  }
-  void ValidateRequest(const ext::ImageRequest& request) const override {
-    if (request.prompt == "refused")
-      throw std::invalid_argument("the provider refuses this prompt");
-  }
-  ext::ImageLoraInfo AddLora(const std::string& name,
-                             const std::string&) override {
-    return {name + "-format", name.size(), 4, 16};
-  }
-  std::vector<ext::ImageLora> ActiveLoras() const override { return active_; }
-
-  std::shared_ptr<Gate> gate;
-
-private:
-  static std::string Report(const ext::ImageRequest& request) {
-    std::ostringstream out;
-    const auto bytes = [&](const std::vector<std::uint8_t>& values) {
-      for (const int value : values)
-        out << ' ' << value;
-    };
-    const auto pixels = [&](const ext::ImageBuffer& image) {
-      out << image.width << 'x' << image.height;
-      bytes(image.rgba);
-    };
-    out << request.width << 'x' << request.height << " steps=" << request.steps
-        << " seed=" << request.seed
-        << " background=" << static_cast<int>(request.background)
-        << " strength=" << request.strength << " negative=["
-        << request.negative_prompt << "] guidance=";
-    if (request.guidance_scale)
-      out << *request.guidance_scale;
-    out << " prompt=[" << request.prompt << ']';
-    for (const auto& lora : request.loras)
-      out << " lora=" << lora.name << ':' << lora.scale;
-    for (const auto& image : request.images) {
-      out << " reference=";
-      pixels(image);
-    }
-    if (request.init_image) {
-      out << " start=";
-      pixels(*request.init_image);
-    }
-    if (request.mask) {
-      out << " mask=" << request.mask->width << 'x' << request.mask->height;
-      bytes(request.mask->values);
-    }
-    return out.str();
-  }
-
-  ext::ImageCapabilities capabilities_;
-  std::vector<ext::ImageLora> active_;
-};
 
 std::shared_ptr<server::ImageService> ReportingImage(
     ext::ImageCapabilities capabilities, std::shared_ptr<Gate> gate = {}) {
@@ -579,33 +468,6 @@ std::shared_ptr<server::VideoJobService> Video(const fs::path& root) {
       });
 }
 
-class ObjectRunner final : public ext::experimental::ObjectGenerationRunner {
-public:
-  bool Generate(const ext::experimental::ObjectGenerationRequest& request,
-                const ext::CancellationCheck&,
-                const ext::experimental::MediaProgress&,
-                ext::experimental::ObjectGenerationResult* result,
-                std::string* error) override {
-    if (request.prompt == "broken") {
-      *error = "object broke";
-      return false;
-    }
-    const std::string bytes = "glTF" + request.prompt;
-    result->data.assign(bytes.begin(), bytes.end());
-    return true;
-  }
-  ext::experimental::ObjectGenerationCapabilities Capabilities()
-      const override {
-    return {.prompt = ext::experimental::MediaSupport::kRequired,
-            .image = ext::experimental::MediaSupport::kUnsupported,
-            .seed = false,
-            .steps = false,
-            .guidance = false,
-            .formats = {"glb"},
-            .request_options = {}};
-  }
-};
-
 std::shared_ptr<server::MediaService> Media(const fs::path& root) {
   return std::make_shared<server::MediaService>(
       std::make_unique<ObjectRunner>(),
@@ -614,303 +476,6 @@ std::shared_ptr<server::MediaService> Media(const fs::path& root) {
 }
 
 // ---- Media models that tell what reached them ----
-
-namespace experimental = ext::experimental;
-
-void Print(std::ostream& out, const ext::ImageBuffer& image) {
-  out << image.width << 'x' << image.height;
-  for (const int value : image.rgba)
-    out << ' ' << value;
-}
-
-void Print(std::ostream& out, const ext::ParsedOptions& options) {
-  for (const auto& [name, value] : options) {
-    out << ' ' << name << '=';
-    std::visit([&](const auto& held) { out << held; }, value);
-    out << '#' << value.index();
-  }
-}
-
-template<typename T>
-void Print(std::ostream& out, std::string_view name,
-           const std::optional<T>& value) {
-  out << ' ' << name << '=';
-  if (value)
-    out << '[' << *value << ']';
-}
-
-experimental::MediaRequestOptions EveryOption() {
-  return {{.name = "flag",
-           .type = ext::OptionType::kBoolean,
-           .commands = {},
-           .help = "A flag"},
-          {.name = "count",
-           .type = ext::OptionType::kInteger,
-           .commands = {},
-           .help = ""},
-          {.name = "ratio",
-           .type = ext::OptionType::kNumber,
-           .commands = {},
-           .help = "A ratio"},
-          {.name = "text",
-           .type = ext::OptionType::kString,
-           .commands = {},
-           .help = ""}};
-}
-
-class ReportingAudioRunner final : public experimental::AudioGenerationRunner {
-public:
-  ReportingAudioRunner(experimental::AudioGenerationCapabilities capabilities,
-                       std::shared_ptr<Gate> gate)
-      : capabilities_(std::move(capabilities)), gate_(std::move(gate)) {}
-
-  bool Generate(const experimental::AudioGenerationRequest& request,
-                const ext::CancellationCheck& cancelled,
-                const experimental::MediaProgress& progress,
-                experimental::AudioGenerationResult* result,
-                std::string* error) override {
-    if (!gate_->Pass(cancelled)) {
-      *error = "stopped";
-      return false;
-    }
-    if (request.prompt == "broken") {
-      *error = "audio broke";
-      return false;
-    }
-    if (request.prompt == "throws")
-      throw std::runtime_error("audio threw");
-    if (!progress("generate", 1, 2))
-      return false;
-    result->score = Report(request);
-    result->score_format = "abc";
-    if (request.plan_only)
-      return true;
-    result->audio.sample_rate = SampleRate();
-    result->audio.channels = Channels();
-    result->audio.samples = {0.0F, 0.5F, -0.5F, 1.5F};
-    result->seed = request.seed.value_or(7);
-    result->finish = experimental::AudioGenerationFinish::kTruncated;
-    result->telemetry_json = R"({"steps_run":3})";
-    return true;
-  }
-  experimental::AudioGenerationCapabilities Capabilities() const override {
-    return capabilities_;
-  }
-  bool ValidateRequest(const experimental::AudioGenerationRequest& request,
-                       std::string* field, std::string* error) const override {
-    if (request.prompt == "refused" || request.prompt == "refused silently") {
-      *field = "prompt";
-      if (request.prompt == "refused")
-        *error = "the model refuses this prompt";
-      return false;
-    }
-    return true;
-  }
-  std::uint32_t SampleRate() const override { return 1000; }
-  std::string ModelId() const override { return "audio-test"; }
-
-private:
-  static std::string Report(
-      const experimental::AudioGenerationRequest& request) {
-    std::ostringstream out;
-    out << "kind=" << static_cast<int>(request.kind) << " prompt=["
-        << request.prompt << "] negative=[" << request.negative_prompt
-        << "] lyrics=[" << request.lyrics << ']';
-    Print(out, "language", request.language);
-    Print(out, "bpm", request.bpm);
-    Print(out, "key", request.key);
-    Print(out, "meter", request.beats_per_bar);
-    Print(out, "seconds", request.duration_seconds);
-    out << " score=[" << request.score << "] format=[" << request.score_format
-        << "] plan=" << request.plan_only;
-    Print(out, "guidance", request.guidance);
-    Print(out, "steps", request.steps);
-    Print(out, "seed", request.seed);
-    Print(out, request.options);
-    if (!request.reference_audio.samples.empty()) {
-      out << " reference=" << request.reference_audio.sample_rate << '/'
-          << request.reference_audio.channels;
-      for (const float sample : request.reference_audio.samples)
-        out << ' ' << sample;
-    }
-    if (request.image) {
-      out << " image=";
-      Print(out, *request.image);
-    }
-    if (request.video) {
-      out << " video=" << request.video->fps;
-      for (const auto& frame : request.video->frames) {
-        out << ' ';
-        Print(out, frame);
-      }
-    }
-    return out.str() + '\n';
-  }
-
-  experimental::AudioGenerationCapabilities capabilities_;
-  std::shared_ptr<Gate> gate_;
-};
-
-/// `flag` in the request's options answers with what the model was given.
-class ReportingFrameRunner final : public experimental::FramePostprocessRunner {
-public:
-  /// The largest input is 4x3, or any when not `bounded`.
-  explicit ReportingFrameRunner(bool everything, bool bounded = true)
-      : everything_(everything), bounded_(bounded) {}
-
-  experimental::FramePostprocessCapabilities Capabilities() const override {
-    if (!everything_)
-      return {.upscale_factors = {},
-              .interpolate = false,
-              .max_interpolation_times = 0,
-              .max_input_width = 0,
-              .max_input_height = 0,
-              .request_options = {}};
-    return {.upscale_factors = {2, 4},
-            .interpolate = true,
-            .max_interpolation_times = 1,
-            .max_input_width = bounded_ ? 4 : 0,
-            .max_input_height = bounded_ ? 3 : 0,
-            .request_options = EveryOption()};
-  }
-  bool Prepare(int width, int height, const ext::ParsedOptions& options,
-               std::string* error) override {
-    const auto* flag = ext::FindOption<bool>(options, "flag");
-    if (flag == nullptr || !*flag)
-      return true;
-    std::ostringstream out;
-    out << "prepare " << width << 'x' << height;
-    Print(out, options);
-    *error = out.str();
-    return false;
-  }
-  bool Upscale(const ext::ImageBuffer& input, int factor,
-               const ext::ParsedOptions&, const ext::CancellationCheck&,
-               ext::ImageBuffer* output, std::string*) override {
-    // This pixel stands for the loss of the device.
-    lost_ = input.rgba.front() == 66;
-    output->width = input.width * factor;
-    output->height = input.height * factor;
-    output->rgba.assign(
-        static_cast<std::size_t>(output->width) * output->height * 4,
-        input.rgba.front());
-    return true;
-  }
-  bool Interpolate(const ext::ImageBuffer& first,
-                   const ext::ImageBuffer& second, std::span<const float> times,
-                   const ext::ParsedOptions&, const ext::CancellationCheck&,
-                   std::vector<ext::ImageBuffer>* output,
-                   std::string*) override {
-    for (const float time : times) {
-      ext::ImageBuffer frame{
-          .width = first.width, .height = first.height, .rgba = {}};
-      const float value =
-          static_cast<float>(first.rgba.front()) +
-          time * static_cast<float>(second.rgba.front() - first.rgba.front());
-      frame.rgba.assign(first.rgba.size(),
-                        static_cast<std::uint8_t>(value + 0.5F));
-      output->push_back(std::move(frame));
-    }
-    return true;
-  }
-  std::string ModelId() const override { return "frames-test"; }
-  bool DeviceLost() const override { return lost_; }
-
-private:
-  bool everything_;
-  bool bounded_;
-  std::atomic<bool> lost_{false};
-};
-
-class ReportingObjectRunner final
-    : public experimental::ObjectGenerationRunner {
-public:
-  bool Generate(const experimental::ObjectGenerationRequest& request,
-                const ext::CancellationCheck&,
-                const experimental::MediaProgress& progress,
-                experimental::ObjectGenerationResult* result,
-                std::string*) override {
-    progress("mesh", 1, 1);
-    std::ostringstream out;
-    out << "prompt=[" << request.prompt << "] format=" << request.format;
-    Print(out, "seed", request.seed);
-    Print(out, "steps", request.steps);
-    Print(out, "guidance", request.guidance);
-    Print(out, request.options);
-    out << " image=";
-    Print(out, *request.image);
-    const std::string bytes = out.str();
-    result->data.assign(bytes.begin(), bytes.end());
-    result->seed = request.seed;
-    result->telemetry_json = R"({"faces":12})";
-    return true;
-  }
-  experimental::ObjectGenerationCapabilities Capabilities() const override {
-    return {.prompt = experimental::MediaSupport::kOptional,
-            .image = experimental::MediaSupport::kRequired,
-            .seed = true,
-            .steps = true,
-            .guidance = true,
-            .formats = {"glb", "obj"},
-            .request_options = EveryOption()};
-  }
-  bool ValidateRequest(const experimental::ObjectGenerationRequest& request,
-                       std::string* field, std::string* error) const override {
-    if (request.prompt != "refused")
-      return true;
-    *field = "prompt";
-    *error = "the model refuses this prompt";
-    return false;
-  }
-};
-
-/// Videos as "FAKEVID <width> <height> <fps> <audio>\n" and RGBA frames.
-class PlainVideoIo final : public server::MediaVideoIo {
-public:
-  bool Decode(const fs::path& input,
-              const server::MediaVideoDecodeOptions& options,
-              const fs::path& raw, server::MediaVideoInfo* info,
-              std::string* error, const std::function<bool()>&) override {
-    std::ifstream file(input, std::ios::binary);
-    std::string magic;
-    int audio = 0;
-    file >> magic >> info->width >> info->height >> info->fps >> audio;
-    if (magic != "FAKEVID") {
-      *error = "not a video";
-      return false;
-    }
-    file.get();
-    const std::string frames((std::istreambuf_iterator<char>(file)), {});
-    info->frames = frames.size() /
-                   (static_cast<std::size_t>(info->width) * info->height * 4);
-    info->has_audio = audio != 0;
-    if (info->frames > options.limits.max_frames) {
-      *error = "too many frames";
-      return false;
-    }
-    std::ofstream(raw, std::ios::binary) << frames;
-    return true;
-  }
-  bool Encode(const fs::path& raw, int width, int height, double fps,
-              const fs::path& audio_source, const fs::path& output,
-              std::string*, const std::function<bool()>&) override {
-    std::ifstream file(raw, std::ios::binary);
-    std::ofstream(output, std::ios::binary)
-        << "FAKEVID " << width << ' ' << height << ' ' << fps << ' '
-        << (audio_source.empty() ? 0 : 1) << '\n'
-        << std::string((std::istreambuf_iterator<char>(file)), {});
-    return true;
-  }
-  bool ReplaceAudio(const fs::path& video, const fs::path& audio_wav,
-                    const fs::path& output, std::string*,
-                    const std::function<bool()>&) override {
-    std::ifstream file(video, std::ios::binary);
-    std::ofstream(output, std::ios::binary)
-        << std::string((std::istreambuf_iterator<char>(file)), {}) << "AUDIO "
-        << fs::file_size(audio_wav);
-    return true;
-  }
-};
 
 std::string FakeVideo(int width, int height, std::string_view fps, bool audio,
                       std::initializer_list<int> frames) {
@@ -1255,6 +820,276 @@ void TextReplies() {
   Common(served);
   served.Post("after the loss", "/v1/chat/completions", "{" + user + "}");
   served.Post("after the loss", "/v1/embeddings", "{}");
+}
+
+/// The server's counters without the times, which vary.
+std::map<std::string, double> Counters(const Served& served) {
+  std::istringstream reply(
+      served.Raw("GET /metrics HTTP/1.1\r\nHost: test\r\n\r\n"));
+  std::map<std::string, double> counters;
+  for (std::string line; std::getline(reply, line);)
+    if (const auto end = line.rfind(' '); !line.starts_with('#') &&
+                                          line.starts_with("llamacpp:") &&
+                                          line.find("seconds") == line.npos)
+      counters[line.substr(0, end)] = std::strtod(line.c_str() + end, nullptr);
+  return counters;
+}
+
+void WholeTextReplies() {
+  Section("text routes that never stream");
+  const auto backend = std::make_shared<PlainBackend>();
+  const Served served(Make({.text = backend}));
+  using Result = server::TextGenerationBackend::Result;
+  using Finish = server::TextGenerationBackend::FinishReason;
+
+  served.Get("/lora-adapters");
+  backend->listing = {
+      {.id = 0, .path = "/a \"b\".gguf", .scale = 0.1F, .task_name = "t"},
+      {.id = 1,
+       .path = "c",
+       .scale = -2.0F,
+       .prompt_prefix = "p\n",
+       .kind = ext::TextAdapterKind::kSteeringAblation},
+      {.id = 2,
+       .path = "d",
+       .scale = 1.0F,
+       .kind = ext::TextAdapterKind::kSteeringAddition}};
+  served.Get("/lora-adapters");
+  const std::string loras[] = {
+      "[]",
+      R"([{"id":1,"scale":0.5}])",
+      R"([{"id":0,"scale":1},{"id":1,"scale":-1}])",
+      R"([{"id":2,"scale":1}])",
+      R"([{"id":1,"scale":0.5},{"id":1,"scale":1}])",
+      R"([{"id":1}])",
+      R"([{"id":"1","scale":1}])",
+      R"([{"id":1,"scale":"1"}])",
+      R"([{"id":1,"scale":1,"other":2}])",
+      R"([{"id":-1,"scale":1}])",
+      R"([{"id":0.5,"scale":1}])",
+      R"([{"id":1,"scale":1e99}])",
+      "[1]",
+      "{}",
+      "1",
+  };
+  for (const auto& lora : loras)
+    served.Post(lora, "/lora-adapters", lora);
+  served.Post("cut", "/lora-adapters", "[");
+  served.Post("empty", "/lora-adapters", "");
+
+  const std::string values[] = {"null", "true", "false", "1", "\"x\"", "[]"};
+  for (const std::string field :
+       {"add_special", "parse_special", "with_pieces"})
+    for (const auto& value : values)
+      served.Post(field + " " + value, "/tokenize",
+                  R"({"content":"hi",")" + field + "\":" + value + "}");
+  for (const std::string body :
+       {"[]", "null", "\"hi\"", "", "{}", R"({"content":1})",
+        R"({"content":""})", R"({"content":"a\u0000\"\ud83d\ude00"})",
+        R"({"content":"a","content":"b"})",
+        R"({"content":"hi","model":"other","unknown":1})"})
+    served.Post(body, "/tokenize", body);
+  backend->ids = {0, 1, 4294967295U};
+  served.Post("ids", "/tokenize", R"({"content":"hi"})");
+
+  // Every option of llama-server's completion, valid or not: the status and
+  // the body, unless that is the last one again.
+  server::HttpServerOptions keep;
+  keep.keep_alive = true;
+  const Served kept(Make({.text = backend}, keep));
+  KeptConnection connection(kept.server->port());
+  std::string last;
+  const auto complete = [&](const std::string& options,
+                            std::string_view headers = {}) {
+    const std::string body = "{\"prompt\":\"hi\"" + options + "}";
+    transcript << "--- " << options << '\n';
+    const std::string request =
+        "POST /completion HTTP/1.1\r\nHost: test\r\n"
+        "Content-Type: application/json\r\n" +
+        std::string(headers) +
+        "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+    std::string reply = connection.Ask(request, false);
+    // The server closed the idle connection meanwhile.
+    if (reply.empty())
+      reply = connection.Ask(request, false);
+    transcript << Outcome(reply) << '\n';
+    std::string answer = reply.substr(reply.find("\r\n\r\n") + 4);
+    if (answer != last)
+      transcript << answer << '\n';
+    last = std::move(answer);
+  };
+  complete("");
+  complete("", "X-Client-ID: someone\r\n");
+  for (const std::string field : {"model",
+                                  "stream",
+                                  "echo",
+                                  "store",
+                                  "background",
+                                  "n",
+                                  "best_of",
+                                  "stream_options",
+                                  "ignore_eos",
+                                  "stop",
+                                  "stop_sequences",
+                                  "logprobs",
+                                  "top_logprobs",
+                                  "suffix",
+                                  "tools",
+                                  "tool_choice",
+                                  "parallel_tool_calls",
+                                  "response_format",
+                                  "output_config",
+                                  "text",
+                                  "reasoning",
+                                  "reasoning_effort",
+                                  "thinking",
+                                  "chat_template_kwargs",
+                                  "previous_response_id",
+                                  "conversation",
+                                  "include",
+                                  "truncation",
+                                  "modalities",
+                                  "audio",
+                                  "max_tokens",
+                                  "max_completion_tokens",
+                                  "max_output_tokens",
+                                  "n_predict",
+                                  "temperature",
+                                  "top_p",
+                                  "top_k",
+                                  "min_p",
+                                  "seed",
+                                  "repeat_penalty",
+                                  "repeat_last_n",
+                                  "frequency_penalty",
+                                  "presence_penalty",
+                                  "cache_prompt",
+                                  "cache_persist",
+                                  "cache_capture",
+                                  "return_progress",
+                                  "lora",
+                                  "json_schema",
+                                  "grammar",
+                                  "client_id",
+                                  "unknown"})
+    for (const std::string value :
+         {"null", "true", "false", "0", "1", "0.5", "-1", "2", "1e30", "\"x\"",
+          "\"\"", "[]", "[\"x\",\"y\"]", "{}"})
+      complete(",\"" + field + "\":" + value);
+  for (
+      const std::string options :
+      {R"(,"model":"plain","n":1.0,"best_of":1)", R"(,"n_predict":4294967295)",
+       R"(,"n_predict":4294967296)", R"(,"stop":["a","b","c","d"])",
+       R"(,"stop":["a","b","c","d","e"])", R"(,"stop":["a",""])",
+       R"(,"stop":["a",1])", R"(,"stop":"\n")",
+       R"(,"lora":[{"id":1,"scale":0.5}])",
+       R"(,"lora":[{"id":0,"scale":0}],"cache_prompt":false,"cache_persist":false)",
+       R"(,"lora":[{"id":9,"scale":0}])",
+       R"(,"temperature":0.7,"top_p":0.9,"top_k":5,"min_p":0.1,"seed":42)",
+       R"(,"temperature":1.5,"seed":-1,"repeat_penalty":1.1,"repeat_last_n":9)",
+       R"(,"temperature":3)", R"(,"stream":false,"echo":false)",
+       // The first of two problems counts.
+       R"(,"suffix":"x","n":2)", R"(,"max_tokens":1,"temperature":"hot")",
+       R"(,"cache_prompt":1,"stop":1)", R"(,"lora":1,"cache_prompt":1)"})
+    complete(options);
+  for (const std::string body :
+       {"[]", "null", "", "{", "{}", R"({"prompt":""})", R"({"prompt":1})",
+        R"({"prompt":["hi"]})", R"({"prompt":null})",
+        R"({"prompt":"a\u0000b"})", R"({"prompt":"a","prompt":"b"})",
+        R"({"model":"other"})"})
+    served.Post(body, "/completion", body);
+
+  Result full;
+  full.text = "a\"\\\n\x01\xff\xe2\x82\xac\xf0\x9f\x98\x80\xe2\x82";
+  full.prompt_tokens = 70000;
+  full.completion_tokens = 9;
+  full.cached_prompt_tokens = 65536;
+  full.draft_tokens = 6;
+  full.draft_accepted_tokens = 4;
+  full.draft_rounds = 2;
+  full.prefill_tokens = 4464;
+  full.prefill_chunks = 3;
+  full.prefill_ms = 12.345678;
+  full.decode_ms = 1234.5;
+  full.queue_ms = 0.25;
+  full.ttft_ms = 13.0625;
+  full.mean_inter_token_ms = 137.1666666;
+  full.max_inter_token_ms = 1e-7;
+  full.cache_hit = true;
+  for (const auto finish :
+       {Finish::kStop, Finish::kLength, Finish::kStopSequence}) {
+    backend->result = full;
+    backend->result.finish_reason = finish;
+    if (finish == Finish::kStopSequence)
+      backend->result.stop_sequence = "\"\n";
+    complete(R"(,"cache_persist":false)");
+  }
+  backend->result = {};
+  backend->result.cancelled = true;
+  complete("");
+  backend->result = {};
+
+  const std::string user = R"("messages":[{"role":"user","content":"hi"}])";
+  const std::string tool =
+      R"("name":"get","parameters":{"type":"object","properties":{}})";
+  struct Route {
+    std::string path;
+    std::vector<std::string> bodies;
+  };
+  const Route routes[] = {
+      {"/v1/chat/completions/input_tokens",
+       {"{" + user + "}", "{" + user + R"(,"stream":true})",
+        "{" + user + R"(,"model":"other"})",
+        "{" + user + R"(,"tools":[{"type":"function","function":{)" + tool +
+            "}}]}"}},
+      {"/apply-template",
+       {"{" + user + "}", "{" + user + R"(,"stream":true})",
+        "{" + user + R"(,"model":"other"})", R"({"messages":[]})"}},
+      {"/v1/responses/input_tokens",
+       {R"({"input":"hi"})", R"({"input":"hi","stream":true})",
+        R"({"input":"hi","model":"other"})", R"({"input":"hi","n":2})",
+        R"({"input":"hi","stop":"x"})", R"({"input":"hi","max_tokens":5})",
+        R"({"input":"hi","tools":[{"type":"function",)" + tool + "}]}"}},
+      {"/v1/messages/count_tokens",
+       {"{" + user + "}", "{" + user + R"(,"stream":true})",
+        "{" + user + R"(,"stream":false,"max_tokens":3})",
+        "{" + user + R"(,"model":"other"})",
+        "{" + user + R"(,"stop_sequences":["x"]})",
+        "{" + user + R"(,"stop":"x"})",
+        "{" + user + R"(,"tools":[{"name":"get","input_schema":{}}]})"}},
+  };
+  for (const auto& [path, bodies] : routes) {
+    for (const auto& body : bodies)
+      served.Post(body, path, body);
+    for (const std::string body : {"", "[]", "{", "{}"})
+      served.Post(body, path, body);
+    served.Post("a client", path, bodies.front(),
+                "Content-Type: application/json\r\nX-Client-ID: someone\r\n");
+  }
+
+  // What the model throws, and what it cannot do.
+  for (const std::string failure : {"length", "argument", "tokens", "runtime",
+                                    "empty", "number", "memory", "unknown"}) {
+    backend->failure = failure;
+    backend->known = failure != "unknown";
+    served.Post(failure, "/tokenize", R"({"content":"hi"})");
+    complete(R"(,"n_predict":3)");
+    for (const auto& [path, bodies] : routes)
+      served.Post(failure, path, bodies.front());
+  }
+  backend->known = true;
+  backend->failure.clear();
+  backend->result = full;
+  auto before = Counters(served);
+  complete("");
+  transcript << "--- what a completion counts\n";
+  for (const auto& [name, value] : Counters(served))
+    if (value != before[name])
+      transcript << name << " +" << value - before[name] << '\n';
+  backend->result = {};
+  backend->failure = "device";
+  complete("");
+  served.Post("lost", "/completion", R"({"prompt":"hi"})");
 }
 
 void ServiceReplies(const fs::path& base) {
@@ -2669,6 +2504,9 @@ void LogsAndTrace(const fs::path& base) {
     (void)served.Raw("DELETE /missing HTTP/1.1\r\n\r\n");
     (void)served.Raw("POST /echo HTTP/1.1\r\nContent-Length: 99999\r\n\r\n");
     post("/tokenize", R"({"content":"hi"})");
+    post("/completion", R"({"prompt":"hi"})");
+    post("/completion", R"({"prompt":1})");
+    post("/apply-template", body + "}");
     post("/v1/chat/completions", body + "}");
     post("/v1/chat/completions", body + R"(,"stream":true})");
     post("/v1/chat/completions", "{");
@@ -2741,6 +2579,47 @@ void LogsAndTrace(const fs::path& base) {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }))));
   }
+  // What the model throws, on the text routes that never stream.
+  const auto fail = [](const Served& served, PlainBackend& backend) {
+    const std::string body = R"({"messages":[{"role":"user","content":"hi"}]})";
+    for (const std::string failure : {"", "length", "argument", "memory",
+                                      "runtime", "empty", "number", "device"}) {
+      backend.failure = failure;
+      for (const auto& [path, text] :
+           {std::pair<std::string, std::string>{"/completion",
+                                                R"({"prompt":"h\u00e9"})"},
+            {"/tokenize", R"({"content":"hi"})"},
+            {"/apply-template", body},
+            {"/v1/chat/completions/input_tokens", body},
+            {"/v1/messages/count_tokens", body},
+            {"/v1/responses/input_tokens", R"({"input":"hi"})"},
+            {"/lora-adapters", "[]"}})
+        (void)served.Raw("POST " + path + " HTTP/1.1\r\nContent-Length: " +
+                         std::to_string(text.size()) + "\r\n\r\n" + text);
+    }
+  };
+  transcript << "--- text routes that fail\n";
+  transcript << Visible(ByRequest(stable(capture(LogLevel::kInfo, [&] {
+    const auto backend = std::make_shared<PlainBackend>();
+    const Served served(Make({.text = backend}));
+    fail(served, *backend);
+  }))));
+  transcript << "--- completion: a client that leaves\n";
+  const auto leave = [&] {
+    const auto backend = std::make_shared<FakeBackend>();
+    backend->wait_for_disconnect = true;
+    const Served served(Make({.text = backend}));
+    const std::string body = R"({"prompt":"hi"})";
+    const std::string request =
+        "POST /completion HTTP/1.1\r\nContent-Length: " +
+        std::to_string(body.size()) + "\r\n\r\n" + body;
+    const net::Socket fd = ConnectTo("127.0.0.1", served.server->port());
+    (void)net::SendNoSignal(fd, request.data(), request.size());
+    backend->entered.acquire();
+    net::CloseSocket(fd);
+    backend->finished.acquire();
+  };
+  transcript << Visible(ByRequest(stable(capture(LogLevel::kInfo, leave))));
   transcript << "--- trace\n";
   if (const auto error = server::Trace::Open(trace.string()))
     throw std::runtime_error(*error);
@@ -2752,6 +2631,12 @@ void LogsAndTrace(const fs::path& base) {
       backend->failure = failure;
       requests(served);
     }
+  });
+  (void)capture(LogLevel::kInfo, [&] {
+    const auto backend = std::make_shared<PlainBackend>();
+    const Served served(Make({.text = backend}));
+    fail(served, *backend);
+    leave();
   });
   server::Trace::Close();
   std::ifstream recorded(trace, std::ios::binary);
@@ -2847,6 +2732,7 @@ int main(int argc, char** argv) {
   AudioOptionReplies();
   Transport();
   Connections();
+  WholeTextReplies();
   std::clog.rdbuf(sink);
   LogsAndTrace(base);
   std::error_code ignored;
