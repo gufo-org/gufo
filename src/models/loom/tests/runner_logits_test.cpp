@@ -23,6 +23,8 @@ static void CheckImpl(const char* file, int line, const char* text, bool ok,
             << "\n";
 }
 
+#include "tool_scan_tests.hpp"  // uses CHECK and the runner's syntaxes
+
 namespace {
 
 // Top-level llm_config.json members the next Fixture writes beside "chat".
@@ -307,6 +309,10 @@ void TestUnsupportedRequests() {
     CHECK(logits || !reason(request, {}).empty(), "tool_choice required");
     CHECK(reason(request, {}).empty() == f.runner->NativeToolGrammar(),
           "a required call needs a grammar for the package's syntax");
+    // The same grammar decides whether the parsers may refuse a value.
+    CHECK(f.runner->EnforcesToolArguments(request) ==
+              f.runner->NativeToolGrammar(),
+          "a released grammar enforces no argument types");
   }
 
   // The package samples min_p itself, with and without logits.
@@ -960,10 +966,16 @@ void TestDialects() {
     fake::state().script = PeakScript;
     // Formats Gufo parses raw: the package's reader withholds their calls.
     fake::state().withhold_calls = format == "qwen_xml" || format == "hermes" ||
-                                   format == "gemma4" || format == "inkling2";
+                                   format == "gemma4" || format == "inkling2" ||
+                                   format == "glm";
     fake::state().call_marker = c.open;
     Fixture f(true, 2, c.chat);
     const auto syntax = f.runner->ToolGrammarSyntax(ext::ChatRequest{});
+    // A grammar admits any JSON where it cannot compile the schema (oneOf),
+    // and GLM's calls have no types of their own: none may be refused.
+    if (format == "glm")
+      CHECK(!f.runner->EnforcesToolArguments(ext::ChatRequest{}),
+            "glm calls keep every value");
     CHECK(syntax.has_value(),
           std::string(c.format) + ": a native grammar exists");
     if (!syntax)
@@ -1863,106 +1875,6 @@ void TestDeviceArch() {
   CHECK(adapter.DeviceArch() == "gfx1151", "the fake driver's GPU");
 }
 
-// The calls ScanCalls reads from `text` with the Gemma 4 syntax.
-std::vector<ext::ScannedToolCall> ScanScanned(
-    std::size_t index, std::string_view text, bool partial,
-    std::vector<std::pair<std::size_t, std::size_t>>* spans = nullptr) {
-  const auto& syntax = ScannedSyntax(index);
-  const std::string_view markers[] = {syntax.open};
-  std::vector<ext::ScannedToolCall> calls;
-  ScanCalls(syntax, text, markers, &calls, spans, partial);
-  return calls;
-}
-
-std::vector<ext::ScannedToolCall> ScanGemma4(
-    std::string_view text, bool partial,
-    std::vector<std::pair<std::size_t, std::size_t>>* spans = nullptr) {
-  return ScanScanned(0, text, partial, spans);
-}
-
-std::vector<ext::ScannedToolCall> ScanInkling2(
-    std::string_view text, bool partial,
-    std::vector<std::pair<std::size_t, std::size_t>>* spans = nullptr) {
-  return ScanScanned(1, text, partial, spans);
-}
-
-void TestScannedGemma4() {
-  std::cerr << "gemma4: native calls stream through the registered dialect\n";
-  CHECK(kScannedFormats[0].call_format == "gemma4");
-  const std::string text =
-      "<|tool_call>call:get_weather{city:<|\"|>Paris, \"FR\"<|\"|>,days:3,"
-      "opts:{units:<|\"|>c<|\"|>,hours:[1,2]},ok:true}<tool_call|>"
-      " and <|tool_call>call:noop{}<tool_call|>";
-  std::vector<std::pair<std::size_t, std::size_t>> spans;
-  const auto calls = ScanGemma4(text, false, &spans);
-  CHECK(calls.size() == 2 && spans.size() == 2, "two calls");
-  if (calls.size() == 2) {
-    const auto& first = calls[0];
-    CHECK(first.name == "get_weather" && first.complete && first.valid);
-    CHECK(first.arguments.size() == 4, std::to_string(first.arguments.size()));
-    if (first.arguments.size() == 4) {
-      CHECK(first.arguments[0].name == "city" &&
-            first.arguments[0].value == "Paris, \"FR\"" &&
-            first.arguments[0].is_string);
-      CHECK(first.arguments[1].name == "days" &&
-            first.arguments[1].value == "3" && !first.arguments[1].is_string);
-      CHECK(first.arguments[2].value == R"({"units":"c","hours":[1,2]})",
-            first.arguments[2].value);
-      CHECK(first.arguments[3].value == "true");
-    }
-    CHECK(calls[1].name == "noop" && calls[1].arguments.empty());
-    CHECK(text.substr(spans[0].second, spans[1].first - spans[0].second) ==
-              " and ",
-          "the text between calls is content");
-  }
-
-  // Every prefix: at most the one unfinished call, its arguments and its
-  // open string only growing, and nothing of the closing delimiter.
-  std::size_t last_arguments = 0;
-  std::string last_open;
-  bool saw_open = false;
-  const auto first_call_end = text.find("<tool_call|>") + 12;
-  for (std::size_t n = 1; n < first_call_end; ++n) {
-    const auto partial = ScanGemma4(std::string_view(text).substr(0, n), true);
-    CHECK(partial.size() <= 1, "prefix " + std::to_string(n));
-    if (partial.empty())
-      continue;
-    const auto& call = partial[0];
-    CHECK(call.name == "get_weather", "prefix name " + call.name);
-    CHECK(call.arguments.size() >= last_arguments, "arguments only grow");
-    if (call.arguments.size() > last_arguments)
-      last_open.clear();
-    last_arguments = call.arguments.size();
-    if (call.unfinished) {
-      saw_open = true;
-      CHECK(call.unfinished->value.starts_with(last_open) &&
-                call.unfinished->value.find("<|") == std::string::npos,
-            "open string grows: '" + call.unfinished->value + "'");
-      last_open = call.unfinished->value;
-    }
-  }
-  CHECK(saw_open, "an open string streams");
-
-  // Malformed calls are content; a lone marker in prose too.
-  CHECK(ScanGemma4("<|tool_call>call:x{a:}<tool_call|>", false).empty());
-  CHECK(ScanGemma4("<|tool_call> is a marker", false).empty());
-  CHECK(ScanGemma4("<|tool_call>call:x{a:1", true).size() == 1,
-        "an unfinished call may still complete");
-
-  // The package reader's calls, spelled back natively, scan to the same.
-  const auto markup = WriteCalls(
-      ScannedSyntax(0),
-      R"([{"function":{"name":"get_weather","arguments":)"
-      R"("{\"days\":3,\"city\":\"Paris\",\"opts\":{\"b\":[true,null]}}"}},)"
-      R"({"function":{"name":"bad","arguments":"{\"q\":\"x<|\\\"|>y\"}"}}])");
-  CHECK(markup ==
-            "<|tool_call>call:get_weather{city:<|\"|>Paris<|\"|>,days:3,"
-            "opts:{b:[true,null]}}<tool_call|>",
-        markup);
-  const auto back = ScanGemma4(markup, false);
-  CHECK(back.size() == 1 && back[0].arguments.size() == 3);
-}
-
 void TestScannedInkling2() {
   std::cerr << "inkling2: native calls stream through the registered dialect\n";
   CHECK(kScannedFormats[1].call_format == "inkling2");
@@ -2125,6 +2037,145 @@ void TestScannedInkling2() {
   fake::reset();
 }
 
+// Mistral calls stream as the model writes them, under marker names the host
+// looks for. Only the control tokens open one; a call's id is left out.
+void TestMistralCalls() {
+  std::cerr << "mistral: native calls stream through the registered dialect\n";
+  CHECK(kScannedFormats[2].call_format == "mistral");
+  const auto scripted = [](int base, std::string plan) {
+    return [base, plan](int last, int position, float* out) {
+      PeakScript(last, position, out);
+      const int index = position - base;
+      if (index < 0)
+        return;
+      for (int v = 0; v < fake::kBytes; ++v)
+        out[v] = -20.0F;
+      out[index < static_cast<int>(plan.size())
+              ? static_cast<unsigned char>(plan[index])
+              : fake::kEos] = 5.0F;
+    };
+  };
+  const auto run = [&](const std::string& plan) {
+    fake::reset();
+    fake::state().withhold_calls = true;
+    fake::state().call_marker = "[TOOL_CALLS]";
+    fake::state().controls = {
+        {1, "[TOOL_CALLS]"}, {2, "[ARGS]"}, {3, "[CALL_ID]"}};
+    Fixture f(false, 2,
+              R"({"call_format":"mistral","call_marker":"[TOOL_CALLS]",)"
+              R"("think_open":"[THINK]","think_end":"[/THINK]"})");
+    CHECK(f.runner->ToolDialectId() == "loom-mistral",
+          "Mistral packages parse their own dialect");
+    ext::ChatRequest request = Fixture::DefaultRequest();
+    request.tools.push_back(
+        {.name = "get_weather", .parameters_json = R"({"type":"object"})"});
+    const auto prompt = f.runner->PreparePrompt(request);
+    CHECK(prompt.has_value());
+    fake::state().script =
+        scripted(static_cast<int>(prompt->tokens.size()), plan);
+    return f.Generate(0, {}, 400, request);
+  };
+  const std::string paris = R"({"city": "Paris", "note": "[ARGS] <b>"})";
+  const std::string rome = R"({"city": "Rome"})";
+  const auto calls = run("ok \1get_weather\2" + paris +
+                         "\1get_weather\3"
+                         "ab12\2" +
+                         rome);
+  CHECK(calls.text == "ok <[TOOL_CALLS]>get_weather<[ARGS]>" + paris +
+                          "<[TOOL_CALLS]>get_weather<[ARGS]>" + rome,
+        calls.text);
+  std::size_t city = 0;
+  for (std::string streamed; city < calls.pieces.size(); ++city) {
+    streamed += calls.pieces[city];
+    if (streamed.find("Paris") != std::string::npos)
+      break;
+  }
+  CHECK(city + 10 < calls.pieces.size(),
+        "arguments stream before the calls end");
+  const Syntax syntax = MistralStreamSyntax();
+  const std::string_view marker = syntax.open;
+  std::vector<ext::ScannedToolCall> parsed;
+  std::vector<std::pair<std::size_t, std::size_t>> spans;
+  ScanCalls(syntax, calls.text, {&marker, 1}, &parsed, &spans, false);
+  CHECK(parsed.size() == 2 && parsed[0].name == "get_weather" &&
+            parsed[0].arguments.size() == 2 &&
+            parsed[0].arguments[1].value == "[ARGS] <b>" &&
+            parsed[1].name == "get_weather" && parsed[1].complete,
+        "the host reads both calls");
+
+  const std::string prose = "It writes [TOOL_CALLS] and [ARGS]. ";
+  const auto spelled = run(prose + "\1get_weather\2" + rome);
+  CHECK(spelled.text == prose + "<[TOOL_CALLS]>get_weather<[ARGS]>" + rome,
+        "a spelled marker stays prose: " + spelled.text);
+
+  // Control tokens that open no call stay as written: in a string argument
+  // (a model that writes about its own format), in prose and in a header that
+  // never completes, whose id must not swallow the next call.
+  const std::string call = "<[TOOL_CALLS]>get_weather<[ARGS]>";
+  const auto quoted = run(
+      "\1get_weather\2{\"city\": \"\1f\3x\2{ \\\" }\"}\1get_weather\2" + rome);
+  CHECK(quoted.text ==
+            call + R"({"city": "[TOOL_CALLS]f[CALL_ID]x[ARGS]{ \" }"})" + call +
+                rome,
+        quoted.text);
+  const auto cut_header = run("\1f\3ab12\1get_weather\2" + rome);
+  CHECK(cut_header.text == "[TOOL_CALLS]f[CALL_ID]ab12" + call + rome,
+        cut_header.text);
+  const auto named = run("\1 opens a call, \2 its arguments, \1f\2.");
+  CHECK(named.text ==
+            "[TOOL_CALLS] opens a call, [ARGS] its arguments, "
+            "[TOOL_CALLS]f[ARGS].",
+        named.text);
+  CHECK(run("Write \1").text == "Write [TOOL_CALLS]",
+        "a header the response ends in is text");
+
+  // Without calls to parse the client never sees the respelled markers.
+  MistralRespell respell;
+  std::string fed;
+  for (const std::string_view token :
+       {"[TOOL_CALLS]", "f", "[ARGS]", "{\"a\"", ":[1,", "{}]}", " [ARGS]"})
+    fed += respell.Feed(token);
+  CHECK(fed == "<[TOOL_CALLS]>f<[ARGS]>{\"a\":[1,{}]} [ARGS]", fed);
+  fake::reset();
+}
+
+// tool_choice "none": a call the model writes anyway is text, spelled as the
+// host's JSON dialect does and never with the parser's own marker names.
+void TestUnaskedMistralCall() {
+  std::cerr << "mistral: an unasked call is plain text\n";
+  fake::reset();
+  fake::state().withhold_calls = true;
+  fake::state().call_marker = "[TOOL_CALLS]";
+  fake::state().tools_json =
+      R"([{"function":{"name":"f","arguments":"{\"a\":1}"}}])";
+  Fixture f(false, 2,
+            R"({"call_format":"mistral","call_marker":"[TOOL_CALLS]"})");
+  ext::ChatRequest request = Fixture::DefaultRequest();
+  request.tools.push_back(
+      {.name = "f", .parameters_json = R"({"type":"object"})"});
+  request.tool_choice = ext::ChatRequest::ToolChoice::kNone;
+  const auto prompt = f.runner->PreparePrompt(request);
+  CHECK(prompt.has_value());
+  const std::string plan = "[TOOL_CALLS]f[ARGS]{\"a\":1}";
+  fake::state().script = [base = static_cast<int>(prompt->tokens.size()), plan](
+                             int last, int position, float* out) {
+    PeakScript(last, position, out);
+    const int index = position - base;
+    if (index < 0)
+      return;
+    for (int v = 0; v < fake::kBytes; ++v)
+      out[v] = -20.0F;
+    out[index < static_cast<int>(plan.size())
+            ? static_cast<unsigned char>(plan[index])
+            : fake::kEos] = 5.0F;
+  };
+  const auto text = f.Generate(0, {}, 100, request).text;
+  CHECK(text.find(R"("arguments":{"a":1})") != std::string::npos &&
+            text.find("<[") == std::string::npos,
+        text);
+  fake::reset();
+}
+
 // Under pool pressure the least recently used checkpoint goes first: a
 // prefix every request restores outlives ones captured after it.
 void TestCheckpointRelease() {
@@ -2212,6 +2263,26 @@ void TestParsedCallsWhole() {
     }
   }
   fake::reset();
+}
+
+// Calls the package's reader returns at the end (Qwen, unknown formats) keep
+// the digits of their numbers in Gufo's markup.
+void TestParsedCallDigits() {
+  std::cerr << "parsed calls: numbers keep their digits\n";
+  const std::string calls =
+      R"([{"function":{"name":"f","arguments":"{\"a\":1.50,)"
+      R"(\"b\":[1234567890123456789012345,{\"c\":-0}],\"d\":1E5}"}}])";
+  const auto json = ToolMarkup(calls);
+  CHECK(json.find(R"("arguments":{"a":1.50,)"
+                  R"("b":[1234567890123456789012345,{"c":-0}],"d":1E5})") !=
+            std::string::npos,
+        json);
+  const auto qwen = ToolMarkup(calls, true);
+  CHECK(qwen.find("<parameter=a>\n1.50\n</parameter>") != std::string::npos &&
+            qwen.find("<parameter=b>\n[1234567890123456789012345,{\"c\":-0}]\n"
+                      "</parameter>") != std::string::npos &&
+            qwen.find("<parameter=d>\n1E5\n</parameter>") != std::string::npos,
+        qwen);
 }
 
 void TestSamplingDefaults() {
@@ -2686,9 +2757,13 @@ int main() {
   TestSamplingDefaults();
   TestInstructionMessage();
   TestSamplingBody();
+  TestMistralCalls();
+  TestUnaskedMistralCall();
   TestCheckpointRelease();
   TestScannedGemma4();
+  TestScannedGlm();
   TestScannedInkling2();
+  TestScannedNumbers();
   TestSpanCapacityRetry();
   TestCopyGate();
   TestCopyDrafts();
@@ -2708,6 +2783,7 @@ int main() {
   TestLazyGrammarStaysOnDevice();
   TestRawCalls();
   TestParsedCallsWhole();
+  TestParsedCallDigits();
   TestDialectGating();
   TestBatchMix();
   TestExecutionPlan();

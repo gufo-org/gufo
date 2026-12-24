@@ -124,6 +124,7 @@ pub fn parse(
             &mut call.calls,
             if tool_only { Some(&mut spans) } else { None },
             false,
+            markup.unenforced_values,
             partial,
             host,
         )?;

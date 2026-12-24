@@ -301,9 +301,13 @@ int loom_text_embed_decoder_feed(loom_text_embed_decoder_t*,
                                  char* text, size_t capacity,
                                  size_t* out_size) {
   size_t n = 0;
-  for (size_t i = 0; i < count; ++i)
-    if (tokens[i] >= 0 && tokens[i] < fake::kBytes && n < capacity)
+  for (size_t i = 0; i < count; ++i) {
+    const auto& controls = fake::state().controls;
+    if (const auto it = controls.find(tokens[i]); it != controls.end())
+      n += it->second.copy(text + n, capacity - n);
+    else if (tokens[i] >= 0 && tokens[i] < fake::kBytes && n < capacity)
       text[n++] = static_cast<char>(tokens[i]);
+  }
   *out_size = n;
   return 0;
 }

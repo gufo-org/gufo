@@ -25,10 +25,15 @@ fn parameter_name(properties: Option<&Value>, spelled: &[u8]) -> Result<String, 
 /// One scanned parameter against the advertised schema. Qwen's XML-like
 /// arguments carry no type marker, so the schema decides whether the value is
 /// a string or JSON; without one the raw text is kept. `None` rejects it.
+///
+/// With `unenforced`, no grammar held the value to the schema, so one that
+/// fits no declared type is kept: JSON as written, other text as a string.
+/// Loom's own reader does the same (tool_xml.c).
 fn interpret(
     schema: Option<&Value>,
     properties: Option<&Value>,
     parameter: &QwenParameter,
+    unenforced: bool,
 ) -> Result<Option<Argument>, Error> {
     let name = parameter_name(properties, &parameter.name)?;
     if name.is_empty() {
@@ -53,11 +58,13 @@ fn interpret(
     {
         typed = Some(value);
     }
-    let is_string = string_allowed && typed.is_none();
+    let mut is_string = string_allowed && typed.is_none();
     let mut raw = if is_string { parameter.value.clone() } else { trim(&parameter.value).to_vec() };
     if !is_string && typed.is_none() {
         let (root, property) = property.and_then(typed_schema).ok_or(Error::Internal)?;
-        let mut parsed = match try_parse_json(&raw)? {
+        let written = try_parse_json(&raw)?;
+        let is_json = written.is_some();
+        let mut parsed = match written {
             Some(value) if accepts(root, property, &value)? => Some(value),
             _ => None,
         };
@@ -74,7 +81,15 @@ fn interpret(
         // schema cannot be enforced natively (e.g. a recursive or empty one).
         // Recovery without a grammar checks the whole call.
         if parsed.is_none() {
-            return Ok(None);
+            if !unenforced {
+                return Ok(None);
+            }
+            // A string schema whose `enum` lists no string has already streamed
+            // the value as text.
+            if !is_json || string_only(root, property)? {
+                raw.clone_from(&parameter.value);
+                is_string = true;
+            }
         }
     }
     Ok(Some(Argument { name, value: utf8(&raw)?, is_string }))
@@ -91,6 +106,7 @@ pub fn parse_calls(
     calls: &mut Vec<Call>,
     mut spans: Option<&mut Vec<(usize, usize)>>,
     require_schema: bool,
+    unenforced: bool,
     partial: bool,
     host: &mut dyn Host,
 ) -> Result<(), Error> {
@@ -151,7 +167,7 @@ pub fn parse_calls(
             for parameter in &syntax.parameters {
                 // Recovery resumes after the rejected parameter, not after
                 // the call.
-                let Some(argument) = interpret(schema, properties, parameter)? else {
+                let Some(argument) = interpret(schema, properties, parameter, unenforced)? else {
                     cursor = marker_begin + parameter.progress;
                     valid = false;
                     break;

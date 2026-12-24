@@ -1358,4 +1358,73 @@ TEST_CASE("TestQwenVerbatimValues") {
   }
 }
 
+// A model without a grammar may write a value that fits no declared type. The
+// client still gets the call, whole and streamed; with a grammar such a call
+// is refused as before.
+TEST_CASE("TestToolArgumentsWithoutGrammar") {
+  using gufo::json::Value;
+  const std::string text =
+      "<tool_call>\n<function=order>\n<parameter=count>\n1.50\n</parameter>\n"
+      "</function>\n</tool_call>";
+  for (const bool enforced : {false, true}) {
+    for (const bool stream : {false, true}) {
+      auto body = gufo::json::parse(R"({
+        "model":"test-model", "messages":[{"role":"user","content":"order"}],
+        "tools":[{"type":"function","function":{"name":"order","parameters":{
+          "type":"object","properties":{"count":{"type":"integer"}}}}}]
+      })");
+      body["stream"] = stream;
+      FakeBackend backend;
+      backend.Use(Dialect::kQwen);
+      backend.enforces_tool_arguments = enforced;
+      for (const char c : text)
+        backend.pieces.emplace_back(1, c);
+      const auto response =
+          gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+      Expect(response.status == 200, "the request succeeds");
+      std::string output = response.body;
+      std::string arguments;
+      if (stream) {
+        response.streaming_body([&](std::string_view part) {
+          output += part;
+          return true;
+        });
+        std::vector<Value> calls;
+        for (std::size_t at = 0;
+             (at = output.find("data: {", at)) != std::string::npos; ++at) {
+          const auto event = gufo::json::parse(
+              output.substr(at + 6, output.find('\n', at) - at - 6));
+          const auto* choices = event.find("choices");
+          if (!choices || choices->empty())
+            continue;
+          const auto* delta = choices->items()[0].find("delta");
+          if (const auto* found = delta ? delta->find("tool_calls") : nullptr)
+            AppendToolDeltas(calls, *found, true);
+        }
+        Expect(calls.size() == 1, "the call is begun");
+        arguments = calls[0].find("function")->member_str("arguments");
+      } else {
+        const auto parsed = gufo::json::parse(response.body);
+        const auto* calls =
+            parsed.find("choices")->items()[0].find("message")->find(
+                "tool_calls");
+        Expect((calls != nullptr) == !enforced, "the call arrives: " + output);
+        if (calls)
+          arguments =
+              calls->items()[0].find("function")->member_str("arguments");
+      }
+      Expect(arguments == (!enforced ? R"({"count":1.50})"
+                           : stream  ? "{"
+                                     : ""),
+             "the arguments are the model's: " + output);
+      Expect((output.find("did not complete safely") != std::string::npos) ==
+                 (enforced && stream),
+             "only a refused streamed call is an error: " + output);
+      Expect((output.find(R"("finish_reason":"tool_calls")") !=
+              std::string::npos) == !enforced,
+             "the reply ends with the call: " + output);
+    }
+  }
+}
+
 }  // namespace

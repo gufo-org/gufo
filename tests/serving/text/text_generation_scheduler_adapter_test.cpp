@@ -266,6 +266,38 @@ TEST_CASE("TestDeferredChatKeepsItsSelection") {
   }
 }
 
+// The response parsers learn from the request whether the runner's grammar
+// holds tool arguments to their types.
+TEST_CASE("TestRequestReportsEnforcedToolArguments") {
+  using namespace gufo;
+  struct Runner final : FakeRunner {
+    using FakeRunner::FakeRunner;
+    bool EnforcesToolArguments(const ext::ChatRequest& request) const override {
+      return request.messages.size() == 1;
+    }
+    std::optional<std::vector<TextRunnerToken>> RenderAndTokenize(
+        const ChatRequest&) const override {
+      return std::vector<TextRunnerToken>{1};
+    }
+  };
+  for (const bool enforced : {false, true}) {
+    server::InferenceBackend backend;
+    std::string error;
+    Expect(
+        backend.load(std::make_shared<Runner>(std::make_shared<FakeControl>()),
+                     &error),
+        error);
+    ChatRequest chat;
+    chat.messages.emplace_back(ext::ChatRole::kUser, std::string("x"));
+    if (!enforced)
+      chat.messages.push_back(chat.messages.front());
+    const auto generation = backend.start_chat(chat, 1, {});
+    Expect(generation->EnforcesToolArguments() == enforced,
+           "the runner answers for the request");
+    (void)generation->Wait();
+  }
+}
+
 // The registry accepts the largest rank the device kernels take and refuses
 // one above it.
 TEST_CASE("TestLoraRankBound") {

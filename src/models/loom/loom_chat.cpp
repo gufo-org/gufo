@@ -268,7 +268,7 @@ std::string SamplingBody(const std::string& model,
 }
 
 // Tool calls as Gufo's JSON dialect reads them, or with `qwen` its Qwen
-// dialect: string values raw, others as JSON.
+// dialect: string values raw, others as JSON with the digits of their numbers.
 std::string ToolMarkup(std::string_view calls_json, bool qwen) {
   if (calls_json.empty())
     return {};
@@ -297,14 +297,18 @@ std::string ToolMarkup(std::string_view calls_json, bool qwen) {
         json::Value block = json::Value::object();
         block["name"] = name;
         block["arguments"] = arguments;
-        markup += "<tool_call>\n" + block.dump() + "\n</tool_call>";
+        markup += "<tool_call>\n" +
+                  block.dump(json::Value::Numbers::kAsParsed) +
+                  "\n</tool_call>";
         continue;
       }
       markup += "<tool_call>\n<function=" + name + ">\n";
       for (const auto& [key, value] : arguments.members())
-        markup += "<parameter=" + key + ">\n" +
-                  (value.is_string() ? value.str() : value.dump()) +
-                  "\n</parameter>\n";
+        markup +=
+            "<parameter=" + key + ">\n" +
+            (value.is_string() ? value.str()
+                               : value.dump(json::Value::Numbers::kAsParsed)) +
+            "\n</parameter>\n";
       markup += "</function>\n</tool_call>";
     }
   } catch (const std::exception& error) {

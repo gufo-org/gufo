@@ -90,6 +90,11 @@ TEST_CASE("WrapperReportsRunnerCapabilities") {
                   ": mirror it on rank 1 or list it in kTp2CapabilityGaps");
     }
   }
+  gufo::ext::ChatRequest request;
+  Require(runner.EnforcesToolArguments(request), "TP2 asks the runner");
+  request.tools.emplace_back();
+  Require(!runner.EnforcesToolArguments(request),
+          "TP2 drops EnforcesToolArguments");
 }
 
 TEST_CASE("CheckpointReuseRestoresBothRanks") {

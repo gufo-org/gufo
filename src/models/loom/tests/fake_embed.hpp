@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -61,6 +62,8 @@ struct State {
   // packages' readers do.
   bool withhold_calls{false};
   std::string call_marker{"<tool_call>"};
+  // Byte tokens that stand for a control token, and its text.
+  std::map<std::int32_t, std::string> controls;
   // What the package's parser returns for the withheld calls: their JSON
   // array, or, when tools_error is nonempty, a failure with that error.
   std::string tools_json;

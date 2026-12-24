@@ -50,7 +50,8 @@ On those, a request with `response_format`, a required or named tool,
 `logprobs` or a repetition, frequency or presence penalty gets a 400 error that
 names the option. So does `min_p`, unless the package samples it itself.
 `tool_choice: "auto"` works with every package, but without logits the arguments
-aren't held to the tool's schema, even with `"strict": true`.
+aren't held to the tool's schema, even with `"strict": true`. A value may then not
+match its declared type, so check the arguments before you run the tool.
 
 A request that sets a reasoning budget gets a 400 error when Gufo doesn't know
 how the package's model ends its reasoning, unless the model answers without

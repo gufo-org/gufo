@@ -257,6 +257,36 @@ private:
     return Read::kDone;
   }
 
+  // Whether `word` is a JSON number. One json::parse refuses is out of its
+  // range (1e400, or an integer of 400 digits): it stays text, so that the
+  // call survives with its digits.
+  static bool IsNumber(std::string_view word) {
+    const auto digits = [&word] {
+      const auto count =
+          std::min(word.find_first_not_of("0123456789"), word.size());
+      word.remove_prefix(count);
+      return count;
+    };
+    if (word.starts_with('-'))
+      word.remove_prefix(1);
+    const bool zero = word.starts_with('0');
+    if (const auto count = digits(); count == 0 || (zero && count > 1))
+      return false;
+    if (word.starts_with('.')) {
+      word.remove_prefix(1);
+      if (digits() == 0)
+        return false;
+    }
+    if (word.starts_with('e') || word.starts_with('E')) {
+      word.remove_prefix(1);
+      if (word.starts_with('+') || word.starts_with('-'))
+        word.remove_prefix(1);
+      if (digits() == 0)
+        return false;
+    }
+    return word.empty();
+  }
+
   // A number, true, false or null (Python's True, False and None in keyword
   // arguments). It ends where the next value separator starts.
   Read Scalar(std::size_t* at, json::Value* out) {
@@ -282,7 +312,10 @@ private:
     try {
       *out = json::parse(word);
     } catch (...) {
-      return Read::kBad;
+      if (!IsNumber(word))
+        return Read::kBad;
+      *out = json::Value(std::move(word));
+      return Read::kDone;
     }
     return out->is_object() || out->is_array() || out->is_string()
                ? Read::kBad
@@ -293,14 +326,232 @@ private:
   const sampling::JsonConstraint::ValueSyntax& values_;
 };
 
-// One top-level argument: strings keep their text, other values are JSON.
+// One top-level argument: strings keep their text, other values are JSON with
+// each number spelled as the model wrote it.
 inline ext::ScannedToolArgument Argument(std::string key, json::Value value) {
   if (value.is_string())
     return {.name = std::move(key), .value = value.str(), .is_string = true};
-  return {.name = std::move(key), .value = value.dump(), .is_string = false};
+  return {.name = std::move(key),
+          .value = value.dump(json::Value::Numbers::kAsParsed),
+          .is_string = false};
 }
 
 }  // namespace scan
+
+namespace scan {
+
+// Whether `text`, the start of a tagged value, may still end as a JSON value
+// other than a string.
+inline bool MayBecomeJson(std::string_view text) {
+  while (!text.empty() &&
+         std::isspace(static_cast<unsigned char>(text.front())) != 0)
+    text.remove_prefix(1);
+  while (!text.empty() &&
+         std::isspace(static_cast<unsigned char>(text.back())) != 0)
+    text.remove_suffix(1);
+  if (text.empty() || text.front() == '{' || text.front() == '[' ||
+      text.find_first_not_of("+-.0123456789eE \t\r\n") ==
+          std::string_view::npos)
+    return true;
+  for (const std::string_view literal : {"true", "false", "null"})
+    if (literal.starts_with(text))
+      return true;
+  return false;
+}
+
+// A tagged value carries no type: JSON that is not a string counts as JSON,
+// all else as text. The host decides by the declared schema where there is one,
+// so either way the value keeps the model's own spelling: a JSON file written
+// to a string argument keeps its layout, and 1.50 its digits.
+inline ext::ScannedToolArgument TaggedArgument(std::string key,
+                                               std::string_view text) {
+  bool is_json = MayBecomeJson(text);
+  if (is_json) {
+    try {
+      (void)json::parse(text);
+    } catch (const std::exception&) {
+      is_json = false;  // text that only looked like JSON
+    }
+  }
+  return {.name = std::move(key),
+          .value = std::string(text),
+          .is_string = !is_json};
+}
+
+// Reads tagged arguments (<arg_key>K</arg_key><arg_value>V</arg_value>...)
+// at `text[*at]`, with or without white space between tags, up to the call's
+// `close`. An open value is reported only once it can no longer be JSON, so a
+// streamed string never turns into another type.
+inline Read TaggedMembers(std::string_view text,
+                          const sampling::JsonConstraint::TaggedArguments& tags,
+                          std::string_view close, std::size_t* at,
+                          ext::ScannedToolCall* call) {
+  const auto space = [&] {
+    while (*at < text.size() &&
+           std::isspace(static_cast<unsigned char>(text[*at])) != 0)
+      ++*at;
+  };
+  const std::string_view open = tags.raw_value_open;
+  const std::size_t split = open.find("><") + 1;  // 0: one tag
+  const auto key_close = split == 0 ? open : open.substr(0, split);
+  const auto value_open = split == 0 ? std::string_view() : open.substr(split);
+  for (;;) {
+    space();
+    const auto rest = text.substr(*at);
+    if (!rest.starts_with(tags.parameter_open)) {
+      if (rest.starts_with(close))
+        return Read::kDone;
+      return std::string_view(tags.parameter_open).starts_with(rest) ||
+                     close.starts_with(rest)
+                 ? Read::kEnd
+                 : Read::kBad;
+    }
+    *at += tags.parameter_open.size();
+    const auto key_end = text.find(key_close, *at);
+    if (key_end == std::string_view::npos)
+      return Read::kEnd;
+    std::string key(text.substr(*at, key_end - *at));
+    if (key.empty())
+      return Read::kBad;
+    *at = key_end + key_close.size();
+    if (!value_open.empty()) {
+      space();
+      const auto tag = text.substr(*at);
+      if (!tag.starts_with(value_open))
+        return value_open.starts_with(tag) ? Read::kEnd : Read::kBad;
+      *at += value_open.size();
+    }
+    const auto value_end = text.find(tags.value_close, *at);
+    if (value_end == std::string_view::npos) {
+      auto value = text.substr(*at);
+      value.remove_suffix(PartialSuffix(value, tags.value_close));
+      if (!MayBecomeJson(value))
+        call->unfinished = ext::ScannedToolArgument{
+            .name = std::move(key), .value = std::string(value)};
+      return Read::kEnd;
+    }
+    call->arguments.push_back(
+        TaggedArgument(std::move(key), text.substr(*at, value_end - *at)));
+    *at = value_end + tags.value_close.size();
+  }
+}
+
+}  // namespace scan
+
+// Mistral calls, [TOOL_CALLS]NAME[ARGS]{...} or, with an id,
+// [TOOL_CALLS]NAME[CALL_ID]ID[ARGS]{...}, where each bracketed marker is one
+// control token. The host looks for calls only from a '<', so the raw text
+// carries a call's header under other names, and without the id.
+inline constexpr std::string_view kMistralFormat = "mistral";
+inline constexpr std::string_view kMistralCalls = "[TOOL_CALLS]";
+
+inline Syntax MistralStreamSyntax() {
+  return {
+      .open = "<[TOOL_CALLS]>",
+      .name_suffix = "<[ARGS]>",
+      .close = "",
+      .name_delimiters = "<",
+  };
+}
+
+// Respells call headers only. The same control tokens in prose, in a header
+// that never completes or inside an argument's string (a model that writes
+// about its own format) are text, and stay as written.
+class MistralRespell {
+public:
+  // `raw` is the text of whole tokens: a marker that ordinary tokens spell
+  // piece by piece is not one of these, and stays as written.
+  std::string Feed(std::string_view raw) {
+    std::string out;
+    while (!raw.empty()) {
+      if (raw.starts_with(kMistralCalls) && !in_string_) {
+        out += Take();
+        in_ = In::kName;
+        Hold(&raw, kMistralCalls.size());
+        continue;
+      }
+      if (in_ == In::kName && raw.starts_with(kId)) {
+        in_ = In::kId;
+        Hold(&raw, kId.size());
+        continue;
+      }
+      if ((in_ == In::kName || in_ == In::kId) && !name_.empty() &&
+          raw.starts_with(kArgs)) {
+        in_ = In::kOpen;
+        Hold(&raw, kArgs.size());
+        continue;
+      }
+      const char c = raw.front();
+      const bool space = std::isspace(static_cast<unsigned char>(c)) != 0;
+      if (in_ == In::kOpen && c == '{') {
+        out += "<[TOOL_CALLS]>" + name_ + "<[ARGS]>";
+        held_.clear();
+        name_.clear();
+        in_ = In::kArguments;
+      }
+      if (in_ == In::kText || in_ == In::kArguments) {
+        if (in_ == In::kArguments)
+          Track(c);
+        out += c;
+        raw.remove_prefix(1);
+        continue;
+      }
+      Hold(&raw, 1);
+      if (in_ == In::kName)
+        name_ += c;
+      // Not a header: a name or an id holds no space and ends soon, and only
+      // the arguments' brace follows [ARGS].
+      if (in_ == In::kOpen ? !space
+                           : space || c == '<' || held_.size() > kMaxHeader)
+        out += Take();
+    }
+    return out;
+  }
+
+  // The start of a header, as written, when the text ends inside it.
+  std::string Take() {
+    in_ = In::kText;
+    depth_ = 0;
+    name_.clear();
+    return std::exchange(held_, {});
+  }
+
+private:
+  enum class In { kText, kName, kId, kOpen, kArguments };
+  static constexpr std::string_view kArgs = "[ARGS]";
+  static constexpr std::string_view kId = "[CALL_ID]";
+  static constexpr std::size_t kMaxHeader = 512;
+
+  void Hold(std::string_view* raw, std::size_t size) {
+    held_ += raw->substr(0, size);
+    raw->remove_prefix(size);
+  }
+
+  // Follows the arguments' JSON to the brace that closes them.
+  void Track(char c) {
+    if (in_string_) {
+      if (escaped_)
+        escaped_ = false;
+      else if (c == '\\')
+        escaped_ = true;
+      else if (c == '"')
+        in_string_ = false;
+    } else if (c == '"') {
+      in_string_ = true;
+    } else if (c == '{' || c == '[') {
+      ++depth_;
+    } else if ((c == '}' || c == ']') && --depth_ == 0) {
+      in_ = In::kText;
+    }
+  }
+
+  In in_{In::kText};
+  std::string held_;
+  std::string name_;
+  std::size_t depth_{0};
+  bool in_string_{false};
+  bool escaped_{false};
+};
 
 // Reads every call of `syntax` (JSON-shaped arguments) in `text`, which starts
 // at the first of `markers`: the host's ToolDialect::scan_tool_calls
@@ -349,6 +600,10 @@ inline void ScanCalls(const Syntax& syntax, std::string_view text,
         read = scan::Read::kEnd;
       } else {
         call.name = std::string(text.substr(at, name_end - at));
+        if (syntax.tagged) {  // line breaks may surround the name
+          call.name.erase(call.name.find_last_not_of(" \t\r\n") + 1);
+          call.name.erase(0, call.name.find_first_not_of(" \t\r\n"));
+        }
         at = name_end;
         read =
             call.name.empty() ? scan::Read::kBad : expect(syntax.name_suffix);
@@ -362,7 +617,10 @@ inline void ScanCalls(const Syntax& syntax, std::string_view text,
         read = expect(syntax.repeat_suffix);
     }
     std::string open_key, open_value;
-    if (read == scan::Read::kDone) {
+    if (read == scan::Read::kDone && syntax.tagged) {
+      read =
+          scan::TaggedMembers(text, *syntax.tagged, syntax.close, &at, &call);
+    } else if (read == scan::Read::kDone) {
       if (syntax.values.whitespace)
         reader.Space(&at);
       read = reader.Members(
@@ -467,11 +725,29 @@ inline bool Write(const json::Value& value,
     *out += ']';
     return true;
   }
-  *out += value.dump();
+  *out += value.dump(json::Value::Numbers::kAsParsed);
   return true;
 }
 
 }  // namespace scan
+
+// `arguments` in `tags`; false when one holds a tag that would end it.
+inline bool WriteTagged(const json::Value& arguments,
+                        const sampling::JsonConstraint::TaggedArguments& tags,
+                        std::string* out) {
+  for (const auto& [key, value] : arguments.members()) {
+    const auto text = value.is_string()
+                          ? value.str()
+                          : value.dump(json::Value::Numbers::kAsParsed);
+    if (key.empty() || key.find('<') != std::string::npos ||
+        text.find(tags.value_close) != std::string::npos)
+      return false;
+    *out += tags.parameter_open + key +
+            (value.is_string() ? tags.raw_value_open : tags.typed_value_open) +
+            text + tags.value_close;
+  }
+  return true;
+}
 
 // The package reader's calls (a JSON array of {"function":{"name",
 // "arguments"}}) spelled in `syntax`, as the model would have written them.
@@ -500,7 +776,8 @@ inline std::string WriteCalls(const Syntax& syntax,
       std::string spelled;
       if (!arguments.is_object() || name.empty() ||
           name.find_first_of(syntax.name_delimiters) != std::string::npos ||
-          !scan::Write(arguments, syntax.values, &spelled)) {
+          !(syntax.tagged ? WriteTagged(arguments, *syntax.tagged, &spelled)
+                          : scan::Write(arguments, syntax.values, &spelled))) {
         std::fprintf(stderr,
                      "loom: dropped a tool call the package's syntax cannot "
                      "spell (%s)\n",

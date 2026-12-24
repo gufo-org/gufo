@@ -197,7 +197,9 @@ inline void ScanLedgerToolCalls(
           return Read::kBad;
         call.arguments.push_back(
             {.name = key,
-             .value = value.is_string() ? value.get_str() : value.dump(),
+             .value = value.is_string()
+                          ? value.get_str()
+                          : value.dump(gufo::json::Value::Numbers::kAsParsed),
              .is_string = value.is_string()});
         reader.Skip();
         if (text[reader.pos() - 1] == '}')
