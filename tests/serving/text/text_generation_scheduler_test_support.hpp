@@ -34,7 +34,6 @@
 #include <utility>
 #include <vector>
 
-#include "src/cli/runner_cli.hpp"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/platform/crypto/sha256.hpp"
 #include "src/platform/os/env.hpp"

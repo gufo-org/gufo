@@ -2381,6 +2381,10 @@ gufo prompt: prompt received: "a b"
 exit 1
 --- stderr
 Error: could not open prompt file 'missing.txt'
+=== prompt -f folder
+exit 1
+--- stderr
+Error: could not read prompt file 'folder'
 === prompt -f text.txt
 exit 0
 --- stdout

@@ -3,30 +3,25 @@
 //! deprecated draft settings, which are read and then ignored.
 
 use crate::abi::GufoCliBytes;
+use crate::crt::error_text;
 use crate::parser::{Kind, Parsed, Value};
-use crate::values::{GufoCliString, GufoCliUnsigned, string, unsigned};
 
 pub(crate) const MTP_MODEL_HELP: &[u8] =
     b"Path to the MTP draft GGUF (Qwen3.8-Flash-Next: mtp-...-shared-*.gguf). \
 Omit it when the --model GGUF carries its own MTP block, as Qwen4-35B-A3B \
 does: the model then drafts from itself.";
 
-/// `speculative` is set when `--speculative` was given, with its backend
-/// (empty for `none` and `off`); without it the draft models imply one. The
-/// deprecated `draft_*` values are set when given.
+/// The draft models given.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct GufoCliDraft {
-    pub speculative: GufoCliString,
     pub mtp_model: GufoCliBytes,
     pub dflash_model: GufoCliBytes,
     pub dspark_model: GufoCliBytes,
-    pub draft_policy: GufoCliString,
-    pub draft_tokens: GufoCliUnsigned,
-    pub min_draft_tokens: GufoCliUnsigned,
 }
 
-/// The draft options a command line set.
+/// The draft options a command line set. `speculative` is empty for `none`
+/// and `off`; the deprecated `draft_*` values are only warned about.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Draft {
     pub speculative: Option<Vec<u8>>,
@@ -42,13 +37,35 @@ impl Draft {
     /// The C mirror, valid while `self` lives.
     pub(crate) fn ffi(&self) -> GufoCliDraft {
         GufoCliDraft {
-            speculative: string(&self.speculative),
             mtp_model: GufoCliBytes::new(&self.mtp_model),
             dflash_model: GufoCliBytes::new(&self.dflash_model),
             dspark_model: GufoCliBytes::new(&self.dspark_model),
-            draft_policy: string(&self.draft_policy),
-            draft_tokens: unsigned(self.draft_tokens),
-            min_draft_tokens: unsigned(self.min_draft_tokens),
+        }
+    }
+
+    /// The backend that drafts: `off` when it was turned off, the one of the
+    /// draft model given when `--speculative` was not, or none (empty).
+    pub(crate) fn backend(&self) -> &[u8] {
+        match &self.speculative {
+            Some(backend) if backend.is_empty() => b"off",
+            Some(backend) => backend,
+            None if !self.dspark_model.is_empty() => b"dspark",
+            None if !self.dflash_model.is_empty() => b"dflash2",
+            None if !self.mtp_model.is_empty() => b"mtp",
+            None => b"",
+        }
+    }
+
+    /// Each model sets its draft settings (`TextSpeculativeDefaults`).
+    pub(crate) fn warn_deprecated(&self) {
+        for (option, given) in [
+            (&b"--draft-tokens"[..], self.draft_tokens.is_some()),
+            (b"--min-draft-tokens", self.min_draft_tokens.is_some()),
+            (b"--draft-policy", self.draft_policy.is_some()),
+        ] {
+            if given {
+                error_text(&[b"Warning: ", option, b" is deprecated and ignored\n"]);
+            }
         }
     }
 }

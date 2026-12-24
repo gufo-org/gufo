@@ -7,11 +7,10 @@
 #include <string_view>
 
 #include "gufo/cli.h"
-#include "src/cli/bench/bench.hpp"
 #include "src/cli/cli_host.hpp"
 #include "src/cli/extension_diagnostics.hpp"
-#include "src/cli/prompt/prompt.hpp"
 #include "src/cli/serve/serve_request.hpp"
+#include "src/cli/text/text_model.hpp"
 #include "src/cli/transcribe/transcribe.hpp"
 #include "src/cli/video/video.hpp"
 #include "src/ext/extension_host/extension_host.hpp"
@@ -125,32 +124,6 @@ void ExitOnSignal(bool enabled) noexcept {
         "\nStopped. The next start resumes the download.\n"));
 }
 
-std::int32_t Prompt(GufoCliRegistry* registry,
-                    const GufoCliTextRequest* request,
-                    bool* print_usage) noexcept {
-  const int code = gufo::cli::RunPrompt(
-      registry->registry, gufo::cli::TextCommandLineOf(*request), print_usage);
-  Flush();
-  return code;
-}
-
-std::int32_t Chat(GufoCliRegistry* registry, const GufoCliTextRequest* request,
-                  bool* print_usage) noexcept {
-  const int code = gufo::cli::RunChat(
-      registry->registry, gufo::cli::TextCommandLineOf(*request), print_usage);
-  Flush();
-  return code;
-}
-
-std::int32_t Bench(GufoCliRegistry* registry,
-                   const GufoCliBenchRequest* request,
-                   bool* print_usage) noexcept {
-  const int code = gufo::cli::RunBench(
-      registry->registry, gufo::cli::BenchCommandLineOf(*request), print_usage);
-  Flush();
-  return code;
-}
-
 }  // namespace
 
 // Windows passes argv in the ANSI code page, while the dispatcher and the
@@ -172,9 +145,7 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
       .eval_source_data = Bytes(kEvalSourceData),
       .eval_installed_data = Bytes(eval_installed_data),
       .list_extensions = gufo::cli::ListExtensions,
-      .prompt = Prompt,
-      .chat = Chat,
-      .bench = Bench,
+      .text = &gufo::cli::kTextHost,
       .extension_config = extension_config.get(),
       .extension_host = extension_host.get(),
       .disable_extension_modules = DisableExtensionModules,

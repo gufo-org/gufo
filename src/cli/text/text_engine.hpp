@@ -1,5 +1,5 @@
-#ifndef GUFO_CLI_TEXT_ENGINE_HPP_
-#define GUFO_CLI_TEXT_ENGINE_HPP_
+#ifndef GUFO_CLI_TEXT_TEXT_ENGINE_HPP_
+#define GUFO_CLI_TEXT_TEXT_ENGINE_HPP_
 
 #include <cstdint>
 #include <functional>
@@ -29,4 +29,4 @@ using PrepareTextRunner = std::function<bool(
 
 }  // namespace gufo::cli
 
-#endif  // GUFO_CLI_TEXT_ENGINE_HPP_
+#endif  // GUFO_CLI_TEXT_TEXT_ENGINE_HPP_

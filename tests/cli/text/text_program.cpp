@@ -1,7 +1,7 @@
 // `gufo prompt`, `gufo chat` and `gufo bench` with models that need no
 // weights: the Rust `main` and dispatcher, the C++ side of the three commands,
 // and this file in place of src/cli/program_host.cpp, the built extensions and
-// the engine (src/cli/text_engine.cpp). program_test.py runs it.
+// the engine (src/cli/text/text_engine.cpp). program_test.py runs it.
 #include <chrono>
 #include <csignal>
 #include <cstdint>
@@ -23,11 +23,10 @@
 #include "gufo/ext/registry.hpp"
 #include "gufo/ext/text.hpp"
 #include "gufo/extension_manager.h"
-#include "src/cli/bench/bench.hpp"
 #include "src/cli/cli_host.hpp"
 #include "src/cli/program_host.hpp"
-#include "src/cli/prompt/prompt.hpp"
-#include "src/cli/text_engine.hpp"
+#include "src/cli/text/text_engine.hpp"
+#include "src/cli/text/text_model.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/runtime/logging/logging.hpp"
 
@@ -447,32 +446,6 @@ void FillAll(Callbacks&... callbacks) {
   (Fill(callbacks), ...);
 }
 
-std::int32_t Prompt(GufoCliRegistry* registry,
-                    const GufoCliTextRequest* request,
-                    bool* print_usage) noexcept {
-  const int code = cli::RunPrompt(
-      registry->registry, cli::TextCommandLineOf(*request), print_usage);
-  cli::FlushOutput();
-  return code;
-}
-
-std::int32_t Chat(GufoCliRegistry* registry, const GufoCliTextRequest* request,
-                  bool* print_usage) noexcept {
-  const int code = cli::RunChat(registry->registry,
-                                cli::TextCommandLineOf(*request), print_usage);
-  cli::FlushOutput();
-  return code;
-}
-
-std::int32_t Bench(GufoCliRegistry* registry,
-                   const GufoCliBenchRequest* request,
-                   bool* print_usage) noexcept {
-  const int code = cli::RunBench(
-      registry->registry, cli::BenchCommandLineOf(*request), print_usage);
-  cli::FlushOutput();
-  return code;
-}
-
 }  // namespace
 
 bool gufo::cli::HasTextEngine() {
@@ -619,9 +592,7 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
             const GufoCliExtensionListing none{};
             result(list, &none);
           },
-      .prompt = Prompt,
-      .chat = Chat,
-      .bench = Bench,
+      .text = &cli::kTextHost,
       .extension_config = &config,
       .extension_host = &extensions,
       .open_registry = cli::OpenRegistry,

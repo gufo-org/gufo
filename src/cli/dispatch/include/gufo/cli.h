@@ -487,21 +487,14 @@ typedef int32_t (*GufoCliServeFn)(GufoCliRegistry* registry,
                                   const GufoCliServeRequest* request,
                                   bool* print_usage);
 
-/* The speculative options of `prompt`, `chat` and `bench`: `speculative` is
-   set when `--speculative` was given, with its backend (empty for `none`
-   and `off`); without it the draft models imply one. The deprecated
-   `draft_*` values are set when given; the host warns and ignores them. */
+/* The draft models given to `prompt`, `chat` or `bench`. */
 typedef struct GufoCliDraft {
-  GufoCliString speculative;
   GufoCliBytes mtp_model;
   GufoCliBytes dflash_model;
   GufoCliBytes dspark_model;
-  GufoCliString draft_policy;
-  GufoCliUnsigned draft_tokens;
-  GufoCliUnsigned min_draft_tokens;
 } GufoCliDraft;
 
-/* `gufo prompt` or `gufo chat` (`TextCommandLine`). `prompt` is `--prompt`
+/* `gufo prompt` or `gufo chat`. `prompt` is `--prompt`
    joined with the positionals in argument order; chat leaves it, `file`,
    `raw` and `no_display_prompt` empty. */
 typedef struct GufoCliTextRequest {
@@ -528,12 +521,6 @@ typedef struct GufoCliTextRequest {
   const GufoCliBytes* provider_options;
   size_t provider_option_count;
 } GufoCliTextRequest;
-/* Checks and runs the command over the registry it opened; sets
-   `print_usage` when the usage follows. */
-typedef int32_t (*GufoCliTextFn)(GufoCliRegistry* registry,
-                                 const GufoCliTextRequest* request,
-                                 bool* print_usage);
-
 /* Token counts; `set` false keeps the default list. */
 typedef struct GufoCliSizes {
   bool set;
@@ -541,7 +528,7 @@ typedef struct GufoCliSizes {
   size_t count;
 } GufoCliSizes;
 
-/* `gufo bench` (`BenchCommandLine`). */
+/* `gufo bench`. */
 typedef struct GufoCliBenchRequest {
   GufoCliBytes model;
   GufoCliLora lora;
@@ -558,9 +545,116 @@ typedef struct GufoCliBenchRequest {
   const GufoCliBytes* provider_options;
   size_t provider_option_count;
 } GufoCliBenchRequest;
-typedef int32_t (*GufoCliBenchFn)(GufoCliRegistry* registry,
-                                  const GufoCliBenchRequest* request,
-                                  bool* print_usage);
+
+/* The model of one `gufo prompt`, `gufo chat` or `gufo bench`. */
+typedef struct GufoCliTextModel GufoCliTextModel;
+
+/* What `gufo bench` measures, defaults included; readable until `free`. */
+typedef struct GufoCliTextWorkload {
+  const size_t* prompts;
+  size_t prompt_count;
+  const size_t* generations;
+  size_t generation_count;
+  /* Context lengths each of them continues; 0 is none. */
+  const size_t* depths;
+  size_t depth_count;
+  size_t repetitions;
+  /* A model may continue a context this many tokens before its end. */
+  size_t prefill_unit;
+} GufoCliTextWorkload;
+
+/* The provider that claims a model file or directory; not `known`: none
+   does, and the rest is empty. `id` is readable until `free`. */
+typedef struct GufoCliTextProvider {
+  bool directory;
+  bool known;
+  GufoCliBytes id;
+  /* It gives the server's engine a runner. */
+  bool has_runner;
+  /* It has a driver of its own for the command. */
+  bool has_driver;
+  /* Its bench driver measures simultaneous requests. */
+  bool measures_concurrency;
+} GufoCliTextProvider;
+
+/* The texts are readable until the next call with the model. */
+typedef struct GufoCliTextAnswer {
+  size_t prompt_tokens;
+  /* Of these, taken from the prompt cache. */
+  size_t cached_prompt_tokens;
+  size_t completion_tokens;
+  double prefill_ms;
+  double decode_ms;
+  size_t draft_rounds;
+  size_t draft_tokens;
+  size_t draft_accepted_tokens;
+  size_t lookup_tokens;
+  size_t lookup_accepted_tokens;
+  GufoCliBytes text;
+  /* What encloses the reasoning in `text`; empty without one. */
+  GufoCliBytes reasoning_open;
+  GufoCliBytes reasoning_close;
+} GufoCliTextAnswer;
+
+typedef void (*GufoCliTextResultFn)(void* context, GufoCliBytes text);
+
+/* `gufo prompt`, `gufo chat` and `gufo bench` call these in this order, from
+   one thread. A call that fails gives `result` the reason. */
+typedef struct GufoCliTextHost {
+  /* Read the provider options and check the sampling options; null when
+     they are wrong. */
+  GufoCliTextModel* (*create_text)(GufoCliRegistry* registry,
+                                   GufoCliBytes command,
+                                   const GufoCliTextRequest* request,
+                                   void* context, GufoCliTextResultFn result);
+  GufoCliTextModel* (*create_bench)(GufoCliRegistry* registry,
+                                    const GufoCliBenchRequest* request,
+                                    GufoCliTextWorkload* workload,
+                                    void* context, GufoCliTextResultFn result);
+  /* Finds the provider; false for a file that is no model. */
+  bool (*open)(GufoCliTextModel* model, GufoCliTextProvider* provider,
+               void* context, GufoCliTextResultFn result);
+  /* Completes the options for the provider's own `driver` or its runner:
+     `backend` drafts ("off", or empty for the default), and a driver gets
+     `prompt`. Returns 0, or the exit code after giving `result` the reason. */
+  int32_t (*prepare)(GufoCliTextModel* model, GufoCliBytes backend, bool driver,
+                     GufoCliBytes prompt, void* context,
+                     GufoCliTextResultFn result);
+  /* Runs the provider's own driver; the exit code. */
+  int32_t (*drive)(GufoCliTextModel* model);
+  /* Whether this build can load a runner. */
+  bool (*has_engine)(void);
+  /* Loads the runner. Returns 0 after giving `result` the model's name, or
+     the reason with 1 when it was refused and 2 after an exception. */
+  int32_t (*load)(GufoCliTextModel* model, void* context,
+                  GufoCliTextResultFn result);
+  /* Adds a message of `role` (`ext::ChatRole`) to the conversation, with the
+     images of the command line if asked. */
+  bool (*message)(GufoCliTextModel* model, int32_t role, GufoCliBytes content,
+                  GufoCliBytes thought, bool with_images, void* context,
+                  GufoCliTextResultFn result);
+  /* Answers the conversation, `streamed` as one of several turns; gives
+     `on_text` each piece. */
+  bool (*chat)(GufoCliTextModel* model, bool streamed,
+               GufoCliTextAnswer* answer, void* context,
+               GufoCliTextResultFn on_text, GufoCliTextResultFn result);
+  /* Continues `prompt` without a chat template. */
+  bool (*complete)(GufoCliTextModel* model, GufoCliBytes prompt,
+                   GufoCliTextAnswer* answer, void* context,
+                   GufoCliTextResultFn on_text, GufoCliTextResultFn result);
+  /* One benchmark run, which generates `tokens` tokens: `reuse` what the
+     prompt cache holds, `capture` the prompt for later runs. */
+  bool (*measure)(GufoCliTextModel* model, GufoCliBytes prompt, size_t tokens,
+                  bool reuse, bool capture, GufoCliTextAnswer* answer,
+                  void* context, GufoCliTextResultFn result);
+  bool (*count_tokens)(GufoCliTextModel* model, GufoCliBytes text,
+                       size_t* count, void* context,
+                       GufoCliTextResultFn result);
+  void (*free)(GufoCliTextModel* model);
+  /* Gives `result` a text in the encoding of the C++ code; `message`,
+     `prepare`, `complete` and `measure` take texts as they are. */
+  void (*native)(GufoCliBytes text, void* context, GufoCliTextResultFn result);
+} GufoCliTextHost;
 
 /* HIP device data returned by the probe shim. */
 typedef struct GufoCliHipDevice {
@@ -738,9 +832,8 @@ typedef struct GufoCliHost {
   GufoCliBytes eval_source_data;
   GufoCliBytes eval_installed_data;
   GufoCliListExtensionsFn list_extensions;
-  GufoCliTextFn prompt;
-  GufoCliTextFn chat;
-  GufoCliBenchFn bench;
+  /* `gufo prompt`, `gufo chat` and `gufo bench`. */
+  const GufoCliTextHost* text;
   /* `gufo extension`, `gufo model` and `--model` run in Rust over this
      configuration and host (include/gufo/extension_manager.h). */
   const GufoExtensionConfig* extension_config;
@@ -789,6 +882,14 @@ bool gufo_cli_parse_command(GufoCliBytes command, const GufoCliBytes* args,
                             GufoCliProviderOptionsFn provider_options,
                             GufoCliParseFloatFn parse_float, void* context,
                             GufoCliParsedFn parsed);
+
+/* Runs `command` (`prompt`, `chat` or `bench`) with the arguments after it
+   and returns the exit code, for tests that drive the commands from argument
+   lists. Of `host` it uses the registry, `provider_options`, `parse_float`
+   and `text` callbacks; -1 on invalid input or an unknown command. */
+int32_t gufo_cli_run_text_command(GufoCliBytes command,
+                                  const GufoCliBytes* args, size_t count,
+                                  const GufoCliHost* host);
 
 #ifdef __cplusplus
 }

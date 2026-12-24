@@ -110,7 +110,10 @@ ANSWERS = ("think", "think split", "think twice", "only think", "unfinished", "u
            "late", "other", "plain", "nothing", "bytes", "fail", "large")
 
 PROMPT = [
-    ("hello",), ("-p", "a", "b"), ("-f", "missing.txt"), ("-f", "text.txt"),
+    # The C++ command aborted on a directory; every other line is as recorded
+    # from it.
+    ("hello",), ("-p", "a", "b"), ("-f", "missing.txt"), ("-f", "folder"),
+    ("-f", "text.txt"),
     ("-f", "text.txt", "hello", "you"), ("-f", "empty.txt"),
     ("-f", "empty.txt", "hello"), ("-f", "missing.txt", *DRIVEN),
     ("-f", "missing.txt", "-t", "-1"),

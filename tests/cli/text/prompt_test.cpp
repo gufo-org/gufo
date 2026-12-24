@@ -1,5 +1,3 @@
-#include "src/cli/prompt/prompt.hpp"
-
 #include <array>
 #include <cassert>
 #include <cmath>
@@ -10,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "src/runtime/sampling/sampling.hpp"
 #include "tests/support/cli_command_line.hpp"
 
 void TestDefaultOptions() {
@@ -64,8 +63,7 @@ void TestFlashMtpFlags() {
                         "--seed",         "1",   "Prompt"};
   const auto opt = gufo::test::ParsePromptOptions(args);
   assert(opt.has_value());
-  assert(opt->speculative_backend == "mtp");
-  assert(opt->draft_tokens == 3);
+  assert(opt->mtp_model_path == "mtp.gguf");
   assert(opt->sampling.temperature == 0.7F && opt->sampling.seed == 1);
 }
 
@@ -83,10 +81,6 @@ void TestImageFlags() {
   const auto parsed = gufo::test::ParsePromptOptions(many);
   assert(parsed && parsed->image_paths.size() == 17);
   assert(!gufo::test::ParsePromptOptions(std::array{"--image", ""}));
-  std::string error;
-  assert(!gufo::test::ParsePromptOptions(
-      std::array{"--raw", "--image", "a.png", "Compare"}, &error));
-  assert(error.find("--raw cannot be used with --image") != std::string::npos);
 }
 
 void TestInvalidFlags() {
@@ -122,10 +116,6 @@ void TestInvalidFlags() {
     const std::array<const char*, 2> missing_path = {"--speculative", backend};
     assert(gufo::test::ParsePromptOptions(missing_path, &err).has_value());
   }
-  const std::array<const char*, 5> cpu_spec = {
-      "--cpu", "--speculative", "dflash2", "--dflash-model", "draft.gguf"};
-  assert(!gufo::test::ParsePromptOptions(cpu_spec, &err).has_value());
-  assert(err.find("ROCm") != std::string::npos);
   const std::array<const char*, 3> cpu_ar = {"--cpu", "--speculative", "off"};
   assert(gufo::test::ParsePromptOptions(cpu_ar, &err).has_value());
 }

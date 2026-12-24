@@ -13,11 +13,11 @@
 namespace gufo::cli {
 namespace {
 
-std::vector<std::size_t> Sizes(const GufoCliSizes& sizes) {
-  if (sizes.count == 0)
-    return {};
-  const std::span values(sizes.values, sizes.count);
-  return {values.begin(), values.end()};
+void Set(const GufoCliSizes& option, std::vector<std::size_t>* target) {
+  if (!option.set)
+    return;
+  const std::span values(option.values, option.count);
+  target->assign(values.begin(), values.end());
 }
 
 }  // namespace
@@ -189,32 +189,17 @@ void SetSampling(const GufoCliSampling& options,
 
 namespace {
 
-// The draft options both commands share; the deprecated values are kept as
-// the C++ parser stored them.
-template<typename Line, typename Options>
-void SetDraft(const GufoCliDraft& draft, Line* line, Options* options) {
-  line->speculative_given = draft.speculative.set;
-  Set(draft.speculative, &options->speculative_backend);
-  // The dispatcher encodes both "none" and "off" as a present, empty
-  // backend. Runners need to distinguish that from an omitted option.
-  if (line->speculative_given && options->speculative_backend.empty())
-    options->speculative_backend = "off";
+template<typename Options>
+void SetDraft(const GufoCliDraft& draft, Options* options) {
   options->mtp_model_path = Native(draft.mtp_model);
   options->dflash_model_path = Native(draft.dflash_model);
   options->dspark_model_path = Native(draft.dspark_model);
-  line->draft_policy_given = draft.draft_policy.set;
-  Set(draft.draft_policy, &options->draft_policy);
-  line->draft_tokens_given = draft.draft_tokens.set;
-  Set(draft.draft_tokens, &options->draft_tokens);
-  line->min_draft_tokens_given = draft.min_draft_tokens.set;
-  Set(draft.min_draft_tokens, &options->min_draft_tokens);
 }
 
 }  // namespace
 
-TextCommandLine TextCommandLineOf(const GufoCliTextRequest& request) {
-  TextCommandLine line;
-  auto& options = line.options;
+ext::TextPromptOptions PromptOptionsOf(const GufoCliTextRequest& request) {
+  ext::TextPromptOptions options;
   options.model_path = Native(request.model);
   Set(request.max_context, &options.max_context);
   options.lora = TextLoraOf(request.lora);
@@ -229,43 +214,30 @@ TextCommandLine TextCommandLineOf(const GufoCliTextRequest& request) {
   Set(request.think, &options.reasoning_mode);
   Set(request.reasoning_effort, &options.reasoning_effort);
   Set(request.preserve_thinking, &options.preserve_thinking);
-  if (request.raw)
-    options.use_chat_template = false;
-  if (request.no_display_prompt)
-    options.display_prompt = false;
-  SetDraft(request.draft, &line, &options);
+  options.use_chat_template = !request.raw;
+  options.display_prompt = !request.no_display_prompt;
+  SetDraft(request.draft, &options);
   options.verbose = request.verbose;
   options.force_cpu = request.cpu;
-  line.provider_tokens =
-      Strings(request.provider_options, request.provider_option_count);
-  return line;
+  return options;
 }
 
-BenchCommandLine BenchCommandLineOf(const GufoCliBenchRequest& request) {
-  BenchCommandLine line;
-  auto& options = line.options;
+ext::TextBenchOptions BenchOptionsOf(const GufoCliBenchRequest& request) {
+  ext::TextBenchOptions options;
   options.model_path = Native(request.model);
   options.lora = TextLoraOf(request.lora);
-  line.n_prompt_given = request.n_prompt.set;
-  if (request.n_prompt.set)
-    options.n_prompts = Sizes(request.n_prompt);
-  line.n_gen_given = request.n_gen.set;
-  if (request.n_gen.set)
-    options.n_gens = Sizes(request.n_gen);
-  if (request.n_depth.set)
-    options.n_depths = Sizes(request.n_depth);
-  if (request.concurrency.set)
-    options.concurrency = Sizes(request.concurrency);
+  Set(request.n_prompt, &options.n_prompts);
+  Set(request.n_gen, &options.n_gens);
+  Set(request.n_depth, &options.n_depths);
+  Set(request.concurrency, &options.concurrency);
   Set(request.repetitions, &options.repetitions);
   Set(request.validate_prefill, &options.validate_prefill_tokens);
-  SetDraft(request.draft, &line, &options);
+  SetDraft(request.draft, &options);
   sampling::SamplingOverrides supplied;
   SetSampling(request.sampling, &options.sampling, &supplied);
   options.enable_yarn = request.enable_yarn;
   options.verbose = request.verbose;
-  line.provider_tokens =
-      Strings(request.provider_options, request.provider_option_count);
-  return line;
+  return options;
 }
 
 }  // namespace gufo::cli

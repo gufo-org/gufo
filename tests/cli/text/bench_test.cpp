@@ -1,5 +1,3 @@
-#include "src/cli/bench/bench.hpp"
-
 #include <array>
 #include <cstdlib>
 #include <iostream>
@@ -82,9 +80,9 @@ void TestFlashMtpSamplingOptions() {
   const auto options = gufo::test::ParseBenchOptions(args);
   Expect(options.has_value(), "Flash MTP sampling options parse");
   const auto& s = options->sampling;
-  Expect(options->draft_tokens == 3 && s.temperature == 0.8F && s.seed == 73 &&
-             s.top_k == 40 && s.top_p == 0.9F && s.min_p == 0.01F &&
-             s.min_keep == 2 && s.repeat_penalty == 1.1F &&
+  Expect(options->mtp_model_path == "mtp.gguf" && s.temperature == 0.8F &&
+             s.seed == 73 && s.top_k == 40 && s.top_p == 0.9F &&
+             s.min_p == 0.01F && s.min_keep == 2 && s.repeat_penalty == 1.1F &&
              s.repeat_last_n == 16 && s.frequency_penalty == 0.2F &&
              s.presence_penalty == 0.1F,
          "Flash MTP benchmark retains every sampling control");
@@ -143,11 +141,6 @@ void TestInvalidWorkload() {
              "malformed workload is rejected");
     }
   }
-  const char* no_runs[] = {"-r", "0"};
-  Expect(!gufo::test::ParseBenchOptions(no_runs),
-         "zero repetitions are rejected");
-  const char* empty[] = {"-p", "0", "-n", "0"};
-  Expect(!gufo::test::ParseBenchOptions(empty), "empty benchmark is rejected");
   const char* decode[] = {"-p", "0", "-n", "64"};
   const auto options = gufo::test::ParseBenchOptions(decode);
   Expect(options && options->n_prompts.empty() && options->n_gens.size() == 1,

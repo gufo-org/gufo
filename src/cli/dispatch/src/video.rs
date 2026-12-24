@@ -4,7 +4,7 @@
 
 use gufo_video_parameters::Parameters;
 
-use crate::diagnose::text_output_bytes;
+use crate::crt::error_text;
 use crate::dispatch::{Host, error, print};
 use crate::parser::{Kind, Parser};
 use crate::report_file;
@@ -316,13 +316,13 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
     }
     host.video_generate(&resolved.generation, &mut |reply| {
         let (code, text) = resolved.finish(reply);
-        error(&[&text_output_bytes(&text)]);
+        error_text(&[&text]);
         code
     })
 }
 
 fn fail(message: &[u8]) {
-    error(&[&text_output_bytes(&[b"Error: ", message, b"\n"].concat())]);
+    error_text(&[b"Error: ", message, b"\n"]);
 }
 
 #[derive(Debug)]

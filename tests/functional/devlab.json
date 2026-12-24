@@ -1140,7 +1140,7 @@
       "id": "hosted-checks",
       "priority": 20,
       "paths": [
-        "tests/cli/bench/bench_test.cpp",
+        "tests/cli/text/bench_test.cpp",
         "tests/serving/text/component_text_cache_*",
         "tests/protocol/http_server/http_server_signals_test.cpp",
         "tests/serving/api/http_replies*",
@@ -1148,7 +1148,7 @@
         "tests/runtime/sampling/logit_sampler_test.cpp",
         "tests/serving/text/generation_parse_*",
         "tests/serving/api/openai_chat_*",
-        "tests/cli/prompt/prompt_test.cpp",
+        "tests/cli/text/prompt_test.cpp",
         "tests/cli/serve/serve_test.py",
         "tests/serving/text/text_generation_scheduler_*",
         "tests/serving/text/text_model_runner_test.cpp",

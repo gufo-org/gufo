@@ -690,18 +690,16 @@ endif()
 add_subdirectory(src/tooling/logit_compare)
 
 add_library(gufo_llm_cli STATIC
-  src/cli/bench/bench.cpp
-  src/cli/prompt/prompt.cpp
-  src/cli/runner_cli.cpp
-  src/cli/text_engine.cpp
+  src/cli/text/text_engine.cpp
   src/cli/provider_options.cpp)
-# runner_cli.cpp drives the server backend for runner-only providers.
+# text_engine.cpp loads the server backend for `prompt`, `chat` and `bench`.
 target_link_libraries(gufo_llm_cli PUBLIC gufo_core gufo_compare gufo_ext_runtime
   gufo_serving)
 # The C++ side of the Rust dispatcher's typed requests (include/gufo/cli.h):
 # the registry and provider option callbacks and the request conversions
 # that the gufo binary and the text command tests share.
-add_library(gufo_cli_host STATIC src/cli/cli_host.cpp)
+add_library(gufo_cli_host STATIC src/cli/cli_host.cpp
+  src/cli/text/text_model.cpp)
 target_link_libraries(gufo_cli_host PUBLIC gufo_llm_cli gufo_ext_runtime
   gufo_rust)
 
@@ -1507,12 +1505,17 @@ endfunction()
       SKIP_RETURN_CODE 77)
   endif()
 
-  add_subdirectory(tests/cli/prompt)
+  gufo_add_test(prompt_cli_test
+    SOURCES ${PROJECT_SOURCE_DIR}/tests/cli/text/prompt_test.cpp
+      ${PROJECT_SOURCE_DIR}/tests/support/cli_command_line.cpp
+    LIBS gufo_llm_cli gufo_cli_host
+    LABELS cpu server cli)
+  gufo_target_extensions(prompt_cli_test EXTENSIONS ${gufo_selected_extensions})
 
   # The bench options test also checks Flash-Next's YaRN rule.
   if (TARGET gufo_qwen38_flash_next)
     add_executable(bench_cli_test
-      tests/cli/bench/bench_test.cpp
+      tests/cli/text/bench_test.cpp
       tests/support/cli_command_line.cpp
     )
     target_link_libraries(bench_cli_test PRIVATE gufo_llm_cli gufo_cli_host

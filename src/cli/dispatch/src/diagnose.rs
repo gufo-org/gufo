@@ -5,6 +5,7 @@
 use std::ffi::c_void;
 
 use crate::abi::{GufoCliBytes, GufoCliDiagnoseCollectFn};
+use crate::crt::text_output;
 use crate::dispatch::{Host, error, print};
 use crate::parser::{Kind, Parser};
 
@@ -322,33 +323,10 @@ pub(crate) fn run_collection(
     Ok(Collection { content, status })
 }
 
-#[cfg(any(windows, test))]
-fn crt_text_output_bytes(content: &[u8]) -> Vec<u8> {
-    // Text-mode writes expand LF to CRLF; only reads stop at Ctrl-Z.
-    let mut output = Vec::with_capacity(content.len().saturating_mul(2));
-    for &byte in content {
-        if byte == b'\n' {
-            output.push(b'\r');
-        }
-        output.push(byte);
-    }
-    output
-}
-
-#[cfg(windows)]
-pub(crate) fn text_output_bytes(content: &[u8]) -> Vec<u8> {
-    crt_text_output_bytes(content)
-}
-
-#[cfg(not(windows))]
-pub(crate) fn text_output_bytes(content: &[u8]) -> Vec<u8> {
-    content.to_vec()
-}
-
 /// Writes `content` to the output file when one was asked for, and always to
 /// stdout. A file that cannot be opened warns on stderr, as before.
 pub(crate) fn write_output(content: &[u8], output: &[u8]) {
-    let content = text_output_bytes(content);
+    let content = text_output(content);
     print(&content);
     if output.is_empty() {
         return;
@@ -543,12 +521,6 @@ mod tests {
 
         // An empty output path writes no file and must not panic.
         write_output(content, b"");
-    }
-
-    #[test]
-    fn crt_text_output_translates_newlines_and_keeps_ctrl_z() {
-        assert_eq!(crt_text_output_bytes(b"one\ntwo\x1akept"), b"one\r\ntwo\x1akept");
-        assert_eq!(crt_text_output_bytes(b"one\r\n"), b"one\r\r\n");
     }
 
     #[allow(unsafe_code)]

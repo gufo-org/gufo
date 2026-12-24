@@ -84,7 +84,7 @@ gufo_add_test(text_generation_scheduler_test
     text_generation_scheduler_admission_test.cpp
     text_generation_scheduler_output_test.cpp
     text_generation_scheduler_state_test.cpp
-  LIBS gufo_cache_fake gufo_http gufo_llm_cli gufo_serving
+  LIBS gufo_cache_fake gufo_cli_host gufo_http gufo_serving
   LABELS cpu server scheduler queue state lifecycle cancellation
   DISCOVER)
 

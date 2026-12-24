@@ -7,8 +7,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use crate::args::os_string;
-use crate::diagnose::text_output_bytes;
-use crate::dispatch::error;
+use crate::crt::{error_text, print_text};
 use crate::machine::quote;
 use crate::transcribe::Request;
 
@@ -93,16 +92,10 @@ pub(crate) fn run(engine: &mut impl Engine, request: Request) -> i32 {
     match transcribe(engine, request) {
         Ok(()) => 0,
         Err((code, message)) => {
-            error(&[&text_output_bytes(&[&message[..], b"\n"].concat())]);
+            error_text(&[&message, b"\n"]);
             code
         }
     }
-}
-
-/// Writes to standard output with the line ends of the system, as
-/// `std::cout` did.
-fn print(text: &[u8]) {
-    crate::dispatch::print(&text_output_bytes(text));
 }
 
 fn failure(code: i32, prefix: &str, message: &[u8]) -> Failure {
@@ -133,11 +126,11 @@ fn transcribe(engine: &mut impl Engine, request: Request) -> Result<(), Failure>
     engine.catch_interrupt(false);
     let (transcript, runs) = result.map_err(|e| stopped(engine, &e))?;
     if !json {
-        print(&[&transcript.text, &b"\n"[..]].concat());
+        print_text(&[&transcript.text, &b"\n"[..]].concat());
         return Ok(());
     }
     let facts = engine.facts().map_err(|e| failure(1, "Error serializing transcription: ", &e))?;
-    print(&report(&transcript, &runs, loaded.load_ms, request.warmup, request.repeat, &facts));
+    print_text(&report(&transcript, &runs, loaded.load_ms, request.warmup, request.repeat, &facts));
     Ok(())
 }
 
@@ -233,16 +226,16 @@ fn live(
     }
     let mut on_text = |piece: &[u8]| {
         if !json {
-            print(piece);
+            print_text(piece);
         }
     };
     let result = listen(engine, samples, rate, &mut on_text);
     engine.catch_interrupt(false);
     let times = result.map_err(|e| stopped(engine, &e))?;
     if json {
-        print(&live_report(&engine.live_text(), samples, rate, &times));
+        print_text(&live_report(&engine.live_text(), samples, rate, &times));
     } else {
-        print(b"\n");
+        print_text(b"\n");
     }
     Ok(())
 }
