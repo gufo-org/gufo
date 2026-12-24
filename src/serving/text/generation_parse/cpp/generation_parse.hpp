@@ -33,6 +33,10 @@ struct GenerationMarkup {
   /// The model writes Qwen values without framing newlines, so every byte of
   /// a value is data (ScanQwenToolCall's `verbatim_values`).
   bool qwen_verbatim_values{false};
+  /// No grammar held the arguments to their schemas
+  /// (TextModelRunner::EnforcesToolArguments), so a value that fits none of
+  /// its declared types is kept as written instead of rejecting the call.
+  bool unenforced_values{false};
   /// A native grammar frames arguments before a value completes, so partial
   /// calls stream.
   bool native{false};

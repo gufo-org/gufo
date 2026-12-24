@@ -307,6 +307,10 @@ void TestUnsupportedRequests() {
     CHECK(logits || !reason(request, {}).empty(), "tool_choice required");
     CHECK(reason(request, {}).empty() == f.runner->NativeToolGrammar(),
           "a required call needs a grammar for the package's syntax");
+    // The same grammar decides whether the parsers may refuse a value.
+    CHECK(f.runner->EnforcesToolArguments(request) ==
+              f.runner->NativeToolGrammar(),
+          "a released grammar enforces no argument types");
   }
 
   // The package samples min_p itself, with and without logits.

@@ -190,6 +190,13 @@ Windows) when the first package opens, so Gufo runs without it otherwise.
   switch ignores it, as NemoChonk Nano's does, which always keeps the reasoning.
 - `"strict": true` on a tool the model may choose to call also needs logits, but
   isn't refused: many clients always send it. Its arguments are unconstrained.
+- Without a grammar (`EnforcesToolArguments`), Gufo's parsers keep an argument
+  that fits none of its declared types: JSON as written, other text as a
+  string. A number outside the range of a double, such as `1e400`, also becomes
+  a string. Text that isn't JSON where the call's own syntax needs it (Hermes,
+  Gemma 4, Inkling 2) still loses the call, as do `1e400` in a Hermes call, an
+  argument given twice with different values and, after an unclosed backtick
+  quote, a Qwen call that doesn't fit its schema.
 - Greedy output can differ from loom-serve at near-ties, because Loom's
   results depend on batch shape.
 - Containers need `--security-opt seccomp=unconfined`.

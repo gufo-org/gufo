@@ -22,6 +22,10 @@ foreach(corpus IN LISTS generation_parse_corpus)
   set_tests_properties(generation_parse_${corpus_name}_test PROPERTIES
     LABELS "cpu;server;api;openai;streaming;tools")
 endforeach()
+add_test(NAME generation_parse_unenforced_test
+  COMMAND generation_parse_test --unenforced)
+set_tests_properties(generation_parse_unenforced_test PROPERTIES
+  LABELS "cpu;server;api;openai;streaming;tools")
 
 # The Rust chat request decoder through its C++ caller; no sockets.
 gufo_add_test(chat_request_test

@@ -58,6 +58,10 @@ pub struct Markup {
     /// equals `typed_value_open`), so the declared schema settles each
     /// `is_string`.
     pub untyped_values: bool,
+    /// No grammar held the arguments to their schemas: a value that fits none
+    /// of its declared types stays as the model wrote it instead of rejecting
+    /// the call.
+    pub unenforced_values: bool,
     /// Whitespace after an explicit end of reasoning that is framing.
     pub reasoning_separator: Vec<u8>,
     /// The Qwen call opener (`QwenToolSyntax::kCallOpen`).

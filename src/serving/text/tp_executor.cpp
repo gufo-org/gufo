@@ -1572,6 +1572,10 @@ std::string TpMirroredRunner::ToolDialectId() const {
   return inner_->ToolDialectId();
 }
 
+bool TpMirroredRunner::EnforcesToolArguments(const ChatRequest& request) const {
+  return inner_->EnforcesToolArguments(request);
+}
+
 TextModelRunner::ReasoningTags TpMirroredRunner::ReasoningBudgetTags() const {
   return inner_->ReasoningBudgetTags();
 }

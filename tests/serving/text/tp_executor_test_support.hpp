@@ -281,6 +281,11 @@ public:
                                         logits.begin());
   }
   std::size_t cancellation_checks() const { return cancellation_checks_; }
+  /// Unlike the base runner, so that a wrapper that forgets it shows.
+  bool EnforcesToolArguments(
+      const gufo::ext::ChatRequest& request) const override {
+    return request.tools.empty();
+  }
   void CountCancellationCheck() const { ++cancellation_checks_; }
 
   [[nodiscard]] TextRunnerDescriptor Descriptor() const override {

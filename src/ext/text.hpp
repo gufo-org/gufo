@@ -728,6 +728,18 @@ public:
   /// overrides this need not override ToolFormat(). The host rejects a runner
   /// whose identity is neither built in nor registered at load.
   [[nodiscard]] virtual std::string ToolDialectId() const;
+  /// Whether the grammar the host binds to `request` holds the model to the
+  /// declared types of its tools' arguments. The response parsers then reject
+  /// a call with a value that fits none of them. A runner that releases the
+  /// grammar (BuildConstraintVocabulary), such as one whose model returns no
+  /// logits, returns false: the parsers keep such a value as the model wrote
+  /// it, buffered and streamed alike, a JSON value as JSON and other text as a
+  /// string.
+  [[nodiscard]] virtual bool EnforcesToolArguments(
+      const ChatRequest& request) const {
+    static_cast<void>(request);
+    return true;
+  }
   /// Why this model cannot honor what `request` asks for, or empty. The server
   /// asks before generating, counting a chat's tokens or rendering its prompt,
   /// and answers 400 with it, so a client never mistakes ignored options for

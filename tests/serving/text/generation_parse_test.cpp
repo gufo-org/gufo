@@ -13,9 +13,11 @@
 // stream's final events must equal the whole-response parse.
 //
 // Usage: generation_parse_test CORPUS_FILE_OR_DIR [--exhaustive | --write]
+//        generation_parse_test --unenforced
 // --exhaustive splits and truncates long responses at every byte too, not
 // only at a stride, and does not check the split-dependence counts. --write
 // rewrites the expected files from the current parser; review the diff.
+// --unenforced checks calls whose values fit no declared type instead.
 
 #include "src/serving/text/generation_parse/cpp/generation_parse.hpp"
 
@@ -220,6 +222,7 @@ struct Setup {
   std::vector<gufo::tokenization::ChatTool> tools;
   bool track_spans{false};
   bool buffered{false};
+  bool unenforced{false};
 };
 
 struct Case {
@@ -397,10 +400,12 @@ std::string Show(const Event& event) {
 }
 
 gufo::server::GenerationSetup Production(const Setup& setup) {
+  auto markup = gufo::server::SelectGenerationMarkup(setup.dialect);
+  markup.unenforced_values = setup.unenforced;
   return {
       .initial = setup.initial,
       .reasoning = setup.reasoning,
-      .markup = gufo::server::SelectGenerationMarkup(setup.dialect),
+      .markup = markup,
       .response_format = setup.response_format,
       .constrained_tools = setup.constrained_tools,
       .tool_choice = setup.choice,
@@ -857,6 +862,203 @@ void Check(const gufo::json::Value& results, const gufo::json::Value* expected,
     totals.failures.push_back(name + ": expected results have other members");
 }
 
+// The final calls of `run` as `NAME ARGUMENTS` lines.
+std::string FinalCalls(const Run& run) {
+  std::string out;
+  for (const auto& event : run.events)
+    if (event.kind == EventKind::kFinalCall)
+      out += event.name + " " + event.arguments + "\n";
+  return out;
+}
+
+// A runner without a grammar (GenerationMarkup::unenforced_values): in every
+// dialect a call whose value fits none of its declared types arrives as the
+// model wrote it, whole and at every split. With a grammar the same text still
+// loses the call.
+void CheckUnenforced() {
+  const std::string schema = R"({"type":"object","properties":{
+      "name":{"type":"string"},"count":{"type":"integer"},
+      "ratio":{"type":"number"},"on":{"type":"boolean"},
+      "items":{"type":"array","items":{"type":"integer"}},
+      "opts":{"type":"object","properties":{"n":{"type":"integer"}}},
+      "size":{"enum":[1,2]}},"required":["name"]})";
+  struct Row {
+    std::string key;
+    std::string value;
+    // The arguments where the tags carry no type and where they do; the
+    // latter empty when that dialect cannot spell the value.
+    std::string untyped;
+    std::string typed;
+    // The value fits the schema as far as the parser checks it.
+    bool fits{false};
+  };
+  const std::vector<Row> rows{
+      {"count", "1.5", R"({"count":1.5})", R"({"count":1.5})"},
+      {"count", "1.50", R"({"count":1.50})", R"({"count":1.50})"},
+      {"count", "null", R"({"count":null})", R"({"count":null})"},
+      {"count", "true", R"({"count":true})", R"({"count":true})"},
+      {"count", "many", R"({"count":"many"})", ""},
+      {"count", "", R"({"count":""})", ""},
+      {"count", "1.2.3", R"({"count":"1.2.3"})", ""},
+      {"on", "1234567890123456789012345", R"({"on":1234567890123456789012345})",
+       R"({"on":1234567890123456789012345})"},
+      {"on", "-0", R"({"on":-0})", R"({"on":-0})"},
+      {"on", "1E5", R"({"on":1E5})", R"({"on":1E5})"},
+      // Gufo's JSON reader has no such number, so it stays text.
+      {"count", "1e400", R"({"count":"1e400"})", ""},
+      {"items", R"({"a":[1.50,{"b":null}]})",
+       R"({"items":{"a":[1.50,{"b":null}]}})", ""},
+      {"items", "[1, 2", R"({"items":"[1, 2"})", ""},
+      {"opts", "[1,[2.0]]", R"({"opts":[1,[2.0]]})", R"({"opts":[1,[2.0]]})"},
+      {"opts", R"({"n": 1,})", R"({"opts":"{\"n\": 1,}"})", ""},
+      {"size", "null", R"({"size":null})", R"({"size":null})"},
+      // Read as before: a fitting value, a missing required argument (all
+      // rows but one), an unknown one, and nested values, which the parser
+      // never checked.
+      {"count", "3", R"({"count":3})", R"({"count":3})", true},
+      {"extra", "x", R"({"extra":"x"})", "", true},
+      {"items", R"(["a",1.50])", R"({"items":["a",1.50]})", "", true},
+  };
+  const auto call = [](std::string_view dialect, const std::string& key,
+                       const std::string& value) {
+    if (dialect == "ledger")
+      return std::string(kLedgerOpen) + "f>>{" + key + ":" + value + "}" +
+             std::string(kLedgerClose);
+    if (dialect == "tagged")
+      return std::string(kTagOpen) + "f>><" + key + ">" + value + "</" + key +
+             ">" + std::string(kTagClose);
+    return "<tool_call>\n<function=f>\n<parameter=" + key + ">\n" + value +
+           "\n</parameter>\n</function>\n</tool_call>";
+  };
+  std::size_t runs = 0;
+  // JSON packages (Hermes) read Qwen's tags too; their own calls are JSON.
+  for (const std::string dialect : {"qwen", "json", "ledger", "tagged"}) {
+    for (const auto& row : rows) {
+      const auto& want = dialect == "ledger" ? row.typed : row.untyped;
+      if (want.empty())
+        continue;
+      const auto text = "Ordering. " + call(dialect, row.key, row.value);
+      for (const bool constrained : {false, true}) {
+        // A call the dialect's registered syntax opens is read alike in the
+        // tool-only mode and outside it.
+        Setup setup{.dialect = dialect,
+                    .reasoning = {"<think>", "</think>"},
+                    .constrained_tools = constrained,
+                    .tools = {{.name = "f", .parameters_json = schema}},
+                    .unenforced = true};
+        const auto label = dialect + (constrained ? " constrained " : " ") +
+                           row.key + "=" + row.value;
+        const auto expect_call = [&](const Run& run, const std::string& how) {
+          ++runs;
+          Expect(run.outcome == Outcome::kComplete &&
+                     FinalCalls(run) == "f " + want + "\n",
+                 label + " (" + how + "): " + Json(run).dump());
+          std::string content;
+          for (const auto& event : run.events)
+            if (event.kind == EventKind::kFinalContent)
+              content = event.text;
+          Expect(content.find('<') == std::string::npos,
+                 label + " leaves no markup in the content: " + content);
+        };
+        expect_call(Parse(setup, text, true), "whole");
+        const auto streamed = [&](const std::vector<std::string_view>& pieces,
+                                  const std::string& how) {
+          const auto run = Stream(setup, pieces, false);
+          expect_call(run, how);
+          std::string arguments;
+          bool complete = false;
+          for (const auto& event : run.events) {
+            if (event.kind != EventKind::kToolDelta)
+              continue;
+            arguments += event.arguments;
+            complete = event.complete;
+          }
+          Expect(complete && arguments == want,
+                 label + " (" + how + ") streams " + arguments);
+        };
+        const std::string_view view(text);
+        std::vector<std::string_view> bytes;
+        for (std::size_t i = 0; i < view.size(); ++i)
+          bytes.push_back(view.substr(i, 1));
+        streamed({view}, "one piece");
+        streamed(bytes, "bytes");
+        for (std::size_t at = 1; at < view.size(); ++at)
+          streamed({view.substr(0, at), view.substr(at)},
+                   "split " + std::to_string(at));
+        setup.buffered = true;
+        streamed(bytes, "buffered");
+        setup.buffered = false;
+
+        // Under a grammar nothing changes.
+        setup.unenforced = false;
+        const auto strict = Parse(setup, text, true);
+        const auto stream = Stream(setup, bytes, false);
+        // The untyped dialect's scanner calls such text a string, which was
+        // always kept.
+        const bool kept =
+            row.fits || (dialect == "tagged" && !ParsesAsJson(row.value));
+        Expect(FinalCalls(strict) == (kept ? "f " + want + "\n" : ""),
+               label + " with a grammar: " + Json(strict).dump());
+        Expect((stream.outcome == Outcome::kComplete) ==
+                   (kept || dialect == "json"),
+               label + " streamed with a grammar: " + Json(stream).dump());
+      }
+    }
+  }
+  // A Hermes call's JSON was never checked against the schema.
+  Setup hermes{.dialect = "json",
+               .reasoning = {"<think>", "</think>"},
+               .tools = {{.name = "f", .parameters_json = schema}}};
+  for (const bool unenforced : {false, true}) {
+    hermes.unenforced = unenforced;
+    Expect(FinalCalls(Parse(hermes,
+                            R"(<tool_call>{"name":"f","arguments":)"
+                            R"({"count":1.50,"on":null}}</tool_call>)",
+                            true)) == "f {\"count\":1.50,\"on\":null}\n",
+           "a JSON call keeps its values");
+    // Neither its broken JSON nor an undeclared tool makes a call.
+    Expect(
+        FinalCalls(
+            Parse(
+                hermes,
+                R"(<tool_call>{"name":"f","arguments":{"count":}}</tool_call>)",
+                true))
+            .empty(),
+        "a broken JSON call has no arguments to deliver");
+  }
+  Setup several{.dialect = "qwen",
+                .reasoning = {"<think>", "</think>"},
+                .tools = {{.name = "f", .parameters_json = schema}},
+                .unenforced = true};
+  const auto two =
+      call("qwen", "count", "1.5") + "\n" + call("qwen", "name", "42");
+  Expect(FinalCalls(Parse(several, two, true)) ==
+             "f {\"count\":1.5}\nf {\"name\":\"42\"}\n",
+         "the call after a kept one is read");
+  // A string schema whose enum lists no string streams its value as text
+  // before the value is complete, so the finished value stays text too.
+  auto odd = several;
+  odd.tools.front().parameters_json =
+      R"({"type":"object","properties":{"v":{"type":"string","enum":[]}}})";
+  const auto text = call("qwen", "v", "5");
+  std::vector<std::string_view> bytes;
+  for (std::size_t i = 0; i < text.size(); ++i)
+    bytes.push_back(std::string_view(text).substr(i, 1));
+  for (const auto& run : {Parse(odd, text, true), Stream(odd, bytes, false)})
+    Expect(run.outcome == Outcome::kComplete &&
+               FinalCalls(run) == "f {\"v\":\"5\"}\n",
+           "a streamed string stays one: " + Json(run).dump());
+  // Two values of one argument leave no safe choice, streamed or not.
+  Expect(FinalCalls(Parse(several,
+                          "<tool_call>\n<function=f>\n<parameter=count>\n1.5\n"
+                          "</parameter>\n<parameter=count>\n2.5\n</parameter>\n"
+                          "</function>\n</tool_call>",
+                          true))
+             .empty(),
+         "a repeated argument with another value still loses the call");
+  std::cout << runs << " runs without a grammar keep their calls\n";
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -864,6 +1066,10 @@ int main(int argc, char** argv) {
          "usage: generation_parse_test CORPUS [--exhaustive | --write]");
   RegisterLedgerToolDialect();
   RegisterTaggedToolDialect();
+  if (std::string_view(argv[1]) == "--unenforced") {
+    CheckUnenforced();
+    return 0;
+  }
   const std::string_view mode = argc > 2 ? argv[2] : "";
   exhaustive = mode == "--exhaustive";
   const bool write = mode == "--write";

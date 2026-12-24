@@ -386,6 +386,13 @@ public:
                                : dialect_id_;
   }
 
+  // Where the grammar is released (Unconstrain), arguments may not fit their
+  // declared types; the calls still reach the client.
+  [[nodiscard]] bool EnforcesToolArguments(
+      const ext::ChatRequest& request) const override {
+    return CanConstrain(request);
+  }
+
   // The grammar's view of the model's own tokens (see loom_dialect.hpp):
   // only for a logits load, which is the only one with grammars.
   [[nodiscard]] std::optional<sampling::JsonConstraint::ToolSyntax>
