@@ -67,7 +67,15 @@ def masked(text, directory):
             (r"(\w+_(?:mib|ms|us|seconds))=[\d.]+", r"\1=N"),
             (r"\d+(?:\.\d+)?(?:e-\d+)? ?ms\b", "N ms")):
         text = re.sub(re.escape(old) if old == directory else old, new, text)
-    return text
+    return text if POSIX else as_posix(text)
+
+
+def as_posix(text):
+    """What Windows writes in another way, and nothing else of a line: the
+    separator before a file of a model directory, and one error of bind()."""
+    text = re.sub(r"(<dir>/\w+)\\(\w+\.json: )", r"\1/\2", text)
+    return re.sub(r"(bind\(\) failed on [\d.:]+) \([^\n]* \(os error 10049\)\)",
+                  r"\1 (Cannot assign requested address (os error 99))", text)
 
 
 def counts(metrics):
@@ -283,7 +291,11 @@ def restart(program, kind, directory):
     return out
 
 
-def command(program, directory, *args, data=""):
+def command(program, directory, *args, data="", posix=False):
+    """What a program that ends by itself does. With `posix`, its text or
+    status is of the system; the recording marks it, and Windows skips it."""
+    if posix and not POSIX:
+        return ""
     result = subprocess.run([program, *args], env=ENV, input=data.encode(),
                             capture_output=True, timeout=30)
     streams = "".join(
@@ -291,7 +303,8 @@ def command(program, directory, *args, data=""):
         for name, stream in (("out", result.stdout), ("err", result.stderr))
         for line in stream.decode("utf-8", "backslashreplace").splitlines())
     shown = " ".join(arg.replace(directory, "<dir>") for arg in args)
-    return f"{shown}\nexit={result.returncode}\n{streams}"
+    mark = "[POSIX] " if posix else ""
+    return f"{mark}{shown}\nexit={result.returncode}\n{streams}"
 
 
 def loads(program, kind, directory):
@@ -303,12 +316,9 @@ def loads(program, kind, directory):
              (*model, f"{directory}/model", "--host", "bad"),
              (*model, f"{directory}/model", "--port", "70000")]
     lines += [(*model, f"{directory}/refused", "--fake-size", "x"),
-              (*model, f"{directory}/refused", "--fake-size", "3")]
-    if POSIX:
-        # Windows words the error, and chooses the status of a process that an
-        # exception ended.
-        lines += [(*model, f"{directory}/model", "--host", "192.0.2.1"),
-                  (*model, f"{directory}/broken")]
+              (*model, f"{directory}/refused", "--fake-size", "3"),
+              (*model, f"{directory}/model", "--host", "192.0.2.1"),
+              (*model, f"{directory}/broken")]
     if kind != "embedding":
         # An embedding provider has no check of its own for missing files.
         lines.append((*model, f"{directory}/incomplete"))
@@ -318,7 +328,10 @@ def loads(program, kind, directory):
                    "nope") for name in ("model", "prompts")]
     if kind == "decision":
         lines.append((*model, f"{directory}/model", "--context", "0"))
-    return "".join(command(program, directory, *line) for line in lines)
+    # An exception ends the decision server.
+    return "".join(command(program, directory, *line,
+                           posix=kind == "decision" and line[-1].endswith("/broken"))
+                   for line in lines)
 
 
 def starts(program, kind, directory):
@@ -395,6 +408,9 @@ def scenarios(program, directory, hip):
 
 
 def sections(text):
+    """Of a recording; off POSIX without what it marks."""
+    if not POSIX:
+        text = re.sub(r"(?m)^\[POSIX\] .*\nexit=.*\n(?:  .*\n)*", "", text)
     parts = re.split(r"(?m)^=== (.*) ===\n", text)[1:]
     return dict(zip(parts[::2], parts[1::2]))
 

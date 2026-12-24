@@ -712,7 +712,7 @@ exit=1
   err| [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=fake-decision-model context_tokens=8192 rss_mib=N host_available_mib=N
   err| Error starting HTTP server: bind() failed on 192.0.2.1:8080 (Cannot assign requested address (os error 99))
   err| [ERROR] [model] unloaded
-serve decision --model <dir>/broken
+[POSIX] serve decision --model <dir>/broken
 exit=-6
   err| [INFO] [loader] event=load_started kind=decision artifact=<dir>/broken rss_mib=N host_available_mib=N
   err| [ERROR] [loader] event=load_failed kind=decision rss_mib=N host_available_mib=N
