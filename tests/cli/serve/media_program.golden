@@ -11,6 +11,7 @@ refuse: 400 Content-Type=application/json {"error":{"message":"the model cannot 
 unknown field: 400 Content-Type=application/json {"error":{"message":"unknown parameter 'nothing' for this route","type":"invalid_request_error","code":"unknown_parameter","param":"nothing"}}
 not JSON: 400 {"error":{"message":"Content-Type must be application/json or multipart/form-data","type":"invalid_request_error","code":"invalid_content_type","param":null}}
 job: 200 {"id":"audio_<job>","object":"audio.music","created_at":N,"status":"completed","model":"fake-musician","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"response_format":"wav","duration":1,"finish":"complete","seed":7,"score_format":"abc","sample_rate":8000,"channels":1,"seconds":5e-04,"telemetry":{"steps":2},"phase":"completed","completed":1,"total":2,"files":["content","score"]}}
+kept: 3600 s
 content: 200 Content-Type=audio/wav RIFF,\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00@\x1f\x00\x00\x80>\x00\x00\x02\x00\x10\x00data\x08\x00\x00\x00\x00\x00\x00@\x00\xc0\xff\x7f
 score: 200 Content-Type=text/plain; charset=utf-8 X:1
 nothing: 404 Content-Type=application/json {"error":{"message":"not found","type":"invalid_request_error","code":"not_found","param":null}}
@@ -84,6 +85,7 @@ exit=0
   | [INFO] [media] job=audio_<job> event=queued kind=music model=fake-musician
   | [INFO] [media] job=audio_<job> event=queued kind=music model=fake-musician
   | [ERROR] [model] cancelled wait
+  | [ERROR] [model] a report after it does not count
   | [INFO] [media] job=audio_<job> event=finished state=in_progress
   | [ERROR] [model] duration=1.000000
   | [ERROR] [model] began answer
@@ -113,6 +115,7 @@ exit=0
   | [INFO] [media] job=audio_<job> event=queued kind=music model=fake-musician
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] cancelled wait
+  | [ERROR] [model] a report after it does not count
   | [INFO] [media] job=audio_<job> event=finished state=cancelled
   | [ERROR] [model] a late report does not count
   | [ERROR] [model] unloaded
@@ -161,6 +164,7 @@ refuse: 400 Content-Type=application/json {"error":{"message":"the model cannot 
 unknown field: 400 Content-Type=application/json {"error":{"message":"unknown parameter 'nothing' for this route","type":"invalid_request_error","code":"unknown_parameter","param":"nothing"}}
 not JSON: 400 {"error":{"message":"Content-Type must be application/json or multipart/form-data","type":"invalid_request_error","code":"invalid_content_type","param":null}}
 job: 200 {"id":"audio_<job>","object":"audio.sound_effects","created_at":N,"status":"completed","model":"fake-musician","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"response_format":"wav","finish":"complete","sample_rate":8000,"channels":1,"seconds":5e-04,"telemetry":{"steps":2},"phase":"completed","completed":1,"total":2,"files":["content"]}}
+kept: 3600 s
 content: 200 Content-Type=audio/wav RIFF,\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00@\x1f\x00\x00\x80>\x00\x00\x02\x00\x10\x00data\x08\x00\x00\x00\x00\x00\x00@\x00\xc0\xff\x7f
 score: 404 Content-Type=application/json {"error":{"message":"the job has no score","type":"invalid_request_error","code":"content_not_found","param":null}}
 nothing: 404 Content-Type=application/json {"error":{"message":"not found","type":"invalid_request_error","code":"not_found","param":null}}
@@ -241,6 +245,7 @@ exit=0
   | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
   | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
   | [ERROR] [model] cancelled wait
+  | [ERROR] [model] a report after it does not count
   | [INFO] [media] job=audio_<job> event=finished state=in_progress
   | [ERROR] [model] video frames=3 fps=2.000000
   | [ERROR] [model] duration=1.500000
@@ -274,6 +279,7 @@ exit=0
   | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] cancelled wait
+  | [ERROR] [model] a report after it does not count
   | [INFO] [media] job=audio_<job> event=finished state=cancelled
   | [ERROR] [model] a late report does not count
   | [ERROR] [model] unloaded
@@ -313,12 +319,13 @@ exit=75
   | [INFO] [server] event=shutdown_requested signal=15
 === sound effects videos ===
 broken: 400 Location=/v1/audio/sound-effects/audio_<job> Content-Type=application/json {"error":{"message":"the video cannot be read: <base>/ffprobe exited with status 1","type":"invalid_request_error","code":"invalid_input","param":null}}
+long: 400 Location=/v1/audio/sound-effects/audio_<job> Content-Type=application/json {"error":{"message":"the video has more than 3600 frames at this size","type":"invalid_request_error","code":"invalid_input","param":null}}
 slow: 200 {"id":"audio_<job>","object":"audio.sound_effects.deleted","deleted":true}
 a video: 200 {"id":"audio_<job>","object":"audio.sound_effects","created_at":N,"status":"completed","model":"fake-musician","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"response_format":"mp4","finish":"complete","sample_rate":8000,"channels":1,"seconds":5e-04,"telemetry":{"steps":2},"phase":"completed","completed":0,"total":0,"files":["content"]}}
 of a job: 200 Location=/v1/audio/sound-effects/audio_<job> Content-Type=audio/wav RIFF,\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00@\x1f\x00\x00\x80>\x00\x00\x02\x00\x10\x00data\x08\x00\x00\x00\x00\x00\x00@\x00\xc0\xff\x7f
 of no job: 400 Content-Type=application/json {"error":{"message":"video_id must name a completed video job","type":"invalid_request_error","code":"invalid_value","param":"video_id"}}
 without one: 400 Content-Type=application/json {"error":{"message":"this model requires 'duration'","type":"invalid_request_error","code":"missing_parameter","param":"duration"}}
-files: audio .gufo-media-job; audio .gufo-media-job; audio .gufo-media-job content; audio .gufo-media-job content
+files: audio .gufo-media-job; audio .gufo-media-job; audio .gufo-media-job; audio .gufo-media-job content; audio .gufo-media-job content
 exit=0
   | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/model rss_mib=N host_available_mib=N
   | [ERROR] [model] loaded model options=0
@@ -326,6 +333,8 @@ exit=0
   | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
   | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
   | moov atom not found
+  | [INFO] [media] job=audio_<job> event=finished state=failed
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
   | [INFO] [media] job=audio_<job> event=finished state=failed
   | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
   | [INFO] [media] job=audio_<job> event=finished state=in_progress
@@ -432,6 +441,7 @@ refuse: 500 Location=/v1/videos/upscale/video_<job> Content-Type=application/jso
 unknown field: 400 Content-Type=application/json {"error":{"message":"unknown parameter 'nothing' for this route","type":"invalid_request_error","code":"unknown_parameter","param":"nothing"}}
 not JSON: 400 {"error":{"message":"Content-Type must be application/json or multipart/form-data","type":"invalid_request_error","code":"invalid_content_type","param":null}}
 job: 200 {"id":"video_<job>","object":"video.upscale","created_at":N,"status":"completed","model":"fake-painter","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"scale":2,"size":"8x4","frames":3,"fps":2,"phase":"completed","completed":3,"total":3,"files":["content"]}}
+kept: 3600 s
 content: 200 Content-Type=video/mp4 an MP4 of 384 bytes
 score: 404 Content-Type=application/json {"error":{"message":"the job has no score","type":"invalid_request_error","code":"content_not_found","param":null}}
 nothing: 404 Content-Type=application/json {"error":{"message":"not found","type":"invalid_request_error","code":"not_found","param":null}}
@@ -590,12 +600,15 @@ exit=75
   | [INFO] [server] event=shutdown_requested signal=15
 === video upscale videos ===
 broken: 400 Location=/v1/videos/upscale/video_<job> Content-Type=application/json {"error":{"message":"the video cannot be read: <base>/ffprobe exited with status 1","type":"invalid_request_error","code":"invalid_input","param":null}}
+long: 400 Location=/v1/videos/upscale/video_<job> Content-Type=application/json {"error":{"message":"the video has more than 3600 frames at this size","type":"invalid_request_error","code":"invalid_input","param":null}}
+big: 400 Location=/v1/videos/upscale/video_<job> Content-Type=application/json {"error":{"message":"the video has more than 258 frames at this size","type":"invalid_request_error","code":"invalid_input","param":null}}
+huge: 400 Location=/v1/videos/upscale/video_<job> Content-Type=application/json {"error":{"message":"the video frames are too large","type":"invalid_request_error","code":"invalid_input","param":null}}
 slow: 200 {"id":"video_<job>","object":"video.upscale.deleted","deleted":true}
 a video: 200 {"id":"video_<job>","object":"video.upscale","created_at":N,"status":"completed","model":"fake-painter","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"scale":2,"size":"8x4","frames":3,"fps":2,"phase":"completed","completed":3,"total":3,"files":["content"]}}
 of a job: 200 Location=/v1/videos/upscale/video_<job> Content-Type=video/mp4 an MP4 of 384 bytes
 of no job: 400 Content-Type=application/json {"error":{"message":"video_id must name a completed video job","type":"invalid_request_error","code":"invalid_value","param":"video_id"}}
 without one: 400 Content-Type=application/json {"error":{"message":"video or video_id is required","type":"invalid_request_error","code":"missing_parameter","param":"video"}}
-files: video .gufo-media-job; video .gufo-media-job; video .gufo-media-job content; video .gufo-media-job content
+files: video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job content; video .gufo-media-job content
 exit=0
   | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
   | [ERROR] [model] loaded model options=0
@@ -603,6 +616,12 @@ exit=0
   | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
   | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
   | moov atom not found
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
   | [INFO] [media] job=video_<job> event=finished state=failed
   | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
   | [INFO] [media] job=video_<job> event=finished state=in_progress
@@ -719,6 +738,7 @@ refuse: 500 Location=/v1/videos/interpolate/video_<job> Content-Type=application
 unknown field: 400 Content-Type=application/json {"error":{"message":"unknown parameter 'nothing' for this route","type":"invalid_request_error","code":"unknown_parameter","param":"nothing"}}
 not JSON: 400 {"error":{"message":"Content-Type must be application/json or multipart/form-data","type":"invalid_request_error","code":"invalid_content_type","param":null}}
 job: 200 {"id":"video_<job>","object":"video.interpolation","created_at":N,"status":"completed","model":"fake-painter","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"multiplier":2,"size":"4x2","frames":5,"source_frames":3,"fps":4,"source_fps":2,"phase":"completed","completed":5,"total":5,"files":["content"]}}
+kept: 3600 s
 content: 200 Content-Type=video/mp4 an MP4 of 160 bytes
 score: 404 Content-Type=application/json {"error":{"message":"the job has no score","type":"invalid_request_error","code":"content_not_found","param":null}}
 nothing: 404 Content-Type=application/json {"error":{"message":"not found","type":"invalid_request_error","code":"not_found","param":null}}
@@ -867,12 +887,15 @@ exit=75
   | [INFO] [server] event=shutdown_requested signal=15
 === interpolate videos ===
 broken: 400 Location=/v1/videos/interpolate/video_<job> Content-Type=application/json {"error":{"message":"the video cannot be read: <base>/ffprobe exited with status 1","type":"invalid_request_error","code":"invalid_input","param":null}}
+long: 400 Location=/v1/videos/interpolate/video_<job> Content-Type=application/json {"error":{"message":"the video has more than 3600 frames at this size","type":"invalid_request_error","code":"invalid_input","param":null}}
+big: 400 Location=/v1/videos/interpolate/video_<job> Content-Type=application/json {"error":{"message":"the video has more than 258 frames at this size","type":"invalid_request_error","code":"invalid_input","param":null}}
+huge: 400 Location=/v1/videos/interpolate/video_<job> Content-Type=application/json {"error":{"message":"the video frames are too large","type":"invalid_request_error","code":"invalid_input","param":null}}
 slow: 200 {"id":"video_<job>","object":"video.interpolation.deleted","deleted":true}
 a video: 200 {"id":"video_<job>","object":"video.interpolation","created_at":N,"status":"completed","model":"fake-painter","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"multiplier":2,"size":"4x2","frames":5,"source_frames":3,"fps":4,"source_fps":2,"phase":"completed","completed":5,"total":5,"files":["content"]}}
 of a job: 200 Location=/v1/videos/interpolate/video_<job> Content-Type=video/mp4 an MP4 of 160 bytes
 of no job: 400 Content-Type=application/json {"error":{"message":"video_id must name a completed video job","type":"invalid_request_error","code":"invalid_value","param":"video_id"}}
 without one: 400 Content-Type=application/json {"error":{"message":"video or video_id is required","type":"invalid_request_error","code":"missing_parameter","param":"video"}}
-files: video .gufo-media-job; video .gufo-media-job; video .gufo-media-job content; video .gufo-media-job content
+files: video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job content; video .gufo-media-job content
 exit=0
   | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
   | [ERROR] [model] loaded model options=0
@@ -880,6 +903,12 @@ exit=0
   | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
   | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
   | moov atom not found
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
   | [INFO] [media] job=video_<job> event=finished state=failed
   | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
   | [INFO] [media] job=video_<job> event=finished state=in_progress
@@ -988,6 +1017,7 @@ refuse: 400 Content-Type=application/json {"error":{"message":"the model rejecte
 unknown field: 400 Content-Type=application/json {"error":{"message":"unknown parameter 'nothing' for this route","type":"invalid_request_error","code":"unknown_parameter","param":"nothing"}}
 not JSON: 400 {"error":{"message":"Content-Type must be application/json or multipart/form-data","type":"invalid_request_error","code":"invalid_content_type","param":null}}
 job: 200 {"id":"object_<job>","object":"3d.generation","created_at":N,"status":"completed","model":"fake-sculptor","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"format":"glb","phase":"completed","completed":3,"total":4,"files":["content"]}}
+kept: 3600 s
 content: 200 Content-Type=model/gltf-binary a solid
 score: 404 Content-Type=application/json {"error":{"message":"the job has no score","type":"invalid_request_error","code":"content_not_found","param":null}}
 nothing: 404 Content-Type=application/json {"error":{"message":"not found","type":"invalid_request_error","code":"not_found","param":null}}
@@ -1054,6 +1084,7 @@ exit=0
   | [INFO] [media] job=object_<job> event=queued kind=object model=fake-sculptor
   | [INFO] [media] job=object_<job> event=queued kind=object model=fake-sculptor
   | [ERROR] [model] cancelled wait
+  | [ERROR] [model] a report after it does not count
   | [INFO] [media] job=object_<job> event=finished state=in_progress
   | [ERROR] [model] began answer
   | [ERROR] [model] finished answer
@@ -1079,6 +1110,7 @@ exit=0
   | [INFO] [media] job=object_<job> event=queued kind=object model=fake-sculptor
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] cancelled wait
+  | [ERROR] [model] a report after it does not count
   | [INFO] [media] job=object_<job> event=finished state=cancelled
   | [ERROR] [model] a late report does not count
   | [ERROR] [model] unloaded

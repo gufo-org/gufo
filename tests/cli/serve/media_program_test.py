@@ -40,13 +40,21 @@ if "probe" in pathlib.Path(sys.argv[0]).name:
         sys.exit("moov atom not found")
     if b"probe" in text:
         hang()
-    print('{"streams":[{"codec_type":"video","width":4,"height":2,'
-          '"avg_frame_rate":"2/1"}]}')
+    width, height = ((3842, 2160) if b"huge" in text else
+                     (3840, 2160) if b"big" in text else (4, 2))
+    print('{"streams":[{"codec_type":"video","width":%%d,"height":%%d,'
+          '"avg_frame_rate":"2/1"}]}' %% (width, height))
     sys.exit()
 if b"slow" in text:
     pathlib.Path(arguments[-1]).write_bytes(b"part")
     hang()
-if arguments[-1].endswith(".rgba"):
+if b"long" in text:
+    pathlib.Path(arguments[-1]).write_bytes(bytes(3601 * 32))
+elif b"big" in text:
+    # 259 frames, without their 8 GiB.
+    with open(arguments[-1], "wb") as raw:
+        raw.truncate(259 * 3840 * 2160 * 4)
+elif arguments[-1].endswith(".rgba"):
     pathlib.Path(arguments[-1]).write_bytes(
         b"".join(bytes([10 * n]) * 32 for n in (1, 2, 3)))
 else:
@@ -161,7 +169,10 @@ def lifecycle(program, name, directory):
     out.append(f"unknown field: {server.make(path, fields, nothing=1)}\n")
     out.append(f"not JSON: {server.ask('POST', path, '{')}\n")
     first = server.job(path, fields)
-    out.append(f"job: {server.ended(path, first)}\n")
+    job = server.ended(path, first)
+    out.append(f"job: {job}\n")
+    times = json.loads(job[job.index("{"):])
+    out.append(f"kept: {times['expires_at'] - times['completed_at']} s\n")
     for part in ("content", "score", "nothing"):
         got = server.ask("GET", f"{path}/{first}/{part}", None, (),
                          ("Content-Type",))
@@ -249,6 +260,10 @@ def videos(program, name, directory):
     server.listening()
     out = [f"broken: "
            f"{server.make(path, {**fields, 'video': video('broken')}, True)}\n"]
+    # The limits of a server's videos; the size for sound is scaled down.
+    for text in ("long",) if kind == "audio" else ("long", "big", "huge"):
+        answer = server.make(path, {**fields, "video": video(text)}, True)
+        out.append(f"{text}: {answer}\n")
     slow = server.job(path, {**fields, "video": video("slow")})
     server.wait("began ffmpeg")
     out.append(f"slow: {server.ask('DELETE', f'{path}/{slow}')}\n")

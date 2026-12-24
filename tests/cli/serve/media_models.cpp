@@ -58,10 +58,14 @@ struct Kept {
 };
 
 /// Runs what every model can be asked; false when that ended the work.
-bool Work(const std::string& task, const Cancel& cancelled, bool* lost,
+bool Work(const std::string& task, const Kept& kept, bool* lost,
           std::string* error) {
-  if (!Obey(task, cancelled, lost))
+  if (!Obey(task, kept.cancelled, lost)) {
+    if (kept.progress)
+      Tell(kept.progress("stop", 2, 2) ? "a report after it counts"
+                                       : "a report after it does not count");
     return false;
+  }
   if (task == "fail")
     *error = "the graph failed";
   if (*lost)
@@ -80,7 +84,7 @@ struct Musician final : media::AudioGenerationRunner {
            " fps=" + std::to_string(request.video->fps));
     Tell("duration=" + std::to_string(request.duration_seconds.value_or(-1)));
     (void)progress("compose", 1, 2);
-    if (!Work(TaskOf(request.options), cancelled, &lost, error))
+    if (!Work(TaskOf(request.options), kept, &lost, error))
       return false;
     result->audio.samples = {0.0F, 0.5F, -0.5F, 1.0F};
     result->audio.sample_rate = 8000;
@@ -142,7 +146,7 @@ struct Painter final : media::FramePostprocessRunner {
                const ext::ParsedOptions& options, const Cancel& cancelled,
                ext::ImageBuffer* output, std::string* error) override {
     kept.Keep(cancelled, {});
-    if (!Work(TaskOf(options), cancelled, &lost, error))
+    if (!Work(TaskOf(options), kept, &lost, error))
       return false;
     output->width = input.width * factor;
     output->height = input.height * factor;
@@ -157,7 +161,7 @@ struct Painter final : media::FramePostprocessRunner {
                    std::vector<ext::ImageBuffer>* output,
                    std::string* error) override {
     kept.Keep(cancelled, {});
-    if (!Work(TaskOf(options), cancelled, &lost, error))
+    if (!Work(TaskOf(options), kept, &lost, error))
       return false;
     output->assign(times.size(), first);
     return true;
@@ -175,7 +179,7 @@ struct Sculptor final : media::ObjectGenerationRunner {
                 std::string* error) override {
     kept.Keep(cancelled, progress);
     (void)progress("carve", 3, 4);
-    if (!Work(TaskOf(request.options), cancelled, &lost, error))
+    if (!Work(TaskOf(request.options), kept, &lost, error))
       return false;
     const std::string_view file = "a solid";
     result->data.assign(file.begin(), file.end());
