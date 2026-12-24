@@ -25,7 +25,8 @@ git log -z --format=%B "$LAST"..origin/main \
 git log --format='%h %s' "$LAST"..origin/main
 ```
 
-Stop and say so when there are no commits since the tag.
+Stop and say so when there are no commits since the tag. Set `LAST` again in every
+new shell.
 
 ## 2. Fill the lists
 
@@ -35,21 +36,25 @@ level for this release:
 
 | Point | Second level |
 | --- | --- |
-| Open bug reports | Open issues that report a crash, hang, wrong output or slowdown, from `gh issue list --state open --limit 200`: number and a few words. Leave out feature requests, tracking issues and flaky tests |
+| Open bug reports | Open issues that report a crash, hang, wrong output or slowdown, from `gh issue list --state open --limit 200`: number and a few words. Include a bug described inside a tracking issue or an improvement proposal, and name an open pull request that fixes it. Leave out feature requests, accepted limits and flaky tests |
 | Benchmarks | The models under "Required" that aren't fresh in `python3 tools/ci/check-benchmarks-fresh.py --release --base "$LAST" --head origin/main --title "chore(main): release X.Y.Z" --labels '[]'`. The command exits 1 when it lists any |
-| Pi | Every text model whose own or family code changed. All text models when shared serving, cache, scheduling, sampling or tool-call code changed |
+| Pi | Every text model whose own or family code changed. All text models when shared serving, cache, scheduling, sampling or tool-call code changed: the paths of the `shared-*` and `text-serving` rules in `tests/functional/devlab.json`. Loom packages count as one entry |
 | Two machines | Models that support `--tp-world-size 2`, with the same rule, then the fixed scenarios of the template |
 | Models outside Devlab | Models in `docs/internal/models/` without an entry in `tests/functional/devlab.json`, when their own or shared media code changed |
-| Breaking changes | Commits with `!`: pull request number and what changes for users |
+| Breaking changes | Commits with `!`: pull request number and what changes for users. Add changed defaults and suspected breaking changes without `!`, marked as such |
 
-Use the models' public names. Write "None" under a point whose list is empty, so
+Use the models' public names, the titles in `docs/models/`; the benchmark check
+prints folder names. Write "None" under a point whose list is empty, so
 that readers can tell it was checked.
 
 Add a top-level point only when a change in the range needs a manual check that
 no existing point covers, for example the first release on a new platform. Name
 the pull request. Before adding it, look in the workflows and in
 `tests/functional/devlab.json`: what CI or Devlab already checks doesn't belong
-here.
+here. A new mode of a model that Devlab covers can still need a point.
+
+When the pull request with a model's new benchmarks is merged, tick the model's line
+and put the pull request's link at its end.
 
 To give a point to someone, end its line with their GitHub login, such as
 `- [ ] Qwen3.8 27B @login`. Assign only people the user names: GitHub may notify

@@ -85,6 +85,26 @@ Nix keeps release and source identity apart. The default package reports
 `gufo version development (<revision>)`; the `release` package, built from a
 tag, reads `version.txt` and reports `gufo version X.Y.Z (<revision>)`.
 
+### Release text
+
+Right after the draft exists, release automation starts `release-summary.yml`.
+It writes two marked parts above the changelog; edit them on the draft while
+Toolboxes builds the packages:
+
+- **Summary:** one AI-written paragraph (`tools/release/ai_summary.py`), without
+  speed numbers.
+- **Performance:** charts and tables that `tools/release/benchmark_gains.py`
+  computes from the `benchmarks.json` files of both releases. The overview shows
+  gains of 5% or more and leaves out a benchmark that got slower at another
+  context size; each model's own part shows every result. A model whose weights
+  changed isn't compared.
+
+The charts are commits under `refs/release-charts/<tag>`, not release assets, so
+they don't crowd the downloads and clones don't fetch them. Run the workflow by
+hand with `dry_run` off to redo the text: `feedback` rewrites only the summary,
+`benchmarks_only` only the Performance part. A re-run replaces manual edits
+inside the part it writes.
+
 ## Publishing artifacts
 
 Toolboxes' `publish_release.yml` handles the dispatch:
