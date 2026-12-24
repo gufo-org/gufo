@@ -56,6 +56,11 @@ manifest; release automation owns them. Tags are `vX.Y.Z` and never move.
 
 ## Cutting a release
 
+First work through the preflight checklist, a pinned issue with the checks that CI
+and Devlab don't cover. The [release-preflight
+skill](../../.agents/skills/release-preflight/SKILL.md) creates it from the changes
+since the last release.
+
 1. A maintainer runs **Release automation** (`release-please.yml`) on `main`
    from the Actions tab; it has no schedule.
 2. It opens or updates the release pull request, which bumps `version.txt`,
