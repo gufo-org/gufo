@@ -290,6 +290,26 @@ class GateTest(unittest.TestCase):
         self.add_run("gufo-old", version=code)
         self.assertTrue(self.run_gate()["ok"])
 
+    def test_loom_packages_replace_the_general_loom_file(self):
+        def package(name, runs=None):
+            doc = json.loads(bench(name, runs))
+            doc["model"]["sources"] = ["src/models/loom/**"]
+            doc["suites"] = [{"id": "loading", "results": [result(rid) for rid in runs or {}]}]
+            return {f"docs/internal/loom/{name}/benchmarks.json": json.dumps(doc)}
+
+        run = {"gufo-new": {"engine": "gufo", "version": "1" * 40, "date": "2026-12-24"}}
+        general = "docs/internal/models/loom/benchmarks.json"
+        self.repo.commit({general: bench("loom"), **package("one"), **package("two")})
+        self.repo.git("branch", "-f", "main")
+        self.repo.commit({"src/models/loom/loom.cpp": "int loom();\n", general: bench("loom", run)})
+        gate = self.run_gate()
+        self.assertEqual(self.direct(gate), {"loom/one": False, "loom/two": False})
+        self.assertIn("update docs/internal/loom/one/benchmarks.json", GATE.markdown(gate))
+        self.repo.commit(package("one", run))
+        self.assertEqual(self.direct(self.run_gate()), {"loom/one": True, "loom/two": False})
+        self.repo.commit(package("two", run))
+        self.assertTrue(self.run_gate()["ok"])
+
     def test_nearby_and_including_models_are_advisory(self):
         self.repo.commit({"src/runtime/core/core.cpp": "int core() { return 1; }\n"})
         result = self.run_gate()
