@@ -147,7 +147,6 @@ impl Json {
         })
     }
 
-    /// Little-endian IEEE-754 binary32 as a base64 string, `OpenAI`'s format.
     /// Opens a string and adds zeros for `len` bytes in base64; returns where
     /// they start, or nothing when memory is refused.
     fn base64_space(&mut self, len: usize) -> Option<usize> {
@@ -164,6 +163,7 @@ impl Json {
         Some(at)
     }
 
+    /// Little-endian IEEE-754 binary32 as a base64 string, `OpenAI`'s format.
     pub fn base64(&mut self, mut values: impl ExactSizeIterator<Item = f32>) -> &mut Self {
         let Some(mut at) = values.len().checked_mul(4).and_then(|len| self.base64_space(len))
         else {
