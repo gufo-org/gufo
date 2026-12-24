@@ -23,7 +23,8 @@ Also:
   measure their concurrent requests with the serving benchmark.
 - `--validate-prefill N`: also prefill the first N prompt tokens in one batch
   and one token at a time, compare the logits, and fail when they disagree.
-- `--verbose`: print timings in detail, with the latency breakdown.
+- `--verbose`: print timings in detail, with the latency breakdown. NemoChonk
+  Nano, Inkling 2 Mini and Loom packages print the engine's log instead.
 
 `gufo eval` sends a pinned set of questions to a running server and grades the
 answers, to check that a setup gives correct results as well as fast ones.

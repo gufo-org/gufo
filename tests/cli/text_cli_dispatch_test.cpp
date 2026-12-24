@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -21,6 +22,7 @@
 #include "src/cli/provider_options.hpp"
 #include "src/cli/runner_cli.hpp"
 #include "src/platform/os/os_info.hpp"
+#include "src/runtime/logging/logging.hpp"
 #include "src/serving/text/speculative_settings.hpp"
 #include "tests/fixtures/gguf_builder.hpp"
 #include "tests/support/cli_command_line.hpp"
@@ -886,6 +888,9 @@ public:
   std::vector<gufo::server::ChatRequest> requests;
   std::vector<std::string> raw_prompts;
   std::vector<std::size_t> raw_limits;
+  // Prompts captured for reuse, unless the backend keeps none.
+  std::vector<std::string> captured;
+  bool captures = true;
   std::size_t max_tokens = 0;
   gufo::sampling::SamplingConfig sampling;
 
@@ -911,14 +916,28 @@ public:
   Result complete(std::string_view prompt, std::size_t limit,
                   const gufo::sampling::SamplingConfig& config,
                   const CancellationCheck&, const TokenCallback& on_token,
-                  std::string_view, const std::vector<std::string>&, bool, bool,
-                  bool) override {
+                  std::string_view, const std::vector<std::string>&,
+                  bool cache_prompt, bool, bool cache_capture) override {
     raw_prompts.emplace_back(prompt);
     raw_limits.push_back(limit);
     max_tokens = limit;
     sampling = config;
     Result result;
     result.text = "raw answer";
+    result.prompt_tokens = prompt.size();
+    if (cache_prompt) {
+      for (const auto& prefix : captured)
+        if (prompt.starts_with(prefix))
+          result.cached_prompt_tokens =
+              std::max(result.cached_prompt_tokens, prefix.size());
+    }
+    if (cache_capture && captures)
+      captured.emplace_back(prompt);
+    // 2,000 tokens/s of prefill, 50 tokens/s of decode.
+    result.prefill_ms =
+        0.5 * static_cast<double>(prompt.size() - result.cached_prompt_tokens);
+    result.completion_tokens = limit;
+    result.decode_ms = 20.0 * static_cast<double>(limit - 1);
     if (on_token)
       on_token(gufo::server::TokenPiece(result.text));
     return result;
@@ -1194,9 +1213,10 @@ bool CheckBenchSession() {
   const struct {
     std::vector<std::size_t> prompts, generations, lengths, limits;
   } cases[] = {
-      {{4, 8}, {}, {4, 8}, {1, 1}},
-      {{}, {5, 9}, {1, 1}, {5, 9}},
-      {{4, 8}, {5, 9}, {4, 4, 8, 8}, {5, 9, 5, 9}},
+      // An untimed and a timed pass each; generation continues 16 tokens.
+      {{4, 8}, {}, {4, 4, 8, 8}, {1, 1, 1, 1}},
+      {{}, {5, 9}, {16, 16, 16, 16}, {5, 5, 9, 9}},
+      {{4, 8}, {5, 9}, {4, 4, 8, 8, 16, 16, 16, 16}, {1, 1, 1, 1, 5, 5, 9, 9}},
   };
   for (const auto& [prompts, generations, expected_lengths, expected_limits] :
        cases) {
@@ -1222,8 +1242,8 @@ bool CheckBenchSession() {
     if (lengths != expected_lengths || backend.raw_limits != expected_limits)
       return Fail("bench", "runner must execute each requested workload");
     const auto rows = out.str();
-    if ((rows.find("| pp") != std::string::npos) != !prompts.empty() ||
-        (rows.find("| tg") != std::string::npos) != !generations.empty())
+    if ((rows.find(" pp4 |") != std::string::npos) != !prompts.empty() ||
+        (rows.find(" tg5 |") != std::string::npos) != !generations.empty())
       return Fail("bench", "runner must print only requested timing rows");
   }
 
@@ -1240,12 +1260,80 @@ bool CheckBenchSession() {
   while (expected.size() < 32768)
     expected += " the quick brown fox jumps over the lazy dog";
   expected.resize(32768);
-  if (backend.raw_prompts.size() != 1 || backend.raw_prompts[0] != expected ||
+  if (backend.raw_prompts.size() != 4 || backend.raw_prompts[0] != expected ||
       backend.token_counts > 80)
     return Fail(
         "bench",
         "long prompts need the same prefix with bounded tokenizer calls");
   return true;
+}
+
+// Each depth is a context the measured passes continue: only their own prompt
+// is prefilled and timed. The rows line up under the header.
+bool CheckBenchDepths() {
+  gufo::ext::TextBenchOptions options;
+  options.n_prompts = {4};
+  options.n_gens = {5};
+  options.n_depths = {0, 1000};
+  options.repetitions = 2;
+  ChatBackend backend;
+  std::ostringstream out;
+  gufo::cli::RunBenchSession(backend, options, out);
+  std::vector<std::size_t> lengths;
+  for (const auto& prompt : backend.raw_prompts)
+    lengths.push_back(prompt.size());
+  if (lengths != std::vector<std::size_t>{4, 4, 4, 16, 16, 16, 1000, 1004, 1000,
+                                          1004, 1000, 1004, 1000, 1000, 1000,
+                                          1000, 1000, 1000})
+    return Fail("bench", "every depth must run each workload after a context");
+  const std::string_view table =
+      "| model        |               test |                   t/s |\n"
+      "| ------------ | ------------------ | --------------------- |\n"
+      "| chat-fixture |                pp4 |        2000.00 ± 0.00 |\n"
+      "| chat-fixture |                tg5 |          50.00 ± 0.00 |\n"
+      "| chat-fixture |        pp4 @ d1000 |        2000.00 ± 0.00 |\n"
+      "| chat-fixture |        tg5 @ d1000 |          50.00 ± 0.00 |\n";
+  if (out.str() != table) {
+    std::cerr << out.str();
+    return Fail("bench", "the table must be aligned and name each depth");
+  }
+
+  // A row must not report another depth's speed.
+  ChatBackend forgetful;
+  forgetful.captures = false;
+  std::ostringstream refused;
+  try {
+    gufo::cli::RunBenchSession(forgetful, options, refused);
+    return Fail("bench", "a context the cache lost must fail the benchmark");
+  } catch (const std::runtime_error&) {
+    return refused.str().find("@ d1000") == std::string::npos
+               ? true
+               : Fail("bench", "a lost context must report no row");
+  }
+}
+
+// The in-process server backend logs as a command, warnings and errors only,
+// unless --verbose asks for the server's lines.
+bool CheckRunnerLogLevel(std::string_view command, const std::string& runner) {
+  using gufo::server::Logger;
+  using gufo::server::LogLevel;
+  const auto level_after = [&](std::vector<const char*> flags) {
+    Logger::SetLevel(LogLevel::kInfo);
+    Run(command, runner, std::move(flags));
+    const auto level = Logger::Level();
+    Logger::SetLevel(LogLevel::kInfo);
+    return level;
+  };
+#if defined(ENGINE_ENABLE_HIP)
+  constexpr auto quiet = LogLevel::kWarn;
+#else
+  // Without the GPU engine no runner loads.
+  constexpr auto quiet = LogLevel::kInfo;
+#endif
+  return level_after({}) == quiet &&
+                 level_after({"--verbose"}) == LogLevel::kInfo
+             ? true
+             : Fail(command, "only --verbose shows the server's log lines");
 }
 
 int main(int argc, char** argv) {
@@ -1302,6 +1390,7 @@ int main(int argc, char** argv) {
       CheckHelp(command) && CheckSpeculativeConfig() &&
       CheckBuiltInMtpHead(command) && CheckServeMtpDefault() &&
       CheckRunnerSpeculative(command, runner_path.string()) &&
+      CheckRunnerLogLevel(command, runner_path.string()) &&
       CheckMissingDraftModel(command, model,
                              {{runner_path.string(), false},
                               {self_draft_path.string(), true},
@@ -1312,7 +1401,7 @@ int main(int argc, char** argv) {
       (command != "prompt" || CheckPromptSession()) &&
       (command != "chat" || (CheckChatSession() && CheckChatImageErrors())) &&
       (command != "bench" ||
-       (CheckBenchSession() &&
+       (CheckBenchSession() && CheckBenchDepths() &&
         CheckBenchConcurrency(model, other_path.string(),
                               {runner_path.string(), runner_dir.string()})));
   std::filesystem::remove(path);
