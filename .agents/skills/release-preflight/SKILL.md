@@ -51,6 +51,10 @@ the pull request. Before adding it, look in the workflows and in
 `tests/functional/devlab.json`: what CI or Devlab already checks doesn't belong
 here.
 
+To give a point to someone, end its line with their GitHub login, such as
+`- [ ] Qwen3.8 27B @login`. Assign only people the user names: GitHub may notify
+them.
+
 Remove the template's HTML comments and fill in `LAST`, `VERSION`, `COMMIT` (the
 short `origin/main` revision) and `DATE`.
 
@@ -66,7 +70,7 @@ gh issue pin NUMBER
 
 - **None open:** create the issue and pin it.
 - **One open for this release:** read its current body and edit that text. Keep
-  ticked boxes and points people added, and don't restore points they removed.
+  ticked boxes, assigned people and points people added, and don't restore points they removed.
   Add what is new since the revision named in the issue. When something changed
   after its box was ticked, untick it and say why in the reply. Update the title
   if the expected version changed, and pin the issue if it isn't.

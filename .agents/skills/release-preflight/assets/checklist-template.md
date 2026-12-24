@@ -1,6 +1,6 @@
 Things to check by hand before releasing vVERSION. CI and Devlab already cover builds, unit tests and the functional suites, so they are not listed here. How a release is cut is described in [releasing.md](https://github.com/gufo-org/gufo/blob/main/docs/internal/releasing.md).
 
-Covers `LAST..COMMIT`, DATE.
+Covers `LAST..COMMIT`, DATE. To take a point, add your `@login` at the end of its line.
 
 ### Before starting
 
