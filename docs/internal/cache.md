@@ -231,7 +231,8 @@ fallback and complete prompt. Prefill stops at those positions and captures the
 whole model state before advancing. Positions lie on a 2,048-token grid spread
 across the prompt; the final grid point is within 2,048 tokens of its end.
 A RAM budget that holds fewer than 48 checkpoints' private state keeps fewer
-grid points, one per twelve: the shallowest and, from two on, the deepest.
+grid points, one per twelve: from two on, spread up to the deepest one if the
+budget can hold it, otherwise the shallowest.
 Warm continuations skip grid positions less than 2,048 tokens beyond the reused
 frontier, and every request skips grid positions within 128 tokens of its end:
 such a point would split the final prefill pass for a checkpoint next to the

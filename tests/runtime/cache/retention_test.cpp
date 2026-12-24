@@ -110,14 +110,20 @@ void Planning() {
   assert(plan.size() == 2 && plan[1].boundary == 10000);
   assert(PlanCaptures(adapter, *slot, {10000, 0, 1500, 0, true, false, {}, 0})
              .size() == 2);
-  // Room for two or more also keeps the deepest, where another question about
-  // the same document resumes.
+  // Room for two or more spreads them up to the deepest, where another
+  // question about the same document resumes.
   plan = PlanCaptures(adapter, *slot, {10000, 0, 1500, 0, true, false, {}, 2});
-  assert(plan.size() == 4 && plan[1].boundary == 2048 &&
+  assert(plan.size() == 4 && plan[1].boundary == 4096 &&
          plan[2].boundary == 8192);
   plan = PlanCaptures(adapter, *slot, {10000, 0, 1500, 0, true, false, {}, 3});
-  assert(plan.size() == 5 && plan[2].boundary == 4096 &&
-         plan[3].boundary == 8192);
+  assert(plan.size() == 5 && plan[1].boundary == 2048 &&
+         plan[2].boundary == 4096 && plan[3].boundary == 8192);
+  // A budget too small for the deepest one keeps the shallowest instead, not
+  // a slot for a capture it would refuse.
+  plan = PlanCaptures(adapter, *slot,
+                      {10000, 0, 1500, 0, true, false, {}, 2, {}, 8191});
+  assert(plan.size() == 4 && plan[1].boundary == 2048 &&
+         plan[2].boundary == 4096);
   // Grid points on pass ends, or halfway through a pass of 8192 rows or
   // more: each snaps to the stop before it, once, and one with none past the
   // reused prefix is dropped. Required and branch points still split passes.

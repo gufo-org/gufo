@@ -113,11 +113,14 @@ std::vector<CaptureCandidate> PlanCaptures(const Adapter& adapter,
           r.prompt - position > 128)
         points.push_back(position);
     }
-    // Under a limit, the last kept point is the deepest: another question
-    // about the same long document resumes there. A single one stays shallow.
+    // Under a limit, spread the kept points up to the deepest: another
+    // question about the same long document resumes there, an edit at one
+    // before it. A single point, or those of a prompt whose deepest one RAM
+    // cannot hold, stay the shallowest.
     if (points.size() > r.grid_limit) {
-      if (r.grid_limit >= 2)
-        points[r.grid_limit - 1] = points.back();
+      if (r.grid_limit >= 2 && points.back() <= r.grid_reach)
+        for (std::size_t i = 0; i < r.grid_limit; ++i)
+          points[i] = points[(i + 1) * points.size() / r.grid_limit - 1];
       points.resize(r.grid_limit);
     }
     for (const auto position : points)

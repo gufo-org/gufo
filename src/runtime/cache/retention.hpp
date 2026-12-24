@@ -4,6 +4,7 @@
 #include <array>
 #include <bitset>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <stop_token>
 
@@ -28,14 +29,16 @@ struct CapturePlanRequest {
   Rows prompt{}, reused{}, stable{}, common{};
   bool grid{true}, learn{true};
   std::span<const Rows> already_retained;
-  // Keeps the shallowest eligible grid points, including retained ones; with
-  // room for two or more, the last kept is the deepest.
+  // Keeps this many eligible grid points, including retained ones: spread up
+  // to the deepest from two on when `grid_reach` holds it, else the shallowest.
   std::size_t grid_limit{4};
   // Boundaries other prompts are expected to share, such as the end of a
   // leading system message, planned like learned points. Unlike `common`,
   // one may lie close to the prompt's end: a short question still diverges
   // there.
   std::span<const Rows> branch_points;
+  // The deepest boundary whose checkpoint fits the RAM budget.
+  Rows grid_reach{std::numeric_limits<Rows>::max()};
 };
 // One optional grid point per twelve private states the RAM budget holds,
 // up to four. Speculative edit boundaries then cannot crowd out the
