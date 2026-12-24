@@ -33,6 +33,7 @@
 #include "tests/runtime/constraint/typed_tagged_syntax.hpp"
 #include "tests/serving/metrics/metrics_values.hpp"
 #include "tests/serving/text/fake_cache_resources.hpp"
+#include "tests/serving/text/fake_expert_cache.hpp"
 #include "tests/support/temporary_directory.hpp"
 
 using gufo::tokenization::kImEnd;
@@ -2163,9 +2164,7 @@ void LegacyResourceClaimAggregateKeepsItsFields() {
 }
 
 void ExpertCacheClaimBoundsTheAutomaticBudget() {
-  // The store is incomplete here; only its address is compared, never used.
-  std::byte storage{};
-  auto* store = reinterpret_cast<gufo::expert_stream::Store*>(&storage);
+  FakeExpertCache store;
   gufo::ext::TextRunnerResourceClaim claim{};
   claim.retained_snapshot_capacity_bytes = 10u << 20;
   Expect(!claim.expert_cache.store &&
@@ -2174,7 +2173,7 @@ void ExpertCacheClaimBoundsTheAutomaticBudget() {
   claim.expert_cache.prompt_cache_share_per_session_bytes = 1u << 20;
   Expect(gufo::ext::AutomaticRetainedBytes(claim, 4) == (10u << 20),
          "a share without a store is ignored");
-  claim.expert_cache.store = store;
+  claim.expert_cache.store = &store;
   Expect(gufo::ext::AutomaticRetainedBytes(claim, 1) == (1u << 20) &&
              gufo::ext::AutomaticRetainedBytes(claim, 3) == (3u << 20),
          "the share scales with the sessions");

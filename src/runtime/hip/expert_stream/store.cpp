@@ -2657,6 +2657,10 @@ uint64_t Store::ReleasedBytes() const {
   return impl_->released;
 }
 
+uint64_t Store::CacheBytes() const {
+  return impl_->stats.cache_bytes;
+}
+
 uint64_t Store::FloorBytes() const {
   return impl_->live_floor();
 }
