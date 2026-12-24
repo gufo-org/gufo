@@ -38,3 +38,4 @@ tower-service = { version = "=0.3.3", default-features = false }
 gufo-ffi = { path = "../../../platform/ffi", features = ["testing"] }
 gufo-serve-host = { path = "../../launch/serve_host" }
 gufo-speech-request = { path = "../../../protocol/speech_request" }
+gufo-testing = { path = "../../../../tests/support/rust" }

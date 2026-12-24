@@ -325,6 +325,7 @@ dependencies = [
  "gufo-media-service",
  "gufo-serve-host",
  "gufo-speech-request",
+ "gufo-testing",
  "gufo-video-jobs",
  "gufo-video-parameters",
  "gufo-video-request",
@@ -684,6 +685,13 @@ name = "gufo-speech-stream"
 version = "0.0.0"
 dependencies = [
  "gufo-json",
+]
+
+[[package]]
+name = "gufo-testing"
+version = "0.0.0"
+dependencies = [
+ "rustls",
 ]
 
 [[package]]

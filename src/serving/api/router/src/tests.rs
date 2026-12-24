@@ -56,7 +56,7 @@ pub struct Gate {
 }
 
 impl Gate {
-    fn hold(&self, held: bool) {
+    pub fn hold(&self, held: bool) {
         self.state.lock().unwrap().held = held;
         self.changed.notify_all();
     }
@@ -262,7 +262,7 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
 pub struct Server {
     server: Arc<GufoHttpServer>,
     pub gate: Arc<Gate>,
-    port: u16,
+    pub port: u16,
     run: Option<JoinHandle<()>>,
 }
 

@@ -1,0 +1,11 @@
+[package]
+name = "gufo-testing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+# The TLS server; gufo-http-client has the same client.
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
