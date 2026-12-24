@@ -1527,21 +1527,27 @@ bool Q2S64MarkovQ4Case(const TypeCase& t, int M, int K, std::mt19937& rng) {
       greedy_ok = (got_g == ref_arg);
       stoch_ok =
           (prop.token >= 0 && prop.token == got_s && prop.ids[0] == ref_arg);
-      // A keyed row at a temperature too small for its noise to reorder the
-      // candidates proposes the argmax, surely; its lead is a score.
-      int32_t keyed = -1;
-      float lead = -1.0f;
-      keyed_ok =
-          ds41_v41_markov_q4_rerank(d_qs, d_sc, dmx, y_approx5, t.type, dw, dx,
-                                    M, K, DS41_V41_SELECT_KEYED, d_draw + 1,
-                                    1e-6f, d_scratch, d_prop, d_tok, 3) == 0 &&
-          hipMemcpy(&keyed, d_tok + 3, 4, hipMemcpyDeviceToHost) ==
-              hipSuccess &&
-          hipMemcpy(&prop, d_prop, sizeof(prop), hipMemcpyDeviceToHost) ==
-              hipSuccess;
-      std::memcpy(&lead, &prop.masses[1], sizeof(lead));
-      keyed_ok = keyed_ok && keyed == ref_arg && prop.token == ref_arg &&
-                 prop.masses[0] == 1u << 24 && lead > 0.0f;
+      // A keyed row without noise (temperature 0, a greedy request), or with
+      // too little to reorder the candidates, proposes the argmax; its lead is
+      // a score.
+      keyed_ok = true;
+      for (const float temperature : {0.0f, 1e-6f}) {
+        int32_t keyed = -1;
+        float lead = -1.0f;
+        keyed_ok = keyed_ok &&
+                   ds41_v41_markov_q4_rerank(
+                       d_qs, d_sc, dmx, y_approx5, t.type, dw, dx, M, K,
+                       DS41_V41_SELECT_KEYED, d_draw + 1, temperature,
+                       d_scratch, d_prop, d_tok, 3) == 0 &&
+                   hipMemcpy(&keyed, d_tok + 3, 4, hipMemcpyDeviceToHost) ==
+                       hipSuccess &&
+                   hipMemcpy(&prop, d_prop, sizeof(prop),
+                             hipMemcpyDeviceToHost) == hipSuccess;
+        std::memcpy(&lead, &prop.masses[1], sizeof(lead));
+        keyed_ok = keyed_ok && keyed == ref_arg && prop.token == ref_arg &&
+                   lead > 0.0f &&
+                   (temperature == 0.0f || prop.masses[0] == 1u << 24);
+      }
     }
   }
   std::printf(

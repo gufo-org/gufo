@@ -17,6 +17,7 @@
 #include "ds41_draw.hpp"
 #include "ds41_gemv_formats.hpp"
 #include "ds41_gemv_tasks.hpp"
+#include "ds41_launch.hpp"
 #include "ds41_v41.h"
 
 namespace {
@@ -283,7 +284,7 @@ __global__ void __launch_bounds__(kWave* kWaves)
                       uint32_t ma, uint32_t ka, uint32_t rows_per_x,
                       const uint8_t* __restrict__ wb, float* __restrict__ y2,
                       uint32_t mb, uint32_t tiles_a, uint32_t tiles_b,
-                      ChainState* state, ChainState* other) {
+                      ChainState* state, ChainState* other, uint32_t* posted) {
   __shared__ uint32_t tile;
   if (threadIdx.x == 0) {
     other->claim_a = 0;
@@ -309,10 +310,13 @@ __global__ void __launch_bounds__(kWave* kWaves)
     while (atomicAdd(&state->done_a, 0u) < tiles_a) {
     }
   }
-  for (;;) {
+  for (bool stored = false;; stored = true) {
     __syncthreads();
-    if (threadIdx.x == 0)
+    if (threadIdx.x == 0) {
+      if (stored && posted)
+        ds41_ticket_post(posted);
       tile = atomicAdd(&state->claim_b, 1u);
+    }
     __syncthreads();
     const uint32_t block = tile;
     if (block >= tiles_b)
@@ -718,7 +722,8 @@ uint32_t chain_turn = 0;  // guarded by chain_mutex
 template<int kType, int SA, bool kSwiGLU, int SB>
 int launch_chain(const void* wa, const void* wa_up, float limit, const float* x,
                  float* y1, uint32_t ma, uint32_t ka, uint32_t rows_per_x,
-                 const void* wb, float* y2, uint32_t mb) {
+                 const void* wb, float* y2, uint32_t mb,
+                 ds41_v41_ticket* ticket) {
   constexpr uint32_t kRowsA = (kWave / Format<kType>::kTasks) * (kWaves / SA);
   constexpr uint32_t kRowsB = (kWave / Format<kType>::kTasks) * (kWaves / SB);
   ChainState* const states = chain_states();
@@ -731,7 +736,8 @@ int launch_chain(const void* wa, const void* wa_up, float limit, const float* x,
       static_cast<const uint8_t*>(wa), static_cast<const uint8_t*>(wa_up),
       limit, x, y1, ma, ka, rows_per_x, static_cast<const uint8_t*>(wb), y2, mb,
       (ma + kRowsA - 1) / kRowsA, (mb + kRowsB - 1) / kRowsB,
-      states + chain_turn, states + (chain_turn ^ 1));
+      states + chain_turn, states + (chain_turn ^ 1),
+      ticket ? ticket->done : nullptr);
   const hipError_t err = hipGetLastError();
   if (err != hipSuccess) {
     fprintf(stderr, "ds41: gemv chain launch failed: %s\n",
@@ -739,6 +745,8 @@ int launch_chain(const void* wa, const void* wa_up, float limit, const float* x,
     return 1;
   }
   chain_turn ^= 1;
+  if (ticket)
+    ticket->count += (mb + kRowsB - 1) / kRowsB;
   return 0;
 }
 
@@ -749,7 +757,7 @@ extern "C" int ds41_v41_gemv_chain(int type, const void* wa, const void* wa_up,
                                    uint32_t ma, uint32_t ka,
                                    uint32_t rows_per_x, int slices_a,
                                    const void* wb, float* y2, uint32_t mb,
-                                   int slices_b) {
+                                   int slices_b, ds41_v41_ticket* ticket) {
   if (!wa || !wb || ka % 256 != 0 || ma % 256 != 0 || ma == 0 || mb == 0 ||
       slices_a != 8)
     return -1;
@@ -758,16 +766,16 @@ extern "C" int ds41_v41_gemv_chain(int type, const void* wa, const void* wa_up,
   int rc = -1;
   if (type == 8 && !wa_up && slices_b == 8)
     rc = launch_chain<8, 8, false, 8>(wa, nullptr, 0.0f, x, y1, ma, ka,
-                                      rows_per_x, wb, y2, mb);
+                                      rows_per_x, wb, y2, mb, ticket);
   else if (type == 14 && !wa_up && slices_b == 8)
     rc = launch_chain<14, 8, false, 8>(wa, nullptr, 0.0f, x, y1, ma, ka,
-                                       rows_per_x, wb, y2, mb);
+                                       rows_per_x, wb, y2, mb, ticket);
   else if (type == 8 && wa_up && slices_b == 4)
     rc = launch_chain<8, 8, true, 4>(wa, wa_up, limit, x, y1, ma, ka,
-                                     rows_per_x, wb, y2, mb);
+                                     rows_per_x, wb, y2, mb, ticket);
   else if (type == 14 && wa_up && slices_b == 2)
     rc = launch_chain<14, 8, true, 2>(wa, wa_up, limit, x, y1, ma, ka,
-                                      rows_per_x, wb, y2, mb);
+                                      rows_per_x, wb, y2, mb, ticket);
   return rc;
 }
 
@@ -1554,10 +1562,9 @@ __global__ void __launch_bounds__(256)
   }
 }
 
-/* The share of the target row's noise a keyed draft adds to its scores. The
- * target is usually surer than the drafter, so all of it would propose too
- * many unlikely tokens. */
-constexpr float kDraftNoise = 1.0f;
+/* The share of the target row's noise a keyed draft adds to its scores: 0.7
+ * and 1 accepted 69.1% and 68.4% of first drafts, 0.4 68.8%. */
+constexpr float kDraftNoise = 0.7f;
 
 /* Sorts the 128 exact biased scores descending and writes either greedy argmax
  * or a sampled top-8 ds41_v41_proposal + drawn token. */
@@ -1601,7 +1608,9 @@ __global__ void __launch_bounds__(kMarkovRerankTop)
         valid ? sv[tid] + kDraftNoise * ds41_gumbel_noise(temperature, *draw,
                                                           (uint32_t)si[tid])
               : -INFINITY;
-    const float e = valid ? expf((sv[tid] - sv[0]) / temperature) : 0.0f;
+    const float e = valid ? expf((sv[tid] - sv[0]) /
+                                 (temperature > 0.0f ? temperature : 1.0f))
+                          : 0.0f;
     const uint32_t bits = __float_as_uint(s);
     const unsigned long long key =
         valid ? ((unsigned long long)((bits & 0x80000000u) != 0
@@ -1789,7 +1798,8 @@ extern "C" int ds41_v41_markov_q4_finish(
   if (exact_w && (!head_x || k == 0 || k % 256 != 0))
     return 1;
   if (selection != DS41_V41_SELECT_ARGMAX &&
-      (!draw || !proposal || !(temperature > 0.0f)))
+      (!draw || !proposal || !(temperature >= 0.0f) ||
+       (selection == DS41_V41_SELECT_PROPOSAL && temperature == 0.0f)))
     return 1;
   auto* sc = static_cast<MarkovRerankScratch*>(scratch);
   markov_q4_merge_kernel<<<1, 256>>>(sc);

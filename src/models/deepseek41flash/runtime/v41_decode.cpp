@@ -15,6 +15,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <future>
 #include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/platform/fs.hpp>
@@ -876,13 +877,22 @@ struct ds41_decoder : Activations {
   /* Recorded after the router so the store reads the routes while the
    * shared expert runs; without it the store's copy waits for the stream. */
   hipEvent_t routes_ready = nullptr;
-  /* A decode batch's router runs here, beside the shared expert's gate/up:
+  /* A streamed decode batch's router runs here, beside the shared expert:
    * both read only the FFN input, recorded ready in router_start. */
   hipStream_t router_stream = nullptr;
   hipEvent_t router_start = nullptr;
-  /* hc_mix's side stream: mixes overlap the projections of their half. */
-  hipStream_t mix_stream = nullptr;
-  hipEvent_t mix_start = nullptr, mix_done = nullptr;
+  /* Orders a resident decode layer's router, route plan and routed gate/up,
+   * which run beside the shared expert. */
+  ds41_v41_ticket route_ticket{};
+  /* The attention's output comes from a launch the ticket counts, the last
+   * one so far. */
+  bool attn_chained = false;
+  /* The mix hc_mix left for start_mix; n = 0 for none. */
+  struct Mix {
+    const float *fn = nullptr, *h = nullptr, *scale = nullptr, *base = nullptr;
+    float *pre = nullptr, *post = nullptr, *comb = nullptr;
+    uint32_t n = 0;
+  } mix;
   /* Batches of up to this many rows take the decode paths (FP32 GEMV,
    * grouped experts, per-row state mixes), where each row sees the
    * arithmetic of a single-token evaluation; up to
@@ -1317,30 +1327,33 @@ bool engram(ds41_decoder* d, uint32_t il, HostRows rows, uint32_t n) {
                               kDim, DS41_RMS_EPS, n) == 0;
 }
 
-/* Up to this many tokens hc_mix is one kernel, which can run on mix_stream. */
+/* Up to this many tokens hc_mix is one kernel, which can overlap others. */
 constexpr uint32_t kMixStreamTokens = 16;
 
-/* With a side stream (mix_stream, up to kMixStreamTokens), the mix runs there
- * once the null stream reaches it; the mixes feed only the expand closing
- * their half, which waits for mix_done first (join_mix). */
+/* Up to kMixStreamTokens the mix only waits here (d->mix): it feeds just the
+ * expand closing its half, so it launches beside the half's first large kernel
+ * (start_mix), whose own barrier has seen the mix's input complete. */
 bool hc_mix(ds41_decoder* d, const ds41_tensor* fn, const ds41_tensor* scale,
             const ds41_tensor* base, const float* h, float* pre, float* post,
             float* comb, uint32_t n) {
-  const bool side = d->mix_stream && n <= kMixStreamTokens;
-  hipStream_t stream = side ? d->mix_stream : nullptr;
-  if (side && (hipEventRecord(d->mix_start, nullptr) != hipSuccess ||
-               hipStreamWaitEvent(stream, d->mix_start, 0) != hipSuccess))
-    return false;
+  if (n <= kMixStreamTokens) {
+    d->mix = {f32(d, fn), h, f32(d, scale), f32(d, base), pre, post, comb, n};
+    return true;
+  }
   return ds41_v41_hc_mix(f32(d, fn), h, f32(d, scale), f32(d, base), d->mixes,
                          pre, post, comb, kHc, kDim, DS41_RMS_EPS,
-                         DS41_N_HC_SINKHORN_ITER, DS41_HC_EPS, n,
-                         stream) == 0 &&
-         (!side || hipEventRecord(d->mix_done, stream) == hipSuccess);
+                         DS41_N_HC_SINKHORN_ITER, DS41_HC_EPS, n, nullptr,
+                         0) == 0;
 }
 
-bool join_mix(ds41_decoder* d, uint32_t n) {
-  return !d->mix_stream || n > kMixStreamTokens ||
-         hipStreamWaitEvent(nullptr, d->mix_done, 0) == hipSuccess;
+/* Launches the waiting mix, if any: right after an ordinary launch (one that
+ * waited for the mix's input), beside it. */
+bool start_mix(ds41_decoder* d) {
+  const auto m = std::exchange(d->mix, {});
+  return !m.n || ds41_v41_hc_mix(m.fn, m.h, m.scale, m.base, d->mixes, m.pre,
+                                 m.post, m.comb, kHc, kDim, DS41_RMS_EPS,
+                                 DS41_N_HC_SINKHORN_ITER, DS41_HC_EPS, m.n,
+                                 nullptr, 1) == 0;
 }
 
 bool copy_dev(float* dst, const float* src, uint64_t count) {
@@ -1642,6 +1655,7 @@ bool output_overlapped(ds41_decoder* d, const ds41_tensor* wo_a,
   return true;
 }
 bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
+  d->attn_chained = false;
   const ds41_layer_weights* l = &d->engine->weights->layer[il];
   const uint32_t ratio = ds41_layer_compress_ratio(il);
   const float* freq = layer_freq(d, il);
@@ -1684,6 +1698,8 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   } else if (!linear_pair(d, wqa, d->qa, wkv, d->kv, d->xn, n)) {
     return false;
   }
+  if (!start_mix(d))
+    return false;
   /* A single batch on the matrix cores also gets qr as FP16 rows for q_b
    * (rounded as the dense kernel would stage them), in o: idle until the
    * attention writes it. */
@@ -1927,6 +1943,10 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
         gemv_slices(wo_a->type, DS41_N_OUT_GROUP * DS41_N_LORA_O, kGroupDim);
     /* One token's o_a and o_b of one type share a launch. */
     const void* wo_b_dev = dev(d, wo_b);
+    /* The expand after it waits for its rows alone: a chain's workgroups end
+     * some microseconds after their last store. */
+    ds41_v41_ticket* const chained =
+        d->route_ticket.done && !d->lora ? &d->route_ticket : nullptr;
     if (n == 1 && !tp && wo_b_dev && wo_b->type == wo_a->type &&
         wo_b->dim[0] == oa_rows) {
       const uint32_t b_rows = (uint32_t)(wo_b->elements / wo_b->dim[0]);
@@ -1934,9 +1954,13 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
           (int)wo_a->type, wo_a_dev, nullptr, 0.0f, d->o, oa, oa_rows,
           kGroupDim, DS41_N_LORA_O, slices_a, wo_b_dev, d->attn_out, b_rows,
           gemv_slices(wo_b->type, (uint32_t)ds41_tensor_full_rows(wo_b),
-                      oa_rows));
-      if (rc >= 0)
+                      oa_rows),
+          chained);
+      if (rc >= 0) {
+        /* A mix still to start would not be ahead of an ordinary launch. */
+        d->attn_chained = rc == 0 && chained && d->mix.n == 0;
         return rc == 0;
+      }
     }
     if (ds41_v41_gemv((int)wo_a->type, wo_a_dev, d->o, oa, oa_rows, kGroupDim,
                       DS41_N_LORA_O, slices_a, n, qd, oa_rows))
@@ -2074,7 +2098,8 @@ static_assert(DS41_V41_GEMV_MAX_TOKENS <= DS41_V41_EXPERT_PLAN_COLS &&
 /* `act_only` (a TP2 rank): leaves the SwiGLU rows at the start of the
  * rank's scratch for moe() to gather beside the routed rows. */
 bool shared_moe(ds41_decoder* d, const ds41_layer_weights* l, uint32_t n,
-                const uint16_t* x16, bool act_only = false) {
+                const uint16_t* x16, bool act_only = false,
+                const std::function<bool()>& beside = nullptr) {
   const ds41_tensor* sg = l->ffn_gate_shexp;
   const ds41_tensor* su = l->ffn_up_shexp;
   /* A TP2 rank's SwiGLU rows land in its scratch; the down projection takes
@@ -2104,7 +2129,8 @@ bool shared_moe(ds41_decoder* d, const ds41_layer_weights* l, uint32_t n,
       if (rc > 0)
         return false;
       if (rc == 0)
-        return lora_add(d, (uint32_t)(l - d->engine->weights->layer),
+        return (!beside || beside()) && start_mix(d) &&
+               lora_add(d, (uint32_t)(l - d->engine->weights->layer),
                         DS41_LORA_FFN_DOWN_SHEXP, d->sm, false, d->sd, 1);
     }
     if (ds41_v41_gemv_swiglu(
@@ -2116,6 +2142,8 @@ bool shared_moe(ds41_decoder* d, const ds41_layer_weights* l, uint32_t n,
              ds41_v41_swiglu(d->sg, d->su, nullptr, sm, n, m, kSwigluLimit)) {
     return false;
   }
+  if ((beside && !beside()) || !start_mix(d))
+    return false;
   if (act_only)
     return true;
   if (tp && !tp_gather(d, sm, d->sm, n, DS41_N_FF_EXP,
@@ -2227,11 +2255,7 @@ bool predict_first_layer(ds41_decoder* d, uint32_t n) {
   return true;
 }
 
-/* input_ready, when given, is an event recorded on the null stream after
- * the FFN input and before anything else moe would wait behind; a side
- * router waits on it instead of recording its own. */
-bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
-         hipEvent_t input_ready = nullptr) {
+bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   const ds41_weights* w = d->engine->weights;
   const ds41_layer_weights* l = &w->layer[il];
   const int used = (int)DS41_N_EXPERT_USED;
@@ -2267,14 +2291,18 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
   const bool fused_router = w->router_bf16 && n <= d->decode_rows &&
                             n <= DS41_V41_ROUTER_FUSED_MAX_TOKENS &&
                             d->image_runs.empty();
-  /* A decode batch over the expert store routes on router_stream, beside
-   * the shared expert (queued below), and hands the store routes_ready from
-   * there. Nothing on the null stream reads the routes before the host has
-   * seen them land, except the last layer's dropped rows and the trace. */
-  const bool side_router = fused_router && d->router_stream &&
-                           d->routes_ready && d->engine->expert_store &&
-                           small && !tp && !d->tracing &&
-                           !(il + 1 == DS41_N_LAYER && d->last_ffn_rows < n);
+  /* A decode batch routes beside the shared expert, which reads the same
+   * input. With the expert store it does so on router_stream, which records
+   * routes_ready for the store's host thread; nothing on the null stream reads
+   * the routes before the host has seen them land. With resident experts the
+   * router launches unordered after the shared expert's first kernel. The last
+   * layer's dropped rows and the trace need the routes in stream order. */
+  const bool beside = fused_router && small && !tp && !d->tracing &&
+                      !(il + 1 == DS41_N_LAYER && d->last_ffn_rows < n);
+  const bool side_router =
+      beside && d->router_stream && d->routes_ready && d->engine->expert_store;
+  const bool beside_router =
+      beside && !d->engine->expert_store && d->route_ticket.done;
   /* Ranked rows for the store, written beside the routes by the same kernel
    * (routes and weights unchanged); not when image rows reroute or the last
    * layer drops rows after routing, which the ranked rows would not see. */
@@ -2287,17 +2315,25 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
   const uint32_t ranks = ranked ? kRankedWidth : 0;
   if (fused_router) {
     hipStream_t stream = side_router ? d->router_stream : nullptr;
-    hipEvent_t start = input_ready ? input_ready : d->router_start;
     if (side_router &&
-        ((!input_ready && hipEventRecord(start, nullptr) != hipSuccess) ||
-         hipStreamWaitEvent(stream, start, 0) != hipSuccess))
+        (hipEventRecord(d->router_start, nullptr) != hipSuccess ||
+         hipStreamWaitEvent(stream, d->router_start, 0) != hipSuccess))
       return false;
-    if (ds41_v41_router_bf16_route(
-            w->router_bf16 + (uint64_t)il * n_expert(d) * DS41_N_EMBD, d->xn,
-            d->router, f32(d, l->ffn_exp_probs_b), d->route_ids, d->route_w,
-            n_expert(d), DS41_N_EMBD, used, DS41_EXPERT_WEIGHT_SCALE, n, stream,
-            ranked, ranks) ||
-        (side_router && hipEventRecord(d->routes_ready, stream) != hipSuccess))
+    ds41_v41_ticket* const ticket = beside_router ? &d->route_ticket : nullptr;
+    const auto route = [&] {
+      return ds41_v41_router_bf16_route(
+                 w->router_bf16 + (uint64_t)il * n_expert(d) * DS41_N_EMBD,
+                 d->xn, d->router, f32(d, l->ffn_exp_probs_b), d->route_ids,
+                 d->route_w, n_expert(d), DS41_N_EMBD, used,
+                 DS41_EXPERT_WEIGHT_SCALE, n, stream, ranked, ranks,
+                 ticket) == 0 &&
+             (!ticket || !grouped ||
+              ds41_v41_expert_plan(d->route_ids, (uint32_t)rows, d->expert_plan,
+                                   ticket) == 0);
+    };
+    if (beside_router ? !shared_moe(d, l, n, nullptr, false, route) : !route())
+      return false;
+    if (side_router && hipEventRecord(d->routes_ready, stream) != hipSuccess)
       return false;
   } else {
     if (!router_logits(d, il, n) ||
@@ -2394,6 +2430,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
                   shared_x16,
                   f16_gate ? reinterpret_cast<uint16_t*>(d->u6) : nullptr,
                   down_type};
+  work.shared_done = beside_router;
   const auto streamed_overlap = [](void* context,
                                    const ds41_expert_overlap* info) {
     StreamWork& w = *static_cast<StreamWork*>(context);
@@ -2553,7 +2590,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
   const void* const* down_table =
       d->engine->expert_store ? static_cast<const void* const*>(down) : nullptr;
   const int32_t* small_plan = d->expert_plan;
-  if (grouped) {
+  if (grouped && !beside_router) {
     const int32_t* plan_ids =
         work.gate_up_done ? work.info.miss_ids : d->route_ids;
     int32_t* plan_dst =
@@ -2571,14 +2608,15 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
           uint32_t x_slot, uint32_t slots_per_x, float* y, uint32_t m,
           uint32_t k, const void* const* w_table = nullptr,
           const void* const* w_up_table = nullptr,
-          const int32_t* plan = nullptr, int zero_dropped = 1) {
+          const int32_t* plan = nullptr, int zero_dropped = 1,
+          int unordered = 0) {
         return ds41_v41_gemv_experts_grouped(
                    type, w, w_up, w_up ? d->route_w : nullptr,
                    w_up ? kSwigluLimit : 0.0f,
                    (uint64_t)m * k / 256 * expert_block_bytes(type),
                    plan ? plan : d->expert_plan, (uint32_t)rows, n, x, x_slot,
-                   slots_per_x, y, m, k, w_table, w_up_table,
-                   zero_dropped) == 0;
+                   slots_per_x, y, m, k, w_table, w_up_table, zero_dropped,
+                   unordered) == 0;
       };
   const int32_t* plan_rows = d->routed_plan;
   int32_t* plan_bounds = d->routed_plan + rows;
@@ -2620,8 +2658,10 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
       return false;
     }
   } else if (grouped && gate_type == up_type) {
+    /* Beside the shared down projection, whose launch waited for the plan. */
     if (!grouped_gemv(gate_type, gate, up, d->xn, kDim, used, mid, ff, kDim,
-                      gate_table, up_table))
+                      gate_table, up_table, nullptr, 1,
+                      beside_router && n <= 8))
       return false;
   } else if (grouped) {
     if (!grouped_gemv(gate_type, gate, nullptr, d->xn, kDim, used, d->g6, ff,
@@ -2634,7 +2674,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
             gate_type, gate, up,
             (uint64_t)ff * kDim / 256 * expert_block_bytes(gate_type),
             d->route_ids, used, d->xn, 0, 1, d->route_w, kSwigluLimit, mid, ff,
-            kDim))
+            kDim, nullptr, nullptr, 1,
+            beside_router ? &d->route_ticket : nullptr))
       return false;
   } else if (small) {
     int status = 0;
@@ -2841,8 +2882,10 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
                              static_cast<float*>(tp_own(d)), dim_out, n) == 0 &&
            tp_gather(d, tp_own(d), d->sd, n, kDim, ds41_tp_split::kDimRows,
                      sizeof(float));
-  /* A streamed layer ran the shared expert beside its reads. */
-  if (!d->engine->expert_store && !shared_moe(d, l, n, shared_x16))
+  /* A streamed layer ran the shared expert beside its reads, a resident
+   * decode batch beside its router. */
+  if (!d->engine->expert_store && !work.shared_done &&
+      !shared_moe(d, l, n, shared_x16))
     return false;
   /* Each routed row takes its own expert's factors, from the down projection's
    * input rows (weighted by the router). A batch adds a token's
@@ -3004,18 +3047,17 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n,
       (!entered &&
        ds41_v41_hc_collapse_norm(d->h, d->pre[prev], f32(d, l->attn_norm),
                                  d->xn, kHc, kDim, eps, n)) ||
-      !adapted_attention(d, il, n, joint) || !join_mix(d, n) ||
-      ds41_v41_hc_expand_collapse_norm(d->attn_out, d->h, d->post, d->comb,
-                                       d->h2, d->pre[next], f32(d, l->ffn_norm),
-                                       d->xn, kHc, kDim, eps, n))
+      !adapted_attention(d, il, n, joint) || !start_mix(d) ||
+      ds41_v41_hc_expand_collapse_norm(
+          d->attn_out, d->h, d->post, d->comb, d->h2, d->pre[next],
+          f32(d, l->ffn_norm), d->xn, kHc, kDim, eps, n,
+          std::exchange(d->attn_chained, false) ? &d->route_ticket : nullptr))
     return false;
   /* The FFN uses this layer's attention pre-mix; its own pre-mix feeds the next
    * attention. */
-  /* A side-stream mix recorded mix_start right after the FFN input. */
-  const bool side_mix = d->mix_stream && n <= kMixStreamTokens;
   if (!hc_mix(d, l->hc_ffn_fn, l->hc_ffn_scale, l->hc_ffn_base, d->h2,
               d->pre[prev], d->ffn_post, d->ffn_comb, n) ||
-      !moe(d, il, n, side_mix ? d->mix_start : nullptr) || !join_mix(d, n))
+      !moe(d, il, n) || !start_mix(d))
     return false;
   if (then && mixed) {
     if (ds41_v41_hc_expand_sum_collapse_norm(
@@ -3448,9 +3490,6 @@ ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context) {
     // Without it, the store sees the routed experts alone (route_width 0).
     d->ranked_routes =
         alloc<int32_t>(d->allocations, (uint64_t)kRankedRows * kRankedWidth);
-    if (hipEventCreateWithFlags(&d->routes_ready, hipEventDisableTiming) !=
-        hipSuccess)
-      d->routes_ready = nullptr;
     if (ok && ds41_expert_store_tracing(engine->expert_store)) {
       const uint64_t span = (uint64_t)kTraceLeads * kTraceRows * kTraceK;
       d->trace_ids = alloc<int32_t>(d->allocations, span);
@@ -3461,18 +3500,18 @@ ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context) {
                                               sizeof(int32_t)) == hipSuccess;
     }
   }
-  if (hipEventCreateWithFlags(&d->mix_start, hipEventDisableTiming) !=
-          hipSuccess ||
-      hipEventCreateWithFlags(&d->mix_done, hipEventDisableTiming) !=
-          hipSuccess ||
-      hipStreamCreateWithFlags(&d->mix_stream, hipStreamNonBlocking) !=
-          hipSuccess)
-    d->mix_stream = nullptr;
+  d->route_ticket.done = alloc<uint32_t>(d->allocations, 1);
+  if (d->route_ticket.done &&
+      hipMemset(d->route_ticket.done, 0, sizeof(uint32_t)) != hipSuccess)
+    d->route_ticket.done = nullptr;
   if (hipEventCreateWithFlags(&d->router_start, hipEventDisableTiming) !=
           hipSuccess ||
       hipStreamCreateWithFlags(&d->router_stream, hipStreamNonBlocking) !=
           hipSuccess)
     d->router_stream = nullptr;
+  if (hipEventCreateWithFlags(&d->routes_ready, hipEventDisableTiming) !=
+      hipSuccess)
+    d->routes_ready = nullptr;
   d->host_h.resize((uint64_t)kHc * kDim);
   d->host_ids.resize(DS41_N_EXPERT_USED);
   return d;
@@ -3490,17 +3529,12 @@ void ds41_decoder_destroy(ds41_decoder* d) {
       (void)hipEventDestroy(event);
   if (d->routes_ready)
     (void)hipEventDestroy(d->routes_ready);
-  if (d->mix_stream) {
-    (void)hipStreamSynchronize(d->mix_stream);
-    (void)hipStreamDestroy(d->mix_stream);
-  }
   if (d->router_stream) {
     (void)hipStreamSynchronize(d->router_stream);
     (void)hipStreamDestroy(d->router_stream);
   }
-  for (hipEvent_t event : {d->mix_start, d->mix_done, d->router_start})
-    if (event)
-      (void)hipEventDestroy(event);
+  if (d->router_start)
+    (void)hipEventDestroy(d->router_start);
   if (d->pred_pinned)
     (void)hipHostFree(d->pred_pinned);
   if (d->trace_pinned)

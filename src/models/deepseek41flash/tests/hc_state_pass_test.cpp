@@ -209,10 +209,10 @@ bool MixCase(uint32_t n, std::mt19937& rng) {
     ok = ds41_v41_hc_mix(fn, h + (std::size_t)t * kHc * kDim, scale, base,
                          want[0] + t * kMix, want[1] + t * kHc,
                          want[2] + t * kHc, want[3] + t * kHc * kHc, kHc, kDim,
-                         eps, iters, hc_eps, 1, nullptr) == 0;
+                         eps, iters, hc_eps, 1, nullptr, 0) == 0;
   ok = ok &&
        ds41_v41_hc_mix(fn, h, scale, base, got[0], got[1], got[2], got[3], kHc,
-                       kDim, eps, iters, hc_eps, n, nullptr) == 0 &&
+                       kDim, eps, iters, hc_eps, n, nullptr, 1) == 0 &&
        hipDeviceSynchronize() == hipSuccess;
   bool same = ok;
   for (int i = 0; i < 4 && ok; i++) {
@@ -311,12 +311,15 @@ bool RouterFusedCase(uint32_t n, std::mt19937& rng) {
                               want_l + (std::size_t)t * kExperts, kExperts,
                               kDim, m) == 0;
   }
-  ok = ok &&
+  // Unordered launches chained by a ticket give the same routes.
+  ds41_v41_ticket ticket{};
+  ok = ok && hipMalloc(&ticket.done, sizeof(uint32_t)) == hipSuccess &&
+       hipMemset(ticket.done, 0, sizeof(uint32_t)) == hipSuccess &&
        ds41_v41_route(want_l, d_bias, want_i, want_w, kExperts, kTop, scale, n,
                       nullptr, 0) == 0 &&
        ds41_v41_router_bf16_route(d_w, d_x, got_l, d_bias, got_i, got_w,
                                   kExperts, kDim, kTop, scale, n, nullptr,
-                                  nullptr, 0) == 0 &&
+                                  nullptr, 0, &ticket) == 0 &&
        hipDeviceSynchronize() == hipSuccess;
   std::vector<int32_t> wi((std::size_t)n * kTop), gi((std::size_t)n * kTop);
   (void)hipMemcpy(wi.data(), want_i, wi.size() * sizeof(int32_t),

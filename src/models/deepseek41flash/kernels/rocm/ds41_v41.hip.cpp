@@ -12,6 +12,8 @@
 #include <type_traits>
 #include <utility>
 
+#include "ds41_launch.hpp"
+
 namespace {
 
 constexpr uint32_t kThreads = 256;
@@ -231,11 +233,11 @@ __global__ void matmul_kernel(const W* w, const float* x, float* out,
  * 16 x n blocks instead of 16 (the drafter's took 133-162 us for 6 rows). */
 __global__ void matmul_f32_row_token_kernel(const float* w, const float* x,
                                             float* out, uint32_t rows,
-                                            uint32_t k) {
+                                            uint32_t k, uint32_t* done) {
   const uint32_t row =
       blockIdx.x * (blockDim.x / warpSize) + threadIdx.x / warpSize;
   if (row >= rows)
-    return;
+    return;  // no ticket covers a short last block
   const uint32_t t = blockIdx.y;
   const float* r = w + (uint64_t)row * k;
   const float* xt = x + (uint64_t)t * k;
@@ -247,6 +249,11 @@ __global__ void matmul_f32_row_token_kernel(const float* w, const float* x,
     acc += __shfl_xor(acc, o);
   if (threadIdx.x % warpSize == 0)
     out[(uint64_t)t * rows + row] = acc;
+  if (done) {
+    __syncthreads();
+    if (threadIdx.x == 0)
+      ds41_ticket_post(done);
+  }
 }
 
 /* BF16 rows with k % 256 == 0: each lane loads eight weights (16 bytes) and
@@ -4009,8 +4016,10 @@ constexpr uint32_t kRouteMaxExperts = 512, kRouteMaxK = 16,
 __global__ void __launch_bounds__(kRouteMaxExperts)
     route_kernel(const float* all_logits, const float* bias, int32_t* all_ids,
                  float* all_weights, uint32_t n_experts, uint32_t k,
-                 float route_scale, int32_t* all_ranked = nullptr,
-                 uint32_t ranks = 0) {
+                 float route_scale, int32_t* all_ranked, uint32_t ranks,
+                 uint32_t* done, uint32_t count) {
+  if (done)
+    ds41_ticket_wait(done, count);
   __shared__ float cand_v[kRouteWaves][kRouteMaxK];
   __shared__ float cand_s[kRouteWaves][kRouteMaxK];
   __shared__ uint32_t cand_i[kRouteWaves][kRouteMaxK];
@@ -4027,7 +4036,8 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
   float score = 0.0f, choice = -INFINITY;
   uint32_t idx = 0xffffffffu;
   if (e < n_experts) {
-    const float x = logits[e];
+    const float x = __hip_atomic_load(&logits[e], __ATOMIC_RELAXED,
+                                      __HIP_MEMORY_SCOPE_AGENT);
     const float softplus = x > 20.0f ? x : log1pf(expf(x));
     score = sqrtf(softplus);
     choice = score + bias[e];
@@ -4115,6 +4125,8 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
       sum += picked[s];
     for (uint32_t s = 0; s < k; s++)
       weights[s] = picked[s] / (sum + 1.0e-20f) * route_scale;
+    if (done)
+      ds41_ticket_post(done);
   }
 }
 
@@ -4235,13 +4247,20 @@ extern "C" int ds41_v41_matmul_f16(const uint16_t* w, const float* x,
 }
 
 extern "C" int ds41_v41_matmul_f32(const float* w, const float* x, float* out,
-                                   uint32_t rows, uint32_t k, uint32_t n) {
+                                   uint32_t rows, uint32_t k, uint32_t n,
+                                   ds41_v41_ticket* ticket) {
   const uint32_t rows_per_block = kThreads / 32;
   const dim3 grid((rows + rows_per_block - 1) / rows_per_block,
                   (n + kTokenTile - 1) / kTokenTile);
-  if (n <= 16)
+  if (ticket) {
+    if (n > 16 || rows % rows_per_block != 0)
+      return 1;
+    (void)ds41_launch_ticket(ticket, grid.x * n, matmul_f32_row_token_kernel,
+                             dim3(grid.x, n), dim3(kThreads), w, x, out, rows,
+                             k, ticket->done);
+  } else if (n <= 16)
     matmul_f32_row_token_kernel<<<dim3(grid.x, n), kThreads>>>(w, x, out, rows,
-                                                               k);
+                                                               k, nullptr);
   else
     matmul_kernel<float><<<grid, kThreads>>>(w, x, out, rows, k, n);
   return launch_ok("f32 matmul");
@@ -4400,15 +4419,22 @@ extern "C" int ds41_v41_hc_mix(const float* fn, const float* h,
                                float* mixes, float* pre, float* post,
                                float* comb, uint32_t hc, uint32_t dim,
                                float eps, uint32_t iters, float hc_eps,
-                               uint32_t n, hipStream_t stream) {
+                               uint32_t n, hipStream_t stream, int unordered) {
   if (n <= kMixSmallTokens && hc == 4 && (hc * dim) % 4 == 0) {
+    if (unordered && !stream) {
+      ds41_launch_unordered(hc_mix_small_kernel<4>,
+                            dim3((2 * hc + hc * hc) * kMixSlices, n),
+                            dim3(kMixSmallThreads), fn, h, scale, base, mixes,
+                            pre, post, comb, hc * dim, eps, iters, hc_eps);
+      return launch_ok("hc mix");
+    }
     hc_mix_small_kernel<4>
         <<<dim3((2 * hc + hc * hc) * kMixSlices, n), kMixSmallThreads, 0,
            stream>>>(fn, h, scale, base, mixes, pre, post, comb, hc * dim, eps,
                      iters, hc_eps);
     return launch_ok("hc mix");
   }
-  if (stream)
+  if (stream || unordered)
     return 1;
   return ds41_v41_hc_mixes(fn, h, mixes, hc, dim, eps, n) ||
          ds41_v41_hc_sinkhorn(mixes, scale, base, pre, post, comb, hc, iters,
@@ -4839,12 +4865,20 @@ extern "C" int ds41_v41_attention_qrope(
 extern "C" int ds41_v41_route(const float* logits, const float* bias,
                               int32_t* ids, float* weights, uint32_t n_experts,
                               uint32_t k, float route_scale, uint32_t n,
-                              int32_t* ranked, uint32_t ranks) {
+                              int32_t* ranked, uint32_t ranks,
+                              ds41_v41_ticket* ticket) {
   if (n_experts == 0 || n_experts > kRouteMaxExperts || k == 0 ||
       k > kRouteMaxK || (ranked && (ranks <= k || ranks > kRouteMaxK)))
     return 1;
-  route_kernel<<<n, (n_experts + 31) / 32 * 32>>>(
-      logits, bias, ids, weights, n_experts, k, route_scale, ranked, ranks);
+  const uint32_t threads = (n_experts + 31) / 32 * 32;
+  if (ticket)
+    (void)ds41_launch_ticket(ticket, n, route_kernel, dim3(n), dim3(threads),
+                             logits, bias, ids, weights, n_experts, k,
+                             route_scale, ranked, ranks, ticket->done,
+                             ticket->count);
+  else
+    route_kernel<<<n, threads>>>(logits, bias, ids, weights, n_experts, k,
+                                 route_scale, ranked, ranks, nullptr, 0);
   return launch_ok("route");
 }
 
@@ -5127,7 +5161,10 @@ __global__ void __launch_bounds__(kCollapseThreads)
                                          const float* post, const float* comb,
                                          float* out, const float* pre,
                                          const float* norm_w, float* xn,
-                                         uint32_t dim, float eps) {
+                                         uint32_t dim, float eps,
+                                         const uint32_t* done, uint32_t count) {
+  if (done)
+    ds41_ticket_wait(done, count);
   const uint64_t t = blockIdx.y;
   const uint32_t j = blockIdx.x;
   float post_t[4], pre_t[4], comb_t[16];
@@ -5169,7 +5206,7 @@ __device__ uint32_t g_router_done[1];
 __global__ void __launch_bounds__(128) router_bf16_route_single_kernel(
     const uint16_t* w, const float* x, float* logits, const float* bias,
     int32_t* ids, float* weights, uint32_t n_experts, uint32_t dim, uint32_t k,
-    float route_scale, int32_t* ranked, uint32_t ranks) {
+    float route_scale, int32_t* ranked, uint32_t ranks, uint32_t* done) {
   constexpr uint32_t kThreads = 128;
   constexpr uint32_t kWaves = kThreads / 32;
   constexpr uint32_t kPerT = (kRouteMaxExperts + kThreads - 1u) / kThreads;
@@ -5327,6 +5364,8 @@ __global__ void __launch_bounds__(128) router_bf16_route_single_kernel(
       sum += picked[s];
     for (uint32_t s = 0; s < k; s++)
       weights[s] = picked[s] / (sum + 1.0e-20f) * route_scale;
+    if (done)
+      ds41_ticket_post(done);
   }
 }
 
@@ -5342,7 +5381,7 @@ template<uint32_t kBatch>
 __global__ void __launch_bounds__(kRouteMaxExperts)
     router_bf16_logits_kernel(const uint16_t* w, const float* x,
                               float* all_logits, uint32_t n_experts,
-                              uint32_t dim, uint32_t n_tokens) {
+                              uint32_t dim, uint32_t n_tokens, uint32_t* done) {
   const uint32_t t0 = blockIdx.y * kBatch;
   const uint32_t nt = min(kBatch, n_tokens - t0);
   const uint32_t waves = blockDim.x / warpSize;
@@ -5397,6 +5436,11 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
       }
     }
   }
+  if (done) {
+    __syncthreads();
+    if (threadIdx.x == 0)
+      ds41_ticket_post(done);
+  }
 }
 
 }  // namespace
@@ -5404,16 +5448,23 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
 extern "C" int ds41_v41_hc_expand_collapse_norm(
     const float* y, const float* residual, const float* post, const float* comb,
     float* out, const float* pre, const float* norm_w, float* xn, uint32_t hc,
-    uint32_t dim, float eps, uint32_t n) {
-  if (hc != 4 || dim > kCollapseThreads * kCollapsePer)
+    uint32_t dim, float eps, uint32_t n, const ds41_v41_ticket* ticket) {
+  if (hc != 4 || dim > kCollapseThreads * kCollapsePer ||
+      (ticket && n > kCollapseSplitTokens))
     return 1;
   if (n == 0)
     return 0;
-  if (n <= kCollapseSplitTokens)
+  if (ticket)
+    (void)ds41_launch_unordered(
+        hc_expand_collapse_norm_split_kernel<false>,
+        dim3((dim + kCollapseThreads - 1) / kCollapseThreads, n),
+        dim3(kCollapseThreads), y, nullptr, 0, residual, post, comb, out, pre,
+        norm_w, xn, dim, eps, ticket->done, ticket->count);
+  else if (n <= kCollapseSplitTokens)
     hc_expand_collapse_norm_split_kernel<false>
         <<<dim3((dim + kCollapseThreads - 1) / kCollapseThreads, n),
            kCollapseThreads>>>(y, nullptr, 0, residual, post, comb, out, pre,
-                               norm_w, xn, dim, eps);
+                               norm_w, xn, dim, eps, nullptr, 0);
   else
     hc_expand_collapse_norm_kernel<false><<<n, kCollapseThreads>>>(
         y, nullptr, 0, residual, post, comb, out, pre, norm_w, xn, dim, eps);
@@ -5433,7 +5484,7 @@ extern "C" int ds41_v41_hc_expand_sum_collapse_norm(
     hc_expand_collapse_norm_split_kernel<true, kCollapseRows>
         <<<dim3((dim + kCollapseThreads - 1) / kCollapseThreads, n),
            kCollapseThreads>>>(x, extra, rows, residual, post, comb, out, pre,
-                               norm_w, xn, dim, eps);
+                               norm_w, xn, dim, eps, nullptr, 0);
   else if (rows == kCollapseRows)
     hc_expand_collapse_norm_kernel<true, kCollapseRows>
         <<<n, kCollapseThreads>>>(x, extra, rows, residual, post, comb, out,
@@ -5444,37 +5495,53 @@ extern "C" int ds41_v41_hc_expand_sum_collapse_norm(
   return launch_ok("hc expand sum collapse norm");
 }
 
-extern "C" int ds41_v41_router_bf16_route(const uint16_t* w, const float* x,
-                                          float* logits, const float* bias,
-                                          int32_t* ids, float* weights,
-                                          uint32_t n_experts, uint32_t dim,
-                                          uint32_t k, float route_scale,
-                                          uint32_t n, hipStream_t stream,
-                                          int32_t* ranked, uint32_t ranks) {
+extern "C" int ds41_v41_router_bf16_route(
+    const uint16_t* w, const float* x, float* logits, const float* bias,
+    int32_t* ids, float* weights, uint32_t n_experts, uint32_t dim, uint32_t k,
+    float route_scale, uint32_t n, hipStream_t stream, int32_t* ranked,
+    uint32_t ranks, ds41_v41_ticket* ticket) {
   if (n == 0)
     return 0;
   if (n > DS41_V41_ROUTER_FUSED_MAX_TOKENS || n_experts == 0 ||
       n_experts > kRouteMaxExperts || k == 0 || k > kRouteMaxK ||
-      (dim % 8) != 0 || (ranked && (ranks <= k || ranks > kRouteMaxK)))
+      (dim % 8) != 0 || (ranked && (ranks <= k || ranks > kRouteMaxK)) ||
+      (ticket && stream))
     return 1;
   if (n == 1) {
     const uint32_t gx = (n_experts + 3u) / 4u;
-    router_bf16_route_single_kernel<<<gx, 128, 0, stream>>>(
-        w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale,
-        ranked, ranks);
+    if (ticket)
+      (void)ds41_launch_ticket(ticket, 1, router_bf16_route_single_kernel,
+                               dim3(gx), dim3(128), w, x, logits, bias, ids,
+                               weights, n_experts, dim, k, route_scale, ranked,
+                               ranks, ticket->done);
+    else
+      router_bf16_route_single_kernel<<<gx, 128, 0, stream>>>(
+          w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale,
+          ranked, ranks, nullptr);
     return launch_ok("router bf16 route");
   }
   const uint32_t threads = (n_experts + 31u) / 32u * 32u;
   const uint32_t waves = threads / 32u;
   const uint32_t gx = (n_experts + waves - 1u) / waves;
+  const uint32_t gy = n <= 4 ? 1 : (n + 7u) / 8u;
+  if (ticket) {
+    const auto kernel =
+        n <= 4 ? router_bf16_logits_kernel<4> : router_bf16_logits_kernel<8>;
+    if (!ds41_launch_ticket(ticket, gx * gy, kernel, dim3(gx, gy),
+                            dim3(threads), w, x, logits, n_experts, dim, n,
+                            ticket->done))
+      return launch_ok("router bf16 logits");
+    return ds41_v41_route(logits, bias, ids, weights, n_experts, k, route_scale,
+                          n, ranked, ranks, ticket);
+  }
   if (n <= 4)
-    router_bf16_logits_kernel<4>
-        <<<dim3(gx, 1), threads, 0, stream>>>(w, x, logits, n_experts, dim, n);
+    router_bf16_logits_kernel<4><<<dim3(gx, gy), threads, 0, stream>>>(
+        w, x, logits, n_experts, dim, n, nullptr);
   else
-    router_bf16_logits_kernel<8>
-        <<<dim3(gx, (n + 7u) / 8u), threads, 0, stream>>>(w, x, logits,
-                                                          n_experts, dim, n);
+    router_bf16_logits_kernel<8><<<dim3(gx, gy), threads, 0, stream>>>(
+        w, x, logits, n_experts, dim, n, nullptr);
   route_kernel<<<n, threads, 0, stream>>>(logits, bias, ids, weights, n_experts,
-                                          k, route_scale, ranked, ranks);
+                                          k, route_scale, ranked, ranks,
+                                          nullptr, 0);
   return launch_ok("router bf16 route");
 }

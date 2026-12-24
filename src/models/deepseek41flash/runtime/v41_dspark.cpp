@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <gufo/ext/platform/fs.hpp>
+#include <utility>
 #include <vector>
 
 #include "ds41_v41.h"
@@ -115,17 +116,15 @@ struct ds41_dspark_scratch {
   /* Pinned staging for a draft's uploads and downloads. */
   unsigned char* staging = nullptr;
   /* hc_mix side stream: overlaps the 6 stage mixes with attention and MoE. */
-  hipStream_t mix_stream = nullptr;
-  hipEvent_t mix_start = nullptr, mix_done = nullptr;
+  /* The mix hc_mix left for start_mix; n = 0 for none. */
+  struct Mix {
+    const float *fn = nullptr, *h = nullptr, *scale = nullptr, *base = nullptr;
+    float *pre = nullptr, *post = nullptr, *comb = nullptr;
+    uint32_t n = 0;
+  } mix;
+  /* Orders a stage's router, routes and plan beside its shared expert. */
+  ds41_v41_ticket route_ticket{};
   ~ds41_dspark_scratch() {
-    if (mix_stream) {
-      (void)hipStreamSynchronize(mix_stream);
-      (void)hipStreamDestroy(mix_stream);
-    }
-    if (mix_start)
-      (void)hipEventDestroy(mix_start);
-    if (mix_done)
-      (void)hipEventDestroy(mix_done);
     for (void* p : owned)
       (void)hipFree(p);
     if (staging)
@@ -217,14 +216,6 @@ bool alloc_scratch(ds41_dspark_scratch& s) {
     s.staging = nullptr;
     return false;
   }
-  if (hipEventCreateWithFlags(&s.mix_start, hipEventDisableTiming) !=
-          hipSuccess ||
-      hipEventCreateWithFlags(&s.mix_done, hipEventDisableTiming) !=
-          hipSuccess ||
-      hipStreamCreateWithFlags(&s.mix_stream, hipStreamNonBlocking) !=
-          hipSuccess) {
-    s.mix_stream = nullptr;
-  }
   return s.alloc(&s.h, r * hd) && s.alloc(&s.h2, r * hd) &&
          s.alloc(&s.xn, r * kDim) && s.alloc(&s.mixes, r * kMixes) &&
          s.alloc(&s.pre[0], r * kHc) && s.alloc(&s.pre[1], r * kHc) &&
@@ -237,6 +228,8 @@ bool alloc_scratch(ds41_dspark_scratch& s) {
          s.alloc(&s.oa, r * DS41_N_OUT_GROUP * DS41_N_LORA_O) &&
          s.alloc(&s.attn_out, r * kDim) &&
          s.alloc(&s.router, r * DS41_DSPARK_EXPERTS) &&
+         s.alloc(&s.route_ticket.done, 1) &&
+         hipMemset(s.route_ticket.done, 0, sizeof(uint32_t)) == hipSuccess &&
          s.alloc(&s.route_w, r * kRouted) &&
          s.alloc(&s.route_ids, r * kRouted) &&
          s.alloc(&s.route_rows, r * kRouted) &&
@@ -300,6 +293,31 @@ struct Job {
   float temperature = 1.0f;
 };
 
+/* The mix feeds only the expand closing its half, so it waits here (s.mix) and
+ * launches beside the half's first large kernel (start_mix), whose own barrier
+ * has seen the mix's input complete. */
+bool hc_mix(const ds41_dspark_tensor& fn, const ds41_dspark_tensor& scale,
+            const ds41_dspark_tensor& base, ds41_dspark_scratch& s,
+            const float* h, float* pre, float* post, float* comb, uint32_t n) {
+  s.mix = {f32(fn), h, f32(scale), f32(base), pre, post, comb, n};
+  return true;
+}
+
+/* Launches the waiting mix, if any, beside the ordinary launch just made. */
+bool start_mix(ds41_dspark_scratch& s) {
+  constexpr uint32_t kMixRows = 16;  // one kernel's
+  const auto m = std::exchange(s.mix, {});
+  for (uint32_t r = 0; r < m.n; r += kMixRows)
+    if (ds41_v41_hc_mix(m.fn, m.h + (uint64_t)r * kHc * kDim, m.scale, m.base,
+                        s.mixes + (uint64_t)r * kMixes,
+                        m.pre + (uint64_t)r * kHc, m.post + (uint64_t)r * kHc,
+                        m.comb + (uint64_t)r * kHc * kHc, kHc, kDim,
+                        DS41_RMS_EPS, DS41_N_HC_SINKHORN_ITER, DS41_HC_EPS,
+                        std::min(kMixRows, m.n - r), nullptr, 1))
+      return false;
+  return true;
+}
+
 /* The DSparkAttention of one stage for every job's block rows in xn: the
  * projections run over all rows, the positional phases per job. */
 bool attention(const ds41_dspark_stage& st, ds41_dspark_scratch& s,
@@ -330,6 +348,8 @@ bool attention(const ds41_dspark_stage& st, ds41_dspark_scratch& s,
              !lin_rows(st.kv, s.xn, s.kv, n)) {
     return false;
   }
+  if (!start_mix(s))
+    return false;
   {
     std::vector<const float*> inv_freqs(jobs.size());
     std::vector<uint32_t> pos0s(jobs.size());
@@ -416,6 +436,35 @@ static int expert_block_bytes(uint32_t type) {
   }
 }
 
+/* The shared expert's SwiGLU rows. */
+bool shared_act(const ds41_dspark_stage& st, ds41_dspark_scratch& s,
+                uint32_t n) {
+  if (dense_f16_q4(st.gate_shexp, n) && dense_f16_q4(st.up_shexp, n) &&
+      st.gate_shexp.k == st.up_shexp.k) {
+    if (ds41_v41_dense_f16_pair((int)st.gate_shexp.type, st.gate_shexp.p, s.sg,
+                                DS41_N_FF_EXP, st.up_shexp.p, s.su,
+                                DS41_N_FF_EXP, s.xn, n, kDim, 0) ||
+        ds41_v41_swiglu(s.sg, s.su, nullptr, s.sm, n, DS41_N_FF_EXP,
+                        kSwigluLimit))
+      return false;
+  } else if (st.gate_shexp.type == st.up_shexp.type &&
+             gemv_type(st.gate_shexp.type)) {
+    for (uint32_t r = 0; r < n; r += DS41_V41_GEMV_MAX_TOKENS)
+      if (ds41_v41_gemv_swiglu(
+              (int)st.gate_shexp.type, st.gate_shexp.p, st.up_shexp.p,
+              s.xn + (uint64_t)r * kDim, s.sm + (uint64_t)r * DS41_N_FF_EXP,
+              DS41_N_FF_EXP, kDim, kSwigluLimit, 0,
+              std::min<uint32_t>(DS41_V41_GEMV_MAX_TOKENS, n - r)))
+        return false;
+  } else if (!lin_rows(st.gate_shexp, s.xn, s.sg, n) ||
+             !lin_rows(st.up_shexp, s.xn, s.su, n) ||
+             ds41_v41_swiglu(s.sg, s.su, nullptr, s.sm, n, DS41_N_FF_EXP,
+                             kSwigluLimit)) {
+    return false;
+  }
+  return true;
+}
+
 bool moe(const ds41_dspark_stage& st, ds41_dspark_scratch& s, uint32_t n) {
   const int experts = (int)DS41_DSPARK_EXPERTS;
   const int gu_type = (int)st.gate_exps.type;
@@ -435,10 +484,26 @@ bool moe(const ds41_dspark_stage& st, ds41_dspark_scratch& s, uint32_t n) {
       routed_f16_ok(gu_type) && routed_f16_ok((int)st.down_exps.type) &&
       expert_block_bytes(gu_type) != 0 &&
       expert_block_bytes(st.down_exps.type) != 0;
-  if (!lin_rows(st.gate_inp, s.xn, s.router, n) ||
+  /* The router, the routes and a small batch's plan take little memory
+   * bandwidth: they run beside the shared expert, which reads the same input,
+   * and the routed gate/up starts beside its down projection, whose launch
+   * waited for them. */
+  const bool beside = st.gate_inp.type == DS41_TENSOR_F32 &&
+                      st.gate_inp.rows % 8 == 0 &&
+                      n <= DS41_V41_EXPERT_PLAN_COLS;
+  const bool planned = beside && gemv_experts && n > 1;
+  ds41_v41_ticket* const ticket = beside ? &s.route_ticket : nullptr;
+  if (!shared_act(st, s, n) ||
+      (beside ? ds41_v41_matmul_f32(f32(st.gate_inp), s.xn, s.router,
+                                    (uint32_t)st.gate_inp.rows, st.gate_inp.k,
+                                    n, ticket) != 0
+              : !lin_rows(st.gate_inp, s.xn, s.router, n)) ||
       ds41_v41_route(s.router, f32(st.probs_b), s.route_ids, s.route_w,
                      DS41_DSPARK_EXPERTS, kRouted, DS41_EXPERT_WEIGHT_SCALE, n,
-                     nullptr, 0))
+                     nullptr, 0, ticket) ||
+      (planned &&
+       ds41_v41_expert_plan(s.route_ids, n * kRouted, s.expert_plan, ticket)) ||
+      !start_mix(s) || !lin_rows(st.down_shexp, s.sm, s.sd, n))
     return false;
   /* For concurrent DSpark batches wider than the 16-row GEMV plan (C4=20,
    * C8=40), run the full routed MoE in one FP16 WMMA pass instead of 2-3
@@ -483,14 +548,14 @@ bool moe(const ds41_dspark_stage& st, ds41_dspark_scratch& s, uint32_t n) {
                                   nullptr, 1))
           return false;
       } else {
-        if (ds41_v41_expert_plan(s.route_ids + slot0, chunk_slots,
-                                 s.expert_plan) ||
+        if ((!planned && ds41_v41_expert_plan(s.route_ids + slot0, chunk_slots,
+                                              s.expert_plan)) ||
             ds41_v41_gemv_experts_grouped(
                 gu_type, st.gate_exps.p, st.up_exps.p, s.route_w + slot0,
                 kSwigluLimit, gu_bytes, s.expert_plan, chunk_slots, m,
                 s.xn + (uint64_t)r * kDim, kDim, kRouted,
                 s.mid + slot0 * DS41_N_FF_EXP, DS41_N_FF_EXP, kDim, nullptr,
-                nullptr, 1) ||
+                nullptr, 1, planned && n <= 8) ||
             ds41_v41_gemv_experts_grouped(
                 (int)st.down_exps.type, st.down_exps.p, nullptr, nullptr, 0.0f,
                 down_bytes, s.expert_plan, chunk_slots, m,
@@ -532,58 +597,7 @@ bool moe(const ds41_dspark_stage& st, ds41_dspark_scratch& s, uint32_t n) {
         return false;
     }
   }
-  if (dense_f16_q4(st.gate_shexp, n) && dense_f16_q4(st.up_shexp, n) &&
-      st.gate_shexp.k == st.up_shexp.k) {
-    if (ds41_v41_dense_f16_pair((int)st.gate_shexp.type, st.gate_shexp.p, s.sg,
-                                DS41_N_FF_EXP, st.up_shexp.p, s.su,
-                                DS41_N_FF_EXP, s.xn, n, kDim, 0) ||
-        ds41_v41_swiglu(s.sg, s.su, nullptr, s.sm, n, DS41_N_FF_EXP,
-                        kSwigluLimit))
-      return false;
-  } else if (st.gate_shexp.type == st.up_shexp.type &&
-             gemv_type(st.gate_shexp.type)) {
-    for (uint32_t r = 0; r < n; r += DS41_V41_GEMV_MAX_TOKENS)
-      if (ds41_v41_gemv_swiglu(
-              (int)st.gate_shexp.type, st.gate_shexp.p, st.up_shexp.p,
-              s.xn + (uint64_t)r * kDim, s.sm + (uint64_t)r * DS41_N_FF_EXP,
-              DS41_N_FF_EXP, kDim, kSwigluLimit, 0,
-              std::min<uint32_t>(DS41_V41_GEMV_MAX_TOKENS, n - r)))
-        return false;
-  } else if (!lin_rows(st.gate_shexp, s.xn, s.sg, n) ||
-             !lin_rows(st.up_shexp, s.xn, s.su, n) ||
-             ds41_v41_swiglu(s.sg, s.su, nullptr, s.sm, n, DS41_N_FF_EXP,
-                             kSwigluLimit)) {
-    return false;
-  }
-  return lin_rows(st.down_shexp, s.sm, s.sd, n);
-}
-
-/* Up to 16 rows hc_mix is one kernel and runs on mix_stream in parallel with
- * attention / MoE; wait_mix joins it before hc_expand reads its outputs. */
-constexpr uint32_t kMixRows = 16;
-
-bool hc_mix(const ds41_dspark_tensor& fn, const ds41_dspark_tensor& scale,
-            const ds41_dspark_tensor& base, ds41_dspark_scratch& s,
-            const float* h, float* pre, float* post, float* comb, uint32_t n) {
-  const bool side = s.mix_stream != nullptr;
-  hipStream_t stream = side ? s.mix_stream : nullptr;
-  if (side && (hipEventRecord(s.mix_start, nullptr) != hipSuccess ||
-               hipStreamWaitEvent(s.mix_stream, s.mix_start, 0) != hipSuccess))
-    return false;
-  for (uint32_t r = 0; r < n; r += kMixRows)
-    if (ds41_v41_hc_mix(f32(fn), h + (uint64_t)r * kHc * kDim, f32(scale),
-                        f32(base), s.mixes + (uint64_t)r * kMixes,
-                        pre + (uint64_t)r * kHc, post + (uint64_t)r * kHc,
-                        comb + (uint64_t)r * kHc * kHc, kHc, kDim, DS41_RMS_EPS,
-                        DS41_N_HC_SINKHORN_ITER, DS41_HC_EPS,
-                        std::min(kMixRows, n - r), stream))
-      return false;
-  return !side || hipEventRecord(s.mix_done, s.mix_stream) == hipSuccess;
-}
-
-bool wait_mix(ds41_dspark_scratch& s, uint32_t) {
-  return !s.mix_stream ||
-         hipStreamWaitEvent(nullptr, s.mix_done, 0) == hipSuccess;
+  return true;
 }
 
 }  // namespace
@@ -1091,13 +1105,13 @@ bool ds41_dspark_draft_batch(ds41_dspark_draft_request* requests,
          (st > 0 ||
           ds41_v41_hc_collapse_norm(sc.h, sc.pre[0], f32(l.attn_norm), sc.xn,
                                     kHc, kDim, DS41_RMS_EPS, n) == 0) &&
-         attention(l, sc, st, jobs) && wait_mix(sc, n) &&
+         attention(l, sc, st, jobs) && start_mix(sc) &&
          ds41_v41_hc_expand_collapse_norm(
              sc.attn_out, sc.h, sc.post, sc.comb, sc.h2, sc.pre[1],
              f32(l.ffn_norm), sc.xn, kHc, kDim, DS41_RMS_EPS, n) == 0 &&
          hc_mix(l.hc_ffn_fn, l.hc_ffn_scale, l.hc_ffn_base, sc, sc.h2,
                 sc.pre[0], sc.ffn_post, sc.ffn_comb, n) &&
-         moe(l, sc, n) && wait_mix(sc, n) &&
+         moe(l, sc, n) && start_mix(sc) &&
          ds41_v41_hc_expand_sum_collapse_norm(
              sc.down, sc.sd, kRouted, sc.h2, sc.ffn_post, sc.ffn_comb, sc.h,
              sc.pre[0], next_norm, sc.xn, kHc, kDim, DS41_RMS_EPS, n) == 0;
@@ -1311,6 +1325,8 @@ bool ds41_dspark_draft_batch(ds41_dspark_draft_request* requests,
       const uint64_t base = (uint64_t)(j.row0 / kRows) * kTokenStride + 1;
       for (uint32_t i = 0; i < r.count; i++)
         r.drafts[i] = out_tokens[base + i];
+      if (r.margin)
+        std::fill_n(r.margin, r.count, -1.0f);
       if (j.selection == DS41_V41_SELECT_KEYED)
         for (uint32_t i = 0; i < r.count; i++) {
           const ds41_v41_proposal& p = out_q[j.row0 + i];
