@@ -1,6 +1,8 @@
 === prompt
 exit 0
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 === chat
 exit 0
@@ -67,6 +69,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf -c 4096
 exit 0
 --- stdout
@@ -80,6 +83,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m drivers-only.gguf -c 1 hello
 exit 2
 --- stderr
@@ -132,6 +136,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run-folder
 exit 0
 --- stdout
@@ -145,6 +150,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run-folder --lora a.gguf --lora-scaled b.gguf:0.5 hello
 exit 0
 --- stdout
@@ -157,6 +163,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run-folder --lora a.gguf --lora-scaled b.gguf:0.5
 exit 0
 --- stdout
@@ -172,6 +179,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m unknown.gguf hello
 exit 1
 --- stderr
@@ -310,6 +318,22 @@ exit 1
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 --- stderr
 Error loading model 'refused.gguf': the toy model has no room
+=== prompt -m broken.gguf hello
+exit 1
+--- stdout
+# load broken.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+--- stderr
+
+Error: the toy model broke
+=== chat -m broken.gguf
+exit 1
+--- stdout
+# load broken.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+--- stderr
+
+Error: the toy model broke
 === prompt -m driven.gguf --lora a.gguf --lora-scaled b.gguf:0.5 hello
 exit 0
 --- stdout
@@ -323,6 +347,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m driven.gguf --lora a.gguf --lora-scaled b.gguf:0.5
 exit 0
 --- stdout
@@ -339,6 +364,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m drivers-only.gguf --lora a.gguf --lora-scaled b.gguf:0.5 hello
 exit 1
 --- stderr
@@ -360,6 +386,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --lora a.gguf --lora-scaled b.gguf:0.5
 exit 0
 --- stdout
@@ -376,6 +403,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m invalid.gguf --lora a.gguf --lora-scaled b.gguf:0.5 hello
 exit 1
 --- stderr
@@ -398,6 +426,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m silent.gguf --lora a.gguf --lora-scaled b.gguf:0.5
 exit 0
 --- stdout
@@ -413,6 +442,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m driven.gguf --lora-init-without-apply hello
 exit 42
 --- stdout
@@ -486,36 +516,48 @@ exit 42
 === prompt -m driven.gguf --fixture-flag=yes hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: invalid value for --fixture-flag: yes
 === chat -m driven.gguf --fixture-flag=yes
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Error: invalid value for --fixture-flag: yes
 === prompt -m driven.gguf --fixture-count x hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: invalid value for --fixture-count: x
 === chat -m driven.gguf --fixture-count x
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Error: invalid value for --fixture-count: x
 === prompt -m driven.gguf --fixture-count=1 --fixture-count=2 hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: duplicate option: --fixture-count
 === chat -m driven.gguf --fixture-count=1 --fixture-count=2
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Error: duplicate option: --fixture-count
@@ -540,6 +582,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --run-only x
 exit 0
 --- stdout
@@ -554,6 +597,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf --fixture-flag hello
 exit 2
 --- stderr
@@ -585,6 +629,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run-folder --run-only x
 exit 0
 --- stdout
@@ -599,6 +644,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run-folder --fixture-flag hello
 exit 2
 --- stderr
@@ -620,12 +666,16 @@ Error: unsupported model architecture for chat
 === prompt --fixture-count x hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: invalid value for --fixture-count: x
 === chat --fixture-count x
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Error: invalid value for --fixture-count: x
@@ -652,72 +702,96 @@ exit 42
 === prompt -m driven.gguf -t -1 hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: sampling temperature must be finite and nonnegative
 === chat -m driven.gguf -t -1
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Error: sampling temperature must be finite and nonnegative
 === prompt -m driven.gguf -t nan hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: sampling temperature must be finite and nonnegative
 === chat -m driven.gguf -t nan
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Error: sampling temperature must be finite and nonnegative
 === prompt -m driven.gguf --top-p 2 hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: sampling top-p must be in [0, 1]
 === chat -m driven.gguf --top-p 2
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Error: sampling top-p must be in [0, 1]
 === prompt -m driven.gguf --top-k -1 hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: sampling top-k must be nonnegative
 === chat -m driven.gguf --top-k -1
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Error: sampling top-k must be nonnegative
 === prompt -m driven.gguf -s -2 hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: sampling seed must be -1 or nonnegative
 === chat -m driven.gguf -s -2
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Error: sampling seed must be -1 or nonnegative
 === prompt -m driven.gguf --repeat-penalty 0 hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: sampling repeat penalty must be finite and positive
 === chat -m driven.gguf --repeat-penalty 0
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Error: sampling repeat penalty must be finite and positive
@@ -732,6 +806,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf -t 0.5 -n 7
 exit 0
 --- stdout
@@ -746,15 +821,20 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -t -1 --fixture-count x hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: invalid value for --fixture-count: x
 === chat -t -1 --fixture-count x
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Error: invalid value for --fixture-count: x
@@ -828,6 +908,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --think on
 exit 0
 --- stdout
@@ -841,6 +922,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf --think off hello
 exit 0
 --- stdout
@@ -851,6 +933,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --think off
 exit 0
 --- stdout
@@ -864,6 +947,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf --think auto hello
 exit 0
 --- stdout
@@ -874,6 +958,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --think auto
 exit 0
 --- stdout
@@ -887,27 +972,36 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m driven.gguf --think yes hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: --think must be on, off, or auto
 === chat -m driven.gguf --think yes
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Error: --think must be on, off, or auto
 === prompt -m driven.gguf --think '' hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: --think must be on, off, or auto
 === chat -m driven.gguf --think ''
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Error: --think must be on, off, or auto
@@ -921,6 +1015,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --reasoning-effort auto
 exit 0
 --- stdout
@@ -934,6 +1029,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf --reasoning-effort minimal hello
 exit 0
 --- stdout
@@ -944,6 +1040,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --reasoning-effort minimal
 exit 0
 --- stdout
@@ -957,6 +1054,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf --reasoning-effort low hello
 exit 0
 --- stdout
@@ -967,6 +1065,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --reasoning-effort low
 exit 0
 --- stdout
@@ -980,6 +1079,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf --reasoning-effort medium hello
 exit 0
 --- stdout
@@ -990,6 +1090,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --reasoning-effort medium
 exit 0
 --- stdout
@@ -1003,6 +1104,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf --reasoning-effort high hello
 exit 0
 --- stdout
@@ -1013,6 +1115,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --reasoning-effort high
 exit 0
 --- stdout
@@ -1026,6 +1129,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf --reasoning-effort xhigh hello
 exit 0
 --- stdout
@@ -1036,6 +1140,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --reasoning-effort xhigh
 exit 0
 --- stdout
@@ -1049,6 +1154,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf --reasoning-effort max hello
 exit 0
 --- stdout
@@ -1059,6 +1165,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --reasoning-effort max
 exit 0
 --- stdout
@@ -1072,15 +1179,20 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf --reasoning-effort most hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: --reasoning-effort must be auto, minimal, low, medium, high, xhigh, or max
 === chat -m run.gguf --reasoning-effort most
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Error: --reasoning-effort must be auto, minimal, low, medium, high, xhigh, or max
@@ -1107,12 +1219,16 @@ exit 42
 === prompt -m driven.gguf --think off --reasoning-effort low hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: --reasoning-effort cannot be set while --think is off
 === chat -m driven.gguf --think off --reasoning-effort low
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Error: --reasoning-effort cannot be set while --think is off
@@ -1146,6 +1262,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --preserve-thinking on
 exit 0
 --- stdout
@@ -1159,6 +1276,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf --preserve-thinking off hello
 exit 0
 --- stdout
@@ -1169,6 +1287,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --preserve-thinking off
 exit 0
 --- stdout
@@ -1182,6 +1301,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf --preserve-thinking auto hello
 exit 0
 --- stdout
@@ -1192,6 +1312,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --preserve-thinking auto
 exit 0
 --- stdout
@@ -1205,27 +1326,36 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m driven.gguf --preserve-thinking maybe hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: --preserve-thinking must be on, off, or auto
 === chat -m driven.gguf --preserve-thinking maybe
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Error: --preserve-thinking must be on, off, or auto
 === prompt --think x --reasoning-effort x --preserve-thinking x hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: --think must be on, off, or auto
 === chat --think x --reasoning-effort x --preserve-thinking x
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Error: --think must be on, off, or auto
@@ -1419,6 +1549,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --speculative off
 exit 0
 --- stdout
@@ -1432,6 +1563,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf --speculative none hello
 exit 0
 --- stdout
@@ -1442,6 +1574,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --speculative none
 exit 0
 --- stdout
@@ -1455,6 +1588,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf --speculative mtp hello
 exit 0
 --- stdout
@@ -1465,6 +1599,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --speculative mtp
 exit 0
 --- stdout
@@ -1478,6 +1613,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf --mtp-model m hello
 exit 0
 --- stdout
@@ -1488,6 +1624,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --mtp-model m
 exit 0
 --- stdout
@@ -1501,6 +1638,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf --dflash-model f hello
 exit 0
 --- stdout
@@ -1511,6 +1649,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --dflash-model f
 exit 0
 --- stdout
@@ -1524,6 +1663,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf --dspark-model s hello
 exit 2
 --- stderr
@@ -1554,6 +1694,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --speculative mtp --dspark-model s
 exit 0
 --- stdout
@@ -1567,6 +1708,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf --speculative dflash2 hello
 exit 0
 --- stdout
@@ -1577,6 +1719,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --speculative dflash2
 exit 0
 --- stdout
@@ -1590,6 +1733,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf --speculative dspark hello
 exit 2
 --- stderr
@@ -1610,6 +1754,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --speculative off --mtp-model m
 exit 0
 --- stdout
@@ -1623,6 +1768,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m drivers-only.gguf --speculative off hello
 exit 42
 --- stdout
@@ -1862,6 +2008,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m mtp.gguf --speculative mtp --lora a.gguf --lora-scaled b.gguf:0.5
 exit 0
 --- stdout
@@ -1878,6 +2025,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m mtp-late.gguf --speculative mtp hello
 exit 2
 --- stderr
@@ -1898,6 +2046,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m mtp-run.gguf --speculative mtp
 exit 0
 --- stdout
@@ -1911,6 +2060,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m driven.gguf --draft-tokens 9 --min-draft-tokens 3 --draft-policy fixed hello
 exit 42
 --- stdout
@@ -1942,6 +2092,8 @@ Warning: --draft-policy is deprecated and ignored
 === prompt --draft-tokens 9 --think x hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Warning: --draft-tokens is deprecated and ignored
@@ -1949,6 +2101,8 @@ Error: --think must be on, off, or auto
 === chat --draft-tokens 9 --think x
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Warning: --draft-tokens is deprecated and ignored
@@ -1956,12 +2110,16 @@ Error: --think must be on, off, or auto
 === prompt --draft-tokens 9 -t -1 hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: sampling temperature must be finite and nonnegative
 === chat --draft-tokens 9 -t -1
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Error: sampling temperature must be finite and nonnegative
@@ -2008,24 +2166,32 @@ exit 42
 === prompt -m driven.gguf --cpu --mtp-model m hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: speculative decoding requires the ROCm backend; remove --cpu
 === chat -m driven.gguf --cpu --mtp-model m
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Error: speculative decoding requires the ROCm backend; remove --cpu
 === prompt -m driven.gguf --cpu --speculative dspark --draft-tokens 9 hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: speculative decoding requires the ROCm backend; remove --cpu
 === chat -m driven.gguf --cpu --speculative dspark --draft-tokens 9
 exit 2
 --- stdout
+Interactive conversation.
+
 <help>
 --- stderr
 Error: speculative decoding requires the ROCm backend; remove --cpu
@@ -2060,12 +2226,13 @@ exit 0
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=1
 #   role 0 "Be brief" reasoning ""
-#   role 2 "hello" reasoning "" image 13 bytes at 0 detail 0 image 3 bytes at 0 detail 0
+#   role 2 "hello" reasoning "" image "not a picture" at 0 detail 0 image "\x00\x01\x02" at 0 detail 0
 You said hello.
 --- stderr
 Model loaded in <time> s
 
 [3 prompt tokens, 3 generated; prefill 240 tok/s, decode 6666.67 tok/s]
+# freed
 === chat -m run.gguf -v --mmproj v.gguf --image a.png --image b.png --add-vision-id --system Be brief
 exit 0
 --- stdout
@@ -2074,7 +2241,7 @@ exit 0
 
 > # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=1
 #   role 0 "Be brief" reasoning ""
-#   role 2 "hello" reasoning "" image 13 bytes at 0 detail 0 image 3 bytes at 0 detail 0
+#   role 2 "hello" reasoning "" image "not a picture" at 0 detail 0 image "\x00\x01\x02" at 0 detail 0
 You said hello.
 
 > <no newline>
@@ -2082,6 +2249,7 @@ You said hello.
 Model loaded in <time> s
 
 [3 prompt tokens, 3 generated; prefill 240 tok/s, decode 6666.67 tok/s]
+# freed
 === prompt -m run.gguf --image missing.png hello
 exit 1
 --- stdout
@@ -2089,6 +2257,7 @@ exit 1
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 --- stderr
 Model loaded in <time> s
+# freed
 
 Error: Failed to read image 'missing.png': cannot open: No such file or directory
 === chat -m run.gguf --image missing.png
@@ -2100,6 +2269,7 @@ exit 1
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 
 Error: Failed to read image 'missing.png': cannot open: No such file or directory
 === prompt -m run.gguf --image folder hello
@@ -2109,6 +2279,7 @@ exit 1
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 --- stderr
 Model loaded in <time> s
+# freed
 
 Error: Failed to read image 'folder': file is empty
 === chat -m run.gguf --image folder
@@ -2120,6 +2291,7 @@ exit 1
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 
 Error: Failed to read image 'folder': file is empty
 === prompt -m run.gguf --image empty.png hello
@@ -2129,6 +2301,7 @@ exit 1
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 --- stderr
 Model loaded in <time> s
+# freed
 
 Error: Failed to read image 'empty.png': file is empty
 === chat -m run.gguf --image empty.png
@@ -2140,6 +2313,7 @@ exit 1
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 
 Error: Failed to read image 'empty.png': file is empty
 === prompt -m run.gguf --image a.png --image missing.png hello
@@ -2149,6 +2323,7 @@ exit 1
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 --- stderr
 Model loaded in <time> s
+# freed
 
 Error: Failed to read image 'missing.png': cannot open: No such file or directory
 === chat -m run.gguf --image a.png --image missing.png
@@ -2160,6 +2335,7 @@ exit 1
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 
 Error: Failed to read image 'missing.png': cannot open: No such file or directory
 === prompt hello
@@ -2194,6 +2370,8 @@ hello you"
 === prompt -f empty.txt
 exit 0
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 === prompt -f empty.txt hello
 exit 0
@@ -2208,6 +2386,8 @@ Error: could not open prompt file 'missing.txt'
 === prompt -f missing.txt -t -1
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: sampling temperature must be finite and nonnegative
@@ -2253,6 +2433,7 @@ b\x00c\xff
 .
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m driven.gguf --raw hello
 exit 42
 --- stdout
@@ -2276,12 +2457,16 @@ exit 42
 === prompt -m driven.gguf --raw --image a.png hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: --raw cannot be used with --image
 === prompt --raw --image a.png -t -1
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: --raw cannot be used with --image
@@ -2296,6 +2481,7 @@ You said hello.
 Model loaded in <time> s
 
 [3 prompt tokens, 3 generated; prefill 240 tok/s, decode 6666.67 tok/s]
+# freed
 === prompt -m run.gguf --raw --system Be brief hello
 exit 0
 --- stdout
@@ -2305,6 +2491,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf hello
 exit 0
 --- stdout
@@ -2315,6 +2502,7 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf think
 exit 0
 --- stdout
@@ -2326,6 +2514,7 @@ exit 0
 	Because
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf think split
 exit 0
 --- stdout
@@ -2337,6 +2526,7 @@ exit 0
 Because <
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf think twice
 exit 0
 --- stdout
@@ -2347,6 +2537,7 @@ exit 0
 <think>a</think>b<think>c</think>d<think>
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf only think
 exit 0
 --- stdout
@@ -2358,6 +2549,7 @@ exit 0
 
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf unfinished
 exit 0
 --- stdout
@@ -2368,6 +2560,7 @@ exit 0
 <think>why
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf unopened
 exit 0
 --- stdout
@@ -2378,6 +2571,7 @@ exit 0
 why</think>So.
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf late
 exit 0
 --- stdout
@@ -2388,6 +2582,7 @@ exit 0
 x</think>y<think>z
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf other
 exit 0
 --- stdout
@@ -2398,6 +2593,7 @@ exit 0
 [why]a[so] b
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf plain
 exit 0
 --- stdout
@@ -2408,6 +2604,7 @@ exit 0
 <think>a</think>b
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf nothing
 exit 0
 --- stdout
@@ -2418,6 +2615,7 @@ exit 0
 
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf bytes
 exit 0
 --- stdout
@@ -2428,6 +2626,7 @@ exit 0
 café \xff\x00.
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf fail
 exit 1
 --- stdout
@@ -2438,6 +2637,7 @@ exit 1
 half an ans<no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 
 Error: the toy model failed
 === prompt -m run.gguf large
@@ -2450,6 +2650,7 @@ exit 0
 You said large.
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf -v hello
 exit 0
 --- stdout
@@ -2462,6 +2663,7 @@ You said hello.
 Model loaded in <time> s
 
 [3 prompt tokens, 3 generated; prefill 240 tok/s, decode 6666.67 tok/s]
+# freed
 === prompt -m run.gguf -v think
 exit 0
 --- stdout
@@ -2476,6 +2678,7 @@ Model loaded in <time> s
 
 [3 prompt tokens, 5 generated; prefill 240 tok/s, decode 13333.3 tok/s]
 [Speculative]: cycles=3 drafted=21 accepted=8 lookup_proposed=5 lookup_accepted=4
+# freed
 === prompt -m run.gguf -v think split
 exit 0
 --- stdout
@@ -2490,6 +2693,7 @@ Model loaded in <time> s
 
 [4 prompt tokens, 9 generated; prefill 320 tok/s, decode 26666.7 tok/s]
 [Speculative]: cycles=3 drafted=21 accepted=8 lookup_proposed=5 lookup_accepted=4
+# freed
 === prompt -m run.gguf -v think twice
 exit 0
 --- stdout
@@ -2503,6 +2707,7 @@ Model loaded in <time> s
 
 [4 prompt tokens, 3 generated; prefill 320 tok/s, decode 6666.67 tok/s]
 [Speculative]: cycles=3 drafted=21 accepted=8 lookup_proposed=5 lookup_accepted=4
+# freed
 === prompt -m run.gguf -v only think
 exit 0
 --- stdout
@@ -2516,6 +2721,7 @@ exit 0
 Model loaded in <time> s
 
 [4 prompt tokens, 2 generated; prefill 320 tok/s, decode 3333.33 tok/s]
+# freed
 === prompt -m run.gguf -v unfinished
 exit 0
 --- stdout
@@ -2528,6 +2734,7 @@ exit 0
 Model loaded in <time> s
 
 [4 prompt tokens, 1 generated; prefill 320 tok/s, decode 0 tok/s]
+# freed
 === prompt -m run.gguf -v unopened
 exit 0
 --- stdout
@@ -2540,6 +2747,7 @@ why</think>So.
 Model loaded in <time> s
 
 [3 prompt tokens, 1 generated; prefill 240 tok/s, decode 0 tok/s]
+# freed
 === prompt -m run.gguf -v late
 exit 0
 --- stdout
@@ -2552,6 +2760,7 @@ x</think>y<think>z
 Model loaded in <time> s
 
 [2 prompt tokens, 1 generated; prefill 160 tok/s, decode 0 tok/s]
+# freed
 === prompt -m run.gguf -v other
 exit 0
 --- stdout
@@ -2564,6 +2773,7 @@ exit 0
 Model loaded in <time> s
 
 [3 prompt tokens, 1 generated; prefill 240 tok/s, decode 0 tok/s]
+# freed
 === prompt -m run.gguf -v plain
 exit 0
 --- stdout
@@ -2576,6 +2786,7 @@ exit 0
 Model loaded in <time> s
 
 [3 prompt tokens, 1 generated; prefill 240 tok/s, decode 0 tok/s]
+# freed
 === prompt -m run.gguf -v nothing
 exit 0
 --- stdout
@@ -2588,6 +2799,7 @@ exit 0
 Model loaded in <time> s
 
 [3 prompt tokens, 0 generated; prefill 0 tok/s, decode 0 tok/s]
+# freed
 === prompt -m run.gguf -v bytes
 exit 0
 --- stdout
@@ -2600,6 +2812,7 @@ café \xff\x00.
 Model loaded in <time> s
 
 [3 prompt tokens, 4 generated; prefill 240 tok/s, decode 10000 tok/s]
+# freed
 === prompt -m run.gguf -v fail
 exit 1
 --- stdout
@@ -2610,6 +2823,7 @@ exit 1
 half an ans<no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 
 Error: the toy model failed
 === prompt -m run.gguf -v large
@@ -2624,6 +2838,7 @@ You said large.
 Model loaded in <time> s
 
 [123456789 prompt tokens, 3 generated; prefill 1.76367e+10 tok/s, decode 2.85714e-07 tok/s]
+# freed
 === prompt -m run.gguf interrupt
 exit -2
 --- stdout
@@ -2655,6 +2870,7 @@ You said hello.
 Model loaded in <time> s
 
 [3 prompt tokens, 3 generated; prefill 240 tok/s, decode 6666.67 tok/s]
+# freed
 === prompt -m driven.gguf --lora a.gguf --lora-scaled b.gguf:0.5 hello -v
 exit 0
 --- stdout
@@ -2670,6 +2886,7 @@ You said hello.
 Model loaded in <time> s
 
 [3 prompt tokens, 3 generated; prefill 240 tok/s, decode 6666.67 tok/s]
+# freed
 === prompt -m run.gguf --lora a.gguf --lora-scaled b.gguf:0.5 --raw hello
 exit 0
 --- stdout
@@ -2682,9 +2899,12 @@ exit 0
 You said hello.
 --- stderr
 Model loaded in <time> s
+# freed
 === prompt -m run.gguf --lora a.gguf --lora-scaled b.gguf:0.5 --raw --system x hello
 exit 2
 --- stdout
+Execute one prompt request and exit.
+
 <help>
 --- stderr
 Error: --system requires chat framing with text LoRA
@@ -2697,6 +2917,7 @@ exit 0
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf < b'\n'
 exit 0
 --- stdout
@@ -2707,6 +2928,7 @@ exit 0
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf < b'/exit\nhello\n'
 exit 0
 --- stdout
@@ -2716,6 +2938,7 @@ exit 0
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf < b'/quit'
 exit 0
 --- stdout
@@ -2725,6 +2948,7 @@ exit 0
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf < b'hello'
 exit 0
 --- stdout
@@ -2738,6 +2962,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf < b'hello\n\nagain\n/quit\n'
 exit 0
 --- stdout
@@ -2758,6 +2983,7 @@ You said again.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf < b' /exit\n'
 exit 0
 --- stdout
@@ -2771,6 +2997,7 @@ You said  /exit.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf < b'/exit \n'
 exit 0
 --- stdout
@@ -2784,6 +3011,7 @@ You said /exit .
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf < b'hello\r\n'
 exit 0
 --- stdout
@@ -2797,6 +3025,7 @@ You said hello\x0d.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf < b'a\x00b\n'
 exit 0
 --- stdout
@@ -2810,6 +3039,7 @@ You said a\x00b.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf < b'caf\xc3\xa9 \xff\n'
 exit 0
 --- stdout
@@ -2823,6 +3053,7 @@ You said café \xff.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf -v < b'think\nthink split\nthink twice\nonly think\nunfinished\nunopened\nlate\nother\nplain\nnothing\nbytes\nlarge\nbye'
 exit 0
 --- stdout
@@ -3072,6 +3303,7 @@ Model loaded in <time> s
 [123456789 prompt tokens, 3 generated; prefill 1.76367e+10 tok/s, decode 2.85714e-07 tok/s]
 
 [2 prompt tokens, 3 generated; prefill 160 tok/s, decode 6666.67 tok/s]
+# freed
 === chat -m run.gguf < b'think split\nhello\n'
 exit 0
 --- stdout
@@ -3092,6 +3324,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf < b'bytes\nhello\n'
 exit 0
 --- stdout
@@ -3111,6 +3344,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf < b'hello\ninterrupt\nhello\n'
 exit -2
 --- stdout
@@ -3146,6 +3380,7 @@ exit 1
 half an ans<no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 
 Error: the toy model failed
 === chat -m run.gguf < b'hello\nrefuse\nhello\n'
@@ -3164,6 +3399,7 @@ You said hello.
 #   role 2 "refuse" reasoning ""
 --- stderr
 Model loaded in <time> s
+# freed
 
 Error: the toy model refused the request
 === chat -m run.gguf --system Be brief --image a.png --add-vision-id < b'\nlook\nand then\n'
@@ -3175,12 +3411,12 @@ exit 0
 > 
 > # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=1
 #   role 0 "Be brief" reasoning ""
-#   role 2 "look" reasoning "" image 13 bytes at 0 detail 0
+#   role 2 "look" reasoning "" image "not a picture" at 0 detail 0
 You said look.
 
 > # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=1
 #   role 0 "Be brief" reasoning ""
-#   role 2 "look" reasoning "" image 13 bytes at 0 detail 0
+#   role 2 "look" reasoning "" image "not a picture" at 0 detail 0
 #   role 3 "You said look." reasoning ""
 #   role 2 "and then" reasoning ""
 You said and then.
@@ -3188,6 +3424,7 @@ You said and then.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --image missing.png
 exit 0
 --- stdout
@@ -3197,6 +3434,7 @@ exit 0
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --image missing.png < b'hi\n'
 exit 1
 --- stdout
@@ -3206,6 +3444,7 @@ exit 1
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 
 Error: Failed to read image 'missing.png': cannot open: No such file or directory
 === chat -m run.gguf --system '' < b'hi\n'
@@ -3221,6 +3460,7 @@ You said hi.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --think on --preserve-thinking on -t 0.5 -n 7 < b'think\nthink twice\n'
 exit 0
 --- stdout
@@ -3243,6 +3483,7 @@ exit 0
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf --lora a.gguf --lora-scaled b.gguf:0.5 < b'think\nhello\n'
 exit 0
 --- stdout
@@ -3267,6 +3508,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === chat -m run.gguf -v --mtp-model m < b'think\n'
 exit 0
 --- stdout
@@ -3284,6 +3526,7 @@ Model loaded in <time> s
 
 [3 prompt tokens, 5 generated; prefill 240 tok/s, decode 13333.3 tok/s]
 [Speculative]: cycles=3 drafted=21 accepted=8 lookup_proposed=5 lookup_accepted=4
+# freed
 === chat -m run.gguf < 100007 bytes
 exit 0
 --- stdout
@@ -3303,6 +3546,7 @@ You said hello.
 > <no newline>
 --- stderr
 Model loaded in <time> s
+# freed
 === bench
 exit 2
 --- stderr
@@ -3336,39 +3580,50 @@ exit 0
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 | model | test | t/s |
 |---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp2048 | 3333.33 |
 | toy | tg128 | 100 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -r 0
 exit 2
 --- stdout
+Benchmark prompt processing (pp) and token generation (tg) throughput.
+
 <help>
 --- stderr
 Error: Benchmark needs positive repetitions and at least one workload
 === bench -m driven.gguf -r 0
 exit 2
 --- stdout
+Benchmark prompt processing (pp) and token generation (tg) throughput.
+
 <help>
 --- stderr
 Error: Benchmark needs positive repetitions and at least one workload
 === bench -m driven.gguf -p 0
 exit 2
 --- stdout
+Benchmark prompt processing (pp) and token generation (tg) throughput.
+
 <help>
 --- stderr
 Error: Benchmark needs positive repetitions and at least one workload
 === bench -m driven.gguf -n 0
 exit 2
 --- stdout
+Benchmark prompt processing (pp) and token generation (tg) throughput.
+
 <help>
 --- stderr
 Error: Benchmark needs positive repetitions and at least one workload
 === bench -m driven.gguf -p 0 -n 0
 exit 2
 --- stdout
+Benchmark prompt processing (pp) and token generation (tg) throughput.
+
 <help>
 --- stderr
 Error: Benchmark needs positive repetitions and at least one workload
@@ -3479,12 +3734,13 @@ exit 0
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 | model | test | t/s |
 |---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp2048 | 3333.33 |
 | toy | tg128 | 100 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m run-folder --lora a.gguf --lora-scaled b.gguf:0.5
 exit 0
 --- stdout
@@ -3494,12 +3750,13 @@ exit 0
 # lora b.gguf scale=0.5 kind=0
 | model | test | t/s |
 |---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp2048 | 3333.33 |
 | toy | tg128 | 100 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m unknown.gguf
 exit 1
 --- stderr
@@ -3548,6 +3805,14 @@ exit 1
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 --- stderr
 Error loading model 'refused.gguf': the toy model has no room
+=== bench -m broken.gguf
+exit 1
+--- stdout
+# load broken.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+--- stderr
+
+Error: the toy model broke
 === bench -m driven.gguf --lora a.gguf --lora-scaled b.gguf:0.5
 exit 0
 --- stdout
@@ -3557,12 +3822,13 @@ exit 0
 # lora b.gguf scale=0.5 kind=0
 | model | test | t/s |
 |---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp2048 | 3333.33 |
 | toy | tg128 | 100 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m drivers-only.gguf --lora a.gguf --lora-scaled b.gguf:0.5
 exit 1
 --- stderr
@@ -3595,10 +3861,14 @@ exit 42
 === bench -m driven.gguf --fixture-scale 0.5
 exit 2
 --- stderr
+error: unexpected argument '--fixture-scale' found
+
 <help>
 === bench -m driven.gguf --fixture-count x
 exit 2
 --- stdout
+Benchmark prompt processing (pp) and token generation (tg) throughput.
+
 <help>
 --- stderr
 Error: invalid value for --fixture-count: x
@@ -3615,12 +3885,13 @@ exit 0
 # option --run-only=x
 | model | test | t/s |
 |---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp2048 | 3333.33 |
 | toy | tg128 | 100 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m run.gguf --fixture-flag
 exit 2
 --- stderr
@@ -3638,33 +3909,68 @@ Error: driven bench supports --concurrency 1 only; use the serving benchmark for
 exit 2
 --- stderr
 Error: run bench supports --concurrency 1 only; use the serving benchmark for concurrent requests
-=== bench -m driven.gguf -t 0.5 --top-k 3 -s 9
+=== bench -m driven.gguf --temperature 0.5 --top-k 3 --seed 9
+exit 42
+--- stdout
+# bench driver, model driven.gguf of driven
+# prompts 2048
+# generations 128
+# depths 0
+# concurrency 1
+# context=0 repetitions=1 validate=0 yarn=0 verbose=0
+# sampling temperature=0.5 top_k=3 top_p=1 min_p=0 min_keep=0 seed=9 repeat=1/64 frequency=0 presence=0
+# draft backend="" mtp="" dflash="" dspark="" tokens=1..7 policy=""
+=== bench -m driven.gguf --temperature -1
 exit 2
---- stderr
+--- stdout
+Benchmark prompt processing (pp) and token generation (tg) throughput.
+
 <help>
-=== bench -m driven.gguf -t -1
+--- stderr
+Error: sampling temperature must be finite and nonnegative
+=== bench -m driven.gguf --seed -1
 exit 2
---- stderr
+--- stdout
+Benchmark prompt processing (pp) and token generation (tg) throughput.
+
 <help>
-=== bench -m driven.gguf -s -1
+--- stderr
+Error: benchmark seed must be non-negative
+=== bench -m driven.gguf --seed -2
 exit 2
---- stderr
+--- stdout
+Benchmark prompt processing (pp) and token generation (tg) throughput.
+
 <help>
-=== bench -m driven.gguf -s -2
+--- stderr
+Error: sampling seed must be -1 or nonnegative
+=== bench -m run.gguf --seed 0
+exit 0
+--- stdout
+# load run.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+| model | test | t/s |
+|---|---|---|
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy | pp2048 | 3333.33 |
+| toy | tg128 | 100 |
+--- stderr
+Model loaded in <time> s
+# freed
+=== bench --temperature -1 --fixture-count x
 exit 2
---- stderr
+--- stdout
+Benchmark prompt processing (pp) and token generation (tg) throughput.
+
 <help>
-=== bench -m run.gguf -s 0
-exit 2
 --- stderr
-<help>
-=== bench -t -1 --fixture-count x
-exit 2
---- stderr
-<help>
+Error: invalid value for --fixture-count: x
 === bench -r 0 --fixture-count x
 exit 2
 --- stdout
+Benchmark prompt processing (pp) and token generation (tg) throughput.
+
 <help>
 --- stderr
 Error: Benchmark needs positive repetitions and at least one workload
@@ -3767,12 +4073,13 @@ exit 0
 # draft backend=0 off=1 model="" tokens=1..7 policy=""
 | model | test | t/s |
 |---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp2048 | 3333.33 |
 | toy | tg128 | 100 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m run.gguf --speculative none
 exit 0
 --- stdout
@@ -3780,12 +4087,13 @@ exit 0
 # draft backend=0 off=1 model="" tokens=1..7 policy=""
 | model | test | t/s |
 |---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp2048 | 3333.33 |
 | toy | tg128 | 100 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m run.gguf --speculative mtp
 exit 0
 --- stdout
@@ -3793,12 +4101,13 @@ exit 0
 # draft backend=3 off=0 model="" tokens=3..5 policy="calibrated"
 | model | test | t/s |
 |---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp2048 | 3333.33 |
 | toy | tg128 | 100 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m run.gguf --mtp-model m
 exit 0
 --- stdout
@@ -3806,12 +4115,13 @@ exit 0
 # draft backend=3 off=0 model="m" tokens=3..5 policy="calibrated"
 | model | test | t/s |
 |---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp2048 | 3333.33 |
 | toy | tg128 | 100 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m run.gguf --dflash-model f
 exit 0
 --- stdout
@@ -3819,12 +4129,13 @@ exit 0
 # draft backend=1 off=0 model="f" tokens=1..7 policy=""
 | model | test | t/s |
 |---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp2048 | 3333.33 |
 | toy | tg128 | 100 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m run.gguf --dspark-model s
 exit 1
 --- stderr
@@ -3840,12 +4151,13 @@ exit 0
 # draft backend=1 off=0 model="" tokens=1..7 policy=""
 | model | test | t/s |
 |---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp2048 | 3333.33 |
 | toy | tg128 | 100 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m run.gguf --speculative dspark
 exit 1
 --- stderr
@@ -3857,12 +4169,13 @@ exit 0
 # draft backend=0 off=1 model="" tokens=1..7 policy=""
 | model | test | t/s |
 |---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp2048 | 3333.33 |
 | toy | tg128 | 100 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m drivers-only.gguf --speculative off
 exit 42
 --- stdout
@@ -3986,12 +4299,13 @@ exit 0
 # lora b.gguf scale=0.5 kind=0
 | model | test | t/s |
 |---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp2048 | 3333.33 |
 | toy | tg128 | 100 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m mtp-run.gguf --speculative mtp
 exit 0
 --- stdout
@@ -3999,12 +4313,13 @@ exit 0
 # draft backend=3 off=0 model="" tokens=3..5 policy="calibrated"
 | model | test | t/s |
 |---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp2048 | 3333.33 |
 | toy | tg128 | 100 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m mtp-late.gguf --speculative mtp
 exit 2
 --- stderr
@@ -4025,10 +4340,14 @@ exit 42
 Warning: --draft-tokens is deprecated and ignored
 Warning: --min-draft-tokens is deprecated and ignored
 Warning: --draft-policy is deprecated and ignored
-=== bench --draft-tokens 9 -t -1
+=== bench --draft-tokens 9 --temperature -1
 exit 2
---- stderr
+--- stdout
+Benchmark prompt processing (pp) and token generation (tg) throughput.
+
 <help>
+--- stderr
+Error: sampling temperature must be finite and nonnegative
 === bench -m run.gguf -p 1
 exit 0
 --- stdout
@@ -4036,11 +4355,12 @@ exit 0
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 | model | test | t/s |
 |---|---|---|
-# run "" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run "" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 1 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp1 | 3333.33 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m run.gguf -p 2,3,100 -r 3
 exit 0
 --- stdout
@@ -4048,29 +4368,30 @@ exit 0
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 | model | test | t/s |
 |---|---|---|
-# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 43 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 44 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 45 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp2 | 5000 |
-# run " the qui" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the qui" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 85 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the qui" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the qui" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 86 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the qui" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the qui" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 87 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp3 | 5000 |
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 98 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 99 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 100 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp100 | 5000 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m run.gguf -n 1
 exit 0
 --- stdout
@@ -4078,11 +4399,12 @@ exit 0
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 | model | test | t/s |
 |---|---|---|
-# run "" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run "" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 1 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | tg1 | 0 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m run.gguf -n 1,2,16 -r 2
 exit 0
 --- stdout
@@ -4090,23 +4412,24 @@ exit 0
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 | model | test | t/s |
 |---|---|---|
-# run "" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run "" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 1 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run "" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run "" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 2 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | tg1 | 0 |
-# run "" max_tokens=2 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run "" max_tokens=2 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 3 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run "" max_tokens=2 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run "" max_tokens=2 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 4 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | tg2 | 150 |
-# run "" max_tokens=16 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run "" max_tokens=16 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 5 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run "" max_tokens=16 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run "" max_tokens=16 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 6 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | tg16 | 300 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m run.gguf -p 2,32768 -n 1,4 -r 4
 exit 0
 --- stdout
@@ -4114,48 +4437,49 @@ exit 0
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 | model | test | t/s |
 |---|---|---|
-# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 43 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 44 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 45 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 46 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp2 | 5000 |
 | toy | tg1 | 0 |
-# run " the" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 47 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 48 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 49 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 50 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp2 | 10000 |
 | toy | tg4 | 300 |
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 85 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 86 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 87 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 88 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp32768 | 5000 |
 | toy | tg1 | 0 |
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 89 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 90 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 91 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 92 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp32768 | 5000 |
 | toy | tg4 | 150 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m run.gguf -p 11,12,13 -n 0
 exit 0
 --- stdout
@@ -4163,17 +4487,18 @@ exit 0
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 | model | test | t/s |
 |---|---|---|
-# run " the quick brown fox jumps over the lazy" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 7 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp11 | 3333.33 |
-# run " the quick brown fox jumps over the lazy dog" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 11 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp12 | 10000 |
-# run " the quick brown fox jumps over the lazy dog the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown fox jumps over the lazy dog the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 56 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp13 | 5000 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m run.gguf -p 0 -n 4
 exit 0
 --- stdout
@@ -4181,11 +4506,12 @@ exit 0
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 | model | test | t/s |
 |---|---|---|
-# run "" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run "" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 1 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | tg4 | 100 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m run.gguf --lora a.gguf --lora-scaled b.gguf:0.5 -n 1
 exit 0
 --- stdout
@@ -4195,11 +4521,12 @@ exit 0
 # lora b.gguf scale=0.5 kind=0
 | model | test | t/s |
 |---|---|---|
-# run "" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run "" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 1 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | tg1 | n/a |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m run.gguf --lora a.gguf --lora-scaled b.gguf:0.5 -p 5 -n 4 -r 2
 exit 0
 --- stdout
@@ -4209,14 +4536,15 @@ exit 0
 # lora b.gguf scale=0.5 kind=0
 | model | test | t/s |
 |---|---|---|
-# run " the quick brown" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 31 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the quick brown" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 32 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp5 | 10000 |
 | toy | tg4 | 300 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m run.gguf -p 2 -n 1,99
 exit -2
 --- stdout
@@ -4224,11 +4552,11 @@ exit -2
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 | model | test | t/s |
 |---|---|---|
-# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 43 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp2 | 3333.33 |
 | toy | tg1 | 0 |
-# run " the" max_tokens=99 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the" max_tokens=99 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 44 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 --- stderr
 Model loaded in <time> s
@@ -4239,11 +4567,12 @@ exit 0
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 | model | test | t/s |
 |---|---|---|
-# run " the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run " the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 31 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp5 | 3333.33 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m capped.gguf -n 16
 exit 0
 --- stdout
@@ -4251,11 +4580,12 @@ exit 0
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 | model | test | t/s |
 |---|---|---|
-# run "" max_tokens=16 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run "" max_tokens=16 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 1 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | tg16 | 100 |
 --- stderr
 Model loaded in <time> s
+# freed
 === bench -m capped.gguf -n 8,16 --lora a.gguf --lora-scaled b.gguf:0.5
 exit 1
 --- stdout
@@ -4265,13 +4595,14 @@ exit 1
 # lora b.gguf scale=0.5 kind=0
 | model | test | t/s |
 |---|---|---|
-# run "" max_tokens=8 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run "" max_tokens=8 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 1 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | tg8 | 100 |
-# run "" max_tokens=16 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# run "" max_tokens=16 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 2 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 --- stderr
 Model loaded in <time> s
+# freed
 
 Error: benchmark requested 1 prompt and 16 generated tokens, ran 1 and 9
 === prompt -m run.gguf hello (no engine)

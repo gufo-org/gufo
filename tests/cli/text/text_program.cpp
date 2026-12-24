@@ -211,6 +211,9 @@ std::optional<sampling::TextSamplingDefaults> Defaults(
 class Toy final : public TextGenerationBackend {
 public:
   explicit Toy(bool capped) : capped_(capped) {}
+  Toy(const Toy&) = delete;
+  Toy& operator=(const Toy&) = delete;
+  ~Toy() override { std::cerr << "# freed\n"; }
 
   std::string model_id() const override { return "toy"; }
   bool ready() const override { return true; }
@@ -260,7 +263,8 @@ public:
     Log("run ") << Quoted{prompt} << " max_tokens=" << max_tokens
                 << " stream=" << stream << " ignore_eos=" << ignore_eos
                 << " client=" << client << " progress=" << progress
-                << " cache=" << cache << persist << "\n";
+                << " cache=" << cache << persist << " after " << counted_
+                << " counts\n";
     Print(sampling);
     if (max_tokens == 99)
       (void)std::raise(SIGINT);
@@ -333,8 +337,10 @@ private:
                      << Quoted{message.content} << " reasoning "
                      << Quoted{message.thought};
       for (const auto& image : message.images)
-        std::cout << " image " << image.bytes->size() << " bytes at "
-                  << image.offset << " detail "
+        std::cout << " image "
+                  << Quoted{{reinterpret_cast<const char*>(image.bytes->data()),
+                             image.bytes->size()}}
+                  << " at " << image.offset << " detail "
                   << static_cast<int>(image.detail);
       std::cout << "\n";
     }
@@ -493,6 +499,8 @@ std::unique_ptr<TextGenerationBackend> gufo::cli::LoadTextEngine(
     *error = "the toy model has no room";
     return nullptr;
   }
+  if (reader && reader->GetMetadataUint32("fixture.broken"))
+    throw std::runtime_error("the toy model broke");
   return std::make_unique<Toy>(
       reader && reader->GetMetadataUint32("fixture.capped").has_value());
 }

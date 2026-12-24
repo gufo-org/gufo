@@ -16,6 +16,8 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
+# A cache in the source tree would be a directory without a component.
+sys.dont_write_bytecode = True
 import program_test as program_checks  # noqa: E402
 
 GOLDEN = HERE / "program.golden"
@@ -37,7 +39,8 @@ SHARED = [
     model("unknown"), model("nothing"), (*model("nothing"), *LORA),
     model("unsized"), model("unsized-unknown"), ("-m", "caff\u00e8.gguf"),
     model("invalid"), (*model("invalid"), "--think", "off"), model("silent"),
-    model("refused"), (*DRIVEN, *LORA), (*ONLY, *LORA), (*RUN, *LORA),
+    model("refused"), model("broken"), (*DRIVEN, *LORA), (*ONLY, *LORA),
+    (*RUN, *LORA),
     (*model("invalid"), *LORA), (*model("silent"), *LORA),
     (*DRIVEN, "--lora-init-without-apply"),
     # Provider options.
@@ -161,7 +164,7 @@ BENCH = [
     ("-m", "folder"), ("-m", "run-folder"), ("-m", "run-folder", *LORA),
     model("unknown"), model("nothing"), (*model("nothing"), *LORA),
     model("unsized"), model("unsized-unknown"), ("-m", "caff\u00e8.gguf"),
-    model("refused"), (*DRIVEN, *LORA), (*ONLY, *LORA),
+    model("refused"), model("broken"), (*DRIVEN, *LORA), (*ONLY, *LORA),
     (*DRIVEN, "--lora-init-without-apply"),
     (*DRIVEN, "--fixture-flag", "--fixture-count", "0"),
     (*DRIVEN, "--fixture-scale", "0.5"), (*DRIVEN, "--fixture-count", "x"),
@@ -169,9 +172,9 @@ BENCH = [
     (*RUN, "--fixture-flag"), ("-m", "run-folder", "--fixture-flag"),
     (*DRIVEN, "-c", "2", "--run-only", "x"),
     ("-m", "run-folder", "-c", "2", "--fixture-flag"),
-    (*DRIVEN, "-t", "0.5", "--top-k", "3", "-s", "9"), (*DRIVEN, "-t", "-1"),
-    (*DRIVEN, "-s", "-1"), (*DRIVEN, "-s", "-2"), (*RUN, "-s", "0"),
-    ("-t", "-1", "--fixture-count", "x"), ("-r", "0", "--fixture-count", "x"),
+    (*DRIVEN, "--temperature", "0.5", "--top-k", "3", "--seed", "9"), (*DRIVEN, "--temperature", "-1"),
+    (*DRIVEN, "--seed", "-1"), (*DRIVEN, "--seed", "-2"), (*RUN, "--seed", "0"),
+    ("--temperature", "-1", "--fixture-count", "x"), ("-r", "0", "--fixture-count", "x"),
     *((*name, *draft) for name in (DRIVEN, RUN, ONLY) for draft in (
         ("--speculative", "off"), ("--speculative", "none"),
         ("--speculative", "mtp"), ("--mtp-model", "m"),
@@ -185,7 +188,7 @@ BENCH = [
     (*model("mtp-late"), "--speculative", "mtp"),
     (*DRIVEN, "--draft-tokens", "9", "--min-draft-tokens", "3",
      "--draft-policy", "fixed"),
-    ("--draft-tokens", "9", "-t", "-1"),
+    ("--draft-tokens", "9", "--temperature", "-1"),
     # The workloads on the shared runner.
     (*RUN, "-p", "1"), (*RUN, "-p", "2,3,100", "-r", "3"),
     (*RUN, "-n", "1"), (*RUN, "-n", "1,2,16", "-r", "2"),
@@ -223,7 +226,7 @@ def files(directory):
     write("caff\u00e8.gguf", gguf("driven"))
     for name in ("invalid", "silent"):
         write(f"{name}.gguf", gguf("driven", [(f"fixture.{name}", 1)]))
-    for name in ("refused", "capped"):
+    for name in ("refused", "broken", "capped"):
         write(f"{name}.gguf", gguf("run", [(f"fixture.{name}", 1)]))
     for name, architecture, head in (("mtp", "driven", 3),
                                      ("mtp-late", "driven", 2),
@@ -287,7 +290,7 @@ def record(program):
         body = f"exit {result.returncode}\n"
         for stream in ("stdout", "stderr"):
             text = masked(getattr(result, stream), program.directory)
-            text = re.sub(r"(?s)\S[^\n]*\n\nUsage: gufo .*", "<help>\n", text)
+            text = re.sub(r"(?s)Usage: gufo .*", "<help>\n", text)
             if text:
                 end = "" if text.endswith("\n") else "<no newline>\n"
                 body += f"--- {stream}\n{text}{end}"
