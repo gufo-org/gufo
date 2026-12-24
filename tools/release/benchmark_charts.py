@@ -76,23 +76,20 @@ def pale(color: str) -> str:
         matplotlib.colors.to_rgb(color), matplotlib.colors.to_rgb(PAPER))])
 
 
-def amounts(gain: dict) -> list[tuple[str, str]]:
-    """[(change, the context size it was measured at)]: the smallest and biggest gain, or one of them."""
-    least, best = gain["least"], gain["best"]
-    if not size(best):
-        return [(change(best), "")]
-    if change(least) == change(best):
-        sizes = [size(p) for p in gain["points"]]
-        where = (f"at {sizes[0]}" if len(sizes) == 1 else f"from {sizes[0]} to {sizes[-1]}" if len(sizes) > 3
-                 else "at " + ", ".join(sizes))
-        return [(change(best), where)]
-    return [(change(p), f"at {size(p)}") for p in sorted((least, best), key=lambda p: p["params"]["depth"])]
+def amounts(gain: dict) -> tuple[str, str]:
+    """(the median gain, the range behind it with its context sizes)."""
+    points, best = gain["points"], gain["best"]
+    middle = change({**best, "gain": gain["median"]})
+    if len(points) == 1:
+        return middle, f"at {size(best)}" if size(best) else ""
+    low, high = (f"{round(gain[k]['gain'])}".replace("-", "−") for k in ("least", "best"))
+    where = f" between {size(points[0])} and {size(points[-1])}" if size(best) else ""
+    return middle, (f"{low}%" if low == high else f"{low} to {high}%") + where
 
 
 def label_width(page: Page, gain: dict) -> float:
-    parts = amounts(gain)
-    drawn = sum(page.width(a, 16, BOLD) + 6 + (page.width(w, 12.5, SANS) + 8 if w else 0) for a, w in parts)
-    return drawn + (page.width("to", 12.5, SANS) + 7) * (len(parts) - 1)
+    middle, spread = amounts(gain)
+    return page.width(middle, 16, BOLD) + 8 + page.width(spread, 12.5, SANS)
 
 
 def overview(models: list[dict], path: Path) -> Path | None:
@@ -107,11 +104,11 @@ def overview(models: list[dict], path: Path) -> Path | None:
     # The columns follow the longest model name, and the bars leave room for their labels.
     second = max(214, 68 + max(page.width(m["name"], 14.5, SEMIBOLD) for m, _ in shown))
     zero = second + 356
-    scale = min(min(330, WIDTH - MARGIN - zero - 10 - label_width(page, g)) / g["best"]["gain"]
+    scale = min(min(330, WIDTH - MARGIN - zero - 18 - label_width(page, g)) / g["best"]["gain"]
                 for _, found in shown for g in found)
     page.text(second, 88, "Benchmark", 10.5, color=INK_4)
-    page.text(zero - 8, 88, "Best case only, before → now", 10.5, color=INK_4, align="right")
-    page.text(zero + 8, 88, "Gains across context sizes", 10.5, color=INK_4)
+    page.text(zero - 8, 88, "Best case, before → now", 10.5, color=INK_4, align="right")
+    page.text(zero + 8, 88, "Median gain, with the range across context sizes", 10.5, color=INK_4)
     y = 100
     for model, found in shown:
         color = color_of(model)
@@ -125,17 +122,14 @@ def overview(models: list[dict], path: Path) -> Path | None:
             where = f" at {size(best)}" if size(best) else ""
             page.text(zero - 8, y + 22, f"{number(best['old'])} → {number(best['new'])} {best['unit']}{where}", 11,
                       MONO, INK_4, "right")
-            high, low = (max(gain[k]["gain"] * scale, 5) for k in ("best", "least"))
-            if high - low > 2:
+            high, middle = (max(value * scale, 5) for value in (best["gain"], gain["median"]))
+            if high - middle > 2:
                 page.box(zero, y + 8, high, 18, pale(color))
-            page.box(zero, y + 8, low, 18, color)
+            page.box(zero, y + 8, middle, 18, color)
+            amount, spread = amounts(gain)
             x = zero + high + 10
-            for index, (amount, where) in enumerate(amounts(gain)):
-                if index:
-                    x += page.text(x, y + 23, "to", color=INK_3) + 7
-                x += page.text(x, y + 23, amount, 16, BOLD, FOREST) + 6
-                if where:
-                    x += page.text(x, y + 23, where, color=INK_2) + 8
+            x += page.text(x, y + 23, amount, 16, BOLD, FOREST) + 8
+            page.text(x, y + 23, spread, color=INK_2)
             y += row
         y += gap / 2
     page.line([zero, zero], [104, y - 4], LINE_STRONG)

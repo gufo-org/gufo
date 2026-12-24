@@ -16,6 +16,7 @@ import argparse
 import datetime
 import json
 import re
+import statistics
 import subprocess
 import sys
 from pathlib import Path
@@ -169,20 +170,20 @@ def compare(old: dict[str, dict], new: dict[str, dict], since: str, registry: di
         models.append({"id": folder, "name": name, "category": info["category"],
                        "color": peers[info["category"]].index(name) if name in peers[info["category"]] else 0,
                        "platform": bench.default_platform(document), "benchmarks": benchmarks})
-    models.sort(key=lambda m: (-max([g["best"]["gain"] for g in gains(m)], default=-1), m["name"]))
+    models.sort(key=lambda m: (-max([g["median"] for g in gains(m)], default=-1), m["name"]))
     return models, left_out
 
 
 def gains(model: dict) -> list[dict]:
-    """The model's clear gains. A benchmark that got slower at another size isn't one."""
+    """The model's clear gains, by their median. A benchmark that got slower at any size isn't one."""
     found = []
     for benchmark in model["benchmarks"]:
-        every = benchmark["points"] + (benchmark["curve"] if benchmark["axis"] == "depth" else [])
-        better = [p for p in benchmark["points"] if p["gain"] >= NOISE]
-        if better and not any(p["gain"] <= -NOISE for p in every):
-            found.append({"name": benchmark["name"], "points": better,
-                          "best": max(better, key=lambda p: p["gain"]), "least": min(better, key=lambda p: p["gain"])})
-    return sorted(found, key=lambda g: -g["best"]["gain"])
+        points = (benchmark["curve"] if benchmark["axis"] == "depth" else []) or benchmark["points"]
+        middle = statistics.median(p["gain"] for p in points)
+        if middle >= NOISE and not any(p["gain"] <= -NOISE for p in points + benchmark["points"]):
+            found.append({"name": benchmark["name"], "points": points, "median": middle,
+                          "best": max(points, key=lambda p: p["gain"]), "least": min(points, key=lambda p: p["gain"])})
+    return sorted(found, key=lambda g: -g["median"])
 
 
 def number(value: float) -> str:
@@ -226,7 +227,8 @@ def facts(models: list[dict]) -> str:
         for b in model["benchmarks"]:
             values = [p["gain"] for p in b["points"]]
             verdict = ("faster" if b["name"] in clear else "slower" if min(values) <= -NOISE and max(values) < NOISE
-                       else "faster at some sizes, slower at others" if min(values) <= -NOISE else "about the same")
+                       else "faster at some sizes, slower at others" if min(values) <= -NOISE
+                       else "faster only at some sizes" if max(values) >= NOISE else "about the same")
             lines.append(f"- {model['name']}, {b['name']}: {verdict} ({min(values):+.0f}% to {max(values):+.0f}%)")
     return "\n".join(lines)
 

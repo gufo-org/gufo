@@ -82,6 +82,22 @@ class CompareTest(unittest.TestCase):
         self.assertIn("**+20%**", gains.table(models[0]))
         self.assertIn("Prefill: faster at some sizes, slower at others", gains.facts(models))
 
+    def test_the_median_decides(self):
+        curve = next(b for b in compare(self.old, self.new)[0][0]["benchmarks"] if b["name"] == "Prefill")["curve"]
+        depths = [p["params"]["depth"] for p in curve]
+        scale(self.new, self.metric, lambda depth: 1.4 if depth == depths[0] else 1.1)
+        found = {g["name"]: g for g in gains.gains(compare(self.old, self.new)[0][0])}["Prefill"]
+        self.assertAlmostEqual(found["median"], 10, places=6)
+        self.assertAlmostEqual(found["best"]["gain"], 40, places=6)
+        self.assertEqual(len(found["points"]), len(depths))
+
+    def test_a_gain_at_one_size_only_is_no_headline(self):
+        first = next(b for b in compare(self.old, self.new)[0][0]["benchmarks"] if b["name"] == "Prefill")["points"][0]
+        scale(self.new, self.metric, lambda depth: 1.4 if depth == first["params"]["depth"] else 1)
+        models, _ = compare(self.old, self.new)
+        self.assertEqual(gains.gains(models[0]), [])
+        self.assertIn("Prefill: faster only at some sizes", gains.facts(models))
+
     def test_only_new_measurements_count(self):
         for run in self.new["runs"].values():
             run["date"] = "2026-12-10"
