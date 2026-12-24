@@ -52,11 +52,32 @@ impl Decoder {
     /// The text of the complete characters.
     pub fn text(&mut self, piece: &[u8], last: bool) -> Result<Vec<u8>, Raised> {
         let mut out = Vec::new();
-        self.push(piece, last, |text, _, _| {
-            out.try_reserve(text.len()).map_err(|_| no_memory())?;
-            out.extend_from_slice(text);
-            Ok(())
-        })?;
+        out.try_reserve(self.pending.len() + piece.len()).map_err(|_| no_memory())?;
+        // Most pieces are whole characters and need no copy in between.
+        if self.pending.is_empty()
+            && let Ok(text) = std::str::from_utf8(piece)
+        {
+            out.extend_from_slice(text.as_bytes());
+            return Ok(out);
+        }
+        self.pending.try_reserve(piece.len()).map_err(|_| no_memory())?;
+        self.pending.extend_from_slice(piece);
+        let mut at = 0;
+        for chunk in self.pending.utf8_chunks() {
+            let (valid, invalid) = (chunk.valid().as_bytes(), chunk.invalid());
+            out.try_reserve(valid.len() + REPLACEMENT.len()).map_err(|_| no_memory())?;
+            out.extend_from_slice(valid);
+            at += valid.len();
+            let ends = at + invalid.len() == self.pending.len();
+            if ends && !last && character(invalid, false).is_none() {
+                break;
+            }
+            if !invalid.is_empty() {
+                out.extend_from_slice(REPLACEMENT);
+            }
+            at += invalid.len();
+        }
+        self.pending.drain(..at);
         Ok(out)
     }
 }

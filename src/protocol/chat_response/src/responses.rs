@@ -449,10 +449,29 @@ impl ResponsesOutput {
     }
 
     fn lifecycle(&mut self, kind: &str, write: &mut dyn FnMut(&str) -> bool) -> Made<bool> {
-        let mut event = Object::new();
-        push_member(&mut event, "type", string(kind)?)?;
-        push_member(&mut event, "response", Value::Object(copy_object(&self.response)?))?;
-        self.emit(event, write)
+        if !self.streaming {
+            return Ok(true);
+        }
+        if !self.connected {
+            return Ok(false);
+        }
+        let seq = self.sequence;
+        self.sequence += 1;
+        self.scratch.clear();
+        append(
+            &mut self.scratch,
+            format_args!("event: {kind}\ndata: {{\"type\":\"{kind}\",\"response\":"),
+        )?;
+        // Lent to a value and taken back, which spares a copy of the response.
+        let response = Value::Object(std::mem::take(&mut self.response));
+        let written = write_json(&response, &mut self.scratch);
+        if let Value::Object(response) = response {
+            self.response = response;
+        }
+        written?;
+        append(&mut self.scratch, format_args!(",\"sequence_number\":{seq}}}\n\n"))?;
+        self.connected = write(&self.scratch);
+        Ok(self.connected)
     }
 
     fn emit(&mut self, mut event: Object, write: &mut dyn FnMut(&str) -> bool) -> Made<bool> {

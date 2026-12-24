@@ -122,6 +122,10 @@ pub fn num_f64(v: f64) -> Value {
     Value::Number(Number::new(if v.is_finite() { v } else { 0.0 }).expect("finite"))
 }
 
+pub fn write_json(value: &Value, out: &mut String) -> Made<()> {
+    Ok(json_write(value, COMPACT_STYLE, out)?)
+}
+
 pub fn sse_frame(value: &Value) -> Made<String> {
     let mut out = String::with_capacity(256);
     out.push_str("data: ");

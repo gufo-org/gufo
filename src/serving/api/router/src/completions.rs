@@ -60,7 +60,8 @@ fn frame(json: &[u8]) -> Result<Vec<u8>, Raised> {
 }
 
 struct Chunks<'r, 'w> {
-    head: Head<'r>,
+    /// The start of each event, up to the members that differ.
+    start: Vec<u8>,
     write: &'r mut Write<'w>,
     decoder: Decoder,
     logprobs: bool,
@@ -76,11 +77,12 @@ struct Chunks<'r, 'w> {
 
 impl Chunks<'_, '_> {
     fn send(&mut self, members: impl FnOnce(&mut Json)) -> Result<bool, Raised> {
-        let chunk = json::object(|json| {
-            self.head.write(json);
-            members(json);
-        })?;
-        let frame = frame(&chunk)?;
+        let mut json = Json::after(&self.start, 160);
+        members(&mut json);
+        json.close();
+        let mut frame = json.into_bytes()?;
+        frame.try_reserve(2).map_err(|_| no_memory())?;
+        frame.extend_from_slice(b"\n\n");
         self.started = true;
         self.connected = (self.write)(&frame);
         Ok(self.connected)
@@ -186,8 +188,12 @@ fn streamed(
     request: &Completion,
     write: &mut Write<'_>,
 ) -> Result<Ended, Broken> {
+    let mut start = Json::after(b"data: ", 160);
+    start.open_first();
+    head(generation, request).write(&mut start);
+    let start = start.into_bytes()?;
     let mut chunks = Chunks {
-        head: head(generation, request),
+        start,
         write,
         decoder: Decoder::default(),
         logprobs: request.streaming.logprobs.is_some(),
