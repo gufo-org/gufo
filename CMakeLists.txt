@@ -638,6 +638,10 @@ endif()
 if (GUFO_BUILD_TOOLS)
   add_executable(sampling_bench tests/runtime/sampling/sampling_bench.cpp)
   target_link_libraries(sampling_bench PRIVATE gufo_core)
+  # Grammar cost per token, and a record of what grammars admit.
+  add_executable(constraint_bench
+    tests/runtime/constraint/constraint_bench.cpp)
+  target_link_libraries(constraint_bench PRIVATE gufo_core)
 endif()
 
 if (ENGINE_ENABLE_HIP)
