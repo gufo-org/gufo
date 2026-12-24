@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "gufo/api.h"
 #include "gufo/extension_manager.h"
 #include "gufo/video_parameters.h"
 
@@ -107,26 +108,22 @@ typedef struct GufoCliSampling {
 typedef struct GufoCliDecideRequest {
   GufoCliBytes model;
   GufoCliBytes mmproj;
-  GufoCliBytes request;
   uint64_t context;
-  bool jsonl;
   const GufoCliBytes* provider_options;
   size_t provider_option_count;
 } GufoCliDecideRequest;
 
-typedef struct GufoCliDecisionService GufoCliDecisionService;
-typedef void (*GufoCliDecisionResultFn)(void* context, GufoCliBytes output,
-                                        GufoCliBytes error, int32_t status);
-typedef void (*GufoCliDecisionResultWithTimingFn)(
-    void* context, GufoCliBytes output, GufoCliBytes error, int32_t status,
-    double milliseconds, bool report_timing);
-typedef GufoCliDecisionService* (*GufoCliDecisionCreateFn)(
-    GufoCliRegistry* registry, const GufoCliDecideRequest* request,
-    void* context, GufoCliDecisionResultFn result);
-typedef void (*GufoCliDecisionFn)(GufoCliDecisionService* service,
-                                  GufoCliBytes body, void* context,
-                                  GufoCliDecisionResultWithTimingFn result);
-typedef void (*GufoCliDecisionCloseFn)(GufoCliDecisionService* service);
+/* Answers over the loaded model, once; `runner` has no Rust service. */
+typedef void (*GufoCliDecisionRunFn)(void* context,
+                                     const GufoApiDecisionRunner* runner);
+/* Why the model did not open, with the exit code. */
+typedef void (*GufoCliDecisionErrorFn)(void* context, GufoCliBytes message,
+                                       int32_t status);
+/* Opens the model, calls `run` and unloads the model, or calls `error`. */
+typedef void (*GufoCliDecideFn)(GufoCliRegistry* registry,
+                                const GufoCliDecideRequest* request,
+                                void* context, GufoCliDecisionRunFn run,
+                                GufoCliDecisionErrorFn error);
 
 /* The speech recognition model of one `gufo transcribe`. */
 typedef struct GufoCliTranscriber GufoCliTranscriber;
@@ -857,9 +854,9 @@ typedef struct GufoCliHost {
   GufoCliExitOnSignalFn exit_on_signal;
   GufoCliStderrIsTerminalFn stderr_is_terminal;
   GufoCliHipProbeFn probe_hip;
-  GufoCliDecisionCreateFn decide_create;
-  GufoCliDecisionFn decide_stream;
-  GufoCliDecisionCloseFn decide_close;
+  GufoCliDecideFn decide;
+  /* Flushes the C and C++ streams, which Rust writes to as well. */
+  GufoCliPrintFn flush_output;
   GufoCliSpeakProbeFn probe_speak;
   GufoCliSpeakDriverFn speak_driver;
   GufoCliDiagnoseCollectFn diagnose_collect;

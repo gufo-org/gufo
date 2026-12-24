@@ -217,11 +217,13 @@ typedef struct GufoApiDecisionRunner {
   /* The model it asks for: 1 with `name`, 0 without one, -1 when the name is
      not a string. */
   int (*model)(const GufoApiDecision* request, GufoHttpSliceView* name);
-  /* Answers as `model`; `reply` receives the response's JSON, or the message
-     of another outcome. */
+  /* Answers as `model`, or as the runner calls itself when that is empty;
+     `reply` receives the response's JSON, or the message of another outcome.
+     `milliseconds`, unless NULL, receives how long an answer took, without
+     the writing of its JSON. */
   int (*decide)(void* context, const GufoApiDecision* request,
-                GufoHttpSliceView model, GufoHttpBytesSink reply,
-                GufoHttpBytesSink error, void* out);
+                GufoHttpSliceView model, double* milliseconds,
+                GufoHttpBytesSink reply, GufoHttpBytesSink error, void* out);
 } GufoApiDecisionRunner;
 
 /* An image request: its images, and what the runner made of them. */

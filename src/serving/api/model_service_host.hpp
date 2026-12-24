@@ -11,9 +11,10 @@
 #include <string_view>
 #include <type_traits>
 
+#include "gufo/ext/registry.hpp"
+
 namespace gufo::server {
 
-class DecisionService;
 class EmbeddingService;
 class ImageService;
 class AsrService;
@@ -59,7 +60,8 @@ std::function<bool()> Cancellation(GufoApiCancel cancel);
 /// The service must outlive them.
 GufoApiModelRunner EmbeddingHost(const EmbeddingService& service);
 GufoApiModelRunner RerankHost(const RerankService& service);
-GufoApiDecisionRunner DecisionHost(const DecisionService& service);
+/// Without the Rust service, which the caller adds.
+GufoApiDecisionRunner DecisionHost(ext::DecisionRunner* runner);
 GufoApiImageRunner ImageHost(const ImageService& service);
 GufoApiMediaRunner MediaHost(MediaService& service);
 GufoApiVideoRunner VideoHost(VideoJobService& service);

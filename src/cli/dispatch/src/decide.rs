@@ -1,7 +1,6 @@
 //! `gufo decide`: command-line parsing, JSONL input and request execution in
-//! Rust; the loaded decision service stays behind the host C ABI.
+//! Rust; the loaded model stays behind the host C ABI.
 
-use std::ffi::c_void;
 use std::io::{BufRead, BufReader, Read};
 
 use crate::args::os_string;
@@ -9,6 +8,7 @@ use crate::crt::{crt_text_input, general, normalize_line};
 use crate::dispatch::{Host, Registry, error, print, usage_error};
 use crate::parser::{Kind, Parser};
 use crate::provider::ProviderOptions;
+use gufo_api::Decided;
 
 /// The parsed command line (`GufoCliDecideRequest`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,16 +27,8 @@ pub(crate) struct DecisionError {
     pub code: i32,
 }
 
-/// The C++ service result plus the timing captured before JSON dumping.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct DecisionResponse {
-    pub result: Result<Vec<u8>, DecisionError>,
-    pub milliseconds: f64,
-    pub report_timing: bool,
-}
-
-/// An opaque C++ decision service, owned by the Rust command.
-pub(crate) struct DecisionService(pub(crate) *mut c_void);
+/// Reads the requests, given what answers one, and returns the exit code.
+pub(crate) type Run<'a> = dyn FnMut(&mut dyn FnMut(&[u8]) -> Decided) -> i32 + 'a;
 
 fn validate_request(request: &Request) -> Result<(), ()> {
     if request.model.is_empty() || request.context == 0 {
@@ -49,33 +41,24 @@ fn report_error(error_value: &DecisionError) {
     error(&[&b"Error: "[..], &error_value.message, b"\n"]);
 }
 
-fn run_body(
-    decide: &mut impl FnMut(&[u8]) -> DecisionResponse,
-    body: &[u8],
-) -> Result<(), DecisionError> {
-    let response = decide(body);
-    if response.report_timing {
-        let timing = general(response.milliseconds);
+fn run_body(decide: &mut dyn FnMut(&[u8]) -> Decided, body: &[u8]) -> Result<(), DecisionError> {
+    let decided = decide(body);
+    if let Some(milliseconds) = decided.milliseconds {
+        let timing = general(milliseconds);
         error(&[&b"Decision: "[..], timing.as_bytes(), b" ms\n"]);
     }
-    match response.result {
-        Ok(output) => {
-            let mut line = output;
-            line.push(b'\n');
-            print(&line);
-            Ok(())
-        }
-        Err(error_value) => Err(error_value),
-    }
+    let mut line = decided.result.map_err(|reason| DecisionError {
+        message: reason.message,
+        code: if reason.invalid_request { 2 } else { 1 },
+    })?;
+    line.push(b'\n');
+    print(&line);
+    Ok(())
 }
 
 /// Answers every body in the request input; `crt` applies the Windows CRT
 /// text-mode input rules (CRLF and Ctrl-Z).
-fn run_requests(
-    decide: &mut impl FnMut(&[u8]) -> DecisionResponse,
-    request: &Request,
-    crt: bool,
-) -> i32 {
+fn run_requests(decide: &mut dyn FnMut(&[u8]) -> Decided, request: &Request, crt: bool) -> i32 {
     let mut input_reader: Box<dyn BufRead> = if request.request.is_empty() {
         Box::new(BufReader::new(std::io::stdin()))
     } else {
@@ -140,13 +123,8 @@ fn execute(host: &impl Host, registry: &Registry, request: Request) -> i32 {
         error(&[b"Error: decide needs --model and a positive --context\n"]);
         return 2;
     }
-    let service = match host.decide_create(registry, &request) {
-        Ok(service) => service,
-        Err(error_value) => return report_error_and_code(error_value),
-    };
-    let code = run_requests(&mut |body| host.decide(&service, body), &request, cfg!(windows));
-    host.decide_close(service);
-    code
+    host.decide(registry, &request, &mut |decide| run_requests(decide, &request, cfg!(windows)))
+        .unwrap_or_else(report_error_and_code)
 }
 
 /// Runs `gufo decide` with the arguments after its name.
@@ -230,6 +208,7 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gufo_api::DecideError;
 
     #[test]
     fn model_and_positive_context_are_required() {
@@ -309,11 +288,11 @@ mod tests {
             &mut |body: &[u8]| {
                 seen.push(body.to_vec());
                 let result = if body == b"bad" {
-                    Err(DecisionError { message: b"rejected".to_vec(), code: 2 })
+                    Err(DecideError { message: b"rejected".to_vec(), invalid_request: true })
                 } else {
                     Ok(b"{}".to_vec())
                 };
-                DecisionResponse { result, milliseconds: 1.0, report_timing: true }
+                Decided { result, milliseconds: Some(1.0) }
             },
             &request,
             crt,
@@ -357,7 +336,7 @@ mod tests {
         let code = run_requests(
             &mut |_: &[u8]| {
                 called = true;
-                DecisionResponse { result: Ok(vec![]), milliseconds: 0.0, report_timing: false }
+                Decided { result: Ok(vec![]), milliseconds: None }
             },
             &request,
             false,

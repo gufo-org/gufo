@@ -154,16 +154,23 @@ void Register(gufo::ext::DecisionRunnerFactory create) {
 
 void Services() {
   Section("decision service");
-  const auto create = [](std::string_view name, std::string served = {}) {
+  const auto create = [](std::string_view name,
+                         const std::string& served = {}) {
     transcript << name << ":\n";
     std::string error;
     std::shared_ptr<server::DecisionService> service;
     try {
-      service = server::CreateDecisionService({.model_root = "models/plain",
-                                               .projector_path = "side.gguf",
-                                               .maximum_context_tokens = 77,
-                                               .provider_options = {}},
-                                              std::move(served), &error);
+      std::string text;
+      auto runner = server::OpenDecisionRunner({.model_root = "models/plain",
+                                                .projector_path = "side.gguf",
+                                                .maximum_context_tokens = 77,
+                                                .provider_options = {}},
+                                               &text);
+      if (runner)
+        service = std::make_shared<server::DecisionService>(std::move(runner),
+                                                            text, served);
+      else
+        error = std::move(text);
     } catch (const std::exception& thrown) {
       transcript << "  threw " << thrown.what() << '\n';
       return service;
@@ -385,7 +392,8 @@ void Cancelled() {
   Section("a cancelled decision request");
   const auto service = Launched();
   GufoApiHost host{};
-  host.decisions = server::DecisionHost(*service);
+  host.decisions = server::DecisionHost(service->runner());
+  host.decisions.service = service->service();
   server::HttpRequest request;
   request.method = "POST";
   request.path = "/v1/systemone";

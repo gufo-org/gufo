@@ -257,6 +257,7 @@ pub struct GufoApiDecisionRunner {
             context: *mut c_void,
             request: *const GufoApiDecision,
             model: GufoHttpSliceView,
+            milliseconds: *mut f64,
             reply: GufoHttpBytesSink,
             error: GufoHttpBytesSink,
             out: *mut c_void,

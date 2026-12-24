@@ -61,12 +61,6 @@ private:
 std::unique_ptr<ext::DecisionRunner> OpenDecisionRunner(
     const ext::DecisionRunnerOptions& options, std::string* text);
 
-/// The service of `gufo decide`. Null with an error when the runner does not
-/// open.
-std::shared_ptr<DecisionService> CreateDecisionService(
-    const ext::DecisionRunnerOptions& options,
-    const std::string& served_model_name, std::string* error);
-
 }  // namespace gufo::server
 
 #endif  // GUFO_SERVING_DECISION_DECISION_SERVICE_HPP_

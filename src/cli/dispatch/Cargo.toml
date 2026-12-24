@@ -8,9 +8,12 @@ license.workspace = true
 
 [dependencies]
 clap = { version = "=4.5.61", default-features = false, features = ["std", "error-context", "help", "usage", "string"] }
+gufo-api = { path = "../../serving/api/router" }
 gufo-crypto = { path = "../../platform/crypto" }
+gufo-decision = { path = "../../serving/decision" }
 gufo-eval = { path = "../../tooling/eval" }
 gufo-extension-manager = { path = "../../ext/extension_manager" }
 gufo-ffi = { path = "../../platform/ffi" }
 gufo-json = { path = "../../formats/json" }
+gufo-serve-host = { path = "../../serving/launch/serve_host" }
 gufo-video-parameters = { path = "../../ext/video_parameters" }

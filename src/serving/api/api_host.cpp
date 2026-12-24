@@ -147,8 +147,10 @@ GufoApiHost ApiHost::Table() const {
     host.embeddings = EmbeddingHost(*models_.embeddings);
   if (models_.rerank != nullptr)
     host.rerank = RerankHost(*models_.rerank);
-  if (models_.decisions != nullptr)
-    host.decisions = DecisionHost(*models_.decisions);
+  if (models_.decisions != nullptr) {
+    host.decisions = DecisionHost(models_.decisions->runner());
+    host.decisions.service = models_.decisions->service();
+  }
   if (text_host_)
     host.text = TextHost(*text_host_);
   if (models_.images)

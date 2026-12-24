@@ -1,5 +1,6 @@
 #include "src/serving/api/model_service_host.hpp"
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <span>
@@ -245,11 +246,10 @@ GufoApiModelRunner RerankHost(const RerankService& service) {
   return host;
 }
 
-GufoApiDecisionRunner DecisionHost(const DecisionService& service) {
+GufoApiDecisionRunner DecisionHost(ext::DecisionRunner* runner) {
   GufoApiDecisionRunner host{};
-  host.service = service.service();
-  host.context = service.runner();
-  host.multimodal = service.multimodal();
+  host.context = runner;
+  host.multimodal = runner->Multimodal();
   host.parse = [](GufoHttpSliceView body, GufoApiDecision** request,
                   GufoHttpBytesSink error, void* out) noexcept -> int {
     return Ask(error, out, [&] {
@@ -269,13 +269,20 @@ GufoApiDecisionRunner DecisionHost(const DecisionService& service) {
     return 1;
   };
   host.decide = [](void* context, const GufoApiDecision* request,
-                   GufoHttpSliceView model, GufoHttpBytesSink reply,
-                   GufoHttpBytesSink error, void* out) noexcept -> int {
+                   GufoHttpSliceView model, double* milliseconds,
+                   GufoHttpBytesSink reply, GufoHttpBytesSink error,
+                   void* out) noexcept -> int {
     auto& runner = *static_cast<ext::DecisionRunner*>(context);
     return Ask(error, out, [&] {
       try {
+        const auto begin = std::chrono::steady_clock::now();
         auto result = runner.Decide(request->request);
-        result["model"] = std::string(Text(model));
+        if (milliseconds != nullptr)
+          *milliseconds = std::chrono::duration<double, std::milli>(
+                              std::chrono::steady_clock::now() - begin)
+                              .count();
+        if (model.len != 0)
+          result["model"] = std::string(Text(model));
         Pass(reply, out, result.dump());
         return GUFO_API_DECIDE_ANSWERED;
       } catch (const std::invalid_argument& e) {

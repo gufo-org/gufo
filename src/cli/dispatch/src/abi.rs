@@ -4,6 +4,7 @@
 use std::ffi::c_void;
 use std::io::{self, Write};
 
+use gufo_api::GufoApiDecisionRunner;
 use gufo_extension_manager::{
     Found, GufoExtensionBytes, GufoExtensionConfig, GufoExtensionHost, GufoExtensionStatus,
     extension_run, model_ensure, model_resolve_arguments, model_run,
@@ -23,6 +24,7 @@ use crate::video_host::{
     self, Generation, GufoCliVideoDescribeFn, GufoCliVideoGenerateFn, GufoCliVideoPresetFn,
 };
 use crate::{bench, bench_run, decide, prompt, serve, speak, text_run, transcribe, transcription};
+use gufo_serve_host::ServedNames;
 use gufo_video_parameters::Parameters;
 
 /// `GufoCliBytes`: a byte range borrowed for the call.
@@ -60,48 +62,24 @@ pub type GufoCliParseFloatFn =
 pub struct GufoCliDecideRequest {
     pub model: GufoCliBytes,
     pub mmproj: GufoCliBytes,
-    pub request: GufoCliBytes,
     pub context: u64,
-    pub jsonl: bool,
     pub provider_options: *const GufoCliBytes,
     pub provider_option_count: usize,
 }
 
-pub type GufoCliDecisionResultFn = Option<
-    unsafe extern "C" fn(
-        context: *mut c_void,
-        output: GufoCliBytes,
-        error: GufoCliBytes,
-        status: i32,
-    ),
->;
-pub type GufoCliDecisionResultWithTimingFn = Option<
-    unsafe extern "C" fn(
-        context: *mut c_void,
-        output: GufoCliBytes,
-        error: GufoCliBytes,
-        status: i32,
-        milliseconds: f64,
-        report_timing: bool,
-    ),
->;
-pub type GufoCliDecisionCreateFn = Option<
+pub type GufoCliDecisionRunFn =
+    unsafe extern "C" fn(context: *mut c_void, runner: *const GufoApiDecisionRunner);
+pub type GufoCliDecisionErrorFn =
+    unsafe extern "C" fn(context: *mut c_void, message: GufoCliBytes, status: i32);
+pub type GufoCliDecideFn = Option<
     unsafe extern "C" fn(
         registry: *mut c_void,
         request: *const GufoCliDecideRequest,
         context: *mut c_void,
-        result: GufoCliDecisionResultFn,
-    ) -> *mut c_void,
->;
-pub type GufoCliDecisionFn = Option<
-    unsafe extern "C" fn(
-        service: *mut c_void,
-        body: GufoCliBytes,
-        context: *mut c_void,
-        result: GufoCliDecisionResultWithTimingFn,
+        run: GufoCliDecisionRunFn,
+        error: GufoCliDecisionErrorFn,
     ),
 >;
-pub type GufoCliDecisionCloseFn = Option<unsafe extern "C" fn(service: *mut c_void)>;
 
 #[repr(C)]
 pub struct GufoCliSpeakRequest {
@@ -211,9 +189,8 @@ pub struct GufoCliHost {
     pub exit_on_signal: GufoCliExitOnSignalFn,
     pub stderr_is_terminal: GufoCliStderrIsTerminalFn,
     pub probe_hip: GufoCliHipProbeFn,
-    pub decide_create: GufoCliDecisionCreateFn,
-    pub decide_stream: GufoCliDecisionFn,
-    pub decide_close: GufoCliDecisionCloseFn,
+    pub decide: GufoCliDecideFn,
+    pub flush_output: Option<unsafe extern "C" fn()>,
     pub probe_speak: GufoCliSpeakProbeFn,
     pub speak_driver: GufoCliSpeakDriverFn,
     pub diagnose_collect: GufoCliDiagnoseCollectFn,
@@ -323,46 +300,45 @@ unsafe extern "C" fn add_provider_option(
     });
 }
 
-/// Receives a decision creation error.
-///
-/// # Safety
-/// `context` points to the error slot and the byte ranges are valid for the call.
-#[allow(unsafe_code)]
-unsafe extern "C" fn receive_decision_create_error(
-    context: *mut c_void,
-    _: GufoCliBytes,
-    error: GufoCliBytes,
-    status: i32,
-) {
-    // SAFETY: as the caller guarantees.
-    let slot = unsafe { &mut *context.cast::<Option<decide::DecisionError>>() };
-    // SAFETY: as the caller guarantees.
-    let message = unsafe { error.get() }.unwrap_or_default().to_vec();
-    *slot = Some(decide::DecisionError { message, code: status });
+/// One `gufo decide` around the C++ call that holds its model.
+struct DecideCall<'a> {
+    run: &'a mut decide::Run<'a>,
+    flush_output: unsafe extern "C" fn(),
+    result: Result<i32, decide::DecisionError>,
 }
 
-/// Receives one decision result.
+/// Answers the requests with the open model.
 ///
 /// # Safety
-/// `context` points to the result slot and the byte ranges are valid for the call.
+/// `context` is a `DecideCall`; `runner` is valid for the call.
 #[allow(unsafe_code)]
-unsafe extern "C" fn receive_decision_result(
-    context: *mut c_void,
-    output: GufoCliBytes,
-    error: GufoCliBytes,
-    status: i32,
-    milliseconds: f64,
-    report_timing: bool,
-) {
+unsafe extern "C" fn run_decisions(context: *mut c_void, runner: *const GufoApiDecisionRunner) {
     // SAFETY: as the caller guarantees.
-    let slot = unsafe { &mut *context.cast::<Option<decide::DecisionResponse>>() };
+    let (call, runner) = unsafe { (&mut *context.cast::<DecideCall<'_>>(), &*runner) };
+    gufo_ffi::guard((), || {
+        let service = gufo_decision::Service::new(ServedNames::default(), Vec::new());
+        call.result = Ok((call.run)(&mut |body| {
+            flush();
+            // SAFETY: as the caller guarantees.
+            let decided = unsafe { gufo_api::decide_body(runner, &service, body) };
+            // SAFETY: the host provides a valid callback.
+            unsafe { (call.flush_output)() };
+            decided
+        }));
+        flush();
+    });
+}
+
+/// Receives why the model did not open.
+///
+/// # Safety
+/// `context` is a `DecideCall`; `message` is valid for the call.
+#[allow(unsafe_code)]
+unsafe extern "C" fn decide_failed(context: *mut c_void, message: GufoCliBytes, status: i32) {
     // SAFETY: as the caller guarantees.
-    let output = unsafe { output.get() }.unwrap_or_default().to_vec();
-    // SAFETY: as the caller guarantees.
-    let message = unsafe { error.get() }.unwrap_or_default().to_vec();
-    let result =
-        if status == 0 { Ok(output) } else { Err(decide::DecisionError { message, code: status }) };
-    *slot = Some(decide::DecisionResponse { result, milliseconds, report_timing });
+    let (call, message) =
+        unsafe { (&mut *context.cast::<DecideCall<'_>>(), message.get().unwrap_or_default()) };
+    call.result = Err(decide::DecisionError { message: message.to_vec(), code: status });
 }
 
 #[allow(unsafe_code)]
@@ -626,70 +602,36 @@ impl Host for CheckedHost<'_> {
     ) -> (i32, bool) {
         self.serve(registry, request, Some(missing))
     }
-    fn decide_create(
+    fn decide(
         &self,
         registry: &Registry,
         request: &decide::Request,
-    ) -> Result<decide::DecisionService, decide::DecisionError> {
+        run: &mut decide::Run<'_>,
+    ) -> Result<i32, decide::DecisionError> {
         let options = owned_texts(&request.provider_options);
         let request = GufoCliDecideRequest {
             model: GufoCliBytes::new(&request.model),
             mmproj: GufoCliBytes::new(&request.mmproj),
-            request: GufoCliBytes::new(&request.request),
             context: request.context,
-            jsonl: request.jsonl,
             provider_options: options.as_ptr(),
             provider_option_count: options.len(),
         };
-        let create = self.host.decide_create.expect("checked by run_command_line");
-        let mut error_value = None;
-        flush();
-        // SAFETY: the request and its ranges outlive the call; the error slot
-        // is valid until the callback returns.
-        let service = unsafe {
-            create(
-                registry.0,
-                &request,
-                (&raw mut error_value).cast(),
-                Some(receive_decision_create_error),
-            )
-        };
-        if service.is_null() {
-            return Err(error_value.unwrap_or(decide::DecisionError {
-                message: b"internal error in gufo decide".to_vec(),
-                code: 1,
-            }));
-        }
-        Ok(decide::DecisionService(service))
-    }
-    fn decide(&self, service: &decide::DecisionService, body: &[u8]) -> decide::DecisionResponse {
-        let run = self.host.decide_stream.expect("checked by run_command_line");
-        let mut result = None;
-        flush();
-        // SAFETY: the service and body are lent for the call; the result slot
-        // remains valid until the callback returns.
-        unsafe {
-            run(
-                service.0,
-                GufoCliBytes::new(body),
-                (&raw mut result).cast(),
-                Some(receive_decision_result),
-            )
-        };
-        result.unwrap_or(decide::DecisionResponse {
+        let decide = self.host.decide.expect("checked by run_command_line");
+        let mut call = DecideCall {
+            run,
+            flush_output: self.host.flush_output.expect("checked by run_command_line"),
             result: Err(decide::DecisionError {
                 message: b"internal error in gufo decide".to_vec(),
                 code: 1,
             }),
-            milliseconds: 0.0,
-            report_timing: false,
-        })
-    }
-    fn decide_close(&self, service: decide::DecisionService) {
-        let close = self.host.decide_close.expect("checked by run_command_line");
+        };
         flush();
-        // SAFETY: the service was returned by `decide_create` and is closed once.
-        unsafe { close(service.0) }
+        // SAFETY: the request, its ranges and `call` outlive the call, which
+        // the two callbacks take.
+        unsafe {
+            decide(registry.0, &request, (&raw mut call).cast(), run_decisions, decide_failed);
+        }
+        call.result
     }
     fn transcribe(&self, registry: &Registry, request: transcribe::Request) -> i32 {
         // SAFETY: run_command_line checked the table, which stays valid for
@@ -833,9 +775,8 @@ unsafe fn complete(host: &GufoCliHost) -> bool {
         && host.close_registry.is_some()
         && host.provider_options.is_some()
         && host.parse_float.is_some()
-        && host.decide_create.is_some()
-        && host.decide_stream.is_some()
-        && host.decide_close.is_some()
+        && host.decide.is_some()
+        && host.flush_output.is_some()
         // SAFETY: as the caller guarantees.
         && unsafe { host.transcribe.as_ref() }.is_some_and(GufoCliTranscribeHost::complete)
         && host.probe_speak.is_some()
@@ -1031,12 +972,13 @@ mod tests {
             None => false,
         }
     }
-    unsafe extern "C" fn decide_create(
+    unsafe extern "C" fn decide(
         _: *mut c_void,
         request: *const GufoCliDecideRequest,
-        _: *mut c_void,
-        _: GufoCliDecisionResultFn,
-    ) -> *mut c_void {
+        context: *mut c_void,
+        _: GufoCliDecisionRunFn,
+        error: GufoCliDecisionErrorFn,
+    ) {
         // SAFETY: lent for the call.
         let request = unsafe { &*request };
         // SAFETY: as above.
@@ -1046,20 +988,9 @@ mod tests {
         let first = unsafe { options.unwrap()[0].get() }.unwrap();
         assert_eq!(first, b"--level=4");
         assert_eq!(request.context, 9);
-        std::ptr::NonNull::<c_void>::dangling().as_ptr()
-    }
-    unsafe extern "C" fn decide(
-        _: *mut c_void,
-        _: GufoCliBytes,
-        context: *mut c_void,
-        result: GufoCliDecisionResultWithTimingFn,
-    ) {
         // SAFETY: the callback and context are lent for this call.
-        unsafe {
-            result.unwrap()(context, GufoCliBytes::EMPTY, GufoCliBytes::EMPTY, 9, 0.0, false)
-        };
+        unsafe { error(context, GufoCliBytes::EMPTY, 9) };
     }
-    unsafe extern "C" fn decide_close(_: *mut c_void) {}
     unsafe extern "C" fn probe_speak(
         _: GufoCliBytes,
         context: *mut c_void,
@@ -1199,9 +1130,8 @@ mod tests {
             close_registry: Some(close),
             provider_options: Some(options),
             parse_float: Some(float),
-            decide_create: Some(decide_create),
-            decide_stream: Some(decide),
-            decide_close: Some(decide_close),
+            decide: Some(decide),
+            flush_output: Some(print),
             transcribe: &raw const crate::transcribe_host::tests::TABLE,
             probe_speak: Some(probe_speak),
             speak_driver: Some(speak_driver),

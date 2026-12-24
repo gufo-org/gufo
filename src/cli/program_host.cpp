@@ -47,13 +47,9 @@ bool ProbeSpeak(GufoCliBytes model, void* context,
                 GufoCliSpeakProviderFn report) noexcept;
 std::int32_t SpeakDriver(GufoCliBytes provider,
                          const GufoCliSpeakRequest* request) noexcept;
-GufoCliDecisionService* DecideCreate(GufoCliRegistry* registry,
-                                     const GufoCliDecideRequest* request,
-                                     void* context,
-                                     GufoCliDecisionResultFn result) noexcept;
-void Decide(GufoCliDecisionService* service, GufoCliBytes body, void* context,
-            GufoCliDecisionResultWithTimingFn result) noexcept;
-void DecideClose(GufoCliDecisionService* service) noexcept;
+void Decide(GufoCliRegistry* registry, const GufoCliDecideRequest* request,
+            void* context, GufoCliDecisionRunFn run,
+            GufoCliDecisionErrorFn error) noexcept;
 
 namespace {
 
@@ -84,7 +80,7 @@ using gufo::cli::PathOf;
 using gufo::cli::Strings;
 
 // Rust writes to the same streams after the callback returns.
-void Flush() {
+void Flush() noexcept {
   gufo::cli::FlushOutput();
 }
 
@@ -163,9 +159,8 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
       .exit_on_signal = ExitOnSignal,
       .stderr_is_terminal = StderrIsTerminal,
       .probe_hip = ProbeHip,
-      .decide_create = DecideCreate,
-      .decide_stream = Decide,
-      .decide_close = DecideClose,
+      .decide = Decide,
+      .flush_output = Flush,
       .probe_speak = ProbeSpeak,
       .speak_driver = SpeakDriver,
       .diagnose_collect = DiagnoseCollect,

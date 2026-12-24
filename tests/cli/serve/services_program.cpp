@@ -28,13 +28,9 @@
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/launch/serve_launch.hpp"
 
-GufoCliDecisionService* DecideCreate(GufoCliRegistry* registry,
-                                     const GufoCliDecideRequest* request,
-                                     void* context,
-                                     GufoCliDecisionResultFn result) noexcept;
-void Decide(GufoCliDecisionService* service, GufoCliBytes body, void* context,
-            GufoCliDecisionResultWithTimingFn result) noexcept;
-void DecideClose(GufoCliDecisionService* service) noexcept;
+void Decide(GufoCliRegistry* registry, const GufoCliDecideRequest* request,
+            void* context, GufoCliDecisionRunFn run,
+            GufoCliDecisionErrorFn error) noexcept;
 
 namespace {
 
@@ -303,9 +299,8 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
       .prepare_serve_process = +[] { server::PrepareServeProcess(); },
       .serve = Serve,
       .stderr_is_terminal = +[] { return false; },
-      .decide_create = DecideCreate,
-      .decide_stream = Decide,
-      .decide_close = DecideClose,
+      .decide = Decide,
+      .flush_output = cli::FlushOutput,
   };
   FillAll(host.disable_extension_modules, host.video_preset,
           host.video_describe, host.video_generate, host.exit_on_signal,

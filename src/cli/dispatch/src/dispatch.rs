@@ -70,15 +70,14 @@ pub(crate) trait Host {
     fn parse_float(&self, text: &[u8]) -> Option<f32>;
     /// A `float` as `std::from_chars` reads the whole text, or `None`.
     fn parse_float_chars(&self, text: &[u8]) -> Option<f32>;
-    /// Parses provider options and creates the opaque decision service.
-    fn decide_create(
+    /// Loads the model and calls `run` with what answers one JSON request
+    /// body; the exit code of `run`, or why the model did not load.
+    fn decide(
         &self,
         registry: &Registry,
         request: &decide::Request,
-    ) -> Result<decide::DecisionService, decide::DecisionError>;
-    /// Answers one JSON request body with the loaded service.
-    fn decide(&self, service: &decide::DecisionService, body: &[u8]) -> decide::DecisionResponse;
-    fn decide_close(&self, service: decide::DecisionService);
+        run: &mut decide::Run<'_>,
+    ) -> Result<i32, decide::DecisionError>;
     fn transcribe(&self, registry: &Registry, request: transcribe::Request) -> i32;
     /// Probes a speech provider after the Rust command validation.
     fn speak_provider(&self, model: &[u8]) -> Option<speak::Provider>;
@@ -582,18 +581,15 @@ mod tests {
         fn parse_float(&self, text: &[u8]) -> Option<f32> {
             std::str::from_utf8(text).ok()?.parse().ok()
         }
-        fn decide_create(
+        fn decide(
             &self,
             _: &Registry,
             request: &decide::Request,
-        ) -> Result<decide::DecisionService, decide::DecisionError> {
+            _: &mut decide::Run<'_>,
+        ) -> Result<i32, decide::DecisionError> {
             self.calls.borrow_mut().push(format!("{request:?}"));
             Err(decide::DecisionError { message: b"recorder".to_vec(), code: 11 })
         }
-        fn decide(&self, _: &decide::DecisionService, _: &[u8]) -> decide::DecisionResponse {
-            unreachable!("the recorder rejects service creation")
-        }
-        fn decide_close(&self, _: decide::DecisionService) {}
         fn transcribe(&self, _: &Registry, request: transcribe::Request) -> i32 {
             self.calls.borrow_mut().push(format!("{request:?}"));
             12

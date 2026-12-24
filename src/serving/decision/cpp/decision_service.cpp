@@ -93,17 +93,4 @@ std::unique_ptr<ext::DecisionRunner> OpenDecisionRunner(
   return runner;
 }
 
-std::shared_ptr<DecisionService> CreateDecisionService(
-    const ext::DecisionRunnerOptions& options,
-    const std::string& served_model_name, std::string* error) {
-  std::string text;
-  auto runner = OpenDecisionRunner(options, &text);
-  if (!runner) {
-    *error = std::move(text);
-    return nullptr;
-  }
-  return std::make_shared<DecisionService>(std::move(runner), text,
-                                           served_model_name);
-}
-
 }  // namespace gufo::server
