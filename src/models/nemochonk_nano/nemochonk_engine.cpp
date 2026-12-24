@@ -1080,6 +1080,11 @@ std::unique_ptr<Engine> Engine::Load(
     e->decode_scratch_ =
         std::make_unique<Scratch>(kMaxBatchRows, e->max_context_, false,
                                   Scratch::Carve{}, nullptr, stream);
+    // Decode reads the scales of its wide matrices with their rows.
+    for (auto& b : e->blocks_)
+      for (hipk::Q8Matrix* w : {&b.gdp_proj, &b.mqa_proj, &b.dense_up,
+                                &b.up_shexp, &b.latent_down})
+        w->tail = hipk::PackQ8Tails(e->stream_, *w);
     // Column copies of the relu2 down matrices for decode.
     for (auto& b : e->blocks_) {
       const hipk::Q8Matrix* down = b.kind.ffn == Ffn::kMoe     ? &b.down_shexp

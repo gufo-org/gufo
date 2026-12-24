@@ -69,6 +69,35 @@ constexpr int kGemvRowsPerWave = 2;
 /// way at either width.
 constexpr int kGemvTokensWide = 8;
 
+/// A row's tail (Q8Matrix::tail): the lanes 2p and 2p + 1 of a wave need the
+/// scales 16 i + p of the six stripes i, whose codes are word pair p: ten
+/// bits each, three a word. The words' last two bits are the row's exponent
+/// (Q8TailBase).
+///
+/// Q8_0 scales of BF16 weights are F16(m / 127), m the block's largest
+/// magnitude. A code is m's exponent above the row's (three bits) and its
+/// mantissa (seven). Exponent 0 of a row is so small that code 0 is the
+/// scale 0.
+constexpr std::uint32_t kQ8TailExponent = 108;
+
+__device__ __forceinline__ uint2 Q8TailWords(const std::int8_t* row, int lane) {
+  return *reinterpret_cast<const uint2*>(row + kQ8TailCols + lane / 2 * 8);
+}
+/// The row's exponent in place, as float bits.
+__device__ __forceinline__ std::uint32_t Q8TailBase(uint2 words) {
+  return (kQ8TailExponent + (words.x >> 30) + (words.y >> 30) * 4) << 23;
+}
+__device__ __forceinline__ float Q8TailValue(std::uint32_t base,
+                                             std::uint32_t code) {
+  return __half2float(
+      __float2half(__uint_as_float((code << 16) + base) * (1.0f / 127.0f)));
+}
+__device__ __forceinline__ float Q8TailScale(uint2 words, std::uint32_t base,
+                                             int stripe) {
+  const std::uint32_t w = stripe < 3 ? words.x : words.y;
+  return Q8TailValue(base, (w >> (10 * (stripe % 3))) & 1023u);
+}
+
 /// One wave computes kGemvRowsPerWave rows for up to kGemvTokens tokens.
 /// Lane l reads 16 consecutive values of each 512-value stripe; per stripe
 /// it forms the 16-term dot in order, scales it by the block scale and adds
@@ -78,7 +107,8 @@ constexpr int kGemvTokensWide = 8;
 /// float4s of LDS. Every wave of the block runs it (barriers at kTokens >= 3).
 /// kK > 0: k is kK (its stripe loop unrolls, so the loads of later stripes
 /// issue before earlier stripes' FMAs; the same products and sums).
-template<int kTokens, int kRows, int kWaves, bool kExact, int kK = 0>
+/// kTail: the scales from the rows' tails (Q8Matrix::tail), the same values.
+template<int kTokens, int kRows, int kWaves, bool kExact, int kK = 0, bool kTail = false>
 __device__ __forceinline__ void GemvQ8Rows(
     int row_base, int t0, int lane, int wave, float4 (*sx)[4][kWave],
     const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int n,
@@ -89,6 +119,13 @@ __device__ __forceinline__ void GemvQ8Rows(
   const int k = kK > 0 ? kK : k_arg;
   const int kb = k / 32;
   float acc[kRows][kTokens] = {};
+  uint2 tail[kRows];
+  if constexpr (kTail) {
+#pragma unroll
+    for (int r = 0; r < kRows; ++r)
+      tail[r] = Q8TailWords(
+          qs + static_cast<std::size_t>(min(row0 + r, n - 1)) * ldq, lane);
+  }
   constexpr int kUnroll = kK > 0 ? kK / 512 : 1;
 #pragma unroll kUnroll
   for (int off0 = 0; off0 < k; off0 += 512) {
@@ -111,7 +148,11 @@ __device__ __forceinline__ void GemvQ8Rows(
         const int row = min(row0 + r, n - 1);
         q[r] = *reinterpret_cast<const int4*>(
             qs + static_cast<std::size_t>(row) * ldq + off);
-        sc[r] = __half2float(d[static_cast<std::size_t>(row) * kb + off / 32]);
+        if constexpr (kTail)
+          sc[r] = Q8TailScale(tail[r], Q8TailBase(tail[r]), off0 / 512);
+        else
+          sc[r] =
+              __half2float(d[static_cast<std::size_t>(row) * kb + off / 32]);
       }
       if constexpr (kTokens >= 3) {
         float qw[kRows][16];

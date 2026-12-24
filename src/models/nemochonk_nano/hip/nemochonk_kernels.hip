@@ -46,13 +46,13 @@ __device__ inline void Fp4x4(std::uint32_t nib, float (&out)[4]) {
 }
 
 template<int kTokens, int kRows = kGemvRowsPerWave, int kWaves = kGemvWaves,
-         bool kExact = false, int kK = 0>
+         bool kExact = false, int kK = 0, bool kTail = false>
 __global__ __launch_bounds__(kWaves* kWave) void GemvQ8Kernel(
     const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int n,
     int k, int ldq, const float* __restrict__ x, int ldx, float* __restrict__ y,
     int ldy, int rows, int ep) {
   __shared__ float4 sx[kTokens >= 3 ? kTokens : 1][4][kWave];
-  GemvQ8Rows<kTokens, kRows, kWaves, kExact, kK>(
+  GemvQ8Rows<kTokens, kRows, kWaves, kExact, kK, kTail>(
       static_cast<int>(blockIdx.x) * kWaves * kRows,
       static_cast<int>(blockIdx.y) * kTokens,
       static_cast<int>(threadIdx.x) % kWave,
@@ -3634,6 +3634,58 @@ __global__ void RepackQ8Kernel(const std::uint8_t* __restrict__ raw,
     qs[row * ldq + col + i] = static_cast<std::int8_t>(src[2 + i]);
 }
 
+/// PackQ8Tails: a wave a row, three of its scales a lane.
+__global__ __launch_bounds__(256) void PackQ8TailsKernel(
+    std::int8_t* __restrict__ qs, const __half* __restrict__ d, int n, int ldq,
+    int* __restrict__ misses) {
+  constexpr int kb = kQ8TailCols / 32;
+  const int lane = threadIdx.x % kWave;
+  const int row = blockIdx.x * (blockDim.x / kWave) + threadIdx.x / kWave;
+  if (row >= n)
+    return;
+  const __half* scales = d + static_cast<std::size_t>(row) * kb;
+  // The BF16 magnitude whose 127th is scale i, to within one.
+  const auto magnitude = [&](int i) {
+    return static_cast<int>(
+        (__float_as_uint(__half2float(scales[i]) * 127.0f) + 0x8000u) >> 16);
+  };
+  int top = 0;
+  for (int i = lane; i < kb; i += kWave)
+    top = max(top, magnitude(i) >> 7);
+  for (int o = kWave / 2; o > 0; o >>= 1)
+    top = max(top, __shfl_xor(top, o, kWave));
+  // From the largest exponent down.
+  constexpr int kFirst = static_cast<int>(kQ8TailExponent);
+  const int exponent = min(max(top - 7, kFirst), kFirst + 15);
+  const auto base = static_cast<std::uint32_t>(exponent) << 23;
+  // Lanes p and p + 16 have scales p, p + 16, .. of pair p.
+  uint2 words = make_uint2(0u, 0u);
+  bool missing = false;
+  for (int i = lane; i < kb; i += kWave) {
+    const int near = magnitude(i) - (exponent << 7);
+    int code = -1;
+    for (const int c : {near, near - 1, near + 1, 0})
+      if (code < 0 && c >= 0 && c < 1024 &&
+          __float_as_uint(Q8TailValue(base, c)) ==
+              __float_as_uint(__half2float(scales[i])))
+        code = c;
+    missing = missing || code < 0;
+    const int stripe = i / 16;
+    const std::uint32_t bits = (static_cast<std::uint32_t>(code) & 1023u)
+                               << (10 * (stripe % 3));
+    (stripe < 3 ? words.x : words.y) |= bits;
+  }
+  words.x |= __shfl_xor(words.x, 16, kWave);
+  words.y |= __shfl_xor(words.y, 16, kWave);
+  words.x |= static_cast<std::uint32_t>((exponent - kFirst) & 3) << 30;
+  words.y |= static_cast<std::uint32_t>((exponent - kFirst) >> 2) << 30;
+  if (lane < 16)
+    reinterpret_cast<uint2*>(qs + static_cast<std::size_t>(row) * ldq +
+                             kQ8TailCols)[lane] = words;
+  if (__ballot(missing) != 0 && lane == 0)
+    atomicAdd(misses, 1);
+}
+
 /// GGUF order (expert, row, block) to Mxfp4Index order.
 /// A byte of two MXFP4 nibbles with -0 (nibble 8) written as +0, the value
 /// every decoder gives it: the prompt-pass GEMMs then take a nibble's sign
@@ -3710,16 +3762,27 @@ void GemvQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
   const auto run = [&]<int kTokens, int kRows, int kWaves, bool kExact,
                        int kK = 0>() {
     const dim3 grid(Blocks(w.n, kWaves * kRows), Blocks(rows, kTokens));
-    GemvQ8Kernel<kTokens, kRows, kWaves, kExact, kK>
-        <<<grid, kWaves * kWave, 0, s>>>(w.qs, w.d, w.n, w.k, w.ldq, x, ldx, y,
-                                         ldy, rows, static_cast<int>(ep));
+    const auto launch = [&](auto kernel) {
+      kernel<<<grid, kWaves * kWave, 0, s>>>(w.qs, w.d, w.n, w.k, w.ldq, x, ldx,
+                                             y, ldy, rows,
+                                             static_cast<int>(ep));
+    };
+    if (w.tail)
+      launch(GemvQ8Kernel<kTokens, kRows, kWaves, kExact, kK, true>);
+    else
+      launch(GemvQ8Kernel<kTokens, kRows, kWaves, kExact, kK>);
   };
   const bool one_row =
       (w.n >= 3072 && w.n <= 4736) && (rows == 1 || w.k <= 4096);
   const auto dispatch_small = [&]<int kTokens, bool kExact>() {
     if constexpr (kTokens <= 2) {
       // One row a wave, the stripe loop unrolled: every shape at k 3072
-      // streams 2-4% faster at one or two rows.
+      // streams 2-4% faster at one or two rows. Two rows a wave with their
+      // scales in their tails.
+      if (w.k == 3072 && w.tail) {
+        run.template operator()<kTokens, 2, 8, kExact, 3072>();
+        return;
+      }
       if (w.k == 3072) {
         run.template operator()<kTokens, 1, 8, kExact, 3072>();
         return;
@@ -4310,6 +4373,24 @@ void RepackQ8(hipStream_t s, const void* raw, std::int8_t* qs, __half* d,
   if (blocks > 0)
     RepackQ8Kernel<<<Blocks(blocks, 256), 256, 0, s>>>(
         static_cast<const std::uint8_t*>(raw), qs, d, blocks, k, ldq);
+}
+
+bool PackQ8Tails(hipStream_t s, const Q8Matrix& w) {
+  if (w.qs == nullptr || w.k != kQ8TailCols || w.ldq - w.k < kQ8TailBytes)
+    return false;
+  int* misses = nullptr;
+  int count = 1;
+  if (hipMalloc(&misses, sizeof(int)) != hipSuccess)
+    return false;
+  bool ok = hipMemsetAsync(misses, 0, sizeof(int), s) == hipSuccess;
+  PackQ8TailsKernel<<<Blocks(w.n, 8), 256, 0, s>>>(
+      const_cast<std::int8_t*>(w.qs), w.d, w.n, w.ldq, misses);
+  ok = ok && hipGetLastError() == hipSuccess &&
+       hipMemcpyAsync(&count, misses, sizeof(int), hipMemcpyDeviceToHost, s) ==
+           hipSuccess;
+  ok = hipStreamSynchronize(s) == hipSuccess && ok;
+  (void)hipFree(misses);
+  return ok && count == 0;
 }
 
 void RepackMxfp4(hipStream_t s, const void* raw, std::uint8_t* qs,
