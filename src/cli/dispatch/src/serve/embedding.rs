@@ -50,7 +50,7 @@ impl Command for Options {
     fn new(_: &[u8]) -> Self {
         let mut parser = Parser::new(
             b"gufo serve embedding",
-            b"Serve EmbeddingGemma 2 text, image and audio embeddings.",
+            b"Serve EmbeddingGemma 2 text, image, audio and video embeddings.",
         );
         let model = parser.add(
             b"-m",

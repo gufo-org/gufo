@@ -36,6 +36,7 @@
 #include "dspark_sampler.hpp"
 #include "engine.hpp"
 #include "provider_options.hpp"
+#include "runtime/expert_store.h"
 #include "text_contract.hpp"
 #include "vision/encoder.hpp"
 #include "vision/prompt.hpp"
@@ -161,20 +162,31 @@ public:
   // reads they save outweigh what they cost (Worthwhile). Otherwise the
   // prompt keeps the default batch; a prompt they do not pay for yet asks
   // again at its next pass, with what that pass measured. True when too few
-  // rows are measured to tell: the caller then runs one default pass only.
+  // rows are measured to tell: the caller then runs a prompt's first default
+  // pass only (DS41_FIRST_PREFILL_BATCH).
   [[nodiscard]] bool Acquire(Session& session, std::size_t remaining) {
     const std::lock_guard lock(mutex_);
     auto* store = model_->ExpertStore();
     const std::uint64_t bytes = session.WideScratchBytes(remaining);
     if (owner_ || refused_ == &session || !bytes)
       return false;
+    // The expert cache cannot make room in a GPU heap it does not live in.
+    if (const auto heap = expert_stream::SmallHeapFreeBytes();
+        heap && *heap < bytes + kWidePrefillMarginBytes +
+                            DS41_SMALL_HEAP_RESERVE_BYTES) {
+      refused_ = &session;
+      return false;
+    }
     const auto start = std::chrono::steady_clock::now();
     const std::uint64_t need =
         bytes + (store ? store->FloorBytes() : 0) + kWidePrefillMarginBytes;
     const std::uint64_t available = Available(store);
-    if (store && !Worthwhile(store->GetStats(), remaining, bytes,
-                             available < need ? need - available : 0))
-      return store->GetStats().narrow_tokens < kMinMeasuredRows;
+    if (store) {
+      const auto stats = store->GetStats();
+      if (!Worthwhile(stats, remaining, bytes,
+                      available < need ? need - available : 0))
+        return !ds41_expert_store_pass_wait(stats).measured;
+    }
     const std::uint64_t released =
         store && available < need ? store->Release(need - available) : 0;
     const bool held = store && available < need;
@@ -269,71 +281,30 @@ private:
     return store ? store->AvailableBytes() : ext::HostAvailableBytes();
   }
 
-  // Below this the default passes have not measured enough to go by; the
-  // prompt's first pass adds its own rows.
-  static constexpr std::uint64_t kMinMeasuredRows = 256;
   // Whether wide passes for the `remaining` rows of a prompt save more than
   // their `bytes` of rows cost, with `evicted` bytes of the expert cache given
-  // back for them. Wide passes save the reads a prompt's default passes
-  // repeat: the experts its rows route to that the cache does not hold. A
-  // cache that holds most of what prompts route (UD-IQ2_XXS on a 128 GiB
-  // Strix Halo: 2.0-2.6 MiB read per prompt row, 6.8 on the first, cold
-  // prompt) leaves too few to pay for the rows, which also take the pages the
-  // cache and the page cache would use; one that misses much more
-  // (UD-Q4_K_XL streamed on 192 GiB: 17-20 MiB per row) gains. Such a model
-  // still keeps default passes where the rows cost more than twice the read
-  // wait they could save: their mapping at what this host charged for new GPU
-  // pages (the wide rows' own maps, else the expert cache's), and the evicted
-  // experts mapped and read again as later misses need them. A 128 GiB Strix
-  // Halo serving from GTT makes GPU pages at 0.6-0.8 GB/s.
+  // back for them. Each default pass they replace would have read the uncached
+  // experts its rows route to again, and decoded nearly all experts' weights
+  // again: with 92 of UD-IQ2_XXS's 146 GiB cached a pass waits 3.5-3.9 s for
+  // reads, and wide passes saved 3.9, 7.7 and 9.9 s on prompts of 5.4K, 8.2K
+  // and 12.9K tokens. The rows cost their mapping, at what this host charged
+  // for new GPU pages (the wide rows' own maps, else the expert cache's), and
+  // the evicted experts mapped and read again as later misses need them. That
+  // is little where memory is free, and more than a prompt saves on a 128 GiB
+  // Strix Halo whose cache holds all of it: its GTT makes GPU pages at 0.6-0.8
+  // GB/s.
   bool Worthwhile(const expert_stream::Stats& stats, std::uint64_t remaining,
                   std::uint64_t bytes, std::uint64_t evicted) const {
-    constexpr std::uint64_t kMinReadBytesPerRow = std::uint64_t{12} << 20;
-    // The measured wait bounds the saving from above: it comes mostly from
-    // the first, cold passes, and a pass admits what it reuses, so later
-    // passes repeat fewer reads.
+    // Evicted experts also slow the reply behind the prompt.
     constexpr double kCostMargin = 2.0;
-    // A drive rate for evicted experts when the seed measured none.
-    constexpr double kDefaultReadBytesPerNs = 2.0;
-    const double read_rate = stats.seed_read_ns
-                                 ? static_cast<double>(stats.seed_read_bytes) /
-                                       static_cast<double>(stats.seed_read_ns)
-                                 : kDefaultReadBytesPerNs;
-    const double rows = static_cast<double>(stats.narrow_tokens);
-    const std::uint64_t narrow =
-        std::max<std::uint64_t>(model_->PrefillBatch(), 1);
-    const double narrow_passes =
-        static_cast<double>((remaining + narrow - 1) / narrow);
-    const double wide_passes = static_cast<double>(
-        (remaining + DS41_WIDE_PREFILL_BATCH - 1) / DS41_WIDE_PREFILL_BATCH);
-    const bool measured = stats.narrow_tokens >= kMinMeasuredRows;
-    double read_per_row =
-        rows ? static_cast<double>(stats.narrow_bytes_read) / rows : 0.0;
-    double saved_ns = rows ? static_cast<double>(stats.narrow_read_wait_ns) /
-                                 rows * static_cast<double>(remaining) *
-                                 (1.0 - wide_passes / narrow_passes)
-                           : 0.0;
-    // Before the first narrow pass runs, estimate reads per row from startup
-    // cache coverage when the cache holds at most half the experts, so a very
-    // tight model like UD-Q4_K_XL skips the redundant 2,048-token probe pass.
-    bool cold_low_coverage = false;
-    if (!measured && stats.total_expert_bytes > 0) {
-      constexpr double kColdMinMissShare = 0.5;
-      constexpr double kColdSkewFactor = 0.25;
-      const double miss_share =
-          stats.cache_bytes < stats.total_expert_bytes
-              ? 1.0 - static_cast<double>(stats.cache_bytes) /
-                          static_cast<double>(stats.total_expert_bytes)
-              : 0.0;
-      if (miss_share >= kColdMinMissShare) {
-        read_per_row = kColdSkewFactor * miss_share *
-                       static_cast<double>(stats.total_expert_bytes) /
-                       static_cast<double>(narrow);
-        saved_ns = (read_per_row / read_rate) * static_cast<double>(remaining) *
-                   (1.0 - wide_passes / narrow_passes);
-        cold_low_coverage = true;
-      }
-    }
+    const auto passes = [remaining](std::uint64_t rows) {
+      return static_cast<double>((remaining + rows - 1) / rows);
+    };
+    const double pass_ns =
+        ds41_expert_store_pass_wait(stats).ns + DS41_PREFILL_PASS_NS;
+    const double saved_ns =
+        pass_ns * (passes(std::max<std::uint32_t>(model_->PrefillBatch(), 1)) -
+                   passes(DS41_WIDE_PREFILL_BATCH));
     const double map_rate =
         map_ns_ ? static_cast<double>(map_bytes_) / static_cast<double>(map_ns_)
         : stats.map_ns ? static_cast<double>(stats.map_bytes) /
@@ -341,21 +312,24 @@ private:
                        : 0.0;
     const double cost_ns =
         (map_rate > 0 ? static_cast<double>(bytes + evicted) / map_rate : 0.0) +
-        static_cast<double>(evicted) / read_rate;
-    const bool worth = (measured || cold_low_coverage) &&
-                       read_per_row >= kMinReadBytesPerRow &&
-                       saved_ns > kCostMargin * cost_ns;
+        static_cast<double>(evicted) / ds41_expert_store_read_rate(stats);
+    // A cache of nearly every expert keeps its slots: its passes read little,
+    // which the drive hides behind the Engram rows, and the replies miss what
+    // it gives back (UD-Q2_K_XL, 95% cached, a 58K-token prompt: 124.0 s wide
+    // and 123.3 s not, then replies 5-10% slower).
+    const bool complete =
+        stats.cache_bytes >= stats.total_expert_bytes / 10 * 9;
+    const bool worth = !complete && saved_ns > kCostMargin * cost_ns;
     if (!worth)
-      server::Logger::Info(
-          "prefill",
-          "event=wide_prefill_skip remaining_tokens=" +
-              std::to_string(remaining) +
-              " measured_rows=" + std::to_string(stats.narrow_tokens) +
-              " read_mib_per_row=" + std::to_string(read_per_row / 1048576.0) +
-              " saved_ms=" + std::to_string(saved_ns / 1e6) +
-              " cost_ms=" + std::to_string(cost_ns / 1e6) +
-              " wide_bytes=" + std::to_string(bytes) +
-              " evicted_bytes=" + std::to_string(evicted));
+      server::Logger::Info("prefill",
+                           "event=wide_prefill_skip remaining_tokens=" +
+                               std::to_string(remaining) + " measured_passes=" +
+                               std::to_string(stats.narrow_passes) +
+                               " pass_ms=" + std::to_string(pass_ns / 1e6) +
+                               " saved_ms=" + std::to_string(saved_ns / 1e6) +
+                               " cost_ms=" + std::to_string(cost_ns / 1e6) +
+                               " wide_bytes=" + std::to_string(bytes) +
+                               " evicted_bytes=" + std::to_string(evicted));
     return worth;
   }
 
@@ -685,16 +659,21 @@ public:
                 .batched_multi_token_decode = !tp(),
                 .batched_multi_token_decode_max_width = tp() ? 1u : 8u,
                 .prefix_reuse = true,
-                // A streamed pass split at a checkpoint reads its experts
-                // again; it keeps the checkpoints it covers instead.
-                .in_pass_checkpoint = model_->ExpertStore() != nullptr,
+                // A pass split at a checkpoint decodes the experts' weights
+                // again, and reads the uncached ones again; it keeps the
+                // checkpoints it covers instead. A TP2 pair cannot.
+                .in_pass_checkpoint = !tp(),
                 .max_in_pass_checkpoints = DS41_DECODER_MAX_CAPTURES,
             },
         .sampling_defaults = SamplingDefaults(),
-        // Prompts beside decoders take one prefill batch per pass: larger
-        // passes only queue more batches, smaller ones repeat each pass's
-        // expert reads. Passes run unsplit.
-        .scheduling = {.pass_tokens = model_->PrefillBatch(),
+        // Prompts beside decoders, or beside sessions an arrival could take,
+        // take DS41_SHARED_PREFILL_BATCH rows per pass on one GPU: an arrival
+        // waits for one such pass. A TP2 pair keeps its own (widest) passes.
+        // Passes run unsplit.
+        .scheduling = {.pass_tokens = tp()
+                                          ? model_->PrefillBatch()
+                                          : std::min(model_->PrefillBatch(),
+                                                     DS41_SHARED_PREFILL_BATCH),
                        .max_layer_groups = 1u,
                        .max_yield_decode_width = tp() ? 1u : 8u},
     };
@@ -801,11 +780,11 @@ public:
       return std::nullopt;
     }
     TextPreparedPrompt prepared{DeepSeekRunnerTokens(tokens), nullptr, stable};
-    // A streamed pass keeps a checkpoint it covers at no cost (in-pass
+    // A pass on one GPU keeps a checkpoint it covers at no cost (in-pass
     // checkpoints): offer one kEditTail tokens before the end, which a prompt
     // with an edited last message continues. One nearer the end would hold
     // decoder rows, or miss a prompt the edit made shorter.
-    if (model_->ExpertStore() != nullptr && tokens.size() > kEditTail)
+    if (!tp() && tokens.size() > kEditTail)
       prepared.shared_prefix_tokens = (tokens.size() - kEditTail) / 2 * 2;
     return prepared;
   }
@@ -932,7 +911,8 @@ public:
     if (max_input_tokens > model_->PrefillBatch() &&
         deepseek.session().WantsWidePrefill(whole_end - offset) &&
         wide_->Acquire(deepseek.session(), whole_end - offset)) {
-      max_input_tokens = model_->PrefillBatch();
+      max_input_tokens =
+          std::min(model_->PrefillBatch(), DS41_FIRST_PREFILL_BATCH);
     }
     // A prompt that fails ends here, as one that reaches its end.
     struct EndOnThrow {
@@ -1037,7 +1017,8 @@ public:
       const bool stop = deepseek.stop_at_eos() && model_->IsStopToken(drawn);
       return {.stop = stop,
               .token = static_cast<TextRunnerToken>(drawn),
-              .piece = stop ? std::string{} : model_->DecodeToken(drawn)};
+              .piece = stop ? std::string{} : model_->DecodeToken(drawn),
+              .logprobs = DrawnLogprobs(deepseek, sampler, drawn)};
     }
     const auto logits = deepseek.session().CopyLogits(&error);
     if (logits.empty()) {
@@ -1070,10 +1051,12 @@ public:
     if (deepseek.position() >= max_context_)
       return TextDecodeSelection{.stop = true, .piece = {}};
     std::string error;
+    const int drawn = deepseek.session().DeviceSample(sampler);
     const auto logits = deepseek.session().CopyLogits(&error);
     if (logits.empty())
       throw std::runtime_error("DeepSeek token preview failed: " + error);
-    const auto token = sampler.Sample(logits);
+    const auto token = drawn >= 0 ? static_cast<sampling::TokenId>(drawn)
+                                  : sampler.Sample(logits);
     return TextDecodeSelection{
         .stop = deepseek.stop_at_eos() &&
                 model_->IsStopToken(static_cast<int>(token)),
@@ -1401,6 +1384,19 @@ public:
   }
 
 private:
+  // The log probabilities of a token drawn on the device, if requested.
+  [[nodiscard]] static std::optional<sampling::TokenLogprobs> DrawnLogprobs(
+      const DeepSeekTextRunnerState& state,
+      const sampling::SamplerState& sampler, int token) {
+    if (!sampler.config().logprobs)
+      return std::nullopt;
+    std::string error;
+    const auto logits = state.session().CopyLogits(&error);
+    if (logits.empty())
+      throw std::runtime_error("DeepSeek token selection failed: " + error);
+    return sampling::CollectLogprobs(logits, token, sampler.config().logprobs);
+  }
+
   [[nodiscard]] bool tp() const noexcept {
     return model_->TpCommunicator() != nullptr;
   }
@@ -1668,6 +1664,7 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
       .dspark_model_path =
           use_dspark ? options.speculative.draft_model_path : std::string{},
       .tp = tp,
+      .sessions = static_cast<std::uint32_t>(options.session_count),
   };
   try {
     ApplyProviderOptions(options.provider_options, model_options);

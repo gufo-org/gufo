@@ -9,8 +9,8 @@ references, reference videos (Ref2VA) and 2K regeneration aren't supported.
 ## Files
 
 > **Warning:** You obtain the checkpoint and accept the MiniMax H3 Community
-> License Agreement yourself. Gufo ships no H3 weights or tokenizer, and never
-> downloads the model. See the
+> License Agreement yourself. Gufo ships no H3 weights or tokenizer, and
+> `gufo serve` never downloads them; `gufo model install minimax-h3` does. See the
 > [third-party notices](../../THIRD_PARTY_NOTICES.md).
 
 | Item | Pinned identity |

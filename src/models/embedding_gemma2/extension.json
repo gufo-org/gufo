@@ -122,7 +122,7 @@
   },
   "docs": {
     "title": "EmbeddingGemma 2",
-    "inputs": "BF16 safetensors; text/image to embeddings",
+    "inputs": "BF16 safetensors; text, images, audio and video to embeddings",
     "guide": "docs/models/embeddinggemma-2.md"
   },
   "tests": [

@@ -800,20 +800,21 @@ TEST_CASE("A lost device that stops the server names the loss or nothing") {
   const auto runner = std::make_shared<Runner>();
   const auto images =
       std::make_shared<gufo::server::ImageService>(runner, "image-test");
-  std::atomic<HttpServer*> served{nullptr};
-  std::jthread stopping;
+  std::binary_semaphore device_lost{0};
   // The loss shuts the server down, which cancels every request and closes the
   // connections whose reply is not written yet. `gufo serve` stops a moment
   // after its hook; here nothing waits, so a client may get no reply.
-  HttpServer server(
-      "127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr,
-      {.on_device_lost =
-           [&] { stopping = std::jthread([&] { served.load()->stop(); }); }},
-      images);
-  served = &server;
+  HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr,
+                    {.on_device_lost = [&] { device_lost.release(); }}, images);
   std::string error;
   assert(server.start(&error));
   std::jthread worker([&] { server.run(false); });
+  // run() may return before stop() does, so this thread ends before the server
+  // goes.
+  const std::jthread stopping([&] {
+    device_lost.acquire();
+    server.stop();
+  });
   std::array<std::string, 4> replies;
   {
     std::vector<std::jthread> clients;

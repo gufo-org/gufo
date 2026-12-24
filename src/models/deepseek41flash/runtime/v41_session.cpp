@@ -45,6 +45,19 @@ struct ds41_session {
    * before another session overwrites the shared logits buffer. */
   mutable bool logits_dirty = false;
   mutable uint32_t logits_row = 0;
+  /* After a greedy selection, a single-token evaluation also takes its
+   * argmax on the device (argmax_token, set while argmax_ready), so the next
+   * greedy selection reads no logits. */
+  mutable bool greedy = false;
+  mutable bool argmax_ready = false;
+  int32_t argmax_token = -1;
+  /* The same for a request that draws by key: the last draw's temperature and
+   * the next one's key (temperature 0 after another selection), and those
+   * argmax_token was drawn with. */
+  mutable float draw_temperature = 0.0f;
+  uint64_t draw_key = 0;
+  float drawn_temperature = 0.0f;
+  uint64_t drawn_key = 0;
   bool valid = false;
   /* The first position whose decoder-layer rows the windows hold, through
    * the frontier: rows before it skipped the decoder (bounded replay). */
@@ -72,8 +85,8 @@ struct ds41_session {
    * of a speculative evaluation keeps single-token numerics. */
   static constexpr uint32_t kVerifyRows = DS41_DECODER_MAX_SPECULATIVE;
   static constexpr float kAcceptPrior = 0.7f;
-  /* Greedy cycles with the drafter's learned acceptance head draft the
-   * request's limit and verify the prefix that maximizes the expected
+  /* Greedy and keyed cycles with the drafter's learned acceptance head draft
+   * the request's limit and verify the prefix that maximizes the expected
    * emitted tokens over the cycle's time, with the head's predictions as the
    * acceptance estimates. Each emitted token takes one draw at its position
    * whatever the prefix, so the timing-based cut leaves outputs unchanged.
@@ -261,7 +274,8 @@ bool flush_other_dirty_logits(ds41_engine* e, ds41_session* const* replacing,
  * is set (single-token decode), logits stay on the device until read. */
 bool eval(ds41_session* s, const int* tokens, uint32_t n, char* error,
           size_t capacity, uint32_t prompt_end = 0, int32_t* argmax = nullptr,
-          bool defer_logits = false) {
+          bool defer_logits = false, const ds41_v41_draws* draws = nullptr) {
+  s->argmax_ready = false;
   ds41_decoder_clear_lora_nonfinite(s->decoder);
   if ((int)(s->tokens.size() + n) >= s->context) {
     set_error(error, capacity, "context is full");
@@ -282,7 +296,7 @@ bool eval(ds41_session* s, const int* tokens, uint32_t n, char* error,
       : (argmax || defer_logits)
           ? ds41_decoder_eval_argmax(s->decoder, tokens, n,
                                      defer_logits ? nullptr : s->logits.data(),
-                                     1, argmax)
+                                     1, argmax, draws)
           : ds41_decoder_eval(s->decoder, tokens, n, s->logits.data(), 1,
                               nullptr, nullptr);
   if (rc != 0) {
@@ -489,7 +503,11 @@ int ds41_session_sync(ds41_session* s, const ds41_tokens* prompt,
       set_error(error, capacity, "prefill cancelled");
       return DS41_SESSION_SYNC_INTERRUPTED;
     }
-    const uint32_t count = (uint32_t)std::min(batch, n - i);
+    /* Later batches' Engram rows are read during the batch before them. */
+    const size_t width =
+        i == start ? ds41_decoder_first_batch(s->decoder, prompt->v + i, n - i)
+                   : batch;
+    const uint32_t count = (uint32_t)std::min(width, n - i);
     const size_t next = i + count;
     const bool last = next == n;
     ds41_decoder_set_lookahead(
@@ -503,30 +521,58 @@ int ds41_session_sync(ds41_session* s, const ds41_tokens* prompt,
 }
 
 int ds41_session_argmax(const ds41_session* s) {
-  if (!s || !s->valid || !materialize_logits(s))
+  if (!s || !s->valid)
+    return -1;
+  s->greedy = true;
+  s->draw_temperature = 0.0f;
+  if (s->argmax_ready && s->logits_dirty && s->drawn_temperature == 0.0f)
+    return s->argmax_token;
+  /* Resident logits stay there: only the token comes down. */
+  int32_t token = -1;
+  if (s->logits_dirty && ds41_decoder_argmax(s->decoder, s->logits_row, &token))
+    return token;
+  if (!materialize_logits(s))
     return -1;
   return ds41_sample_argmax(s->logits.data(), vocab(s));
 }
 
 int ds41_session_sample(const ds41_session* s, float temperature, int top_k,
                         float top_p, float min_p, uint64_t* rng_state) {
+  if (s) {
+    s->greedy = false;
+    s->draw_temperature = 0.0f;
+  }
   if (!s || !s->valid || !rng_state || !materialize_logits(s))
     return -1;
   return ds41_sample_top_p_min_p(s->logits.data(), vocab(s), temperature, top_k,
                                  top_p, min_p, rng_state);
 }
 
-int ds41_session_device_sample(ds41_session* s, float temperature, double u,
-                               double u2, int* token, int* uniforms) {
-  if (!s || !s->valid || !s->logits_dirty || !token || !uniforms)
+int ds41_session_draw(ds41_session* s, float temperature, uint64_t key,
+                      uint64_t next_key, int* token) {
+  if (!s || !s->valid || !token || !(temperature > 0.0f))
     return 1;
-  ds41_v41_sample_result r{};
-  if (!ds41_decoder_sample(s->decoder, s->logits_row, nullptr, nullptr, 0,
-                           temperature, u, u2, &r) ||
-      r.degenerate || r.token < 0 || r.token >= (int)vocab(s))
+  int32_t drawn = -1;
+  if (s->argmax_ready && s->logits_dirty &&
+      s->drawn_temperature == temperature && s->drawn_key == key) {
+    drawn = s->argmax_token;
+  } else {
+    ds41_v41_draws draws{};
+    draws.temperature[0] = temperature;
+    draws.key[0] = key;
+    /* Logits the host holds may no longer be the device's. */
+    if (!(s->logits_dirty ? ds41_decoder_draw(s->decoder, s->logits_row,
+                                              nullptr, draws, &drawn)
+                          : ds41_decoder_draw(s->decoder, UINT32_MAX,
+                                              s->logits.data(), draws, &drawn)))
+      return 1;
+  }
+  if (drawn < 0 || drawn >= (int32_t)vocab(s))
     return 1;
-  *token = r.token;
-  *uniforms = r.uniforms;
+  s->greedy = false;
+  s->draw_temperature = temperature;
+  s->draw_key = next_key;
+  *token = drawn;
   return 0;
 }
 
@@ -544,8 +590,21 @@ int ds41_session_eval(ds41_session* s, int token, char* error,
     return 1;
   }
   /* The logits stay on the device until read: a device draw
-   * (ds41_session_device_sample) never downloads them. */
-  return eval(s, &token, 1, error, capacity, 0, nullptr, true) ? 0 : 1;
+   * (ds41_session_draw) never downloads them. */
+  /* An adapter's nonfinite rows fail at selection, as without the hint. */
+  const bool selects = (s->greedy || s->draw_temperature > 0.0f) &&
+                       !ds41_decoder_lora(s->decoder);
+  ds41_v41_draws draws{};
+  draws.temperature[0] = s->draw_temperature;
+  draws.key[0] = s->draw_key;
+  if (!eval(s, &token, 1, error, capacity, 0,
+            selects ? &s->argmax_token : nullptr, true,
+            selects ? &draws : nullptr))
+    return 1;
+  s->argmax_ready = selects;
+  s->drawn_temperature = draws.temperature[0];
+  s->drawn_key = draws.key[0];
+  return 0;
 }
 
 int ds41_sessions_eval_batch(const ds41_session_batch_item* items, size_t count,
@@ -609,6 +668,19 @@ uint32_t best_width(const ds41_session* s, const float* accept, uint32_t limit,
   return best_w;
 }
 
+/* P(draft accepted | the drafts before it were) from the drafter's acceptance
+ * head and the draft's lead over the runner-up, in logits (negative: unknown).
+ * A logistic fit over 1,792 full-width cycles of eight kinds of text, greedy
+ * and drawn by key, whose separate fits agree. */
+float acceptance(float confidence, float margin) {
+  if (margin < 0.0f)
+    return confidence;
+  const float p = std::clamp(confidence, 1e-3f, 1.0f - 1e-3f);
+  const float z = 0.65f * std::log(p / (1.0f - p)) +
+                  0.42f * std::min(margin, 10.0f) - 0.75f;
+  return 1.0f / (1.0f + std::exp(-z));
+}
+
 /* Whether a learned cycle drafts: while a draft is expected to save more
  * time than it costs, and otherwise on probes that re-measure the saving. */
 bool learned_drafts(ds41_session* s) {
@@ -645,6 +717,15 @@ int draw(const ds41_session* s, const ds41_dspark_sampler* sampler,
                    sampler->try_accept_argmax(sampler->ctx, top)))
     return top;
   return sampler->sample(sampler->ctx, row, vocab(s));
+}
+
+/* Records a token drawn on the device from `row` in the request's sampler. */
+void record(const ds41_dspark_sampler* sampler, const float* row,
+            uint32_t n_vocab, int token) {
+  if (sampler->adopt)
+    sampler->adopt(sampler->ctx, row, n_vocab, token);
+  else
+    sampler->accept(sampler->ctx, token);
 }
 
 /* Before a host draw from row `row` of the last evaluation: when the
@@ -730,12 +811,21 @@ struct Cycle {
   uint32_t row_downloaded = 0;  // bitmask of rows copied from device
   int32_t argmax[ds41_session::kVerifyRows] =
       {};  // each row's argmax, from the evaluation
+  /* The request draws by key (ds41_v41_draws): argmax holds each row's draw,
+   * which depends on the prefix and the seed alone, so its drafts take the
+   * greedy path: any proposals, any width. draws has every row's key, and
+   * temperature 0 for an argmax. select: the evaluation leaves the logits
+   * out. */
+  bool keyed = false, select = false;
+  float temperature = 0.0f;
+  ds41_v41_draws draws{};
   /* A drafter pass this cycle waits for (draft), its learned width policy,
    * whether a learned cycle drafted and the saving its width predicts, and
    * the drafter's outputs. */
   bool draft = false, learned = false, drafted = false;
   float gain = 0.0f;
-  float top[DS41_DSPARK_BLOCK] = {}, confidence[DS41_DSPARK_BLOCK] = {};
+  float top[DS41_DSPARK_BLOCK] = {}, margin[DS41_DSPARK_BLOCK] = {},
+        confidence[DS41_DSPARK_BLOCK] = {};
   std::chrono::steady_clock::time_point t0, t1;
   /* The verification's outcome (finish), which a TP2 drafting rank sends
    * its peer for a sampled block. */
@@ -772,8 +862,13 @@ int prepare(Cycle& c, char* error, size_t capacity) {
   // Device-drawn proposals retain q for exact p/q verification. On a TP2
   // pair the drafting rank verifies a sampled block and its peer adopts the
   // outcome (finish).
-  c.stochastic =
-      sampler && sampler->verify && sampler->draws && sampler->retain;
+  c.temperature = sampler && sampler->draw_temperature && !s->engine->tp
+                      ? sampler->draw_temperature(sampler->ctx)
+                      : 0.0f;
+  c.keyed = c.temperature > 0.0f;
+  c.select = c.keyed || !sampler || sampler->try_accept_argmax;
+  c.stochastic = !c.keyed && sampler && sampler->verify && sampler->draws &&
+                 sampler->retain;
   int* out = item.emitted;
   const auto emit = [&](int token) { out[(*item.n_emitted)++] = token; };
   c.done = true;
@@ -783,7 +878,16 @@ int prepare(Cycle& c, char* error, size_t capacity) {
       s->valid = false;
       return 1;
     }
-    const int anchor = draw(s, sampler, s->logits.data());
+    int anchor = -1;
+    if (c.keyed) {
+      const uint64_t key = sampler->rng(sampler->ctx);
+      if (ds41_session_draw(s, c.temperature, key, key, &anchor) == 0) {
+        (void)sampler->uniform(sampler->ctx);
+        record(sampler, s->logits.data(), n_vocab, anchor);
+      }
+    } else {
+      anchor = draw(s, sampler, s->logits.data());
+    }
     if (anchor < 0 || anchor >= (int)n_vocab) {
       set_error(error, capacity,
                 "DSpark target logits contain no finite values");
@@ -806,13 +910,23 @@ int prepare(Cycle& c, char* error, size_t capacity) {
       std::min((uint32_t)(s->context - (int)c.first - 2), budget - 1);
   c.t0 = std::chrono::steady_clock::now();
   c.block[0] = anchor;
+  if (c.keyed) {
+    const uint64_t start = sampler->rng(sampler->ctx);
+    for (uint32_t i = 0; i < ds41_session::kVerifyRows; i++) {
+      c.draws.temperature[i] = c.temperature;
+      c.draws.key[i] = sampler->rng(sampler->ctx);
+      (void)sampler->uniform(sampler->ctx);
+    }
+    sampler->set_rng(sampler->ctx, start);
+  }
   /* Prompt lookup first: a copy costs no drafting. Sampled requests index
    * their starting prompt plus any closed `<think>...</think>` reasoning span
    * in the current request (strictly before `</think>`), keeping the live
-   * answer excluded. */
+   * answer excluded. Requests that draw by key copy as greedy ones do: what
+   * they copy cannot change what they draw. */
   if (s->lookup.Step(c.first)) {
     using Lookup = gufo::models::deepseek_v41_flash::lookup::PromptLookup<int>;
-    const bool sampled = sampler && !sampler->unmodified_argmax;
+    const bool sampled = sampler && !sampler->unmodified_argmax && !c.keyed;
     if (sampled) {
       const size_t source_end = sampled_lookup_source_end(s);
       const uint32_t request_start = s->lookup.Save().request_start;
@@ -872,12 +986,13 @@ ds41_dspark_draft_request draft_request(Cycle& c) {
   r.drafts = c.block + 1;
   r.count = c.tail;
   r.sampler = c.stochastic ? c.item->sampler : nullptr;
+  r.draws = c.stochastic ? nullptr : &c.draws;
   r.top = c.top;
+  r.margin = c.margin;
   r.confidence = c.learned ? c.confidence : nullptr;
   return r;
 }
 
-/* After the drafter pass: the cycle's width from its drafts. */
 /* After a learned cycle that drafted: gain_ms follows the time its draft
  * saved, the emitted tokens' time as plain steps minus the cycle's time after
  * the draft (zero when it verified none). A joint cycle's time is not its
@@ -904,6 +1019,7 @@ void learned_outcome(ds41_session* s, const Cycle& c, uint32_t emitted,
   p.plain = 0;
 }
 
+/* After the drafter pass: the cycle's width from its drafts. */
 void finish_draft(Cycle& c, bool drafted) {
   ds41_session* s = c.item->session;
   if (!drafted)
@@ -914,7 +1030,10 @@ void finish_draft(Cycle& c, bool drafted) {
     if (!c.shared)
       ema(p.draft_ms, ms(c.t0, c.t1));
     c.drafted = true;
-    c.tail = best_width(s, c.confidence, c.tail, true, &c.gain);
+    float accept[DS41_DSPARK_BLOCK] = {};
+    for (uint32_t i = 0; i < c.tail; i++)
+      accept[i] = acceptance(c.confidence[i], c.margin[i]);
+    c.tail = best_width(s, accept, c.tail, true, &c.gain);
   } else if (c.learned) {
     c.tail = 0;
   } else if (c.stochastic) {
@@ -987,7 +1106,8 @@ int evaluate(Cycle& c, char* error, size_t capacity) {
   ds41_session* s = c.item->session;
   ds41_decoder_clear_lora_nonfinite(s->decoder);
   if (c.m == 1) {
-    if (!eval(s, c.block, 1, error, capacity, 0, c.argmax, true))
+    if (!eval(s, c.block, 1, error, capacity, 0, c.argmax, true,
+              c.select ? &c.draws : nullptr))
       return 1;
     c.logits_deferred = true;
     return 0;
@@ -998,8 +1118,8 @@ int evaluate(Cycle& c, char* error, size_t capacity) {
   }
   if (s->before_write)
     s->before_write(s->write_data, c.first, c.first + c.m);
-  if (ds41_decoder_eval_speculative(s->decoder, c.block, c.m, nullptr,
-                                    c.argmax) != 0) {
+  if (ds41_decoder_eval_speculative(s->decoder, c.block, c.m, nullptr, c.argmax,
+                                    c.select ? &c.draws : nullptr) != 0) {
     set_error(error, capacity,
               ds41_decoder_lora_nonfinite(s->decoder)
                   ? "adapted target produced nonfinite logits"
@@ -1023,6 +1143,7 @@ int evaluate_joint(Cycle* const* cycles, uint32_t count, char* error,
   const int* tokens[DS41_DECODER_MAX_JOINT];
   uint32_t ns[DS41_DECODER_MAX_JOINT];
   int32_t* argmax[DS41_DECODER_MAX_JOINT];
+  const ds41_v41_draws* draws[DS41_DECODER_MAX_JOINT];
   for (uint32_t i = 0; i < count; i++) {
     ds41_session* s = cycles[i]->item->session;
     if ((int)(s->tokens.size() + cycles[i]->m) >= s->context)
@@ -1032,6 +1153,7 @@ int evaluate_joint(Cycle* const* cycles, uint32_t count, char* error,
     tokens[i] = cycles[i]->block;
     ns[i] = cycles[i]->m;
     argmax[i] = cycles[i]->argmax;
+    draws[i] = cycles[i]->select ? &cycles[i]->draws : nullptr;
   }
   /* The batch's own deferred logits stay dirty until the joint evaluation
    * runs: if it falls back to separate evaluations, each one downloads the
@@ -1046,8 +1168,8 @@ int evaluate_joint(Cycle* const* cycles, uint32_t count, char* error,
     if (s->before_write)
       s->before_write(s->write_data, c.first, c.first + c.m);
   }
-  const int rc =
-      ds41_decoder_eval_joint(decoders, tokens, ns, count, nullptr, argmax);
+  const int rc = ds41_decoder_eval_joint(decoders, tokens, ns, count, nullptr,
+                                         argmax, draws);
   if (rc == 1) {
     set_error(error, capacity, "DSpark verification failed");
     for (uint32_t i = 0; i < count; i++) {
@@ -1183,6 +1305,24 @@ int finish_cycle(Cycle& c, char* error, size_t capacity,
     }
     sampler->set_rng(sampler->ctx, o.rng);
   }
+  /* Row i's selection of a request that draws by key. A row its sampler no
+   * longer draws from whole (a grammar took over) is the host sampler's;
+   * false for a failed download. */
+  const auto keyed_draw = [&](uint32_t i, int* token) {
+    const bool drawn = c.argmax[i] >= 0 &&
+                       sampler->draw_temperature(sampler->ctx) == c.temperature;
+    const float* row = drawn && !sampler->adopt ? nullptr : row_host(i);
+    if (!row && !(drawn && !sampler->adopt))
+      return false;
+    if (drawn) {
+      *token = c.argmax[i];
+      (void)sampler->uniform(sampler->ctx);
+      record(sampler, row, n_vocab, *token);
+    } else {
+      *token = sampler->sample(sampler->ctx, row, n_vocab);
+    }
+    return true;
+  };
   for (uint32_t i = 1; i < m && !adopted; i++) {
     const int32_t top = c.argmax[i - 1];
     if (next >= 0) {
@@ -1190,9 +1330,16 @@ int finish_cycle(Cycle& c, char* error, size_t capacity,
       continue;
     }
     int drawn = -1, argmax = -1;
-    if (!device_draw(s, sampler, i - 1,
-                     proposals ? proposals + (i - 1) : nullptr, &drawn,
-                     &argmax)) {
+    if (c.keyed) {
+      if (!keyed_draw(i - 1, &drawn)) {
+        set_error(error, capacity, "ROCm logits download failed");
+        s->valid = false;
+        return 1;
+      }
+      argmax = drawn;
+    } else if (!device_draw(s, sampler, i - 1,
+                            proposals ? proposals + (i - 1) : nullptr, &drawn,
+                            &argmax)) {
       argmax = top;
       if (!(c.stochastic && c.copied == 0) &&
           (!sampler || (sampler->try_accept_argmax && top >= 0 &&
@@ -1246,8 +1393,14 @@ int finish_cycle(Cycle& c, char* error, size_t capacity,
   }
   /* The token after a fully accepted block (or a plain step): the last row. */
   int bonus_argmax = -1;
-  if (next < 0 &&
-      !device_draw(s, sampler, m - 1, nullptr, &next, &bonus_argmax)) {
+  if (next < 0 && c.keyed) {
+    if (!keyed_draw(m - 1, &next)) {
+      set_error(error, capacity, "ROCm logits download failed");
+      s->valid = false;
+      return 1;
+    }
+  } else if (next < 0 &&
+             !device_draw(s, sampler, m - 1, nullptr, &next, &bonus_argmax)) {
     const int32_t top = c.argmax[m - 1];
     if (!sampler || (sampler->try_accept_argmax && top >= 0 &&
                      sampler->try_accept_argmax(sampler->ctx, top))) {

@@ -36,6 +36,7 @@ struct ds41_engine {
   ds41_expert_store* expert_store;
   bool rocm_ready;
   uint32_t prefill_batch;  // most tokens per prefill batch
+  uint32_t sessions;       // the caller will create
   bool exact_prefill;      // no decoder SWA bounded replay
   float* image_bias;       // device [layer][expert], or NULL without vision
   struct ds41_tp* tp;      // this rank of a TP2 pair, or NULL
@@ -43,6 +44,10 @@ struct ds41_engine {
    * or displaced by another session's evaluation. */
   ds41_session* dirty_logits[DS41_DECODER_MAX_JOINT];
   uint32_t n_dirty_logits;
+  /* The output head's sketch and its screen's device words, or NULL
+   * (ds41_engine_prepare_head_sketch). */
+  void* head_sketch;
+  void* head_scratch;
 };
 
 /* Maps the GGUF at `path` (the first shard of a split build) and parses its

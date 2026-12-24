@@ -46,7 +46,7 @@ impl Command for Options {
     fn new(_: &[u8]) -> Self {
         let mut parser = Parser::new(
             b"gufo serve rerank",
-            b"Serve reranking models (/v1/rerank, /v1/reranking, /rerank).",
+            b"Serve reranking models (/v1/rerank, /v1/reranking, /rerank, /reranking, /v2/rerank).",
         );
         let model = parser.add(
             b"-m",

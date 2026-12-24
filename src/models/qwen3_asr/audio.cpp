@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -13,11 +12,11 @@
 #include <string>
 #include <string_view>
 #include <thread>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "gufo/ext/audio.hpp"
+#include "gufo/ext/experimental/audio_resample.hpp"
 
 namespace gufo::models::qwen3_asr {
 namespace {
@@ -107,16 +106,6 @@ AudioBuffer DecodeAudioBytes(std::span<const std::byte> bytes) {
   }
 }
 
-std::int64_t ReflectIndex(std::int64_t index, std::int64_t length) {
-  if (length <= 1) {
-    return 0;
-  }
-  while (index < 0 || index >= length) {
-    index = index < 0 ? -index : 2 * length - index - 2;
-  }
-  return index;
-}
-
 double HertzToSlaneyMel(double hertz) {
   constexpr double kMinLogHertz = 1000.0;
   constexpr double kMinLogMel = 15.0;
@@ -171,9 +160,46 @@ MelFilterbank MakeMelFilterbank() {
   return result;
 }
 
+/// The filters are triangles: each mel band covers only a few adjacent bins.
+struct MelBand {
+  std::size_t begin{0U};
+  std::size_t end{0U};
+};
+
+std::array<MelBand, kAudioMelBins> MakeMelBands(const MelFilterbank& filters) {
+  std::array<MelBand, kAudioMelBins> bands{};
+  for (std::size_t mel = 0; mel < kAudioMelBins; ++mel) {
+    MelBand& band = bands[mel];
+    for (std::size_t bin = 0; bin < kFrequencyBins; ++bin) {
+      if (filters[bin * kAudioMelBins + mel] != 0.0F) {
+        band.begin = band.end == 0U ? bin : band.begin;
+        band.end = bin + 1U;
+      }
+    }
+  }
+  return bands;
+}
+
+// The DFT sums a block of outputs, one per lane, over all samples before it
+// goes on to the next block, so that the sums stay in registers.
+constexpr std::size_t kDftLanes = 8U;
+constexpr std::size_t kDftBlockVectors = 17U;
+constexpr std::size_t kDftBlockOutputs = kDftBlockVectors * kDftLanes;
+constexpr std::size_t kDftBlocks = 3U;
+constexpr std::size_t kDftOutputs = kDftBlocks * kDftBlockOutputs;
+static_assert(kDftOutputs >= 2U * kFrequencyBins);
+
+using DftSums = std::array<double, kDftOutputs>;
+
 struct DftTable {
-  std::array<float, kFrequencyBins * kAudioFftSize> real{};
-  std::array<float, kFrequencyBins * kAudioFftSize> imaginary{};
+  /// Real parts of all bins, then imaginary parts: [block][sample][output].
+  std::array<float, kDftOutputs * kAudioFftSize> values{};
+
+  float& At(std::size_t output, std::size_t sample) {
+    const std::size_t block = output / kDftBlockOutputs;
+    return values[(block * kAudioFftSize + sample) * kDftBlockOutputs +
+                  output % kDftBlockOutputs];
+  }
 };
 
 DftTable MakeDftTable() {
@@ -187,23 +213,65 @@ DftTable MakeDftTable() {
       const double phase = -2.0 * std::numbers::pi *
                            static_cast<double>(bin * sample) /
                            static_cast<double>(kAudioFftSize);
-      const std::size_t index = bin * kAudioFftSize + sample;
-      result.real[index] = static_cast<float>(window * std::cos(phase));
-      result.imaginary[index] = static_cast<float>(window * std::sin(phase));
+      result.At(bin, sample) = static_cast<float>(window * std::cos(phase));
+      result.At(kFrequencyBins + bin, sample) =
+          static_cast<float>(window * std::sin(phase));
     }
   }
   return result;
 }
 
+/// The windowed DFT of one frame. Each output adds its products in sample
+/// order, and a product of two floats is exact in double, so neither the lane
+/// count nor a fused multiply-add changes a bit.
+[[gnu::always_inline]] inline void SumDft(const DftTable& table,
+                                          const float* samples, DftSums& sums) {
+  using Doubles = double __attribute__((vector_size(kDftLanes * 8U)));
+  using Floats = float __attribute__((vector_size(kDftLanes * 4U)));
+  const float* row = table.values.data();
+  for (std::size_t block = 0; block < kDftBlocks; ++block) {
+    Doubles totals[kDftBlockVectors] = {};
+    for (std::size_t sample = 0; sample < kAudioFftSize; ++sample) {
+      const double value = samples[sample];
+      for (Doubles& total : totals) {
+        Floats factors;
+        std::memcpy(&factors, row, sizeof(factors));
+        total += value * __builtin_convertvector(factors, Doubles);
+        row += kDftLanes;
+      }
+    }
+    std::memcpy(sums.data() + block * kDftBlockOutputs, totals, sizeof(totals));
+  }
+}
+
+#if defined(__x86_64__)
+__attribute__((target("avx512f"))) void ComputeDftAvx512(const DftTable& table,
+                                                         const float* samples,
+                                                         DftSums& sums) {
+  SumDft(table, samples, sums);
+}
+#endif
+
+void ComputeDft(const DftTable& table, const float* samples, DftSums& sums) {
+#if defined(__x86_64__)
+  static const bool has_avx512f = __builtin_cpu_supports("avx512f");
+  if (has_avx512f) {
+    ComputeDftAvx512(table, samples, sums);
+    return;
+  }
+#endif
+  SumDft(table, samples, sums);
+}
+
 /// Splits `count` items across the available cores and runs `body(begin, end)`
-/// on each contiguous range. Ranges never overlap and each range keeps its
-/// items in ascending order, so any per-item computation stays bit-identical to
-/// the serial loop.
+/// on each contiguous range, with at least `grain` items to pay for a thread.
+/// Ranges never overlap and each range keeps its items in ascending order, so
+/// any per-item computation stays bit-identical to the serial loop.
 template<typename Body>
-void ForEachRange(std::size_t count, const Body& body) {
+void ForEachRange(std::size_t count, std::size_t grain, const Body& body) {
   const unsigned int cores = std::max(1U, std::thread::hardware_concurrency());
   const std::size_t workers =
-      std::min<std::size_t>(cores, std::max<std::size_t>(1U, count));
+      std::min<std::size_t>(cores, std::max<std::size_t>(1U, count / grain));
   if (workers <= 1U) {
     body(0U, count);
     return;
@@ -225,18 +293,6 @@ void ForEachRange(std::size_t count, const Body& body) {
     thread.join();
   }
 }
-
-constexpr std::int64_t kResamplerRadius = 24;
-constexpr std::size_t kResamplerTaps =
-    2U * static_cast<std::size_t>(kResamplerRadius);
-
-/// One windowed-sinc resampler tap set for a single fractional output phase.
-struct ResamplerPhase {
-  std::array<double, kResamplerTaps> weights{};
-  std::array<std::int64_t, kResamplerTaps> offsets{};
-  std::size_t taps{0U};
-  double normalization{0.0};
-};
 
 }  // namespace
 
@@ -270,77 +326,11 @@ std::vector<float> ResampleMono16k(const AudioBuffer& audio) {
     }
     mono[frame] = static_cast<float>(sum / audio.channels);
   }
-  if (audio.sample_rate == kAudioSampleRate) {
-    return mono;
-  }
-
   // A compact windowed-sinc converter avoids folding ultrasonic energy into
   // the speech band when validating 24 kHz Qwen3-TTS output. The 16 kHz
-  // reference path above intentionally remains an exact copy.
-  const std::size_t output_frames = static_cast<std::size_t>(
-      (static_cast<std::uint64_t>(input_frames) * kAudioSampleRate +
-       audio.sample_rate - 1U) /
-      audio.sample_rate);
-  std::vector<float> result(output_frames, 0.0F);
-  const double scale = static_cast<double>(audio.sample_rate) /
-                       static_cast<double>(kAudioSampleRate);
-  const double cutoff =
-      std::min(1.0, static_cast<double>(kAudioSampleRate) /
-                        static_cast<double>(audio.sample_rate));
-  // Each tap weight depends only on `position - source`, and with
-  // `source = floor(position) + tap` that difference is the correctly-rounded
-  // value of `frac - tap` where `frac = position - floor(position)`. Two output
-  // frames with a bit-identical `frac` therefore produce bit-identical weights,
-  // so the 48 sine and cosine evaluations per output frame collapse to one
-  // evaluation per distinct fractional phase. A rate that is an exact multiple
-  // of 16 kHz has a single phase; 44.1 kHz has 160.
-  std::unordered_map<std::uint64_t, ResamplerPhase> phases;
-  for (std::size_t frame = 0; frame < output_frames; ++frame) {
-    const double position = static_cast<double>(frame) * scale;
-    const auto center = static_cast<std::int64_t>(std::floor(position));
-    const double fraction = position - static_cast<double>(center);
-    const std::uint64_t key = std::bit_cast<std::uint64_t>(fraction);
-
-    auto entry = phases.find(key);
-    if (entry == phases.end()) {
-      ResamplerPhase phase_taps;
-      for (std::int64_t tap = -kResamplerRadius + 1; tap <= kResamplerRadius;
-           ++tap) {
-        const double distance = position - static_cast<double>(center + tap);
-        const double window_position =
-            std::abs(distance) / static_cast<double>(kResamplerRadius);
-        if (window_position >= 1.0) {
-          continue;
-        }
-        const double phase = std::numbers::pi * cutoff * distance;
-        const double sinc = phase == 0.0 ? 1.0 : std::sin(phase) / phase;
-        const double window =
-            0.5 + 0.5 * std::cos(std::numbers::pi * window_position);
-        const double weight = cutoff * sinc * window;
-        phase_taps.offsets[phase_taps.taps] = tap;
-        phase_taps.weights[phase_taps.taps] = weight;
-        ++phase_taps.taps;
-        phase_taps.normalization += weight;
-      }
-      entry = phases.emplace(key, phase_taps).first;
-    }
-
-    const ResamplerPhase& phase_taps = entry->second;
-    double weighted = 0.0;
-    for (std::size_t tap = 0; tap < phase_taps.taps; ++tap) {
-      const std::int64_t reflected =
-          ReflectIndex(center + phase_taps.offsets[tap],
-                       static_cast<std::int64_t>(input_frames));
-      weighted +=
-          static_cast<double>(mono[static_cast<std::size_t>(reflected)]) *
-          phase_taps.weights[tap];
-    }
-    result[frame] =
-        phase_taps.normalization == 0.0
-            ? 0.0F
-            : static_cast<float>(weighted / phase_taps.normalization);
-  }
-  return result;
+  // reference path intentionally remains an exact copy.
+  return core::ResampleWindowedSinc(std::move(mono), audio.sample_rate,
+                                    kAudioSampleRate);
 }
 
 LogMelFeatures ComputeLogMelFeatures(std::span<const float> waveform) {
@@ -357,71 +347,53 @@ LogMelFeatures ComputeLogMelFeatures(std::span<const float> waveform) {
     throw std::invalid_argument("Qwen3-ASR input contains non-finite samples");
   }
 
-  std::vector<float> padded(waveform.size() + 2U * kCenterPadding);
-  for (std::size_t index = 0; index < padded.size(); ++index) {
-    const std::int64_t source =
-        ReflectIndex(static_cast<std::int64_t>(index) -
-                         static_cast<std::int64_t>(kCenterPadding),
-                     static_cast<std::int64_t>(waveform.size()));
-    padded[index] = waveform[static_cast<std::size_t>(source)];
-  }
+  // Longer than the padding, so each side reflects only once.
+  std::vector<float> padded;
+  padded.reserve(waveform.size() + 2U * kCenterPadding);
+  const auto head = waveform.subspan(1U, kCenterPadding);
+  padded.assign(head.rbegin(), head.rend());
+  padded.insert(padded.end(), waveform.begin(), waveform.end());
+  const auto tail = waveform.last(kCenterPadding + 1U).first(kCenterPadding);
+  padded.insert(padded.end(), tail.rbegin(), tail.rend());
 
   const std::size_t stft_frames =
       1U + (padded.size() - kAudioFftSize) / kAudioHopLength;
   // WhisperFeatureExtractor intentionally drops the final centered STFT bin.
   const std::size_t frames = stft_frames - 1U;
-  // The windowed DFT is the dominant cost of the request's CPU work: 201 bins
-  // times 400 samples per frame, times about a hundred frames per audio second.
-  // Frames are independent and each frame keeps its own accumulation order, so
-  // spreading them across cores is bit-identical to the serial loop.
-  std::vector<float> power(kFrequencyBins * frames, 0.0F);
   static const DftTable dft = MakeDftTable();
-  ForEachRange(frames, [&](std::size_t begin, std::size_t end) {
-    for (std::size_t frame = begin; frame < end; ++frame) {
-      const float* samples = padded.data() + frame * kAudioHopLength;
-      for (std::size_t bin = 0; bin < kFrequencyBins; ++bin) {
-        double real = 0.0;
-        double imaginary = 0.0;
-        const std::size_t table_offset = bin * kAudioFftSize;
-        for (std::size_t sample = 0; sample < kAudioFftSize; ++sample) {
-          real += static_cast<double>(samples[sample]) *
-                  dft.real[table_offset + sample];
-          imaginary += static_cast<double>(samples[sample]) *
-                       dft.imaginary[table_offset + sample];
-        }
-        power[bin * frames + frame] =
-            static_cast<float>(real * real + imaginary * imaginary);
-      }
-    }
-  });
-
   static const MelFilterbank filters = MakeMelFilterbank();
+  static const std::array<MelBand, kAudioMelBins> bands = MakeMelBands(filters);
   LogMelFeatures result;
   result.frames = frames;
   result.values.resize(kAudioMelBins * frames);
-  // Mel bands are independent too, and the running maximum is
-  // order-independent, so each worker keeps a private maximum that is combined
-  // afterwards.
-  std::vector<float> worker_maxima(kAudioMelBins,
-                                   -std::numeric_limits<float>::infinity());
-  ForEachRange(kAudioMelBins, [&](std::size_t begin, std::size_t end) {
-    for (std::size_t mel = begin; mel < end; ++mel) {
-      float band_maximum = -std::numeric_limits<float>::infinity();
-      for (std::size_t frame = 0; frame < frames; ++frame) {
-        float sum = 0.0F;
-        for (std::size_t bin = 0; bin < kFrequencyBins; ++bin) {
-          sum +=
-              filters[bin * kAudioMelBins + mel] * power[bin * frames + frame];
+  // Frames are independent and each one keeps its own accumulation order, so
+  // spreading them across cores is bit-identical to the serial loop.
+  constexpr std::size_t kFramesPerThread = 48U;
+  ForEachRange(
+      frames, kFramesPerThread, [&](std::size_t begin, std::size_t end) {
+        DftSums sums;
+        std::array<float, kFrequencyBins> power;
+        for (std::size_t frame = begin; frame < end; ++frame) {
+          ComputeDft(dft, padded.data() + frame * kAudioHopLength, sums);
+          for (std::size_t bin = 0; bin < kFrequencyBins; ++bin) {
+            const double real = sums[bin];
+            const double imaginary = sums[kFrequencyBins + bin];
+            power[bin] =
+                static_cast<float>(real * real + imaginary * imaginary);
+          }
+          for (std::size_t mel = 0; mel < kAudioMelBins; ++mel) {
+            float sum = 0.0F;
+            for (std::size_t bin = bands[mel].begin; bin < bands[mel].end;
+                 ++bin) {
+              sum += filters[bin * kAudioMelBins + mel] * power[bin];
+            }
+            result.values[mel * frames + frame] =
+                std::log10(std::max(sum, 1.0e-10F));
+          }
         }
-        const float value = std::log10(std::max(sum, 1.0e-10F));
-        result.values[mel * frames + frame] = value;
-        band_maximum = std::max(band_maximum, value);
-      }
-      worker_maxima[mel] = band_maximum;
-    }
-  });
+      });
   float maximum = -std::numeric_limits<float>::infinity();
-  for (const float value : worker_maxima) {
+  for (const float value : result.values) {
     maximum = std::max(maximum, value);
   }
   const float floor = maximum - 8.0F;

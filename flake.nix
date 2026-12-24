@@ -239,12 +239,14 @@
               "tools/bench/speculative-corpus.py"
             ];
             # The README memory column the infrastructure generator checks
-            # comes from each model's benchmarks.json.
-            patterns = [ "docs(/internal(/models(/[^/]+(/benchmarks\\.json)?)?)?)?" ];
+            # comes from each model's benchmarks.json; the release page also
+            # reads those of the Loom packages.
+            patterns = [ "docs(/internal(/(models|loom)(/[^/]+(/benchmarks\\.json)?)?)?)?" ];
           };
 
           benchmarksSource = mkFilteredSource {
             directories = [
+              "docs/internal/loom"
               "docs/internal/models"
               "schemas"
               "tools/gufo"

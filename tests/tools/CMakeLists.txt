@@ -138,6 +138,12 @@ add_test(NAME next_release_version_test
   WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
 set_tests_properties(next_release_version_test PROPERTIES LABELS "cpu;repository" TIMEOUT 30)
 
+add_test(NAME release_text_test
+  COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/release_text_test.py
+  WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
+set_tests_properties(release_text_test PROPERTIES LABELS "cpu;repository" TIMEOUT 30)
+
 add_test(NAME hip_ccache_device_test
   COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/hip_ccache_device_test.py

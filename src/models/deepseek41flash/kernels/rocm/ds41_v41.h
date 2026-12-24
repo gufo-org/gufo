@@ -29,12 +29,27 @@ void ds41_v41_bridge(uint64_t bytes);
 /* out[t, r] = sum_k W[r, k] * x[t, k]; W is row-major BF16 or F32. */
 int ds41_v41_matmul_bf16(const uint16_t* w, const float* x, float* out,
                          uint32_t rows, uint32_t k, uint32_t n);
+/* Orders launches on the null stream among themselves without its barrier.
+ * A launch given a ticket is unordered: it may start before the launches ahead
+ * of it end. The last ordinary launch ahead of it must have started with its
+ * inputs complete, but for what the ticket's launches write, and the next
+ * ordinary launch waits for it. The matvecs only add their steps to the
+ * device counter `done` (zero at first) and to `count`; the route, plan and
+ * expert launches first wait on the device until `done` reaches `count`.
+ * `after` is a copy of a ticket: the launch is unordered and waits for the
+ * steps counted when the copy was made. */
+typedef struct {
+  uint32_t* done;
+  uint32_t count;
+} ds41_v41_ticket;
+
 /* F16 weights, the same per-row sums as F32 weights (the conversion is exact).
  */
 int ds41_v41_matmul_f16(const uint16_t* w, const float* x, float* out,
                         uint32_t rows, uint32_t k, uint32_t n);
 int ds41_v41_matmul_f32(const float* w, const float* x, float* out,
-                        uint32_t rows, uint32_t k, uint32_t n);
+                        uint32_t rows, uint32_t k, uint32_t n,
+                        ds41_v41_ticket* ticket = nullptr);
 
 /* Decode projections y[c, r] = W[r] . x_c for Q5_K (13) or Q8_0 (8) W
  * ([m][k] in GGUF blocks, k % 256 == 0) and FP32 activations, for n tokens
@@ -55,10 +70,14 @@ int ds41_v41_gemv(int type, const void* w, const float* x, float* y, uint32_t m,
  * sums as in the separate launches. Returns 0, 1 when the launch failed, or
  * -1 without launching for other types, slices or shapes: the caller then
  * takes the two launches. */
+/* With a ticket, each finished tile of y2 counts one step. An ordinary launch
+ * must separate a chain from the second one after it. */
 int ds41_v41_gemv_chain(int type, const void* wa, const void* wa_up,
                         float limit, const float* x, float* y1, uint32_t ma,
                         uint32_t ka, uint32_t rows_per_x, int slices_a,
-                        const void* wb, float* y2, uint32_t mb, int slices_b);
+                        const void* wb, float* y2, uint32_t mb, int slices_b,
+                        ds41_v41_ticket* ticket = nullptr,
+                        const ds41_v41_ticket* after = nullptr);
 /* Two matrices of one type and width k over the same x in one launch:
  * y1 = W1 x (m1 rows), y2 = W2 x (m2 rows), for n tokens of k floats (y1, y2
  * rows m1, m2 floats). */
@@ -70,7 +89,8 @@ int ds41_v41_gemv_pair(int type, const void* w1, float* y1, uint32_t m1,
  * clamp(up x, +-limit), for n tokens of k floats (y rows m floats). */
 int ds41_v41_gemv_swiglu(int type, const void* gate, const void* up,
                          const float* x, float* y, uint32_t m, uint32_t k,
-                         float limit, int slices, uint32_t n);
+                         float limit, int slices, uint32_t n,
+                         const ds41_v41_ticket* after = nullptr);
 /* Draft-only 2-bit symmetric LM head (Q2_S64: 72 bytes per 256 weights) and
  * MALL-resident 4-bit symmetric Markov W2 (Q4_M256: 128 B qs + 16 B scales per
  * 256-dim row) with top-128 exact target-head reranking. */
@@ -79,6 +99,17 @@ int ds41_v41_gemv_swiglu(int type, const void* gate, const void* up,
 #define DS41_V41_MARKOV_RERANK_SCRATCH_BYTES 8192u
 #define DS41_V41_MARKOV_MAX_BATCH 8u
 struct ds41_v41_proposal;
+/* What a draft row selects from its candidates' scores: the largest, a
+ * ds41_v41_proposal draw (*draw a uniform in units of 2^-24), or, with *draw
+ * the key of the target row it predicts (ds41_v41_draws), the largest score
+ * plus DS41_V41_DRAFT_NOISE times that row's noise. The proposal of a keyed
+ * row holds the largest candidate's softmax (masses[0], in 2^-24) and the
+ * float the selected score leads the next by (masses[1]). */
+enum {
+  DS41_V41_SELECT_ARGMAX,
+  DS41_V41_SELECT_PROPOSAL,
+  DS41_V41_SELECT_KEYED
+};
 struct ds41_v41_markov_screen_batch {
   uint32_t count;
   uint32_t logit_row[DS41_V41_MARKOV_MAX_BATCH];
@@ -95,7 +126,7 @@ int ds41_v41_markov_q4_rerank(const uint32_t* w2_qs, const uint16_t* w2_scales,
                               const float* markov_x, const float* approx_logits,
                               int exact_type, const void* exact_w,
                               const float* head_x, uint32_t vocab, uint32_t k,
-                              int stochastic, const uint32_t* draw,
+                              int selection, const uint64_t* draw,
                               float temperature, void* scratch,
                               struct ds41_v41_proposal* proposal,
                               int32_t* tokens, uint32_t token_index);
@@ -106,8 +137,8 @@ int ds41_v41_markov_q4_screen_batch(const uint32_t* w2_qs,
                                     struct ds41_v41_markov_screen_batch desc,
                                     void* scratch_array);
 int ds41_v41_markov_q4_finish(int exact_type, const void* exact_w,
-                              const float* head_x, uint32_t k, int stochastic,
-                              const uint32_t* draw, float temperature,
+                              const float* head_x, uint32_t k, int selection,
+                              const uint64_t* draw, float temperature,
                               void* scratch, struct ds41_v41_proposal* proposal,
                               int32_t* tokens, uint32_t token_index);
 /* Decode routed experts in IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS,
@@ -127,13 +158,16 @@ int ds41_v41_gemv_experts(int type, const void* w, uint64_t expert_bytes,
 /* Gate and up of the same experts (one type, same layout) over the inputs of
  * ds41_v41_gemv_experts, fused with the SwiGLU of ds41_v41_swiglu: y[s, r] =
  * route_w[s] * silu(min(gate, limit)) * clamp(up, +-limit); route_w may be
- * NULL. */
+ * NULL. A ticket (resident weights only, may be NULL) launches it unordered,
+ * after the launches that ticket counts: its workgroups take the wave slots the
+ * launches ahead of it leave. */
 int ds41_v41_gemv_experts_swiglu(
     int type, const void* gate, const void* up, uint64_t expert_bytes,
     const int32_t* ids, uint32_t slots, const float* x, uint32_t x_slot,
     uint32_t slots_per_x, const float* route_w, float limit, float* y,
     uint32_t m, uint32_t k, const void* const* w_table = nullptr,
-    const void* const* w_up_table = nullptr, int zero_dropped = 1);
+    const void* const* w_up_table = nullptr, int zero_dropped = 1,
+    const ds41_v41_ticket* ticket = nullptr);
 
 /* Small batches of routed experts, each expert's weights decoded once for
  * all slots routed to it. ds41_v41_expert_plan groups the `slots` (<=
@@ -143,18 +177,24 @@ int ds41_v41_gemv_experts_swiglu(
  * types, ds41_v41_gemv_experts_swiglu over the planned slots; no expert may
  * occur more than `cols` (<= DS41_V41_EXPERT_PLAN_COLS) times, which top-k
  * routing of `cols` tokens guarantees. Each slot's result equals the
- * ungrouped launch bit for bit. */
+ * ungrouped launch bit for bit. `unordered` (up to 8 cols) launches the GEMV
+ * beside the launch ahead of it, before which the plan and x must be complete.
+ */
 #define DS41_V41_EXPERT_PLAN_SLOTS 128
 #define DS41_V41_EXPERT_PLAN_COLS 16
 #define DS41_V41_EXPERT_PLAN_INTS(slots) \
   (1 + (slots) * (3 + DS41_V41_EXPERT_PLAN_COLS))
-int ds41_v41_expert_plan(const int32_t* ids, uint32_t slots, int32_t* plan);
-int ds41_v41_gemv_experts_grouped(
-    int type, const void* w, const void* w_up, const float* route_w,
-    float limit, uint64_t expert_bytes, const int32_t* plan, uint32_t slots,
-    uint32_t cols, const float* x, uint32_t x_slot, uint32_t slots_per_x,
-    float* y, uint32_t m, uint32_t k, const void* const* w_table = nullptr,
-    const void* const* w_up_table = nullptr, int zero_dropped = 1);
+int ds41_v41_expert_plan(const int32_t* ids, uint32_t slots, int32_t* plan,
+                         ds41_v41_ticket* ticket = nullptr);
+int ds41_v41_gemv_experts_grouped(int type, const void* w, const void* w_up,
+                                  const float* route_w, float limit,
+                                  uint64_t expert_bytes, const int32_t* plan,
+                                  uint32_t slots, uint32_t cols, const float* x,
+                                  uint32_t x_slot, uint32_t slots_per_x,
+                                  float* y, uint32_t m, uint32_t k,
+                                  const void* const* w_table = nullptr,
+                                  const void* const* w_up_table = nullptr,
+                                  int zero_dropped = 1, int unordered = 0);
 
 /* Batched dense projections (Q5_K, Q6_K, Q8_0) on the FP16 matrix cores: for
  * each group z < groups, out[t, z m + r] = W_z[r] . x[t, z k : z k + k] over n
@@ -330,13 +370,16 @@ int ds41_v41_hc_sinkhorn(const float* mixes, const float* scale,
                          float* comb, uint32_t hc, uint32_t iters, float eps,
                          uint32_t n);
 /* hc_mixes followed by hc_sinkhorn (iters, hc_eps); up to 16 tokens run as one
- * kernel, the only form that takes a stream (larger batches need a null one).
- */
+ * kernel, the only form that takes a stream (larger batches need a null one) or
+ * `unordered`: a launch on the null stream that may start before the launches
+ * ahead of it end. Its inputs must be complete when the launch right before it
+ * starts; the next ordinary launch waits for both. */
 int ds41_v41_hc_mix(const float* fn, const float* h, const float* scale,
                     const float* base, float* mixes, float* pre, float* post,
                     float* comb, uint32_t hc, uint32_t dim, float eps,
                     uint32_t iters, float hc_eps, uint32_t n,
-                    hipStream_t stream);
+                    hipStream_t stream, int unordered,
+                    const ds41_v41_ticket* after = nullptr);
 /* x[t, i] = sum_c pre[t, c] * h[t, c, i]; out[t] = weight * RMSNorm(x[t]). */
 int ds41_v41_hc_collapse_norm(const float* h, const float* pre,
                               const float* weight, float* out, uint32_t hc,
@@ -344,13 +387,27 @@ int ds41_v41_hc_collapse_norm(const float* h, const float* pre,
 /* Batched hc_mixes and hc_collapse_norm over one read of the state: with y,
  * the state is first ds41_v41_hc_expand_sum(x, y, rows, h, post, comb) and
  * stored to h_out, otherwise it is h. mixes come from fn, xn from pre and
- * norm_w. Returns 1 for hc != 4, dim not a multiple of 256 up to 8192, or
- * rows without y. */
+ * norm_w; xn_half gets xn's rows as ds41_v41_to_half rounds them. xn or
+ * xn_half may be NULL. Without rows h_out may be NULL as well: the expanded
+ * state is then left to ds41_v41_hc_state_pass_deferred. Returns 1 for hc !=
+ * 4, dim not a multiple of 256 up to 8192, or rows without y or h_out. */
 int ds41_v41_hc_state_pass(const float* y, const float* x, uint32_t rows,
                            const float* post, const float* comb, const float* h,
                            float* h_out, const float* pre, const float* norm_w,
-                           float* xn, const float* fn, float* mixes,
-                           uint32_t hc, uint32_t dim, float eps, uint32_t n);
+                           float* xn, uint16_t* xn_half, const float* fn,
+                           float* mixes, uint32_t hc, uint32_t dim, float eps,
+                           uint32_t n);
+/* The FFN close after an attention close (y0, post0, comb0) that stored no
+ * state: h holds the state both start from and is left as
+ * ds41_v41_hc_state_pass(y, x, rows, ...) would leave it after that close had
+ * stored its own, bit for bit, without writing and reading that state (4 dim
+ * floats a token each way). dim up to 5120. */
+int ds41_v41_hc_state_pass_deferred(
+    const float* y0, const float* post0, const float* comb0, const float* y,
+    const float* x, uint32_t rows, const float* post, const float* comb,
+    float* h, const float* pre, const float* norm_w, float* xn,
+    uint16_t* xn_half, const float* fn, float* mixes, uint32_t hc, uint32_t dim,
+    float eps, uint32_t n);
 /* ds41_v41_hc_state_pass's FFN close with y the sum of its routed rows
  * already taken (ds41_v41_slot_sum; a TP2 rank's gathered sums): the kernel
  * the routed-row form runs, so the state and mixes match it bit for bit. */
@@ -380,12 +437,13 @@ int ds41_v41_slot_sum(const float* x, const float* extra, uint32_t rows,
 /* Fused decode hc_expand + hc_collapse_norm (hc == 4): writes expanded state
  * `out` and immediately collapses+RMSNorms it with `pre` and `norm_w` into
  * `xn`. */
-int ds41_v41_hc_expand_collapse_norm(const float* y, const float* residual,
-                                     const float* post, const float* comb,
-                                     float* out, const float* pre,
-                                     const float* norm_w, float* xn,
-                                     uint32_t hc, uint32_t dim, float eps,
-                                     uint32_t n);
+/* With a ticket, the launch is unordered, waits on the device for the ticket's
+ * steps and counts one for each token once `out` and `xn` are stored: every
+ * other input must be ready behind an ordinary launch. */
+int ds41_v41_hc_expand_collapse_norm(
+    const float* y, const float* residual, const float* post, const float* comb,
+    float* out, const float* pre, const float* norm_w, float* xn, uint32_t hc,
+    uint32_t dim, float eps, uint32_t n, ds41_v41_ticket* ticket = nullptr);
 int ds41_v41_hc_expand_sum_collapse_norm(const float* x, const float* extra,
                                          uint32_t rows, const float* residual,
                                          const float* post, const float* comb,
@@ -462,7 +520,9 @@ int ds41_v41_topk(const float* score, uint64_t score_stride, uint32_t* out,
  * its own blocks, with the arithmetic of a single-row launch. Without it,
  * batches from DS41_V41_ATTN_SPLIT_TOKENS rows take the matrix cores; only
  * that form takes out_half, which then receives the output rows as FP16 in
- * place of out (returns 1 for out_half on a batch of another form). */
+ * place of out (returns 1 for out_half on a batch of another form).
+ * With ring_store (ring, writable; n <= window, head_dim 512), chunk's rows
+ * then go to their slots, as the window ring's newest rows. */
 #define DS41_V41_ATTN_SPLIT_TOKENS 8u
 #define DS41_V41_ATTN_SPLIT_MAX_TOKENS 16u
 #define DS41_V41_ATTN_PARTIAL_PER_HEAD (10u * 516u)
@@ -473,7 +533,7 @@ int ds41_v41_attention(float* q, const float* ring, const float* chunk,
                        float* partial, uint32_t pos0, uint32_t n,
                        uint32_t heads, uint32_t head_dim, float scale,
                        const float* inv_freq, uint32_t rope_dim,
-                       float* rope_scratch);
+                       float* rope_scratch, float* ring_store);
 /* ds41_v41_attention's matrix-core form (n >= DS41_V41_ATTN_SPLIT_TOKENS,
  * D512, 64 rope dimensions) taking q as DS41_V41_DENSE_OUT_QROPE heads: the
  * same results as the FP32 rows, with 44% fewer Q bytes. */
@@ -492,17 +552,20 @@ int ds41_v41_attention_qrope(
 int ds41_v41_route(const float* logits, const float* bias, int32_t* ids,
                    float* weights, uint32_t n_experts, uint32_t k,
                    float route_scale, uint32_t n, int32_t* ranked,
-                   uint32_t ranks);
+                   uint32_t ranks, ds41_v41_ticket* ticket = nullptr);
 /* Decode BF16 router matvec + top-k route for n <= 32 tokens and
  * n_experts <= 512. Writes logits as matmul_bf16_vec8 and selects ids/weights
- * (and ranked) bit-identically to ds41_v41_route. Runs on `stream`. */
+ * (and ranked) bit-identically to ds41_v41_route. Runs on `stream`;
+ * a ticket (null stream only, may be NULL) launches it unordered. */
 #define DS41_V41_ROUTER_FUSED_MAX_TOKENS 32
 int ds41_v41_router_bf16_route(const uint16_t* w, const float* x, float* logits,
                                const float* bias, int32_t* ids, float* weights,
                                uint32_t n_experts, uint32_t dim, uint32_t k,
                                float route_scale, uint32_t n,
                                hipStream_t stream, int32_t* ranked,
-                               uint32_t ranks);
+                               uint32_t ranks,
+                               ds41_v41_ticket* ticket = nullptr,
+                               const ds41_v41_ticket* after = nullptr);
 
 /* out[s, i] = weight[s] * silu(min(gate, limit)) * clamp(up, -limit, limit);
  * weight may be NULL. */
@@ -616,6 +679,32 @@ int ds41_v41_propose_top8(const float* x, const float* bias, uint32_t n,
  * (rows of n), -1 for a row without one: ds41_sample_argmax per row. */
 int ds41_v41_argmax_rows(const float* x, uint32_t n, uint32_t rows,
                          int32_t* tokens);
+/* The selection of each decode row: temperature 0 takes its largest logit, a
+ * positive one a draw from softmax(logits / temperature) that depends on the
+ * logits and `key` alone: the largest logit + temperature * g, g the seeded
+ * Gumbel value of the token (ds41_draw.hpp). Lowest token on ties, -1 for a
+ * row without a finite logit. */
+#define DS41_V41_MAX_DRAWS 64u
+struct ds41_v41_draws {
+  uint64_t key[DS41_V41_MAX_DRAWS];
+  float temperature[DS41_V41_MAX_DRAWS];
+};
+/* The selections from rows of n logits. */
+int ds41_v41_draw_rows(const float* logits, uint32_t n, uint32_t rows,
+                       const struct ds41_v41_draws* draws, int32_t* tokens);
+/* The same selections from the head's inputs x (n rows of 5120), computing
+ * only the logits that can be selected: a two-bit sketch of the head, built
+ * once, bounds the others. bounds holds n rows of floats; scratch is zeroed
+ * before its first use. Every selected logit equals ds41_v41_gemv's (eight
+ * slices). sketch_bytes is 0 for a head without a sketch. */
+#define DS41_V41_HEAD_SCREEN_SCRATCH_BYTES (128u * 1024u)
+uint64_t ds41_v41_head_sketch_bytes(int type, uint32_t rows, uint32_t k);
+int ds41_v41_head_sketch(int type, const void* w, uint32_t rows, uint32_t k,
+                         void* sketch);
+int ds41_v41_head_select(int type, const void* w, const void* sketch,
+                         const float* x, uint32_t rows, uint32_t n,
+                         const struct ds41_v41_draws* draws, float* bounds,
+                         void* scratch, int32_t* tokens);
 /* tokens[index] = the first index of the largest finite x[v] + bias[v]
  * (bias may be NULL), or -1 when none is finite. */
 int ds41_v41_argmax_bias(const float* x, const float* bias, uint32_t n,

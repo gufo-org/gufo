@@ -824,7 +824,9 @@ check(server.failure_exit_code == -9, "an actual process failure remains disting
 with tempfile.TemporaryDirectory() as interrupted_dir:
     interrupted = Server(["sleep", "60"], "/health",
                          Path(interrupted_dir, "server.log"))
-    with patch("gufo.model_bench.servers.urllib.request.urlopen",
+    # The port probe comes first, and nothing listens there.
+    with patch("gufo.model_bench.servers.socket.create_connection"), \
+         patch("gufo.model_bench.servers.urllib.request.urlopen",
                side_effect=KeyboardInterrupt):
         try:
             interrupted.start()
@@ -868,7 +870,8 @@ with tempfile.TemporaryDirectory() as pair_dir:
     check(pair.peer_log_path.name == "pair-rank1.log", "rank 1 logs beside rank 0")
 
     pair = LocalPair(["sleep", "60"], ["sleep", "60"], "peer", "/ready", Path(pair_dir, "kill.log"))
-    with patch("gufo.model_bench.servers.urllib.request.urlopen", side_effect=ready):
+    with patch("gufo.model_bench.servers.socket.create_connection"), \
+         patch("gufo.model_bench.servers.urllib.request.urlopen", side_effect=ready):
         pair.start(timeout=30)
     started = time.perf_counter()
     pair.stop()
@@ -882,7 +885,8 @@ with tempfile.TemporaryDirectory() as pair_dir:
                   "time.sleep(60)\n")
     graceful = LocalPair([sys.executable, "-c", clean_exit], ["sleep", "1"], "peer",
                          "/ready", Path(pair_dir, "graceful.log"))
-    with patch("gufo.model_bench.servers.urllib.request.urlopen", side_effect=ready):
+    with patch("gufo.model_bench.servers.socket.create_connection"), \
+         patch("gufo.model_bench.servers.urllib.request.urlopen", side_effect=ready):
         graceful.start(timeout=30)
     while not armed.exists():
         time.sleep(0.01)

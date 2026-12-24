@@ -2006,6 +2006,7 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
     e->model = static_cast<ds41_model*>(ds41_xcalloc(1, sizeof(ds41_model)));
     e->prefill_batch = opt->prefill_batch ? opt->prefill_batch
                                           : DS41_DEFAULT_PREFILL_BATCH;
+    e->sessions = std::max(opt->sessions, 1u);
     e->exact_prefill = opt->exact_prefill;
     e->weights =
         static_cast<ds41_weights*>(ds41_xcalloc(1, sizeof(ds41_weights)));
@@ -2091,7 +2092,8 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
             ? (uint64_t)DS41_N_LAYER * router_elements(e->weights) * sizeof(uint16_t)
             : 0;
     uint64_t resident =
-        model_resident_bytes(e->model, e->weights, streaming) + router_bytes;
+        model_resident_bytes(e->model, e->weights, streaming) + router_bytes +
+        ds41_engine_head_sketch_bytes(e);
     if (e->tp && e->dspark && !place_tp_drafter(e, available, resident, 2ull << 30)) {
       ds41_engine_close(e);
       *out = NULL;
@@ -2120,13 +2122,19 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
           (double)needed / 1073741824.0, (double)resident / 1073741824.0,
           (double)available / 1073741824.0);
       streaming = true;
-      resident = model_resident_bytes(e->model, e->weights, streaming) + router_bytes;
+      resident = model_resident_bytes(e->model, e->weights, streaming) + router_bytes +
+                 ds41_engine_head_sketch_bytes(e);
     }
     if (streaming) {
       gufo::server::Logger::LogFormatted(
           gufo::server::LogLevel::kInfo, "ds41",
           "streaming routed experts: %.2f GiB dense weights, %.2f GiB available unified memory",
           (double)resident / 1073741824.0, (double)available / 1073741824.0);
+    }
+    if (e->tp) {
+      e->prefill_batch = DS41_TP_PREFILL_BATCH;
+    } else if (!streaming && opt->prefill_batch == 0) {
+      e->prefill_batch = ds41_resident_prefill_batch(available, needed);
     }
     ds41_gpu_set_resident_weight_bytes(resident);
     (void)ds41_gpu_set_model_shards(e->model->shard_fd, e->model->shard_data,
@@ -2150,6 +2158,8 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
       *out = NULL;
       return 1;
     }
+    /* Without a sketch every selection computes the whole head. */
+    (void)ds41_engine_prepare_head_sketch(e);
     if (e->dspark) {
       if (!ds41_dspark_upload(e->dspark)) {
         fprintf(stderr, "ds41: DSpark drafter upload failed\n");
@@ -2190,6 +2200,10 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
       ds41_release_instance_lock();
     return 1;
   }
+}
+
+uint32_t ds41_engine_prefill_batch(const ds41_engine* e) {
+  return e ? e->prefill_batch : 0;
 }
 
 bool ds41_engine_exact_prefill(const ds41_engine* e) {
@@ -2262,6 +2276,10 @@ void ds41_engine_close(ds41_engine* e) {
     return;
   if (e->image_bias)
     (void)hipFree(e->image_bias);
+  if (e->head_sketch) {
+    (void)hipFree(e->head_sketch);
+    (void)hipFree(e->head_scratch);
+  }
   if (e->weights && e->weights->router_bf16)
     (void)hipFree(e->weights->router_bf16);
   ds41_expert_store_log(e->expert_store);

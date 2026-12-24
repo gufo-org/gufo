@@ -13,6 +13,21 @@ namespace gufo::models::qwen3_tts::hip {
 namespace {
 
 constexpr std::size_t kThreads = 256;
+/// Frames whose nearest centroids one workgroup finds.
+constexpr int kQuantizedFrames = 8;
+/// Dimensions loaded together, which divide the codebook's.
+constexpr int kDimensionSpan = 8;
+
+using ScalarFloat = const __attribute__((address_space(4))) float;
+
+/// Hides a value that is the same in every lane from the optimizer, which
+/// would otherwise fold its address into vector registers.
+template<typename T>
+__device__ __forceinline__ void OpaqueScalar([[maybe_unused]] T& value) {
+#if defined(__HIP_DEVICE_COMPILE__)
+  asm volatile("" : "+s"(value));
+#endif
+}
 
 __device__ float RoundBfloat16(float value) {
   std::uint32_t bits = __float_as_uint(value);
@@ -294,54 +309,92 @@ __global__ void WeightedStatsKernel(const float* input, const float* weights,
   }
 }
 
-__global__ void QuantizeCodebookKernel(
-    float* residual, const float* embedding, std::uint32_t* codes,
-    std::size_t dimension, std::size_t codebook_size, std::size_t code_groups,
-    std::size_t group_index, bool update_residual) {
-  const std::size_t frame = blockIdx.x;
-  extern __shared__ unsigned char storage[];
-  auto* distances = reinterpret_cast<float*>(storage);
-  auto* indices = reinterpret_cast<std::uint32_t*>(distances + blockDim.x);
-  float best_distance = std::numeric_limits<float>::infinity();
-  std::uint32_t best_code = 0;
-  for (std::size_t code = threadIdx.x; code < codebook_size;
-       code += blockDim.x) {
-    float distance = 0.0F;
-    for (std::size_t dim = 0; dim < dimension; ++dim) {
-      const float centroid = embedding[dim * codebook_size + code];
-      const float difference = residual[frame * dimension + dim] - centroid;
-      distance = fmaf(difference, difference, distance);
-    }
-    if (distance < best_distance) {
-      best_distance = distance;
-      best_code = static_cast<std::uint32_t>(code);
-    }
+/// Each thread measures every 256th centroid against the group's frames, so a
+/// centroid is read once per group. Ties go to the lowest code.
+__global__ __launch_bounds__(kThreads) void QuantizeCodebookKernel(
+    float* __restrict__ residual, const float* __restrict__ embedding,
+    std::uint32_t* __restrict__ codes, int frames, int dimension,
+    int codebook_size, int code_groups, int group_index, bool update_residual) {
+  // The distance's bits above the code.
+  __shared__ unsigned long long nearest[kQuantizedFrames];
+  const int first = static_cast<int>(blockIdx.x) * kQuantizedFrames;
+  const int thread = static_cast<int>(threadIdx.x);
+  if (thread < kQuantizedFrames) {
+    nearest[thread] = std::numeric_limits<unsigned long long>::max();
   }
-  distances[threadIdx.x] = best_distance;
-  indices[threadIdx.x] = best_code;
+  float best_distance[kQuantizedFrames];
+  std::uint32_t best_code[kQuantizedFrames];
+#pragma unroll
+  for (int frame = 0; frame < kQuantizedFrames; ++frame) {
+    best_distance[frame] = std::numeric_limits<float>::infinity();
+    best_code[frame] = 0;
+  }
   __syncthreads();
-  for (std::size_t stride = blockDim.x / 2; stride != 0; stride >>= 1U) {
-    if (threadIdx.x < stride) {
-      const float candidate = distances[threadIdx.x + stride];
-      const std::uint32_t candidate_index = indices[threadIdx.x + stride];
-      if (candidate < distances[threadIdx.x] ||
-          (candidate == distances[threadIdx.x] &&
-           candidate_index < indices[threadIdx.x])) {
-        distances[threadIdx.x] = candidate;
-        indices[threadIdx.x] = candidate_index;
+  for (int code = thread; code < codebook_size;
+       code += static_cast<int>(kThreads)) {
+    float distance[kQuantizedFrames];
+#pragma unroll
+    for (int frame = 0; frame < kQuantizedFrames; ++frame) {
+      distance[frame] = 0.0F;
+    }
+    for (int span = 0; span < dimension; span += kDimensionSpan) {
+      float centroid[kDimensionSpan];
+#pragma unroll
+      for (int dim = 0; dim < kDimensionSpan; ++dim) {
+        centroid[dim] = embedding[(span + dim) * codebook_size + code];
+      }
+      float values[kQuantizedFrames][kDimensionSpan];
+#pragma unroll
+      for (int frame = 0; frame < kQuantizedFrames; ++frame) {
+        // Frames past the end repeat the last one.
+        const float* source =
+            residual + min(first + frame, frames - 1) * dimension + span;
+        auto row = (ScalarFloat*)source;
+        OpaqueScalar(row);
+#pragma unroll
+        for (int dim = 0; dim < kDimensionSpan; ++dim) {
+          values[frame][dim] = row[dim];
+        }
+      }
+#pragma unroll
+      for (int dim = 0; dim < kDimensionSpan; ++dim) {
+#pragma unroll
+        for (int frame = 0; frame < kQuantizedFrames; ++frame) {
+          const float difference = values[frame][dim] - centroid[dim];
+          distance[frame] = fmaf(difference, difference, distance[frame]);
+        }
       }
     }
-    __syncthreads();
+#pragma unroll
+    for (int frame = 0; frame < kQuantizedFrames; ++frame) {
+      if (distance[frame] < best_distance[frame]) {
+        best_distance[frame] = distance[frame];
+        best_code[frame] = static_cast<std::uint32_t>(code);
+      }
+    }
   }
-  const std::uint32_t code = indices[0];
-  if (threadIdx.x == 0) {
-    codes[frame * code_groups + group_index] = code;
+#pragma unroll
+  for (int frame = 0; frame < kQuantizedFrames; ++frame) {
+    atomicMin(
+        &nearest[frame],
+        (static_cast<unsigned long long>(__float_as_uint(best_distance[frame]))
+         << 32U) |
+            best_code[frame]);
   }
-  if (update_residual) {
-    for (std::size_t dim = threadIdx.x; dim < dimension; dim += blockDim.x) {
-      const std::size_t index = frame * dimension + dim;
-      residual[index] = RoundBfloat16(residual[index] -
-                                      embedding[dim * codebook_size + code]);
+  __syncthreads();
+  const int count = min(kQuantizedFrames, frames - first);
+  if (thread < count) {
+    codes[(first + thread) * code_groups + group_index] =
+        static_cast<std::uint32_t>(nearest[thread]);
+  }
+  if (!update_residual) {
+    return;
+  }
+  for (int frame = 0; frame < count; ++frame) {
+    const auto code = static_cast<std::uint32_t>(nearest[frame]);
+    for (int dim = thread; dim < dimension; dim += static_cast<int>(kThreads)) {
+      float& value = residual[(first + frame) * dimension + dim];
+      value = RoundBfloat16(value - embedding[dim * codebook_size + code]);
     }
   }
 }
@@ -453,10 +506,13 @@ void LaunchQuantizeCodebook(float* residual, const float* embedding,
                             std::size_t dimension, std::size_t codebook_size,
                             std::size_t code_groups, std::size_t group_index,
                             bool update_residual, hipStream_t stream) {
-  const std::size_t shared = kThreads * (sizeof(float) + sizeof(std::uint32_t));
-  hipLaunchKernelGGL(QuantizeCodebookKernel, dim3(frames), dim3(kThreads),
-                     shared, stream, residual, embedding, codes, dimension,
-                     codebook_size, code_groups, group_index, update_residual);
+  hipLaunchKernelGGL(QuantizeCodebookKernel,
+                     dim3((frames + kQuantizedFrames - 1) / kQuantizedFrames),
+                     dim3(kThreads), 0, stream, residual, embedding, codes,
+                     static_cast<int>(frames), static_cast<int>(dimension),
+                     static_cast<int>(codebook_size),
+                     static_cast<int>(code_groups),
+                     static_cast<int>(group_index), update_residual);
 }
 
 }  // namespace gufo::models::qwen3_tts::hip

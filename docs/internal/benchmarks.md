@@ -124,8 +124,10 @@ core `loom` extension serves, keeps its file in
 `BENCHMARKS.md` beside it. Its `model.package` names the package's Hugging Face
 `repo` and the `revision` measured, so the website can show the results on the
 package's catalogue entry. `tools/ci/check-benchmarks.py` checks these files
-like the models' files. The release freshness gate does not cover them: a
-package's numbers follow its revision, not Gufo's `src/models/loom/` code.
+like the models' files, and the release freshness gate requires a new run of
+every package when `src/models/loom/` changes. It does not read
+`docs/internal/models/loom/benchmarks.json`, which holds older numbers of other
+packages.
 
 A results file holds:
 
@@ -332,8 +334,9 @@ drafter their TP=2 tables run, because a pair refuses DFlash2. When
 check also reads the model's `src/models/*/extension.json` and fails when a
 default-installed component that the provider names in
 `serving.draft_options` has no matching `model.drafter`, or when the model's
-`sources` match no manifest. A `bench.json` that measures another drafter
-names its drafter tables `<kind>-drafter-<drafter>` too, so model-bench never
+`sources` match no manifest. A model with a `package` may name the drafter
+the package brings, which no manifest lists. A `bench.json` that measures
+another drafter names its drafter tables `<kind>-drafter-<drafter>` too, so model-bench never
 stores them in the canonical suites; it is a notice for now. TODO: it becomes
 an error after the DFlash2 re-measurement campaign, once every `bench.json`
 measures its model's served drafter. A device comparison

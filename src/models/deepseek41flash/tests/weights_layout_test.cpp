@@ -202,6 +202,31 @@ std::map<std::string, std::set<std::string>> InstalledBuilds() {
   return builds;
 }
 
+/* A resident engine widens its passes only into memory the load check leaves:
+ * a host that just fits the model keeps 2,048 rows. */
+void CheckResidentBatch() {
+  constexpr uint64_t kGiB = 1ull << 30, kNeeded = 148 * kGiB;
+  struct Case {
+    uint64_t available;
+    uint32_t rows;
+  };
+  constexpr Case kCases[] = {
+      {0, 8192},  // unknown
+      {kNeeded, 2048},
+      {kNeeded + kGiB, 2048},
+      {kNeeded + 2 * kGiB, 4096},
+      {kNeeded + 4 * kGiB, 4096},
+      {kNeeded + 5 * kGiB, 8192},
+      {kNeeded + 40 * kGiB, 8192},
+  };
+  for (const Case& c : kCases) {
+    const uint32_t rows = ds41_resident_prefill_batch(c.available, kNeeded);
+    Expect(rows == c.rows, std::to_string(c.available >> 30) +
+                               " GiB available for 148: " +
+                               std::to_string(rows) + "-row passes");
+  }
+}
+
 }  // namespace
 
 /* A TP2 rank's row slice of a tensor: its offset, rows and bytes, and for
@@ -270,6 +295,7 @@ void CheckRankRows() {
 
 int main() {
   CheckRankRows();
+  CheckResidentBatch();
   // {layer, gate and up type, down type} rows to check in each build.
   const std::map<std::string, std::vector<std::vector<uint32_t>>> kBuilds = {
       {"ud-iq2_xxs.tensors",

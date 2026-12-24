@@ -57,3 +57,15 @@ if(GUFO_NPU_DESIGNS_AVAILABLE)
   add_test(NAME npu_qwen3dec_device_test COMMAND npu_qwen3dec_device_test "${qwen3dec_NPU_DIR}" 5)
   set_tests_properties(npu_qwen3dec_device_test PROPERTIES LABELS "cpu;npu" SKIP_RETURN_CODE 77)
 endif()
+
+# The BF16 kernels Qwen3-TTS, Qwen3-ASR and YuE2 share, against the arithmetic
+# of the reference kernels.
+if(TARGET gufo_qwen_eager)
+  add_executable(qwen_eager_kernels_hip_test eager_kernels_hip_test.hip)
+  target_include_directories(qwen_eager_kernels_hip_test PRIVATE ${PROJECT_SOURCE_DIR})
+  target_link_libraries(qwen_eager_kernels_hip_test PRIVATE gufo_qwen_eager)
+  add_test(NAME qwen_eager_kernels_hip_test COMMAND qwen_eager_kernels_hip_test)
+  set_tests_properties(qwen_eager_kernels_hip_test PROPERTIES
+    LABELS "families;qwen;hip;gpu;rdna35;quality;exact"
+    SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 300)
+endif()

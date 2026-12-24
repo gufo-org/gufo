@@ -12,6 +12,9 @@ ranking weight are not modeled); traces record those uses where the score was.
   evict_sim.py TRACE current,lru,belady   # named rules
   evict_sim.py TRACE 'grid:1/4;2/8'       # multiple of prefetch_sim.DECAY / recency bonus
   evict_sim.py TRACE 'reuse:reuse-b/4000/0.25'  # kind / first gap / gap rate
+  evict_sim.py TRACE 'altas:128/1/1/0/0'  # gaetan-puleo/altas unhit_decay: tau tokens /
+      # previous-prepare protection / never-hit seeds first / 2-hit ghost from
+      # this many rows (0 off) / prompt admission budget (0 off)
   evict_sim.py TRACE 'classlru:2048/1/16/0/4/0'  # llama.cpp #31233: half-life tokens /
       # prefill counts as use / clock rows per prepare / store-score prefill gate /
       # CRF per use min(count, n) / recent-rows bonus
@@ -48,6 +51,39 @@ class Rule(ps.Cache):
         self.cur_n = 0
         self.rbonus = kw.get("rbonus", 0.0)  # CRF added when routed in the last 16 rows
         self.inc_cap = kw.get("inc_cap", 1)  # CRF added per use: min(count, inc_cap)
+        if kind == "altas":
+            # Altas (gaetan-puleo/altas) unhit_decay: never-hit seeds first (least
+            # popular first), then lowest (stale, freq * exp(-age / tau)), stale
+            # meaning routed in the layer's current or previous prepare; freq
+            # +1 per decode use (cap 64), 1 + count on a miss, seeded 12/4/2/1
+            # by popularity tier. Optional 2-hit ghost admission for batches of
+            # at least ghost_rows rows and a per-prompt admission budget.
+            L, E = snap.n_layer, snap.n_expert
+            self.tau = kw.get("tau", 2048.0)
+            self.stale_on = kw.get("stale", True)
+            self.unhit_on = kw.get("unhit", True)
+            self.ghost_rows = kw.get("ghost_rows", 0)
+            self.budget = kw.get("budget", 0)
+            self.aclock = np.zeros(L)
+            self.afreq = np.zeros((L, E))
+            self.alast = np.zeros((L, E))
+            self.prev = [np.zeros(E, bool) for _ in range(L)]
+            self.unhit = np.zeros((L, E), bool)
+            cached = self.slot_of >= 0
+            pop = np.where(cached, snap.score, -np.inf).ravel()
+            order = np.argsort(-pop)[: int(cached.sum())]
+            tiers = np.ones(len(order))
+            n = len(order)
+            tiers[: int(0.85 * n)] = 2
+            tiers[: int(0.70 * n)] = 4
+            tiers[: int(0.40 * n)] = 12
+            self.afreq.ravel()[order] = tiers
+            self.unhit = cached.copy()
+            self.seedrank = np.zeros((L, E))
+            self.seedrank.ravel()[order] = n - np.arange(n)  # higher = more popular
+            self.ghost = {}
+            self.left = self.budget
+            self.prompt_layers = 0
         if kind in ("belady", "belady-admit"):
             L, E = snap.n_layer, snap.n_expert
             occ = {}
@@ -76,6 +112,14 @@ class Rule(ps.Cache):
             return -self.nxt[sl, se].astype(float)
         if self.kind == "classlru":
             return -(self.clock[sl] - self.luse[sl, se]) / 2.0 ** self.cls[sl, se]
+        if self.kind == "altas":
+            v = self.afreq[sl, se] * np.exp(-(self.aclock[sl] - self.alast[sl, se]) / self.tau)
+            if self.stale_on:
+                st = np.array([self.prev[l][e] for l, e in zip(sl, se)], bool)
+                v = v + 1e6 * st
+            if self.unhit_on:
+                v = np.where(self.unhit[sl, se], -1e9 + self.seedrank[sl, se], v)
+            return v
         return self.score[sl, se] / (1.0 + (self.tick - self.last[sl, se]) / self.policy.decay)
 
     def prepare(self, layer, ids):
@@ -102,6 +146,42 @@ class Rule(ps.Cache):
                 self.luse[layer, es] = self.clock[layer]
             self.clock[layer] += min(n, self.clock_cap)
         out = super().prepare(layer, ids)
+        if self.kind == "altas":
+            n = ids.shape[0]
+            es, cnt = np.unique(ids[ids >= 0], return_counts=True)
+            hit = self.slot_of[layer, es] >= 0
+            if n <= 16:
+                self.afreq[layer, es[hit]] = np.minimum(64, self.afreq[layer, es[hit]] + 1)
+            self.unhit[layer, es] = False
+            self.alast[layer, es] = self.aclock[layer]
+            self.aclock[layer] += min(n, 16)
+            self.prev[layer] = np.zeros(self.snap.n_expert, bool)
+            self.prev[layer][es] = True
+            missing, admit, hits = out
+            for e, c in zip(es[~hit], cnt[~hit]):
+                self.afreq[layer, e] = min(64, 1 + c)
+            full = not any(len(f) for f in self.free)
+            if self.ghost_rows and n >= self.ghost_rows and full:
+                for e in missing:
+                    k = (layer, e)
+                    if k in self.ghost:
+                        del self.ghost[k]
+                    else:
+                        self.ghost[k] = True
+                        if len(self.ghost) > 4096:
+                            self.ghost.pop(next(iter(self.ghost)))
+                        if counts_le(cnt, es, e, 1):
+                            admit[e] = False
+            if self.budget and n > 16:
+                if layer == 0 or self.prompt_layers == 0:
+                    self.left, self.prompt_layers = self.budget, self.snap.n_layer
+                share = -(-self.left // max(1, self.prompt_layers - layer))
+                ranked = sorted(missing, key=lambda e: -cnt[np.searchsorted(es, e)])
+                for i, e in enumerate(ranked):
+                    admit[e] = i < share
+                self.left -= min(share, len(ranked))
+                if layer == self.snap.n_layer - 1:
+                    self.prompt_layers = 0
         if self.kind in ("belady", "belady-admit"):
             for e in np.unique(ids[ids >= 0]):
                 v = self.occ[(layer, int(e))]
@@ -129,11 +209,14 @@ class Rule(ps.Cache):
         if self.kind == "classlru" and self.gate and self.cur_n > 16:
             if self.decayed(layer, expert) < self.decayed(self.s_layer[idx[j]], self.s_expert[idx[j]]):
                 return None
-        elif self.kind != "belady-admit" and self.value(np.array([layer]), np.array([expert]))[0] < vals[j]:
+        elif self.kind not in ("belady-admit", "altas") and self.value(np.array([layer]), np.array([expert]))[0] < vals[j]:
             return None
         victim = int(idx[j])
         self.slot_of[self.s_layer[victim], self.s_expert[victim]] = -1
         return victim
+
+def counts_le(cnt, es, e, k):
+    return cnt[np.searchsorted(es, e)] <= k
 
 def evaluate(snap, prepares, cache, a, b):
     size = snap.expert_bytes
@@ -167,6 +250,14 @@ def main():
             rules.append((f"classlru {h} {'pf' if pf == '1' else 'nopf'} cap {cap}{' gate' if gate == '1' else ''} inc {inc} rb {rb}{' seed' if sd == '1' else ''}",
                           dict(kind="classlru", half=float(h), prefill_uses=pf == "1", clock_cap=int(cap),
                                gate=gate == "1", inc_cap=int(inc), rbonus=float(rb), seed_crf=sd == "1")))
+    elif len(sys.argv) > 2 and sys.argv[2].startswith("altas:"):
+        rules = [("current", {}), ("classlru", dict(kind="classlru", half=2048.0, prefill_uses=True,
+                                                     clock_cap=16, inc_cap=4))]
+        for spec in sys.argv[2][6:].split(";"):
+            t, st, un, gr, bu = spec.split("/")
+            rules.append((f"altas tau {t} stale {st} unhit {un} ghost {gr} budget {bu}",
+                          dict(kind="altas", tau=float(t), stale=st == "1", unhit=un == "1",
+                               ghost_rows=int(gr), budget=int(bu))))
     elif len(sys.argv) > 2 and sys.argv[2].startswith("reuse:"):
         rules = [("current", {})]
         for spec in sys.argv[2][6:].split(";"):

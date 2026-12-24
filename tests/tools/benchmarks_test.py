@@ -86,8 +86,9 @@ class RegistryTest(unittest.TestCase):
         expected = [r["metrics"]["peak_device_memory_bytes"]["value"] for r in suite["results"]
                     if r["engine"] == "gufo" and bench.result_platform(document, r) == bench.default_platform(document)]
         self.assertEqual((low, high), (min(expected), max(expected)))
-        unmeasured = json.loads((ROOT / "docs/internal/models/yue2/benchmarks.json").read_text(encoding="utf-8"))
-        self.assertIsNone(bench.peak_memory_range(unmeasured))
+        suite["results"] = [{"engine": "gufo", "params": r["params"], "status": "todo", "reason": "Not measured yet."}
+                            for r in suite["results"] if r["engine"] == "gufo"]
+        self.assertIsNone(bench.peak_memory_range(document))
 
     def test_every_in_tree_model_names_a_known_class(self):
         for path in sorted((ROOT / "docs/internal/models").glob("*/benchmarks.json")):
@@ -389,6 +390,13 @@ class RecordTest(unittest.TestCase):
 
         return apply_record(document, record, REGISTRY, model_id="demo", source=self.SOURCE,
                             fingerprint=self.FINGERPRINT, patch_id="c" * 40, **kwargs)
+
+    def test_a_command_is_published_without_paths(self):
+        for binary, weights in (("/opt/gufo/gufo", "/data/models/Demo-1B"),
+                                (r"C:\gufo\gufo", r"C:\models\Demo-1B")):
+            command = [binary, "serve", "tts", "--weights", weights, f"--mmproj={weights}", "--port=80"]
+            self.assertEqual(bench.public_command(command),
+                             ["gufo", "serve", "tts", "--weights", "Demo-1B", "--mmproj=Demo-1B", "--port=80"])
 
     def test_record_adds_a_run_and_replaces_results(self):
         original = minimal()
@@ -1208,6 +1216,20 @@ class ComparisonTest(unittest.TestCase):
             document["model"]["sources"] = ["src/models/other/**"]
             errors, _ = module.drafter_problems(root, model, document)
             self.assertIn("match no src/models/*/extension.json", errors[0])
+
+    def test_a_package_names_the_drafter_it_brings(self):
+        module = self.check_benchmarks()
+        document = minimal()
+        document["model"]["drafter"] = "mtp"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / "src" / "models" / "demo" / "extension.json"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(json.dumps({"providers": [{"serving": {"hip": False}}]}), encoding="utf-8")
+            errors, _ = module.drafter_problems(root, root / "docs" / "demo", document)
+            self.assertIn("the model's extension installs no drafter", errors[0])
+            document["model"]["package"] = {"repo": "owner/name", "revision": "0" * 40}
+            self.assertEqual(module.drafter_problems(root, root / "docs" / "demo", document), ([], []))
 
     def test_bench_json_tables_of_another_drafter_are_named_for_it(self):
         module = self.check_benchmarks()

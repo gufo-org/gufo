@@ -408,7 +408,7 @@ bool ContinuationAdapter::CapturesInPass(const cache::Slot& slot, Rows boundary,
 Rows ContinuationAdapter::OptionalCaptureBoundary(const cache::Slot& slot,
                                                   Rows position,
                                                   Rows prompt) const {
-  // Each pass of a streamed engine reads every uncached expert its rows route
+  // Each pass decodes, and when streamed reads, every expert its rows route
   // to, so a pass split at a capture repeats that read.
   const auto& state = As(slot);
   if (!state.IsValid() ||

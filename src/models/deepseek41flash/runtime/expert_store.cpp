@@ -4,6 +4,7 @@
  * ranking that warms the cache and histogram files. */
 #include "expert_store.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -128,6 +129,10 @@ ds41_expert_store* ds41_expert_store_create(const ds41_model* model,
   }
   gufo::expert_stream::Policy policy;
   policy.cache_limit_bytes = cache_limit_bytes;
+  /* The default prompt passes feed the narrow counters wide prefill
+   * measures by, and scale prefill admission. */
+  if (prefill_batch)
+    policy.narrow_rows = prefill_batch;
   owner->headroom = kReserve;
   if (prefill_batch > kReserveBatch)
     owner->headroom += (prefill_batch - kReserveBatch) * kReservePerToken;
@@ -245,4 +250,28 @@ ds41_expert_store_stats ds41_expert_store_get_stats(
 void ds41_expert_store_log(const ds41_expert_store* store) {
   if (store)
     store->store->Log();
+}
+
+double ds41_expert_store_read_rate(const ds41_expert_store_stats& stats) {
+  constexpr double kDefaultReadBytesPerNs = 2.0;
+  return stats.seed_read_ns ? static_cast<double>(stats.seed_read_bytes) /
+                                  static_cast<double>(stats.seed_read_ns)
+                            : kDefaultReadBytesPerNs;
+}
+
+ds41_expert_pass_wait ds41_expert_store_pass_wait(
+    const ds41_expert_store_stats& stats) {
+  if (stats.narrow_passes)
+    return {true, static_cast<double>(stats.narrow_read_wait_ns) /
+                      static_cast<double>(stats.narrow_passes)};
+  /* The ranking seeds the most routed experts first, so a pass reads about a
+   * quarter of the bytes the cache misses (UD-IQ2_XXS missing 37%: 13.5 GiB
+   * estimated, 13 measured; UD-Q2_K_XL missing 5%: 2.2 and 1.8). */
+  constexpr double kPassShare = 0.25;
+  if (stats.cache_bytes >= stats.total_expert_bytes)
+    return {};
+  return {false, kPassShare *
+                     static_cast<double>(stats.total_expert_bytes -
+                                         stats.cache_bytes) /
+                     ds41_expert_store_read_rate(stats)};
 }

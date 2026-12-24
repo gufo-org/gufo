@@ -1512,8 +1512,8 @@ first is primary. Text routes report the ID the request named; the other
 modalities report the primary ID, with video aliases acting as the root
 `minimax-h3`. Every `gufo serve` modality accepts the repeated option, so
 llama-swap `aliases:` entries can reach the process unchanged.
-Requests naming another model return 404, except on audio and video routes,
-which answer `400 invalid_model`. On text, embedding and rerank routes, a
+Requests naming another model return 404, except on transcription, speech and
+`/v1/videos`, which answer `400 invalid_model`. On text, embedding and rerank routes, a
 missing or empty `model` selects the primary ID, as in llama-server.
 
 ## Errors
@@ -1523,10 +1523,9 @@ Return an OpenAI-style error object:
 ```json
 {
   "error": {
-    "message": "Unsupported field: logit_bias",
+    "message": "request field 'logit_bias' is not supported",
     "type": "invalid_request_error",
-    "param": "logit_bias",
-    "code": "unsupported_parameter"
+    "code": "unsupported_sampling"
   }
 }
 ```

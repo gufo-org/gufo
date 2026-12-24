@@ -926,7 +926,7 @@ bool SwigluCase(const TypeCase& t, int M, int K, std::mt19937& rng) {
  * token, over `groups` matrices with their own input columns. */
 // A chained launch against the two launches it replaces: o_a into o_b
 // (grouped inputs) and gate/up SwiGLU into down, bit for bit. Three rounds
-// cover both of the chain's alternating states.
+// reuse the chain's states.
 bool ChainCase(const TypeCase& t, int MA, int KA, int rows_per_x, int MB,
                bool swiglu, int slices_b, std::mt19937& rng) {
   constexpr float kLimit = 7.0f;
@@ -978,6 +978,68 @@ bool ChainCase(const TypeCase& t, int MA, int KA, int rows_per_x, int MB,
        {static_cast<void*>(da), static_cast<void*>(du), static_cast<void*>(db),
         static_cast<void*>(y1), static_cast<void*>(y2), static_cast<void*>(c1),
         static_cast<void*>(c2)})
+    (void)hipFree(p);
+  return ok;
+}
+
+// A chain that reads the previous chain's output, launched without a barrier
+// between them, against the ordered pair. Every round has its own input: a row
+// read before it was stored would be the last round's.
+bool OverlappedChainCase(const TypeCase& t, int slices_b, std::mt19937& rng) {
+  constexpr int kIn = 1024, kMid = 5120, kFf = 2304, kRounds = 300;
+  constexpr float kLimit = 7.0f;
+  const auto weights = [&](int m, int k) {
+    return Device(
+        RandomBlocks(t, static_cast<std::size_t>(m) * k / t.block_values, rng));
+  };
+  auto *a1 = weights(kIn, kIn), *b1 = weights(kMid, kIn);
+  auto *gate = weights(kFf, kMid), *up = weights(kFf, kMid),
+       *down = weights(kMid, kFf);
+  std::vector<float> x(static_cast<std::size_t>(kRounds) * kIn);
+  std::normal_distribution<float> normal;
+  for (auto& v : x)
+    v = normal(rng);
+  auto* dx = Device(x);
+  const std::size_t total = static_cast<std::size_t>(kRounds) * kMid;
+  float *y1 = nullptr, *y2 = nullptr, *y3 = nullptr, *want = nullptr,
+        *got = nullptr;
+  ds41_v41_ticket ticket{};
+  bool ok = Alloc(&y1, sizeof(float) * kIn) == hipSuccess &&
+            Alloc(&y2, sizeof(float) * kMid) == hipSuccess &&
+            Alloc(&y3, sizeof(float) * kFf) == hipSuccess &&
+            Alloc(&want, sizeof(float) * total) == hipSuccess &&
+            Alloc(&got, sizeof(float) * total) == hipSuccess &&
+            hipMalloc(&ticket.done, sizeof(uint32_t)) == hipSuccess &&
+            hipMemset(ticket.done, 0, sizeof(uint32_t)) == hipSuccess;
+  for (const bool overlapped : {false, true})
+    for (int r = 0; r < kRounds && ok; ++r) {
+      ok = ds41_v41_gemv_chain(t.type, a1, nullptr, 0.0f, dx + r * kIn, y1, kIn,
+                               kIn, 0, 8, b1, y2, kMid, 8,
+                               overlapped ? &ticket : nullptr) == 0;
+      const ds41_v41_ticket after = ticket;
+      ok = ok &&
+           ds41_v41_gemv_chain(
+               t.type, gate, up, kLimit, y2, y3, kFf, kMid, 0, 8, down,
+               (overlapped ? got : want) + static_cast<std::size_t>(r) * kMid,
+               kMid, slices_b, nullptr, overlapped ? &after : nullptr) == 0;
+    }
+  int wrong = 0;
+  if (ok) {
+    const auto w = Host(want, total), g = Host(got, total);
+    for (int r = 0; r < kRounds; ++r)
+      wrong += std::memcmp(&w[static_cast<std::size_t>(r) * kMid],
+                           &g[static_cast<std::size_t>(r) * kMid],
+                           sizeof(float) * kMid) != 0;
+    ok = wrong == 0 && std::isfinite(g[0]);
+  }
+  std::printf("overlapped chains %-8s %d rounds, %d differ: %s\n", t.name,
+              kRounds, wrong, ok ? "identical" : "DIFFERENT");
+  for (void* p : {static_cast<void*>(a1), static_cast<void*>(b1),
+                  static_cast<void*>(gate), static_cast<void*>(up),
+                  static_cast<void*>(down), static_cast<void*>(dx),
+                  static_cast<void*>(y1), static_cast<void*>(y2),
+                  static_cast<void*>(y3), static_cast<void*>(want),
+                  static_cast<void*>(got), static_cast<void*>(ticket.done)})
     (void)hipFree(p);
   return ok;
 }
@@ -1110,6 +1172,49 @@ bool DenseF16Case(const TypeCase& t, int M, int N, int K, int groups,
   (void)hipFree(got);
   (void)hipFree(want);
   return e < 2e-3 && same;
+}
+
+/* A token's outputs do not depend on the tiles a launch puts it in: N tokens
+ * at once (whole tiles, one widened tile, or a tile of its own for the
+ * remainder) give what launches of 48 give, bit for bit. */
+bool DenseWidthCase(const TypeCase& t, int N, std::mt19937& rng) {
+  constexpr int M = 512, K = 1280, kStep = 48;
+  const auto w =
+      RandomBlocks(t, static_cast<std::size_t>(M) * K / t.block_values, rng);
+  std::normal_distribution<float> normal;
+  std::vector<float> x(static_cast<std::size_t>(N) * K);
+  for (auto& v : x)
+    v = normal(rng);
+  auto* dw = Device(w);
+  auto* dx = Device(x);
+  uint16_t* x16 = nullptr;
+  const std::size_t n_out = static_cast<std::size_t>(N) * M;
+  float *whole = nullptr, *parts = nullptr;
+  (void)Alloc(&x16, sizeof(uint16_t) * x.size());
+  (void)Alloc(&whole, sizeof(float) * n_out);
+  (void)Alloc(&parts, sizeof(float) * n_out);
+  bool ok = ds41_v41_to_half(dx, x16, x.size()) == 0;
+  for (const bool half : {false, true}) {
+    const uint32_t io = half ? DS41_V41_DENSE_X_HALF : 0;
+    const auto at = [&](int token) {
+      const std::size_t first = static_cast<std::size_t>(token) * K;
+      return half ? static_cast<const void*>(x16 + first) : dx + first;
+    };
+    ok =
+        ok && ds41_v41_dense_f16(t.type, dw, at(0), whole, M, N, K, 1, io) == 0;
+    for (int token = 0; ok && token < N; token += kStep)
+      ok = ds41_v41_dense_f16(t.type, dw, at(token),
+                              parts + static_cast<std::size_t>(token) * M, M,
+                              std::min(kStep, N - token), K, 1, io) == 0;
+    ok = ok && Host(whole, n_out) == Host(parts, n_out);
+  }
+  std::printf("dense f16 %-8s N=%d against launches of %d: %s\n", t.name, N,
+              kStep, ok ? "identical" : "DIFFERS");
+  for (void* p :
+       {static_cast<void*>(dw), static_cast<void*>(dx), static_cast<void*>(x16),
+        static_cast<void*>(whole), static_cast<void*>(parts)})
+    (void)hipFree(p);
+  return ok;
 }
 
 /* The FP16 matrix-core routed kernel against the FP32-activation expert
@@ -1419,7 +1524,8 @@ bool Q2S64MarkovQ4Case(const TypeCase& t, int M, int K, std::mt19937& rng) {
   auto* dw2 = Device(w2_h);
   auto* dmx = Device(mx);
   uint8_t* dq2 = nullptr;
-  uint32_t *d_qs = nullptr, *d_draw = nullptr;
+  uint32_t* d_qs = nullptr;
+  uint64_t* d_draw = nullptr;
   uint16_t* d_sc = nullptr;
   float *y_exact = nullptr, *y_approx5 = nullptr, *y_approx1 = nullptr;
   int32_t* d_tok = nullptr;
@@ -1427,7 +1533,7 @@ bool Q2S64MarkovQ4Case(const TypeCase& t, int M, int K, std::mt19937& rng) {
   void* d_scratch = nullptr;
   const std::size_t q2_bytes =
       static_cast<std::size_t>(M) * (K / 256) * DS41_V41_Q2S64_BLOCK_BYTES;
-  const std::vector<uint32_t> draw_vec = {4194304u};
+  const std::vector<uint64_t> draw_vec = {4194304u, 41u};
   bool ok =
       dw && dx && dw2 && dmx && Alloc(&dq2, q2_bytes) == hipSuccess &&
       Alloc(&d_qs, static_cast<std::size_t>(M) * 32 * 4) == hipSuccess &&
@@ -1444,7 +1550,8 @@ bool Q2S64MarkovQ4Case(const TypeCase& t, int M, int K, std::mt19937& rng) {
        ds41_v41_gemv(t.type, dw, dx, y_exact, M, K, 0, 8, N, K, M) == 0 &&
        ds41_v41_gemv_q2s64(dq2, dx, y_approx5, M, K, N) == 0 &&
        ds41_v41_gemv_q2s64(dq2, dx + 2 * K, y_approx1, M, K, 1) == 0;
-  bool exact_bit_ok = false, greedy_ok = false, stoch_ok = false;
+  bool exact_bit_ok = false, greedy_ok = false, stoch_ok = false,
+       keyed_ok = false;
   if (ok) {
     const auto exact = Host(y_exact, static_cast<std::size_t>(M) * N);
     const auto approx5 = Host(y_approx5, static_cast<std::size_t>(M) * N);
@@ -1482,11 +1589,34 @@ bool Q2S64MarkovQ4Case(const TypeCase& t, int M, int K, std::mt19937& rng) {
       greedy_ok = (got_g == ref_arg);
       stoch_ok =
           (prop.token >= 0 && prop.token == got_s && prop.ids[0] == ref_arg);
+      // A keyed row without noise (temperature 0, a greedy request), or with
+      // too little to reorder the candidates, proposes the argmax; its lead is
+      // a score.
+      keyed_ok = true;
+      for (const float temperature : {0.0f, 1e-6f}) {
+        int32_t keyed = -1;
+        float lead = -1.0f;
+        keyed_ok = keyed_ok &&
+                   ds41_v41_markov_q4_rerank(
+                       d_qs, d_sc, dmx, y_approx5, t.type, dw, dx, M, K,
+                       DS41_V41_SELECT_KEYED, d_draw + 1, temperature,
+                       d_scratch, d_prop, d_tok, 3) == 0 &&
+                   hipMemcpy(&keyed, d_tok + 3, 4, hipMemcpyDeviceToHost) ==
+                       hipSuccess &&
+                   hipMemcpy(&prop, d_prop, sizeof(prop),
+                             hipMemcpyDeviceToHost) == hipSuccess;
+        std::memcpy(&lead, &prop.masses[1], sizeof(lead));
+        keyed_ok = keyed_ok && keyed == ref_arg && prop.token == ref_arg &&
+                   lead > 0.0f &&
+                   (temperature == 0.0f || prop.masses[0] == 1u << 24);
+      }
     }
   }
-  std::printf("q2s64+markovq4 %-6s M=%d K=%d bit=%s greedy=%s stoch=%s\n",
-              t.name, M, K, exact_bit_ok ? "exact" : "DIFF",
-              greedy_ok ? "ok" : "FAIL", stoch_ok ? "ok" : "FAIL");
+  std::printf(
+      "q2s64+markovq4 %-6s M=%d K=%d bit=%s greedy=%s stoch=%s "
+      "keyed=%s\n",
+      t.name, M, K, exact_bit_ok ? "exact" : "DIFF", greedy_ok ? "ok" : "FAIL",
+      stoch_ok ? "ok" : "FAIL", keyed_ok ? "ok" : "FAIL");
   for (void* p :
        {static_cast<void*>(dw), static_cast<void*>(dx), static_cast<void*>(dw2),
         static_cast<void*>(dmx), static_cast<void*>(dq2),
@@ -1496,7 +1626,7 @@ bool Q2S64MarkovQ4Case(const TypeCase& t, int M, int K, std::mt19937& rng) {
         static_cast<void*>(d_prop), static_cast<void*>(d_draw), d_scratch})
     if (p)
       (void)hipFree(p);
-  return ok && exact_bit_ok && greedy_ok && stoch_ok;
+  return ok && exact_bit_ok && greedy_ok && stoch_ok && keyed_ok;
 }
 
 }  // namespace
@@ -1548,6 +1678,7 @@ int main(int argc, char** argv) {
     ok = ChainCase(t, 8192, 4096, 1024, 5120, false, 8, rng) && ok;
     ok =
         ChainCase(t, 2304, 5120, 0, 5120, true, t.type == 8 ? 4 : 2, rng) && ok;
+    ok = OverlappedChainCase(t, t.type == 8 ? 4 : 2, rng) && ok;
   }
   ok = GemvCase(kQ4K, 300, 1280, 0, rng) && ok;
   ok = GemvCase(kQ4K, 256, 5120, 0, rng) && ok;
@@ -1562,6 +1693,8 @@ int main(int argc, char** argv) {
       ok = DenseF16Case(t, 512, 300, 2304, 1, rng) && ok;
       ok = DenseF16Case(t, 1024, 37, 512, 1, rng) && ok;
       ok = DenseF16Case(t, 256, 130, 512, 4, rng) && ok;
+      for (const int n : {128, 129, 140, 144, 145, 300, 524})
+        ok = DenseWidthCase(t, n, rng) && ok;
     }
     if (t.type == 8 || t.type == 13 || t.type == 14) {
       ok = GemvCase(t, 300, 1280, 0, rng) && ok;
@@ -1610,6 +1743,8 @@ int main(int argc, char** argv) {
   ok = DenseF16Case(kQ4K, 256, 37, 1280, 1, rng) && ok;
   ok = DenseF16Case(kQ4K, 512, 300, 2304, 1, rng) && ok;
   ok = DenseF16Case(kQ4K, 256, 130, 512, 4, rng) && ok;
+  for (const int n : {128, 129, 140, 144, 145, 300, 524})
+    ok = DenseWidthCase(kQ4K, n, rng) && ok;
   for (const auto& t : kExpertOnlyTypes) {
     ok = MoeVecCase(t, 256, 1024, 1, 6, rng) && ok;
     ok = MoeVecCase(t, 128, 2304, 6, 1, rng) && ok;

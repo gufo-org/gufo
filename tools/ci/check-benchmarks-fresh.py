@@ -12,6 +12,9 @@ changed measured files (gufo.benchmarks.is_measured) to models:
 - Direct: a changed file matches a model's `model.sources` globs in
   docs/internal/models/<model>/benchmarks.json at the head, or lies under a
   src/models/<dir>/ that no model claims. Direct models must be fresh.
+- Loom packages count as models of their own, `loom/<package>`, each with its
+  docs/internal/loom/<package>/benchmarks.json. They replace the older general
+  docs/internal/models/loom/benchmarks.json, which is not read.
 - Nearby: a model whose own sources lie in a changed component. Listed only.
   Models that only include a changed component (the include graph of
   tools/ci/review-risk.py) are counted.
@@ -58,6 +61,9 @@ from gufo import benchmarks as bench  # noqa: E402
 KERNEL_PATHS = Path(__file__).resolve().with_name("benchmark-kernel-paths.json")
 ESCAPE_LABEL = "benchmarks-not-affected"
 MODELS_DIR = "docs/internal/models"
+# Loom packages have their own results; the id is the directory below docs/internal.
+LOOM = "loom"
+LOOM_DIR = f"docs/internal/{LOOM}"
 TRIGGER_TYPE = re.compile(r"([a-z]+)(?:\([^)]*\))?!?: ")
 MODEL_BENCH = "python3 tools/bench/model-bench.py"
 # The deepest highlight point a pull request re-measures; deeper ones belong to campaigns and releases.
@@ -166,15 +172,22 @@ def read_blobs(repo, rev, paths):
     return blobs
 
 
+def model_dir(model):
+    """Where a model's or, for `loom/<package>`, a Loom package's results live."""
+    return f"docs/internal/{model}" if model.startswith(f"{LOOM}/") else f"{MODELS_DIR}/{model}"
+
+
 def load_models(repo, head):
-    """Model directories at the head: id -> benchmarks.json (or None)."""
-    out = git(repo, "ls-tree", "-z", f"{head}:{MODELS_DIR}", check=False) or b""
+    """Models and Loom packages at the head: id -> benchmarks.json (or None)."""
     paths = {}
-    for entry in out.split(b"\0"):
-        meta, _, name = entry.partition(b"\t")
-        if meta.split(b" ")[1:2] == [b"tree"]:
-            name = name.decode("utf-8", "surrogateescape")
-            paths[name] = f"{MODELS_DIR}/{name}/benchmarks.json"
+    for parent, prefix in ((MODELS_DIR, ""), (LOOM_DIR, f"{LOOM}/")):
+        out = git(repo, "ls-tree", "-z", f"{head}:{parent}", check=False) or b""
+        for entry in out.split(b"\0"):
+            meta, _, name = entry.partition(b"\t")
+            if meta.split(b" ")[1:2] == [b"tree"]:
+                model = prefix + name.decode("utf-8", "surrogateescape")
+                if model != LOOM:  # the packages' own files replace it
+                    paths[model] = f"{model_dir(model)}/benchmarks.json"
     blobs = read_blobs(repo, head, list(paths.values())) if paths else {}
     return {name: parse_json(blobs[path], head, path) for name, path in paths.items()}
 
@@ -282,7 +295,7 @@ def coverage(doc, fresh, registry):
 
 def freshness(repo, start, model, doc, changed_files, registry=None, release=False):
     """(fresh, detail) for one model with a benchmarks.json."""
-    path = f"{MODELS_DIR}/{model}/benchmarks.json"
+    path = f"{model_dir(model)}/benchmarks.json"
     measured_before = any(isinstance(r, dict) and r.get("engine") == "gufo"
                           for r in (doc.get("runs") or {}).values())
     first = "" if measured_before else " (no Gufo measurement yet: this is its first)"
@@ -336,7 +349,7 @@ def evaluate(base, head, title, labels, repo=ROOT, root=None, kernel=None, relea
         else:
             globs = (data.get("model") or {}).get("sources") or []
             if not globs:
-                result["errors"].append(f"{MODELS_DIR}/{model}/benchmarks.json has no model.sources")
+                result["errors"].append(f"{model_dir(model)}/benchmarks.json has no model.sources")
             docs[model], sources[model] = data, globs
     registry = bench.load_registry()
     tracked = names(repo, "ls-tree", "-z", "-r", "--name-only", head, "--", "src", "include")
@@ -347,7 +360,7 @@ def evaluate(base, head, title, labels, repo=ROOT, root=None, kernel=None, relea
     changed = set(files)
     for model, hits in sorted(direct.items()):
         fresh, detail = freshness(repo, start, model, docs[model], changed, registry, release)
-        runner = git(repo, "cat-file", "-e", f"{head}:{MODELS_DIR}/{model}/artifacts/bench.json",
+        runner = git(repo, "cat-file", "-e", f"{head}:{model_dir(model)}/artifacts/bench.json",
                      check=False) is not None
         result["direct"].append({"model": model, "files": hits, "fresh": fresh, "detail": detail,
                                  "category": (docs[model].get("model") or {}).get("category"),
@@ -375,6 +388,8 @@ def fix_command(entry):
     if model.startswith("src/"):
         return (f"# {model}: add {MODELS_DIR}/<model>/benchmarks.json with "
                 f"model.sources [\"{model}/**\"], then measure it")
+    if model.startswith(f"{LOOM}/"):
+        return f"# {model}: measure the package, then update {model_dir(model)}/benchmarks.json"
     if entry.get("runner"):
         return f"{MODEL_BENCH} --model {model} --gufo result/bin/gufo run --target gufo"
     return (f"{MODEL_BENCH} --model {model} record --input <gufo-benchmark-record/1 results>.json"

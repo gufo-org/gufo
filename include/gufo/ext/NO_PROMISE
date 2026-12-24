@@ -3,6 +3,7 @@
 include/gufo/ext/experimental/admission_query.hpp
 include/gufo/ext/experimental/arch.hpp
 include/gufo/ext/experimental/audio_generation.hpp
+include/gufo/ext/experimental/audio_resample.hpp
 include/gufo/ext/experimental/cpu_topology.hpp
 include/gufo/ext/experimental/device_error.hpp
 include/gufo/ext/experimental/device_lora.hpp
@@ -103,6 +104,7 @@ src/families/qwen/vision/device_input.hpp
 src/families/qwen/vision/encoder.hpp
 src/families/qwen/vision/image_cache.hpp
 src/families/qwen/vision/prompt.hpp
+src/formats/audio_decode/cpp/resample.hpp
 src/models/qwen38_flash_next/kernels/rocm/model_ops.hpp
 src/models/qwen38_flash_next/runner.hpp
 src/models/qwen38_flash_next/traits.hpp

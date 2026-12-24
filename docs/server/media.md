@@ -62,7 +62,8 @@ Video generation is asynchronous, as in the OpenAI video API:
    requests.
 4. `DELETE /v1/videos/{id}` cancels the job and deletes its files.
 
-Jobs and finished videos survive a restart until `--ttl` expires them. The
+Finished videos survive a restart until `--ttl` expires them; queued and
+running jobs are lost. The
 fields, presets and keyframes are on the [MiniMax H3](../models/minimax-h3.md)
 page.
 

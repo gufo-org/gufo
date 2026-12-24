@@ -44,9 +44,10 @@ struct ds41_engine_options {
   /* Parse, validate and bind the artifacts without uploading any weights. */
   bool validate_only;
   /* Most prompt tokens per prefill batch, DS41_MIN_PREFILL_BATCH to
-   * DS41_MAX_PREFILL_BATCH; 0 takes DS41_DEFAULT_PREFILL_BATCH. Larger
-   * batches fill the routed expert tiles better for about 0.6 MiB of
-   * activations per token. */
+   * DS41_MAX_PREFILL_BATCH; 0 takes DS41_DEFAULT_PREFILL_BATCH, or
+   * DS41_RESIDENT_PREFILL_BATCH with every expert resident. Larger batches
+   * fill the routed expert tiles better for about 0.6 MiB of activations per
+   * token. */
   uint32_t prefill_batch;
   /* Prefill runs every decoder layer over every prompt token instead of the
    * decoder SWA bounded replay (ds41_decoder_eval_prompt). Not served: the
@@ -65,11 +66,50 @@ struct ds41_engine_options {
    * with the peer, which must run the same evaluations in the same order.
    * Null runs the whole model on this GPU. */
   std::shared_ptr<gufo::distributed::TpCommunicator> tp;
+  /* Sessions the caller will create (0: one). Their state counts against the
+   * batch scratch on a GPU heap smaller than host memory. */
+  uint32_t sessions = 0;
 };
 
+/* What the batch scratch leaves of a GPU heap smaller than host memory: the
+ * kernels' temporaries (0.1-0.2 GiB) and the heap use HIP does not report (up
+ * to 0.8 GiB on a 20 GiB heap). UD-Q4_K_XL served there with 1.2 GiB reported
+ * free after loading, and aborted on its first prompt with 0.36 GiB
+ * (gufo-org/gufo#2162). */
+inline constexpr uint64_t DS41_SMALL_HEAP_RESERVE_BYTES = 960ull << 20;
 inline constexpr uint32_t DS41_MIN_PREFILL_BATCH = 16;
-inline constexpr uint32_t DS41_DEFAULT_PREFILL_BATCH = 2048;
+/* Wider passes cut the routed experts' cost per row (pp8192 +7% at 4,096
+ * rows), but a prompt's first pass waits for its Engram rows from the drive,
+ * so it keeps DS41_FIRST_PREFILL_BATCH rows. */
+inline constexpr uint32_t DS41_DEFAULT_PREFILL_BATCH = 4096;
+inline constexpr uint32_t DS41_FIRST_PREFILL_BATCH = 2048;
+/* Rows of a pass beside other sessions (the scheduling profile's pass): the
+ * wider default passes held a short arrival's first token behind 2.6 s of
+ * prefill instead of 1.4 s (prefill-scheduling). */
+inline constexpr uint32_t DS41_SHARED_PREFILL_BATCH = 2048;
 inline constexpr uint32_t DS41_MAX_PREFILL_BATCH = 4096;
+/* What a prompt pass costs whatever its rows, as it decodes the weights of
+ * nearly every expert: 0.25 s measured on real text (UD-IQ2_XXS), less a
+ * margin. */
+inline constexpr double DS41_PREFILL_PASS_NS = 0.2e9;
+/* The default batch once every expert is resident on one GPU and the scratch
+ * fits (ds41_resident_prefill_batch): no expert cache wants the memory. */
+inline constexpr uint32_t DS41_RESIDENT_PREFILL_BATCH = 8192;
+/* Batch scratch of one prefill row, rounded up from 0.6-0.65 MiB. */
+inline constexpr uint64_t DS41_PREFILL_ROW_BYTES = 704ull << 10;
+/* The widest passes of a resident engine whose scratch past
+ * DS41_FIRST_PREFILL_BATCH rows fits `available` bytes (0: unknown) beside the
+ * `needed` ones, which reserve the scratch of those first rows. */
+constexpr uint32_t ds41_resident_prefill_batch(uint64_t available,
+                                               uint64_t needed) {
+  for (uint32_t rows = DS41_RESIDENT_PREFILL_BATCH;
+       rows > DS41_FIRST_PREFILL_BATCH; rows /= 2)
+    if (available == 0 ||
+        needed + (rows - DS41_FIRST_PREFILL_BATCH) * DS41_PREFILL_ROW_BYTES <=
+            available)
+      return rows;
+  return DS41_FIRST_PREFILL_BATCH;
+}
 /* Rows of a streamed engine's wide prefill passes (ds41_decoder_map_wide).
  * Every pass reads each uncached expert its rows route to, so fewer, wider
  * passes read less; the rows borrow about 0.6 MiB each from the expert cache
@@ -140,6 +180,10 @@ struct ds41_dspark_sampler {
   // selection (bit t % 32 of word t / 32 admits token t, *words words), valid
   // until the next call, or null when every token is allowed.
   const uint32_t* (*device_mask)(void* ctx, uint32_t* words) = nullptr;
+  // Keyed draws (ds41_v41_draws): the temperature while the next selection is
+  // softmax sampling over the whole vocabulary, else 0. The selection's key is
+  // `rng`'s state before it, and it takes one `uniform`.
+  float (*draw_temperature)(void* ctx) = nullptr;
   // Filtered draws on the host: `totals_temperature` returns the temperature
   // while the request's next selection sums the whole row's softmax (top-p
   // without top-k or penalties), else 0. `totals` hands the next `sample` or
@@ -247,13 +291,12 @@ int ds41_session_argmax(const ds41_session* session);
 int ds41_session_sample(const ds41_session* session, float temperature,
                         int top_k, float top_p, float min_p,
                         uint64_t* rng_state);
-/* Draws the frontier token on the device with plain softmax sampling at
- * `temperature` (ds41_v41_sample_row: the host sampler's linear draw, from
- * the same uniforms u, then u2). Nonzero when the logits are no longer on the
- * device or the row has no finite logit; the caller then samples the host
- * copy. *uniforms receives how many of u, u2 the draw consumed. */
-int ds41_session_device_sample(ds41_session* session, float temperature,
-                               double u, double u2, int* token, int* uniforms);
+/* Draws from the frontier's softmax at `temperature` under `key`
+ * (ds41_v41_draws). The next single-token evaluation then draws its own
+ * token under `next_key`, before its one device sync. Nonzero without a
+ * finite logit. */
+int ds41_session_draw(ds41_session* session, float temperature, uint64_t key,
+                      uint64_t next_key, int* token);
 int ds41_session_eval(ds41_session* session, int token, char* error,
                       size_t error_capacity);
 int ds41_sessions_eval_batch(const ds41_session_batch_item* items,
@@ -265,6 +308,8 @@ bool ds41_engine_has_dspark(const ds41_engine* engine);
  * cycles take each block from the drafting rank. */
 bool ds41_engine_tp_drafts(const ds41_engine* engine);
 bool ds41_engine_exact_prefill(const ds41_engine* engine);
+/* Most prompt tokens per prefill batch (ds41_engine_options::prefill_batch). */
+uint32_t ds41_engine_prefill_batch(const ds41_engine* engine);
 /* Uploads the MoE gates' image routing bias (blk.N.exp_probs_b_vl). Then
  * every position holding DS41_IMAGE_TOKEN is an image position, as the
  * official image mask: it takes no part in an Engram n-gram and receives no
@@ -325,11 +370,20 @@ typedef void (*ds41_decoder_layer_fn)(void* ctx, uint32_t layer,
 ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context);
 void ds41_decoder_destroy(ds41_decoder* decoder);
 uint32_t ds41_decoder_batch_capacity(const ds41_decoder* decoder);
+/* Rows of the next batch of a prompt whose `n` remaining tokens are at the
+ * decoder's position: the batch capacity when the batch before it read its
+ * Engram rows ahead. Otherwise the batch waits for its own Engram rows, so it
+ * takes DS41_FIRST_PREFILL_BATCH rows and the next ones are read during it,
+ * unless more rows save the prompt a whole pass and that pass, its reads of
+ * uncached experts included, costs more than what reading ahead can hide:
+ * this then reads a few of those rows and times them. */
+uint32_t ds41_decoder_first_batch(ds41_decoder* decoder, const int* tokens,
+                                  uint64_t n);
 /* Wide prefill rows. A streamed engine at the default batch reserves its
- * batch scratch for DS41_MAX_PREFILL_BATCH rows and backs the rows past the
+ * batch scratch for DS41_WIDE_PREFILL_BATCH rows and backs the rows past the
  * default batch, and their pinned Engram and embedding rows, only between
  * ds41_decoder_map_wide and ds41_decoder_release_wide; meanwhile the batch
- * capacity is DS41_MAX_PREFILL_BATCH. The scratch is shared by every decoder
+ * capacity is DS41_WIDE_PREFILL_BATCH. The scratch is shared by every decoder
  * of the engine and context. A map backs the rows a prompt of `rows`
  * tokens needs (0: every wide row), and the batch capacity is then that
  * many rows; wide_bytes is the memory such a map takes (0: no wide rows).
@@ -337,8 +391,6 @@ uint32_t ds41_decoder_batch_capacity(const ds41_decoder* decoder);
  * tokens runs at once its rows are mapped. map returns 0 on success; release
  * waits for the device. */
 uint64_t ds41_decoder_wide_bytes(const ds41_decoder* decoder, uint64_t rows);
-/* Whether the decoder's engine streams its routed experts. */
-bool ds41_decoder_streamed(const ds41_decoder* decoder);
 uint32_t ds41_decoder_prefill_width(const ds41_decoder* decoder,
                                     uint64_t remaining);
 int ds41_decoder_map_wide(ds41_decoder* decoder, uint64_t rows);
@@ -376,9 +428,10 @@ int ds41_decoder_eval_prompt(ds41_decoder* decoder, const int* tokens,
  * ([DS41_N_SWA, head_dim], slot = position % DS41_N_SWA), or NULL when no
  * evaluation has covered the capture. */
 #define DS41_DECODER_MAX_CAPTURES 8u
-/* Whether the decoder's prompts take them: its engine streams its routed
- * experts, where a pass split at a capture reads its experts again, and
- * replays the decoder layers over a prompt's last rows only. */
+/* Whether the decoder's prompts take them, as a pass split at a capture
+ * decodes its experts' weights again (and reads the uncached ones again): its
+ * engine runs on one GPU and replays the decoder layers over a prompt's last
+ * rows only. */
 bool ds41_decoder_in_pass_captures(const ds41_decoder* decoder);
 int ds41_decoder_set_captures(ds41_decoder* decoder, const uint32_t* positions,
                               uint32_t n);
@@ -397,7 +450,10 @@ int ds41_decoder_set_lookahead(ds41_decoder* decoder, const int* tokens,
 void ds41_decoder_set_images(ds41_decoder* decoder,
                              const ds41_image_span* images, size_t n_images);
 /* Rows a speculative batch may hold. With `argmax`, the evaluations also
- * leave each row's ds41_sample_argmax there, computed on the device. */
+ * leave each row's ds41_sample_argmax there, computed on the device, or with
+ * `draws` too (and no host logits) each row's selection (ds41_v41_draws):
+ * the logits are then computed only if something reads them. */
+struct ds41_v41_draws;
 #define DS41_DECODER_MAX_SPECULATIVE 16
 /* ds41_decoder_eval of `n` tokens (n <= DS41_DECODER_MAX_SPECULATIVE) with
  * logits for every row, whose window rows and compressor inputs stay pending
@@ -405,7 +461,8 @@ void ds41_decoder_set_images(ds41_decoder* decoder,
  * advances by n meanwhile; no other evaluation may run before the commit. */
 int ds41_decoder_eval_speculative(ds41_decoder* decoder, const int* tokens,
                                   uint32_t n, float* logits,
-                                  int32_t* argmax = nullptr);
+                                  int32_t* argmax = nullptr,
+                                  const ds41_v41_draws* draws = nullptr);
 /* Rows a joint speculative evaluation may hold in total. */
 #define DS41_DECODER_MAX_JOINT 16
 /* ds41_decoder_eval_speculative of tokens[i] (ns[i] rows) on decoders[i],
@@ -418,7 +475,8 @@ int ds41_decoder_eval_speculative(ds41_decoder* decoder, const int* tokens,
 int ds41_decoder_eval_joint(ds41_decoder* const* decoders,
                             const int* const* tokens, const uint32_t* ns,
                             uint32_t count, float* const* logits,
-                            int32_t* const* argmax = nullptr);
+                            int32_t* const* argmax = nullptr,
+                            const ds41_v41_draws* const* draws = nullptr);
 /* Keeps the first `keep` (1 to n) tokens of the pending speculative batch,
  * leaving the state of an evaluation of exactly those tokens. */
 int ds41_decoder_commit(ds41_decoder* decoder, uint32_t keep);

@@ -1,10 +1,9 @@
 name: Release summary
 
+# Release automation starts this for the draft, so that the text can be edited
+# while the packages build.
 on:
-  release:
-    types: [published]
-  # Release automation publishes the release itself; a tag pushed by hand
-  # gets a release created from its CHANGELOG.md section.
+  # A tag pushed by hand gets a release created from its CHANGELOG.md section.
   push:
     tags: ["v*"]
   workflow_dispatch:
@@ -13,18 +12,22 @@ on:
         description: Release tag, such as v0.40.0
         required: true
       dry_run:
-        description: Show the summary in the run summary only
+        description: Show the text in the run summary only
         type: boolean
         default: true
       feedback:
         description: Optional guidance for rewriting the current summary, such as "lead with the decode speedup"
         required: false
         default: ""
+      benchmarks_only:
+        description: Update only the Performance section
+        type: boolean
+        default: false
 
 permissions: {}
 
 concurrency:
-  group: release-summary-${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
+  group: release-summary-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -35,7 +38,7 @@ jobs:
       contents: write
       pull-requests: read
     env:
-      TAG: ${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,19 +48,21 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install the Anthropic SDK
+      - name: Install the Python packages
         run: python -m pip install --quiet --require-hashes --only-binary=":all:" -r tools/release/requirements.txt
 
-      - name: Write the summary
+      - name: Write the summary and benchmark comparison
         env:
           GH_TOKEN: ${{ github.token }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
           EVENT: ${{ github.event_name }}
+          BENCHMARKS_ONLY: ${{ inputs.benchmarks_only }}
           FEEDBACK: ${{ inputs.feedback }}
         run: |
           args=("$TAG")
           [ "$DRY_RUN" = true ] && args+=(--dry-run)
           [ "$EVENT" = push ] && args+=(--only-if-missing)
+          [ "$BENCHMARKS_ONLY" = true ] && args+=(--benchmarks-only)
           python3 tools/release/ai_summary.py "${args[@]}"
 

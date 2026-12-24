@@ -7,10 +7,11 @@ on:
     branches: [main]
     paths:
       - 'docs/*.md'
-      - 'docs/models/*.md'
-      - 'docs/figures/**'
-      - '!docs/AGENTS.md'
-      - '!docs/CLAUDE.md'
+      - 'docs/*/*.md'
+      - 'docs/figures/*.svg'
+      - '!docs/internal/**'
+      - '!docs/**/AGENTS.md'
+      - '!docs/**/CLAUDE.md'
   workflow_dispatch:
 
 permissions:

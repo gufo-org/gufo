@@ -1206,8 +1206,8 @@ enqueue time),
 `shared_prefix_wait_ms` (time spent waiting for a concurrent request, part of
 `queue_ms`), plus
 `prompt_n` (newly processed) and `cache_n` (reused) in the llama.cpp-compatible
-`timings` object. Miss reasons are `no_checkpoint`, `prefix_changed`,
-`input_changed`, `no_compatible_boundary` and `disabled`. Flash-Next reports
+`timings` object. Miss reasons are `no_checkpoint`,
+`no_compatible_boundary` and `disabled`. Flash-Next reports
 `no_checkpoint` when no
 stored prompt shares a token with the request and `no_compatible_boundary`
 when one does but no restorable boundary covers it;

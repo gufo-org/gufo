@@ -578,6 +578,7 @@ add_library(gufo_core STATIC
   src/runtime/quant/ggml_dequant.cpp
   src/runtime/quant/ggml_gemm.cpp
   src/formats/audio_decode/cpp/audio.cpp
+  src/formats/audio_decode/cpp/resample.cpp
 )
 target_include_directories(gufo_core PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(gufo_core PUBLIC gufo_platform gufo_npu ICU::uc ICU::i18n
