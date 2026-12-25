@@ -270,12 +270,8 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def signed_url(github, artifact, deadline=None):
-    deadline = time.monotonic() + 300 if deadline is None else deadline
+def signed_url(github, artifact, deadline):
     retries = 0
-    # GitHub has refused a link with 403, without a sign of a rate limit,
-    # seconds after it gave one for the same artifact to the same token.
-    unclear = [5, 15, 30]
     while True:
         request = Request(github.root + f"/actions/artifacts/{artifact}/zip", headers={
             'Authorization': 'Bearer ' + os.environ['GH_TOKEN']})
@@ -289,10 +285,6 @@ def signed_url(github, artifact, deadline=None):
                 retries += 1
                 continue
             print(f'Artifact download URL refused: {describe(error)}', flush=True)
-            if error.code == 403 and unclear and time.monotonic() + unclear[0] <= deadline:
-                print(f'Retrying in {unclear[0]}s', flush=True)
-                time.sleep(unclear.pop(0))
-                continue
             raise RuntimeError(f'Cannot obtain artifact download URL: HTTP {error.code}') from None
         raise RuntimeError('Expected an artifact download redirect')
 
@@ -376,9 +368,11 @@ def wait_artifact(github, run, attempt, name, job=BUILD_JOBS['release'], earlier
         interval = min(interval * 1.5, 150)
 
 
-def fetch(github, artifact, destination):
+def fetch(github, artifact, destination, wait=3900):
+    """Download an artifact. `wait`: seconds to wait for its links in total; the default outlasts the hourly limit."""
     checked_digest(artifact.get('digest'))
-    transfer(lambda: signed_url(github, artifact['id']), destination)
+    deadline = time.monotonic() + wait
+    transfer(lambda: signed_url(github, artifact['id'], deadline), destination)
     verify(destination, artifact['digest'])
     print('Artifact SHA-256 verified', flush=True)
 
@@ -449,7 +443,7 @@ def run(parser, args, github):
             parser.error('--artifact is required')
         # The calling step has a 20-minute budget; keep rate-limit waits short.
         fetch(github, github.api(f'/actions/artifacts/{args.artifact}',
-                                 deadline=time.monotonic() + 300), args.output)
+                                 deadline=time.monotonic() + 300), args.output, wait=300)
     else:
         if not args.run or not args.attempt:
             parser.error('--run and --attempt are required')

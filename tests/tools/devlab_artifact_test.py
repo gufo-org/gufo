@@ -280,41 +280,47 @@ class RateLimitTest(unittest.TestCase):
         opener.open.side_effect = [http_error(403, retry_after='20'),
                                    http_error(302, location='https://example.org/blob')]
         with patch.object(cdn, 'build_opener', return_value=opener), redirect_stdout(io.StringIO()):
-            self.assertEqual(cdn.signed_url(self.github, 7), 'https://example.org/blob')
+            self.assertEqual(cdn.signed_url(self.github, 7, self.clock.now + 300), 'https://example.org/blob')
         self.assertEqual(self.clock.sleeps, [22.0])
 
-    def refused(self, answers, **kwargs):
+    def refused(self, answers, deadline):
         """The result or the exception of signed_url, its log and the waits."""
         self.clock.sleeps.clear()
         opener, log = Mock(), io.StringIO()
         opener.open.side_effect = answers
         with patch.object(cdn, 'build_opener', return_value=opener), redirect_stdout(log):
             try:
-                result = cdn.signed_url(self.github, 7, **kwargs)
+                result = cdn.signed_url(self.github, 7, deadline)
             except RuntimeError as error:
                 result = error
         return result, log.getvalue(), self.clock.sleeps
 
-    def test_unclear_403_for_a_signed_url_is_retried_and_explained(self):
-        refusal = lambda: http_error(403, b'{"message":\n "Forbidden"}', x_github_request_id='AB:12', set_cookie='private')
-        result, log, waits = self.refused([refusal(), http_error(302, location='https://example.org/blob')])
-        self.assertEqual((result, waits), ('https://example.org/blob', [5]))
-        self.assertIn('HTTP 403; x-github-request-id: AB:12;', log)
-        self.assertIn('Forbidden', log)
-        self.assertNotIn('private', log)
-        self.assertEqual(log.count('\n'), 2)
+    def spent(self, minutes):
+        return http_error(403, b'{"message":\n "API rate limit exceeded for installation."}', set_cookie='private',
+                          x_ratelimit_remaining='0', x_ratelimit_reset=str(int(self.clock.now) + minutes * 60))
 
-    def test_lasting_refusal_of_a_signed_url_fails(self):
-        denied = [http_error(403, b'{"message": "Must have admin rights"}') for _ in range(9)]
-        result, log, waits = self.refused(denied)
+    def test_a_limit_past_the_deadline_is_explained(self):
+        result, log, waits = self.refused([self.spent(40)], deadline=self.clock.now + 300)
         self.assertRegex(str(result), 'HTTP 403')
-        self.assertEqual((waits, log.count('Must have admin rights')), ([5, 15, 30], 4))
-        for code in (401, 404, 410):
-            result, _, waits = self.refused([http_error(code)])
-            self.assertRegex(str(result), f'HTTP {code}')
-            self.assertEqual(waits, [])
-        result, _, waits = self.refused(denied[4:], deadline=self.clock.now + 12)
-        self.assertEqual((str(result)[-3:], waits), ('403', [5]))
+        self.assertEqual((waits, log.count('\n')), ([], 1))
+        self.assertIn('HTTP 403; x-ratelimit-remaining: 0, x-ratelimit-reset: ', log)
+        self.assertIn('rate limit exceeded', log)
+        self.assertNotIn('private', log)
+
+    def test_only_the_windows_bundle_gives_up_before_the_hourly_reset(self):
+        for options, expected in (({}, 'https://example.org/blob'), ({'wait': 300}, None)):
+            links = []
+            opener = Mock()
+            opener.open.side_effect = [self.spent(59), http_error(302, location='https://example.org/blob')]
+            artifact = {'id': 1, 'digest': 'sha256:' + 'a' * 64}
+            with patch.object(cdn, 'build_opener', return_value=opener), patch.object(cdn, 'verify'), \
+                    patch.object(cdn, 'transfer', lambda url, _: links.append(url())), redirect_stdout(io.StringIO()):
+                if expected:
+                    cdn.fetch(self.github, artifact, 'x', **options)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'HTTP 403'):
+                        cdn.fetch(self.github, artifact, 'x', **options)
+            self.assertEqual(links, [expected] if expected else [])
 
 
 class FakeRun:
