@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <span>
@@ -27,6 +28,7 @@
 #include "tests/support/image_service.hpp"
 #include "tests/support/model_services.hpp"
 #include "tests/support/test_main.hpp"
+#include "tests/support/video_jobs.hpp"
 
 namespace {
 
@@ -63,6 +65,20 @@ public:
 
 private:
   std::atomic<bool> lost_{false};
+};
+
+/// Set as the server stops: what a job that still runs then finds.
+std::atomic<bool> lost_at_stop{false};
+
+/// Loses the device after the last request, as another job of it would.
+class LostLaterRunner final : public gufo::ext::ImageRunner {
+public:
+  gufo::ext::ImageResult Generate(
+      const gufo::ext::ImageRequest&,
+      const gufo::ext::CancellationCheck&) override {
+    throw std::logic_error("no request comes");
+  }
+  bool DeviceLost() const override { return lost_at_stop; }
 };
 
 /// Sends one request, a method with its path, once the server listens. Empty
@@ -109,6 +125,14 @@ void LoseIdle(int port, const gufo::server::InferenceBackend& backend,
   gufo::platform::RaiseShutdownSignal();
 }
 
+/// Stops the server from outside once it answers.
+void StopIdle(int port) {
+  Clock::time_point sent;
+  while (!Request(port, "GET /health", {}, &sent).starts_with("HTTP/1.1 200"))
+    std::this_thread::sleep_for(10ms);
+  gufo::platform::RaiseShutdownSignal();
+}
+
 /// `--serve <port> <kind>`: what `gufo serve` does once its model is loaded.
 int Serve(int argc, char** argv) {
   if (argc != 4)
@@ -121,6 +145,15 @@ int Serve(int argc, char** argv) {
   // As the serve command owns them; no service must be released either.
   const gufo::server::ImageService images(std::make_shared<LostRunner>(),
                                           "image-test");
+  const gufo::server::ImageService later(std::make_shared<LostLaterRunner>(),
+                                         "image-test");
+  const auto storage = std::filesystem::temp_directory_path() /
+                       ("gufo-lost-video-" + std::string(argv[2]));
+  const gufo::server::VideoJobService videos(
+      {.model_root = "model",
+       .source_manifest = "manifest",
+       .storage_root = storage,
+       .device_lost = [] { return lost_at_stop.load(); }});
   gufo::server::RerankService service(std::make_unique<LostReranker>());
   const GufoServeLaunch owner{.context = nullptr,
                               .launch = nullptr,
@@ -134,6 +167,12 @@ int Serve(int argc, char** argv) {
     model.images = images.get();
   } else if (kind == "rerank") {
     model.rerank = service.host();
+  } else if (kind == "image at stop" || kind == "video at stop") {
+    if (kind == "image at stop")
+      model.images = later.get();
+    else
+      model.video = videos.get();
+    loss = std::jthread([port = server.port] { StopIdle(port); });
   } else {
     const auto backend = std::make_shared<gufo::server::InferenceBackend>();
     std::string error;
@@ -145,7 +184,9 @@ int Serve(int argc, char** argv) {
       LoseIdle(port, *backend, *control);
     });
   }
-  const auto served = context.Served();
+  auto served = context.Served();
+  if (kind.ends_with("at stop"))
+    served.process.signal_handled = [] { lost_at_stop = true; };
   return gufo_api_serve(&served);
 }
 const gufo::test::Command kServe("--serve", Serve);
@@ -202,16 +243,26 @@ TEST_CASE("A lost device releases no service or model of the serve command") {
                 R"({"query":"a cat","documents":["a dog"]})");
 }
 
-TEST_CASE("A loss that only the text model knows of ends with status 75") {
+/// Serves a model of `kind`, whose loss no request reports.
+void CheckUnreported(const std::string& kind) {
   const auto self = gufo::platform::ExecutablePath().string();
   const std::vector<std::string> arguments{"--serve",
-                                           std::to_string(FreePort()), "text"};
+                                           std::to_string(FreePort()), kind};
   const auto server = gufo::platform::RunWatched(
       self.c_str(), arguments,
       {.output = {}, .is_cancelled = {}, .limits = {.stall = 40s}});
   INFO(server.error);
   CHECK(server.end == gufo::platform::ProcessEnd::kExited);
   CHECK(server.status == 75);
+}
+
+TEST_CASE("A loss that only the text model knows of ends with status 75") {
+  CheckUnreported("text");
+}
+
+TEST_CASE("A loss that only an image or video job knows of ends likewise") {
+  CheckUnreported("image at stop");
+  CheckUnreported("video at stop");
 }
 
 }  // namespace

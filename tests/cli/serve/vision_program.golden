@@ -857,6 +857,10 @@ exit=0
   | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] unloaded
+=== video device lost ===
+exit=75
+  | [ERROR] [server] event=device_lost_shutdown exit_status=75 timeout_s=10
+  | [ERROR] [video] event=device_lost remedy=restart reason=the device is lost
 === video queue ===
 running: 200 {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"in_progress","progress":45,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":null,"expires_at":null,"error":null}
 queued: 200 {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"queued","progress":0,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":null,"expires_at":null,"error":null}

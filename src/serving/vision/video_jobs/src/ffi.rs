@@ -137,6 +137,7 @@ pub struct GufoVideoJobsHost {
             error_ctx: *mut c_void,
         ) -> bool,
     >,
+    pub device_lost: Option<unsafe extern "C" fn(context: *mut c_void) -> bool>,
     pub release: Option<unsafe extern "C" fn(context: *mut c_void, payload: *mut c_void)>,
     pub log: Option<
         unsafe extern "C" fn(
@@ -190,6 +191,7 @@ struct Callbacks {
         GufoVideoJobsBytesFn,
         *mut c_void,
     ) -> bool,
+    device_lost: unsafe extern "C" fn(*mut c_void) -> bool,
     release: ReleaseFn,
     log: unsafe extern "C" fn(*mut c_void, GufoVideoJobLogLevel, *const u8, usize, bool),
 }
@@ -430,6 +432,7 @@ impl CHost {
                 new_id: host.new_id,
                 parameters_json: host.parameters_json?,
                 generate: host.generate?,
+                device_lost: host.device_lost?,
                 release: host.release?,
                 log: host.log?,
             },
@@ -474,6 +477,15 @@ impl GufoVideoJobs {
     fn own(&self, payload: *mut c_void) -> CPayload {
         let host = self.service.host();
         CPayload { payload, context: host.context, release: host.callbacks.release }
+    }
+
+    /// Whether a failed job left the device unusable.
+    #[allow(unsafe_code)]
+    pub fn device_lost(&self) -> bool {
+        let host = self.service.host();
+        // SAFETY: `from_ptr` requires callbacks valid from any thread while
+        // the service lives.
+        unsafe { (host.callbacks.device_lost)(host.context) }
     }
 
     /// What the provider says of a request.

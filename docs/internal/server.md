@@ -2037,9 +2037,12 @@ loss permanent for the process:
   `/v1/images/edits` carry it as the error's `code`, `/sdapi/v1/txt2img` and
   `/sdapi/v1/img2img` as `status` beside their `error` string. A request refused
   with 400 and one whose images were finished keep their answer;
+- `gufo serve video` asks the model's runner as well
+  (`VideoRunner::DeviceLost`). MiniMax H3 probes the device after each failed
+  generation;
 - `gufo serve` logs `event=device_lost_shutdown`, runs the `SIGTERM` shutdown
   and exits with status 75 (`EX_TEMPFAIL`), also when an external `SIGTERM`
-  stops it after the loss. Teardown can block on the dead device, so the
+  stops it after the loss, whether or not a request reported it. Teardown can block on the dead device, so the
   process exits with status 75 after 10 s regardless.
 
 A device call that never returns is a different failure: nothing fails, so

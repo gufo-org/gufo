@@ -2,6 +2,7 @@
 //! device, and how the process ends.
 
 use crate::ffi::{GufoApiHost, start};
+use crate::host::Host;
 use gufo_ffi::{guard, guard_or, input};
 use gufo_http_server::{GufoHttpServer, GufoHttpServerConfig, GufoHttpSliceView};
 use std::ffi::{c_int, c_void};
@@ -168,11 +169,14 @@ pub unsafe fn serve(served: &GufoServedModel) -> Result<c_int, String> {
     let host = String::from_utf8_lossy(host.unwrap_or_default());
     // `run` joins every request thread, so no callback of a route outlives it.
     run(&server, &host, config, process)?;
-    // The model is asked as well: a signal from outside can stop the server
-    // after the scheduler recorded the loss but before a request reported it.
+    // The models are asked as well: a signal from outside can stop the server
+    // after a job or the scheduler recorded the loss but before a request or
+    // the listener reported it.
+    // SAFETY: as the caller guarantees.
+    let jobs_lost = unsafe { Host::new(routes) }.is_some_and(|host| host.models_lost());
     // SAFETY: as the caller guarantees.
     let model_lost = served.device_lost.is_some_and(|lost| unsafe { lost(served.context) });
-    if LOST.load(Ordering::Acquire) || model_lost {
+    if LOST.load(Ordering::Acquire) || jobs_lost || model_lost {
         exit_now();
     }
     if let Some(stopped) = served.stopped {

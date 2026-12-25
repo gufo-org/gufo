@@ -181,11 +181,18 @@ impl Host {
         self.table.metrics.is_some() || self.embeddings().is_some() || self.rerank().is_some()
     }
 
-    pub fn device_lost(&self) -> bool {
+    /// Whether a model beside the text model lost its device. Reports nothing.
+    pub fn models_lost(&self) -> bool {
         let models = [self.embeddings(), self.rerank()];
-        let lost = models.iter().flatten().any(|model| model.service.device_lost())
+        models.iter().flatten().any(|model| model.service.device_lost())
             || self.media().is_some_and(GufoMediaService::device_lost)
-            || self.image_service().is_some_and(GufoImageService::device_lost);
+            || self.image_service().is_some_and(GufoImageService::device_lost)
+            || self.video().is_some_and(GufoVideoJobs::device_lost)
+    }
+
+    /// Whether a model lost its device; the first time starts the shutdown.
+    pub fn device_lost(&self) -> bool {
+        let lost = self.models_lost();
         // SAFETY: `new` requires valid callbacks; so for every call below.
         self.table.device_lost.is_some_and(|call| unsafe { call(self.table.context, lost) } != 0)
     }
