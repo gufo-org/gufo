@@ -26,6 +26,8 @@ enum Fault {
     FailedStepOfCancelled,
     /// The step fails after the deadline.
     FailedStepPastDeadline,
+    /// The model needs more stack than a Rust thread has by default.
+    DeepStack,
 }
 
 struct Model {
@@ -169,6 +171,11 @@ mod table {
         prefill: *mut GufoSchedulerPrefill,
     ) -> i32 {
         let model = model(lane(raw).model.cast());
+        if model.fault == Fault::DeepStack {
+            // Not a constant, which would live in static memory.
+            let state = [std::hint::black_box(1_u8); 6 << 20];
+            std::hint::black_box(&state);
+        }
         // The third request's pass overflows the total, or runs the rounds.
         let third = model.prefills.fetch_add(1, SeqCst) == 2;
         if third && model.fault == Fault::RoundInPrefill {
@@ -620,6 +627,16 @@ fn a_stopped_request_does_not_end_with_the_error_of_its_last_step() {
         let ending = run.submit(4, Some(Duration::from_millis(200))).unwrap().wait();
         assert!(ending.failed, "{ending:?}");
         assert_eq!(ending.reason, REASON_DEADLINE);
+        run.end();
+    });
+}
+
+#[test]
+fn a_model_has_the_stack_of_a_cpp_thread() {
+    within_seconds(20, || {
+        let run = Run::new(Fault::DeepStack);
+        let ending = run.submit(2, None).unwrap().wait();
+        assert!(!ending.failed && ending.tokens == 2, "{ending:?}");
         run.end();
     });
 }

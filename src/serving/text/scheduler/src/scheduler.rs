@@ -303,7 +303,10 @@ impl Scheduler {
         // Dropped on a failure below, which ends the threads that did start.
         let mut scheduler = Self { shared, stall: Arc::default(), threads: Vec::new() };
         let shared = Arc::clone(&scheduler.shared);
-        let spawn = |run: Box<dyn FnOnce() + Send>| std::thread::Builder::new().spawn(run).ok();
+        // The worker runs the model; give it the 8 MiB a std::thread got from
+        // glibc, not Rust's 2 MiB default.
+        let builder = || std::thread::Builder::new().stack_size(8 << 20);
+        let spawn = |run: Box<dyn FnOnce() + Send>| builder().spawn(run).ok();
         scheduler.threads.push(spawn(Box::new(move || shared.run()))?);
         if !stall_timeout.is_zero() {
             let (shared, stop) = (Arc::clone(&scheduler.shared), Arc::clone(&scheduler.stall));
