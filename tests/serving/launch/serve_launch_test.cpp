@@ -5,6 +5,7 @@
 
 #include <gufo/serve_host.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -13,8 +14,10 @@
 #include <span>
 #include <sstream>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -302,6 +305,23 @@ void TestCheckOnly() {
 
 }  // namespace
 
+/// The end of a served pair is in text_scenario_test, which needs HIP.
+void TestStopEndsPairWatch() {
+  const ext::Registry registry;
+  server::ServeLaunchContext context(registry, {},
+                                     {.command = "serve llm", .tokens = {}});
+  std::atomic<bool> ended{false};
+  context.services().tp_watch = std::jthread([&](std::stop_token stop) {
+    while (!stop.stop_requested())
+      std::this_thread::yield();
+    ended = true;
+  });
+  const auto served = context.Served();
+  served.stopped(served.context);
+  Require(ended && !context.services().tp_watch.joinable(),
+          "a normal stop ends the pair watch");
+}
+
 int main() {
   TestCheckOnly();
   TestModelOwnership();
@@ -309,6 +329,7 @@ int main() {
   TestModalityErrors();
   TestTextErrors();
   TestProviderOptions();
+  TestStopEndsPairWatch();
   std::cout << "serve_launch_test passed\n";
   return 0;
 }

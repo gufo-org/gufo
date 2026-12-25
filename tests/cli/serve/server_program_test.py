@@ -147,6 +147,13 @@ def failed(program, directory):
         (*model, f"{directory}/broken")))
 
 
+def no_thread(program, directory):
+    """No memory for the stack of the thread that watches for signals."""
+    return command(program, directory, "serve", "rerank", "--model",
+                   f"{directory}/model", "--host", "127.0.0.1", "--port", "0",
+                   env={"RUST_MIN_STACK": str(1 << 60)})
+
+
 def scenarios(program, directory):
     here = (program, directory)
     for name in SIGNALS:
@@ -163,6 +170,7 @@ def scenarios(program, directory):
     yield "device lost, a request waits", lost, (*here, "wait")
     yield "device lost, a request hangs", lost, (*here, "hang")
     yield "failed launches", failed, here
+    yield "no thread for signals", no_thread, here
 
 
 def main():

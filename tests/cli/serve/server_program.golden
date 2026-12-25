@@ -187,3 +187,11 @@ exit=1
   err| [INFO] [loader] event=load_started kind=rerank artifact=<dir>/broken rss_mib=N host_available_mib=N
   err| Error loading rerank model: the load threw
   err| [ERROR] [loader] event=load_failed kind=rerank rss_mib=N host_available_mib=N
+=== no thread for signals ===
+serve rerank --model <dir>/model --host 127.0.0.1 --port 0
+exit=1
+  err| [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  err| [ERROR] [model] loaded model options=0
+  err| [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  err| Error starting HTTP server: cannot watch for signals: Resource temporarily unavailable (os error 11)
+  err| [ERROR] [model] unloaded

@@ -1,8 +1,8 @@
 #ifndef GUFO_SERVING_LAUNCH_SERVE_PROCESS_HPP_
 #define GUFO_SERVING_LAUNCH_SERVE_PROCESS_HPP_
 
-// Process-wide parts of `gufo serve`: the model load log lines, the
-// terminate handler and the lost-device shutdown.
+// Process-wide parts of `gufo serve`: the model load log lines and the
+// terminate handler.
 #include <chrono>
 #include <filesystem>
 #include <string>

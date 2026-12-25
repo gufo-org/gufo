@@ -975,9 +975,11 @@ int RunRank(char** argv) {
     std::this_thread::sleep_for(std::chrono::seconds(20));
     return 99;
   }
-  services.tp_watch = {};
-  services.backend->end_tp_pair();
-  return 0;
+  // What the Rust server does after a normal stop: the watch ends, and rank 1
+  // hears of the end instead of losing its peer.
+  const auto served = context.Served();
+  served.stopped(served.context);
+  return services.tp_watch.joinable() ? 98 : 0;
 }
 
 void Ranks(const char* self, const fs::path& base) {

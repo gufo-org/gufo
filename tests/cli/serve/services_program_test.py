@@ -296,12 +296,12 @@ def restart(program, kind, directory):
     return out
 
 
-def command(program, directory, *args, data="", posix=False):
+def command(program, directory, *args, data="", posix=False, env=None):
     """What a program that ends by itself does. With `posix`, its text or
     status is of the system; the recording marks it, and Windows skips it."""
     if posix and not POSIX:
         return ""
-    result = subprocess.run([program, *args], env=ENV, input=data.encode(),
+    result = subprocess.run([program, *args], env={**ENV, **(env or {})}, input=data.encode(),
                             capture_output=True, timeout=30)
     streams = "".join(
         f"  {name}| {line}\n"

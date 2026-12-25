@@ -53,7 +53,8 @@ struct ServeServices {
   std::shared_ptr<AsrService> asr;
   OwnedModel model;
   /// TP=2 rank 0: the watch that exits once the pair broke. It holds the
-  /// backend only while it checks it; Serve stops and joins it first.
+  /// backend only while it checks it; it ends first, after a normal stop in
+  /// `Served().stopped`, otherwise as the services go.
   std::jthread tp_watch;
 };
 

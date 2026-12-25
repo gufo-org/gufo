@@ -7,8 +7,11 @@ use crate::tests::table;
 use gufo_ffi::input;
 use gufo_http_server::{GufoHttpServerConfig, GufoHttpSliceView};
 use std::ffi::{c_int, c_void};
+use std::io::Write;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::Duration;
 
 static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Set once the server listens.
@@ -89,6 +92,22 @@ fn served(host: &'static str, port: c_int) -> GufoServedModel {
     }
 }
 
+/// Ends the test program if the server does not: a server that ignores the
+/// signal would hold the test for ever.
+fn limited<T>(call: impl FnOnce() -> T) -> T {
+    let (done, end) = channel::<()>();
+    std::thread::spawn(move || {
+        if end.recv_timeout(Duration::from_secs(20)) == Err(RecvTimeoutError::Timeout) {
+            // The test harness would keep what `eprintln!` says.
+            let _ = std::io::stderr().write_all(b"the server did not stop within 20 seconds\n");
+            std::process::exit(1);
+        }
+    });
+    let result = call();
+    drop(done);
+    result
+}
+
 #[test]
 fn a_server_handles_signals_before_it_says_that_it_listens() {
     // A server that does not start leaves the signals alone, and its model
@@ -99,7 +118,7 @@ fn a_server_handles_signals_before_it_says_that_it_listens() {
     assert_eq!(*SEEN.lock().unwrap(), [""; 0]);
 
     // SAFETY: as above.
-    assert_eq!(unsafe { serve(&served("::1", 0)) }, Ok(0));
+    assert_eq!(limited(|| unsafe { serve(&served("::1", 0)) }), Ok(0));
     let mut seen = std::mem::take(&mut *SEEN.lock().unwrap());
     // The system chose the port.
     let (before, after) = seen[1].split_once("[::1]:").unwrap();
