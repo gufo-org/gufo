@@ -93,8 +93,16 @@ typedef struct GufoMachineCanonical {
 bool gufo_machine_fingerprint_id(const GufoMachineCanonical* canonical,
                                  uint8_t* id);
 
-/* The amdgpu GTT counters of the first card that has them; false without. */
-bool gufo_machine_gtt(uint64_t* total_bytes, uint64_t* used_bytes);
+/* The amdgpu memory counters of one card. */
+typedef struct GufoMachineGtt {
+  uint64_t total_bytes;
+  uint64_t used_bytes;
+  uint64_t vram_bytes; /* 0 when the driver does not report it */
+} GufoMachineGtt;
+
+/* The counters of card `index` among those that have them, in the order of
+   their names; false past the last. */
+bool gufo_machine_gtt(size_t index, GufoMachineGtt* gtt);
 
 /* The rules of src/runtime/hip/arch.hpp, for the test that compares them.
    Static text; empty for a PCI id that is not RDNA 3.5. */

@@ -213,16 +213,27 @@ pub unsafe extern "C" fn gufo_machine_fingerprint_id(
     })
 }
 
+#[repr(C)]
+pub struct GufoMachineGtt {
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub vram_bytes: u64,
+}
+
 /// # Safety
-/// `total_bytes` and `used_bytes` are null or valid for a write.
+/// `gtt` is null or valid for a write.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_machine_gtt(total_bytes: *mut u64, used_bytes: *mut u64) -> bool {
+pub unsafe extern "C" fn gufo_machine_gtt(index: usize, gtt: *mut GufoMachineGtt) -> bool {
     guard_or(false, || {
         // SAFETY: the caller upholds the contract above; `as_mut` rejects null.
-        let (total, used) = unsafe { (total_bytes.as_mut()?, used_bytes.as_mut()?) };
-        let gtt = Sysfs::default().gtt()?;
-        (*total, *used) = (gtt.total_bytes, gtt.used_bytes);
+        let found = unsafe { gtt.as_mut() }?;
+        let gtt = Sysfs::default().gtts().into_iter().nth(index)?;
+        *found = GufoMachineGtt {
+            total_bytes: gtt.total_bytes,
+            used_bytes: gtt.used_bytes,
+            vram_bytes: gtt.vram_bytes,
+        };
         Some(true)
     })
 }

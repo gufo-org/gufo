@@ -253,6 +253,7 @@ on gfx1151; every retained change keeps the chunk-invariance dump identical.
 | The next token of every session picked by the pass that makes its logits (argmax, coupled pick or candidate list queued before the only synchronization) | Rejected: HTTP without MTP, 1 user 0%, 4 users +0.2%, 8 users +0.1 to 0.4%, 16 users +0.2 to 0.6%, for 200 lines and a pick that must be dropped whenever the logits change |
 | Screened head for top-p without top-k | Rejected offline (96 inputs): the bounds of the rows ruled out must prove the nucleus. At p 0.95 with every logit within 8 of the maximum exact, they do for 0% of tokens at temperature 1, 50% at 0.8 and 88% at 0.6 |
 | More than 16 rows a pass, copies of 15 tokens, shorter lookup matches, a refit of the one-session planner | Rejected offline: at most +0.4% |
+| Indexer score lanes (`IdxScoreLanes`) for 16 sessions instead of 8 | **Retained, a crash fix.** Nine or more sessions past 2,048 tokens in one pass read past the lane table: a GPU memory fault in `IndexerScoreLanesKernel`, which aborted `gufo serve llm -j 16`. Static asserts now tie the limit to `kMaxDecodeBatch` and `kMaxVerifyBatch`. |
 
 ## Verify-4 gap
 

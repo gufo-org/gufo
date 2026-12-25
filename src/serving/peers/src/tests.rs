@@ -2,12 +2,13 @@
 //! each other, killed and stopped, is in tests/cli/serve/peers_program_test.py.
 
 use crate::bus;
+use crate::fit::shortage;
 use crate::message::{
     self, LIST_BYTES, List, MAX_CONNECTIONS, Malformed, Message, Peer, STATUS_BYTES, Status,
 };
 use crate::server::{END_WAIT, Started, launch};
 use crate::weights::weight_bytes;
-use crate::{Config, Memory, State};
+use crate::{Config, Machine, Memory, Need, State};
 use gufo_testing::TempDir;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
@@ -31,6 +32,10 @@ fn status(id: &str) -> Status {
         state: "ready".to_owned(),
         held_bytes: 84 * GIB + 1,
         expected_bytes: 3,
+        need_bytes: 80 * GIB,
+        managed_bytes: 30 * GIB,
+        need_error_bytes: Some(GIB / 2),
+        releasable_bytes: Some(2 * GIB),
     }
 }
 
@@ -71,6 +76,12 @@ fn other_versions_are_understood() {
     // An older or odd one: what is missing or has another type is empty.
     let old = peer(r#"{"type":"status","id":"a","pid":"x","held_bytes":-5}"#).status;
     assert_eq!((old.pid, old.held_bytes, old.model.as_str()), (0, 0, ""));
+    // That its caches give nothing back is another answer than none.
+    assert_eq!(old.releasable_bytes, None);
+    let odd = peer(r#"{"type":"status","id":"a","releasable_bytes":"x"}"#).status;
+    assert_eq!(odd.releasable_bytes, None);
+    let none = peer(r#"{"type":"status","id":"a","releasable_bytes":0}"#).status;
+    assert_eq!(none.releasable_bytes, Some(0));
     // A newer one: unknown fields stay for those who know them.
     let new = peer(r#"{"type":"status","id":"a","state":"draining","claim":{"bytes":5}}"#);
     assert_eq!(new.status.state, "draining");
@@ -144,12 +155,20 @@ fn weights_are_the_files_of_the_model() {
     assert_eq!(weight_bytes(Path::new("/no/such/model")), 0);
 }
 
+fn need(gib: u64) -> Need {
+    let bytes = gib * GIB;
+    Need { bytes, error_bytes: Some(0), weight_bytes: bytes, state_bytes: 0, managed_bytes: 0 }
+}
+
 /// A process on the bus, as a thread.
 struct Process {
     started: Started,
     log: Receiver<String>,
     held: Arc<AtomicU64>,
+    managed: Arc<AtomicU64>,
     promised: Arc<AtomicU64>,
+    releasable: Arc<AtomicU64>,
+    need: Arc<Mutex<Option<Need>>>,
     /// Holds up every reading of the memory while it is locked; a reading
     /// that began counts itself in `readings`.
     driver: Arc<Mutex<()>>,
@@ -162,6 +181,12 @@ impl Process {
         let (held, promised) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(GIB)));
         let (driver, readings) = (Arc::new(Mutex::new(())), Arc::new(AtomicU64::new(0)));
         let memory = (held.clone(), promised.clone(), driver.clone(), readings.clone());
+        let releasable = Arc::new(AtomicU64::new(0));
+        let caches = releasable.clone();
+        let need = Arc::new(Mutex::new(None));
+        let announced = need.clone();
+        let managed = Arc::new(AtomicU64::new(0));
+        let taken = managed.clone();
         let config = Config {
             version: "test".to_owned(),
             kind: "llm",
@@ -174,15 +199,32 @@ impl Process {
             memory: Arc::new(move || {
                 let found = Memory {
                     held_bytes: memory.0.load(Ordering::Relaxed),
+                    managed_bytes: taken.load(Ordering::Relaxed),
                     promised_bytes: memory.1.load(Ordering::Relaxed),
+                    need: *announced.lock().unwrap(),
+                    releasable_bytes: caches.load(Ordering::Relaxed),
                 };
                 memory.3.fetch_add(1, Ordering::SeqCst);
                 drop(memory.2.lock());
                 found
             }),
+            machine: Arc::new(|| {
+                Some(Machine {
+                    total_bytes: 128 * GIB,
+                    available_bytes: 120 * GIB,
+                    gpu_used_bytes: 0,
+                    gpu_free_bytes: 20 * GIB,
+                    hidden_cache: false,
+                })
+            }),
         };
         let started = launch(config, base.to_owned(), 10 * GIB).unwrap();
-        Self { started, log, held, promised, driver, readings }
+        Self { started, log, held, managed, promised, releasable, need, driver, readings }
+    }
+
+    fn announce(&self, need: Need) {
+        *self.need.lock().unwrap() = Some(need);
+        self.started.bus.need_announced();
     }
 
     fn set_state(&self, state: State) {
@@ -300,9 +342,164 @@ fn memory_is_told_when_it_moves() {
     until(&base, |list| list.peers.values().any(|peer| peer.status.held_bytes == 2 * GIB));
     member.promised.store(3 * GIB, Ordering::Relaxed);
     until(&base, |list| list.peers.values().any(|peer| peer.status.expected_bytes == 3 * GIB));
+    member.releasable.store(GIB, Ordering::Relaxed);
+    until(&base, |list| list.peers.values().any(|peer| peer.status.releasable_bytes == Some(GIB)));
     drop(member);
     let lines: Vec<_> = host.log.try_iter().collect();
-    assert_eq!(lines.iter().filter(|line| line.starts_with("level=0 ")).count(), 2, "{lines:?}");
+    assert_eq!(lines.iter().filter(|line| line.starts_with("level=0 ")).count(), 3, "{lines:?}");
+}
+
+/// The size of the files (10 GiB here) counts only until the model tells more.
+#[test]
+fn an_announced_need_replaces_the_size_of_the_files() {
+    let base = TempDir::new("peers");
+    let _host = Process::new(&base, "host", BEAT);
+    models(&base, 1);
+    let member = Process::new(&base, "member", BEAT);
+    let told = |expected: u64, need: u64, error: Option<u64>| {
+        until(&base, |list| {
+            list.peers.values().map(|peer| &peer.status).any(|status| {
+                status.model == "member"
+                    && status.expected_bytes == expected
+                    && (status.need_bytes, status.need_error_bytes) == (need, error)
+            })
+        });
+    };
+    member.held.store(2 * GIB, Ordering::Relaxed);
+    told(8 * GIB, 0, None);
+    *member.need.lock().unwrap() = Some(Need { error_bytes: None, ..need(14) });
+    told(12 * GIB, 14 * GIB, None);
+    *member.need.lock().unwrap() = Some(Need { error_bytes: Some(GIB), ..need(14) });
+    told(12 * GIB, 14 * GIB, Some(GIB));
+    // Managed weights are part of the need, but held_bytes never shows them.
+    *member.need.lock().unwrap() =
+        Some(Need { error_bytes: Some(GIB), managed_bytes: 9 * GIB, ..need(14) });
+    until(&base, |list| list.peers.values().any(|peer| peer.status.managed_bytes == 9 * GIB));
+    told(12 * GIB, 14 * GIB, Some(GIB));
+    member.managed.store(9 * GIB, Ordering::Relaxed);
+    told(3 * GIB, 14 * GIB, Some(GIB));
+    // Ready, it is expected to take what it promised, and the need stays.
+    member.set_state(State::Ready);
+    told(GIB, 14 * GIB, Some(GIB));
+}
+
+/// State or buffers can go to managed memory that nobody planned. The available
+/// memory lacks that part already, so another server must not count it again.
+#[test]
+fn what_falls_back_while_loading_counts_once() {
+    let base = TempDir::new("peers");
+    let _host = Process::new(&base, "host", BEAT);
+    models(&base, 1);
+    let member = Process::new(&base, "member", BEAT);
+    member.managed.store(10 * GIB, Ordering::Relaxed);
+    member.held.store(30 * GIB, Ordering::Relaxed);
+    member.announce(need(45));
+    let list = until(&base, |list| {
+        list.peers
+            .values()
+            .any(|peer| (peer.status.need_bytes, peer.status.held_bytes) == (45 * GIB, 30 * GIB))
+    });
+    // Of 128, 40 are the member's and 6 the system's. It takes 5 more, and 70
+    // of the other 77 are needed.
+    let machine = Machine {
+        total_bytes: 128 * GIB,
+        available_bytes: 82 * GIB,
+        gpu_used_bytes: 30 * GIB,
+        gpu_free_bytes: 90 * GIB,
+        hidden_cache: false,
+    };
+    let own = |bytes| Memory { need: Some(need(bytes)), ..Memory::default() };
+    let others = list.peers.values().filter(|peer| peer.status.model == "member");
+    assert_eq!(shortage("llm", &own(70), &machine, others.clone()), None);
+    let found = shortage("llm", &own(80), &machine, others).unwrap();
+    assert_eq!(found.missing_bytes, 3 * GIB);
+    // Once ready, the corrected need says it. More is only passing.
+    *member.need.lock().unwrap() = Some(Need { managed_bytes: 9 * GIB, ..need(45) });
+    member.set_state(State::Ready);
+    let list = until(&base, |list| list.peers.values().any(|peer| peer.status.state == "ready"));
+    assert!(list.peers.values().any(|peer| peer.status.managed_bytes == 9 * GIB), "{list:?}");
+}
+
+/// Nothing else happens by itself here, so each part follows from the last.
+#[test]
+fn a_load_that_does_not_fit_is_warned_about_once() {
+    let base = TempDir::new("peers");
+    let first = Process::new(&base, "first", LONG);
+    models(&base, 1);
+    // Alone, nothing but the need itself starts the check.
+    let alone = TempDir::new("peers");
+    let huge = Process::new(&alone, "huge", LONG);
+    models(&alone, 1);
+    huge.announce(need(130));
+    huge.logs(&["level=2", "about 10.0 GiB more"]);
+    // Managed weights count like all others, once the need was measured.
+    let alone = TempDir::new("peers");
+    let placed = Process::new(&alone, "placed", LONG);
+    models(&alone, 1);
+    let managed = Need { managed_bytes: 125 * GIB, ..need(125) };
+    placed.announce(Need { error_bytes: None, ..managed });
+    placed.announce(managed);
+    placed.logs(&["level=2", "about 5.0 GiB more than can be made free"]);
+    // It fits, alone and hosting.
+    first.announce(need(70));
+    until(&base, |list| list.peers.values().any(|peer| peer.status.need_bytes == 70 * GIB));
+    let second = Process::new(&base, "second", LONG);
+    second.logs(&["peer_joined", "model=first"]);
+    second.announce(need(60));
+    second.logs(&["level=2", "needs 60.0 GiB, about 10.0 GiB more", "first (PID"]);
+    second.announce(need(61));
+    let shows = |bytes: u64, state: &str| {
+        until(&base, |list| {
+            list.peers
+                .values()
+                .map(|peer| &peer.status)
+                .any(|status| (status.need_bytes, status.state.as_str()) == (bytes * GIB, state))
+        });
+    };
+    shows(61, "loading");
+    second.set_state(State::Ready);
+    shows(61, "ready");
+    // Nothing is left to warn about once the model is loaded.
+    let late = Process::new(&base, "late", LONG);
+    late.set_state(State::Ready);
+    late.announce(need(129));
+    shows(129, "ready");
+    late.set_state(State::Stopping);
+    shows(129, "stopping");
+    // A third one, too large for the machine whatever the others do.
+    let third = Process::new(&base, "third", LONG);
+    models(&base, 4);
+    third.announce(need(130));
+    let warned = |process: &Process, wait| loop {
+        match process.log.recv_timeout(wait) {
+            Ok(line) if line.starts_with("level=2 ") => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    };
+    assert!(warned(&third, SOON));
+    // By now the others would have.
+    assert!(!warned(&first, Duration::ZERO));
+    assert!(!warned(&second, Duration::ZERO));
+    assert!(!warned(&late, Duration::ZERO));
+}
+
+/// Of two that load together at least one counts the other.
+#[test]
+fn two_loads_at_once_do_not_miss_each_other() {
+    for _ in 0..20 {
+        let base = TempDir::new("peers");
+        let pair = ["a", "b"].map(|name| Process::new(&base, name, LONG));
+        for process in &pair {
+            process.announce(need(70));
+        }
+        let deadline = Instant::now() + SOON;
+        let warned = |process: &Process| process.log.try_iter().any(|l| l.starts_with("level=2 "));
+        while !pair.iter().any(warned) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 }
 
 /// A state set while a reading runs does not go with its older numbers.
@@ -373,6 +570,7 @@ fn the_end_waits_only_a_moment_for_a_stuck_thread() {
             let _ = held_up.lock().unwrap().recv_timeout(SOON);
         }),
         memory: Arc::new(Memory::default),
+        machine: Arc::new(|| None),
     };
     let started = launch(config, "/no/such/directory".into(), 0).unwrap();
     stuck.recv_timeout(SOON).unwrap();

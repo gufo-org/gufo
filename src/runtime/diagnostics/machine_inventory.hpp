@@ -3,6 +3,7 @@
 
 #include <gufo/machine_inventory.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -51,12 +52,14 @@ struct MachineSummary {
 struct GttUsage {
   std::uint64_t total_bytes{0};
   std::uint64_t used_bytes{0};
+  /// On an APU the memory the BIOS reserves for the GPU; 0 when unknown.
+  std::uint64_t vram_bytes{0};
 };
 
-/// GTT of the first card that reports it; nullopt without amdgpu sysfs
-/// (Windows, other drivers). Reads only the counters, so a log line can
-/// afford it.
-[[nodiscard]] std::optional<GttUsage> QueryGtt();
+/// GTT of the card at `index` among those that report it; nullopt past the
+/// last and without amdgpu sysfs (Windows, other drivers). Reads only the
+/// counters, so a log line can afford it.
+[[nodiscard]] std::optional<GttUsage> QueryGtt(std::size_t index = 0);
 
 }  // namespace gufo::diagnostics
 

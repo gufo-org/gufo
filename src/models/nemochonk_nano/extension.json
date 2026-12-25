@@ -224,6 +224,13 @@
       ],
       "role": "test"
     },
+    "nemochonk_nano_waits_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
     "nemochonk_nano_stream_kernels_test": {
       "requires": [
         "hip",

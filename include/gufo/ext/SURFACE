@@ -82,6 +82,7 @@ include/gufo/ext/image.hpp
 include/gufo/ext/json.hpp
 include/gufo/ext/ledger.hpp
 include/gufo/ext/mapped_prefetch.hpp
+include/gufo/ext/memory_need.hpp
 include/gufo/ext/model_config.hpp
 include/gufo/ext/model_source.hpp
 include/gufo/ext/options.hpp
@@ -123,6 +124,7 @@ src/ext/frame_postprocess.hpp
 src/ext/host_budget.hpp
 src/ext/image.hpp
 src/ext/media_support.hpp
+src/ext/memory_need.hpp
 src/ext/model_source.hpp
 src/ext/object_generation.hpp
 src/ext/rerank.hpp
