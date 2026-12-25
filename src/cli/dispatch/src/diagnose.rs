@@ -213,12 +213,8 @@ pub(crate) fn validate(request: &Request) -> Result<Mode, Vec<u8>> {
                 }
             }
         }
-        let allocation =
-            request.benchmark == *b"allocation" || request.benchmark == *b"hip-allocation";
-        if allocation && request.repetitions == 0 {
-            return Err(
-                b"Error: --repetitions must be at least 1 for the allocation diagnostic\n".to_vec()
-            );
+        if request.repetitions == 0 {
+            return Err(b"Error: --repetitions must be at least 1\n".to_vec());
         }
         return Ok(Mode::Benchmark);
     }
@@ -329,8 +325,8 @@ mod tests {
     }
 
     #[test]
-    fn allocation_requires_nonzero_repetitions() {
-        for benchmark in [b"allocation".as_slice(), b"hip-allocation".as_slice()] {
+    fn benchmarks_require_nonzero_repetitions() {
+        for benchmark in [b"bandwidth".as_slice(), b"allocation", b"hip-allocation"] {
             let mut request = base_request();
             request.benchmark = benchmark.to_vec();
             request.repetitions = 0;
