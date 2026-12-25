@@ -435,6 +435,67 @@ TEST_CASE("TestBatchFailureIsolation") {
   }
 }
 
+// The client leaves during the batch step in which its row fails: it asked to
+// stop, so the request ends as cancelled, not with the model's error.
+TEST_CASE("TestClientLeavesDuringAFailingStep") {
+  for (const bool speculative : {false, true}) {
+    auto control = std::make_shared<FakeControl>();
+    control->multi_token_decode = speculative;
+    control->batched_multi_token_decode = speculative;
+    control->supports_batched_advance = true;
+    control->block_prefill_label = 1;
+    control->block_advance_label = 1;
+    control->throw_advance_label = 1;
+    auto scheduler = MakeScheduler(control, 2);
+    auto leaving = scheduler->Submit({1}, 12, 0.0F);
+    control->WaitForPrefill(1);
+    auto peer = scheduler->Submit({2}, 12, 0.0F);
+    control->ReleasePrefill();
+    control->WaitForAdvance(1);
+    leaving.Cancel();
+    control->ReleaseAdvance();
+    Expect(leaving.Wait().cancelled, "the request ends as cancelled");
+    Expect(peer.Wait().tokens == ExpectedTokens(2, 12),
+           "its peer keeps its trajectory");
+  }
+}
+
+// The client already has the previewed token. If the model then decodes
+// another one, the reply would not fit what was sent, so the request fails.
+TEST_CASE("TestTokenThatDiffersFromItsPreviewFailsTheRequest") {
+  class WrongPreview final : public FakeRunner {
+  public:
+    using FakeRunner::FakeRunner;
+    std::optional<TextDecodeSelection> PreviewFirstToken(
+        TextRunnerState& state,
+        gufo::sampling::SamplerState& sampler) const override {
+      auto preview = FakeRunner::PreviewFirstToken(state, sampler);
+      if (preview && RequireFakeState(state).label == 1)
+        ++preview->token;
+      return preview;
+    }
+  };
+  auto control = std::make_shared<FakeControl>();
+  control->preview_first_token = true;
+  control->snapshots = true;
+  control->multi_token_decode = true;
+  TextGenerationScheduler scheduler(
+      std::make_shared<TextRunnerPool>(std::make_shared<WrongPreview>(control),
+                                       2),
+      {});
+  bool failed = false;
+  try {
+    (void)scheduler.Submit({1, 10}, 3, 0.0F).Wait();
+  } catch (const std::exception&) {
+    failed = true;
+  }
+  Expect(control->previews.load() == 1, "the first token is previewed");
+  Expect(failed, "the request fails");
+  Expect(
+      scheduler.Submit({2, 20}, 3, 0.0F).Wait().tokens == ExpectedTokens(2, 3),
+      "a request whose preview holds is served");
+}
+
 TEST_CASE("TestBatchCompletionFailureIsolation") {
   auto control = std::make_shared<FakeControl>();
   control->supports_batched_advance = true;
