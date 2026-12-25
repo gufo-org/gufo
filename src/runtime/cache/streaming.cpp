@@ -308,10 +308,14 @@ public:
     const std::lock_guard lock(mutex_);
     return failed_;
   }
-  // Success: every unit was submitted. Joins the readers and settles the
-  // last copies, which may still fail.
+  // Every unit was submitted. Joins the readers and settles the last copies,
+  // which may still fail. A file read in pieces is checked after its last piece
+  // was handed over, so a reader can fail after every unit was read: without
+  // this check, the restore would accept a damaged file.
   void Finish() {
     Stop();
+    if (error_)
+      std::rethrow_exception(error_);
     while (!outstanding_.empty())
       SettleOldest();
   }
@@ -974,7 +978,12 @@ bool StreamedStore::Restore(
           }
           submit(index);
         }
-      pipeline.Finish();
+      try {
+        pipeline.Finish();
+      } catch (...) {
+        failed = pipeline.FailedFile();
+        throw;
+      }
     };
     if (run_copies)
       run_copies(copies);
