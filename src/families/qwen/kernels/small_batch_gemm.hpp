@@ -72,7 +72,11 @@ __device__ __forceinline__ float ReduceKQuantColumns(
 // and output stores follow the final tile. Complete LDS traffic and preserve
 // compiler memory ordering without invalidating the global read cache.
 __device__ __forceinline__ __attribute__((convergent)) void SyncKQuantTile() {
+#if defined(__GFX12__)
+  asm volatile("s_wait_dscnt 0" ::: "memory");
+#else
   asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
+#endif
   __builtin_amdgcn_s_barrier();
   asm volatile("" ::: "memory");
 }

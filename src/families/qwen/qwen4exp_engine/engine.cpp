@@ -1,5 +1,7 @@
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 
+#include <hip/hip_runtime_api.h>
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -93,6 +95,7 @@ void ConstrainDflash2Drafts(Dflash2::Request& rq,
 Model::Model(const ModelOptions& options)
     : batch_policy_(options.traits->mtp_costs()),
       mixed_policy_(options.traits->mtp_costs()),
+      d2_policy_(options.traits->dflash2_policy()),
       draft_prefix_(options.traits->DraftVocabPrefix()),
       lora_model_(std::make_unique<hip::DeviceLoraModel>()),
       adapted_batch_policy_(
@@ -128,8 +131,6 @@ std::shared_ptr<Model> Model::Load(
   if (options.tp_communicator != nullptr) {
     const char* refusal = options.tp_communicator->world_size() != 2
                               ? "TP runs exactly two ranks"
-                          : !options.dflash_model_path.empty()
-                              ? "TP=2 does not run a DFlash2 drafter"
                           : stages != nullptr || weights != nullptr
                               ? "TP=2 runs the built-in GGUF weights and stages"
                               : nullptr;
@@ -235,6 +236,7 @@ std::shared_ptr<Model> Model::Load(
   if (!m->device_) {
     return nullptr;
   }
+  m->CalibrateDflash2Policy();
   if (m->mtp_weights_ && m->device_->output().format_state != nullptr) {
     // Draft tables copy head rows, which only a GGUF matrix addresses.
     ext::qwen::qwen4exp::Tensor head;
@@ -360,6 +362,7 @@ std::shared_ptr<Model> Model::Load(
     exec.start_reduce = std::move(reduce.start);
     exec.finish_reduce = std::move(reduce.finish);
     exec.reduce_status = std::move(reduce.status);
+    exec.tp_device_graph = reduce.device_graph;
   }
   m->executor_ =
       rocm::Executor::Create(*m->device_, m->ngram_.get(), exec, error_msg);
@@ -492,8 +495,25 @@ void Model::PlaceNgramTable(std::uint64_t host_needed) {
   const auto storage = ngram_->DescribeStorage();
   const auto table_bytes = ngram_->EncodedBytes();
   const auto available = ext::HostAvailableBytes();
-  const auto placement =
+  auto placement =
       ChooseNgramPlacement(storage, table_bytes, available, host_needed);
+  if (!placement.resident &&
+      storage.storage.medium == platform::StorageMedium::kSolidState) {
+    int dev = 0;
+    hipDeviceProp_t prop{};
+    const bool discrete_gpu =
+        hipGetDevice(&dev) == hipSuccess &&
+        hipGetDeviceProperties(&prop, dev) == hipSuccess &&
+        prop.integrated == 0;
+    const std::uint64_t headroom =
+        available > host_needed ? (available - host_needed) : 0;
+    if (discrete_gpu && headroom >= table_bytes + (std::uint64_t{8} << 30)) {
+      // On discrete GPUs, host RAM is separate from VRAM: keep the Engram
+      // table mapped in host RAM (shared across TP ranks via MAP_SHARED) to
+      // eliminate per-token NVMe pread stalls during decode.
+      placement = {true, "discrete_ram"};
+    }
+  }
   std::string line =
       "event=ngram_table device=" + storage.storage.device + " medium=" +
       std::string(platform::StorageMediumName(storage.storage.medium));
@@ -606,11 +626,10 @@ Session::Session(std::shared_ptr<Model> model,
                     model_->options_.max_draft_tokens,
                     model_->DecodeConcurrency()),
       draft_vocab_(speculative::kDraftVocabExtraRows - model_->draft_specials_),
-      d2_adapted_(
-          std::make_unique<hip::SelectionFeedback<D2Estimates>>(D2Estimates{
-              Dflash2Calibration{model_->traits().dflash2_policy(), false},
-              Dflash2Calibration{Dflash2ChainPrior()},
-              Dflash2Rate{d2_costs_}})) {
+      d2_adapted_(std::make_unique<hip::SelectionFeedback<D2Estimates>>(
+          D2Estimates{Dflash2Calibration{model_->D2Policy(), false},
+                      Dflash2Calibration{Dflash2ChainPrior()},
+                      Dflash2Rate{d2_costs_}})) {
   if (!session_->pinned_frontier_)
     host_logits_.resize(model_->VocabSize());
   (void)MutableLogits();

@@ -1,3 +1,4 @@
+#include <gufo/ext/experimental/text_tp.hpp>
 #include <gufo/ext/generated/qwen4_35b_a3b_constants.hpp>
 #include <gufo/ext/registry.hpp>
 #include <gufo/ext/text.hpp>
@@ -16,6 +17,13 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
     const ext::TextRunnerOptions& options, std::string* error) {
   return qwen4exp::CreateQwen4expTextRunner(Traits(), rocm::Ops(), options,
                                             error);
+}
+
+std::shared_ptr<ext::TextModelRunner> CreateTpRunner(
+    const ext::TextRunnerOptions& options,
+    const ext::experimental::TpPair& pair, std::string* error) {
+  return qwen4exp::CreateQwen4expTpTextRunner(Traits(), rocm::Ops(), options,
+                                              pair, error);
 }
 
 int RunBenchmark(const ext::TextBenchOptions& opt,
@@ -58,5 +66,8 @@ void qwen4_35b_a3b_provider_register(gufo::ext::Registry& registry) {
                                 .max_draft_tokens = 7,
                                 .min_draft_tokens = 1}},
   });
+  // Register the TP=2 factory so `--tp-world-size 2` runs Qwen4-35B-A3B.
+  gufo::ext::experimental::RegisterTpTextRunnerFactory(
+      "qwen4-35b-a3b-q4", &gufo::models::qwen4_35b_a3b::CreateTpRunner);
 #endif
 }

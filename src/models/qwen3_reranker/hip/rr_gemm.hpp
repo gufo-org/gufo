@@ -34,15 +34,35 @@
 #include "src/models/qwen3_reranker/hip/rr_rope.hpp"
 namespace gufo::models::qwen3_reranker::rr {
 namespace gemm_detail {
-using v16s = __attribute__((__vector_size__(16 * sizeof(short)))) short;
+#if defined(__GFX12__)
+using WmmaBf = __attribute__((__vector_size__(8 * sizeof(__bf16)))) __bf16;
+#else
+using WmmaBf = __attribute__((__vector_size__(16 * sizeof(short)))) short;
+#endif
 using v8f = __attribute__((__vector_size__(8 * sizeof(float)))) float;
-__device__ __forceinline__ v8f Wmma(v16s a, v16s b, v8f c) {
-  return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a, b, c);
+__device__ __forceinline__ int WmmaRow(int l, int hi) {
+#if defined(__GFX12__)
+  return hi * 8 + l;
+#else
+  return 2 * l + hi;
+#endif
 }
-// Fragment = 16 contiguous bf16 of one staged row. Each lane reads its
-// half-wave's 16 B and gets the other 16 B from lane^16 (WMMA wants the same 32
-// B in both half-waves).
-__device__ __forceinline__ v16s LoadFragH(const short* p, int hi) {
+__device__ __forceinline__ v8f Wmma(WmmaBf a, WmmaBf b, v8f c) {
+#if defined(__GFX12__)
+  return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(a, b, c);
+#else
+  return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a, b, c);
+#endif
+}
+// Fragment = 16 contiguous bf16 of one staged row (gfx11 duplicated via
+// lane^16; gfx12 half-wave 8 bf16 loaded directly with zero lane exchange).
+__device__ __forceinline__ WmmaBf LoadFragH(const short* p, int hi) {
+#if defined(__GFX12__)
+  WmmaBf f;
+  const uint4 own = *reinterpret_cast<const uint4*>(p + hi * 8);
+  __builtin_memcpy(&f, &own, sizeof(f));
+  return f;
+#else
   const uint4 own = *reinterpret_cast<const uint4*>(p + hi * 8);
   uint4 peer;
   peer.x = __builtin_amdgcn_permlanex16(own.x, own.x, 0x76543210u, 0xfedcba98u,
@@ -54,12 +74,13 @@ __device__ __forceinline__ v16s LoadFragH(const short* p, int hi) {
   peer.w = __builtin_amdgcn_permlanex16(own.w, own.w, 0x76543210u, 0xfedcba98u,
                                         false, false);
   union {
-    v16s f;
+    WmmaBf f;
     uint4 u[2];
   } c;
   c.u[0] = hi ? peer : own;
   c.u[1] = hi ? own : peer;
   return c.f;
+#endif
 }
 // C fragment: element l of lane (sl = lane % 16, hi = lane / 16) is token
 // 2l+hi, feature sl of the 16 x 16 tile.
@@ -77,7 +98,7 @@ struct EpiF32 {
       for (int j = 0; j < TF; ++j)
 #pragma unroll
         for (int l = 0; l < 8; ++l) {
-          const int t = tok0 + i * 16 + 2 * l + hi;
+          const int t = tok0 + i * 16 + WmmaRow(l, hi);
           if (t < M)
             y[(size_t)t * ldy + feat0 + j * 16 + sl] = acc[i][j][l];
         }
@@ -114,7 +135,7 @@ struct EpiResid {
       for (int j = 0; j < TF; ++j)
 #pragma unroll
         for (int l = 0; l < 8; ++l) {
-          const int t = tok0 + i * 16 + 2 * l + hi;
+          const int t = tok0 + i * 16 + WmmaRow(l, hi);
           if (t < M) {
             float* p = resid + (size_t)t * ldr + feat0 + j * 16 + sl;
             *p = *p + acc[i][j][l];
@@ -250,7 +271,7 @@ struct EpiSiluMul {
       for (int m = 0; m < TF / 2; ++m)
 #pragma unroll
         for (int l = 0; l < 8; ++l) {
-          const int t = tok0 + i * 16 + 2 * l + hi;
+          const int t = tok0 + i * 16 + WmmaRow(l, hi);
           const float g = acc[i][2 * m][l], u = acc[i][2 * m + 1][l];
           const float sg = g / (1.0F + expf(-g));
           if (t < M)
@@ -309,8 +330,8 @@ struct EpiQkvPrep {
           for (int j = 0; j < TF; ++j)
 #pragma unroll
             for (int l = 0; l < 8; ++l)
-              lds[(i * 16 + 2 * l + hi) * 128 + wf * (TF * 16) + j * 16 + sl] =
-                  acc[i][j][l];
+              lds[(i * 16 + WmmaRow(l, hi)) * 128 + wf * (TF * 16) + j * 16 +
+                  sl] = acc[i][j][l];
       }
       __syncthreads();
       for (int r = wave; r < TT * 16; r += 8) {
@@ -383,8 +404,12 @@ struct EpiQkvPrep {
                 kf[((size_t)((h * nkt + (slot >> 4)) * 8 + (d >> 4))) * 256 +
                    (slot & 15) * 16 + (d & 15)] = hv[i];
               else {
-                const uint32_t key = slot & 15,
-                               m = (key & 1) ? 8 + (key >> 1) : (key >> 1);
+                const uint32_t key = slot & 15;
+#if defined(__GFX12__)
+                const uint32_t m = key;
+#else
+                const uint32_t m = (key & 1) ? 8 + (key >> 1) : (key >> 1);
+#endif
                 vf[((size_t)((h * 8 + (d >> 4)) * nkt + (slot >> 4))) * 256 +
                    (d & 15) * 16 + m] = hv[i];
               }
@@ -412,7 +437,13 @@ struct EpiQkvPrep {
 // ============================================================================
 // SKIPIDLE (template flag): waves whose tokens are all >= M skip their A loads
 // and WMMAs (used when there are few token tiles).
-__device__ __forceinline__ v16s FragFromReg(uint4 own, int hi) {
+__device__ __forceinline__ WmmaBf FragFromReg(uint4 own, int hi) {
+#if defined(__GFX12__)
+  (void)hi;
+  WmmaBf f;
+  __builtin_memcpy(&f, &own, sizeof(f));
+  return f;
+#else
   uint4 peer;
   peer.x = __builtin_amdgcn_permlanex16(own.x, own.x, 0x76543210u, 0xfedcba98u,
                                         false, false);
@@ -423,12 +454,13 @@ __device__ __forceinline__ v16s FragFromReg(uint4 own, int hi) {
   peer.w = __builtin_amdgcn_permlanex16(own.w, own.w, 0x76543210u, 0xfedcba98u,
                                         false, false);
   union {
-    v16s f;
+    WmmaBf f;
     uint4 u[2];
   } c;
   c.u[0] = hi ? peer : own;
   c.u[1] = hi ? own : peer;
   return c.f;
+#endif
 }
 
 template<class Epi, class RowMap, int WF, int WT, int TF, int TT, int KB, int D,
@@ -505,13 +537,13 @@ __launch_bounds__(WF * WT * 32) __global__
       for (int ks = 0; ks < KB; ++ks) {
         RR2_AISSUE(min(s + ((ks + D) >= KB ? 1 : 0), nst - 1), (ks + D) % KB,
                    (ks + D) % KB);
-        v16s a[TT];
+        WmmaBf a[TT];
 #pragma unroll
         for (int i = 0; i < TT; ++i)
           a[i] = FragFromReg(ra[ks][i], hi);
 #pragma unroll
         for (int j = 0; j < TF; ++j) {
-          const v16s bj =
+          const WmmaBf bj =
               LoadFragH(sb + ((ks * RF + wf * TF + j) * 16 + sl) * 16, hi);
 #pragma unroll
           for (int i = 0; i < TT; ++i)

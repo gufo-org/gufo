@@ -113,7 +113,7 @@ __device__ __forceinline__ float Materialize(float v) {
 /// transport differs, so reductions stay bitwise; every lane must be active,
 /// as the shuffle's callers already require.
 __device__ __forceinline__ int XorLane(int v, int offset) {
-#if defined(__gfx1150__) || defined(__gfx1151__)
+#if defined(__gfx1150__) || defined(__gfx1151__) || defined(__GFX12__)
   switch (offset) {
     case 1:
       return __builtin_amdgcn_update_dpp(0, v, 0x161, 0xF, 0xF, false);
@@ -563,15 +563,26 @@ __device__ __forceinline__ void YarnScale(float& sine, float& cosine,
   asm volatile("" : "+v"(sine), "+v"(cosine));
 }
 
-// F16 WMMA fragments (wave32): sixteen halves per lane, eight F32
-// accumulators per lane.
+// F16 WMMA fragments (wave32): sixteen halves per lane on gfx11, eight per
+// lane on gfx12; eight F32 accumulators per lane.
 using v16h = __attribute__((__vector_size__(16 * sizeof(_Float16)))) _Float16;
+using v8h = __attribute__((__vector_size__(8 * sizeof(_Float16)))) _Float16;
 
 using v8f = __attribute__((__vector_size__(8 * sizeof(float)))) float;
+
+#if defined(__GFX12__)
+using WmmaHalfFrag = v8h;
+
+__device__ __forceinline__ v8f Wmma(v8h a, v8h b, v8f c) {
+  return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(a, b, c);
+}
+#else
+using WmmaHalfFrag = v16h;
 
 __device__ __forceinline__ v8f Wmma(v16h a, v16h b, v8f c) {
   return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, c);
 }
+#endif
 
 inline unsigned Blocks(std::size_t count) {
   return static_cast<unsigned>((count + kThreads - 1) / kThreads);
@@ -582,7 +593,11 @@ inline unsigned Blocks(std::size_t count) {
 // L0 cache, which serializes register prefetches behind the barrier. The
 // global inputs are read-only here, so completing LDS traffic is enough.
 __device__ __forceinline__ __attribute__((convergent)) void SyncLds() {
+#if defined(__GFX12__)
+  asm volatile("s_wait_dscnt 0" ::: "memory");
+#else
   asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
+#endif
   __builtin_amdgcn_s_barrier();
   asm volatile("" ::: "memory");
 }
@@ -919,7 +934,18 @@ __device__ __forceinline__ void CompactSelection(const std::uint32_t* mask,
 }
 
 // F16 WMMA fragments, shared by the selection and attention kernels.
-__device__ __forceinline__ v16h LoadFrag(const __half* p) {
+#if defined(__GFX12__)
+__device__ __forceinline__ WmmaHalfFrag LoadFrag(const __half* p) {
+  union {
+    v8h f;
+    uint4 u;
+  } cvt;
+  const unsigned half_id = (threadIdx.x & 31U) >> 4U;
+  cvt.u = *reinterpret_cast<const uint4*>(p + half_id * 8U);
+  return cvt.f;
+}
+#else
+__device__ __forceinline__ WmmaHalfFrag LoadFrag(const __half* p) {
   union {
     v16h f;
     uint4 u[2];
@@ -928,6 +954,7 @@ __device__ __forceinline__ v16h LoadFrag(const __half* p) {
   cvt.u[1] = *reinterpret_cast<const uint4*>(p + 8);
   return cvt.f;
 }
+#endif
 
 }  // namespace
 }  // namespace gufo::models::qwen4exp::rocm

@@ -327,8 +327,13 @@ __device__ __forceinline__ void BlockedSwiGluQuantEpilogue(
   for (int j = 0; j < TokTiles; ++j) {
 #pragma unroll
     for (int l = 0; l < 8; ++l) {
+#if defined(__GFX12__)
+      scratch_lo[(sub_lane * 16) + (half_id * 8) + l] = acc_lo[j][l];
+      scratch_hi[(sub_lane * 16) + (half_id * 8) + l] = acc_hi[j][l];
+#else
       scratch_lo[(sub_lane * 16) + (2 * l) + half_id] = acc_lo[j][l];
       scratch_hi[(sub_lane * 16) + (2 * l) + half_id] = acc_hi[j][l];
+#endif
     }
     __builtin_amdgcn_wave_barrier();
     const std::size_t t0 = t_base + static_cast<std::size_t>(j * 16);
@@ -404,6 +409,18 @@ __device__ __forceinline__ void BlockedSwiGluQuantEpilogue(
   }
 }
 
+#if defined(__GFX12__)
+using WmmaI8FragW32 = int32x2_t;
+
+template<bool SubOpsel>
+__device__ __forceinline__ int32x8_t Wmma_16x16x16_iu8(int32x2_t a, int32x2_t b,
+                                                       int32x8_t c) {
+  return __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(true, a, true, b, c,
+                                                          SubOpsel);
+}
+#else
+using WmmaI8FragW32 = int32x4_t;
+
 template<bool SubOpsel>
 __device__ __forceinline__ int32x8_t Wmma_16x16x16_iu8(int32x4_t a, int32x4_t b,
                                                        int32x8_t c) {
@@ -415,6 +432,7 @@ __device__ __forceinline__ int32x8_t Wmma_16x16x16_iu8(int32x4_t a, int32x4_t b,
   return c;
 #endif
 }
+#endif
 
 // Two-dimensionally blocked W8A8 WMMA GEMM (opt-c163-blocked-w8a8).
 //
@@ -557,7 +575,11 @@ __launch_bounds__(256) __global__ void W8A8BlockedWmmaGEMMKernel(
       const int rl = rr % 16;
       s_a[kk][rs][rl] = r_q0[p];
       s_a[kk][rs][16 + rl] = r_q1[p];
+#if defined(__GFX12__)
+      s_dw[kk][rs][rl] = r_dw[p];
+#else
       s_dw[kk][rs][(rl % 2 == 0) ? (rl / 2) : (8 + (rl / 2))] = r_dw[p];
+#endif
     }
     if (b_live) {
 #pragma unroll
@@ -584,14 +606,19 @@ __launch_bounds__(256) __global__ void W8A8BlockedWmmaGEMMKernel(
     // kernel needs more than 256 VGPRs and spills.
 #pragma unroll(BK <= 2 ? BK : 1)
     for (int kb = 0; kb < BK; ++kb) {
-      int32x4_t a0[kWaveRowTiles];
-      int32x4_t a1[kWaveRowTiles];
+      WmmaI8FragW32 a0[kWaveRowTiles];
+      WmmaI8FragW32 a1[kWaveRowTiles];
       float dw[kWaveRowTiles][8];
 #pragma unroll
       for (int i = 0; i < kWaveRowTiles; ++i) {
         const int rs = (wave_row * kWaveRowTiles) + i;
+#if defined(__GFX12__)
+        a0[i] = reinterpret_cast<const int32x2_t*>(&s_a[kb][rs][sub_lane])[half_id];
+        a1[i] = reinterpret_cast<const int32x2_t*>(&s_a[kb][rs][16 + sub_lane])[half_id];
+#else
         a0[i] = s_a[kb][rs][sub_lane];
         a1[i] = s_a[kb][rs][16 + sub_lane];
+#endif
         const float4 lo =
             *reinterpret_cast<const float4*>(&s_dw[kb][rs][half_id * 8]);
         const float4 up =
@@ -613,8 +640,15 @@ __launch_bounds__(256) __global__ void W8A8BlockedWmmaGEMMKernel(
 #pragma unroll
       for (int j = 0; j < kWaveTokTiles; ++j) {
         const int ts = (wave_tok * kWaveTokTiles) + j;
+#if defined(__GFX12__)
+        const int32x2_t b0 =
+            reinterpret_cast<const int32x2_t*>(&s_b[kb][ts][sub_lane])[half_id];
+        const int32x2_t b1 = reinterpret_cast<const int32x2_t*>(
+            &s_b[kb][ts][16 + sub_lane])[half_id];
+#else
         const int32x4_t b0 = s_b[kb][ts][sub_lane];
         const int32x4_t b1 = s_b[kb][ts][16 + sub_lane];
+#endif
         const float dx = s_dx[kb][ts][sub_lane];
 #pragma unroll
         for (int i = 0; i < kWaveRowTiles; ++i) {
@@ -668,7 +702,11 @@ __launch_bounds__(256) __global__ void W8A8BlockedWmmaGEMMKernel(
     for (int j = 0; j < kWaveTokTiles; ++j) {
 #pragma unroll
       for (int l = 0; l < 8; ++l) {
+#if defined(__GFX12__)
+        tile_scratch[(sub_lane * 16) + (half_id * 8) + l] = acc[i][j][l];
+#else
         tile_scratch[(sub_lane * 16) + (2 * l) + half_id] = acc[i][j][l];
+#endif
       }
       __builtin_amdgcn_wave_barrier();
       const std::size_t r0 =

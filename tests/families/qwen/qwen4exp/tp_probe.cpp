@@ -51,6 +51,7 @@
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
+#include "src/runtime/distributed/ipc_communicator.hpp"
 #include "src/runtime/distributed/rdma_communicator.hpp"
 #include "src/runtime/distributed/tp_communicator.hpp"
 #include "tests/runtime/distributed/tp_link_bootstrap.hpp"
@@ -84,6 +85,8 @@ struct Options {
   std::string bind;
   std::string peer;
   std::string token_file;
+  bool use_ipc{false};
+  bool warmup{false};
   gufo::distributed::RdmaCommunicatorConfig config;
   std::string out;
   std::string compare;
@@ -368,8 +371,16 @@ int Run(const Options& options) {
       return 1;
     auto config = options.config;
     config.rank = options.rank;
-    communicator =
-        gufo::distributed::CreateRdmaCommunicator(config, *bootstrap, &error);
+    if (options.use_ipc) {
+      gufo::distributed::IpcCommunicatorConfig ipc_cfg;
+      ipc_cfg.rank = options.rank;
+      ipc_cfg.hip_device = options.config.hip_device;
+      communicator =
+          gufo::distributed::CreateIpcCommunicator(ipc_cfg, *bootstrap, &error);
+    } else {
+      communicator =
+          gufo::distributed::CreateRdmaCommunicator(config, *bootstrap, &error);
+    }
     if (!communicator)
       Die("communicator", error);
     std::printf("rank %u %s\n", options.rank, communicator->Describe().c_str());
@@ -474,6 +485,8 @@ int main(int argc, char** argv) {
       options.token_file = argv[++at];
     } else if (arg == "--peer" && has_value) {
       options.peer = argv[++at];
+    } else if (arg == "--ipc") {
+      options.use_ipc = true;
     } else if (arg == "--rdma" && has_value) {
       options.config.rdma_device = argv[++at];
     } else if (arg == "--rdma-port" && has_value) {
@@ -492,6 +505,8 @@ int main(int argc, char** argv) {
       options.record = argv[++at];
     } else if (arg == "--exact") {
       options.exact = true;
+    } else if (arg == "--warmup") {
+      options.warmup = true;
     } else {
       std::fprintf(
           stderr,
@@ -501,7 +516,7 @@ int main(int argc, char** argv) {
           "[--batch-drafts N] "
           "[--world 1|2] [--rank R (--bind ADDR:PORT | --peer HOST:PORT) "
           "--token-file T] "
-          "[--rdma DEVICE] [--rdma-port N] [--gid N] [--hip-device N] "
+          "[--ipc | --rdma DEVICE [--rdma-port N] [--gid N]] [--hip-device N] "
           "[--out FILE] [--compare FILE [--exact]]\n"
           "       %s --record FILE --compare FILE [--exact]\n",
           argv[0], argv[0]);
@@ -520,7 +535,8 @@ int main(int argc, char** argv) {
   if (options.model.empty() || (options.world != 1 && options.world != 2) ||
       options.batch > 8 || options.rank > 1 ||
       (options.world == 2 &&
-       (options.config.rdma_device.empty() || options.token_file.empty() ||
+       ((!options.use_ipc && options.config.rdma_device.empty()) ||
+        options.token_file.empty() ||
         (options.rank == 0 ? options.bind.empty() : options.peer.empty())))) {
     std::fprintf(stderr, "%s: invalid options\n", argv[0]);
     return 2;

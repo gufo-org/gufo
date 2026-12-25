@@ -762,7 +762,7 @@ public:
       TextRunnerState& state, std::size_t max_tokens,
       const sampling::SamplerState& sampler,
       std::size_t occupancy) const override {
-    if (!use_mtp_ || max_tokens <= 1)
+    if (!speculative_ || max_tokens <= 1)
       return std::nullopt;
     return RequireQwen4expState(state).session().PlanDecode(
         max_tokens, sampler,

@@ -66,6 +66,8 @@ bool Executor::AdvanceLane(Session& session, PairLane& lane,
         return false;
       if (!MixerInput(l, il, n, lane.normed, lane.sparse, error_msg))
         return false;
+      if (dflash2() && lane.is_tail)
+        CaptureDflash(il, s_.res, s_.mixed, n, true, {});
       if (l.linear
               ? !LinearAttention(l, session.linear_[il], s_.mixed, s_.block_out,
                                  n, false, error_msg)
@@ -140,6 +142,7 @@ bool Executor::ForwardPair(Session& session,
     lane.pool_grid = lane.complete - lane.blocks;
     blocks = lane.complete;
     lane.control = i == 0 ? session.control_ : pair_.control;
+    lane.is_tail = i == 1;
   }
   {
     Scratch& s = lanes[1].scratch;
@@ -205,6 +208,10 @@ bool Executor::ForwardPair(Session& session,
     }
   }
   pair_sums_ = false;
+  if (dflash2()) {
+    for (std::uint32_t i = 0; i < dflash_last_[1].count; ++i)
+      dflash_last_[1].ranges[i].first += lead;
+  }
 
   const std::size_t hc_dim = c.HcDim();
   // The draft block reads each batch's last rows: the first's for the token

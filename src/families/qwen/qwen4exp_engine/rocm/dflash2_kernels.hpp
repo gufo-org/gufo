@@ -196,6 +196,7 @@ inline constexpr int kTableRows = 1024;
 struct TableSeq {
   const int* ids;  // device [count]
   int count, row0, rows;
+  const int* count_ptr = nullptr;  // optional live count (<= count)
 };
 struct TableBatch {
   TableSeq seq[kMaxSelect];

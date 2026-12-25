@@ -6,6 +6,12 @@
 #include <immintrin.h>
 #endif
 
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 #include <algorithm>
 #include <bit>
 #include <cerrno>
@@ -136,6 +142,13 @@ NgramTable::~NgramTable() {
   if (warm_file_ != platform::kInvalidFile) {
     platform::CloseFile(warm_file_);
   }
+#if defined(__linux__)
+  if (resident_mmap_ != nullptr) {
+    ::munmap(resident_mmap_, resident_mmap_bytes_);
+    resident_mmap_ = nullptr;
+    resident_mmap_bytes_ = 0;
+  }
+#endif
 }
 
 std::unique_ptr<NgramTable> NgramTable::Open(
@@ -337,21 +350,97 @@ bool NgramTable::LoadResident(std::string* error_msg) {
   if (resident_) {
     return true;
   }
+  void* mapped_base = nullptr;
+  std::size_t mapped_bytes = 0;
+  const std::uint8_t* mapped_data = nullptr;
   std::vector<std::uint8_t> rows;
-  if (!ReadAllRows(rows, error_msg)) {
-    return false;
+#if defined(__linux__)
+  // For contiguous tables on Linux, map read-only MAP_SHARED so multiple TP
+  // ranks share a single physical copy in the OS page cache instead of
+  // duplicating the multi-gigabyte Engram table across processes.
+  if (!read_row_ && platform::FileValid(file_)) {
+    const std::uint64_t bytes = EncodedBytes();
+    struct stat st{};
+    const bool file_covers_table =
+        bytes > 0 && bytes <= std::numeric_limits<std::size_t>::max() &&
+        ::fstat(file_, &st) == 0 && st.st_size >= 0 &&
+        base_offset_ <= static_cast<std::uint64_t>(st.st_size) &&
+        bytes <= static_cast<std::uint64_t>(st.st_size) - base_offset_;
+    if (file_covers_table) {
+      const long ps = ::sysconf(_SC_PAGESIZE);
+      const std::size_t page_size =
+          ps > 0 ? static_cast<std::size_t>(ps) : 4096;
+      const std::uint64_t aligned_off =
+          base_offset_ & ~static_cast<std::uint64_t>(page_size - 1);
+      const std::size_t delta =
+          static_cast<std::size_t>(base_offset_ - aligned_off);
+      const std::size_t map_len = static_cast<std::size_t>(bytes) + delta;
+      void* p = ::mmap(nullptr, map_len, PROT_READ, MAP_SHARED, file_,
+                       static_cast<off_t>(aligned_off));
+      if (p != MAP_FAILED) {
+        (void)::madvise(p, map_len, MADV_WILLNEED);
+        const auto* ptr = static_cast<const volatile std::uint8_t*>(p);
+        constexpr std::size_t kChunk = std::size_t{8} << 20;
+        std::atomic<std::size_t> next_off{0};
+        const unsigned nthreads = std::min<unsigned>(
+            8U, std::max<unsigned>(1U, std::thread::hardware_concurrency()));
+        std::vector<std::thread> touchers;
+        touchers.reserve(nthreads);
+        for (unsigned ti = 0; ti < nthreads; ++ti) {
+          touchers.emplace_back([&] {
+            std::uint8_t sink = 0;
+            for (;;) {
+              const std::size_t start =
+                  next_off.fetch_add(kChunk, std::memory_order_relaxed);
+              if (start >= map_len) {
+                break;
+              }
+              const std::size_t end = std::min(map_len, start + kChunk);
+              for (std::size_t off = start; off < end; off += page_size) {
+                sink ^= ptr[off];
+              }
+            }
+            (void)sink;
+          });
+        }
+        for (auto& th : touchers) {
+          th.join();
+        }
+        mapped_base = p;
+        mapped_bytes = map_len;
+        mapped_data = static_cast<const std::uint8_t*>(p) + delta;
+      }
+    }
+  }
+#endif
+  if (mapped_data == nullptr) {
+    if (!ReadAllRows(rows, error_msg)) {
+      return false;
+    }
   }
   platform::PlatformFile file = platform::kInvalidFile;
   platform::PlatformFile warm_file = platform::kInvalidFile;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (active_) {
+#if defined(__linux__)
+      if (mapped_base != nullptr) {
+        ::munmap(mapped_base, mapped_bytes);
+      }
+#endif
       if (error_msg != nullptr) {
         *error_msg = "cannot load an n-gram table with a gather outstanding";
       }
       return false;
     }
-    resident_rows_ = std::move(rows);
+    if (mapped_data != nullptr) {
+      resident_mmap_ = mapped_base;
+      resident_mmap_bytes_ = mapped_bytes;
+      resident_data_ = mapped_data;
+    } else {
+      resident_rows_ = std::move(rows);
+      resident_data_ = resident_rows_.data();
+    }
     resident_ = true;
     warm_stop_ = true;
     warm_armed_ = false;
@@ -407,9 +496,8 @@ bool NgramTable::ReadCached(std::uint32_t row, float* dst) {
     if (row >= rows_) {
       return false;
     }
-    DecodeRow(
-        resident_rows_.data() + static_cast<std::size_t>(row) * row_bytes_, dst,
-        row);
+    DecodeRow(resident_data_ + static_cast<std::size_t>(row) * row_bytes_, dst,
+              row);
     return true;
   }
   if (cache_count_ == 0) {

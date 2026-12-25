@@ -165,9 +165,22 @@ __global__ __launch_bounds__(256) void SelectScoreWmmaKernel(
       q + ((static_cast<std::size_t>(row_live ? row_tok : 0) * kSelectHeads) +
            (sub % 4U)) *
               kSelectDim;
-  v16h qh[kSelectDim / 16];
+  WmmaHalfFrag qh[kSelectDim / 16];
 #pragma unroll
   for (std::uint32_t ks = 0; ks < kSelectDim / 16; ++ks) {
+#if defined(__GFX12__)
+#pragma unroll
+    for (std::uint32_t j = 0; j < 8; j += 4) {
+      const float4 v = row_live ? *reinterpret_cast<const float4*>(
+                                      q_row + (ks * 16) + (half_id * 8) + j)
+                                : float4{0, 0, 0, 0};
+      const float f[4] = {v.x, v.y, v.z, v.w};
+#pragma unroll
+      for (std::uint32_t u = 0; u < 4; ++u) {
+        qh[ks][j + u] = static_cast<_Float16>(f[u]);
+      }
+    }
+#else
 #pragma unroll
     for (std::uint32_t j = 0; j < 16; j += 4) {
       const float4 v =
@@ -179,6 +192,7 @@ __global__ __launch_bounds__(256) void SelectScoreWmmaKernel(
         qh[ks][j + u] = static_cast<_Float16>(f[u]);
       }
     }
+#endif
   }
   const std::uint32_t last_tok = min(tok0 + kSelTok, n_tokens) - 1U;
   const std::uint32_t limit =
@@ -216,13 +230,46 @@ __global__ __launch_bounds__(256) void SelectScoreWmmaKernel(
       const __half* kr = k_lds + (((ct * 16) + sub) * kSelKStride);
 #pragma unroll
       for (std::uint32_t ks = 0; ks < kSelectDim / 16; ++ks) {
-        const v16h kf = LoadFrag(kr + (ks * 16));
+        const WmmaHalfFrag kf = LoadFrag(kr + (ks * 16));
         acc = Wmma(qh[ks], kf, acc);
       }
 
+      const std::uint32_t b = k0 + (ct * 16) + sub;
+#if defined(__GFX12__)
+      // D fragment on gfx12: half_id owns rows half_id*8 + 0..7, which are
+      // two complete tokens (4 heads each) with no cross-half shuffle.
+#pragma unroll
+      for (std::uint32_t lt = 0; lt < 2; ++lt) {
+        const float part_sum =
+            (fmaxf(acc[4 * lt + 0], 0.0F) + fmaxf(acc[4 * lt + 1], 0.0F)) +
+            (fmaxf(acc[4 * lt + 2], 0.0F) + fmaxf(acc[4 * lt + 3], 0.0F));
+        const std::uint32_t tok = tok0 + (wave * 4U) + (half_id * 2U) + lt;
+        if (tok < n_tokens) {
+          const std::uint32_t complete = (start + tok + 1U) / ratio;
+          if constexpr (kSample) {
+            if (b < limit && complete > budget && candidates[b] < complete)
+              scores[(static_cast<std::size_t>(tok) * max_blocks) + b] =
+                  part_sum;
+          } else if (complete > budget && b < complete && b < max_blocks) {
+            if constexpr (kEmit) {
+              SelectDeepRow& row = rows[tok];
+              if (row.handed == 0 && part_sum >= row.floor) {
+                const std::uint32_t slot = atomicAdd(&row.count, 1U);
+                if (slot < kSelectDeepCandidates)
+                  candidates[(static_cast<std::size_t>(tok) *
+                              kSelectDeepCandidates) +
+                             slot] = b;
+              }
+            } else {
+              scores[(static_cast<std::size_t>(tok) * max_blocks) + b] =
+                  part_sum;
+            }
+          }
+        }
+      }
+#else
       // D fragment: acc[i] is row 2i + half_id, column sub. Token t holds
       // rows 4t..4t+3 (its four heads): two in each half of the wave.
-      const std::uint32_t b = k0 + (ct * 16) + sub;
 #pragma unroll
       for (std::uint32_t t = 0; t < 4; ++t) {
         float part_sum =
@@ -252,6 +299,7 @@ __global__ __launch_bounds__(256) void SelectScoreWmmaKernel(
           }
         }
       }
+#endif
     }
   }
   if (track_max) {

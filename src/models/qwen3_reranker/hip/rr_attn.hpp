@@ -44,6 +44,15 @@
 #include <vector>
 namespace gufo::models::qwen3_reranker::rra {
 using v16h = __attribute__((__vector_size__(16 * sizeof(_Float16)))) _Float16;
+#if defined(__GFX12__)
+using v8h = __attribute__((__vector_size__(8 * sizeof(_Float16)))) _Float16;
+__device__ __forceinline__ v8h LoadF12(const uint16_t* p) {
+  v8h f;
+  const uint4 u = *reinterpret_cast<const uint4*>(p);
+  __builtin_memcpy(&f, &u, sizeof(f));
+  return f;
+}
+#endif
 using v8f = __attribute__((__vector_size__(8 * sizeof(float)))) float;
 struct Tile {
   uint32_t q_begin, q_count, slot_base, pos0;
@@ -156,6 +165,36 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
     }                                                                 \
   } while (0)
   RRA_GLOAD(0);  // the chunk-0 loads are in flight while Q is read
+#if defined(__GFX12__)
+  v8h qf[8];
+#pragma unroll
+  for (int c = 0; c < 8; ++c) {
+    if constexpr (QM == 2) {
+      qf[c] = LoadF12(
+          q16 +
+          ((size_t)((blockIdx.x * TPB + (wave >> 1)) * 16 + head) * 8 + c) *
+              256 +
+          sl * 16 + hi * 8);
+    } else if constexpr (QM == 1) {
+      qf[c] = qvalid
+                  ? LoadF12(q16 + ((size_t)(t.q_begin + sl) * 16 + head) * 128 +
+                            c * 16 + hi * 8)
+                  : (v8h){};
+    } else if (qvalid) {
+      const float4* qp = reinterpret_cast<const float4*>(
+          q + ((size_t)(t.q_begin + sl) * 16 + head) * 128 + c * 16 + hi * 8);
+#pragma unroll
+      for (int v = 0; v < 2; ++v) {
+        const float4 f = qp[v];
+        qf[c][4 * v + 0] = (_Float16)(f.x * 0.08838834764831845f);
+        qf[c][4 * v + 1] = (_Float16)(f.y * 0.08838834764831845f);
+        qf[c][4 * v + 2] = (_Float16)(f.z * 0.08838834764831845f);
+        qf[c][4 * v + 3] = (_Float16)(f.w * 0.08838834764831845f);
+      }
+    } else
+      qf[c] = (v8h){};
+  }
+#else
   v16h qf[8];
 #pragma unroll
   for (int c = 0; c < 8; ++c) {
@@ -189,6 +228,7 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
     } else
       qf[c] = (v16h){};
   }
+#endif
 #pragma unroll
   for (int c = 0; c < 8; ++c)
     asm volatile(""
@@ -207,11 +247,17 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
       for (int h = 0; h < 2; ++h)
 #pragma unroll
         for (int c = 0; c < 8; ++c)
+#if defined(__GFX12__)
+          s[h] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(
+              LoadF12(&sk[cur][(h * 8 + c) * 256 + sl * 16 + hi * 8]), qf[c],
+              s[h]);
+#else
           s[h] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
               ((c & 1) == 0)
                   ? LoadF(&sk[cur][(h * 8 + c) * 256 + sl * 16])
                   : LoadFH(&sk[cur][(h * 8 + c) * 256 + sl * 16], hi),
               qf[c], s[h]);
+#endif
       float tot[16], nmx = mx;
       // wave-uniform (scalar) condition: only the chunks that reach the tile's
       // diagonal, or a partial tile, need the mask
@@ -228,7 +274,11 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
         for (int h = 0; h < 2; ++h)
 #pragma unroll
           for (int l = 0; l < 8; ++l) {
+#if defined(__GFX12__)
+            const int kpos = j * 32 + h * 16 + hi * 8 + l;
+#else
             const int kpos = j * 32 + h * 16 + 2 * l + hi;
+#endif
             if (kpos > qpos || !qvalid)
               tot[h * 8 + l] = -INFINITY;
           }
@@ -240,14 +290,11 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
       const float shifted = nmx == -INFINITY ? 0.f : nmx;
       const float corr = __builtin_amdgcn_exp2f(mx - shifted);
       float sub = 0.f;
+#if defined(__GFX12__)
+      v8h pf[2];
+#else
       v16h pf[2];
-      // Causal bit-invariance: a v_wmma 16-key sum is not neutral to a
-      // zero-probability key (its V changes the rounding of the other terms),
-      // so a query must never share a WMMA group with masked keys that carry
-      // data. A query's diagonal group (the 16-key group holding its own
-      // position, unless it is the group's last key) is therefore taken out of
-      // the WMMA (its P column is zeroed: an all-zero column leaves the
-      // accumulator exact) and added on the VALU in a fixed order.
+#endif
       const bool dj = qvalid && (qpos >> 5) == j && (qpos & 15) != 15;
       const bool anyd = __any(dj);
       v16h pd = {};
@@ -269,6 +316,35 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
           pk.hh[1] = b;
           own[m] = pk.u;
         }
+        const bool isd = dj && (((qpos >> 4) & 1) == h);
+#if defined(__GFX12__)
+        union {
+          v8h f;
+          uint32_t u[4];
+        } pu8;
+#pragma unroll
+        for (int m = 0; m < 4; ++m)
+          pu8.u[m] = own[m];
+        pf[h] = isd ? (v8h){} : pu8.f;
+        if (anyd) {
+          uint32_t peer[4];
+#pragma unroll
+          for (int m = 0; m < 4; ++m)
+            peer[m] = Swap16u(own[m]);
+          if (isd) {
+            union {
+              v16h f;
+              uint32_t u[8];
+            } pu16;
+#pragma unroll
+            for (int m = 0; m < 4; ++m) {
+              pu16.u[m] = hi ? peer[m] : own[m];
+              pu16.u[4 + m] = hi ? own[m] : peer[m];
+            }
+            pd = pu16.f;
+          }
+        }
+#else
         uint32_t peer[4];
 #pragma unroll
         for (int m = 0; m < 4; ++m)
@@ -282,10 +358,10 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
           pu.u[m] = hi ? peer[m] : own[m];
           pu.u[4 + m] = hi ? own[m] : peer[m];
         }
-        const bool isd = dj && (((qpos >> 4) & 1) == h);
         pf[h] = isd ? (v16h){} : pu.f;
         if (isd)
           pd = pu.f;
+#endif
       }
       sub += Swap16(sub);
       sum = sum * corr + sub;
@@ -303,16 +379,27 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
       for (int dt = 0; dt < 8; ++dt) {
 #pragma unroll
         for (int h = 0; h < 2; ++h)
+#if defined(__GFX12__)
+          o[dt] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(
+              LoadF12(&sv[cur][(dt * 2 + h) * 256 + sl * 16 + hi * 8]), pf[h],
+              o[dt]);
+#else
           o[dt] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
               LoadF(&sv[cur][(dt * 2 + h) * 256 + sl * 16]), pf[h], o[dt]);
+#endif
         if (anyd) {  // diagonal group on the VALU: O[d] += sum_kk P[kk] *
                      // V[kk][d] in fixed kk order (pd is zero for lanes without
                      // one)
           const int hd = (qpos >> 4) & 1;
 #pragma unroll
           for (int e = 0; e < 8; ++e) {
+#if defined(__GFX12__)
+            const int d_loc = hi * 8 + e;
+#else
+            const int d_loc = 2 * e + hi;
+#endif
             const uint4* vp = reinterpret_cast<const uint4*>(
-                &sv[cur][(dt * 2 + hd) * 256 + (2 * e + hi) * 16]);
+                &sv[cur][(dt * 2 + hd) * 256 + d_loc * 16]);
             union {
               uint4 u[2];
               _Float16 f[16];
@@ -344,13 +431,22 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
                      // so the O GEMM reads a padded pitch
 #pragma unroll
     for (int dt = 0; dt < 8; ++dt) {
-      // lane (sl, hi) holds d = 2l + hi of this 16-wide tile, l = 0..7.
-      // Exchange so each lane owns 8 consecutive d: half 0 -> d 0..7, half 1 ->
-      // d 8..15.
       uint32_t bf[8];
 #pragma unroll
       for (int l = 0; l < 8; ++l)
         bf[l] = F2Bf(o[dt][l] * inv);
+#if defined(__GFX12__)
+      // On gfx12 lane (sl, hi) already holds 8 consecutive d = hi * 8 + l.
+      uint32_t w[4];
+#pragma unroll
+      for (int m = 0; m < 4; ++m)
+        w[m] = bf[2 * m] | (bf[2 * m + 1] << 16);
+      *reinterpret_cast<uint4*>(op + dt * 16 + hi * 8) =
+          make_uint4(w[0], w[1], w[2], w[3]);
+#else
+      // lane (sl, hi) holds d = 2l + hi of this 16-wide tile, l = 0..7.
+      // Exchange so each lane owns 8 consecutive d: half 0 -> d 0..7, half 1 ->
+      // d 8..15.
       uint32_t send[2], recv[2];
 #pragma unroll
       for (int m = 0; m < 2; ++m) {  // hi=0 sends l = 4..7 (even d), hi=1 sends
@@ -370,6 +466,7 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
       }
       *reinterpret_cast<uint4*>(op + dt * 16 + hi * 8) =
           make_uint4(w[0], w[1], w[2], w[3]);
+#endif
     }
   }
 }

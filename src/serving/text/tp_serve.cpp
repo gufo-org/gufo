@@ -247,6 +247,7 @@ std::unique_ptr<TpServePair> PairTpRanks(const TpServeOptions& options,
   pair->runner = {
       .rank = options.rank,
       .world_size = options.world_size,
+      .use_ipc = options.ipc_tensors,
       .rdma_device = options.rdma_device,
       .rdma_port = options.rdma_port,
       .gid_index = options.gid_index,

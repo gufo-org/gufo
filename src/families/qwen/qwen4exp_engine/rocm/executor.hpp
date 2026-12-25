@@ -430,6 +430,9 @@ public:
     /// After the stream has drained: false with the first failure of a
     /// queued exchange.
     std::function<bool(std::string*)> reduce_status;
+    /// True when the TP communicator runs purely on the device (HIP P2P IPC)
+    /// and is safe to capture and replay inside HIP decode graphs.
+    bool tp_device_graph{false};
   };
 
   /// Target feature rows of the last pass (DFlash2): F16 [rows][5 x hidden],
@@ -1771,6 +1774,7 @@ private:
     bool normed{false};
     bool res16_ok{false};
     bool res16_live{false};
+    bool is_tail{false};
     std::uint32_t inject_parts{1};
   };
   /// What the second batch of a TP=2 prompt pass keeps beside the first's
@@ -2097,6 +2101,7 @@ private:
   void* moe_down_q8_state_{nullptr};
   static constexpr std::uint32_t kMoeDownQ8Rows = 1024;
   void* indexer_fused_state_{nullptr};  ///< IndexerDecodeFused's counters
+  int device_{0};
 };
 
 }  // namespace gufo::models::qwen4exp::rocm

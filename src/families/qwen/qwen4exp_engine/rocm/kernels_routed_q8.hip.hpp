@@ -74,7 +74,11 @@ __launch_bounds__(256) __global__
                  static_cast<std::size_t>(row_live[rt] ? row : m_i - 1)) *
                     row_bytes;
   }
+#if defined(__GFX12__)
+  const int f_c = half_id;
+#else
   const int f_c = half_id ^ (sub_lane & 1);
+#endif
 
   constexpr int kActFetch = BN * BK * 4 / 256;
   const __half* a_src[kActFetch];
@@ -129,8 +133,8 @@ __launch_bounds__(256) __global__
   const auto compute_stage = [&]<int S>(int) {
 #pragma unroll
     for (int kb = 0; kb < BK; ++kb) {
-      v16h a_lo[kRowTiles];
-      v16h a_hi[kRowTiles];
+      WmmaHalfFrag a_lo[kRowTiles];
+      WmmaHalfFrag a_hi[kRowTiles];
 #pragma unroll
       for (int rt = 0; rt < kRowTiles; ++rt) {
         const __half2 scale2 = __half2half2(__builtin_bit_cast(
@@ -145,6 +149,20 @@ __launch_bounds__(256) __global__
           CodesToHalves(words[i] ^ 0x80808080U, magic, scale2, zero2, h[2 * i],
                         h[2 * i + 1]);
         }
+#if defined(__GFX12__)
+        using v4u = __attribute__((__vector_size__(16))) std::uint32_t;
+        v4u own0;
+        v4u own1;
+        __builtin_memcpy(&own0, &h[0], 16);
+        __builtin_memcpy(&own1, &h[4], 16);
+        const v4u send = half_id == 0 ? own1 : own0;
+        v4u recv;
+#pragma unroll
+        for (int i = 0; i < 4; ++i)
+          recv[i] = SwapHalves(send[i]);
+        a_lo[rt] = __builtin_bit_cast(v8h, half_id == 0 ? own0 : recv);
+        a_hi[rt] = __builtin_bit_cast(v8h, half_id == 0 ? recv : own1);
+#else
         using v8u = __attribute__((__vector_size__(32))) std::uint32_t;
         v8u own;
         __builtin_memcpy(&own, &h[0], 32);
@@ -154,6 +172,7 @@ __launch_bounds__(256) __global__
           peer[i] = SwapHalves(own[i]);
         a_lo[rt] = __builtin_bit_cast(v16h, own);
         a_hi[rt] = __builtin_bit_cast(v16h, peer);
+#endif
       }
 #pragma unroll
       for (int j = 0; j < kTokTiles; ++j) {
@@ -164,6 +183,11 @@ __launch_bounds__(256) __global__
           continue;
         const uint4* frag =
             s_act + ((kb * 4) * kActStride) + (j * 16) + sub_lane;
+#if defined(__GFX12__)
+        const v8h b_lo = __builtin_bit_cast(v8h, frag[half_id * kActStride]);
+        const v8h b_hi =
+            __builtin_bit_cast(v8h, frag[(2 + half_id) * kActStride]);
+#else
         uint4 b[4];
 #pragma unroll
         for (int q = 0; q < 4; ++q)
@@ -172,6 +196,7 @@ __launch_bounds__(256) __global__
         v16h b_hi;
         __builtin_memcpy(&b_lo, &b[0], 32);
         __builtin_memcpy(&b_hi, &b[2], 32);
+#endif
 #pragma unroll
         for (int rt = 0; rt < kRowTiles; ++rt) {
           acc[rt][j] = Wmma(a_lo[rt], b_lo, acc[rt][j]);
@@ -209,6 +234,28 @@ __launch_bounds__(256) __global__
       continue;
 #pragma unroll
     for (int rt = 0; rt < kRowTiles; ++rt) {
+#if defined(__GFX12__)
+      // On gfx12, half_id 0 holds all 8 gate rows (0..7) and half_id 1 holds
+      // all 8 matching up rows (8..15). Exchange across half-waves.
+      float vals[8];
+      __builtin_memcpy(vals, &acc[rt][j], sizeof(vals));
+      float peers[8];
+#pragma unroll
+      for (int l = 0; l < 8; ++l) {
+        peers[l] = XorLane(vals[l], 16);
+      }
+      if (half_id == 0) {
+#pragma unroll
+        for (int l = 0; l < 8; ++l) {
+          float product = peers[l] * vals[l];
+          asm volatile("" : "+v"(product));
+          float value = product * SigmoidF(vals[l]);
+          asm volatile("" : "+v"(value));
+          scratch[(j * 16 + sub_lane) * kPairStride +
+                  (wave_id * kRowTiles + rt) * 8 + l] = __float2half(value);
+        }
+      }
+#else
 #pragma unroll
       for (int l = 0; l < 4; ++l) {
         float product = acc[rt][j][l + 4] * acc[rt][j][l];
@@ -219,6 +266,7 @@ __launch_bounds__(256) __global__
                 (wave_id * kRowTiles + rt) * 8 + 2 * l + half_id] =
             __float2half(value);
       }
+#endif
     }
   }
   __syncthreads();

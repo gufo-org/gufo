@@ -647,10 +647,6 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     AssignError(error_msg, "a split model needs a TP all-reduce");
     return nullptr;
   }
-  if (model.tp_world_size() > 1 && options.dflash2_layers[0] != 0) {
-    AssignError(error_msg, "TP=2 runs without a DFlash2 drafter");
-    return nullptr;
-  }
   std::unique_ptr<Executor> e(new Executor());
   e->model_ = &model;
   e->ngram_ = ngram;
@@ -690,16 +686,19 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
       options.max_verify == 0 ? e->options_.max_speculative
                               : options.max_verify,
       e->options_.max_speculative, e->options_.max_logit_rows);
-  if (qwen4exp_mmq_init(0) != 0) {
+  int device = 0;
+  hipDeviceProp_t properties;
+  const bool have_device =
+      hipGetDevice(&device) == hipSuccess &&
+      hipGetDeviceProperties(&properties, device) == hipSuccess;
+  e->device_ = have_device ? device : 0;
+  if (qwen4exp_mmq_init(e->device_) != 0) {
     AssignError(error_msg, "quantized GEMM tier initialization failed");
     return nullptr;
   }
-  int device;
-  hipDeviceProp_t properties;
-  e->halo_wave32_ = hipGetDevice(&device) == hipSuccess &&
-                    hipGetDeviceProperties(&properties, device) == hipSuccess &&
-                    properties.warpSize == 32 &&
-                    gufo::hip::IsStrixHalo(properties.gcnArchName);
+  e->halo_wave32_ = have_device && properties.warpSize == 32 &&
+                    (gufo::hip::IsStrixHalo(properties.gcnArchName) ||
+                     gufo::hip::IsRdna4(properties.gcnArchName));
   e->halo_mtp_ = e->halo_wave32_ && e->speculative();
   if (!Check(PrepareW8A8GemmWave64(), "wide Q8 GEMM preparation", error_msg))
     return nullptr;
@@ -901,11 +900,11 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
         return Alloc<std::uint8_t>(a, bytes, error_msg);
       }))
     return nullptr;
-  // Hooks and DFlash2 captures read every layer of one batch: such a model
-  // keeps passes of one narrow batch.
+  // Hooks read every layer of one batch: such a model keeps passes of one
+  // narrow batch. DFlash2 captures its last kDflashPrefillRows directly from
+  // ForwardPair's tail lane so TP=2 + DFlash2 also gets overlapped prefill.
   namespace qwen4exp_ext = ext::qwen::qwen4exp;
   const bool whole_passes =
-      e->dflash2() ||
       (options.stage_hooks &
        (qwen4exp_ext::kPromptLayers | qwen4exp_ext::kReduceOutputs)) != 0;
   if (model.tp_world_size() > 1 && !whole_passes) {
@@ -1102,15 +1101,23 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     if (e->prompt_layer_hook_)
       e->prompt_layers_ = layers;
   }
-  // A TP pass queues host work for every exchange (QueuePartial), which a
-  // replayed graph would skip, and the two ranks would time their own
-  // decode layouts; TP=2 keeps the serial, eager dispatch.
+  // A host-driven TP pass (RDMA/TCP) queues CPU work per exchange, which a
+  // replayed graph would skip. A GPU-autonomous IPC communicator advances its
+  // ring sequence on the device, so HIP decode graphs replay safely in
+  // lockstep.
   if (model.tp_world_size() > 1) {
-    e->allow_decode_graphs_ = false;
+    e->allow_decode_graphs_ =
+        e->allow_decode_graphs_ && options.tp_device_graph;
     e->allow_decode_overlap_ = false;
   }
   if (!e->CalibrateDecodeOverlap(error_msg))
     return nullptr;
+  if (model.tp_world_size() > 1 && options.tp_device_graph && e->halo_wave32_ &&
+      model.layers().size() >= 16) {
+    // Deterministic on both ranks: overlaps shared expert on side_stream_
+    // inside captured TP=2 graphs on full-depth models.
+    e->decode_overlap_ = true;
+  }
   // The weight prefetch adds cross-stream dependencies of the same kind as
   // the shared-expert overlap; where those cost more than the overlap saves
   // (issue #1107), the prefetch would too.
