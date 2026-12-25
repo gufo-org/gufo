@@ -213,9 +213,8 @@ fn process<H: Host>(shared: &Shared<H>, started: Started<H::Payload>) {
 
     let (finished, deleted) = {
         let mut state = shared.lock();
-        state.active = None;
-        shared.publish_counts(&state);
-        let job = state.jobs.get_mut(&id).filter(|_| !flags.deleted.load(Ordering::Relaxed));
+        let ending = shared.ending(&mut state);
+        let job = ending.state.jobs.get_mut(&id).filter(|_| !flags.deleted.load(Ordering::Relaxed));
         match job {
             None => (Snapshot::default(), true),
             Some(job) => {

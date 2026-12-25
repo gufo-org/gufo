@@ -8,6 +8,7 @@
 #include <gufo/serve_host.h>
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -80,6 +81,10 @@ public:
   }
   ServeServices& services() { return services_; }
 
+  /// Where the queue plan counts the GPU queues in use. A test sets it, as
+  /// other processes change the machine's count at any time.
+  void set_sys_root(std::filesystem::path root) { sys_root_ = std::move(root); }
+
   /// The provider options given on the command line, parsed against the
   /// registry; nullopt after reporting a usage error.
   std::optional<ext::ParsedOptions> ParseProviderOptions() const;
@@ -97,6 +102,7 @@ private:
   ServeServerConfig server_;
   ServeProviderOptions provider_options_;
   bool check_only_;
+  std::filesystem::path sys_root_{"/sys"};
   ServeServices services_;
   /// The routes of `Served`, which use the services.
   std::unique_ptr<ApiHost> routes_;

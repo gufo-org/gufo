@@ -5,6 +5,13 @@ namespace {
 
 TEST_CASE("ReuseAndBranches") {
   auto runner = std::make_shared<Runner>();
+  // Set before the first commit: its idle frontier worker reads on_bind.
+  // Inject at the foreground bind only.
+  std::atomic<bool> fail_transfer{false};
+  runner->on_bind = [&, foreground = std::this_thread::get_id()] {
+    if (fail_transfer && std::this_thread::get_id() == foreground)
+      runner->adapter->FailNextTransfer();
+  };
   TextRunnerPool pool(runner, 2);
   std::vector<TextRunnerToken> prompt(40);
   std::iota(prompt.begin(), prompt.end(), 10);
@@ -21,14 +28,9 @@ TEST_CASE("ReuseAndBranches") {
   assert(Generate(peer) == token);
   (void)peer.Commit();
   (void)retry.Commit();
-  // Inject at the foreground bind, after optional idle frontier work settles.
-  const auto foreground = std::this_thread::get_id();
-  runner->on_bind = [&, foreground] {
-    if (std::this_thread::get_id() == foreground)
-      runner->adapter->FailNextTransfer();
-  };
+  fail_transfer = true;
   auto failed_restore = pool.Acquire(prompt);
-  runner->on_bind = {};
+  fail_transfer = false;
   assert(!failed_restore.cache_hit());
   Prefill(failed_restore);
   assert(Generate(failed_restore) == token);
