@@ -2,7 +2,7 @@
 #define GUFO_SERVING_LAUNCH_SERVE_LAUNCH_CONTEXT_HPP_
 
 // What a modality launcher (src/serving/**/*_serve_launch.cpp)
-// receives from `RunServer`: the registry, the shared server options, the
+// receives from `LoadedServer`: the registry, the shared server options, the
 // provider options from the command line and the services it loads.
 #include <gufo/api.h>
 #include <gufo/serve_host.h>
@@ -21,6 +21,7 @@
 
 namespace gufo::server {
 
+class ApiHost;
 class AsrService;
 class InferenceBackend;
 class TtsService;
@@ -60,11 +61,12 @@ class ServeLaunchContext {
 public:
   ServeLaunchContext(const ext::Registry& registry, ServeServerConfig server,
                      ServeProviderOptions provider_options,
-                     bool check_only = false)
-      : registry_(registry),
-        server_(std::move(server)),
-        provider_options_(std::move(provider_options)),
-        check_only_(check_only) {}
+                     bool check_only = false);
+  ~ServeLaunchContext();
+  ServeLaunchContext(const ServeLaunchContext&) = delete;
+  ServeLaunchContext& operator=(const ServeLaunchContext&) = delete;
+  ServeLaunchContext(ServeLaunchContext&&) = delete;
+  ServeLaunchContext& operator=(ServeLaunchContext&&) = delete;
 
   /// The launcher returns status 0 once every check that needs no model file
   /// passed.
@@ -86,8 +88,8 @@ public:
   bool PrepareServerOptions(std::string_view subcommand,
                             std::uint32_t provider_hardware_queues = 0);
 
-  /// Serves the loaded services until shutdown.
-  ServeResult Serve();
+  /// The loaded services for the Rust server; valid while this lives.
+  GufoServedModel Served();
 
 private:
   const ext::Registry& registry_;
@@ -95,6 +97,8 @@ private:
   ServeProviderOptions provider_options_;
   bool check_only_;
   ServeServices services_;
+  /// The routes of `Served`, which use the services.
+  std::unique_ptr<ApiHost> routes_;
 };
 
 // The primary served ID, or empty when the caller supplies none and the

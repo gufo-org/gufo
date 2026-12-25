@@ -17,8 +17,8 @@
 
 #include "src/formats/image/image.hpp"
 #include "src/serving/api/api_host.hpp"
-#include "src/serving/api/api_server.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
+#include "tests/support/api_server.hpp"
 #include "tests/support/image_service.hpp"
 #include "tests/support/media_service.hpp"
 #include "tests/support/model_services.hpp"

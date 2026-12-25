@@ -31,15 +31,6 @@ private:
 // destructor never runs and the log ends at event=load_started.
 void ReportTerminationReason();
 
-// Exit status after the GPU context is lost (EX_TEMPFAIL). Only a new process
-// recovers, so a supervisor must restart it.
-inline constexpr int kDeviceLostExitStatus = 75;
-
-// A lost GPU context cannot recover in-process. Leave through the SIGTERM
-// shutdown path so a supervisor restarts the server, and bound that teardown:
-// joining requests or freeing device memory may block on the dead device.
-void ShutdownAfterDeviceLoss();
-
 }  // namespace gufo::server
 
 #endif  // GUFO_SERVING_LAUNCH_SERVE_PROCESS_HPP_

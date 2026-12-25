@@ -71,11 +71,11 @@ impl GufoHttpServer {
         })
     }
 
-    pub(crate) fn port(&self) -> u16 {
+    pub fn port(&self) -> u16 {
         self.port
     }
 
-    pub(crate) fn run(&self) -> Result<(), String> {
+    pub fn run(&self) -> Result<(), String> {
         let std_listener = {
             let mut guard =
                 self.listener.lock().map_err(|_| "listener lock poisoned".to_string())?;
@@ -156,7 +156,7 @@ impl GufoHttpServer {
         })
     }
 
-    pub(crate) fn stop(&self) {
+    pub fn stop(&self) {
         // Every connection task watches the shutdown flag and closes at once.
         if !self.stopped.swap(true, Ordering::AcqRel) {
             let _ = self.shutdown_tx.send(true);

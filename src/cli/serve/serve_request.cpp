@@ -1,7 +1,9 @@
 #include "src/cli/serve/serve_request.hpp"
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -11,6 +13,10 @@
 #include "src/cli/cli_host.hpp"
 #include "src/cli/video/video.hpp"
 #include "src/runtime/logging/logging.hpp"
+
+struct GufoCliServer : gufo::server::LoadedServer {
+  using LoadedServer::LoadedServer;
+};
 
 namespace gufo::cli {
 namespace {
@@ -185,6 +191,31 @@ server::ServeConfig ServeConfigOf(const GufoCliServeRequest& request) {
         .provider = std::string(View(request.model_provider)),
         .extension = std::string(View(request.model_extension))};
   return config;
+}
+
+GufoCliServer* OpenServer(GufoCliRegistry* registry,
+                          const GufoCliServeRequest* request,
+                          GufoServedModel* served, std::int32_t* exit_code,
+                          bool* print_usage) noexcept {
+  auto server = std::make_unique<GufoCliServer>(registry->registry,
+                                                ServeConfigOf(*request));
+  const auto result = server->Load();
+  // Rust writes to the same streams after the callback returns.
+  FlushOutput();
+  if (!result) {
+    *served = server->Served();
+    return server.release();
+  }
+  server.reset();
+  FlushOutput();
+  *exit_code = result->exit_code;
+  *print_usage = result->print_usage;
+  return nullptr;
+}
+
+void CloseServer(GufoCliServer* server) noexcept {
+  delete server;
+  FlushOutput();
 }
 
 }  // namespace gufo::cli

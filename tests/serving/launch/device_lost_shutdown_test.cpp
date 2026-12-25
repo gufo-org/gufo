@@ -18,7 +18,6 @@
 #include "src/platform/os/os_info.hpp"
 #include "src/platform/os/watched_process.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
-#include "src/serving/launch/serve_process.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
 #include "tests/support/doctest.hpp"
 #include "tests/support/http_server.hpp"
@@ -85,7 +84,8 @@ int Serve(int argc, char** argv) {
     model.images = images.get();
   else
     model.rerank = service.host();
-  return context.Serve().exit_code;
+  const auto served = context.Served();
+  return gufo_api_serve(&served);
 }
 const gufo::test::Command kServe("--serve", Serve);
 
@@ -149,7 +149,7 @@ void CheckShutdown(const std::string& kind, std::string_view path,
   }
   INFO(server.error);
   CHECK(server.end == gufo::platform::ProcessEnd::kExited);
-  CHECK(server.status == gufo::server::kDeviceLostExitStatus);
+  CHECK(server.status == 75);
   // A shutdown that hangs is cut off ten seconds after the loss, so this one
   // ran to its end.
   CHECK(ended - sent < 10s);

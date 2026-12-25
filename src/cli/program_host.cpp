@@ -100,18 +100,6 @@ void PrepareServe() noexcept {
   Flush();
 }
 
-// A serving exception escapes as it escaped `gufo serve` before: noexcept
-// turns it into std::terminate, which the serve process handlers report.
-std::int32_t Serve(GufoCliRegistry* registry,
-                   const GufoCliServeRequest* request,
-                   bool* print_usage) noexcept {
-  const auto result = gufo::server::RunServer(
-      registry->registry, gufo::cli::ServeConfigOf(*request));
-  *print_usage = result.print_usage;
-  Flush();
-  return result.exit_code;
-}
-
 void ExitOnSignal(bool enabled) noexcept {
   static std::optional<gufo::platform::ShutdownSignalGuard> guard;
   guard.reset();
@@ -155,7 +143,8 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
       .video_generate = gufo::cli::VideoGenerate,
       .parse_float_chars = gufo::cli::ParseFloatChars,
       .prepare_serve_process = PrepareServe,
-      .serve = Serve,
+      .open_server = gufo::cli::OpenServer,
+      .close_server = gufo::cli::CloseServer,
       .exit_on_signal = ExitOnSignal,
       .stderr_is_terminal = StderrIsTerminal,
       .probe_hip = ProbeHip,

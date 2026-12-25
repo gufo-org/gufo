@@ -1,4 +1,4 @@
-// server::RunServer's usage errors: every one is reported before a model
+// server::LoadedServer's usage errors: every one is reported before a model
 // loads, with the exit status and message `gufo serve` has always used.
 // Host-only: the registry is empty and no path names a real model.
 #include "src/serving/launch/serve_launch.hpp"
@@ -41,7 +41,8 @@ Outcome Run(server::ServeConfig config, const ext::Registry& registry = {}) {
   auto* previous = std::cerr.rdbuf(captured.rdbuf());
   server::ServeResult result;
   try {
-    result = server::RunServer(registry, std::move(config));
+    // Every case ends before there is a model to serve.
+    result = server::LoadedServer(registry, std::move(config)).Load().value();
   } catch (...) {
     std::cerr.rdbuf(previous);
     throw;
