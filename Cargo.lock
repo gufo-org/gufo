@@ -404,6 +404,7 @@ dependencies = [
  "gufo-ffi",
  "gufo-image-service",
  "gufo-json",
+ "gufo-machine-inventory",
  "gufo-media-service",
  "gufo-peers",
  "gufo-serve-host",
@@ -590,6 +591,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-machine-inventory"
+version = "0.0.0"
+dependencies = [
+ "gufo-crypto",
+ "gufo-ffi",
+]
+
+[[package]]
 name = "gufo-media-service"
 version = "0.0.0"
 dependencies = [
@@ -662,6 +671,7 @@ dependencies = [
  "gufo-json",
  "gufo-json-schema",
  "gufo-logit-sampler",
+ "gufo-machine-inventory",
  "gufo-media-service",
  "gufo-metrics",
  "gufo-png",

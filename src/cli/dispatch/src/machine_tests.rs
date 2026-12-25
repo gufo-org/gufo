@@ -1,4 +1,5 @@
 use super::*;
+use gufo_machine_inventory::{Gtt, Host};
 
 const GIB: u64 = 1 << 30;
 
@@ -69,7 +70,7 @@ fn a_section_has_its_checks_in_order() {
     let mut machine = strix_halo();
     machine.npu = Some(Npu::default());
     machine.rdma = Some(Rdma::Devices(Vec::new()));
-    machine.gtt = Some(GufoCliGtt {
+    machine.gtt = Some(GttAdvice {
         total_bytes: 124 * GIB,
         used_bytes: 0,
         vram_bytes: 0,
@@ -249,7 +250,7 @@ fn the_gpu_check_names_another_hip_device() {
 #[test]
 fn the_gtt_check_asks_for_the_bios_setting_first() {
     // #2105: 30 GiB of RAM beside a 96 GiB reserve, and half of it as GTT.
-    let mut gtt = GufoCliGtt {
+    let mut gtt = GttAdvice {
         total_bytes: 15 * GIB,
         used_bytes: 7,
         vram_bytes: 96 * GIB,
@@ -365,16 +366,25 @@ fn the_rdma_check_lists_ports_and_unopened_devices() {
 
 #[test]
 #[allow(unsafe_code)]
-fn the_c_form_keeps_the_limit_and_the_npu_state() {
+fn a_section_gets_its_gtt_and_the_npu_state() {
+    let mut inventory = Inventory::collect(&Sysfs::new("none", "none"), &Host::default());
+    inventory.memory.cgroup_limit_bytes = 92 * GIB;
+    inventory.memory.total_bytes = 128 * GIB;
+    inventory.gpu.gtt = Some(Gtt { total_bytes: GIB, used_bytes: 0, vram_bytes: 0 });
+    let texts = Texts::new(&inventory, b"npu", false);
     // SAFETY: zeros are null pointers, empty ranges and false.
     let (mut machine, mut npu): (GufoCliMachine, GufoCliNpu) = unsafe { std::mem::zeroed() };
     npu.xrt_device = GufoCliBytes::new(b"NPU");
     npu.error = GufoCliBytes::new(b"no driver");
-    machine.cgroup_limit_bytes = 92 * GIB;
     // SAFETY: what `machine` points to is alive.
-    let read = unsafe { Machine::read(&machine) };
-    assert_eq!(read.cgroup_limit_bytes, 92 * GIB);
+    let read = unsafe { Machine::read(&machine, &inventory, &texts, b"npu") };
+    assert_eq!((read.cgroup_limit_bytes, read.hip_device_index), (92 * GIB, -1));
     assert!(read.npu.is_none() && read.gtt.is_none() && read.rdma.is_none());
+    for section in [&b"all"[..], b"inventory", b"gpu"] {
+        // SAFETY: as above.
+        let read = unsafe { Machine::read(&machine, &inventory, &texts, section) };
+        assert!(read.gtt.unwrap().below_recommended);
+    }
     for (devices, opens, opened) in [
         (0, false, None),
         (1, false, Some(Err(&b"no driver"[..]))),
@@ -383,6 +393,7 @@ fn the_c_form_keeps_the_limit_and_the_npu_state() {
         (npu.device_count, npu.opens) = (devices, opens);
         machine.npu = &raw const npu;
         // SAFETY: as above.
-        assert_eq!(unsafe { Machine::read(&machine) }.npu.unwrap().opened, opened);
+        let read = unsafe { Machine::read(&machine, &inventory, &texts, b"npu") };
+        assert_eq!(read.npu.unwrap().opened, opened);
     }
 }

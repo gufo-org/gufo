@@ -19,11 +19,7 @@
 #include "src/runtime/diagnostics/allocation_benchmark.hpp"
 #include "src/runtime/diagnostics/artifact_validator.hpp"
 #include "src/runtime/diagnostics/bandwidth.hpp"
-#include "src/runtime/diagnostics/compatibility.hpp"
-#include "src/runtime/diagnostics/fingerprint.hpp"
-#include "src/runtime/diagnostics/linux_sysfs.hpp"
-#include "src/runtime/diagnostics/system_inventory.hpp"
-#include "src/runtime/hip/arch.hpp"
+#include "src/runtime/diagnostics/machine_inventory.hpp"
 
 namespace gufo::cli {
 
@@ -142,54 +138,13 @@ struct RdmaState {
   }
 };
 
-GufoCliGtt GttOf(const diagnostics::GttInfo& gtt, std::uint64_t memory_bytes,
-                 bool rdna35) {
-  return {
-      .total_bytes = gtt.total_bytes,
-      .used_bytes = gtt.used_bytes,
-      .vram_bytes = gtt.vram_total_bytes,
-      .recommended_bytes = diagnostics::RecommendedGttBytes(memory_bytes),
-      .below_recommended =
-          diagnostics::GttBelowRecommended(gtt.total_bytes, memory_bytes),
-      // A BIOS reserve is missing from RAM, so a GTT derived from RAM would
-      // stay small: the reserve is the setting to change first (#2105). Only
-      // an RDNA 3.5 APU's VRAM is such a reserve; a discrete card's is its
-      // own memory.
-      .bios_reserve =
-          rdna35 && diagnostics::CarveOutAboveMinimum(gtt.vram_total_bytes),
-  };
-}
-
 }  // namespace
 
-void CollectMachine(const diagnostics::LinuxSysfs& sysfs,
-                    std::string_view section, bool json, void* context,
+void CollectMachine(std::string_view section, void* context,
                     GufoCliMachineResultFn result) {
-  const std::string revision = diagnostics::BuildRevision();
   const std::string timestamp = CurrentIso8601Utc();
-  const auto inventory = diagnostics::CollectSystemInventory(sysfs);
-  const auto compatibility =
-      diagnostics::EvaluateCompatibility(inventory, section);
-  const auto fingerprint = diagnostics::GenerateMachineFingerprint(inventory);
-  const auto render = [json](const auto& part) {
-    return json ? part.ToJson() : part.ToHuman();
-  };
-  const std::string fingerprint_text = render(fingerprint);
-  const std::string inventory_text = render(inventory);
-  const std::string compatibility_text = render(compatibility);
-
-  const auto& [cpu, memory, gpu, toolchain] = inventory;
-  const bool rdna35 = hip::IsRdna35(gpu.architecture);
-  // gfx1151 and the PCI id are shared by Strix Halo and Gorgon Halo; the CPU
-  // model and the GPU name tell them apart.
-  const std::string product(
-      rdna35
-          ? hip::Rdna35MarketingName(gpu.architecture, gpu.name, cpu.model_name)
-          : std::string_view());
+  const diagnostics::MachineHost host;
   const bool everything = section == "all" || section == "inventory";
-  std::optional<GufoCliGtt> gtt;
-  if ((everything || section == "gpu") && gpu.gtt && memory.total_bytes != 0)
-    gtt = GttOf(*gpu.gtt, memory.total_bytes, rdna35);
   std::optional<NpuState> npu;
   std::optional<GufoCliNpu> npu_view;
   if (everything || section == "npu")
@@ -200,37 +155,8 @@ void CollectMachine(const diagnostics::LinuxSysfs& sysfs,
     rdma_view = rdma.emplace().View();
 
   const GufoCliMachine machine{
-      .engine_revision = Bytes(revision),
       .timestamp = Bytes(timestamp),
-      .fingerprint = Bytes(fingerprint_text),
-      .inventory = Bytes(inventory_text),
-      .compatibility = Bytes(compatibility_text),
-      .fingerprint_id = Bytes(fingerprint.fingerprint_id),
-      .compatible = compatibility.overall_verdict !=
-                    diagnostics::CompatibilityVerdict::kUnsupported,
-      .os_name = Bytes(toolchain.os_name),
-      .target_platform = Bytes(toolchain.target_platform),
-      .kernel_release = Bytes(toolchain.kernel_release),
-      .amdgpu_status = Bytes(toolchain.amdgpu_status),
-      .rocm_version = Bytes(toolchain.rocm_version),
-      .cpu_model = Bytes(cpu.model_name),
-      .logical_cores = cpu.logical_cores,
-      .physical_cores = cpu.physical_cores,
-      .memory_total_bytes = memory.total_bytes,
-      .memory_available_bytes = memory.available_bytes,
-      .cgroup_limit_bytes = memory.cgroup_limit_bytes,
-      .memory_type = Bytes(memory.memory_type),
-      .gpu_name = Bytes(gpu.name),
-      .gpu_architecture = Bytes(gpu.architecture),
-      .compute_units = gpu.compute_units,
-      .gpu_driver = Bytes(gpu.driver_name),
-      .gpu_pci_id = Bytes(gpu.pci_id),
-      .gpu_power_mode = Bytes(gpu.power_mode),
-      .gpu_availability = Bytes(gpu.availability),
-      .hip_device_index = gpu.hip_device_index,
-      .gpu_supported = rdna35,
-      .gpu_product = Bytes(product),
-      .gtt = gtt ? &*gtt : nullptr,
+      .host = &host.View(),
       .npu = npu_view ? &*npu_view : nullptr,
       .rdma = rdma_view ? &*rdma_view : nullptr,
   };
@@ -249,14 +175,7 @@ int RunDiagnose(const DiagnoseOptions& options, std::string* output) {
     return result.is_valid ? 0 : 1;
   }
 
-  const auto inventory =
-      diagnostics::CollectSystemInventory(diagnostics::LinuxSysfs());
-  const auto fingerprint = diagnostics::GenerateMachineFingerprint(inventory);
-
-  if (options.benchmark.empty()) {
-    *output = render(fingerprint);
-    return 0;
-  }
+  const auto machine = diagnostics::CollectMachineSummary();
 
   if (options.benchmark == "bandwidth") {
     diagnostics::BandwidthOptions bandwidth;
@@ -264,8 +183,8 @@ int RunDiagnose(const DiagnoseOptions& options, std::string* output) {
     bandwidth.warmup = options.warmup;
     bandwidth.repetitions = options.repetitions;
     bandwidth.duration_ms = options.duration_ms;
-    *output =
-        render(diagnostics::RunBandwidthBenchmark(bandwidth, fingerprint));
+    *output = render(
+        diagnostics::RunBandwidthBenchmark(bandwidth, machine.fingerprint_id));
     return 0;
   }
 
@@ -279,8 +198,8 @@ int RunDiagnose(const DiagnoseOptions& options, std::string* output) {
     std::cerr << "Error: " << size_error << "\n";
     return 2;
   }
-  const auto report = diagnostics::RunHipAllocationBenchmark(
-      allocation, inventory, fingerprint);
+  const auto report =
+      diagnostics::RunHipAllocationBenchmark(allocation, machine);
   *output = render(report);
   return report.Success() ? 0 : 1;
 }

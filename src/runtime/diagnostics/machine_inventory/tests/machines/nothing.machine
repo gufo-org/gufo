@@ -1,0 +1,8 @@
+# Made: Linux without /proc and /sys.
+os Linux
+release 7.3.7
+cpu ignored
+cpu_logical 4
+mem_total 5
+mem_available 4
+hip 0000:c5:00.0|AMD Radeon 8060S Graphics|gfx1151|133143986176|20

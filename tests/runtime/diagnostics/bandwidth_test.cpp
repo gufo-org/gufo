@@ -12,9 +12,7 @@
 #include "src/cli/diagnose/diagnose.h"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/runtime/diagnostics/artifact_validator.hpp"
-#include "src/runtime/diagnostics/fingerprint.hpp"
-#include "src/runtime/diagnostics/linux_sysfs.hpp"
-#include "src/runtime/diagnostics/system_inventory.hpp"
+#include "src/runtime/diagnostics/machine_inventory.hpp"
 
 namespace {
 
@@ -69,8 +67,7 @@ void TestCpuBandwidthCorrectness() {
 }
 
 void TestBandwidthReportJsonStructure() {
-  const auto inv = gufo::diagnostics::CollectSystemInventory();
-  const auto fp = gufo::diagnostics::GenerateMachineFingerprint(inv);
+  const auto machine = gufo::diagnostics::CollectMachineSummary();
 
   gufo::diagnostics::BandwidthOptions opts;
   opts.backends = {"cpu"};
@@ -79,12 +76,13 @@ void TestBandwidthReportJsonStructure() {
   opts.duration_ms = 0;
   opts.working_set_bytes = 8ULL * 1024ULL * 1024ULL;
 
-  const auto report = gufo::diagnostics::RunBandwidthBenchmark(opts, fp);
+  const auto report =
+      gufo::diagnostics::RunBandwidthBenchmark(opts, machine.fingerprint_id);
   const std::string json = report.ToJson();
 
   Expect(json.find("\"schemaVersion\": \"1.0.0\"") != std::string::npos,
          "Has schemaVersion");
-  Expect(json.find("\"fingerprintId\": \"" + fp.fingerprint_id + "\"") !=
+  Expect(json.find("\"fingerprintId\": \"" + machine.fingerprint_id + "\"") !=
              std::string::npos,
          "Has matching fingerprintId");
   Expect(json.find("\"paths\":") != std::string::npos, "Has paths array");
@@ -116,28 +114,35 @@ void TestBandwidthDuration() {
   }
 }
 
-// Fingerprint IDs are SHA-256 digests of the canonical JSON; known answers
-// from FIPS 180-4 keep existing IDs stable.
-void TestFingerprintSha256() {
-  using gufo::diagnostics::ComputeSha256Hex;
-  Expect(ComputeSha256Hex("") ==
-             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-         "SHA-256 of empty input");
-  Expect(ComputeSha256Hex("abc") ==
-             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-         "SHA-256 of abc");
-  Expect(ComputeSha256Hex(
-             "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") ==
-             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
-         "SHA-256 across two blocks");
-}
-
 void TestArtifactValidation() {
   using gufo::diagnostics::ValidateArtifactContent;
-  gufo::diagnostics::MachineFingerprint fingerprint;
-  fingerprint.canonical.cpu_model = "a \"quoted\" CPU";
-  fingerprint.fingerprint_id = fingerprint.canonical.ComputeFingerprintId();
-  const auto valid = fingerprint.ToJson();
+  // A fixed artifact: IDs written earlier stay valid.
+  const std::string fingerprint_id =
+      "9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09";
+  const std::string valid = R"json({
+  "schemaVersion": "1.0.0",
+  "fingerprintId": ")json" + fingerprint_id +
+                            R"json(",
+  "canonical": {
+  "cppStandard": "C++20",
+  "cpuArchitecture": "x86_64",
+  "cpuLogicalCores": 32,
+  "cpuModel": "a \"quoted\" CPU",
+  "cpuPhysicalCores": 16,
+  "cxxCompiler": "GCC 16.2.0",
+  "gpuArchitecture": "gfx1151",
+  "gpuComputeUnits": 40,
+  "gpuDriver": "amdgpu",
+  "gpuName": "GPU",
+  "gpuPciId": "1002:1586",
+  "kernelRelease": "7.3.7",
+  "memoryTotalBytes": 132566831104,
+  "memoryType": "LPDDR5X (Unified)",
+  "rocmVersion": "10.1.0",
+  "schemaVersion": "1.0.0"
+}
+}
+)json";
   Expect(ValidateArtifactContent(valid).is_valid,
          "escaped canonical fields validate");
   for (const auto& text : {valid + "garbage", valid.substr(0, valid.size() - 3),
@@ -171,7 +176,7 @@ void TestArtifactValidation() {
   Expect(!ValidateArtifactContent(root.dump()).is_valid,
          "nested required fields rejected");
   root = gufo::json::parse(valid);
-  root.append_member("fingerprintId", fingerprint.fingerprint_id);
+  root.append_member("fingerprintId", fingerprint_id);
   Expect(!ValidateArtifactContent(root.dump()).is_valid,
          "duplicate key rejected");
   root = gufo::json::parse(valid);
@@ -180,7 +185,7 @@ void TestArtifactValidation() {
          "canonical must be an object");
   root = gufo::json::Value::object();
   root["schemaVersion"] = "1.0.0";
-  root["fingerprintId"] = fingerprint.fingerprint_id;
+  root["fingerprintId"] = fingerprint_id;
   Expect(!ValidateArtifactContent(root.dump()).is_valid,
          "a schema and hash alone are not an artifact");
   root = gufo::json::parse(valid);
@@ -210,31 +215,21 @@ void TestBuildProvenance() {
   Expect(gufo::diagnostics::BuildRevision() == revision, "build revision");
   Expect(gufo::diagnostics::BuildCompiler() == compiler, "build compiler");
 
-  std::string reported;
-  gufo::cli::CollectMachine(
-      gufo::diagnostics::LinuxSysfs(), "platform", true, &reported,
-      [](void* context, const GufoCliMachine* machine) {
-        const auto& text = machine->engine_revision;
-        static_cast<std::string*>(context)->assign(
-            reinterpret_cast<const char*>(text.data), text.len);
-      });
-  Expect(reported == revision, "diagnose engine revision");
+  const gufo::diagnostics::MachineHost host;
+  const auto text = [](GufoMachineBytes bytes) {
+    return std::string(reinterpret_cast<const char*>(bytes.data), bytes.len);
+  };
+  Expect(text(host.View().engine_revision) == revision,
+         "diagnose engine revision");
+  Expect(text(host.View().cxx_compiler) == compiler, "diagnose compiler");
   Expect(gufo::diagnostics::BandwidthReport{}.engine_revision == revision,
          "bandwidth engine revision");
 
-  const auto inventory = gufo::diagnostics::CollectSystemInventory();
-  Expect(inventory.toolchain.cxx_compiler == compiler, "inventory compiler");
-  const auto fingerprint =
-      gufo::diagnostics::GenerateMachineFingerprint(inventory);
-  Expect(fingerprint.canonical.cxx_compiler == compiler,
+  const auto machine = gufo::diagnostics::CollectMachineSummary();
+  auto fingerprint = gufo::json::parse(machine.fingerprint_json);
+  Expect(fingerprint["canonical"]["cxxCompiler"].dump() ==
+             gufo::json::Value(compiler).dump(),
          "fingerprint compiler");
-
-  // A different compiler is a different fingerprint.
-  auto other = inventory;
-  other.toolchain.cxx_compiler = compiler + "-other";
-  Expect(gufo::diagnostics::GenerateMachineFingerprint(other).fingerprint_id !=
-             fingerprint.fingerprint_id,
-         "compiler changes the fingerprint");
 }
 
 int main() {
@@ -244,7 +239,6 @@ int main() {
   TestBandwidthDuration();
   TestBandwidthReportJsonStructure();
   TestSchemaFileExists();
-  TestFingerprintSha256();
   TestArtifactValidation();
   TestBuildProvenance();
 

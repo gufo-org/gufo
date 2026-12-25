@@ -9,6 +9,8 @@ src/models/*/tests/**/fixtures/** text eol=lf
 src/serving/audio/src/voice.html text eol=lf
 # Rust tests compare this recording with its line ends.
 src/serving/vision/image_service/src/recorded.txt text eol=lf
+# Rust tests write these recorded files to disk and compare the reports.
+src/runtime/diagnostics/machine_inventory/tests/machines/** text eol=lf
 # Compressed fixtures are binary (zip CRLF bytes must survive).
 *.npz binary
 *.npy binary

@@ -199,28 +199,27 @@ std::string AllocationBenchmarkReport::ToJson() const {
   output << "]\n"
          << "  },\n"
          << "  \"machine\": {\n"
-         << "    \"kernelRelease\": \""
-         << EscapeJson(inventory.toolchain.kernel_release) << "\",\n"
-         << "    \"rocmVersion\": \""
-         << EscapeJson(inventory.toolchain.rocm_version) << "\",\n"
+         << "    \"kernelRelease\": \"" << EscapeJson(machine.kernel_release)
+         << "\",\n"
+         << "    \"rocmVersion\": \"" << EscapeJson(machine.rocm_version)
+         << "\",\n"
          << "    \"gpuArchitecture\": \""
-         << EscapeJson(inventory.gpu.architecture) << "\",\n"
-         << "    \"gpuComputeUnits\": " << inventory.gpu.compute_units << ",\n"
-         << "    \"gpuPowerMode\": \"" << EscapeJson(inventory.gpu.power_mode)
+         << EscapeJson(machine.gpu_architecture) << "\",\n"
+         << "    \"gpuComputeUnits\": " << machine.compute_units << ",\n"
+         << "    \"gpuPowerMode\": \"" << EscapeJson(machine.gpu_power_mode)
          << "\",\n"
-         << "    \"gpuClockState\": \"" << EscapeJson(inventory.gpu.clock_state)
+         << "    \"gpuClockState\": \"" << EscapeJson(machine.gpu_clock_state)
          << "\",\n"
-         << "    \"memoryTotalBytes\": " << inventory.memory.total_bytes
+         << "    \"memoryTotalBytes\": " << machine.memory_total_bytes << ",\n"
+         << "    \"memoryAvailableBytes\": " << machine.memory_available_bytes
          << ",\n"
-         << "    \"memoryAvailableBytes\": " << inventory.memory.available_bytes
-         << ",\n"
-         << "    \"memoryType\": \"" << EscapeJson(inventory.memory.memory_type)
+         << "    \"memoryType\": \"" << EscapeJson(machine.memory_type)
          << "\",\n"
          << "    \"pageSizeBytes\": " << page_size_bytes << ",\n"
          << "    \"hugePagesTotal\": " << huge_pages_total << ",\n"
          << "    \"hugePageSizeBytes\": " << huge_page_size_bytes << "\n"
          << "  },\n"
-         << "  \"fingerprint\": " << fingerprint.ToJson() << ",\n"
+         << "  \"fingerprint\": " << machine.fingerprint_json << ",\n"
          << "  \"paths\": [\n";
 
   for (std::size_t path_index = 0; path_index < paths.size(); ++path_index) {
@@ -281,10 +280,10 @@ std::string AllocationBenchmarkReport::ToHuman() const {
          << "Status          : " << (Success() ? "completed" : "failed") << "\n"
          << "Fingerprint ID  : " << fingerprint_id << "\n"
          << "Engine Revision : " << engine_revision << "\n"
-         << "ROCm / Kernel   : " << inventory.toolchain.rocm_version << " / "
-         << inventory.toolchain.kernel_release << "\n"
-         << "GPU / Power     : " << inventory.gpu.architecture << " / "
-         << inventory.gpu.power_mode << "\n"
+         << "ROCm / Kernel   : " << machine.rocm_version << " / "
+         << machine.kernel_release << "\n"
+         << "GPU / Power     : " << machine.gpu_architecture << " / "
+         << machine.gpu_power_mode << "\n"
          << "Pages           : " << page_size_bytes << " B base, "
          << huge_pages_total << " huge pages @ " << huge_page_size_bytes
          << " B\n\n";
@@ -321,14 +320,12 @@ std::string AllocationBenchmarkReport::ToHuman() const {
 
 #if !defined(ENGINE_ENABLE_HIP)
 AllocationBenchmarkReport RunHipAllocationBenchmark(
-    const AllocationBenchmarkOptions& options, const SystemInventory& inventory,
-    const MachineFingerprint& fingerprint) {
+    const AllocationBenchmarkOptions& options, const MachineSummary& machine) {
   AllocationBenchmarkReport report;
   report.timestamp = CurrentIso8601Utc();
   report.options = options;
-  report.inventory = inventory;
-  report.fingerprint = fingerprint;
-  report.fingerprint_id = fingerprint.fingerprint_id;
+  report.machine = machine;
+  report.fingerprint_id = machine.fingerprint_id;
   constexpr std::string_view paths[] = {
       "hip_malloc", "hip_malloc_managed", "hip_host_malloc_mapped",
       "file_mmap_host_register", "hip_malloc_async"};

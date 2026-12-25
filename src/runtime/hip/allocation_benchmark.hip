@@ -1046,15 +1046,13 @@ std::string CurrentIso8601Utc() {
 
 AllocationBenchmarkReport RunHipAllocationBenchmark(
     const AllocationBenchmarkOptions& options,
-    const SystemInventory& inventory,
-    const MachineFingerprint& fingerprint) {
+    const MachineSummary& machine) {
   AllocationBenchmarkReport report;
   report.timestamp = CurrentIso8601Utc();
   report.engine_revision = GUFO_REVISION;
   report.options = options;
-  report.inventory = inventory;
-  report.fingerprint = fingerprint;
-  report.fingerprint_id = fingerprint.fingerprint_id;
+  report.machine = machine;
+  report.fingerprint_id = machine.fingerprint_id;
   report.page_size_bytes = PageSizeBytes();
   report.huge_pages_total = ReadMeminfoValue("HugePages_Total:");
   report.huge_page_size_bytes = ReadMeminfoValue("Hugepagesize:");
