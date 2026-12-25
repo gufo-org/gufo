@@ -206,9 +206,6 @@ inline constexpr std::uint32_t kWideSetStep = 1024;
 // take 8 MiB of the input and, beside the recurrence, 4 MiB of the output
 // projection.
 inline constexpr std::size_t kPrefetchOutputBytes = std::size_t{12} << 20;
-/// The launch that only makes the recurrence start sooner: 64 bytes gain as
-/// much, more than 1 MiB no more.
-inline constexpr std::size_t kPrefetchWakeBytes = std::size_t{256} << 10;
 inline constexpr std::size_t kPrefetchMixerBytes = std::size_t{4} << 20;
 inline constexpr std::size_t kPrefetchInputBytes = std::size_t{4} << 20;
 inline constexpr std::size_t kPrefetchRowsInputBytes = std::size_t{8} << 20;

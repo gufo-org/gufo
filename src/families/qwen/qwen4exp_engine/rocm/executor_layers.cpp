@@ -1370,15 +1370,9 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
   }
   if (!projections_ready && !convolved)
     AddMixerInputs(l, x, n_tokens, LoraRegime(n_tokens));
-  // After an early read-ahead, a small launch here still makes the recurrence
-  // start sooner after the long input projection, whatever its size.
-  if (project_output) {
-    if (PrefetchOutputEarly(l.ssm_in, n_tokens))
-      Prefetch(n_tokens, &l.hc_ffn.down, kPrefetchWakeBytes);
-    else
-      Prefetch(n_tokens, &l.ssm_out,
-               n_tokens == 1 ? kPrefetchOutputBytes : kPrefetchRowsOutputBytes);
-  }
+  if (project_output && !PrefetchOutputEarly(l.ssm_in, n_tokens))
+    Prefetch(n_tokens, &l.ssm_out,
+             n_tokens == 1 ? kPrefetchOutputBytes : kPrefetchRowsOutputBytes);
   // GatedDeltaNet runs a decode pass's alpha/beta projection itself, inside
   // its fused launch where it has one.
   GdnAlphaBeta alpha_beta;
