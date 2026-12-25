@@ -239,7 +239,7 @@
       "providers": [
         "deepseek41"
       ],
-      "help": "Keep dense weights resident and stream routed experts from the SSD through a bounded cache; automatic when the model does not fit memory"
+      "help": "Keep dense weights resident and stream routed experts from the SSD through a bounded cache; automatic when the model does not fit memory; false keeps every expert in memory or fails to load"
     },
     {
       "name": "--expert-cache-bytes",

@@ -24,6 +24,11 @@ inline void ApplyProviderOptions(const ext::ParsedOptions& given,
     if (*bytes <= 0) {
       throw std::invalid_argument("--expert-cache-bytes must be positive");
     }
+    if (options.stream_experts == false) {
+      throw std::invalid_argument(
+          "--expert-cache-bytes sizes the streamed expert cache, which "
+          "--stream-experts=false turns off: drop one");
+    }
     options.expert_cache_bytes = static_cast<std::uint64_t>(*bytes);
   }
 }

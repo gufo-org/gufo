@@ -1523,6 +1523,13 @@ std::shared_ptr<ext::TextModelRunner> CreateNemoChonkTextRunner(
           *error = "nemochonk: --expert-cache-bytes must be positive";
         return nullptr;
       }
+      if (streaming.stream == false) {
+        if (error)
+          *error =
+              "nemochonk: --expert-cache-bytes sizes the streamed expert "
+              "cache, which --stream-experts=false turns off: drop one";
+        return nullptr;
+      }
       streaming.cache_bytes = static_cast<std::uint64_t>(*bytes);
     }
     if (!options.vision_model_path.empty()) {
@@ -1541,16 +1548,14 @@ std::shared_ptr<ext::TextModelRunner> CreateNemoChonkTextRunner(
       return nullptr;
     }
     if (access->engine->expert_store()) {
-      const ExpertStreamingDecision& d = access->engine->streaming_decision();
+      const auto& d = access->engine->streaming_decision();
       const std::string resident =
           std::to_string(access->engine->weight_bytes() >> 20) +
           " MiB resident weights";
       server::Logger::Info(
           "nemochonk",
-          d.automatic
-              ? "the model needs " + std::to_string(d.needed_bytes >> 20) +
-                    " MiB and " + std::to_string(d.available_bytes >> 20) +
-                    " MiB is available: streaming routed experts, " + resident
+          d.needed_bytes != 0
+              ? expert_stream::DescribeResidency(d) + " (" + resident + ")"
               : "streaming routed experts: " + resident);
     }
     const core::GgufReader& reader = access->engine->reader();

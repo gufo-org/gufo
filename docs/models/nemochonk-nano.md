@@ -41,9 +41,22 @@ generate one token at a time.
 The 28 MoE layers' routed experts are 48 GB of the model. When the whole
 model does not fit the free memory, Gufo keeps the other weights resident
 (about 6 GB) and reads routed experts from the SSD into a cache that fills
-the free memory. Put the files on a fast NVMe drive. `--stream-experts`
-streams them on any system, and `--expert-cache-bytes N` caps the cache to
-leave memory for other work.
+the free memory. Put the files on a fast NVMe drive.
+
+| Option | Experts |
+| --- | --- |
+| none | In memory if the model fits, else streamed; the log says why |
+| `--stream-experts` | Streamed on any system |
+| `--stream-experts=false` | In memory; if the model does not fit, loading fails |
+
+`--expert-cache-bytes N` streams with a cache of at most N bytes, to leave memory
+for other work. It cannot be combined with `--stream-experts=false`.
+
+Free memory is the GPU's own when the BIOS reserves enough of it for the model, else
+the system's. Under a memory limit (a container, or systemd's `MemoryMax`) Gufo
+streams when the model exceeds the limit, because some kernels count GPU memory
+towards it. If yours does not, `--stream-experts=false` loads the whole model. If
+yours does, the kernel may stop Gufo: raise the limit instead.
 
 While experts stream, prompts are processed at most 4,096 tokens at a time, and the
 first requests run slower until the cache holds the experts they use.

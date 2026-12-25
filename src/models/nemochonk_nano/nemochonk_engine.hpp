@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <gufo/ext/experimental/expert_stream.hpp>
 #include <gufo/ext/experimental/host_allocations.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/state.hpp>
@@ -236,24 +237,16 @@ private:
 /// How the trunk's routed experts are held.
 struct ExpertStreaming {
   /// Keep the other weights resident and stream the routed experts from the
-  /// model files through a bounded device cache (gufo::expert_stream).
-  bool stream{false};
-  /// Most bytes the expert cache may take; nonzero implies `stream`. Zero:
+  /// model files through a bounded device cache (gufo::expert_stream). False
+  /// keeps every expert resident, and Load fails when the model does not
+  /// fit; nullopt streams only then.
+  std::optional<bool> stream;
+  /// Most bytes the expert cache may take; nonzero streams. Zero:
   /// what serving grants (TextRunnerExpertCacheClaim).
   std::uint64_t cache_bytes{0};
   /// Memory the host keeps resident beside the engine (the vision
   /// encoder), counted when Load decides whether the model fits.
   std::uint64_t other_resident_bytes{0};
-};
-
-/// How Load chose to stream: `needed` is what the resident model would take
-/// (weights, MTP, other_resident_bytes, a 4 GiB reserve) and `available`
-/// the host's available memory then; both are zero when streaming was asked
-/// for.
-struct ExpertStreamingDecision {
-  bool automatic{false};
-  std::uint64_t needed_bytes{0};
-  std::uint64_t available_bytes{0};
 };
 
 class Engine {
@@ -301,8 +294,8 @@ public:
   /// token_embd and output are byte-identical to the trunk's and are not
   /// loaded twice). `reader`: the trunk GGUF already open (the host's),
   /// else it is opened here.
-  /// Streams the routed experts as `streaming` asks, and also when the
-  /// whole model would not fit the host's available memory.
+  /// Streams the routed experts as `streaming` asks; left open, when the
+  /// whole model would not fit (expert_stream::DecideResidency).
   [[nodiscard]] static std::unique_ptr<Engine> Load(
       const std::string& model, std::size_t max_context, std::string* error,
       const std::string& mtp_model = {},
@@ -323,7 +316,9 @@ public:
   [[nodiscard]] expert_stream::Store* expert_store() const {
     return expert_store_.get();
   }
-  [[nodiscard]] const ExpertStreamingDecision& streaming_decision() const {
+  /// Why the experts stream; needed_bytes is zero when that was asked for.
+  [[nodiscard]] const expert_stream::ResidencyDecision& streaming_decision()
+      const {
     return streaming_decision_;
   }
 
@@ -648,7 +643,7 @@ private:
   std::unique_ptr<expert_stream::Store> expert_store_;
   int moe_layers_{0};
   int last_moe_layer_{-1};  // the store's last prepared layer
-  ExpertStreamingDecision streaming_decision_;
+  expert_stream::ResidencyDecision streaming_decision_;
   hipEvent_t route_ev_{};  // a streamed block's routes are written
   hipk::Q8Matrix token_embd_{}, output_{};
   const float* output_norm_{};

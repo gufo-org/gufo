@@ -8,6 +8,11 @@ gufo_add_test(admission_memory_test
   LIBS gufo_core
   LABELS cpu core)
 
+gufo_add_test(expert_residency_test
+  SOURCES expert_residency_test.cpp
+  LIBS gufo_ext_runtime
+  LABELS cpu core)
+
 gufo_add_test(arch_product_test
   SOURCES arch_product_test.cpp
   LIBS gufo_core
