@@ -62,6 +62,8 @@ struct Unload {
 /// The audio, frame and object models.
 void RegisterMediaModels();
 void ListMediaModels(ext::Registry& registry);
+/// The image and video models.
+void RegisterVisionModels();
 
 }  // namespace gufo::fake
 
