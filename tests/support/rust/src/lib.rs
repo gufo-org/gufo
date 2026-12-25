@@ -6,10 +6,13 @@
 //! - `Server`: a loopback HTTP or HTTPS origin or proxy that keeps the requests
 //!   it got.
 //! - `Client`: a connection to a server under test, reply by reply.
+//! - `env`: environment variables for one test at a time, put back after it.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 mod client;
+pub mod env;
 mod message;
 mod server;
 mod temp;

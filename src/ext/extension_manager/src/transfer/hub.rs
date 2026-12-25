@@ -131,8 +131,7 @@ pub fn get(url: &[u8], limit: u64, user_cache: Option<&Path>) -> Result<Vec<u8>>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::env;
-    use gufo_testing::TempDir;
+    use gufo_testing::{TempDir, env};
 
     #[test]
     fn escape_keeps_unreserved_bytes_and_slashes() {

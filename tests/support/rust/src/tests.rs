@@ -1,3 +1,4 @@
+use crate::env::{self, Vars};
 use crate::{Client, Server, TempDir, events, reply};
 use std::io::Write;
 use std::net::Shutdown;
@@ -11,6 +12,32 @@ fn a_directory_is_new_and_goes_away() {
     let path = one.to_path_buf();
     drop(one);
     assert!(!path.exists() && two.exists());
+}
+
+/// The doubled name does on every system what two spellings do on Windows.
+#[test]
+fn a_value_wins_over_removals_of_its_variable() {
+    const NAME: &str = "GUFO_TESTING_VARS";
+    let read = || std::env::var(NAME).ok();
+    let first = Some("first".to_owned());
+    {
+        let _lock = env::lock();
+        env::set(NAME, Some("first".as_ref()));
+    }
+    for other in [NAME, "gufo_testing_vars"] {
+        for vars in [[(NAME, Some("a")), (other, None)], [(other, None), (NAME, Some("a"))]] {
+            let set = Vars::set(&vars);
+            assert_eq!(read().as_deref(), Some("a"), "{vars:?}");
+            drop(set);
+            assert_eq!(read(), first, "{vars:?}");
+        }
+    }
+    let set = Vars::set(&[(NAME, Some("a")), (NAME, Some("b"))]);
+    assert_eq!(read().as_deref(), Some("b"));
+    drop(set);
+    assert_eq!(read(), first);
+    let _lock = env::lock();
+    env::set(NAME, None);
 }
 
 #[test]

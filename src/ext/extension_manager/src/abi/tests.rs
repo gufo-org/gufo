@@ -4,9 +4,8 @@
 
 use super::types::*;
 use super::*;
-use crate::host::env;
 use crate::model::Found;
-use gufo_testing::TempDir;
+use gufo_testing::{TempDir, env};
 use std::ffi::{c_int, c_void};
 use std::ptr;
 

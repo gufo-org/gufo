@@ -13,11 +13,11 @@
 use super::{download, hub};
 use crate::error::{Error, Result};
 use crate::host::Item;
-use crate::host::env::Vars;
 use crate::host::test::Script;
 use gufo_json::Value;
+use gufo_testing::env::Vars;
 use gufo_testing::{CA, Request, Server, TempDir, reply};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -275,27 +275,25 @@ impl Fixture {
             root.join(path).to_str().unwrap().to_owned()
         });
         let ca = self.ca.join("ca.pem").to_str().unwrap().to_owned();
-        let mut vars = HashMap::from([
+        let (home, cache, extensions) = (at("home"), at("hub"), at("extensions"));
+        let mut vars = vec![
             ("HF_ENDPOINT", Some(&*endpoint)),
             ("HF_TOKEN", None),
             ("SSL_CERT_FILE", Some(&*ca)),
-        ]);
-        let (home, cache, extensions) = (at("home"), at("hub"), at("extensions"));
-        vars.insert("HF_HOME", Some(&home));
-        vars.insert("HF_HUB_CACHE", Some(&cache));
-        vars.insert("GUFO_EXTENSIONS_DIR", Some(&extensions));
-        for unset in ["SSL_CERT_DIR", "NIX_SSL_CERT_FILE", "GUFO_EXTENSION_REGISTRY"] {
-            vars.insert(unset, None);
-        }
-        for proxy in ["http_proxy", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"] {
-            vars.insert(proxy, None);
-        }
-        vars.extend([("no_proxy", None), ("NO_PROXY", None)]);
+            ("HF_HOME", Some(&*home)),
+            ("HF_HUB_CACHE", Some(&*cache)),
+            ("GUFO_EXTENSIONS_DIR", Some(&*extensions)),
+        ];
+        let unset = ["SSL_CERT_DIR", "NIX_SSL_CERT_FILE", "GUFO_EXTENSION_REGISTRY"];
+        let proxies = ["http_proxy", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"];
+        let names = unset.into_iter().chain(proxies).chain(["no_proxy", "NO_PROXY"]);
+        vars.extend(names.map(|name| (name, None)));
+        // The case's own values come last, so they win.
         vars.extend(env.iter().map(|&(name, value)| (name, Some(value))));
         self.hub.seen.lock().unwrap().clear();
         *self.hub.signed.lock().unwrap() = 0;
 
-        let vars = Vars::set(vars);
+        let vars = Vars::set(&vars);
         let got = run(&root);
         drop(vars);
         let requests = self.requests();

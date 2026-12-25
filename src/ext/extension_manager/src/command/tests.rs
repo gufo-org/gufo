@@ -4,9 +4,9 @@
 use crate::config::Config;
 use crate::digest;
 use crate::error::Error;
+use crate::host::Stream;
 use crate::host::test::Script;
-use crate::host::{Stream, env};
-use gufo_testing::TempDir;
+use gufo_testing::{TempDir, env};
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 

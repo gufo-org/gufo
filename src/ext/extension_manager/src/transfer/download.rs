@@ -1058,11 +1058,11 @@ mod tests {
 
     #[test]
     fn free_space_is_checked_before_part_files_take_it() {
-        let _env = crate::host::env::lock();
+        let _env = gufo_testing::env::lock();
         let endpoint = Server::new(|_| reply(404, &[], "")).url();
-        crate::host::env::set("HF_ENDPOINT", Some(Path::new(&endpoint)));
+        gufo_testing::env::set("HF_ENDPOINT", Some(Path::new(&endpoint)));
         let root = TempDir::new("download-space");
-        crate::host::env::set("HF_HUB_CACHE", Some(&root.join("hub")));
+        gufo_testing::env::set("HF_HUB_CACHE", Some(&root.join("hub")));
         let (store, mib) = (root.join("store"), 1u64 << 20);
         let options = Options { connections: 2, chunk_bytes: mib, ..Options::default() };
         let item = |name: &str, sha256: char| Item {
@@ -1102,20 +1102,20 @@ mod tests {
         assert!(failed.contains("404"), "{failed}");
         assert!(part.exists() && progress.exists());
 
-        crate::host::env::set("HF_ENDPOINT", None);
-        crate::host::env::set("HF_HUB_CACHE", None);
+        gufo_testing::env::set("HF_ENDPOINT", None);
+        gufo_testing::env::set("HF_HUB_CACHE", None);
     }
 
     #[test]
     fn a_server_that_never_answers_is_given_up_early() {
-        let _env = crate::host::env::lock();
+        let _env = gufo_testing::env::lock();
         // A port nothing listens on.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
-        crate::host::env::set("HF_ENDPOINT", Some(Path::new(&endpoint)));
+        gufo_testing::env::set("HF_ENDPOINT", Some(Path::new(&endpoint)));
         let root = TempDir::new("download-offline");
-        crate::host::env::set("HF_HUB_CACHE", Some(&root.join("hub")));
+        gufo_testing::env::set("HF_HUB_CACHE", Some(&root.join("hub")));
         let store = root.join("store");
         for size in [1u64 << 10, 3 << 20] {
             let item = Item {
@@ -1140,7 +1140,7 @@ mod tests {
             // Reported once, not for each attempt.
             assert_eq!(err.matches(&format!("Retrying: {reason}")).count(), 1, "{err}");
         }
-        crate::host::env::set("HF_ENDPOINT", None);
-        crate::host::env::set("HF_HUB_CACHE", None);
+        gufo_testing::env::set("HF_ENDPOINT", None);
+        gufo_testing::env::set("HF_HUB_CACHE", None);
     }
 }

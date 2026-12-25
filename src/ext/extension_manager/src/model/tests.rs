@@ -4,9 +4,8 @@ use super::catalog::{self, Catalog, safe_relative_path};
 use super::store::{self, Installed};
 use super::*;
 use crate::error::{Error, parse};
-use crate::host::env;
 use crate::host::test::{Script, blob};
-use gufo_testing::TempDir;
+use gufo_testing::{TempDir, env};
 use std::path::{Path, PathBuf};
 
 const REV: &str = "0123456789abcdef0123456789abcdef01234567";

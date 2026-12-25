@@ -92,9 +92,9 @@ boundary, sizes and layouts, exceptions, callbacks and ownership. It does not
 repeat the rules the crate's tests check.
 
 - **Use `gufo-testing`** ([support/rust](support/rust/src/lib.rs)) under
-  `[dev-dependencies]` for temporary directories, a loopback HTTP or HTTPS
-  server and an HTTP client. It has no fakes of a crate's own types;
-  they stay with that crate. No shipped code may depend on it, which
+  `[dev-dependencies]` for temporary directories, environment variables, a
+  loopback HTTP or HTTPS server and an HTTP client. It has no fakes of a
+  crate's own types; they stay with that crate. No shipped code may depend on it, which
   `tools/ci/check-rust-workspace.py` checks.
 - **Run it under CTest when it replaces a C++ or Python test:** add
   `gufo_add_cargo_test` ([GufoTests.cmake](../cmake/GufoTests.cmake)) with the
