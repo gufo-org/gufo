@@ -88,6 +88,44 @@ fn a_section_has_its_checks_in_order() {
 }
 
 #[test]
+fn the_servers_are_summed_beside_the_real_memory() {
+    let server = |model: &str, held: u64, expected: u64, responding| {
+        let status = gufo_peers::Status {
+            id: model.to_owned(),
+            pid: 7,
+            version: String::new(),
+            kind: "llm".to_owned(),
+            model: model.to_owned(),
+            state: "ready".to_owned(),
+            held_bytes: held * GIB,
+            expected_bytes: expected * GIB,
+        };
+        let mut peer = Peer::from(status);
+        peer.responding = responding;
+        peer
+    };
+    let servers = Ok(vec![server("a", 80, 3, true), server("b", 5, 9, false)]);
+    let machine = Machine { servers: Some(servers), ..strix_halo() };
+    let report = Report::new(&machine, b"all");
+    let check = report.checks.last().unwrap();
+    assert_eq!((check.name, check.status), ("servers", Status::Pass));
+    assert_eq!(
+        text(&check.message),
+        "2 gufo server(s) running, which report 85.0 GiB of GPU memory held and 3.0 GiB more \
+         expected; 100.0 of 128.0 GiB RAM are available"
+    );
+    let expected = [
+        ("expectedBytes", "3221225472"),
+        ("heldBytes", "91268055040"),
+        ("llm a (7)", "ready, 80.0 GiB held, 3.0 GiB expected"),
+        ("llm b (7)", "not responding, 5.0 GiB held, 9.0 GiB expected"),
+    ];
+    assert_eq!(details(check), expected.map(|(key, value)| (key.to_owned(), value.to_owned())));
+    let machine = Machine { servers: Some(Err("why".to_owned())), ..strix_halo() };
+    assert_eq!(Report::new(&machine, b"all").status, Status::Warn);
+}
+
+#[test]
 fn the_text_report() {
     let mut machine = strix_halo();
     machine.cgroup_limit_bytes = 5;

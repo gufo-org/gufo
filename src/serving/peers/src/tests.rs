@@ -1,6 +1,7 @@
 //! The protocol and the bus within one process. What real processes do to
 //! each other, killed and stopped, is in tests/cli/serve/peers_program_test.py.
 
+use crate::bus;
 use crate::message::{
     self, LIST_BYTES, List, MAX_CONNECTIONS, Malformed, Message, Peer, STATUS_BYTES, Status,
 };
@@ -628,4 +629,28 @@ fn an_unusable_directory_is_told_once_and_tried_again() {
     for process in processes {
         assert!(process.log.try_iter().next().is_none());
     }
+}
+
+#[test]
+fn who_does_not_take_part_can_read_the_list() {
+    let base = TempDir::new("peers");
+    let list = || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(bus::list(&base))
+    };
+    assert_eq!(list().unwrap(), []);
+    let host = Process::new(&base, "host", LONG);
+    models(&base, 1);
+    let member = Process::new(&base, "member", LONG);
+    host.logs(&["peer_joined", "model=member"]);
+    let mut names: Vec<_> = list().unwrap().into_iter().map(|peer| peer.status.model).collect();
+    names.sort();
+    assert_eq!(names, ["host", "member"]);
+    // Reading it left no trace.
+    assert!(host.log.try_iter().next().is_none());
+    drop((member, host));
+    std::fs::remove_file(directory(&base).join("bus.sock")).unwrap();
+    assert_eq!(list().unwrap(), []);
+    drop(UnixListener::bind(directory(&base).join("bus.sock")).unwrap());
+    assert_eq!(list().unwrap(), []);
 }

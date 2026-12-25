@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::c_void;
 
 use crate::abi::GufoCliBytes;
+use gufo_peers::Peer;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -132,6 +133,8 @@ struct Machine<'a> {
     gtt: Option<GufoCliGtt>,
     npu: Option<Npu<'a>>,
     rdma: Option<Rdma<'a>>,
+    /// The servers on this machine, where they tell; not from the host.
+    servers: Option<Result<Vec<Peer>, String>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -235,6 +238,7 @@ impl<'a> Machine<'a> {
                         .collect(),
                 )
             }),
+            servers: None,
         }
     }
 }
@@ -502,6 +506,46 @@ fn rdma_check(rdma: &Rdma<'_>) -> Check {
     check
 }
 
+/// What the running servers say about their memory, beside what the kernel
+/// says: theirs is only a hint.
+fn servers_check(servers: &Result<Vec<Peer>, String>, machine: &Machine<'_>) -> Check {
+    let peers = match servers {
+        Ok(peers) => peers,
+        Err(error) => {
+            let message = format!("The running gufo servers cannot be listed: {error}");
+            return Check::new("servers", Status::Warn, message);
+        }
+    };
+    let sum = |bytes: fn(&Peer) -> u64| peers.iter().map(bytes).fold(0, u64::saturating_add);
+    let held = sum(|peer| peer.status.held_bytes);
+    // A server that does not respond holds its memory, but takes no more.
+    let expected = sum(|peer| if peer.responding { peer.status.expected_bytes } else { 0 });
+    let message = format!(
+        "{} gufo server(s) running, which report {} GiB of GPU memory held and {} GiB more \
+         expected; {} of {} GiB RAM are available",
+        peers.len(),
+        gib(held),
+        gib(expected),
+        gib(machine.memory_available_bytes),
+        gib(machine.memory_total_bytes),
+    );
+    let mut check = Check::new("servers", Status::Pass, message);
+    check.number("heldBytes", held);
+    check.number("expectedBytes", expected);
+    for Peer { status, responding, .. } in peers {
+        let state = if *responding { &status.state } else { "not responding" };
+        check.detail(
+            format!("{} {} ({})", status.kind, status.model, status.pid),
+            format!(
+                "{state}, {} GiB held, {} GiB expected",
+                gib(status.held_bytes),
+                gib(status.expected_bytes)
+            ),
+        );
+    }
+    check
+}
+
 fn toolchain_check(machine: &Machine<'_>) -> Check {
     let mut check = Check::new("toolchain", Status::Pass, "Toolchain and driver stack verified");
     check.detail("kernelRelease", machine.kernel_release);
@@ -538,6 +582,7 @@ impl<'a> Report<'a> {
         checks.extend(machine.rdma.as_ref().map(rdma_check));
         if everything {
             checks.push(toolchain_check(machine));
+            checks.extend(machine.servers.as_ref().map(|servers| servers_check(servers, machine)));
         }
         let worst = checks.iter().map(|check| check.status).max().unwrap_or(Status::Pass);
         let status = if machine.compatible && errors.is_empty() { worst } else { Status::Fail };
@@ -683,8 +728,11 @@ struct Rendering<'a> {
 #[allow(unsafe_code)]
 unsafe extern "C" fn receive_machine(context: *mut c_void, machine: *const GufoCliMachine) {
     // SAFETY: as the caller guarantees.
-    let (rendering, machine) =
+    let (rendering, mut machine) =
         unsafe { (&mut *context.cast::<Rendering<'_>>(), Machine::read(&*machine)) };
+    if matches!(rendering.section, b"all" | b"inventory") {
+        machine.servers = gufo_peers::list();
+    }
     let report = Report::new(&machine, rendering.section);
     let text = if rendering.json { report.json() } else { report.human() };
     rendering.result = Some((text, report.status != Status::Fail));
