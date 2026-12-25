@@ -34,6 +34,11 @@ pub struct Status {
     pub held_bytes: u64,
     /// What it will probably take on top; an estimate while it loads.
     pub expected_bytes: u64,
+    /// What its model announced to hold once it is ready; 0 when it did not.
+    pub need_bytes: u64,
+    /// The largest error of that number measured in this setup; none when it was
+    /// never measured.
+    pub need_error_bytes: Option<u64>,
 }
 
 /// A process on the bus.
@@ -121,6 +126,8 @@ impl Status {
             ("state", text(&self.state)),
             ("held_bytes", number(self.held_bytes)),
             ("expected_bytes", number(self.expected_bytes)),
+            ("need_bytes", number(self.need_bytes)),
+            ("need_error_bytes", self.need_error_bytes.map_or(Value::Null, number)),
         ]);
         dump(&value, Numbers::Canonical).unwrap_or_default()
     }
@@ -139,6 +146,11 @@ impl Status {
             state: clean(value.get("state")),
             held_bytes: count(value.get("held_bytes")),
             expected_bytes: count(value.get("expected_bytes")),
+            need_bytes: count(value.get("need_bytes")),
+            need_error_bytes: value
+                .get("need_error_bytes")
+                .filter(|error| error.as_number().is_some())
+                .map(|error| count(Some(error))),
         })
     }
 }

@@ -70,6 +70,8 @@ impl Bus {
             state: String::new(),
             held_bytes: 0,
             expected_bytes: 0,
+            need_bytes: 0,
+            need_error_bytes: None,
         };
         let bus = Self {
             config,
@@ -98,18 +100,24 @@ impl Bus {
     /// Tells the others what changed, if it is worth telling.
     fn tell(&self, state: State, memory: Memory) {
         let expected = match state {
-            State::Loading => self.weight_bytes.saturating_sub(memory.held_bytes),
+            State::Loading => {
+                let need = memory.need.map_or(self.weight_bytes, |need| need.bytes);
+                need.saturating_sub(memory.held_bytes)
+            }
             State::Ready => memory.promised_bytes,
             State::Stopping => 0,
         };
+        let (need, error) = memory.need.map_or((0, None), |need| (need.bytes, need.error_bytes));
         self.own.send_if_modified(|own| {
             let moved = own.held_bytes.abs_diff(memory.held_bytes) >= STEP_BYTES
                 || own.expected_bytes.abs_diff(expected) >= STEP_BYTES;
-            if own.state == state.name() && !moved {
+            let known = (own.need_bytes, own.need_error_bytes) == (need, error);
+            if own.state == state.name() && !moved && known {
                 return false;
             }
             state.name().clone_into(&mut own.state);
             (own.held_bytes, own.expected_bytes) = (memory.held_bytes, expected);
+            (own.need_bytes, own.need_error_bytes) = (need, error);
             true
         });
     }

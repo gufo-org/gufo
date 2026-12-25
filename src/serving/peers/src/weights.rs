@@ -31,10 +31,10 @@ fn sum(directory: &Path, depth: u32, wanted: &dyn Fn(&Path) -> bool) -> u64 {
         .fold(0, u64::saturating_add)
 }
 
-/// The size of the weight files of `model`, a file or a directory. No model
-/// tells its need before it allocates, so this is only near it: tables that
-/// stay in the page cache make it too high, sessions and scratch memory too
-/// low.
+/// The size of the weight files of `model`, a file or a directory: what a
+/// server is expected to take until its model tells its need, and for a model
+/// that never does. It is only near it: tables that stay in the page cache
+/// make it too high, sessions and scratch memory too low.
 pub(crate) fn weight_bytes(model: &Path) -> u64 {
     if model.is_dir() {
         return sum(model, DEPTH, &is_weights);

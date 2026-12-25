@@ -170,12 +170,23 @@ pub type GufoCliDiagnoseCollectFn = Option<
     ),
 >;
 
+/// The GPU memory of this process.
+#[repr(C)]
+#[derive(Default)]
+pub struct GufoCliPeersMemory {
+    pub held_bytes: u64,
+    pub promised_bytes: u64,
+    pub need_bytes: u64,
+    /// `u64::MAX` when it was never measured.
+    pub need_error_bytes: u64,
+}
+
 /// What a server that tells the others about itself needs (`gufo_peers`).
 #[repr(C)]
 pub struct GufoCliPeersHost {
     pub beat_ms: u32,
     pub log: Option<unsafe extern "C" fn(level: u32, component: GufoCliBytes, text: GufoCliBytes)>,
-    pub memory: Option<unsafe extern "C" fn(held_bytes: *mut u64, promised_bytes: *mut u64)>,
+    pub memory: Option<unsafe extern "C" fn(found: *mut GufoCliPeersMemory)>,
 }
 
 #[repr(C)]
@@ -275,10 +286,18 @@ impl CheckedHost<'_> {
                 unsafe { log(level, GufoCliBytes::new(b"peers"), GufoCliBytes::new(line)) }
             }),
             memory: Arc::new(move || {
-                let mut found = gufo_peers::Memory::default();
-                // SAFETY: valid on any thread; both numbers are writable.
-                unsafe { memory(&mut found.held_bytes, &mut found.promised_bytes) };
-                found
+                let mut found = GufoCliPeersMemory::default();
+                // SAFETY: valid on any thread; `found` is writable.
+                unsafe { memory(&raw mut found) };
+                gufo_peers::Memory {
+                    held_bytes: found.held_bytes,
+                    promised_bytes: found.promised_bytes,
+                    need: (found.need_bytes != 0).then_some(gufo_peers::Need {
+                        bytes: found.need_bytes,
+                        error_bytes: (found.need_error_bytes != u64::MAX)
+                            .then_some(found.need_error_bytes),
+                    }),
+                }
             }),
         }))
     }

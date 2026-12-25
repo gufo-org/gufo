@@ -5,10 +5,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/host.hpp>
 #include <gufo/ext/host_budget.hpp>
+#include <gufo/ext/memory_need.hpp>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <optional>
 #include <type_traits>
@@ -58,6 +61,12 @@ constexpr std::uint32_t kGrammarVerifyRows = 8;
 // A prompt ending this close past a chunk finishes in that chunk: a separate
 // tail pass costs about as much as this many more chunk rows.
 constexpr std::uint32_t kPrefillTailTokens = 128;
+
+/// What the GPU runtime itself holds for this engine once it serves: queues,
+/// kernel code and its own pools. The difference between the process's GPU
+/// memory at ready and what every allocation takes (hip::DeviceHeapBytes).
+/// Traces found 428 MiB for Qwen4-35B-A3B and 473 MiB for Flash-Next.
+constexpr std::uint64_t kRuntimeBytes = std::uint64_t{430} << 20;
 
 void AssignError(std::string* error_msg, std::string_view message) {
   if (error_msg != nullptr) {
@@ -243,9 +252,10 @@ std::shared_ptr<Model> Model::Load(
   DraftVocabulary vocab;
   if (!m->SelectDraftVocabulary(&vocab, error_msg))
     return nullptr;
-  m->device_ = rocm::DeviceModel::Upload(*m->weights_, m->mtp_weights_.get(),
-                                         *m->source_, error_msg,
-                                         partition ? &*partition : nullptr);
+  m->device_ = rocm::DeviceModel::Upload(
+      *m->weights_, m->mtp_weights_.get(), *m->source_, error_msg,
+      partition ? &*partition : nullptr,
+      [&](rocm::DeviceModel& planned) { m->Announce(planned, vocab); });
   if (!m->device_) {
     return nullptr;
   }
@@ -333,6 +343,54 @@ Model::ExecutorSetup Model::SetUpExecutor() const {
   return setup;
 }
 
+void Model::Announce(rocm::DeviceModel& planned,
+                     const DraftVocabulary& vocab) const {
+  // Information only: whatever cannot be planned here is left to the load.
+  if (vocab.used)
+    (void)planned.SetDraftVocab(draft_prefix_, vocab.specials, vocab.groups,
+                                nullptr);
+  if (builtin_traversal_ && planned.PlanarHeadEligible(nullptr))
+    (void)planned.MakeHeadPlanar(nullptr);
+  auto exec = SetUpExecutor().options;
+  std::error_code none;
+  std::uint64_t drafter_bytes = 0;
+  if (const auto& path = options_.dflash_model_path; !path.empty()) {
+    exec.dflash2_layers.fill(1);  // the features' size, not their layers
+    const auto size = std::filesystem::file_size(path, none);
+    drafter_bytes = none ? 0 : size;
+  }
+  const bool drafts = mtp_weights_ || drafter_bytes != 0;
+  const auto need =
+      rocm::Executor::Count(planned, exec,
+                            drafts ? core::SessionMode::kSpeculative
+                                   : core::SessionMode::kAutoregressive);
+  const std::uint64_t sessions = std::max(1U, options_.sessions);
+  std::map<core::GgmlType, std::size_t> formats;
+  for (const auto& layer : weights_->layers)
+    ++formats[layer.ffn_up_exps.type];
+  const auto experts = std::ranges::max_element(
+      formats, {}, [](const auto& format) { return format.second; });
+  const std::uint64_t vision_bytes = vision_ ? vision_->WeightBytes() : 0;
+  ext::AnnounceNeed(
+      {.weight_bytes = planned.held_bytes() + drafter_bytes + vision_bytes,
+       .buffer_bytes = need.buffer_bytes + kRuntimeBytes,
+       .state_bytes = sessions * need.session_bytes,
+       .host_bytes = need.host_bytes + sessions * need.session_host_bytes,
+       .growth_bytes = sessions * (need.session_growth_bytes +
+                                   VisionStateBytes(options_.max_context)),
+       .error_bytes =
+           !builtin_traversal_ || options_.tp_communicator != nullptr
+               ? std::nullopt
+               : options_.traits->MemoryNeedError(
+                     {.experts = experts == formats.end() ? core::GgmlType{}
+                                                          : experts->first,
+                      .max_context = options_.max_context,
+                      .sessions = options_.sessions,
+                      .mtp = mtp_weights_ != nullptr,
+                      .dflash = drafter_bytes != 0,
+                      .vision = vision_ != nullptr})});
+}
+
 std::unique_ptr<Session> Model::CreateSession(core::SessionMode mode,
                                               std::uint32_t max_context,
                                               std::string* error_msg) {
@@ -361,6 +419,12 @@ std::unique_ptr<Session> Model::CreateSession(core::SessionMode mode,
       !dflash_->NewState(&session->d2_, error_msg))
     return nullptr;
   return session;
+}
+
+Model::AllocatedBytes Model::Allocated() const noexcept {
+  return {.weights = device_->held_bytes(),
+          .buffers = executor_->buffer_bytes() + kRuntimeBytes,
+          .host = executor_->host_bytes()};
 }
 
 std::uint32_t Model::VocabSize() const noexcept {
@@ -499,17 +563,20 @@ std::size_t Model::ResidentBytes() const noexcept {
   return device_->resident_bytes() + (vision_ ? vision_->ResidentBytes() : 0);
 }
 
+std::size_t Model::VisionStateBytes(std::uint32_t context) const noexcept {
+  return vision_
+             ? std::size_t{context} * (config().hidden_size * sizeof(float) +
+                                       3 * sizeof(std::int32_t)) +
+                   64
+             : 0;
+}
+
 std::size_t Model::SessionBytes(core::SessionMode mode,
                                 std::uint32_t context) const {
-  const std::size_t vision =
-      vision_ ? std::size_t{context} * (config().hidden_size * sizeof(float) +
-                                        3 * sizeof(std::int32_t)) +
-                    64
-              : 0;
   // Rollback rows for the longest verification: drafts in a speculative
   // session, grammar forced tokens in an autoregressive one.
   return executor_->SessionBytes(mode, context, executor_->max_verify() - 1) +
-         vision +
+         VisionStateBytes(context) +
          (mode == core::SessionMode::kSpeculative && dflash_
               ? dflash_->StateBytes()
               : 0);

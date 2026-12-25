@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -12,6 +13,7 @@
 
 #include "src/cli/cli_host.hpp"
 #include "src/cli/video/video.hpp"
+#include "src/ext/memory_need.hpp"
 #include "src/ext/process_gtt.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/ledger.hpp"
@@ -230,15 +232,21 @@ const GufoCliPeersHost& PeersHost() noexcept {
                                 View(component), View(text));
           },
       .memory =
-          [](std::uint64_t* held, std::uint64_t* promised) noexcept {
-            *held = ext::ReadProcessGttBytes();
+          [](GufoCliPeersMemory* found) noexcept {
+            found->held_bytes = ext::ReadProcessGttBytes();
             const auto& ledger = mem::StateLedger::Process();
             const auto totals = ledger.Totals();
             const auto grant = ledger.LenderGrantBytes();
-            *promised =
+            found->promised_bytes =
                 totals.outstanding_bytes + (grant > totals.lendable_bytes
                                                 ? grant - totals.lendable_bytes
                                                 : 0);
+            const auto need = ext::AnnouncedNeed();
+            found->need_bytes = need ? need->ready_bytes() : 0;
+            found->need_error_bytes =
+                need && need->error_bytes
+                    ? *need->error_bytes
+                    : std::numeric_limits<std::uint64_t>::max();
           },
   };
   return kHost;

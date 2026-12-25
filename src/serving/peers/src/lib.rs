@@ -51,6 +51,17 @@ pub struct Memory {
     pub held_bytes: u64,
     /// Promised to sessions and the prompt cache, and not taken yet.
     pub promised_bytes: u64,
+    /// Known once the model has read its files, if it tells it at all.
+    pub need: Option<Need>,
+}
+
+/// What a model says it will hold once it is ready.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Need {
+    pub bytes: u64,
+    /// The largest error of the number measured in this setup; none when it was
+    /// never measured.
+    pub error_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

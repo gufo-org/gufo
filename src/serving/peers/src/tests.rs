@@ -7,7 +7,7 @@ use crate::message::{
 };
 use crate::server::{END_WAIT, Started, launch};
 use crate::weights::weight_bytes;
-use crate::{Config, Memory, State};
+use crate::{Config, Memory, Need, State};
 use gufo_testing::TempDir;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
@@ -31,6 +31,8 @@ fn status(id: &str) -> Status {
         state: "ready".to_owned(),
         held_bytes: 84 * GIB + 1,
         expected_bytes: 3,
+        need_bytes: 80 * GIB,
+        need_error_bytes: Some(GIB / 2),
     }
 }
 
@@ -150,6 +152,7 @@ struct Process {
     log: Receiver<String>,
     held: Arc<AtomicU64>,
     promised: Arc<AtomicU64>,
+    need: Arc<Mutex<Option<Need>>>,
     /// Holds up every reading of the memory while it is locked; a reading
     /// that began counts itself in `readings`.
     driver: Arc<Mutex<()>>,
@@ -162,6 +165,8 @@ impl Process {
         let (held, promised) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(GIB)));
         let (driver, readings) = (Arc::new(Mutex::new(())), Arc::new(AtomicU64::new(0)));
         let memory = (held.clone(), promised.clone(), driver.clone(), readings.clone());
+        let need = Arc::new(Mutex::new(None));
+        let announced = need.clone();
         let config = Config {
             version: "test".to_owned(),
             kind: "llm",
@@ -175,6 +180,7 @@ impl Process {
                 let found = Memory {
                     held_bytes: memory.0.load(Ordering::Relaxed),
                     promised_bytes: memory.1.load(Ordering::Relaxed),
+                    need: *announced.lock().unwrap(),
                 };
                 memory.3.fetch_add(1, Ordering::SeqCst);
                 drop(memory.2.lock());
@@ -182,7 +188,7 @@ impl Process {
             }),
         };
         let started = launch(config, base.to_owned(), 10 * GIB).unwrap();
-        Self { started, log, held, promised, driver, readings }
+        Self { started, log, held, promised, need, driver, readings }
     }
 
     fn set_state(&self, state: State) {
@@ -303,6 +309,33 @@ fn memory_is_told_when_it_moves() {
     drop(member);
     let lines: Vec<_> = host.log.try_iter().collect();
     assert_eq!(lines.iter().filter(|line| line.starts_with("level=0 ")).count(), 2, "{lines:?}");
+}
+
+/// The size of the files (10 GiB here) counts only until the model tells more.
+#[test]
+fn an_announced_need_replaces_the_size_of_the_files() {
+    let base = TempDir::new("peers");
+    let _host = Process::new(&base, "host", BEAT);
+    models(&base, 1);
+    let member = Process::new(&base, "member", BEAT);
+    let told = |expected: u64, need: u64, error: Option<u64>| {
+        until(&base, |list| {
+            list.peers.values().map(|peer| &peer.status).any(|status| {
+                status.model == "member"
+                    && status.expected_bytes == expected
+                    && (status.need_bytes, status.need_error_bytes) == (need, error)
+            })
+        });
+    };
+    member.held.store(2 * GIB, Ordering::Relaxed);
+    told(8 * GIB, 0, None);
+    *member.need.lock().unwrap() = Some(Need { bytes: 14 * GIB, error_bytes: None });
+    told(12 * GIB, 14 * GIB, None);
+    *member.need.lock().unwrap() = Some(Need { bytes: 14 * GIB, error_bytes: Some(GIB) });
+    told(12 * GIB, 14 * GIB, Some(GIB));
+    // Ready, it is expected to take what it promised, and the need stays.
+    member.set_state(State::Ready);
+    told(GIB, 14 * GIB, Some(GIB));
 }
 
 /// A state set while a reading runs does not go with its older numbers.

@@ -9,12 +9,15 @@
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
+#include "src/runtime/hip/heap_placement.hpp"
 #include "src/runtime/hip/host_allocations.hpp"
 #include "src/runtime/hip/managed_alloc.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
 
-/// Where the executor's load-time buffers come from (Executor::TakeBuffers).
+/// Where the executor's load-time buffers come from (Executor::TakeBuffers):
+/// the allocator, or a counter that adds up the same requests. One walk serves
+/// both, so the announced need cannot miss a buffer the load makes.
 class BufferSink {
 public:
   BufferSink() = default;
@@ -48,8 +51,10 @@ public:
   }
 
   [[nodiscard]] bool ok() const noexcept { return ok_; }
-  /// Bytes requested so far, device and pinned host together.
+  /// GPU memory taken so far, with the runtime's rounding.
   [[nodiscard]] std::size_t bytes() const noexcept { return bytes_; }
+  /// Pinned host memory taken so far.
+  [[nodiscard]] std::size_t host_bytes() const noexcept { return host_bytes_; }
 
 protected:
   [[nodiscard]] virtual void* Device(std::size_t bytes) = 0;
@@ -61,6 +66,7 @@ protected:
                                         const char* what, bool heap) = 0;
   bool ok_{true};
   std::size_t bytes_{0};
+  std::size_t host_bytes_{0};
 };
 
 class AllocatingSink final : public BufferSink {
@@ -77,8 +83,10 @@ private:
   }
   bool PinnedBytes(void** pointer, std::size_t bytes, const char* what,
                    unsigned flags) override {
-    return Count(Check(host_.Allocate(pointer, bytes, flags), what, error_),
-                 bytes);
+    const bool done =
+        Count(Check(host_.Allocate(pointer, bytes, flags), what, error_), 0);
+    host_bytes_ += done ? bytes : 0;
+    return done;
   }
   bool MappedView(void** pointer, void* pinned, const char* what) override {
     return Count(
@@ -93,13 +101,35 @@ private:
   }
   bool Count(bool done, std::size_t bytes) noexcept {
     ok_ = ok_ && done;
-    bytes_ += done ? bytes : 0;
+    bytes_ += done ? hip::DeviceHeapBytes(bytes) : 0;
     return done;
   }
 
   std::vector<void*>& device_;
   hip::HostAllocations& host_;
   std::string* error_;
+};
+
+/// Adds up the requests. It never calls the HIP runtime and hands out no
+/// memory: Device() returns the address of a byte nobody may touch, so that
+/// "is there such a buffer" reads the same as in a load.
+class CountingSink final : public BufferSink {
+private:
+  void* Device(std::size_t bytes) override {
+    bytes_ += hip::DeviceHeapBytes(bytes);
+    return &nothing_;
+  }
+  bool PinnedBytes(void**, std::size_t bytes, const char*, unsigned) override {
+    host_bytes_ += bytes;
+    return true;
+  }
+  bool MappedView(void**, void*, const char*) override { return true; }
+  bool LooseBytes(void**, std::size_t bytes, const char*, bool) override {
+    bytes_ += hip::DeviceHeapBytes(bytes);
+    return true;
+  }
+
+  std::byte nothing_{};
 };
 
 }  // namespace gufo::models::qwen4exp::rocm

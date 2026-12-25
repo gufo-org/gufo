@@ -2583,8 +2583,9 @@ log what they learn: `event=peer_joined`, `peer_changed` and `peer_left` with
 the other server's kind, model, state, PID and memory. A change of the memory
 alone is DEBUG-tier, the rest INFO. `held_mib` is the
 GPU memory the kernel counts for it. `expected_mib` is what it will probably
-take on top: while it loads, an estimate from the size of its weight files; then
-what is promised to sessions and the prompt cache. `state=not_responding` means
+take on top: while it loads, the need its model announced or, for a model that
+announces none, the size of its weight files; then what is promised to sessions
+and the prompt cache. `state=not_responding` means
 that its connection is open but was silent for 15 seconds. This is information
 only: budgets and requests do not depend on it, and a server alone logs nothing.
 Up to 65 servers meet. `event=peers_unavailable` says once why a server does not
@@ -2592,6 +2593,17 @@ take part, for example because it has no runtime directory, as many system
 services; it keeps trying. Servers of different users do not meet. While the
 server that hosts the socket is stopped but not ended (`event=peers_silent`), the
 others learn nothing new.
+
+`event=model_need` follows `event=load_completed` for a model that announces
+its need. `announced_mib` is the GPU memory the model computed before it loaded
+anything, `held_mib` what the process holds once it is loaded, and
+`difference_mib` the second minus the first. `held_mib` leaves out
+`flexible_mib`, the state pages made ahead and the prompt cache's, whose size
+follows the free memory. `host_mib` is pinned host memory, which the kernel does
+not count as GPU memory, so neither number includes it. `growth_mib` is session state that is mapped only as
+conversations grow. `error_mib` is the largest difference measured for the model
+in this setup; it is absent when the setup was never measured. The line is
+information, however large the difference.
 
 The `debug` tier adds:
 

@@ -15,6 +15,14 @@ inline constexpr std::uint64_t kDispatchReserve = 4ull << 30;
   return bytes <= free_bytes && free_bytes - bytes >= kDispatchReserve;
 }
 
+/// GPU memory a device allocation of `bytes` takes from the kernel. The
+/// runtime rounds one above 1 MiB up to whole 2 MiB blocks and packs smaller
+/// ones together. Measured with ROCm 10.1 on gfx1151.
+[[nodiscard]] constexpr std::uint64_t DeviceHeapBytes(std::uint64_t bytes) {
+  constexpr std::uint64_t kBlock = 2ull << 20;
+  return bytes <= kBlock / 2 ? bytes : (bytes + kBlock - 1) / kBlock * kBlock;
+}
+
 enum class Placement { kMalloc, kManaged };
 
 [[nodiscard]] inline Placement ChooseWeightPlacement(

@@ -83,6 +83,8 @@ struct ModelOptions {
   /// Fixed serving capacity used by the calibrated MTP cost model. Keeping
   /// it independent of scheduler timing preserves seeded request replay.
   std::uint32_t decode_concurrency = 1;
+  /// Sessions the server will create, for the announced memory need only.
+  std::uint32_t sessions = 1;
   /// Static YaRN scaling, derived by the caller (serve, bench) from the
   /// requested context via `RopeScalingForContext`. Empty leaves the
   /// artifact's own setting, which is always off: no GGUF metadata key sets
@@ -220,6 +222,15 @@ public:
   /// Worst-case private device state, including the configured rollback cap.
   [[nodiscard]] std::size_t SessionBytes(core::SessionMode mode,
                                          std::uint32_t context) const;
+  /// What the load allocated, in the terms of ext::MemoryNeed: the trunk's
+  /// and the MTP block's weights, and the executor's buffers with the share
+  /// of the GPU runtime. `host` leaves out the sessions' pinned memory.
+  struct AllocatedBytes {
+    std::uint64_t weights{0};
+    std::uint64_t buffers{0};
+    std::uint64_t host{0};
+  };
+  [[nodiscard]] AllocatedBytes Allocated() const noexcept;
   /// The part of SessionBytes() a session maps only as it writes it (K/V
   /// regions); zero without demand mapping.
   [[nodiscard]] std::size_t DemandMappedBytes(core::SessionMode mode,
@@ -272,6 +283,12 @@ private:
   /// The options of this model's executor, but for the TP exchange.
   struct ExecutorSetup;
   [[nodiscard]] ExecutorSetup SetUpExecutor() const;
+  /// Bytes the images of one session may take; zero without an encoder.
+  [[nodiscard]] std::size_t VisionStateBytes(
+      std::uint32_t context) const noexcept;
+  /// Reports the memory this load will hold (ext::AnnounceNeed), counted on
+  /// `planned` before the upload makes its first allocation.
+  void Announce(rocm::DeviceModel& planned, const DraftVocabulary& vocab) const;
   std::unique_ptr<tokenization::QwenTokenizer> tokenizer_;
   std::int32_t think_end_token_{-1};
   // Per token: bit 0 line break, bit 1 blank (filled on first use).

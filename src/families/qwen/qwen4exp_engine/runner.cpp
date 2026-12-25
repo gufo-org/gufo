@@ -1163,6 +1163,8 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
           .vision_model_path = options.vision_model_path,
           .decode_concurrency =
               DecodeConcurrencyForSessions(options.session_count),
+          .sessions = static_cast<std::uint32_t>(
+              std::max<std::size_t>(1, options.session_count)),
           .rope_scaling = rope_scaling,
           .traits = &traits,
           .ops = &ops,

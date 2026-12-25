@@ -593,6 +593,8 @@ void Session::Reset(bool reuse_scratch) {
 }
 
 Executor::~Executor() {
+  if (counting_)
+    return;  // it never owned anything
   // Readers write pinned staging memory; drain them before freeing it,
   // including when a forward failed before reaching PLE.
   if (ple_pending_ || prefetch_.pending) {
@@ -654,9 +656,10 @@ void Executor::SetWidths(const Options& options, std::string* error_msg) {
     wide_set_rows_.push_back(options_.max_batch);
     for (const auto width : wide_set_rows_)
       rows += width;
-    scratch_arena_ =
-        gufo::mem::ScratchArena::Reserve(rows * kArenaRowBytesBound, error_msg);
-    if (!scratch_arena_) {
+    if (!counting_)
+      scratch_arena_ = gufo::mem::ScratchArena::Reserve(
+          rows * kArenaRowBytesBound, error_msg);
+    if (counting_ ? !gufo::mem::DemandMapped() : !scratch_arena_) {
       options_.max_batch = narrow_batch_;
       wide_set_rows_.clear();
     }
@@ -892,6 +895,30 @@ bool Executor::TakeBuffers(BufferSink& sink) {
   return sink.ok();
 }
 
+Executor::Need Executor::Count(const DeviceModel& planned,
+                               const Options& options, core::SessionMode mode) {
+  Executor counter;
+  counter.counting_ = true;
+  counter.model_ = &planned;
+  counter.options_ = options;
+  counter.SetWidths(options, nullptr);
+  counter.SetRoutes(options);
+  CountingSink sink;
+  (void)counter.TakeBuffers(sink);
+  const auto layout =
+      counter.DeclareSessionState(mode, counter.options_.max_context);
+  const auto pages = gufo::mem::DemandMapped() ? gufo::mem::StateBytes::kPages
+                                               : gufo::mem::StateBytes::kSize;
+  const std::size_t growth =
+      gufo::mem::DemandMapped() ? layout.state.ContextBytes(pages) : 0;
+  return {.buffer_bytes = sink.bytes(),
+          .host_bytes = sink.host_bytes(),
+          .session_bytes = layout.state.Bytes(pages) - growth,
+          .session_host_bytes = layout.frontier_bytes,
+          .session_growth_bytes =
+              growth + counter.RollbackBytes(counter.options_.max_verify - 1)};
+}
+
 std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
                                            NgramTable* ngram, Options options,
                                            std::string* error_msg) {
@@ -992,6 +1019,8 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   AllocatingSink sink(e->allocations_, e->host_allocations_, error_msg);
   if (!e->TakeBuffers(sink))
     return nullptr;
+  e->buffer_bytes_ = sink.bytes();
+  e->host_bytes_ = sink.host_bytes();
   if (ngram && c.ple_layer >= 0)
     ngram->ReserveGather(std::size_t{e->options_.max_batch} * c.ple_heads);
   if (e->mtp_candidates_host_ != nullptr)

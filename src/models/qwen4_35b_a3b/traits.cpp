@@ -1,5 +1,7 @@
 #include "src/models/qwen4_35b_a3b/traits.hpp"
 
+#include <cstdint>
+#include <optional>
 #include <string_view>
 
 namespace gufo::models::qwen4_35b_a3b {
@@ -142,6 +144,19 @@ public:
   // [-0.00071, +0.00039]), NLL -0.0003 [-0.0036, +0.0030].
   [[nodiscard]] bool bf16_prefill_residual() const noexcept override {
     return true;
+  }
+  // Largest differences of UD-Q4_K_XL and UD-Q8_K_XL, rounded up, measured on
+  // 2026-12-25: one and two sessions, contexts of 8,192 and 131,072 tokens,
+  // with the vision encoder, without a drafter and with MTP.
+  [[nodiscard]] std::optional<std::uint64_t> MemoryNeedError(
+      const qwen4exp::MemorySetup& setup) const noexcept override {
+    if (!setup.vision || setup.dflash || !setup.Within(2, 8192, 131072))
+      return std::nullopt;
+    if (setup.experts == core::GgmlType::kQ4_K)
+      return 11ULL << 20;
+    if (setup.experts == core::GgmlType::kQ8_0)
+      return 12ULL << 20;
+    return std::nullopt;
   }
   // Qualified with built-in MTP and DFlash2 in
   // tests/families/qwen/qwen4exp/text_lora_test.cpp.

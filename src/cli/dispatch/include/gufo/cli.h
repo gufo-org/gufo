@@ -750,6 +750,18 @@ typedef void (*GufoCliExtensionListingFn)(
 typedef void (*GufoCliListExtensionsFn)(void* context,
                                         GufoCliExtensionListingFn result);
 
+/* The GPU memory of this process. */
+typedef struct GufoCliPeersMemory {
+  uint64_t held_bytes;
+  /* Promised to its sessions and prompt cache but not taken yet. */
+  uint64_t promised_bytes;
+  /* What the model announced to hold once it is ready; 0 when it did not. */
+  uint64_t need_bytes;
+  /* The largest error of that number measured in this setup; UINT64_MAX when
+     it was never measured. */
+  uint64_t need_error_bytes;
+} GufoCliPeersMemory;
+
 /* What a server that tells the others on this machine about itself
    (src/serving/peers) needs; valid on any thread until the process ends. */
 typedef struct GufoCliPeersHost {
@@ -757,9 +769,7 @@ typedef struct GufoCliPeersHost {
   uint32_t beat_ms;
   /* A log line at a level of `GufoServerProcess`. */
   void (*log)(uint32_t level, GufoCliBytes component, GufoCliBytes text);
-  /* The GPU memory of this process, and what is promised to its sessions and
-     prompt cache but not taken yet. */
-  void (*memory)(uint64_t* held_bytes, uint64_t* promised_bytes);
+  void (*memory)(GufoCliPeersMemory* found);
 } GufoCliPeersHost;
 
 typedef struct GufoCliHost {
