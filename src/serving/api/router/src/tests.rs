@@ -4,9 +4,9 @@
 use crate::app::{Api, Call, Entry, Methods, answer_call, route_of, routes};
 use crate::ffi::{
     GUFO_API_RUN_INVALID, GUFO_API_RUN_OK, GufoApiCacheEvents, GufoApiCancel,
-    GufoApiDecisionRunner, GufoApiFloats, GufoApiHost, GufoApiInputs, GufoApiJobs, GufoApiModelFn,
-    GufoApiModelRunner, GufoApiReport, GufoApiRequestLog, GufoApiSocketModels,
-    GufoApiSpeechRunner, GufoApiTextRunner, GufoApiTranscriptionRunner, GufoApiVideoRunner,
+    GufoApiDecisionRunner, GufoApiFloats, GufoApiHost, GufoApiInputs, GufoApiModelFn,
+    GufoApiModelRunner, GufoApiReport, GufoApiRequestLog, GufoApiSocketModels, GufoApiSpeechRunner,
+    GufoApiTextRunner, GufoApiTranscriptionRunner,
 };
 use crate::host::{Host, Raised, bytes, view};
 use crate::reply::{Answer, Answered};
@@ -125,7 +125,6 @@ extern "C" fn gate_lost(context: *mut c_void, _: bool) -> c_int {
     gate.told.fetch_add(usize::from(lost), Ordering::SeqCst);
     c_int::from(lost)
 }
-extern "C" fn jobs(_: *mut c_void, _: *mut GufoApiJobs) {}
 extern "C" fn ready(
     context: *mut c_void,
     model: GufoHttpBytesSink,
@@ -166,17 +165,6 @@ extern "C" fn gate_record(context: *mut c_void, _: *const GufoApiRequestLog) {
 pub const NO_SPEECH: GufoApiSpeechRunner =
     GufoApiSpeechRunner { service: std::ptr::null(), runner: GufoSpeechRunner::NONE };
 
-pub const NO_VIDEO: GufoApiVideoRunner = GufoApiVideoRunner {
-    context: std::ptr::null_mut(),
-    jobs: std::ptr::null(),
-    serves: None,
-    preset: None,
-    duration_frames: None,
-    validate: None,
-    read_image_url: None,
-    is_image: None,
-    payload: None,
-};
 const NO_MODEL: GufoApiModelRunner = GufoApiModelRunner {
     service: std::ptr::null(),
     context: std::ptr::null_mut(),
@@ -208,7 +196,6 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
         context,
         device_lost_message: view(b"lost"),
         device_lost: Some(device_lost),
-        jobs: Some(jobs),
         ready: Some(ready),
         models: Some(models),
         props: None,
@@ -227,7 +214,7 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
             decide: None,
         },
         media: std::ptr::null(),
-        video: NO_VIDEO,
+        video: std::ptr::null(),
         speech: NO_SPEECH,
         transcription: GufoApiTranscriptionRunner {
             service: std::ptr::null(),

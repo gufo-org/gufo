@@ -363,7 +363,6 @@ const std::string_view kStorage[] = {
     std::string_view("config ready=0 error=invalid MiniMax H3 video job configuration", 63),
     std::string_view("config ready=0 error=invalid MiniMax H3 video job configuration", 63),
     std::string_view("config ready=0 error=invalid MiniMax H3 video job configuration", 63),
-    std::string_view("config ready=0 error=invalid MiniMax H3 video job configuration", 63),
 };
 const std::string_view kStorageReadOnly[] = {
     std::string_view("start ready=1 error=", 20),

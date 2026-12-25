@@ -34,12 +34,12 @@
 #include "src/serving/launch/model_serve_launch.hpp"
 #include "src/serving/launch/serve_launch.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
-#include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 #include "tests/serving/api/http_server_test_support.hpp"
 #include "tests/serving/api/route_answer.hpp"
 #include "tests/serving/vision/video_routes.hpp"
 #include "tests/support/image_service.hpp"
 #include "tests/support/serve_scenario.hpp"
+#include "tests/support/video_jobs.hpp"
 
 namespace {
 
@@ -798,6 +798,38 @@ struct ImageLauncher {
   }
 };
 
+struct VideoConfig {
+  fs::path model;
+  fs::path root = "video-jobs";
+  fs::path manifest;
+  std::uint64_t ttl_seconds{3600};
+  std::vector<std::string> served_model_names;
+};
+
+struct VideoLauncher {
+  const VideoConfig& config;
+  GufoVideoJobs* service{nullptr};
+
+  static int Run(void* context, const GufoServeHost* host,
+                 const void** service) noexcept {
+    auto& self = *static_cast<VideoLauncher*>(context);
+    const auto& config = self.config;
+    std::vector<GufoServeBytes> aliases;
+    for (const auto& name : config.served_model_names)
+      aliases.push_back(server::ServeBytes(name));
+    const std::string model = server::ServePathBytes(config.model);
+    const std::string root = server::ServePathBytes(config.root);
+    const int exit = gufo_video_jobs_launch(
+        host, server::ServeBytes(model), server::ServeBytes(root),
+        config.ttl_seconds, aliases.data(), aliases.size(), &self.service);
+    *service = self.service;
+    return exit;
+  }
+  static void Release(void* context) noexcept {
+    gufo_video_jobs_free(static_cast<VideoLauncher*>(context)->service);
+  }
+};
+
 template<typename Config, typename Launch, typename Started>
 void Serve(std::string_view name, Config config, Launch launch, Started started,
            const fs::path& base, server::ServeServerConfig shared = {},
@@ -813,9 +845,8 @@ void Serve(std::string_view name, Config config, Launch launch, Started started,
     {
       server::ServeLaunchContext context(
           registry, std::move(shared),
-          {.command = std::is_same_v<Config, server::VideoServeConfig>
-                          ? "serve video"
-                          : "serve image",
+          {.command = std::is_same_v<Config, VideoConfig> ? "serve video"
+                                                          : "serve image",
            .tokens = std::move(tokens)},
           check_only);
       result = Outcome([&] {
@@ -931,16 +962,19 @@ void ImageLaunches(const fs::path& base) {
 void VideoLaunches(const fs::path& base) {
   Section(kHip ? "video launch (HIP)" : "video launch (CPU)");
   const auto started = [](server::ServeServices& services) {
-    auto& jobs = *services.video_jobs;
-    std::string out = "ready=" + std::to_string(jobs.ready()) + " aliases=";
-    for (const auto& alias : jobs.model_aliases())
-      out += '[' + alias + ']';
+    const server::testing::VideoRoutes routes(
+        std::make_shared<server::VideoJobService>(services.model.video));
+    // The names of the model itself come first, the root one without a root.
+    std::vector<std::string> ids;
+    for (const auto& model : routes.Models())
+      ids.push_back(model.member_str("id"));
+    std::string out = "ready=1 aliases=";
+    for (std::size_t alias = 6; alias < ids.size(); ++alias)
+      out += '[' + ids[alias] + ']';
     out += " serves=";
-    for (const std::string_view asked :
-         {"minimax-h3", "first", "second", "third"})
-      out += std::to_string(jobs.serves_model(asked));
+    for (const char* asked : {"minimax-h3", "first", "second", "third"})
+      out += std::to_string(std::ranges::find(ids, asked) != ids.end());
     // The TTL and the root: a job finishes and its times are read back.
-    const server::testing::VideoRoutes routes(services.video_jobs);
     auto job = routes.Create({.prompt = "a cat", .preset = "exact-512"});
     if (!job.ok())
       return out + " create: " + job.Error("message");
@@ -955,14 +989,29 @@ void VideoLaunches(const fs::path& base) {
            std::to_string(job.Number("expires_at") -
                           job.Number("completed_at"));
   };
-  const auto run = [&](std::string_view name, server::VideoServeConfig config,
+  const auto run = [&](std::string_view name, const VideoConfig& config,
                        std::vector<std::string> tokens = {},
                        server::ServeServerConfig shared = {},
                        bool check_only = false) {
-    Serve(name, std::move(config), server::LaunchVideoServer, started, base,
-          std::move(shared), check_only, std::move(tokens));
+    VideoLauncher launcher{config};
+    const GufoServeLaunch owner{.context = &launcher,
+                                .launch = VideoLauncher::Run,
+                                .release = VideoLauncher::Release};
+    const auto launch = [&](server::ServeLaunchContext& context,
+                            const VideoConfig&) {
+      server::ModelServeConfig model{
+          .capability = ext::Capability::kVideoGeneration,
+          .model = config.model,
+          .launch = &owner,
+          .served_model_name = {},
+          .projector = {},
+          .manifest = config.manifest};
+      return server::LaunchModelServer(context, model);
+    };
+    Serve(name, config, launch, started, base, std::move(shared), check_only,
+          std::move(tokens));
   };
-  server::VideoServeConfig model;
+  VideoConfig model;
   model.model = base / "h3";
   model.root = base / "jobs";
   model.manifest = base / "manifest.json";

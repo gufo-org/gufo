@@ -1,16 +1,19 @@
-//! The video model behind the C++ callbacks.
+//! The provider of the video model behind the C++ callbacks: what a request
+//! may ask for, and the payload of a job.
 
-use crate::ffi::GufoApiVideoRunner;
-use crate::host::{Raised, view};
-use crate::memory;
+use crate::ffi::{GufoVideoJobsBytes, GufoVideoProvider};
 use gufo_ffi::guard;
-use gufo_video_jobs::{GufoVideoJobs, Job, Refused, Snapshot};
+use gufo_serve_host::{NO_MEMORY, copy};
 use gufo_video_parameters::{GufoVideoParameters, Parameters};
 use std::ffi::{c_int, c_void};
 
 /// More than any provider's preset has: its parameters are copied.
 const MAX_PRESET_NAME: usize = 256;
 const MAX_SELECTED_FRAMES: usize = 4096;
+
+/// A callback raised an exception, or gave no answer; with the message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Raised(pub Vec<u8>);
 
 /// What a call passes back: its result, and a message.
 struct Reply<T> {
@@ -34,27 +37,27 @@ unsafe fn pass<T>(out: *mut c_void, keep: impl FnOnce(&mut Reply<T>)) {
 }
 
 #[allow(unsafe_code)]
-extern "C" fn message<T>(out: *mut c_void, data: *const u8, len: usize) {
-    // SAFETY: `ask` pairs this function with a `Reply<T>`; api.h passes
+unsafe extern "C" fn message<T>(out: *mut c_void, data: *const u8, len: usize) {
+    // SAFETY: `ask` pairs this function with a `Reply<T>`; video_jobs.h passes
     // readable bytes.
     unsafe {
         let text = gufo_ffi::input(data, len).unwrap_or_default();
-        pass::<T>(out, |reply| reply.message = memory::copy(text));
+        pass::<T>(out, |reply| reply.message = copy(text).map_err(Raised));
     }
 }
 
 #[allow(unsafe_code)]
-extern "C" fn image_bytes(out: *mut c_void, data: *const u8, len: usize) {
+unsafe extern "C" fn image_bytes(out: *mut c_void, data: *const u8, len: usize) {
     // SAFETY: as for `message`.
     unsafe {
         let bytes = gufo_ffi::input(data, len).unwrap_or_default();
-        pass::<Vec<u8>>(out, |reply| reply.value = memory::copy(bytes).ok());
+        pass::<Vec<u8>>(out, |reply| reply.value = copy(bytes).ok());
     }
 }
 
 #[allow(unsafe_code)]
-extern "C" fn parameters_passed(out: *mut c_void, parameters: *const GufoVideoParameters) {
-    // SAFETY: as for `message`; api.h passes valid parameters.
+unsafe extern "C" fn parameters_passed(out: *mut c_void, parameters: *const GufoVideoParameters) {
+    // SAFETY: as for `message`; video_jobs.h passes valid parameters.
     unsafe {
         let Some(parameters) = parameters.as_ref() else { return };
         pass::<Parameters>(out, |reply| {
@@ -65,13 +68,13 @@ extern "C" fn parameters_passed(out: *mut c_void, parameters: *const GufoVideoPa
             }
             reply.value = Parameters::read(parameters);
             if reply.value.is_none() {
-                reply.message = Err(memory::no_memory());
+                reply.message = Err(Raised(NO_MEMORY.to_vec()));
             }
         });
     }
 }
 
-/// Runs a call that returns 1, 0 or -1 as api.h says.
+/// Runs a call that returns 1, 0 or -1 as video_jobs.h says.
 fn ask<T>(call: impl FnOnce(*mut c_void) -> c_int) -> Result<Provided<Option<T>>, Raised> {
     let mut reply = Reply::<T> { value: None, message: Ok(Vec::new()) };
     let code = call((&raw mut reply).cast());
@@ -87,33 +90,24 @@ fn missing() -> Raised {
     Raised(b"the video model gave no answer".to_vec())
 }
 
-/// The video model of a server.
-#[derive(Clone, Copy)]
-pub struct Video<'a> {
-    table: &'a GufoApiVideoRunner,
-    pub jobs: &'a GufoVideoJobs,
+/// The callbacks of a service.
+pub struct Provider {
+    table: GufoVideoProvider,
 }
 
 #[allow(unsafe_code)]
-impl<'a> Video<'a> {
+impl Provider {
     /// # Safety
-    /// The callbacks and the store must be valid for the table's life and
-    /// usable from any thread.
-    pub unsafe fn new(table: &'a GufoApiVideoRunner) -> Option<Self> {
-        // SAFETY: as the caller guarantees.
-        Some(Self { table, jobs: unsafe { table.jobs.as_ref() }? })
-    }
-
-    pub fn serves(&self, model: &[u8]) -> bool {
-        // SAFETY: `new` requires valid callbacks; so for every call below.
-        self.table.serves.is_some_and(|serves| unsafe { serves(self.table.context, view(model)) })
+    /// The callbacks must stay valid, from any thread.
+    pub(crate) unsafe fn new(table: GufoVideoProvider) -> Self {
+        Self { table }
     }
 
     pub fn preset(&self, name: &[u8]) -> Result<Provided<Parameters>, Raised> {
         let preset = self.table.preset.ok_or_else(missing)?;
-        // SAFETY: as above.
+        // SAFETY: `new` requires valid callbacks; so for every call below.
         let answer = ask(|out| unsafe {
-            preset(view(name), parameters_passed, Some(message::<Parameters>), out)
+            preset(GufoVideoJobsBytes::new(name), parameters_passed, message::<Parameters>, out)
         })?;
         match answer {
             Ok(parameters) => parameters.map(Ok).ok_or_else(missing),
@@ -126,7 +120,7 @@ impl<'a> Video<'a> {
         let mut frames = 0;
         // SAFETY: as above; `frames` is valid for the call.
         let answer = ask::<()>(|out| unsafe {
-            duration(view(seconds), &raw mut frames, Some(message::<()>), out)
+            duration(GufoVideoJobsBytes::new(seconds), &raw mut frames, message::<()>, out)
         })?;
         Ok(answer.map(|_| frames))
     }
@@ -135,8 +129,7 @@ impl<'a> Video<'a> {
         let validate = self.table.validate.ok_or_else(missing)?;
         let lent = parameters.lend();
         // SAFETY: as above; `lent` borrows `parameters` for the call.
-        let answer =
-            ask::<()>(|out| unsafe { validate(&raw const lent, Some(message::<()>), out) })?;
+        let answer = ask::<()>(|out| unsafe { validate(&raw const lent, message::<()>, out) })?;
         Ok(answer.map(|_| ()))
     }
 
@@ -146,35 +139,37 @@ impl<'a> Video<'a> {
         let read = self.table.read_image_url.ok_or_else(missing)?;
         // SAFETY: as above.
         let answer = ask(|out| unsafe {
-            read(view(url), Some(image_bytes), Some(message::<Vec<u8>>), out)
+            read(GufoVideoJobsBytes::new(url), image_bytes, message::<Vec<u8>>, out)
         })?;
         Ok(answer.ok().flatten())
     }
 
     pub fn is_image(&self, bytes: &[u8]) -> bool {
         // SAFETY: as above.
-        self.table.is_image.is_some_and(|is_image| unsafe { is_image(view(bytes)) })
+        self.table
+            .is_image
+            .is_some_and(|is_image| unsafe { is_image(GufoVideoJobsBytes::new(bytes)) })
     }
 
-    /// Queues a job, or says why the store refuses it.
-    pub fn create(
+    /// What the model needs to run a job, for the service that has this
+    /// provider.
+    pub(crate) fn payload(
         &self,
-        job: &Job<'_>,
         prompt: &[u8],
         parameters: &Parameters,
-    ) -> Result<Result<Snapshot, Refused>, Raised> {
+        seed: u64,
+    ) -> Result<*mut c_void, Raised> {
         let payload = self.table.payload.ok_or_else(missing)?;
         let lent = parameters.lend();
         let mut reply = Reply::<()> { value: None, message: Ok(Vec::new()) };
         // SAFETY: as above; `lent` borrows `parameters` for the call.
         let payload = unsafe {
             let out = (&raw mut reply).cast();
-            payload(view(prompt), &raw const lent, job.seed, Some(message::<()>), out)
+            payload(GufoVideoJobsBytes::new(prompt), &raw const lent, seed, message::<()>, out)
         };
         if payload.is_null() {
             return Err(reply.message.map_or_else(|raised| raised, Raised));
         }
-        // SAFETY: the payload was made for this store, which owns it now.
-        Ok(unsafe { self.jobs.create(job, parameters, payload) })
+        Ok(payload)
     }
 }

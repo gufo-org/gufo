@@ -12,7 +12,6 @@
 #include "src/serving/audio/cpp/tts_service.hpp"
 #include "src/serving/text/generation_metrics.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
-#include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 
 namespace gufo::server {
 namespace {
@@ -70,8 +69,7 @@ std::string LlamaMetrics(TextGenerationBackend& b) {
 }  // namespace
 
 /// Passes every served model to `add`, in listing order.
-void VisitModels(TextGenerationBackend* backend,
-                 const VideoJobService* video_jobs, const TtsService* tts,
+void VisitModels(TextGenerationBackend* backend, const TtsService* tts,
                  const AsrService* asr,
                  const std::function<void(const GufoApiModel&)>& add) {
   const auto add_all =
@@ -98,25 +96,6 @@ void VisitModels(TextGenerationBackend* backend,
            .capability = {},
            .gufo = {},
            .modalities = modalities});
-  }
-  if (video_jobs != nullptr && video_jobs->ready()) {
-    const auto add_video = [&](std::string_view id, std::string_view root) {
-      add({.id = Slice(id),
-           .owned_by = Slice("operator-supplied-minimax"),
-           .context_length = 0,
-           .root = Slice(root),
-           .capability = Slice("video"),
-           .gufo = {},
-           .modalities = 0});
-    };
-    add_video("minimax-h3", {});
-    for (const std::string_view preset :
-         {"minimax-h3-exact", "minimax-h3-fast", "minimax-h3-aggressive",
-          "minimax-h3-dev", "minimax-h3-fullres"})
-      add_video(preset, "minimax-h3");
-    // Configured `--served-model-name` aliases of the root model (#957).
-    for (const auto& alias : video_jobs->model_aliases())
-      add_video(alias, "minimax-h3");
   }
   if (tts != nullptr && tts->ready())
     add_all(tts->model_id(), tts->model_aliases(), "operator-supplied-qwen",

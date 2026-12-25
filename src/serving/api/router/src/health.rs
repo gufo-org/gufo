@@ -16,8 +16,7 @@ use crate::reply::Answer;
 /// mid-job (#2291).
 #[allow(clippy::cast_precision_loss)]
 fn job_counts(host: &Host, body: &mut Json) {
-    let jobs = host.jobs();
-    if jobs.counted {
+    if let Some(jobs) = host.jobs() {
         body.key("jobs_queued").number(jobs.queued as f64);
         body.key("jobs_running").number(jobs.running as f64);
     }

@@ -12,6 +12,7 @@
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "src/serving/media/media_service/cpp/media_serve_launch.hpp"
 #include "src/serving/vision/image_service/cpp/image_serve_launch.hpp"
+#include "src/serving/vision/video_jobs/cpp/video_model.hpp"
 
 namespace gufo::server {
 namespace {
@@ -69,6 +70,10 @@ std::optional<ServeResult> LaunchModelServer(ServeLaunchContext& context,
   const GufoImageHost image_host = image.host();
   if (config.capability == ext::Capability::kImageGeneration)
     host.modality = &image_host;
+  VideoLaunch video(config.model, config.manifest, &model.runner);
+  const GufoVideoHost video_host = video.host();
+  if (config.capability == ext::Capability::kVideoGeneration)
+    host.modality = &video_host;
   const void* service = nullptr;
   const auto exit_code =
       config.launch->launch(config.launch->context, &host, &service);
@@ -82,6 +87,8 @@ std::optional<ServeResult> LaunchModelServer(ServeLaunchContext& context,
     model.rerank.service = static_cast<const GufoEmbedService*>(service);
   else if (config.capability == ext::Capability::kImageGeneration)
     model.images = static_cast<const GufoImageService*>(service);
+  else if (config.capability == ext::Capability::kVideoGeneration)
+    model.video = static_cast<const GufoVideoJobs*>(service);
   else if (config.capability != ext::Capability::kDecision)
     model.media = static_cast<const GufoMediaService*>(service);
   else

@@ -24,7 +24,6 @@ namespace gufo::server {
 class AsrService;
 class InferenceBackend;
 class TtsService;
-class VideoJobService;
 
 /// A model whose Rust service belongs to the serve command; its kind has the
 /// service.
@@ -43,12 +42,12 @@ struct OwnedModel {
   GufoApiDecisionRunner decisions{};
   const GufoMediaService* media{};
   const GufoImageService* images{};
+  const GufoVideoJobs* video{};
 };
 
 /// The services one modality loads; the server answers for whichever are set.
 struct ServeServices {
   std::shared_ptr<InferenceBackend> backend;
-  std::shared_ptr<VideoJobService> video_jobs;
   std::shared_ptr<TtsService> tts;
   std::shared_ptr<AsrService> asr;
   OwnedModel model;

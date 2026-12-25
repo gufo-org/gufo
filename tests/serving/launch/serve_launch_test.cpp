@@ -65,11 +65,11 @@ server::ServeConfig Config(Edit edit) {
 }
 
 void RequireError(server::ServeConfig config, int exit_code,
-                  std::string_view message, bool print_usage = false) {
+                  std::string_view message) {
   const auto outcome = Run(std::move(config));
   Require(outcome.result.exit_code == exit_code,
           "exit status for " + std::string(message));
-  Require(outcome.result.print_usage == print_usage,
+  Require(!outcome.result.print_usage,
           "usage flag for " + std::string(message));
   Require(outcome.error.find(message) != std::string::npos,
           "message '" + std::string(message) + "' in: " + outcome.error);
@@ -177,12 +177,6 @@ void TestModalityErrors() {
                  c.context = 31;
                }),
                2, "Error: --context must be at least 32\n");
-  // Video prints its usage after a missing model, as it always has.
-  RequireError(Config(server::VideoServeConfig{}), 2,
-               "Error: --model <DIR> is required for video server\n", true);
-  RequireError(
-      Config<server::VideoServeConfig>([](auto& c) { c.ttl_seconds = 0; }), 2,
-      "Error: --ttl must be a positive duration\n");
 }
 
 void TestTextErrors() {
@@ -271,7 +265,6 @@ void TestCheckOnly() {
   tts.tts = true;
   check(Config(server::TextServeConfig{}), "text", "");
   check(Config(asr), "asr", "");
-  check(Config(server::VideoServeConfig{}), "video", "");
   // These stop in the launch, which the command owns.
   int status = 1;
   const auto launch = LaunchOf(&status);
@@ -286,7 +279,8 @@ void TestCheckOnly() {
        {std::pair{Capability::kEmbeddings, "embed"},
         {Capability::kRerank, "rerank"},
         {Capability::kDecision, "decide"},
-        {Capability::kImageGeneration, "image"}})
+        {Capability::kImageGeneration, "image"},
+        {Capability::kVideoGeneration, "video"}})
     check(owned(capability), provider, "");
   // Another provider of the extension that lists the model serves it too.
   check(Config(tts), "asr", "");

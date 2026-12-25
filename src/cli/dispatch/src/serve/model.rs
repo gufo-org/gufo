@@ -1,7 +1,8 @@
-//! The embedding, rerank, decision, media and image servers: Rust runs the launch and owns
-//! the service it starts, C++ opens the model and runs its requests.
+//! The embedding, rerank, decision, media, image and video servers: Rust runs
+//! the launch and owns the service it starts, C++ opens the model and runs its
+//! requests.
 
-use super::{decision, embedding, image, media, rerank};
+use super::{GufoCliString, decision, embedding, image, media, rerank, string, video};
 use crate::abi::GufoCliBytes;
 use crate::args::os_string;
 use gufo_decision::GufoDecisionService;
@@ -9,6 +10,7 @@ use gufo_embed::{Capability, GufoEmbedService};
 use gufo_image_service::GufoImageService;
 use gufo_media_service::GufoMediaService;
 use gufo_serve_host::{Exit, GufoServeLaunch, HostRef, ServedNames, with_launch};
+use gufo_video_jobs::GufoVideoJobs;
 
 /// `GufoCliModelKind`, which C++ reads.
 pub type GufoCliModelKind = u32;
@@ -20,6 +22,7 @@ const AUDIO_GENERATION: GufoCliModelKind = 3;
 const FRAME_POSTPROCESS: GufoCliModelKind = 4;
 const OBJECT_GENERATION: GufoCliModelKind = 5;
 const IMAGE: GufoCliModelKind = 6;
+const VIDEO: GufoCliModelKind = 7;
 
 /// What C++ needs to open the model of a [`GufoServeLaunch`].
 #[repr(C)]
@@ -30,6 +33,7 @@ pub struct GufoCliServeModel {
     pub served_model_name: GufoCliBytes,
     pub mmproj: GufoCliBytes,
     pub context: usize,
+    pub manifest: GufoCliString,
 }
 
 impl embedding::Config {
@@ -142,6 +146,33 @@ impl image::Config {
     }
 }
 
+impl video::Config {
+    #[allow(unsafe_code)]
+    fn launch(&self, host: &HostRef) -> Result<GufoVideoJobs, Exit> {
+        let config = gufo_video_jobs::LaunchConfig {
+            model: &self.model,
+            root: self.root.as_deref(),
+            ttl_seconds: self.ttl_seconds,
+            aliases: self.served_model_names.clone(),
+        };
+        // SAFETY: C++ sets the modality of a video model to a GufoVideoHost,
+        // and frees that model after the service (`OwnedModel`).
+        unsafe { gufo_video_jobs::serve(host, config) }
+    }
+
+    pub(super) fn serve<R>(&self, serve: impl FnOnce(&GufoCliServeModel) -> R) -> R {
+        with_launch(
+            |host| self.launch(host),
+            |launch| {
+                serve(&GufoCliServeModel {
+                    manifest: string(&self.manifest),
+                    ..parts(VIDEO, launch, &self.model, &self.served_model_names)
+                })
+            },
+        )
+    }
+}
+
 fn parts(
     kind: GufoCliModelKind,
     launch: GufoServeLaunch,
@@ -157,6 +188,7 @@ fn parts(
             .map_or(GufoCliBytes::EMPTY, |name| GufoCliBytes::new(name)),
         mmproj: GufoCliBytes::EMPTY,
         context: 0,
+        manifest: string(&None),
     }
 }
 

@@ -470,48 +470,48 @@ plain:
   | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
   | Error enabling MiniMax H3 video service: MiniMax H3 video serving requires a ROCm HIP-enabled build; no CPU inference fallback is provided
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0
 names:
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
   | Error enabling MiniMax H3 video service: MiniMax H3 video serving requires a ROCm HIP-enabled build; no CPU inference fallback is provided
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0
 an unresolved model:
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
   | Error enabling MiniMax H3 video service: MiniMax H3 video serving requires a ROCm HIP-enabled build; no CPU inference fallback is provided
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0
 a missing shard:
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
   | Error enabling MiniMax H3 video service: MiniMax H3 video serving requires a ROCm HIP-enabled build; no CPU inference fallback is provided
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0
 a provider that throws:
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
   | Error enabling MiniMax H3 video service: MiniMax H3 video serving requires a ROCm HIP-enabled build; no CPU inference fallback is provided
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0
 no manifest:
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
   | Error enabling MiniMax H3 video service: invalid MiniMax H3 video job configuration
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0
 no root:
   | [INFO] [gpu] event=queue_budget ...
@@ -519,15 +519,14 @@ no root:
   | Error enabling MiniMax H3 video service: invalid MiniMax H3 video job configuration
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
   | launch returned
-  | runner unloaded
   exit=1 usage=0
 a root that is a file:
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
   | Error enabling MiniMax H3 video service: MiniMax H3 video serving requires a ROCm HIP-enabled build; no CPU inference fallback is provided
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0
 === video launch (HIP) ===
 no model:
@@ -625,8 +624,8 @@ an unresolved model:
   | resolve h3 manifest.json
   | Error enabling MiniMax H3 video service: MiniMax H3 model not resolved
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0
 a missing shard:
   | [INFO] [gpu] event=queue_budget ...
@@ -634,8 +633,8 @@ a missing shard:
   | resolve h3 manifest.json
   | Error enabling MiniMax H3 video service: shard 3 is missing
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0
 a provider that throws:
   | [INFO] [gpu] event=queue_budget ...
@@ -651,8 +650,8 @@ no manifest:
   | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
   | Error enabling MiniMax H3 video service: invalid MiniMax H3 video job configuration
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0
 no root:
   | [INFO] [gpu] event=queue_budget ...
@@ -660,7 +659,6 @@ no root:
   | Error enabling MiniMax H3 video service: invalid MiniMax H3 video job configuration
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
   | launch returned
-  | runner unloaded
   exit=1 usage=0
 a root that is a file:
   | [INFO] [gpu] event=queue_budget ...
@@ -668,6 +666,6 @@ a root that is a file:
   | resolve h3 manifest.json
   | Error enabling MiniMax H3 video service: cannot create video job storage: Not a directory
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0

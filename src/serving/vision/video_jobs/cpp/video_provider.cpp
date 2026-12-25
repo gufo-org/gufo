@@ -10,8 +10,7 @@
 #include "src/ext/video.hpp"
 #include "src/ext/video_parameters/cpp/video_parameters.hpp"
 #include "src/formats/image/image.hpp"
-#include "src/serving/api/model_service_host.hpp"
-#include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
+#include "src/serving/vision/video_jobs/cpp/video_model.hpp"
 
 namespace gufo::server {
 namespace {
@@ -19,17 +18,29 @@ namespace {
 constexpr std::string_view kNoProvider =
     "video provider 'minimax-h3' not available";
 
-std::span<const std::uint8_t> Bytes(GufoHttpSliceView bytes) {
-  return {bytes.data, bytes.len};
+std::string_view Text(GufoVideoJobsBytes bytes) {
+  return {reinterpret_cast<const char*>(bytes.data), bytes.len};
 }
 
-bool Serves(void* context, GufoHttpSliceView model) noexcept {
-  return static_cast<const VideoJobService*>(context)->serves_model(
-      Text(model));
+void Pass(GufoVideoJobsBytesFn write, void* out, std::string_view text) {
+  write(out, reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
 }
 
-int Preset(GufoHttpSliceView name, GufoApiVideoParametersFn pass,
-           GufoHttpBytesSink message, void* out) noexcept {
+/// The result of `body`; the message of an exception goes to `error`.
+template<class F>
+int Ask(GufoVideoJobsBytesFn error, void* out, const F& body) noexcept {
+  try {
+    return static_cast<int>(body());
+  } catch (const std::exception& e) {
+    Pass(error, out, e.what());
+  } catch (...) {
+    Pass(error, out, "unknown server error");
+  }
+  return -1;
+}
+
+int Preset(GufoVideoJobsBytes name, GufoVideoParametersFn pass,
+           GufoVideoJobsBytesFn message, void* out) noexcept {
   return Ask(message, out, [&] {
     const auto* provider = ext::FindVideoProvider("minimax-h3");
     std::string error(kNoProvider);
@@ -48,8 +59,8 @@ int Preset(GufoHttpSliceView name, GufoApiVideoParametersFn pass,
   });
 }
 
-int DurationFrames(GufoHttpSliceView seconds, std::int32_t* frames,
-                   GufoHttpBytesSink message, void* out) noexcept {
+int DurationFrames(GufoVideoJobsBytes seconds, std::int32_t* frames,
+                   GufoVideoJobsBytesFn message, void* out) noexcept {
   return Ask(message, out, [&] {
     const auto* provider = ext::FindVideoProvider("minimax-h3");
     std::string error(kNoProvider);
@@ -67,8 +78,8 @@ int DurationFrames(GufoHttpSliceView seconds, std::int32_t* frames,
   });
 }
 
-int Validate(const GufoVideoParameters* parameters, GufoHttpBytesSink message,
-             void* out) noexcept {
+int Validate(const GufoVideoParameters* parameters,
+             GufoVideoJobsBytesFn message, void* out) noexcept {
   return Ask(message, out, [&] {
     const auto* provider = ext::FindVideoProvider("minimax-h3");
     std::string error(kNoProvider);
@@ -83,8 +94,8 @@ int Validate(const GufoVideoParameters* parameters, GufoHttpBytesSink message,
   });
 }
 
-int ReadImageUrl(GufoHttpSliceView url, GufoHttpBytesSink bytes,
-                 GufoHttpBytesSink error, void* out) noexcept {
+int ReadImageUrl(GufoVideoJobsBytes url, GufoVideoJobsBytesFn bytes,
+                 GufoVideoJobsBytesFn error, void* out) noexcept {
   return Ask(error, out, [&] {
     std::vector<std::uint8_t> image;
     try {
@@ -98,21 +109,25 @@ int ReadImageUrl(GufoHttpSliceView url, GufoHttpBytesSink bytes,
   });
 }
 
-bool IsImage(GufoHttpSliceView bytes) noexcept {
+bool IsImage(GufoVideoJobsBytes bytes) noexcept {
   try {
-    const core::Image image = core::DecodeImage(Bytes(bytes));
+    const core::Image image =
+        core::DecodeImage(std::span(bytes.data, bytes.len));
     return image.width != 0 && image.height != 0;
   } catch (...) {
     return false;
   }
 }
 
-void* Payload(GufoHttpSliceView prompt, const GufoVideoParameters* parameters,
-              std::uint64_t seed, GufoHttpBytesSink error, void* out) noexcept {
+void* Payload(GufoVideoJobsBytes prompt, const GufoVideoParameters* parameters,
+              std::uint64_t seed, GufoVideoJobsBytesFn error,
+              void* out) noexcept {
   void* payload = nullptr;
   (void)Ask(error, out, [&] {
-    payload = VideoJobService::MakePayload(
-        Text(prompt), ext::ReadVideoParameters(*parameters), seed);
+    payload =
+        new VideoPayload{.prompt = std::string(Text(prompt)),
+                         .parameters = ext::ReadVideoParameters(*parameters),
+                         .seed = seed};
     return true;
   });
   return payload;
@@ -120,11 +135,8 @@ void* Payload(GufoHttpSliceView prompt, const GufoVideoParameters* parameters,
 
 }  // namespace
 
-GufoApiVideoRunner VideoHost(VideoJobService& service) {
+GufoVideoProvider VideoProviderCalls() {
   return {
-      .context = &service,
-      .jobs = service.rust_service(),
-      .serves = Serves,
       .preset = Preset,
       .duration_frames = DurationFrames,
       .validate = Validate,

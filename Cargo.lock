@@ -405,6 +405,7 @@ dependencies = [
  "gufo-json",
  "gufo-media-service",
  "gufo-serve-host",
+ "gufo-video-jobs",
  "gufo-video-parameters",
 ]
 

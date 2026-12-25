@@ -117,7 +117,6 @@ inline std::optional<server::HttpResponse> AskRoute(
 inline void CompleteHost(GufoApiHost& host) {
   if (host.device_lost == nullptr)
     host.device_lost = [](void*, bool) { return 0; };
-  host.jobs = [](void*, GufoApiJobs*) {};
   host.ready = [](void*, GufoHttpBytesSink, GufoHttpBytesSink, void*) {
     return 0;
   };

@@ -3,9 +3,9 @@
 //! cancellation and deletion, expiry after the artifact TTL, recovery of
 //! completed jobs at startup, and the job directories with their path checks.
 //! Also the launch.
-//! The host keeps the model ([`Host`]): it runs the generation and owns each
-//! job's prompt and parameters. `include/gufo/video_jobs.h` is the C
-//! interface; `cpp/video_jobs.hpp` is the C++ service on top of it.
+//! The host keeps the model ([`Host`]): it runs the generation, answers for
+//! the provider and owns each job's prompt and parameters.
+//! `include/gufo/video_jobs.h` is the C interface; `cpp/` has the C++ model.
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
@@ -14,19 +14,21 @@ mod host;
 mod launch;
 mod model;
 mod os;
+mod provider;
 mod service;
 mod snapshot;
 mod storage;
 mod worker;
 
 pub use ffi::{
-    GufoVideoJobDuration, GufoVideoJobGeneration, GufoVideoJobLogLevel, GufoVideoJobs,
-    GufoVideoJobsBytesFn, GufoVideoJobsHost, GufoVideoJobsOptions, Job, gufo_video_jobs_free,
-    gufo_video_jobs_new,
+    GufoVideoJobGeneration, GufoVideoJobLogLevel, GufoVideoJobs, GufoVideoJobsBytes,
+    GufoVideoJobsBytesFn, GufoVideoJobsHost, GufoVideoJobsOptions, GufoVideoParametersFn,
+    GufoVideoProvider, Job, gufo_video_jobs_free, gufo_video_jobs_new, serve,
 };
 pub use host::{Generation, Host, HostFailed, LogLevel, Signals, Telemetry};
-pub use launch::{LaunchConfig, launch};
-pub use model::{Output, Parameters, is_h3_model};
+pub use launch::LaunchConfig;
+pub use model::{MODELS, Output, Parameters, is_h3_model};
+pub use provider::{Provider, Raised};
 pub use service::{Content, Options, Refusal, Refused, Request, Service};
 pub use snapshot::{Snapshot, Status};
 

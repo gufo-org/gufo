@@ -146,6 +146,7 @@ pub fn refuse_nth<R>(nth: usize, call: impl FnOnce() -> R) -> (R, bool) {
             PAUSED.set(false);
         }
     }
+    PAUSED.set(false);
     LEFT.set(nth);
     let lift = Lift;
     let result = call();

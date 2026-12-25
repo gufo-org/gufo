@@ -11,16 +11,18 @@ const ID_PREFIX: &[u8] = b"video_";
 
 /// A MiniMax H3 model name: the root model or one fixed to a preset.
 pub fn is_h3_model(model: &str) -> bool {
-    matches!(
-        model,
-        "minimax-h3"
-            | "minimax-h3-exact"
-            | "minimax-h3-fast"
-            | "minimax-h3-aggressive"
-            | "minimax-h3-dev"
-            | "minimax-h3-fullres"
-    )
+    MODELS.contains(&model)
 }
+
+/// The names of MiniMax H3, the root model first.
+pub const MODELS: [&str; 6] = [
+    ROOT_MODEL,
+    "minimax-h3-exact",
+    "minimax-h3-fast",
+    "minimax-h3-aggressive",
+    "minimax-h3-dev",
+    "minimax-h3-fullres",
+];
 
 /// Whether `model` allows `preset`: the root model allows all of them.
 fn model_matches_preset(model: &str, preset: &str) -> bool {

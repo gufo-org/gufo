@@ -359,7 +359,7 @@ every backend. Both tests record and compare through
 
 `vision_scenario_test` pins what the image service
 (`src/serving/vision/image_service`) and the image and video launches do
-through the C++ API their callers use: request bounds, capabilities, adapters,
+through the routes and the launch their callers use: request bounds, capabilities, adapters,
 seeds, pixels, log lines, the order of overlapping and cancelled requests, the
 answers of both image APIs from a running server, and the log, error lines and
 exit status of each launch, with fake runners and providers.
@@ -477,7 +477,7 @@ it runs in the CPU suite. Rust tests cover the decoder
 (`src/serving/vision/video_jobs`) with a fixed clock, IDs and runner
 outcomes: admission, lifecycle, runner outcomes, cancellation, expiry,
 recovery, storage faults and the clock. It asks over the HTTP routes, with the
-C++ model host behind them. Every status, error, job and stored file goes
+C++ model behind them. Every status, error, job and stored file goes
 into a transcript, which must equal the one in
 `tests/serving/vision/video_jobs_expected.inc`. The transcripts match those of
 the frozen C++ service the Rust one replaced, before it was retired. A completed job the C++ service stored,

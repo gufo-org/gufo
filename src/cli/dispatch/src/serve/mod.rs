@@ -30,7 +30,6 @@ pub(crate) use crate::values::{
 pub(crate) use model::GufoCliServeModel;
 pub(crate) use speech::GufoCliServeSpeech;
 pub(crate) use text::GufoCliServeLlm;
-pub(crate) use video::GufoCliServeVideo;
 
 /// `NAME=VALUE`, as `--voice` and `--lora` give it.
 #[repr(C)]
@@ -50,7 +49,6 @@ pub struct GufoCliServeRequest {
     pub provider_options: *const GufoCliBytes,
     pub provider_option_count: usize,
     pub llm: *const GufoCliServeLlm,
-    pub video: *const GufoCliServeVideo,
     pub speech: *const GufoCliServeSpeech,
     /// A model whose service this command owns.
     pub model: *const GufoCliServeModel,
@@ -80,7 +78,6 @@ impl Request {
             provider_options: options.as_ptr(),
             provider_option_count: options.len(),
             llm: std::ptr::null(),
-            video: std::ptr::null(),
             speech: std::ptr::null(),
             model: std::ptr::null(),
             check_only: missing.is_some(),
@@ -94,11 +91,10 @@ impl Request {
                 request.llm = &config;
                 run(&request)
             }
-            Modality::Video(config) => {
-                let (config, _arrays) = config.ffi();
-                request.video = &config;
+            Modality::Video(config) => config.serve(|model| {
+                request.model = model;
                 run(&request)
-            }
+            }),
             Modality::Speech(config) => {
                 let (config, _arrays) = config.ffi();
                 request.speech = &config;
