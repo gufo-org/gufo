@@ -62,6 +62,12 @@ class WorkflowTest(unittest.TestCase):
             triggers = self.text[name].split("\njobs:")[0]
             self.assertNotRegex(re.sub(r"#.*", "", triggers), r"\bclosed\b", name)
 
+    def test_ignored_events_do_not_join_the_queue_of_the_comment(self):
+        """Only one run can wait in a group; an ignored one would push out the end of a validation."""
+        head, job = self.text["devlab-comment.yml"].split("\njobs:")
+        self.assertNotIn("\nconcurrency:", head)
+        self.assertRegex(job, r"\n    concurrency:\n      group: devlab-comment-\S*.*\n      cancel-in-progress: false\n")
+
     def test_every_save_asks_for_room(self):
         saves = 0
         for name, text in self.text.items():

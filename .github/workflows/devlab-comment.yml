@@ -15,11 +15,6 @@ on:
 
 permissions: {}
 
-# Serialize updates per PR branch so a placeholder never lands after a report.
-concurrency:
-  group: devlab-comment-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
-  cancel-in-progress: false
-
 jobs:
   publish:
     name: Update PR comment
@@ -29,6 +24,12 @@ jobs:
       github.repository == 'gufo-org/gufo' &&
       github.event.workflow_run.event == 'pull_request' &&
       (github.event.action != 'completed' || github.event.workflow_run.conclusion != 'skipped')
+    # Serialize updates per PR branch so a placeholder never lands after a report.
+    # Only one event can wait, and a later one replaces it. The group belongs to
+    # the job so that events ignored above do not join the queue.
+    concurrency:
+      group: devlab-comment-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -82,13 +83,16 @@ jobs:
 
           # Update one comment per PR instead of adding one per run.
           # Both the placeholder and the report link their run.
-          read -r comment_id comment_running comment_this_run < <(gh api --paginate \
+          read -r comment_id comment_running comment_this_run comment_run < <(gh api --paginate \
             "repos/$GITHUB_REPOSITORY/issues/$pr_number/comments?per_page=100" \
             --jq '.[] | select(.user.login == "github-actions[bot]" and
                                (.body | startswith("<!-- devlab-functional -->"))) |
                   [.id, (.body | contains("<!-- devlab-functional:running -->")),
-                   (.body | contains("/actions/runs/" + env.RUN_ID + ")"))] | join(" ")' |
+                   (.body | contains("/actions/runs/" + env.RUN_ID + ")")),
+                   (.body | capture("/actions/runs/(?<id>[0-9]+)").id // 0)] | join(" ")' |
             head -1) || true
+          # A newer run of the same commit is under way and reports instead.
+          [[ "${comment_running:-}" != true || "${comment_run:-0}" -le "$RUN_ID" ]] || exit 0
           publish() {
             if [[ -n "${comment_id:-}" ]]; then
               gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$comment_id" -F body=@"$1" --silent
