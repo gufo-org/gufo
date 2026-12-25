@@ -27,6 +27,11 @@ pub struct Common {
     pub prompt_budget: PromptBudget,
     /// The request on each session. No other lock is taken under this one.
     pub sessions: Mutex<Vec<Option<Arc<Request>>>>,
+    /// Leases kept until the scheduler is freed: those of a lost device, since
+    /// resetting state, freeing snapshots or joining transfers on the dead
+    /// context can block or crash before a supervisor restarts the process,
+    /// and those a panic interrupted.
+    pub retained: Mutex<Vec<Arc<Request>>>,
     /// Read by the stall monitor. Advances when a request is admitted, a work
     /// unit starts, a runner polls a request's watch, a pending capture
     /// completes or an idle wait returns. A loop that only polls a capture
@@ -67,10 +72,6 @@ pub struct Shared {
     pub state_waits: AtomicU64,
     pub state_pauses: AtomicU64,
     pub state_preemptions: AtomicU64,
-    /// Leases of a lost device. Resetting state, freeing snapshots or joining
-    /// transfers on the dead context can block or crash before a supervisor
-    /// restarts the process.
-    pub retained: Mutex<Vec<Arc<Request>>>,
     device_lost: AtomicBool,
     next_id: AtomicU64,
 }
@@ -101,13 +102,13 @@ impl Shared {
 
     fn run(&self) {
         let worker = catch_unwind(AssertUnwindSafe(|| Worker::new(self).run()));
-        // After a panic too: nothing will take what is still queued, and
-        // nothing may be queued any more.
-        let left = {
-            let mut queue = lock(&self.queue);
-            queue.stopping |= worker.is_err();
-            queue.drain()
-        };
+        if worker.is_err() {
+            // Only a restart helps, as with a lost device, and `/health` must
+            // say so. Marked before the queue empties: `submit` looks under the
+            // queue's lock, so nothing enters a queue that nobody reads.
+            self.mark_device_lost("the scheduler failed internally");
+        }
+        let left = lock(&self.queue).drain();
         drop(catch_unwind(AssertUnwindSafe(|| drop(left))));
     }
 
@@ -283,6 +284,7 @@ impl Scheduler {
                 metrics,
                 prompt_budget: PromptBudget::default(),
                 sessions: Mutex::new(vec![None; capacity]),
+                retained: Mutex::default(),
                 progress: AtomicU64::new(0),
                 stop: AtomicBool::new(false),
             }),
@@ -295,7 +297,6 @@ impl Scheduler {
             state_waits: AtomicU64::new(0),
             state_pauses: AtomicU64::new(0),
             state_preemptions: AtomicU64::new(0),
-            retained: Mutex::default(),
             device_lost: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
         });
@@ -363,6 +364,7 @@ impl Drop for Scheduler {
         for thread in self.threads.drain(..) {
             drop(thread.join());
         }
-        lock(&self.shared.retained).clear();
+        // Freed after the unlock: a lane's end runs C++ code.
+        drop(std::mem::take(&mut *lock(&self.shared.common.retained)));
     }
 }

@@ -187,7 +187,7 @@ impl Core<'_> {
         }
         if job.admitted {
             if lost {
-                lock(&self.shared.retained).push(Arc::clone(&job.request));
+                lock(&self.shared.common.retained).push(Arc::clone(&job.request));
             } else {
                 // It cannot fail; the numbers stay as they are.
                 let _ = host.finish(&job.request.lane, INVALIDATE, &mut job.numbers);

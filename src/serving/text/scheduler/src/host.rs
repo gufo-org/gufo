@@ -6,7 +6,9 @@
 
 use crate::abi::{self, *};
 use crate::log::Level;
+use std::any::Any;
 use std::ffi::c_void;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 
 /// Why a work unit did not end well.
@@ -104,29 +106,46 @@ fn status(value: i32) -> Result<bool, Failure> {
     if value == abi::FAILED { Err(Failure::Host) } else { Ok(value == abi::YES) }
 }
 
-/// Calls `round` from C.
-#[allow(unsafe_code)]
-unsafe extern "C" fn run_round(context: *mut c_void) -> bool {
-    gufo_ffi::guard(false, || {
-        // SAFETY: `with_round` passes this context, exclusively borrowed for
-        // the host call that runs this callback on its own thread.
-        let round = unsafe { &mut *context.cast::<&mut dyn FnMut() -> bool>() };
-        round()
-    })
+/// A decode round lent to a host call.
+struct LentRound<'a> {
+    run: &'a mut dyn FnMut() -> bool,
+    panic: Option<Box<dyn Any + Send>>,
 }
 
-/// Lends `round` to a host call.
+/// Runs the round for C, which no panic may cross. After a panic no further
+/// round runs: the worker's state is not to be trusted.
+#[allow(unsafe_code)]
+unsafe extern "C" fn run_round(context: *mut c_void) -> bool {
+    // SAFETY: `with_round` passes this context, exclusively borrowed for the
+    // host call that runs this callback on its own thread.
+    let round = unsafe { &mut *context.cast::<LentRound>() };
+    if round.panic.is_some() {
+        return false;
+    }
+    match catch_unwind(AssertUnwindSafe(|| (round.run)())) {
+        Ok(ran) => ran,
+        Err(panic) => {
+            round.panic = Some(panic);
+            false
+        }
+    }
+}
+
+/// Lends `run` to a host call. A panic in it goes on once the call is back.
 fn with_round<T>(
-    mut round: Option<&mut dyn FnMut() -> bool>,
+    run: Option<&mut dyn FnMut() -> bool>,
     call: impl FnOnce(GufoSchedulerRound) -> T,
 ) -> T {
-    match &mut round {
-        Some(round) => {
-            let round: *mut &mut dyn FnMut() -> bool = round;
-            call(GufoSchedulerRound { run: Some(run_round), context: round.cast() })
-        }
-        None => call(GufoSchedulerRound { run: None, context: std::ptr::null_mut() }),
+    let Some(run) = run else {
+        return call(GufoSchedulerRound { run: None, context: std::ptr::null_mut() });
+    };
+    let mut round = LentRound { run, panic: None };
+    let lent = &raw mut round;
+    let result = call(GufoSchedulerRound { run: Some(run_round), context: lent.cast() });
+    if let Some(panic) = round.panic {
+        resume_unwind(panic);
     }
+    result
 }
 
 /// What `Host::admit` needs beyond the lane.

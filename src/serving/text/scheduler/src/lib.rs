@@ -13,6 +13,8 @@ mod abi;
 mod admit;
 mod budget;
 mod decode;
+#[cfg(test)]
+mod fault_tests;
 mod ffi;
 mod finish;
 mod groups;

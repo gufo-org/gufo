@@ -382,7 +382,11 @@ impl Drop for Job {
     /// Only a panic drops an unfinished job; its client must not wait forever.
     fn drop(&mut self) {
         if !self.done {
-            self.request.common.host.fail(&self.request.lane, REASON_INTERNAL);
+            let common = &self.request.common;
+            common.host.fail(&self.request.lane, REASON_INTERNAL);
+            if self.admitted {
+                lock(&common.retained).push(Arc::clone(&self.request));
+            }
             self.publish_end(true, true);
         }
     }
