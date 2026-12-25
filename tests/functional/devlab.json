@@ -567,7 +567,20 @@
       "category": "tts",
       "asset": "tts-design",
       "service": "tts",
-      "variant": "design"
+      "variant": "design",
+      "ctest": [
+        {
+          "labels": [
+            "qwen3-tts-design-gpu"
+          ],
+          "rules": [
+            "tts"
+          ],
+          "environment": {
+            "QWEN3_TTS_VOICE_DESIGN_MODEL": "asset"
+          }
+        }
+      ]
     },
     "qwen-image-turbo": {
       "title": "Qwen-Image-2.1-Turbo",
