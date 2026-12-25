@@ -494,6 +494,17 @@ std::vector<std::uint32_t> Executor::LayerHookBoundaries(
   return after;
 }
 
+std::size_t Executor::HookParkBytes() const {
+  const auto& c = config();
+  constexpr std::size_t rows = kHookParkedRows;
+  const auto norm = std::max(
+      rows * c.HcDim() * sizeof(float),
+      rows * XnHalfStride() * sizeof(__half) + Q8TiledBytes(rows, c.HcDim()));
+  return norm + rows * sizeof(float) *
+                    (c.HcDim() + c.hc_count * HcInjectParts(c.hidden_size) +
+                     c.hidden_size + c.hc_count);
+}
+
 bool Executor::RunLayerHook(Session& session, std::string* error_msg) const {
   // The host may read pinned buffers this pass still copies from (the PLE
   // rows), and `between` rewrites them: finish the queued layers first.
@@ -531,32 +542,32 @@ bool Executor::RunLayerHook(Session& session, std::string* error_msg) const {
   // combine's norm in xn_half/xn_q8t (otherwise xn), and a deferred residual
   // update in block_out/hc_defer_w.
   const Config& c = config();
-  constexpr std::size_t kParked = kHookParkedRows;
+  const std::size_t parked_rows = std::min(kHookParkedRows, scratch_rows_);
   struct Parked {
     void* buffer;
     std::size_t bytes;
   };
   std::vector<Parked> parked{
-      {s_.res, kParked * c.HcDim() * sizeof(float)},
-      {s_.inject,
-       kParked * c.hc_count * HcInjectParts(c.hidden_size) * sizeof(float)}};
+      {s_.res, parked_rows * c.HcDim() * sizeof(float)},
+      {s_.inject, parked_rows * c.hc_count * HcInjectParts(c.hidden_size) *
+                      sizeof(float)}};
   if (xn_half) {
-    parked.push_back({s_.xn_half, kParked * XnHalfStride() * sizeof(__half)});
-    parked.push_back({s_.xn_q8t, Q8TiledBytes(kParked, c.HcDim())});
+    parked.push_back(
+        {s_.xn_half, parked_rows * XnHalfStride() * sizeof(__half)});
+    parked.push_back({s_.xn_q8t, Q8TiledBytes(parked_rows, c.HcDim())});
   } else {
-    parked.push_back({s_.xn, kParked * c.HcDim() * sizeof(float)});
+    parked.push_back({s_.xn, parked_rows * c.HcDim() * sizeof(float)});
   }
   if (deferred) {
-    parked.push_back({s_.block_out, kParked * c.hidden_size * sizeof(float)});
-    parked.push_back({s_.hc_defer_w, kParked * c.hc_count * sizeof(float)});
+    parked.push_back(
+        {s_.block_out, parked_rows * c.hidden_size * sizeof(float)});
+    parked.push_back({s_.hc_defer_w, parked_rows * c.hc_count * sizeof(float)});
   }
   if (hook_park_ == nullptr) {
-    const std::size_t most =
-        kParked * (c.HcDim() * sizeof(float) + XnHalfStride() * sizeof(__half) +
-                   c.hc_count * HcInjectParts(c.hidden_size) * sizeof(float) +
-                   c.hidden_size * sizeof(float) + c.hc_count * sizeof(float)) +
-        Q8TiledBytes(kParked, c.HcDim());
-    if (!Check(hipMalloc(&hook_park_, most), "layer hook park", error_msg))
+    // Later hooks can run on a larger scratch set. Allocate once for the
+    // maximum, but never copy past the current set's row capacity.
+    if (!Check(hipMalloc(&hook_park_, HookParkBytes()), "layer hook park",
+               error_msg))
       return false;
   }
   auto* at = static_cast<std::uint8_t*>(hook_park_);

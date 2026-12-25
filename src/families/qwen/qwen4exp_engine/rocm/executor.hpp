@@ -699,14 +699,16 @@ public:
   static constexpr std::uint32_t kWideRows = 64;
   /// Most logit rows a session pins for shared verification.
   static constexpr std::uint32_t kMaxFrontierRows = 8;
-  static_assert(kWideRows <= hip::kLoraScratchFloats / hip::kLowRankMaxRank);
-  /// Every decode route, wide copy verification and batched MTP chains
-  /// included, stays below this row of the shared scratch; a layer hook
-  /// parks these rows of the prefill pass it interrupts.
-  static constexpr std::uint32_t kHookParkedRows = kWideRows;
-  /// Sessions and rows of a decode batch's attention tables.
-  static constexpr std::uint32_t kAttentionBatchSessions = 8;
-  static constexpr std::uint32_t kAttentionBatchRows = 64;
+  /// Keep packed chains separate from a single wide copy verification.
+  static constexpr std::uint32_t kAttentionBatchSessions = kDecodeSessions;
+  static constexpr std::uint32_t kAttentionBatchRows = kDecodeBatchRows;
+  /// A layer hook parks the prefill rows that a decode can overwrite.
+  static constexpr std::uint32_t kHookParkedRows =
+      std::max(kWideRows, kDecodeBatchRows);
+  // SmallRows stages one rank vector per packed row, even for the head.
+  // Keep the larger allocation local to this executor, not the shared ABI.
+  static constexpr std::size_t kPackedLoraFloats =
+      std::size_t{kHookParkedRows} * hip::kLowRankMaxRank;
   [[nodiscard]] std::uint32_t max_copy_rows() const noexcept {
     return speculative()
                ? std::min({kWideRows, options_.max_batch, copy_rows_cap_})
@@ -1802,11 +1804,19 @@ private:
                        std::uint32_t rows, std::string* error) const;
   bool QuantizeBatch(const float* x, std::uint32_t rows, std::uint32_t cols,
                      std::string* error) const;
+  [[nodiscard]] std::size_t BatchLogitRows() const noexcept {
+    return std::max(max_copy_rows(),
+                    kDecodeSessions * std::min(kDecodeRows, max_speculative()));
+  }
   bool AllocateBatch(std::string* error_msg) const;
   /// Every session's sparse attention of a decode batch in one launch per
   /// kernel (AttentionBatchTable). BatchAttentionLayer: the layer's weights
   /// and geometry take the batched launches; BatchAttention enqueues them
   /// for layer `il` over the batch's rows of `base`.
+  struct AttentionBytes {
+    std::size_t table, partials, lists, counts;
+  };
+  [[nodiscard]] AttentionBytes BatchAttentionSize() const;
   bool AllocateBatchAttention(std::string* error_msg) const;
   [[nodiscard]] bool BatchAttentionLayer(const DeviceLayer& l) const;
   /// A decode batch's PLE projections, norms and gate over all `rows` at
@@ -2073,6 +2083,7 @@ private:
   mutable bool ple_cold_{false};
   /// The next chunk's n-gram prefetch waits for this pass's first yield.
   mutable bool prefetch_deferred_{false};
+  [[nodiscard]] std::size_t HookParkBytes() const;
   bool RunLayerHook(Session& session, std::string* error_msg) const;
   void* hc_fused_state_{nullptr};   ///< HcMixQ8Fused's counters (zeroed)
   void* gdn_fused_state_{nullptr};  ///< GatedDeltaNet's fused-pass counters
@@ -2083,7 +2094,8 @@ private:
   /// projection's slot order and runs (kRouteRows rows at most).
   std::int32_t* route_groups_{nullptr};
   std::int32_t* route_order_{nullptr};
-  static constexpr std::uint32_t kRouteRows = 64;  // MMVQ_MAX_ROUTED_BATCH
+  // Must match MMVQ_MAX_ROUTED_BATCH; slot capacity is checked separately.
+  static constexpr std::uint32_t kRouteRows = kDecodeBatchRows;
   /// The shared expert's down projection input in MoeBatch while the routed
   /// gate/up reads x's Q8_1 rows from the activation scratch.
   void* moe_side_q8_{nullptr};

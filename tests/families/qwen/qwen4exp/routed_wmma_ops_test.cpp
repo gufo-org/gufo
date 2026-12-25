@@ -1116,7 +1116,7 @@ void CheckWideQ8Routing() {
 /// launch bit for bit, whatever batch it shares, or the text of a request
 /// would depend on its neighbours and on its own draft lengths.
 void CheckGatedWideShape() {
-  constexpr int experts = 64, rows = 512, cols = 2048, used = 8, tokens = 32;
+  constexpr int experts = 64, rows = 512, cols = 2048, used = 8, tokens = 128;
   for (const auto type : {q::WeightType::kQ4_K, q::WeightType::kQ5_K}) {
     const auto a = type == q::WeightType::kQ4_K
                        ? MakeQ4K(experts, rows, cols, 303)
@@ -1150,7 +1150,7 @@ void CheckGatedWideShape() {
               experts, used, nullptr))
         throw std::runtime_error("single-token gated launch failed");
     const auto reference = Download(single, count);
-    for (const int n : {2, 3, 4, 5, 6, 7, 8, 9, 12, 16, 24, 32}) {
+    for (const int n : {2, 3, 4, 5, 6, 7, 8, 9, 12, 16, 24, 32, 64, 65, 128}) {
       CheckHip(hipMemset(batch, 0xff, count * sizeof(float)), "hipMemset");
       if (qwen4exp_mmq_moe_gated_vec(static_cast<int>(type), wa, wb, dx, di,
                                      batch, rows, cols, n, experts, used,
@@ -1171,7 +1171,7 @@ void CheckGatedWideShape() {
       }
     }
     std::cout << TypeName(type)
-              << " gated 512x2048 top-8: 2..32 tokens equal per-token "
+              << " gated 512x2048 top-8: 2..128 tokens equal per-token "
                  "launches\n";
     for (void* p : {static_cast<void*>(wa), static_cast<void*>(wb),
                     static_cast<void*>(dx), static_cast<void*>(di),
