@@ -532,10 +532,14 @@ fn servers_check(servers: &Result<Vec<Peer>, String>, machine: &Machine<'_>) -> 
     check.number("expectedBytes", expected);
     for Peer { status, responding, .. } in peers {
         let state = if *responding { &status.state } else { "not responding" };
+        let caches = match status.releasable_bytes {
+            Some(bytes) if bytes != 0 => format!(", {} GiB in caches", gib(bytes)),
+            _ => String::new(),
+        };
         check.detail(
             format!("{} {} ({})", status.kind, status.model, status.pid),
             format!(
-                "{state}, {} GiB held, {} GiB expected{}",
+                "{state}, {} GiB held{caches}, {} GiB expected{}",
                 gib(status.held_bytes),
                 gib(status.expected_bytes),
                 match status.managed_bytes {

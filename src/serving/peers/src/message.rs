@@ -42,6 +42,9 @@ pub struct Status {
     /// The largest error of that number measured in this setup; none when it was
     /// never measured.
     pub need_error_bytes: Option<u64>,
+    /// The most its caches give back when the machine runs short of memory.
+    /// `None` from a version that does not tell it, which is not 0.
+    pub releasable_bytes: Option<u64>,
 }
 
 /// A process on the bus.
@@ -132,6 +135,7 @@ impl Status {
             ("need_bytes", number(self.need_bytes)),
             ("managed_bytes", number(self.managed_bytes)),
             ("need_error_bytes", self.need_error_bytes.map_or(Value::Null, number)),
+            ("releasable_bytes", self.releasable_bytes.map_or(Value::Null, number)),
         ]);
         dump(&value, Numbers::Canonical).unwrap_or_default()
     }
@@ -156,6 +160,10 @@ impl Status {
                 .get("need_error_bytes")
                 .filter(|error| error.as_number().is_some())
                 .map(|error| count(Some(error))),
+            releasable_bytes: value
+                .get("releasable_bytes")
+                .filter(|value| value.as_number().is_some())
+                .map(|value| count(Some(value))),
         })
     }
 }

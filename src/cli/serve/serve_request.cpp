@@ -18,6 +18,7 @@
 #include "src/runtime/hip/heap_placement.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/ledger.hpp"
+#include "src/runtime/mem/releasable.hpp"
 
 struct GufoCliServer : gufo::server::LoadedServer {
   using LoadedServer::LoadedServer;
@@ -250,6 +251,9 @@ const GufoCliPeersHost& PeersHost() noexcept {
                 need && need->error_bytes
                     ? *need->error_bytes
                     : std::numeric_limits<std::uint64_t>::max();
+            found->releasable_bytes = totals.pooled_bytes +
+                                      totals.lendable_bytes +
+                                      mem::ReleasableMemory::Process().bytes();
           },
   };
   return kHost;

@@ -181,6 +181,7 @@ pub struct GufoCliPeersMemory {
     pub need_managed_bytes: u64,
     /// `u64::MAX` when it was never measured.
     pub need_error_bytes: u64,
+    pub releasable_bytes: u64,
 }
 
 /// What a server that tells the others about itself needs (`gufo_peers`).
@@ -301,6 +302,7 @@ impl CheckedHost<'_> {
                         error_bytes: (found.need_error_bytes != u64::MAX)
                             .then_some(found.need_error_bytes),
                     }),
+                    releasable_bytes: found.releasable_bytes,
                 }
             }),
         }))

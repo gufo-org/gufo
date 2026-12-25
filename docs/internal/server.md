@@ -2586,8 +2586,9 @@ GPU memory the kernel counts for it. `expected_mib` is what it will probably
 take on top: while it loads, the need its model announced or, for a model that
 announces none, the size of its weight files; then what is promised to sessions
 and the prompt cache. `state=not_responding` means
-that its connection is open but was silent for 15 seconds. This is information
-only: budgets and requests do not depend on it, and a server alone logs nothing.
+that its connection is open but was silent for 15 seconds. The servers also
+tell each other the most their caches give back when the machine runs short of
+memory, which `gufo diagnose` lists. This is information only: budgets and requests do not depend on it, and a server alone logs nothing.
 Up to 65 servers meet. `event=peers_unavailable` says once why a server does not
 take part, for example because it has no runtime directory, as many system
 services; it keeps trying. Servers of different users do not meet. While the

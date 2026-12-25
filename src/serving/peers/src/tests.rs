@@ -34,6 +34,7 @@ fn status(id: &str) -> Status {
         need_bytes: 80 * GIB,
         managed_bytes: 30 * GIB,
         need_error_bytes: Some(GIB / 2),
+        releasable_bytes: Some(2 * GIB),
     }
 }
 
@@ -74,6 +75,12 @@ fn other_versions_are_understood() {
     // An older or odd one: what is missing or has another type is empty.
     let old = peer(r#"{"type":"status","id":"a","pid":"x","held_bytes":-5}"#).status;
     assert_eq!((old.pid, old.held_bytes, old.model.as_str()), (0, 0, ""));
+    // That its caches give nothing back is another answer than none.
+    assert_eq!(old.releasable_bytes, None);
+    let odd = peer(r#"{"type":"status","id":"a","releasable_bytes":"x"}"#).status;
+    assert_eq!(odd.releasable_bytes, None);
+    let none = peer(r#"{"type":"status","id":"a","releasable_bytes":0}"#).status;
+    assert_eq!(none.releasable_bytes, Some(0));
     // A newer one: unknown fields stay for those who know them.
     let new = peer(r#"{"type":"status","id":"a","state":"draining","claim":{"bytes":5}}"#);
     assert_eq!(new.status.state, "draining");
@@ -154,6 +161,7 @@ struct Process {
     held: Arc<AtomicU64>,
     managed: Arc<AtomicU64>,
     promised: Arc<AtomicU64>,
+    releasable: Arc<AtomicU64>,
     need: Arc<Mutex<Option<Need>>>,
     /// Holds up every reading of the memory while it is locked; a reading
     /// that began counts itself in `readings`.
@@ -167,6 +175,8 @@ impl Process {
         let (held, promised) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(GIB)));
         let (driver, readings) = (Arc::new(Mutex::new(())), Arc::new(AtomicU64::new(0)));
         let memory = (held.clone(), promised.clone(), driver.clone(), readings.clone());
+        let releasable = Arc::new(AtomicU64::new(0));
+        let caches = releasable.clone();
         let need = Arc::new(Mutex::new(None));
         let announced = need.clone();
         let managed = Arc::new(AtomicU64::new(0));
@@ -186,6 +196,7 @@ impl Process {
                     managed_bytes: taken.load(Ordering::Relaxed),
                     promised_bytes: memory.1.load(Ordering::Relaxed),
                     need: *announced.lock().unwrap(),
+                    releasable_bytes: caches.load(Ordering::Relaxed),
                 };
                 memory.3.fetch_add(1, Ordering::SeqCst);
                 drop(memory.2.lock());
@@ -193,7 +204,7 @@ impl Process {
             }),
         };
         let started = launch(config, base.to_owned(), 10 * GIB).unwrap();
-        Self { started, log, held, managed, promised, need, driver, readings }
+        Self { started, log, held, managed, promised, releasable, need, driver, readings }
     }
 
     fn set_state(&self, state: State) {
@@ -311,9 +322,11 @@ fn memory_is_told_when_it_moves() {
     until(&base, |list| list.peers.values().any(|peer| peer.status.held_bytes == 2 * GIB));
     member.promised.store(3 * GIB, Ordering::Relaxed);
     until(&base, |list| list.peers.values().any(|peer| peer.status.expected_bytes == 3 * GIB));
+    member.releasable.store(GIB, Ordering::Relaxed);
+    until(&base, |list| list.peers.values().any(|peer| peer.status.releasable_bytes == Some(GIB)));
     drop(member);
     let lines: Vec<_> = host.log.try_iter().collect();
-    assert_eq!(lines.iter().filter(|line| line.starts_with("level=0 ")).count(), 2, "{lines:?}");
+    assert_eq!(lines.iter().filter(|line| line.starts_with("level=0 ")).count(), 3, "{lines:?}");
 }
 
 /// The size of the files (10 GiB here) counts only until the model tells more.

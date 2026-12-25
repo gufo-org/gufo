@@ -55,6 +55,9 @@ pub struct Memory {
     pub promised_bytes: u64,
     /// Known once the model has read its files, if it tells it at all.
     pub need: Option<Need>,
+    /// The most its caches give back when the machine runs short: the prompt
+    /// cache, state pages made ahead and streamed experts.
+    pub releasable_bytes: u64,
 }
 
 /// What a model says it will hold once it is ready.

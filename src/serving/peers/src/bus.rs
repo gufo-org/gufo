@@ -73,6 +73,7 @@ impl Bus {
             need_bytes: 0,
             managed_bytes: 0,
             need_error_bytes: None,
+            releasable_bytes: Some(0),
         };
         let bus = Self {
             config,
@@ -113,7 +114,9 @@ impl Bus {
             .map_or((0, 0, None), |need| (need.bytes, need.managed_bytes, need.error_bytes));
         self.own.send_if_modified(|own| {
             let moved = own.held_bytes.abs_diff(memory.held_bytes) >= STEP_BYTES
-                || own.expected_bytes.abs_diff(expected) >= STEP_BYTES;
+                || own.expected_bytes.abs_diff(expected) >= STEP_BYTES
+                || own.releasable_bytes.unwrap_or(0).abs_diff(memory.releasable_bytes)
+                    >= STEP_BYTES;
             let known = (own.need_bytes, own.managed_bytes, own.need_error_bytes) == need;
             if own.state == state.name() && !moved && known {
                 return false;
@@ -121,6 +124,7 @@ impl Bus {
             state.name().clone_into(&mut own.state);
             (own.held_bytes, own.expected_bytes) = (memory.held_bytes, expected);
             (own.need_bytes, own.managed_bytes, own.need_error_bytes) = need;
+            own.releasable_bytes = Some(memory.releasable_bytes);
             true
         });
     }

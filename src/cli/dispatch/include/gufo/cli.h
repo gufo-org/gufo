@@ -764,6 +764,8 @@ typedef struct GufoCliPeersMemory {
   /* The largest error of that number measured in this setup; UINT64_MAX when
      it was never measured. */
   uint64_t need_error_bytes;
+  /* The most its caches give back when the machine runs short of memory. */
+  uint64_t releasable_bytes;
 } GufoCliPeersMemory;
 
 /* What a server that tells the others on this machine about itself
