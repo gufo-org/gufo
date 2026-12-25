@@ -4,8 +4,8 @@
 use crate::audio::{AudioJob, run_audio};
 use crate::check::check;
 use crate::ffi::{
-    GufoMediaControl, GufoMediaFacts, GufoMediaHost, GufoMediaModel, GufoMediaProgram, checked,
-    written,
+    GufoMediaControl, GufoMediaFacts, GufoMediaHost, GufoMediaModel, GufoMediaProgram, LogFn,
+    RunProgramFn, checked, written,
 };
 use crate::ffmpeg::{self, Programs};
 use crate::frames::{FrameBounds, TargetRate, run_interpolate, run_upscale, upscale_image};
@@ -148,7 +148,7 @@ impl Turn for Waiting<'_> {
 
 /// The programs of one step, which writes `output`.
 struct StepPrograms<'a> {
-    host: &'a GufoMediaHost,
+    run: RunProgramFn,
     control: &'a GufoMediaControl,
     output: &'a Path,
 }
@@ -170,7 +170,7 @@ impl StepPrograms<'_> {
             // everything passed outlives the call.
             checked(|set_error, error_ctx| unsafe {
                 let (program, status) = (&raw const program, &raw mut status);
-                (self.host.run_program)(program, status, write, write_ctx, set_error, error_ctx)
+                (self.run)(program, status, write, write_ctx, set_error, error_ctx)
             })
         });
         result.map(|()| (status, printed))
@@ -194,7 +194,7 @@ struct Ffmpeg<'a> {
 
 impl Ffmpeg<'_> {
     fn writing<'a>(&'a self, output: &'a Path) -> StepPrograms<'a> {
-        StepPrograms { host: &self.worker.host, control: &self.control, output }
+        StepPrograms { run: self.worker.run_program, control: &self.control, output }
     }
 }
 
@@ -222,20 +222,14 @@ impl Codec for Ffmpeg<'_> {
 
 /// Runs the jobs of the store.
 struct Worker {
-    host: GufoMediaHost,
+    // Not the whole host: its context ends with the launch.
+    run_program: RunProgramFn,
+    log: LogFn,
     model: Arc<Model>,
     facts: Facts,
     limits: Limits,
     turn: ModelLock,
 }
-
-// SAFETY: media_service.h makes `log` and `run_program`, all that is used of
-// the host here, callable from any thread.
-#[allow(unsafe_code)]
-unsafe impl Send for Worker {}
-// SAFETY: as above.
-#[allow(unsafe_code)]
-unsafe impl Sync for Worker {}
 
 impl Worker {
     fn work(&self, work: Work, task: &JobTask<'_>) -> Result<(), Stop> {
@@ -288,7 +282,7 @@ impl jobs::Host for Worker {
         // SAFETY: as in `StepPrograms::run`.
         #[allow(unsafe_code)]
         unsafe {
-            (self.host.log)(warning, GufoServeBytes::new(line));
+            (self.log)(warning, GufoServeBytes::new(line));
         }
     }
 }
@@ -456,7 +450,14 @@ impl GufoMediaService {
         let lock = RootLock::take(&host, &root).map_err(OpenError::NotReady)?;
         // SAFETY: as the caller guarantees.
         let model = Arc::new(unsafe { Model::new(model) });
-        let worker = Worker { host, model, facts, limits, turn: ModelLock::default() };
+        let worker = Worker {
+            run_program: host.run_program,
+            log: host.log,
+            model,
+            facts,
+            limits,
+            turn: ModelLock::default(),
+        };
         let store = Store::new(worker, root, options.queue_capacity, options.ttl_seconds)
             .map_err(|_| OpenError::Failed(b"cannot start the media job store".to_vec()))?;
         Ok(Self { store, _root: lock, names })

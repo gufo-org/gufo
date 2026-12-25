@@ -378,10 +378,10 @@ declares, each call of a runner, the programs a job starts; an FFmpeg that
 hangs, for a job that waits, is deleted or is running at shutdown; the counts
 and job answers of a running server; and the log, error lines and exit status of
 each launch. Runners are fakes, and the test runs itself in place of `ffmpeg`
-and `ffprobe`. `tests/serving/media/media_jobs.golden` and
-`tests/serving/media/media_scenarios.golden` were recorded from the C++ code the
-crate replaced; after an intended change, record the second with `--record` and
-list the changed lines in the pull request. `media_video_test` runs the real
+and `ffprobe`. `tests/serving/media/media_jobs.golden` was recorded from the C++ code the crate
+replaced. `tests/serving/media/media_scenarios.golden` holds lines of both: those
+of scenarios added since come from the Rust service. After an intended change,
+record it with `--record` and list the changed lines in the pull request. `media_video_test` runs the real
 programs.
 
 `text_generation_scheduler_scenario_test` records what the text scheduler

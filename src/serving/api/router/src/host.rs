@@ -130,6 +130,7 @@ const _: () = {
     const fn shared<T: Send + Sync>() {}
     shared::<gufo_embed::GufoEmbedService>();
     shared::<gufo_decision::GufoDecisionService>();
+    shared::<gufo_media_service::GufoMediaService>();
 };
 
 #[allow(unsafe_code)]

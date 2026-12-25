@@ -311,6 +311,16 @@ pub struct GufoMediaProgram {
     pub control: *const GufoMediaControl,
 }
 
+pub type LogFn = unsafe extern "C" fn(warning: bool, line: GufoServeBytes);
+pub type RunProgramFn = unsafe extern "C" fn(
+    program: *const GufoMediaProgram,
+    status: *mut i32,
+    write: GufoServeWriteFn,
+    write_ctx: *mut c_void,
+    set_error: GufoServeWriteFn,
+    error_ctx: *mut c_void,
+) -> c_int;
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct GufoMediaHost {
@@ -333,15 +343,8 @@ pub struct GufoMediaHost {
         error_ctx: *mut c_void,
     ) -> *mut c_void,
     pub unlock_root: unsafe extern "C" fn(lock: *mut c_void),
-    pub log: unsafe extern "C" fn(warning: bool, line: GufoServeBytes),
-    pub run_program: unsafe extern "C" fn(
-        program: *const GufoMediaProgram,
-        status: *mut i32,
-        write: GufoServeWriteFn,
-        write_ctx: *mut c_void,
-        set_error: GufoServeWriteFn,
-        error_ctx: *mut c_void,
-    ) -> c_int,
+    pub log: LogFn,
+    pub run_program: RunProgramFn,
 }
 
 /// What C++ calls an allocation failure.
