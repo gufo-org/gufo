@@ -785,7 +785,8 @@ TEST_CASE("InPlaceWriteWaits") {
       written = ids.back();
     };
     // A timeout or a skipped wait lets the acquire fail the write: release
-    // it then, since reassigning the slot waits for the read in flight.
+    // it then, since reassigning the slot waits for the read in flight. A
+    // write that finishes before the acquire retires its rows still publishes.
     const auto watch = [&runner](std::string_view line) {
       if (line.find("event=disk_write_awaited") != std::string_view::npos &&
           (line.find("outcome=timeout") != std::string_view::npos ||
@@ -869,9 +870,11 @@ TEST_CASE("InPlaceWriteWaits") {
           auto lease = acquire(target);
           if (next == Next::kTimeout || next == Next::kTimeoutOther)
             for (turn = 1; turn < (next == Next::kTimeout ? 3 : 2); ++turn) {
-              // The third turn's write is worth the whole cap again.
+              // The third turn's write is worth the whole cap, even where an
+              // earlier turn's released write published and it saves only the
+              // last tokens.
               if (turn == 2)
-                runner->adapter->cost = kWorth;
+                runner->adapter->cost = cache::CostEstimate{20, 0, 1e12, 1e12};
               write(std::move(lease), target);
               target =
                   next == Next::kTimeout ? diverged(target) : diverged(prompt);
@@ -994,7 +997,11 @@ TEST_CASE("InPlaceWriteWaits") {
            contains(r.waits[0], "outcome=timeout"));
     assert(contains(r.waits[1], "tokens=300 own=0") &&
            contains(r.waits[1], "outcome=backoff"));
-    assert(r.served && r.cached == 0);
+    // The released write is reused if it published before its rows retired.
+    const bool published =
+        !LogLines(r.log, "event=published tokens=512").empty();
+    assert(r.served && r.cached == (published ? 512 : 0) &&
+           r.from_disk == published);
   }
   {
     // Restoring costs more than the prefill saves: no wait.
