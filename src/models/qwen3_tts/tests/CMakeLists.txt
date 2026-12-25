@@ -90,7 +90,7 @@ gufo_add_test(qwen3_tts_talker_hip_prefill_test
   SOURCES talker_hip_prefill_test.cpp
   LIBS gufo_qwen3_tts gufo_qwen3_tts_hip hip::host
   LABELS hip gpu rdna35 models qwen3-tts talker prefill quality external-model slow
-    qwen3-tts-gpu
+    qwen3-tts-custom-gpu
   SKIP_RETURN_CODE 77)
 
 gufo_add_test(qwen3_tts_variant_talker_hip_test

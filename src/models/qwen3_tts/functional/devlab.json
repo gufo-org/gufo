@@ -82,7 +82,20 @@
       "category": "tts",
       "asset": "tts-custom",
       "service": "tts",
-      "variant": "custom"
+      "variant": "custom",
+      "ctest": [
+        {
+          "labels": [
+            "qwen3-tts-custom-gpu"
+          ],
+          "rules": [
+            "tts"
+          ],
+          "environment": {
+            "QWEN3_TTS_MODEL_ROOT": "asset"
+          }
+        }
+      ]
     },
     "qwen3-tts-design": {
       "title": "Qwen3-TTS design",
