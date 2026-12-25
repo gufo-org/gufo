@@ -177,12 +177,16 @@ ResourceReservation ResourceCharge::ReserveBacking(
         "backing assignment requires spill, private state or tail");
   if (blocks.empty())
     throw std::invalid_argument("empty backing assignment");
-  std::vector<const GufoCharge*> handles;
-  handles.reserve(blocks.size());
-  for (const auto& block : blocks)
-    handles.push_back(Handle(block.token_));
+  const auto* single = Handle(blocks.front().token_);
+  std::vector<const GufoCharge*> several;
+  if (blocks.size() > 1) {
+    several.reserve(blocks.size());
+    for (const auto& block : blocks)
+      several.push_back(Handle(block.token_));
+  }
   const GufoCharge* charge{};
-  CheckLedger(gufo_charge_assign(handles.data(), handles.size(),
+  CheckLedger(gufo_charge_assign(several.empty() ? &single : several.data(),
+                                 blocks.size(),
                                  static_cast<std::uint8_t>(category), &charge));
   return ResourceReservation(Own(charge));
 }

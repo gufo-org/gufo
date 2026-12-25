@@ -1,12 +1,15 @@
 //! The prompt cache's core: which bytes it holds and which checkpoint ends
-//! where. The C++ classes in `src/runtime/cache` own the handles, the payloads
-//! and the disk store. This module is the C boundary, declared in
-//! `include/gufo/prompt_cache.h`; the others contain no unsafe code.
+//! where, and which leaves first. The C++ classes in `src/runtime/cache` own
+//! the handles, the payloads and the disk store. This module and the `_ffi`
+//! ones are the C boundary, declared in `include/gufo/prompt_cache.h`; the
+//! others contain no unsafe code.
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 pub mod index;
 pub mod ledger;
+pub mod retention;
+pub mod retention_ffi;
 pub mod trie;
 
 use gufo_ffi::{export_free, guard, guard_or, input, output, try_box};
@@ -56,6 +59,7 @@ pub type GufoLedger = Ledger;
 pub type GufoCharge = Charge;
 pub type GufoChargePin = Pin;
 pub type GufoCacheIndex = Index;
+pub type GufoRetention = retention::Retention;
 /// `GufoLedgerLimits`.
 pub type GufoLedgerLimits = Limits;
 /// `GufoLedgerSnapshot`.
@@ -271,18 +275,20 @@ pub unsafe extern "C" fn gufo_charge_assign(
         // SAFETY: the caller guarantees `count` readable pointers.
         let handles = unsafe { input(blocks, count) }?;
         let category = Category::from_index(category)?;
-        let mut blocks = Vec::new();
-        if blocks.try_reserve_exact(count).is_err() {
+        // SAFETY: the caller guarantees each handle is live or null.
+        let mut blocks = handles.iter().map(|&handle| unsafe { share(handle) });
+        let Some(first) = blocks.next().flatten() else {
+            return Some(Err(Refusal::NotPoolBacking));
+        };
+        let mut rest = Vec::new();
+        if rest.try_reserve_exact(blocks.len()).is_err() {
             return Some(Err(Refusal::NoMemory));
         }
-        for &handle in handles {
-            // SAFETY: the caller guarantees each is live or null.
-            let Some(block) = (unsafe { share(handle) }) else {
-                return Some(Err(Refusal::NotPoolBacking));
-            };
-            blocks.push(block);
+        for block in blocks {
+            let Some(block) = block else { return Some(Err(Refusal::NotPoolBacking)) };
+            rest.push(block);
         }
-        Some(Charge::assign(blocks, category).map(Arc::into_raw))
+        Some(Charge::assign(first, rest, category).map(Arc::into_raw))
     })
 }
 

@@ -118,15 +118,13 @@ impl State {
         }
     }
 
-    fn peaks(&mut self) {
+    /// Follows a change whose only growing category is `category`.
+    fn peaks(&mut self, category: Category) {
         let t = &mut self.totals;
-        for (peak, bytes) in t.peak_bytes.iter_mut().zip(t.bytes) {
-            *peak = bytes.max(*peak);
-        }
+        let peak = &mut t.peak_bytes[category as usize];
+        *peak = t.bytes[category as usize].max(*peak);
         t.peak_total_bytes = t.peak_total_bytes.max(t.total_bytes);
         t.peak_ram_bytes = t.peak_ram_bytes.max(t.ram_bytes);
-        t.peak_persistence_pinned_bytes =
-            t.peak_persistence_pinned_bytes.max(t.persistence_pinned_bytes);
     }
 
     /// Adds `bytes` when the budgets hold them. Compares by subtraction, so a
@@ -279,7 +277,7 @@ impl Ledger {
             state.release(Category::Metadata, bytes);
             return Err(refusal);
         }
-        state.peaks();
+        state.peaks(Category::Metadata);
         Ok(())
     }
 
@@ -336,7 +334,7 @@ impl Drop for Block {
 /// assigned to it, which return to free when the last handle goes.
 pub enum Charge {
     Own(Block),
-    Assigned(Vec<Arc<Charge>>),
+    Assigned(Arc<Charge>, Vec<Arc<Charge>>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -350,13 +348,13 @@ pub struct Info {
 }
 
 impl Charge {
-    /// The blocks; an assignment holds at least one, each an `Own` charge.
+    /// The first block, which every charge has, and the others.
     fn blocks(&self) -> impl Iterator<Item = &Block> {
-        let (own, assigned) = match self {
+        let (first, rest) = match self {
             Self::Own(block) => (Some(block), &[][..]),
-            Self::Assigned(charges) => (None, &charges[..]),
+            Self::Assigned(first, rest) => (first.pool_block(), &rest[..]),
         };
-        own.into_iter().chain(assigned.iter().filter_map(|charge| charge.pool_block()))
+        first.into_iter().chain(rest.iter().filter_map(|charge| charge.pool_block()))
     }
 
     fn pool_block(&self) -> Option<&Block> {
@@ -367,7 +365,7 @@ impl Charge {
     }
 
     fn assigned(&self) -> bool {
-        matches!(self, Self::Assigned(_))
+        matches!(self, Self::Assigned(..))
     }
 
     fn ledger(&self) -> Option<&Arc<Ledger>> {
@@ -378,7 +376,7 @@ impl Charge {
         let mut locked = ledger.lock(Step::Reserve);
         locked.state.admit(category, bytes)?;
         locked.state.totals.reserved_bytes[category as usize] += bytes;
-        locked.state.peaks();
+        locked.state.peaks(category);
         drop(locked);
         Ok(Arc::new(Self::Own(Block {
             ledger,
@@ -407,7 +405,7 @@ impl Charge {
                 block.set_category(Category::Materialized);
             }
         }
-        state.peaks();
+        state.peaks(Category::Materialized);
         Ok(())
     }
 
@@ -450,7 +448,7 @@ impl Charge {
         let (category, old) = (block.category(), block.bytes());
         if grow {
             state.admit(category, bytes - old)?;
-            state.peaks();
+            state.peaks(category);
         } else {
             state.release(category, old - bytes);
         }
@@ -459,34 +457,31 @@ impl Charge {
     }
 
     /// Assigns free pool blocks to one payload owner, all or none.
-    pub fn assign(blocks: Vec<Arc<Self>>, category: Category) -> Result<Arc<Self>> {
-        let Some(ledger) = blocks.first().and_then(|first| first.ledger()).map(Arc::clone) else {
-            return Err(Refusal::NotPoolBacking);
-        };
-        if blocks.iter().any(|charge| charge.pool_block().is_none()) {
+    pub fn assign(first: Arc<Self>, rest: Vec<Arc<Self>>, category: Category) -> Result<Arc<Self>> {
+        let blocks = || std::iter::once(&first).chain(&rest);
+        if blocks().any(|charge| charge.pool_block().is_none()) {
             return Err(Refusal::NotPoolBacking);
         }
-        if blocks.iter().any(|c| c.ledger().is_none_or(|other| !Arc::ptr_eq(other, &ledger))) {
+        let Some(ledger) = first.ledger() else { return Err(Refusal::NotPoolBacking) };
+        if rest.iter().any(|c| c.ledger().is_none_or(|other| !Arc::ptr_eq(other, ledger))) {
             return Err(Refusal::SpansLedgers);
         }
         // Sorted, not pairwise: a 15.7 GB private state is 240k blocks (#1317).
-        if blocks.len() > 1 {
-            let mut seen: Vec<_> = blocks.iter().map(Arc::as_ptr).collect();
+        if !rest.is_empty() {
+            let mut seen: Vec<_> = blocks().map(Arc::as_ptr).collect();
             seen.sort_unstable();
             if seen.windows(2).any(|pair| std::ptr::eq(pair[0], pair[1])) {
                 return Err(Refusal::DuplicateBlock);
             }
         }
+        let blocks = || blocks().filter_map(|charge| charge.pool_block());
         let mut locked = ledger.lock(Step::Reserve);
         let state = &mut *locked.state;
-        let free = |charge: &Arc<Self>| {
-            charge.pool_block().is_some_and(|block| block.category() == Category::Free)
-        };
-        if !blocks.iter().all(free) {
+        if blocks().any(|block| block.category() != Category::Free) {
             return Err(Refusal::Exhausted);
         }
         state.fault(Step::Reserve)?;
-        for block in blocks.iter().filter_map(|charge| charge.pool_block()) {
+        for block in blocks() {
             let bytes = block.bytes();
             state.totals.bytes[Category::Free as usize] -= bytes;
             state.totals.bytes[category as usize] += bytes;
@@ -494,9 +489,9 @@ impl Charge {
             block.set_category(category);
             block.reserved.store(true, Relaxed);
         }
-        state.peaks();
+        state.peaks(category);
         drop(locked);
-        Ok(Arc::new(Self::Assigned(blocks)))
+        Ok(Arc::new(Self::Assigned(first, rest)))
     }
 
     /// Continues a search for `count` adjacent free pool blocks over the next
@@ -526,11 +521,13 @@ impl Charge {
 
 impl Drop for Charge {
     fn drop(&mut self) {
-        let Self::Assigned(charges) = self else { return };
-        let Some(first) = charges.first().and_then(|charge| charge.pool_block()) else { return };
-        let mut locked = first.ledger.lock(Step::Release);
+        if !self.assigned() {
+            return;
+        }
+        let Some(ledger) = self.ledger() else { return };
+        let mut locked = ledger.lock(Step::Release);
         let state = &mut *locked.state;
-        for block in charges.iter().filter_map(|charge| charge.pool_block()) {
+        for block in self.blocks() {
             let (category, bytes) = (block.category(), block.bytes());
             debug_assert!(block.pins() == 0 && category != Category::Free);
             state.totals.bytes[category as usize] -= bytes;
@@ -541,7 +538,7 @@ impl Drop for Charge {
             block.set_category(Category::Free);
             block.reserved.store(false, Relaxed);
         }
-        state.peaks();
+        state.peaks(Category::Free);
         // The blocks themselves go after the lock.
     }
 }
@@ -579,7 +576,8 @@ impl Pin {
         for block in charge.blocks() {
             block.pins.store(block.pins() + 1, Relaxed);
         }
-        state.peaks();
+        let peak = &mut state.totals.peak_persistence_pinned_bytes;
+        *peak = state.totals.persistence_pinned_bytes.max(*peak);
         drop(locked);
         Ok(Self(charge))
     }
@@ -644,9 +642,10 @@ mod tests {
                 block
             })
             .collect();
-        let owner = Charge::assign(blocks[1..3].to_vec(), Category::Assigned).unwrap();
+        let share = |i: usize| Arc::clone(&blocks[i]);
+        let owner = Charge::assign(share(1), vec![share(2)], Category::Assigned).unwrap();
         assert_eq!(
-            Charge::assign(blocks[..2].to_vec(), Category::Assigned).err(),
+            Charge::assign(share(0), vec![share(1)], Category::Assigned).err(),
             Some(Refusal::Exhausted)
         );
         let mut run = 0;
@@ -663,9 +662,8 @@ mod tests {
         drop(pin);
         let t = l.snapshot();
         assert_eq!((t.bytes[Category::Free as usize], t.persistence_pinned_bytes), (40, 0));
-        let duplicate = vec![Arc::clone(&blocks[0]), Arc::clone(&blocks[0])];
         assert_eq!(
-            Charge::assign(duplicate, Category::PrivateState).err(),
+            Charge::assign(share(0), vec![share(0)], Category::PrivateState).err(),
             Some(Refusal::DuplicateBlock)
         );
         drop(blocks);

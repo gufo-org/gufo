@@ -2,14 +2,16 @@
 #define GUFO_CACHE_RETENTION_HPP_
 
 #include <array>
-#include <bitset>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stop_token>
 
 #include "src/runtime/cache/adapter.hpp"
 #include "src/runtime/cache/prefix_index.hpp"
+
+struct GufoRetention;
 
 namespace gufo::cache {
 // Retention roles differ from execution provenance (prompt/grid/generated).
@@ -131,7 +133,7 @@ struct RetentionRequest {
   // A disk-only capture (over budget, or refused RAM after eviction): the
   // RAM records its tokens extend that have a disk copy are superseded by
   // it, so byte pressure reclaims those before any other conversation's
-  // (see RetentionPolicy::Victim).
+  // (see `superseded` in prompt_cache/src/retention.rs).
   bool supersedes_prefixes{false};
   // Byte pressure only: evict no record this refuses, because removing it
   // would not return the memory the caller needs. Null accepts every record.
@@ -192,47 +194,20 @@ public:
   [[nodiscard]] std::size_t RetainedPayloadBytes() const noexcept;
 
 private:
+  // Slots of the Rust policy, which holds every rule and each record's
+  // history (prompt_cache/src/retention.rs).
   struct Record {
     std::shared_ptr<const Checkpoint> checkpoint;
     IndexEntryId entry;
-    RetentionPurpose purpose{};
-    Rows stable{};
-    std::uint64_t last_used{};
-    // admitted_bytes_ at the last reuse of this record's conversation, valid
-    // when `reused` is set, and after its admission or last use. Two plain
-    // words keep the record table's metadata charge unchanged.
-    std::uint64_t reused_bytes{}, used_bytes{};
-    // Two continuations once extended this record directly.
-    std::uint64_t forked : 1 {false};
-    std::uint64_t persistable : 1 {true};
-    std::uint64_t frontier_used : 1 {false};
-    std::uint64_t reused : 1 {false};
-    // Admitted by a turn that reused a cached prefix. Unlike `reused`, a
-    // restore of this record by another request (Touch) does not set it.
-    std::uint64_t turn_reused : 1 {false};
-    std::uint64_t turn : 59 {};
-    [[nodiscard]] std::optional<std::uint64_t> ReusedAt() const {
-      return reused ? std::optional(reused_bytes) : std::nullopt;
-    }
-    void SetReusedAt(std::uint64_t bytes) {
-      reused = true;
-      reused_bytes = bytes;
-    }
-    // Retained records extending this one, by slot.
-    std::bitset<kRecordLimit> below;
   };
-  std::size_t Find(CheckpointId) const;
-  bool Branch(std::size_t) const;
-  std::uint32_t Priority(std::size_t, const RetentionRequest* = nullptr) const;
-  bool Related(std::size_t, std::size_t) const;
-  void Relate(std::size_t);
-  std::array<std::uint64_t, 6> PressureOrder(std::size_t,
-                                             const RetentionRequest&,
-                                             std::uint32_t priority) const;
-  std::size_t UniqueBytes(std::size_t) const;
-  std::size_t UniquePayloadBytes(std::size_t) const noexcept;
-  bool Persisting(std::size_t) const;
-  std::size_t Victim(const RetentionRequest&, bool records) const;
+  struct PolicyFree {
+    void operator()(GufoRetention*) const noexcept;
+  };
+  struct Selection;
+  [[nodiscard]] std::size_t Known(CheckpointId) const;
+  [[nodiscard]] std::uint32_t Priority(std::size_t,
+                                       const RetentionRequest* = nullptr) const;
+  [[nodiscard]] std::size_t Victim(const RetentionRequest&, bool records) const;
   void Erase(std::size_t, RetentionReason, std::uint32_t rank);
   void Emit(RetentionAction, RetentionReason, CheckpointId, Rows,
             RetentionPurpose, std::uint32_t, std::uint64_t,
@@ -245,12 +220,8 @@ private:
   ResourceCharge metadata_;
   std::array<Record, kRecordLimit> records_;
   std::size_t limit_, size_{};
-  std::uint64_t clock_{}, sequence_{};
-  // Unique payload bytes admitted so far; measures budget turnover.
-  std::uint64_t admitted_bytes_{};
-  // Payload capacities are immutable. Only record membership changes this
-  // total; access recency and borrowed-row preservation do not.
-  mutable std::optional<std::size_t> retained_payload_bytes_;
+  std::uint64_t sequence_{};
+  std::unique_ptr<GufoRetention, PolicyFree> policy_;
 };
 }  // namespace gufo::cache
 #endif

@@ -8,10 +8,10 @@
 extern "C" {
 #endif
 
-/* The C interface of the prompt cache's Rust core: the resource ledger and
-   the token index. The classes in src/runtime/cache own these handles; use
-   those. Every handle is freed once with its _free function, and a null
-   handle or missing pointer returns GUFO_LEDGER_INTERNAL. */
+/* The C interface of the prompt cache's Rust core: the resource ledger, the
+   token index and the RAM retention rules. The classes in src/runtime/cache own
+   these handles; use those. Every handle is freed once with its _free function,
+   and a null handle or missing pointer returns GUFO_LEDGER_INTERNAL. */
 typedef enum GufoLedgerStatus {
   GUFO_LEDGER_OK = 0,
   /* The budget is full; eviction may help. */
@@ -151,6 +151,132 @@ int gufo_cache_index_tokens(const GufoCacheIndex* index, uint64_t id,
                             uint32_t* tokens, size_t count);
 /* Ledger bytes of the nodes and records. */
 size_t gufo_cache_index_bytes(const GufoCacheIndex* index);
+
+/* Which RAM checkpoint leaves. Records live in slots below the limit; the
+   caller owns their checkpoints and serializes all calls. */
+typedef struct GufoRetention GufoRetention;
+
+/* The tokens and identities of a checkpoint or request. */
+typedef struct GufoCacheSequence {
+  const uint32_t* tokens;
+  size_t token_count;
+  const uint8_t* compatibility;
+  size_t compatibility_len;
+  const uint8_t* input;
+  size_t input_len;
+} GufoCacheSequence;
+
+typedef struct GufoRetentionRequest {
+  GufoCacheSequence sequence;
+  uint8_t purpose; /* RetentionPurpose */
+  uint64_t source; /* checkpoint id */
+  const uint64_t* protected_ids;
+  size_t protected_count;
+  int preserve_source;
+  int reused;
+  uint64_t reused_tokens;
+  int optional_frontier;
+  int supersedes_prefixes;
+} GufoRetentionRequest;
+
+/* A chunk's id is equal exactly for the same live chunk. */
+typedef struct GufoRetentionChunk {
+  size_t id;
+  size_t bytes;
+} GufoRetentionChunk;
+
+/* The next chunk_count chunks of the admission's, the first of which is
+   number first_chunk of its component. */
+typedef struct GufoRetentionComponent {
+  uint32_t id;
+  size_t first_chunk;
+  size_t chunk_count;
+} GufoRetentionComponent;
+
+typedef struct GufoRetentionAdmission {
+  uint64_t id;
+  int generated;
+  int persistable;
+  uint8_t purpose;
+  uint64_t stable;
+  uint64_t turn;
+  int reused;
+  uint64_t reused_tokens;
+  /* What the record keeps of the one it replaces. */
+  int inherits_reuse;
+  uint64_t inherited_reused_at;
+  int inherited_frontier_used;
+  int inherited_turn_reused;
+  size_t row_bytes;
+  size_t state_bytes;
+  size_t own_bytes;
+  const GufoRetentionComponent* components;
+  size_t component_count;
+  const GufoRetentionChunk* chunks;
+  size_t chunk_count;
+} GufoRetentionAdmission;
+
+typedef struct GufoRetentionRecord {
+  uint64_t id;
+  uint64_t boundary;
+  uint8_t purpose;
+  int persistable;
+  uint64_t last_used;
+  int was_reused;
+  uint64_t reused_at;
+  int frontier_used;
+  int turn_reused;
+} GufoRetentionRecord;
+
+/* Questions for GufoRetentionAskFn about the record in a slot. */
+enum {
+  /* A disk job pins its payload. */
+  GUFO_RETENTION_PERSISTING = 0,
+  /* Removing it returns memory the request can use. */
+  GUFO_RETENTION_RETURNS_MEMORY = 1,
+  /* The record itself, or any entry at its boundary, is complete on disk. */
+  GUFO_RETENTION_DURABLE = 2,
+  GUFO_RETENTION_DURABLE_COPY = 3,
+};
+/* Returns 0 or 1; must not call back into the policy or throw. */
+typedef int (*GufoRetentionAskFn)(void* context, uint8_t question, size_t slot);
+
+/* `limit` is 1 to 128. Every slot result is `limit` for none, and every
+   `sequences` holds one value for each slot, empty for free ones. */
+GufoRetention* gufo_retention_new(const GufoLedger* ledger, size_t limit);
+void gufo_retention_free(GufoRetention* policy);
+size_t gufo_retention_find(const GufoRetention* policy, uint64_t id);
+int gufo_retention_record(const GufoRetention* policy, size_t slot,
+                          GufoRetentionRecord* record);
+size_t gufo_retention_payload_bytes(const GufoRetention* policy);
+/* The rank in general, or for `request` when it is not null. */
+uint32_t gufo_retention_rank(const GufoRetention* policy, size_t slot,
+                             const GufoCacheSequence* sequences,
+                             const GufoRetentionRequest* request);
+int gufo_retention_is_unused_frontier(const GufoRetention* policy, size_t slot);
+/* The record at exactly this boundary; *branch says it is a branch point. */
+size_t gufo_retention_exact(const GufoRetention* policy,
+                            const GufoCacheSequence* sequences,
+                            const GufoCacheSequence* sequence, int* branch);
+/* Whether `victim` is an edited tail of the request's source. */
+int gufo_retention_edited(const GufoRetention* policy,
+                          const GufoCacheSequence* sequences,
+                          const GufoRetentionRequest* request, size_t victim);
+/* The record that leaves for the request. A failure gives none. */
+size_t gufo_retention_victim(const GufoRetention* policy,
+                             const GufoCacheSequence* sequences,
+                             const GufoRetentionRequest* request,
+                             int record_pressure, GufoRetentionAskFn ask,
+                             void* context);
+/* The slot the next admission takes. */
+size_t gufo_retention_free_slot(const GufoRetention* policy);
+/* Admits into the free slot, whose sequence `sequences` already holds. */
+GufoLedgerStatus gufo_retention_admit(GufoRetention* policy,
+                                      const GufoRetentionAdmission* admission,
+                                      const GufoCacheSequence* sequences,
+                                      uint32_t* rank);
+void gufo_retention_erase(GufoRetention* policy, size_t slot);
+void gufo_retention_touch(GufoRetention* policy, size_t slot);
 
 #ifdef __cplusplus
 }
