@@ -2604,19 +2604,19 @@ listed server holds counts as if it could come back, as it may belong to a
 server of another user. The warning names what is missing, who uses the memory
 and only the steps that would make enough room. It stays silent when a number is
 missing: a need that was never measured, a server of an older version on the
-bus, no bus, a container that shows its own `/proc/meminfo`, or GPU memory
-reserved by the BIOS. Memory cgroup limits are not part of it. The 4 GiB at
-which servers begin to give back their caches are not asked for on top; they
-cover the measured error of the needs, and a larger error raises the threshold.
-The need is that of the moment at which a model is ready. The buffers of the
-first passes and conversations (`growth_mib`) take more later, so two servers
-that fit now can still run short.
+bus, no bus, a container that shows its own `/proc/meminfo`, a machine with ZFS,
+whose cache is missing in the available memory, or GPU memory reserved by the
+BIOS. Memory cgroup limits are not part of it. The 4 GiB at which servers begin
+to give back their caches are not asked for on top; they cover the measured
+error of the needs, and a larger error raises the threshold. The need is that of
+the moment at which a model is ready. The buffers of the first passes and
+conversations (`growth_mib`) take more later, so two servers that fit now can
+still run short.
 
-A model whose weights find no room in the GPU's memory puts them into managed
-memory and then usually does not start
-([#2575](https://github.com/gufo-org/gufo/issues/2575)). The warning then says
-so and gives the amount that is missing on the GPU, although such a need was
-never measured.
+A model whose weights find no room below the driver's limit for the GPU puts them
+into managed memory. That counts against the memory of the machine and not
+against the limit, so it alone is no reason to warn. What such a model needs
+beside its weights still has to fit below the limit.
 
 `event=model_need` follows `event=load_completed` for a model that announces
 its need. `announced_mib` is the GPU memory the model computed before it loaded

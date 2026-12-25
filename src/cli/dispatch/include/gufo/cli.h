@@ -780,6 +780,8 @@ typedef struct GufoCliPeersMachine {
   uint64_t gpu_used_bytes;
   /* What is left of what the driver lets the GPU have. */
   uint64_t gpu_free_bytes;
+  /* A file cache can be given back that available_bytes leaves out. */
+  bool hidden_cache;
 } GufoCliPeersMachine;
 
 /* What a server that tells the others on this machine about itself

@@ -8,7 +8,7 @@
 //! nobody does. The host passes everybody's status on ([`Host`]); all it knows
 //! the others know as well, so any of them can take over.
 
-use crate::fit::{cannot_start, shortage};
+use crate::fit::shortage;
 use crate::message::{
     self, ALIVE, LIST_BYTES, List, MAX_CONNECTIONS, Message, Peer, STATUS_BYTES, Status,
 };
@@ -198,12 +198,7 @@ impl Bus {
         let machine = self.config.machine.clone();
         let reading = tokio::task::spawn_blocking(move || machine());
         let Ok(Ok(Some(machine))) = timeout(STUCK, reading).await else { return };
-        let found = {
-            let others = locked(&self.others);
-            let others = others.peers.values();
-            cannot_start(&own, &machine, others.clone())
-                .or_else(|| shortage(self.config.kind, &own, &machine, others))
-        };
+        let found = shortage(self.config.kind, &own, &machine, locked(&self.others).peers.values());
         if let Some(found) = found {
             (self.config.log)(WARN, found.text().as_bytes());
         }

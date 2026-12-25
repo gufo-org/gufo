@@ -212,7 +212,7 @@ def too_large(bus):
     still loading, and loads it. With room it says nothing."""
     machine = {"GUFO_TEST_PEERS_AVAILABLE_GIB": "120"}
     Path(bus.root, "waits", "need").write_text("80")
-    for model, need in (("waits-huge", "130"), ("waits-placed", "118 118"),
+    for model, need in (("waits-huge", "130"), ("waits-placed", "125 125"),
                         ("waits-large", "60"), ("small", "30")):
         Path(bus.root, model).mkdir()
         Path(bus.root, model, "need").write_text(need)
@@ -221,9 +221,16 @@ def too_large(bus):
     huge.wait("it needs 130.0 GiB, about 10.0 GiB more than can be made free.")
     kill(huge)
     placed = bus.start("placed", model="waits-placed", **machine)
-    placed.wait("it needs 118.0 GiB, about 2.0 GiB more than the GPU has free. "
-                "It will probably not start.")
+    placed.wait("it needs 125.0 GiB, about 5.0 GiB more than can be made free.")
     kill(placed)
+    # The same with a file cache that the available memory leaves out: silent.
+    hidden = bus.start("hidden", model="waits-placed",
+                       GUFO_TEST_PEERS_HIDDEN_CACHE="1", **machine)
+    bus.until([], hidden="loading")
+    Path(bus.root, "waits-placed", "go").touch()
+    hidden.listening()
+    assert not any("Not enough" in line for line in hidden.lines), hidden.lines
+    end(hidden)
     a = bus.start("a", model="waits", **machine)
     bus.until([], a="loading")
     fits = bus.start("fits", model="small", **machine)

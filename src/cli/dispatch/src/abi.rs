@@ -194,6 +194,7 @@ pub struct GufoCliPeersMachine {
     pub available_bytes: u64,
     pub gpu_used_bytes: u64,
     pub gpu_free_bytes: u64,
+    pub hidden_cache: bool,
 }
 
 /// What a server that tells the others about itself needs (`gufo_peers`).
@@ -330,6 +331,7 @@ impl CheckedHost<'_> {
                     available_bytes: found.available_bytes,
                     gpu_used_bytes: found.gpu_used_bytes,
                     gpu_free_bytes: found.gpu_free_bytes,
+                    hidden_cache: found.hidden_cache,
                 })
             }),
         });

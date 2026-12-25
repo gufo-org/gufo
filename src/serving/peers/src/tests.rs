@@ -213,6 +213,7 @@ impl Process {
                     available_bytes: 120 * GIB,
                     gpu_used_bytes: 0,
                     gpu_free_bytes: 20 * GIB,
+                    hidden_cache: false,
                 })
             }),
         };
@@ -393,12 +394,12 @@ fn a_load_that_does_not_fit_is_warned_about_once() {
     models(&alone, 1);
     huge.announce(need(130));
     huge.logs(&["level=2", "about 10.0 GiB more"]);
-    // Its weights found no room on the GPU, where 20 are free.
+    // Managed weights have no measured error and count all the same.
     let alone = TempDir::new("peers");
     let placed = Process::new(&alone, "placed", LONG);
     models(&alone, 1);
-    placed.announce(Need { error_bytes: None, managed_bytes: 30 * GIB, ..need(30) });
-    placed.logs(&["level=2", "about 14.0 GiB more than the GPU has free", "not start"]);
+    placed.announce(Need { error_bytes: None, managed_bytes: 125 * GIB, ..need(125) });
+    placed.logs(&["level=2", "about 5.0 GiB more than can be made free"]);
     // It fits, alone and hosting.
     first.announce(need(70));
     until(&base, |list| list.peers.values().any(|peer| peer.status.need_bytes == 70 * GIB));

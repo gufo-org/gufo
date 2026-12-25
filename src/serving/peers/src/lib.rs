@@ -62,6 +62,8 @@ pub struct Machine {
     pub gpu_used_bytes: u64,
     /// What is left of what the driver lets the GPU have.
     pub gpu_free_bytes: u64,
+    /// A file cache can be given back that `available_bytes` leaves out.
+    pub hidden_cache: bool,
 }
 
 /// The memory of this process.

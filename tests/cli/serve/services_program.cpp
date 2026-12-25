@@ -289,7 +289,9 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
         *found = {.total_bytes = std::uint64_t{128} << 30,
                   .available_bytes = available << 30,
                   .gpu_used_bytes = 0,
-                  .gpu_free_bytes = available << 30};
+                  .gpu_free_bytes = available << 30,
+                  .hidden_cache =
+                      std::getenv("GUFO_TEST_PEERS_HIDDEN_CACHE") != nullptr};
         return true;
       };
   }

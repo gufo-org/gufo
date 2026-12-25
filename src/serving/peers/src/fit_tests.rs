@@ -1,6 +1,6 @@
 //! The cases of the check before a load, in GiB on a machine with 128.
 
-use crate::fit::{Shortage, Step, cannot_start, shortage};
+use crate::fit::{Shortage, Step, shortage};
 use crate::message::{Peer, Status};
 use crate::{Machine, Memory, Need};
 
@@ -52,6 +52,7 @@ fn machine(available: u64, gpu_used: u64) -> Machine {
         available_bytes: available * GIB,
         gpu_used_bytes: gpu_used * GIB,
         gpu_free_bytes: 124 * GIB - gpu_used * GIB,
+        hidden_cache: false,
     }
 }
 
@@ -96,40 +97,43 @@ fn managed_memory_of_another_server_counts_once() {
     assert_eq!(missing(&own(45), &machine(50, 2), &[managed("loading", 80, 68)]), 5);
 }
 
+/// Weights go into managed memory where the driver's limit for the GPU leaves no
+/// room for them. That says nothing of the machine's memory.
 #[test]
-fn weights_without_room_on_the_gpu_are_warned_about() {
-    let model = |weights: u64, managed: u64| {
-        with(own(45), |need| {
+fn managed_weights_are_judged_by_the_memory_of_the_machine() {
+    let model = |need: u64, managed: u64| {
+        with(own(need), |need| {
             need.error_bytes = None;
-            need.weight_bytes = weights * GIB;
             need.managed_bytes = managed * GIB;
         })
     };
-    let find = |own: &Memory, machine: &Machine, others: &[Peer]| {
-        cannot_start(own, machine, others.iter())
-    };
-    let others = [ready("a", 84, 9), ready("b", 2, 0)];
-    // 38 are free, 42 and the reserve of 4 are asked for. Its cache is no way out.
-    let found = find(&model(42, 42), &machine(36, 86), &others).unwrap();
-    assert_eq!(
-        found.text(),
-        "Not enough memory for this model: it needs 45.0 GiB, about 8.0 GiB more than the GPU \
-         has free. It will probably not start. Memory in use: a (PID 7) 84.0 GiB, b (PID 7) 2.0 \
-         GiB, the system and other programs 6.0 GiB. To make room, stop a (PID 7), or choose a \
-         model file at least 8.0 GiB smaller."
-    );
-    // The other rule has nothing to say, as the need was never measured.
-    assert_eq!(check(&model(42, 42), &machine(36, 86), &others), None);
-    // An unknown reason: no amount and no advice.
-    let found = find(&model(30, 30), &machine(120, 0), &[]).unwrap();
-    assert_eq!(
-        found.text(),
-        "Not enough memory for this model: it needs 45.0 GiB, and the GPU has no room for its \
-         weights. It will probably not start. Memory in use: the system and other programs 8.0 GiB."
-    );
-    // Without managed weights this rule is silent, however little is free.
-    assert_eq!(find(&model(42, 0), &machine(1, 120), &others), None);
-    assert_eq!(find(&Memory::default(), &machine(1, 120), &others), None);
+    let limited =
+        |available, free, used| Machine { gpu_free_bytes: free * GIB, ..machine(available, used) };
+    // A limit of 62, and 65 of weights beside 3 on the GPU.
+    assert_eq!(check(&model(68, 65), &limited(120, 62, 0), &[]), None);
+    // Loaded in part already.
+    let partly = Memory { managed_bytes: 60 * GIB, held_bytes: GIB, ..model(68, 65) };
+    assert_eq!(check(&partly, &limited(59, 61, 1), &[]), None);
+    // The machine has no room for all of it.
+    let found = check(&model(68, 65), &limited(60, 62, 0), &[]).unwrap();
+    assert_eq!((found.missing_bytes, found.gpu), (8 * GIB, false));
+    // It has, but the GPU not for the part beside the weights: 1 is free and
+    // 2 come back. Only what the kernel counts for a server helps there.
+    let others = [ready("a", 30, 2), managed("ready", 40, 38)];
+    let found = check(&model(75, 65), &limited(100, 1, 32), &others).unwrap();
+    assert_eq!((found.missing_bytes, found.gpu), (7 * GIB, true));
+    assert_eq!(found.steps, [Step::StopOne(vec!["a (PID 7)".to_owned()])]);
+    assert!(found.text().contains("about 7.0 GiB more GPU memory than can be made free."));
+    // Without managed weights the limit of the GPU is no reason.
+    assert_eq!(check(&own(45), &limited(120, 1, 0), &[]), None);
+}
+
+/// ZFS gives back most of its cache, which the available memory leaves out.
+#[test]
+fn a_machine_with_a_hidden_file_cache_is_never_judged() {
+    let hidden = Machine { hidden_cache: true, ..machine(10, 0) };
+    assert_eq!(missing(&own(45), &machine(10, 0), &[]), 35);
+    assert_eq!(check(&own(45), &hidden, &[]), None);
 }
 
 /// What is missing, 0 for silence.
