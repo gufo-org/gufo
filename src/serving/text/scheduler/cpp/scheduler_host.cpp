@@ -359,7 +359,10 @@ std::int32_t Admit(void* context, void* lane, const GufoSchedulerAdmit* admit,
     const auto& leased = self.runner_request;
     if (!leased)
       return false;
-    self.admitted = true;
+    self.incremental_prefill = Host(context)
+                                   .pool->runner()
+                                   .Descriptor()
+                                   .capabilities.incremental_prefill;
     self.component_cache = leased.component_cache_metrics();
     const auto lookup = leased.cache_lookup();
     self.cache_miss_reason = lookup.miss_reason;

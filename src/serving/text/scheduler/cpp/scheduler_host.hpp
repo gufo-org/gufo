@@ -49,7 +49,8 @@ struct SchedulerLane {
   std::shared_ptr<const std::atomic<bool>> disk_warm;
   // Shared session state (#715) reserved until the session claims it.
   std::optional<TextRunnerPool::StateTicket> state_ticket;
-  bool admitted{false};
+  // Set at admission: the runner can stop within a prompt.
+  bool incremental_prefill{false};
 
   // The exception that ends the request, or its last work unit.
   std::exception_ptr failure;

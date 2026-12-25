@@ -266,7 +266,7 @@ std::string String(GufoSchedulerBytes bytes) {
 
 /// The result of an ended request, whose lane is the consumer's now.
 Result ToResult(const GufoSchedulerEvent& event, SchedulerLane& lane,
-                const TextRunnerPool& pool) {
+                std::size_t capacity) {
   const auto& numbers = event.numbers;
   Result result;
   result.component_cache = std::move(lane.component_cache);
@@ -303,7 +303,7 @@ Result ToResult(const GufoSchedulerEvent& event, SchedulerLane& lane,
   result.client_queue_depth_at_submit = numbers.client_queue_depth_at_submit;
   result.resident_requests_at_admission =
       numbers.resident_requests_at_admission;
-  result.requested_logical_concurrency = pool.capacity();
+  result.requested_logical_concurrency = capacity;
   result.physical_execution_width = numbers.physical_execution_width;
   result.max_buffered_output_bytes = numbers.max_buffered_output_bytes;
   result.queue_ms = numbers.queue_ms;
@@ -322,7 +322,7 @@ Result ToResult(const GufoSchedulerEvent& event, SchedulerLane& lane,
         "batched-w" + std::to_string(numbers.batched_width);
   else
     result.execution_plan =
-        pool.capacity() == 1 ? "serial-c1" : "serial-fallback";
+        capacity == 1 ? "serial-c1" : "serial-fallback";
   if (numbers.prefill_unsplit)
     result.prefill_fallback_reason = "incremental_prefill_unavailable";
   result.cache_miss_reason = std::move(lane.cache_miss_reason);
@@ -333,9 +333,7 @@ Result ToResult(const GufoSchedulerEvent& event, SchedulerLane& lane,
   result.stop_sequence = String(event.stop_sequence);
   if (numbers.has_stop_token)
     result.stop_token = numbers.stop_token;
-  result.incremental_prefill_supported =
-      lane.admitted &&
-      pool.runner().Descriptor().capabilities.incremental_prefill;
+  result.incremental_prefill_supported = lane.incremental_prefill;
   result.cache_hit = numbers.cache_hit;
   result.cache_disk_hit = numbers.cache_disk_hit;
   result.cancelled = numbers.cancelled;
@@ -388,8 +386,8 @@ struct TextGenerationScheduler::Request::Impl {
   };
 
   std::uint64_t id{0};
-  // Results name the pool's capacity after the scheduler is gone.
-  std::shared_ptr<TextRunnerPool> pool;
+  // The pool's; a request may outlive it.
+  std::size_t capacity{0};
   // Freed with `request`.
   SchedulerLane* lane{nullptr};
   std::unique_ptr<GufoSchedulerRequest, Free> request;
@@ -612,7 +610,7 @@ TextGenerationScheduler::Result TextGenerationScheduler::Request::Wait(
     break;
   }
 
-  auto result = ToResult(event, *impl_->lane, *impl_->pool);
+  auto result = ToResult(event, *impl_->lane, impl_->capacity);
   const auto scheduler_failure =
       event.failed ? impl_->lane->failure : std::exception_ptr{};
   if (consumer_cancelled) {
@@ -821,7 +819,7 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
 
   auto handle = std::make_unique<Request::Impl>();
   handle->id = gufo_scheduler_next_id(impl_->scheduler.get());
-  handle->pool = impl_->runner_pool;
+  handle->capacity = impl_->runner_pool->capacity();
   handle->lane = lane.get();
   handle->publish_token_pieces = publish_token_pieces;
   // Decoded before the scheduler thread takes the prompt.
