@@ -20,6 +20,8 @@ import urllib.error
 import urllib.request
 import zlib
 
+import own_runtime  # noqa: F401
+
 
 def screenshot(width, height, index):
     def chunk(kind, data):

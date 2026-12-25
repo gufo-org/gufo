@@ -15,6 +15,8 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "support"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "functional"))
+import own_runtime  # noqa: E402,F401
 from model_hub import (BY_SHA, FILES, REVISION, api, broken, component, extension, gate, lock_entry,
                        requests, start)
 
