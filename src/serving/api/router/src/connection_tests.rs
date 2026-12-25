@@ -209,13 +209,15 @@ fn an_idle_connection_gives_up_its_place() {
     assert_eq!(idle.rest(LONG), "");
 }
 
-/// It counts from the moment it is accepted, not from its first byte.
+/// They count from the moment they are accepted, not from their first byte.
+/// There are many, so that one which gives up its place has done so by the
+/// time the last one arrives.
 #[test]
-fn a_silent_connection_keeps_its_place() {
-    let server = server(|config| config.max_connections = 1);
-    let mut silent = connect(&server);
+fn silent_connections_keep_their_places() {
+    let server = server(|_| {});
+    let mut silent: Vec<Client> = (0..16).map(|_| connect(&server)).collect();
     assert_eq!(echo_status(&server), 503);
-    assert_eq!(silent.get("/health").status, 200);
+    assert_eq!(silent[0].get("/health").status, 200);
 }
 
 #[test]
