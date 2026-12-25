@@ -1294,6 +1294,8 @@ struct Launched {
   server::ServeServerConfig shared{};
   bool check_only{false};
   std::vector<std::string> tokens{};
+  /// Compute queues other processes hold.
+  int queues_in_use{0};
 };
 
 /// Runs the launch and records its result, what it logged, in order, and the
@@ -1332,7 +1334,15 @@ void Serve(std::string_view name, server::SpeechServeConfig config,
           {.command = config.tts ? "serve tts" : "serve asr",
            .tokens = how.tokens},
           how.check_only);
-      context.set_sys_root(base / "no-gpu");
+      const auto sys_root =
+          base / ("gpu-queues-" + std::to_string(how.queues_in_use));
+      for (int queue = 0; queue < how.queues_in_use; ++queue) {
+        const auto directory =
+            sys_root / "class/kfd/kfd/proc/1/queues" / std::to_string(queue);
+        fs::create_directories(directory);
+        std::ofstream(directory / "type") << 0;
+      }
+      context.set_sys_root(sys_root);
       try {
         const auto returned = server::LaunchSpeechServer(context, config);
         result = returned
@@ -1360,6 +1370,11 @@ void Serve(std::string_view name, server::SpeechServeConfig config,
   }
   const char* queues = std::getenv(kQueueCap);
   const std::string cap = queues == nullptr ? "" : queues;
+  // RecordLog drops the warning, which depends on the machine elsewhere.
+  if (const auto at = log.find("event=queue_budget_exceeded");
+      at != std::string::npos)
+    transcript << "  warned: " << log.substr(at, log.find('\n', at) - at)
+               << '\n';
   RecordLog(std::move(log), base);
   if (config.model.filename() == "fake" || cap.empty())
     transcript << "  queues="
@@ -1415,6 +1430,8 @@ void Launches(const fs::path& base, bool tts) {
   full.mmproj = base / "mmproj.gguf";
   full.served_model_names = {"first", "second", "third"};
   run("everything", full, {.tokens = {"--threads", "4"}});
+  run("the last free queues", model("fake"), {.queues_in_use = 6});
+  run("no free queues", model("fake"), {.queues_in_use = 7});
   auto long_names = model("fake");
   // Longer than a string keeps inside itself.
   long_names.served_model_names = {"a-long-primary-model-name",

@@ -164,7 +164,7 @@ with tempfile.TemporaryDirectory() as temporary:
     assert "Downloading 0.0 MB over 16 connections\n" in err and "\x1b" not in err, err
     assert f"Passing the installed --dflash-model {directory / 'draft.gguf'} (--speculative off" in err, err
     assert f"Passing the installed --mmproj {directory / 'mmproj.gguf'} (--mmproj= passes none)" in err, err
-    assert err.count("event=queue_budget") <= 1, "the check planned the GPU queues"
+    assert err.count("event=queue_budget kind=") <= 1, "the check planned the GPU queues"
     assert seen and not (directory / "mtp.gguf").exists(), seen
 
     # Installed: no request, and never an update or another component.
