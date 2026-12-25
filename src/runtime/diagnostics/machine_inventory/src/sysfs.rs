@@ -2,7 +2,7 @@
 //! files are missing, and every query says so.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -49,6 +49,18 @@ pub(crate) struct Card {
     pub compute_units: u32,
     pub gtt: Option<Gtt>,
     pub edge_temperature: Option<String>,
+}
+
+/// A file name as the kernel gives it: any bytes on Unix.
+#[cfg(unix)]
+#[allow(clippy::unnecessary_wraps)]
+fn os_name(name: &[u8]) -> Option<&OsStr> {
+    Some(std::os::unix::ffi::OsStrExt::from_bytes(name))
+}
+
+#[cfg(not(unix))]
+fn os_name(name: &[u8]) -> Option<&OsStr> {
+    std::str::from_utf8(name).ok().map(OsStr::new)
 }
 
 /// The trees under `/sys` and `/proc`.
@@ -158,16 +170,19 @@ impl Sysfs {
     pub(crate) fn cgroup_memory_limit(&self) -> Option<u64> {
         let membership = read(self.proc.join("self/cgroup"))?;
         let group = lines(&membership).find_map(|line| line.strip_prefix(b"0::/"))?;
-        let group = std::str::from_utf8(group).ok()?;
-        if group.starts_with('/') || group.split('/').any(|part| part == "..") {
+        let mut parts: Vec<&[u8]> = group.split(|&byte| byte == b'/').collect();
+        if group.starts_with(b"/") || parts.contains(&b"..".as_slice()) {
             return None;
         }
+        parts.retain(|part| !part.is_empty());
         // A child may say "max" beneath a limited ancestor: walk to the root.
         let root = self.sys.join("fs/cgroup");
-        let parts: Vec<&str> = group.split('/').filter(|part| !part.is_empty()).collect();
         (0..=parts.len())
             .filter_map(|depth| {
-                let directory = root.join(parts[..depth].iter().collect::<PathBuf>());
+                // Off Unix a name that is not UTF-8 names no directory, but its
+                // ancestors still count.
+                let names = parts[..depth].iter().map(|&name| os_name(name));
+                let directory = root.join(names.collect::<Option<PathBuf>>()?);
                 whole_u64(&read(directory.join("memory.max"))?)
             })
             .min()
