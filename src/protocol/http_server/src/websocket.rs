@@ -486,11 +486,19 @@ mod tests {
         // SAFETY: `run_websocket_session` passes a live session for the call.
         #[allow(unsafe_code)]
         let session = unsafe { &*session };
+        let (sent, frames) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             for _ in 0..4 {
-                scope.spawn(|| while session.send_binary(&[7; 300]) {});
+                let sent = sent.clone();
+                scope.spawn(move || {
+                    while session.send_binary(&[7; 300]) {
+                        let _ = sent.send(());
+                    }
+                });
             }
-            std::thread::sleep(Duration::from_millis(5));
+            drop(sent);
+            // The others are at it: some frames are out, more follow.
+            assert_eq!(frames.iter().take(8).count(), 8);
             assert!(session.send_text_and_close(b"failed", 1011));
         });
         assert!(session.is_closed());
