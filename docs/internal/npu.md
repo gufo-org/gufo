@@ -10,51 +10,82 @@ changing `src/platform/npu`, `src/families/qwen/npu` or a model's `npu/` runtime
 | Runtime | `src/platform/npu/npu.hpp` | Devices, programs (one xclbin = one hardware context), buffers, instruction streams, dispatch libraries, `FindDesign` |
 | `Q8Gemm` | `src/platform/npu/q8_gemm.*`, `kernels/q8gemm` | Q8_0 weights, int16 rows: few-row products, one job per matrix, arena up to 4 GiB |
 | `BfpGemm` | `src/platform/npu/bfp_gemm.*`, `kernels/bfpgemm` | bfp16 rows x bfp16ebs8 weights: many-row products (prefill, encoders, embeddings); `bfpgemm_s` serves runs of short products in 128-row bands |
-| `Qwen3Decoder` | `src/families/qwen/npu/qwen3_decoder.*`, `src/families/qwen/npu/kernels/qwen3dec` | One dispatch per decode token for the Qwen3 dense block (28 x 2048): Qwen3-ASR's decoder and the Qwen3-TTS talker |
-| `Qwen3Prefill` | `src/families/qwen/npu/qwen3_prefill.*`, `src/families/qwen/npu/kernels/qwen3pre` | A whole Qwen3 dense prefill in one dispatch, up to M rows per program (`qwen3pre_<M>`, M = 256, 512, 1024); hands the K/V cache to `Qwen3Decoder` |
+| `Qwen3Decoder` | `src/families/qwen/npu/qwen3_decoder.*`, `kernels/qwen3dec` | Decode passes of the Qwen3 dense block (28 x 2048), up to 16 rows of up to 8 sequences in one dispatch: Qwen3-ASR's decoder and the Qwen3-TTS talker |
+| `Qwen3Prefill` | `src/families/qwen/npu/qwen3_prefill.*`, `kernels/qwen3pre` | Whole prefills of one or several prompts in one dispatch, up to M rows per program (`qwen3pre_<M>`, M = 128 to 1024); hands the K/V cache to `Qwen3Decoder` |
+| `Qwen3CpuDraft` | `src/families/qwen/npu/qwen3_cpu_draft.*` | Drafts on the CPU beside the decoder's passes, from 3-bit weights and the decoder's own K/V cache |
+| `AudioEncoderLayers` | `src/models/qwen3_asr/npu/audio_encoder.*`, `kernels/qwen3aud` | The 24 layers and projections of Qwen3-ASR's audio encoder in one dispatch |
+| CPU products | `src/families/qwen/npu/cpu_{team,product,avx512}.*` | A team of spinning threads and BF16 products for models' CPU parts |
 | Host operators | `src/platform/npu/host_ops.*` | CPU norms, rotary embeddings, attention, activations, bf16 conversion on a persistent thread pool |
 
 Designs are IRON (mlir-aie) programs compiled at build time when
 `GUFO_IRON_PYTHON` names an IRON Python (`cmake/GufoNpuDesigns.cmake`, list in
 `cmake/GufoNpuDesignList.cmake`; each reruns when a file in its
 `kernels/<name>` changes; the kernel directories are `src/platform/npu/kernels` for
-the generic designs and `src/families/qwen/npu/kernels` for `qwen3dec` and
-`qwen3pre`). They install to `share/gufo/npu/<name>` (Windows:
-`npu\<name>` beside `gufo.exe`); `FindDesign` also honors `GUFO_NPU_DESIGNS`.
+the generic designs, `src/families/qwen/npu/kernels` for `qwen3dec` and
+`qwen3pre`, and `src/models/qwen3_asr/npu/kernels` for `qwen3aud`). They
+install to `share/gufo/npu/<name>` (Windows: `npu\<name>` beside `gufo.exe`);
+`FindDesign` also honors `GUFO_NPU_DESIGNS`.
 The Nix package builds them as a derivation of their own
 (`.devops/nix/npu-designs.nix`, from `cmake/npu-designs`) and installs it with
 `GUFO_NPU_PREBUILT_DESIGNS`, so Cachix serves them until a design changes;
 Windows CI keeps the IRON venv and IRON's design cache (`GUFO_NPU_CACHE_HOME`)
 between runs (BUILD-WINDOWS.md).
 
-`qwen3pre` keeps its 28 repeated layers in an IRON `range_` loop until
-lowering emits the instruction stream. `Plan.layer_phases` advances weights,
-norm constants and KV pieces; activations reuse their scratch regions. Keep
-this loop staged: expanding it in Python makes MLIR verification expensive.
-`npu_prefill_plan_test` checks every phase against the host layout at all
-three row counts without requiring IRON or an NPU (about 1 ms).
+## Decode passes
 
-The lowered instruction streams still hold all 28 layers (16.3 MB for the
-three variants), so `qwen3pre.py` stores each as `qwen3pre_<M>.bin.gz`
-(gzip -9, reproducible) beside the SHA-256 of IRON's uncompressed output
-(`.bin.sha256`), and `Qwen3Prefill::Open` inflates it with the Rust gzip
+A pass of `qwen3dec` streams every weight from memory once, and that takes
+nearly all of its time: 28 ms for one to eight rows and little more for 16. So
+speed comes from fewer bytes and from more rows per pass, not from faster
+arithmetic.
+
+- Weights have 8 bits and a scale per 32 columns, activations are int16 with a
+  power-of-two scale per 32 columns, and the K/V cache is bf16. The output head
+  finds each core's best rows with 3 bits; the exact weights then score those.
+- A row's results do not depend on the rows beside it, bit for bit, so requests
+  share passes and drafts are checked without changing any output.
+- Qwen3-ASR drafts its tokens on the CPU, which has its own path to memory: it
+  runs the same layers with 3-bit weights while the NPU checks the drafts
+  before. One pass checks up to 16 tokens.
+- Transfers reach 2 GiB of a buffer. So the layers, their 3-bit copy and the head
+  have a buffer each. A larger cache, such as that of five
+  speeches of over 2.5 minutes at once, takes two buffers, and the sequences of
+  each take a pass of their own (`Qwen3Decoder::together`).
+- Qwen3-TTS has one row per request and frame. Its code predictor runs on the
+  CPU before the pass and the codec beside it.
+
+## Prefill and encoder programs
+
+`qwen3pre` and `qwen3aud` run every product, norm, rotation and attention on
+the cores, in one dispatch. With the K/V cache handed over, a prompt takes
+45 ms in the program of 128 rows, 51 ms in that of 256 and 76 ms in that of 512,
+so `Qwen3Prefill::Run` takes the smallest program that fits and puts several
+prompts side by side in it (`Together`). Up to 24 rows are a decode pass or two
+instead. Each prompt starts at
+a multiple of 32 rows; the cores read from the norm constants where, and mask
+the attention there.
+
+Both keep their repeated layers in an IRON `range_` loop until lowering emits
+the instruction stream. `Plan.layer_phases` advances weights, norm constants
+and K/V pieces; activations reuse their scratch regions. Keep this loop staged:
+expanding it in Python makes MLIR verification expensive.
+`npu_prefill_plan_test` checks every phase against the host layout at every row
+count without requiring IRON or an NPU.
+
+The lowered streams still hold every layer, so they are stored as
+`<design>_<M>.bin.gz` (gzip -9, reproducible) beside the SHA-256 of IRON's
+uncompressed output (`.bin.sha256`). `Open` inflates them with the Rust gzip
 decoder (`src/formats/gzip`), which checks the CRC32 and length; a missing,
-truncated or corrupt stream is an error naming the file. The three streams
-take 1.0 MB and inflate in about 15 ms together.
+truncated or corrupt stream is an error naming the file. The seven prefill and
+six encoder streams take 2.5 MB together.
 `npu_prefill_stream_test` checks each inflated stream against its recorded
 hash; `npu_instruction_file_test` checks the loader's errors. Keeping the
 loop in the stream itself (a dispatch library, as `qwen3dec` does) does not
 compile with mlir-aie 1.4.5.
 
-On November 14, 2026, a cold Nix build of all three prefill variants took
-18.417 s, including evaluation, configure and install, with mlir-aie 1.4.5
-and the pinned Peano toolchain. The original 256-row and 512-row builds took
-42.774 s and 93.919 s individually in `nix develop`. Both instruction streams
-and host layouts match the packaged loop version byte for byte; all 32 core
-ELFs also match for the 256-row comparison. The 1024-row layout passes the
-phase check and its packaged design builds successfully; a full original
-1024-row build was not repeated. The separate decoder dispatch C++ compilation
-remains expensive. Measurement details: [prefill build evidence](artifacts/npu-prefill-build.json).
+On November 14, 2026, a cold Nix build of the three prefill variants of that
+day took 18.4 s with this loop, against 42.8 s and 93.9 s for the 256-row and
+512-row programs alone without it, with the same instruction streams and host
+layouts ([evidence](artifacts/npu-prefill-build.json)).
 
 ## Decoder build time
 
@@ -137,6 +168,27 @@ on Windows (November 2026), where they are larger than on Linux:
 - Only `host_ops.cpp` is built with AVX2 and FMA: keep row loops there, which
   also keeps results identical across callers.
 
+## CPU operators
+
+The CPU parts of Qwen3-ASR and Qwen3-TTS (audio front end, drafts, code
+predictor, codec, reference encoders) use AVX-512 with BF16 and VNNI. They are
+compiled on x86-64 Linux and chosen at run time. Elsewhere, Windows included,
+AVX2 or portable versions of the front end, the predictor and the codec take
+over, drafts are made on the NPU, and the reference encoders use `BfpGemm`.
+
+- `CpuTeam` threads spin between the steps of one request, because a step is
+  shorter than a wake-up, and sleep when it ends.
+- The CPU and the NPU share memory bandwidth. A pass takes about 28 ms alone
+  and up to 32 ms beside the codec of several requests.
+
+## Sleep
+
+Linux suspends the NPU after five idle seconds, and the next run waits 110 ms
+for it. `Program::Start` therefore keeps it awake for 30 s after a run, with a
+driver query every 4 s, and `Device::Wake` starts waking it as soon as a request
+arrives, before its CPU work. Awake with programs loaded, the machine takes
+15.3 W instead of 12.2 W (December 25, 2026), so it does sleep after that.
+
 ## Shim limits that shape the designs
 
 - A buffer descriptor wraps at most 1023 in its inner dimensions and repeats
@@ -153,5 +205,13 @@ on Windows (November 2026), where they are larger than on Linux:
   products against double references; `npu_bfp_device_test <dir> bench n k
   rows` times one shape. `GUFO_NPU_PROFILE=1` prints per-dispatch pack, NPU
   and unpack times.
+- `npu_qwen3dec_device_test <dir>`, `npu_qwen3pre_device_test <dir>` (label
+  `npu`): passes and shared prefills of random weights against an f64
+  reference, and the same bits for a row whatever is beside it.
+- `qwen3_asr_npu_audio_encoder_hip_test`, `qwen3_tts_npu_speech_decoder_hip_test`
+  and `qwen3_tts_npu_encoders_hip_test`: a checkpoint's outputs against the
+  GPU's.
+- `GUFO_NPU_PROFILE=1` also prints what each part of a transcription and of a
+  speech frame takes.
 - Timings are only meaningful while no other process uses the NPU: designs
   time-share the whole array.

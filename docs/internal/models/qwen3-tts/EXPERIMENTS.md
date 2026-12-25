@@ -34,6 +34,11 @@
 | Speaker softmax scratch synchronization | Corrected: independent FP64 check and fresh-process voice-cloning replay; cached references previously hid nondeterminism. |
 | Continuous batched talker and code predictor (`B = 1..8`) | Retained: frame-level GPU batch worker shares one BF16 weight read per step across up to 8 slots with unchanged `B = 1` reduction order and byte-exact WAV/PCM output (`2.44x–2.64x` at `C = 4`, `3.13x–3.43x` at `C = 8`, zero `C = 1` regression). Extra slots allocate compactly from prompt length, copy-grow on demand during decode, and free on worker idle (`+0 MiB` steady-state GTT). |
 | Code predictor on four CPU threads (`--npu`) | Retained; logit error against FP32 falls from 1.4% on the NPU to 0.6%, 38 to 10 ms per frame. |
+| Talker weights in 8 bits with a scale per 32 columns, activations in 16 (`--npu`) | Retained; the state is 1.7% off that of the BF16 weights and 99.5% of 200 best codes agree, with 8-bit activations before 4.5% and 96.5%. A pass takes 28 ms for up to 8 requests instead of 31 ms for one. |
+| Talker weights in 7 bits (`--npu`) | Rejected; 10% faster, but the state is 3.0% off and 97.5% of the best codes agree. |
+| Codec and reference encoders on the CPU (`--npu`) | Retained with AVX-512 BF16; the codec runs beside the talker's pass and keeps ten frames of its convolutions' past, so a chunk costs its own frames only. |
+| Codec chunks of several frames (`--npu`) | Rejected; they did not pay off. |
+| Prompt cost by the NPU program (`--npu`) | Retained; estimated by their rows, short prompts looked four times as slow and waited for frames that they had time for. |
 | Fused gate/up GEMV with SwiGLU (`B = 1..4`) | Retained: same per-row reduction as the grouped GEMV, so codes and waveforms are identical to the separate kernels; eliminates a launch and FP32 gate/up round trip for `B <= 4` while keeping grouped GEMV for `B > 4`. |
 | Wave-shuffle softmax maximum in talker attention (single and batched) | Retained: `fmaxf` is order-independent, so output is bit-exact; attention kernels 2–3% faster. |
 | Register cache for post-residual RMSNorm rows | Rejected: the runtime-indexed array spilled to 48 B of scratch and made the kernel about 5% slower. |
@@ -57,5 +62,5 @@
 | Prompt prefill in the GEMV order | Rejected: other bits than the order the model was validated with. |
 
 Next: broaden long-request replay coverage and qualify long reference clips
-before wider optimization. See [quality](QUALITY.md); no lower-precision
-production change is justified by these measurements.
+before wider optimization. See [quality](QUALITY.md); on the GPU no
+lower-precision production change is justified by these measurements.

@@ -3522,7 +3522,11 @@ bool TalkerHipRuntime::DecodeCodeFramesBatch(
     std::span<const std::size_t> slots,
     std::span<const std::span<const std::uint32_t>> frames,
     std::span<const std::span<const float>> text_embeddings,
-    std::vector<TalkerPrefillOutput>* outputs, std::string* error) {
+    std::vector<TalkerPrefillOutput>* outputs, std::string* error,
+    const std::function<void()>& meanwhile) {
+  if (meanwhile) {
+    meanwhile();
+  }
   if (outputs == nullptr || slots.empty() || slots.size() > kMaxBatchSlots ||
       frames.size() != slots.size() || text_embeddings.size() != slots.size()) {
     SetError(error, "Qwen3-TTS batched decode arguments are invalid");
@@ -3910,7 +3914,7 @@ bool TalkerHipRuntime::DecodeCodeFramesBatch(
     std::span<const std::size_t>,
     std::span<const std::span<const std::uint32_t>>,
     std::span<const std::span<const float>>, std::vector<TalkerPrefillOutput>*,
-    std::string* error) {
+    std::string* error, const std::function<void()>&) {
   if (error != nullptr) {
     *error = "Qwen3-TTS HIP support is not enabled";
   }

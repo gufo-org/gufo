@@ -86,6 +86,13 @@ const char* DeviceName(void* device, const char** name) {
   });
 }
 
+const char* DeviceWake(void* device) {
+  // A query that the driver has to ask the device for each time.
+  return Guard([&] {
+    (void)DeviceOf(device)->device.get_info<xrt::info::device::platform>();
+  });
+}
+
 void DeviceClose(void* device) {
   delete static_cast<std::shared_ptr<Device>*>(device);
 }
@@ -202,6 +209,7 @@ constexpr GufoNpuXrt kApi{
     DeviceCount,
     DeviceOpen,
     DeviceName,
+    DeviceWake,
     DeviceClose,
     ProgramLoad,
     ProgramClose,

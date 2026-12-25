@@ -17,7 +17,7 @@ gufo_add_test(qwen3_tts_predictor_cpu_test
   SOURCES predictor_cpu_test.cpp
     ${PROJECT_SOURCE_DIR}/src/models/qwen3_tts/npu/predictor_cpu.cpp
   INCLUDES ${PROJECT_SOURCE_DIR}/include
-  LIBS gufo_platform Threads::Threads
+  LIBS gufo_platform gufo_qwen_npu Threads::Threads
   LABELS cpu models qwen3-tts npu
   SKIP_RETURN_CODE 77)
 if(NOT WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
@@ -111,6 +111,14 @@ gufo_add_test(qwen3_tts_npu_encoders_hip_test
 if(TARGET npu_design_bfpgemm)
   add_dependencies(qwen3_tts_npu_encoders_hip_test npu_design_bfpgemm)
 endif()
+
+# The codec decoder of --npu against the GPU's.
+gufo_add_test(qwen3_tts_npu_speech_decoder_hip_test
+  SOURCES npu_speech_decoder_test.cpp
+  LIBS gufo_qwen3_tts gufo_qwen3_tts_hip hip::host
+  ARGS ${PROJECT_SOURCE_DIR}/tests/functional/fixtures/audio/clear-english-voice.wav
+  LABELS npu hip gpu models qwen3-tts speech-decoder external-model
+  SKIP_RETURN_CODE 77)
 
 gufo_add_test(qwen3_tts_base_encoders_hip_test
   SOURCES base_encoders_hip_test.cpp

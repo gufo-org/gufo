@@ -669,16 +669,16 @@ bool AudioEncoderHipRuntime::Encode(std::span<const float> log_mel,
 }
 
 bool AudioEncoderHipRuntime::EncodeDevice(
-    std::span<const float> log_mel, std::size_t frames,
-    AudioEncoderDeviceOutput* output, std::string* error,
-    const std::function<bool()>& is_cancelled) {
+    const LogMelFeatures& features, AudioEncoderDeviceOutput* output,
+    std::string* error, const std::function<bool()>& is_cancelled) {
   if (output == nullptr) {
     SetError(error, "Qwen3-ASR device encoder output must not be null");
     return false;
   }
   *output = {};
   try {
-    *output = impl_->Encode(log_mel, frames, nullptr, is_cancelled);
+    *output =
+        impl_->Encode(features.values, features.frames, nullptr, is_cancelled);
     return true;
   } catch (const std::exception& exception) {
     (void)hipStreamSynchronize(impl_->stream);
@@ -720,7 +720,7 @@ bool AudioEncoderHipRuntime::Encode(std::span<const float>, std::size_t,
   return false;
 }
 
-bool AudioEncoderHipRuntime::EncodeDevice(std::span<const float>, std::size_t,
+bool AudioEncoderHipRuntime::EncodeDevice(const LogMelFeatures&,
                                           AudioEncoderDeviceOutput*,
                                           std::string* error,
                                           const std::function<bool()>&) {

@@ -17,6 +17,7 @@
 #include <future>
 #include <gufo/ext/cancellable_gate.hpp>
 #include <gufo/ext/utf8.hpp>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -126,6 +127,8 @@ struct WaveSync {
 
 struct ChunkJob {
   LogMelFeatures features;
+  std::size_t mel_frames{0U};
+  double feature_ms{0.0};
   std::vector<std::uint32_t> prompt;
   std::size_t expected_audio_tokens{0U};
   std::size_t max_new_tokens{0U};
@@ -172,11 +175,13 @@ struct TranscriptionHipRuntime::Impl {
     root = std::move(model_root);
     maximum_context_tokens = token_capacity;
     if (use_npu) {
-      std::string load_error;
-      if (!Tokenizer::Load(root, &tokenizer, &load_error)) {
-        throw std::runtime_error(load_error);
-      }
-      npu_runtime = npu::Runtime::Create(root, token_capacity);
+      LoadTokenizer();
+      std::shared_ptr<npu::Runtime> runtime =
+          npu::Runtime::Create(root, token_capacity);
+      maximum_prompt_tokens = runtime->PromptRows();
+      audio_encoder = runtime;
+      text_decoder = std::move(runtime);
+      worker_thread = std::thread([this] { WorkerLoop(); });
       return;
     }
 
@@ -193,10 +198,7 @@ struct TranscriptionHipRuntime::Impl {
           return std::pair(std::move(runtime), std::move(error));
         });
 
-    std::string load_error;
-    if (!Tokenizer::Load(root, &tokenizer, &load_error)) {
-      throw std::runtime_error(load_error);
-    }
+    LoadTokenizer();
     auto [loaded_audio, audio_error] = audio_future.get();
     if (loaded_audio == nullptr) {
       throw std::runtime_error(audio_error);
@@ -207,8 +209,15 @@ struct TranscriptionHipRuntime::Impl {
     }
     audio_encoder = std::move(loaded_audio);
     text_decoder = std::move(loaded_text);
-    transcript_header = tokenizer.Encode("language English<asr_text>");
     worker_thread = std::thread([this] { WorkerLoop(); });
+  }
+
+  void LoadTokenizer() {
+    std::string error;
+    if (!Tokenizer::Load(root, &tokenizer, &error)) {
+      throw std::runtime_error(error);
+    }
+    transcript_header = tokenizer.Encode("language English<asr_text>");
   }
 
   ~Impl() {
@@ -307,6 +316,15 @@ struct TranscriptionHipRuntime::Impl {
     }
   }
 
+  /// Audio tokens of a piece whose prompt has `overhead` others and whose
+  /// transcript may take `output`; these fit the context.
+  std::size_t AudioBudget(std::size_t overhead, std::size_t output) const {
+    const std::size_t room = maximum_context_tokens - overhead - output;
+    return overhead < maximum_prompt_tokens
+               ? std::min(room, maximum_prompt_tokens - overhead)
+               : room;
+  }
+
   std::vector<std::uint32_t> BuildPromptLocked(
       const std::string& context, const std::optional<std::string>& language,
       std::size_t audio_tokens) {
@@ -369,11 +387,12 @@ struct TranscriptionHipRuntime::Impl {
 
   /// Remembers how a transcript with speech opened, once its text begins.
   void LearnTranscriptHeader(std::span<const std::uint32_t> ids) {
-    if (ids.size() >= 2U &&
-        ids.size() <= TextDecoderHipRuntime::kMaxBatchSlots &&
-        ids[ids.size() - 2U] == transcript_header.back() &&
-        !IsStopToken(ids.back())) {
-      transcript_header.assign(ids.begin(), ids.end() - 1);
+    const auto opening =
+        ids.first(std::min(ids.size(), TextDecoder::kMaxBatchSlots));
+    const auto end = std::ranges::find(opening, transcript_header.back());
+    if (end != opening.end() && end + 1 != opening.end() &&
+        !IsStopToken(end[1])) {
+      transcript_header.assign(opening.begin(), end + 1);
     }
   }
 
@@ -387,8 +406,8 @@ struct TranscriptionHipRuntime::Impl {
   /// Guesses tokens for the slots that have none to check, sharing the rows a
   /// decode step has left. Without them the step just decodes one token.
   void DraftTokens(std::span<ActiveSlot> active, std::size_t active_count) {
-    constexpr std::size_t kRows = TextDecoderHipRuntime::kMaxBatchSlots;
-    const std::size_t count = kRows / active_count - 1U;
+    constexpr std::size_t kRows = TextDecoder::kMaxRows;
+    const std::size_t count = text_decoder->RowsPerStep() / active_count - 1U;
     if (count == 0U || !text_decoder->CanDraft()) {
       return;
     }
@@ -425,8 +444,7 @@ struct TranscriptionHipRuntime::Impl {
   /// cache already has the rows of all of these but the last.
   void ExtendDrafts(std::size_t slot, std::size_t active_count,
                     std::vector<std::uint32_t>* drafts) {
-    const std::size_t rows =
-        TextDecoderHipRuntime::kMaxBatchSlots / active_count - 1U;
+    const std::size_t rows = text_decoder->RowsPerStep() / active_count - 1U;
     if (drafts->empty() || drafts->size() >= rows ||
         !text_decoder->CanDraft()) {
       return;
@@ -447,7 +465,7 @@ struct TranscriptionHipRuntime::Impl {
   /// failure) fails all currently held jobs, releases extra GPU buffers, and
   /// restarts cleanly instead of terminating the process.
   void WorkerLoop() {
-    std::array<ActiveSlot, TextDecoderHipRuntime::kMaxBatchSlots> active{};
+    std::array<ActiveSlot, TextDecoder::kMaxBatchSlots> active{};
     std::size_t active_count = 0U;
     for (;;) {
       std::string failure;
@@ -476,7 +494,7 @@ struct TranscriptionHipRuntime::Impl {
   }
 
   void RunWorkerBatches(
-      std::array<ActiveSlot, TextDecoderHipRuntime::kMaxBatchSlots>* active_ptr,
+      std::array<ActiveSlot, TextDecoder::kMaxBatchSlots>* active_ptr,
       std::size_t* active_count_ptr) {
     auto& active = *active_ptr;
     auto& active_count = *active_count_ptr;
@@ -485,104 +503,135 @@ struct TranscriptionHipRuntime::Impl {
     // Enough for most of the short requests to finish.
     constexpr std::size_t kStepsBetweenPieces = 8U;
     std::size_t steps_since_admission = 0U;
+    const auto drafts_of = [&](const ChunkJob& job) {
+      // The pass over the prompt also takes the header the transcript likely
+      // opens with. That guesses the first of the text; the rows of a decode
+      // step, unless this pass rounds like them, then check all of it.
+      return std::span<const std::uint32_t>(
+          job.draft_ids.empty() && job.names_language ? transcript_header
+                                                      : job.draft_ids);
+    };
+    // The pending job to admit next, if any. Needs `worker_mutex`.
+    const auto next_job = [&] {
+      if (active_count == text_decoder->SlotCount()) {
+        return pending_jobs.end();
+      }
+      const auto pieces = [&](const std::shared_ptr<ChunkJob>& job) {
+        return static_cast<std::size_t>(
+            std::ranges::count_if(active, [&](const ActiveSlot& entry) {
+              return entry.job != nullptr && entry.job->sync == job->sync;
+            }));
+      };
+      // A request without a piece in a slot goes before the further pieces of
+      // a recording, whose prompts take long: they come one at a time while
+      // another request decodes.
+      const auto next = std::ranges::find(pending_jobs, 0U, pieces);
+      if (next == pending_jobs.end() && !pending_jobs.empty() &&
+          (pieces(pending_jobs.front()) == active_count ||
+           steps_since_admission >= kStepsBetweenPieces)) {
+        return pending_jobs.begin();
+      }
+      return next;
+    };
+    // Admits the next job, and those after it that the decoder takes together
+    // with it. Whether it does must not change any result: on the GPU, several
+    // prompts in one pass change the GEMM shapes and with them the rounding.
     auto admit_next = [&]() {
-      std::shared_ptr<ChunkJob> admitted;
+      std::array<std::size_t, TextDecoder::kMaxBatchSlots> slots{};
+      std::array<std::size_t, TextDecoder::kMaxBatchSlots> tokens{};
+      std::size_t count = 0U;
       {
         const std::lock_guard lock(worker_mutex);
-        if (active_count == TextDecoderHipRuntime::kMaxBatchSlots ||
-            pending_jobs.empty()) {
-          return false;
-        }
-        const auto pieces = [&](const std::shared_ptr<ChunkJob>& job) {
-          return static_cast<std::size_t>(
-              std::ranges::count_if(active, [&](const ActiveSlot& entry) {
-                return entry.job != nullptr && entry.job->sync == job->sync;
-              }));
-        };
-        // A request without a piece in a slot goes before the further pieces of
-        // a recording, whose prompts take long: they come one at a time while
-        // another request decodes.
-        auto next = std::ranges::find(pending_jobs, 0U, pieces);
-        if (next == pending_jobs.end()) {
-          next = pending_jobs.begin();
-          if (pieces(*next) != active_count &&
-              steps_since_admission < kStepsBetweenPieces) {
-            return false;
+        for (auto next = next_job(); next != pending_jobs.end();
+             next = next_job()) {
+          tokens[count] = (*next)->prompt.size() + drafts_of(**next).size();
+          if (count > 0U && text_decoder->PrefillsTogether(
+                                std::span(tokens).first(count + 1U)) <= count) {
+            break;
           }
+          const auto free_slot =
+              std::ranges::find(active, nullptr, &ActiveSlot::job);
+          slots[count++] = static_cast<std::size_t>(free_slot - active.begin());
+          free_slot->job = std::move(*next);
+          pending_jobs.erase(next);
+          ++active_count;
+          steps_since_admission = 0U;
         }
-        admitted = std::move(*next);
-        pending_jobs.erase(next);
-        steps_since_admission = 0U;
       }
-      const auto free_slot =
-          std::ranges::find(active, nullptr, &ActiveSlot::job);
-      free_slot->job = admitted;
-      ++active_count;
-      // Each admitted job prefills its own slot. Prefilling several prompts in
-      // one pass changes the GEMM shapes and with them the rounding, so a
-      // chunk's text would depend on its batch peers.
-      auto run_direct = [&](std::size_t slot, std::shared_ptr<ChunkJob>& job) {
-        if (job->cancel_requested.load(std::memory_order_acquire)) {
-          FinishJob(job, false, "Qwen3-ASR transcription cancelled");
-          active[slot] = {};
-          --active_count;
-          return;
-        }
-        const auto cancel_fn = [raw = job.get()] {
-          return raw->cancel_requested.load(std::memory_order_acquire);
+      if (count == 0U) {
+        return false;
+      }
+      const auto fail = [&](std::size_t slot, std::string message) {
+        FinishJob(active[slot].job, false, std::move(message));
+        active[slot] = {};
+        --active_count;
+      };
+
+      std::vector<TextDecoder::PrefillRequest> requests;
+      std::vector<AudioEncoderDeviceOutput> encoded(count);
+      std::vector<double> encoder_ms;
+      for (std::size_t i = 0U; i < count; ++i) {
+        const std::size_t slot = slots[i];
+        ChunkJob& job = *active[slot].job;
+        const auto cancelled = [&job] {
+          return job.cancel_requested.load(std::memory_order_acquire);
         };
-        const Clock::time_point started_at = Clock::now();
+        if (cancelled()) {
+          fail(slot, "Qwen3-ASR transcription cancelled");
+          continue;
+        }
+        const Clock::time_point begin = Clock::now();
         {
-          const std::lock_guard lock(job->sync->mutex);
-          job->started = true;
-          job->started_at = started_at;
+          const std::lock_guard lock(job.sync->mutex);
+          job.started = true;
+          job.started_at = begin;
         }
-        AudioEncoderDeviceOutput encoded;
-        std::string phase_error;
-        const Clock::time_point enc_begin = Clock::now();
-        if (!audio_encoder->EncodeDevice(job->features.values,
-                                         job->features.frames, &encoded,
-                                         &phase_error, cancel_fn)) {
-          FinishJob(job, false, std::move(phase_error));
-          active[slot] = {};
-          --active_count;
-          return;
+        std::string error;
+        if (!audio_encoder->EncodeDevice(job.features, &encoded[i], &error,
+                                         cancelled)) {
+          fail(slot, std::move(error));
+        } else if (encoded[i].tokens != job.expected_audio_tokens) {
+          fail(slot, "Qwen3-ASR audio frontend token count is inconsistent");
+        } else if (cancelled()) {
+          fail(slot, "Qwen3-ASR transcription cancelled");
+        } else {
+          job.features = {};
+          encoder_ms.push_back(Milliseconds(begin, Clock::now()));
+          requests.push_back({.slot = slot,
+                              .prompt_ids = job.prompt,
+                              .audio_embeddings_device = encoded[i].values,
+                              .audio_tokens = encoded[i].tokens,
+                              .draft_ids = drafts_of(job)});
         }
-        const double enc_ms = Milliseconds(enc_begin, Clock::now());
-        if (encoded.tokens != job->expected_audio_tokens) {
-          FinishJob(job, false,
-                    "Qwen3-ASR audio frontend token count is inconsistent");
-          active[slot] = {};
-          --active_count;
-          return;
+      }
+      if (requests.empty()) {
+        return true;
+      }
+      const Clock::time_point decode_begin = Clock::now();
+      text_decoder->PrefillTogether(requests, [&] {
+        return std::ranges::all_of(requests, [&](const auto& request) {
+          return active[request.slot].job->cancel_requested.load(
+              std::memory_order_acquire);
+        });
+      });
+      for (std::size_t i = 0U; i < requests.size(); ++i) {
+        auto& request = requests[i];
+        const std::size_t slot = request.slot;
+        if (!request.ok) {
+          fail(slot, std::move(request.error));
+          continue;
         }
-        if (cancel_fn()) {
-          FinishJob(job, false, "Qwen3-ASR transcription cancelled");
-          active[slot] = {};
-          --active_count;
-          return;
-        }
-        const Clock::time_point dec_begin = Clock::now();
-        // The pass over the prompt also takes the header the transcript likely
-        // opens with. That guesses the first of the text; the rows of a decode
-        // step, which round differently, then check all of it.
-        const bool guess = job->draft_ids.empty() && job->names_language;
-        const std::span<const std::uint32_t> prefix =
-            guess ? transcript_header : job->draft_ids;
-        TextDecoderHipRuntime::PrefixVerifyResult verified;
-        if (!text_decoder->PrefillAndVerifyPrefixDevice(
-                slot, job->prompt, encoded.values, encoded.tokens, prefix,
-                &verified, &phase_error, cancel_fn)) {
-          FinishJob(job, false, std::move(phase_error));
-          active[slot] = {};
-          --active_count;
-          return;
-        }
+        const std::shared_ptr<ChunkJob> job = active[slot].job;
+        const auto& verified = request.result;
         std::vector<std::uint32_t> initial_tokens(
-            prefix.begin(), prefix.begin() + verified.accepted);
+            request.draft_ids.begin(),
+            request.draft_ids.begin() +
+                static_cast<std::ptrdiff_t>(verified.accepted));
         initial_tokens.push_back(verified.next_token);
         std::vector<std::uint32_t> guessed;
-        if (guess) {
+        const bool check =
+            job->draft_ids.empty() && job->names_language && !verified.settled;
+        if (check) {
           guessed.assign(initial_tokens.begin() + 1, initial_tokens.end());
           initial_tokens.resize(1U);
           if (!guessed.empty() && IsStopToken(guessed.back())) {
@@ -596,9 +645,9 @@ struct TranscriptionHipRuntime::Impl {
                           initial_tokens.size() >= job->max_new_tokens;
         {
           const std::lock_guard lock(job->sync->mutex);
-          job->audio_tokens = encoded.tokens;
-          job->encoder_ms = enc_ms;
-          job->decode_started_at = dec_begin;
+          job->audio_tokens = request.audio_tokens;
+          job->encoder_ms = encoder_ms[i];
+          job->decode_started_at = decode_begin;
           job->generated_ids.insert(job->generated_ids.end(),
                                     initial_tokens.begin(),
                                     initial_tokens.end());
@@ -607,7 +656,8 @@ struct TranscriptionHipRuntime::Impl {
             job->expected_ids.insert(
                 job->expected_ids.end(), guessed.begin(),
                 guessed.begin() +
-                    std::min(guessed.size(), job->max_new_tokens - 1U));
+                    static_cast<std::ptrdiff_t>(
+                        std::min(guessed.size(), job->max_new_tokens - 1U)));
           }
           if (done) {
             job->finished = true;
@@ -623,7 +673,7 @@ struct TranscriptionHipRuntime::Impl {
           --active_count;
         } else {
           active[slot].last_token = last_token;
-          if (guess) {
+          if (check) {
             if (guessed.size() == verified.accepted) {
               ExtendDrafts(slot, active_count, &guessed);
             }
@@ -631,10 +681,7 @@ struct TranscriptionHipRuntime::Impl {
           }
           active[slot].drafts = std::move(guessed);
         }
-      };
-
-      run_direct(static_cast<std::size_t>(free_slot - active.begin()),
-                 admitted);
+      }
       return true;
     };
 
@@ -673,20 +720,15 @@ struct TranscriptionHipRuntime::Impl {
         continue;
       }
 
-      std::array<std::size_t, TextDecoderHipRuntime::kMaxBatchSlots>
-          step_slots{};
-      std::array<std::uint32_t, TextDecoderHipRuntime::kMaxBatchSlots>
-          step_inputs{};
-      std::array<std::uint32_t, TextDecoderHipRuntime::kMaxBatchSlots>
-          step_outputs{};
+      std::array<std::size_t, TextDecoder::kMaxRows> step_slots{};
+      std::array<std::uint32_t, TextDecoder::kMaxRows> step_inputs{};
+      std::array<std::uint32_t, TextDecoder::kMaxRows> step_outputs{};
       std::size_t step_count = 0U;
       DraftTokens(active, active_count);
       // The rows that remain for drafts once every slot has one.
-      std::size_t draft_rows =
-          TextDecoderHipRuntime::kMaxBatchSlots - active_count;
+      std::size_t draft_rows = text_decoder->RowsPerStep() - active_count;
 
-      for (std::size_t slot = 0U; slot < TextDecoderHipRuntime::kMaxBatchSlots;
-           ++slot) {
+      for (std::size_t slot = 0U; slot < TextDecoder::kMaxBatchSlots; ++slot) {
         auto& entry = active[slot];
         if (entry.job == nullptr) {
           continue;
@@ -790,163 +832,6 @@ struct TranscriptionHipRuntime::Impl {
     }
   }
 
-  bool TranscribeNpu(const TranscriptionRequest& request,
-                     const CancellationCheck& is_cancelled,
-                     TranscriptionResult* result, std::string* error,
-                     Clock::time_point total_begin) {
-    bool invalid_audio = false;
-    double queue_ms = 0.0;
-    try {
-      const auto admission_begin = Clock::now();
-      auto admission = frontend_gate.Acquire(is_cancelled, error);
-      queue_ms += Milliseconds(admission_begin, Clock::now());
-      if (!admission) {
-        result->timings.queue_ms = queue_ms;
-        return false;
-      }
-      if (request.wav.empty() == request.pcm16k.empty()) {
-        throw std::invalid_argument(
-            "Qwen3-ASR requires exactly one audio source");
-      }
-      if (request.max_new_tokens == 0U) {
-        throw std::invalid_argument(
-            "Qwen3-ASR max_new_tokens must be positive");
-      }
-      const std::optional<std::string> language =
-          NormalizeLanguage(request.language, config.supported_languages);
-      CheckCancellation(is_cancelled);
-
-      const Clock::time_point decode_begin = Clock::now();
-      std::string phase_error;
-      std::vector<float> decoded_waveform;
-      std::span<const float> waveform = request.pcm16k;
-      if (!request.wav.empty()) {
-        AudioBuffer decoded_audio;
-        if (!DecodeWav(request.wav, &decoded_audio, &phase_error)) {
-          invalid_audio = true;
-          throw std::invalid_argument(phase_error);
-        }
-        decoded_waveform = ResampleMono16k(decoded_audio);
-        waveform = decoded_waveform;
-      }
-      for (const float sample : waveform) {
-        if (!std::isfinite(sample)) {
-          throw std::invalid_argument("Qwen3-ASR PCM must be finite");
-        }
-      }
-      result->timings.decode_audio_ms =
-          Milliseconds(decode_begin, Clock::now());
-      result->audio_samples = waveform.size();
-      auto waveform_lease = ReserveAudioMemory(waveform.size() * sizeof(float));
-      CheckCancellation(is_cancelled);
-
-      const auto base = BuildPromptLocked(request.context, language, 1U);
-      const std::size_t overhead = base.size() - 1U;
-      if (overhead >= maximum_context_tokens ||
-          request.max_new_tokens >= maximum_context_tokens - overhead) {
-        throw std::length_error("Qwen3-ASR context and output exceed capacity");
-      }
-      const std::size_t budget =
-          maximum_context_tokens - overhead - request.max_new_tokens;
-      const auto chunks =
-          SplitAudio(waveform, AudioSamplesForTokenBudget(budget));
-      result->chunks = chunks.size();
-      std::string previous_language;
-      std::string published;
-      for (const auto& chunk : chunks) {
-        CheckCancellation(is_cancelled);
-        std::span<const float> chunk_waveform =
-            waveform.subspan(chunk.offset, chunk.samples);
-        std::vector<float> padded;
-        if (chunks.size() > 1U && chunk.samples < kAudioSampleRate / 2U) {
-          padded.assign(chunk_waveform.begin(), chunk_waveform.end());
-          padded.resize(kAudioSampleRate / 2U, 0.0F);
-          chunk_waveform = padded;
-        }
-        const auto features_begin = Clock::now();
-        LogMelFeatures features = ComputeLogMelFeatures(chunk_waveform);
-        result->timings.feature_extraction_ms +=
-            Milliseconds(features_begin, Clock::now());
-        result->mel_frames += features.frames;
-        const auto expected = AudioEmbeddingTokenCount(features.frames);
-        auto prompt = BuildPromptLocked(request.context, language, expected);
-        if (prompt.size() > maximum_context_tokens ||
-            request.max_new_tokens > maximum_context_tokens - prompt.size()) {
-          throw std::length_error(
-              "Qwen3-ASR audio chunk exceeds context capacity");
-        }
-        result->prompt_tokens += prompt.size();
-        CheckCancellation(is_cancelled);
-        const auto gpu_wait_begin = Clock::now();
-        auto gpu_lease = gpu_gate.Acquire(is_cancelled, &phase_error);
-        queue_ms += Milliseconds(gpu_wait_begin, Clock::now());
-        if (!gpu_lease)
-          throw std::runtime_error(phase_error);
-        const auto encoder_begin = Clock::now();
-        std::vector<float> npu_encoded;
-        const std::size_t encoded_tokens = npu_runtime->Encode(
-            features.values, features.frames, &npu_encoded, is_cancelled);
-        result->timings.audio_encoder_ms +=
-            Milliseconds(encoder_begin, Clock::now());
-        result->audio_tokens += encoded_tokens;
-        if (encoded_tokens != expected) {
-          throw std::runtime_error(
-              "Qwen3-ASR audio frontend token count is inconsistent");
-        }
-        CheckCancellation(is_cancelled);
-        std::vector<std::uint32_t> generated;
-        const auto progress = [&](std::span<const std::uint32_t> ids) {
-          CheckCancellation(is_cancelled);
-          if (!request.on_text)
-            return true;
-          const std::string raw = DecodeTokensLocked(ids);
-          if (!language && raw.find("<asr_text>") == std::string::npos)
-            return true;
-          auto partial = ParseTranscription(raw, language);
-          const std::string current =
-              core::Utf8Decoder{}.Push(result->text + partial.text);
-          if (current == published)
-            return true;
-          published = current;
-          return request.on_text(published);
-        };
-        const auto decoder_begin = Clock::now();
-        npu_runtime->Generate(prompt, npu_encoded, encoded_tokens,
-                              request.max_new_tokens, &generated, progress,
-                              is_cancelled);
-        result->timings.text_decoder_ms +=
-            Milliseconds(decoder_begin, Clock::now());
-        const std::string raw = DecodeTokensLocked(generated);
-        const auto parsed = ParseTranscription(raw, language);
-        result->text += parsed.text;
-        result->decoded += raw;
-        result->generated_ids.insert(result->generated_ids.end(),
-                                     generated.begin(), generated.end());
-        if (!parsed.language.empty() && parsed.language != previous_language) {
-          if (!result->language.empty())
-            result->language += ",";
-          result->language += parsed.language;
-          previous_language = parsed.language;
-        }
-      }
-      result->text = core::Utf8Decoder{}.Push(result->text, true);
-      if (request.on_text && result->text != published &&
-          !request.on_text(result->text)) {
-        throw std::runtime_error("Qwen3-ASR transcription cancelled");
-      }
-      result->sample_rate = kAudioSampleRate;
-      result->timings.total_ms = Milliseconds(total_begin, Clock::now());
-      result->timings.queue_ms = queue_ms;
-      return true;
-    } catch (const std::exception& exception) {
-      *result = {};
-      result->invalid_audio = invalid_audio;
-      result->timings.queue_ms = queue_ms;
-      SetError(error, exception.what());
-      return false;
-    }
-  }
-
   bool Transcribe(const TranscriptionRequest& request,
                   const CancellationCheck& is_cancelled,
                   TranscriptionResult* result, std::string* error) {
@@ -956,9 +841,6 @@ struct TranscriptionHipRuntime::Impl {
     }
     *result = {};
     const Clock::time_point total_begin = Clock::now();
-    if (npu_runtime) {
-      return TranscribeNpu(request, is_cancelled, result, error, total_begin);
-    }
 
     bool invalid_audio = false;
     double queue_ms = 0.0;
@@ -974,6 +856,7 @@ struct TranscriptionHipRuntime::Impl {
       const std::optional<std::string> language =
           NormalizeLanguage(request.language, config.supported_languages);
       CheckCancellation(is_cancelled);
+      audio_encoder->Expect();
 
       std::vector<float> decoded_waveform;
       std::span<const float> waveform = request.pcm16k;
@@ -1014,8 +897,7 @@ struct TranscriptionHipRuntime::Impl {
           request.max_new_tokens >= maximum_context_tokens - overhead) {
         throw std::length_error("Qwen3-ASR context and output exceed capacity");
       }
-      const std::size_t budget =
-          maximum_context_tokens - overhead - request.max_new_tokens;
+      const std::size_t budget = AudioBudget(overhead, request.max_new_tokens);
       const auto chunks =
           SplitAudio(waveform, AudioSamplesForTokenBudget(budget));
       result->chunks = chunks.size();
@@ -1045,14 +927,51 @@ struct TranscriptionHipRuntime::Impl {
       // recordings self-batch across GPU slots while keeping strict in-order
       // streaming and fair admission for concurrent peers.
       for (std::size_t wave_begin = 0U; wave_begin < chunks.size();
-           wave_begin += TextDecoderHipRuntime::kMaxBatchSlots) {
+           wave_begin += TextDecoder::kMaxBatchSlots) {
         CheckCancellation(is_cancelled);
-        const std::size_t wave_end = std::min(
-            chunks.size(), wave_begin + TextDecoderHipRuntime::kMaxBatchSlots);
-        const std::size_t wave_size = wave_end - wave_begin;
+        const std::size_t wave_end =
+            std::min(chunks.size(), wave_begin + TextDecoder::kMaxBatchSlots);
         auto sync = std::make_shared<WaveSync>();
         std::vector<std::shared_ptr<ChunkJob>> wave_jobs;
-        wave_jobs.reserve(wave_size);
+        for (std::size_t idx = wave_begin; idx < wave_end; ++idx) {
+          auto job = std::make_shared<ChunkJob>();
+          job->max_new_tokens = request.max_new_tokens;
+          job->names_language = !language;
+          job->notify_on_token = static_cast<bool>(request.on_text);
+          job->sync = sync;
+          wave_jobs.push_back(std::move(job));
+        }
+        const auto submit = [&](std::size_t index, bool ahead) {
+          const std::shared_ptr<ChunkJob>& job = wave_jobs[index];
+          const AudioChunk& chunk = chunks[wave_begin + index];
+          std::span<const float> chunk_waveform =
+              waveform.subspan(chunk.offset, chunk.samples);
+          std::vector<float> padded;
+          if (chunks.size() > 1U && chunk.samples < kAudioSampleRate / 2U) {
+            padded.assign(chunk_waveform.begin(), chunk_waveform.end());
+            padded.resize(kAudioSampleRate / 2U, 0.0F);
+            chunk_waveform = padded;
+          }
+          const auto features_begin = Clock::now();
+          job->features = ComputeLogMelFeatures(chunk_waveform);
+          job->feature_ms = Milliseconds(features_begin, Clock::now());
+          job->mel_frames = job->features.frames;
+          job->expected_audio_tokens =
+              AudioEmbeddingTokenCount(job->features.frames);
+          job->prompt = BuildPromptLocked(request.context, language,
+                                          job->expected_audio_tokens);
+          if (job->prompt.size() > maximum_context_tokens ||
+              request.max_new_tokens >
+                  maximum_context_tokens - job->prompt.size()) {
+            throw std::length_error(
+                "Qwen3-ASR audio chunk exceeds context capacity");
+          }
+          audio_encoder->Prepare(&job->features, ahead);
+          Enqueue(job);
+        };
+        // Computes the features of the further chunks while the worker is on
+        // those before them and this thread passes on their text.
+        std::future<void> rest;
         // Any exit before the wave completes (a chunk that does not fit, a
         // throwing on_text or decode) stops its jobs so they do not hold decode
         // slots.
@@ -1070,8 +989,6 @@ struct TranscriptionHipRuntime::Impl {
           }
         } wave_guard{this, &wave_jobs};
 
-        // The worker starts on each chunk while the next one's features are
-        // computed.
         {
           const auto admission_begin = Clock::now();
           auto admission = frontend_gate.Acquire(is_cancelled, error);
@@ -1080,42 +997,24 @@ struct TranscriptionHipRuntime::Impl {
             result->timings.queue_ms = queue_ms;
             return false;
           }
-          for (std::size_t idx = wave_begin; idx < wave_end; ++idx) {
-            CheckCancellation(is_cancelled);
-            const AudioChunk& chunk = chunks[idx];
-            std::span<const float> chunk_waveform =
-                waveform.subspan(chunk.offset, chunk.samples);
-            std::vector<float> padded;
-            if (chunks.size() > 1U && chunk.samples < kAudioSampleRate / 2U) {
-              padded.assign(chunk_waveform.begin(), chunk_waveform.end());
-              padded.resize(kAudioSampleRate / 2U, 0.0F);
-              chunk_waveform = padded;
-            }
-            const auto features_begin = Clock::now();
-            LogMelFeatures features = ComputeLogMelFeatures(chunk_waveform);
-            result->timings.feature_extraction_ms +=
-                Milliseconds(features_begin, Clock::now());
-            result->mel_frames += features.frames;
-            const auto expected = AudioEmbeddingTokenCount(features.frames);
-            auto prompt =
-                BuildPromptLocked(request.context, language, expected);
-            if (prompt.size() > maximum_context_tokens ||
-                request.max_new_tokens >
-                    maximum_context_tokens - prompt.size()) {
-              throw std::length_error(
-                  "Qwen3-ASR audio chunk exceeds context capacity");
-            }
-            result->prompt_tokens += prompt.size();
-            auto job = std::make_shared<ChunkJob>();
-            job->features = std::move(features);
-            job->prompt = std::move(prompt);
-            job->expected_audio_tokens = expected;
-            job->max_new_tokens = request.max_new_tokens;
-            job->names_language = !language;
-            job->notify_on_token = static_cast<bool>(request.on_text);
-            job->sync = sync;
-            wave_jobs.push_back(job);
-            Enqueue(job);
+          submit(0U, false);
+          if (wave_jobs.size() > 1U) {
+            rest = std::async(std::launch::async, [&, admission = std::move(
+                                                          admission)] {
+              std::string failure = "Qwen3-ASR transcription cancelled";
+              for (std::size_t i = 1U; i < wave_jobs.size(); ++i) {
+                const std::shared_ptr<ChunkJob>& job = wave_jobs[i];
+                try {
+                  if (!job->cancel_requested.load(std::memory_order_acquire)) {
+                    submit(i, true);
+                    continue;
+                  }
+                } catch (const std::exception& exception) {
+                  failure = exception.what();
+                }
+                FinishJob(job, false, failure);
+              }
+            });
           }
         }
         const Clock::time_point wave_submitted =
@@ -1215,6 +1114,9 @@ struct TranscriptionHipRuntime::Impl {
                                            : job_error);
             }
             result->audio_tokens += job_audio_tokens;
+            result->mel_frames += current_job->mel_frames;
+            result->prompt_tokens += current_job->prompt.size();
+            result->timings.feature_extraction_ms += current_job->feature_ms;
             result->timings.audio_encoder_ms += job_encoder_ms;
             if (!has_decode_window) {
               has_decode_window = true;
@@ -1291,6 +1193,7 @@ struct TranscriptionHipRuntime::Impl {
         features = ComputeLogMelFeatures(pcm16k);
         expected = AudioEmbeddingTokenCount(features.frames);
         prompt = BuildPromptLocked(context, language, expected);
+        audio_encoder->Prepare(&features, false);
       }
       if (prompt.size() >= maximum_context_tokens) {
         throw std::length_error(
@@ -1358,16 +1261,16 @@ struct TranscriptionHipRuntime::Impl {
   ModelConfig config;
   std::string root;
   std::size_t maximum_context_tokens{0};
+  /// Pieces of a recording keep their prompts within this if they can.
+  std::size_t maximum_prompt_tokens{std::numeric_limits<std::size_t>::max()};
   Tokenizer tokenizer;
   std::mutex tokenizer_mutex;
   core::CancellableGate frontend_gate;
-  core::CancellableGate gpu_gate;
-  std::unique_ptr<AudioEncoderHipRuntime> audio_encoder;
-  std::unique_ptr<TextDecoderHipRuntime> text_decoder;
+  std::shared_ptr<AudioEncoder> audio_encoder;
+  std::shared_ptr<TextDecoder> text_decoder;
   /// The tokens that name the language of a transcript, through `<asr_text>`.
   /// Consecutive requests rarely change it, so the worker drafts the last one.
   std::vector<std::uint32_t> transcript_header;
-  std::unique_ptr<npu::Runtime> npu_runtime;
 
   std::mutex worker_mutex;
   std::condition_variable worker_cv;
@@ -1425,7 +1328,8 @@ struct TranscriptionHipRuntime::Impl {
           max_new_tokens > 0U ? max_new_tokens
                               : std::min<std::size_t>(256U, capacity / 2U);
       max_new_tokens_ = std::min(requested, capacity - overhead - one_second);
-      const std::size_t budget = capacity - overhead - max_new_tokens_;
+      const std::size_t budget =
+          runtime_->AudioBudget(overhead, max_new_tokens_);
       // The capacity of one piece, as Transcribe computes it, so a stream is
       // cut where a recording of the same audio would be.
       chunk_samples_16k_ = AudioSamplesForTokenBudget(budget);
@@ -1457,6 +1361,9 @@ struct TranscriptionHipRuntime::Impl {
           SetError(error, "Qwen3-ASR live PCM must be finite");
           return false;
         }
+      }
+      if (raw_audio_.empty()) {
+        runtime_->audio_encoder->Expect();
       }
       raw_audio_.insert(raw_audio_.end(), samples.begin(), samples.end());
       samples_since_decode_ += samples.size();
@@ -1669,14 +1576,14 @@ bool TranscriptionHipRuntime::Transcribe(const TranscriptionRequest& request,
 }
 
 bool TranscriptionHipRuntime::SupportsLiveTranscription() const noexcept {
-  return impl_ != nullptr && !impl_->npu_runtime;
+  return impl_ != nullptr;
 }
 
 std::unique_ptr<ext::LiveTranscription>
 TranscriptionHipRuntime::CreateLiveTranscription(
     const ext::LiveTranscriptionOptions& options, std::string* error) {
   if (!SupportsLiveTranscription()) {
-    SetError(error, "live transcription is not supported by Qwen3-ASR NPU");
+    SetError(error, "Qwen3-ASR live transcription is unavailable");
     return nullptr;
   }
   if (options.rate == 0U || options.rate > 192000U) {

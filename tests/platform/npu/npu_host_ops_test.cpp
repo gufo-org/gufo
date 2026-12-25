@@ -271,6 +271,54 @@ int main() {
           "RmsNormRows");
   }
 
+  // Rows of a bf16 matrix against a vector, at lengths around the vector
+  // width.
+  for (const std::size_t n : {5u, 16u, 47u, 128u}) {
+    const std::size_t rows = 9;
+    std::vector<float> x(n), y(rows);
+    std::vector<std::uint16_t> w(rows * n);
+    for (float& v : x)
+      v = normal(rng);
+    for (auto& v : w)
+      v = host::FloatToBf16(normal(rng));
+    host::DotRowsBf16(x.data(), w.data(), rows, n, y.data());
+    bool ok = true;
+    for (std::size_t r = 0; r < rows; ++r) {
+      double sum = 0;
+      for (std::size_t i = 0; i < n; ++i)
+        sum += double(x[i]) * host::Bf16ToFloat(w[r * n + i]);
+      ok &= std::fabs(y[r] - sum) < 1e-4;
+    }
+    Check(ok, "DotRowsBf16");
+  }
+
+  // Decoding a bfp16 block gives mantissa * 2^(exponent - 133), and encoding
+  // the result the values again.
+  {
+    const std::size_t blocks = 37;
+    std::vector<float> x(blocks * 8);
+    for (std::size_t i = 0; i < x.size(); ++i)
+      x[i] = i / 8 % 5 == 4 ? 0.0f : std::ldexp(normal(rng), int(i / 8) - 18);
+    std::vector<std::uint8_t> encoded(blocks * 9);
+    host::EncodeBfp16Blocks(x.data(), blocks, encoded.data(), 9);
+    std::vector<std::uint16_t> values(x.size());
+    host::DecodeBfp16Blocks(encoded.data(), blocks, values.data());
+    bool ok = true;
+    for (std::size_t i = 0; i < x.size(); ++i) {
+      const std::uint8_t* block = &encoded[i / 8 * 9];
+      ok &= host::Bf16ToFloat(values[i]) ==
+            std::ldexp(float(std::int8_t(block[1 + i % 8])), block[0] - 133);
+    }
+    Check(ok, "DecodeBfp16Blocks");
+    std::vector<std::uint16_t> again(x.size());
+    std::vector<float> decoded(x.size());
+    for (std::size_t i = 0; i < x.size(); ++i)
+      decoded[i] = host::Bf16ToFloat(values[i]);
+    host::EncodeBfp16Blocks(decoded.data(), blocks, encoded.data(), 9);
+    host::DecodeBfp16Blocks(encoded.data(), blocks, again.data());
+    Check(again == values, "bfp16 round trip");
+  }
+
   std::printf("%s\n", failures ? "FAIL" : "PASS");
   return failures ? 1 : 0;
 }

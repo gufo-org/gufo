@@ -19,6 +19,7 @@
 
 #include "gufo/ext/experimental/npu.hpp"
 #include "src/models/qwen3_tts/loader.hpp"
+#include "src/models/qwen3_tts/npu/codec_cpu.hpp"
 #include "src/models/qwen3_tts/npu/cpu_conv.hpp"
 #include "src/models/qwen3_tts/npu/npu_conv.hpp"
 #include "src/models/qwen3_tts/npu/pooled.hpp"
@@ -111,8 +112,13 @@ struct DecoderHistory {
   std::vector<std::vector<float>> key, value;  // per layer [position][width]
   std::vector<std::uint32_t> codes;
   std::size_t position{0};
+  // With the CPU codec: this block's state, and that of the next, which starts
+  // `ahead_frames` frames before it.
+  CpuCodec::State state, ahead;
+  std::size_t ahead_frames{0};
   void ResetBlock() {
     position = 0;
+    state.Reset();
     for (auto& [weight, history] : convolutions)
       history.rows = 0;
   }
@@ -122,6 +128,8 @@ struct DecoderHistory {
 
 struct SpeechDecoderNpuRuntime::Impl {
   LoadResult model;
+  // Decodes everything while the NPU runs the talker; the rest is unused then.
+  std::unique_ptr<CpuCodec> cpu;
   gufo::npu::Device device;
   gufo::npu::BfpGemm gemm;
   std::vector<float> semantic_table;                // [code][256]
@@ -136,8 +144,8 @@ struct SpeechDecoderNpuRuntime::Impl {
   std::vector<DecoderBlock> blocks;
   Snake output_activation;
   CpuConv output_conv;
-  static constexpr std::size_t kMaxCachedReferenceHistories = 4;
-  DecoderHistory history;
+  static constexpr std::size_t kMaxCachedReferenceHistories = 8;
+  std::vector<DecoderHistory> histories;  // by slot, as many as needed
   std::vector<std::unique_ptr<DecoderHistory>> reference_histories;
   // Every convolution's multiply-accumulates on the NPU (npu_conv.hpp).
   std::unordered_map<const CpuConv*, NpuConv> npu_convs;
@@ -223,6 +231,11 @@ struct SpeechDecoderNpuRuntime::Impl {
         config.upsampling_ratios != std::vector<std::uint32_t>({2, 2}))
       throw std::runtime_error(
           "unsupported Qwen3-TTS speech decoder configuration");
+    if (CpuCodec::Supported()) {
+      cpu = std::make_unique<CpuCodec>(
+          [&](const std::string& name) { return Data("decoder." + name); });
+      return;
+    }
     device = gufo::npu::Device::Open();
     gemm = gufo::npu::BfpGemm::Open(device, gufo::npu::FindDesign("bfpgemm"),
                                     std::size_t(512) << 20);
@@ -375,8 +388,92 @@ struct SpeechDecoderNpuRuntime::Impl {
     return y;
   }
 
+  // A few streams fit beside a pass of the talker; more need more threads.
+  bool Busy() const {
+    return std::ranges::count_if(
+               histories, [](const auto& h) { return !h.codes.empty(); }) > 4;
+  }
+
+  // Runs frames whose samples nobody needs, the first `frames` of the `all`
+  // that come before the next samples.
+  void Warm(CpuCodec::State& state, std::span<const std::uint32_t> codes,
+            std::size_t frames, std::size_t all) {
+    std::vector<float> unused(frames * kSamplesPerCode);
+    const std::size_t memory = CpuCodec::kMemory;
+    cpu->Decode(state, codes.data(), frames, unused.data(), Busy(),
+                all - std::min(all, memory));
+  }
+
+  // A block begins with the frames before it as context, all at once a pause
+  // in the stream: they go into its state as they come. `chunk` ends at frame
+  // `end`.
+  void PrepareNextBlock(DecoderHistory& h, std::span<const std::uint32_t> chunk,
+                        std::size_t end) {
+    const std::size_t next =
+        (end + kChunkFrames - 1) / kChunkFrames * kChunkFrames;
+    const std::size_t begin =
+        std::max(end - chunk.size() / kCodeGroups, next - kLeftContextFrames);
+    if (begin >= end)
+      return;
+    const std::size_t seen = begin - (next - kLeftContextFrames);
+    if (seen == 0) {
+      h.ahead.Reset();
+      h.ahead_frames = 0;
+    }
+    // A stream may start in the middle of them: the block then finds its
+    // context missing and decodes it itself.
+    if (h.ahead_frames != seen)
+      return;
+    Warm(h.ahead, chunk.last((end - begin) * kCodeGroups), end - begin,
+         kLeftContextFrames - seen);
+    h.ahead_frames += end - begin;
+  }
+
+  // The state after the frames of a reference, which several requests may
+  // have; the codes are valid.
+  const DecoderHistory& Reference(std::span<const std::uint32_t> codes) {
+    auto& saved = reference_histories;
+    const auto found = std::ranges::find_if(saved, [&](const auto& entry) {
+      return std::ranges::equal(entry->codes, codes);
+    });
+    if (found != saved.end()) {
+      std::rotate(saved.begin(), found, found + 1);
+      return *saved.front();
+    }
+    auto h = std::make_unique<DecoderHistory>();
+    h->codes.assign(codes.begin(), codes.end());
+    // The last block has seen the frames since its context.
+    const std::size_t end = codes.size() / kCodeGroups,
+                      block = end / kChunkFrames * kChunkFrames,
+                      begin = block - std::min(block, kLeftContextFrames);
+    if (block != end)
+      Warm(h->state, codes.subspan(begin * kCodeGroups), end - begin,
+           end - begin);
+    PrepareNextBlock(*h, codes, end);
+    saved.insert(saved.begin(), std::move(h));
+    if (saved.size() > kMaxCachedReferenceHistories)
+      saved.pop_back();
+    return *saved.front();
+  }
+
+  bool Valid(std::span<const std::uint32_t> codes, std::string* error) const {
+    for (const auto code : codes)
+      if (code >= model.config.speech_tokenizer.codebook_size) {
+        SetError(error, "Qwen3-TTS speech decoder code is out of range");
+        return false;
+      }
+    return true;
+  }
+
   PooledVector<float> DecodeChunk(std::span<const std::uint32_t> codes,
                                   std::size_t frames) {
+    if (cpu) {
+      PooledVector<float> samples(frames * kSamplesPerCode);
+      CpuCodec::State none;
+      cpu->Decode(active ? active->state : none, codes.data(), frames,
+                  samples.data(), Busy());
+      return samples;
+    }
     const auto& config = model.config.speech_tokenizer;
     const auto t0 = Clock::now();
     // Eight threads are as fast as all of them and take half the CPU time.
@@ -599,9 +696,25 @@ std::unique_ptr<SpeechDecoderNpuRuntime> SpeechDecoderNpuRuntime::Create(
       new SpeechDecoderNpuRuntime(std::move(impl)));
 }
 
-// As SpeechDecoderHipRuntime::DecodeIncremental.
-bool SpeechDecoderNpuRuntime::DecodeIncremental(
-    std::span<const std::uint32_t> codes, std::size_t frames,
+bool SpeechDecoderNpuRuntime::overlaps_talker() const {
+  return impl_->cpu != nullptr;
+}
+
+void SpeechDecoderNpuRuntime::ReleaseSlot(std::size_t slot) {
+  // A new request resets the state, whose buffers stay for it.
+  if (slot < impl_->histories.size())
+    impl_->histories[slot].codes.clear();
+}
+
+void SpeechDecoderNpuRuntime::ReleaseExtraSlots() {
+  auto& histories = impl_->histories;
+  if (histories.size() > 1)
+    histories.erase(histories.begin() + 1, histories.end());
+}
+
+// As SpeechDecoderHipRuntime::DecodeIncrementalSlot.
+bool SpeechDecoderNpuRuntime::DecodeIncrementalSlot(
+    std::size_t slot, std::span<const std::uint32_t> codes, std::size_t frames,
     std::size_t begin_frame, hip::SpeechDecoderOutput* output,
     std::string* error) {
   if (output == nullptr || frames == 0 || begin_frame > frames ||
@@ -611,9 +724,12 @@ bool SpeechDecoderNpuRuntime::DecodeIncremental(
     return false;
   }
   *output = {};
-  auto& history = impl_->history;
+  if (impl_->histories.size() <= slot)
+    impl_->histories.resize(slot + 1);
+  DecoderHistory& history = impl_->histories[slot];
   if (begin_frame == 0) {
     history.codes.clear();
+    history.ahead_frames = 0;
     history.ResetBlock();
   } else if (history.codes.size() != begin_frame * kCodeGroups ||
              !std::equal(history.codes.begin(), history.codes.end(),
@@ -621,11 +737,8 @@ bool SpeechDecoderNpuRuntime::DecodeIncremental(
     SetError(error, "incremental speech decoder prefix does not match");
     return false;
   }
-  for (const auto code : codes)
-    if (code >= impl_->model.config.speech_tokenizer.codebook_size) {
-      SetError(error, "incremental speech decoder code is out of range");
-      return false;
-    }
+  if (!impl_->Valid(codes, error))
+    return false;
   const auto started = Clock::now();
   impl_->active = &history;
   struct ResetActive {
@@ -634,10 +747,19 @@ bool SpeechDecoderNpuRuntime::DecodeIncremental(
   } reset{impl_.get()};
   try {
     for (std::size_t cursor = begin_frame; cursor < frames;) {
-      if (cursor % kChunkFrames == 0) {
+      const std::size_t context = std::min(cursor, kLeftContextFrames);
+      if (cursor % kChunkFrames == 0 && context > 0 &&
+          history.ahead_frames == context) {
+        std::swap(history.state, history.ahead);
+        history.ahead_frames = 0;
+      } else if (cursor % kChunkFrames == 0) {
         history.ResetBlock();
-        for (std::size_t warm = cursor - std::min(cursor, kLeftContextFrames);
-             warm < cursor;) {
+        if (impl_->cpu)
+          impl_->Warm(history.state,
+                      codes.subspan((cursor - context) * kCodeGroups), context,
+                      context);
+        for (std::size_t warm = cursor - context;
+             warm < cursor && !impl_->cpu;) {
           const auto count = std::min<std::size_t>(16, cursor - warm);
           (void)impl_->DecodeChunk(
               codes.subspan(warm * kCodeGroups, count * kCodeGroups), count);
@@ -653,6 +775,8 @@ bool SpeechDecoderNpuRuntime::DecodeIncremental(
                              samples.end());
       history.codes.insert(history.codes.end(), chunk.begin(), chunk.end());
       cursor += count;
+      if (impl_->cpu)
+        impl_->PrepareNextBlock(history, chunk, cursor);
     }
     output->sample_rate =
         impl_->model.config.speech_tokenizer.output_sample_rate;
@@ -690,11 +814,8 @@ bool SpeechDecoderNpuRuntime::Decode(std::span<const std::uint32_t> codes,
     SetError(error, "Qwen3-TTS speech decoder expects [frames,16] codes");
     return false;
   }
-  for (const std::uint32_t code : codes)
-    if (code >= impl_->model.config.speech_tokenizer.codebook_size) {
-      SetError(error, "Qwen3-TTS speech decoder code is out of range");
-      return false;
-    }
+  if (!impl_->Valid(codes, error))
+    return false;
   try {
     const auto begin = Clock::now();
     output->samples.clear();
@@ -729,9 +850,16 @@ bool SpeechDecoderNpuRuntime::Decode(std::span<const std::uint32_t> codes,
   }
 }
 
-// As SpeechDecoderHipRuntime::DecodeAfterReference.
-bool SpeechDecoderNpuRuntime::DecodeAfterReference(
-    std::span<const std::uint32_t> codes, std::size_t frames,
+void SpeechDecoderNpuRuntime::PrepareReference(
+    std::span<const std::uint32_t> codes) {
+  if (impl_->cpu && codes.size() % kCodeGroups == 0 &&
+      impl_->Valid(codes, nullptr))
+    (void)impl_->Reference(codes);
+}
+
+// As SpeechDecoderHipRuntime::DecodeAfterReferenceSlot.
+bool SpeechDecoderNpuRuntime::DecodeAfterReferenceSlot(
+    std::size_t slot, std::span<const std::uint32_t> codes, std::size_t frames,
     std::size_t reference_frames, hip::SpeechDecoderOutput* output,
     std::string* error) {
   if (output == nullptr || reference_frames >= frames ||
@@ -741,6 +869,23 @@ bool SpeechDecoderNpuRuntime::DecodeAfterReference(
     return false;
   }
   *output = {};
+  if (impl_->cpu) {
+    // Its samples do not depend on the cuts between calls.
+    const auto reference = codes.first(reference_frames * kCodeGroups);
+    if (!impl_->Valid(reference, error))
+      return false;
+    if (impl_->histories.size() <= slot)
+      impl_->histories.resize(slot + 1);
+    DecoderHistory& history = impl_->histories[slot];
+    const DecoderHistory& saved = impl_->Reference(reference);
+    history.codes = saved.codes;
+    history.state = saved.state;
+    history.ahead_frames = saved.ahead_frames;
+    if (saved.ahead_frames != 0)
+      history.ahead = saved.ahead;
+    return DecodeIncrementalSlot(slot, codes, frames, reference_frames, output,
+                                 error);
+  }
   const auto started = Clock::now();
   const std::size_t prefix_frames =
       reference_frames - (reference_frames % kChunkFrames) % 16;
@@ -754,19 +899,23 @@ bool SpeechDecoderNpuRuntime::DecodeAfterReference(
       });
       if (found == saved_list.end()) {
         hip::SpeechDecoderOutput discarded;
-        if (!DecodeIncremental(prefix, prefix_frames, 0, &discarded, error))
+        if (!DecodeIncrementalSlot(slot, prefix, prefix_frames, 0, &discarded,
+                                   error))
           return false;
-        saved_list.insert(saved_list.begin(),
-                          std::make_unique<DecoderHistory>(impl_->history));
+        saved_list.insert(saved_list.begin(), std::make_unique<DecoderHistory>(
+                                                  impl_->histories[slot]));
         if (saved_list.size() > Impl::kMaxCachedReferenceHistories)
           saved_list.pop_back();
       } else {
         if (found != saved_list.begin())
           std::rotate(saved_list.begin(), found, found + 1);
-        impl_->history = *saved_list.front();
+        if (impl_->histories.size() <= slot)
+          impl_->histories.resize(slot + 1);
+        impl_->histories[slot] = *saved_list.front();
       }
     }
-    if (!DecodeIncremental(codes, frames, prefix_frames, output, error))
+    if (!DecodeIncrementalSlot(slot, codes, frames, prefix_frames, output,
+                               error))
       return false;
     const std::size_t drop =
         (reference_frames - prefix_frames) * kSamplesPerCode;
@@ -779,8 +928,7 @@ bool SpeechDecoderNpuRuntime::DecodeAfterReference(
             .count();
     return true;
   } catch (const std::exception& exception) {
-    impl_->history.codes.clear();
-    impl_->history.ResetBlock();
+    ReleaseSlot(slot);
     *output = {};
     SetError(error, exception.what());
     return false;

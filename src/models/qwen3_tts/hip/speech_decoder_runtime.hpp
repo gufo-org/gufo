@@ -28,12 +28,11 @@ struct SpeechDecoderOutput {
   double decode_milliseconds{0.0};
 };
 
-/// Float32 HIP implementation of the Qwen3-TTS 12 Hz speech-tokenizer decoder.
+/// The Qwen3-TTS 12 Hz speech-tokenizer decoder as synthesis uses it, on the
+/// GPU (SpeechDecoderHipRuntime) or for `--npu` (npu::SpeechDecoderNpuRuntime).
 ///
 /// Codec codes are frame-major `[frames, 16]`. Each code frame produces 1,920
 /// mono samples at 24 kHz.
-/// Codec decoding as synthesis uses it, on the GPU (SpeechDecoderHipRuntime)
-/// or the NPU (npu::SpeechDecoderNpuRuntime).
 class SpeechDecoderBackend {
 public:
   virtual ~SpeechDecoderBackend() = default;
@@ -42,16 +41,33 @@ public:
                                     SpeechDecoderOutput* output,
                                     SpeechDecoderTrace* trace = nullptr,
                                     std::string* error = nullptr) = 0;
-  [[nodiscard]] virtual bool DecodeIncremental(
-      std::span<const std::uint32_t> codes, std::size_t frames,
-      std::size_t begin_frame, SpeechDecoderOutput* output,
+  /// Decodes only the new suffix of a slot's growing codec sequence.
+  /// begin_frame=0 starts a request; later calls must extend the identical
+  /// prefix. Returns suffix audio only, as one Decode of it all would give.
+  [[nodiscard]] virtual bool DecodeIncrementalSlot(
+      std::size_t slot, std::span<const std::uint32_t> codes,
+      std::size_t frames, std::size_t begin_frame, SpeechDecoderOutput* output,
       std::string* error = nullptr) = 0;
-  [[nodiscard]] virtual bool DecodeAfterReference(
-      std::span<const std::uint32_t> codes, std::size_t frames,
-      std::size_t reference_frames, SpeechDecoderOutput* output,
-      std::string* error = nullptr) = 0;
+  /// Starts a voice-clone request and emits only audio after
+  /// reference_frames. Later calls go on with DecodeIncrementalSlot and the
+  /// full reference-plus-generated frame count.
+  [[nodiscard]] virtual bool DecodeAfterReferenceSlot(
+      std::size_t slot, std::span<const std::uint32_t> codes,
+      std::size_t frames, std::size_t reference_frames,
+      SpeechDecoderOutput* output, std::string* error = nullptr) = 0;
+  /// With overlaps_talker(), does ahead what DecodeAfterReferenceSlot does for
+  /// a reference it does not know, beside the talker's work on the prompt.
+  virtual void PrepareReference(std::span<const std::uint32_t> /*codes*/) {}
+  /// Ends a slot's request.
+  virtual void ReleaseSlot(std::size_t slot) = 0;
+  /// Frees what slots other than the first hold, once the worker goes idle.
+  virtual void ReleaseExtraSlots() = 0;
+  /// Whether it decodes on other hardware than the talker: every frame may as
+  /// well be decoded at once, while the talker computes the next.
+  [[nodiscard]] virtual bool overlaps_talker() const { return false; }
 };
 
+/// Float32 HIP implementation.
 class SpeechDecoderHipRuntime : public SpeechDecoderBackend {
 public:
   ~SpeechDecoderHipRuntime();
@@ -77,36 +93,35 @@ public:
                                        std::size_t frames,
                                        std::size_t begin_frame,
                                        SpeechDecoderOutput* output,
-                                       std::string* error = nullptr) override;
+                                       std::string* error = nullptr);
 
   /// Start a voice-clone request and emit only audio after reference_frames.
   /// Retains one exact, model-owned reference-prefix state for subsequent
   /// requests. Later streaming calls use DecodeIncremental with the full
   /// reference-plus-generated frame count.
-  [[nodiscard]] bool DecodeAfterReference(
-      std::span<const std::uint32_t> codes, std::size_t frames,
-      std::size_t reference_frames, SpeechDecoderOutput* output,
-      std::string* error = nullptr) override;
+  [[nodiscard]] bool DecodeAfterReference(std::span<const std::uint32_t> codes,
+                                          std::size_t frames,
+                                          std::size_t reference_frames,
+                                          SpeechDecoderOutput* output,
+                                          std::string* error = nullptr);
 
   /// Per-slot incremental decode for concurrent streaming synthesis. Slot 0
   /// aliases the primary stream history; higher slots allocate lazily.
-  [[nodiscard]] bool DecodeIncrementalSlot(std::size_t slot,
-                                           std::span<const std::uint32_t> codes,
-                                           std::size_t frames,
-                                           std::size_t begin_frame,
-                                           SpeechDecoderOutput* output,
-                                           std::string* error = nullptr);
+  [[nodiscard]] bool DecodeIncrementalSlot(
+      std::size_t slot, std::span<const std::uint32_t> codes,
+      std::size_t frames, std::size_t begin_frame, SpeechDecoderOutput* output,
+      std::string* error = nullptr) override;
 
   [[nodiscard]] bool DecodeAfterReferenceSlot(
       std::size_t slot, std::span<const std::uint32_t> codes,
       std::size_t frames, std::size_t reference_frames,
-      SpeechDecoderOutput* output, std::string* error = nullptr);
+      SpeechDecoderOutput* output, std::string* error = nullptr) override;
 
-  void ReleaseSlot(std::size_t slot);
+  void ReleaseSlot(std::size_t slot) override;
 
   /// Frees lazy decoder history allocated for extra slots (slot >= 1) when
   /// the worker goes idle so steady-state device memory matches C == 1.
-  void ReleaseExtraSlots();
+  void ReleaseExtraSlots() override;
 
 private:
   struct Impl;
