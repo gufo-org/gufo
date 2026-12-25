@@ -25,6 +25,8 @@ from thinking import answer_room, bounded, configure as configure_thinking
 TRACE = Recorder(None)
 # Matches TextRunnerDiskCacheOptions::min_checkpoint_step_tokens.
 DISK_CHECKPOINT_STEP = 2048
+# Sampled tokens of a cancelled answer that its text no longer shows.
+UNSEEN_TOKENS = 2
 
 CASES = tuple(f"{field}-preserve{preserve}-sampled{sampled}"
               for sampled in (0, 1)
@@ -102,10 +104,32 @@ def digest(result):
 def metrics(result):
     usage = result["usage"]
     detail = usage["gufo"]
-    return {"cached": usage["cached_tokens"], "prefill": detail["prefill_tokens"],
+    return {"prompt": usage["prompt_tokens"],
+            "cached": usage["cached_tokens"], "prefill": detail["prefill_tokens"],
             "ttft_ms": detail["ttft_ms"], "disk": detail["cache_disk_hit"],
             "accepted": usage.get("draft_tokens_accepted", 0),
             "proposed": usage.get("draft_tokens", 0)}
+
+
+def reference(url, name, request, restored, live):
+    """The answer that a restored one must repeat: one to a prompt of as many tokens.
+
+    A live session keeps the tokens it sampled before a cancel, also a last
+    space that the chat template trims. A restart without a stored checkpoint of
+    them tokenizes the text instead. That prompt is a little shorter and may
+    have another answer, so a request that reads no cache supplies it.
+    """
+    prompt = metrics(restored)["prompt"]
+    if prompt == live["prompt"]:
+        return live["sha256"]
+    if not 0 < live["prompt"] - prompt <= UNSEEN_TOKENS:
+        raise RuntimeError(f"{name}: the prompt has {prompt} tokens after the restart, "
+                           f"{live['prompt']} before")
+    cold = call(url, {**request, "cache_prompt": False})
+    measured = metrics(cold)
+    if measured["prompt"] != prompt or measured["cached"]:
+        raise RuntimeError(f"{name}: invalid cold control: {measured}")
+    return digest(cold)
 
 
 def main():
@@ -160,12 +184,20 @@ def main():
             if measured["prefill"] >= DISK_CHECKPOINT_STEP:
                 raise RuntimeError(f"{item['case']}: disk restore lost too much: {measured}")
             exact_required = not item["request"]["temperature"] or measured["prefill"] == 0
-            exact = digest(result) == item["sha256"]
+            followup = (call(args.url, item["followup"]["request"])
+                        if "followup" in item else None)
+
+            def repeats(restored, live):
+                # Cold controls come last: they may store state of their own.
+                expected = (reference(args.url, item["case"], live["request"], restored, live)
+                            if exact_required else live["sha256"])
+                return digest(restored) == expected
+
+            exact = repeats(result, item)
             if exact_required and not exact:
                 raise RuntimeError(f"{item['case']}: disk restore changed seeded output")
-            if "followup" in item:
-                followup = call(args.url, item["followup"]["request"])
-                followup_exact = digest(followup) == item["followup"]["sha256"]
+            if followup:
+                followup_exact = repeats(followup, item["followup"])
                 # The follow-up shares less than the whole stored request, so
                 # bound it by its live reuse, less the same disk step.
                 followup_cached = metrics(followup)["cached"]
@@ -291,7 +323,7 @@ def main():
                     followup_assistant.pop("reasoning_content", None)
                 followup_body = {**body, "max_tokens": 8, "messages": [
                     *body["messages"], followup_assistant,
-                    {"role": "user", "content": "What number did I ask you to reply with?"}]}
+                    {"role": "user", "content": "Repeat only the number I asked you to reply with."}]}
                 followup = call(args.url, followup_body)
                 if metrics(followup)["cached"] < measured["cached"]:
                     raise RuntimeError(f"{name}: third turn lost the conversation prefix")

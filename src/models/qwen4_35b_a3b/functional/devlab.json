@@ -39,7 +39,7 @@
       "cache_disk_bytes": 25769803776,
       "settings": {
         "cache-pressure": {
-          "cache_ram_bytes": 1073741824
+          "cache_ram_bytes": 1879048192
         }
       },
       "suites": [

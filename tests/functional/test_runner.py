@@ -121,9 +121,9 @@ class FunctionalRunnerTest(unittest.TestCase):
     def test_continuation_restore_reports_observed_equality(self):
         import continuation
 
-        def result(text, prefill=37, cached=672, disk=True):
+        def result(text, prefill=37, cached=672, disk=True, prompt=709):
             return {"choices": [{"message": {"role": "assistant", "content": text}}],
-                    "usage": {"cached_tokens": cached, "gufo": {
+                    "usage": {"prompt_tokens": prompt, "cached_tokens": cached, "gufo": {
                         "prefill_tokens": prefill, "ttft_ms": 1, "cache_disk_hit": disk}}}
 
         cases = [
@@ -152,13 +152,13 @@ class FunctionalRunnerTest(unittest.TestCase):
                 root = Path(directory)
                 output = root / "restored.json"
                 previous = {"case": "synthetic", "request": {
-                    "temperature": settings["temperature"]}, "sha256": continuation.digest(result("7"))}
+                    "temperature": settings["temperature"]}, "prompt": 709, "sha256": continuation.digest(result("7"))}
                 replies = [result("7" if settings["resume_equal"] else "8",
                                   settings["prefill"], settings["cached"], settings["disk"])]
                 if settings["followup_equal"] is not None:
                     previous["followup"] = {"request": {"temperature": settings["temperature"]},
                                             "sha256": continuation.digest(result("seven")),
-                                            "cached": settings["followup_live"]}
+                                            "prompt": 709, "cached": settings["followup_live"]}
                     replies.append(result("seven" if settings["followup_equal"] else "eight",
                                           cached=settings["followup_cached"]))
                 source = root / "previous.json"
@@ -184,6 +184,36 @@ class FunctionalRunnerTest(unittest.TestCase):
                         self.assertEqual(report.get("exact_required"),
                                          settings["temperature"] == 0 or settings["prefill"] == 0)
                     http.assert_not_called()
+
+    def test_a_shorter_restored_prompt_is_compared_with_a_cold_answer(self):
+        import continuation
+
+        def result(text, prompt, cached):
+            return {"choices": [{"message": {"role": "assistant", "content": text}}],
+                    "usage": {"prompt_tokens": prompt, "cached_tokens": cached, "gufo": {
+                        "prefill_tokens": prompt - cached, "ttft_ms": 1, "cache_disk_hit": bool(cached)}}}
+
+        live = {"prompt": 601, "sha256": continuation.digest(result("7", 601, 590))}
+        request = {"temperature": 0, "messages": []}
+        for prompt, cold, expected in (
+                (601, None, "7"),
+                (600, result("You", 600, 0), "You"),
+                (600, result("You", 600, 512), "invalid cold control"),
+                (600, result("You", 599, 0), "invalid cold control"),
+                (597, None, "597 tokens after the restart, 601 before"),
+                (602, None, "602 tokens after the restart, 601 before")):
+            with self.subTest(prompt=prompt, expected=expected), \
+                    patch.object(continuation, "call", return_value=cold) as call:
+                check = lambda: continuation.reference("url", "case", request, result("x", prompt, 512), live)
+                if len(expected) > 3:
+                    with self.assertRaisesRegex(RuntimeError, expected):
+                        check()
+                else:
+                    self.assertEqual(check(), continuation.digest(result(expected, 1, 0)))
+                if cold:
+                    call.assert_called_once_with("url", {**request, "cache_prompt": False})
+                else:
+                    call.assert_not_called()
 
     def test_continuation_drop_reasoning_omits_seeded_tool_thought(self):
         import continuation
