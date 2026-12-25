@@ -417,7 +417,7 @@ public:
     v.top_p = 1.0F;
     v.min_p = 0.005F;
     d.sampling_defaults = sampling::TextSamplingDefaults{v, v, v};
-    // Prompt tokens of a pass while another request could join or decodes: an
+    // Prompt tokens of a pass while another request runs or is likely: an
     // arrival waits for at most one such pass (with resident experts about
     // 1.4 s; 2,048-token passes prefill 6 to 11% slower). Split by blocks so
     // another session's decode step can run between groups (serial: one
@@ -426,7 +426,8 @@ public:
         .pass_tokens = engine().SharedPassRows(),
         .max_layer_groups = kMaxLayerGroups,
         .max_yield_decode_width =
-            static_cast<std::size_t>(Engine::kMaxDecodeBatch)};
+            static_cast<std::size_t>(Engine::kMaxDecodeBatch),
+        .nested_prefill_groups = engine().nested_groups()};
     return d;
   }
   [[nodiscard]] g::TextRunnerResourceClaim ResourceClaim() const override {
@@ -1128,21 +1129,23 @@ private:
       Session& s;
       ~ClearRows() { s.SetInputRows({}); }
     } clear_rows{session};
-    // Layered prefill: the host's decode round runs between block groups
-    // without the engine lock (the engine waits for its pass before
-    // yielding, and decode uses its own scratch).
-    const PrefillYield yield{static_cast<int>(st.prefill_yield_groups()),
-                             [&] {
-                               lock.unlock();
-                               try {
-                                 st.YieldPrefill();
-                               } catch (...) {
-                                 lock.lock();
-                                 throw;
-                               }
-                               lock.lock();
-                             },
-                             st.cancelled};
+    // Layered prefill: the host's decode rounds and short prompts run between
+    // block groups without the engine lock (the engine waits for its pass
+    // before yielding, and both use their own scratch).
+    const auto unlocked = [&lock](const auto& call) {
+      struct Relock {
+        std::unique_lock<std::mutex>& lock;
+        ~Relock() { lock.lock(); }
+      };
+      lock.unlock();
+      const Relock relock{lock};
+      return call();
+    };
+    const PrefillYield yield{
+        static_cast<int>(st.prefill_yield_groups()),
+        [&] { unlocked([&st] { st.YieldPrefill(); }); },
+        [&] { return unlocked([&st] { return st.WantsPrefillYield(); }); },
+        st.cancelled};
     const PrefillYield* y =
         yield.groups >= 2 || yield.cancelled ? &yield : nullptr;
     try {

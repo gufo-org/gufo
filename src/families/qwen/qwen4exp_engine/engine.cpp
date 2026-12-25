@@ -537,10 +537,12 @@ std::size_t Model::ResidentBytes() const noexcept {
 
 std::size_t Model::SessionBytes(core::SessionMode mode,
                                 std::uint32_t context) const {
+  // Counted at the width passes have beside other sessions. The wide pass of
+  // a prompt alone on the device can hold its extra rows more while it runs,
+  // left to the memory reserve.
   const std::size_t vision =
-      vision_ ? std::size_t{context} * (config().hidden_size * sizeof(float) +
-                                        3 * sizeof(std::int32_t)) +
-                    64
+      vision_ ? qwen::vision::DeviceInput::MaxBytes(
+                    context, PrefillThroughCapacity(), config().hidden_size)
               : 0;
   // Rollback rows for the longest verification: drafts in a speculative
   // session, grammar forced tokens in an autoregressive one.
@@ -572,14 +574,18 @@ std::uint32_t Model::MaxCopyRows() const noexcept {
   return executor_->max_copy_rows();
 }
 
-void Model::SetPrefillYield(std::size_t groups,
-                            std::function<void()> yield) const {
+std::size_t Model::NestedPrefillGroups() const {
+  return executor_->PromptHookGroups();
+}
+
+void Model::SetPrefillYield(std::size_t groups, std::function<void()> yield,
+                            std::function<bool()> wanted) const {
   if (groups < 2 || !yield) {
     executor_->SetLayerHook({}, {});
     return;
   }
   executor_->SetLayerHook(executor_->LayerHookBoundaries(groups),
-                          std::move(yield));
+                          std::move(yield), std::move(wanted));
 }
 
 std::shared_ptr<mem::StateAccount> Session::StateAccount() const {

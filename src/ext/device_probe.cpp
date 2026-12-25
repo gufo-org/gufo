@@ -50,23 +50,34 @@ DeviceProbeStatus DeviceProbe::Poll() const {
 #if !defined(ENGINE_ENABLE_HIP)
   return DeviceProbeStatus::kUsable;
 #else
-  if (!impl_->probe_pending_) {
-    // Clear the failed work unit's thread-local error before probing.
-    (void)hipGetLastError();
-    // A device-to-device copy, not a memset: on Windows, HIP stages every
-    // memset pattern through a CPU map of a transfer buffer and writes through
-    // the result unchecked, so a failed map (e.g. after a GPU reset or resume)
-    // crashes the process instead of returning an error (#2130).
-    if (hipMemcpyAsync(impl_->probe_buffer_ + 1, impl_->probe_buffer_,
-                       sizeof(std::uint32_t), hipMemcpyDeviceToDevice,
-                       impl_->probe_stream_) != hipSuccess ||
-        hipGetLastError() != hipSuccess)
+  // The answer of a copy an earlier poll left running.
+  bool usable = false;
+  if (impl_->probe_pending_) {
+    const auto status = hipStreamQuery(impl_->probe_stream_);
+    if (status == hipErrorNotReady)
+      return DeviceProbeStatus::kPending;
+    impl_->probe_pending_ = false;
+    if (status != hipSuccess)
       return DeviceProbeStatus::kLost;
-    impl_->probe_pending_ = true;
+    usable = true;
   }
+  // Every poll without a copy running submits one, which also keeps a device
+  // that sleeps deeply awake (platform::DeviceSleepsDeeply). Clear the failed
+  // work unit's thread-local error first.
+  (void)hipGetLastError();
+  // A device-to-device copy, not a memset: on Windows, HIP stages every
+  // memset pattern through a CPU map of a transfer buffer and writes through
+  // the result unchecked, so a failed map (e.g. after a GPU reset or resume)
+  // crashes the process instead of returning an error (#2130).
+  if (hipMemcpyAsync(impl_->probe_buffer_ + 1, impl_->probe_buffer_,
+                     sizeof(std::uint32_t), hipMemcpyDeviceToDevice,
+                     impl_->probe_stream_) != hipSuccess ||
+      hipGetLastError() != hipSuccess)
+    return DeviceProbeStatus::kLost;
+  impl_->probe_pending_ = true;
   const auto status = hipStreamQuery(impl_->probe_stream_);
   if (status == hipErrorNotReady)
-    return DeviceProbeStatus::kPending;
+    return usable ? DeviceProbeStatus::kUsable : DeviceProbeStatus::kPending;
   impl_->probe_pending_ = false;
   return status == hipSuccess ? DeviceProbeStatus::kUsable
                               : DeviceProbeStatus::kLost;

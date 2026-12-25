@@ -28,6 +28,18 @@ struct GpuLocalBudget {
 std::optional<GpuLocalBudget> QueryGpuLocalBudget(
     std::span<const std::uint8_t, 8> luid, unsigned node) noexcept;
 
+/// Makes room for the addresses that sessions reserve for their full context.
+/// Call before the first HIP call: the runtime reads the setting once. An
+/// OCL_SET_SVM_SIZE in the environment stays. Does nothing on Linux.
+void WidenGpuAddressRange();
+
+/// Device addresses that reservations may take together. The HIP runtime on
+/// Windows places all device memory in one range, 256 GiB by default, and
+/// ends the process when a reservation finds no room there, so part of the
+/// range stays free for allocations. The largest value on Linux, where the
+/// driver refuses instead.
+std::uint64_t GpuAddressReserveLimit() noexcept;
+
 }  // namespace gufo::platform
 
 #endif  // GUFO_CORE_PLATFORM_GPU_BUDGET_HPP_

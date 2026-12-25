@@ -731,9 +731,11 @@ add_library(gufo_serving STATIC
   src/serving/text/selection_partitions.cpp
   src/serving/text/text_lora.cpp
   src/serving/text/component_text_cache.cpp
+  src/serving/text/parked_state.cpp
   src/serving/text/device_identity.cpp
   src/serving/text/frontier_text.cpp
   src/serving/text/text_model_runner.cpp
+  src/serving/text/shared_state_queue.cpp
   src/serving/text/text_generation_scheduler.cpp
   src/serving/text/inference_backend.cpp
   src/serving/text/speculative_settings.cpp)
@@ -1203,6 +1205,9 @@ endfunction()
   endif()
   if (TARGET gufo_inkling2_hip)
     add_subdirectory(src/models/inkling2/tests)
+  endif()
+  if (TARGET gufo_nemochonk_nano_hip)
+    add_subdirectory(src/models/nemochonk_nano/tests)
   endif()
 
   gufo_loom_register_tests()

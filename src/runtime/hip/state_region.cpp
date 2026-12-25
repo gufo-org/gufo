@@ -36,6 +36,13 @@ void SetError(std::string* error, const char* message) {
   return *bytes <= kMax - kPageBytes;
 }
 
+bool WaitForDevice() {
+  if (hipDeviceSynchronize() == hipSuccess)
+    return true;
+  (void)hipGetLastError();
+  return false;
+}
+
 // Demand-mapped regions by base address, for Region::Find().
 std::mutex registry_mutex;
 auto* const registry = new std::map<const std::uint8_t*, Region*>();
@@ -122,7 +129,24 @@ std::shared_ptr<Region> Region::Create(
             [weak = std::weak_ptr<Region>(region)](std::size_t rows) {
               if (const auto r = weak.lock())
                 r->TrimTo(rows);
-            });
+            },
+            {.backed_rows =
+                 [weak = std::weak_ptr<Region>(region)] {
+                   const auto r = weak.lock();
+                   return r ? r->backed_rows() : 0;
+                 },
+             .back =
+                 [weak = std::weak_ptr<Region>(region)](std::size_t rows) {
+                   const auto r = weak.lock();
+                   return r && r->Ensure(rows);
+                 },
+             .start =
+                 [weak = std::weak_ptr<Region>(region)](
+                     std::size_t offset, std::span<std::byte> host, bool save) {
+                   const auto r = weak.lock();
+                   return r && r->CopyBytes(offset, host, save);
+                 },
+             .wait = WaitForDevice});
       }
       return region;
     }
@@ -627,6 +651,22 @@ void Region::TrimTo(std::size_t rows) {
   SettleSharedEnd();
 }
 
+bool Region::CopyBytes(std::size_t offset, std::span<std::byte> host,
+                       bool save) {
+  // The page pool's stream: copies start in order, and the session's own
+  // streams have no work while it is parked.
+  const hipStream_t stream = pool_->ZeroStream();
+  void* const device = base_ + offset;
+  if (stream != nullptr &&
+      hipMemcpyAsync(save ? host.data() : device, save ? device : host.data(),
+                     host.size(),
+                     save ? hipMemcpyDeviceToHost : hipMemcpyHostToDevice,
+                     stream) == hipSuccess)
+    return true;
+  (void)hipGetLastError();
+  return false;
+}
+
 bool Region::MapPages(std::size_t rows, std::string* error, bool ahead) {
   auto& ledger = StateLedger::Process();
   const auto& access = pool_->access();
@@ -743,9 +783,10 @@ bool Region::MapPages(std::size_t rows, std::string* error, bool ahead) {
     if (!pool_->SettleBarrier())
       return fail(kNotSettled);
   }
-  // New pages are zero, as the zero-filled buffers they replace were. A
-  // recycled page holds another region's rows, possibly of another type:
-  // tile reads masked past a frontier must never meet NaN patterns there.
+  // Pages start zero, as the zero-filled buffers they replace did. A recycled
+  // one holds another region's rows, possibly of another type, or other freed
+  // memory: tile reads masked past a frontier must never meet NaN patterns
+  // there.
   if (!recycled.empty()) {
     bool zeroed = false;
     {

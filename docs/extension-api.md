@@ -92,22 +92,23 @@ Every text runner declares a `TextSchedulingProfile` in
 prompt pass while other sessions decode. The first three fields are required:
 
 - `pass_tokens` is the width beside decoders, normally the model's own prefill
-  pass. A prompt alone gets it too while another session is free, so an arrival
-  waits for one such pass; with every session taken it isn't bounded.
+  pass, and that of a prompt alone while another request is likely to arrive.
 - `max_layer_groups` is how many layer groups one such pass may be split into.
   One runs every pass unsplit, so decoders wait for the whole pass.
 - `max_yield_decode_width` is how many sessions one decode step between groups
   may batch. Declare only what the loaded mode can run inside a yield.
 - `shared_pass_tokens` shortens a pass beside decoders, for a runner that
   cannot split it by layers. Zero, the default, keeps `pass_tokens`.
+- `nested_prefill_groups` [runs short prompts inside a
+  pass](internal/extension-conformance.md#prompts-inside-a-pass).
 
 Choose the groups from the time of a full pass:
 
 - **Up to about half a second:** declare `max_layer_groups` 1. Decoders wait
   for one pass, which is no longer than a few decode steps.
 - **Longer:** split the pass by layers. Decoders otherwise stall for the whole
-  pass: 2 s on Qwen3.8-Flash-Next and 6.5 s on Qwen3.8-27B at 4,096 tokens. Allow enough groups for about 250 ms each: the
-  in-tree models declare 8 (Flash-Next) or 16.
+  pass: 2 s on Qwen3.8-Flash-Next and 6.5 s on Qwen3.8-27B at 4,096 tokens.
+  Allow enough groups for about 250 ms each: the in-tree models declare 8 or 16.
 
 To split, before such a pass Gufo calls `SetPrefillYield(groups, yield)` on the
 prompt's state. `groups` comes from the measured time of the pass, capped at
@@ -124,8 +125,7 @@ A runner without `incremental_prefill` prefills every prompt whole in one
 unsplit pass; its profile is checked but not used. In-tree tests check a
 runner that splits passes with `gufo::test::CheckLayeredPrefill`
 (`tests/support/layered_prefill_conformance.hpp`): every token and
-log-probability must match between running alone and interleaved, on real
-weights for each mode the profile covers.
+log-probability must match alone and interleaved, on real weights in each mode.
 
 ## Sampling defaults
 

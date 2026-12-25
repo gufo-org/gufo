@@ -17,7 +17,8 @@ namespace gufo::server {
 struct ServeServerConfig {
   std::string host = "127.0.0.1";
   int port = 8080;
-  std::size_t session_count = 1;
+  /// `--sessions`, when given. Without it the text model decides.
+  std::optional<std::size_t> session_count;
   std::size_t max_connections = 16;
   std::size_t max_request_body_bytes =
       static_cast<std::size_t>(128) * 1024 * 1024;

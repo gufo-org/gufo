@@ -383,6 +383,41 @@ void OnePieceLayout(int32_t* routes) {
         "one-piece restore stays within the grant");
 }
 
+// The full grant caches every expert whatever the order their size classes
+// grow in, or as many as a lower cache limit allows.
+void FullGrantHoldsEveryExpert(int32_t* routes) {
+  Model m(16, 2, {{3000}, {2000}, {3000}});
+  Check(m.ok, "full-grant fixture");
+  if (!m.ok)
+    return;
+  for (const uint64_t limit : {uint64_t{0}, 4 * m.Slot(0)}) {
+    Policy policy;
+    policy.cache_limit_bytes = limit;
+    policy.log_tag = "expert_stream_test";
+    auto store = Store::Create(m.layout, policy);
+    Check(store != nullptr, "full-grant create");
+    if (!store)
+      return;
+    const uint64_t full = store->FullGrantBytes();
+    Check(!limit || full == limit + store->PendingStageBytes(),
+          "the cache limit bounds the full grant");
+    Check(store->Fit(full) && store->FullGrantBytes() == full,
+          "full-grant fit");
+    if (limit) {
+      Check(store->GetStats().cache_bytes == limit,
+            "the full grant fills the cache limit");
+      continue;
+    }
+    Runner run{m, *store, routes};
+    const uint64_t hits = store->GetStats().hits;
+    for (uint32_t layer = 0; layer < 3; ++layer)
+      for (int32_t e = 0; e < 16; e += 2)
+        Check(run.Run(layer, {e, e + 1}), "full-grant bytes");
+    Check(store->GetStats().hits == hits + 48,
+          "the full grant holds every expert");
+  }
+}
+
 void ReleaseKeepsHottest(int32_t* routes) {
   // One size class filled in two chunks: the older holds the two experts
   // ranked first, the newer the next two, which then take every route.
@@ -1141,6 +1176,7 @@ int main() {
         "a heap that holds the cache is not a small one");
   FusedLayout(routes);
   OnePieceLayout(routes);
+  FullGrantHoldsEveryExpert(routes);
   ReleaseKeepsHottest(routes);
   EvictionKeepsClass(routes);
   EvictionFollowsBatch(routes);

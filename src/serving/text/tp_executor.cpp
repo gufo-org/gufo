@@ -260,7 +260,11 @@ class TpMirroredRunner::State final : public TextRunnerState {
 public:
   State(const TpMirroredRunner* owner, std::unique_ptr<TextRunnerState> inner,
         std::uint32_t id)
-      : owner_(owner), inner_(std::move(inner)), id_(id) {}
+      : owner_(owner), inner_(std::move(inner)), id_(id) {
+    // Rank 1 is not told when a session is parked.
+    if (const auto account = inner_->state_account())
+      account->DisallowSave();
+  }
 
   void Invalidate() noexcept override {
     owner_->SendInvalidate(id_);
@@ -1547,6 +1551,9 @@ TextRunnerDescriptor TpMirroredRunner::Descriptor() const {
   // multi_token_decode, DecodeStep here runs one token at a time (mirroring
   // each Advance), so the pair does not offer it.
   descriptor.capabilities.constrained_multi_token_decode = false;
+  // A nested prefill runs another request's units inside the call, which
+  // rank 1 does not mirror.
+  descriptor.scheduling.nested_prefill_groups = 0;
   return descriptor;
 }
 

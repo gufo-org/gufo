@@ -15,14 +15,11 @@ TEST_CASE("TestMultiResidentPrefillUsesBoundedWorkUnits") {
       if (event.kind == EventKind::kPrefill && event.label == 7)
         chunks.push_back(event.count);
     }
-    // Alone, the runner's own geometry; while a spare session could admit an
-    // arrival, the profile's pass (two tokens here), which it waits for.
-    const auto expected = capacity == 1
-                              ? std::vector<std::size_t>({3, 3, 1})
-                              : std::vector<std::size_t>({2, 2, 2, 1});
-    Expect(chunks == expected,
-           "idle prefill keeps model geometry unless a spare slot could admit");
-    Expect(result.prefill_chunks == expected.size() &&
+    // The runner's own geometry, not the profile's pass (two tokens here):
+    // sessions nobody uses cost a lone prompt nothing.
+    Expect(chunks == std::vector<std::size_t>({3, 3, 1}),
+           "idle prefill keeps model geometry with a spare session too");
+    Expect(result.prefill_chunks == chunks.size() &&
                result.active_decode_prefill_chunks == 0,
            "model-sized work units still yield for admission and cancellation");
   }
@@ -91,7 +88,7 @@ TEST_CASE("TestLongPrefillAgesPastShorterArrivals") {
     tokens_of.front() = label;
     return tokens_of;
   };
-  auto long_request = scheduler->Submit(prompt(1, 10), 1, 0.0F);
+  auto long_request = scheduler->Submit(prompt(1, 16), 1, 0.0F);
   control->WaitForPrefill(1);
   // Shorter prompts keep arriving: each takes the free session as the one
   // before it ends, and each is shorter than the long prompt's remaining 8.
@@ -116,7 +113,7 @@ TEST_CASE("TestShortArrivalBehindWaitingPrefill") {
   control->block_prefill_label = 1;
   auto scheduler = MakeScheduler(control, 3, 2);
   auto first = scheduler->Submit(
-      {1, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}, 2, 0.0F);
+      {1, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22}, 2, 0.0F);
   control->WaitForPrefill(1);
   auto second = scheduler->Submit({2, 20, 21, 22, 23, 24, 25, 26}, 2, 0.0F);
   auto short_request = scheduler->Submit({3}, 1, 0.0F);
@@ -413,22 +410,41 @@ TEST_CASE("TestLayeredPrefillTimeExcludesYieldRounds") {
 }
 
 TEST_CASE("TestLayeredPrefillAloneRunsUnsplit") {
-  // With one session nobody can join: one pass. With a spare session, passes
-  // of the profile's width, so an arrival waits for one. Neither yields.
-  for (const auto capacity : {1U, 2U}) {
+  // Spare sessions cost a lone prompt nothing: one pass, as with one session.
+  // After requests ran side by side, passes of the profile's width, so an
+  // arrival waits for one. None yields.
+  const std::vector<TextRunnerToken> prompt{2, 20, 21, 22, 23, 24, 25};
+  const auto run = [&](std::size_t capacity, bool overlap,
+                       std::chrono::milliseconds memory) {
     auto control = std::make_shared<FakeControl>();
     control->scheduling = gufo::ext::TextSchedulingProfile{
         .pass_tokens = 4, .max_layer_groups = 3};
-    auto scheduler = MakeScheduler(control, capacity, 2);
-    const auto result =
-        scheduler->Submit({2, 20, 21, 22, 23, 24, 25}, 2, 0.0F).Wait();
+    auto scheduler =
+        MakeScheduler(control, capacity, 2, {.overlap_memory = memory});
+    if (overlap) {
+      control->block_advance_label = 1;
+      auto first = scheduler->Submit({1}, 1, 0.0F);
+      control->WaitForAdvance(1);
+      auto second = scheduler->Submit({3}, 1, 0.0F);
+      auto third = scheduler->Submit({4}, 1, 0.0F);
+      control->ReleaseAdvance();
+      (void)first.Wait();
+      (void)second.Wait();
+      (void)third.Wait();
+    }
+    const auto result = scheduler->Submit(prompt, 2, 0.0F).Wait();
     Expect(result.tokens == ExpectedTokens(2, 2) &&
-               result.prefill_chunks == capacity &&
                result.max_prefill_layer_groups == 1,
            "a lone prompt keeps unsplit passes");
     for (const auto& event : control->Events())
       Expect(event.kind != EventKind::kYield, "a lone prompt never yields");
-  }
+    return result.prefill_chunks;
+  };
+  constexpr std::chrono::milliseconds kMinute{std::chrono::minutes(1)};
+  Expect(run(1, false, kMinute) == 1, "one session runs one pass");
+  Expect(run(2, false, kMinute) == 1, "a session nobody uses changes nothing");
+  Expect(run(2, true, kMinute) == 2, "a recent overlap bounds the pass");
+  Expect(run(2, true, {}) == 1, "an overlap long ago no longer does");
 }
 
 TEST_CASE("TestDecoderFinishesInsideYield") {

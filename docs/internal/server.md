@@ -62,7 +62,7 @@ options are in the [command line](../cli/README.md).
 ### HIP execution
 
 Qwen HTTP requests share one immutable `QwenGpuModel` containing the mapped
-weights and tokenizer. Each request leases a preallocated `QwenGpuExecutor`
+weights and tokenizer. Each request leases a `QwenGpuExecutor` created at load
 with independent KV, recurrent, graph, activation, and logit state.
 `--sessions N` controls the bounded execution session pool, not the number of
 remembered conversations. Checkpoints have separate entry and memory limits;
@@ -76,7 +76,7 @@ Text serving defaults match llama.cpp for context and generation length:
 | `--context` | `0`: native context from model metadata, per session |
 | `--enable-yarn` | Off; Flash-Next requires it for `--context` above 262144 |
 | `--max-tokens` | `-1`: until EOS or remaining context is exhausted |
-| `--sessions` | `1` |
+| `--sessions` | set by the model: up to `4`, and `1` for DeepSeek and Loom |
 | Thinking / reasoning effort | Enabled; Qwen `xhigh`, DeepSeek `high` |
 
 Qwen chat prompts are bounded by the session context, not a fixed size: the
@@ -86,8 +86,8 @@ Clients can set a positive `max_tokens` / `max_completion_tokens` (Chat
 Completions) or `max_output_tokens` (Responses). These include reasoning tokens.
 Omitting the field uses the server default. A response cannot exceed remaining
 context; exhaustion reports `length` or `incomplete`, without discarding earlier
-conversation tokens. Reduce `--context` or `--sessions` if their state exceeds
-available memory.
+conversation tokens. Reduce `--context`, or an explicit `--sessions`, if their
+state exceeds available memory.
 
 Text sampling follows each model's recommended defaults in `serve`, `prompt`
 and `chat`, so these commands sample unless `--temperature 0` selects greedy
@@ -183,9 +183,21 @@ cost.
 Each model chooses its prefill chunk. Every text runner declares a scheduling
 profile: beside decoders, the host keeps the profile's pass width and splits
 each pass by layers, with a decode round between groups (one group runs it
-unsplit). A lone request keeps the profile's pass width while another session
-is free, so a request arriving during it waits for one such pass, and the
-model's own, possibly wider, pass when every session is taken. `--prefill-chunk`
+unsplit). A lone request keeps the profile's pass width while a session is free
+and requests overlapped in the last minute, so a request arriving during it
+waits for one such pass, and the model's own, possibly wider, pass otherwise.
+
+With `nested_prefill_groups` (Qwen3.8-27B, Qwen3.8-Flash-Next, Qwen4 and
+Inkling 2), a text prompt with at most 512 uncached tokens does not wait for that
+pass: it runs whole between two of its layers, shortest first, and decodes from
+there on. A decode round that is due by then goes first. Prompts with images or a LoRA adapter, and prompts that
+share a prefix with the running one, wait for the pass. A pass admits 32 such
+prompts, so arrivals cannot hold it up for good.
+
+A prompt's cache snapshot is copied on the GPU before the request decodes, and
+would queue behind the next long pass. The scheduler therefore waits up to
+100 ms for the snapshot of a request that then decodes before it starts or
+resumes a pass longer than 512 tokens. `--prefill-chunk`
 is deprecated: it is accepted, ignored with a `event=deprecated_option`
 warning, and will be removed at the next breaking release.
 
@@ -1997,6 +2009,25 @@ never wait for completion; an outstanding probe is reused. Arriving requests
 interrupt the idle wait and execute without waiting for that probe. Active
 inference performs no periodic device checks.
 
+Under Windows the same probe also keeps the GPU awake between the turns of a
+conversation. The driver puts a Radeon 8060S into a deep sleep after 250 to
+1,000 ms without work, and the next request then waits 340 to 500 ms for its
+first kernel. For ten minutes after its last work, an idle scheduler therefore
+probes every 150 ms (`TextSchedulerPolicy::awake_interval`, `awake_time`);
+200 ms was enough and 250 ms was not. The copies add no measurable package power
+(12.7 W against 13.0 to 13.4 W idle). First token in ms after a pause of 100,
+400, 1,000 and 3,000 ms, short follow-up turns, 0.45.0 against this:
+
+| Model | 0.45.0 | Kept awake |
+| --- | --- | --- |
+| Qwen4 35B-A3B | 107–115, up to 508, 389–408, 158–234 | 106–118 |
+| Qwen3.8 Flash-Next | 242–244, 241–244, 327–531, 292–338 | 241–255 |
+| Qwen3.8 27B | 455–473, 440–471, 912–960, 741–779 | 301–314 |
+| Inkling 2 Mini | 172–179, 174–577, 442–473, 227–268 | 157–165 |
+| NemoChonk Nano | 386–436, 837–930, 554–607, 548–602 | 159–164 |
+
+Linux does not need it (`platform::DeviceSleepsDeeply` is false).
+
 After a generation failure the scheduler also runs a bounded device probe
 (at most 5 s), before invalidating request state.
 Only a hard HIP error from the probe
@@ -2410,10 +2441,11 @@ prompt-state gauges from the backend. `gufo_shared_state_bytes`,
 `gufo_shared_state_charged_bytes`, `gufo_shared_state_reclaimable_bytes` and
 `gufo_shared_state_max_prompt_tokens` report the demand-mapped state the
 sessions share, and `gufo_shared_state_waits_total`,
-`gufo_shared_state_pauses_total` and `gufo_shared_state_preemptions_total`
-count requests that waited, decoding requests that paused, and requests
-stopped with `memory_pressure`. These families are absent from the text for
-backends that do not share session state.
+`gufo_shared_state_pauses_total`, `gufo_shared_state_parks_total` and
+`gufo_shared_state_preemptions_total` count requests that waited, decoding
+requests that paused, paused ones whose state moved to the RAM cache, and
+requests stopped with `memory_pressure`. These families are absent from the text
+for backends that do not share session state.
 `gufo_prompt_state_budget_bytes` is the host RAM prompt state may claim before
 admission refuses, `gufo_prompt_state_reserved_bytes` the bytes charged to
 in-flight requests, and `gufo_prompt_state_available_bytes` the remainder.
@@ -2459,8 +2491,9 @@ request's own `timings.prompt_ms` and `timings.predicted_ms` as they grow:
 after each prefill chunk and decode step, and once more when the request ends.
 A step's time therefore follows the step's own rules:
 
-- Prefill time is the chunk's wall time less the decode rounds the scheduler
-  ran between its layer groups; those rounds count as their decoders' time.
+- Prefill time is the chunk's wall time less what the scheduler ran between its
+  layer groups; decode rounds and short prompts there count as their own
+  requests' time.
 - A batched decode step adds its whole wall time to every request in the batch,
   as the aggregate does, so the decode seconds of concurrent sessions add up to
   more than wall time and the per-slot rate is the speed each session sees.
@@ -2476,8 +2509,8 @@ the aggregate by their unfinished time. A request that fails keeps the seconds
 it recorded, as both token counters keep its tokens, while the aggregate
 seconds omit it.
 
-`GET /slots` (alias `/v1/slots`) lists one llama-server slot per `--sessions`
-entry. A session is processing from admission, including cache preparation,
+`GET /slots` (alias `/v1/slots`) lists one llama-server slot per session. A
+session is processing from admission, including cache preparation,
 until the request ends, so the processing slots match
 `llamacpp:requests_processing`; queued requests do not appear.
 `id_task` is the request id, or -1 when idle. `n_prompt_tokens` is the whole
@@ -2503,7 +2536,7 @@ llama-server tooling can record which model, build and settings answered it.
 `?model=` is accepted and not required. `model_alias` is the served model
 name, `model_path` is `--model`, `build_info`
 the version and revision `gufo --version` prints, `total_slots` the
-`--sessions` count, `default_generation_settings.n_ctx` the per-session context
+sessions opened, `default_generation_settings.n_ctx` the per-session context
 and `default_generation_settings.params` the sampling a request without
 sampling fields gets, with `n_predict` and `max_tokens` -1 when no default
 limit is set. `modalities.vision` is true only when a vision encoder

@@ -144,6 +144,14 @@ std::size_t EngineReadable(const unsigned char* source, std::size_t bytes) {
 }
 }  // namespace
 
+void LoadSnapshotCopy() noexcept {
+  hipFuncAttributes attributes{};
+  if (hipFuncGetAttributes(
+          &attributes, reinterpret_cast<const void*>(&CopyAlignedSnapshot)) !=
+      hipSuccess)
+    (void)hipGetLastError();
+}
+
 hipError_t CopySnapshotToHost(void* destination, const void* source,
                               std::size_t bytes, hipStream_t stream) {
   return CopySnapshot(destination, source, bytes, stream, true);

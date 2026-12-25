@@ -61,9 +61,12 @@ constexpr std::string_view kStateAbi = "inkling2-hip-m2-v2";
 /// Layer groups one pass may be split into (48 visits; the host caps it by pass
 /// length).
 constexpr std::size_t kMaxLayerGroups = 16;
-/// Prompt tokens of a pass while another request could join or decodes: an
-/// arrival waits for at most one such pass (about 0.9 s). A prompt nobody can
-/// join takes the engine's wider passes (Engine::kUbatch).
+/// Prompt tokens of a pass while a request is likely to arrive that cannot run
+/// inside it: that one waits for at most one such pass (about 1.5 s). A prompt
+/// alone takes the engine's wider passes (Engine::kUbatch), which are 1.5 %
+/// faster; passes of 2,048 are 8 % slower.
+constexpr std::size_t kPassTokens = 4096;
+/// Prompt tokens of a pass while other sessions decode between its groups.
 constexpr std::size_t kSharedPassTokens = 2048;
 constexpr std::string_view kModelId = "inkling-2-mini";
 
@@ -487,11 +490,14 @@ public:
     // visit is unchanged.
     // Every decoding session may step between two groups: a batched step
     // costs little more than a lone one (inkling2_spec_test checks that
-    // decoding inside a yield equals decoding alone).
+    // decoding inside a yield equals decoding alone,
+    // inkling2_nested_prefill_test that prompts do).
     d.scheduling = g::TextSchedulingProfile{
-        .pass_tokens = kSharedPassTokens,
+        .pass_tokens = kPassTokens,
         .max_layer_groups = kMaxLayerGroups,
-        .max_yield_decode_width = Engine::kMaxDecodeBatch};
+        .max_yield_decode_width = Engine::kMaxDecodeBatch,
+        .shared_pass_tokens = kSharedPassTokens,
+        .nested_prefill_groups = Engine::kPassVisits};
     return d;
   }
   [[nodiscard]] g::TextRunnerResourceClaim ResourceClaim() const override {
@@ -957,7 +963,7 @@ public:
     // A cancelled request stops the pass at the next visit (tens of
     // milliseconds) instead of finishing it.
     PrefillYield yield{st.prefill_yield_groups(), [&st] { st.YieldPrefill(); },
-                       st.cancelled};
+                       [&st] { return st.WantsPrefillYield(); }, st.cancelled};
     // Image rows inside this chunk replace the placeholders' embeddings
     // (encoded on first use).
     std::vector<InputRows> rows;
@@ -1040,7 +1046,7 @@ public:
     }
     const auto ids = ToIds(prompt.subspan(offset, consumed));
     PrefillYield yield{st.prefill_yield_groups(), [&st] { st.YieldPrefill(); },
-                       st.cancelled};
+                       [&st] { return st.WantsPrefillYield(); }, st.cancelled};
     std::vector<InputRows> rows;
     if (st.prompt) {
       for (const auto& e : st.prompt->images) {

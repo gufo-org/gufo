@@ -99,6 +99,10 @@ public:
   [[nodiscard]] std::shared_ptr<BorrowedRows> Observe(
       ComponentId, Rows first, Rows end, std::span<const std::byte> source);
   void Reset();
+  // Copies every row borrowed from this slot to its assigned backing and
+  // retires observed ones, so its rows can leave the device while the lease
+  // goes on (StateAccount::Save).
+  void Preserve();
   // Validate successful execution/restore before retaining the live frontier.
   // Commit releases this lease; no further execution is allowed through it.
   // Otherwise destruction invalidates (or destroys a busy slot, draining it).

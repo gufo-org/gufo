@@ -4,6 +4,7 @@
 
 #include <atomic>
 
+#include "src/platform/os/gpu_budget.hpp"
 #include "src/runtime/mem/ledger.hpp"
 
 namespace gufo::mem {
@@ -14,12 +15,19 @@ namespace {
 // read clean while the higher one's pages are still reachable.
 std::atomic<std::uint64_t> freed_at{0};
 
+// Bytes of the ranges reserved now.
+std::atomic<std::uint64_t> reserved{0};
+
 }  // namespace
 
 void* ReserveAddresses(std::size_t bytes, std::uint64_t* freed) noexcept {
   void* base = nullptr;
-  if (hipMemAddressReserve(&base, bytes, kPageBytes, nullptr, 0) !=
-      hipSuccess) {
+  static const std::uint64_t limit = platform::GpuAddressReserveLimit();
+  if (bytes > limit || reserved.fetch_add(bytes) > limit - bytes ||
+      hipMemAddressReserve(&base, bytes, kPageBytes, nullptr, 0) !=
+          hipSuccess) {
+    if (bytes <= limit)
+      reserved.fetch_sub(bytes);
     (void)hipGetLastError();
     return nullptr;
   }
@@ -37,6 +45,7 @@ void FreeAddresses(void* base, std::size_t bytes,
                                    std::memory_order_relaxed)) {
   }
   (void)hipMemAddressFree(base, bytes);
+  reserved.fetch_sub(bytes);
   (void)hipGetLastError();
 }
 

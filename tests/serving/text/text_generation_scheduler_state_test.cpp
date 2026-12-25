@@ -1021,6 +1021,192 @@ TEST_CASE("TestSharedStatePausesThenPreempts") {
          "stopping the scheduler preserves the process preemption counter");
 }
 
+// As above where rows can leave the device: the most recently admitted request
+// parks its state in the RAM cache instead of stopping, the older one runs to
+// the end, and the parked one then continues from the same rows. New requests
+// wait behind it, and cancelling a parked request drops its rows.
+TEST_CASE("TestSharedStateParksInsteadOfPreempting") {
+  constexpr std::size_t kPage = gufo::mem::kPageBytes;
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 32768;  // 32 pages at full context
+  control->shared_fixed_bytes = 8 * kPage;
+  control->shared_full_sessions = 2;  // 48 pages shared
+  control->shared_state_parks = true;
+  auto scheduler = MakeScheduler(control, 4);
+  for (const bool cancel : {false, true}) {
+    const auto before = scheduler->SharedStateSnapshot();
+    const std::size_t saved = control->rows_saved;
+    const std::size_t restored = control->rows_restored;
+    control->block_prefill_label = 1;
+    auto hold = scheduler->Submit({1, 2}, 1, 0.0F);
+    control->WaitForPrefill(1);
+    const TextRunnerToken label = cancel ? 32 : 30;
+    auto older = scheduler->Submit(LabeledPrompt(label, 1000), 0, 0.0F);
+    auto younger = scheduler->Submit(LabeledPrompt(label + 1, 1000), 0, 0.0F);
+    control->ReleasePrefill();
+    (void)hold.Wait();
+    while (scheduler->SharedStateSnapshot()->parks == before->parks)
+      std::this_thread::yield();
+    if (cancel)
+      younger.Cancel();
+    const auto first = older.Wait();
+    Expect(!first.cancelled && first.tokens.size() == 32768 - 1000,
+           "the older request decodes to the end of the context");
+    const auto second = younger.Wait();
+    Expect(second.cancelled == cancel, "the parked request ends as asked");
+    if (!cancel)
+      Expect(second.tokens == ExpectedTokens(label + 1, 32768 - 1000),
+             "the parked request continues where it stopped");
+    const auto after = scheduler->SharedStateSnapshot();
+    Expect(after->parks == before->parks + 1 && after->preemptions == 0,
+           "one request parks and none stops");
+    Expect(control->rows_saved == saved + 1 &&
+               control->rows_restored == restored + (cancel ? 0 : 1),
+           "its rows leave once and come back once");
+  }
+  scheduler.reset();
+  control->accounts.clear();
+  Expect(gufo::mem::StateLedger::Process().ChargedBytes() == 0 &&
+             gufo::mem::StateLedger::Process().PromiseCap() == 0,
+         "parking leaves no charged bytes");
+}
+
+// The cache's memory holds the rows of one parked session, not of two. The
+// request that cannot park stops, not the parked one, whose end frees no
+// session state, and no checkpoint is dropped in vain.
+TEST_CASE("TestSharedStateStopsTheRequestThatCannotPark") {
+  constexpr std::size_t kPage = gufo::mem::kPageBytes;
+  auto control = std::make_shared<FakeControl>();
+  control->snapshots = true;
+  control->max_context = 32768;  // 32 pages at full context
+  control->shared_full_sessions = 1;
+  control->shared_capacity_bytes = 48 * kPage;
+  control->shared_state_parks = true;
+  control->parked_rows = 320;  // 640 KiB of the 1 MiB
+  control->cache_backing_bytes = std::size_t{1} << 20;
+  control->cache_block_bytes = 256;
+  auto pool = std::make_shared<TextRunnerPool>(
+      std::make_shared<FakeRunner>(control), 4, std::nullopt,
+      gufo::server::TextRunnerRamCacheOptions{.capacity_bytes = 1300000});
+  auto scheduler =
+      std::make_unique<TextGenerationScheduler>(pool, TextSchedulerPolicy{});
+  auto kept = LabeledPrompt(40, 400);
+  (void)scheduler->Submit(kept, 1, 0.0F).Wait();
+  control->block_prefill_label = 1;
+  auto hold = scheduler->Submit({1, 2}, 1, 0.0F);
+  control->WaitForPrefill(1);
+  auto oldest = scheduler->Submit(LabeledPrompt(41, 1000), 0, 0.0F);
+  auto middle = scheduler->Submit(LabeledPrompt(42, 1000), 0, 0.0F);
+  auto newest = scheduler->Submit(LabeledPrompt(43, 1000), 0, 0.0F);
+  control->ReleasePrefill();
+  (void)hold.Wait();
+  bool stopped = false;
+  try {
+    (void)middle.Wait();
+  } catch (const TextGenerationError& error) {
+    stopped = error.code() == TextGenerationErrorCode::kMemoryPressure;
+  }
+  Expect(stopped, "the request that cannot park stops");
+  kept.push_back(8);
+  Expect(pool->CachedPrefixTokens(kept, nullptr) == 400,
+         "the checkpoint is still there");
+  Expect(oldest.Wait().tokens == ExpectedTokens(41, 32768 - 1000),
+         "the oldest request decodes to the end of the context");
+  Expect(newest.Wait().tokens == ExpectedTokens(43, 32768 - 1000),
+         "the parked request continues where it stopped");
+  const auto after = scheduler->SharedStateSnapshot();
+  Expect(after && after->parks == 1 && after->preemptions == 1,
+         "one request parks and one stops");
+}
+
+// A running request takes the state of an idle session even when that one holds
+// the start of its own prompt: it has those rows already.
+TEST_CASE("TestSharedStateTakesAnIdleTwinsState") {
+  auto control = std::make_shared<FakeControl>();
+  control->snapshots = true;
+  control->max_context = 32768;
+  control->shared_full_sessions = 1;
+  auto scheduler = MakeScheduler(control, 2);
+  control->block_prefill_label = 1;
+  auto hold = scheduler->Submit({1, 2}, 1, 0.0F);
+  control->WaitForPrefill(1);
+  // The same turn in two sessions.
+  auto turn = LabeledPrompt(60, 8000);
+  auto first = scheduler->Submit(turn, 4, 0.0F);
+  auto second = scheduler->Submit(turn, 4, 0.0F);
+  control->ReleasePrefill();
+  (void)hold.Wait();
+  const auto reply = first.Wait().tokens;
+  Expect(second.Wait().tokens == reply, "both sessions hold the same turn");
+  turn.insert(turn.end(), reply.begin(), reply.end());
+  turn.push_back(9);
+  auto next = scheduler->Submit(turn, 0, 0.0F);
+  Expect(next.Wait().tokens.size() == 32768 - turn.size(),
+         "the next turn decodes to the end of the context");
+  const auto after = scheduler->SharedStateSnapshot();
+  Expect(after && after->pauses == 0 && after->preemptions == 0,
+         "without pausing for state an idle session holds");
+}
+
+// Two requests that fit together, though not with a whole decode step ahead of
+// each, both run to their ends: neither pauses while there is room.
+TEST_CASE("TestSharedStateUsesTheLastRoom") {
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 32768;  // 32 pages at full context
+  control->shared_full_sessions = 1;
+  auto scheduler = MakeScheduler(control, 2);
+  control->block_prefill_label = 1;
+  auto hold = scheduler->Submit({1, 2}, 1, 0.0F);
+  control->WaitForPrefill(1);
+  // Near 15,400 tokens the longer one holds 17 pages and the other 9: a whole
+  // step takes it to 24, half a step to 20, and the other needs 11 to its end.
+  auto longer = scheduler->Submit(LabeledPrompt(70, 8200), 0, 0.0F);
+  auto shorter = scheduler->Submit(LabeledPrompt(71, 1000), 10000, 0.0F);
+  control->ReleasePrefill();
+  (void)hold.Wait();
+  Expect(shorter.Wait().tokens == ExpectedTokens(71, 10000) &&
+             longer.Wait().tokens == ExpectedTokens(70, 32768 - 8200),
+         "both requests run to their ends");
+  const auto after = scheduler->SharedStateSnapshot();
+  Expect(after && after->pauses == 0, "and neither pauses");
+}
+
+// Without a number asked for, a server opens as many sessions as fit, up to
+// the provider's number.
+TEST_CASE("TestAutomaticSessionCount") {
+  constexpr std::size_t kPage = gufo::mem::kPageBytes;
+  const auto open = [](const std::shared_ptr<FakeControl>& control) {
+    TextGenerationScheduler scheduler(
+        std::make_shared<TextRunnerPool>(
+            std::make_shared<FakeRunner>(control), 4, std::nullopt,
+            gufo::server::TextRunnerRamCacheOptions{.enabled = false},
+            std::function<std::size_t()>{}, true),
+        TextSchedulerPolicy{});
+    return scheduler.SessionStates().size();
+  };
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 16384;             // 16 pages demand-mapped
+  control->shared_fixed_bytes = 2 * kPage;  // 18 pages total per session
+  control->shared_full_sessions = 1;
+  for (const auto& [pages, sessions] :
+       {std::pair{72, 4}, {24, 4}, {23, 3}, {20, 2}, {18, 1}}) {
+    control->shared_capacity_bytes = pages * kPage;
+    Expect(open(control) == static_cast<std::size_t>(sessions),
+           "sessions share one full context where their fixed state fits");
+  }
+  control->shared_capacity_bytes = 17 * kPage;
+  bool refused = false;
+  try {
+    (void)open(control);
+  } catch (const std::invalid_argument&) {
+    refused = true;
+  }
+  Expect(refused, "a load that cannot hold one session is refused");
+  // Without demand-mapped state every session would take its size at load.
+  Expect(open(std::make_shared<FakeControl>()) == 1,
+         "sessions that reserve everything stay at one");
+}
+
 // Issue #2057: two sessions with nonzero fixed state share one full context's
 // demand-mapped state when capacity holds both fixed reservations plus one
 // full context, while refusing below that threshold without leaking the cap.

@@ -46,6 +46,7 @@ namespace gufo::ext {
 using ComponentCacheResources = cache::ComponentCacheResources;
 using TextSchedulingProfile = sched::TextSchedulingProfile;
 using PrefillYield = sched::PrefillYield;
+using PrefillYieldWanted = sched::PrefillYieldWanted;
 using TextRunnerToken = ContinuationToken;
 
 /// Immutable model-owned input which travels with one scheduled request.
@@ -283,7 +284,8 @@ struct TextRunnerDescriptor {
 
 /// Experimental: a runner that streams mixture-of-experts weights through
 /// `expert_stream::Store` lets serving size its expert cache together with
-/// the prompt cache. Once the sessions and the prompt cache's backing exist,
+/// the prompt cache. Several sessions share only what every expert and the
+/// prompt cache leave. Once the sessions and the prompt cache's backing exist,
 /// serving grants the store what it holds plus the host memory available,
 /// less `headroom_bytes` and the prompt-cache budget still to commit, and
 /// calls `Store::Fit` with it.
@@ -437,22 +439,31 @@ public:
   virtual void SetCancellationCheck(const CancellationCheck&) {}
 
   /// Set by the host for the next Prefill or PrefillThrough call only, with
-  /// `groups` up to the profile's `max_layer_groups`. The runner splits each
-  /// pass into about `groups` layer groups of similar duration and calls
-  /// YieldPrefill() between them; it may add a boundary where the pass would
-  /// otherwise stall, such as a wait for input rows. Every layer keeps the
-  /// arithmetic of an unsplit pass. A runner may ignore it and run unsplit
-  /// passes.
-  /// While yielding, it must hold no lock or scratch its decode paths take.
-  void SetPrefillYield(std::size_t groups, PrefillYield yield) {
+  /// `groups` up to the profile's `max_layer_groups` or, if more,
+  /// `nested_prefill_groups`. The runner splits each pass into about `groups`
+  /// layer groups of similar duration and calls YieldPrefill() between them;
+  /// it may add a boundary where the pass would otherwise stall, such as a
+  /// wait for input rows. Every layer keeps the arithmetic of an unsplit pass.
+  /// A runner may ignore it and run unsplit passes.
+  /// While yielding, it must hold no lock or scratch its decode paths take,
+  /// nor, with `nested_prefill_groups`, its prefill paths. Such a runner calls
+  /// WantsPrefillYield() once at every boundary, and only where it returns
+  /// true drains the device and calls YieldPrefill().
+  void SetPrefillYield(std::size_t groups, PrefillYield yield,
+                       PrefillYieldWanted wanted = {}) {
     prefill_yield_groups_ = yield ? std::max<std::size_t>(groups, 1) : 1;
     prefill_yield_ = std::move(yield);
+    prefill_yield_wanted_ = std::move(wanted);
   }
   /// One when the host asked for unsplit passes.
   [[nodiscard]] std::size_t prefill_yield_groups() const noexcept {
     return prefill_yield_groups_;
   }
-  /// Runs the host's decode round between two layer groups.
+  /// Whether the host has work for the layer boundary the pass has reached.
+  [[nodiscard]] bool WantsPrefillYield() const {
+    return !prefill_yield_wanted_ || prefill_yield_wanted_();
+  }
+  /// Runs the host's work between two layer groups.
   void YieldPrefill() const {
     if (prefill_yield_)
       prefill_yield_();
@@ -469,6 +480,7 @@ private:
   std::size_t prefill_prompt_end_{};
   std::size_t prefill_yield_groups_{1};
   PrefillYield prefill_yield_;
+  PrefillYieldWanted prefill_yield_wanted_;
 };
 
 struct TextRunnerAdvance {
@@ -1079,6 +1091,9 @@ struct TextRunnerOptions {
   /// given is absent and keeps the provider's default.
   ParsedOptions provider_options{};
   TextLoraOptions lora{};
+  /// `session_count` is the provider's `default_sessions`, not a number the
+  /// user asked for: the server opens fewer where they do not fit.
+  bool automatic_sessions{false};
 };
 
 struct TextBenchOptions {
@@ -1290,6 +1305,11 @@ struct TextProvider {
   /// `TextBenchOptions::concurrency`. Without it, `gufo bench` refuses them
   /// before loading weights, for the driver and for the shared runner alike.
   bool bench_concurrency = false;
+  /// Sessions a server opens when `--sessions` is not given: requests it
+  /// serves at once. Above 1 only for a runner whose lone requests are as fast
+  /// with them and that reports `demand_mapped_state_bytes`, so that idle
+  /// ones take little memory; without it the server opens one.
+  std::size_t default_sessions = 1;
 };
 
 void RegisterTextProvider(TextProvider provider);

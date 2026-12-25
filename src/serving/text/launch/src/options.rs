@@ -15,7 +15,6 @@ pub struct Options<'a> {
     pub served_names: Vec<&'a [u8]>,
     pub host: &'a [u8],
     pub port: i32,
-    pub session_count: usize,
     pub limits: Limits,
     pub cache_events: bool,
     pub log_progress: bool,

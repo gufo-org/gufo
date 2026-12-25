@@ -54,6 +54,37 @@ SessionFit FitSessions(std::size_t sessions, std::size_t session_bytes,
   return fit;
 }
 
+std::size_t CapacityBeside(std::size_t sessions, std::size_t session_bytes,
+                           std::size_t demand_bytes, std::size_t capacity,
+                           std::size_t other_bytes) noexcept {
+  const std::size_t left = capacity - std::min(other_bytes, capacity);
+  if (sessions == 0 || session_bytes >= capacity)
+    return capacity;
+  const std::size_t fixed =
+      session_bytes - std::min(demand_bytes, session_bytes);
+  const std::size_t rest = capacity - session_bytes;
+  if (fixed != 0 && sessions - 1 > rest / fixed)
+    return capacity;
+  return std::max(left, session_bytes + (sessions - 1) * fixed);
+}
+
+AutomaticSessions FitAutomaticSessions(std::size_t most,
+                                       std::size_t session_bytes,
+                                       std::size_t demand_bytes,
+                                       std::size_t capacity,
+                                       std::size_t other_bytes,
+                                       std::size_t kept_bytes) noexcept {
+  const std::size_t left = capacity - std::min(kept_bytes, capacity);
+  for (std::size_t n = demand_bytes != 0 ? most : 1; n > 1; --n) {
+    const auto fit = FitSessions(
+        n, session_bytes, demand_bytes,
+        CapacityBeside(n, session_bytes, demand_bytes, left, other_bytes));
+    if (fit.kind != SessionFit::Kind::kRefused)
+      return {n, fit};
+  }
+  return {1, FitSessions(1, session_bytes, demand_bytes, capacity)};
+}
+
 StateAccount::~StateAccount() {
   if (charged_ != 0)
     StateLedger::Process().Uncharge(charged_);
@@ -61,11 +92,12 @@ StateAccount::~StateAccount() {
 
 void StateAccount::AddRegion(const RegionShape& shape,
                              std::size_t tokens_per_row,
-                             std::function<void(std::size_t)> trim) {
+                             std::function<void(std::size_t)> trim,
+                             RegionCopy copy) {
   std::lock_guard lock(mutex_);
   const std::size_t before = charged_;
-  members_.push_back(
-      {shape, std::max<std::size_t>(tokens_per_row, 1), std::move(trim)});
+  members_.push_back({shape, std::max<std::size_t>(tokens_per_row, 1),
+                      std::move(trim), std::move(copy)});
   // A region added after a claim covers the same need: charge its pages
   // too. Regions are added when the session is created, before any claim.
   (void)Recharge(before, nullptr);
@@ -171,6 +203,22 @@ void StateAccount::OnUnmap(std::size_t bytes) noexcept {
   (void)Recharge(before, nullptr);
 }
 
+void StateAccount::Back(std::size_t tokens) const {
+  std::vector<std::pair<std::function<bool(std::size_t)>, std::size_t>> backs;
+  {
+    std::lock_guard lock(mutex_);
+    for (const auto& member : members_)
+      if (member.copy.back)
+        backs.emplace_back(
+            member.copy.back,
+            RowsFor(tokens, member.tokens_per_row, member.shape.rows));
+  }
+  // Regions report their maps through OnMap.
+  for (const auto& [back, rows] : backs)
+    if (!back(rows))
+      return;
+}
+
 std::size_t StateAccount::TrimTo(std::size_t tokens) {
   std::vector<std::pair<std::function<void(std::size_t)>, std::size_t>> trims;
   std::size_t before_mapped = 0;
@@ -190,6 +238,83 @@ std::size_t StateAccount::TrimTo(std::size_t tokens) {
     trim(rows);
   std::lock_guard lock(mutex_);
   return before_mapped > mapped_ ? before_mapped - mapped_ : 0;
+}
+
+void StateAccount::DisallowSave() {
+  std::lock_guard lock(mutex_);
+  savable_ = false;
+}
+
+StateAccount::SavedRows StateAccount::PlanSave() const {
+  std::lock_guard lock(mutex_);
+  if (!savable_)
+    return {};
+  SavedRows saved;
+  saved.tokens = need_;
+  for (const auto& member : members_) {
+    if (!member.copy.start)
+      return {};
+    const std::size_t rows =
+        std::min(member.copy.backed_rows(),
+                 RowsFor(need_, member.tokens_per_row, member.shape.rows));
+    saved.rows.push_back(rows);
+    saved.bytes += rows * member.shape.row_bytes * member.shape.segments;
+  }
+  return saved;
+}
+
+bool StateAccount::CopySaved(const SavedRows& saved,
+                             std::span<const std::span<std::byte>> host,
+                             bool save) const {
+  // Regions join when the session is created and stay. Backing one reports
+  // to this account, so the copies run outside its lock.
+  std::vector<Member> members;
+  {
+    std::lock_guard lock(mutex_);
+    members = members_;
+  }
+  if (members.empty() || saved.rows.size() != members.size() ||
+      !members.front().copy.wait || !members.front().copy.wait())
+    return false;
+  auto piece = host.begin();
+  std::size_t used = 0;
+  const auto copy = [&](const Member& member, std::size_t rows) {
+    if (!save && !member.copy.back(rows))
+      return false;
+    for (std::size_t s = 0; s < member.shape.segments; ++s) {
+      std::size_t offset = s * SegmentStride(member.shape);
+      const std::size_t end = offset + rows * member.shape.row_bytes;
+      while (offset < end) {
+        while (piece != host.end() && used == piece->size()) {
+          ++piece;
+          used = 0;
+        }
+        if (piece == host.end())
+          return false;
+        const std::size_t bytes = std::min(end - offset, piece->size() - used);
+        if (!member.copy.start(offset, piece->subspan(used, bytes), save))
+          return false;
+        offset += bytes;
+        used += bytes;
+      }
+    }
+    return true;
+  };
+  bool copied = true;
+  for (std::size_t i = 0; copied && i < members.size(); ++i)
+    copied = copy(members[i], saved.rows[i]);
+  // Copies already started use the pieces even after a failure.
+  return members.front().copy.wait() && copied;
+}
+
+bool StateAccount::Save(const SavedRows& saved,
+                        std::span<const std::span<std::byte>> host) const {
+  return CopySaved(saved, host, true);
+}
+
+bool StateAccount::Load(const SavedRows& saved,
+                        std::span<const std::span<std::byte>> host) const {
+  return CopySaved(saved, host, false);
 }
 
 std::size_t StateAccount::need_tokens() const {

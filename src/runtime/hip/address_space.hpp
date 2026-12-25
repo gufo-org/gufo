@@ -18,8 +18,10 @@ namespace gufo::mem {
 /// the stamp it was reserved with is clean (RemapBarrier::Clean).
 
 /// Reserves `bytes` (whole 2 MiB pages) at a 2 MiB boundary; null when the
-/// driver refuses. `*freed_at`: the stamp of the ranges given back so far,
-/// which this one may overlap (0 when none had pages mapped).
+/// driver refuses or the process has no such range left
+/// (platform::GpuAddressReserveLimit()). `*freed_at`: the stamp of the ranges
+/// given back so far, which this one may overlap (0 when none had pages
+/// mapped).
 [[nodiscard]] void* ReserveAddresses(std::size_t bytes,
                                      std::uint64_t* freed_at) noexcept;
 

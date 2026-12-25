@@ -605,18 +605,27 @@ public:
 
   /// Layer boundaries for splitting a prefill pass into at most `groups`
   /// groups of about equal depth, never before the PLE layer has read its
-  /// n-gram rows: its table read uses buffers a decode would reuse.
+  /// n-gram rows: its table read uses buffers a decode would reuse. From
+  /// PromptHookGroups() groups on, every layer after that read is one.
   [[nodiscard]] std::vector<std::uint32_t> LayerHookBoundaries(
       std::size_t groups) const;
+  /// Groups that let other prompts into a pass after each of its layers. Zero
+  /// under TP=2, whose ranks would have to agree on them, and where a pass is
+  /// narrower than such a prompt.
+  [[nodiscard]] std::size_t PromptHookGroups() const;
   /// During kPrefill passes, after each layer in `after_layers` (ascending,
   /// from LayerHookBoundaries), call `between` with the pass's cross-layer
   /// rows parked and its deferred work set aside. `between` may decode other
-  /// sessions; every layer of the pass keeps its unsplit arithmetic. An
-  /// empty hook disables the split.
+  /// sessions, and prefill them by at most kHookPromptRows rows a pass; every
+  /// layer of the pass keeps its unsplit arithmetic. Where `wanted` returns
+  /// false, the pass goes on undrained. An empty hook disables the split.
   void SetLayerHook(std::vector<std::uint32_t> after_layers,
-                    std::function<void()> between) const {
-    hook_layers_ = std::move(after_layers);
-    hook_ = std::move(between);
+                    std::function<void()> between,
+                    std::function<bool()> wanted = {}) const;
+  /// Whether the pass a layer hook interrupted holds the storage of in-pass
+  /// checkpoints: prompts inside it cannot take any.
+  [[nodiscard]] bool HookHoldsCheckpoints() const noexcept {
+    return hook_checkpoints_;
   }
 
   /// Request adapter sites: each trunk layer's `slot` projections take site
@@ -704,6 +713,9 @@ public:
   /// included, stays below this row of the shared scratch; a layer hook
   /// parks these rows of the prefill pass it interrupts.
   static constexpr std::uint32_t kHookParkedRows = kWideRows;
+  /// Most rows of a prompt pass inside a layer hook, which parks as many of
+  /// the interrupted pass: a whole number of 128-row tiles.
+  static constexpr std::uint32_t kHookPromptRows = 512;
   /// Sessions and rows of a decode batch's attention tables.
   static constexpr std::uint32_t kAttentionBatchSessions = 8;
   static constexpr std::uint32_t kAttentionBatchRows = 64;
@@ -2067,13 +2079,37 @@ private:
   mutable PendingCombine pending_combine_;
   mutable std::vector<std::uint32_t> hook_layers_;
   mutable std::function<void()> hook_;
+  mutable std::function<bool()> hook_wanted_;
+  mutable bool hook_checkpoints_{false};
+  /// One buffer of the pass a layer hook interrupted. The hook parks its first
+  /// `decode_bytes` before `between` runs, and a prompt pass inside it the
+  /// rest of `prompt_bytes`.
+  struct ParkedRows {
+    void* buffer{nullptr};
+    std::size_t decode_bytes{0};
+    std::size_t prompt_bytes{0};
+  };
+  mutable std::vector<ParkedRows> parked_;
+  mutable bool inside_hook_{false};
+  mutable bool prompt_rows_parked_{false};
   mutable void* hook_park_{nullptr};  ///< parked rows; allocated on first use
+  /// Bytes of hook_park_.
+  [[nodiscard]] std::size_t HookParkBytes() const;
+  /// The buffers of a pass that later layers read and a decode or a narrow
+  /// prompt pass writes.
+  [[nodiscard]] std::vector<ParkedRows> CrossLayerRows() const;
+  /// Parks the interrupted pass's rows a prompt pass of `rows` rows would
+  /// overwrite, once per layer hook. Nothing to do outside one.
+  bool ParkPromptRows(std::uint32_t rows, std::string* error_msg) const;
+  /// Starts the n-gram prefetch prefetch_deferred_ holds back.
+  void StartDeferredPrefetch(const Session& session) const;
   /// This pass reads its n-gram rows at its start rather than from a
   /// previous pass's prefetch.
   mutable bool ple_cold_{false};
   /// The next chunk's n-gram prefetch waits for this pass's first yield.
   mutable bool prefetch_deferred_{false};
-  bool RunLayerHook(Session& session, std::string* error_msg) const;
+  bool RunLayerHook(Session& session, bool holds_checkpoints,
+                    std::string* error_msg) const;
   void* hc_fused_state_{nullptr};   ///< HcMixQ8Fused's counters (zeroed)
   void* gdn_fused_state_{nullptr};  ///< GatedDeltaNet's fused-pass counters
   void* gdn_batch_fused_state_{nullptr};  ///< the same, per batched request

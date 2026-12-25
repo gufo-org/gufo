@@ -49,18 +49,18 @@ void LonePromptKeepsFullPasses() {
   assert(!work.beside_decoders && !work.peer_waiting && !work.max_tokens);
 }
 
-void FreeSessionBoundsLonePasses() {
-  // While another session could admit an arrival, a lone prompt keeps the
-  // profile's pass width, so the arrival waits for one such pass (#470).
+void LikelyArrivalBoundsLonePasses() {
+  // While an arrival is likely, a lone prompt keeps the profile's pass width,
+  // so the arrival waits for one such pass (#470).
   const Policy policy({.profile = TextSchedulingProfile{.pass_tokens = 4096,
                                                         .max_layer_groups = 8},
                        .incremental_prefill = true});
   const std::vector<PrefillingRequest> prefilling{{.remaining_tokens = 12000}};
   auto work =
-      Prefill(policy.Next({.prefilling = prefilling, .admission_open = true}));
+      Prefill(policy.Next({.prefilling = prefilling, .arrival_likely = true}));
   assert(!work.beside_decoders && !work.peer_waiting &&
          work.max_tokens == 4096u && work.layer_groups == 1);
-  // Every session taken: nobody can join, so the runner's widest pass.
+  // Nobody can join, or nobody did recently: the runner's widest pass.
   work = Prefill(policy.Next({.prefilling = prefilling}));
   assert(!work.max_tokens);
   // A short prompt goes first; another one waiting bounds it to one unit.
@@ -68,13 +68,13 @@ void FreeSessionBoundsLonePasses() {
                                                    {.remaining_tokens = 25},
                                                    {.remaining_tokens = 30}};
   work =
-      Prefill(policy.Next({.prefilling = short_peers, .admission_open = true}));
+      Prefill(policy.Next({.prefilling = short_peers, .arrival_likely = true}));
   assert(work.request == 1 && work.peer_waiting &&
          work.max_tokens == kPrefillUnitTokens);
   // A runner that prefills whole prompts is not bounded.
   const Policy whole({.profile = TextSchedulingProfile{.pass_tokens = 4096}});
   work =
-      Prefill(whole.Next({.prefilling = prefilling, .admission_open = true}));
+      Prefill(whole.Next({.prefilling = prefilling, .arrival_likely = true}));
   assert(!work.max_tokens);
 }
 
@@ -95,7 +95,7 @@ void SharedPassesAreShorter() {
          work.layer_groups == 1);
   const Policy policy({.profile = profile, .incremental_prefill = true});
   work =
-      Prefill(policy.Next({.prefilling = prefilling, .admission_open = true}));
+      Prefill(policy.Next({.prefilling = prefilling, .arrival_likely = true}));
   assert(!work.beside_decoders && work.max_tokens == 16384u);
   // Unset, or wider than a full pass: the full width.
   for (const std::size_t shared : {0, 20000}) {
@@ -373,6 +373,41 @@ void ProfiledPassesSplitByLayers() {
   assert(work.request == 1 && !work.max_tokens && work.layer_groups == 1);
 }
 
+void NestedPrefillGroups() {
+  const TextSchedulingProfile profile{
+      .pass_tokens = 4096, .max_layer_groups = 8, .nested_prefill_groups = 48};
+  const Policy policy({.profile = profile, .incremental_prefill = true});
+  PrefillRate rate;
+  rate.Observe(4096, 2100);
+  // Whole passes, alone or beside decoders: arrivals may run between any two
+  // of their groups. A prompt alone has no decoders yet, but an arrival that
+  // ran inside the pass then is one.
+  const std::vector<PrefillingRequest> prefilling{{.remaining_tokens = 9000}};
+  const std::vector<DecodingRequest> decoding{{.started = true}};
+  auto work = Prefill(
+      policy.Next({.prefilling = prefilling, .decoding = decoding}, rate));
+  assert(work.arrival_groups == 48 && work.layer_groups == 8);
+  work = Prefill(policy.Next({.prefilling = prefilling}, rate));
+  assert(!work.max_tokens && work.arrival_groups == 48 &&
+         work.layer_groups == 8);
+  // Over within a unit, whether the prompt or its bound is that short: an
+  // arrival waits for the pass.
+  const std::vector<PrefillingRequest> rest{
+      {.remaining_tokens = kPrefillUnitTokens}};
+  assert(Prefill(policy.Next({.prefilling = rest}, rate)).arrival_groups == 1);
+  assert(
+      Prefill(policy.Next({.prefilling = prefilling, .capturing = true}, rate))
+          .arrival_groups == 1);
+  // A runner whose sessions share scratch, or that prefills whole prompts.
+  auto shared = profile;
+  shared.nested_prefill_groups = 0;
+  work = Prefill(Policy({.profile = shared, .incremental_prefill = true})
+                     .Next({.prefilling = prefilling}, rate));
+  assert(work.arrival_groups == 1 && work.layer_groups == 1);
+  assert(Prefill(Policy({.profile = profile}).Next({.prefilling = prefilling}))
+             .arrival_groups == 1);
+}
+
 void ShortestRemainingGoesFirst() {
   const Policy policy({.profile = TextSchedulingProfile{.pass_tokens = 4096,
                                                         .max_layer_groups = 8},
@@ -467,7 +502,7 @@ void InvalidProfiles() {
 int main() {
   Preconditions();
   LonePromptKeepsFullPasses();
-  FreeSessionBoundsLonePasses();
+  LikelyArrivalBoundsLonePasses();
   SharedPassesAreShorter();
   WaitingPeersBoundPrefill();
   DecodersBoundPrefillUntilDue();
@@ -478,6 +513,7 @@ int main() {
   PrefillRateTracksRecentWork();
   ShortPassesFollowTheirContext();
   ProfiledPassesSplitByLayers();
+  NestedPrefillGroups();
   ShortestRemainingGoesFirst();
   WaitingPromptsAge();
   RoundsBetweenGroups();

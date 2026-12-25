@@ -231,23 +231,27 @@ token order. One pass gives all seven proposals.
   1.7 s before; 63 to 103 ms with one point per visit of a 4,096-token pass);
   a 34K-token cold prefill runs at 1,972 tokens/s against 1,978 without the
   waits.
-- **Pass width.** A prompt that no other request can join prefills in passes
-  of 4,096 tokens (`Engine::kPassStride`), and a remainder of up to 6,144
-  tokens (`Engine::kUbatch`) runs as one pass instead of a full pass plus a
-  short one (`Engine::NextPass`; the runner and the cache's prefill plan use
-  the same rule). While a session is free for an arrival, or another one
-  decodes, passes stay at 2,048 tokens (`kSharedPassTokens`, the scheduling
-  profile's `pass_tokens`), so an arrival still waits for at most one 0.9 s
-  pass. Every pass costs about 115 ms plus 0.38 ms per token: each visit
-  dequantises every routed expert once, however few tokens it serves. As of
-  December 2, 2026, `inkling2_bench` prefills 4,600 tokens at 2,515
-  tokens/s (2,282 as a 4,096-token pass plus a 504-token one) and 9,113 at
-  2,466 (2,262). Every session's window rings hold the window plus 6,144
-  rows: 2,048 rows more than with 4,096-token passes (an estimated
-  0.33 GiB per session), and the pass scratch grows by half, plus 0.3 GiB
-  for the blocks' F16 copies. The area a
-  pass spills its live rows to while another session prefills in its yield
-  is allocated only when the server has more than one session.
+- **Pass width.** A prompt that runs alone prefills in passes of 4,096 tokens
+  (`Engine::kPassStride`), and a remainder of up to 6,144 tokens
+  (`Engine::kUbatch`) runs as one pass instead of a full pass plus a short one
+  (`Engine::NextPass`; the runner and the cache's prefill plan use the same
+  rule). While other requests decode, passes stay at 2,048 tokens
+  (`kSharedPassTokens`). While an arrival is only likely (requests ran side by
+  side within the last minute), they stay at 4,096 (`kPassTokens`): a short
+  prompt that arrives runs inside the pass, and a longer one or one with images
+  waits for at most 1.5 s. That width was 2,048 before nested prefill, which
+  made a lone 17,574-token prompt 8.0 % slower than at the widest passes; at
+  4,096 it is 0.6 % slower, and a short arrival gets its first token in the same
+  time (257 ms, December 2026, HTTP on Windows). Every pass costs about 115 ms
+  plus 0.38 ms per token: each visit dequantises every routed expert once,
+  however few tokens it serves. As of December 2, 2026, `inkling2_bench` prefills 4,600
+  tokens at 2,515 tokens/s (2,282 as a 4,096-token pass plus a 504-token one)
+  and 9,113 at 2,466 (2,262). Every session's window rings hold the window plus
+  6,144 rows: 2,048 rows more than with 4,096-token passes (an estimated 0.33
+  GiB per session), and the pass scratch grows by half, plus 0.3 GiB for the
+  blocks' F16 copies. The area a pass spills its live rows to while another
+  session prefills in its yield is allocated only when the server has more than
+  one session.
 - **Layered prefill.** A pass yields to the decoders between up to 16 visit
   groups, and every decoding session steps in each yield
   (`max_yield_decode_width = Engine::kMaxDecodeBatch`): batched decode and

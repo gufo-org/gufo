@@ -284,8 +284,9 @@ message. Unlike a learned point, it may lie within the prompt's last 64
 tokens: a short question that follows it differs in every new conversation.
 Without disk, this needs no configuration.
 
-Execution and retention have separate limits. `--sessions N` allocates N
-mutable execution states and controls active request concurrency. A separate
+Execution and retention have separate limits. `--sessions N` opens N mutable
+execution states and controls active request concurrency; without it, the model
+sets the number. A separate
 pool holds **128 immutable checkpoint records**, regardless of session count.
 These records allocate no extra execution states: with `--sessions 1`, several
 inactive conversations can still be remembered.

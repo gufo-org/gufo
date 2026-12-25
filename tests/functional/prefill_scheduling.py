@@ -19,8 +19,14 @@ def check_prefill_scheduling(client, model, checks, chat_result, width, context)
                       "chat_template_kwargs": {"enable_thinking": False}})
     short = {**deepcopy(common), "messages": [
         {"role": "user", "content": "What is 2 + 2? Reply only the digit."}]}
-    control = chat_result(client, short, True)
+    # Twice side by side: a prompt alone takes the runner's widest passes until
+    # requests have run together.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        control, peer = pool.map(lambda _: chat_result(client, short, True), range(2))
     checks["prefill_short_control"] = control
+    checks["prefill_short_peer"] = peer
+    for key in ("text", "reasoning", "tools", "finish"):
+        assert peer[key] == control[key], (key, control, peer)
 
     # The first positive progress event aligns arrival by work rather than
     # wall time. Keep a real multi-chunk prefill, without filling the context.

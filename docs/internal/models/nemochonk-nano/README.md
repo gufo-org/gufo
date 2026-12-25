@@ -133,16 +133,18 @@ the loader narrows back exactly).
   32,768 rows) use a `mem::ScratchArena` set that is mapped while they run
   and released when the runner goes idle. When the device or host cannot
   hold the set, the prompt runs in 4,096-row passes, with the same result.
-  Without demand mapping (Windows) the set is one device allocation, made by
-  the first wide pass that fits and then kept.
+  Without demand mapping the set is one device allocation, made by the first
+  wide pass that fits and then kept.
 
 ## Streamed experts
 
 - With `--stream-experts`, `--expert-cache-bytes`, or when the resident
-  model would leave the host less than 4 GiB, `Engine::Load` uploads
-  everything but the trunk's routed experts (28 MoE blocks, 512 experts of
-  3.2 MiB each, 48 GB) and creates a `gufo::expert_stream::Store` over the
-  GGUF's `ffn_up_exps` / `ffn_down_exps` tensors (two pieces per expert).
+  model would leave less than 4 GiB (of the device's own memory where it has a
+  carve-out, of the host's otherwise: `expert_stream::WeightBytesAvailable`),
+  `Engine::Load` uploads everything but the trunk's routed experts (28 MoE
+  blocks, 512 experts of 3.2 MiB each, 48 GB) and creates a
+  `gufo::expert_stream::Store` over the GGUF's `ffn_up_exps` / `ffn_down_exps`
+  tensors (two pieces per expert).
   Serving sizes the cache with the prompt cache (`TextRunnerExpertCacheClaim`:
   2 GiB headroom, a 1 GiB automatic prompt-cache share per session). The MTP
   block's experts stay resident.

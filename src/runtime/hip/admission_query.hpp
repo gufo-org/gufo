@@ -100,8 +100,15 @@ QueryDeviceLocalBudget() {
   memory.hip_free_bytes = free_bytes;
   memory.local = QueryDeviceLocalBudget();
   if (memory.local.has_value()) {
-    if (const auto host = platform::QueryHostMemory())
-      memory.host_available_bytes = mem::LessOutstanding(host->available_bytes);
+    // The OS counts state only once it is mapped.
+    const auto& state = mem::StateLedger::Process();
+    memory.local->usage_bytes += state.OutstandingBytes();
+    if (const auto host = platform::QueryHostMemory()) {
+      const std::uint64_t outstanding = state.HostOutstandingBytes();
+      memory.host_available_bytes = host->available_bytes > outstanding
+                                        ? host->available_bytes - outstanding
+                                        : 0;
+    }
   }
   memory.free_bytes = AdmissionFreeBytes(memory.hip_free_bytes, memory.local,
                                          memory.host_available_bytes,

@@ -123,4 +123,15 @@ void DeviceInput::Inject(float* hidden, std::uint32_t position,
     Check(hipGetLastError());
   }
 }
+
+void DeviceInput::ReleaseInjected(std::uint32_t position) {
+  if (!prompt_)
+    return;
+  for (std::size_t index = 0; index < prompt_->images.size(); ++index) {
+    const auto& grid = prompt_->images[index].grid;
+    if (grid.offset + grid.height * grid.width > position)
+      return;
+    embeddings_[index].reset();
+  }
+}
 }  // namespace gufo::models::qwen::vision

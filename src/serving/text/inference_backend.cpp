@@ -707,7 +707,8 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
                             TextSchedulerPolicy scheduler_policy,
                             const TextDiskCacheConfig& disk_cache_config,
                             TextRunnerRamCacheOptions ram_cache_config,
-                            const ext::TextLoraOptions& lora) {
+                            const ext::TextLoraOptions& lora,
+                            bool automatic_sessions) {
   if (runner == nullptr) {
     if (error && error->empty()) {
       SetError(error, "Runner must not be null");
@@ -879,7 +880,7 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
 #endif
     auto runner_pool = std::make_shared<TextRunnerPool>(
         std::move(runner), session_count, std::move(runner_disk_cache),
-        ram_cache_config, std::move(automatic_ram_limit));
+        ram_cache_config, std::move(automatic_ram_limit), automatic_sessions);
     new_state->scheduler = std::make_shared<TextGenerationScheduler>(
         std::move(runner_pool), scheduler_policy);
 #if defined(GUFO_HAS_TP2)
@@ -952,6 +953,14 @@ bool InferenceBackend::load(const std::string& model_path, std::string* error,
     SetError(error, "No text provider found for model architecture");
     return false;
   }
+  const bool automatic_sessions = session_count == 0;
+  if (automatic_sessions)
+    session_count = provider->default_sessions;
+#if defined(GUFO_HAS_TP2)
+  // Both ranks must open the same number.
+  if (automatic_sessions && impl_->tp_pair != nullptr)
+    session_count = 1;
+#endif
   ext::TextRunnerOptions options{
       .model_path = model_path,
       .reader = reader,
@@ -962,6 +971,7 @@ bool InferenceBackend::load(const std::string& model_path, std::string* error,
       .disk_cache = disk_cache_config,
       .ram_cache = ram_cache_config,
       .enable_yarn = enable_yarn,
+      .automatic_sessions = automatic_sessions,
   };
   if (prepare_runner_options &&
       !prepare_runner_options(*provider, reader.get(), &options, error)) {
@@ -1002,7 +1012,8 @@ bool InferenceBackend::load(const std::string& model_path, std::string* error,
   }
   report(0.9, "Preparing sessions and cache");
   return load(std::move(runner), error, session_count, scheduler_policy,
-              disk_cache_config, ram_cache_config, options.lora);
+              disk_cache_config, ram_cache_config, options.lora,
+              automatic_sessions);
 }
 
 #else

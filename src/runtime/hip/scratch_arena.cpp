@@ -28,7 +28,7 @@ std::unique_ptr<ScratchArena> ScratchArena::Reserve(std::size_t capacity,
     return nullptr;
   }
   // Demand mapping is on exactly where the state pool is: the same
-  // allocation properties, and device pages that are host RAM.
+  // allocation properties.
   const auto pool = PagePool::ForDevice(device);
   if (!pool || capacity == 0)
     return nullptr;

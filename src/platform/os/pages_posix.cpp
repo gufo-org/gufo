@@ -296,6 +296,22 @@ bool DevicePagesUseHostMemory() noexcept {
   return true;
 }
 
+bool NewDevicePagesAreZero() noexcept {
+  return true;
+}
+
+bool CanMapPagesBesideLaunches() noexcept {
+  return true;
+}
+
+bool DeviceStreamsJoinFast() noexcept {
+  return true;
+}
+
+bool DeviceSleepsDeeply() noexcept {
+  return false;
+}
+
 bool CanMapDeviceFiles() noexcept {
   return true;
 }

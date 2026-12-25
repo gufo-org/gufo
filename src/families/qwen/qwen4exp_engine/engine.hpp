@@ -234,7 +234,10 @@ public:
   /// Splits the following prefill passes into at most `groups` layer groups
   /// and calls `yield` between them, where other sessions may decode. One
   /// group, or an empty `yield`, restores unsplit passes.
-  void SetPrefillYield(std::size_t groups, std::function<void()> yield) const;
+  void SetPrefillYield(std::size_t groups, std::function<void()> yield,
+                       std::function<bool()> wanted = {}) const;
+  /// TextSchedulingProfile::nested_prefill_groups.
+  [[nodiscard]] std::size_t NestedPrefillGroups() const;
   [[nodiscard]] const std::shared_ptr<qwen::vision::Encoder>& VisionEncoder()
       const noexcept {
     return vision_;

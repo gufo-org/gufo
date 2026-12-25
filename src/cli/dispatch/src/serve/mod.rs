@@ -298,7 +298,7 @@ pub(crate) fn add_server_options(parser: &mut Parser, sessions: bool) -> ServerO
             b"-j",
             b"--sessions",
             b"N",
-            b"Preallocated GPU request sessions",
+            b"Most requests served at once (default: set by the model)",
             b"Server",
             Kind::Unsigned,
         )

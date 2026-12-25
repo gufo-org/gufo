@@ -54,7 +54,6 @@ typedef struct GufoTextLaunch {
   /* The HTTP server's. */
   GufoServeBytes host;
   int32_t port;
-  size_t session_count;
 
   int64_t max_tokens;
   size_t max_pending_requests;
@@ -112,6 +111,7 @@ typedef struct GufoTextLaunch {
 /* What a loaded model tells the launch. */
 typedef struct GufoTextLoaded {
   uint32_t context_tokens;
+  size_t sessions;
   /* The model runs on HIP, so the load line reports its GPU memory. */
   bool uses_hip;
 } GufoTextLoaded;

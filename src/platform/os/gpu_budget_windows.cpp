@@ -7,10 +7,19 @@
 #include <windows.h>
 #include <wrl/client.h>
 
+#include <cstdlib>
 #include <cstring>
+#include <string>
+
+#include "src/platform/os/env.hpp"
 
 namespace gufo::platform {
 namespace {
+
+// The runtime's address range in MiB, and what it uses without the variable.
+constexpr const char* kAddressRangeEnvironment = "OCL_SET_SVM_SIZE";
+constexpr std::uint64_t kDefaultAddressRangeMib = std::uint64_t{256} << 10;
+constexpr std::uint64_t kAddressRangeMib = std::uint64_t{4} << 20;
 
 using CreateDxgiFactoryFn = HRESULT(WINAPI*)(REFIID, void**);
 
@@ -57,6 +66,20 @@ std::optional<GpuLocalBudget> QueryGpuLocalBudget(
   return GpuLocalBudget{.budget_bytes = info.Budget,
                         .usage_bytes = info.CurrentUsage,
                         .dedicated_bytes = dedicated};
+}
+
+void WidenGpuAddressRange() {
+  if (const char* value = std::getenv(kAddressRangeEnvironment);
+      !value || !*value)
+    (void)SetEnv(kAddressRangeEnvironment, std::to_string(kAddressRangeMib));
+}
+
+std::uint64_t GpuAddressReserveLimit() noexcept {
+  const char* const value = std::getenv(kAddressRangeEnvironment);
+  std::uint64_t mib = value ? std::strtoull(value, nullptr, 10) : 0;
+  if (mib == 0)
+    mib = kDefaultAddressRangeMib;
+  return (mib << 20) / 4 * 3;
 }
 
 }  // namespace gufo::platform

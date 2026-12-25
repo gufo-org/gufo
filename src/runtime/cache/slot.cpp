@@ -767,6 +767,10 @@ std::shared_ptr<BorrowedRows> SlotLease::Observe(
   state_->rows.push_back({rows->metadata, rows, c, first, end});
   return result;
 }
+void SlotLease::Preserve() {
+  (void)Execution();
+  state_->PrepareReassignment();
+}
 void SlotLease::Reset() {
   (void)Execution();
   if (!state_->adapter.Invalidate(*state_->slot))

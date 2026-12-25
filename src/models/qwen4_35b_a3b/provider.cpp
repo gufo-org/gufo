@@ -57,6 +57,7 @@ void qwen4_35b_a3b_provider_register(gufo::ext::Registry& registry) {
       .speculative_defaults = {{.backend = "mtp",
                                 .max_draft_tokens = 7,
                                 .min_draft_tokens = 1}},
+      .default_sessions = 4,
   });
 #endif
 }

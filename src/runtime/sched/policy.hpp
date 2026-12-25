@@ -16,9 +16,10 @@ namespace gufo::sched {
 /// The policy's prompt granularity. A prompt within it runs unsplit beside
 /// decoders, a layered pass gets at most one group per unit of its tokens
 /// (arXiv 2510.08055, section 4.4), and a long prompt alone stops after each
-/// unit while a short peer or a capture waits. While a session is free, a
-/// lone prompt keeps the profile's pass width, so an arrival waits at most
-/// one such pass.
+/// unit while a short peer or a capture waits. While another request is
+/// likely to arrive, a lone prompt keeps the profile's pass width, so the
+/// arrival waits at most one such pass. Where the runner nests prefills, an
+/// arrival within a unit runs inside the pass instead.
 inline constexpr std::size_t kPrefillUnitTokens = 512;
 
 /// Longest a decoder should wait for one layer group of a prompt pass. The
@@ -34,8 +35,8 @@ inline constexpr std::chrono::milliseconds kTargetDecoderWait{250};
 inline constexpr std::size_t kPrefillAging = 2;
 
 struct PolicyOptions {
-  /// The runner's profile; every field but `shared_pass_tokens` must be at
-  /// least one.
+  /// The runner's profile; every field but `shared_pass_tokens` and
+  /// `nested_prefill_groups` must be at least one.
   TextSchedulingProfile profile{};
   /// The runner can stop a prompt between passes and resume it. Without it,
   /// every prompt runs whole, in one unsplit pass.
@@ -66,15 +67,17 @@ struct DecodingRequest {
 struct WorkQueues {
   std::span<const PrefillingRequest> prefilling{};
   std::span<const DecodingRequest> decoding{};
-  /// A request holds a session while its prompt snapshot completes.
+  /// A request holds a session while its prompt snapshot completes, and
+  /// cannot continue inside another prompt's pass.
   bool capturing{false};
   /// Every resident request is being prepared for one batched multi-token
   /// decode plan.
   bool forming_batch{false};
   /// No prefill unit has run beside decoders since the last decode.
   bool after_decode{true};
-  /// A free session would admit a request arriving during this unit.
-  bool admission_open{false};
+  /// A free session would admit a request arriving during this unit, and
+  /// requests ran side by side recently, so one is likely to.
+  bool arrival_likely{false};
 };
 
 /// Prefill one request of `prefilling`.
@@ -91,6 +94,9 @@ struct PrefillWork {
   /// Layer groups the pass is split into, with a decode round between
   /// groups (BetweenGroups). One runs it unsplit.
   std::size_t layer_groups{1};
+  /// Layer groups between which arrivals may also prefill
+  /// (TextSchedulingProfile::nested_prefill_groups). One lets none.
+  std::size_t arrival_groups{1};
 };
 
 /// Decode one round from `decoding`.
@@ -137,8 +143,13 @@ public:
 private:
   /// What one pass covers beside decoders.
   [[nodiscard]] std::size_t SharedPassTokens() const;
+  /// Groups of the next pass of `request`, which covers at most
+  /// `pass_tokens`.
   [[nodiscard]] std::size_t LayerGroups(const PrefillRate& rate,
-                                        const PrefillingRequest& request) const;
+                                        const PrefillingRequest& request,
+                                        std::size_t pass_tokens) const;
+  [[nodiscard]] std::size_t ArrivalGroups(const PrefillingRequest& request,
+                                          std::size_t pass_tokens) const;
   [[nodiscard]] bool Short(const PrefillingRequest& request) const noexcept {
     return request.remaining_tokens <= options_.unit_tokens;
   }

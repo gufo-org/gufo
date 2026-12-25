@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <exception>
+#include <iostream>
 #include <optional>
 #include <sstream>
 #include <utility>
 
+#include "src/runtime/sched/policy.hpp"
 #include "src/serving/text/text_model_runner.hpp"
 
 namespace gufo::test {
@@ -36,9 +38,10 @@ TextRunnerPool::Request Acquire(TextRunnerPool& pool,
 }
 
 void PrefillAll(TextRunnerPool::Request& request, std::size_t width,
-                std::size_t groups = 1, const ext::PrefillYield& yield = {}) {
+                std::size_t groups = 1, const ext::PrefillYield& yield = {},
+                const ext::PrefillYieldWanted& wanted = {}) {
   while (!request.prefill_complete())
-    (void)request.Prefill(width, groups, yield);
+    (void)request.Prefill(width, groups, yield, wanted);
 }
 
 // One decode step, until `limit` tokens or a stop.
@@ -177,9 +180,17 @@ std::vector<std::string> CheckLayeredPrefill(
     return {"the runner's scheduling profile does not split passes"};
   if (test.prompt.size() <= profile.pass_tokens)
     return {"the prompt must span more than one pass"};
+  const std::size_t nested_count = test.nested_prompts.size();
+  if (nested_count >= std::max<std::size_t>(profile.nested_prefill_groups, 1))
+    return {"the runner's scheduling profile does not nest that many prompts"};
+  for (const auto& prompt : test.nested_prompts)
+    if (prompt.size() > sched::kPrefillUnitTokens)
+      return {"a nested prompt must fit one scheduling unit"};
   const std::size_t width = profile.pass_tokens;
-  const std::size_t groups =
+  const std::size_t rounds =
       test.layer_groups == 0 ? profile.max_layer_groups : test.layer_groups;
+  const std::size_t groups =
+      nested_count == 0 ? rounds : profile.nested_prefill_groups;
   const auto sampling = Greedy(test.top_logprobs);
   std::vector<std::string> failures;
   try {
@@ -213,22 +224,71 @@ std::vector<std::string> CheckLayeredPrefill(
         StepAll(pool, decoders, decoders_alone, limit);
     }
 
+    // The host runs a nested prompt unsplit, one unit wide.
+    std::vector<Output> nested_alone(nested_count);
+    for (std::size_t index = 0; index < nested_count; ++index) {
+      TextRunnerPool pool(runner, 1);
+      auto request = Acquire(pool, test.nested_prompts[index], sampling,
+                             test.cache_prompt);
+      PrefillAll(request, sched::kPrefillUnitTokens);
+      Finish(request, nested_alone[index], test.prompt_output_tokens);
+    }
+
     Output prompt_split;
     std::vector<Output> decoders_split(decoder_prompts.size());
+    std::vector<Output> nested_split(nested_count);
     std::size_t yields = 0;
     std::size_t yielded_tokens = 0;
+    bool unwanted_yield = false;
     {
-      TextRunnerPool pool(runner, decoder_prompts.size() + 1);
+      TextRunnerPool pool(runner, decoder_prompts.size() + 1 + nested_count);
+      std::vector<TextRunnerPool::Request> nested;
       auto decoders = start_decoders(pool);
       StepAll(pool, decoders, decoders_split, limit);
       const auto before = Selections(decoders_split);
       auto request = Acquire(pool, test.prompt, sampling, test.cache_prompt);
-      PrefillAll(request, width, groups, [&] {
-        ++yields;
-        StepAll(pool, decoders, decoders_split, limit);
-      });
+      if (nested_count == 0) {
+        PrefillAll(request, width, groups, [&] {
+          ++yields;
+          StepAll(pool, decoders, decoders_split, limit);
+        });
+      } else {
+        std::size_t boundary = 0;
+        const auto arrival_due = [&] {
+          return nested.size() < nested_count &&
+                 boundary > nested.size() * (groups - 1) / nested_count;
+        };
+        const auto round_due = [&] {
+          return boundary % std::max<std::size_t>(groups / rounds, 1) == 0;
+        };
+        bool wanted = false;
+        const auto yield = [&] {
+          ++yields;
+          unwanted_yield |= !std::exchange(wanted, false);
+          if (arrival_due()) {
+            auto& output = nested_split[nested.size()];
+            auto& arrival = nested.emplace_back(
+                Acquire(pool, test.nested_prompts[nested.size()], sampling,
+                        test.cache_prompt));
+            PrefillAll(arrival, sched::kPrefillUnitTokens);
+            Step(arrival, output, test.prompt_output_tokens);
+          }
+          if (round_due()) {
+            StepAll(pool, decoders, decoders_split, limit);
+            for (std::size_t index = 0; index < nested.size(); ++index)
+              Step(nested[index], nested_split[index],
+                   test.prompt_output_tokens);
+          }
+        };
+        PrefillAll(request, width, groups, yield, [&] {
+          ++boundary;
+          return wanted = arrival_due() || round_due();
+        });
+      }
       yielded_tokens = Selections(decoders_split) - before;
       Finish(request, prompt_split, test.prompt_output_tokens);
+      for (std::size_t index = 0; index < nested.size(); ++index)
+        Finish(nested[index], nested_split[index], test.prompt_output_tokens);
       while (Unfinished(decoders_split, limit))
         StepAll(pool, decoders, decoders_split, limit);
     }
@@ -236,14 +296,68 @@ std::vector<std::string> CheckLayeredPrefill(
       failures.push_back("the runner never yielded between layer groups");
     else if (yielded_tokens == 0)
       failures.push_back("the decoder produced no token inside a yield");
+    if (unwanted_yield)
+      failures.push_back("the runner yielded where the host had no work");
     Compare("prompt", prompt_alone, prompt_split, failures);
     for (std::size_t index = 0; index < decoder_prompts.size(); ++index)
       Compare(("decoder " + std::to_string(index)).c_str(),
               decoders_alone[index], decoders_split[index], failures);
+    for (std::size_t index = 0; index < nested_count; ++index)
+      Compare(("nested " + std::to_string(index)).c_str(), nested_alone[index],
+              nested_split[index], failures);
   } catch (const std::exception& error) {
     failures.push_back(std::string("run failed: ") + error.what());
   }
   return failures;
+}
+
+bool CheckNestedPrefills(std::string_view name,
+                         const std::shared_ptr<ext::TextModelRunner>& runner) {
+  // Varied text, so drafts are rejected as well as accepted.
+  const auto ledger = [&](std::size_t entries) {
+    std::string text = "Inventory ledger.\n";
+    for (std::size_t i = 0; i < entries; ++i)
+      text += "Entry " + std::to_string(i) + " holds " +
+              std::to_string(i * 7919 % 1009) + " units of part " +
+              std::to_string(i * 31 % 97) + ".\n";
+    return runner->Tokenize(text +
+                            "Which part does entry 2 hold? Answer briefly.");
+  };
+  LayeredPrefillCase test;
+  test.prompt = ledger(500);
+  test.decoder_prompt = runner->Tokenize(
+      "Write a C function that reverses a singly linked list in place, then "
+      "explain its complexity.");
+  test.nested_prompts = {ledger(16), ledger(0), ledger(5)};
+  test.prompt_output_tokens = 8;
+  // Enough to decode at every round of every pass.
+  test.decoder_output_tokens = 64;
+
+  auto batched = test;
+  batched.more_decoder_prompts = {
+      runner->Tokenize("List the planets of the solar system."),
+      runner->Tokenize("Translate 'good morning' into French and Italian.")};
+  auto cached = test;
+  cached.cache_prompt = true;
+  // The tokens alone, which a runner may select without the full logits.
+  auto tokens = batched;
+  tokens.top_logprobs.reset();
+
+  bool passed = true;
+  const auto check = [&](std::string_view label,
+                         const LayeredPrefillCase& nested) {
+    const auto failures = CheckLayeredPrefill(runner, nested);
+    for (const auto& failure : failures)
+      std::cerr << name << ',' << label << ": " << failure << '\n';
+    std::cout << name << ',' << label << ','
+              << (failures.empty() ? "PASS" : "FAIL") << std::endl;
+    passed &= failures.empty();
+  };
+  check("nested", test);
+  check("nested_batched_3", batched);
+  check("nested_cached", cached);
+  check("nested_tokens", tokens);
+  return passed;
 }
 
 }  // namespace gufo::test

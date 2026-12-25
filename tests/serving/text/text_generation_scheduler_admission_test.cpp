@@ -859,8 +859,7 @@ TEST_CASE("TestRunnerFailureInvalidatesAndDoesNotPoisonReplacement") {
 /// not, and device probes keep their own interval.
 TEST_CASE("TestIdleNotifiesRunnerWhileIdle") {
   auto control = std::make_shared<FakeControl>();
-  TextSchedulerPolicy policy{.device_probe_interval =
-                                 std::chrono::milliseconds(5)};
+  TextSchedulerPolicy policy{.idle_interval = std::chrono::milliseconds(5)};
   auto scheduler = MakeScheduler(control, 1, {}, policy);
   const auto wait_for = [&](auto predicate, const char* message) {
     std::unique_lock lock(control->mutex);
@@ -887,6 +886,7 @@ TEST_CASE("TestIdleNotifiesRunnerWhileIdle") {
   auto quiet = MakeScheduler(
       slow, 1, {},
       TextSchedulerPolicy{.device_probe_interval = std::chrono::hours(1),
+                          .awake_interval = std::chrono::milliseconds(0),
                           .idle_interval = std::chrono::milliseconds(5)});
   {
     std::unique_lock lock(slow->mutex);
@@ -895,6 +895,42 @@ TEST_CASE("TestIdleNotifiesRunnerWhileIdle") {
            "idle calls repeat at their own interval");
   }
   Expect(slow->idle_probes == 0, "idle calls do not probe the device");
+}
+
+/// A device that sleeps deeply is probed often enough to stay awake for a
+/// while after the last work, then left to sleep.
+TEST_CASE("TestIdleKeepsDeviceAwakeForAWhile") {
+  auto control = std::make_shared<FakeControl>();
+  auto scheduler = MakeScheduler(
+      control, 1, {},
+      TextSchedulerPolicy{.device_probe_interval = std::chrono::hours(1),
+                          .awake_interval = std::chrono::milliseconds(5),
+                          .awake_time = std::chrono::milliseconds(200),
+                          .idle_interval = std::chrono::hours(1)});
+  const auto probed_again = [&](std::size_t probes, const char* message) {
+    std::unique_lock lock(control->mutex);
+    Expect(control->condition.wait_for(
+               lock, kTestTimeout,
+               [&] { return control->idle_probes >= probes + 3; }),
+           message);
+  };
+  const auto asleep = [&] {
+    const auto deadline = TextGenerationScheduler::Clock::now() + kTestTimeout;
+    while (TextGenerationScheduler::Clock::now() < deadline) {
+      const auto probes = control->idle_probes.load();
+      std::this_thread::sleep_for(std::chrono::milliseconds(300));
+      if (control->idle_probes == probes)
+        return true;
+    }
+    return false;
+  };
+  probed_again(0, "an idle scheduler keeps the device awake");
+  Expect(asleep(), "the probes stop after the awake time");
+  const auto probes = control->idle_probes.load();
+  Expect(
+      scheduler->Submit({1, 10}, 2, 0.0F).Wait().tokens == ExpectedTokens(1, 2),
+      "work after the awake time completes normally");
+  probed_again(probes, "new work starts the awake time again");
 }
 
 /// A host short of its reserve after promises (#932) refuses new work with

@@ -8,7 +8,7 @@ namespace gufo::sched {
 
 /// How a text runner wants its prompts scheduled while other sessions
 /// decode. Every text runner declares one; the host rejects a runner whose
-/// fields are not all at least one.
+/// `pass_tokens`, `max_layer_groups` or `max_yield_decode_width` is zero.
 struct TextSchedulingProfile {
   /// Prompt tokens one pass covers beside decoders: the model's efficient
   /// width, normally its full prefill pass.
@@ -19,20 +19,33 @@ struct TextSchedulingProfile {
   /// Sessions one decode step between layer groups may batch. Each round
   /// steps every decoder once, in as many steps as this width needs.
   std::size_t max_yield_decode_width{1};
-  /// Prompt tokens one pass covers while other sessions decode, for a runner
-  /// that cannot split a pass into layer groups: they wait for a whole pass,
-  /// so a shorter one stalls them less and gives the prompt its first token
+  /// Prompt tokens one pass covers while other sessions decode. They wait for
+  /// one layer group, or for the whole pass where a runner cannot split it, so
+  /// a shorter one stalls them less and gives the prompt its first token
   /// later. Zero, or more than `pass_tokens`, keeps `pass_tokens`.
   std::size_t shared_pass_tokens{0};
+  /// Layer groups between which other sessions may also prefill, not only
+  /// decode: a short text prompt that arrives during a pass then runs there,
+  /// unsplit, instead of waiting for the pass to end. The host may ask for up
+  /// to this many groups, normally one per layer: between two of them it
+  /// first asks TextRunnerState::WantsPrefillYield(), so a boundary where
+  /// nobody waits costs nothing. Zero where a pass inside another one would
+  /// overwrite its scratch.
+  std::size_t nested_prefill_groups{0};
 
   bool operator==(const TextSchedulingProfile&) const = default;
 };
 
-/// Runs the host's decode round between two layer groups of a prefill pass.
-/// It decodes only other sessions, never touches the prefilling state and
-/// does not throw. The prefilling request's cancellation is reported through
-/// the state's cancellation check, as for any pass.
+/// Runs the host's work between two layer groups of a prefill pass: a decode
+/// round and, where the profile sets `nested_prefill_groups`, admissions and
+/// short prompts. It runs only other sessions, never touches the prefilling
+/// state and does not throw. The prefilling request's cancellation is reported
+/// through the state's cancellation check, as for any pass.
 using PrefillYield = std::function<void()>;
+
+/// False while a PrefillYield would have nothing to run. The pass may still be
+/// queued on the device: it only looks at the host's queues.
+using PrefillYieldWanted = std::function<bool()>;
 
 }  // namespace gufo::sched
 

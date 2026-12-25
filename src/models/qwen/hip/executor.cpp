@@ -138,6 +138,7 @@ void QwenGpuExecutor::Reset() noexcept {
   }
   replaying_ssm_state_ = false;
   next_token_.reset();
+  kept_tail_.reset();
   h_prompt_hidden_.Clear();
   h_verification_hidden_.clear();
   h_verification_logits_.clear();
@@ -180,6 +181,7 @@ void QwenGpuExecutor::RestoreSnapshot(const QwenGpuSnapshot& snapshot) {
   models::qwen::ContinuationRestore restore(continuation_hooks_);
   replaying_ssm_state_ = false;
   next_token_.reset();
+  kept_tail_.reset();
   h_prompt_hidden_.Clear();
   h_verification_hidden_.clear();
   h_verification_logits_.clear();
@@ -199,6 +201,7 @@ void QwenGpuExecutor::RestoreCompactSnapshot(
   models::qwen::ContinuationRestore restore(continuation_hooks_);
   replaying_ssm_state_ = false;
   next_token_.reset();
+  kept_tail_.reset();
   h_prompt_hidden_.Clear();
   h_verification_hidden_.clear();
   h_verification_logits_.clear();

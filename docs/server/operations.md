@@ -66,7 +66,7 @@ set `MS` above the time your longest prompt takes.
 | `--max-request-bytes` | A request body; larger ones return 413 `payload_too_large` |
 | `--max-pending` | Text requests waiting for a session; more return 429 |
 | `--max-pending-per-client` | Waiting text requests per client address |
-| `--sessions` | Text requests that compute at once |
+| `--sessions` | Text requests that compute at once; set by the model unless given |
 
 The client is the connection's address. When the connection comes from
 loopback, Gufo trusts it as a reverse proxy and uses the rightmost

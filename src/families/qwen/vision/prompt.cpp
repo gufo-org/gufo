@@ -15,7 +15,8 @@ namespace gufo::models::qwen::vision {
 namespace {
 constexpr std::uint32_t kResizeFactor = kPatchSize * kMergeSize;
 constexpr std::uint32_t kMinPixels = 65536;
-constexpr std::uint32_t kMaxPixels = 16777216;
+constexpr std::uint32_t kMaxPixels =
+    kMaxImageRows * kResizeFactor * kResizeFactor;
 constexpr std::uint32_t kLowDetailMaxSide = 512;
 
 std::uint32_t RoundEven(double x) {

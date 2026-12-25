@@ -154,6 +154,29 @@ public:
   [[nodiscard]] std::size_t OutstandingBytes() const noexcept {
     return Totals().outstanding_bytes;
   }
+  /// Reads the free bytes of GPU memory that is not host RAM, which state
+  /// pages fill before any host page. Set by the page pool on hosts that have
+  /// it (platform::DevicePagesUseHostMemory is false).
+  using DedicatedFree = std::uint64_t (*)() noexcept;
+  void SetDedicatedFree(DedicatedFree free) noexcept {
+    dedicated_free_.store(free, std::memory_order_relaxed);
+  }
+  /// True when state pages fill GPU memory that is not host RAM.
+  [[nodiscard]] bool UsesDedicatedMemory() const noexcept {
+    return dedicated_free_.load(std::memory_order_relaxed) != nullptr;
+  }
+  /// The outstanding bytes that will take host RAM, which the host budgets
+  /// hold back: all of them, unless dedicated GPU memory holds the first.
+  [[nodiscard]] std::size_t HostOutstandingBytes() const noexcept {
+    const std::size_t outstanding = OutstandingBytes();
+    const auto free = dedicated_free_.load(std::memory_order_relaxed);
+    if (outstanding == 0 || free == nullptr)
+      return outstanding;
+    const std::uint64_t dedicated = free();
+    return outstanding > dedicated
+               ? outstanding - static_cast<std::size_t>(dedicated)
+               : 0;
+  }
   /// Reserved bytes not mapped yet, pooled or not: what the pool may still
   /// create pages for without committing more than the regions promised.
   [[nodiscard]] std::size_t UnmappedBytes() const noexcept {
@@ -180,6 +203,7 @@ private:
   std::atomic<std::size_t> cap_{0};
   std::atomic<std::size_t> charged_{0};
   std::atomic<bool> lending_{false};
+  std::atomic<DedicatedFree> dedicated_free_{nullptr};
 };
 
 /// Borrowable state a host can back from `available` memory above `floor`.

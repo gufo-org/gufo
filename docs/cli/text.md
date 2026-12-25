@@ -12,13 +12,19 @@ and its memory, adapters, sampling, reasoning and speculative decoding.
 - `--no-download` (server only): fail when the model of that ID is not
   installed. Without it, `gufo serve` downloads the model first.
 - `--context`, `-c`: tokens per request. The default is the model's native
-  context; lower it to fit more sessions in memory.
-- `--sessions`, `-j` (server only): requests that compute at the same time,
-  1 by default. Each session reserves memory for a full context. With Qwen3.8
-  Flash-Next and Qwen3.8 27B on Linux, more sessions than fit at full context
-  share the memory of those that do: a request runs when its prompt and the
-  first 8,192 generated tokens fit, and waits otherwise. `/props` reports the
-  longest prompt as `max_prompt_tokens`.
+  context.
+- `--sessions`, `-j` (server only): the most requests that compute at the same
+  time. By default the model decides: up to 4, and 1 for DeepSeek and Loom.
+  More requests wait their turn.
+
+  Except with those two, a request takes memory as its conversation grows, not
+  for a full context at the start. Requests
+  share the memory left after loading: one runs when its prompt and the first
+  8,192 generated tokens fit, and waits otherwise. If running requests fill the
+  memory, the newest pauses, its state moves to the RAM cache, and it goes on
+  from there once there is room. `/props` reports the longest prompt as
+  `max_prompt_tokens`. With DeepSeek and Loom, each session reserves memory for
+  a full context, so lower `--context` to fit more.
 
 ## Prompt input
 

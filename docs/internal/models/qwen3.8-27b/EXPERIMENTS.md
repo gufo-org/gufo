@@ -159,3 +159,18 @@ is limited.
 
 Published workload numbers live only in [benchmarks](BENCHMARKS.md); source and
 model qualification live in [quality](QUALITY.md).
+
+## Prompt tail in the pass
+
+HTTP on Windows (Radeon 8060S), UD-Q4_K_XL with DFlash2, December 2026. The last
+tokens of a chat prompt run as extra rows of the pass before them
+([adapter](CONTINUATION-ADAPTER.md)). Replies are identical.
+
+| Prompt tokens | First token before | After |
+| ---: | ---: | ---: |
+| 75 | 389 ms | 289 ms |
+| 195 | 526 ms | 421 ms |
+| 466 | 943 ms | 820 ms |
+| 1,008 | 1,763 ms | 1,664 ms |
+
+Decoding and prompts of 4,374 and 32,542 tokens are unchanged.

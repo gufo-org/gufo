@@ -102,14 +102,16 @@ struct ScheduledRequest {
   std::vector<TextRunnerToken> prompt;
   std::shared_ptr<const TextPromptContext> prompt_context;
   RequestLora lora;
+  // No images or other inputs beside the tokens.
+  bool text_only{true};
   // A row with input positions stays outside its mixed group. The scheduler
   // compares every peer with the first row, so a text row must never bridge
   // an image and a different scale.
   bool separate_decode{false};
   // Set `prompt_context` first.
   void SetLora(LoraSnapshot selection) {
-    separate_decode = selection && selection->decode_group && prompt_context &&
-                      !prompt_context->TokenizationIndependent();
+    text_only = !prompt_context || prompt_context->TokenizationIndependent();
+    separate_decode = selection && selection->decode_group && !text_only;
     lora = RequestLora(std::move(selection), prompt_context.get());
   }
   bool DecodeCompatible(const ScheduledRequest& other) const {
@@ -163,6 +165,8 @@ struct ScheduledRequest {
   std::size_t prefill_mark{0};
   bool decode_due{false};
   bool decode_waits_for_capture{false};
+  // When it last left the queues for its capture (AwaitCapture).
+  std::chrono::steady_clock::time_point capture_start;
   bool counted_active_lora{false};
   std::optional<TextRunnerToken> preview_token;
   bool advance_pending{false};
@@ -209,6 +213,9 @@ struct ScheduledRequest {
   std::optional<TextRunnerPool::StateTicket> state_ticket;
   bool memory_waiting{false};
   std::optional<TextGenerationScheduler::Clock::time_point> memory_wait_start;
+  // Arrived during another prompt's pass and cannot run inside it: it takes
+  // images or an adapter, or a prefix that pass computes.
+  bool pass_waiting{false};
   /// Set once the prompt-state charge is returned, either when the request
   /// reaches terminal or by the destructor if it never did.
   bool prompt_released{false};

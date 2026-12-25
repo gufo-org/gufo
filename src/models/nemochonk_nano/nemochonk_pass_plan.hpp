@@ -6,10 +6,10 @@
 
 namespace gufo::models::nemochonk {
 
-/// Rows of a narrow pass: the most of a shared one (another request could join
-/// or decodes) with resident experts, and of any with streamed ones.
+/// Rows of a narrow pass: the most of a shared one (another request runs or is
+/// likely to arrive) with resident experts, and of any with streamed ones.
 inline constexpr int kNarrowPassRows = 4096;
-/// Rows of a pass that ends its prompt when no request can join, with resident
+/// Rows of a pass that ends its prompt when no other is likely, with resident
 /// experts: a prompt a little over a narrow pass runs in one pass, not in one
 /// and a short, slow rest (4,600 tokens of real text 2,790 -> 2,988 tok/s,
 /// 5,632 2,758 -> 2,889). A shared pass stays narrow: an arrival waits for all

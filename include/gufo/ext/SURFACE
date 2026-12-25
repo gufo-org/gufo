@@ -198,6 +198,7 @@ src/platform/os/prefault.hpp
 src/platform/os/process.hpp
 src/platform/os/publish.hpp
 src/platform/os/rocblas_kernels.hpp
+src/platform/os/sleep.hpp
 src/platform/os/storage_medium.hpp
 src/runtime/cache/adapter.hpp
 src/runtime/cache/checkpoint.hpp

@@ -445,7 +445,7 @@ HostMemorySample SampleHostMemory() {
   sample.cgroup_limit = cgroup.limit;
   sample.cgroup_charged = cgroup.charged;
   sample.cgroup_reclaimable = cgroup.reclaimable;
-  sample.outstanding = mem::StateLedger::Process().OutstandingBytes();
+  sample.outstanding = mem::StateLedger::Process().HostOutstandingBytes();
   // Without a cgroup limit nothing below reads GTT: the host figures decide.
   if (cgroup.limits.empty())
     return sample;

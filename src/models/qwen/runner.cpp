@@ -651,8 +651,9 @@ public:
                     const TextRunnerState& state)
       : executor_(executor) {
     if (state.prefill_yield_groups() > 1)
-      executor_.SetPrefillYield(state.prefill_yield_groups(),
-                                [&state] { state.YieldPrefill(); });
+      executor_.SetPrefillYield(
+          state.prefill_yield_groups(), [&state] { state.YieldPrefill(); },
+          [&state] { return state.WantsPrefillYield(); });
   }
   ~PrefillYieldScope() { executor_.SetPrefillYield(1, {}); }
   PrefillYieldScope(const PrefillYieldScope&) = delete;
@@ -816,14 +817,15 @@ public:
                 .max_in_pass_checkpoints = kMaxInPassCheckpoints,
             },
         .sampling_defaults = QwenSamplingDefaults(model_->GetConfig()),
-        // Each session owns its executor, so a yield's decodes, batched
-        // ones included, share no buffer with the pass they interrupt.
+        // Each session owns its executor, so a yield's prompts and decodes,
+        // batched ones included, share no buffer with the pass they interrupt.
         .scheduling =
             TextSchedulingProfile{
                 .pass_tokens = std::min<std::size_t>(
                     max_context_, hip::QwenGpuArena::kMaxPromptBatch),
                 .max_layer_groups = kMaxPrefillLayerGroups,
                 .max_yield_decode_width = MaximumDecodeBatchWidth(),
+                .nested_prefill_groups = model_->GetConfig().num_layers,
             },
     };
   }
@@ -1130,15 +1132,17 @@ public:
       std::size_t boundary) const override {
     const auto& qwen = RequireQwenState(state);
     const auto end = InPassEnd(qwen, prompt, offset, budget);
-    // A boundary joins the step only when at most one prefill unit follows
-    // it, which would otherwise run as a step of its own, unsplit beside
+    if (!end || boundary <= offset || boundary >= *end)
+      return std::nullopt;
+    // Otherwise a boundary joins the step only when at most one prefill unit
+    // follows it, which would run as a step of its own, unsplit beside
     // decoders; a boundary with more after it still ends the step, where the
     // scheduler admits prompts that arrived meanwhile. Nor does a step of one
     // unit or less take one: the scheduler runs it unsplit, so joining the
     // passes would only make decoders wait for both.
-    if (!end || boundary <= offset || boundary >= *end ||
-        *end - boundary > kPrefillUnitTokens ||
-        *end - offset <= kPrefillUnitTokens)
+    if (!JoinsTail(qwen, *end - boundary) &&
+        (*end - boundary > kPrefillUnitTokens ||
+         *end - offset <= kPrefillUnitTokens))
       return std::nullopt;
     // The step ends a pass at the boundary and the consumer reads the live
     // slot there, so it needs no checkpoint memory of its own.
@@ -1149,7 +1153,9 @@ public:
   // run as separate steps, ending one at each boundary, so every capture and
   // output keeps the arithmetic of those passes. One step instead of several
   // lets the host's layer groups span the passes: a short pass between two
-  // boundaries no longer runs unsplit beside decoders.
+  // boundaries no longer runs unsplit beside decoders. The few tokens after
+  // the last boundary, such as a chat template's opening of the reply, run
+  // inside the pass before them where JoinsTail() says so.
   [[nodiscard]] TextPrefillStep PrefillThrough(
       TextRunnerState& state, std::span<const TextRunnerToken> prompt,
       std::size_t offset, std::size_t budget,
@@ -1165,6 +1171,8 @@ public:
       throw std::logic_error("invalid Qwen in-pass checkpoint request");
     std::vector<std::size_t> ends(boundaries.begin(), boundaries.end());
     ends.push_back(*end);
+    const std::size_t tail = *end - boundaries.back();
+    const bool joined = JoinsTail(qwen, tail);
     // Groups of about equal time: a short pass costs more per row than a
     // long one, which shares its weight reads.
     // DFlash2 then injects the pass's rows into its draft, about 0.12 ms per
@@ -1172,24 +1180,35 @@ public:
     std::vector<PrefillPassTime> times;
     for (std::size_t pass = 0, start = offset; pass < ends.size(); ++pass) {
       const auto rows = ends[pass] - start;
+      const bool last = pass + 1 == ends.size();
       times.push_back(
-          {.layers = qwen.executor().PrefillPassCost(rows),
+          {.layers = joined && last
+                         ? 0
+                         : qwen.executor().PrefillPassCost(
+                               joined && pass + 2 == ends.size() ? rows + tail
+                                                                 : rows),
            .end = qwen.speculative() ? 0.12 * static_cast<double>(rows) : 0});
       start = ends[pass];
     }
     const auto yields = PrefillYieldLayers(
         times, model_->GetConfig().num_layers, state.prefill_yield_groups());
-    struct ClearYield {
+    struct ClearStep {
       hip::QwenGpuExecutor& executor;
-      ~ClearYield() { executor.SetPrefillYield(1, {}); }
-    } clear_yield{qwen.executor()};
+      ~ClearStep() {
+        executor.SetPrefillYield(1, {});
+        executor.SetPromptTail({});
+      }
+    } clear_step{qwen.executor()};
     double capture_ms = 0;
     std::size_t position = offset;
     for (std::size_t pass = 0; pass < ends.size(); ++pass) {
       const bool last = pass + 1 == ends.size();
       if (state.prefill_yield_groups() > 1)
         qwen.executor().SetPrefillYieldLayers(
-            yields[pass], [&state] { state.YieldPrefill(); });
+            yields[pass], [&state] { state.YieldPrefill(); },
+            [&state] { return state.WantsPrefillYield(); });
+      if (joined && pass + 2 == ends.size())
+        qwen.executor().SetPromptTail(prompt.subspan(ends[pass], tail));
       {
         // Each pass pins its own entry recurrence, as a separate step would.
         auto activity = qwen.BeginPrefill();
@@ -1426,6 +1445,15 @@ private:
     qwen.set_position(offset + count);
     if (logits)
       qwen.set_frontier(frontier);
+  }
+
+  // Whether `count` tokens after a boundary run inside the pass that ends
+  // there. A pass of their own would read every weight once more, about
+  // 115 ms for the five tokens a chat template adds.
+  [[nodiscard]] static bool JoinsTail(const QwenTextRunnerState& qwen,
+                                      std::size_t count) {
+    return count <= hip::QwenGpuExecutor::kMaxPromptTail &&
+           qwen.executor().CanKeepPromptTail();
   }
 
   // Where a step from `offset` with `budget` tokens ends when it can capture

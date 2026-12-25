@@ -150,7 +150,9 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
       deferred = false;
     }
   } next_hint{prefetch_next_, prefetch_deferred_};
-  if (mode == ForwardMode::kPrefill) {
+  // A prompt inside a layer hook leaves the table's prefetch to the pass it
+  // interrupts, which has more rows to read.
+  if (mode == ForwardMode::kPrefill && !inside_hook_) {
     prefetch_next_ = next;
   }
   const bool speculative =
@@ -177,6 +179,8 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
     AssignError(error_msg, "token batch is empty or exceeds the batch limit");
     return false;
   }
+  if (mode == ForwardMode::kPrefill && !ParkPromptRows(n, error_msg))
+    return false;
   // Under TP=2 a prompt pass runs as two overlapped batches.
   const std::uint32_t lead =
       mode == ForwardMode::kPrefill && checkpoints.empty()
@@ -484,6 +488,11 @@ std::vector<std::uint32_t> Executor::LayerHookBoundaries(
   const std::uint32_t first =
       c.ple_layer >= 0 ? static_cast<std::uint32_t>(c.ple_layer) : 0;
   std::vector<std::uint32_t> after;
+  if (groups >= c.num_layers - first) {
+    for (std::uint32_t layer = first; layer + 1 < c.num_layers; ++layer)
+      after.push_back(layer);
+    return after;
+  }
   for (std::size_t k = 1; k < groups; ++k) {
     const auto layer =
         static_cast<std::uint32_t>(k * c.num_layers / groups) - 1;
@@ -494,7 +503,111 @@ std::vector<std::uint32_t> Executor::LayerHookBoundaries(
   return after;
 }
 
-bool Executor::RunLayerHook(Session& session, std::string* error_msg) const {
+std::size_t Executor::PromptHookGroups() const {
+  const Config& c = config();
+  if (model_->tp_world_size() > 1 || narrow_batch_ < kHookPromptRows)
+    return 0;
+  return c.num_layers - std::max<std::int32_t>(c.ple_layer, 0);
+}
+
+void Executor::SetLayerHook(std::vector<std::uint32_t> after_layers,
+                            std::function<void()> between,
+                            std::function<bool()> wanted) const {
+  // Allocated before the pass: without it the pass runs unsplit.
+  if (between && hook_park_ == nullptr &&
+      hipMalloc(&hook_park_, HookParkBytes()) != hipSuccess) {
+    (void)hipGetLastError();
+    hook_park_ = nullptr;
+    between = {};
+  }
+  hook_layers_ = std::move(after_layers);
+  hook_ = std::move(between);
+  hook_wanted_ = std::move(wanted);
+}
+
+std::size_t Executor::HookParkBytes() const {
+  const Config& c = config();
+  constexpr std::size_t kRows = kHookPromptRows;
+  const std::size_t norm = std::max(
+      kRows * c.HcDim() * sizeof(float),
+      kRows * XnHalfStride() * sizeof(__half) + Q8TiledBytes(kRows, c.HcDim()));
+  return norm +
+         kRows *
+             (c.HcDim() +
+              std::size_t{c.hc_count} * HcInjectParts(c.hidden_size) +
+              c.hidden_size + c.hc_count) *
+             sizeof(float) +
+         (dflash2() ? kRows * DflashFeatureValues() * sizeof(_Float16) : 0);
+}
+
+std::vector<Executor::ParkedRows> Executor::CrossLayerRows() const {
+  const Config& c = config();
+  constexpr std::size_t kDecode = kHookParkedRows;
+  constexpr std::size_t kPrompt = kHookPromptRows;
+  const auto rows = [](void* buffer, std::size_t row_bytes) {
+    return ParkedRows{buffer, kDecode * row_bytes, kPrompt * row_bytes};
+  };
+  std::vector<ParkedRows> parked;
+  // The residual stream, the inject parts, the wide combine's norm in
+  // xn_half/xn_q8t (otherwise xn), and a deferred residual update in
+  // block_out/hc_defer_w. A wide pass has row buffers of its own.
+  if (!wide_pass_running_) {
+    parked.push_back(rows(s_.res, c.HcDim() * sizeof(float)));
+    parked.push_back(
+        rows(s_.inject, std::size_t{c.hc_count} * HcInjectParts(c.hidden_size) *
+                            sizeof(float)));
+    if (xn_half_) {
+      parked.push_back(rows(s_.xn_half, XnHalfStride() * sizeof(__half)));
+      parked.push_back({s_.xn_q8t, Q8TiledBytes(kDecode, c.HcDim()),
+                        Q8TiledBytes(kPrompt, c.HcDim())});
+    } else {
+      parked.push_back(rows(s_.xn, c.HcDim() * sizeof(float)));
+    }
+    if (res_deferred_) {
+      parked.push_back(rows(s_.block_out, c.hidden_size * sizeof(float)));
+      parked.push_back(rows(s_.hc_defer_w, c.hc_count * sizeof(float)));
+    }
+  }
+  // Decodes keep their drafter features in a buffer of their own.
+  if (dflash_last_[1].count != 0)
+    parked.push_back(
+        {dflash_wide_, 0, kPrompt * DflashFeatureValues() * sizeof(_Float16)});
+  return parked;
+}
+
+bool Executor::ParkPromptRows(std::uint32_t rows,
+                              std::string* error_msg) const {
+  if (!inside_hook_)
+    return true;
+  if (rows > kHookPromptRows) {
+    AssignError(error_msg, "a prompt inside a pass exceeds its parked rows");
+    return false;
+  }
+  if (std::exchange(prompt_rows_parked_, true))
+    return true;
+  auto* at = static_cast<std::uint8_t*>(hook_park_);
+  for (const auto& p : parked_) {
+    if (!Check(hipMemcpyAsync(
+                   at + p.decode_bytes,
+                   static_cast<const std::uint8_t*>(p.buffer) + p.decode_bytes,
+                   p.prompt_bytes - p.decode_bytes, hipMemcpyDeviceToDevice,
+                   stream_),
+               "layer hook prompt park", error_msg))
+      return false;
+    at += p.prompt_bytes;
+  }
+  return true;
+}
+
+void Executor::StartDeferredPrefetch(const Session& session) const {
+  if (std::exchange(prefetch_deferred_, false)) {
+    PrefetchPle(session, prefetch_next_);
+    prefetch_next_ = {};
+  }
+}
+
+bool Executor::RunLayerHook(Session& session, bool holds_checkpoints,
+                            std::string* error_msg) const {
   // The host may read pinned buffers this pass still copies from (the PLE
   // rows), and `between` rewrites them: finish the queued layers first.
   if (!Check(hipStreamSynchronize(stream_), "layer hook sync", error_msg))
@@ -515,8 +628,8 @@ bool Executor::RunLayerHook(Session& session, std::string* error_msg) const {
   const auto shexp_half = shexp_half_ready_;
   const auto selected = selected_logits_;
   const auto wide_rows = wide_rows_;
-  const auto prefetch_next = prefetch_next_;
-  // A decode's Forward clears both on return.
+  // Another session's Forward clears both on return.
+  const auto prefetch_next = std::exchange(prefetch_next_, {});
   const bool prefetch_deferred = prefetch_deferred_;
   const auto routed_max_rows = routed_max_rows_;
   const auto routed_n_tiles = routed_n_tiles_;
@@ -524,48 +637,34 @@ bool Executor::RunLayerHook(Session& session, std::string* error_msg) const {
   const auto routed_down_tiles = routed_down_tiles_;
   const auto routed_tile_rows = routed_tile_rows_;
   const auto routed_tile_cols = routed_tile_cols_;
+  const auto* const gdn_keep = gdn_keep_;
+  const auto* const gdn_chain = gdn_chain_;
+  const auto gdn_table = gdn_table_;
+  const auto gdn_layers = gdn_layers_;
+  const auto features = dflash_last_[1];
+  const auto scratch_rows = scratch_rows_;
   const bool phase = prefill_phase;
   // Decode rows, MTP verification and batched chains included, stay below
-  // kHookParkedRows of the shared scratch. Park those rows of the buffers
-  // this pass still reads: the residual stream, the inject parts, the wide
-  // combine's norm in xn_half/xn_q8t (otherwise xn), and a deferred residual
-  // update in block_out/hc_defer_w.
-  const Config& c = config();
-  constexpr std::size_t kParked = kHookParkedRows;
-  struct Parked {
-    void* buffer;
-    std::size_t bytes;
-  };
-  std::vector<Parked> parked{
-      {s_.res, kParked * c.HcDim() * sizeof(float)},
-      {s_.inject,
-       kParked * c.hc_count * HcInjectParts(c.hidden_size) * sizeof(float)}};
-  if (xn_half) {
-    parked.push_back({s_.xn_half, kParked * XnHalfStride() * sizeof(__half)});
-    parked.push_back({s_.xn_q8t, Q8TiledBytes(kParked, c.HcDim())});
-  } else {
-    parked.push_back({s_.xn, kParked * c.HcDim() * sizeof(float)});
-  }
-  if (deferred) {
-    parked.push_back({s_.block_out, kParked * c.hidden_size * sizeof(float)});
-    parked.push_back({s_.hc_defer_w, kParked * c.hc_count * sizeof(float)});
-  }
-  if (hook_park_ == nullptr) {
-    const std::size_t most =
-        kParked * (c.HcDim() * sizeof(float) + XnHalfStride() * sizeof(__half) +
-                   c.hc_count * HcInjectParts(c.hidden_size) * sizeof(float) +
-                   c.hidden_size * sizeof(float) + c.hc_count * sizeof(float)) +
-        Q8TiledBytes(kParked, c.HcDim());
-    if (!Check(hipMalloc(&hook_park_, most), "layer hook park", error_msg))
-      return false;
-  }
+  // kHookParkedRows of the shared scratch: park those rows of the buffers
+  // this pass still reads. A prompt parks more (ParkPromptRows).
+  parked_ = CrossLayerRows();
+  prompt_rows_parked_ = false;
+  inside_hook_ = true;
+  struct HookScope {
+    const Executor* executor;
+    ~HookScope() {
+      executor->inside_hook_ = false;
+      executor->hook_checkpoints_ = false;
+    }
+  } hook_scope{this};
   auto* at = static_cast<std::uint8_t*>(hook_park_);
-  for (const auto& p : parked) {
-    if (!Check(hipMemcpyAsync(at, p.buffer, p.bytes, hipMemcpyDeviceToDevice,
-                              stream_),
+  for (const auto& p : parked_) {
+    if (p.decode_bytes != 0 &&
+        !Check(hipMemcpyAsync(at, p.buffer, p.decode_bytes,
+                              hipMemcpyDeviceToDevice, stream_),
                "layer hook park", error_msg))
       return false;
-    at += p.bytes;
+    at += p.prompt_bytes;
   }
   // A pass ends with no deferred work; hand `between` that state. Moving the
   // hook out also keeps a decode inside it from yielding again.
@@ -576,8 +675,14 @@ bool Executor::RunLayerHook(Session& session, std::string* error_msg) const {
   defer_residual_ = false;
   res_deferred_ = false;
   shexp_half_ready_ = false;
-  auto hook = std::move(hook_);
-  hook_ = {};
+  hook_checkpoints_ = holds_checkpoints;
+  // The wide set is unmapped after its passes, but a graph captured inside
+  // the hook keeps the addresses it ran on.
+  UseScratch(narrow_s_);
+  scratch_rows_ = narrow_batch_;
+  auto hook = std::exchange(hook_, {});
+  auto hook_layers = std::exchange(hook_layers_, {});
+  auto hook_wanted = std::exchange(hook_wanted_, {});
   {
     // Decode entry points other than Forward rely on the decode phase
     // outside any pass; prefill routes would also grow arenas a graph
@@ -586,15 +691,19 @@ bool Executor::RunLayerHook(Session& session, std::string* error_msg) const {
     hook();
   }
   hook_ = std::move(hook);
+  hook_layers_ = std::move(hook_layers);
+  hook_wanted_ = std::move(hook_wanted);
   prefill_phase = phase;
   UseScratch(base);
+  scratch_rows_ = scratch_rows;
   at = static_cast<std::uint8_t*>(hook_park_);
-  for (const auto& p : parked) {
-    if (!Check(hipMemcpyAsync(p.buffer, at, p.bytes, hipMemcpyDeviceToDevice,
-                              stream_),
-               "layer hook unpark", error_msg))
+  for (const auto& p : parked_) {
+    const auto bytes = prompt_rows_parked_ ? p.prompt_bytes : p.decode_bytes;
+    if (bytes != 0 && !Check(hipMemcpyAsync(p.buffer, at, bytes,
+                                            hipMemcpyDeviceToDevice, stream_),
+                             "layer hook unpark", error_msg))
       return false;
-    at += p.bytes;
+    at += p.prompt_bytes;
   }
   xn_half_ = xn_half;
   inject_parts_ = inject_parts;
@@ -616,12 +725,14 @@ bool Executor::RunLayerHook(Session& session, std::string* error_msg) const {
   routed_down_tiles_ = routed_down_tiles;
   routed_tile_rows_ = routed_tile_rows;
   routed_tile_cols_ = routed_tile_cols;
+  gdn_keep_ = gdn_keep;
+  gdn_chain_ = gdn_chain;
+  gdn_table_ = gdn_table;
+  gdn_layers_ = gdn_layers;
+  dflash_last_[1] = features;
   UseYarn(session);
-  prefetch_deferred_ = false;
-  if (prefetch_deferred) {
-    PrefetchPle(session, prefetch_next_);
-    prefetch_next_ = {};
-  }
+  prefetch_deferred_ = prefetch_deferred;
+  StartDeferredPrefetch(session);
   return true;
 }
 
@@ -872,9 +983,13 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
     if (hook_ && prefill_phase && il + 1 < c.num_layers &&
         (std::ranges::binary_search(hook_layers_, il) ||
          (ple_cold_ && c.IsPleLayer(il)))) {
-      EnsureRes32(n);
-      if (!RunLayerHook(session, error_msg))
-        return false;
+      if (!hook_wanted_ || hook_wanted_()) {
+        EnsureRes32(n);
+        if (!RunLayerHook(session, !checkpoints.empty(), error_msg))
+          return false;
+      } else {
+        StartDeferredPrefetch(session);
+      }
     }
   }
   res16_ok_ = false;

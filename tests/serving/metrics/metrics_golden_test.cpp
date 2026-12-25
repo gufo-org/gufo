@@ -123,6 +123,7 @@ int main() {
       .reclaimable_bytes = 1048576,
       .waits = 4,
       .pauses = 2,
+      .parks = 3,
       .preemptions = 1,
   };
   scrape("shared state only");

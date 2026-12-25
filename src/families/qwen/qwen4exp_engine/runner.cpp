@@ -258,8 +258,9 @@ public:
   PrefillYieldScope(const Qwen4expModel& model, const TextRunnerState& state)
       : model_(model) {
     if (state.prefill_yield_groups() > 1)
-      model_.SetPrefillYield(state.prefill_yield_groups(),
-                             [&state] { state.YieldPrefill(); });
+      model_.SetPrefillYield(
+          state.prefill_yield_groups(), [&state] { state.YieldPrefill(); },
+          [&state] { return state.WantsPrefillYield(); });
   }
   ~PrefillYieldScope() { model_.SetPrefillYield(1, {}); }
   PrefillYieldScope(const PrefillYieldScope&) = delete;
@@ -389,6 +390,7 @@ public:
                 .pass_tokens = model_->PrefillCapacity(),
                 .max_layer_groups = kMaxPrefillLayerGroups,
                 .max_yield_decode_width = kMaxBatchWidth,
+                .nested_prefill_groups = model_->NestedPrefillGroups(),
             },
     };
   }
@@ -1227,13 +1229,16 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
   {
     // The n-gram table may take host memory only beyond the free floor and
     // what every session claims at full context, so residency never costs a
-    // session or a request. Text adapters registered later are not counted:
-    // their factors may narrow wide copy verification (FitCopyRows).
+    // session or a request; sessions no one asked for share what is left.
+    // Text adapters registered later are not counted: their factors may narrow
+    // wide copy verification (FitCopyRows).
     const auto mode = use_mtp || use_dflash
                           ? gufo::core::SessionMode::kSpeculative
                           : gufo::core::SessionMode::kAutoregressive;
     const std::uint64_t sessions =
-        std::max<std::size_t>(1, options.session_count);
+        options.automatic_sessions
+            ? 1
+            : std::max<std::size_t>(1, options.session_count);
     const std::uint64_t per_session = model->SessionBytes(mode, max_context);
     const std::uint64_t claimed =
         per_session > std::numeric_limits<std::uint64_t>::max() / sessions

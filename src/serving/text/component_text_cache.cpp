@@ -28,6 +28,7 @@
 #include "src/runtime/mem/ledger.hpp"
 #include "src/serving/text/component_cache_support.hpp"
 #include "src/serving/text/frontier_text.hpp"
+#include "src/serving/text/parked_state.hpp"
 #include "src/serving/text/selection_partitions.hpp"
 #include "src/serving/text/text_model_runner.hpp"
 #if defined(ENGINE_ENABLE_HIP)
@@ -332,10 +333,8 @@ struct ComponentTextCache::Impl {
           std::to_string(wait.tokens) + " own=" + std::to_string(wait.own) +
           " writes=" + std::to_string(wait.writes) +
           " checkpoints=" + std::to_string(wait.ids.size()) +
-          " limit_ms=" + std::to_string(wait.limit.count()) + " waited_ms=" +
-          std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
-                             Clock::now() - started)
-                             .count()) +
+          " limit_ms=" + std::to_string(wait.limit.count()) +
+          " waited_ms=" + std::to_string(MillisecondsSince(started)) +
           " outcome=" + outcome;
       // Log outside the serving mutex; the caller selects again.
       lock.unlock();
@@ -635,6 +634,8 @@ struct ComponentTextCache::Impl {
   struct LiveSelf {
     std::mutex mutex;
     Impl* impl{nullptr};
+    // Rows of parked sessions, which the budget holds beside checkpoints.
+    std::atomic<std::size_t> parked_bytes{};
     explicit LiveSelf(Impl* p) noexcept : impl(p) {}
   };
   struct SlotPin {
@@ -829,7 +830,9 @@ struct ComponentTextCache::Impl {
     }
     // Sessions that share their demand-mapped state (#715): learn each
     // session's account now, so admission can size and reclaim state before
-    // a slot is chosen. Leasing an unused slot only creates it.
+    // a slot is chosen. Leasing an unused slot only creates it. Its first
+    // pages are mapped here rather than by its first request.
+    constexpr std::size_t kFirstTokens = 2048;
     if (mem::StateLedger::Process().PromiseCap() != 0)
       for (auto& entry : entries) {
         auto lease = entry->slot->Acquire();
@@ -837,6 +840,8 @@ struct ComponentTextCache::Impl {
             this->runner
                 ->BindComponentState(*resources->adapter, lease.Execution())
                 ->state_account();
+        if (entry->account)
+          entry->account->Back(kFirstTokens);
       }
     std::size_t automatic_bytes{}, max_bytes{}, slot_pinned_bytes{};
     std::size_t owned_manifest_bytes{};
@@ -1945,6 +1950,8 @@ struct ComponentTextCache::Lease::Impl {
   // Bytes of a disk restore whose first capture has not run yet, counted in
   // the cache's pending_capture_bytes until then.
   std::size_t pending_capture{};
+  // The session's rows while it is parked, in the RAM cache's backing.
+  std::optional<ParkedState> parked;
   ~Impl() {
     SettleCapture();
     if (active && account)
@@ -2394,9 +2401,7 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
   if (!cache->ram_enabled) {
     const auto started = Clock::now();
     metrics.disk_queued_bytes += cache->Persist(durable);
-    metrics.disk_enqueue_ms +=
-        std::chrono::duration<double, std::milli>(Clock::now() - started)
-            .count();
+    metrics.disk_enqueue_ms += ElapsedMs(started);
   }
   auto snapshot = std::make_unique<ComponentSnapshot>();
   snapshot->bytes = entry->history->NewPayloadBytes(positions);
@@ -3077,11 +3082,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     impl_->runner->SetPromptContext(*request.state, context);
     lora.Install(*impl_->runner, *request.state);
     impl_->runner->ReconcileComponentState(*request.state, request.cached);
-    request.restore_time =
-        request.restored
-            ? std::chrono::duration<double, std::milli>(Clock::now() - started)
-                  .count()
-            : 0;
+    request.restore_time = request.restored ? ElapsedMs(started) : 0;
     request.metrics.reuse = live               ? "live"
                             : request.disk_hit ? "disk"
                             : request.cached   ? "ram"
@@ -3289,13 +3290,10 @@ std::shared_ptr<const std::atomic<bool>> ComponentTextCache::WarmDisk(
       }
     } catch (...) {
     }
-    Logger::Info("cache",
-                 "schema=component-cache-v1 event=disk_warm tokens=" +
-                     std::to_string(boundary) +
-                     " bytes=" + std::to_string(read.load()) + " ms=" +
-                     std::to_string(std::chrono::duration<double, std::milli>(
-                                        Clock::now() - start)
-                                        .count()));
+    Logger::Info("cache", "schema=component-cache-v1 event=disk_warm tokens=" +
+                              std::to_string(boundary) +
+                              " bytes=" + std::to_string(read.load()) +
+                              " ms=" + std::to_string(ElapsedMs(start)));
     done->store(true, std::memory_order_release);
   });
   auto done = warmup->done;
@@ -3870,9 +3868,7 @@ std::size_t ComponentTextCache::Lease::PublishSnapshot(
     const auto started = Clock::now();
     impl_->metrics.disk_queued_bytes +=
         impl_->cache->Persist(component->durable);
-    impl_->metrics.disk_enqueue_ms +=
-        std::chrono::duration<double, std::milli>(Clock::now() - started)
-            .count();
+    impl_->metrics.disk_enqueue_ms += ElapsedMs(started);
     return 0;
   }
   if (!component || !component->checkpoint)
@@ -3904,9 +3900,7 @@ std::size_t ComponentTextCache::Lease::PublishSnapshot(
     impl_->metrics.disk_queued_bytes += impl_->cache->Persist(
         component->checkpoint, false,
         impl_->DiskGrid(component->checkpoint->Boundary()));
-    impl_->metrics.disk_enqueue_ms +=
-        std::chrono::duration<double, std::milli>(Clock::now() - started)
-            .count();
+    impl_->metrics.disk_enqueue_ms += ElapsedMs(started);
   } catch (const std::exception& error) {
     Logger::Info("cache", std::string("event=persistence_refused reason=") +
                               error.what());
@@ -4109,6 +4103,7 @@ void ComponentTextCache::Lease::Invalidate() noexcept {
   try {
     impl_->state->SetCancellationCheck({});
     impl_->slot = {};
+    impl_->parked.reset();
     if (impl_->account)
       (void)impl_->account->SetNeed(0);
     impl_->entry->history.reset();
@@ -4119,6 +4114,39 @@ void ComponentTextCache::Lease::Invalidate() noexcept {
   } catch (...) {
   }
   impl_->active = false;
+}
+
+bool ComponentTextCache::Lease::Park() {
+  auto& request = *impl_;
+  auto& cache = *request.cache;
+  if (request.parked || !request.account || !cache.ram_enabled)
+    return false;
+  request.parked = ParkedState::Save(
+      *request.account, *cache.resources, cache.budget,
+      cache.live_self->parked_bytes,
+      [&] {
+        return cache.ReclaimFor(cache::RetentionRequest{}) ==
+               ComponentTextCache::Impl::Reclaim::kFreed;
+      },
+      [&] {
+        // As when the slot is reassigned: checkpoints copy the rows they
+        // borrow, and disk writes that read rows in place fail.
+        request.SettleCapture();
+        request.slot.Preserve();
+        cache.DiscardRetiredWrites(*request.entry);
+      });
+  return parked();
+}
+
+bool ComponentTextCache::Lease::Unpark() {
+  if (impl_->parked && !impl_->parked->Load(*impl_->account))
+    return false;
+  impl_->parked.reset();
+  return true;
+}
+
+bool ComponentTextCache::Lease::parked() const noexcept {
+  return impl_->parked.has_value();
 }
 
 std::vector<ComponentTextCache::Lease::PlannedCapture>
@@ -4359,11 +4387,9 @@ std::size_t ComponentTextCache::RelieveHostPressure(
                      std::to_string(shortfall) +
                      " wanted_bytes=" + std::to_string(want) +
                      " released_bytes=" + std::to_string(released) +
-                     " evicted=" + std::to_string(evicted) + " ms=" +
-                     std::to_string(std::chrono::duration<double, std::milli>(
-                                        Clock::now() - start)
-                                        .count()) +
-                     " " + ext::DescribeHostMemory(sample));
+                     " evicted=" + std::to_string(evicted) +
+                     " ms=" + std::to_string(ElapsedMs(start)) + " " +
+                     ext::DescribeHostMemory(sample));
   }
   return released;
 }
@@ -4381,35 +4407,7 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
   auto& ledger = mem::StateLedger::Process();
   if (!shared_state() || ledger.ChargeableBytes() >= bytes)
     return true;
-  const auto start = Clock::now();
-  std::size_t tail_bytes = 0, frontier_bytes = 0, frontiers = 0;
-  // Frontiers kept for a disk write still reading them, and those dropped
-  // with their write after `write_wait`.
-  std::size_t deferred = 0, dropped_writes = 0;
-  // Where the time goes: unmapping waits for the device; reassigning a slot
-  // copies rows checkpoints still borrow from it.
-  double unmap_ms = 0, reassign_ms = 0;
-  const auto since = [](Clock::time_point t) {
-    return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
-  };
-  const auto log = [&](bool enough) {
-    // Dropping a frontier with its disk write loses that checkpoint.
-    (dropped_writes != 0 ? Logger::Warn : Logger::Info)(
-        "memory",
-        "event=state_reclaimed needed_bytes=" + std::to_string(bytes) +
-            " tail_bytes=" + std::to_string(tail_bytes) +
-            " frontier_bytes=" + std::to_string(frontier_bytes) +
-            " frontiers=" + std::to_string(frontiers) +
-            " deferred_writes=" + std::to_string(deferred) +
-            " dropped_writes=" + std::to_string(dropped_writes) +
-            " reassign_ms=" + std::to_string(reassign_ms) +
-            " unmap_ms=" + std::to_string(unmap_ms) +
-            " chargeable_bytes=" + std::to_string(ledger.ChargeableBytes()) +
-            " enough=" + (enough ? "true" : "false") + " ms=" +
-            std::to_string(
-                std::chrono::duration<double, std::milli>(Clock::now() - start)
-                    .count()));
-  };
+  StateReclaim freed;
   // 1. Pages mapped past each session's need: ahead mappings and an older,
   // longer conversation's rows. No state is lost. Busy sessions have no
   // work in flight here either, and their need covers what they write. A
@@ -4430,11 +4428,11 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
     if (entry->account->tail_bytes() == 0)
       continue;
     const auto trim_start = Clock::now();
-    tail_bytes += entry->account->TrimTo(
+    freed.tail_bytes += entry->account->TrimTo(
         std::max(entry->account->need_tokens(), written));
-    unmap_ms += since(trim_start);
+    freed.unmap_ms += ElapsedMs(trim_start);
     if (ledger.ChargeableBytes() >= bytes) {
-      log(true);
+      freed.Log(bytes, true);
       return true;
     }
   }
@@ -4478,7 +4476,7 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
   const auto now = Clock::now();
   for (const auto& [entry, writing] : order) {
     if (writing && (lossless || now - *writing < write_wait)) {
-      ++deferred;
+      ++freed.deferred;
       continue;
     }
     {
@@ -4489,7 +4487,7 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
       if (lossless && still_writing)
         continue;
       if (writing && still_writing)
-        ++dropped_writes;
+        ++freed.dropped_writes;
       entry->busy = true;
       if (entry->live) {
         impl_->index.Erase(*entry->live);
@@ -4508,15 +4506,15 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
       {
         const auto reassign_start = Clock::now();
         auto lease = entry->slot->Acquire();
-        reassign_ms += since(reassign_start);
+        freed.reassign_ms += ElapsedMs(reassign_start);
         // Its queued in-place writes now fail: drop them before admission.
         impl_->DiscardRetiredWrites(*entry);
         const auto trim_start = Clock::now();
         entry->account->TrimTo(0);
-        unmap_ms += since(trim_start);
+        freed.unmap_ms += ElapsedMs(trim_start);
       }
-      frontier_bytes += charged - entry->account->charged_bytes();
-      ++frontiers;
+      freed.frontier_bytes += charged - entry->account->charged_bytes();
+      ++freed.frontiers;
     } catch (const std::exception& error) {
       Logger::Warn("memory", std::string("event=state_reclaim_failed reason=") +
                                  error.what());
@@ -4527,13 +4525,13 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
     }
     impl_->frontier_ready.notify_all();
     if (ledger.ChargeableBytes() >= bytes) {
-      log(true);
+      freed.Log(bytes, true);
       return true;
     }
   }
   // Nothing to free is the common case while requests wait: stay quiet.
-  if (tail_bytes != 0 || frontiers != 0)
-    log(false);
+  if (freed.tail_bytes != 0 || freed.frontiers != 0)
+    freed.Log(bytes, false);
   return false;
 }
 

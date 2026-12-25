@@ -1111,6 +1111,12 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   }
   if (!e->CalibrateDecodeOverlap(error_msg))
     return nullptr;
+  // A driver whose device has its own memory clears fresh pages, about 0.8 s
+  // for Flash-Next's widest set, and keeps the pages released to it for the
+  // next owner: clear them here, not in the first long prompt.
+  if (e->scratch_arena_ && !platform::DevicePagesUseHostMemory() &&
+      e->AcquireWidePasses(e->options_.max_batch))
+    e->ReleaseWidePasses();
   // The weight prefetch adds cross-stream dependencies of the same kind as
   // the shared-expert overlap; where those cost more than the overlap saves
   // (issue #1107), the prefetch would too.
@@ -1943,6 +1949,8 @@ bool Executor::EnsureWideSegments(std::uint32_t segments,
 
 bool Executor::EnsureKv(Session& session, std::uint32_t trunk_end,
                         std::uint32_t mtp_end, std::string* error) const {
+  // Every pass comes here before it injects its images.
+  session.vision_input_.ReleaseInjected(session.position_);
   const auto ensure = [&](const auto& regions, std::size_t end) {
     for (const auto& region : regions) {
       if (!region->Ensure(end + kKvTileRows, error))
@@ -2129,6 +2137,8 @@ std::size_t Executor::DeferredScratchBytes() const {
   if (wide_segments > 1 + wide_segments_.size())
     bytes += (wide_segments - 1 - wide_segments_.size()) * WideSegmentFloats() *
              sizeof(float);
+  if (hook_park_ == nullptr)
+    bytes += HookParkBytes();
   // Committed spare blocks for captures, whether or not they exist yet.
   return bytes + SnapshotAllocator::SpareBytes(mutable_bytes);
 }

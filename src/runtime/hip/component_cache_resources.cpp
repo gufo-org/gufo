@@ -19,6 +19,7 @@
 #include "src/runtime/hip/copy_engine.hpp"
 #include "src/runtime/hip/heap_placement.hpp"
 #include "src/runtime/hip/host_allocations.hpp"
+#include "src/runtime/hip/snapshot_copy.hpp"
 #include "src/runtime/hip/state_memory.hpp"
 #include "src/runtime/hip/transfer_pool.hpp"
 #include "src/runtime/mem/ledger.hpp"
@@ -84,6 +85,7 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
     // What stopped load-time growth, kept after serving clears growth_limit.
     std::function<const char*()> load_limit;
   };
+  LoadSnapshotCopy();
   auto result = std::make_unique<cache::ComponentCacheResources>();
   result->adapter = std::move(adapter);
   auto backing =

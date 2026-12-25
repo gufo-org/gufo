@@ -98,7 +98,12 @@ impl TextHost for Server {
         self.say("end the rank");
     }
     fn describe(&self) -> Loaded {
-        Loaded { context_tokens: 9, uses_hip: false, speculation: b"speculative=off".to_vec() }
+        Loaded {
+            context_tokens: 9,
+            sessions: 2,
+            uses_hip: false,
+            speculation: b"speculative=off".to_vec(),
+        }
     }
     fn run_worker(&self) {
         self.say("work");
@@ -132,7 +137,6 @@ fn limits() -> Limits {
 fn options<'a>() -> Options<'a> {
     Options {
         model: b"/m",
-        session_count: 2,
         limits: limits(),
         reasoning_mode: b"auto",
         reasoning_effort: b"auto",

@@ -242,9 +242,15 @@ void Check(const std::string& name, const ext::TextModelRunner& runner) {
             "claim outside the step's tail");
   Require(!runner.PrefillCheckpointBytes(*a, prompt, 0, 2000, 2048),
           "claim beyond the step's budget");
-  // A step of one unit or less runs unsplit and takes no boundary in place.
-  Require(!runner.PrefillCheckpointBytes(*a, first(512), 0, kBudget, 500),
+  // A step of one unit or less runs unsplit and takes no boundary in place,
+  // unless what follows it runs inside the pass that ends there.
+  Require(!runner.PrefillCheckpointBytes(*a, first(512), 0, kBudget, 495),
           "claim in a step of one unit");
+  for (const auto boundary :
+       {std::size_t{496}, std::size_t{507}, std::size_t{511}})
+    Require(runner.PrefillCheckpointBytes(*a, first(512), 0, kBudget, boundary)
+                .has_value(),
+            "short tail in a step of one unit refused");
 
   // In place, with the step split into layer groups across its passes. The
   // step also captures a boundary it would not claim, the five-row pass.
@@ -305,6 +311,55 @@ void Check(const std::string& name, const ext::TextModelRunner& runner) {
   Require(Greedy(runner, *a, 24) == expected,
           "greedy decoding after a restored checkpoint differs");
   std::cout << name << ",in_pass_restore,PASS\n";
+
+  // A short prompt runs its last tokens inside the pass that ends at the
+  // boundary before them; a cancelled tail leaves the frontier there.
+  for (const auto tail : {std::size_t{1}, std::size_t{5}, std::size_t{16}}) {
+    constexpr std::size_t kShort = 126;
+    const std::size_t boundary = kShort - tail;
+    Require(adapter.Invalidate(*reference), "reset before a tail failed");
+    runner.ReconcileComponentState(*b, 0);
+    Require(runner.Prefill(*b, first(boundary), 0, kBudget).decode_ready,
+            "reference boundary incomplete");
+    const auto at_boundary = Capture(adapter, *reference, pool);
+    Require(runner.Prefill(*b, first(kShort), boundary, kBudget).decode_ready,
+            "reference tail incomplete");
+    const auto at_end = Capture(adapter, *reference, pool);
+    const std::size_t inside[] = {boundary};
+    for (const bool cancel : {true, false}) {
+      Require(adapter.Invalidate(*source), "reset before a tail failed");
+      runner.ReconcileComponentState(*a, 0);
+      bool armed = false;
+      a->SetCancellationCheck([&] { return armed; });
+      Checkpoint captured;
+      const auto tailed = runner.PrefillThrough(
+          *a, first(kShort), 0, kBudget, inside, [&](std::size_t) {
+            captured = Capture(adapter, *source, pool);
+            armed = cancel;
+          });
+      a->SetCancellationCheck({});
+      const auto what = " with a tail of " + std::to_string(tail);
+      Same(captured, at_boundary, "short prompt's boundary" + what);
+      if (!cancel) {
+        Require(tailed.consumed_tokens == kShort && tailed.decode_ready,
+                "short prompt incomplete" + what);
+      } else {
+        Require(tailed.consumed_tokens == boundary && !tailed.decode_ready &&
+                    runner.CheckpointPosition(*a) == boundary,
+                "cancelled tail moved the frontier" + what);
+        Same(Capture(adapter, *source, pool), at_boundary,
+             "frontier before a cancelled tail" + what);
+        // The rest as a step of its own: nothing of the tail is left over.
+        Require(
+            runner.Prefill(*a, first(kShort), boundary, kBudget).decode_ready,
+            "resumed tail incomplete" + what);
+      }
+      Same(Capture(adapter, *source, pool), at_end, "short prompt" + what);
+    }
+    Require(Greedy(runner, *a, 12) == Greedy(runner, *b, 12),
+            "greedy decoding after a tail differs");
+  }
+  std::cout << name << ",in_pass_tail,PASS\n";
 
   // Cancelling a later pass keeps the passes before it, as their separate
   // steps would: at its start, or between its layers while the step's layer

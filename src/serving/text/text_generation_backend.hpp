@@ -382,6 +382,7 @@ public:
     std::size_t reclaimable_bytes{0};
     std::uint64_t waits{0};
     std::uint64_t pauses{0};
+    std::uint64_t parks{0};
     std::uint64_t preemptions{0};
   };
   [[nodiscard]] virtual std::optional<SharedState> shared_state() const {

@@ -15,6 +15,7 @@
 #include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
+#include <gufo/ext/platform/pages.hpp>
 #include <gufo/ext/platform/prefault.hpp>
 #include <limits>
 #include <map>
@@ -210,7 +211,8 @@ struct Engine::Impl {
   const Inkling2Config* cfg = nullptr;
   const Inkling2Weights* w = nullptr;
   hipStream_t s = nullptr;
-  // Prefill side stream for projections that run beside larger ones.
+  // Prefill side stream for projections and messages that run beside larger
+  // work; `s` itself where streams do not join fast.
   hipStream_t ps = nullptr;
   hipEvent_t ev_fork = nullptr, ev_join = nullptr, ev_bank = nullptr;
   // Cancellable passes: the last two visits' ends (see MaybeYield).
@@ -615,6 +617,8 @@ struct Engine::Impl {
       return false;
     while (y->k < g && (y->k * y->total + g - 1) / g <= y->done)
       ++y->k;
+    if (y->spec->wanted && !y->spec->wanted())
+      return false;
     const int saved_T = T, saved_pos0 = pos0, saved_nblocks = nblocks,
               saved_draft_from = draft_from;
     auto saved_ranges = draft_ranges;
@@ -881,7 +885,12 @@ struct Engine::Impl {
       }
     }
     Check(hipStreamCreateWithFlags(&ds, hipStreamNonBlocking), "decode stream");
-    Check(hipStreamCreateWithFlags(&ps, hipStreamNonBlocking), "side stream");
+    // Windows: prompts take 10 % less time at 130 tokens and 2.6 % less at
+    // 34,000 on one stream.
+    if (platform::DeviceStreamsJoinFast())
+      Check(hipStreamCreateWithFlags(&ps, hipStreamNonBlocking), "side stream");
+    else
+      ps = s;
     Check(hipEventCreateWithFlags(&ev_fork, hipEventDisableTiming), "event");
     Check(hipStreamCreateWithFlags(&dps, hipStreamNonBlocking), "prefetch");
     Check(hipEventCreateWithFlags(&ev_pf, hipEventDisableTiming), "event");
@@ -3850,7 +3859,7 @@ void Engine::Forward(Session& s, std::span<const std::int32_t> tokens,
       ++ubatches;
     run.spec = yield;
     run.lock = &lock;
-    run.total = ubatches * 48;
+    run.total = ubatches * kPassVisits;
     yr = &run;
   }
   for (const auto& r : rows)

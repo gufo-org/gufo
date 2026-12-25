@@ -80,6 +80,7 @@ gufo_add_test(text_generation_scheduler_test
   SOURCES text_generation_scheduler_test.cpp
     text_generation_scheduler_batch_test.cpp
     text_generation_scheduler_prefill_test.cpp
+    text_generation_scheduler_nested_test.cpp
     text_generation_scheduler_adapter_test.cpp
     text_generation_scheduler_admission_test.cpp
     text_generation_scheduler_output_test.cpp

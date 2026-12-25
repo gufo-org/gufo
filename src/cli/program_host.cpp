@@ -14,6 +14,7 @@
 #include "src/cli/transcribe/transcribe.hpp"
 #include "src/cli/video/video.hpp"
 #include "src/ext/extension_host/extension_host.hpp"
+#include "src/platform/os/gpu_budget.hpp"
 #include "src/platform/os/os_info.hpp"
 #include "src/platform/os/program_path.hpp"
 #include "src/platform/os/shutdown_signal.hpp"
@@ -136,6 +137,7 @@ void GufoCliArgument(const char* argument, void* context,
 }
 
 std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
+  gufo::platform::WidenGpuAddressRange();
   const gufo::ext::extension_host::Config extension_config;
   const gufo::ext::extension_host::Host extension_host(extension_config);
   const std::string eval_installed_data = EvalInstalledData();

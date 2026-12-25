@@ -220,6 +220,9 @@ public:
   /* Device memory Fit still allocates beside the cache: the prefetch stage,
    * 0 once it exists. */
   uint64_t PendingStageBytes() const;
+  /* The grant with which Fit surely caches every expert (or cache_limit_bytes
+   * of them), its prefetch stage included. */
+  uint64_t FullGrantBytes() const;
 
   /* Routes are device [n_tokens][route_width] (0 means top_k): the first
    * top_k of each row are its experts, -1 marking a dropped slot; any more
@@ -299,5 +302,11 @@ private:
  * managed memory outside such a heap, which holds everything else. nullopt
  * where the heap covers the host's memory or is not made of it. */
 std::optional<uint64_t> SmallHeapFreeBytes();
+
+/* Memory a model's weights may take now, which decides whether its experts
+ * stay resident: the free dedicated memory of an integrated GPU that has more
+ * of it than the host has available (Store::InDeviceMemory), else the host
+ * memory available. */
+uint64_t WeightBytesAvailable();
 
 }  // namespace gufo::expert_stream

@@ -105,6 +105,16 @@ took 4.0–7.1 ms, which the plan leaves out
 entry recurrence: cancelling a later pass keeps the passes before it, as their
 separate steps would.
 
+A chat prompt ends a few tokens after its last checkpoint, and those tokens used
+to run as a step of their own, which reads every weight again: about 100 ms on
+UD-Q4_K_XL. FP16 passes now compute up to sixteen of them as extra rows of the
+pass before (`QwenGpuExecutor::SetPromptTail`). The pass still ends at the
+checkpoint: position, logits, captured rows and recurrent state are those of its
+own tokens, and the tail's recurrent state goes into a spare buffer. The next
+step takes the finished rows over when it asks for exactly those tokens, and
+computes them otherwise. Q8_1 passes keep the separate step, because their rows
+depend on the width of the pass.
+
 Qwen restores use the destination executor's stream to avoid the pooled-stream
 wait observed behind another session's cancelled prefill. Cold reassignment
 preserves up to sixteen complete row chunks before waiting for their copies.
@@ -143,7 +153,8 @@ it does not load model weights or establish numerical quality.
 prefill step in AR and DFlash2 modes. It compares each capture, a restored one
 continued in place and a cancelled step, component by component, with steps
 that end at each boundary. It also checks which boundaries the runner claims;
-the host captures only those in place.
+the host captures only those in place. Prompt tails of 1, 5 and 16 tokens are
+compared the same way, taken over and dropped.
 
 The step probe uses the production release configuration and requires two
 native slots plus 8 GiB of committed checkpoint backing:

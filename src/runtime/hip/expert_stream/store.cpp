@@ -1700,16 +1700,19 @@ std::array<uint64_t, kMaxPieces> stage_piece_bytes(const Store::Impl* store) {
   return bytes;
 }
 
-/* The compact prefetch stage is bought when prefetch first starts, or by
- * Fit. `stage_bytes`, when given, receives its size, bought now or before. */
-bool ensure_stage_pairs(Store::Impl* store, uint64_t* stage_bytes = nullptr) {
+/* What the prefetch stage takes, bought or not. */
+uint64_t stage_bytes(const Store::Impl* store) {
   const std::array<uint64_t, kMaxPieces> bytes = stage_piece_bytes(store);
-  if (stage_bytes) {
-    *stage_bytes = 0;
-    for (uint32_t p = 0; p < store->n_pieces; ++p)
-      *stage_bytes +=
-          bytes[p] * store->policy.prefetch_stage_rows + store->read_margin;
-  }
+  uint64_t total = 0;
+  for (uint32_t p = 0; p < store->n_pieces; ++p)
+    total += bytes[p] * store->policy.prefetch_stage_rows + store->read_margin;
+  return total;
+}
+
+/* The compact prefetch stage is bought when prefetch first starts, or by
+ * Fit. */
+bool ensure_stage_pairs(Store::Impl* store) {
+  const std::array<uint64_t, kMaxPieces> bytes = stage_piece_bytes(store);
   if (store->stage_pairs)
     return true;
   store->stage_stride = bytes;
@@ -2570,11 +2573,20 @@ bool Store::InDeviceMemory() const {
 }
 
 uint64_t Store::PendingStageBytes() const {
-  uint64_t total = 0;
-  if (!impl_->stage_pairs)
-    for (const uint64_t bytes : stage_piece_bytes(impl_.get()))
-      total += bytes * impl_->policy.prefetch_stage_rows;
-  return total;
+  return impl_->stage_pairs ? 0 : stage_bytes(impl_.get());
+}
+
+uint64_t Store::FullGrantBytes() const {
+  uint64_t slots = 0;
+  for (const uint32_t size_class : impl_->layer_class)
+    slots += impl_->class_bytes[size_class] * impl_->n_expert;
+  // Each class grows a chunk at a time, on whole pages: its last one may hold
+  // slots no expert needs.
+  for (const uint64_t bytes : impl_->class_bytes)
+    slots += std::max(kChunkBytes, bytes) + kPageBytes;
+  if (impl_->requested_limit)
+    slots = std::min(slots, impl_->requested_limit);
+  return slots + stage_bytes(impl_.get());
 }
 
 std::optional<uint64_t> SmallHeapFreeBytes() {
@@ -2589,6 +2601,21 @@ std::optional<uint64_t> SmallHeapFreeBytes() {
   if (!host || mem::HeapCoversHost(heap_total, host->total_bytes))
     return std::nullopt;
   return heap_free;
+}
+
+uint64_t WeightBytesAvailable() {
+  const uint64_t host = AvailableMemory();
+  if (platform::DevicePagesUseHostMemory())
+    return host;
+  const auto dedicated = gufo::hip::QueryDedicatedMemory(host);
+  if (!dedicated)
+    return host;
+  size_t heap_free = 0, heap_total = 0;
+  if (mem::MemGetInfo(&heap_free, &heap_total) != hipSuccess) {
+    (void)hipGetLastError();
+    return host;
+  }
+  return gufo::hip::DedicatedFreeBytes(heap_free, heap_total, *dedicated);
 }
 
 uint64_t Store::AvailableBytes() const {
@@ -2635,10 +2662,10 @@ bool Store::Fit(uint64_t grant_bytes) {
   Impl* store = impl_.get();
   /* The prefetch stage is bought on the first prompt anyway; buying it now
    * takes it from the grant instead of from under the cache. */
-  uint64_t stage_bytes = 0;
-  const bool staged = ensure_stage_pairs(store, &stage_bytes);
+  const bool staged = ensure_stage_pairs(store);
   store->granted = true;
-  uint64_t limit = grant_bytes > stage_bytes ? grant_bytes - stage_bytes : 0;
+  const uint64_t stage = stage_bytes(store);
+  uint64_t limit = grant_bytes > stage ? grant_bytes - stage : 0;
   if (store->requested_limit)
     limit = std::min(limit, store->requested_limit);
   store->cache_limit = limit;

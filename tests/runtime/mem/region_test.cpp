@@ -16,6 +16,7 @@
 #include <thread>
 #include <vector>
 
+#include "src/platform/os/pages.hpp"
 #include "src/runtime/hip/remap_barrier_device.hpp"
 #include "src/runtime/hip/state_memory.hpp"
 #include "src/runtime/hip/state_page_pool.hpp"
@@ -206,6 +207,8 @@ void SharedAccount() {
     // Map-ahead stops at the need.
     region->MapAhead(4096);
     PagePool::ForDevice(0)->Drain();
+    if (!gufo::platform::CanMapPagesBesideLaunches())
+      assert(region->backed_rows() == 0 && region->Ensure(2048, &error));
     assert(region->backed_rows() == 2048);
     // A write past the cap fails and maps nothing more.
     assert(!region->Ensure(3000, &error));
@@ -582,7 +585,8 @@ void SettleEndsHolds() {
          RemapBarrier::kHoldLimit / 2);
 }
 
-// The pool thread maps ahead; a writer then finds its rows backed.
+// The pool thread maps ahead; a writer then finds its rows backed. Where
+// pages can't be mapped beside launches, the writer maps them itself.
 void MapAhead() {
   std::string error;
   auto region = Region::Create(
@@ -592,13 +596,14 @@ void MapAhead() {
   region->MapAhead(40000);
   auto pool = PagePool::ForDevice(0);
   pool->Drain();
-  assert(region->backed_rows() >= 40000);
+  assert((region->backed_rows() >= 40000) ==
+         gufo::platform::CanMapPagesBesideLaunches());
   assert(region->Ensure(40000, &error));
 }
 
 // Pages recycled from a released region come back zeroed, as new ones do;
 // so does memory a whole allocation reuses.
-void Recycled() {
+void Recycled(bool through_driver) {
   std::string error;
   const std::size_t rows = 8 * kPageBytes / 4096;
   {
@@ -606,6 +611,17 @@ void Recycled() {
     assert(dirty && dirty->Ensure(rows, &error));
     Check(hipMemset(dirty->data(), 0xff, dirty->bytes()), "dirty");
     Check(hipDeviceSynchronize(), "dirty sync");
+  }
+  if (through_driver) {
+    // Nothing is promised any more: the pool gives its pages back to the
+    // driver, which may hand out the same ones again.
+    const auto pool = PagePool::ForDevice(0);
+    const auto until =
+        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (pool->Stats().free_pages != 0 &&
+           std::chrono::steady_clock::now() < until)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    assert(pool->Stats().free_pages == 0);
   }
   auto clean = Region::Create({.row_bytes = 4096, .rows = rows}, &error);
   assert(clean && clean->Ensure(rows, &error));
@@ -1063,7 +1079,9 @@ int main() {
   if (!demand)
     EagerClearBeforeFirstWrite();
   Segments(demand);
-  Recycled();
+  Recycled(/*through_driver=*/false);
+  if (demand)
+    Recycled(/*through_driver=*/true);
   if (!demand) {
     std::puts("mem_region_test: no demand mapping; whole-allocation path ok");
     return 0;

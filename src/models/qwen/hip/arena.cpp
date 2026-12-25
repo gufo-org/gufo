@@ -485,6 +485,31 @@ std::size_t QwenGpuArena::RecurrentStateBytes(const core::ModelConfig& config,
   return state;
 }
 
+QwenGpuArena::SpareState QwenGpuArena::SpareRecurrentState() const {
+  if (d_ffn_act == nullptr ||
+      RecurrentStateBytes(config_, policy_) >
+          CheckedMultiply(
+              CheckedMultiply(max_batch_, config_.intermediate_size),
+              sizeof(float)))
+    return {};
+  return {.conv = d_ffn_act,
+          .recurrent = d_ffn_act + config_.SsmLayerCount() *
+                                       config_.SsmQkvSize() *
+                                       config_.ssm_conv_kernel};
+}
+
+void QwenGpuArena::TakeSpareRecurrentState(const QwenRecurrentStateIo& io) {
+  const auto spare = SpareRecurrentState();
+  const std::size_t conv_bytes = config_.SsmLayerCount() *
+                                 config_.SsmQkvSize() *
+                                 config_.ssm_conv_kernel * sizeof(float);
+  HIP_CHECK(hipMemcpyAsync(io.conv_out, spare.conv, conv_bytes,
+                           hipMemcpyDeviceToDevice, stream));
+  HIP_CHECK(hipMemcpyAsync(io.recurrent_out, spare.recurrent,
+                           RecurrentStateBytes(config_, policy_) - conv_bytes,
+                           hipMemcpyDeviceToDevice, stream));
+}
+
 QwenGpuMemoryUsage QwenGpuArena::GetMemoryUsage() const {
   auto usage = EstimateMemoryUsage(config_, max_context_, policy_);
   if (d_ssm_conv_buffers_[1] && d_ssm_deltanet_buffers_[1])

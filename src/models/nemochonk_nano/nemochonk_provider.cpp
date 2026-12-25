@@ -22,6 +22,7 @@ void nemochonk_nano_provider_register(gufo::ext::Registry& registry) {
                                 .min_draft_tokens = 1,
                                 .draft_policy = {},
                                 .draft_policies = {}}},
+      .default_sessions = 4,
   });
 #endif
 }

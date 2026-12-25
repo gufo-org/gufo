@@ -8,6 +8,11 @@
 namespace gufo::hip {
 class TransferStream;
 
+// Loads the copies' kernel now, on this thread. Captures copy on worker
+// threads, where its first launch must not meet a page the model's thread
+// maps (platform::CanMapPagesBesideLaunches).
+void LoadSnapshotCopy() noexcept;
+
 // Byte-exact, asynchronous snapshot download. Aligned registered host backing
 // uses its device alias; pageable/unaligned buffers retain HIP's copy path.
 // The caller retains both buffers until the stream's completion has settled.

@@ -3,6 +3,7 @@
 #include <bit>
 #include <cstring>
 #include <gufo/ext/experimental/managed_alloc.hpp>
+#include <gufo/ext/platform/pages.hpp>
 #include <stdexcept>
 #include <utility>
 
@@ -1072,8 +1073,10 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
   // captured; stages that forbid decode overlap keep it serial. It reads x
   // and writes only its own scratch and s_.x_q8t, which the routed vector
   // kernels below do not read (q8t_src_ no longer names x once its down
-  // projection is queued). MoeEpilogue waits for it.
+  // projection is queued). MoeEpilogue waits for it. Where streams join
+  // slowly the serial order decodes four sessions 6 % faster.
   const bool overlap = !capturing_ && allow_decode_overlap_ &&
+                       platform::DeviceStreamsJoinFast() &&
                        l.shexp_gate.type == core::GgmlType::kQ8_0 &&
                        l.shexp_up.type == core::GgmlType::kQ8_0 &&
                        l.shexp_down.type == core::GgmlType::kQ8_0;

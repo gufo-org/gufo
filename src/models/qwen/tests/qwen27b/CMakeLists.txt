@@ -67,6 +67,13 @@ if (ENGINE_ENABLE_HIP)
   add_qwen27b_test(qwen27b_in_pass_test in_pass_test.cpp
     "gpu;hip;cache;dflash2;external-model;qwen27b-gpu-slow")
   set_tests_properties(qwen27b_in_pass_test PROPERTIES RUN_SERIAL TRUE)
+  # Prompts inside another prompt's pass (nested_prefill_groups) against lone
+  # runs, with the same models.
+  add_qwen27b_test(qwen27b_nested_prefill_test nested_prefill_test.cpp
+    "gpu;hip;dflash2;external-model;qwen27b-gpu-slow")
+  target_link_libraries(qwen27b_nested_prefill_test PRIVATE gufo_test_support)
+  set_tests_properties(qwen27b_nested_prefill_test PROPERTIES
+    RUN_SERIAL TRUE TIMEOUT 1800)
   add_qwen27b_test(qwen_dflash_upload_lifetime_test
     dflash_upload_lifetime_test.cpp "gpu;hip;dflash2;external-model;qwen27b-gpu")
   target_link_libraries(qwen_dflash_upload_lifetime_test PRIVATE hip::host)

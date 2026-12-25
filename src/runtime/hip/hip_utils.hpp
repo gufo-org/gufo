@@ -5,10 +5,12 @@
 #include <hip/hip_runtime.h>
 #include <hipblas/hipblas.h>
 
+#include <chrono>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
 
+#include "src/platform/os/sleep.hpp"
 #include "src/runtime/hip/device_error.hpp"
 
 namespace gufo::hip {
@@ -33,6 +35,14 @@ inline hipError_t InstantiateGraph(hipGraphExec_t* exec,
   const hipError_t status =
       hipGraphInstantiate(exec, graph, nullptr, nullptr, 0);
   (void)hipStreamQuery(nullptr);
+  return status;
+}
+
+// Waits for `event` without the CPU core hipEventSynchronize spins on.
+inline hipError_t SleepUntilDone(hipEvent_t event) noexcept {
+  hipError_t status;
+  while ((status = hipEventQuery(event)) == hipErrorNotReady)
+    platform::SleepBriefly(std::chrono::microseconds(100));
   return status;
 }
 }  // namespace gufo::hip

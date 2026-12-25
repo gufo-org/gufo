@@ -19,6 +19,8 @@ class ImageCache;
 inline constexpr std::uint32_t kImageToken = 248056;
 inline constexpr std::uint32_t kPatchSize = 16;
 inline constexpr std::uint32_t kMergeSize = 2;
+/// Most context positions one resized image takes.
+inline constexpr std::uint32_t kMaxImageRows = 16384;
 
 struct ImageGrid {
   std::uint32_t offset{0};  ///< physical first image-pad token

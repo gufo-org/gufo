@@ -85,6 +85,7 @@ struct TextMetrics {
     core::metrics::UintGauge max_prompt_tokens;
     core::metrics::Counter waits;
     core::metrics::Counter pauses;
+    core::metrics::Counter parks;
     core::metrics::Counter preemptions;
     std::vector<core::metrics::Visibility> families;
 
@@ -272,6 +273,10 @@ inline TextMetrics::TextMetrics() {
   optional(shared_state.families, shared_state.pauses,
            "gufo_shared_state_pauses_total",
            "Decoding requests paused until shared session state freed");
+  optional(shared_state.families, shared_state.parks,
+           "gufo_shared_state_parks_total",
+           "Paused requests whose state moved to the RAM cache until older "
+           "requests left room");
   optional(shared_state.families, shared_state.preemptions,
            "gufo_shared_state_preemptions_total",
            "Requests stopped with memory_pressure so others could continue");

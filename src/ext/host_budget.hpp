@@ -112,7 +112,8 @@ struct HostMemorySample {
   std::uint64_t file{};
   /// Room left under the process's cgroup v2 limits; the maximum without one.
   std::uint64_t cgroup_available{std::numeric_limits<std::uint64_t>::max()};
-  /// State promised to sessions but not yet committed (mem::LessOutstanding).
+  /// State promised to sessions but not yet committed that will take host RAM
+  /// (mem::StateLedger::HostOutstandingBytes).
   std::uint64_t outstanding{};
   /// MemTotal; zero when unknown.
   std::uint64_t total{};

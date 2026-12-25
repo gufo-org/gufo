@@ -61,6 +61,7 @@ std::string LlamaMetrics(TextGenerationBackend& b) {
     metrics.shared_state.max_prompt_tokens.Set(shared->max_prompt_tokens);
     metrics.shared_state.waits.Set(shared->waits);
     metrics.shared_state.pauses.Set(shared->pauses);
+    metrics.shared_state.parks.Set(shared->parks);
     metrics.shared_state.preemptions.Set(shared->preemptions);
   }
   const auto budget = b.prompt_admission_budget();

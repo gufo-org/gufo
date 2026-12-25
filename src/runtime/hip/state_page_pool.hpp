@@ -102,27 +102,32 @@ public:
   /// `may_create(bytes)`: pages can be made from free 2 MiB blocks without
   /// reclaim. `host_available` reads MemAvailable. `refaulted` reads the
   /// host's cumulative refaulted file bytes (mem::HostRefaultedFileBytes);
-  /// empty, or returning nothing, means no brake on reclaim.
+  /// empty, or returning nothing, means no brake on reclaim. `warm_cap_bytes`
+  /// bounds what Warm() creates at load.
   PagePool(int device, std::function<bool(std::uint64_t)> may_create,
            std::function<std::uint64_t()> host_available,
            std::uint64_t floor_bytes,
-           std::function<std::optional<std::uint64_t>()> refaulted = {});
+           std::function<std::optional<std::uint64_t>()> refaulted = {},
+           std::size_t warm_cap_bytes = kWarmCapBytes);
   ~PagePool();
   PagePool(const PagePool&) = delete;
   PagePool& operator=(const PagePool&) = delete;
 
   /// A page from the pool, else a new one created here. False when the
-  /// driver has no memory left. `*recycled` is set when the page held
-  /// another region's rows: new pages are zero, recycled ones are not.
+  /// driver has no memory left. `*recycled` is set when the page may hold
+  /// another region's rows, or on platforms whose driver does not zero new
+  /// pages (platform::NewDevicePagesAreZero()) any freed memory's bytes: the
+  /// caller clears it.
   [[nodiscard]] bool Acquire(hipMemGenericAllocationHandle_t* handle,
                              bool* recycled);
-  /// A stream of the pool's own for zeroing recycled pages, created once.
+  /// A stream of the pool's own for clearing pages, created once.
   [[nodiscard]] hipStream_t ZeroStream();
   /// Returns a page no region maps any more. One a scratch alias still maps
   /// (AliasForCopy()) comes back once that alias is unmapped.
   void Release(hipMemGenericAllocationHandle_t handle);
   /// Maps `rows` of `region` on the pool thread. Requests for the same
-  /// region coalesce; the larger target wins.
+  /// region coalesce; the larger target wins. Does nothing where pages can't
+  /// be mapped beside launches (platform::CanMapPagesBesideLaunches).
   void MapAhead(const std::shared_ptr<Region>& region, std::size_t rows);
   /// Creates up to `bytes` more pages ahead of use, while the host stays
   /// above the floor. Called when regions are reserved, so the expected working
@@ -408,6 +413,7 @@ private:
   std::function<std::uint64_t()> host_available_;
   std::uint64_t floor_bytes_;
   std::function<std::optional<std::uint64_t>()> refaulted_;
+  std::size_t warm_cap_bytes_;
   hipMemAllocationProp prop_{};
   hipMemAccessDesc access_{};
 

@@ -67,6 +67,16 @@ public:
                        std::shared_ptr<const ContinuationSnapshot> = {},
                        std::vector<ContinuationToken> = {});
     void Invalidate() noexcept;
+    /// Parks the session: moves its rows to the RAM cache's backing, dropping
+    /// the least valuable checkpoints for room, and releases its pages and
+    /// its claim. Nothing may use the state until Unpark(). False, with the
+    /// session unchanged, when its rows do not fit there. Call where no model
+    /// work is in flight.
+    [[nodiscard]] bool Park();
+    /// Backs the rows again and copies them back, once the session claimed
+    /// its tokens. False, and still parked without a claim, when it cannot.
+    [[nodiscard]] bool Unpark();
+    [[nodiscard]] bool parked() const noexcept;
     [[nodiscard]] std::size_t CaptureBytes() const;
     // The same for a checkpoint taken at `boundary` inside a prefill pass.
     // Nullopt when the adapter cannot take one there: the caller captures

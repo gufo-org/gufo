@@ -41,6 +41,7 @@ void qwen_provider_register(gufo::ext::Registry& registry) {
                                 .min_draft_tokens = 1,
                                 .draft_policy = "adaptive",
                                 .draft_policies = {"fixed", "adaptive"}}},
+      .default_sessions = 4,
   });
 #endif
 }

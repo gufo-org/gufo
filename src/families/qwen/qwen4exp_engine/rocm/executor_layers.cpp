@@ -1287,7 +1287,9 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
       // beside the convolution boundary, the alpha/beta GEMM and the
       // recurrence; the epilogue waits for them before it reads z. With the
       // shared-expert overlap on ROCm 10.1: pp512 1,287 -> 1,330 tok/s,
-      // pp2048 and pp4096 within 1 %.
+      // pp2048 and pp4096 within 1 %. Where streams join slowly one launch
+      // computes all the rows, up to 3.6 % faster.
+      const bool z_beside = platform::DeviceStreamsJoinFast();
       convolved = DenseF16SsmGemm(
           WeightsOf(l.ssm_in), DenseRowsOf(l.ssm_in),
           static_cast<const __half*>(s_.x_half), l.ssm_conv1d.f32(),
@@ -1300,8 +1302,9 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
               rows.tokens[i] = checkpoint.tokens[i];
             return rows;
           }(),
-          side_stream_, side_start_, HalfStride(l.ssm_in.cols));
-      if (convolved) {
+          z_beside ? side_stream_ : nullptr, side_start_,
+          HalfStride(l.ssm_in.cols));
+      if (convolved && z_beside) {
         if (!Check(hipEventRecord(side_done_, side_stream_), "side stream join",
                    error_msg)) {
           (void)hipStreamSynchronize(side_stream_);

@@ -91,7 +91,8 @@ std::uint64_t Session::SnapshotBytes() const {
 std::uint64_t Session::PrefillCheckpointBytes(std::uint32_t position) const {
   // Under TP=2, both ranks would have to capture the same in-pass points.
   if (!session_->VisionLayout().images.empty() ||
-      model_->TpCommunicator() != nullptr)
+      model_->TpCommunicator() != nullptr ||
+      model_->executor_->HookHoldsCheckpoints())
     return 0;
   return LoraIdentity().size() +
          SessionSnapshotHostBytes(position, model_->VocabSize(), 0) +

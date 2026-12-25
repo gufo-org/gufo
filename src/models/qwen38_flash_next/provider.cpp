@@ -67,6 +67,7 @@ void qwen38_flash_next_provider_register(gufo::ext::Registry& registry) {
       .speculative_defaults = {{.backend = "mtp",
                                 .max_draft_tokens = 7,
                                 .min_draft_tokens = 1}},
+      .default_sessions = 4,
   });
   // The text provider's id: `--tp-world-size 2` finds the factory by it.
   gufo::ext::experimental::RegisterTpTextRunnerFactory(

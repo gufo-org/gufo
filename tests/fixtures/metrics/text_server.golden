@@ -4960,6 +4960,9 @@ gufo_shared_state_waits_total 4
 # HELP gufo_shared_state_pauses_total Decoding requests paused until shared session state freed
 # TYPE gufo_shared_state_pauses_total counter
 gufo_shared_state_pauses_total 2
+# HELP gufo_shared_state_parks_total Paused requests whose state moved to the RAM cache until older requests left room
+# TYPE gufo_shared_state_parks_total counter
+gufo_shared_state_parks_total 3
 # HELP gufo_shared_state_preemptions_total Requests stopped with memory_pressure so others could continue
 # TYPE gufo_shared_state_preemptions_total counter
 gufo_shared_state_preemptions_total 1
@@ -5290,6 +5293,9 @@ gufo_shared_state_waits_total 4
 # HELP gufo_shared_state_pauses_total Decoding requests paused until shared session state freed
 # TYPE gufo_shared_state_pauses_total counter
 gufo_shared_state_pauses_total 2
+# HELP gufo_shared_state_parks_total Paused requests whose state moved to the RAM cache until older requests left room
+# TYPE gufo_shared_state_parks_total counter
+gufo_shared_state_parks_total 3
 # HELP gufo_shared_state_preemptions_total Requests stopped with memory_pressure so others could continue
 # TYPE gufo_shared_state_preemptions_total counter
 gufo_shared_state_preemptions_total 1

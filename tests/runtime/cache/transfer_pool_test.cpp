@@ -28,7 +28,11 @@
 #include "src/runtime/cache/streaming.hpp"
 #include "src/runtime/hip/component_cache_resources.hpp"
 #include "src/runtime/hip/copy_engine.hpp"
+#include "src/runtime/hip/snapshot_copy.hpp"
 #include "tests/runtime/cache/fake_adapter.hpp"
+
+// The fake runtime has no kernels to load.
+void gufo::hip::LoadSnapshotCopy() noexcept {}
 
 namespace {
 std::map<void*, std::size_t> registered;

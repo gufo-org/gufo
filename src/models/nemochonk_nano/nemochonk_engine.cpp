@@ -1,7 +1,6 @@
 #include "src/models/nemochonk_nano/nemochonk_engine.hpp"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -9,16 +8,17 @@
 #include <functional>
 #include <gufo/ext/experimental/device_error.hpp>
 #include <gufo/ext/experimental/expert_stream.hpp>
+#include <gufo/ext/experimental/hip_utils.hpp>
 #include <gufo/ext/experimental/host_allocations.hpp>
 #include <gufo/ext/experimental/managed_alloc.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/host_budget.hpp>
+#include <gufo/ext/platform/pages.hpp>
 #include <gufo/ext/platform/prefault.hpp>
 #include <numeric>
 #include <stdexcept>
-#include <thread>
 #include <utility>
 
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_batch.hpp"
@@ -40,10 +40,7 @@ void Check(hipError_t e, const char* what);
 /// Waits for an event of a prompt pass asleep: HIP's own waits spin a core
 /// for the whole pass.
 void SleepUntil(hipEvent_t ev, const char* what) {
-  hipError_t status;
-  while ((status = hipEventQuery(ev)) == hipErrorNotReady)
-    std::this_thread::sleep_for(std::chrono::microseconds(100));
-  Check(status, what);
+  Check(hip::SleepUntilDone(ev), what);
 }
 
 void Check(hipError_t e, const char* what) {
@@ -532,6 +529,7 @@ struct Engine::Scratch {
   // boundary, ascending.
   int captures{0};
   int capture_rows[kMaxPassCheckpoints]{};
+  const CheckpointBuffers* checkpoints{};  // where they go
   // The rows whose final streams the pass reads, as ascending ranges, or -1
   // for all of them (FinalRows).
   struct RowRange {
@@ -804,8 +802,8 @@ Engine::~Engine() {
   // The store's reads use the reader's files; its tables, the stream.
   if (stream_ != nullptr)
     (void)hipStreamSynchronize(stream_);
-  if (side_ != nullptr)  // a prefetch nothing waited for
-    (void)hipStreamSynchronize(side_);
+  if (prompt_side_ != nullptr)  // a prefetch nothing waited for
+    (void)hipStreamSynchronize(prompt_side_);
   expert_store_.reset();
   if (route_ev_ != nullptr)
     (void)hipEventDestroy(route_ev_);
@@ -818,6 +816,7 @@ Engine::~Engine() {
   if (wide_block_ != nullptr)
     (void)hipFree(wide_block_);
   prefill_arena_.reset();
+  nested_scratch_.reset();
   prefill_scratch_.reset();
   decode_scratch_.reset();
   for (void* p :
@@ -827,18 +826,20 @@ Engine::~Engine() {
         static_cast<void*>(sign_bits_), static_cast<void*>(sign_scale_),
         static_cast<void*>(sign_dims_), static_cast<void*>(sl_ids_),
         static_cast<void*>(sl_logits_), static_cast<void*>(logs_),
-        static_cast<void*>(cp_state_), static_cast<void*>(cp_conv_),
-        static_cast<void*>(cp_logits_), static_cast<void*>(cp_h_last_),
         static_cast<void*>(batch_logits_), static_cast<void*>(lane_h_),
         mtp_arena_})
     if (p != nullptr)
       (void)hipFree(p);
+  for (const auto& cp : {checkpoints_, nested_checkpoints_})
+    for (float* p : {cp.state, cp.conv, cp.logits, cp.h_last})
+      if (p != nullptr)
+        (void)hipFree(p);
   for (void* p : owned_)
     (void)hipFree(p);
   if (arena_ != nullptr)
     (void)hipFree(arena_);
-  if (side_ != nullptr)
-    (void)hipStreamDestroy(side_);
+  if (prompt_side_ != nullptr)
+    (void)hipStreamDestroy(prompt_side_);
   if (idx_side_ != nullptr)
     (void)hipStreamDestroy(idx_side_);
   if (stream_ != nullptr)
@@ -900,7 +901,7 @@ std::unique_ptr<Engine> Engine::Load(
       const std::uint64_t needed = whole.total() + mtp_bytes +
                                    streaming.other_resident_bytes +
                                    kResidentReserveBytes;
-      const std::uint64_t available = ext::HostAvailableBytes();
+      const std::uint64_t available = expert_stream::WeightBytesAvailable();
       stream = available != 0 && needed > available;
       e->streaming_decision_ = {stream, needed, available};
     }
@@ -1046,22 +1047,21 @@ std::unique_ptr<Engine> Engine::Load(
     // Verification row logs (MTP or any other drafts).
     e->logs_ = Alloc<float>(gdp_blocks * kLogStride, "verify row logs");
     e->gdp_blocks_ = gdp_blocks;
-    {
+    const auto allocate_checkpoints = [gdp_blocks](CheckpointBuffers& cp) {
       constexpr auto cps = static_cast<std::size_t>(kMaxPassCheckpoints);
       const auto gdp = static_cast<std::size_t>(gdp_blocks);
-      e->cp_state_ =
-          Alloc<float>(cps * gdp * kGdpStateFloats, "checkpoint states");
-      e->cp_conv_ =
-          Alloc<float>(cps * gdp * kGdpConvFloats, "checkpoint convs");
-      e->cp_logits_ = Alloc<float>(cps * Config::kVocab, "checkpoint logits");
-      e->cp_h_last_ = Alloc<float>(cps * Config::kEmbd, "checkpoint h_last");
-    }
+      cp.state = Alloc<float>(cps * gdp * kGdpStateFloats, "checkpoint states");
+      cp.conv = Alloc<float>(cps * gdp * kGdpConvFloats, "checkpoint convs");
+      cp.logits = Alloc<float>(cps * Config::kVocab, "checkpoint logits");
+      cp.h_last = Alloc<float>(cps * Config::kEmbd, "checkpoint h_last");
+    };
+    allocate_checkpoints(e->checkpoints_);
 
     // Prompt passes up to kLastPassRows rows use a resident scratch. Wider
     // ones (up to kPassRows) use a ScratchArena set mapped only while they
     // run (PrefillPassRows); without demand mapping, one allocation made for
-    // the first wide pass that fits, then kept (Windows: the runtime keeps a
-    // freed block for the process anyway).
+    // the first wide pass that fits, then kept (the runtime keeps a freed
+    // block for the process anyway).
     e->prefill_scratch_ = std::make_unique<Scratch>(
         stream ? kNarrowPassRows : kLastPassRows, e->max_context_, true,
         Scratch::Carve{}, nullptr, stream);
@@ -1069,8 +1069,12 @@ std::unique_ptr<Engine> Engine::Load(
                     hipk::MoeGemmScratchBytes()),
           "MoE scratch");
     // Streamed experts keep passes narrow: the expert cache takes the memory
-    // a wide pass would map.
+    // a wide pass would map. Their store runs one prompt pass at a time.
     if (!stream) {
+      e->nested_scratch_ = std::make_unique<Scratch>(
+          kNestedPassRows, e->max_context_, true, Scratch::Carve{},
+          e->prefill_scratch_.get());
+      allocate_checkpoints(e->nested_checkpoints_);
       std::string why;
       e->prefill_arena_ = mem::ScratchArena::Reserve(kWideArenaBytes, &why);
       if (e->prefill_arena_) {
@@ -1132,10 +1136,13 @@ std::unique_ptr<Engine> Engine::Load(
     for (auto& ev : e->cancel_ev_)
       Check(hipEventCreateWithFlags(&ev, hipEventDisableTiming),
             "cancel events");
-    Check(hipStreamCreateWithFlags(&e->side_, hipStreamNonBlocking),
+    Check(hipStreamCreateWithFlags(&e->prompt_side_, hipStreamNonBlocking),
           "side stream");
-    Check(hipStreamCreateWithFlags(&e->idx_side_, hipStreamNonBlocking),
-          "indexer stream");
+    if (platform::DeviceStreamsJoinFast()) {
+      e->side_ = e->prompt_side_;
+      Check(hipStreamCreateWithFlags(&e->idx_side_, hipStreamNonBlocking),
+            "indexer stream");
+    }
     for (auto* ev :
          {&e->pass_ev_, &e->fork_ev_, &e->lat_ev_, &e->join_ev_, &e->idx_ev_})
       Check(hipEventCreateWithFlags(ev, hipEventDisableTiming), "side events");
@@ -1840,20 +1847,25 @@ void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
     Check(hipEventRecord(join_ev_, side_), "shared expert join");
   }
   // Prompt passes with resident experts: the latent down (lat) and the shared
-  // expert run on side_ beside the router and the routed experts. A launch
-  // ends with blocks missing from its last round; the other stream's fill
-  // them.
-  const bool beside = sc.prefill && xf_f16 && !streamed && side_ != nullptr;
+  // expert run on prompt_side_ beside the router and the routed experts. A
+  // launch ends with blocks missing from its last round; the other stream's
+  // fill them. Where streams join slowly this saves 8 to 21 % of a pass up to
+  // 850 rows, nothing at 1,200, and costs 1.5 % from 4,000.
+  constexpr int kSlowJoinRows = 1024;
+  const bool beside =
+      sc.prefill && xf_f16 && !streamed &&
+      (platform::DeviceStreamsJoinFast() || rows <= kSlowJoinRows);
   // The latent's only consumer (up) rounds it to F16: stored as F16 in lat,
   // which down's combine writes once up has read it.
   _Float16* const lat16 = reinterpret_cast<_Float16*>(sc.lat);
   if (beside) {
     Check(hipEventRecord(fork_ev_, st), "shared expert fork");
-    Check(hipStreamWaitEvent(side_, fork_ev_, 0), "shared expert fork");
-    hipk::GemmQ8(side_, b.latent_down, xs, kLdE, lat16, C::kLatent, rows);
-    Check(hipEventRecord(lat_ev_, side_), "latent down");
-    UpDownF16(side_, b.up_shexp, b.down_shexp, xf, sc.hid, sc.upd, rows);
-    Check(hipEventRecord(join_ev_, side_), "shared expert join");
+    Check(hipStreamWaitEvent(prompt_side_, fork_ev_, 0), "shared expert fork");
+    hipk::GemmQ8(prompt_side_, b.latent_down, xs, kLdE, lat16, C::kLatent,
+                 rows);
+    Check(hipEventRecord(lat_ev_, prompt_side_), "latent down");
+    UpDownF16(prompt_side_, b.up_shexp, b.down_shexp, xf, sc.hid, sc.upd, rows);
+    Check(hipEventRecord(join_ev_, prompt_side_), "shared expert join");
   }
   if (streamed) {
     PrepareExperts(b, sc, rows, &up_exps, &down_exps);
@@ -2061,7 +2073,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
     cap.n = sc.captures;
     for (int k = 0; k < sc.captures; ++k) {
       cap.rows[k] = sc.capture_rows[k];
-      cap.dst[k] = cp_conv_ + (k * gdp + ord) * kGdpConvFloats;
+      cap.dst[k] = sc.checkpoints->conv + (k * gdp + ord) * kGdpConvFloats;
     }
     bool fused = false;  // GdpDecodeFused ran prep, recurrence and norm
     if (xa_f16(b)) {
@@ -2119,7 +2131,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
                     C::kGdpChannels, rows);
     }
     for (int k = 0; k < sc.captures; ++k)
-      cap.dst[k] = cp_state_ + (k * gdp + ord) * kGdpStateFloats;
+      cap.dst[k] = sc.checkpoints->state + (k * gdp + ord) * kGdpStateFloats;
     if (!fused)
       hipk::GdpPrep(st, sc.proj, Fused::kGdpRows, Fused::kGdpAlpha,
                     Fused::kGdpBeta, b.gdp_a, b.gdp_dt_bias, sc.beta, sc.g,
@@ -2414,8 +2426,10 @@ void Engine::Pass(Session& s, Scratch& sc, const std::int32_t* tokens_host,
     if (groups > 1 && next_group < groups &&
         il + 1 == next_group * n / groups) {
       ++next_group;
-      FinishPrefill("prefill group");
-      yield->yield();
+      if (!yield->wanted || yield->wanted()) {
+        FinishPrefill("prefill group");
+        yield->yield();
+      }
     }
   }
   // The head read of every row the MTP head follows, else of the logit rows.
@@ -2447,13 +2461,13 @@ void Engine::Pass(Session& s, Scratch& sc, const std::int32_t* tokens_host,
           sc.streams + static_cast<std::size_t>(r) * C::kStreams * C::kEmbd, 1,
           hc_head_read_, output_norm_, xr, nullptr, nullptr, nullptr,
           config_.rms_eps);
-    Check(hipMemcpyAsync(cp_h_last_ + static_cast<std::size_t>(k) * C::kEmbd,
-                         xr, C::kEmbd * sizeof(float), hipMemcpyDeviceToDevice,
-                         stream_),
+    Check(hipMemcpyAsync(
+              sc.checkpoints->h_last + static_cast<std::size_t>(k) * C::kEmbd,
+              xr, C::kEmbd * sizeof(float), hipMemcpyDeviceToDevice, stream_),
           "checkpoint h_last");
   }
   if (sc.captures > 0)
-    Head(sc, cp_h_last_, cp_logits_, sc.captures);
+    Head(sc, sc.checkpoints->h_last, sc.checkpoints->logits, sc.captures);
   // The tokens move one row on for MtpFollow: token j is position pos0 + j,
   // the token MTP row pos0 - 1 + j reads, which is the pass's row j.
   s.pos_ = pos0 + static_cast<std::size_t>(rows);
@@ -2472,6 +2486,7 @@ void Engine::FinishPrefill(const char* what) {
 void Engine::Prefill(Session& s, std::span<const std::int32_t> tokens,
                      bool logits, const PrefillYield* yield) {
   std::size_t done = 0;
+  std::optional<PromptPass> running(std::in_place, *this);
   try {
     while (done < tokens.size()) {
       const int rows = static_cast<int>(PrefillPassRows(tokens.size() - done));
@@ -2483,6 +2498,7 @@ void Engine::Prefill(Session& s, std::span<const std::int32_t> tokens,
     FinishPrefill("prefill");
   } catch (...) {
     (void)hipStreamSynchronize(stream_);
+    running.reset();
     ReleasePrefillScratch();
     throw;
   }
@@ -2552,6 +2568,8 @@ std::size_t Engine::SharedPassRows() const {
 }
 
 std::size_t Engine::PrefillPassRows(std::size_t wanted) {
+  if (prompt_passes_ > 1)
+    return std::min<std::size_t>(wanted, kNestedPassRows);
   const auto narrow = static_cast<std::size_t>(prefill_scratch_->rows);
   wanted = std::min<std::size_t>(wanted, PassLimit());
   if (wanted <= narrow)
@@ -2579,11 +2597,18 @@ bool Engine::PreparePassRows(std::size_t rows) {
 }
 
 void Engine::ReleasePrefillScratch() noexcept {
-  if (prefill_arena_ && prefill_arena_->transient_mapped())
+  if (prompt_passes_ == 0 && prefill_arena_ &&
+      prefill_arena_->transient_mapped())
     prefill_arena_->ReleaseTransient();
 }
 
 Engine::Scratch& Engine::PrefillScratch(int rows) {
+  if (prompt_passes_ > 1) {
+    if (nested_scratch_ == nullptr || prompt_passes_ > 2 ||
+        rows > nested_scratch_->rows)
+      throw std::logic_error("nemochonk: prompt pass inside another");
+    return *nested_scratch_;
+  }
   if (rows <= prefill_scratch_->rows)
     return *prefill_scratch_;
   if (wide_scratch_ == nullptr || rows > wide_scratch_->rows ||
@@ -2619,10 +2644,14 @@ void Engine::PrefillThrough(Session& s, std::span<const std::int32_t> tokens,
     if ((i > 0 && boundaries[i] <= boundaries[i - 1]) ||
         !CanCaptureInPass(pos0, tokens.size(), boundaries[i]))
       throw std::logic_error("nemochonk: invalid in-pass checkpoint boundary");
+  std::optional<PromptPass> running(std::in_place, *this);
   if (PrefillPassRows(tokens.size()) < tokens.size())
     throw std::runtime_error(
         "nemochonk: no memory for the wide prefill scratch");
   Scratch& sc = PrefillScratch(static_cast<int>(tokens.size()));
+  const CheckpointBuffers& saved =
+      &sc == nested_scratch_.get() ? nested_checkpoints_ : checkpoints_;
+  sc.checkpoints = &saved;
   sc.captures = static_cast<int>(boundaries.size());
   for (std::size_t i = 0; i < boundaries.size(); ++i)
     sc.capture_rows[i] = static_cast<int>(boundaries[i] - pos0 - 1);
@@ -2632,6 +2661,7 @@ void Engine::PrefillThrough(Session& s, std::span<const std::int32_t> tokens,
   } catch (...) {
     sc.captures = 0;
     (void)hipStreamSynchronize(stream_);
+    running.reset();
     ReleasePrefillScratch();
     throw;
   }
@@ -2641,10 +2671,10 @@ void Engine::PrefillThrough(Session& s, std::span<const std::int32_t> tokens,
   for (std::size_t i = 0; i < boundaries.size(); ++i) {
     PrefillCheckpoint cp;
     cp.position = boundaries[i];
-    cp.logits = cp_logits_ + i * Config::kVocab;
-    cp.h_last = mtp_loaded_ ? cp_h_last_ + i * Config::kEmbd : nullptr;
-    cp.gdp_state = cp_state_ + i * gdp * kGdpStateFloats;
-    cp.gdp_conv = cp_conv_ + i * gdp * kGdpConvFloats;
+    cp.logits = saved.logits + i * Config::kVocab;
+    cp.h_last = mtp_loaded_ ? saved.h_last + i * Config::kEmbd : nullptr;
+    cp.gdp_state = saved.state + i * gdp * kGdpStateFloats;
+    cp.gdp_conv = saved.conv + i * gdp * kGdpConvFloats;
     consume(i, cp);
   }
 }

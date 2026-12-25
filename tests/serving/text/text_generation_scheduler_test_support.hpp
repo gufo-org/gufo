@@ -267,6 +267,15 @@ struct FakeControl {
   /// `state_capacity_bytes` instead of `*shared_full_sessions * session`.
   std::optional<std::size_t> shared_capacity_bytes;
   std::size_t shared_fixed_bytes{0};
+  /// Lets sessions park: each keeps `parked_rows`, which Save() copies out
+  /// and overwrites, and Load() must bring back.
+  bool shared_state_parks{false};
+  std::size_t parked_rows{1};
+  /// Checkpoint backing of the fake cache, and the size of its blocks.
+  std::size_t cache_backing_bytes{std::size_t{1} << 24};
+  std::size_t cache_block_bytes{1024};
+  std::atomic<std::size_t> rows_saved{0};
+  std::atomic<std::size_t> rows_restored{0};
   std::mutex accounts_mutex;
   std::map<const void*, std::shared_ptr<gufo::mem::StateAccount>> accounts;
   std::shared_ptr<gufo::mem::StateAccount> AccountFor(const void* slot);
@@ -289,14 +298,42 @@ inline std::shared_ptr<gufo::mem::StateAccount> FakeControl::AccountFor(
     account = std::make_shared<gufo::mem::StateAccount>();
     const gufo::mem::RegionShape shape{.row_bytes = kFakeStateRowBytes,
                                        .rows = max_context};
+    gufo::mem::RegionCopy copy;
+    if (shared_state_parks) {
+      auto row = std::make_shared<std::vector<std::byte>>(
+          parked_rows * kFakeStateRowBytes,
+          static_cast<std::byte>(accounts.size()));
+      copy = {
+          .backed_rows = [backed = parked_rows] { return backed; },
+          .back = [backed = parked_rows](
+                      std::size_t rows) { return rows == backed; },
+          .start =
+              [this, row, kept = *row](std::size_t offset,
+                                       std::span<std::byte> host, bool save) {
+                const auto bytes = std::span(*row).subspan(offset);
+                if (save) {
+                  std::ranges::copy(bytes.first(host.size()), host.begin());
+                  std::ranges::fill(bytes.first(host.size()), std::byte{0});
+                } else {
+                  std::ranges::copy(host, bytes.begin());
+                }
+                if (offset + host.size() == row->size())
+                  ++(save ? rows_saved : rows_restored);
+                return save || offset + host.size() < row->size() ||
+                       *row == kept;
+              },
+          .wait = [] { return true; }};
+    }
     // Trimming unmaps what the rows no longer need, as a region does.
     account->AddRegion(
-        shape, 1, [raw = account.get(), shape](std::size_t rows) {
+        shape, 1,
+        [raw = account.get(), shape](std::size_t rows) {
           const auto keep = gufo::mem::RegionPageBytes(shape, rows);
           const auto mapped = raw->mapped_bytes();
           if (mapped > keep)
             raw->OnUnmap(mapped - keep);
-        });
+        },
+        std::move(copy));
   }
   return account;
 }
@@ -552,8 +589,8 @@ public:
     return gufo::server::testing::MakeFakeCacheResources(
         ledger, std::make_unique<ObservedAdapter>(control_),
         {.private_blocks = 512,
-         .row_backing_bytes = 1024,
-         .total_row_bytes = 1U << 24,
+         .row_backing_bytes = control_->cache_block_bytes,
+         .total_row_bytes = control_->cache_backing_bytes,
          .restore_beside_decode = control_->restore_beside_decode});
   }
   [[nodiscard]] std::unique_ptr<TextRunnerState> BindComponentState(
@@ -612,8 +649,10 @@ public:
     if (control_->poll_during_prefill)
       control_->poll_during_prefill(fake.cancelled);
 
-    // Layer groups: the host decodes other sessions between them.
+    // Layer groups: the host runs other sessions between them.
     for (std::size_t group = 1; group < fake.prefill_yield_groups(); ++group) {
+      if (!fake.WantsPrefillYield())
+        continue;
       control_->Log({.kind = EventKind::kYield,
                      .label = fake.label,
                      .index = fake.position,

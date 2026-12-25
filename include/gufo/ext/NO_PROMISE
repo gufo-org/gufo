@@ -117,6 +117,7 @@ src/platform/npu/q8_gemm.hpp
 src/platform/os/cpu_topology.hpp
 src/platform/os/gpu_budget.hpp
 src/platform/os/rocblas_kernels.hpp
+src/platform/os/sleep.hpp
 src/platform/os/storage_medium.hpp
 src/runtime/distributed/pair_communicator.hpp
 src/runtime/distributed/tp_all_reduce.hpp

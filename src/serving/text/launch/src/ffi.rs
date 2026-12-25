@@ -74,7 +74,6 @@ pub struct GufoTextLaunch {
     pub served_name_count: usize,
     pub host: GufoServeBytes,
     pub port: i32,
-    pub session_count: usize,
     pub max_tokens: i64,
     pub max_pending_requests: usize,
     pub max_pending_requests_per_client: usize,
@@ -131,7 +130,6 @@ impl GufoTextLaunch {
             served_names: names.iter().map(|name| get(*name)).collect::<Option<_>>()?,
             host: get(self.host)?,
             port: self.port,
-            session_count: self.session_count,
             limits: Limits {
                 max_tokens: self.max_tokens,
                 max_pending_requests: self.max_pending_requests,
@@ -180,6 +178,7 @@ impl GufoTextLaunch {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GufoTextLoaded {
     pub context_tokens: u32,
+    pub sessions: usize,
     pub uses_hip: bool,
 }
 
@@ -391,8 +390,8 @@ impl TextHost for TextRef {
         // SAFETY: as for `tell`, with `loaded` and `speculation` valid for
         // the call.
         unsafe { (self.describe)(self.context, &raw mut loaded, append, write_ctx) };
-        let GufoTextLoaded { context_tokens, uses_hip } = loaded;
-        Loaded { context_tokens, uses_hip, speculation }
+        let GufoTextLoaded { context_tokens, sessions, uses_hip } = loaded;
+        Loaded { context_tokens, sessions, uses_hip, speculation }
     }
 
     fn run_worker(&self) {

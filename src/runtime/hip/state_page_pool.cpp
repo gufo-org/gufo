@@ -13,6 +13,8 @@
 #include "src/platform/os/os_info.hpp"
 #include "src/platform/os/pages.hpp"
 #include "src/runtime/hip/address_space.hpp"
+#include "src/runtime/hip/admission_memory.hpp"
+#include "src/runtime/hip/admission_query.hpp"
 #include "src/runtime/hip/remap_barrier_device.hpp"
 #include "src/runtime/hip/state_lendable_range.hpp"
 #include "src/runtime/hip/state_region.hpp"
@@ -23,10 +25,6 @@ namespace gufo::mem {
 namespace {
 
 bool SupportsDemandMapping(int device, const hipMemAllocationProp& prop) {
-  // The ledger holds outstanding state back from host budgets, which is
-  // only right where device pages are host RAM.
-  if (!platform::DevicePagesUseHostMemory())
-    return false;
   int supported = 0;
   if (hipDeviceGetAttribute(&supported,
                             hipDeviceAttributeVirtualMemoryManagementSupported,
@@ -53,6 +51,35 @@ hipMemAllocationProp DeviceProp(int device) {
   prop.location.id = device;
   return prop;
 }
+
+/// The device heap's free bytes as the driver reports them, promised state
+/// included; zero when it does not answer.
+std::uint64_t DeviceFreeBytes(std::size_t* total = nullptr) noexcept {
+  std::size_t free_bytes = 0, total_bytes = 0;
+  if (hipMemGetInfo(&free_bytes, &total_bytes) != hipSuccess) {
+    (void)hipGetLastError();
+    return 0;
+  }
+  if (total != nullptr)
+    *total = total_bytes;
+  return free_bytes;
+}
+
+/// Free bytes of the device heap's dedicated part, whose size the OS reports
+/// once and for all; the whole heap where it reports none.
+std::uint64_t DedicatedDeviceFreeBytes() noexcept {
+  static const std::uint64_t dedicated = [] {
+    const auto local = hip::QueryDeviceLocalBudget();
+    return local ? local->dedicated_bytes : std::uint64_t{0};
+  }();
+  std::size_t total = 0;
+  const auto free_bytes = DeviceFreeBytes(&total);
+  return hip::DedicatedFreeBytes(free_bytes, total, dedicated);
+}
+
+/// Device memory the pool leaves when it creates pages ahead of use, where
+/// they are not host RAM: room for a request's own scratch.
+constexpr std::uint64_t kDeviceFreeFloorBytes = std::uint64_t{1} << 30;
 
 // Pages that can be exported as device-memory files, so the RAM cache can
 // give its payload pages a CPU view. Probed once: the driver may refuse.
@@ -190,13 +217,32 @@ std::shared_ptr<PagePool> PagePool::ForDevice(int device) {
     (*unsupported)[device] = true;
     return nullptr;
   }
-  const auto memory = platform::QueryHostMemory();
-  auto pool = std::make_shared<PagePool>(
-      device,
-      [](std::uint64_t bytes) { return CanCreatePagesWithoutReclaim(bytes); },
-      [] { return HostAvailableBytes(); },
-      BackgroundFloorBytes(memory ? memory->total_bytes : 0),
-      [] { return HostRefaultedFileBytes(); });
+  std::shared_ptr<PagePool> pool;
+  if (platform::DevicePagesUseHostMemory()) {
+    const auto memory = platform::QueryHostMemory();
+    pool = std::make_shared<PagePool>(
+        device,
+        [](std::uint64_t bytes) { return CanCreatePagesWithoutReclaim(bytes); },
+        [] { return HostAvailableBytes(); },
+        BackgroundFloorBytes(memory ? memory->total_bytes : 0),
+        [] { return HostRefaultedFileBytes(); });
+  } else {
+    // Pages come from the GPU's dedicated memory: the device heap decides, and
+    // no page cache is reclaimed for them.
+    StateLedger::Process().SetDedicatedFree(&DedicatedDeviceFreeBytes);
+    pool = std::make_shared<PagePool>(
+        device,
+        [](std::uint64_t bytes) {
+          const auto free_bytes = DeviceFreeBytes();
+          return free_bytes >= kDeviceFreeFloorBytes &&
+                 free_bytes - kDeviceFreeFloorBytes >= bytes;
+        },
+        [] { return DeviceFreeBytes(); }, kDeviceFreeFloorBytes,
+        std::function<std::optional<std::uint64_t>()>{},
+        // Dedicated pages take microseconds to create at any time, so the
+        // watermarks alone keep creation off the scheduler.
+        std::size_t{0});
+  }
   (*pools)[device] = pool;
   return pool;
 }
@@ -204,12 +250,14 @@ std::shared_ptr<PagePool> PagePool::ForDevice(int device) {
 PagePool::PagePool(int device, std::function<bool(std::uint64_t)> may_create,
                    std::function<std::uint64_t()> host_available,
                    std::uint64_t floor_bytes,
-                   std::function<std::optional<std::uint64_t>()> refaulted)
+                   std::function<std::optional<std::uint64_t>()> refaulted,
+                   std::size_t warm_cap_bytes)
     : device_(device),
       may_create_(std::move(may_create)),
       host_available_(std::move(host_available)),
       floor_bytes_(floor_bytes),
       refaulted_(std::move(refaulted)),
+      warm_cap_bytes_(warm_cap_bytes),
       prop_(DeviceProp(device)) {
   // Lend only where borrowed pages do not compete for a GPU heap smaller
   // than host memory; otherwise the cache keeps pinned host pages, as
@@ -263,10 +311,11 @@ bool PagePool::CreatePage(hipMemGenericAllocationHandle_t* handle) {
 
 bool PagePool::Acquire(hipMemGenericAllocationHandle_t* handle,
                        bool* recycled) {
+  *recycled = !platform::NewDevicePagesAreZero();
   {
     std::lock_guard lock(mutex_);
     auto& list = recycled_.empty() ? free_ : recycled_;
-    *recycled = !recycled_.empty();
+    *recycled = *recycled || !recycled_.empty();
     if (!list.empty()) {
       *handle = list.back();
       list.pop_back();
@@ -1127,6 +1176,9 @@ void PagePool::FreeAliases(const std::bitset<kScratchPages>& tried,
 
 void PagePool::MapAhead(const std::shared_ptr<Region>& region,
                         std::size_t rows) {
+  // The writer then maps its rows itself, between its launches.
+  if (!platform::CanMapPagesBesideLaunches())
+    return;
   {
     std::lock_guard lock(mutex_);
     auto& job = jobs_[region.get()];
@@ -1143,7 +1195,7 @@ void PagePool::MapAhead(const std::shared_ptr<Region>& region,
 void PagePool::Warm(std::size_t bytes) {
   {
     std::lock_guard lock(mutex_);
-    warm_bytes_ = std::min(kWarmCapBytes, warm_bytes_ + bytes);
+    warm_bytes_ = std::min(warm_cap_bytes_, warm_bytes_ + bytes);
   }
   wake_.notify_one();
 }

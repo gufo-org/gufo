@@ -43,6 +43,11 @@ inline long long MillisecondsSince(Clock::time_point start) {
       .count();
 }
 
+inline double ElapsedMs(Clock::time_point start) {
+  return std::chrono::duration<double, std::milli>(Clock::now() - start)
+      .count();
+}
+
 inline std::size_t SaturatingAdd(std::size_t a, std::size_t b) {
   return a + std::min(b, std::numeric_limits<std::size_t>::max() - a);
 }

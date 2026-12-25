@@ -38,6 +38,7 @@ using ext::kHostSnapshotHeadroomBytes;
 using ext::MeminfoAvailableBytes;
 using ext::ParseRamCacheOption;
 using ext::PrefillYield;
+using ext::PrefillYieldWanted;
 using ext::ReasoningMarkup;
 using ext::TextDecodeSelection;
 using ext::TextDecodeStep;
@@ -128,10 +129,11 @@ public:
 
     void PrepareBatchExecution();
     /// With `yield`, a runner with a scheduling profile splits the pass into
-    /// at most `layer_groups` layer groups and runs it between them.
-    [[nodiscard]] TextPrefillStep Prefill(std::size_t max_input_tokens,
-                                          std::size_t layer_groups = 1,
-                                          const PrefillYield& yield = {});
+    /// at most `layer_groups` layer groups and runs it between them, where
+    /// `wanted` allows.
+    [[nodiscard]] TextPrefillStep Prefill(
+        std::size_t max_input_tokens, std::size_t layer_groups = 1,
+        const PrefillYield& yield = {}, const PrefillYieldWanted& wanted = {});
     [[nodiscard]] TextDecodeSelection SelectNext();
     void Advance();
     [[nodiscard]] TextDecodeStep DecodeStep(std::size_t max_tokens);
@@ -156,9 +158,17 @@ public:
     /// Starts capture and polls completion without blocking other sessions.
     [[nodiscard]] bool PreparePromptSnapshot();
     [[nodiscard]] bool SnapshotPending() const;
+    /// Calls `finished` on the capture's thread whenever one ends, once
+    /// SnapshotPending() is false. Set it before the first prefill.
+    void SetSnapshotListener(std::function<void()> finished);
+    /// Blocks until the capture finishes or `deadline`; whether it finished.
+    [[nodiscard]] bool AwaitSnapshot(
+        std::chrono::steady_clock::time_point deadline) const;
     void Invalidate() noexcept;
     /// The session's shared-state account (#715), or null.
     [[nodiscard]] std::shared_ptr<mem::StateAccount> state_account() const;
+    /// Whether the session's rows wait in host memory (ParkState()).
+    [[nodiscard]] bool state_parked() const noexcept;
 
   private:
     friend class TextRunnerPool;
@@ -171,11 +181,14 @@ public:
   /// `automatic_ram_limit`: with an automatic RAM cache size, called once the
   /// slots exist; the cache commits at most what it returns (a TP2 rank 0
   /// waits there for rank 1's ceiling). It may throw to refuse the load.
+  /// `automatic_states`: opens fewer than `state_count` where they do not fit
+  /// (mem::FitAutomaticSessions).
   TextRunnerPool(
       std::shared_ptr<TextModelRunner> runner, std::size_t state_count,
       std::optional<TextRunnerDiskCacheOptions> disk_cache = std::nullopt,
       TextRunnerRamCacheOptions ram_cache = {},
-      std::function<std::size_t()> automatic_ram_limit = {});
+      std::function<std::size_t()> automatic_ram_limit = {},
+      bool automatic_states = false);
   ~TextRunnerPool();
 
   TextRunnerPool(const TextRunnerPool&) = delete;
@@ -276,8 +289,13 @@ public:
       std::size_t cache_prefix_tokens = static_cast<std::size_t>(-1),
       bool capture = true);
   /// Raises a running request's claim to `tokens`, reclaiming idle
-  /// sessions' state when short. False when it does not fit now.
+  /// sessions' state when short, and brings back the rows of a parked one.
+  /// False when it does not fit now.
   [[nodiscard]] bool ExtendState(Request& request, std::size_t tokens);
+  /// Moves a paused request's rows to the RAM cache's backing, which frees
+  /// its whole claim for others; ExtendState() brings them back unchanged.
+  /// False when they do not fit there. Call where no model work is in flight.
+  [[nodiscard]] bool ParkState(Request& request);
   /// Charged state bytes ReclaimState could free.
   [[nodiscard]] std::size_t ReclaimableStateBytes() const;
   [[nodiscard]] Request Acquire(std::vector<TextRunnerToken> prompt,

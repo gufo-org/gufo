@@ -22,7 +22,7 @@ class SharedPage;
 
 /// Whether state regions on the current device take pages as rows are
 /// written, rather than their whole size at creation (false without virtual
-/// memory management, or where device pages are not host RAM).
+/// memory management).
 [[nodiscard]] bool DemandMapped();
 
 /// One buffer at a fixed address for its whole size, backed by physical
@@ -150,6 +150,10 @@ private:
   [[nodiscard]] bool MustReplace(std::size_t p, std::size_t first_byte);
   /// Rows of segment 0 that the mapped pages cover from its start.
   [[nodiscard]] std::size_t MappedPrefixRows() const noexcept;
+  /// Starts copying the bytes from `offset` to `host` (`save`) or back, all
+  /// of them in backed rows (RegionCopy::start).
+  [[nodiscard]] bool CopyBytes(std::size_t offset, std::span<std::byte> host,
+                               bool save);
   /// Lowers shared_end_ to the end of the last page others still share.
   void SettleSharedEnd() noexcept;
   /// Bytes from its segment's start at which the last page others share

@@ -423,6 +423,44 @@ if (TARGET gufo_qwen4_35b_a3b_hip)
     SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 3600)
 endif()
 
+# Prompts inside another prompt's pass (nested_prefill_groups) against lone
+# runs. The variables and store paths are the text_lora tests'.
+if (TARGET gufo_qwen38_flash_next_hip)
+  add_executable(qwen38_flash_next_nested_prefill_test nested_prefill_test.cpp)
+  target_compile_definitions(qwen38_flash_next_nested_prefill_test PRIVATE
+    "QWEN4EXP_TEST_MODEL_OPS=\"src/models/qwen38_flash_next/kernels/rocm/model_ops.hpp\""
+    "QWEN4EXP_TEST_MODEL_TRAITS=\"src/models/qwen38_flash_next/traits.hpp\""
+    "QWEN4EXP_TEST_MODEL_NS=gufo::models::qwen38_flash_next"
+    "QWEN4EXP_TEST_MODEL_ENV=\"QWEN38_FLASH_NEXT\""
+    "QWEN4EXP_TEST_STORE_MODEL=\"flash-next-q4/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf\""
+    "QWEN4EXP_TEST_STORE_MTP=\"flash-next-q4/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf\""
+    "QWEN4EXP_TEST_STORE_DFLASH=\"flash-next-q4/Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf\"")
+  target_link_libraries(qwen38_flash_next_nested_prefill_test PRIVATE
+    gufo_test_support gufo_qwen38_flash_next_hip qwen4exp_test_hip)
+  add_test(NAME qwen38_flash_next.nested_prefill COMMAND qwen38_flash_next_nested_prefill_test)
+  set_tests_properties(qwen38_flash_next.nested_prefill PROPERTIES
+    LABELS "qwen38-flash-next;qwen4exp;hip;gpu;gfx1151;external-model;qwen38-flash-next-gpu-slow"
+    SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 3600)
+endif()
+
+if (TARGET gufo_qwen4_35b_a3b_hip)
+  add_executable(qwen4_35b_a3b_nested_prefill_test nested_prefill_test.cpp)
+  target_compile_definitions(qwen4_35b_a3b_nested_prefill_test PRIVATE
+    "QWEN4EXP_TEST_MODEL_OPS=\"src/models/qwen4_35b_a3b/kernels/rocm/model_ops.hpp\""
+    "QWEN4EXP_TEST_MODEL_TRAITS=\"src/models/qwen4_35b_a3b/traits.hpp\""
+    "QWEN4EXP_TEST_MODEL_NS=gufo::models::qwen4_35b_a3b"
+    "QWEN4EXP_TEST_MODEL_ENV=\"QWEN4_35B_A3B\""
+    "QWEN4EXP_TEST_STORE_MODEL=\"qwen4-35b-a3b-q4/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf\""
+    "QWEN4EXP_TEST_STORE_MTP=\"qwen4-35b-a3b-q4/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf\""
+    "QWEN4EXP_TEST_STORE_DFLASH=\"qwen4-35b-a3b-q4/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf\"")
+  target_link_libraries(qwen4_35b_a3b_nested_prefill_test PRIVATE
+    gufo_test_support gufo_qwen4_35b_a3b_hip qwen4exp_test_hip)
+  add_test(NAME qwen4_35b_a3b.nested_prefill COMMAND qwen4_35b_a3b_nested_prefill_test)
+  set_tests_properties(qwen4_35b_a3b.nested_prefill PROPERTIES
+    LABELS "qwen4-35b-a3b;qwen4exp;hip;gpu;gfx1151;external-model"
+    SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 3600)
+endif()
+
 if (TARGET gufo_qwen4_35b_a3b_hip)
   add_executable(qwen4_35b_a3b_gpu_probe EXCLUDE_FROM_ALL gpu_probe.cpp mtp_audit.cpp)
   target_compile_definitions(qwen4_35b_a3b_gpu_probe PRIVATE

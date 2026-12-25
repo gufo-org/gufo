@@ -69,8 +69,33 @@ void ReleaseSharedTempMapping(SharedTempMapping& mapping) noexcept;
 
 /// True when device pages are made from host RAM, so state promised to
 /// sessions but not mapped yet is host memory the host budgets must hold
-/// back. False on Windows, where they come from the dedicated carve-out.
+/// back. False on Windows, where the dedicated carve-out gives them first.
 bool DevicePagesUseHostMemory() noexcept;
+
+/// True when device pages come zeroed from the driver. False on Windows, whose
+/// HIP runtime keeps some 64 MB of released memory for the next allocations,
+/// with the bytes it held (ROCm 10.1).
+bool NewDevicePagesAreZero() noexcept;
+
+/// True when one thread may map device pages while another launches kernels.
+/// False on Windows, whose HIP runtime loses the device when a map meets the
+/// first launch of a kernel, which uploads its code: both submit to one
+/// internal queue under different locks (ROCm 10.1).
+bool CanMapPagesBesideLaunches() noexcept;
+
+/// True when two device streams hand work to each other in a few
+/// microseconds, so a kernel of some 10 us gains by running beside the main
+/// stream's. False on Windows, whose HIP runtime submits in batches: a fork
+/// and its join take 50 to 150 us, and a kernel that polls for the other
+/// stream's progress can wait until its limit (ROCm 10.1).
+bool DeviceStreamsJoinFast() noexcept;
+
+/// True when a device without work for some 250 ms sleeps so deeply that its
+/// next kernel starts up to 500 ms late. It stays awake while it gets a small
+/// piece of work at least every 200 ms, for no measurable power. True on
+/// Windows (Radeon 8060S); the Linux driver keeps a compute process's device
+/// awake.
+bool DeviceSleepsDeeply() noexcept;
 
 /// True when an exported device-memory file (a Linux dma-buf) can be mapped
 /// for the CPU with MapDeviceFileAt().

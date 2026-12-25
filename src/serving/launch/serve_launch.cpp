@@ -182,7 +182,7 @@ bool ServeLaunchContext::PrepareServerOptions(
       .log_level = server_.log_level
                        ? static_cast<std::int32_t>(*server_.log_level)
                        : -1,
-      .session_count = server_.session_count,
+      .session_count = server_.session_count.value_or(1),
       .max_connections = server_.max_connections,
       .max_request_bytes = server_.max_request_body_bytes,
       .verbose = server_.verbose,

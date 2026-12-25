@@ -299,6 +299,16 @@ public:
   /// launch of the pass then writes `*_out`, so the pinned buffer survives
   /// until the next SaveState.
   [[nodiscard]] QwenRecurrentStateIo BeginRecurrentWrite();
+  /// Room for one more recurrent state, laid out like the live one, in
+  /// d_ffn_act, which FP16 prompt passes without adapters leave alone. Null
+  /// when it does not fit.
+  struct SpareState {
+    float* conv{nullptr};
+    void* recurrent{nullptr};
+  };
+  [[nodiscard]] SpareState SpareRecurrentState() const;
+  /// Copies the spare state into the one a pass writes.
+  void TakeSpareRecurrentState(const QwenRecurrentStateIo& io);
   /// Buffer indices of the most recent BeginRecurrentWrite, for graph keys.
   [[nodiscard]] std::uint64_t RecurrentIoIdentity() const noexcept;
   [[nodiscard]] bool BeginSsmReplayCapture();
@@ -549,6 +559,18 @@ public:
       std::span<const tokenization::TokenId> prompt_tokens,
       std::uint32_t start_pos = 0, bool compute_logits = true);
 
+  /// Most tokens SetPromptTail takes.
+  static constexpr std::size_t kMaxPromptTail = 16;
+  /// Whether a prompt pass can also compute the few tokens after its end with
+  /// the values a pass of their own gives.
+  [[nodiscard]] bool CanKeepPromptTail() const;
+  /// `tail` follows the tokens of the next ForwardPromptBatch, whose last pass
+  /// computes it too. That call still ends before it: position, recurrent
+  /// state, logits and captured rows are those of its own tokens. A call with
+  /// exactly `tail` right after it takes over the finished results instead of
+  /// reading every weight again. An empty tail drops what is kept.
+  void SetPromptTail(std::span<const tokenization::TokenId> tail);
+
   /// Rows one session may verify in a single pass. A chain longer than eight
   /// rows (a prompt-lookup copy) shares every projection across its rows and
   /// runs attention in eight-row segments, so each row has the arithmetic of
@@ -646,13 +668,16 @@ public:
   }
   /// Splits the following prompt passes into at most `groups` layer groups
   /// of about equal depth and calls `yield` between them, once the queued
-  /// layers have finished; other sessions may decode there on their own
-  /// executors. One group, or an empty `yield`, restores unsplit passes.
-  void SetPrefillYield(std::size_t groups, std::function<void()> yield);
+  /// layers have finished; other sessions may run there on their own
+  /// executors. Where `wanted` returns false, the pass goes on undrained. One
+  /// group, or an empty `yield`, restores unsplit passes.
+  void SetPrefillYield(std::size_t groups, std::function<void()> yield,
+                       std::function<bool()> wanted = {});
   /// Yields before the given ascending `layers` of each following prompt
   /// pass instead; layer zero yields before the pass's first layer.
   void SetPrefillYieldLayers(std::vector<std::uint32_t> layers,
-                             std::function<void()> yield);
+                             std::function<void()> yield,
+                             std::function<bool()> wanted = {});
   /// Estimated milliseconds of one prompt pass of `rows` rows on gfx1151, for
   /// spreading layer groups over passes of different widths.
   [[nodiscard]] double PrefillPassCost(std::size_t rows) const;
@@ -687,11 +712,14 @@ private:
   friend class models::qwen::ContinuationAdapter;
   models::qwen::ContinuationHooks* continuation_hooks_{nullptr};
   void CheckPrefillCancellation() const;
-  void PrefillLayerCheckpoint(std::uint32_t layer);
+  [[nodiscard]] std::uint32_t PrefillPaceLayers(std::size_t rows) const;
+  void PacePrefillLayers(std::uint32_t layer, std::uint32_t every);
+  void PrefillLayerCheckpoint(std::uint32_t layer, std::uint32_t pace_layers);
   std::function<bool()> cancellation_check_;
   std::array<hipEvent_t, 2> prefill_events_{};
   std::vector<std::uint32_t> yield_layers_;  ///< yield before these, ascending
   std::function<void()> yield_;
+  std::function<bool()> yield_wanted_;
   void CheckReset() const {
     if (reset_failure_)
       std::rethrow_exception(reset_failure_);
@@ -705,7 +733,7 @@ private:
   decltype(&ForwardTokenImpl<false>) forward_token_ = &ForwardTokenImpl<false>;
   template<bool Adapted>
   tokenization::TokenId ForwardPromptChunkImpl(
-      std::span<const tokenization::TokenId>, std::uint32_t, bool);
+      std::span<const tokenization::TokenId>, std::uint32_t, bool, std::size_t);
   template<bool Adapted>
   static std::vector<tokenization::TokenId> ForwardTokenBatchImpl(
       std::span<const QwenGpuBatchItem>);
@@ -718,9 +746,29 @@ private:
   [[nodiscard]] GpuSamplingParameters PrepareGpuSamplingParameters(
       const sampling::SamplerState& sampler);
 
+  /// The last `tail_rows` tokens are a prompt tail: computed, but not part of
+  /// the pass's state, position or logits.
   [[nodiscard]] tokenization::TokenId ForwardPromptChunk(
       std::span<const tokenization::TokenId> prompt_tokens,
-      std::uint32_t start_pos, bool compute_logits);
+      std::uint32_t start_pos, bool compute_logits, std::size_t tail_rows = 0);
+  /// The next token after row `row` of the last prompt pass.
+  [[nodiscard]] tokenization::TokenId PromptHead(std::size_t row);
+  /// Rows of the hidden states captured per prompt token.
+  [[nodiscard]] std::size_t CapturedRowSize() const;
+  /// What SetPromptTail's tokens left behind: their recurrent state is in the
+  /// arena's spare state, their last hidden row in the last pass's.
+  struct PromptTail {
+    std::vector<tokenization::TokenId> tokens;
+    std::uint32_t position{};
+    std::size_t last_row{};
+    bool captured{};
+    std::vector<std::uint32_t> captured_layers;
+    std::vector<float> hidden;
+  };
+  [[nodiscard]] bool KeepsPromptTail(
+      std::span<const tokenization::TokenId> tokens,
+      std::uint32_t position) const;
+  [[nodiscard]] tokenization::TokenId FinishPromptTail(bool compute_logits);
   [[nodiscard]] std::vector<tokenization::TokenId>
   ForwardDecodeEquivalentVerificationChunk(
       std::span<const tokenization::TokenId> candidate_tokens,
@@ -743,6 +791,8 @@ private:
     steered_graph_executor_.Reset();
   }
   models::qwen::vision::DeviceInput vision_input_;
+  std::vector<tokenization::TokenId> next_tail_;
+  std::optional<PromptTail> kept_tail_;
   std::vector<float> h_logits_;
   PromptHiddenBuffer h_prompt_hidden_;
   std::vector<float> h_verification_hidden_;

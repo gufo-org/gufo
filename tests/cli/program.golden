@@ -113,7 +113,7 @@ Options:
 Server:
   -i, --host <IP>              Bind address
   -p, --port <N>               Port to listen on
-  -j, --sessions <N>           Preallocated GPU request sessions
+  -j, --sessions <N>           Most requests served at once (default: set by the model)
       --max-connections <N>    Maximum simultaneous HTTP connections
       --max-request-bytes <N>  Maximum HTTP request body bytes
       --no-download            Fail when the model is not installed instead of downloading it
@@ -861,7 +861,7 @@ Text adapters:
 Server:
   -i, --host <IP>              Bind address
   -p, --port <N>               Port to listen on
-  -j, --sessions <N>           Preallocated GPU request sessions
+  -j, --sessions <N>           Most requests served at once (default: set by the model)
       --max-connections <N>    Maximum simultaneous HTTP connections
       --max-request-bytes <N>  Maximum HTTP request body bytes
       --no-download            Fail when the model is not installed instead of downloading it
@@ -942,7 +942,7 @@ Storage:
 Server:
   -i, --host <IP>              Bind address
   -p, --port <N>               Port to listen on
-  -j, --sessions <N>           Preallocated GPU request sessions
+  -j, --sessions <N>           Most requests served at once (default: set by the model)
       --max-connections <N>    Maximum simultaneous HTTP connections
       --max-request-bytes <N>  Maximum HTTP request body bytes
       --no-download            Fail when the model is not installed instead of downloading it
@@ -1170,7 +1170,7 @@ Storage:
 Server:
   -i, --host <IP>              Bind address
   -p, --port <N>               Port to listen on
-  -j, --sessions <N>           Preallocated GPU request sessions
+  -j, --sessions <N>           Most requests served at once (default: set by the model)
       --max-connections <N>    Maximum simultaneous HTTP connections
       --max-request-bytes <N>  Maximum HTTP request body bytes
       --no-download            Fail when the model is not installed instead of downloading it

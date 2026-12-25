@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "gufo/ext/text.hpp"
@@ -25,6 +26,12 @@ struct LayeredPrefillCase {
   /// host does for a profile whose rounds are wider than one session; their
   /// lone reference is the same batches without the prompt.
   std::vector<std::vector<ext::TextRunnerToken>> more_decoder_prompts;
+  /// Prompts of up to one scheduling unit that run inside the first pass, each
+  /// at its own layer boundary, for a profile with `nested_prefill_groups`.
+  /// With any, passes have that many groups, the decoders step at every
+  /// `nested_prefill_groups` / `max_layer_groups`-th boundary, and the runner
+  /// must yield only where the host wants it to.
+  std::vector<std::vector<ext::TextRunnerToken>> nested_prompts;
   std::size_t prompt_output_tokens{4};
   std::size_t decoder_output_tokens{16};
   /// Top log-probabilities compared at every output position; none compares
@@ -39,11 +46,20 @@ struct LayeredPrefillCase {
 
 /// Runs `runner` through three fresh state pools, greedily: the prompt alone,
 /// the decoders alone, then the decoders decoding one step in each yield of
-/// the prompt's layered passes. Returns every difference in tokens or
-/// log-probabilities against the lone runs; empty means bit-identical.
+/// the prompt's layered passes. Nested prompts add a pool each for their lone
+/// runs. Returns every difference in tokens or log-probabilities against the
+/// lone runs; empty means bit-identical.
 [[nodiscard]] std::vector<std::string> CheckLayeredPrefill(
     const std::shared_ptr<ext::TextModelRunner>& runner,
     const LayeredPrefillCase& test);
+
+/// The same check on real weights for a runner whose profile nests prompts:
+/// three of them inside the pass, beside one decoder and beside three batched
+/// ones, with prompt checkpoints, and without log-probabilities. Needs a
+/// context of 16,384 tokens and seven sessions. Prints a line per case and
+/// every difference; true when there is none.
+[[nodiscard]] bool CheckNestedPrefills(
+    std::string_view name, const std::shared_ptr<ext::TextModelRunner>& runner);
 
 }  // namespace gufo::test
 

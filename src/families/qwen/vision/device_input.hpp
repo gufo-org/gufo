@@ -3,6 +3,7 @@
 
 #include <hip/hip_runtime.h>
 
+#include <algorithm>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -34,6 +35,21 @@ public:
   void PrepareRope(hipStream_t stream);
   void Inject(float* hidden, std::uint32_t position, std::uint32_t count,
               std::uint32_t width, std::uint32_t hc, hipStream_t stream);
+  /// Frees the embeddings of images that end at or before `position`, whose
+  /// rows the model has computed. A prompt computed again from an earlier
+  /// row encodes them again.
+  void ReleaseInjected(std::uint32_t position);
+  /// Most device bytes a session holds for images at `context` when each pass
+  /// injects at most `pass_rows` rows and ReleaseInjected() runs before it:
+  /// every position, and the embeddings of the images one pass can touch.
+  [[nodiscard]] static std::size_t MaxBytes(std::uint32_t context,
+                                            std::uint32_t pass_rows,
+                                            std::uint32_t width) noexcept {
+    const std::size_t rows = std::min<std::size_t>(
+        context, std::size_t{pass_rows} + 2 * std::size_t{kMaxImageRows});
+    return rows * width * sizeof(float) +
+           std::size_t{context} * 3 * sizeof(std::int32_t) + sizeof(DeviceRope);
+  }
   [[nodiscard]] const DeviceRope* rope() const noexcept { return descriptor_; }
   [[nodiscard]] const RopeLayout& layout() const noexcept { return layout_; }
   [[nodiscard]] const std::shared_ptr<const Prompt>& PromptAttachment()

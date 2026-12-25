@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "src/platform/os/pages.hpp"
 #include "src/runtime/sched/policy.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
 #include "src/serving/text/text_lora.hpp"
@@ -36,6 +37,12 @@ inline constexpr std::size_t kDefaultMaxBufferedOutputBytesTotal =
 struct TextSchedulerPolicy {
   /// Internal cadence; idle monitoring performs no work during inference.
   std::chrono::milliseconds device_probe_interval{std::chrono::seconds(5)};
+  /// For `awake_time` after its last work, an idle scheduler probes a device
+  /// that sleeps deeply this often instead, so that a follow-up finds it
+  /// awake. Zero does not.
+  std::chrono::milliseconds awake_interval{platform::DeviceSleepsDeeply() ? 150
+                                                                          : 0};
+  std::chrono::milliseconds awake_time{std::chrono::minutes(10)};
   /// Internal bound after which a still-queued stream reports its start, so
   /// transports can keep the connection alive while it waits.
   std::chrono::milliseconds stream_start_delay{std::chrono::seconds(5)};
@@ -69,6 +76,11 @@ struct TextSchedulerPolicy {
   std::chrono::microseconds restore_beside_decoders_after{
       std::chrono::milliseconds(10)};
   double restore_beside_rounds{1.0};
+  /// How long after requests last ran side by side another arrival counts as
+  /// likely (sched::WorkQueues::arrival_likely). Until then a lone prompt
+  /// takes the runner's widest passes, as with one session: on Inkling 2 and
+  /// NemoChonk Nano, bounding them costs up to 9% of a long prompt's speed.
+  std::chrono::milliseconds overlap_memory{std::chrono::minutes(1)};
 };
 
 /// Single-owner scheduler for opaque text-model runner states.

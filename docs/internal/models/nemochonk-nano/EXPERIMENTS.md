@@ -279,3 +279,20 @@ empty pass takes 589 µs.
 | `mqa_out` | 107 | 437 | 637 | 604 | 167 |
 | Head | 457 | 1,865 | 2,599 | 1,939 | 74 |
 | Sum | 5,792 | 23,642 | 28,315 | 26,520 | 2,878 |
+
+## Shared expert beside the routed ones on Windows
+
+Prompt passes run the latent and shared experts on a second stream, in the gaps
+that end each launch of the routed ones. On Linux that always helps. On Windows
+a fork and its join take 50 to 150 µs, so it depends on the pass. Resident
+UD-Q4_K_XL, December 2026:
+
+| Prompt tokens | Time with the second stream |
+| ---: | ---: |
+| up to 525 | −12.6 to −21 % |
+| 1,200 | 0 % |
+| from 4,000 | +1.2 to +1.7 % |
+
+Windows therefore uses it up to 1,024 rows (`kSlowJoinRows`). In decode, a
+kernel on the second stream that polls for the main one's progress ran until its
+time limit: 9 tokens/s against 76 on one stream.

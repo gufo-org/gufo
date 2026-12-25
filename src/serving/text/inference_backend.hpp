@@ -84,6 +84,8 @@ public:
 
   /// Loads weights from a GGUF file, or a model directory a provider's `probe`
   /// claims. Returns false and sets *error on failure.
+  /// `session_count` 0 opens the provider's `default_sessions`, or fewer where
+  /// they do not fit.
   /// `enable_yarn` opts Flash-Next into YaRN, required for (and only accepted
   /// with) a `max_context` above its native context; each session scales only
   /// past the native context. `prepare_runner_options` runs after the
@@ -99,13 +101,15 @@ public:
             const PrepareRunnerOptions& prepare_runner_options = {},
             const LoadProgress& on_progress = {});
 
-  /// Installs a previously prepared runner with request-owned sessions.
+  /// Installs a previously prepared runner with request-owned sessions:
+  /// `session_count`, or with `automatic_sessions` as many of them as fit.
   bool load(std::shared_ptr<ext::TextModelRunner> runner, std::string* error,
             std::size_t session_count = 1,
             TextSchedulerPolicy scheduler_policy = {},
             const TextDiskCacheConfig& disk_cache_config = {},
             TextRunnerRamCacheOptions ram_cache_config = {},
-            const ext::TextLoraOptions& lora = {});
+            const ext::TextLoraOptions& lora = {},
+            bool automatic_sessions = false);
 
   /// Makes this backend a rank of a paired TP=2 pair (`PairTpRanks`). Call
   /// before `load`: the model loads its share of the weights through the

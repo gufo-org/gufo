@@ -26,8 +26,17 @@ std::size_t Policy::SharedPassTokens() const {
              : std::min(profile.shared_pass_tokens, profile.pass_tokens);
 }
 
+std::size_t Policy::ArrivalGroups(const PrefillingRequest& request,
+                                  std::size_t pass_tokens) const {
+  // A pass within a unit is over before a nested prompt would be worth it.
+  return std::min(request.remaining_tokens, pass_tokens) <= options_.unit_tokens
+             ? 1
+             : std::max<std::size_t>(options_.profile.nested_prefill_groups, 1);
+}
+
 std::size_t Policy::LayerGroups(const PrefillRate& rate,
-                                const PrefillingRequest& request) const {
+                                const PrefillingRequest& request,
+                                std::size_t pass_tokens) const {
   const auto& profile = options_.profile;
   const std::size_t remaining_tokens = request.remaining_tokens;
   // A short remainder, such as a cached continuation, is a short pass: each
@@ -45,7 +54,7 @@ std::size_t Policy::LayerGroups(const PrefillRate& rate,
             *context / PrefillRate::Milliseconds(kTargetDecoderWait))),
         1, profile.max_layer_groups);
   }
-  const std::size_t tokens = std::min(remaining_tokens, SharedPassTokens());
+  const std::size_t tokens = std::min(remaining_tokens, pass_tokens);
   const auto pass = rate.Estimate(tokens);
   // Until a lone pass has been measured, assume a full pass needs the most
   // groups.
@@ -113,11 +122,13 @@ Work Policy::Next(const WorkQueues& queues, const PrefillRate& rate) const {
       return PrefillWork{.request = next, .beside_decoders = true};
     // The runner keeps its efficient pass width and splits the pass by
     // layers, so decoders wait for one group, not one pass.
-    return PrefillWork{
-        .request = next,
-        .beside_decoders = true,
-        .max_tokens = SharedPassTokens(),
-        .layer_groups = LayerGroups(rate, queues.prefilling[next])};
+    const auto& prompt = queues.prefilling[next];
+    const std::size_t pass_tokens = SharedPassTokens();
+    return PrefillWork{.request = next,
+                       .beside_decoders = true,
+                       .max_tokens = pass_tokens,
+                       .layer_groups = LayerGroups(rate, prompt, pass_tokens),
+                       .arrival_groups = ArrivalGroups(prompt, pass_tokens)};
   }
 
   if (!queues.decoding.empty()) {
@@ -127,20 +138,30 @@ Work Policy::Next(const WorkQueues& queues, const PrefillRate& rate) const {
   }
 
   // Bound work for short waiting prefills and captures as well as decoders.
-  // A long prefill alone keeps the profile's pass width while a free session
-  // could admit an arrival, which then waits for one such pass, not a wider
-  // one the runner takes when nobody can join (#470). Otherwise it retains
-  // the runner's own widest pass.
+  // A long prefill alone keeps the profile's pass width while an arrival is
+  // likely, which then waits for one such pass, not a wider one (#470).
+  // Otherwise it retains the runner's own widest pass: free sessions nobody
+  // uses cost a single user no speed.
   bool peer_waiting = queues.capturing;
   for (std::size_t peer = 0; peer < queues.prefilling.size(); ++peer)
     peer_waiting |= peer != next && Short(queues.prefilling[peer]);
   std::optional<std::size_t> max_tokens;
   if (options_.incremental_prefill && peer_waiting)
     max_tokens = options_.unit_tokens;
-  else if (options_.incremental_prefill && queues.admission_open)
+  else if (options_.incremental_prefill && queues.arrival_likely)
     max_tokens = options_.profile.pass_tokens;
-  return PrefillWork{
+  PrefillWork work{
       .request = next, .peer_waiting = peer_waiting, .max_tokens = max_tokens};
+  if (options_.incremental_prefill) {
+    // An arrival that runs inside this pass then decodes beside it.
+    const auto& prompt = queues.prefilling[next];
+    const std::size_t pass_tokens =
+        max_tokens.value_or(prompt.remaining_tokens);
+    work.arrival_groups = ArrivalGroups(prompt, pass_tokens);
+    if (work.arrival_groups > 1)
+      work.layer_groups = LayerGroups(rate, prompt, pass_tokens);
+  }
+  return work;
 }
 
 }  // namespace gufo::sched

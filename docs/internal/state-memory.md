@@ -29,11 +29,37 @@ Rules for a model using regions:
   queue on the device. Regions end with their sessions.
 
 Without virtual memory management (`hipDeviceAttributeVirtualMemoryManagementSupported`),
-or where device pages are not host RAM (`platform::DevicePagesUseHostMemory`:
-Windows, whose HIP has virtual memory management but takes pages from the
-dedicated carve-out, so holding outstanding state back from host budgets would
-shrink them for nothing), a region allocates its full size with `hipMalloc`,
-zeroed like new pages, and `Ensure` only checks bounds.
+a region allocates its full size with `hipMalloc`, zeroed like new pages, and
+`Ensure` only checks bounds.
+
+### Windows
+
+On Windows, device pages come from the dedicated carve-out, not from host RAM
+(`platform::DevicePagesUseHostMemory` is false). Regions are demand-mapped all
+the same, with five differences:
+
+- What sessions were promised is held back from host budgets only past the free
+  bytes of the carve-out (`StateLedger::HostOutstandingBytes`).
+- The pool creates no pages ahead at load, so loading takes only the memory
+  that weights and fixed state need. A page costs 3 us to create and 128 us to
+  map (medians); device memory has no compaction to avoid.
+- `MapAhead` does nothing, so `Ensure` maps every page on the model's thread.
+  HIP maps a page and uploads a kernel's code, at its first launch, through one
+  internal queue under different locks. When two threads did both at once, the
+  device was lost (`platform::CanMapPagesBesideLaunches`). A thread that runs
+  kernels beside the model's must load them before the first request, as
+  `hip::LoadSnapshotCopy` does for captures.
+- Pages can't be exported, so the RAM cache keeps pinned host pages, and
+  checkpoints copy rows instead of sharing them. HIP takes twice the bytes of
+  such pages off the device heap's free figure.
+- The HIP runtime keeps every device address in one range, 256 GiB by default,
+  and faults when a reservation no longer fits. Gufo widens it to 4 TiB before
+  the runtime loads (`platform::WidenGpuAddressRange`), which takes no memory.
+
+Measured with Qwen4 35B-A3B (UD-Q4_K_XL, DFlash2) at 1,048,576 tokens, load
+takes 28.4 GiB of GPU memory with one session, 31.1 GiB with four and 35.1 GiB
+with eight. With full-size allocations, one session took 49.4 GiB and three
+didn't fit. The speed of a lone request didn't change.
 
 ## Declaring session state
 
@@ -110,7 +136,11 @@ Lent pages return to the cache, the others to the pool.
 `event=session_tails_released` logs the bytes, sessions and time.
 
 A page recycled from a released region is zeroed before reuse, as new pages
-are: tile reads masked past a frontier must never meet NaN patterns.
+are: tile reads masked past a frontier must never meet NaN patterns. On Windows
+every page is zeroed, new ones too: the HIP runtime keeps some 64 MB of released
+memory and hands it out again with its old bytes
+(`platform::NewDevicePagesAreZero()`). A clear takes 0.04 ms for one page and
+3.5 ms for 700 MB.
 
 ## Ledger
 
@@ -191,7 +221,8 @@ The load log reports `borrowable_bytes`, `usable_borrow_bytes` and
 `own_grant_bytes` on the cache's `configured` event and `backing=state_pages`
 on `backing_prepared`. Without
 virtual memory management, exportable pages or a CPU reservation of the range
-(Windows today), the cache keeps pinned host pages and does not borrow.
+(Windows has no exportable pages), the cache keeps pinned host pages and does
+not borrow.
 
 It also does not borrow where the GPU heap is smaller than host memory less
 its background floor (`mem::HeapCoversHost`). State pages are charged to that
@@ -460,6 +491,22 @@ of a session (`TextRunnerResourceClaim::demand_mapped_state_bytes`), and
   otherwise;
 - otherwise the load is refused, as before.
 
+Without `--sessions`, the server opens the number the model's provider names
+(`TextProvider::default_sessions`), or as many as pass this check, down to one
+(`mem::FitAutomaticSessions`). Only demand-mapped sessions count, since others
+would take their full size at load. Sessions no one asked for leave the RAM
+cache its room: they share the capacity less the cache's budget, but never less
+than one full context (`mem::CapacityBeside`). On Windows, where the cache
+can't borrow unwritten state, all sessions that share leave it.
+
+A model that streams its experts keeps all of them in memory where one session
+could. More sessions share what is left beside the experts
+(`expert_stream::Store::FullGrantBytes`) and the RAM cache, or fewer sessions
+open. Each expert left out would be read from disk whenever a token needs it,
+which slows a lone request too. NemoChonk Nano, with 128 GB of memory on Windows
+and four sessions at 1,048,576 tokens, kept 8,378 of its 14,336 experts before
+this rule: a long prompt took 1.6 times as long.
+
 The ledger's **promise cap** is set to the shared state, so every other
 budget (the RAM cache grant, snapshots, scratch, copy widths) sees the
 remaining headroom (the same memory as with `full_sessions` full-context
@@ -473,6 +520,10 @@ regions and charges their pages to the shared state: the larger of its
 charge more than the shared state; a region maps a page only if its account
 can charge it, and map-ahead stops at the need.
 
+Loading backs each session's first 2,048 tokens (`StateAccount::Back`), so its
+first request maps no pages. On Windows that had cost each session's first
+request 5-10 ms.
+
 The scheduler drives it:
 
 1. **Admission.** A request reserves its prompt plus up to 8,192 generated
@@ -481,7 +532,7 @@ The scheduler drives it:
 2. **Reclaim.** When short, `ComponentTextCache::ReclaimState` first unmaps
    pages past each session's need (map-ahead, an older and longer
    conversation), then drops idle sessions' live frontiers, cheapest to lose
-   first (cold admission's order) and never the one the request continues.
+   first (cold admission's order) and never the one a new request continues.
    Dropping takes the slot through cold reassignment, which copies rows that
    RAM checkpoints still borrow before they are unmapped; pages a checkpoint
    shares stay with it and are not copied. A session without a
@@ -500,12 +551,26 @@ The scheduler drives it:
 3. **Queue.** A request that still does not fit waits, in arrival order (a
    later one never passes the oldest), until its deadline; state frees as
    requests end. The log shows `event=state_wait` and `state_wait_end`.
-4. **Decode.** A decoding request claims 8,192 more tokens when fewer than
-   1,024 of its claim remain, up to its token limit. One that cannot pauses
-   (`state_paused`) and resumes first when state frees (`state_resumed`).
-5. **Preempt.** When every running request is paused, none can free state:
-   the most recently admitted stops with 503 `memory_pressure` (retryable).
-6. **Refuse.** A prompt the shared state never holds is refused at submit
+4. **Decode.** A decoding request claims 8,192 more tokens when fewer than 1,024
+   of its claim remain, up to its token limit, and 4,096 or 2,048 when that no
+   longer fits: a request may end before they run out. When not even those fit,
+   the most recently admitted request that still holds rows **parks**
+   (`state_parked`) and pauses (`state_paused`), so the older ones go on. When
+   the short one is itself the newest, it only pauses, and keeps its rows until
+   an older one needs the room. Paused requests take the state that frees before
+   new requests do, oldest first (`state_resumed`).
+5. **Park.** `ComponentTextCache::Lease::Park` copies the request's K/V rows to
+   the RAM cache's backing, dropping the least valuable checkpoints for room,
+   then releases its pages and its claim. State outside regions (recurrent
+   state, draft rows, sampler) stays in place. On resuming, the rows are backed
+   and copied back, and the request continues with the same tokens: nothing is
+   computed again. `event=state_saved` and `state_loaded` report the bytes and
+   the time.
+6. **Preempt.** Where the rows do not fit in the RAM cache (or it is off, or
+   the session is mirrored on a second machine), a request pauses instead.
+   Once every running request is paused, none can free state, and the most
+   recently admitted stops with 503 `memory_pressure` (retryable).
+7. **Refuse.** A prompt the shared state never holds is refused at submit
    with 507 `insufficient_memory_permanent`; `/props` reports
    `max_prompt_tokens`, and a request's token limit ends where the shared
    state ends, as at the context.
@@ -547,9 +612,9 @@ shows what a release achieved.
 When a session's request ends, its need falls to the live frontier it keeps.
 `/metrics` publishes `gufo_shared_state_bytes`, `_charged_bytes`,
 `_reclaimable_bytes`, `_max_prompt_tokens`, and the `_waits_total`,
-`_pauses_total` and `_preemptions_total` counters. Where regions are not
-demand-mapped (Windows today), runners report no demand-mapped state and
-the full-context check stands.
+`_pauses_total`, `_parks_total` and `_preemptions_total` counters. Where
+regions are not demand-mapped, runners report no demand-mapped state and the
+full-context check stands.
 
 ## Results
 

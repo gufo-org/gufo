@@ -231,7 +231,11 @@ GufoTextHost TextLaunch::host() {
           [](void* context, GufoTextLoaded* loaded, GufoServeWriteFn write,
              void* write_ctx) noexcept {
             Call<TextLaunch>(context, [&](TextLaunch& self) {
+              // Rank 1 of a pair schedules nothing and lists no sessions.
+              const auto opened = self.backend().session_states().size();
+              const auto asked = self.context_.server().session_count;
               *loaded = {.context_tokens = self.backend().max_context(),
+                         .sessions = opened != 0 ? opened : asked.value_or(1),
                          .uses_hip = self.provider_uses_hip_};
               const auto fields = SpeculationLogFields(
                   self.speculative_, self.backend().draft_limit());
@@ -287,7 +291,8 @@ bool TextLaunch::Load(const ext::ParsedOptions& provider_options,
   backend->set_tp_pair(tp_pair_);
 #endif
   const bool loaded = backend->load(
-      config_.model, text, config_.max_context, context_.server().session_count,
+      config_.model, text, config_.max_context,
+      context_.server().session_count.value_or(0),
       TextSchedulerPolicy{
           .max_pending_requests = config_.max_pending_requests,
           .max_pending_requests_per_client =
@@ -395,7 +400,6 @@ std::optional<ServeResult> TextLaunch::Run() {
       .served_name_count = names.size(),
       .host = ServeBytes(server.host),
       .port = server.port,
-      .session_count = server.session_count,
       .max_tokens = config_.max_tokens,
       .max_pending_requests = config_.max_pending_requests,
       .max_pending_requests_per_client =

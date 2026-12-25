@@ -44,6 +44,8 @@ public:
   gufo::cache::testing::FakeAdapter& adapter;
   gufo::cache::Slot& slot;
   std::size_t position{0};
+  // What a pass carries across its layer groups.
+  std::vector<TextRunnerToken> scratch;
 };
 
 enum class Fault : std::uint8_t {
@@ -54,6 +56,10 @@ enum class Fault : std::uint8_t {
   kNoYield,
   // Only batched decoding reuses the pass's scratch.
   kBatchedScratch,
+  // Every session's prompt passes share one scratch.
+  kPrefillScratch,
+  // The pass yields without asking whether the host has work.
+  kUnaskedYield,
 };
 
 class HashRunner final : public TextModelRunner {
@@ -66,8 +72,9 @@ public:
         .state_abi = "layered-fake-v1",
         .max_context = 4096,
         .capabilities = {.incremental_prefill = true, .prefix_reuse = false},
-        .scheduling =
-            TextSchedulingProfile{.pass_tokens = 8, .max_layer_groups = 4}};
+        .scheduling = TextSchedulingProfile{.pass_tokens = 8,
+                                            .max_layer_groups = 4,
+                                            .nested_prefill_groups = 16}};
   }
   [[nodiscard]] TextRunnerResourceClaim ResourceClaim() const override {
     return {.resident_weights_bytes = 0,
@@ -122,11 +129,13 @@ public:
     std::vector<TextRunnerToken> rows(prompt.begin() + offset,
                                       prompt.begin() + offset + count);
     // The first layer group leaves its output in scratch for the next.
-    scratch_ = rows;
+    auto& scratch = SharesScratch() ? scratch_ : state.scratch;
+    scratch = rows;
     if (fault_ != Fault::kNoYield)
       for (std::size_t group = 1; group < state.prefill_yield_groups(); ++group)
-        state.YieldPrefill();
-    state.adapter.Append(state.slot, scratch_, scratch_);
+        if (fault_ == Fault::kUnaskedYield || state.WantsPrefillYield())
+          state.YieldPrefill();
+    state.adapter.Append(state.slot, scratch, scratch);
     state.position += count;
     return {.consumed_tokens = count,
             .decode_ready = state.position == prompt.size()};
@@ -164,6 +173,11 @@ public:
   }
 
 private:
+  [[nodiscard]] bool SharesScratch() const {
+    return fault_ == Fault::kSharedScratch ||
+           fault_ == Fault::kBatchedScratch || fault_ == Fault::kPrefillScratch;
+  }
+
   Fault fault_;
   mutable std::vector<TextRunnerToken> scratch_;
 };
@@ -226,7 +240,50 @@ void TestBatchedScratchIsCaught() {
          "a batched decode into the pass's scratch changes the prompt");
 }
 
+gufo::test::LayeredPrefillCase NestedCase() {
+  auto test = BatchedCase();
+  test.nested_prompts = {{800, 801, 802, 803}, {810}, {820, 821}};
+  return test;
+}
+
+void TestNestedPromptsPass() {
+  const auto failures = gufo::test::CheckLayeredPrefill(
+      std::make_shared<HashRunner>(Fault::kNone), NestedCase());
+  for (const auto& failure : failures)
+    std::fprintf(stderr, "%s\n", failure.c_str());
+  Expect(failures.empty(), "prompts inside a pass with its own scratch pass");
+}
+
+void TestPrefillScratchIsCaught() {
+  // Decoding inside the yields never touches it.
+  Expect(
+      gufo::test::CheckLayeredPrefill(
+          std::make_shared<HashRunner>(Fault::kPrefillScratch), BatchedCase())
+          .empty(),
+      "prompt passes alone may share their scratch");
+  const auto failures = gufo::test::CheckLayeredPrefill(
+      std::make_shared<HashRunner>(Fault::kPrefillScratch), NestedCase());
+  Expect(!failures.empty() && failures.front().starts_with("prompt token 0"),
+         "a nested prompt in the pass's scratch changes the prompt");
+}
+
+void TestUnaskedYieldIsCaught() {
+  const auto failures = gufo::test::CheckLayeredPrefill(
+      std::make_shared<HashRunner>(Fault::kUnaskedYield), NestedCase());
+  Expect(
+      !failures.empty() &&
+          failures.front() == "the runner yielded where the host had no work",
+      "a nesting runner asks before it yields");
+}
+
 void TestCaseValidation() {
+  auto nested = NestedCase();
+  nested.nested_prompts.front().resize(513);
+  Expect(gufo::test::CheckLayeredPrefill(
+             std::make_shared<HashRunner>(Fault::kNone), nested) ==
+             std::vector<std::string>{
+                 "a nested prompt must fit one scheduling unit"},
+         "only a short prompt runs inside another one's pass");
   auto test = Case();
   test.prompt.resize(8);
   Expect(
@@ -244,5 +301,8 @@ int main() {
   TestMissingYieldIsCaught();
   TestBatchedDecodersPass();
   TestBatchedScratchIsCaught();
+  TestNestedPromptsPass();
+  TestPrefillScratchIsCaught();
+  TestUnaskedYieldIsCaught();
   TestCaseValidation();
 }

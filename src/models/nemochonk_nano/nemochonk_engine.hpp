@@ -103,6 +103,9 @@ struct Fused {
 struct PrefillYield {
   int groups{1};
   std::function<void()> yield;
+  /// Asked once per group boundary: where it returns false, the pass goes on
+  /// without waiting for the device. Unset, every boundary yields.
+  std::function<bool()> wanted;
   /// The request's cancellation check, polled after every block; a
   /// cancelled pass stops there (PrefillCancelled, the session invalid).
   std::function<bool()> cancelled;
@@ -248,8 +251,8 @@ struct ExpertStreaming {
 
 /// How Load chose to stream: `needed` is what the resident model would take
 /// (weights, MTP, other_resident_bytes, a 4 GiB reserve) and `available`
-/// the host's available memory then; both are zero when streaming was asked
-/// for.
+/// what expert_stream::WeightBytesAvailable said then; both are zero when
+/// streaming was asked for.
 struct ExpertStreamingDecision {
   bool automatic{false};
   std::uint64_t needed_bytes{0};
@@ -261,13 +264,15 @@ public:
   /// Most rows one prefill pass runs; longer prompts take several passes.
   static constexpr int kPassRows = 32768;
   /// Rows of serving's shared prompt passes while the experts stream (another
-  /// request could join or decodes); also their cache's narrow_rows.
+  /// request runs or is likely to arrive); also their cache's narrow_rows.
   static constexpr int kStreamedSharedPassRows = 2048;
   /// Pass widths of the prompt plan (nemochonk_pass_plan.hpp). kLastPassRows is
   /// also the resident scratch's rows (kNarrowPassRows while the experts
   /// stream); wider passes use a transient ScratchArena set (PrefillPassRows).
   static constexpr int kNarrowPassRows = nemochonk::kNarrowPassRows;
   static constexpr int kLastPassRows = nemochonk::kLastPassRows;
+  /// Most rows of a prompt pass inside another one (nested_groups()).
+  static constexpr int kNestedPassRows = 512;
   /// Most rows one Verify runs (the token plus its drafts).
   static constexpr int kMaxVerifyRows = 8;
   /// Most MTP drafts a step (the layer was trained for three); how many of
@@ -364,10 +369,16 @@ public:
   /// Most rows of a shared prompt pass: kNarrowPassRows, or
   /// kStreamedSharedPassRows while the experts stream.
   [[nodiscard]] std::size_t SharedPassRows() const;
+  /// The groups of a pass whose yield may run another session's prompt pass
+  /// (at most kNestedPassRows rows): its blocks, or zero while the experts
+  /// stream.
+  [[nodiscard]] std::size_t nested_groups() const {
+    return nested_scratch_ ? blocks_.size() : 0;
+  }
   /// Whether a pass of `rows` rows could run now. With demand mapping it maps
   /// nothing; without, it allocates the wide scratch (then kept) if it fits.
   [[nodiscard]] bool PreparePassRows(std::size_t rows);
-  /// Unmaps demand-mapped wide prefill scratch (no pass may be running).
+  /// Unmaps demand-mapped wide prefill scratch, unless a pass is running.
   void ReleasePrefillScratch() noexcept;
   /// Prefill of one pass (at most PassLimit() tokens) that also captures the
   /// ascending `boundaries` inside it (CanCaptureInPass each, at most
@@ -509,6 +520,20 @@ private:
     mem::StateBufferId mtp_k{}, mtp_v{}, mtp_idx{}, h_last{};
   };
   [[nodiscard]] StateLayout DeclareState() const;
+  /// One prompt pass running, from its PrefillPassRows to its end. A second
+  /// one runs inside the first's yield, on buffers of its own.
+  class PromptPass {
+  public:
+    explicit PromptPass(Engine& engine) : engine_(engine) {
+      ++engine_.prompt_passes_;
+    }
+    ~PromptPass() { --engine_.prompt_passes_; }
+    PromptPass(const PromptPass&) = delete;
+    PromptPass& operator=(const PromptPass&) = delete;
+
+  private:
+    Engine& engine_;
+  };
   [[nodiscard]] Scratch& PrefillScratch(int rows);
   /// Sets the rows of the pass whose final streams are read: without the MTP
   /// head, the logit rows and the in-pass checkpoints'.
@@ -658,9 +683,13 @@ private:
   hipStream_t stream_{};
   // Decode and verification run the latent down and the shared expert here,
   // beside the routed experts on stream_: fork_ev_ hands over the FFN reads,
-  // lat_ev_ returns the latent, join_ev_ the shared expert's update.
+  // lat_ev_ returns the latent, join_ev_ the shared expert's update. Null, as
+  // is idx_side_, where streams do not join fast
+  // (platform::DeviceStreamsJoinFast).
   hipStream_t side_{};
   hipEvent_t fork_ev_{}, lat_ev_{}, join_ev_{};
+  // The same work of prompt passes: side_, or a stream of its own without it.
+  hipStream_t prompt_side_{};
   // The MQA indexer's head weights (idx_ev_), beside side_'s experts.
   hipStream_t idx_side_{};
   hipEvent_t idx_ev_{};
@@ -672,6 +701,8 @@ private:
   std::unique_ptr<Scratch> prefill_scratch_;  // kNarrowPassRows, resident
   std::unique_ptr<mem::ScratchArena> prefill_arena_;  // wide_scratch_'s rows
   std::unique_ptr<Scratch> wide_scratch_;             // kPassRows
+  std::unique_ptr<Scratch> nested_scratch_;           // kNestedPassRows
+  int prompt_passes_{0};                              // running (PromptPass)
   std::size_t wide_set_{0};                           // its ScratchArena set
   // Without demand mapping: wide_scratch_'s rows, from the first wide pass.
   void* wide_block_{nullptr};
@@ -739,11 +770,15 @@ private:
   std::vector<int> gdp_ordinal_;  // per block, -1 for MQA
   int gdp_blocks_{0};
   // In-pass checkpoints [kMaxPassCheckpoints][...].
-  float* cp_state_{};   // [GDP blocks][state]
-  float* cp_conv_{};    // [GDP blocks][conv]
-  float* cp_logits_{};  // [kVocab]
-  float* cp_h_last_{};  // [3072]: the boundaries' head rows (h_last with MTP)
-  float* logs_{};       // the two verification row logs (RowLog)
+  struct CheckpointBuffers {
+    float* state{};   // [GDP blocks][state]
+    float* conv{};    // [GDP blocks][conv]
+    float* logits{};  // [kVocab]
+    float* h_last{};  // [3072]: the boundaries' head rows (h_last with MTP)
+  };
+  CheckpointBuffers checkpoints_;         // a prompt pass's
+  CheckpointBuffers nested_checkpoints_;  // nested_scratch_'s
+  float* logs_{};  // the two verification row logs (RowLog)
   /// Which of the two logs the last verification wrote: the next one applies
   /// its kept rows while it writes the other.
   int log_side_{0};

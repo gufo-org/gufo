@@ -65,6 +65,32 @@ its own harness adapter. Add tool suites when tools are advertised and
 [functional runner guide](../../tests/functional/README.md) for audio and
 embedding recipes, oracle requirements and timing rules.
 
+## Prompts inside a pass
+
+Where a prompt pass leaves its scratch intact while another one runs between its
+layers, set `nested_prefill_groups` to the layers of a pass: every session owns
+that scratch, or the runner sets the outer pass's rows aside. A text prompt of up
+to 512 uncached tokens that arrives during a pass then runs whole at the next
+layer, instead of after the pass: a second or more earlier behind a long prompt.
+Gufo then calls `SetPrefillYield(groups, yield, wanted)` with that many groups,
+for a prompt alone too:
+
+- Call `state.WantsPrefillYield()` once at every boundary, before waiting for the
+  device. Where it returns false, go on: a pass nobody interrupts costs
+  nothing.
+- Where it returns true, finish the queued layers and call
+  `state.YieldPrefill()`. It may then prefill, restore, capture and decode other
+  sessions.
+- Queue only a few layers ahead of the device, about 80 ms, so an arrival does
+  not wait for work already queued.
+
+`nested_prefill_groups` is zero by default: an arrival waits for the pass to
+end. In-tree tests check a runner that sets it with
+`gufo::test::CheckNestedPrefills`
+(`tests/support/layered_prefill_conformance.hpp`), on real weights: the pass and
+the prompts inside it must produce the tokens and log-probabilities they have
+alone.
+
 ## Repository checks and the template
 
 Weight-free suites exercise the public API and negative fixtures:

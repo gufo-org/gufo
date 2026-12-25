@@ -371,6 +371,9 @@ public:
   ~Scenario() {
     released = true;
     scheduler.reset();
+    if (runner)
+      for (const auto& [call, action] : runner->script)
+        Line("  never reached: " + call);
     settle_poll = {};
     control->accounts.clear();
   }
@@ -828,9 +831,15 @@ void Prefill() {
     s.Start(2, 4, 8);
     s.Submit(1, {.prompt = 30, .max = 1, .stream = true, .progress = true});
     s.Results();
-    s.At("prefill 2 at=0 n=8", [&] { s.Submit(3, {.prompt = 30, .max = 1}); });
+    s.At("prefill 2 at=0 n=30", [&] { s.Submit(3, {.prompt = 30, .max = 1}); });
     s.Submit(2, {.prompt = 30, .max = 1});
     s.UntilTerminal(2);
+    s.Results();
+    // Two requests just ran side by side: another may arrive during this one,
+    // until it takes the last session.
+    s.At("prefill 4 at=0 n=8", [&] { s.Submit(5, {.prompt = 30, .max = 1}); });
+    s.Submit(4, {.prompt = 30, .max = 1});
+    s.UntilTerminal(4);
     s.Results();
   }
   {
@@ -904,6 +913,7 @@ void Fairness() {
   {
     Scenario s("a long prompt ages past shorter ones");
     s.policy.max_pending_requests_per_client = 8;
+    s.control->prefill_capacity = 4;
     s.Start(2, 4);
     s.At("prefill 1 at=0 n=4", [&] {
       for (TextRunnerToken label : {2, 3, 4, 5, 6, 7})
@@ -1018,6 +1028,7 @@ void Cancellation() {
   }
   {
     Scenario s("cancelled in prefill");
+    s.control->prefill_capacity = 4;
     s.Start(3, 4);
     s.At("prefill 1 at=4 n=4", [&] { s.Cancel(1); });
     s.At("prefill 2 at=4 n=4", [&] { s.Disconnect(2); });
@@ -1278,6 +1289,7 @@ void DeviceLoss() {
     s.log_idle = true;
     s.policy.device_probe_interval = milliseconds(3000);
     s.policy.idle_interval = milliseconds(1000);
+    s.policy.awake_interval = milliseconds(0);
     s.Start(1);
     for (int tick = 0; tick < 4; ++tick) {
       UntilParked(milliseconds(1000));
@@ -1379,6 +1391,7 @@ void Output() {
 
 void Counters() {
   Scenario s("metrics and sessions of a plain and a failed request");
+  s.control->prefill_capacity = 4;
   s.Start(2, 4);
   MetricsDelta metrics;
   s.At("prefill 1 at=4 n=2", [&] { s.Slots(); });
@@ -1423,13 +1436,14 @@ void Shutdown() {
 void ShutdownWaiting() {
   Scenario s("shutdown with a request waiting for a shared prefix");
   s.KeepCheckpoints();
+  s.control->prefill_capacity = 600;
   s.released = true;
   s.Start(2, 512);
   std::thread stopper;
-  s.At("prefill 1 at=0 n=512", [&] {
+  s.At("prefill 1 at=0 n=600", [&] {
     s.Submit(2, {.max = 1, .tokens = SharedPrompt(1200, 20'000, 40)});
   });
-  s.At("prefill 1 at=512 n=688", [&] {
+  s.At("prefill 1 at=600 n=600", [&] {
     s.Phases({1, 2});
     stopper = std::thread([&] { s.scheduler.reset(); });
     Until(
@@ -1476,13 +1490,14 @@ void Prefixes() {
   {
     Scenario s("followers wait for a shared prefix");
     s.KeepCheckpoints();
+    s.control->prefill_capacity = 600;
     s.Start(3, 512);
     s.SettleCaptures();
-    s.At("prefill 1 at=0 n=512", [&] {
+    s.At("prefill 1 at=0 n=600", [&] {
       s.Submit(2, {.max = 1, .tokens = prompt(2)});
       s.Submit(3, {.max = 1, .tokens = prompt(3)});
     });
-    s.At("prefill 1 at=512 n=688", [&] {
+    s.At("prefill 1 at=600 n=600", [&] {
       s.Slots();
       s.Phases({1, 2, 3});
       s.Cancel(3);
@@ -1494,14 +1509,15 @@ void Prefixes() {
   {
     Scenario s("the request others wait for is cancelled");
     s.KeepCheckpoints();
+    s.control->prefill_capacity = 600;
     s.Start(3, 512);
     s.SettleCaptures();
-    s.At("prefill 1 at=0 n=512", [&] {
+    s.At("prefill 1 at=0 n=600", [&] {
       s.Submit(2, {.max = 1, .tokens = prompt(2)});
       s.Submit(3,
-               {.max = 1, .deadline = milliseconds(600), .tokens = prompt(3)});
+               {.max = 1, .deadline = milliseconds(700), .tokens = prompt(3)});
     });
-    s.At("prefill 1 at=512 n=688", [&] {
+    s.At("prefill 1 at=600 n=600", [&] {
       // Cancelling waits for the capture under way, on the scheduler thread.
       s.released = true;
       s.Cancel(1);
@@ -1570,7 +1586,7 @@ void SharedState() {
     std::thread stopper;
     // Request 2 is 500 tokens behind, so it still runs when 1 pauses.
     s.At("advance 1 #500", [&] { s.Submit(2, {.max = 0}); });
-    s.At("advance 2 #6900", [&] {
+    s.At("advance 2 #8000", [&] {
       s.Slots();
       counts(s);
       stopper = std::thread([&] { s.scheduler.reset(); });

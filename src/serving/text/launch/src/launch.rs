@@ -7,6 +7,8 @@ use gufo_serve_host::{Exit, LaunchHost, OpenFailure};
 #[derive(Clone, Default)]
 pub struct Loaded {
     pub context_tokens: u32,
+    /// The requests the server runs at once.
+    pub sessions: usize,
     /// The model runs on HIP, so the load line reports its GPU memory.
     pub uses_hip: bool,
     /// The fields about speculation in the load line.
@@ -137,8 +139,7 @@ pub fn launch(
     };
     let loaded = text.describe();
     let sizes = |rank: &str| {
-        let sessions = options.session_count;
-        format!("{rank} sessions={sessions} context_tokens={}", loaded.context_tokens)
+        format!("{rank} sessions={} context_tokens={}", loaded.sessions, loaded.context_tokens)
     };
     if tp.is_worker() {
         let details = [b"model=", &runner_name[..], sizes(" tp_rank=1").as_bytes()].concat();

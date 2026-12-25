@@ -83,6 +83,9 @@ public:
 struct PrefillYield {
   std::size_t groups = 1;
   std::function<void()> yield;
+  /// Asked once per group boundary: where it returns false, the pass goes on
+  /// without spilling or waiting for the device. Unset, every boundary yields.
+  std::function<bool()> wanted;
   /// Polled between visits (about 40 ms apart in a 4,096-token pass); when it
   /// returns true (or throws) Forward waits for the queued work and throws
   /// PrefillCancelled. The session is then mid-pass and must be reset.
@@ -223,6 +226,8 @@ public:
   /// Tokens of a pass that is not the last: a remainder of up to kUbatch
   /// tokens runs as one pass instead of a full pass plus a short one.
   static constexpr std::uint32_t kPassStride = 4096;
+  /// Layer visits of one pass, between which it can yield.
+  static constexpr std::size_t kPassVisits = 48;
   [[nodiscard]] std::uint32_t ubatch() const { return ubatch_; }
   /// Tokens of the next pass when `remaining` tokens are left to prefill.
   [[nodiscard]] std::size_t NextPass(std::size_t remaining) const {

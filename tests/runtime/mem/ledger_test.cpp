@@ -1,10 +1,13 @@
 // CPU checks of the state ledger and host policy (src/runtime/mem).
 #include "src/runtime/mem/ledger.hpp"
 
+#include <algorithm>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <span>
 #include <vector>
 
 #include "src/runtime/mem/account.hpp"
@@ -28,6 +31,14 @@ void Totals() {
   assert(totals.reserved_bytes == 10 * kPageBytes);
   assert(totals.outstanding_bytes == 5 * kPageBytes);
   assert(ledger.UnmappedBytes() == 7 * kPageBytes);
+  // Pages in dedicated GPU memory take host RAM only once that is full.
+  assert(ledger.HostOutstandingBytes() == 5 * kPageBytes);
+  ledger.SetDedicatedFree(
+      +[]() noexcept -> std::uint64_t { return 4 * kPageBytes; });
+  assert(ledger.OutstandingBytes() == 5 * kPageBytes);
+  assert(ledger.HostOutstandingBytes() == kPageBytes);
+  ledger.SetDedicatedFree(+[]() noexcept -> std::uint64_t { return kGiB; });
+  assert(ledger.HostOutstandingBytes() == 0);
   // Pages pooled beyond the promise (a region was released) never make the
   // outstanding figure negative.
   ledger.RemoveReserved(10 * kPageBytes);
@@ -241,6 +252,65 @@ void UsableBorrow() {
   assert(ledger.LenderGrantBytes() == previous_grant);
 }
 
+void FitAutomatic() {
+  using gufo::mem::FitAutomaticSessions;
+  using Kind = gufo::mem::SessionFit::Kind;
+  // Room for all 4 sessions of 10 (8 demand-mapped) at full context.
+  auto automatic = FitAutomaticSessions(4, 10, 8, 40, 0);
+  assert(automatic.sessions == 4 && automatic.fit.kind == Kind::kFits);
+  // Room for one and the fixed state of the others: all 4 share its 8.
+  automatic = FitAutomaticSessions(4, 10, 8, 16, 0);
+  assert(automatic.sessions == 4 && automatic.fit.kind == Kind::kShared &&
+         automatic.fit.cap_bytes == 8);
+  // Less room opens fewer sessions rather than none.
+  automatic = FitAutomaticSessions(4, 10, 8, 13, 0);
+  assert(automatic.sessions == 2 && automatic.fit.cap_bytes == 8);
+  automatic = FitAutomaticSessions(4, 10, 8, 11, 0);
+  assert(automatic.sessions == 1 && automatic.fit.kind == Kind::kFits);
+  // One session too large for the capacity is refused with that capacity.
+  automatic = FitAutomaticSessions(4, 10, 8, 9, 0);
+  assert(automatic.sessions == 1 && automatic.fit.kind == Kind::kRefused);
+  // Nothing demand-mapped: every session would take its size at load.
+  assert(FitAutomaticSessions(4, 10, 0, 100, 0).sessions == 1);
+  // The room of other uses comes out of what the sessions share, down to one
+  // full context: 40 - 15 holds 2 * 10, less 4 * 2 fixed.
+  automatic = FitAutomaticSessions(4, 10, 8, 40, 15);
+  assert(automatic.sessions == 4 && automatic.fit.kind == Kind::kShared &&
+         automatic.fit.cap_bytes == 12);
+  automatic = FitAutomaticSessions(4, 10, 8, 40, 100);
+  assert(automatic.sessions == 4 && automatic.fit.kind == Kind::kShared &&
+         automatic.fit.cap_bytes == 8);
+  // What must stay in memory always does: 24 of 40 leave 16 for all 4, one
+  // more leaves 3 sessions, and too much leaves one, which counts on the whole
+  // capacity as if nobody asked for more.
+  automatic = FitAutomaticSessions(4, 10, 8, 40, 0, 24);
+  assert(automatic.sessions == 4 && automatic.fit.kind == Kind::kShared &&
+         automatic.fit.cap_bytes == 8);
+  assert(FitAutomaticSessions(4, 10, 8, 40, 100, 24).sessions == 4);
+  assert(FitAutomaticSessions(4, 10, 8, 40, 0, 25).sessions == 3);
+  for (const std::size_t kept : {29, 40, 1000}) {
+    automatic = FitAutomaticSessions(4, 10, 8, 40, 0, kept);
+    assert(automatic.sessions == 1 && automatic.fit.kind == Kind::kFits &&
+           automatic.fit.full_sessions == 4);
+  }
+}
+
+void Beside() {
+  using gufo::mem::CapacityBeside;
+  // 4 sessions of 10 (8 demand-mapped) in 40 leave up to 24 for other uses:
+  // one full context and three fixed parts of 2 stay.
+  assert(CapacityBeside(4, 10, 8, 40, 0) == 40);
+  assert(CapacityBeside(4, 10, 8, 40, 15) == 25);
+  assert(CapacityBeside(4, 10, 8, 40, 24) == 16);
+  assert(CapacityBeside(4, 10, 8, 40, 100) == 16);
+  // Without demand-mapped state, sessions leave only what they do not take.
+  assert(CapacityBeside(3, 10, 0, 40, 100) == 30);
+  // Sessions that do not fit are judged against the whole capacity.
+  assert(CapacityBeside(4, 10, 8, 15, 5) == 15);
+  assert(CapacityBeside(5, 10, 0, 40, 5) == 40);
+  assert(CapacityBeside(1, 10, 8, 9, 5) == 9);
+}
+
 void Fit() {
   using gufo::mem::FitSessions;
   using Kind = gufo::mem::SessionFit::Kind;
@@ -371,6 +441,92 @@ void CapAndAccounts() {
   }
   assert(ledger.ChargedBytes() == 0);
 
+  // A parked session: its rows leave in pieces of any size and come back.
+  {
+    // Two segments of 1,024 4 KiB rows (4 MiB each) and one of 64 KiB rows.
+    const RegionShape narrow{.row_bytes = 1 << 12, .rows = 1024, .segments = 2};
+    const RegionShape coarse{.row_bytes = 1 << 16, .rows = 128};
+    StateAccount account;
+    std::vector<std::vector<std::byte>> device;
+    std::vector<std::size_t> backed;
+    const auto add = [&](const RegionShape& shape, std::size_t per_row) {
+      const std::size_t i = device.size();
+      device.emplace_back(shape.segments * SegmentStride(shape));
+      backed.push_back(0);
+      account.AddRegion(
+          shape, per_row, [&, i](std::size_t rows) { backed[i] = rows; },
+          {.backed_rows = [&, i] { return backed[i]; },
+           .back =
+               [&, i](std::size_t rows) {
+                 backed[i] = std::max(backed[i], rows);
+                 return true;
+               },
+           .start =
+               [&, i](std::size_t offset, std::span<std::byte> host,
+                      bool save) {
+                 const auto bytes =
+                     std::span(device[i]).subspan(offset, host.size());
+                 if (save)
+                   std::ranges::copy(bytes, host.begin());
+                 else
+                   std::ranges::copy(host, bytes.begin());
+                 return true;
+               },
+           .wait = [] { return true; }});
+    };
+    device.reserve(2);
+    add(narrow, 1);
+    add(coarse, 8);
+    assert(account.PlanSave().bytes == 0);  // nothing backed
+    assert(account.Claim(300));
+    backed = {512, 20};
+    for (auto& region : device)
+      for (std::size_t i = 0; i < region.size(); ++i)
+        region[i] = static_cast<std::byte>(i * 31 + (i >> 12));
+    const auto written = device;
+    const auto saved = account.PlanSave();
+    // 300 rows of the first; the second backs 20 of the 38 the need covers.
+    assert(saved.tokens == 300 &&
+           saved.rows == (std::vector<std::size_t>{300, 20}));
+    assert(saved.bytes == 2 * 300 * 4096 + 20 * 65536);
+    std::vector<std::byte> host(saved.bytes);
+    std::vector<std::span<std::byte>> pieces;
+    for (std::size_t at = 0; at < host.size(); at += 1000003)
+      pieces.push_back(std::span(host).subspan(
+          at, std::min<std::size_t>(1000003, host.size() - at)));
+    assert(!account.Save(saved, std::span(pieces).first(1)));  // too small
+    assert(account.Save(saved, pieces));
+    (void)account.TrimTo(0);
+    assert(account.need_tokens() == 0 && backed[0] == 0 && backed[1] == 0);
+    for (auto& region : device)
+      std::ranges::fill(region, std::byte{0xee});
+    assert(account.Claim(saved.tokens));
+    assert(account.Load(saved, pieces));
+    assert(backed[0] == 300 && backed[1] == 20);
+    const auto same = [&](std::size_t region, std::size_t offset,
+                          std::size_t bytes) {
+      return std::ranges::equal(
+          std::span(device[region]).subspan(offset, bytes),
+          std::span(written[region]).subspan(offset, bytes));
+    };
+    assert(same(0, 0, 300 * 4096));
+    assert(same(0, SegmentStride(narrow), 300 * 4096));
+    assert(same(1, 0, 20 * 65536));
+    account.DisallowSave();
+    assert(account.PlanSave().bytes == 0);
+    // Pages backed ahead of the first request leave the need alone.
+    backed = {0, 0};
+    assert(account.SetNeed(0));
+    account.Back(512);
+    assert(backed[0] == 512 && backed[1] == 64);
+    assert(account.need_tokens() == 0);
+    // A region that cannot be copied keeps the whole session in place.
+    StateAccount fixed;
+    fixed.AddRegion(narrow, 1, {});
+    assert(fixed.Claim(1) && fixed.PlanSave().bytes == 0);
+  }
+  assert(ledger.ChargedBytes() == 0);
+
   // With a cap, sessions together never charge more than it.
   ledger.SetPromiseCap(40 * kPageBytes);
   ledger.AddReserved(64 * kPageBytes);
@@ -421,6 +577,8 @@ int main() {
   BorrowAboveFloor();
   UsableBorrow();
   Fit();
+  FitAutomatic();
+  Beside();
   CapAndAccounts();
   Lending();
   Buddyinfo();

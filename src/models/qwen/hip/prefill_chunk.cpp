@@ -53,7 +53,21 @@ bool UseQwen27bFp16Prefill(const models::QwenModelWeights& weights) {
   }
   return low_bit_ffn;
 }
+
+bool UseSsmRowSplit(const core::ModelConfig& config,
+                    const QwenGpuArena& arena) {
+  return detail::ShouldUseSsmRowSplitRecurrence(
+      IsDeltaNetRowSplitSupported(config.ssm_state_size, config.SsmValueSize()),
+      arena.d_ssm_kq_scales != nullptr && arena.d_ssm_alpha_beta != nullptr);
+}
 }  // namespace
+
+bool QwenGpuExecutor::CanKeepPromptTail() const {
+  // FP16 rows do not depend on the width of their pass; Q8_1 rows do.
+  return !lora_ && UseQwen27bFp16Prefill(weights_) &&
+         UseSsmRowSplit(weights_.config, arena_) &&
+         arena_.SpareRecurrentState().conv != nullptr;
+}
 
 double QwenGpuExecutor::PrefillPassCost(std::size_t rows) const {
   // Measured on gfx1151 at depth 2048 (gufo-org/gufo#1178): every pass reads
@@ -65,25 +79,24 @@ double QwenGpuExecutor::PrefillPassCost(std::size_t rows) const {
 
 tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
     std::span<const tokenization::TokenId> prompt_tokens,
-    std::uint32_t start_pos, bool compute_logits) {
+    std::uint32_t start_pos, bool compute_logits, std::size_t tail_rows) {
   if (lora_) {
     DeviceLoraPlan::Submission submission{*lora_, arena_.stream};
     return ForwardPromptChunkImpl<true>(prompt_tokens, start_pos,
-                                        compute_logits);
+                                        compute_logits, tail_rows);
   }
-  return ForwardPromptChunkImpl<false>(prompt_tokens, start_pos,
-                                       compute_logits);
+  return ForwardPromptChunkImpl<false>(prompt_tokens, start_pos, compute_logits,
+                                       tail_rows);
 }
 
 template<bool Adapted>
 tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
     std::span<const tokenization::TokenId> prompt_tokens,
-    std::uint32_t start_pos, bool compute_logits) {
+    std::uint32_t start_pos, bool compute_logits, std::size_t tail_rows) {
   CheckReset();
   const auto& config = weights_.config;
   const std::size_t hidden_size = config.hidden_size;
   const std::size_t intermediate_size = config.intermediate_size;
-  const std::size_t vocab_size = config.vocab_size;
   const std::size_t batch_size = prompt_tokens.size();
   const std::size_t attention_size = config.AttentionSize();
   const std::size_t kv_size =
@@ -100,6 +113,10 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
   if (batch_size > arena_.GetMaxBatch()) {
     throw std::length_error("prompt chunk exceeds the GPU batch length");
   }
+  if (tail_rows >= batch_size || (tail_rows != 0 && !CanKeepPromptTail()))
+    throw std::logic_error("invalid prompt tail");
+  // The pass's own rows; the state, position and logits end with them.
+  const std::size_t rows = batch_size - tail_rows;
   arena_.EnsureKvRows(start_pos + static_cast<std::uint32_t>(batch_size));
   models::qwen::ContinuationWrite write(
       continuation_hooks_, start_pos,
@@ -228,8 +245,10 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
 
   // 3. Layer stack. One recurrent pass per chunk.
   const auto recurrent_state = arena_.BeginRecurrentWrite();
+  const auto tail_state = arena_.SpareRecurrentState();
+  const auto pace_layers = PrefillPaceLayers(batch_size);
   for (std::uint32_t l = 0; l < config.num_layers; ++l) {
-    PrefillLayerCheckpoint(l);
+    PrefillLayerCheckpoint(l, pace_layers);
     const auto& layer = weights_.layers[l];
     // Cache updates retain every row. The final layer's query/FFN outputs
     // only feed the last token unless this layer is explicitly captured.
@@ -241,7 +260,7 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
          (target_layer_count != 0 &&
           !arena_.GetTargetLayerCaptureIndex(l).has_value()));
     const std::size_t output_first_row =
-        final_output_tile ? ((batch_size - 1) / 256) * 256 : 0;
+        final_output_tile ? ((rows - 1) / 256) * 256 : 0;
     const std::size_t output_rows = batch_size - output_first_row;
     float* const output_hidden =
         arena_.d_hidden + output_first_row * hidden_size;
@@ -549,26 +568,40 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
           (!Adapted || lora_->sites[LoraSite(l, kLoraMixerOut)].empty()) &&
           IsFusedSSMEpilogueQuantizeQ8_1Supported(config.SsmValueSize(),
                                                   ssm_inner_size);
-      const bool ssm_row_split = detail::ShouldUseSsmRowSplitRecurrence(
-          IsDeltaNetRowSplitSupported(config.ssm_state_size,
-                                      config.SsmValueSize()),
-          arena_.d_ssm_kq_scales != nullptr &&
-              arena_.d_ssm_alpha_beta != nullptr);
+      const bool ssm_row_split = UseSsmRowSplit(config, arena_);
       if (ssm_row_split) {
-        LaunchBatchedSSMConvRecurrenceRowSplit(
-            arena_.d_ssm_qkv, static_cast<const float*>(layer.ssm_conv1d.data),
-            recurrent_state, arena_.d_conv_out, arena_.d_alpha_buf,
-            arena_.d_beta_buf, static_cast<const float*>(layer.ssm_a.data),
-            static_cast<const float*>(layer.ssm_dt.data),
-            static_cast<const float*>(layer.ssm_norm.data), arena_.d_ssm_gate,
-            arena_.d_ssm_out,
-            ssm_epilogue_q8 ? arena_.d_scratch_q8_act : nullptr,
-            arena_.d_ssm_kq_scales, arena_.d_ssm_alpha_beta,
-            config.SsmLayerIndex(l), batch_size, ssm_qkv_size,
-            config.ssm_group_count, config.ssm_time_step_rank,
-            config.ssm_state_size, config.SsmValueSize(), arena_.stream,
-            arena_.GetRecurrentStateStorage(),
-            half_prefill ? arena_.d_scratch_bf16 : nullptr);
+        // Rows [first, first + count) from `state.*_in` into `state.*_out`.
+        const auto recur = [&](std::size_t first, std::size_t count,
+                               const QwenRecurrentStateIo& state) {
+          LaunchBatchedSSMConvRecurrenceRowSplit(
+              arena_.d_ssm_qkv + first * ssm_qkv_size,
+              static_cast<const float*>(layer.ssm_conv1d.data), state,
+              arena_.d_conv_out, arena_.d_alpha_buf + first * time_step_rank,
+              arena_.d_beta_buf + first * time_step_rank,
+              static_cast<const float*>(layer.ssm_a.data),
+              static_cast<const float*>(layer.ssm_dt.data),
+              static_cast<const float*>(layer.ssm_norm.data),
+              arena_.d_ssm_gate + first * ssm_inner_size,
+              arena_.d_ssm_out + first * ssm_inner_size,
+              ssm_epilogue_q8 ? arena_.d_scratch_q8_act : nullptr,
+              arena_.d_ssm_kq_scales, arena_.d_ssm_alpha_beta,
+              config.SsmLayerIndex(l), count, ssm_qkv_size,
+              config.ssm_group_count, config.ssm_time_step_rank,
+              config.ssm_state_size, config.SsmValueSize(), arena_.stream,
+              arena_.GetRecurrentStateStorage(),
+              half_prefill
+                  ? static_cast<std::uint16_t*>(arena_.d_scratch_bf16) +
+                        first * ssm_inner_size
+                  : nullptr);
+        };
+        recur(0, rows, recurrent_state);
+        // The tail continues from the pass's final state into the spare one.
+        if (tail_rows != 0)
+          recur(rows, tail_rows,
+                {.conv_in = recurrent_state.conv_out,
+                 .conv_out = tail_state.conv,
+                 .recurrent_in = recurrent_state.recurrent_out,
+                 .recurrent_out = tail_state.recurrent});
       } else {
         LaunchBatchedSSMConvRecurrence(
             arena_.d_ssm_qkv, static_cast<const float*>(layer.ssm_conv1d.data),
@@ -820,19 +853,22 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
     }
     HIP_CHECK(hipStreamSynchronize(arena_.stream));
   }
-  last_hidden_offset_ = (batch_size - 1) * hidden_size;
+  last_hidden_offset_ = (rows - 1) * hidden_size;
+  const auto next = compute_logits ? PromptHead(rows - 1) : 0;
+  write.Commit(start_pos + static_cast<std::uint32_t>(rows), compute_logits);
+  return next;
+}
 
-  if (!compute_logits) {
-    write.Commit(start_pos + static_cast<std::uint32_t>(batch_size), false);
-    return 0;
-  }
+tokenization::TokenId QwenGpuExecutor::PromptHead(std::size_t row) {
+  const std::size_t hidden_size = weights_.config.hidden_size;
+  const std::size_t vocab_size = weights_.config.vocab_size;
+  auto scratch = arena_.GetScratchView(row + 1);
 
   // 4. Output Norm for final token
-  const float* final_hidden =
-      scratch.decode.hidden.data() + ((batch_size - 1) * hidden_size);
-  LaunchRMSNorm(final_hidden,
+  LaunchRMSNorm(scratch.decode.hidden.data() + row * hidden_size,
                 static_cast<const float*>(weights_.output_norm.data),
-                scratch.decode.normed.data(), hidden_size, eps, arena_.stream);
+                scratch.decode.normed.data(), hidden_size, 1e-6F,
+                arena_.stream);
 
   // 5. LM Head Logits GEMV on final token
   LaunchGEMV(weights_.output.data, weights_.output.type,
@@ -844,7 +880,7 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
   auto* d_out_token = scratch.decode.sampled_token.data();
   LaunchGPUArgmax(scratch.decode.logits.data(), d_out_token, vocab_size,
                   arena_.stream);
-  if constexpr (Adapted)
+  if (lora_)
     CheckLoraLogits(scratch.decode.logits.data(), d_out_token, 1, vocab_size,
                     arena_.stream);
 
@@ -853,9 +889,7 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
                            hipMemcpyDeviceToHost, arena_.stream));
   HIP_CHECK(hipStreamSynchronize(arena_.stream));
 
-  const auto result = CheckedSampleToken(next_token_id, config.vocab_size);
-  write.Commit(start_pos + static_cast<std::uint32_t>(batch_size), true);
-  return result;
+  return CheckedSampleToken(next_token_id, weights_.config.vocab_size);
 }
 
 std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardVerificationChunk(

@@ -1,9 +1,11 @@
 #include "src/serving/text/text_model_runner.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <charconv>
 #include <chrono>
+#include <functional>
 #include <future>
 #include <iomanip>
 #include <limits>
@@ -14,6 +16,7 @@
 
 #include "src/formats/json/cpp/json.hpp"
 #include "src/runtime/cache/ledger.hpp"
+#include "src/runtime/hip/heap_placement.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/account.hpp"
 #include "src/runtime/mem/ledger.hpp"
@@ -214,6 +217,7 @@ struct ValidatedRunner {
   TextRunnerDescriptor descriptor;
   TextRunnerResourceClaim resources;
   std::vector<TextExecutionPlan> plans;
+  std::size_t state_count{0};
   /// Set when the sessions share their demand-mapped state (#715).
   std::optional<mem::SessionFit> shared_state;
 };
@@ -233,8 +237,46 @@ std::optional<std::size_t> PerStateReservationBytes(
          *resources.temporary_scratch_bytes;
 }
 
+/// Device memory that sessions sharing their state leave for the RAM cache.
+std::size_t RamCacheRoomBytes(const TextRunnerResourceClaim& resources,
+                              std::size_t sessions, bool automatic_states,
+                              const TextRunnerRamCacheOptions& ram_cache) {
+  const bool dedicated = mem::StateLedger::Process().UsesDedicatedMemory();
+  // In host RAM, the cache borrows the state asked-for sessions have not
+  // written.
+  if (!ram_cache.enabled || (!dedicated && !automatic_states))
+    return 0;
+  const std::size_t bytes =
+      ram_cache.capacity_bytes
+          ? ram_cache.capacity_bytes
+          : std::min(TextRunnerRamCacheOptions::kAutomaticMaxBytes,
+                     AutomaticRetainedBytes(resources, sessions));
+  if (!dedicated)
+    return bytes;
+  // HIP on Windows takes twice the bytes of pinned host pages off the device
+  // heap's free figure, and the cache leaves the heap its dispatch reserve.
+  constexpr std::size_t kMost =
+      std::numeric_limits<std::size_t>::max() / 2 - hip::kDispatchReserve;
+  return 2 * std::min(bytes, kMost) + hip::kDispatchReserve;
+}
+
+/// Memory a streamed model's cache still takes to hold every expert, with the
+/// room serving leaves beside it; zero when no experts stream.
+std::size_t ExpertCacheRoomBytes(const TextRunnerExpertCacheClaim& claim) {
+#if defined(ENGINE_ENABLE_HIP)
+  if (claim.store) {
+    const auto grant = claim.store->FullGrantBytes();
+    return grant - std::min(grant, claim.store->GetStats().cache_bytes) +
+           claim.headroom_bytes;
+  }
+#endif
+  (void)claim;
+  return 0;
+}
+
 ValidatedRunner ValidateRunner(std::shared_ptr<TextModelRunner> runner,
-                               std::size_t state_count) {
+                               std::size_t state_count, bool automatic_states,
+                               const TextRunnerRamCacheOptions& ram_cache) {
   if (runner == nullptr) {
     throw std::invalid_argument("text model runner must not be null");
   }
@@ -271,9 +313,34 @@ ValidatedRunner ValidateRunner(std::shared_ptr<TextModelRunner> runner,
       per_state_reservation.has_value()) {
     const std::size_t per_request = *per_state_reservation;
     const std::size_t capacity = *resources.state_capacity_bytes;
-    const auto fit = mem::FitSessions(
-        state_count, per_request,
-        resources.demand_mapped_state_bytes.value_or(0), capacity);
+    const std::size_t demand = resources.demand_mapped_state_bytes.value_or(0);
+    const std::size_t cache_bytes =
+        RamCacheRoomBytes(resources, state_count, automatic_states, ram_cache);
+    // Streamed experts stay in memory beside the sessions and the RAM cache:
+    // each one left out is read from disk whenever a token needs it.
+    std::size_t kept_bytes = ExpertCacheRoomBytes(resources.expert_cache);
+    if (kept_bytes != 0)
+      kept_bytes += std::min(
+          cache_bytes, std::numeric_limits<std::size_t>::max() - kept_bytes);
+    mem::SessionFit fit;
+    if (automatic_states) {
+      const auto automatic = mem::FitAutomaticSessions(
+          state_count, per_request, demand, capacity,
+          kept_bytes != 0 ? 0 : cache_bytes, kept_bytes);
+      state_count = automatic.sessions;
+      fit = automatic.fit;
+    } else {
+      const auto fit_beside = [&](std::size_t other_bytes) {
+        return mem::FitSessions(
+            state_count, per_request, demand,
+            mem::CapacityBeside(state_count, per_request, demand, capacity,
+                                other_bytes));
+      };
+      fit = fit_beside(kept_bytes);
+      // Sessions that share anyway leave the cache its room as well.
+      if (kept_bytes == 0 && fit.kind == mem::SessionFit::Kind::kShared)
+        fit = fit_beside(cache_bytes);
+    }
     if (fit.kind == mem::SessionFit::Kind::kShared) {
       shared_state = fit;
     } else if (fit.kind == mem::SessionFit::Kind::kRefused) {
@@ -300,6 +367,8 @@ ValidatedRunner ValidateRunner(std::shared_ptr<TextModelRunner> runner,
       }
       throw std::invalid_argument(message.str());
     }
+  } else if (automatic_states) {
+    state_count = 1;
   }
 
   auto plans = runner->SupportedPlans();
@@ -341,6 +410,7 @@ ValidatedRunner ValidateRunner(std::shared_ptr<TextModelRunner> runner,
       .descriptor = std::move(descriptor),
       .resources = resources,
       .plans = std::move(plans),
+      .state_count = state_count,
       .shared_state = shared_state,
   };
 }
@@ -380,14 +450,16 @@ private:
 }  // namespace
 
 struct TextRunnerPool::Impl {
-  Impl(std::shared_ptr<TextModelRunner> model_runner, std::size_t state_count,
+  Impl(std::shared_ptr<TextModelRunner> model_runner, std::size_t most_states,
        std::optional<TextRunnerDiskCacheOptions> disk_cache_options,
        TextRunnerRamCacheOptions ram_cache_options,
-       std::function<std::size_t()> automatic_ram_limit)
-      : validated(ValidateRunner(std::move(model_runner), state_count)),
-        shared_state_cap(validated.shared_state, state_count,
+       std::function<std::size_t()> automatic_ram_limit, bool automatic_states)
+      : validated(ValidateRunner(std::move(model_runner), most_states,
+                                 automatic_states, ram_cache_options)),
+        shared_state_cap(validated.shared_state, validated.state_count,
                          validated.descriptor.max_context) {
     {
+      const std::size_t state_count = validated.state_count;
       const auto resources = validated.runner->ResourceClaim();
       // State sessions were promised but have not written can hold cache
       // payloads until a session needs the pages back
@@ -758,16 +830,14 @@ struct TextRunnerPool::Request::Impl {
     if (!lease->capturing())
       return;
     if (boundary_capture) {
-      if (!wait && snapshot_future.wait_for(std::chrono::seconds(0)) !=
-                       std::future_status::ready)
+      if (!wait && !snapshot_ready)
         return;
       FinishSnapshot();
     }
     if (!prompt_snapshot_attempted)
       StartPromptSnapshot(wait);
     if (snapshot_future.valid()) {
-      if (!wait && snapshot_future.wait_for(std::chrono::seconds(0)) !=
-                       std::future_status::ready)
+      if (!wait && !snapshot_ready)
         return;
       FinishSnapshot();
     }
@@ -870,13 +940,33 @@ struct TextRunnerPool::Request::Impl {
       // A warm prefill must await its fallback before mutating recurrent
       // state. Run that copy on this worker instead of starting a thread
       // only to join it. Post-token captures remain asynchronous.
-      snapshot_future =
-          std::async(wait ? std::launch::deferred : std::launch::async,
-                     [this] { return lease->Capture(); });
+      if (wait)
+        snapshot_future = std::async(std::launch::deferred,
+                                     [this] { return lease->Capture(); });
+      else
+        CaptureBeside([this] { return lease->Capture(); });
     } catch (...) {
       lease->SkipSnapshot(SnapshotEventReason::kCaptureFailure, snapshot_bytes,
                           snapshot_tokens.size());
     }
+  }
+
+  /// Runs `capture` on a thread of its own as `snapshot_future`.
+  template<class Capture>
+  void CaptureBeside(Capture capture) {
+    snapshot_ready = false;
+    snapshot_future = std::async(std::launch::async, [this, capture] {
+      // The future is ready a moment later, which FinishSnapshot() waits for.
+      struct Announce {
+        Impl& request;
+        ~Announce() {
+          request.snapshot_ready = true;
+          if (request.snapshot_listener)
+            request.snapshot_listener();
+        }
+      } announce{*this};
+      return capture();
+    });
   }
 
   void FinishPromptSnapshot() noexcept {
@@ -932,11 +1022,10 @@ struct TextRunnerPool::Request::Impl {
     // path so allocation, eviction and copying do not stall unrelated users.
     // Direct callers and cancellation join before touching this lease again.
     try {
-      snapshot_future =
-          std::async(std::launch::async, [this, position, purpose] {
-            CaptureBoundarySnapshotNow(position, purpose);
-            return std::unique_ptr<ContinuationSnapshot>{};
-          });
+      CaptureBeside([this, position, purpose] {
+        CaptureBoundarySnapshotNow(position, purpose);
+        return std::unique_ptr<ContinuationSnapshot>{};
+      });
       boundary_capture = true;
     } catch (...) {
       // Optional caching must not fail the request if a worker cannot start.
@@ -1076,6 +1165,9 @@ struct TextRunnerPool::Request::Impl {
   std::size_t snapshot_bytes{0};
   bool retain_snapshot{false};
   std::chrono::steady_clock::time_point snapshot_start;
+  std::function<void()> snapshot_listener;
+  // The worker's capture is done, its future ready or about to be.
+  std::atomic<bool> snapshot_ready{false};
   std::future<std::unique_ptr<ContinuationSnapshot>> snapshot_future;
 };
 
@@ -1096,8 +1188,19 @@ bool TextRunnerPool::Request::PreparePromptSnapshot() {
 }
 
 bool TextRunnerPool::Request::SnapshotPending() const {
-  return impl_ && impl_->snapshot_future.valid() &&
-         impl_->snapshot_future.wait_for(std::chrono::seconds(0)) !=
+  return impl_ && impl_->snapshot_future.valid() && !impl_->snapshot_ready;
+}
+
+void TextRunnerPool::Request::SetSnapshotListener(
+    std::function<void()> finished) {
+  if (impl_)
+    impl_->snapshot_listener = std::move(finished);
+}
+
+bool TextRunnerPool::Request::AwaitSnapshot(
+    std::chrono::steady_clock::time_point deadline) const {
+  return !impl_ || !impl_->snapshot_future.valid() ||
+         impl_->snapshot_future.wait_until(deadline) ==
              std::future_status::ready;
 }
 
@@ -1260,9 +1363,9 @@ void TextRunnerPool::Request::PrepareBatchExecution() {
       dynamic_cast<TextRunnerState&>(impl_->lease->state()));
 }
 
-TextPrefillStep TextRunnerPool::Request::Prefill(std::size_t max_input_tokens,
-                                                 std::size_t layer_groups,
-                                                 const PrefillYield& yield) {
+TextPrefillStep TextRunnerPool::Request::Prefill(
+    std::size_t max_input_tokens, std::size_t layer_groups,
+    const PrefillYield& yield, const PrefillYieldWanted& wanted) {
   if (!*this) {
     throw std::logic_error("text runner request is empty");
   }
@@ -1506,7 +1609,7 @@ TextPrefillStep TextRunnerPool::Request::Prefill(std::size_t max_input_tokens,
     ~ClearYield() { state.SetPrefillYield(1, {}); }
   } clear_yield{state};
   if (layer_groups > 1 && yield)
-    state.SetPrefillYield(layer_groups, yield);
+    state.SetPrefillYield(layer_groups, yield, wanted);
   std::vector<std::size_t> in_pass_positions;
   for (const auto& capture : in_pass)
     in_pass_positions.push_back(capture.position);
@@ -1784,7 +1887,7 @@ TextRunnerPool::Request::Cancel() noexcept {
       return metrics;
     }
     std::vector<ContinuationToken> checkpoint;
-    if (impl_->state_reusable &&
+    if (impl_->state_reusable && !impl_->lease->parked() &&
         (impl_->decode_ready ||
          impl_->prefill_offset == impl_->snapshot_tokens.size() ||
          impl_->prefill_offset == impl_->fallback_position ||
@@ -1831,6 +1934,10 @@ TextRunnerPool::Request::Cancel() noexcept {
   }
 }
 
+bool TextRunnerPool::Request::state_parked() const noexcept {
+  return impl_ != nullptr && impl_->lease->parked();
+}
+
 std::shared_ptr<mem::StateAccount> TextRunnerPool::Request::state_account()
     const {
   if (impl_ == nullptr)
@@ -1853,10 +1960,10 @@ TextRunnerPool::TextRunnerPool(
     std::shared_ptr<TextModelRunner> runner, std::size_t state_count,
     std::optional<TextRunnerDiskCacheOptions> disk_cache,
     TextRunnerRamCacheOptions ram_cache,
-    std::function<std::size_t()> automatic_ram_limit)
-    : impl_(std::make_unique<Impl>(std::move(runner), state_count,
-                                   std::move(disk_cache), ram_cache,
-                                   std::move(automatic_ram_limit))) {}
+    std::function<std::size_t()> automatic_ram_limit, bool automatic_states)
+    : impl_(std::make_unique<Impl>(
+          std::move(runner), state_count, std::move(disk_cache), ram_cache,
+          std::move(automatic_ram_limit), automatic_states)) {}
 
 TextRunnerPool::~TextRunnerPool() = default;
 
@@ -2215,7 +2322,7 @@ bool TextRunnerPool::ExtendState(Request& request, std::size_t tokens) {
   tokens =
       std::min<std::size_t>(tokens, impl_->validated.descriptor.max_context);
   if (account->Claim(tokens))
-    return true;
+    return request.impl_->lease->Unpark();
   const std::size_t needed =
       account->BytesFor(tokens) > account->charged_bytes()
           ? account->BytesFor(tokens) - account->charged_bytes()
@@ -2225,9 +2332,16 @@ bool TextRunnerPool::ExtendState(Request& request, std::size_t tokens) {
           cache.ReclaimableStateBytes() <
       needed)
     return false;
-  return cache.ReclaimState(needed, request.prompt(),
-                            request.impl_->CacheInputs()) &&
-         account->Claim(tokens);
+  // No idle session is kept for its prompt, whose rows it holds already.
+  return cache.ReclaimState(needed, {}, nullptr, {}, /*reuse=*/false) &&
+         account->Claim(tokens) && request.impl_->lease->Unpark();
+}
+
+bool TextRunnerPool::ParkState(Request& request) {
+  // A capture still copying reads the session's rows.
+  if (request.impl_->snapshot_future.valid())
+    request.impl_->FinishSnapshot();
+  return request.impl_->lease->Park();
 }
 
 std::optional<TextPendingPublication> TextRunnerPool::PendingPublication(
