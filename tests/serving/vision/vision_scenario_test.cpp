@@ -481,6 +481,11 @@ void Routes() {
        type);
   send("edit with a mask", "POST", edits, form({prompt, seed, image, mask}), {},
        type);
+  // The mask fits only the first image, which is the one to start from.
+  const auto tall = std::pair<std::string, std::string>(
+      "name=\"image\"; filename=\"b.png\"", file(Picture(32, 64)));
+  send("edit two images with a mask", "POST", edits,
+       form({prompt, seed, image, tall, mask}), {}, type);
   send("edit without an image", "POST", edits, form({prompt, seed}), {}, type);
   send("edit with a broken image", "POST", edits,
        form({prompt, {"name=\"image\"; filename=\"a.png\"", "not an image"}}),

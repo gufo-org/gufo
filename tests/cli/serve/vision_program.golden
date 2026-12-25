@@ -14,6 +14,12 @@ exit=1
   err| [ERROR] [model] options=0
   err| Error loading image model fake-illustrator: the load threw
   err| [ERROR] [loader] event=load_failed kind=fake_illustrator rss_mib=N host_available_mib=N
+serve image --model <dir>/odd
+exit=1
+  err| [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/odd rss_mib=N host_available_mib=N
+  err| [ERROR] [model] options=0
+  err| Error loading image model fake-illustrator: unknown failure
+  err| [ERROR] [loader] event=load_failed kind=fake_illustrator rss_mib=N host_available_mib=N
 serve image --model <dir>/unknown
 exit=1
   err| Error loading image model: extension 'qwen_image_21' is not registered
@@ -195,6 +201,11 @@ exit=1
   err| Error enabling MiniMax H3 video service: MiniMax H3 model not resolved
   err| [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
   err| [ERROR] [model] unloaded
+serve video --root <dir>/root --model <dir>/odd
+exit=1
+  err| [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/odd rss_mib=N host_available_mib=N
+  err| Error enabling MiniMax H3 video service: unknown failure
+  err| [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
 serve video --root <dir>/root --model <dir>/model --host 192.0.2.1
 exit=1
   err| [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/model rss_mib=N host_available_mib=N
@@ -990,5 +1001,21 @@ exit=0
   | [ERROR] [model] loaded model
   | [INFO] [loader] event=load_completed kind=video_inventory elapsed_ms=N monotonic_us=N model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy rss_mib=N host_available_mib=N
   | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== video manifest ===
+exit=0
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model
+  | [INFO] [loader] event=load_completed kind=video_inventory elapsed_ms=N monotonic_us=N model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [video] job=video_<job> event=queued preset=exact-512
+  | [INFO] [video] job=video_<job> event=started preset=exact-512 size=512x512 frames=124 steps=8 seed=7 rss_mib=N host_available_mib=N
+  | [ERROR] [model] video exact-512 512x512 frames=124 steps=8 mux=1 selected=0 seed=7 first= last= manifest=a file
+  | [INFO] [video] job=video_<job> event=progress phase=prompt completed=1 total=1 rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=progress phase=denoiser completed=1 total=2 rss_mib=N host_available_mib=N
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [video] job=video_<job> event=finished state=completed elapsed_ms=N error_code= rss_mib=N host_available_mib=N
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] unloaded

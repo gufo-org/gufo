@@ -165,6 +165,8 @@ auto Load(const std::string& root, std::string* error, Make make)
   const auto name = NameOf(root);
   if (name == "broken")
     throw std::runtime_error("the load threw");
+  if (name == "odd")
+    throw 7;  // no std::exception
   if (name == "refused") {
     *error = "weights are missing";
     return nullptr;

@@ -118,7 +118,7 @@ def image_loads(program, directory):
     fine = f"{directory}/model"
     lines = [
         serve, (*model, f"{directory}/refused"), (*model, f"{directory}/broken"),
-        (*model, f"{directory}/unknown"),
+        (*model, f"{directory}/odd"), (*model, f"{directory}/unknown"),
         (*model, fine, "--host", "bad"), (*model, fine, "--host", "192.0.2.1"),
         (*model, f"{directory}/refused", "--fake-size", "3"),
         (*model, fine, "--steps-default", "1"),
@@ -145,7 +145,7 @@ def video_loads(program, hip, directory):
              (*model, fine, "--host", "bad")]
     if hip:
         lines += [(*model, f"{directory}/{name}")
-                  for name in ("incomplete", "silent")]
+                  for name in ("incomplete", "silent", "odd")]
         lines += [(*model, fine, "--host", "192.0.2.1"),
                   ("serve", "video", "--model", fine, "--root",
                    f"{directory}/a file")]
@@ -467,6 +467,13 @@ def video_kept(program, directory):
     return out + media.quiet(server) + "--- the second\n" + media.quiet(other)
 
 
+def video_manifest(program, directory):
+    server = Videos(program, directory, "--manifest", f"{directory}/a file")
+    server.ended(VIDEOS, server.job())
+    server.end()
+    return media.quiet(server)
+
+
 def scenarios(program, hip):
     yield "image loads", image_loads, (program,)
     yield (f"video loads ({'HIP' if hip else 'CPU'})", video_loads,
@@ -488,13 +495,14 @@ def scenarios(program, hip):
         for task in ("wait", "hold"):
             yield f"video stop during '{task}'", video_stop, (program, task)
         yield "video kept", video_kept, (program,)
+        yield "video manifest", video_manifest, (program,)
 
 
 def run(work, args, base, number):
     """Runs a scenario in a directory of its own."""
     directory = os.path.join(base, str(number))
     for name in ("model", "undeclared", "no edits", "refused", "unknown",
-                 "incomplete", "silent", "broken"):
+                 "incomplete", "silent", "broken", "odd"):
         Path(directory, name).mkdir(parents=True)
     for name in (*(f"{name}.safetensors" for name in ADAPTERS), "a file"):
         Path(directory, name).touch()

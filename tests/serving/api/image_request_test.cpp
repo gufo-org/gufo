@@ -28,6 +28,7 @@
 #include "tests/serving/api/pinned_outcomes.hpp"
 #include "tests/serving/api/route_answer.hpp"
 #include "tests/support/http_server.hpp"
+#include "tests/support/image_service.hpp"
 
 namespace {
 
@@ -743,7 +744,6 @@ void Edges(Harness& harness) {
 }
 
 #include "tests/serving/api/image_request_expected.inc"
-#include "tests/support/image_service.hpp"
 
 }  // namespace
 
