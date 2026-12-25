@@ -30,7 +30,6 @@
 #include "gufo/ext/registry.hpp"
 #include "src/platform/os/env.hpp"
 #include "src/platform/os/os_info.hpp"
-#include "src/runtime/diagnostics/gpu_queues.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/audio_buffer.hpp"
 #include "src/serving/audio/cpp/speech_runner.hpp"
@@ -1288,18 +1287,8 @@ void RegisterProviders() {
 
 constexpr const char* kQueueCap = "GPU_MAX_HW_QUEUES";
 /// Not the default of an audio launch, so that a launch which does not ask the
-/// provider shows wherever the GPU has this many queues free.
+/// provider shows. The launches count no queues in use, so it always fits.
 constexpr std::uint32_t kDeclaredQueues = 3;
-
-/// The cap a launch sets for the provider that declares its queues.
-std::string DeclaredCap() {
-  namespace diagnostics = gufo::diagnostics;
-  return std::to_string(
-      diagnostics::PlanQueues(diagnostics::QueueProfile::kAudio,
-                              diagnostics::QueryQueueCensus(), nullptr,
-                              kDeclaredQueues)
-          .cap);
-}
 
 struct Launched {
   server::ServeServerConfig shared{};
@@ -1343,6 +1332,7 @@ void Serve(std::string_view name, server::SpeechServeConfig config,
           {.command = config.tts ? "serve tts" : "serve asr",
            .tokens = how.tokens},
           how.check_only);
+      context.set_sys_root(base / "no-gpu");
       try {
         const auto returned = server::LaunchSpeechServer(context, config);
         result = returned
@@ -1373,9 +1363,9 @@ void Serve(std::string_view name, server::SpeechServeConfig config,
   RecordLog(std::move(log), base);
   if (config.model.filename() == "fake" || cap.empty())
     transcript << "  queues="
-               << (cap.empty()            ? "unset"
-                   : cap == DeclaredCap() ? "declared"
-                                          : cap)
+               << (cap.empty()                              ? "unset"
+                   : cap == std::to_string(kDeclaredQueues) ? "declared"
+                                                            : cap)
                << '\n';
   transcript << "  " << result << '\n' << after;
 }

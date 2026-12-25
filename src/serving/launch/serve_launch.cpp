@@ -181,7 +181,7 @@ bool ServeLaunchContext::PrepareServerOptions(
                            ? diagnostics::QueueProfile::kAudio
                            : diagnostics::QueueProfile::kUnmeasured;
   const auto plan = diagnostics::PlanQueues(
-      profile, diagnostics::QueryQueueCensus(),
+      profile, diagnostics::QueryQueueCensus(sys_root_),
       std::getenv("GPU_MAX_HW_QUEUES"), provider_hardware_queues);
   diagnostics::ApplyQueuePlan(plan);
   Logger::Info("gpu", diagnostics::DescribeQueuePlan(subcommand, plan));
