@@ -114,9 +114,14 @@ std::optional<RoutedWeightPlan> PlanRoutedBytes(const ModelWeights& weights,
       return std::nullopt;
     }
   }
-  if (mtp_weights != nullptr &&
-      !AddLayerRouted(mtp_weights->block, partition, &plan, error_msg)) {
-    return std::nullopt;
+  if (mtp_weights != nullptr) {
+    // DeviceModel splits the trunk but uploads the draft block on every rank.
+    const auto whole =
+        TpPartition::Create(partition.expert_ff, 0, 1, error_msg);
+    if (!whole ||
+        !AddLayerRouted(mtp_weights->block, *whole, &plan, error_msg)) {
+      return std::nullopt;
+    }
   }
   return plan;
 }
