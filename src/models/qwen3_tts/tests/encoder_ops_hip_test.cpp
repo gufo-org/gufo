@@ -1,7 +1,9 @@
-// Checks the speech encoder's layer norm row by row against the host, in three
+// Checks the speech encoder's layer norm row by row against the host, in eight
 // processes at once. No model is needed. Sharing the GPU is the point: a
 // missing barrier in the kernel shows only when a workgroup's waves drift
-// apart, and a process that has the GPU for itself passed without it.
+// apart, and a process that has the GPU for itself passed without it. On a
+// Strix Halo with nothing else running, eight processes find it in every run,
+// three with 512 columns almost never.
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -18,6 +20,7 @@
 #include "src/models/qwen3_tts/hip/speech_decoder_ops.hpp"
 #include "src/platform/os/os_info.hpp"
 #include "src/platform/os/process.hpp"
+#include "tests/support/self_command.hpp"
 
 namespace qwen3_tts_hip = gufo::models::qwen3_tts::hip;
 
@@ -38,7 +41,7 @@ void RequireHip(hipError_t status, std::string_view operation) {
 /// the mean misses the expected row by far more than rounding.
 void TestLayerNorm() {
   constexpr std::size_t kRows = 65536;
-  constexpr std::size_t kColumns = 512;
+  constexpr std::size_t kColumns = 256;
   constexpr std::size_t kElements = kRows * kColumns;
   constexpr float kEpsilon = 1.0e-5F;
   constexpr int kRounds = 40;
@@ -123,13 +126,23 @@ int main(int argc, char** argv) {
     return 0;
   }
   Check(argc == 1, "usage: encoder_ops_hip_test");
-  const std::string program = gufo::platform::ExecutablePath().string();
-  constexpr std::size_t kProcesses = 3;
+  std::vector<std::string> self = gufo::testing::SelfCommand(argc);
+  if (self.empty()) {  // No /proc, so no bundle loader either.
+    self.push_back(gufo::platform::ExecutablePath().string());
+  }
+  constexpr std::size_t kProcesses = 8;
   std::vector<std::future<int>> processes;
   for (std::size_t index = 0; index < kProcesses; ++index) {
-    processes.push_back(std::async(std::launch::async, [&program] {
-      const std::vector<std::string> arguments{"layer-norm"};
-      return gufo::platform::RunInherited(program.c_str(), arguments);
+    processes.push_back(std::async(std::launch::async, [&self] {
+      std::vector<std::string> arguments(self.begin() + 1, self.end());
+      arguments.emplace_back("layer-norm");
+      std::string error;
+      const int status =
+          gufo::platform::RunInherited(self.front().c_str(), arguments, &error);
+      if (!error.empty()) {
+        std::cerr << error + '\n';
+      }
+      return status;
     }));
   }
   bool skipped = false;
