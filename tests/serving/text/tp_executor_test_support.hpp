@@ -169,7 +169,8 @@ struct ToyOptions {
   /// The retained snapshot capacity this rank reports, which is also its
   /// cache ceiling: ranks on hosts with different free memory differ.
   std::size_t retained_bytes{std::size_t{1} << 25};
-  /// Tokenize gives each byte a token, rather than one token for the text.
+  /// Each byte of a text or of a chat's messages is a token. Otherwise a text
+  /// is one token and chats are not rendered.
   bool byte_tokens{false};
 };
 
@@ -354,8 +355,13 @@ public:
     return {static_cast<TextRunnerToken>(text.size())};
   }
   [[nodiscard]] std::optional<std::vector<TextRunnerToken>> RenderAndTokenize(
-      const ChatRequest&) const override {
-    return std::nullopt;
+      const ChatRequest& request) const override {
+    if (!options_.byte_tokens)
+      return std::nullopt;
+    std::string text;
+    for (const auto& message : request.messages)
+      text += message.content;
+    return Tokenize(text);
   }
   [[nodiscard]] std::optional<std::string> RenderPrompt(
       const ChatRequest&) const override {

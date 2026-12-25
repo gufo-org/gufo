@@ -16,35 +16,6 @@ using gufo::json::Value;
 const std::vector<std::string> kThoughtThenText{"<think>",  "a",  "b",
                                                 "</think>", "ok", "."};
 
-/// The members of a buffered reply, or what a stream's last events carry.
-struct Report {
-  Value usage;
-  Value timings;
-};
-
-Report ReadReport(const TextRoute& route, const Reply& reply, bool stream) {
-  Report report;
-  const auto take = [&](const Value& from) {
-    if (const auto* usage = from.find("usage"); usage && usage->size() != 0)
-      report.usage = *usage;
-    if (const auto* timings = from.find("timings"))
-      report.timings = *timings;
-  };
-  if (!stream) {
-    take(reply.json());
-    return report;
-  }
-  for (const auto& event : reply.events()) {
-    if (route.path == "/v1/responses") {
-      if (event.member_str("type") == "response.completed")
-        take(*event.find("response"));
-    } else {
-      take(event);
-    }
-  }
-  return report;
-}
-
 std::set<std::string> Names(const Value& object) {
   std::set<std::string> names;
   for (const auto& [name, value] : object.members())

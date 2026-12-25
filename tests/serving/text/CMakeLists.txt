@@ -94,6 +94,7 @@ gufo_add_test(inference_backend_test
   SOURCES inference_backend_test.cpp
     inference_backend_errors_test.cpp
     inference_backend_lifecycle_test.cpp
+    inference_backend_reply_test.cpp
   LIBS gufo_cache_fake gufo_http gufo_llm_cli gufo_serving
   LABELS cpu server scheduler lifecycle cancellation
   TIMEOUT 60

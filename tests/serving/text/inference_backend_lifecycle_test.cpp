@@ -129,7 +129,9 @@ TEST_CASE("AClientThatLeavesStopsItsDecode") {
   }
 }
 
-// The routes submit first and wait later; a request may end in between.
+// The routes submit first and wait later; a request may end in between. No
+// client can time this, so it uses the C++ interface: rewrite it when the
+// request path moves.
 TEST_CASE("ARequestMayEndBeforeItsFirstRead") {
   Serve serve;
   serve.control->block_prefill_label = 2;
@@ -168,6 +170,7 @@ TEST_CASE("ARequestMayEndBeforeItsFirstRead") {
   CheckServes(serve, kTextRoutes[0]);
 }
 
+// Also on the C++ interface, to be rewritten with it.
 TEST_CASE("AFinishedRequestKeepsItsResultForALateRead") {
   Serve serve;
   serve.Start();

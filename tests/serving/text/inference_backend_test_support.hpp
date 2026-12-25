@@ -22,6 +22,7 @@
 #include "tests/serving/api/http_server_test_support.hpp"
 #include "tests/serving/metrics/metrics_values.hpp"
 #include "tests/serving/text/text_generation_scheduler_test_support.hpp"
+#include "tests/serving/text/text_reply_test_support.hpp"
 #include "tests/support/doctest.hpp"
 
 namespace {
@@ -93,57 +94,10 @@ private:
   std::shared_ptr<FakeControl> control_;
 };
 
-/// A client's whole reply.
-struct Reply {
-  int status{0};
-  std::string head;
-  std::string body;
-
-  [[nodiscard]] gufo::json::Value json() const {
-    return gufo::json::parse(body);
-  }
-  /// The value of the response header `name`, or empty.
-  [[nodiscard]] std::string header(std::string_view name) const {
-    std::istringstream lines(head);
-    for (std::string line; std::getline(lines, line);) {
-      const auto colon = line.find(": ");
-      if (colon != name.size())
-        continue;
-      if (std::equal(name.begin(), name.end(), line.begin(),
-                     [](unsigned char a, unsigned char b) {
-                       return std::tolower(a) == std::tolower(b);
-                     }))
-        return line.substr(colon + 2, line.size() - colon - 3);
-    }
-    return {};
-  }
-  /// The JSON events of a stream.
-  [[nodiscard]] std::vector<gufo::json::Value> events() const {
-    std::vector<gufo::json::Value> values;
-    std::istringstream lines(body);
-    for (std::string line; std::getline(lines, line);)
-      if (line.starts_with("data: {"))
-        values.push_back(gufo::json::parse(line.substr(6)));
-    return values;
-  }
-};
-
-inline Reply ParseReply(const std::string& bytes) {
-  Reply reply;
-  const auto end = bytes.find("\r\n\r\n");
-  REQUIRE(end != std::string::npos);
-  reply.head = bytes.substr(0, end + 2);
-  reply.status = std::stoi(bytes.substr(bytes.find(' ') + 1, 3));
-  reply.body = reply.header("transfer-encoding") == "chunked"
-                   ? ChunkedBody(bytes)
-                   : bytes.substr(end + 4);
-  return reply;
-}
-
 struct ServeOptions {
   std::size_t sessions{1};
-  TextSchedulerPolicy policy;
-  gufo::ext::TextLoraOptions lora;
+  TextSchedulerPolicy policy{};
+  gufo::ext::TextLoraOptions lora{};
 };
 
 /// `control` and `runner` are set up before Start.
@@ -192,36 +146,6 @@ inline bool Eventually(const std::function<bool()>& done) {
     std::this_thread::yield();
   }
   return true;
-}
-
-/// One of the routes that generate text.
-struct TextRoute {
-  std::string_view path;
-  std::string_view prompt_key;
-  std::string_view limit_key;
-  bool messages;
-};
-
-inline constexpr std::array<TextRoute, 4> kTextRoutes{{
-    {"/v1/chat/completions", "messages", "max_tokens", true},
-    {"/v1/completions", "prompt", "max_tokens", false},
-    {"/v1/responses", "input", "max_output_tokens", false},
-    {"/v1/messages", "messages", "max_tokens", true},
-}};
-
-/// A request for `prompt`; `extra` is more members, each after a comma.
-inline std::string TextBody(const TextRoute& route, std::string_view prompt,
-                            std::size_t max_tokens, bool stream = false,
-                            std::string_view extra = {}) {
-  std::string body =
-      R"({"model":"scripted",")" + std::string(route.prompt_key) + "\":";
-  const std::string text = "\"" + std::string(prompt) + "\"";
-  body += route.messages ? R"([{"role":"user","content":)" + text + "}]" : text;
-  body +=
-      ",\"" + std::string(route.limit_key) + "\":" + std::to_string(max_tokens);
-  if (stream)
-    body += R"(,"stream":true)";
-  return body + std::string(extra) + "}";
 }
 
 inline bool Prefilled(const FakeControl& control, TextRunnerToken label) {
