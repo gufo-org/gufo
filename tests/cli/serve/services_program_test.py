@@ -358,10 +358,7 @@ def loads(program, kind, directory):
                    "nope") for name in ("model", "prompts")]
     if kind == "decision":
         lines.append((*model, f"{directory}/model", "--context", "0"))
-    # An exception ends the decision server.
-    return "".join(command(program, directory, *line,
-                           posix=kind == "decision" and line[-1].endswith("/broken"))
-                   for line in lines)
+    return "".join(command(program, directory, *line) for line in lines)
 
 
 def starts(program, kind, directory):

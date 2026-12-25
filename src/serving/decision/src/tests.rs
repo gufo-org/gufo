@@ -156,7 +156,7 @@ fn a_launch_names_the_model() {
 }
 
 #[test]
-fn a_launch_reports_a_refusal_and_leaves_an_exception_to_the_host() {
+fn a_launch_reports_a_refusal_and_an_exception() {
     let refused =
         Server { runner: Some(OpenFailure::Refused(b"no weights".to_vec())), ..Server::default() };
     let (started, log) = start(refused, "m", 1, &[]);
@@ -164,5 +164,6 @@ fn a_launch_reports_a_refusal_and_leaves_an_exception_to_the_host() {
     assert_eq!(log[2..], ["Error loading decision model: no weights"]);
     let threw = Server { runner: Some(OpenFailure::Threw(b"hip".to_vec())), ..Server::default() };
     let (started, log) = start(threw, "m", 1, &[]);
-    assert_eq!((started, log.len()), (Err(Exit::RETHROW), 2));
+    assert_eq!(started, Err(Exit::FAILED));
+    assert_eq!(log[2..], ["Error loading decision model: hip"]);
 }
