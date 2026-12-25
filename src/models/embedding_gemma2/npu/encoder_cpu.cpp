@@ -80,12 +80,13 @@ struct Rope {
   }
 };
 
-// The weights of the values' norm.
+// The weights of the values' norm. Constant-initialized: code that runs when the
+// program loads would need AVX-512 on every CPU, before Supported() is asked.
 struct Ones {
-  alignas(64) float data[1024];
-  Ones() { std::ranges::fill(data, 1.f); }
+  alignas(64) float data[1024]{};
+  constexpr Ones() { std::ranges::fill(data, 1.f); }
 };
-const Ones kOnes;
+constexpr Ones kOnes;
 
 struct Layer {
   Product qkv, o, gate_up, down, ple_in, ple_gate, ple_proj;
