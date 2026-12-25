@@ -105,6 +105,14 @@ pub fn start(model: &[u8]) {
     }
 }
 
+/// The model told what it needs, before it takes any of it. The bus then
+/// warns if that does not fit; the load does not wait for it.
+pub fn need_announced() {
+    if let Server::Started(started) = &*server() {
+        started.bus.need_announced();
+    }
+}
+
 /// The server reached `state`.
 pub fn set_state(state: State) {
     if let Server::Started(started) = &*server() {

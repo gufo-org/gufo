@@ -46,6 +46,16 @@ void CheckBlas(hipblasStatus_t status) {
   }
 }
 
+/// The two halves of the patch embedding, uploaded as one tensor.
+bool IsPatch(const core::GgufTensorInfo& tensor) {
+  return tensor.name == "v.patch_embd.weight" ||
+         tensor.name == "v.patch_embd.weight.1";
+}
+std::size_t UploadedBytes(const core::GgufTensorInfo& tensor) {
+  return tensor.ElementCount() *
+         (tensor.type == core::GgmlType::kF32 ? 4 : 2);
+}
+
 struct Allocation {
   void* data{nullptr};
   Allocation() = default;
@@ -541,11 +551,9 @@ struct Encoder::Impl {
                                         .instance = "vision"});
     PinnedUpload upload(stream);
     for (const auto& tensor : reader->GetTensors()) {
-      if (tensor.name == "v.patch_embd.weight" ||
-          tensor.name == "v.patch_embd.weight.1")
+      if (IsPatch(tensor))
         continue;
-      const std::size_t bytes =
-          tensor.ElementCount() * (tensor.type == core::GgmlType::kF32 ? 4 : 2);
+      const std::size_t bytes = UploadedBytes(tensor);
       Allocation buffer = Allocation::Weight(bytes);
       bytes_uploaded += bytes;
       upload.Copy(buffer.data, tensor.data, bytes);
@@ -632,6 +640,15 @@ const std::string& Encoder::identity() const {
 }
 std::size_t Encoder::ResidentBytes() const noexcept {
   return impl_->resident_bytes.load();
+}
+std::uint64_t Encoder::WeightBytes() const noexcept {
+  // As Upload() allocates them.
+  std::uint64_t bytes = gufo::hip::DeviceHeapBytes(
+      std::uint64_t{kHidden} * kPatchDim * sizeof(std::uint16_t));
+  for (const auto& tensor : impl_->reader->GetTensors())
+    if (!IsPatch(tensor))
+      bytes += gufo::hip::DeviceHeapBytes(UploadedBytes(tensor));
+  return bytes;
 }
 void Encoder::Upload() {
   impl_->Upload();

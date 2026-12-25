@@ -131,6 +131,17 @@ struct GdpRowLog {
   float* g{};
 };
 
+/// The bound of a launch's waits. A wait that runs out stores 1 to *gave_up
+/// (pinned host memory, sticky) and its block goes on, so the launch ends, but
+/// with wrong outputs: whoever waits for the stream must read the word before
+/// using them. The counters may be left raised, so they must be zeroed, with
+/// the stream idle, before the next launch (ResetAttentionCounters and the
+/// `sync` words of the GDP launches).
+struct WaitBound {
+  unsigned* gave_up{nullptr};
+  unsigned rounds{1u << 24};  // one to two seconds; 0: gives up at once
+};
+
 /// The kept rows of the last verification, not yet in the session's state
 /// and history (which are those before it): log rows path(0) .. path(n - 1),
 /// applied in that order with the products and sums the verification used.
@@ -285,7 +296,8 @@ bool GdpDecodeFused(hipStream_t s, const float* proj, int ld_proj, float* hist,
                     const float* dt_bias, float* beta, float* g, float* state,
                     float* out, int ldo, const float* gate, int ld_gate,
                     const float* norm, float eps, unsigned* sync,
-                    const GdpReplay& replay, float* delta);
+                    const GdpReplay& replay, float* delta,
+                    const WaitBound& waits);
 std::size_t GdpDecodeSyncBytes();
 
 void GdpGateNorm(hipStream_t s, float* o, const float* gate, int ld_gate,
@@ -315,7 +327,7 @@ struct IdxScoreLane {
   int ld{0};
 };
 struct IdxScoreLanes {
-  static constexpr int kMax = 8;
+  static constexpr int kMax = 16;
   int n{0};
   IdxScoreLane lane[kMax]{};
 };
@@ -363,12 +375,13 @@ bool IndexerTopKDecodeFiltered(hipStream_t s, const float* q, const float* w,
 /// MQA attention of `rows` query tokens at positions pos0 + t over the F16
 /// cache (one KV head, 16 query heads of 256, scale 1/16). With `sel`
 /// non-null, token t attends to keys sel[t][0..count[t]); otherwise to keys
-/// 0..pos0 + t. q rows have stride ldq; out [rows][16*256].
+/// 0..pos0 + t. q rows have stride ldq; out [rows][16*256]. With `scratch` and
+/// `waits`, up to 16 rows run AttentionSplitCombine.
 void Attention(hipStream_t s, const float* q, int ldq, const __half* k_cache,
                const __half* v_cache, int pos0, int rows,
                const std::int32_t* sel, const std::int32_t* count, int sel_ld,
                float* out, int ldo = 4096, float* scratch = nullptr,
-               int tree_mode = 0);
+               int tree_mode = 0, const WaitBound& waits = {});
 
 /// Router: p = sigmoid(logits); the top 10 of p + bias (ties: lower id);
 /// weights = p / max(sum p, 6.1035e-5) * scale. ids/weights [rows][10].

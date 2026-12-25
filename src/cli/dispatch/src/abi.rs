@@ -170,12 +170,41 @@ pub type GufoCliDiagnoseCollectFn = Option<
     ),
 >;
 
+/// The GPU memory of this process.
+#[repr(C)]
+#[derive(Default)]
+pub struct GufoCliPeersMemory {
+    pub held_bytes: u64,
+    pub managed_bytes: u64,
+    pub promised_bytes: u64,
+    pub need_bytes: u64,
+    pub need_managed_bytes: u64,
+    /// `u64::MAX` when it was never measured.
+    pub need_error_bytes: u64,
+    pub need_weight_bytes: u64,
+    pub need_state_bytes: u64,
+    pub releasable_bytes: u64,
+}
+
+/// The memory of the machine.
+#[repr(C)]
+#[derive(Default)]
+pub struct GufoCliPeersMachine {
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+    pub gpu_used_bytes: u64,
+    pub gpu_free_bytes: u64,
+    pub hidden_cache: bool,
+}
+
 /// What a server that tells the others about itself needs (`gufo_peers`).
 #[repr(C)]
 pub struct GufoCliPeersHost {
     pub beat_ms: u32,
     pub log: Option<unsafe extern "C" fn(level: u32, component: GufoCliBytes, text: GufoCliBytes)>,
-    pub memory: Option<unsafe extern "C" fn(held_bytes: *mut u64, promised_bytes: *mut u64)>,
+    pub memory: Option<unsafe extern "C" fn(found: *mut GufoCliPeersMemory)>,
+    pub machine: Option<unsafe extern "C" fn(found: *mut GufoCliPeersMachine) -> bool>,
+    pub observe_need: Option<unsafe extern "C" fn(announced: extern "C" fn())>,
 }
 
 #[repr(C)]
@@ -263,9 +292,10 @@ impl CheckedHost<'_> {
     fn join_peers(&self, request: &serve::Request) -> Option<gufo_peers::Running> {
         // SAFETY: run_command_line's caller keeps the table valid.
         let host = unsafe { self.host.peers.as_ref() }?;
-        let (log, memory) = (host.log?, host.memory?);
+        let (log, memory, machine) = (host.log?, host.memory?, host.machine?);
+        let observe_need = host.observe_need?;
         let (kind, model) = request.modality.identity();
-        Some(gufo_peers::prepare(gufo_peers::Config {
+        let running = gufo_peers::prepare(gufo_peers::Config {
             version: String::from_utf8_lossy(self.release_version).into_owned(),
             kind,
             model,
@@ -275,12 +305,42 @@ impl CheckedHost<'_> {
                 unsafe { log(level, GufoCliBytes::new(b"peers"), GufoCliBytes::new(line)) }
             }),
             memory: Arc::new(move || {
-                let mut found = gufo_peers::Memory::default();
-                // SAFETY: valid on any thread; both numbers are writable.
-                unsafe { memory(&mut found.held_bytes, &mut found.promised_bytes) };
-                found
+                let mut found = GufoCliPeersMemory::default();
+                // SAFETY: valid on any thread; `found` is writable.
+                unsafe { memory(&raw mut found) };
+                gufo_peers::Memory {
+                    held_bytes: found.held_bytes,
+                    managed_bytes: found.managed_bytes,
+                    promised_bytes: found.promised_bytes,
+                    need: (found.need_bytes != 0).then_some(gufo_peers::Need {
+                        bytes: found.need_bytes,
+                        managed_bytes: found.need_managed_bytes,
+                        error_bytes: (found.need_error_bytes != u64::MAX)
+                            .then_some(found.need_error_bytes),
+                        weight_bytes: found.need_weight_bytes,
+                        state_bytes: found.need_state_bytes,
+                    }),
+                    releasable_bytes: found.releasable_bytes,
+                }
             }),
-        }))
+            machine: Arc::new(move || {
+                let mut found = GufoCliPeersMachine::default();
+                // SAFETY: valid on any thread; `found` is writable.
+                unsafe { machine(&raw mut found) }.then_some(gufo_peers::Machine {
+                    total_bytes: found.total_bytes,
+                    available_bytes: found.available_bytes,
+                    gpu_used_bytes: found.gpu_used_bytes,
+                    gpu_free_bytes: found.gpu_free_bytes,
+                    hidden_cache: found.hidden_cache,
+                })
+            }),
+        });
+        extern "C" fn announced() {
+            gufo_peers::need_announced();
+        }
+        // SAFETY: the host's callback; `announced` may be called at any time.
+        unsafe { observe_need(announced) };
+        Some(running)
     }
 
     /// Runs the server, or only checks the request for a `missing` model.

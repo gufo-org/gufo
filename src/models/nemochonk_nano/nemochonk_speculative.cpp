@@ -48,7 +48,7 @@ void NemoChonkVerifyShared::SettleAll() {
   // Settle removes the executor from pending_.
   while (!pending_.empty())
     pending_.back()->Settle();
-  Hip(hipStreamSynchronize(engine_->stream()), "accept");
+  engine_->Synchronize("accept");
 }
 
 void NemoChonkVerifyShared::Abandon() noexcept {
@@ -198,7 +198,7 @@ sampling::TokenId NemoChonkTargetExecutor::ForwardToken(
   e.Decode(s, std::span<const std::int32_t>(&id, 1), nullptr);
   slot_->has_logits = true;
   if (!compute_logits) {
-    Hip(hipStreamSynchronize(e.stream()), "decode");
+    e.Synchronize("decode");
     return 0;
   }
   return RowPredictions(s.logits(), {&id, 1}, pos).front();
@@ -584,7 +584,7 @@ NemoChonkTargetExecutor::TryVerifyGreedyTree(sampling::TokenId current_token,
                           static_cast<std::size_t>(tree.accept_row) * kVocabRow,
                       VerifyScreen().has_value());
   slot_->has_logits = true;
-  Hip(hipStreamSynchronize(e.stream()), "tree accept");
+  e.Synchronize("tree accept");
   return result;
 }
 

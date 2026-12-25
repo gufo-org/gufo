@@ -143,11 +143,13 @@ fn report(sysfs: &Sysfs, host: &Host) -> String {
     let inventory = Inventory::collect(sysfs, host);
     let fingerprint = Fingerprint::new(&inventory);
     let mut out = String::from("=== gtt\n");
-    match sysfs.gtt() {
-        Some(gtt) => writeln!(out, "{} {} {}", gtt.total_bytes, gtt.used_bytes, gtt.vram_bytes),
-        None => writeln!(out, "none"),
+    let gtts = sysfs.gtts();
+    for gtt in &gtts {
+        writeln!(out, "{} {} {}", gtt.total_bytes, gtt.used_bytes, gtt.vram_bytes).unwrap();
     }
-    .unwrap();
+    if gtts.is_empty() {
+        out.push_str("none\n");
+    }
     let mut part = |title: &str, text: &[u8]| write!(out, "=== {title}\n{}", utf8(text)).unwrap();
     part("inventory text", &inventory.human());
     part("inventory json", &inventory.json());

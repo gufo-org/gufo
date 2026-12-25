@@ -751,8 +751,9 @@ public:
       auto& e = *access_->engine;
       e.Decode(session, std::span<const std::int32_t>(&id, 1), nullptr,
                st.decode_screen);
-      HipCheck(hipStreamSynchronize(e.stream()), "decode");
+      e.Synchronize("decode");
     } catch (...) {
+      SettleEngine();
       st.Invalidate();
       throw;
     }
@@ -806,8 +807,9 @@ public:
     try {
       const std::lock_guard lock(access_->mutex);
       e.DecodeBatch(sessions, ids, screen);
-      HipCheck(hipStreamSynchronize(e.stream()), "batched decode");
+      e.Synchronize("batched decode");
     } catch (...) {
+      SettleEngine();
       for (std::size_t i = 0; i < states.size(); ++i) {
         states[i]->Invalidate();
         if (failures[i] == nullptr)
@@ -903,6 +905,7 @@ public:
         spec_->SettleAll();
       } catch (...) {
         spec_->Abandon();
+        SettleEngine();
         for (const std::size_t i : group) {
           auto& st = Require(decodes[i].state.get());
           st.pending.reset();
@@ -990,6 +993,7 @@ public:
           }
         } catch (...) {
           spec_->Abandon();
+          SettleEngine();
           st.pending.reset();
           st.Invalidate();
           throw;
@@ -1003,6 +1007,13 @@ public:
 
 private:
   [[nodiscard]] const Engine& engine() const { return *access_->engine; }
+
+  /// After a failed step (the engine lock not held): nothing of it reaches
+  /// the next one.
+  void SettleEngine() const {
+    const std::lock_guard lock(access_->mutex);
+    access_->engine->Settle();
+  }
 
   /// The step's first token (SelectNext's), published. False at a stop.
   [[nodiscard]] bool Anchor(NemoChonkState& st, sampling::SamplerState& working,

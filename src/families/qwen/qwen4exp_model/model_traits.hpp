@@ -134,6 +134,24 @@ struct LoraSites {
   }
 };
 
+/// What decides how much memory a load of a model holds (MemoryNeedError).
+struct MemorySetup {
+  /// The model's and its MTP block's weights, without any rounding. They name
+  /// the files: another quantization or tensor layout has another size.
+  std::uint64_t weight_bytes{0};
+  std::uint32_t max_context{0};
+  std::uint32_t sessions{1};
+  bool dflash{false};
+  bool vision{false};
+
+  [[nodiscard]] constexpr bool Within(
+      std::uint32_t most_sessions, std::uint32_t least_context,
+      std::uint32_t most_context) const noexcept {
+    return sessions <= most_sessions && max_context >= least_context &&
+           max_context <= most_context;
+  }
+};
+
 class ModelTraits {
 public:
   ModelTraits() = default;
@@ -212,6 +230,12 @@ public:
   /// greedy request decoding alone, in place of their fixed gates. Default
   /// null: the fixed gates.
   [[nodiscard]] virtual const MtpSurvival* mtp_survival() const noexcept;
+
+  /// The largest difference measured in `setup` between the need the engine
+  /// announces and the memory held at ready (ext::MemoryNeed::error_bytes).
+  /// Each model lists the setups it was measured in. Default: none.
+  [[nodiscard]] virtual std::optional<std::uint64_t> MemoryNeedError(
+      const MemorySetup& setup) const noexcept;
 
   /// The projections request adapters may target. Default: none; a model
   /// opts in once its routes are qualified with adapters.

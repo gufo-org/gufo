@@ -17,6 +17,7 @@
 #include "src/platform/os/pages.hpp"
 #include "src/runtime/hip/host_allocations.hpp"
 #include "src/runtime/hip/state_memory.hpp"
+#include "src/runtime/mem/releasable.hpp"
 
 namespace gufo::hip {
 namespace detail {
@@ -39,6 +40,7 @@ CommittedPages CommitPages(std::size_t bytes) {
     platform::ReleaseCommittedPages(data, bytes);
     return {};
   }
+  mem::ReleasableMemory::Process().Add(bytes);
   return {data, pin};
 }
 bool HeapFree(std::size_t& free_bytes) {
@@ -49,6 +51,7 @@ void ReleasePages(CommittedPages pages, std::size_t bytes) {
   (void)hipHostUnregister(pages.data);
   platform::UnpinHostPages(pages.pin);
   platform::ReleaseCommittedPages(pages.data, bytes);
+  mem::ReleasableMemory::Process().Remove(bytes);
 }
 }  // namespace
 struct BackingState : std::enable_shared_from_this<BackingState> {

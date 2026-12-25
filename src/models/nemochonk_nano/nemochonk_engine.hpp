@@ -306,6 +306,15 @@ public:
   [[nodiscard]] std::size_t max_context() const { return max_context_; }
   [[nodiscard]] std::size_t weight_bytes() const { return weight_bytes_; }
   [[nodiscard]] hipStream_t stream() const { return stream_; }
+  /// Waits for everything on stream(), then throws when a wait inside a
+  /// launch gave up since the last check (hipk::WaitBound): the results are
+  /// wrong and the sessions that ran must be invalidated, not run again (their
+  /// recurrent state has moved). Every step ends with it before its tokens or
+  /// state are used. The engine itself is ready for the next step.
+  void Synchronize(const char* what);
+  /// After a step that failed otherwise: waits for the stream and drops a
+  /// wait's error, which belongs to that step.
+  void Settle() noexcept;
   [[nodiscard]] const core::GgufReader& reader() const { return *reader_; }
   [[nodiscard]] bool has_mtp() const { return mtp_loaded_; }
   /// Whether the main and the side stream ran concurrently at load.
@@ -661,7 +670,8 @@ private:
   // The MQA indexer's head weights (idx_ev_), beside side_'s experts.
   hipStream_t idx_side_{};
   hipEvent_t idx_ev_{};
-  unsigned* gdp_sync_{nullptr};   // hipk::GdpDecodeFused counters (stream_)
+  unsigned* gdp_sync_{nullptr};  // hipk::GdpDecodeFused counters (stream_)
+  std::size_t gdp_sync_bytes_{0};
   unsigned* gdp_pairs_{nullptr};  // hipk::GdpMegaArgs::pairs_done
   unsigned gdp_launches_{0};      // that count into it
   unsigned* down_done_{nullptr};  // hipk::ColGemvQ8's blocks done, and queued
@@ -730,10 +740,15 @@ private:
     float argmax_value[kMaxBatchRows];
     std::int32_t top_ids[kMaxDraftTop];
     float top_vals[kMaxDraftTop];
+    unsigned wait_gave_up;  // hipk::WaitBound, until Synchronize or Settle
   };
   hip::HostAllocations host_storage_;  // host_out_, kept out of compaction
   HostOut* host_out_{};
   HostOut* host_dev_{};
+  hipk::WaitBound waits_;  // of every launch with waits
+  /// Whether a wait gave up (stream_ idle); then logs it and zeroes the
+  /// counters and the word.
+  bool TakeWaitError();
   float* batch_logits_{};  // [kMaxBatchRows][vocab]
   float* lane_h_{};        // [kMaxVerifyRows][3072]: a lane's xh_all
   std::vector<Lane> verify_lanes_;

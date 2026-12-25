@@ -83,6 +83,11 @@ struct ModelOptions {
   /// Fixed serving capacity used by the calibrated MTP cost model. Keeping
   /// it independent of scheduler timing preserves seeded request replay.
   std::uint32_t decode_concurrency = 1;
+  /// Sessions the server will create, for the announced memory need only.
+  std::uint32_t sessions = 1;
+  /// Whether the server registers adapters once the model is loaded, which
+  /// the announced memory need does not count.
+  bool adapters = false;
   /// Static YaRN scaling, derived by the caller (serve, bench) from the
   /// requested context via `RopeScalingForContext`. Empty leaves the
   /// artifact's own setting, which is always off: no GGUF metadata key sets
@@ -220,6 +225,15 @@ public:
   /// Worst-case private device state, including the configured rollback cap.
   [[nodiscard]] std::size_t SessionBytes(core::SessionMode mode,
                                          std::uint32_t context) const;
+  /// What the load allocated, in the terms of ext::MemoryNeed: the trunk's
+  /// and the MTP block's weights, and the executor's buffers with the share
+  /// of the GPU runtime. `host` leaves out the sessions' pinned memory.
+  struct AllocatedBytes {
+    std::uint64_t weights{0};
+    std::uint64_t buffers{0};
+    std::uint64_t host{0};
+  };
+  [[nodiscard]] AllocatedBytes Allocated() const noexcept;
   /// The part of SessionBytes() a session maps only as it writes it (K/V
   /// regions); zero without demand mapping.
   [[nodiscard]] std::size_t DemandMappedBytes(core::SessionMode mode,
@@ -248,6 +262,8 @@ private:
   std::unique_ptr<ext::qwen::qwen4exp::WeightSource> source_;
   /// Outlives executor_, which calls it.
   std::unique_ptr<ext::qwen::qwen4exp::Stages> stages_;
+  /// Stages::Hooks(), read once.
+  std::uint32_t stage_hooks_{0};
   /// Rows of a narrow prompt pass (WeightSource::PreferredPrefillChunk).
   std::uint32_t prefill_chunk_{0};
   std::unique_ptr<ModelWeights> weights_;
@@ -258,6 +274,24 @@ private:
   /// `planar_head`: output() becomes planar (MakeHeadPlanar) after it.
   [[nodiscard]] bool OpenDflash2(const std::string& path, bool planar_head,
                                  std::string* error_msg);
+  /// The small draft vocabulary, chosen from the tokenizer before the upload:
+  /// what DeviceModel::SetDraftVocab takes, `used` when MTP drafts over it.
+  struct DraftVocabulary {
+    bool used{false};
+    std::vector<std::int32_t> specials;
+    std::vector<std::vector<std::int32_t>> groups;
+  };
+  [[nodiscard]] bool SelectDraftVocabulary(DraftVocabulary* vocabulary,
+                                           std::string* error_msg);
+  /// The options of this model's executor, but for the TP exchange.
+  struct ExecutorSetup;
+  [[nodiscard]] ExecutorSetup SetUpExecutor() const;
+  /// Bytes the images of one session may take; zero without an encoder.
+  [[nodiscard]] std::size_t VisionStateBytes(
+      std::uint32_t context) const noexcept;
+  /// Reports the memory this load will hold (ext::AnnounceNeed), counted on
+  /// `planned` before the upload makes its first allocation.
+  void Announce(rocm::DeviceModel& planned, const DraftVocabulary& vocab) const;
   std::unique_ptr<tokenization::QwenTokenizer> tokenizer_;
   std::int32_t think_end_token_{-1};
   // Per token: bit 0 line break, bit 1 blank (filled on first use).

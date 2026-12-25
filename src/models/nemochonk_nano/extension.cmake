@@ -212,6 +212,19 @@ if(TARGET nemochonk_nano_recurrence_test)
     LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
 endif()
 
+# GPU test: a launch whose inner waits give up reports it and leaves the next
+# launch right. Random inputs, no model.
+gufo_extension_target(
+  NAME nemochonk_nano_waits_test
+  SOURCES tests/nemochonk_waits_test.cpp
+  LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
+)
+if(TARGET nemochonk_nano_waits_test)
+  add_test(NAME nemochonk_nano.waits COMMAND nemochonk_nano_waits_test)
+  set_tests_properties(nemochonk_nano.waits PROPERTIES
+    LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
+endif()
+
 # Host test of coupled (Gumbel-max) sampling: token frequencies against
 # softmax over the min-p set, independence across positions and seeds, the
 # uniforms, and the draft pick. No GPU or model.
