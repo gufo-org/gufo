@@ -310,7 +310,8 @@ The startup line `event=vision_prepared` reports `resident_bytes`,
 encoding scratch is still allocated per image.
 
 `SIGINT` and `SIGTERM` cancel active requests and drain accepted disk writes
-before exiting. `--cache-disk DIR` defaults to 8 GiB retained on disk.
+before exiting. An answer that was finished before is still written, for at
+most 2 s. `--cache-disk DIR` defaults to 8 GiB retained on disk.
 
 `--cache-disk-bytes` counts every file the cache manages,
 including temporary files of unfinished writes and files a crash left
@@ -2040,7 +2041,8 @@ loss permanent for the process:
 - `gufo serve video` asks the model's runner as well
   (`VideoRunner::DeviceLost`). MiniMax H3 probes the device after each failed
   generation;
-- `gufo serve` logs `event=device_lost_shutdown`, runs the `SIGTERM` shutdown
+- `gufo serve` logs `event=device_lost_shutdown`, lets the requests in progress
+  answer for up to 1 s, runs the `SIGTERM` shutdown
   and exits with status 75 (`EX_TEMPFAIL`), also when an external `SIGTERM`
   stops it after the loss, whether or not a request reported it. Teardown can block on the dead device, so the
   process exits with status 75 after 10 s regardless.

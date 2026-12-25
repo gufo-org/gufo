@@ -12,6 +12,8 @@ import socket
 import subprocess
 import time
 
+import own_runtime  # noqa: F401
+
 
 CASES = {
     "recoverable": ("usable", "/v1/completions", False),

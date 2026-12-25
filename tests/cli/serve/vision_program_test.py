@@ -298,8 +298,7 @@ def image_stop(program, task, directory):
         with contextlib.suppress(OSError):
             answer = client.recv(1 << 16).split(b"\r\n", 1)[0].decode()
             out = f"the client reads: {answer!r}\n"
-    return out + re.sub(r"(status=499 .*outcome=)(completed|disconnected)",
-                        r"\1<either>", server.end(stop=False))
+    return out + server.end(stop=False)
 
 
 def image_lost(program, path, directory):

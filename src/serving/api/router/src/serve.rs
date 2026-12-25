@@ -8,7 +8,7 @@ use gufo_http_server::{GufoHttpServer, GufoHttpServerConfig, GufoHttpSliceView};
 use std::ffi::{c_int, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{Builder, sleep};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Exit status after the GPU context is lost (EX_TEMPFAIL). Only a new process
 /// recovers, so a supervisor must restart it.
@@ -18,6 +18,8 @@ const FAILED: c_int = 1;
 /// How long the shutdown after a lost device may take: joining requests or
 /// freeing device memory may block on the dead device.
 const LOST_LIMIT: Duration = Duration::from_secs(10);
+/// How long requests may still answer once the device is lost.
+const ANSWER_LIMIT: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_millis(50);
 
 const INFO: u32 = 1;
@@ -80,9 +82,20 @@ impl GufoServerProcess {
         self.signal.map_or(0, |signal| unsafe { signal() })
     }
 
-    /// Stops the server after a signal, until `done`.
+    /// Stops the server after a signal or a lost device, until `done`.
     fn watch(&self, server: &GufoHttpServer, done: &AtomicBool) {
+        let mut lost_since = None;
         while !done.load(Ordering::Acquire) {
+            // The request that found the loss still answers.
+            if LOST.load(Ordering::Acquire) {
+                let since = *lost_since.get_or_insert_with(Instant::now);
+                if (!server.is_answering() || since.elapsed() >= ANSWER_LIMIT)
+                    && let Some(raise) = self.raise_signal
+                {
+                    // SAFETY: as in `signal`.
+                    unsafe { raise() }
+                }
+            }
             let signal = self.signal();
             if signal != 0 {
                 self.log(INFO, &format!("event=shutdown_requested signal={signal}"));
@@ -269,9 +282,5 @@ pub unsafe extern "C" fn gufo_api_device_lost(process: *const GufoServerProcess)
                 LOST_LIMIT.as_secs()
             ),
         );
-        if let Some(raise) = process.raise_signal {
-            // SAFETY: the callback is valid for the process.
-            unsafe { raise() }
-        }
     });
 }

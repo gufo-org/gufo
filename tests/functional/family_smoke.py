@@ -36,6 +36,8 @@ import wave
 from contextlib import contextmanager
 from pathlib import Path
 
+import own_runtime  # noqa: F401
+
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE.parent / "fixtures"
 AUDIO = HERE / "fixtures" / "audio"
