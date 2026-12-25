@@ -209,6 +209,15 @@ fn an_idle_connection_gives_up_its_place() {
     assert_eq!(idle.rest(LONG), "");
 }
 
+/// It counts from the moment it is accepted, not from its first byte.
+#[test]
+fn a_silent_connection_keeps_its_place() {
+    let server = server(|config| config.max_connections = 1);
+    let mut silent = connect(&server);
+    assert_eq!(echo_status(&server), 503);
+    assert_eq!(silent.get("/health").status, 200);
+}
+
 #[test]
 fn a_connection_with_a_part_of_a_request_keeps_its_place() {
     let server = server(|config| config.max_connections = 1);
