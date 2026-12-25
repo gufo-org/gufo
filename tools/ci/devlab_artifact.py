@@ -104,7 +104,9 @@ def describe(error):
              'x-ratelimit-resource', 'x-github-request-id', 'server', 'content-type')
     headers = error.headers or {}
     found = [f'{name}: {headers[name]}' for name in names if headers.get(name)]
-    return ' '.join(f"HTTP {error.code}; {', '.join(found) or 'no known headers'}; {message_of(error)[:300]!a}".split())
+    # The body of a redirect may repeat its target, a signed link.
+    message = ascii(message_of(error)[:300]) if error.code >= 400 else 'message not shown'
+    return ' '.join(f"HTTP {error.code}; {', '.join(found) or 'no known headers'}; {message}".split())
 
 
 def rate_limit_delay(error, retries=0):

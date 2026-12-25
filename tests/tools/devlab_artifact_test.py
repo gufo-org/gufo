@@ -309,6 +309,14 @@ class RateLimitTest(unittest.TestCase):
         self.assertIn('rate limit exceeded', log)
         self.assertNotIn('private', log)
 
+    def test_a_refused_redirect_does_not_log_its_link(self):
+        link = 'http://example.org/blob?sig=secret'
+        result, log, waits = self.refused([http_error(302, link.encode(), location=link)], self.clock.now + 300)
+        self.assertRegex(str(result), 'HTTP 302')
+        self.assertIn('HTTP 302; ', log)
+        self.assertNotIn('example.org', log + str(result))
+        self.assertEqual(waits, [])
+
     def test_downloads_of_one_job_share_the_wait(self):
         link = lambda: http_error(302, location='https://example.org/blob')
         hour = lambda: self.clock.now + 3900
