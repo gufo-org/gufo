@@ -153,6 +153,17 @@ if (NOT WIN32)
   add_test(NAME cache_slot_posix_test COMMAND cache_slot_posix_test)
   set_tests_properties(cache_slot_posix_test PROPERTIES LABELS "cpu;cache" TIMEOUT 30)
 
+  # Decisions, ledger totals and disk bytes of a scripted history, against a
+  # recording. The totals are Linux libstdc++ object sizes.
+  add_executable(cache_recording_test cache_recording_test.cpp)
+  target_link_libraries(cache_recording_test PRIVATE gufo_cache)
+  add_test(NAME cache_recording_test COMMAND cache_recording_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/cache_recording.txt)
+  set_tests_properties(cache_recording_test PROPERTIES
+    LABELS "cpu;cache;correctness" TIMEOUT 120
+    # Thousands of synchronized files: in memory, where a sync costs nothing.
+    ENVIRONMENT "TMPDIR=/dev/shm")
+
   add_executable(cache_disk_test disk_test.cpp)
   target_link_libraries(cache_disk_test PRIVATE gufo_cache)
   target_link_options(cache_disk_test PRIVATE -Wl,--wrap=read -Wl,--wrap=pread)
