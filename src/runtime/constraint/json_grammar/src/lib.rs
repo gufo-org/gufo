@@ -31,4 +31,6 @@ mod work;
 pub use abi::*;
 
 #[cfg(test)]
+mod memory_tests;
+#[cfg(test)]
 mod tests;

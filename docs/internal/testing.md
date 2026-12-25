@@ -268,7 +268,8 @@ codepoints, escapes, patterns and formats; number schemas check bounds,
 exclusivity, `multipleOf`, the plain-decimal spelling and constants. It runs in
 the CPU suite. The Rust tests of `constraint/json_grammar/` cover what no
 caller sees: length bounds of patterns, how far a value can still go, canonical
-mask states, combined `multipleOf`, the caches and the C boundary.
+mask states, combined `multipleOf`, the caches, the C boundary, and the memory
+that recursive and fanning schemas may take.
 
 `constraint_bench` (option `GUFO_BUILD_TOOLS`) times the
 grammar per token with a model's vocabulary, and records every mask, forced

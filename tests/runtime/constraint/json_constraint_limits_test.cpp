@@ -1,3 +1,4 @@
+#include "src/runtime/constraint/constraint_error.hpp"
 #include "tests/runtime/constraint/json_constraint_test_support.hpp"
 #include "tests/support/doctest.hpp"
 
@@ -81,43 +82,6 @@ void TestGrammarDigests(bool write) {
   assert(grammars >= 6000);
 }
 
-// Live heap bytes and their peak, from the replaceable allocation functions
-// below, so tests can bound a compile's memory on every platform.
-static std::atomic<std::size_t> heap_bytes{0}, heap_peak{0};
-
-void* operator new(std::size_t size) {
-  constexpr std::size_t kHeader = alignof(std::max_align_t);
-  auto* block = static_cast<unsigned char*>(std::malloc(size + kHeader));
-  if (!block)
-    throw std::bad_alloc();
-  *reinterpret_cast<std::size_t*>(block) = size;
-  const auto live = heap_bytes.fetch_add(size) + size;
-  for (auto peak = heap_peak.load();
-       live > peak && !heap_peak.compare_exchange_weak(peak, live);) {
-  }
-  return block + kHeader;
-}
-void* operator new[](std::size_t size) {
-  return operator new(size);
-}
-void operator delete(void* pointer) noexcept {
-  if (!pointer)
-    return;
-  constexpr std::size_t kHeader = alignof(std::max_align_t);
-  auto* block = static_cast<unsigned char*>(pointer) - kHeader;
-  heap_bytes.fetch_sub(*reinterpret_cast<std::size_t*>(block));
-  std::free(block);
-}
-void operator delete[](void* pointer) noexcept {
-  operator delete(pointer);
-}
-void operator delete(void* pointer, std::size_t) noexcept {
-  operator delete(pointer);
-}
-void operator delete[](void* pointer, std::size_t) noexcept {
-  operator delete(pointer);
-}
-
 // A definition whose union or intersection names itself several times once
 // cost branches^8 visits to classify each parameter's value kinds, before
 // any grammar was built: 32 branches would take about 10^12 visits. A chain
@@ -126,8 +90,9 @@ void operator delete[](void* pointer, std::size_t) noexcept {
 // branches^length intersections: 21 s and 6.4 GB per compile for a 2.6 KB
 // schema. The chains now stop at the intersection budget, which strict
 // compilation reports; non-strict native arguments fall back as other
-// over-budget schemas do. Work is bounded by those outcomes and the heap
-// peak; the generous time limit only guards against a hang.
+// over-budget schemas do. Work is bounded by those outcomes; the Rust
+// tests bound the memory of the same schemas. The generous time limit only
+// guards against a hang.
 TEST_CASE("TestRecursiveCombinatorsCompileQuickly") {
   using Format = Dialect;
 #ifdef __SANITIZE_ADDRESS__
@@ -137,8 +102,6 @@ TEST_CASE("TestRecursiveCombinatorsCompileQuickly") {
 #endif
   const auto bounded = [&](const gufo::json::Value& schema) {
     const auto start = std::chrono::steady_clock::now();
-    const auto base = heap_bytes.load();
-    heap_peak = base;
     for (const auto format :
          {Format::kJson, Format::kQwen, Format::kTypedTagged})
       for (const bool strict : {false, true})
@@ -153,7 +116,6 @@ TEST_CASE("TestRecursiveCombinatorsCompileQuickly") {
       } catch (const std::invalid_argument&) {
       }
     assert(std::chrono::steady_clock::now() - start < kHang);
-    assert(heap_peak.load() - base < 64u << 20);
   };
   const auto references = [](const std::string& target, int count) {
     std::string parts;
@@ -182,8 +144,6 @@ TEST_CASE("TestRecursiveCombinatorsCompileQuickly") {
         R"({"type":"object","$defs":{)" + defs + R"(},"properties":{"x":)" +
         value + R"(},"required":["x"],"additionalProperties":false})");
     const auto start = std::chrono::steady_clock::now();
-    const auto base = heap_bytes.load();
-    heap_peak = base;
     if (!through_any_of)
       (void)ToolParameters(schema, false, Format::kQwen);
     try {
@@ -194,7 +154,6 @@ TEST_CASE("TestRecursiveCombinatorsCompileQuickly") {
              "JSON Schema: schema intersection exceeds its resource budget");
     }
     assert(std::chrono::steady_clock::now() - start < kHang);
-    assert(heap_peak.load() - base < 256u << 20);
   }
 }
 
@@ -391,6 +350,98 @@ TEST_CASE("TestSchemaCacheReuse") {
     exercise([&](const auto& schema, bool strict) {
       return JsonConstraint::ToolParameters(schema, strict, format);
     });
+}
+
+// Each limit fires at an exact count. Two hosts that decode one request
+// together must refuse it at the same token, so a change here is a change of
+// behavior.
+TEST_CASE("TestLimitsAreExact") {
+  const auto failure = [](const auto& call) -> std::string {
+    try {
+      call();
+      return {};
+    } catch (const gufo::sampling::ConstraintRuntimeError& error) {
+      return error.what();
+    }
+  };
+
+  // How deep a value nests before its stack of 16384 symbols is full.
+  const auto depth = [&](const char* items, std::string_view level) {
+    const auto grammar = JsonConstraint::Compile(
+        parse(std::string(R"({"type":"object","$defs":{"l":)") + items +
+              R"(},"properties":{"a":{"$ref":"#/$defs/l"}},"required":["a"],)" +
+              R"("additionalProperties":false})"),
+        false);
+    auto state = grammar->Start();
+    for (const unsigned char byte : std::string_view("{\"a\":"))
+      state = grammar->Advance(state, byte);
+    int levels = 0;
+    const auto error = failure([&] {
+      for (;; ++levels)
+        for (const unsigned char byte : level) {
+          state = grammar->Advance(state, byte);
+          assert(!state.empty());
+        }
+    });
+    assert(error == "JSON grammar stack limit exceeded");
+    return levels;
+  };
+  const int arrays =
+      depth(R"({"type":"array","items":{"$ref":"#/$defs/l"}})", "[");
+  const int objects =
+      depth(R"({"type":"object","properties":{"b":{"$ref":"#/$defs/l"}},)"
+            R"("additionalProperties":false})",
+            "{\"b\":");
+
+  assert(arrays == 4093 && objects == 5457);
+
+  // How many optional members in any order fit in 8192 states. A value that
+  // may be text or JSON takes two.
+  const auto members = [&](int count) {
+    std::string properties;
+    for (int i = 0; i < count; ++i)
+      properties += (i ? ",\"p" : "\"p") + std::to_string(i) +
+                    R"(":{"type":["string","integer"]})";
+    return failure([&] {
+      (void)ToolParameters(
+          parse(R"({"type":"object","properties":{)" + properties + "}}"),
+          false, Dialect::kTypedTagged)
+          ->Start();
+    });
+  };
+  int fits = 1, exceeds = 5000;
+  while (exceeds - fits > 1) {
+    const int middle = (fits + exceeds) / 2;
+    const auto error = members(middle);
+    assert(error.empty() || error == "JSON grammar state limit exceeded");
+    (error.empty() ? fits : exceeds) = middle;
+  }
+  assert(fits == 4095);
+
+  // A mask visits the root and each distinct prefix of a token once. Tokens are
+  // three digits, which make 1 + 36 + 36^2 + 36^3 prefixes, and a tail.
+  const auto visits = [&](std::uint32_t prefixes) {
+    constexpr std::string_view kDigits = "0123456789abcdefghijklmnopqrstuvwxyz";
+    constexpr std::uint32_t kTokens = 36 * 36 * 36;
+    const auto tails = prefixes - (1 + 36 + 36 * 36 + kTokens);
+    const ConstraintVocabulary vocabulary(kTokens, [&](std::uint32_t token) {
+      std::string text;
+      for (auto rest = token; text.size() < 3; rest /= 36)
+        text += kDigits[rest % 36];
+      text.append(tails / kTokens + (token < tails % kTokens), '-');
+      return ConstraintVocabulary::Piece{text, false};
+    });
+    const auto grammar = JsonConstraint::Compile(
+        parse(R"({"type":"object","properties":{"a":{"type":"string"}},)"
+              R"("required":["a"],"additionalProperties":false})"),
+        true);
+    auto state = grammar->Start();
+    for (const unsigned char byte : std::string_view("{\"a\":\""))
+      state = grammar->Advance(state, byte);
+    return failure([&] { (void)vocabulary.Allowed(*grammar, state); });
+  };
+  assert(visits(2000000).empty());
+  assert(visits(2000001) == "JSON token mask work limit exceeded");
 }
 
 TEST_CASE("TestGrammarDigests") {
@@ -656,6 +707,7 @@ TEST_CASE("TestNestedReferencesHaveALimit") {
 
 // Each schema names one part of itself many times: by reference, by a union of
 // itself, by a list searched in a list. The work is bounded whatever the shape;
+// the Rust tests bound the memory of the same schemas, and of the caches;
 // the time limit only guards against a hang.
 TEST_CASE("TestRepeatedPartsShareTheSchemaBudget") {
   const auto references = [](int count, const std::string& sibling,
@@ -716,8 +768,6 @@ TEST_CASE("TestRepeatedPartsShareTheSchemaBudget") {
     const auto schema = parse(text);
     for (const bool strict : {false, true}) {
       const auto start = std::chrono::steady_clock::now();
-      heap_peak = heap_bytes.load();
-      const auto base = heap_bytes.load();
       (void)Refusal([&] { return JsonConstraint::Compile(schema, strict); });
       (void)Refusal([&] {
         return JsonConstraint::ToolParameters(
@@ -726,41 +776,8 @@ TEST_CASE("TestRepeatedPartsShareTheSchemaBudget") {
       (void)Refusal([&] {
         return JsonConstraint::ToolParameters(schema, strict, keyed);
       });
-      CHECK(heap_peak.load() - base < (std::size_t{160} << 20U));
       CHECK(std::chrono::steady_clock::now() - start <
             std::chrono::seconds(30));
     }
   }
-}
-
-// The caches hold a number of grammars, but large ones must not add up.
-TEST_CASE("TestCachedGrammarsShareAMemoryBound") {
-  const auto large = [](int variant) {
-    std::string text = R"({"type":"object","properties":{)";
-    for (int i = 0; i < 400; ++i)
-      text += (i ? ",\"x" : "\"x") + std::to_string(i) +
-              R"(":{"type":"integer","minimum":-1700000000000000,"maximum":)" +
-              std::to_string(variant * 10000 + i) + "}";
-    return parse(text + "}}");
-  };
-  const auto open =
-      JsonConstraint::OpenToolParameters(JsonConstraint::ToolFormat::kQwen);
-  const auto add = [&](int variant) {
-    const auto base = heap_bytes.load();
-    auto grammar = JsonConstraint::ToolParameters(
-        large(variant), false, JsonConstraint::ToolFormat::kQwen);
-    CHECK(grammar != open);
-    std::vector<JsonConstraint::Tool> tools;
-    tools.emplace_back("f", std::move(grammar));
-    (void)JsonConstraint::WithReasoning(
-        JsonConstraint::WithTools(nullptr, std::move(tools), true, false,
-                                  JsonConstraint::ToolFormat::kQwen));
-    return heap_bytes.load() - base;
-  };
-  const auto base = heap_bytes.load();
-  const auto one = add(0);
-  for (int variant = 1; variant < 12; ++variant)
-    (void)add(variant);
-  // A third of the budget each: three stay in each of the three caches.
-  CHECK(heap_bytes.load() - base < 6 * one);
 }
