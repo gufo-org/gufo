@@ -44,15 +44,6 @@ namespace gufo::hip {
   return status;
 }
 
-/// Whether the device heap has room for `bytes` in all, so that nothing of
-/// them goes to managed memory.
-[[nodiscard]] inline bool DeviceHeapHolds(std::uint64_t bytes) {
-  std::size_t free_bytes = 0;
-  std::size_t total_bytes = 0;
-  return mem::MemGetInfo(&free_bytes, &total_bytes) == hipSuccess &&
-         HeapFitsAboveReserve(free_bytes, bytes);
-}
-
 /// Session state and scratch. On the gfx1151 APU the device heap is a cap
 /// below physical unified memory (ttm.pages_limit, half of RAM by default)
 /// while managed allocations draw on the whole system pool. Both are the

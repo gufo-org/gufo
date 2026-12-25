@@ -2628,8 +2628,9 @@ not count as GPU memory, so neither number includes it. An n-gram table kept in
 RAM is in none of them. `growth_mib` is session state that is mapped only as
 conversations grow. `error_mib` is the largest difference measured for the model
 in this setup; it is absent when the setup was never measured, for example with
-other weight files, with managed weights or with adapters, whose memory the need
-does not count.
+other weight files or with adapters, whose memory the need does not count. It was
+measured with the weights in the device heap and holds for managed weights as
+well, whose pages are counted exactly.
 `managed_mib` is the part of the weights that takes managed memory, because the
 device heap has no room for it. The kernel does not count it for the process:
 `announced_mib` and `held_mib` leave it out, `weights_mib` includes it. The line is

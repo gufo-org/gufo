@@ -102,10 +102,10 @@ pub(crate) fn shortage<'a>(
     if machine.hidden_cache {
         return None;
     }
-    // Weights in managed memory have no measured error yet. They count like all
-    // others, and that they are managed is no fault: the driver's limit for the
-    // GPU can be far below the machine's memory.
-    let mut error = need.error_bytes.or((need.managed_bytes > 0).then_some(0))?;
+    // Weights in managed memory count like all others, and that they are managed
+    // is no fault: the driver's limit for the GPU can be far below the machine's
+    // memory.
+    let mut error = need.error_bytes?;
     // It knows its own managed memory, which others cannot see.
     let mine = own.held_bytes.saturating_add(own.managed_bytes);
     let mut wanted = need.bytes.saturating_sub(mine);

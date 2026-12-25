@@ -376,11 +376,14 @@ void Model::Announce(rocm::DeviceModel& planned,
                                   VisionStateBytes(options_.max_context))};
   // The upload allocates by the decision that is announced here. Whatever else
   // finds the heap nearly full falls back to managed memory on its own, and
-  // ext::CorrectManaged() tells it at ready. The error was measured with all of
-  // it in the heap.
+  // ext::CorrectManaged() tells it at ready.
+  //
+  // The error of a measured setup holds for managed memory as well. It rests on
+  // loads into the heap, on managed memory being counted in the 4 KiB pages it
+  // takes, and on one managed load (Qwen4 UD-Q4_K_XL, 8,192 tokens), which held
+  // about 130 MiB less than announced.
   if (builtin_traversal_ && options_.tp_communicator == nullptr &&
-      !options_.adapters && announced.managed_bytes == 0 &&
-      hip::DeviceHeapHolds(announced.gpu_bytes()))
+      !options_.adapters)
     announced.error_bytes = options_.traits->MemoryNeedError(
         {.weight_bytes = planned.resident_bytes(),
          .max_context = options_.max_context,

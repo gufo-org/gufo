@@ -103,7 +103,6 @@ fn managed_memory_of_another_server_counts_once() {
 fn managed_weights_are_judged_by_the_memory_of_the_machine() {
     let model = |need: u64, managed: u64| {
         with(own(need), |need| {
-            need.error_bytes = None;
             need.managed_bytes = managed * GIB;
         })
     };
@@ -124,6 +123,10 @@ fn managed_weights_are_judged_by_the_memory_of_the_machine() {
     assert_eq!((found.missing_bytes, found.gpu), (7 * GIB, true));
     assert_eq!(found.steps, [Step::StopOne(vec!["a (PID 7)".to_owned()])]);
     assert!(found.text().contains("about 7.0 GiB more GPU memory than can be made free."));
+    // A need that was never measured is no reason, managed or not.
+    let unproven = with(model(68, 65), |need| need.error_bytes = None);
+    assert_eq!(check(&unproven, &limited(60, 62, 0), &[]), None);
+    assert_eq!(check(&unproven, &limited(100, 1, 32), &others), None);
     // Without managed weights the limit of the GPU is no reason.
     assert_eq!(check(&own(45), &limited(120, 1, 0), &[]), None);
 }

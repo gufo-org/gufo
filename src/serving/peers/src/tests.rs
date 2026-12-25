@@ -394,11 +394,13 @@ fn a_load_that_does_not_fit_is_warned_about_once() {
     models(&alone, 1);
     huge.announce(need(130));
     huge.logs(&["level=2", "about 10.0 GiB more"]);
-    // Managed weights have no measured error and count all the same.
+    // Managed weights count like all others, once the need was measured.
     let alone = TempDir::new("peers");
     let placed = Process::new(&alone, "placed", LONG);
     models(&alone, 1);
-    placed.announce(Need { error_bytes: None, managed_bytes: 125 * GIB, ..need(125) });
+    let managed = Need { managed_bytes: 125 * GIB, ..need(125) };
+    placed.announce(Need { error_bytes: None, ..managed });
+    placed.announce(managed);
     placed.logs(&["level=2", "about 5.0 GiB more than can be made free"]);
     // It fits, alone and hosting.
     first.announce(need(70));

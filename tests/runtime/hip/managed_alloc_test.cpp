@@ -68,8 +68,6 @@ int main() {
   Expect(weights.Allocate(&pointer, 30 * kGiB) == hipSuccess &&
              managed == 30 * kGiB,
          "a part that no longer fits goes to managed memory");
-  Expect(!hip::DeviceHeapHolds(2 * kGiB) && hip::DeviceHeapHolds(kGiB),
-         "the heap keeps its reserve");
   Expect(hip::ManagedBytes() == 30 * kGiB, "managed memory is counted");
 
   ext::CorrectManaged(hip::ManagedBytes());
@@ -80,9 +78,9 @@ int main() {
   Expect(corrected && corrected->ready_bytes() == need.ready_bytes(),
          "the whole need stays");
   Expect(corrected && !corrected->error_bytes,
-         "a load that fell back was never measured");
+         "a load that was not placed as planned has no error");
 
-  // Weights announced as managed are nothing to correct.
+  // Weights that were planned as managed and placed so are nothing to correct.
   auto planned = need;
   planned.managed_bytes = 30 * kGiB;
   ext::AnnounceNeed(planned);

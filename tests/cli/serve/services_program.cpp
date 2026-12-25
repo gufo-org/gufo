@@ -147,11 +147,9 @@ std::unique_ptr<Base> Load(const Options& options, std::string* error) {
     std::uint64_t gib = 0;
     std::uint64_t managed = 0;
     need >> gib >> managed;
-    ext::MemoryNeed told{.weight_bytes = gib << 30,
-                         .managed_bytes = managed << 30};
-    if (managed == 0)
-      told.error_bytes = 0;
-    ext::AnnounceNeed(told);
+    ext::AnnounceNeed({.weight_bytes = gib << 30,
+                       .managed_bytes = managed << 30,
+                       .error_bytes = 0});
   }
   // Until the test adds the file.
   while (name.starts_with("waits") &&

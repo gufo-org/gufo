@@ -53,8 +53,8 @@ void AnnounceNeed(const MemoryNeed& need) noexcept;
 /// Corrects the announcement at ready to the managed memory the process has
 /// really taken. An allocation that finds the device heap full falls back to
 /// managed memory, which the model cannot know when it announces: another
-/// server may take the heap in between. Such a load was not measured, so its
-/// error is dropped. The host calls it.
+/// server may take the heap in between. The whole need stays, but
+/// its error is dropped, as such a load was not planned. The host calls it.
 void CorrectManaged(std::uint64_t taken_bytes) noexcept;
 
 /// What the model of this process announced; empty when it did not.
