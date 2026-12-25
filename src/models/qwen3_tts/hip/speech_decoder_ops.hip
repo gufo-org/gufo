@@ -69,6 +69,9 @@ __global__ void LayerNormKernel(const float* input, const float* weight,
     __syncthreads();
   }
   const float mean = reduction[0] / static_cast<float>(columns);
+  // Every wave must read the mean before thread zero reuses reduction[0] for
+  // its partial sum of squares.
+  __syncthreads();
   float squared = 0.0F;
   for (std::size_t column = threadIdx.x; column < columns;
        column += blockDim.x) {
