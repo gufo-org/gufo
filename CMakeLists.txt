@@ -736,6 +736,7 @@ add_library(gufo_serving STATIC
   src/serving/text/device_identity.cpp
   src/serving/text/frontier_text.cpp
   src/serving/text/text_model_runner.cpp
+  src/serving/text/scheduler/cpp/scheduler_host.cpp
   src/serving/text/text_generation_scheduler.cpp
   src/serving/text/inference_backend.cpp
   src/serving/text/speculative_settings.cpp)
