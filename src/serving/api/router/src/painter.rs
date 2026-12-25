@@ -231,7 +231,7 @@ impl<'a> Painter<'a> {
             Failure::Invalid(reason) | Failure::NoGpuMemory(reason) | Failure::Failed(reason) => {
                 crate::host::Raised(reason)
             }
-            Failure::DeviceLost | Failure::Unknown => unknown(),
+            Failure::DeviceLost | Failure::Cancelled | Failure::Unknown => unknown(),
         })
     }
 

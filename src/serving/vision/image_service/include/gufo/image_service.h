@@ -35,6 +35,8 @@ typedef enum GufoImageStatus {
   GUFO_IMAGE_DEVICE_LOST = 5,
   /* An exception without a message. */
   GUFO_IMAGE_UNKNOWN = 6,
+  /* The runner gave up because the client left; only from `run`. */
+  GUFO_IMAGE_CANCELLED = 7,
 } GufoImageStatus;
 
 /* An adapter to apply, by name. */

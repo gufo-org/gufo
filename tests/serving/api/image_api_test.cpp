@@ -518,14 +518,13 @@ void TestClientLeaves() {
   auto request = Generation(R"({"prompt":"cube","size":"256x256"})");
   request.is_cancelled = [&] { return left; };
   auto response = test::HandleImageRoute(request, service);
-  Require(
-      response.status == 500 && runs == 0 &&
-          response.body.find("image request cancelled") != std::string::npos,
-      response.body);
+  Require(response.status == 499 && runs == 0 &&
+              response.body.find(R"("code":"cancelled")") != std::string::npos,
+          response.body);
   left = false;
   response = test::HandleImageRoute(request, service);
-  Require(response.status == 500 && runs == 1 &&
-              response.body.find("stopped") != std::string::npos,
+  Require(response.status == 499 && runs == 1 &&
+              response.body.find(R"("code":"cancelled")") != std::string::npos,
           response.body);
 }
 

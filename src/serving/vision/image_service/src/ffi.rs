@@ -19,6 +19,7 @@ pub const GUFO_IMAGE_FAILED: c_int = 3;
 pub const GUFO_IMAGE_NOT_BASE64: c_int = 4;
 pub const GUFO_IMAGE_DEVICE_LOST: c_int = 5;
 pub const GUFO_IMAGE_UNKNOWN: c_int = 6;
+pub const GUFO_IMAGE_CANCELLED: c_int = 7;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -269,7 +270,7 @@ pub unsafe extern "C" fn gufo_image_service_new(
             Err(Failure::NoGpuMemory(reason)) => (GUFO_IMAGE_NO_GPU_MEMORY, reason),
             Err(Failure::Failed(reason)) => (GUFO_IMAGE_FAILED, reason),
             Err(Failure::DeviceLost) => (GUFO_IMAGE_DEVICE_LOST, Vec::new()),
-            Err(Failure::Unknown) => return None,
+            Err(Failure::Cancelled | Failure::Unknown) => return None,
         };
         *status = code;
         // SAFETY: as above.

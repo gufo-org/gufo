@@ -51,6 +51,7 @@ fn reason(failure: Failure) -> Vec<u8> {
     match failure {
         Failure::Invalid(reason) | Failure::NoGpuMemory(reason) | Failure::Failed(reason) => reason,
         Failure::DeviceLost => b"the GPU device was lost".to_vec(),
+        Failure::Cancelled => b"cancelled".to_vec(),
         Failure::Unknown => b"unknown failure".to_vec(),
     }
 }
