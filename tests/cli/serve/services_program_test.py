@@ -133,6 +133,20 @@ class Server:
                     lambda: any(text in line for line in self.lines), 30):
                 raise AssertionError(f"no '{text}' in:\n{''.join(self.lines)}")
 
+    def settled(self):
+        """Until every request so far has logged its end, which a client can
+        be ahead of."""
+        def open_requests():
+            ids = {event: {found[1] for line in self.lines if (
+                found := re.search(rf"request=(\S+) event={event}", line))}
+                for event in ("received", "completed")}
+            return ids["received"] - ids["completed"]
+
+        with self.changed:
+            if not self.changed.wait_for(lambda: not open_requests(), 30):
+                raise AssertionError(
+                    f"no end of {open_requests()} in:\n{''.join(self.lines)}")
+
     def listening(self):
         self.wait("event=listening")
         self.port = next(int(found[1]) for line in self.lines if (
