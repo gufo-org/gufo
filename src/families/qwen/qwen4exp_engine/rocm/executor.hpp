@@ -46,6 +46,8 @@ namespace gufo::models::qwen4exp {
 class Session;
 }  // namespace gufo::models::qwen4exp
 namespace gufo::models::qwen4exp::rocm {
+class BufferSink;
+
 class Executor;
 }  // namespace gufo::models::qwen4exp::rocm
 
@@ -487,6 +489,29 @@ public:
   Executor(const Executor&) = delete;
   Executor& operator=(const Executor&) = delete;
 
+  /// What Create() and then CreateSession() allocate, in bytes.
+  struct Need {
+    /// GPU memory, and pinned host memory beside it.
+    std::size_t buffer_bytes{0};
+    std::size_t host_bytes{0};
+    /// Per session: allocated with it, and only as it is used (its K/V and
+    /// the rollback rows of its first verification).
+    std::size_t session_bytes{0};
+    std::size_t session_host_bytes{0};
+    std::size_t session_growth_bytes{0};
+  };
+  /// Counts them for the model `planned` describes (DeviceModel::MeasuredFn)
+  /// by the walk Create() allocates with. Asks the device for its name,
+  /// allocates nothing on it and touches no executor that runs.
+  [[nodiscard]] static Need Count(const DeviceModel& planned,
+                                  const Options& options,
+                                  core::SessionMode mode);
+  /// Bytes Create() allocated: Count()'s buffer_bytes and host_bytes for this
+  /// model.
+  [[nodiscard]] std::size_t buffer_bytes() const noexcept {
+    return buffer_bytes_;
+  }
+  [[nodiscard]] std::size_t host_bytes() const noexcept { return host_bytes_; }
   [[nodiscard]] static std::unique_ptr<Executor> Create(
       const DeviceModel& model, NgramTable* ngram, Options options,
       std::string* error_msg = nullptr);
@@ -953,6 +978,18 @@ private:
   friend struct ExecutorTestAccess;  // capture failure injection in GPU tests
   friend class ext::qwen::qwen4exp::DefaultStages;
   Executor() = default;
+  /// Resolves the pass widths and the context the buffers are sized for.
+  void SetWidths(const Options& options, std::string* error_msg);
+  /// Decides which routes this device and these stages allow; some of them
+  /// have session state of their own. Call it after SetWidths().
+  void SetRoutes(const Options& options);
+  /// Takes every buffer that exists from the load on. A new one belongs here,
+  /// where the announced need counts it as well.
+  [[nodiscard]] bool TakeBuffers(BufferSink& sink);
+  /// Set on the throwaway executor of Count(), which owns nothing.
+  bool counting_{false};
+  std::size_t buffer_bytes_{0};
+  std::size_t host_bytes_{0};
 
   /// One session's state as the core allocates it (mem::SessionState), and
   /// the buffer each of the session's pointers takes. Linear layers use
@@ -1052,7 +1089,7 @@ private:
   struct ScreenList;
   ScreenList* screen_list_host_{nullptr};
   ScreenList* screen_list_{nullptr};
-  bool AllocateScreen(std::vector<void*>& buffers, std::string* error);
+  bool AllocateScreen(BufferSink& sink);
   bool UploadScreenMask(std::size_t slot, std::string* error) const;
   /// A session of a screened pass: its rows follow the previous one's.
   struct ScreenItem {

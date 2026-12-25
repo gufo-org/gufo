@@ -166,11 +166,13 @@ MachineSummary CollectMachineSummary() {
   return std::move(collected.summary);
 }
 
-std::optional<GttUsage> QueryGtt() {
-  GttUsage gtt;
-  if (!gufo_machine_gtt(&gtt.total_bytes, &gtt.used_bytes))
+std::optional<GttUsage> QueryGtt(std::size_t index) {
+  GufoMachineGtt gtt{};
+  if (!gufo_machine_gtt(index, &gtt))
     return std::nullopt;
-  return gtt;
+  return GttUsage{.total_bytes = gtt.total_bytes,
+                  .used_bytes = gtt.used_bytes,
+                  .vram_bytes = gtt.vram_bytes};
 }
 
 }  // namespace gufo::diagnostics

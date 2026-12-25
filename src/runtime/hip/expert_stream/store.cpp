@@ -41,6 +41,7 @@
 #include "src/runtime/hip/remap_barrier_device.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/ledger.hpp"
+#include "src/runtime/mem/releasable.hpp"
 #include "src/runtime/mem/remap_barrier.hpp"
 
 namespace gufo::expert_stream {
@@ -657,6 +658,8 @@ struct Store::Impl {
       range.mapped = static_cast<uint64_t>(chunk.base - range.base);
       range.used = chunk.class_used;
     }
+    if (!dedicated_heap)
+      mem::ReleasableMemory::Process().Remove(chunk.bytes);
     chunks.pop_back();
   }
 
@@ -771,6 +774,8 @@ struct Store::Impl {
       first = chunk.base;
     }
     const uint64_t bytes = count * slot_bytes;
+    if (!dedicated_heap)
+      mem::ReleasableMemory::Process().Add(chunk.bytes);
     chunks.push_back(std::move(chunk));
     chunk_first.push_back(static_cast<uint32_t>(slots.size()));
     stats.cache_bytes += bytes;

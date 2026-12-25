@@ -739,6 +739,7 @@ add_library(gufo_serving STATIC
   src/serving/text/speculative_settings.cpp)
 target_link_libraries(gufo_serving PUBLIC gufo_ext_runtime gufo_logging
   gufo_core gufo_cache gufo_sched gufo_mem)
+target_link_libraries(gufo_serving PRIVATE gufo_diagnostics)
 # Rank 1's store of rank 0's cache entries, mirrored over the bulk connection,
 # and the executor that replays rank 0's model calls on rank 1's runner.
 if(NOT WIN32)

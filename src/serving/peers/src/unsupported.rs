@@ -10,6 +10,8 @@ pub fn prepare(_: Config) -> Running {
 
 pub fn start(_: &[u8]) {}
 
+pub fn need_announced() {}
+
 pub fn set_state(_: State) {}
 
 /// `None`: this system has no bus.

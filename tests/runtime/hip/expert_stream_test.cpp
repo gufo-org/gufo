@@ -21,6 +21,7 @@
 #include "src/runtime/hip/expert_stream/store.hpp"
 #include "src/runtime/hip/remap_barrier_device.hpp"
 #include "src/runtime/mem/ledger.hpp"
+#include "src/runtime/mem/releasable.hpp"
 #include "src/runtime/mem/remap_barrier.hpp"
 
 namespace {
@@ -960,8 +961,13 @@ void TeardownSettlesReleasedRanges() {
   const uint64_t stage = uint64_t{3000} * policy.prefetch_stage_rows;
   Check(store->Fit(stage + 2 * m.Slot(0)) && store->GetStats().cache_bytes > 0,
         "teardown fit");
+  // What the servers tell each other follows the cached experts.
+  const auto& releasable = gufo::mem::ReleasableMemory::Process();
+  Check(releasable.bytes() >= store->GetStats().cache_bytes,
+        "the cached experts count as releasable");
   Check(store->Release(1) > 0 && store->GetStats().cache_bytes == 0,
         "teardown release frees the cache");
+  Check(releasable.bytes() == 0, "a released cache is not releasable again");
   const auto settles = gufo::mem::RemapBarrier::Stats().settles;
   store.reset();
   Check(!DevicePages() || gufo::mem::RemapBarrier::Stats().settles > settles,

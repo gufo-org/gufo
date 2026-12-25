@@ -8,6 +8,7 @@
 //! nobody does. The host passes everybody's status on ([`Host`]); all it knows
 //! the others know as well, so any of them can take over.
 
+use crate::fit::shortage;
 use crate::message::{
     self, ALIVE, LIST_BYTES, List, MAX_CONNECTIONS, Message, Peer, STATUS_BYTES, Status,
 };
@@ -19,6 +20,7 @@ use std::io::{self, Read as _};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -29,6 +31,7 @@ use tokio::time::{Instant, interval_at, sleep, timeout};
 
 const DEBUG: u32 = 0;
 pub(crate) const INFO: u32 = 1;
+const WARN: u32 = 2;
 /// The smallest change of a process's memory that it tells.
 const STEP_BYTES: u64 = 256 << 20;
 /// The first wait between two attempts to take part; it doubles up to a beat.
@@ -52,6 +55,10 @@ pub(crate) struct Bus {
     own: watch::Sender<Status>,
     /// The last list, without this process.
     others: Mutex<List>,
+    /// The host has told everybody the need of this process. Whoever told
+    /// theirs before is in the list by then, so of two servers that start
+    /// together at least one counts the other.
+    need_heard: AtomicBool,
     /// The memory should be read now.
     wake: Notify,
     stop: Notify,
@@ -70,6 +77,10 @@ impl Bus {
             state: String::new(),
             held_bytes: 0,
             expected_bytes: 0,
+            need_bytes: 0,
+            managed_bytes: 0,
+            need_error_bytes: None,
+            releasable_bytes: Some(0),
         };
         let bus = Self {
             config,
@@ -78,6 +89,7 @@ impl Bus {
             state: Mutex::new(State::Loading),
             own: watch::Sender::new(own),
             others: Mutex::default(),
+            need_heard: AtomicBool::new(false),
             wake: Notify::new(),
             stop: Notify::new(),
         };
@@ -91,6 +103,10 @@ impl Bus {
         self.wake.notify_one();
     }
 
+    pub(crate) fn need_announced(&self) {
+        self.wake.notify_one();
+    }
+
     pub(crate) fn stop(&self) {
         self.stop.notify_one();
     }
@@ -98,18 +114,36 @@ impl Bus {
     /// Tells the others what changed, if it is worth telling.
     fn tell(&self, state: State, memory: Memory) {
         let expected = match state {
-            State::Loading => self.weight_bytes.saturating_sub(memory.held_bytes),
+            State::Loading => {
+                let need = memory.need.map_or(self.weight_bytes, |need| need.bytes);
+                need.saturating_sub(memory.held_bytes).saturating_sub(memory.managed_bytes)
+            }
             State::Ready => memory.promised_bytes,
             State::Stopping => 0,
         };
+        // More can fall back to managed memory during a load than was planned. It
+        // is gone from the machine already, so the others must not wait for it.
+        // Once ready, the need has been corrected, and what is taken beside it
+        // comes and goes.
+        let taken = if state == State::Loading { memory.managed_bytes } else { 0 };
+        let (need, managed) = memory.need.map_or(((0, None), 0), |need| {
+            ((need.bytes, need.error_bytes), need.managed_bytes.max(taken))
+        });
         self.own.send_if_modified(|own| {
             let moved = own.held_bytes.abs_diff(memory.held_bytes) >= STEP_BYTES
-                || own.expected_bytes.abs_diff(expected) >= STEP_BYTES;
-            if own.state == state.name() && !moved {
+                || own.expected_bytes.abs_diff(expected) >= STEP_BYTES
+                || own.managed_bytes.abs_diff(managed) >= STEP_BYTES
+                || own.releasable_bytes.unwrap_or(0).abs_diff(memory.releasable_bytes)
+                    >= STEP_BYTES;
+            let known = (own.need_bytes, own.need_error_bytes) == need;
+            if own.state == state.name() && !moved && known {
                 return false;
             }
             state.name().clone_into(&mut own.state);
             (own.held_bytes, own.expected_bytes) = (memory.held_bytes, expected);
+            (own.need_bytes, own.need_error_bytes) = need;
+            own.managed_bytes = managed;
+            own.releasable_bytes = Some(memory.releasable_bytes);
             true
         });
     }
@@ -126,7 +160,7 @@ impl Bus {
     /// Takes over a list and logs what is new in it. Whether this process is
     /// in it.
     fn learn(&self, mut list: List) -> bool {
-        let taken = list.peers.remove(&self.own.borrow().id).is_some();
+        let taken = list.peers.remove(&self.own.borrow().id);
         let mut others = locked(&self.others);
         let count = list.peers.len();
         let log = |level: u32, event: &str, peer: &Peer| {
@@ -157,7 +191,24 @@ impl Bus {
             self.wake.notify_one();
         }
         *others = list;
-        taken
+        drop(others);
+        if taken.as_ref().is_some_and(|own| own.status.need_bytes != 0)
+            && !self.need_heard.swap(true, Ordering::AcqRel)
+        {
+            self.wake.notify_one();
+        }
+        taken.is_some()
+    }
+
+    /// Warns when the model that this process loads does not fit.
+    async fn check_fit(&self, own: Memory) {
+        let machine = self.config.machine.clone();
+        let reading = tokio::task::spawn_blocking(move || machine());
+        let Ok(Ok(Some(machine))) = timeout(STUCK, reading).await else { return };
+        let found = shortage(self.config.kind, &own, &machine, locked(&self.others).peers.values());
+        if let Some(found) = found {
+            (self.config.log)(WARN, found.text().as_bytes());
+        }
     }
 }
 
@@ -174,8 +225,11 @@ pub(crate) async fn run(bus: &Arc<Bus>) {
 /// can hold up a reading, so another thread does it.
 async fn measure(bus: &Bus) {
     let mut last = Memory::default();
+    let mut checked = false;
     loop {
-        if locked(&bus.others).peers.is_empty() {
+        // The wait at the end may have taken the wake that came with the need.
+        let due = !checked && bus.need_heard.load(Ordering::Acquire);
+        if !due && locked(&bus.others).peers.is_empty() {
             bus.wake.notified().await;
         }
         let state = *locked(&bus.state);
@@ -193,6 +247,10 @@ async fn measure(bus: &Bus) {
         // reading, as this one may be older.
         if *locked(&bus.state) == state {
             bus.tell(state, last);
+        }
+        if !checked && state == State::Loading && bus.need_heard.load(Ordering::Acquire) {
+            checked = true;
+            bus.check_fit(last).await;
         }
         let _ = timeout(bus.config.beat / 2, bus.wake.notified()).await;
     }

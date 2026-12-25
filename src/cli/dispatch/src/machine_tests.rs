@@ -90,7 +90,7 @@ fn a_section_has_its_checks_in_order() {
 
 #[test]
 fn the_servers_are_summed_beside_the_real_memory() {
-    let server = |model: &str, held: u64, expected: u64, responding| {
+    let server = |model: &str, held: u64, expected: u64, responding: bool| {
         let status = gufo_peers::Status {
             id: model.to_owned(),
             pid: 7,
@@ -100,6 +100,10 @@ fn the_servers_are_summed_beside_the_real_memory() {
             state: "ready".to_owned(),
             held_bytes: held * GIB,
             expected_bytes: expected * GIB,
+            need_bytes: 0,
+            managed_bytes: 0,
+            need_error_bytes: None,
+            releasable_bytes: responding.then_some(2 * GIB),
         };
         let mut peer = Peer::from(status);
         peer.responding = responding;
@@ -118,7 +122,7 @@ fn the_servers_are_summed_beside_the_real_memory() {
     let expected = [
         ("expectedBytes", "3221225472"),
         ("heldBytes", "91268055040"),
-        ("llm a (7)", "ready, 80.0 GiB held, 3.0 GiB expected"),
+        ("llm a (7)", "ready, 80.0 GiB held, 2.0 GiB in caches, 3.0 GiB expected"),
         ("llm b (7)", "not responding, 5.0 GiB held, 9.0 GiB expected"),
     ];
     assert_eq!(details(check), expected.map(|(key, value)| (key.to_owned(), value.to_owned())));
