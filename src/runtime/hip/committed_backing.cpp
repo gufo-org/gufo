@@ -82,6 +82,7 @@ struct BackingState : std::enable_shared_from_this<BackingState> {
   std::function<bool()> shed;
   std::function<bool()> may_lend;
   std::function<std::size_t()> state_pool_free_pages;
+  std::function<void(std::size_t, std::size_t)> host_pages_used;
   std::size_t page_blocks{};
   std::mutex lend_mutex;
   std::unique_ptr<cache::ResourceReservation[]> lent;
@@ -212,6 +213,9 @@ struct BackingState : std::enable_shared_from_this<BackingState> {
     if (data.pin >= 0)
       pinned_bytes.fetch_add(count * block_bytes, std::memory_order_relaxed);
     committed.store(first + count, std::memory_order_release);
+    if (lendable && host_pages_used)
+      std::exchange(host_pages_used, nullptr)(count * block_bytes,
+                                              (first + count) * block_bytes);
     return true;
   }
   // Commits one surrendered unit again. Nullopt when none can come back
@@ -551,6 +555,7 @@ CommittedBackingPool::CommittedBackingPool(cache::ResourceLedger& ledger,
     state->shed = std::move(config.shed);
     state->may_lend = std::move(config.may_lend);
     state->state_pool_free_pages = std::move(config.state_pool_free_pages);
+    state->host_pages_used = std::move(config.host_pages_used);
     state->lent = std::make_unique<cache::ResourceReservation[]>(
         (count + page_blocks - 1) / page_blocks);
     const std::weak_ptr<detail::BackingState> weak = state;

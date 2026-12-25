@@ -323,6 +323,14 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
             [weak = std::weak_ptr<Backing>(backing)]() -> std::size_t {
               const auto owner = weak.lock();
               return owner && owner->shared ? owner->shared->FreePages() : 0;
+            },
+            [hooks](std::size_t segment_bytes, std::size_t committed_bytes) {
+              if (hooks.info)
+                hooks.info(
+                    "schema=component-cache-v1 event=backing_host_pages "
+                    "segment_bytes=" +
+                    std::to_string(segment_bytes) +
+                    " committed_bytes=" + std::to_string(committed_bytes));
             }});
     // Prepare a bounded reserve before readiness. The first shared-prefix
     // capture needs more than one segment; preparing 2 GiB avoids moving

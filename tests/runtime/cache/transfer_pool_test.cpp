@@ -563,6 +563,8 @@ bool ComponentDiagnosticCallbacks() {
           };
           assert(logged("event=backing_prepared ") == with_info);
           assert(logged("event=backing_grown ") == (with_info && grow));
+          // Without state pages, host pages are the normal case.
+          assert(!logged("event=backing_host_pages "));
           assert(warnings.empty() == !with_warn);
         }
   } catch (const std::bad_function_call&) {

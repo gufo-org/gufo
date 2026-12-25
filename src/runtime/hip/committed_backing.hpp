@@ -126,6 +126,11 @@ struct BackingPoolConfig {
   // a shed can satisfy a borrower without freeing a page of this pool;
   // lending stops evicting once the state pool gained what was asked.
   std::function<std::size_t()> state_pool_free_pages;
+  // Optional: called once, when the first segment beside state pages takes
+  // pinned host pages. These count as the process's anonymous memory, not as
+  // GTT. Runs with this pool's growth lock held; must not call the pool.
+  std::function<void(std::size_t segment_bytes, std::size_t committed_bytes)>
+      host_pages_used;
 };
 
 class CommittedBackingPool {
