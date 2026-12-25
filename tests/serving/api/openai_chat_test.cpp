@@ -727,6 +727,21 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
            "Unknown reasoning members are still rejected");
   }
 
+  // reasoning.context selects which replayed reasoning the prompt keeps.
+  {
+    const auto context = [](const char* body) {
+      gufo::server::ChatRequest chat;
+      const bool ok =
+          !gufo::test::DecodeResponseControls(gufo::json::parse(body), &chat);
+      return std::pair{ok, chat.reasoning.preserve_thinking};
+    };
+    Expect(context(R"({"reasoning":{"context":"all_turns"}})") ==
+               std::pair{true, std::optional<bool>{true}},
+           "reasoning.context all_turns keeps every turn's reasoning");
+    Expect(!context(R"({"reasoning":{"context":"everything"}})").first,
+           "An unknown reasoning.context is rejected");
+  }
+
   // text.verbosity is accepted and leaves the response format unset;
   // text.format still applies beside it; an unknown text member still fails.
   {

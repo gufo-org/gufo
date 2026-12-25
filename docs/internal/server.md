@@ -1074,6 +1074,10 @@ with
 no native effect are accepted and ignored so conforming clients interoperate
 (for example Codex): `reasoning.summary`, `text.verbosity`,
 `client_metadata` and `prompt_cache_key`.
+`reasoning.context` maps to the template's `preserve_thinking`:
+`current_turn` keeps only reasoning after the last user message, `all_turns`
+keeps every replayed reasoning item, and `auto` or `null` keep the model
+default. Clients still replay the reasoning items themselves.
 `include: ["message.output_text.logprobs"]` enables generated-token scores;
 other string entries in `include` are accepted without native effect.
 `store` and `background` must be false when present; server-side conversations
