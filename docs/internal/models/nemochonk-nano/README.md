@@ -83,7 +83,10 @@ stay F32. Checkpoints inside a pass are captured in place.
   out rows, and the Q8 head computes the rest. A row that reaches the maximum
   is missed with a probability of at most 2^-50.
 - Up to 4 rows, idle DRAM time reads the next launch's weights into the
-  last-level cache (`hip/nemochonk_prefetch.*`).
+  last-level cache (`hip/nemochonk_prefetch.*`). This needs a hardware queue
+  of its own for the side stream. The engine checks that once at load, logs
+  `event=side_stream concurrent=true` or `false`, and with `false` decodes
+  without the read-ahead (`nemochonk_nano.stream_queues_*`).
 - Every per-session kernel sees the rows of its own session only, so batched
   results equal serial ones byte for byte (`nemochonk_nano_batch_check`).
 - A verification leaves the recurrent state as before its rows and logs each

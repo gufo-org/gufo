@@ -189,6 +189,13 @@ if(TARGET nemochonk_nano_stream_kernels_test)
            COMMAND nemochonk_nano_stream_kernels_test)
   set_tests_properties(nemochonk_nano.stream_kernels PROPERTIES
     LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
+  foreach(queues 1 2)
+    add_test(NAME nemochonk_nano.stream_queues_${queues}
+             COMMAND nemochonk_nano_stream_kernels_test --queues ${queues})
+    set_tests_properties(nemochonk_nano.stream_queues_${queues} PROPERTIES
+      ENVIRONMENT "GPU_MAX_HW_QUEUES=${queues}"
+      LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
+  endforeach()
 endif()
 
 # GPU test: the prompt passes' GDP recurrence against the plain one, bit for

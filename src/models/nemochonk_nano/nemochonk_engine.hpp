@@ -308,6 +308,8 @@ public:
   [[nodiscard]] hipStream_t stream() const { return stream_; }
   [[nodiscard]] const core::GgufReader& reader() const { return *reader_; }
   [[nodiscard]] bool has_mtp() const { return mtp_loaded_; }
+  /// Whether the main and the side stream ran concurrently at load.
+  [[nodiscard]] bool side_concurrent() const { return side_concurrent_; }
   [[nodiscard]] const core::GgufReader* mtp_reader() const {
     return mtp_reader_.get();
   }
@@ -664,8 +666,9 @@ private:
   unsigned gdp_launches_{0};      // that count into it
   unsigned* down_done_{nullptr};  // hipk::ColGemvQ8's blocks done, and queued
   unsigned down_queued_{0};
-  // True when stream_ and side_ execute concurrently (distinct hardware
-  // queues); false disables cross-stream spin-waits (prefetch, expert hold).
+  // True when stream_ and side_ executed concurrently at load (distinct
+  // hardware queues); false disables cross-stream spin-waits (prefetch, expert
+  // hold).
   bool side_concurrent_{false};
   std::unique_ptr<Scratch> prefill_scratch_;  // kNarrowPassRows, resident
   std::unique_ptr<mem::ScratchArena> prefill_arena_;  // wide_scratch_'s rows
