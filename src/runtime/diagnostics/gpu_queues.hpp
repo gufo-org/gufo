@@ -3,8 +3,10 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace gufo::diagnostics {
 
@@ -31,10 +33,29 @@ struct QueueCensus {
   std::uint32_t processes{0};
 };
 
+/// Resolves the ordered KFD `gpu_id` values visible from topology sysfs and
+/// explicit `ROCR_VISIBLE_DEVICES` / `HIP_VISIBLE_DEVICES` (or
+/// `CUDA_VISIBLE_DEVICES`) selectors. Returns empty when topology is absent or
+/// an environment selector cannot be parsed (callers fall back to counting all
+/// queues rather than undercounting).
+[[nodiscard]] std::vector<std::uint32_t> ResolveVisibleGpuIds(
+    const std::filesystem::path& sys_root, const char* rocr_visible_devices,
+    const char* hip_visible_devices);
+
 /// Counts the queues every process on the device currently holds, including
 /// processes this one does not own: the KFD nodes are world-readable, so a
 /// llama.cpp server or a stray benchmark is visible here too. Reads no HIP
-/// state and is safe to call before the runtime initialises.
+/// state and is safe to call before the runtime initialises. When
+/// `target_gpu_ids` is non-empty, queues whose `gpuid` sysfs attribute names a
+/// different GPU are excluded.
+[[nodiscard]] QueueCensus QueryQueueCensus(
+    const std::filesystem::path& sys_root,
+    std::span<const std::uint32_t> target_gpu_ids);
+
+/// Convenience overload that resolves visible KFD `gpu_id`s from
+/// `ROCR_VISIBLE_DEVICES` and `HIP_VISIBLE_DEVICES` (falling back to
+/// `CUDA_VISIBLE_DEVICES` when `HIP_VISIBLE_DEVICES` is unset) and filters to
+/// the first visible GPU (HIP device 0).
 [[nodiscard]] QueueCensus QueryQueueCensus(
     const std::filesystem::path& sys_root = "/sys");
 

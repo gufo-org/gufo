@@ -1,9 +1,11 @@
 #include "src/runtime/diagnostics/gpu_queues.hpp"
 
+#include <array>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -36,15 +38,34 @@ public:
   FakeKfd(const FakeKfd&) = delete;
   FakeKfd& operator=(const FakeKfd&) = delete;
 
-  void AddProcess(int pid, int compute, int sdma) {
+  void AddTopologyNode(int node, std::uint32_t gpu_id,
+                       std::uint32_t simd_count) {
+    const auto dir = root_ / "class" / "kfd" / "kfd" / "topology" / "nodes" /
+                     std::to_string(node);
+    std::filesystem::create_directories(dir);
+    {
+      std::ofstream id(dir / "gpu_id", std::ios::binary);
+      id << gpu_id << '\n';
+    }
+    {
+      std::ofstream props(dir / "properties", std::ios::binary);
+      props << "unique_id 18446744073709551615\n"
+            << "simd_count " << simd_count << '\n';
+    }
+  }
+
+  void AddProcess(int pid, int compute, int sdma, std::uint32_t gpuid = 0) {
     const auto queues = proc_root() / std::to_string(pid) / "queues";
     std::filesystem::create_directories(queues);
     int index = 0;
+    while (std::filesystem::exists(queues / std::to_string(index))) {
+      ++index;
+    }
     for (int i = 0; i < compute; ++i, ++index) {
-      Write(queues / std::to_string(index), "0");
+      Write(queues / std::to_string(index), "0", gpuid);
     }
     for (int i = 0; i < sdma; ++i, ++index) {
-      Write(queues / std::to_string(index), "1");
+      Write(queues / std::to_string(index), "1", gpuid);
     }
   }
 
@@ -55,10 +76,15 @@ private:
     return root_ / "class" / "kfd" / "kfd" / "proc";
   }
 
-  static void Write(const std::filesystem::path& queue, std::string_view type) {
+  static void Write(const std::filesystem::path& queue, std::string_view type,
+                    std::uint32_t gpuid = 0) {
     std::filesystem::create_directories(queue);
     std::ofstream file(queue / "type", std::ios::binary);
     file << type;
+    if (gpuid != 0) {
+      std::ofstream id(queue / "gpuid", std::ios::binary);
+      id << gpuid;
+    }
   }
 
   std::filesystem::path root_;
@@ -270,11 +296,178 @@ void OperatorValueOverridesProviderCap() {
   Expect(plan.operator_cap == 1, "operator value is kept");
 }
 
+class ScopedEnv {
+public:
+  explicit ScopedEnv(std::string name) : name_(std::move(name)) {
+    if (const char* value = std::getenv(name_.c_str()); value != nullptr) {
+      previous_ = value;
+    }
+  }
+
+  ~ScopedEnv() {
+    if (previous_.has_value()) {
+      (void)gufo::platform::SetEnv(name_, *previous_);
+    } else {
+      gufo::platform::UnsetEnv(name_);
+    }
+  }
+
+  ScopedEnv(const ScopedEnv&) = delete;
+  ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+private:
+  std::string name_;
+  std::optional<std::string> previous_;
+};
+
+void DualGpuTopologyResolvesVisibleIds() {
+  FakeKfd kfd;
+  kfd.AddTopologyNode(0, 0, 0);
+  // Non-compute node (e.g. NPU / media / bridge with gpu_id != 0, simd == 0).
+  kfd.AddTopologyNode(1, 99999, 0);
+  kfd.AddTopologyNode(2, 17795, 168);
+  kfd.AddTopologyNode(3, 30078, 80);
+
+  const auto rocr1 =
+      gufo::diagnostics::ResolveVisibleGpuIds(kfd.sys_root(), "1", nullptr);
+  Expect(rocr1.size() == 1 && rocr1[0] == 30078,
+         "ROCR_VISIBLE_DEVICES=1 -> 30078 (skips simd_count==0 node)");
+
+  const auto rocr0 =
+      gufo::diagnostics::ResolveVisibleGpuIds(kfd.sys_root(), "0", nullptr);
+  Expect(rocr0.size() == 1 && rocr0[0] == 17795,
+         "ROCR_VISIBLE_DEVICES=0 -> 17795");
+
+  const auto reordered =
+      gufo::diagnostics::ResolveVisibleGpuIds(kfd.sys_root(), nullptr, "1,0");
+  Expect(
+      reordered.size() == 2 && reordered[0] == 30078 && reordered[1] == 17795,
+      "HIP_VISIBLE_DEVICES=1,0 keeps requested order");
+
+  const auto unpinned =
+      gufo::diagnostics::ResolveVisibleGpuIds(kfd.sys_root(), nullptr, nullptr);
+  Expect(unpinned.size() == 2 && unpinned[0] == 17795 && unpinned[1] == 30078,
+         "unpinned lists all compute GPUs in node order");
+
+  const auto stacked =
+      gufo::diagnostics::ResolveVisibleGpuIds(kfd.sys_root(), "1", "0");
+  Expect(stacked.size() == 1 && stacked[0] == 30078, "ROCR=1 + HIP=0 -> 30078");
+
+  const auto dedup_oob =
+      gufo::diagnostics::ResolveVisibleGpuIds(kfd.sys_root(), "1,1", "1");
+  Expect(dedup_oob.empty(),
+         "ROCR=1,1 deduplicates before HIP pass so HIP=1 is out of range");
+
+  const auto dedup_ok =
+      gufo::diagnostics::ResolveVisibleGpuIds(kfd.sys_root(), "1,1", "0");
+  Expect(dedup_ok.size() == 1 && dedup_ok[0] == 30078,
+         "ROCR=1,1 + HIP=0 -> 30078");
+
+  const auto bad =
+      gufo::diagnostics::ResolveVisibleGpuIds(kfd.sys_root(), "9", nullptr);
+  Expect(bad.empty(), "invalid ordinal falls back to empty (unfiltered)");
+
+  const auto neg =
+      gufo::diagnostics::ResolveVisibleGpuIds(kfd.sys_root(), nullptr, "-1");
+  Expect(neg.empty(), "HIP_VISIBLE_DEVICES=-1 falls back to empty");
+
+  const auto leading_comma =
+      gufo::diagnostics::ResolveVisibleGpuIds(kfd.sys_root(), ",1", nullptr);
+  Expect(leading_comma.empty(), "leading empty comma token falls back");
+
+  const auto double_comma =
+      gufo::diagnostics::ResolveVisibleGpuIds(kfd.sys_root(), "0,,1", nullptr);
+  Expect(double_comma.empty(), "middle empty comma token falls back");
+
+  const auto trailing_comma =
+      gufo::diagnostics::ResolveVisibleGpuIds(kfd.sys_root(), "1,", nullptr);
+  Expect(trailing_comma.empty(), "trailing empty comma token falls back");
+}
+
+void CensusFiltersQueuesByTargetGpuId() {
+  ScopedEnv restore_rocr("ROCR_VISIBLE_DEVICES");
+  ScopedEnv restore_hip("HIP_VISIBLE_DEVICES");
+  ScopedEnv restore_cuda("CUDA_VISIBLE_DEVICES");
+
+  FakeKfd kfd;
+  kfd.AddTopologyNode(0, 0, 0);
+  kfd.AddTopologyNode(1, 99999, 0);
+  kfd.AddTopologyNode(2, 17795, 168);
+  kfd.AddTopologyNode(3, 30078, 80);
+  kfd.AddProcess(101, 5, 1, 17795);
+  kfd.AddProcess(202, 5, 1, 17795);
+
+  const auto gpu1_empty =
+      QueryQueueCensus(kfd.sys_root(), std::array<std::uint32_t, 1>{30078});
+  Expect(gpu1_empty.compute_queues == 0, "other GPU compute queues ignored");
+  Expect(gpu1_empty.sdma_queues == 0, "other GPU SDMA queues ignored");
+  Expect(gpu1_empty.processes == 0, "other GPU processes ignored");
+
+  // Single PID holding queues on both GPUs plus a queue without gpuid.
+  kfd.AddProcess(303, 3, 1, 30078);
+  kfd.AddProcess(303, 4, 0, 17795);
+  kfd.AddProcess(404, 1, 0, 0);
+
+  const auto gpu1 =
+      QueryQueueCensus(kfd.sys_root(), std::array<std::uint32_t, 1>{30078});
+  Expect(gpu1.compute_queues == 4,
+         "gpu1 counts its own queues plus unattributed fallback queues");
+  Expect(gpu1.sdma_queues == 1, "gpu1 counts only its own SDMA queues");
+  Expect(gpu1.processes == 2, "gpu1 counts both matching processes");
+
+  const auto gpu0 =
+      QueryQueueCensus(kfd.sys_root(), std::array<std::uint32_t, 1>{17795});
+  Expect(gpu0.compute_queues == 15,
+         "gpu0 counts its own 14 queues plus 1 unattributed fallback queue");
+  Expect(gpu0.processes == 4, "gpu0 counts all 4 matching processes");
+
+  // Multi-GPU selector list ("1,0") budgets against the first visible GPU only.
+  gufo::platform::UnsetEnv("ROCR_VISIBLE_DEVICES");
+  gufo::platform::UnsetEnv("CUDA_VISIBLE_DEVICES");
+  Expect(gufo::platform::SetEnv("HIP_VISIBLE_DEVICES", "1,0"),
+         "set HIP_VISIBLE_DEVICES=1,0");
+  const auto env_gpu1 = QueryQueueCensus(kfd.sys_root());
+  Expect(env_gpu1.compute_queues == 4,
+         "multi-device list counts only the first visible GPU (HIP device 0)");
+
+  // ROCR_VISIBLE_DEVICES=1 selects gpu1 via 1-arg QueryQueueCensus.
+  gufo::platform::UnsetEnv("HIP_VISIBLE_DEVICES");
+  Expect(gufo::platform::SetEnv("ROCR_VISIBLE_DEVICES", "1"),
+         "set ROCR_VISIBLE_DEVICES=1");
+  const auto rocr_env_gpu1 = QueryQueueCensus(kfd.sys_root());
+  Expect(rocr_env_gpu1.compute_queues == 4,
+         "ROCR_VISIBLE_DEVICES=1 filters census to gpu1");
+
+  // CUDA_VISIBLE_DEVICES fallback when HIP_VISIBLE_DEVICES is unset.
+  gufo::platform::UnsetEnv("ROCR_VISIBLE_DEVICES");
+  Expect(gufo::platform::SetEnv("CUDA_VISIBLE_DEVICES", "1"),
+         "set CUDA_VISIBLE_DEVICES=1");
+  const auto cuda_env_gpu1 = QueryQueueCensus(kfd.sys_root());
+  Expect(cuda_env_gpu1.compute_queues == 4,
+         "CUDA_VISIBLE_DEVICES=1 fallback filters census to gpu1");
+
+  // Explicit HIP_VISIBLE_DEVICES takes precedence over CUDA_VISIBLE_DEVICES.
+  Expect(gufo::platform::SetEnv("HIP_VISIBLE_DEVICES", "0"),
+         "set HIP_VISIBLE_DEVICES=0");
+  const auto hip_wins_gpu0 = QueryQueueCensus(kfd.sys_root());
+  Expect(hip_wins_gpu0.compute_queues == 15,
+         "HIP_VISIBLE_DEVICES takes precedence over CUDA_VISIBLE_DEVICES");
+
+  // HIP_VISIBLE_DEVICES=-1 (NPU-only mode) falls back to unfiltered census.
+  Expect(gufo::platform::SetEnv("HIP_VISIBLE_DEVICES", "-1"),
+         "set HIP_VISIBLE_DEVICES=-1");
+  const auto hip_neg1 = QueryQueueCensus(kfd.sys_root());
+  Expect(hip_neg1.compute_queues == 18,
+         "HIP_VISIBLE_DEVICES=-1 falls back to counting all compute queues");
+}
+
 }  // namespace
 
 int main() {
   CensusCountsComputeQueuesAcrossProcesses();
   CensusIsEmptyWithoutKfd();
+  DualGpuTopologyResolvesVisibleIds();
+  CensusFiltersQueuesByTargetGpuId();
   ProfilesPickTheirMeasuredCap();
   UnmeasuredProfileKeepsTheRuntimeDefault();
   UnmeasuredProfileIsClampedWhenRoomIsShort();
