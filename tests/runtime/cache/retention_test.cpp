@@ -4,6 +4,8 @@
 #include <cassert>
 #include <cmath>
 #include <map>
+#include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 
@@ -1650,6 +1652,37 @@ void WindowPeersAlignByRow() {
   }
   assert(ledger.Snapshot().total_bytes == 0);
 }
+void PinDuringCaptureRefusesRecord() {
+  // A disk write may pin the last record a capture could replace after its
+  // admission was checked. The table is full then, and nothing is lost.
+  Fixture f(1);
+  const std::vector<Token> held{1, 2}, incoming{7, 7};
+  std::shared_ptr<const Checkpoint> record;
+  assert(f.policy.Admit({held, {1}, {}, RetentionPurpose::kContinuation}, [&] {
+    return record = IndexCheckpoint(f.ledger, held);
+  }));
+  std::optional<PersistencePin> write;
+  const auto admit = [&](bool pin) {
+    return f.policy.Admit(
+        {incoming, {1}, {}, RetentionPurpose::kContinuation}, [&] {
+          if (pin)
+            for (const auto& c : record->Components())
+              if (c.private_state)
+                write.emplace(
+                    c.private_state->CommittedCharge().PinPersistence());
+          return IndexCheckpoint(f.ledger, incoming);
+        });
+  };
+  assert(!admit(true) && write);
+  assert(f.log.events.back().action == RetentionAction::kRefused &&
+         f.log.events.back().reason == RetentionReason::kRecordCapacity);
+  assert(f.policy.Size() == 1 && f.Cached({1, 2, 5}) == 2 &&
+         f.Cached({7, 7, 5}) == 0);
+  write.reset();
+  assert(admit(false));
+  assert(f.policy.Size() == 1 && f.Cached({1, 2, 5}) == 0 &&
+         f.Cached({7, 7, 5}) == 2);
+}
 void RecordTurnoverAdmitsOptionalCopies() {
   // Small checkpoints fill every record before byte pressure. A conversation
   // unused for one record-table turnover then gives way to an optional copy;
@@ -1820,6 +1853,7 @@ int main() {
   InvalidInventoriesPreserveReplacement();
   WindowPeersAlignByRow();
   ShortWindowCheckpointsAreCheap();
+  PinDuringCaptureRefusesRecord();
   RecordTurnoverAdmitsOptionalCopies();
   DiskCaptureKeepsPrefixesWithoutDiskCopy();
 }
