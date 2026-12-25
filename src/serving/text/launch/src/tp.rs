@@ -1,5 +1,7 @@
 //! The `--tp-*` options, checked before anything pairs or loads.
 
+use gufo_tp_pair::ranks::split_address;
+
 #[derive(Clone)]
 pub struct TpOptions<'a> {
     /// Whether this build can run a pair.
@@ -49,14 +51,8 @@ impl TpOptions<'_> {
     }
 
     /// The usage error, if any. Rank 0's HTTP `host` and `port` must not take
-    /// one of the pair's ports. `split` reads an address as the pairing does.
-    pub fn check(
-        &self,
-        lora_given: bool,
-        host: &[u8],
-        port: i32,
-        split: impl Fn(&[u8]) -> Option<(Vec<u8>, u16)>,
-    ) -> Result<(), String> {
+    /// one of the pair's ports.
+    pub fn check(&self, lora_given: bool, host: &[u8], port: i32) -> Result<(), String> {
         let refuse = |error: &str| Err(error.to_owned());
         if self.world_size == 1 {
             // Any other option, even one given with its default value, means
@@ -82,7 +78,7 @@ impl TpOptions<'_> {
             _ => return refuse("--tp-rank must be 0 or 1"),
         }
         if self.supported {
-            self.check_ports(host, port, split)?;
+            self.check_ports(host, port)?;
         }
         if self.token_file.is_empty() {
             return refuse("TP=2 requires --tp-token-file");
@@ -112,18 +108,14 @@ impl TpOptions<'_> {
                 .any(|text| !text.is_empty())
     }
 
-    fn check_ports(
-        &self,
-        http_host: &[u8],
-        http_port: i32,
-        split: impl Fn(&[u8]) -> Option<(Vec<u8>, u16)>,
-    ) -> Result<(), String> {
+    fn check_ports(&self, http_host: &[u8], http_port: i32) -> Result<(), String> {
         let (address, option) = if self.rank == 0 {
             (self.bind, "--tp-bind needs ADDR:PORT")
         } else {
             (self.peer, "--tp-peer needs HOST:PORT")
         };
-        let Some((host, first)) = split(address).filter(|(_, port)| *port <= LAST_PORT) else {
+        let Some((host, first)) = split_address(address).filter(|(_, port)| *port <= LAST_PORT)
+        else {
             return Err(format!("{option}, with PORT from 1 to {LAST_PORT}"));
         };
         let last = first + 2;
@@ -131,7 +123,7 @@ impl TpOptions<'_> {
         let wildcard = |address: &[u8]| matches!(address, b"" | b"0.0.0.0" | b"::" | b"*");
         if self.rank == 0
             && (i32::from(first)..=i32::from(last)).contains(&http_port)
-            && (http_host == host || wildcard(http_host) || wildcard(&host))
+            && (http_host == host || wildcard(http_host) || wildcard(host))
         {
             return Err(format!(
                 "--port {http_port} is one of the pair's ports, {first} to {last} from --tp-bind"

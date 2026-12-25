@@ -200,16 +200,6 @@ TpTransportDecision DecideTpTransport(const TpTransportOffer& rank0,
   return decision;
 }
 
-bool SplitTpAddress(const std::string& text, std::string* host,
-                    std::uint16_t* port) {
-  GufoTpText name{};
-  if (gufo_tp_split_address(Lend(text), &name, port) == 0) {
-    return false;
-  }
-  *host = String(name);
-  return true;
-}
-
 std::unique_ptr<TpServePair> PairTpRanks(const TpServeOptions& options,
                                          std::string* error) {
   auto pair = std::make_unique<TpServePair>();
@@ -251,10 +241,6 @@ std::unique_ptr<TpServePair> PairTpRanks(const TpServeOptions& options,
   TpBulkSocket::Handle bulk(ranks.bulk);
   TpBulkSocket::Handle bootstrap(ranks.bootstrap);
   link.transport = decision.transport;
-  std::uint16_t port = 0;
-  (void)SplitTpAddress(options.rank == 0 ? options.bind : options.peer,
-                       options.rank == 0 ? &link.bind_address : &link.host,
-                       &port);
   pair->control = std::make_shared<TpControlChannel>(options.rank, ranks.port,
                                                      std::move(control));
   pair->bulk = std::make_shared<TpBulkSocket>(std::move(bulk));

@@ -102,10 +102,6 @@ struct TpTransportDecision {
 [[nodiscard]] TpTransportDecision DecideTpTransport(
     const TpTransportOffer& rank0, const TpTransportOffer& rank1);
 
-/// Splits `HOST:PORT` (`[V6]:PORT` too); false when either part is missing.
-[[nodiscard]] bool SplitTpAddress(const std::string& text, std::string* host,
-                                  std::uint16_t* port);
-
 /// Pairs this rank's three connections with the peer: rank 0 listens and
 /// waits up to the link's pair timeout, rank 1 connects. Once the control
 /// connection proved the token, rank 1 sends its offer over it and rank 0

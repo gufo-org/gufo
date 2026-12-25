@@ -2260,24 +2260,6 @@ void Processes() {
 
 // ---- Transport decision and the whole pair ----
 
-void Addresses() {
-  Section("addresses");
-  for (const std::string text :
-       {"host:1",   "host:65535", "host:65536",
-        "host:0",   "host:",      ":80",
-        "host",     "",           "[::1]:80",
-        "[]:80",    "::1:80",     "[::1]",
-        "host:8 0", "host:+80",   "host:-1",
-        "a:b:80",   "host:00080", "host:99999999999999999999",
-        "[host:80", "]:80"}) {
-    std::string host = "unset";
-    std::uint16_t port = 9;
-    const bool ok = SplitTpAddress(text, &host, &port);
-    Write("'" + text + "' " + (ok ? "is " : "refused ") + host + " " +
-          std::to_string(port));
-  }
-}
-
 std::string Show(const TpTransportDecision& decision) {
   return std::string(decision.transport == TpTransport::kRdma ? "rdma"
                                                               : "tcp") +
@@ -2625,8 +2607,7 @@ int main(int argc, char** argv) {
       OptionChecks,     Rank0Pairing,    Rank1Pairing,
       ControlHandshake, ControlMessages, ControlLoss,
       PeerWatch,        Broker,          Bulk,
-      Processes,        Addresses,       Decisions,
-      PairRanks};
+      Processes,        Decisions,       PairRanks};
   if (arguments.size() == 2 && arguments[0] == "--section") {
     kSections.at(std::stoul(arguments[1]))();
     return 0;

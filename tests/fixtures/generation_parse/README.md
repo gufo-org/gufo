@@ -7,8 +7,7 @@ and the generated pieces, never a prompt:
 - `fake_backend.json`: `FakeBackend` cases of
   `tests/serving/api/openai_chat_test.cpp` (its DeepSeek V4.1 cases are now
   in `src/models/deepseek41flash/tests/openai_chat_test.cpp`), recorded
-  through a temporary hook in
-  `GenerationStream` and `ParseGeneratedText` and reduced with
+  through a temporary hook in the parser's former C++ wrapper and reduced with
   `tools/generation_parse/corpus.py capture`.
 - `mutations.json`: hand-written duplicate and conflicting parameters, Python
   literals, recursive `$ref`, malformed UTF-8, escaped JSON and quoted

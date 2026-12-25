@@ -9,7 +9,7 @@ use crate::decision::{Choice, decide};
 use crate::link::Link;
 use crate::net::{Failure, NO_SOCKET, Net, Socket, Wait};
 use crate::pairing::{self, Hooks, Pairing, Settings, UnconnectedLink};
-use crate::ranks::{Devices, RankSettings, bulk_socket, pair_ranks, split_address};
+use crate::ranks::{Devices, RankSettings, bulk_socket, pair_ranks};
 use gufo_ffi::{export_free, free_box, guard, input, output, try_box};
 use gufo_tp_wire::abi::{
     GufoTpBulkHeader, GufoTpCommand, GufoTpConfig, GufoTpLinkInfo, GufoTpResponse, GufoTpText,
@@ -1211,25 +1211,6 @@ pub unsafe extern "C" fn gufo_tp_decide(
             unsafe { (offer_from_c(rank0.as_ref()?)?, offer_from_c(rank1.as_ref()?)?) };
         let decision = decide(&rank0, &rank1, |zero, one| selected(select, zero, one));
         deliver(&decision, accept).map(|()| 1)
-    })
-}
-
-/// Splits `HOST:PORT`; `host` borrows from `text`. 0 when a part is missing.
-///
-/// # Safety
-/// `text` is readable, and `host` and `port` are writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_tp_split_address(
-    text: GufoTpText,
-    host: *mut GufoTpText,
-    port: *mut u16,
-) -> c_int {
-    gufo_ffi::guard_or(0, || {
-        // SAFETY: the caller guarantees each.
-        let (text, host, port) = unsafe { (text.get()?, host.as_mut()?, port.as_mut()?) };
-        let (name, number) = split_address(text)?;
-        (*host, *port) = (GufoTpText::new(name), number);
-        Some(1)
     })
 }
 

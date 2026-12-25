@@ -1,6 +1,6 @@
-// `gufo serve llm --tp-*`: how SplitTpAddress reads an address and which
-// token files ReadTpTokenFile accepts; also which transport rank 0 chooses
-// (DecideTpTransport) and announces while the ranks pair over loopback.
+// `gufo serve llm --tp-*`: which token files ReadTpTokenFile accepts, and which
+// transport rank 0 chooses (DecideTpTransport) and announces while the ranks
+// pair over loopback.
 
 #include <unistd.h>
 
@@ -24,7 +24,6 @@ namespace {
 using gufo::server::DecideTpTransport;
 using gufo::server::PairTpRanks;
 using gufo::server::ReadTpTokenFile;
-using gufo::server::SplitTpAddress;
 using gufo::server::TpBind;
 using gufo::server::TpLinkOptions;
 using gufo::server::TpServeOptions;
@@ -37,28 +36,6 @@ void Require(bool condition, std::string_view message) {
   if (!condition) {
     std::cerr << "FAIL: " << message << '\n';
     std::exit(1);
-  }
-}
-
-void SplitsAddresses() {
-  std::string host;
-  std::uint16_t port = 0;
-  Require(SplitTpAddress("192.0.2.1:29600", &host, &port) &&
-              host == "192.0.2.1" && port == 29600,
-          "an IPv4 address splits");
-  Require(SplitTpAddress("[2001:db8::1]:1", &host, &port) &&
-              host == "2001:db8::1" && port == 1,
-          "a bracketed IPv6 address splits without its brackets");
-  Require(SplitTpAddress("peer.example:65535", &host, &port) &&
-              host == "peer.example" && port == 65535,
-          "a host name splits, up to the last port");
-  for (const char* bad :
-       {"", "192.0.2.1", "192.0.2.1:", ":29600", "192.0.2.1:0",
-        "192.0.2.1:65536", "192.0.2.1:99999999999", "192.0.2.1:29a",
-        "192.0.2.1:-1", "[]:29600"}) {
-    host = "unchanged";
-    Require(!SplitTpAddress(bad, &host, &port) && host == "unchanged",
-            std::string("refuses '") + bad + "'");
   }
 }
 
@@ -281,7 +258,6 @@ void ReadsTokenFiles() {
 }  // namespace
 
 int main() {
-  SplitsAddresses();
   DecidesTransport();
   AnnouncesTransport();
   ReadsTokenFiles();
