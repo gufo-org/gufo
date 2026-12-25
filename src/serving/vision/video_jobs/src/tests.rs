@@ -578,6 +578,38 @@ fn counts_follow_the_queue_and_the_running_job() {
 }
 
 #[test]
+fn a_starting_job_is_always_counted() {
+    let fixture = Fixture::new("starting", 1);
+    fixture.create(video()).unwrap();
+    fixture.host.wait_calls(1);
+    // Every pair of counts a reader without the lock could see, from the
+    // queued job to the running one.
+    let seen = fixture.service().shared.seen_counts.lock().unwrap().clone();
+    let queued = seen.iter().position(|counts| *counts == (1, 0)).unwrap();
+    assert!(!seen[queued..].contains(&(0, 0)), "{seen:?}");
+    assert_eq!(seen.last(), Some(&(0, 1)));
+    fixture.host.release(Outcome::Succeed);
+    fixture.finish(&id(1));
+}
+
+#[test]
+fn a_queued_id_without_a_job_leaves_the_count() {
+    let fixture = Fixture::new("missing", 1);
+    let shared = &fixture.service().shared;
+    {
+        let mut state = shared.lock();
+        state.queue.push_back(id(9));
+        shared.publish_counts(&state);
+    }
+    shared.wake.notify_all();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fixture.service().counts() != (0, 0) {
+        assert!(Instant::now() < deadline, "the count keeps an ID that left the queue");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
 fn failures_frames_and_expiry() {
     let fixture = Fixture::new("outcomes", 1);
     fixture.create(video()).unwrap();
