@@ -239,7 +239,7 @@ TEST_CASE("TestForwardedClientPerRequest") {
 }
 
 // The transport tests (gufo-api, connection_tests.rs) cover what each limit
-// does; this one proves that HttpServer passes them on.
+// does; this one proves that every limit crosses the C ABI in its own field.
 TEST_CASE("TestConnectionOptionsReachTheTransport") {
   RunningServer server(
       {.max_connections = 1,

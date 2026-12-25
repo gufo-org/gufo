@@ -109,18 +109,17 @@ values. Numeric code whose exact bits matter records the oracle's outputs in
 a fixture before the oracle goes. Name in the pull request what covers each
 deleted assertion.
 
-`png_test` checks expected RGB and RGBA bytes across color types, sample
-depths, transparency, Adam7 interlacing, filters and EXIF orientations, and
-encoder round trips. Its RGBA gamma, sBIT and chunk-precedence values were
-recorded from libpng 1.6.59's simplified API (`png_image_begin_read_from_memory`
-and `png_image_finish_read` with `PNG_FORMAT_RGBA`, from
-`nix shell nixpkgs#libpng`); re-record them the same way after changing the
-RGBA conversion.
-It fixes the PNG port's intentional framing behavior: missing Adler trailers
-and unknown non-letter chunks are accepted; bad IEND CRCs, nonempty IEND and
-stray IDAT after text are rejected. APNG metadata is ignored while decoding
-the default image. The test writes its own fixtures with stored deflate
-blocks; no frozen decoder remains.
+The Rust tests of `src/formats/png` check expected RGB and RGBA bytes across
+color types, sample depths, transparency, Adam7 interlacing and filters. Their
+RGBA gamma, sBIT and chunk-precedence values were recorded from libpng 1.6.59's
+simplified API (`png_image_begin_read_from_memory` and
+`png_image_finish_read` with `PNG_FORMAT_RGBA`, from `nix shell nixpkgs#libpng`);
+re-record them the same way after changing the RGBA conversion. They fix the
+decoder's intentional framing behavior: missing Adler trailers and unknown
+non-letter chunks are accepted; bad IEND CRCs, nonempty IEND and stray IDAT
+after text are rejected; APNG metadata is ignored. CTest runs them as
+`png_formats_test`. `png_test` checks the C++ functions around the crate: size,
+row and channel order, EXIF orientation, limits, exceptions and the encoder.
 
 `jpeg_decode_test` decodes the JPEG fixtures in `tests/fixtures/jpeg`, which
 libjpeg-turbo wrote once: gray, YCbCr from 4:4:4 to 4:1:0, RGB, CMYK and YCCK,
@@ -167,7 +166,9 @@ once and one byte at a time. They fix each intentional difference of
 the port: strict request-line whitespace, token methods, valid UTF-8 targets,
 no control bytes in targets or values, a 100-field limit, bare LF line ends
 and one leading empty line. Rust tests also check query parameters, header
-lists and caller errors. `http_server_test` checks parsing over a socket.
+lists and caller errors. `http_server_test` checks parsing over a socket, and
+`http_connection_test`, in Rust, which connections stay open, close and count
+toward the limit.
 
 The Rust unit tests of `src/protocol/http/src/multipart.rs` check the RFC rules
 of forms, their limits and messages, and that the forms captured from curl,
@@ -498,8 +499,9 @@ flip, both checksum paths against a bitwise definition, the callbacks and the
 C ABI. `cache_disk_test` checks the store around it.
 
 The hosted Rust check uses Cargo's default test profile, with overflow checks
-and debug assertions enabled. The Windows job builds the Rust library and C++
-callers but does not run `cargo test`. A workspace registration check runs in
+and debug assertions enabled. The Windows job also runs `cargo test`, after
+CTest. `gufo_add_cargo_test` runs the tests of one Rust module under CTest, for
+those that replaced a C++ or Python test; the build compiles them. A workspace registration check runs in
 the Rust gate; it verifies every component manifest, linkage through the static
 library, direct `extern crate` declarations and CMake header directories.
 

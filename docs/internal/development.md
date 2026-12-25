@@ -170,6 +170,10 @@ run in its own process, so a failure names its case and
 Older suites with their own `main()` move to doctest when they are touched.
 [tests/AGENTS.md](../../tests/AGENTS.md) has the rules for writing cases.
 
+**Rust tests.** Write them in their crate and share helpers through the
+`gufo-testing` crate in `tests/support/rust`;
+[tests/AGENTS.md](../../tests/AGENTS.md) says when a test belongs in Rust.
+
 **A model.** Follow [writing an extension](../writing-extensions.md): create
 `src/models/<model>` with `extension.json`, `extension.cmake` and a
 `library.json` ([target ownership](target-ownership.md)), keep kernels under
