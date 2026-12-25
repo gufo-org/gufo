@@ -525,3 +525,24 @@ async fn host(bus: &Arc<Bus>, directory: &Path, _lock: File) -> io::Result<()> {
         }
     }
 }
+
+/// Everybody on the bus, for a process that does not take part.
+pub(crate) async fn list(base: &Path) -> io::Result<Vec<Peer>> {
+    let stream = match connect(base).await {
+        Ok(stream) => stream,
+        Err(error) => match error.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => return Ok(Vec::new()),
+            _ => return Err(error),
+        },
+    };
+    let (from, _to) = stream.into_split();
+    let mut reader = BufReader::new(from);
+    while let Some(line) = read_line(&mut reader, LIST_BYTES).await {
+        match message::read(&line, true) {
+            Ok(Message::Members(list)) => return Ok(list.peers.into_values().collect()),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    Err(io::Error::other("the process that keeps the list sent none"))
+}

@@ -3,7 +3,7 @@
 
 use crate::bus::{self, Bus, INFO};
 use crate::weights::weight_bytes;
-use crate::{Config, State};
+use crate::{Config, Peer, State};
 use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -16,6 +16,8 @@ use std::time::Duration;
 /// How long the end of the server waits for the thread. The kernel frees the
 /// lock and the connections of one that is stuck.
 pub(crate) const END_WAIT: Duration = Duration::from_secs(1);
+/// How long `gufo diagnose` waits for the list.
+const LIST_WAIT: Duration = Duration::from_secs(1);
 
 /// The one server of this process.
 static SERVER: Mutex<Server> = Mutex::new(Server::None);
@@ -108,4 +110,17 @@ pub fn set_state(state: State) {
     if let Server::Started(started) = &*server() {
         started.bus.set_state(state);
     }
+}
+
+/// The servers that run, or why the list is not known. A system without a bus
+/// answers `None`.
+pub fn list() -> Option<Result<Vec<Peer>, String>> {
+    let read = || -> io::Result<Vec<Peer>> {
+        let base = base()?;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let list = async { tokio::time::timeout(LIST_WAIT, bus::list(&base)).await };
+        let late = |_| io::Error::other("the process that keeps the list does not respond");
+        runtime.block_on(list).map_err(late)?
+    };
+    Some(read().map_err(|error| error.to_string()))
 }

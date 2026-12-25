@@ -5,12 +5,12 @@
 //!
 //! The first process hosts the bus ([`bus`]); when it ends, another takes
 //! over. A server calls [`prepare`] before it opens a model, [`start`] when the
-//! load begins and [`set_state`] as it goes on.
+//! load begins and [`set_state`] as it goes on; `gufo diagnose` calls [`list`].
 #![forbid(unsafe_code)]
 
 #[cfg(target_os = "linux")]
 mod bus;
-#[cfg(target_os = "linux")]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod message;
 #[cfg(target_os = "linux")]
 mod server;
@@ -24,7 +24,8 @@ mod server;
 #[cfg(target_os = "linux")]
 mod weights;
 
-pub use server::{Running, prepare, set_state, start};
+pub use message::{Peer, Status};
+pub use server::{Running, list, prepare, set_state, start};
 
 use std::sync::Arc;
 use std::time::Duration;
