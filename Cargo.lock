@@ -668,6 +668,7 @@ dependencies = [
  "gufo-safetensors",
  "gufo-serve-host",
  "gufo-text-launch",
+ "gufo-text-scheduler",
  "gufo-tokenizer-json",
  "gufo-tp-pair",
  "gufo-tp-wire",
@@ -727,6 +728,14 @@ dependencies = [
  "gufo-peers",
  "gufo-serve-host",
  "gufo-tp-pair",
+]
+
+[[package]]
+name = "gufo-text-scheduler"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
+ "gufo-metrics",
 ]
 
 [[package]]
