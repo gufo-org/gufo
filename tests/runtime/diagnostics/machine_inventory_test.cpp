@@ -74,7 +74,7 @@ void TestSummary() {
          "kernel and memory are known");
   Expect(!gufo_machine_summary(nullptr, nullptr, nullptr) &&
              !gufo_machine_fingerprint_id(nullptr, nullptr) &&
-             !gufo_machine_gtt(nullptr, nullptr),
+             !gufo_machine_gtt(0, nullptr),
          "missing arguments are refused");
 }
 

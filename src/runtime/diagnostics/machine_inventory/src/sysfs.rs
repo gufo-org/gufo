@@ -243,10 +243,10 @@ impl Sysfs {
         })
     }
 
-    /// GTT of the first card that reports it. Reads only the counters, so a
-    /// log line can afford it.
-    pub fn gtt(&self) -> Option<Gtt> {
-        self.card_devices().iter().find_map(|device| card_gtt(device))
+    /// GTT of the cards that report it, in the order of their names. Reads only
+    /// the counters, so a log line can afford it.
+    pub fn gtts(&self) -> Vec<Gtt> {
+        self.card_devices().iter().filter_map(|device| card_gtt(device)).collect()
     }
 }
 

@@ -19,7 +19,7 @@
 #include "src/ext/memory_need.hpp"
 #include "src/ext/memory_need_observer.hpp"
 #include "src/ext/process_gtt.hpp"
-#include "src/runtime/diagnostics/linux_sysfs.hpp"
+#include "src/runtime/diagnostics/machine_inventory.hpp"
 #include "src/runtime/hip/heap_placement.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/ledger.hpp"
@@ -49,16 +49,15 @@ bool ReadMachine(GufoCliPeersMachine* found) {
   const auto sample = ext::MeminfoSample(meminfo);
   // The integrated GPU is the one with the most host memory. What a card
   // beside it uses of that memory counts as well.
-  diagnostics::GttInfo largest;
+  diagnostics::GttUsage largest;
   std::uint64_t used = 0;
-  for (const auto& gpu : diagnostics::LinuxSysfs().QueryDrmGpuDevices()) {
-    if (!gpu.gtt)
-      continue;
-    used += gpu.gtt->used_bytes;
-    if (gpu.gtt->total_bytes > largest.total_bytes)
-      largest = *gpu.gtt;
+  std::size_t card = 0;
+  while (const auto gtt = diagnostics::QueryGtt(card++)) {
+    used += gtt->used_bytes;
+    if (gtt->total_bytes > largest.total_bytes)
+      largest = *gtt;
   }
-  if (!available || !sample || largest.vram_total_bytes >= largest.total_bytes)
+  if (!available || !sample || largest.vram_bytes >= largest.total_bytes)
     return false;
   *found = {
       .total_bytes = sample->total,
