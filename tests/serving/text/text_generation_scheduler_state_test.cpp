@@ -132,6 +132,30 @@ TEST_CASE("TestStreamStartPrecedesPrefill") {
   }
 }
 
+// A client that reads late finds the start and the progress waiting for it.
+TEST_CASE("TestStreamStartPrecedesWaitingProgress") {
+  auto control = std::make_shared<FakeControl>();
+  control->block_prefill_label = 1;
+  auto scheduler = MakeScheduler(control, 1);
+  TextGenerationScheduler::RequestMetadata metadata;
+  metadata.return_progress = true;
+  auto request = scheduler->Submit({1, 10, 11}, 2, 0.0F, {}, true, metadata);
+  control->WaitForPrefill(1);
+  bool started = false;
+  std::size_t reports = 0;
+  const auto result = request.Wait(
+      {},
+      [&](const auto&) {
+        Expect(started, "the stream starts before its first progress");
+        // The prompt goes on only now, so this report waited beside the start.
+        if (++reports == 1)
+          control->ReleasePrefill();
+        return true;
+      },
+      [&] { return started = true; });
+  Expect(!result.cancelled && reports > 0, "the stream reports its progress");
+}
+
 TEST_CASE("TestPromptProgressCancellation") {
   for (const bool callback_throws : {false, true}) {
     auto control = std::make_shared<FakeControl>();

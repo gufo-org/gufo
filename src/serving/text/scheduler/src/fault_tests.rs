@@ -28,12 +28,17 @@ enum Fault {
     FailedStepPastDeadline,
     /// The model needs more stack than a Rust thread has by default.
     DeepStack,
+    /// No fault: prompts share their first six tokens, the first request
+    /// continues a state of two, and its first pass is held.
+    SharedPrefix,
 }
 
 struct Model {
     fault: Fault,
     /// Steps return a draft count of which two overflow.
     overflow: AtomicBool,
+    /// The first prompt pass waits for this.
+    released: AtomicBool,
     /// What a round returned after one had panicked.
     after_panic: Mutex<Vec<bool>>,
     decoded: AtomicUsize,
@@ -108,10 +113,27 @@ mod table {
     ) -> i32 {
         NO
     }
-    pub unsafe extern "C" fn shared_tokens(_: *mut c_void, _: *mut c_void, _: *mut usize) -> i32 {
+    pub unsafe extern "C" fn shared_tokens(
+        raw: *mut c_void,
+        _: *mut c_void,
+        tokens: *mut usize,
+    ) -> i32 {
+        if model(lane(raw).model.cast()).fault == Fault::SharedPrefix {
+            // SAFETY: writable for the call.
+            unsafe { *tokens = 6 };
+        }
         YES
     }
-    pub unsafe extern "C" fn share_checkpoint(_: *mut c_void, _: usize, _: *mut usize) -> i32 {
+    pub unsafe extern "C" fn cached_tokens(_: *mut c_void, _: *mut c_void, _: *mut usize) -> i32 {
+        YES
+    }
+    pub unsafe extern "C" fn share_checkpoint(
+        _: *mut c_void,
+        tokens: usize,
+        position: *mut usize,
+    ) -> i32 {
+        // SAFETY: writable for the call.
+        unsafe { *position = tokens };
         YES
     }
     pub unsafe extern "C" fn pending_publication(
@@ -157,6 +179,10 @@ mod table {
                 faulty_rounds(model, (*admit).round);
             }
             (*admission).prompt_tokens = 8;
+            if model.fault == Fault::SharedPrefix {
+                (*admission).position = 2;
+                (*admission).cached_prompt_tokens = 2;
+            }
         }
         YES
     }
@@ -177,7 +203,12 @@ mod table {
             std::hint::black_box(&state);
         }
         // The third request's pass overflows the total, or runs the rounds.
-        let third = model.prefills.fetch_add(1, SeqCst) == 2;
+        let pass = model.prefills.fetch_add(1, SeqCst);
+        let third = pass == 2;
+        let partial = pass == 0 && model.fault == Fault::SharedPrefix;
+        while partial && !model.released.load(SeqCst) {
+            std::thread::yield_now();
+        }
         if third && model.fault == Fault::RoundInPrefill {
             faulty_rounds(model, round);
         }
@@ -186,9 +217,9 @@ mod table {
         unsafe {
             *prefill = GufoSchedulerPrefill {
                 consumed_tokens,
-                position: 8,
-                decode_ready: true,
-                prefill_complete: true,
+                position: if partial { 4 } else { 8 },
+                decode_ready: !partial,
+                prefill_complete: !partial,
             };
         }
         YES
@@ -306,7 +337,7 @@ fn host(model: &Model) -> GufoSchedulerHost {
         device_usable: table::device_usable,
         align_prompt: table::align_prompt,
         shared_tokens: table::shared_tokens,
-        cached_tokens: table::shared_tokens,
+        cached_tokens: table::cached_tokens,
         share_checkpoint: table::share_checkpoint,
         pending_publication: table::pending_publication,
         warm_disk: table::warm_disk,
@@ -407,6 +438,7 @@ impl Run {
         let model = Box::new(Model {
             fault,
             overflow: AtomicBool::new(false),
+            released: AtomicBool::new(false),
             after_panic: Mutex::default(),
             decoded: AtomicUsize::new(0),
             admissions: AtomicUsize::new(0),
@@ -481,8 +513,8 @@ impl Run {
                 start: now,
                 stream_start: None,
                 deadline: deadline.map(|deadline| now + deadline),
-                cache_prompt: false,
-                cache_capture: false,
+                cache_prompt: self.model.fault == Fault::SharedPrefix,
+                cache_capture: self.model.fault == Fault::SharedPrefix,
                 align_prompt: false,
                 adapted: false,
                 external_cancellation: true,
@@ -627,6 +659,25 @@ fn a_stopped_request_does_not_end_with_the_error_of_its_last_step() {
         let ending = run.submit(4, Some(Duration::from_millis(200))).unwrap().wait();
         assert!(ending.failed, "{ending:?}");
         assert_eq!(ending.reason, REASON_DEADLINE);
+        run.end();
+    });
+}
+
+/// The first request continues a state that the second cannot restore. The
+/// second then waits for the first one's next checkpoint however little that
+/// saves: computing sampled tokens as a prompt can change a recurrent state.
+#[test]
+fn a_request_shares_the_checkpoint_of_a_deeper_leader() {
+    within_seconds(20, || {
+        let run = Run::new(Fault::SharedPrefix);
+        let leader = run.submit(2, None).unwrap();
+        let mut follower = run.submit(2, None).unwrap();
+        run.model.released.store(true, SeqCst);
+        assert!(!leader.wait().failed);
+        let event = follower.consumer.next(false);
+        assert!(event.kind == EVENT_END && !event.failed);
+        assert!(event.numbers.shared_prefix_wait_ms > 0.0, "the second request waited");
+        drop(follower);
         run.end();
     });
 }

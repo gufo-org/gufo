@@ -848,6 +848,27 @@ TEST_CASE("TestSessionSecondsLiveAndOnFailure") {
   }
 }
 
+// Times count from the client's request, not from its arrival here.
+TEST_CASE("TestLatencyIncludesTheTimeBeforeTheScheduler") {
+  namespace metrics = gufo::server::testing;
+  constexpr std::array kTimes = {"gufo_request_queue_seconds",
+                                 "gufo_time_to_first_token_seconds",
+                                 "gufo_e2e_request_latency_seconds"};
+  std::array<double, kTimes.size()> before{};
+  std::ranges::transform(kTimes, before.begin(), metrics::HistogramSum);
+  auto scheduler = MakeScheduler(std::make_shared<FakeControl>(), 1);
+  TextGenerationScheduler::RequestMetadata metadata;
+  metadata.request_start =
+      TextGenerationScheduler::Clock::now() - std::chrono::seconds(100);
+  const auto result =
+      scheduler->Submit({1}, 2, 0.0F, {}, false, metadata).Wait();
+  Expect(result.queue_ms >= 1e5 && result.ttft_ms >= 1e5,
+         "the result counts the time before the scheduler");
+  for (std::size_t index = 0; index < kTimes.size(); ++index)
+    Expect(metrics::HistogramSum(kTimes[index]) - before[index] >= 100.0,
+           "the metrics count the time before the scheduler");
+}
+
 TEST_CASE("TestRequestLatencyMetrics") {
   namespace metrics = gufo::server::testing;
   constexpr auto kQueue = "gufo_request_queue_seconds";
