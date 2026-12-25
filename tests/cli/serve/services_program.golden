@@ -358,7 +358,7 @@ exit=0
   | [ERROR] [model] began wait
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] cancelled wait
-  | [WARN] [http] request=r1 event=completed method=POST path=/v1/embeddings status=499 duration_ms=N outcome=<either>  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/embeddings status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
   | [ERROR] [model] unloaded
 === embedding stop during 'hold' ===
 the client reads: ''
@@ -371,7 +371,7 @@ exit=0
   | [ERROR] [model] began hold
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] finished hold
-  | [WARN] [http] request=r1 event=completed method=POST path=/v1/embeddings status=499 duration_ms=N outcome=<either>  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/embeddings status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
   | [ERROR] [model] unloaded
 === embedding restart ===
 answer: 200 {"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.6,0.8]}],"model":"embeddinggemma-2","usage":{"prompt_tokens":6,"total_tokens":6}}
@@ -624,7 +624,7 @@ exit=0
   | [ERROR] [model] began wait
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] cancelled wait
-  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=<either>  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
   | [ERROR] [model] unloaded
 === rerank stop during 'hold' ===
 the client reads: ''
@@ -637,7 +637,7 @@ exit=0
   | [ERROR] [model] began hold
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] finished hold
-  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=<either>  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
   | [ERROR] [model] unloaded
 === rerank restart ===
 answer: 200 {"model":"fake-reranker-model","object":"list","usage":{"prompt_tokens":4,"total_tokens":4},"results":[{"index":1,"relevance_score":0.75},{"index":0,"relevance_score":0.25}]}

@@ -213,7 +213,8 @@ mod tests {
                 assert!(started.recv().is_ok());
                 assert!(!stops || stop.send(true).is_ok());
                 assert!(!asks || request.cancel.is_cancelled() == stops);
-                let _ = responder.respond_buffered(499, Vec::new(), Bytes::new());
+                let sent = responder.respond_buffered(499, Vec::new(), Bytes::new());
+                assert_eq!(sent, !(stops && asks));
                 assert!(answered.send(stop).is_ok());
             }));
             assert!(timeout(Duration::ZERO, &mut reply).await.is_err());

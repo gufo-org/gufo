@@ -46,8 +46,7 @@ def signalled(server, *numbers):
 
 def settled(text):
     """Without what depends on which of two threads is first."""
-    return re.sub(r"(status=499 .*outcome=|request=r1 .*status=503 .*outcome=)"
-                  r"(completed|disconnected)",
+    return re.sub(r"(request=r1 .*status=503 .*outcome=)(completed|disconnected)",
                   r"\1<either>", text)
 
 

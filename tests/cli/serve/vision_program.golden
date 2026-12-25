@@ -679,7 +679,7 @@ exit=0
   | [ERROR] [model] began wait
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] cancelled wait
-  | [WARN] [http] request=r1 event=completed method=POST path=/v1/images/generations status=499 duration_ms=N outcome=<either>  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/images/generations status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
   | [ERROR] [model] unloaded
 === image stop during 'hold' ===
 the client reads: ''

@@ -282,7 +282,8 @@ impl GufoHttpResponder {
         self.tx.is_none()
     }
 
-    /// Sends the whole response; false when the client has left.
+    /// Sends the whole response; false when the client has left, or does not
+    /// get it because the handler saw the server stop.
     pub fn respond_buffered(
         &mut self,
         status: u16,
@@ -327,14 +328,14 @@ impl GufoHttpResponder {
         let Ok(response) = builder.body(resp_body) else {
             return false;
         };
-        tx.send(response).is_ok()
+        tx.send(response).is_ok() && !self.cancel.stop_seen()
     }
 
     /// Sends a response whose body `write` hands over in pieces, each when the
     /// client has room for it; its writer returns false once the client has
     /// left. `write` returns whether the body is whole; the client sees any
-    /// other as cut. An event stream gets pings while it is silent. False when
-    /// the client has left.
+    /// other as cut. An event stream gets pings while it is silent. False as
+    /// for `respond_buffered`.
     pub fn respond_stream(
         &mut self,
         status: u16,
@@ -413,6 +414,7 @@ impl GufoHttpResponder {
             pending_head: Some(pending_head),
             chunk_tx,
             runtime: self.runtime.clone(),
+            cancel: Arc::clone(&self.cancel),
             on_sent,
             started: false,
             connected: true,
@@ -497,6 +499,7 @@ pub struct GufoHttpStream {
     pending_head: Option<PendingStreamHead>,
     chunk_tx: mpsc::Sender<StreamItem>,
     runtime: Handle,
+    cancel: Arc<GufoHttpCancel>,
     on_sent: Option<SharedSent>,
     started: bool,
     connected: bool,
@@ -613,7 +616,8 @@ impl GufoHttpStream {
         {
             self.connected = false;
         }
-        self.connected
+        // As in `respond_buffered`.
+        self.connected && !self.cancel.stop_seen()
     }
 
     pub(crate) fn abort_deferred(mut self, responder: &mut GufoHttpResponder) {
@@ -663,5 +667,33 @@ mod tests {
         let sent = answered.await.unwrap().into_body().collect().await.unwrap().to_bytes();
         assert_eq!(handler.join().unwrap(), Ok(true));
         assert_eq!(sent, reported.lock().unwrap().as_slice());
+    }
+
+    /// The connection still holds the stream, so only the stop tells.
+    #[test]
+    fn a_stream_of_a_handler_that_saw_the_stop_does_not_count_as_sent() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        for (stops, asks) in [(false, true), (true, false), (true, true)] {
+            let (answer, mut answered) = oneshot::channel();
+            let (stop, shutdown) = watch::channel(false);
+            let cancel = Arc::new(GufoHttpCancel::new(shutdown.clone()));
+            let mut responder = GufoHttpResponder::new(
+                answer,
+                None,
+                runtime.handle().clone(),
+                shutdown,
+                Arc::clone(&cancel),
+                false,
+                false,
+                Duration::ZERO,
+            );
+            let sent = responder.respond_stream(200, Vec::new(), false, |write| {
+                stop.send_replace(stops);
+                assert!(!asks || cancel.is_cancelled() == stops);
+                write(b"text")
+            });
+            assert_eq!(sent, !(stops && asks));
+            assert!(answered.try_recv().is_ok());
+        }
     }
 }

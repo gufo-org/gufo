@@ -17,7 +17,7 @@ exit=0
   | [ERROR] [model] began wait
   | [INFO] [server] event=shutdown_requested signal=2
   | [ERROR] [model] cancelled wait
-  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=<either>  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
   | [ERROR] [model] unloaded
 === SIGINT, a request holds ===
 the client of 'hold' reads: ''
@@ -30,7 +30,7 @@ exit=0
   | [ERROR] [model] began hold
   | [INFO] [server] event=shutdown_requested signal=2
   | [ERROR] [model] finished hold
-  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=<either>  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
   | [ERROR] [model] unloaded
 === SIGTERM, idle ===
 exit=0
@@ -51,7 +51,7 @@ exit=0
   | [ERROR] [model] began wait
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] cancelled wait
-  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=<either>  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
   | [ERROR] [model] unloaded
 === SIGTERM, a request holds ===
 the client of 'hold' reads: ''
@@ -64,7 +64,7 @@ exit=0
   | [ERROR] [model] began hold
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] finished hold
-  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=<either>  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
   | [ERROR] [model] unloaded
 === SIGTERM twice ===
 the client of 'hold' reads: ''
@@ -77,7 +77,7 @@ exit=0
   | [ERROR] [model] began hold
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] finished hold
-  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=<either>  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
   | [ERROR] [model] unloaded
 === SIGTERM, then SIGINT ===
 the client of 'hold' reads: ''
@@ -90,7 +90,7 @@ exit=0
   | [ERROR] [model] began hold
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] finished hold
-  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=<either>  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
   | [ERROR] [model] unloaded
 === SIGTERM while the model unloads ===
 answer: 200 {"model":"fake-reranker-model","object":"list","usage":{"prompt_tokens":4,"total_tokens":4},"results":[{"index":1,"relevance_score":0.75},{"index":0,"relevance_score":0.25}]}
@@ -116,7 +116,7 @@ exit=0
   | [ERROR] [model] began hold
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] finished hold
-  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=<either>  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
   | [ERROR] [model] unloaded
 === a taken port ===
 serve rerank --model <dir>/model --host 127.0.0.1 --port <port>
