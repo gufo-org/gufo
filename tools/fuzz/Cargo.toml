@@ -1,0 +1,94 @@
+# Coverage-guided fuzz targets for the readers of outside data. Not a member of
+# the Gufo workspace: no build, test or package of Gufo uses it. Run it with
+# tools/fuzz/run.py; see docs/internal/fuzzing.md.
+[workspace]
+
+[package]
+name = "gufo-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+build = "build.rs"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.10"
+gufo-audio-decode = { path = "../../src/formats/audio_decode" }
+gufo-base64 = { path = "../../src/formats/base64" }
+gufo-cache-manifest = { path = "../../src/runtime/cache/cache_manifest" }
+gufo-chat-request = { path = "../../src/protocol/chat_request" }
+gufo-embedding-request = { path = "../../src/protocol/embedding_request" }
+gufo-ffi = { path = "../../src/platform/ffi" }
+gufo-gguf = { path = "../../src/formats/gguf" }
+gufo-gzip = { path = "../../src/formats/gzip" }
+gufo-http = { path = "../../src/protocol/http" }
+gufo-image-request = { path = "../../src/protocol/image_request" }
+gufo-jpeg-decode = { path = "../../src/formats/jpeg_decode" }
+gufo-json = { path = "../../src/formats/json" }
+gufo-png = { path = "../../src/formats/png" }
+gufo-realtime-voice = { path = "../../src/protocol/realtime_voice" }
+gufo-safetensors = { path = "../../src/formats/safetensors" }
+gufo-speech-request = { path = "../../src/protocol/speech_request" }
+gufo-tokenizer-json = { path = "../../src/formats/tokenizer_json" }
+gufo-tp-wire = { path = "../../src/protocol/tp_wire" }
+gufo-video-request = { path = "../../src/protocol/video_request" }
+gufo-websocket = { path = "../../src/protocol/websocket" }
+
+[build-dependencies]
+cc = "=1.2.41"
+
+[profile.release]
+debug = 1
+
+[lib]
+test = false
+doctest = false
+
+[[example]]
+name = "plain"
+test = false
+
+[[bin]]
+name = "requests"
+path = "targets/requests.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http"
+path = "targets/http.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "messages"
+path = "targets/messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "media"
+path = "targets/media.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "files"
+path = "targets/files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text"
+path = "targets/text.rs"
+test = false
+doc = false
+bench = false
