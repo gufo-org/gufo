@@ -45,8 +45,9 @@ fn record(enabled: i32) -> Option<Arc<ModelRecord>> {
 #[test]
 fn a_version_copies_what_it_was_made_of() {
     let name = b"own".to_vec();
-    let made = facts(&[GufoModelBytes::new(&name)], -1);
-    // SAFETY: the name outlives the call.
+    let names = [GufoModelBytes::new(&name)];
+    let made = facts(&names, -1);
+    // SAFETY: the name and the list outlive the call.
     let made = unsafe { take(gufo_model_record_new(&raw const made)) }.unwrap();
     drop(name);
     assert_eq!(made.names.primary, b"own");
@@ -86,13 +87,14 @@ fn a_version_lives_until_its_last_reference() {
 fn a_caller_error_makes_no_version() {
     let missing = GufoModelBytes { data: std::ptr::null(), len: 1 };
     let own = GufoModelBytes::new(b"own");
+    let names = [own];
     // SAFETY: null stands for the caller error the functions check for.
     unsafe {
         assert!(gufo_model_record_new(std::ptr::null()).is_null());
         assert!(gufo_model_record_new(&facts(&[], -1)).is_null());
         assert!(gufo_model_record_new(&facts(&[own, missing], -1)).is_null());
         assert!(gufo_model_record_new(&facts(&[own], 2)).is_null());
-        let path = GufoModelFacts { path: missing, ..facts(&[own], -1) };
+        let path = GufoModelFacts { path: missing, ..facts(&names, -1) };
         assert!(gufo_model_record_new(&raw const path).is_null());
         gufo_model_record_retain(std::ptr::null());
         gufo_model_record_release(std::ptr::null());
