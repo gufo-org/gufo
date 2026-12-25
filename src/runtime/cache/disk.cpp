@@ -1069,6 +1069,24 @@ struct DiskStore::Impl {
     if (tokens)
       entry.tokens_metadata_ = tokens.Convert();
   }
+  // Pins the publication described at position `described`. Retirements only
+  // move an entry toward the front, so it is there or before, usually close;
+  // an epoch names one publication.
+  DiskReadPin Pin(std::size_t described, std::uint64_t epoch) const {
+    const std::lock_guard guard(index_mutex);
+    DiskReadPin pin;
+    for (auto i = std::min(described + 1, entries.size()); i-- > 0;) {
+      const auto& entry = entries[i];
+      if (entry.epoch_ != epoch)
+        continue;
+      if (entry.durable_ && entry.available_) {
+        pin.token_ = entry.pin_;
+        pin.epoch_ = epoch;
+      }
+      break;
+    }
+    return pin;
+  }
   std::span<const Token> Held(const DurableEntry& entry) const {
     return token_storage == DiskTokenStorage::kSeparate
                ? std::span<const Token>(entry.tokens_)
@@ -2820,7 +2838,7 @@ bool DiskDescription::Quarantined() const {
   return availability_->quarantined.load();
 }
 DiskReadPin DiskDescription::Pin() const {
-  return store_->Pin(manifest_->checkpoint, epoch_);
+  return store_->impl_->Pin(entry_index_, epoch_);
 }
 
 void DiskStore::ReclaimOrphans() {
