@@ -41,8 +41,13 @@ __device__ __forceinline__ std::uint32_t TopKey(float v) {
 __global__ __launch_bounds__(kWave) void TopRowMapSmallKernel(
     const float* __restrict__ x, int n, int k,
     const std::int32_t* __restrict__ table, std::int32_t* __restrict__ ids,
-    float* __restrict__ vals) {
+    float* __restrict__ vals, int ld_out) {
   const int lane = static_cast<int>(threadIdx.x);
+  // Block r: row r of x and of the table (n apart).
+  x += static_cast<std::size_t>(blockIdx.x) * n;
+  table += static_cast<std::size_t>(blockIdx.x) * n;
+  ids += static_cast<std::size_t>(blockIdx.x) * ld_out;
+  vals += static_cast<std::size_t>(blockIdx.x) * ld_out;
   std::uint64_t a[kTopSmallK];
 #pragma unroll
   for (int p = 0; p < kTopSmallK; ++p)
@@ -99,10 +104,12 @@ __global__ __launch_bounds__(kWave) void TopRowMapSmallKernel(
 }  // namespace
 
 bool TopRowMapSmall(hipStream_t s, const float* x, int n, int k,
-                    const std::int32_t* table, std::int32_t* ids, float* vals) {
-  if (n < 1 || n > kTopSmallN || k < 1 || k > kTopSmallK)
+                    const std::int32_t* table, std::int32_t* ids, float* vals,
+                    int rows, int ld_out) {
+  if (n < 1 || n > kTopSmallN || k < 1 || k > kTopSmallK || rows < 1)
     return false;
-  TopRowMapSmallKernel<<<1, kWave, 0, s>>>(x, n, k, table, ids, vals);
+  TopRowMapSmallKernel<<<rows, kWave, 0, s>>>(x, n, k, table, ids, vals,
+                                              ld_out);
   return true;
 }
 

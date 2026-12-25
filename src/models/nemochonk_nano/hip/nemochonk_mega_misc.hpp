@@ -62,12 +62,17 @@ bool EmbedRows(hipStream_t s, const std::int8_t* qs, const __half* d, int k,
 
 /// The MTP layer's input rows: EmbedQ8 of `ids` (one copy, to emb), then
 /// RmsNorm of it with enorm to hid[t][0, k) and of h[t] with hnorm to
-/// hid[t][k, 2 k), in one launch (k == 3072). Null `ids`: one row of token
-/// id0.
+/// hid[t][k, 2 k), in one launch (k == 3072). Null `ids`: row t embeds
+/// token args.id[t] (at most MtpIds::kMax rows), which travels with the
+/// launch.
+struct MtpIds {
+  static constexpr int kMax = 16;
+  std::int32_t id[kMax]{};
+};
 void MtpInput(hipStream_t s, const std::int8_t* qs, const __half* d, int k,
               int ldq, const std::int32_t* ids, int rows, float* emb,
               const float* h, const float* enorm, const float* hnorm,
-              float* hid, int ld_hid, float eps, std::int32_t id0 = 0);
+              float* hid, int ld_hid, float eps, const MtpIds& args = {});
 
 /// res = mx + upd (whole rows of ld), RmsNorm(res, w0) to out0 and
 /// RmsNorm(mx, w1) to out1, in one launch (rows of 3,072 values).

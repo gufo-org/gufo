@@ -55,18 +55,97 @@ std::uint64_t Hash(const float* p, std::size_t n) {
 
 using Trace = std::vector<std::vector<std::uint64_t>>;  // [session][step]
 
-std::vector<std::unique_ptr<Session>> Prefilled(
-    Engine& e, std::span<const std::int32_t> ids,
-    std::span<const std::size_t> lengths) {
-  std::vector<std::unique_ptr<Session>> out;
-  for (std::size_t n : lengths) {
-    auto s = e.NewSession();
-    e.Prefill(*s, ids.first(n), true);
-    out.push_back(std::move(s));
+/// Sessions prefilled once; Rewound() puts them back at the end of their
+/// prompts for every phase. Decoding and drafting only append K/V, indexer
+/// and MTP rows, so that takes the recurrent states, the logits, h_last and
+/// the counts.
+class Prompts {
+public:
+  Prompts(Engine& e, std::span<const std::int32_t> ids,
+          std::span<const std::size_t> lengths)
+      : e_(e), ids_(ids) {
+    for (const std::size_t n : lengths) {
+      auto s = e.NewSession();
+      e.Prefill(*s, ids.first(n), true);
+      Saved& v = saved_.emplace_back();
+      v.position = s->position();
+      v.mtp_rows = s->mtp_rows();
+      (void)hipStreamSynchronize(e.stream());
+      for (const Part& p : Parts(*s)) {
+        void* copy = nullptr;
+        if (hipMalloc(&copy, p.bytes) != hipSuccess ||
+            hipMemcpy(copy, p.at, p.bytes, hipMemcpyDeviceToDevice) !=
+                hipSuccess) {
+          std::fprintf(stderr, "no memory for the prompts' states\n");
+          std::exit(1);
+        }
+        v.parts.push_back(copy);
+      }
+      sessions_.push_back(std::move(s));
+    }
   }
-  (void)hipStreamSynchronize(e.stream());
-  return out;
-}
+  ~Prompts() {
+    for (const Saved& v : saved_)
+      for (void* p : v.parts)
+        (void)hipFree(p);
+  }
+  Prompts(const Prompts&) = delete;
+  Prompts& operator=(const Prompts&) = delete;
+
+  /// The first `n` sessions at the end of their prompts.
+  std::vector<Session*> Rewound(std::size_t n) {
+    std::vector<Session*> out;
+    for (std::size_t i = 0; i < n; ++i) {
+      Session& s = *sessions_[i];
+      const Saved& v = saved_[i];
+      if (used_) {
+        // A pass applies the rows the last verification left pending.
+        const std::int32_t one[1] = {ids_[0]};
+        e_.Decode(s, one, nullptr);
+        (void)hipStreamSynchronize(e_.stream());
+        // The whole logits again, no longer marked screened.
+        e_.SetFrontierLogits(s, static_cast<const float*>(v.parts[0]), false);
+        (void)hipStreamSynchronize(e_.stream());
+        const auto parts = Parts(s);
+        for (std::size_t k = 0; k < parts.size(); ++k)
+          (void)hipMemcpy(parts[k].at, v.parts[k], parts[k].bytes,
+                          hipMemcpyDeviceToDevice);
+        s.set_position(v.position);
+        s.set_mtp_rows(v.mtp_rows);
+        s.SetHistory(ids_.first(v.position));
+      }
+      out.push_back(&s);
+    }
+    used_ = true;
+    return out;
+  }
+
+private:
+  struct Part {
+    void* at;
+    std::size_t bytes;
+  };
+  struct Saved {
+    std::size_t position{0}, mtp_rows{0};
+    std::vector<void*> parts;
+  };
+  static std::vector<Part> Parts(const Session& s) {
+    std::vector<Part> out{{s.logits(), kV * 4}};
+    if (s.h_last() != nullptr)
+      out.push_back({s.h_last(), std::size_t{Config::kEmbd} * 4});
+    for (const auto& g : s.gdp)
+      if (g.state != nullptr) {
+        out.push_back({g.state, std::size_t{24} * 64 * 128 * 4});
+        out.push_back({g.conv, std::size_t{3} * Config::kGdpChannels * 4});
+      }
+    return out;
+  }
+  Engine& e_;
+  std::span<const std::int32_t> ids_;
+  std::vector<std::unique_ptr<Session>> sessions_;
+  std::vector<Saved> saved_;
+  bool used_{false};
+};
 
 std::uint64_t HashLogits(Engine& e, const Session& s, std::vector<float>& h) {
   (void)hipStreamSynchronize(e.stream());
@@ -99,12 +178,11 @@ void PrintCosts(Engine& e, std::span<const std::int32_t> ids,
     std::sort(ms.begin(), ms.end());
     return ms[ms.size() / 2];
   };
+  Prompts prompts(e, ids, lengths);
   for (std::size_t n = only > 1 ? lengths.size() : 1; n <= lengths.size();
        ++n) {
-    auto ss = Prefilled(e, ids, lengths.first(n));
-    std::vector<Session*> ptrs;
-    for (auto& s : ss)
-      ptrs.push_back(s.get());
+    const auto ss = prompts.Rewound(n);
+    const auto& ptrs = ss;
     // Step 0 also runs the MTP row a verification needs.
     const std::vector<std::int32_t> last(n, ids[lengths[0] - 1]);
     const auto draft = [&](int step) {
@@ -133,8 +211,14 @@ void PrintCosts(Engine& e, std::span<const std::int32_t> ids,
       else
         e.VerifyBatch(ptrs, spans, vl, 0.0F);
       e.ArgmaxHost(vl, static_cast<int>(rows), best.data());
+      if (n == 1) {
+        e.Accept(*ptrs[0], 1);
+        return;
+      }
+      std::vector<Engine::Kept> kept;
       for (auto* s : ptrs)
-        e.Accept(*s, 1);
+        kept.push_back({s, 1});
+      e.AcceptBatch(kept);
     };
     std::printf("sessions %zu:", n);
     const std::size_t most = std::min<std::size_t>(n * Engine::kMaxVerifyRows,
@@ -154,6 +238,8 @@ void PrintCosts(Engine& e, std::span<const std::int32_t> ids,
 }  // namespace
 
 int main(int argc, char** argv) {
+  // Finished phases show in a log while the next ones run.
+  (void)std::setvbuf(stdout, nullptr, _IOLBF, 0);
   std::string model, ids_path, mtp;
   std::size_t gen = 32;
   std::size_t costs = 0;
@@ -225,6 +311,7 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  Prompts prompts(*e, all_ids, lengths);
   // One Decode per session and token.
   Trace serial(b), batched(b);
   // With MTP: each session's next draft after the last step, as bits.
@@ -244,7 +331,7 @@ int main(int argc, char** argv) {
   std::vector<std::vector<std::int32_t>> toks(b);
   double serial_s = 0;
   {
-    auto ss = Prefilled(*e, all_ids, lengths);
+    const auto ss = prompts.Rewound(b);
     for (std::size_t i = 0; i < b; ++i) {
       const auto t0 = std::chrono::steady_clock::now();
       for (std::size_t k = 0; k < gen; ++k) {
@@ -266,10 +353,8 @@ int main(int argc, char** argv) {
   double batch_s = 0;
   bool same_tokens = true;
   {
-    auto ss = Prefilled(*e, all_ids, lengths);
-    std::vector<Session*> ptrs;
-    for (auto& s : ss)
-      ptrs.push_back(s.get());
+    const auto ss = prompts.Rewound(b);
+    const auto& ptrs = ss;
     std::vector<std::int32_t> step(b);
     for (std::size_t k = 0; k < gen; ++k) {
       for (std::size_t i = 0; i < b; ++i) {
@@ -292,10 +377,8 @@ int main(int argc, char** argv) {
   double screened_s = 0;
   bool screened_same = true;
   {
-    auto ss = Prefilled(*e, all_ids, lengths);
-    std::vector<Session*> ptrs;
-    for (auto& s : ss)
-      ptrs.push_back(s.get());
+    const auto ss = prompts.Rewound(b);
+    const auto& ptrs = ss;
     std::vector<std::int32_t> step(b);
     for (std::size_t k = 0; k < gen; ++k) {
       for (std::size_t i = 0; i < b; ++i) {
@@ -418,7 +501,7 @@ int main(int argc, char** argv) {
     std::vector<Spec> one(vb), all(vb);
     double one_s = 0, all_s = 0;
     {
-      auto ss = Prefilled(*e, all_ids, vlen);
+      const auto ss = prompts.Rewound(vb);
       for (std::size_t i = 0; i < vb; ++i) {
         const auto t0 = std::chrono::steady_clock::now();
         for (std::size_t k = 0; k < gen; ++k) {
@@ -440,10 +523,8 @@ int main(int argc, char** argv) {
       }
     }
     {
-      auto ss = Prefilled(*e, all_ids, vlen);
-      std::vector<Session*> ptrs;
-      for (auto& s : ss)
-        ptrs.push_back(s.get());
+      const auto ss = prompts.Rewound(vb);
+      const auto& ptrs = ss;
       const auto t0 = std::chrono::steady_clock::now();
       for (std::size_t k = 0; k < gen; ++k) {
         const auto rows = drafts_batch(ptrs);
@@ -519,7 +600,7 @@ int main(int argc, char** argv) {
       std::vector<Draws> ref(vb), got(vb);
       std::vector<std::int32_t> next(vb);
       {
-        auto ss = Prefilled(*e, all_ids, vlen);
+        const auto ss = prompts.Rewound(vb);
         for (std::size_t i = 0; i < vb; ++i) {
           std::int32_t t = 0;
           e->ArgmaxHost(ss[i]->logits(), 1, &t);
@@ -541,7 +622,7 @@ int main(int argc, char** argv) {
         }
       }
       {
-        auto ss = Prefilled(*e, all_ids, vlen);
+        const auto ss = prompts.Rewound(vb);
         for (std::size_t i = 0; i < vb; ++i)
           e->ArgmaxHost(ss[i]->logits(), 1, &next[i]);
         for (int d = 0; d < kSteps; ++d) {
@@ -557,7 +638,7 @@ int main(int argc, char** argv) {
           std::vector<std::int32_t> toks;
           std::vector<int> top_k;
           for (const std::size_t i : lanes) {
-            act.push_back(ss[i].get());
+            act.push_back(ss[i]);
             toks.push_back(next[i]);
             top_k.push_back(i % 2 == 1 ? kTop : 0);
           }
@@ -613,7 +694,7 @@ int main(int argc, char** argv) {
       std::vector<std::vector<std::int32_t>> ar(vb), sp(vb);
       double ar_s = 0, sp_s = 0;
       {
-        auto ss = Prefilled(*e, all_ids, vlen);
+        const auto ss = prompts.Rewound(vb);
         const auto t0 = std::chrono::steady_clock::now();
         for (std::size_t i = 0; i < vb; ++i)
           while (ar[i].size() < gen) {
@@ -629,10 +710,8 @@ int main(int argc, char** argv) {
       }
       std::size_t steps = 0;
       {
-        auto ss = Prefilled(*e, all_ids, vlen);
-        std::vector<Session*> ptrs;
-        for (auto& s : ss)
-          ptrs.push_back(s.get());
+        const auto ss = prompts.Rewound(vb);
+        const auto& ptrs = ss;
         std::vector<std::int32_t> cur(vb);
         for (std::size_t i = 0; i < vb; ++i)
           cur[i] = pick1(*ss[i], cs[i]);
@@ -705,8 +784,11 @@ int main(int argc, char** argv) {
             cur[i] = best[keeps[i] - 1];
             row0 += rows[i].size();
           }
+          // All in one call, as the runner (the greedy phase: one by one).
+          std::vector<Engine::Kept> kept;
           for (std::size_t i = vb; i-- > 0;)
-            e->Accept(*ptrs[i], keeps[i]);
+            kept.push_back({ptrs[i], keeps[i]});
+          e->AcceptBatch(kept);
           ++steps;
         }
         (void)hipStreamSynchronize(e->stream());
