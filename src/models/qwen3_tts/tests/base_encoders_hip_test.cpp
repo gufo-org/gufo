@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +19,7 @@
 #include "src/models/qwen3_tts/hip/speaker_encoder_runtime.hpp"
 #include "src/models/qwen3_tts/hip/speech_decoder_runtime.hpp"
 #include "src/models/qwen3_tts/hip/speech_encoder_runtime.hpp"
+#include "src/models/qwen3_tts/loader.hpp"
 #include "tests/support/model_path.hpp"
 #include "tests/support/source_path.hpp"
 
@@ -249,6 +251,91 @@ void ReportSpeakerStage(const std::filesystem::path& artifacts,
             << '\n';
 }
 
+float RoundBfloat16(float value) {
+  const auto bits = std::bit_cast<std::uint32_t>(value);
+  return std::bit_cast<float>((bits + 0x7fffU + ((bits >> 16U) & 1U)) &
+                              0xffff0000U);
+}
+
+/// Relative L2 distance from an official file of bfloat16 bits.
+double DistanceFrom(const std::filesystem::path& path,
+                    std::span<const float> actual) {
+  std::vector<std::size_t> shape;
+  const auto bits = ReadNpy<std::uint16_t>(path, "<u2", &shape);
+  Check(bits.size() == actual.size(), path.string() + " has another size");
+  double numerator = 0.0;
+  double denominator = 0.0;
+  for (std::size_t index = 0; index < bits.size(); ++index) {
+    const double expected =
+        std::bit_cast<float>(static_cast<std::uint32_t>(bits[index]) << 16U);
+    numerator += (actual[index] - expected) * (actual[index] - expected);
+    denominator += expected * expected;
+  }
+  return std::sqrt(numerator / denominator);
+}
+
+/// The codes that the quantizer chooses when each group before has the
+/// official code. In a free run one close choice changes all later groups of
+/// its frame.
+std::vector<std::uint32_t> CodesAfterOfficial(
+    const std::filesystem::path& model_root,
+    const qwen3_tts_hip::SpeechEncoderTrace& trace,
+    std::span<const std::uint32_t> official) {
+  constexpr std::size_t kGroups = 16;
+  constexpr std::size_t kDimension = 256;
+  constexpr std::size_t kCodebook = 2048;
+  const std::size_t frames = trace.output_frames;
+  Check(official.size() == frames * kGroups &&
+            trace.semantic_projection.size() == frames * kDimension &&
+            trace.acoustic_projection.size() == frames * kDimension,
+        "speech projection shape");
+  const auto model = qwen3_tts::LoadModelDirectory(model_root.string());
+  Check(model.ok, model.error);
+  qwen3_tts_hip::EncoderWeights weights(*model.store);
+  qwen3_tts_hip::EncoderDeviceBuffer<float> device(frames * kDimension);
+  qwen3_tts_hip::EncoderDeviceBuffer<std::uint32_t> codes(official.size());
+  std::vector<float> codebook(kCodebook * kDimension);
+  std::vector<float> residual = trace.semantic_projection;
+  for (std::size_t group = 0; group < kGroups; ++group) {
+    if (group == 1) {
+      residual = trace.acoustic_projection;
+    }
+    const std::string prefix =
+        "encoder.quantizer." +
+        (group == 0 ? std::string("semantic_residual_vector_quantizer.layers.0")
+                    : "acoustic_residual_vector_quantizer.layers." +
+                          std::to_string(group - 1)) +
+        ".codebook.";
+    const float* embedding = weights.LoadBfloat16CodebookEmbedding(
+        prefix + "embed_sum", prefix + "cluster_usage", kCodebook, kDimension);
+    qwen3_tts_hip::RequireEncoderHip(
+        hipMemcpy(codebook.data(), embedding, codebook.size() * sizeof(float),
+                  hipMemcpyDeviceToHost),
+        "copy codebook");
+    qwen3_tts_hip::RequireEncoderHip(
+        hipMemcpy(device.get(), residual.data(),
+                  residual.size() * sizeof(float), hipMemcpyHostToDevice),
+        "copy residual");
+    qwen3_tts_hip::LaunchQuantizeCodebook(device.get(), embedding, codes.get(),
+                                          frames, kDimension, kCodebook,
+                                          kGroups, group, false, nullptr);
+    for (std::size_t frame = 0; frame < frames; ++frame) {
+      const std::uint32_t code = official[frame * kGroups + group];
+      for (std::size_t column = 0; column < kDimension; ++column) {
+        float& value = residual[frame * kDimension + column];
+        value = RoundBfloat16(value - codebook[column * kCodebook + code]);
+      }
+    }
+    qwen3_tts_hip::RequireEncoderHip(hipDeviceSynchronize(), "quantize");
+  }
+  std::vector<std::uint32_t> chosen(official.size());
+  qwen3_tts_hip::RequireEncoderHip(
+      hipMemcpy(chosen.data(), codes.get(),
+                chosen.size() * sizeof(std::uint32_t), hipMemcpyDeviceToHost),
+      "copy codes");
+  return chosen;
+}
+
 void CheckSoftmaxReplay() {
   constexpr std::size_t channels = 1536;
   for (const std::size_t rows : {1U, 31U, 33U, 65U, 127U, 257U, 1025U}) {
@@ -458,6 +545,28 @@ int main(int argc, char** argv) {
   reconstruction_mae /= actual_audio.samples.size();
   std::cout << "speech_reconstruction_cosine=" << reconstruction_cosine
             << " mae=" << reconstruction_mae << '\n';
+
+  const double semantic_distance =
+      DistanceFrom(artifacts / "speech_semantic_projection_bf16.npy",
+                   speech_trace.semantic_projection);
+  const double acoustic_distance =
+      DistanceFrom(artifacts / "speech_acoustic_projection_bf16.npy",
+                   speech_trace.acoustic_projection);
+  std::cout << "speech_projection_relL2 semantic=" << semantic_distance
+            << " acoustic=" << acoustic_distance << '\n';
+  const auto stepped =
+      CodesAfterOfficial(model_root, speech_trace, expected_unsigned);
+  std::size_t stepped_matching = 0;
+  for (std::size_t index = 0; index < stepped.size(); ++index) {
+    stepped_matching += stepped[index] == expected_unsigned[index] ? 1 : 0;
+  }
+  const double stepped_rate =
+      static_cast<double>(stepped_matching) / stepped.size();
+  std::cout << "speech_after_official_codes match_rate=" << stepped_rate
+            << '\n';
+  Check(semantic_distance < 0.01 && acoustic_distance < 0.01,
+        "speech values before the quantizer differ from the official ones");
+  Check(stepped_rate > 0.9, "speech codes after the official codes");
   Check(match_rate > 0.55, "speech tokenizer aggregate code parity");
   Check(group_match_rates[0] > 0.95 && group_match_rates[1] > 0.90,
         "speech tokenizer leading codebook parity");

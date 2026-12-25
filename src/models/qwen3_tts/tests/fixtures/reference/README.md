@@ -6,10 +6,16 @@ compare Gufo with these files. Do not replace them to make a change pass.
 | Folder | Test | Content |
 | --- | --- | --- |
 | `speech_decoder` | `qwen3_tts_speech_decoder_hip_test` | Every decoder stage for the five frames written in the test. Large stages are sampled: 8,192 values each, spread by `pack_speech_decoder.py` |
-| `base` | `qwen3_tts_base_encoders_hip_test`, `qwen3_tts_variant_talker_hip_test` | Recording, its codes and speaker embedding; prompt rows and greedy codes of a clone |
-| `voice_design` | `qwen3_tts_voice_design_talker_hip_test` | Prompt rows and greedy codes of a described voice |
+| `base` | `qwen3_tts_base_encoders_hip_test`, `qwen3_tts_variant_talker_hip_test` | Recording, its codes, its speaker embedding and the values its codes are chosen from; prompt rows, greedy codes and their logits for a clone |
+| `voice_design` | `qwen3_tts_voice_design_talker_hip_test` | Prompt rows, greedy codes and their logits for a described voice |
 
-`greedy_prompt_bf16.npy` holds the bits of bfloat16 values as `uint16`.
+Files that end in `_bf16` hold the bits of bfloat16 values as `uint16`. The
+prompt rows are sampled like the large decoder stages.
+
+Gufo does not choose the same code everywhere. Where the two best candidates
+are close, rounding decides, and every later code follows from that choice. The
+official model in float32 differs from itself in bfloat16 about as often. The
+talker test therefore gives Gufo the official codes at every step and compares the logits.
 
 ## Origin
 
@@ -52,14 +58,22 @@ python3 reference/probe_variant_talker.py $from --model $DESIGN --variant voice_
   --out fixtures/reference/voice_design
 ```
 
+The recording, the prompt rows and codes of the described voice come out the
+same everywhere. The other files depend on how the CPU rounds and can differ
+slightly on another kind of CPU, so their checksums need not repeat there.
+
 ## SHA-256
 
 ```text
 16b55a27e19ed5f7ef1983e77bf0a89af7326d56aa8fe75791fa8389fa680203  base/greedy_codes.npy
-9ada0d21953bae2caf22106bbe3bacd0cae9402a00715655375fdafbd600dd48  base/greedy_prompt_bf16.npy
+c0522471d4fa986a7a705fb9e5f16e168a4d1aca3e72344bceedcb23bc005069  base/greedy_group_logits_bf16.npy
+7e5fd637759d483e7ea68cb8ef5f7d2125ba3cbd38c30d6f6648f7d1875099d9  base/greedy_main_logits_bf16.npy
+1be3b49e00ec05b0051c55a7383cfc63e23843b340a1d1f288085909bedef28b  base/greedy_prompt_bf16.npy
 3832c8b368a8de1d942b7295e84ba3d473e1b88c9c89f1cc9b84f528905a0973  base/reference.wav
 edd74806dd422541910949989f5323c1d4c3316706dacfc91bd9e80e93aebf9a  base/reference_codes.npy
 70035f91cd10ccd67a1e1c807385dce13bffc74cc99c341b9056e98c4ce01273  base/reference_speaker_embedding.npy
+3e9fe136a887f7cd4177630f0db220553baac7818527c3d487757a604b21615b  base/speech_acoustic_projection_bf16.npy
+c1d8fed4ba40dfdf5fee827107b6f2285cedd837dcc4e37d2c0b830d95d70fb2  base/speech_semantic_projection_bf16.npy
 9d4ddeb7254869951d95c54a8f6410a405919a86202ecf18611f251babd9694e  speech_decoder/decoder_0.npy
 343c80b59d78c2dfda8877c4c5253dd8ad2ab682539773c44e5d617c36d1b58d  speech_decoder/decoder_1.npy
 af5cbfd8c337952d6d31eafc3c67b5fbc8587fbd4dd48f98ce27f5030213deee  speech_decoder/decoder_2.npy
@@ -75,5 +89,7 @@ b2d32b01d5799ceaa6c88efed3545f6bd5c446e56cfa38641346dc9bd6e6c770  speech_decoder
 4a2100ff6c9e473b397a340eb0f9a0a9f463508e1370edf894297796572db327  speech_decoder/upsample_1_1.npy
 5b7e0a3aa3bfcaa5ff1021a1490e427fcfcc380d8180feb463c26ae84bfcaa49  speech_decoder/waveform.npy
 78989dd484d560026e7e42631d95f07e7ba9b39c7141e0579843b2241c915aa8  voice_design/greedy_codes.npy
-3730aad466c6c439ca89bfed2f73b1f96f54fd987f299c3034db032ffa75a0c5  voice_design/greedy_prompt_bf16.npy
+5fc59f3f63808ce963e9c565130309d1b8db871ef6f4616955ec969b27236120  voice_design/greedy_group_logits_bf16.npy
+7969e2beff06f3b3a144182473bfd3ac6bbae547f51849a0cc618bfd3bd863cf  voice_design/greedy_main_logits_bf16.npy
+1a400e7d87f0e002492d33ec0e67d1a16309300fe128b45068afdec1b0d97d40  voice_design/greedy_prompt_bf16.npy
 ```

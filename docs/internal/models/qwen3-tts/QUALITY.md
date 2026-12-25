@@ -3,16 +3,21 @@
 **All three 1.7B variants reproduce seeded WAVs; streamed and buffered PCM
 match exactly on the retained checks.** Upstream comparisons use the original
 BF16 checkpoints and pinned [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS/tree/022e286b98fbec7e1e916cb940cdf532cd9f488e).
-Latest state/loader qualification: September 21, 2026.
+Latest state/loader qualification: September 21, 2026. The Base and VoiceDesign
+comparisons are from December 25, 2026, Base with the
+[English fixture](../../../../src/models/qwen3_tts/tests/fixtures/reference/README.md).
 
 | Check | Result |
 | --- | --- |
 | Talker prompt versus official, all variants | Cosine 1.0 |
 | CustomVoice prefill / cached logits versus official | Cosine 0.999938 / 0.999975 |
 | Decoder waveform versus official, fixed codes | Mean absolute error 1.33e-7; maximum 1.28e-6 (limits 1e-5 / 1e-4) |
-| Base speaker embedding versus official | Cosine 0.999997 |
-| VoiceDesign / Base bounded greedy codes versus official | 5/5 semantic tokens / 80/80 codec codes match |
-| Base speech reconstruction versus official | Cosine 0.939502; mean absolute error 0.00827 |
+| Base speaker embedding versus official | Cosine 0.999999 |
+| VoiceDesign / Base logits versus official, official codes given at every step | Lowest cosine 0.99960 / 0.99959 over five frames and all 16 groups |
+| VoiceDesign / Base choices at those steps | 71/80 / 72/80 equal; the official model in float32 has 71/80 / 73/80 |
+| VoiceDesign / Base free greedy codes versus official | 5/5 semantic tokens each; 13/80 / 31/80 codec codes |
+| Base speech encoder before the quantizer versus official | Relative L2 0.0058 semantic, 0.0050 acoustic; official float32 0.042 and 0.084 |
+| Base speech reconstruction versus official | Cosine 0.969314; mean absolute error 0.01945, 18.6% of the mean level |
 | State and streaming | Seeded replay, cancellation/reuse, reference replacement and decoder history across the 300-frame reset pass |
 
 ## Intelligibility
@@ -43,8 +48,13 @@ The paragraph is:
   affect close choices. Native reproducibility does not prove upstream parity.
 - Gufo and PyTorch use different RNGs. Equal seeds across runtimes need not
   produce the same speech. Greedy generation can fail to reach EOS; bound tests.
-- Base's aggregate speech-code agreement is 57.74%; official BF16/F32
-  self-agreement is 55.14%. Waveform and embedding gates still apply.
+- **Free greedy codes part early:** the first different code is in frame 0. The
+  official model prefers its choice there by 0.125, one BF16 step; Gufo has a
+  tie. This holds for VoiceDesign and Base. Later codes follow from that choice.
+- Base's aggregate speech-code agreement is 76.15%; official BF16/F32
+  self-agreement is 32.45%. The official quantizer gives Gufo's codes from Gufo's
+  values, so the difference is rounding in the encoder. Waveform and embedding
+  gates still apply.
 - Multilingual, voice-similarity and long-form quality, including references
   beyond the 250-frame encoder window, remain unqualified. Incremental text
   segmentation is not guaranteed to preserve the full-text waveform.
