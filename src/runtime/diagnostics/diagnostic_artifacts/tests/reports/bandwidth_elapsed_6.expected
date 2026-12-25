@@ -1,0 +1,43 @@
+=== json
+{
+  "schemaVersion": "1.0.0",
+  "fingerprintId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "engineRevision": "abc1234",
+  "timestamp": "2026-01-02T03:04:05Z",
+  "options": {
+    "warmup": 1,
+    "repetitions": 1,
+    "durationMs": 1,
+    "workingSetBytes": 268435456
+  },
+  "paths": [
+    {
+      "backend": "cpu",
+      "pathName": "a_name_longer_than_its_column_of_26",
+      "allocationType": "t",
+      "workingSetBytes": 1048576,
+      "warmupRuns": 1,
+      "repetitions": 1,
+      "elapsedMs": 2.5e-07,
+      "medianGbps": 1.00,
+      "p95Gbps": 1.00,
+      "minGbps": 1.00,
+      "maxGbps": 1.00,
+      "sentinelVerified": true,
+      "status": "completed",
+      "reason": "",
+      "rawRepetitionsGbps": [1.00]
+    }
+  ]
+}
+=== text
+=== Sustained Memory Bandwidth Benchmark ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+Engine Revision : abc1234
+Timestamp       : 2026-01-02T03:04:05Z
+Working Set     : 256 MiB
+
+Backend Path                      Median GB/s   P95 GB/s    Max GB/s    Status      
+------------------------------------------------------------------------------------
+cpu     a_name_longer_than_its_column_of_261.0           1.0         1.0         completed   

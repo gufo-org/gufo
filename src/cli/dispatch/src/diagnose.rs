@@ -1,15 +1,12 @@
 //! `gufo diagnose`: the command line, parsed with clap, the check of its
 //! values and the choice between the report (`machine`), the extensions
-//! (`extensions`) and what src/cli/diagnose runs.
+//! (`extensions`), the benchmarks (`benchmark`) and the artifact validator.
 
-use std::ffi::c_void;
-
-use crate::abi::{GufoCliBytes, GufoCliDiagnoseCollectFn};
 use crate::crt::text_output;
 use crate::dispatch::{Host, error, print};
 use crate::parser::{Kind, Parser};
 
-/// The parsed command line (`GufoCliDiagnoseRequest`).
+/// The parsed command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Request {
     pub json: bool,
@@ -23,35 +20,6 @@ pub(crate) struct Request {
     pub working_set_mib: Vec<u8>,
     pub output: Vec<u8>,
     pub section: Vec<u8>,
-}
-
-/// `Request` for the host; the ranges borrow it.
-#[repr(C)]
-pub struct GufoCliDiagnoseRequest {
-    pub json: bool,
-    pub validate_artifact: GufoCliBytes,
-    pub benchmark: GufoCliBytes,
-    pub backends: GufoCliBytes,
-    pub warmup: u32,
-    pub repetitions: u32,
-    pub duration_ms: u32,
-    pub working_set_mib: GufoCliBytes,
-}
-
-impl Request {
-    /// The C mirror of the request, valid while `self` is.
-    pub(crate) fn ffi(&self) -> GufoCliDiagnoseRequest {
-        GufoCliDiagnoseRequest {
-            json: self.json,
-            validate_artifact: GufoCliBytes::new(&self.validate_artifact),
-            benchmark: GufoCliBytes::new(&self.benchmark),
-            backends: GufoCliBytes::new(&self.backends),
-            warmup: self.warmup,
-            repetitions: self.repetitions,
-            duration_ms: self.duration_ms,
-            working_set_mib: GufoCliBytes::new(&self.working_set_mib),
-        }
-    }
 }
 
 /// The parser and the indices of its options.
@@ -172,24 +140,6 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
     }
 }
 
-/// The shim's verdict for one collection request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Collected {
-    /// The diagnostic ran and its report is healthy.
-    Ok,
-    /// The diagnostic ran but reported a failure.
-    Fail,
-    /// The request was rejected; `message` is the shim's reason.
-    Error(Vec<u8>),
-}
-
-/// One collected diagnostic: rendered content plus its verdict.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Collection {
-    pub content: Vec<u8>,
-    pub status: Collected,
-}
-
 /// The section names the diagnostics know; anything else is a usage error.
 const SECTIONS: [&[u8]; 7] = [
     b"all".as_slice(),
@@ -281,48 +231,6 @@ pub(crate) fn validate(request: &Request) -> Result<Mode, Vec<u8>> {
     Ok(Mode::Report)
 }
 
-/// Copies a collection result into Rust-owned storage during the callback.
-#[allow(unsafe_code)]
-unsafe extern "C" fn receive_collection_result(
-    context: *mut c_void,
-    content: GufoCliBytes,
-    status: i32,
-) {
-    // SAFETY: the caller provides a valid result slot for the duration of the call.
-    let slot = unsafe { &mut *context.cast::<Option<(Vec<u8>, i32)>>() };
-    // SAFETY: the callback's byte range is readable for the duration of the call.
-    let content = unsafe { content.get() }.unwrap_or_default().to_vec();
-    *slot = Some((content, status));
-}
-
-/// Runs `collection` through the shim and renders its verdict.
-#[allow(unsafe_code)]
-pub(crate) fn run_collection(
-    collect: GufoCliDiagnoseCollectFn,
-    request: &Request,
-) -> Result<Collection, Vec<u8>> {
-    let Some(collect) = collect else {
-        return Err(b"diagnose: missing collection callback\n".to_vec());
-    };
-    let ffi = request.ffi();
-    let mut result: Option<(Vec<u8>, i32)> = None;
-    // SAFETY: the host's callback; `ffi` and `result` outlive the call, and the
-    // result callback copies all borrowed data before returning.
-    unsafe { collect((&raw mut result).cast(), &ffi, Some(receive_collection_result)) };
-    let Some((content, status)) = result else {
-        return Err(b"diagnose: missing collection result\n".to_vec());
-    };
-    let status = match status {
-        0 => Collected::Ok,
-        1 => Collected::Fail,
-        2 => Collected::Error(content.clone()),
-        other => {
-            return Err(format!("diagnose: unexpected collection status {}\n", other).into_bytes());
-        }
-    };
-    Ok(Collection { content, status })
-}
-
 /// Writes `content` to the output file when one was asked for, and always to
 /// stdout. A file that cannot be opened warns on stderr, as before.
 pub(crate) fn write_output(content: &[u8], output: &[u8]) {
@@ -333,22 +241,6 @@ pub(crate) fn write_output(content: &[u8], output: &[u8]) {
     }
     if std::fs::write(crate::args::os_string(output), &content).is_err() {
         error(&[b"Warning: could not write output to file: ", output, b"\n"]);
-    }
-}
-
-pub(crate) fn write_collection_output(collection: &Collection, output: &[u8]) {
-    if matches!(&collection.status, Collected::Error(_)) {
-        return;
-    }
-    write_output(&collection.content, output);
-}
-
-/// The exit code `collection` earns.
-pub(crate) fn exit_code(collection: &Collection) -> i32 {
-    match &collection.status {
-        Collected::Ok => 0,
-        Collected::Fail => 1,
-        Collected::Error(_) => 2,
     }
 }
 
@@ -455,46 +347,6 @@ mod tests {
         }
     }
 
-    #[allow(unsafe_code)]
-    #[test]
-    fn ffi_copies_all_fields() {
-        let mut request = base_request();
-        request.json = true;
-        request.validate_artifact = b"art".to_vec();
-        request.benchmark = b"bandwidth".to_vec();
-        request.backends = b"cpu".to_vec();
-        request.warmup = 5;
-        request.repetitions = 20;
-        request.duration_ms = 3000;
-        request.working_set_mib = b"128".to_vec();
-
-        let ffi = request.ffi();
-        assert!(ffi.json);
-        // SAFETY: `ffi` and its byte ranges are owned by `request` and outlive this assertion.
-        assert_eq!(unsafe { ffi.validate_artifact.get() }.unwrap(), b"art");
-        // SAFETY: `ffi` and its byte ranges are owned by `request` and outlive this assertion.
-        assert_eq!(unsafe { ffi.benchmark.get() }.unwrap(), b"bandwidth");
-        // SAFETY: `ffi` and its byte ranges are owned by `request` and outlive this assertion.
-        assert_eq!(unsafe { ffi.backends.get() }.unwrap(), b"cpu");
-        assert_eq!(ffi.warmup, 5);
-        assert_eq!(ffi.repetitions, 20);
-        assert_eq!(ffi.duration_ms, 3000);
-        // SAFETY: `ffi` and its byte ranges are owned by `request` and outlive this assertion.
-        assert_eq!(unsafe { ffi.working_set_mib.get() }.unwrap(), b"128");
-    }
-
-    #[test]
-    fn exit_code_maps_status_to_i32() {
-        let ok = Collection { content: vec![], status: Collected::Ok };
-        assert_eq!(exit_code(&ok), 0);
-
-        let fail = Collection { content: vec![], status: Collected::Fail };
-        assert_eq!(exit_code(&fail), 1);
-
-        let error = Collection { content: vec![], status: Collected::Error(b"msg".to_vec()) };
-        assert_eq!(exit_code(&error), 2);
-    }
-
     #[test]
     fn write_output_prints_and_writes_file() {
         let content = b"test output\n";
@@ -512,32 +364,7 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), expected);
         std::fs::remove_file(&path).unwrap();
 
-        let rejected =
-            Collection { content: Vec::new(), status: Collected::Error(b"invalid".to_vec()) };
-        std::fs::write(&path, b"keep").unwrap();
-        write_collection_output(&rejected, path.to_string_lossy().as_bytes());
-        assert_eq!(std::fs::read(&path).unwrap(), b"keep");
-        std::fs::remove_file(&path).unwrap();
-
         // An empty output path writes no file and must not panic.
         write_output(content, b"");
-    }
-
-    #[allow(unsafe_code)]
-    unsafe extern "C" fn collect_for_test(
-        context: *mut c_void,
-        _: *const GufoCliDiagnoseRequest,
-        result: crate::abi::GufoCliDiagnoseCollectResultFn,
-    ) {
-        let content = GufoCliBytes::new(b"report");
-        // SAFETY: the result callback and context are valid for this test call.
-        unsafe { result.unwrap()(context, content, 0) };
-    }
-
-    #[test]
-    fn run_collection_copies_callback_content() {
-        let collection = run_collection(Some(collect_for_test), &base_request()).unwrap();
-        assert_eq!(collection.content, b"report");
-        assert_eq!(collection.status, Collected::Ok);
     }
 }

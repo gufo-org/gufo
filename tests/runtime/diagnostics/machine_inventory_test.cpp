@@ -67,15 +67,22 @@ void TestSameArchitectureRules() {
 void TestSummary() {
   const auto machine = gufo::diagnostics::CollectMachineSummary();
   Expect(machine.fingerprint_id.size() == 64, "the machine has a fingerprint");
-  Expect(machine.fingerprint_json.find(machine.fingerprint_id) !=
-             std::string::npos,
-         "its JSON names the ID");
-  Expect(!machine.kernel_release.empty() && machine.memory_total_bytes != 0,
-         "kernel and memory are known");
-  Expect(!gufo_machine_summary(nullptr, nullptr, nullptr) &&
-             !gufo_machine_fingerprint_id(nullptr, nullptr) &&
+  Expect(!gufo_machine_fingerprint(nullptr, nullptr, nullptr) &&
              !gufo_machine_gtt(0, nullptr),
          "missing arguments are refused");
+}
+
+// Reports name the build that wrote them: its revision and the compiler CMake
+// detected, never fixed historical values (issue #1617).
+void TestBuildProvenance() {
+  const std::string_view revision = GUFO_TEST_EXPECTED_REVISION;
+  const std::string_view compiler = GUFO_TEST_EXPECTED_CXX_COMPILER;
+  Expect(gufo::diagnostics::BuildRevision() == revision, "build revision");
+  Expect(gufo::diagnostics::BuildCompiler() == compiler, "build compiler");
+  const gufo::diagnostics::MachineHost host;
+  Expect(View(host.View().engine_revision) == revision,
+         "diagnose engine revision");
+  Expect(View(host.View().cxx_compiler) == compiler, "diagnose compiler");
 }
 
 void TestSections() {
@@ -114,6 +121,7 @@ void TestSections() {
 int main() {
   TestSameArchitectureRules();
   TestSummary();
+  TestBuildProvenance();
   TestSections();
   std::cout << "PASS: machine inventory\n";
   return 0;

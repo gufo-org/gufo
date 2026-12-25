@@ -7,24 +7,19 @@ gufo_add_test(machine_inventory_test
   SOURCES machine_inventory_test.cpp
   LIBS gufo_diagnostics gufo_platform
   LABELS cpu diagnostics)
-
-gufo_add_test(bandwidth_test
-  SOURCES bandwidth_test.cpp
-  LIBS gufo_diagnostics
-  LABELS cpu diagnostics bandwidth bandwidth-schema bandwidth-correctness)
-target_compile_definitions(bandwidth_test PRIVATE TEST_FIXTURES_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/diagnostics"
+target_compile_definitions(machine_inventory_test PRIVATE
   GUFO_TEST_EXPECTED_REVISION="${GUFO_REVISION}"
   GUFO_TEST_EXPECTED_CXX_COMPILER="${GUFO_CXX_COMPILER}")
 
-# Built with and without HIP; only a HIP build has a device to measure.
+# The reports and the CPU paths are tested with their crate,
+# src/runtime/diagnostics/diagnostic_artifacts/.
 if(ENGINE_ENABLE_HIP)
-  set(allocation_benchmark_labels hip gpu rdna35)
-else()
-  set(allocation_benchmark_labels cpu)
+  gufo_add_test(bandwidth_test
+    SOURCES bandwidth_test.cpp
+    LIBS gufo_diagnostics
+    LABELS hip gpu rdna35 diagnostics bandwidth)
+  gufo_add_test(allocation_benchmark_test
+    SOURCES allocation_benchmark_test.cpp
+    LIBS gufo_diagnostics
+    LABELS hip gpu rdna35 diagnostics allocation opt-c091)
 endif()
-gufo_add_test(allocation_benchmark_test
-  SOURCES allocation_benchmark_test.cpp
-  LIBS gufo_diagnostics
-  LABELS ${allocation_benchmark_labels} diagnostics allocation opt-c091)
-target_compile_definitions(allocation_benchmark_test PRIVATE
-  TEST_FIXTURES_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/diagnostics")

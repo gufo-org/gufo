@@ -1,0 +1,13 @@
+# One sample, no sample, and numbers at the limits of the forms.
+options 0|1|0
+bandwidth cpu|one|t|1|0|0.00001234|1|completed|
+samples 1e-9
+bandwidth cpu|none|t|0|0|0|0|completed|
+bandwidth cpu|large|t|18446744073709551615|4294967295|1e21|1|completed|
+samples 21474835.5 268435456 9007199254740993
+bandwidth cpu|halves|t|1|0|0.125|1|completed|
+samples 0.125 0.375 2.675 1.005
+bandwidth cpu|twenty|t|1|0|5|1|completed|
+samples 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20
+bandwidth cpu|twenty_one|t|1|0|5|1|completed|
+samples 21 20 19 18 17 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1

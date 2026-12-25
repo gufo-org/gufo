@@ -721,7 +721,7 @@ pub(crate) fn quote(text: &[u8], out: &mut Vec<u8>) {
     out.push(b'"');
 }
 
-type MeasureFn = unsafe extern "C" fn(GufoCliBytes, *mut c_void, GufoCliMachineResultFn);
+pub(crate) type MeasureFn = unsafe extern "C" fn(GufoCliBytes, *mut c_void, GufoCliMachineResultFn);
 
 /// What one call of the host's `measure` lends its result to.
 struct Measurement<F, T> {
@@ -757,7 +757,7 @@ where
 /// # Safety
 /// `measure` may be called.
 #[allow(unsafe_code)]
-unsafe fn measured<F, T>(measure: MeasureFn, section: &[u8], receive: F) -> Option<T>
+pub(crate) unsafe fn measured<F, T>(measure: MeasureFn, section: &[u8], receive: F) -> Option<T>
 where
     F: FnOnce(&GufoCliMachine, &Inventory) -> T,
 {

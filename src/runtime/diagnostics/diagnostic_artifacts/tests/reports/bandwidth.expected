@@ -1,0 +1,97 @@
+=== json
+{
+  "schemaVersion": "1.0.0",
+  "fingerprintId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "engineRevision": "abc1234",
+  "timestamp": "2026-01-02T03:04:05Z",
+  "options": {
+    "warmup": 3,
+    "repetitions": 10,
+    "durationMs": 2000,
+    "workingSetBytes": 268435456
+  },
+  "paths": [
+    {
+      "backend": "cpu",
+      "pathName": "cpu_copy",
+      "allocationType": "host_pageable",
+      "workingSetBytes": 268435456,
+      "warmupRuns": 3,
+      "repetitions": 5,
+      "elapsedMs": 2003.46,
+      "medianGbps": 61.01,
+      "p95Gbps": 62.50,
+      "minGbps": 59.99,
+      "maxGbps": 62.50,
+      "sentinelVerified": true,
+      "status": "completed",
+      "reason": "",
+      "rawRepetitionsGbps": [61.23, 60.01, 62.50, 59.99, 61.01]
+    },
+    {
+      "backend": "cpu",
+      "pathName": "cpu_read",
+      "allocationType": "host_pageable",
+      "workingSetBytes": 268435456,
+      "warmupRuns": 3,
+      "repetitions": 2,
+      "elapsedMs": 2000.10,
+      "medianGbps": 12.05,
+      "p95Gbps": 12.05,
+      "minGbps": 12.05,
+      "maxGbps": 12.05,
+      "sentinelVerified": true,
+      "status": "completed",
+      "reason": "",
+      "rawRepetitionsGbps": [12.05, 12.05]
+    },
+    {
+      "backend": "cpu",
+      "pathName": "cpu_write",
+      "allocationType": "host_pageable",
+      "workingSetBytes": 268435456,
+      "warmupRuns": 3,
+      "repetitions": 4,
+      "elapsedMs": 1.50,
+      "medianGbps": 0.08,
+      "p95Gbps": 0.50,
+      "minGbps": 0.00,
+      "maxGbps": 0.50,
+      "sentinelVerified": false,
+      "status": "completed",
+      "reason": "",
+      "rawRepetitionsGbps": [0.05, 0.10, 0.00, 0.50]
+    },
+    {
+      "backend": "hip",
+      "pathName": "hip_h2d",
+      "allocationType": "hip_device_memory",
+      "workingSetBytes": 268435456,
+      "warmupRuns": 3,
+      "repetitions": 3,
+      "elapsedMs": 1234567.89,
+      "medianGbps": 100.00,
+      "p95Gbps": 100.00,
+      "minGbps": 100.00,
+      "maxGbps": 100.00,
+      "sentinelVerified": true,
+      "status": "completed",
+      "reason": "",
+      "rawRepetitionsGbps": [100.00, 100.00, 100.00]
+    }
+  ]
+}
+=== text
+=== Sustained Memory Bandwidth Benchmark ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+Engine Revision : abc1234
+Timestamp       : 2026-01-02T03:04:05Z
+Working Set     : 256 MiB
+
+Backend Path                      Median GB/s   P95 GB/s    Max GB/s    Status      
+------------------------------------------------------------------------------------
+cpu     cpu_copy                  61.0          62.50       62.50       completed   
+cpu     cpu_read                  12.5          12.5        12.5        completed   
+cpu     cpu_write                 0.7           0.50        0.50        completed   
+hip     hip_h2d                   100.0         100.0       100.0       completed   

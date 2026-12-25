@@ -14,7 +14,7 @@ diagnostics and logging.
 | `mem/` | Memory accounting and lending (`gufo_mem`) |
 | `sched/` | Scheduling policy and `cancellable_gate.hpp` |
 | `hip/` | HIP allocations, session state, scratch arenas, copy engines, expert streaming |
-| `diagnostics/` | `gufo diagnose`: the `machine_inventory` crate reads the machine, its compatibility and fingerprint, and keeps recorded machines under `tests/machines/`; C++ asks HIP and holds the benchmarks and the artifact validator |
+| `diagnostics/` | `gufo diagnose`: the `machine_inventory` crate reads the machine, its compatibility and fingerprint, and keeps recorded machines under `tests/machines/`; the `diagnostic_artifacts` crate has the benchmark reports, the CPU bandwidth paths and the artifact validator, tested against recorded reports; C++ asks HIP, measures it and has the loop that reads memory |
 | `logging/` | Logging and traces |
 | `distributed/` | TP=2 tensor transport: RDMA communicator, exchange protocol, GID choice (`gufo_distributed_host`, `gufo_distributed_hip`) |
 

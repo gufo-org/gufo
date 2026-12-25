@@ -46,52 +46,11 @@ typedef struct GufoMachineHost {
   GufoMachineBytes rocm_version;
 } GufoMachineHost;
 
-/* What the benchmarks record about the machine. */
-typedef struct GufoMachineSummary {
-  GufoMachineBytes fingerprint_id;
-  GufoMachineBytes fingerprint_json;
-  GufoMachineBytes kernel_release;
-  GufoMachineBytes rocm_version;
-  GufoMachineBytes gpu_architecture;
-  uint32_t compute_units;
-  GufoMachineBytes gpu_power_mode;
-  GufoMachineBytes gpu_clock_state;
-  uint64_t memory_total_bytes;
-  uint64_t memory_available_bytes;
-  GufoMachineBytes memory_type;
-} GufoMachineSummary;
-typedef void (*GufoMachineSummaryFn)(void* context,
-                                     const GufoMachineSummary* summary);
-
-/* Reads the machine and calls `result` once, with values lent for the call.
-   Returns false, without a call, on invalid input or an internal failure. */
-bool gufo_machine_summary(const GufoMachineHost* host, void* context,
-                          GufoMachineSummaryFn result);
-
-/* The fields a fingerprint ID covers, as an artifact names them. */
-typedef struct GufoMachineCanonical {
-  GufoMachineBytes schema_version;
-  GufoMachineBytes cpp_standard;
-  GufoMachineBytes cpu_architecture;
-  uint32_t cpu_logical_cores;
-  GufoMachineBytes cpu_model;
-  uint32_t cpu_physical_cores;
-  GufoMachineBytes cxx_compiler;
-  GufoMachineBytes gpu_architecture;
-  uint32_t gpu_compute_units;
-  GufoMachineBytes gpu_driver;
-  GufoMachineBytes gpu_name;
-  GufoMachineBytes gpu_pci_id;
-  GufoMachineBytes kernel_release;
-  uint64_t memory_total_bytes;
-  GufoMachineBytes memory_type;
-  GufoMachineBytes rocm_version;
-} GufoMachineCanonical;
-
-/* Writes the 64 lower-case hexadecimal digits of their ID to `id`; false on
-   invalid input or an internal failure. */
-bool gufo_machine_fingerprint_id(const GufoMachineCanonical* canonical,
-                                 uint8_t* id);
+/* Writes the machine's fingerprint, 64 lower-case hexadecimal digits, to `id`
+   and the GPU's compute units; false on invalid input or an internal
+   failure. */
+bool gufo_machine_fingerprint(const GufoMachineHost* host, uint8_t* id,
+                              uint32_t* compute_units);
 
 /* The amdgpu memory counters of one card. */
 typedef struct GufoMachineGtt {

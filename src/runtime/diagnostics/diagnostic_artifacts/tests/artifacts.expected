@@ -1,0 +1,961 @@
+== fingerprint
+{"isValid":true,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":[],"warnings":[]}
+=== Artifact Validation Result: [VALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+== bandwidth
+{"isValid":true,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":[],"warnings":[]}
+=== Artifact Validation Result: [VALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+== allocation
+{"isValid":true,"schemaVersion":"1.0.0","fingerprintId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","errors":[],"warnings":[]}
+=== Artifact Validation Result: [VALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+== no schemaVersion
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"","errors":["Expected string 'schemaVersion'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 
+
+--- Validation Errors ---
+  [ERROR] Expected string 'schemaVersion'
+== schemaVersion is a number
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"","errors":["Expected string 'schemaVersion'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 
+
+--- Validation Errors ---
+  [ERROR] Expected string 'schemaVersion'
+== no fingerprintId
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"","errors":["Expected string 'fingerprintId'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 
+
+--- Validation Errors ---
+  [ERROR] Expected string 'fingerprintId'
+== fingerprintId is a number
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"","errors":["Expected string 'fingerprintId'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 
+
+--- Validation Errors ---
+  [ERROR] Expected string 'fingerprintId'
+== other schema
+{"isValid":false,"schemaVersion":"1.0.1","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Unsupported schema version: 1.0.1","Canonical schemaVersion does not match the artifact"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.1
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Unsupported schema version: 1.0.1
+  [ERROR] Canonical schemaVersion does not match the artifact
+== empty schema
+{"isValid":false,"schemaVersion":"","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Unsupported schema version: "],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Unsupported schema version: 
+== id short
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Invalid fingerprintId: expected a lowercase hexadecimal SHA-256","Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Invalid fingerprintId: expected a lowercase hexadecimal SHA-256
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== id upper case
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","errors":["Invalid fingerprintId: expected a lowercase hexadecimal SHA-256","Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+
+--- Validation Errors ---
+  [ERROR] Invalid fingerprintId: expected a lowercase hexadecimal SHA-256
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== id not hexadecimal
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz","errors":["Invalid fingerprintId: expected a lowercase hexadecimal SHA-256","Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz
+
+--- Validation Errors ---
+  [ERROR] Invalid fingerprintId: expected a lowercase hexadecimal SHA-256
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== id other
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","errors":["Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+
+--- Validation Errors ---
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== canonical without cppStandard
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'cppStandard'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'cppStandard'
+== canonical cppStandard of the wrong type
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'cppStandard'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'cppStandard'
+== canonical cppStandard changed
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== canonical without cpuArchitecture
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'cpuArchitecture'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'cpuArchitecture'
+== canonical cpuArchitecture of the wrong type
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'cpuArchitecture'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'cpuArchitecture'
+== canonical cpuArchitecture changed
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== canonical without cpuLogicalCores
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected bounded unsigned integer 'cpuLogicalCores'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected bounded unsigned integer 'cpuLogicalCores'
+== canonical cpuLogicalCores of the wrong type
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected bounded unsigned integer 'cpuLogicalCores'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected bounded unsigned integer 'cpuLogicalCores'
+== canonical cpuLogicalCores changed
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== canonical without cpuModel
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'cpuModel'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'cpuModel'
+== canonical cpuModel of the wrong type
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'cpuModel'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'cpuModel'
+== canonical cpuModel changed
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== canonical without cpuPhysicalCores
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected bounded unsigned integer 'cpuPhysicalCores'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected bounded unsigned integer 'cpuPhysicalCores'
+== canonical cpuPhysicalCores of the wrong type
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected bounded unsigned integer 'cpuPhysicalCores'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected bounded unsigned integer 'cpuPhysicalCores'
+== canonical cpuPhysicalCores changed
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== canonical without cxxCompiler
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'cxxCompiler'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'cxxCompiler'
+== canonical cxxCompiler of the wrong type
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'cxxCompiler'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'cxxCompiler'
+== canonical cxxCompiler changed
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== canonical without gpuArchitecture
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'gpuArchitecture'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'gpuArchitecture'
+== canonical gpuArchitecture of the wrong type
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'gpuArchitecture'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'gpuArchitecture'
+== canonical gpuArchitecture changed
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== canonical without gpuComputeUnits
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected bounded unsigned integer 'gpuComputeUnits'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected bounded unsigned integer 'gpuComputeUnits'
+== canonical gpuComputeUnits of the wrong type
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected bounded unsigned integer 'gpuComputeUnits'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected bounded unsigned integer 'gpuComputeUnits'
+== canonical gpuComputeUnits changed
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== canonical without gpuDriver
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'gpuDriver'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'gpuDriver'
+== canonical gpuDriver of the wrong type
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'gpuDriver'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'gpuDriver'
+== canonical gpuDriver changed
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== canonical without gpuName
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'gpuName'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'gpuName'
+== canonical gpuName of the wrong type
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'gpuName'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'gpuName'
+== canonical gpuName changed
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== canonical without gpuPciId
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'gpuPciId'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'gpuPciId'
+== canonical gpuPciId of the wrong type
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'gpuPciId'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'gpuPciId'
+== canonical gpuPciId changed
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== canonical without kernelRelease
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'kernelRelease'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'kernelRelease'
+== canonical kernelRelease of the wrong type
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'kernelRelease'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'kernelRelease'
+== canonical kernelRelease changed
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== canonical without memoryTotalBytes
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected bounded unsigned integer 'memoryTotalBytes'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected bounded unsigned integer 'memoryTotalBytes'
+== canonical memoryTotalBytes of the wrong type
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected bounded unsigned integer 'memoryTotalBytes'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected bounded unsigned integer 'memoryTotalBytes'
+== canonical memoryTotalBytes changed
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== canonical without memoryType
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'memoryType'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'memoryType'
+== canonical memoryType of the wrong type
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'memoryType'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'memoryType'
+== canonical memoryType changed
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== canonical without rocmVersion
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'rocmVersion'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'rocmVersion'
+== canonical rocmVersion of the wrong type
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'rocmVersion'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'rocmVersion'
+== canonical rocmVersion changed
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== canonical without schemaVersion
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'schemaVersion'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'schemaVersion'
+== canonical schemaVersion of the wrong type
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected string 'schemaVersion'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected string 'schemaVersion'
+== canonical schemaVersion changed
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Canonical schemaVersion does not match the artifact","Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Canonical schemaVersion does not match the artifact
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== cores negative
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected bounded unsigned integer 'cpuLogicalCores'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected bounded unsigned integer 'cpuLogicalCores'
+== cores too large
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected bounded unsigned integer 'cpuLogicalCores'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected bounded unsigned integer 'cpuLogicalCores'
+== cores the largest
+{"isValid":true,"schemaVersion":"1.0.0","fingerprintId":"27bddf380cc576aa71d78423646dd585450911dde7fc8b7fca648a5e205994f2","errors":[],"warnings":[]}
+=== Artifact Validation Result: [VALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 27bddf380cc576aa71d78423646dd585450911dde7fc8b7fca648a5e205994f2
+== cores a fraction
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected bounded unsigned integer 'cpuLogicalCores'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected bounded unsigned integer 'cpuLogicalCores'
+== cores minus zero
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Fingerprint ID mismatch over canonical fields"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Fingerprint ID mismatch over canonical fields
+== memory too large
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected bounded unsigned integer 'memoryTotalBytes'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected bounded unsigned integer 'memoryTotalBytes'
+== memory the largest
+{"isValid":true,"schemaVersion":"1.0.0","fingerprintId":"1286b2fb4e443710d5d1fb890568579ec3b72096160a9afedf9918e493f12bb0","errors":[],"warnings":[]}
+=== Artifact Validation Result: [VALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 1286b2fb4e443710d5d1fb890568579ec3b72096160a9afedf9918e493f12bb0
+== canonical is text
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":["Expected object 'canonical'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+
+--- Validation Errors ---
+  [ERROR] Expected object 'canonical'
+== a member outside canonical
+{"isValid":true,"schemaVersion":"1.0.0","fingerprintId":"9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09","errors":[],"warnings":[]}
+=== Artifact Validation Result: [VALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 9bbc52a6d2d19ed6e6e2c6554aa1482e3ce7db7aa4cc3eb0ac31b8755526fa09
+== architecture gfx1100
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Incompatible GPU architecture: gfx1100"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Incompatible GPU architecture: gfx1100
+== machine architecture gfx1100
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","errors":["Incompatible GPU architecture: gfx1100"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+--- Validation Errors ---
+  [ERROR] Incompatible GPU architecture: gfx1100
+== architecture empty
+{"isValid":true,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":[],"warnings":[]}
+=== Artifact Validation Result: [VALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+== machine architecture empty
+{"isValid":true,"schemaVersion":"1.0.0","fingerprintId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","errors":[],"warnings":[]}
+=== Artifact Validation Result: [VALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+== architecture with features
+{"isValid":true,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":[],"warnings":[]}
+=== Artifact Validation Result: [VALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+== machine architecture with features
+{"isValid":true,"schemaVersion":"1.0.0","fingerprintId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","errors":[],"warnings":[]}
+=== Artifact Validation Result: [VALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+== architecture a number
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Expected string 'gpuArchitecture'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Expected string 'gpuArchitecture'
+== machine architecture a number
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","errors":["Expected string 'gpuArchitecture'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+--- Validation Errors ---
+  [ERROR] Expected string 'gpuArchitecture'
+== canonical of another GPU
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"d736b8d85ca8008e3f54124fbdd742c667838fc28afa3a3407fc3610a485319b","errors":["Incompatible GPU architecture: gfx1100"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : d736b8d85ca8008e3f54124fbdd742c667838fc28afa3a3407fc3610a485319b
+
+--- Validation Errors ---
+  [ERROR] Incompatible GPU architecture: gfx1100
+== machine is a list
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","errors":["Expected object 'machine'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+--- Validation Errors ---
+  [ERROR] Expected object 'machine'
+== summary without allRequestedPathsReported
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","errors":["Expected boolean 'allRequestedPathsReported'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+--- Validation Errors ---
+  [ERROR] Expected boolean 'allRequestedPathsReported'
+== summary allRequestedPathsReported not met
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","errors":["HIP allocation diagnostic did not complete all paths and checks"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+--- Validation Errors ---
+  [ERROR] HIP allocation diagnostic did not complete all paths and checks
+== summary without checksumsVerified
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","errors":["Expected boolean 'checksumsVerified'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+--- Validation Errors ---
+  [ERROR] Expected boolean 'checksumsVerified'
+== summary checksumsVerified not met
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","errors":["HIP allocation diagnostic did not complete all paths and checks"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+--- Validation Errors ---
+  [ERROR] HIP allocation diagnostic did not complete all paths and checks
+== summary without phasesSeparated
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","errors":["Expected boolean 'phasesSeparated'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+--- Validation Errors ---
+  [ERROR] Expected boolean 'phasesSeparated'
+== summary phasesSeparated not met
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","errors":["HIP allocation diagnostic did not complete all paths and checks"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+--- Validation Errors ---
+  [ERROR] HIP allocation diagnostic did not complete all paths and checks
+== summary without status
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","errors":["Expected string 'status'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+--- Validation Errors ---
+  [ERROR] Expected string 'status'
+== summary status not met
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","errors":["HIP allocation diagnostic did not complete all paths and checks"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+--- Validation Errors ---
+  [ERROR] HIP allocation diagnostic did not complete all paths and checks
+== no summary
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","errors":["Expected object 'summary'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+--- Validation Errors ---
+  [ERROR] Expected object 'summary'
+== type unknown
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Unknown diagnostic artifactType: other"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Unknown diagnostic artifactType: other
+== type empty
+{"isValid":true,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":[],"warnings":[]}
+=== Artifact Validation Result: [VALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+== type a number
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Expected string 'artifactType'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Expected string 'artifactType'
+== allocation type without its parts
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Expected object 'summary'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Expected object 'summary'
+== options without warmup
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Expected bounded unsigned integer 'warmup'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Expected bounded unsigned integer 'warmup'
+== options without repetitions
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Expected bounded unsigned integer 'repetitions'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Expected bounded unsigned integer 'repetitions'
+== options without durationMs
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Expected bounded unsigned integer 'durationMs'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Expected bounded unsigned integer 'durationMs'
+== options without workingSetBytes
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Expected bounded unsigned integer 'workingSetBytes'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Expected bounded unsigned integer 'workingSetBytes'
+== no options
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Expected object 'options'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Expected object 'options'
+== no paths
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Expected bandwidth paths array"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Expected bandwidth paths array
+== paths empty
+{"isValid":true,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":[],"warnings":[]}
+=== Artifact Validation Result: [VALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+== path is a number
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Expected bandwidth path object"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Expected bandwidth path object
+== path without backend
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Expected string 'backend'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Expected string 'backend'
+== path without pathName
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Expected string 'pathName'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Expected string 'pathName'
+== path without sentinelVerified
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Expected boolean 'sentinelVerified'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Expected boolean 'sentinelVerified'
+== path without workingSetBytes
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Expected bounded unsigned integer 'workingSetBytes'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Expected bounded unsigned integer 'workingSetBytes'
+== path without rawRepetitionsGbps
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Expected bandwidth samples array"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Expected bandwidth samples array
+== samples negative
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Invalid bandwidth sample"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Invalid bandwidth sample
+== samples text
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Invalid bandwidth sample"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Invalid bandwidth sample
+== samples empty
+{"isValid":true,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":[],"warnings":[]}
+=== Artifact Validation Result: [VALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+== names a hostname
+{"isValid":true,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":[],"warnings":["Artifact contains unredacted local host metadata or paths"]}
+=== Artifact Validation Result: [VALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Warnings ---
+  [WARN] Artifact contains unredacted local host metadata or paths
+== names a username
+{"isValid":true,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":[],"warnings":["Artifact contains unredacted local host metadata or paths"]}
+=== Artifact Validation Result: [VALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Warnings ---
+  [WARN] Artifact contains unredacted local host metadata or paths
+== names a secret
+{"isValid":true,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":[],"warnings":["Artifact contains unredacted local host metadata or paths"]}
+=== Artifact Validation Result: [VALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Warnings ---
+  [WARN] Artifact contains unredacted local host metadata or paths
+== a path of a user
+{"isValid":true,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":[],"warnings":["Artifact contains unredacted local host metadata or paths"]}
+=== Artifact Validation Result: [VALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Warnings ---
+  [WARN] Artifact contains unredacted local host metadata or paths
+== metadata in a list
+{"isValid":true,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":[],"warnings":["Artifact contains unredacted local host metadata or paths"]}
+=== Artifact Validation Result: [VALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Warnings ---
+  [WARN] Artifact contains unredacted local host metadata or paths
+== a warning and an error
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Unknown diagnostic artifactType: /home/"],"warnings":["Artifact contains unredacted local host metadata or paths"]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Unknown diagnostic artifactType: /home/
+
+--- Validation Warnings ---
+  [WARN] Artifact contains unredacted local host metadata or paths
+== an escaped name
+{"isValid":false,"schemaVersion":"1 \"\\ é \u0001","fingerprintId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","errors":["Unsupported schema version: 1 \"\\ é \u0001"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1 "\ é 
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+--- Validation Errors ---
+  [ERROR] Unsupported schema version: 1 "\ é 
+== empty
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"","errors":["JSON parse error: unexpected end of input"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 
+
+--- Validation Errors ---
+  [ERROR] JSON parse error: unexpected end of input
+== null
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"","errors":["Artifact must be a JSON object"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 
+
+--- Validation Errors ---
+  [ERROR] Artifact must be a JSON object
+== a list
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"","errors":["Artifact must be a JSON object"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 
+
+--- Validation Errors ---
+  [ERROR] Artifact must be a JSON object
+== cut
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"","errors":["JSON parse error: unterminated string"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 
+
+--- Validation Errors ---
+  [ERROR] JSON parse error: unterminated string
+== text after it
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"","errors":["JSON parse error: trailing input"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 
+
+--- Validation Errors ---
+  [ERROR] JSON parse error: trailing input
+== a duplicate key
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"","errors":["JSON parse error: duplicate object key"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 
+
+--- Validation Errors ---
+  [ERROR] JSON parse error: duplicate object key
+== number too large
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"","errors":["JSON parse error: bad number"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 
+
+--- Validation Errors ---
+  [ERROR] JSON parse error: bad number
+== nested
+{"isValid":false,"schemaVersion":"1.0.0","fingerprintId":"","errors":["Expected string 'schemaVersion'"],"warnings":[]}
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 
+
+--- Validation Errors ---
+  [ERROR] Expected string 'schemaVersion'

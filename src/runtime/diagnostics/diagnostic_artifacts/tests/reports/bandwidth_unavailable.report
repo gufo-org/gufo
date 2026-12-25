@@ -1,0 +1,4 @@
+# HIP finds no device, and a reason with characters that JSON escapes.
+options 3|10|2000
+bandwidth hip|hip_device_visible|hip_device_memory|0|0|0|0|unavailable|No HIP GPU device found
+bandwidth hip|q"\^x|a~b|0|0|0|0|unavailable|quote " back \ line ~ tab ^ end

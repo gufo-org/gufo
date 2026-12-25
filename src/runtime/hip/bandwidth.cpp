@@ -1,8 +1,6 @@
 #include "src/runtime/diagnostics/bandwidth.hpp"
 
-#include <algorithm>
 #include <chrono>
-#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -16,32 +14,6 @@ namespace gufo::diagnostics {
 
 #ifdef ENGINE_ENABLE_HIP
 
-namespace {
-
-void ComputeStats(BandwidthPathResult& result) {
-  if (result.raw_repetitions_gbps.empty()) {
-    return;
-  }
-  std::vector<double> sorted = result.raw_repetitions_gbps;
-  std::ranges::sort(sorted);
-
-  result.min_gbps = sorted.front();
-  result.max_gbps = sorted.back();
-
-  const std::size_t n = sorted.size();
-  if (n % 2 == 0) {
-    result.median_gbps = (sorted[(n / 2) - 1] + sorted[n / 2]) / 2.0;
-  } else {
-    result.median_gbps = sorted[n / 2];
-  }
-
-  const std::size_t p95_idx =
-      static_cast<std::size_t>(std::ceil(0.95 * static_cast<double>(n))) - 1;
-  result.p95_gbps = sorted[std::min(p95_idx, n - 1)];
-}
-
-}  // namespace
-
 std::vector<BandwidthPathResult> MeasureHipBandwidth(
     const BandwidthOptions& options) {
   std::vector<BandwidthPathResult> results;
@@ -50,7 +22,6 @@ std::vector<BandwidthPathResult> MeasureHipBandwidth(
   hipError_t err = hipGetDeviceCount(&device_count);
   if (err != hipSuccess || device_count <= 0) {
     BandwidthPathResult unavailable_path;
-    unavailable_path.backend = "hip";
     unavailable_path.path_name = "hip_device_visible";
     unavailable_path.allocation_type = "hip_device_memory";
     unavailable_path.status = "unavailable";
@@ -78,7 +49,6 @@ std::vector<BandwidthPathResult> MeasureHipBandwidth(
       hipFree(d_src);
     }
     BandwidthPathResult alloc_fail;
-    alloc_fail.backend = "hip";
     alloc_fail.path_name = "hip_device_memory";
     alloc_fail.status = "unavailable";
     alloc_fail.reason = "hipMalloc failed for working set size";
@@ -94,7 +64,6 @@ std::vector<BandwidthPathResult> MeasureHipBandwidth(
   // 1. Host-to-Device (H2D)
   {
     BandwidthPathResult path;
-    path.backend = "hip";
     path.path_name = "hip_h2d";
     path.allocation_type = "hip_device_memory";
     path.working_set_bytes = size;
@@ -117,14 +86,12 @@ std::vector<BandwidthPathResult> MeasureHipBandwidth(
     }
 
     path.sentinel_verified = true;
-    ComputeStats(path);
     results.push_back(std::move(path));
   }
 
   // 2. Device-to-Device (D2D)
   {
     BandwidthPathResult path;
-    path.backend = "hip";
     path.path_name = "hip_device_copy";
     path.allocation_type = "hip_device_memory";
     path.working_set_bytes = size;
@@ -148,14 +115,12 @@ std::vector<BandwidthPathResult> MeasureHipBandwidth(
     }
 
     path.sentinel_verified = true;
-    ComputeStats(path);
     results.push_back(std::move(path));
   }
 
   // 3. Device-to-Host (D2H)
   {
     BandwidthPathResult path;
-    path.backend = "hip";
     path.path_name = "hip_d2h";
     path.allocation_type = "hip_device_memory";
     path.working_set_bytes = size;
@@ -185,7 +150,6 @@ std::vector<BandwidthPathResult> MeasureHipBandwidth(
     }
 
     path.sentinel_verified = sentinel_ok;
-    ComputeStats(path);
     results.push_back(std::move(path));
   }
 
@@ -202,7 +166,6 @@ std::vector<BandwidthPathResult> MeasureHipBandwidth(
 std::vector<BandwidthPathResult> MeasureHipBandwidth(
     const BandwidthOptions& /*options*/) {
   BandwidthPathResult uncompiled;
-  uncompiled.backend = "hip";
   uncompiled.path_name = "hip_device_visible";
   uncompiled.allocation_type = "hip_device_memory";
   uncompiled.status = "unavailable";

@@ -10,10 +10,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <ctime>
 #include <fstream>
 #include <functional>
-#include <iomanip>
 #include <limits>
 #include <sstream>
 #include <string>
@@ -23,10 +21,6 @@
 
 #include "src/platform/os/os_info.hpp"
 #include "src/platform/os/pages.hpp"
-
-#ifndef GUFO_REVISION
-#define GUFO_REVISION "unknown"
-#endif
 
 namespace gufo::diagnostics {
 namespace {
@@ -285,7 +279,6 @@ hipError_t MeasureHipCall(AllocationPhaseResult* phase, Function&& function) {
     phase->status = IsUnsupported(status) ? "unsupported" : "unavailable";
     phase->reason = HipReason(status);
   }
-  ComputeAllocationPhaseStatistics(phase);
   return status;
 }
 
@@ -298,7 +291,6 @@ void MeasureCpuCall(AllocationPhaseResult* phase, Function&& function) {
   phase->raw_repetitions.push_back(
       std::chrono::duration<double, std::milli>(after - before).count());
   phase->faults = FaultDelta(before_faults, ReadFaults());
-  ComputeAllocationPhaseStatistics(phase);
 }
 
 std::string MincoreEvidence(void* pointer, std::size_t size) {
@@ -370,7 +362,6 @@ bool MeasureGpuOperation(AllocationPhaseResult* throughput,
     throughput->reason = HipReason(sync_status);
     synchronization->status = throughput->status;
     synchronization->reason = throughput->reason;
-    ComputeAllocationPhaseStatistics(synchronization);
     return false;
   }
   float milliseconds = 0.0F;
@@ -381,14 +372,11 @@ bool MeasureGpuOperation(AllocationPhaseResult* throughput,
     throughput->reason = elapsed_status == hipSuccess
                              ? "HIP event reported a non-positive duration"
                              : HipReason(elapsed_status);
-    ComputeAllocationPhaseStatistics(synchronization);
     return false;
   }
   const double seconds = static_cast<double>(milliseconds) / 1000.0;
   throughput->raw_repetitions.push_back(
       static_cast<double>(bytes) / 1.0e9 / seconds);
-  ComputeAllocationPhaseStatistics(throughput);
-  ComputeAllocationPhaseStatistics(synchronization);
   return true;
 }
 
@@ -490,7 +478,6 @@ bool CreateResource(AllocationKind kind, std::size_t size,
         resource->host_ = resource->shared_mapping_.data;
         resource->cpu_accessible_ = true;
       }
-      ComputeAllocationPhaseStatistics(&allocation);
       if (status == hipSuccess) {
         auto registration = Phase(
             "registration",
@@ -578,7 +565,6 @@ void MergePhaseSample(AllocationPathResult* result,
     phase->status = sample.status;
     phase->reason = sample.reason;
   }
-  ComputeAllocationPhaseStatistics(&*phase);
 }
 
 void AddUnsupportedCpuTouch(AllocationPathResult* result) {
@@ -671,7 +657,6 @@ void AddAsyncReusePhase(std::size_t size, AllocationResource* resource,
     reuse.raw_repetitions.push_back(
         std::chrono::duration<double, std::milli>(end - begin).count());
   }
-  ComputeAllocationPhaseStatistics(&reuse);
   result->phases.push_back(std::move(reuse));
 }
 
@@ -803,7 +788,6 @@ void AddCpuViaCopyPhase(AllocationResource* resource, std::size_t size,
     phase.raw_repetitions.push_back(
         static_cast<double>(size) / 1.0e9 / seconds);
   }
-  ComputeAllocationPhaseStatistics(&phase);
   result->phases.push_back(std::move(phase));
   (void)hipHostFree(staging);
 }
@@ -925,7 +909,6 @@ AllocationPathResult RunPath(AllocationKind kind, std::string_view path_name,
       warm_cpu_read.raw_repetitions.push_back(
           static_cast<double>(size) / 1.0e9 / seconds);
     }
-    ComputeAllocationPhaseStatistics(&warm_cpu_read);
     result.phases.push_back(std::move(warm_cpu_read));
 
     auto warm_cpu_write =
@@ -944,7 +927,6 @@ AllocationPathResult RunPath(AllocationKind kind, std::string_view path_name,
       warm_cpu_write.raw_repetitions.push_back(
           static_cast<double>(size) / 1.0e9 / seconds);
     }
-    ComputeAllocationPhaseStatistics(&warm_cpu_write);
     result.phases.push_back(std::move(warm_cpu_write));
   } else {
     AddCpuViaCopyPhase(&resource, size, options, &result);
@@ -1032,42 +1014,14 @@ AllocationPathResult RunPath(AllocationKind kind, std::string_view path_name,
   return result;
 }
 
-std::string CurrentIso8601Utc() {
-  const auto now = std::chrono::system_clock::now();
-  const auto time = std::chrono::system_clock::to_time_t(now);
-  std::tm utc{};
-  (void)platform::UtcTime(time, &utc);
-  std::ostringstream output;
-  output << std::put_time(&utc, "%Y-%m-%dT%H:%M:%SZ");
-  return output.str();
-}
-
 }  // namespace
 
-AllocationBenchmarkReport RunHipAllocationBenchmark(
-    const AllocationBenchmarkOptions& options,
-    const MachineSummary& machine) {
-  AllocationBenchmarkReport report;
-  report.timestamp = CurrentIso8601Utc();
-  report.engine_revision = GUFO_REVISION;
-  report.options = options;
-  report.machine = machine;
-  report.fingerprint_id = machine.fingerprint_id;
+AllocationMeasurement MeasureHipAllocation(
+    const AllocationBenchmarkOptions& options) {
+  AllocationMeasurement report;
   report.page_size_bytes = PageSizeBytes();
   report.huge_pages_total = ReadMeminfoValue("HugePages_Total:");
   report.huge_page_size_bytes = ReadMeminfoValue("Hugepagesize:");
-  report.limitations = {
-      "HIP pointer attributes identify API-visible memory types, not physical "
-      "DRAM banks or cache residency on an integrated APU.",
-      "Linux mincore reports whether host-mapped pages are resident in the "
-      "process mapping; it does not identify GPU cache residency.",
-      "Minor and major faults are process-level getrusage deltas and may "
-      "include unrelated runtime activity.",
-      "No privileged performance counters, page migration counters, persistent "
-      "huge-page settings, NUMA changes, or power-policy changes are used.",
-      "The file-backed path uses an unnamed memfd mapping so artifacts contain "
-      "no host path; end-to-end #125 separately measures the real GGUF files.",
-  };
 
   int device_count = 0;
   const auto device_status = hipGetDeviceCount(&device_count);
@@ -1101,30 +1055,6 @@ AllocationBenchmarkReport RunHipAllocationBenchmark(
     }
   }
 
-  const std::size_t expected_count =
-      options.working_set_bytes.size() * kPathNames.size();
-  report.all_requested_paths_reported = report.paths.size() == expected_count;
-  report.checksums_verified =
-      std::ranges::all_of(report.paths, [](const AllocationPathResult& path) {
-        return path.status == "completed"
-                   ? path.checksum_verified
-                   : !path.reason.empty();
-      });
-  report.phases_separated =
-      std::ranges::all_of(report.paths, [](const AllocationPathResult& path) {
-        if (path.status != "completed") {
-          return !path.reason.empty();
-        }
-        const auto has_phase = [&path](std::string_view name) {
-          return std::ranges::any_of(
-              path.phases, [name](const AllocationPhaseResult& phase) {
-                return phase.name == name;
-              });
-        };
-        return has_phase("allocation") && has_phase("first_gpu_touch_read") &&
-               has_phase("warm_gpu_read") && has_phase("warm_gpu_write") &&
-               has_phase("teardown");
-      });
   return report;
 }
 

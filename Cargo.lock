@@ -398,6 +398,7 @@ dependencies = [
  "gufo-api",
  "gufo-crypto",
  "gufo-decision",
+ "gufo-diagnostic-artifacts",
  "gufo-embed",
  "gufo-eval",
  "gufo-extension-manager",
@@ -426,6 +427,14 @@ version = "0.0.0"
 dependencies = [
  "gufo-ffi",
  "gufo-serve-host",
+]
+
+[[package]]
+name = "gufo-diagnostic-artifacts"
+version = "0.0.0"
+dependencies = [
+ "gufo-json",
+ "gufo-machine-inventory",
 ]
 
 [[package]]
