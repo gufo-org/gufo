@@ -1165,6 +1165,7 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
               DecodeConcurrencyForSessions(options.session_count),
           .sessions = static_cast<std::uint32_t>(
               std::max<std::size_t>(1, options.session_count)),
+          .adapters = options.lora.Requested(),
           .rope_scaling = rope_scaling,
           .traits = &traits,
           .ops = &ops,

@@ -753,10 +753,14 @@ typedef void (*GufoCliListExtensionsFn)(void* context,
 /* The GPU memory of this process. */
 typedef struct GufoCliPeersMemory {
   uint64_t held_bytes;
+  /* Managed memory it has taken, which the kernel does not count above. */
+  uint64_t managed_bytes;
   /* Promised to its sessions and prompt cache but not taken yet. */
   uint64_t promised_bytes;
   /* What the model announced to hold once it is ready; 0 when it did not. */
   uint64_t need_bytes;
+  /* The managed part of it. */
+  uint64_t need_managed_bytes;
   /* The largest error of that number measured in this setup; UINT64_MAX when
      it was never measured. */
   uint64_t need_error_bytes;

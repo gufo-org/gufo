@@ -175,8 +175,10 @@ pub type GufoCliDiagnoseCollectFn = Option<
 #[derive(Default)]
 pub struct GufoCliPeersMemory {
     pub held_bytes: u64,
+    pub managed_bytes: u64,
     pub promised_bytes: u64,
     pub need_bytes: u64,
+    pub need_managed_bytes: u64,
     /// `u64::MAX` when it was never measured.
     pub need_error_bytes: u64,
 }
@@ -291,9 +293,11 @@ impl CheckedHost<'_> {
                 unsafe { memory(&raw mut found) };
                 gufo_peers::Memory {
                     held_bytes: found.held_bytes,
+                    managed_bytes: found.managed_bytes,
                     promised_bytes: found.promised_bytes,
                     need: (found.need_bytes != 0).then_some(gufo_peers::Need {
                         bytes: found.need_bytes,
+                        managed_bytes: found.need_managed_bytes,
                         error_bytes: (found.need_error_bytes != u64::MAX)
                             .then_some(found.need_error_bytes),
                     }),

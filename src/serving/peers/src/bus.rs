@@ -71,6 +71,7 @@ impl Bus {
             held_bytes: 0,
             expected_bytes: 0,
             need_bytes: 0,
+            managed_bytes: 0,
             need_error_bytes: None,
         };
         let bus = Self {
@@ -102,22 +103,24 @@ impl Bus {
         let expected = match state {
             State::Loading => {
                 let need = memory.need.map_or(self.weight_bytes, |need| need.bytes);
-                need.saturating_sub(memory.held_bytes)
+                need.saturating_sub(memory.held_bytes).saturating_sub(memory.managed_bytes)
             }
             State::Ready => memory.promised_bytes,
             State::Stopping => 0,
         };
-        let (need, error) = memory.need.map_or((0, None), |need| (need.bytes, need.error_bytes));
+        let need = memory
+            .need
+            .map_or((0, 0, None), |need| (need.bytes, need.managed_bytes, need.error_bytes));
         self.own.send_if_modified(|own| {
             let moved = own.held_bytes.abs_diff(memory.held_bytes) >= STEP_BYTES
                 || own.expected_bytes.abs_diff(expected) >= STEP_BYTES;
-            let known = (own.need_bytes, own.need_error_bytes) == (need, error);
+            let known = (own.need_bytes, own.managed_bytes, own.need_error_bytes) == need;
             if own.state == state.name() && !moved && known {
                 return false;
             }
             state.name().clone_into(&mut own.state);
             (own.held_bytes, own.expected_bytes) = (memory.held_bytes, expected);
-            (own.need_bytes, own.need_error_bytes) = (need, error);
+            (own.need_bytes, own.managed_bytes, own.need_error_bytes) = need;
             true
         });
     }

@@ -311,6 +311,11 @@ public:
   [[nodiscard]] std::size_t resident_bytes() const noexcept { return bytes_; }
   /// The GPU memory they take, with the runtime's rounding.
   [[nodiscard]] std::size_t held_bytes() const noexcept { return held_bytes_; }
+  /// What a planned model's weights take in managed memory; 0 when they go to
+  /// the device heap. The upload uses the same decision.
+  [[nodiscard]] std::size_t planned_managed_bytes() const noexcept {
+    return planned_managed_bytes_;
+  }
   /// Widest K among the BF16/F16 matrices (activation staging for hipBLAS).
   [[nodiscard]] std::size_t max_half_cols() const noexcept {
     return max_half_cols_;
@@ -363,6 +368,7 @@ private:
   /// The model MeasuredFn receives: sizes and shapes, never storage.
   bool planned_{false};
   bool planned_tied_head_{false};
+  std::size_t planned_managed_bytes_{0};
   std::size_t bytes_{0};
   std::size_t held_bytes_{0};
   std::size_t max_half_cols_{1};

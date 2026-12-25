@@ -32,6 +32,7 @@ fn status(id: &str) -> Status {
         held_bytes: 84 * GIB + 1,
         expected_bytes: 3,
         need_bytes: 80 * GIB,
+        managed_bytes: 30 * GIB,
         need_error_bytes: Some(GIB / 2),
     }
 }
@@ -151,6 +152,7 @@ struct Process {
     started: Started,
     log: Receiver<String>,
     held: Arc<AtomicU64>,
+    managed: Arc<AtomicU64>,
     promised: Arc<AtomicU64>,
     need: Arc<Mutex<Option<Need>>>,
     /// Holds up every reading of the memory while it is locked; a reading
@@ -167,6 +169,8 @@ impl Process {
         let memory = (held.clone(), promised.clone(), driver.clone(), readings.clone());
         let need = Arc::new(Mutex::new(None));
         let announced = need.clone();
+        let managed = Arc::new(AtomicU64::new(0));
+        let taken = managed.clone();
         let config = Config {
             version: "test".to_owned(),
             kind: "llm",
@@ -179,6 +183,7 @@ impl Process {
             memory: Arc::new(move || {
                 let found = Memory {
                     held_bytes: memory.0.load(Ordering::Relaxed),
+                    managed_bytes: taken.load(Ordering::Relaxed),
                     promised_bytes: memory.1.load(Ordering::Relaxed),
                     need: *announced.lock().unwrap(),
                 };
@@ -188,7 +193,7 @@ impl Process {
             }),
         };
         let started = launch(config, base.to_owned(), 10 * GIB).unwrap();
-        Self { started, log, held, promised, need, driver, readings }
+        Self { started, log, held, managed, promised, need, driver, readings }
     }
 
     fn set_state(&self, state: State) {
@@ -329,10 +334,19 @@ fn an_announced_need_replaces_the_size_of_the_files() {
     };
     member.held.store(2 * GIB, Ordering::Relaxed);
     told(8 * GIB, 0, None);
-    *member.need.lock().unwrap() = Some(Need { bytes: 14 * GIB, error_bytes: None });
+    *member.need.lock().unwrap() =
+        Some(Need { bytes: 14 * GIB, managed_bytes: 0, error_bytes: None });
     told(12 * GIB, 14 * GIB, None);
-    *member.need.lock().unwrap() = Some(Need { bytes: 14 * GIB, error_bytes: Some(GIB) });
+    *member.need.lock().unwrap() =
+        Some(Need { bytes: 14 * GIB, managed_bytes: 0, error_bytes: Some(GIB) });
     told(12 * GIB, 14 * GIB, Some(GIB));
+    // Managed weights are part of the need, but held_bytes never shows them.
+    *member.need.lock().unwrap() =
+        Some(Need { bytes: 14 * GIB, managed_bytes: 9 * GIB, error_bytes: Some(GIB) });
+    until(&base, |list| list.peers.values().any(|peer| peer.status.managed_bytes == 9 * GIB));
+    told(12 * GIB, 14 * GIB, Some(GIB));
+    member.managed.store(9 * GIB, Ordering::Relaxed);
+    told(3 * GIB, 14 * GIB, Some(GIB));
     // Ready, it is expected to take what it promised, and the need stays.
     member.set_state(State::Ready);
     told(GIB, 14 * GIB, Some(GIB));

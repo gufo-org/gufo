@@ -15,6 +15,7 @@
 #include "src/cli/video/video.hpp"
 #include "src/ext/memory_need.hpp"
 #include "src/ext/process_gtt.hpp"
+#include "src/runtime/hip/heap_placement.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/ledger.hpp"
 
@@ -243,6 +244,8 @@ const GufoCliPeersHost& PeersHost() noexcept {
                                                 : 0);
             const auto need = ext::AnnouncedNeed();
             found->need_bytes = need ? need->ready_bytes() : 0;
+            found->need_managed_bytes = need ? need->managed_bytes : 0;
+            found->managed_bytes = hip::ManagedBytes();
             found->need_error_bytes =
                 need && need->error_bytes
                     ? *need->error_bytes

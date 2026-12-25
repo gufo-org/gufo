@@ -136,11 +136,11 @@ struct LoraSites {
 
 /// What decides how much memory a load of a model holds (MemoryNeedError).
 struct MemorySetup {
-  /// The format most routed up projections have: which quantization it is.
-  core::GgmlType experts{};
+  /// The model's and its MTP block's weights, without any rounding. They name
+  /// the files: another quantization or tensor layout has another size.
+  std::uint64_t weight_bytes{0};
   std::uint32_t max_context{0};
   std::uint32_t sessions{1};
-  bool mtp{false};
   bool dflash{false};
   bool vision{false};
 

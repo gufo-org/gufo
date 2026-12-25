@@ -85,6 +85,9 @@ struct ModelOptions {
   std::uint32_t decode_concurrency = 1;
   /// Sessions the server will create, for the announced memory need only.
   std::uint32_t sessions = 1;
+  /// Whether the server registers adapters once the model is loaded, which
+  /// the announced memory need does not count.
+  bool adapters = false;
   /// Static YaRN scaling, derived by the caller (serve, bench) from the
   /// requested context via `RopeScalingForContext`. Empty leaves the
   /// artifact's own setting, which is always off: no GGUF metadata key sets

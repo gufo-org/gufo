@@ -152,11 +152,16 @@ public:
       const qwen4exp::MemorySetup& setup) const noexcept override {
     if (!setup.vision || setup.dflash || !setup.Within(2, 8192, 131072))
       return std::nullopt;
-    if (setup.experts == core::GgmlType::kQ4_K)
-      return 11ULL << 20;
-    if (setup.experts == core::GgmlType::kQ8_0)
-      return 12ULL << 20;
-    return std::nullopt;
+    switch (setup.weight_bytes) {
+      case 24'517'099'648ULL:  // UD-Q4_K_XL
+      case 26'011'998'156ULL:  // with MTP
+        return 11ULL << 20;
+      case 40'971'956'608ULL:  // UD-Q8_K_XL
+      case 42'312'045'516ULL:  // with MTP
+        return 12ULL << 20;
+      default:
+        return std::nullopt;
+    }
   }
   // Qualified with built-in MTP and DFlash2 in
   // tests/families/qwen/qwen4exp/text_lora_test.cpp.

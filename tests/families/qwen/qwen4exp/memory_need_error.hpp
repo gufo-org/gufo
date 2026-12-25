@@ -2,13 +2,13 @@
 // need: the measured ones and no other. Needs no GPU.
 #pragma once
 
+#include <cstdint>
 #include <iostream>
 
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 
 namespace gufo::testing::memory_need {
 
-using core::GgmlType;
 using models::qwen4exp::MemorySetup;
 using models::qwen4exp::ModelTraits;
 
@@ -23,11 +23,11 @@ inline void Expect(const char* what, const ModelTraits& model,
   ++failures;
 }
 
-inline void Check(const ModelTraits& model, GgmlType experts) {
-  const MemorySetup base{.experts = experts,
+/// `weights`: MemorySetup::weight_bytes of the measured files.
+inline void Check(const ModelTraits& model, std::uint64_t weights) {
+  const MemorySetup base{.weight_bytes = weights,
                          .max_context = 131072,
                          .sessions = 2,
-                         .mtp = true,
                          .vision = true};
   const auto expect = [&](const char* what, bool measured, auto change) {
     MemorySetup setup = base;
@@ -35,7 +35,6 @@ inline void Check(const ModelTraits& model, GgmlType experts) {
     Expect(what, model, setup, measured);
   };
   expect("a measured setup", true, [](MemorySetup&) {});
-  expect("no drafter", true, [](MemorySetup& s) { s.mtp = false; });
   expect("the short context", true,
          [](MemorySetup& s) { s.max_context = 8192; });
   expect("a shorter context", false,
@@ -43,13 +42,9 @@ inline void Check(const ModelTraits& model, GgmlType experts) {
   expect("a longer context", false,
          [](MemorySetup& s) { s.max_context = 262144; });
   expect("more sessions", false, [](MemorySetup& s) { s.sessions = 3; });
-  expect("DFlash2", false, [](MemorySetup& s) {
-    s.mtp = false;
-    s.dflash = true;
-  });
+  expect("DFlash2", false, [](MemorySetup& s) { s.dflash = true; });
   expect("no vision encoder", false, [](MemorySetup& s) { s.vision = false; });
-  expect("another quantization", false,
-         [](MemorySetup& s) { s.experts = GgmlType::kQ6_K; });
+  expect("other files", false, [](MemorySetup& s) { s.weight_bytes += 32; });
 }
 
 }  // namespace gufo::testing::memory_need

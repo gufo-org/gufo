@@ -79,5 +79,8 @@ int main() {
   ok &= Check(path.string(), {}, 131072);
   if (!mtp.empty())
     ok &= Check(path.string(), mtp.string(), 131072);
+  else
+    std::cout << "SKIPPED with MTP: neither GUFO_MODELS_DIR nor " << prefix
+              << "_MTP_MODEL names its file\n";
   return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

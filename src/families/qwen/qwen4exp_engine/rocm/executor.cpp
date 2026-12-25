@@ -819,6 +819,7 @@ bool Executor::TakeBuffers(BufferSink& sink) {
     void* control = nullptr;
     void* tokens = nullptr;
     void* logits = nullptr;
+    // The second control buffer is for the second batch of ForwardPair.
     if (!sink.Pinned(&control, 2 * sizeof(Session::Control),
                      "pinned control buffer") ||
         !sink.Pinned(&tokens, T * sizeof(std::int32_t),

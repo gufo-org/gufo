@@ -11,6 +11,7 @@
 #include "src/ext/memory_need.hpp"
 #include "src/ext/process_gtt.hpp"
 #include "src/runtime/diagnostics/machine_inventory.hpp"
+#include "src/runtime/hip/heap_placement.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/ledger.hpp"
 
@@ -67,6 +68,7 @@ std::string ModelNeedLine(std::string_view kind) {
       << " held_mib=" << mib(fixed)
       << " difference_mib=" << mib(fixed) - mib(need->gpu_bytes())
       << " weights_mib=" << mib(need->weight_bytes)
+      << " managed_mib=" << mib(need->managed_bytes)
       << " buffers_mib=" << mib(need->buffer_bytes)
       << " state_mib=" << mib(need->state_bytes)
       << " host_mib=" << mib(need->host_bytes)
@@ -125,6 +127,7 @@ void ModelLoadLog::Complete(std::string_view details, bool gpu_loaded) {
   (void)gpu_loaded;
 #endif
   Logger::Info("loader", out.str());
+  ext::CorrectManaged(hip::ManagedBytes());
   if (const auto line = ModelNeedLine(kind_); !line.empty())
     Logger::Info("loader", line);
 }

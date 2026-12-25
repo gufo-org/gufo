@@ -76,6 +76,8 @@ struct Uploader {
   std::uint64_t released{0};
   /// The device heap both take (hip::DeviceHeapBytes): what stays held.
   std::uint64_t held{0};
+  /// The same in managed memory (hip::ManagedMemoryBytes).
+  std::uint64_t managed{0};
   /// Uploads the tensors with format_state; null for a GGUF upload.
   qx::WeightSource* source{nullptr};
   /// Bytes the measuring walk requested: the whole upload.
@@ -211,6 +213,7 @@ struct Uploader {
   [[nodiscard]] hipError_t Allocate(void** pointer, std::size_t size) {
     requested += size;
     held += hip::DeviceHeapBytes(size);
+    managed += hip::ManagedMemoryBytes(size);
     if (Measuring()) {
       return hipSuccess;
     }
@@ -221,6 +224,7 @@ struct Uploader {
   void Released(std::size_t size) {
     released += size;
     held -= hip::DeviceHeapBytes(size);
+    managed -= hip::ManagedMemoryBytes(size);
   }
 
   /// A projection the executor runs through Dense / Experts, which hand
@@ -1864,6 +1868,7 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
   // Measure first: the placement is decided once, from the bytes this walk
   // will request of the device heap.
   std::uint64_t measured = 0;
+  std::optional<hip::WeightAllocator> weights;
   {
     std::vector<Conversion> conversions;
     std::vector<void*> allocations;
@@ -1882,6 +1887,7 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
       return nullptr;
     }
     measured = measure.requested;
+    weights.emplace(measured);
     if (on_measured) {
       // What the load is about to make, for whoever counts the memory: a
       // model of its own without any storage, never the one that loads.
@@ -1894,16 +1900,17 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
       planned.has_mtp_ = mtp != nullptr;
       planned.mtp_.heads = MixerHeads::All(w.config);
       planned.bytes_ = measure.requested - measure.released;
-      planned.held_bytes_ = measure.held;
+      const bool managed = weights->placement() == hip::Placement::kManaged;
+      planned.held_bytes_ = managed ? measure.managed : measure.held;
+      planned.planned_managed_bytes_ = managed ? measure.managed : 0;
       planned.max_half_cols_ = max_half_cols;
       planned.max_q8_cols_ = max_q8_cols;
       planned.PlanHead(w, mtp != nullptr);
       on_measured(planned);
     }
   }
-  const hip::WeightAllocator weights(measured);
   std::vector<Conversion> conversions;
-  Uploader up{*stager,   &weights,          conversions,     m->allocations_,
+  Uploader up{*stager,   &*weights,         conversions,     m->allocations_,
               m->bytes_, m->max_half_cols_, m->max_q8_cols_, error_msg};
   up.measured = measured;
   up.source = source;
@@ -1958,10 +1965,13 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
     std::erase(m->allocations_, c.source);
     (void)hipFree(c.source);
     m->bytes_ -= c.source_bytes + kTailMargin;
+    if (weights->placement() == hip::Placement::kManaged)
+      hip::UncountManaged(c.source_bytes + kTailMargin);
   }
   // The walk that measures counts every byte this one keeps.
   assert(kept == m->bytes_);
-  m->held_bytes_ = up.held;
+  m->held_bytes_ =
+      weights->placement() == hip::Placement::kManaged ? up.managed : up.held;
   for (std::size_t i = 0; i < shards.size(); ++i) {
     bool duplicate = false;
     for (std::size_t j = 0; j < i; ++j) {

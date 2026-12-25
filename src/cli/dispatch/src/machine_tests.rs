@@ -101,6 +101,7 @@ fn the_servers_are_summed_beside_the_real_memory() {
             held_bytes: held * GIB,
             expected_bytes: expected * GIB,
             need_bytes: 0,
+            managed_bytes: 0,
             need_error_bytes: None,
         };
         let mut peer = Peer::from(status);

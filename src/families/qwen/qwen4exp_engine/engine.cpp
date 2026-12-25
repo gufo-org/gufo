@@ -11,7 +11,6 @@
 #include <gufo/ext/host_budget.hpp>
 #include <gufo/ext/memory_need.hpp>
 #include <limits>
-#include <map>
 #include <numeric>
 #include <optional>
 #include <type_traits>
@@ -33,6 +32,7 @@
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
 #include "src/runtime/distributed/tp_all_reduce.hpp"
 #include "src/runtime/distributed/tp_communicator.hpp"
+#include "src/runtime/hip/managed_alloc.hpp"
 
 namespace gufo::models::qwen4exp {
 namespace {
@@ -365,30 +365,29 @@ void Model::Announce(rocm::DeviceModel& planned,
                             drafts ? core::SessionMode::kSpeculative
                                    : core::SessionMode::kAutoregressive);
   const std::uint64_t sessions = std::max(1U, options_.sessions);
-  std::map<core::GgmlType, std::size_t> formats;
-  for (const auto& layer : weights_->layers)
-    ++formats[layer.ffn_up_exps.type];
-  const auto experts = std::ranges::max_element(
-      formats, {}, [](const auto& format) { return format.second; });
   const std::uint64_t vision_bytes = vision_ ? vision_->WeightBytes() : 0;
-  ext::AnnounceNeed(
-      {.weight_bytes = planned.held_bytes() + drafter_bytes + vision_bytes,
-       .buffer_bytes = need.buffer_bytes + kRuntimeBytes,
-       .state_bytes = sessions * need.session_bytes,
-       .host_bytes = need.host_bytes + sessions * need.session_host_bytes,
-       .growth_bytes = sessions * (need.session_growth_bytes +
-                                   VisionStateBytes(options_.max_context)),
-       .error_bytes =
-           !builtin_traversal_ || options_.tp_communicator != nullptr
-               ? std::nullopt
-               : options_.traits->MemoryNeedError(
-                     {.experts = experts == formats.end() ? core::GgmlType{}
-                                                          : experts->first,
-                      .max_context = options_.max_context,
-                      .sessions = options_.sessions,
-                      .mtp = mtp_weights_ != nullptr,
-                      .dflash = drafter_bytes != 0,
-                      .vision = vision_ != nullptr})});
+  ext::MemoryNeed announced{
+      .weight_bytes = planned.held_bytes() + drafter_bytes + vision_bytes,
+      .managed_bytes = planned.planned_managed_bytes(),
+      .buffer_bytes = need.buffer_bytes + kRuntimeBytes,
+      .state_bytes = sessions * need.session_bytes,
+      .host_bytes = need.host_bytes + sessions * need.session_host_bytes,
+      .growth_bytes = sessions * (need.session_growth_bytes +
+                                  VisionStateBytes(options_.max_context))};
+  // The upload allocates by the decision that is announced here. Whatever else
+  // finds the heap nearly full falls back to managed memory on its own, and
+  // ext::CorrectManaged() tells it at ready. The error was measured with all of
+  // it in the heap.
+  if (builtin_traversal_ && options_.tp_communicator == nullptr &&
+      !options_.adapters && announced.managed_bytes == 0 &&
+      hip::DeviceHeapHolds(announced.gpu_bytes()))
+    announced.error_bytes = options_.traits->MemoryNeedError(
+        {.weight_bytes = planned.resident_bytes(),
+         .max_context = options_.max_context,
+         .sessions = options_.sessions,
+         .dflash = drafter_bytes != 0,
+         .vision = vision_ != nullptr});
+  ext::AnnounceNeed(announced);
 }
 
 std::unique_ptr<Session> Model::CreateSession(core::SessionMode mode,

@@ -1,0 +1,97 @@
+// Weights whose place was decided before other processes filled the device
+// heap: the load must go on in managed memory, and the announced need must say
+// so. Runs on a fake HIP with a heap of its own.
+#include "src/runtime/hip/managed_alloc.hpp"
+
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+
+#include "src/ext/memory_need.hpp"
+
+namespace {
+
+constexpr std::uint64_t kGiB = 1ull << 30;
+std::uint64_t heap_free = 0;
+std::uint64_t managed = 0;
+std::byte storage;
+int failures = 0;
+
+void Expect(bool condition, const char* what) {
+  if (condition)
+    return;
+  std::cerr << "FAILED: " << what << '\n';
+  ++failures;
+}
+
+}  // namespace
+
+hipError_t hipMemGetInfo(std::size_t* free, std::size_t* total) {
+  *free = heap_free;
+  *total = 124 * kGiB;
+  return hipSuccess;
+}
+hipError_t hipMalloc(void** pointer, std::size_t bytes) {
+  if (bytes > heap_free)
+    return hipErrorOutOfMemory;
+  heap_free -= bytes;
+  *pointer = &storage;
+  return hipSuccess;
+}
+hipError_t hipMallocManaged(void** pointer, std::size_t bytes, unsigned) {
+  managed += bytes;
+  *pointer = &storage;
+  return hipSuccess;
+}
+hipError_t hipMemAdvise(const void*, std::size_t, hipMemoryAdvise, int) {
+  return hipSuccess;
+}
+hipError_t hipGetLastError() {
+  return hipSuccess;
+}
+
+int main() {
+  namespace hip = gufo::hip;
+  namespace ext = gufo::ext;
+  heap_free = 60 * kGiB;
+  const hip::WeightAllocator weights(40 * kGiB);
+  Expect(weights.placement() == hip::Placement::kMalloc,
+         "the weights fit the heap when the place is decided");
+  const ext::MemoryNeed need{
+      .weight_bytes = 40 * kGiB, .buffer_bytes = 2 * kGiB, .error_bytes = 11};
+  ext::AnnounceNeed(need);
+
+  void* pointer = nullptr;
+  Expect(weights.Allocate(&pointer, 10 * kGiB) == hipSuccess && managed == 0,
+         "the first part goes to the heap");
+  heap_free = 5 * kGiB;  // another server took the rest
+  Expect(weights.Allocate(&pointer, 30 * kGiB) == hipSuccess &&
+             managed == 30 * kGiB,
+         "a part that no longer fits goes to managed memory");
+  Expect(!hip::DeviceHeapHolds(2 * kGiB) && hip::DeviceHeapHolds(kGiB),
+         "the heap keeps its reserve");
+  Expect(hip::ManagedBytes() == 30 * kGiB, "managed memory is counted");
+
+  ext::CorrectManaged(hip::ManagedBytes());
+  const auto corrected = ext::AnnouncedNeed();
+  Expect(corrected && corrected->managed_bytes == 30 * kGiB &&
+             corrected->gpu_bytes() == 12 * kGiB,
+         "the need names the managed part");
+  Expect(corrected && corrected->ready_bytes() == need.ready_bytes(),
+         "the whole need stays");
+  Expect(corrected && !corrected->error_bytes,
+         "a load that fell back was never measured");
+
+  // Weights announced as managed are nothing to correct.
+  auto planned = need;
+  planned.managed_bytes = 30 * kGiB;
+  ext::AnnounceNeed(planned);
+  ext::CorrectManaged(hip::ManagedBytes());
+  Expect(ext::AnnouncedNeed()->error_bytes == need.error_bytes,
+         "a planned place keeps its error");
+
+  hip::CountManaged(1);
+  hip::UncountManaged(4096);
+  Expect(hip::ManagedBytes() == 30 * kGiB, "managed memory takes whole pages");
+  return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+}

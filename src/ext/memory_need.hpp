@@ -8,10 +8,16 @@ namespace gufo::ext {
 /// The GPU memory a model holds once it is ready to serve, as it computes it
 /// from its files and options. Left out, because their size follows the free
 /// memory and not the model: state pages made ahead of need, the RAM prompt
-/// cache and the cache of streamed experts.
+/// cache, the cache of streamed experts and an n-gram table kept in RAM.
+/// Adapters, which are registered after the load, are left out too.
 struct MemoryNeed {
   /// Weights on the device: the model's, its drafter's and its encoders'.
   std::uint64_t weight_bytes{};
+  /// The part of the need that is managed memory, because the device heap has
+  /// no room for it: weights as announced, at ready also buffers and state. It
+  /// takes memory like the rest, but the kernel does not count it as the
+  /// process's GPU memory. 0: none.
+  std::uint64_t managed_bytes{};
   /// Scratch buffers that exist from the load on, the GPU runtime's own memory
   /// included.
   std::uint64_t buffer_bytes{};
@@ -30,11 +36,11 @@ struct MemoryNeed {
 
   /// What the kernel will count as this process's GPU memory at ready.
   [[nodiscard]] constexpr std::uint64_t gpu_bytes() const noexcept {
-    return weight_bytes + buffer_bytes + state_bytes;
+    return weight_bytes + buffer_bytes + state_bytes - managed_bytes;
   }
-  /// All the memory that is gone from the machine at ready.
+  /// All the memory the need counts, whether the kernel does or not.
   [[nodiscard]] constexpr std::uint64_t ready_bytes() const noexcept {
-    return gpu_bytes() + host_bytes;
+    return gpu_bytes() + managed_bytes + host_bytes;
   }
 };
 
@@ -43,6 +49,13 @@ struct MemoryNeed {
 /// information: no budget, load or request depends on it. A model that does
 /// not call it loads the same.
 void AnnounceNeed(const MemoryNeed& need) noexcept;
+
+/// Corrects the announcement at ready to the managed memory the process has
+/// really taken. An allocation that finds the device heap full falls back to
+/// managed memory, which the model cannot know when it announces: another
+/// server may take the heap in between. Such a load was not measured, so its
+/// error is dropped. The host calls it.
+void CorrectManaged(std::uint64_t taken_bytes) noexcept;
 
 /// What the model of this process announced; empty when it did not.
 [[nodiscard]] std::optional<MemoryNeed> AnnouncedNeed() noexcept;

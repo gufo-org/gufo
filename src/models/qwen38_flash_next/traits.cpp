@@ -139,10 +139,15 @@ public:
   // encoder, without a drafter and with MTP.
   [[nodiscard]] std::optional<std::uint64_t> MemoryNeedError(
       const qwen4exp::MemorySetup& setup) const noexcept override {
-    if (setup.experts != core::GgmlType::kQ4_K || !setup.vision ||
-        setup.dflash || !setup.Within(2, 8192, 131072))
+    if (!setup.vision || setup.dflash || !setup.Within(2, 8192, 131072))
       return std::nullopt;
-    return 130ULL << 20;
+    switch (setup.weight_bytes) {
+      case 82'562'937'472ULL:  // UD-Q4_K_XL
+      case 85'549'030'056ULL:  // with MTP
+        return 130ULL << 20;
+      default:
+        return std::nullopt;
+    }
   }
   // Qualified with MTP and DFlash2 in
   // tests/families/qwen/qwen4exp/text_lora_test.cpp.
