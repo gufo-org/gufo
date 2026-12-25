@@ -105,4 +105,4 @@ pub fn run(host: &mut impl Host, config: &Config, args: &[&[u8]]) -> Result<i32>
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;

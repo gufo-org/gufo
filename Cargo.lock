@@ -455,6 +455,7 @@ dependencies = [
  "gufo-http-client",
  "gufo-json",
  "gufo-sha1",
+ "gufo-testing",
 ]
 
 [[package]]

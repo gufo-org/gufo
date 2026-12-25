@@ -117,6 +117,8 @@ pub mod test {
         pub executables: HashMap<Vec<u8>, Vec<u8>>,
         pub builtins: Vec<(String, String)>,
         pub bodies: HashMap<Vec<u8>, Vec<u8>>,
+        /// `http_get` downloads, as the host of the commands does.
+        pub downloads: bool,
         /// The tree a Git clone checks out, and its `.git/HEAD`.
         pub repository: Option<PathBuf>,
         pub head: Vec<u8>,
@@ -282,6 +284,9 @@ pub mod test {
 
         fn http_get(&mut self, url: &[u8]) -> Result<Vec<u8>> {
             self.call("http_get", url)?;
+            if self.downloads {
+                return crate::transfer::registry::get(url);
+            }
             match self.bodies.get(url) {
                 Some(body) => Ok(body.clone()),
                 None => Err(fail(&[b"cannot fetch the extension registry ", url])),
@@ -400,6 +405,31 @@ pub mod env {
 
     pub fn lock() -> MutexGuard<'static, ()> {
         LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Variables set for as long as this lives; it holds the lock.
+    pub struct Vars {
+        before: Vec<(&'static str, Option<std::ffi::OsString>)>,
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    impl Vars {
+        pub fn set<'a>(vars: impl IntoIterator<Item = (&'static str, Option<&'a str>)>) -> Self {
+            let mut this = Self { before: Vec::new(), _lock: lock() };
+            for (name, value) in vars {
+                this.before.push((name, std::env::var_os(name)));
+                set(name, value.map(std::path::Path::new));
+            }
+            this
+        }
+    }
+
+    impl Drop for Vars {
+        fn drop(&mut self) {
+            for (name, value) in &self.before {
+                set(name, value.as_deref().map(std::path::Path::new));
+            }
+        }
     }
 
     /// Sets or removes a variable; the caller holds `lock`.

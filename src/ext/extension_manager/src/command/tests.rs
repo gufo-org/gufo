@@ -51,7 +51,7 @@ fn fixture(name: &str) -> Fixture {
     Fixture { root, store, sdk, registry, _env: guard }
 }
 
-fn config() -> Config {
+pub fn config() -> Config {
     Config {
         build_id: "bid".into(),
         api_version: "0.3.2".into(),
