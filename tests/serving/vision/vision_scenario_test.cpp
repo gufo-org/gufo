@@ -28,14 +28,17 @@
 
 #include "gufo/ext/registry.hpp"
 #include "src/formats/base64/cpp/base64.hpp"
+#include "src/formats/json/cpp/json.hpp"
 #include "src/platform/crypto/sha256.hpp"
 #include "src/platform/os/os_info.hpp"
+#include "src/serving/launch/model_serve_launch.hpp"
 #include "src/serving/launch/serve_launch.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 #include "tests/serving/api/http_server_test_support.hpp"
 #include "tests/serving/api/route_answer.hpp"
 #include "tests/serving/vision/video_routes.hpp"
+#include "tests/support/image_service.hpp"
 #include "tests/support/serve_scenario.hpp"
 
 namespace {
@@ -152,6 +155,7 @@ struct FakeRunner : ext::ImageRunner {
   ext::ImageResult Generate(const ext::ImageRequest& request,
                             const Cancel& cancelled) override {
     seen.push_back(Show(request));
+    last_steps = request.steps;
     if (answer)
       return answer(request, cancelled);
     return {.image = Picture(5, 3, static_cast<int>(request.seed % 251)),
@@ -188,6 +192,8 @@ struct FakeRunner : ext::ImageRunner {
   std::vector<ext::ImageLora> active;
   std::vector<std::string> seen;
   std::atomic<bool> lost{false};
+  /// Of the last image that any runner made.
+  static inline std::atomic<int> last_steps{0};
 };
 
 server::ImageLoraOptions Adapters() {
@@ -219,6 +225,64 @@ void Traced(std::string_view name, FakeRunner& runner,
 
 // ---- Service ----
 
+/// Asks the routes of `service`, and keeps what that logs out of the record.
+server::HttpResponse Ask(const GufoImageService* service, std::string method,
+                         std::string path, std::string body = {},
+                         const std::string& type = "application/json") {
+  const Capture quiet;
+  server::HttpRequest request;
+  request.method = std::move(method);
+  request.path = std::move(path);
+  request.body = std::move(body);
+  request.headers = {{"Content-Type", type}};
+  return gufo::test::HandleImageRoute(request, service);
+}
+
+bool Accepts(const GufoImageService* service, const std::string& path,
+             std::string body) {
+  return Ask(service, "POST", path, std::move(body),
+             path.ends_with("edits") ? "multipart/form-data; boundary=B"
+                                     : "application/json")
+             .status == 200;
+}
+
+/// The names in the list of models.
+std::string Names(const GufoImageService* service) {
+  const auto models = gufo::json::parse(Ask(service, "GET", "/v1/models").body);
+  std::string out;
+  for (const auto& entry : models.find("data")->items()) {
+    const std::string id(entry.member_str("id"));
+    out += out.empty() ? "id='" + id + "' aliases=" : '[' + id + ']';
+  }
+  return out;
+}
+
+/// The names, and which of some models a request may ask for.
+std::string Facts(const GufoImageService* service) {
+  std::string out = Names(service) + " serves=";
+  for (const std::string asked :
+       {"", "Qwen-Image-2.1", "one", "two", "One", "qwen-image-21"})
+    out +=
+        std::to_string(Accepts(service, "/v1/images/generations",
+                               R"({"prompt":"a","model":")" + asked + "\"}"));
+  return out;
+}
+
+/// The steps of a request that names none.
+std::string Steps(const GufoImageService* service) {
+  FakeRunner::last_steps = -1;
+  (void)Accepts(service, "/v1/images/generations", R"({"prompt":"a"})");
+  return std::to_string(FakeRunner::last_steps);
+}
+
+/// Whether requests are refused for a lost device.
+bool Lost(const GufoImageService* service) {
+  return Ask(service, "POST", "/v1/images/generations", R"({"prompt":"a"})")
+             .status == 503;
+}
+
+std::string Encoded(const ext::ImageBuffer& image);
+
 void Construction() {
   Section("image service");
   const auto open = [&](std::string_view name, bool with_runner, std::string id,
@@ -228,22 +292,10 @@ void Construction() {
     Traced(name, *runner, [&] {
       const server::ImageService service(with_runner ? runner : nullptr, id,
                                          aliases, loras, steps);
-      std::ostringstream out;
-      out << "id='" << service.model_id() << "' aliases=";
-      for (const auto& alias : service.model_aliases())
-        out << '[' << alias << ']';
-      out << " serves=";
-      for (const std::string_view asked :
-           {"", "Qwen-Image-2.1", "one", "two", "One", "qwen-image-21"})
-        out << service.serves_model(asked);
-      out << " steps=" << service.steps_default()
-          << " lost=" << service.device_lost();
-      if (!loras.files.empty()) {
-        const auto& info = service.lora_info("style");
-        out << " info=" << info.format << ',' << info.targets << ','
-            << info.min_rank << ',' << info.max_rank;
-      }
-      return out.str();
+      auto facts = Facts(service.get()) + " steps=" + Steps(service.get()) +
+                   " lost=" + std::to_string(Lost(service.get()));
+      runner->seen.clear();
+      return facts;
     });
   };
   open("plain", true, "one", {}, {});
@@ -262,15 +314,39 @@ void Construction() {
         std::optional(ext::ImageCapabilities{})}) {
     auto runner = std::make_shared<FakeRunner>();
     runner->capabilities = declared;
-    const auto got = server::ImageService(runner).capabilities();
-    transcript << "capabilities: " << got.edits << got.transparent_background
-               << got.guidance << got.image_to_image << got.inpainting << '\n';
+    const Capture quiet;
+    const server::ImageService service(runner);
+    const std::string encoded = Encoded(Picture(64, 32));
+    const auto form = [&](const std::string& more) {
+      const auto png = gufo::test::EncodePng(Picture(64, 32));
+      const std::string head = "--B\r\nContent-Disposition: form-data; name=";
+      return head + "\"prompt\"\r\n\r\na\r\n" + head +
+             "\"image\"; filename=\"a.png\"\r\n\r\n" +
+             std::string(png.begin(), png.end()) + "\r\n" +
+             (more.empty() ? ""
+                           : head + "\"mask\"; filename=\"m.png\"\r\n\r\n" +
+                                 std::string(png.begin(), png.end()) + "\r\n") +
+             "--B--\r\n";
+    };
+    const std::string made = "/v1/images/generations";
+    const std::string edits = "/v1/images/edits";
+    transcript << "capabilities: " << Accepts(service.get(), edits, form(""))
+               << Accepts(service.get(), made,
+                          R"({"prompt":"a","background":"transparent"})")
+               << Accepts(service.get(), made,
+                          R"({"prompt":"a","guidance_scale":2})")
+               << Accepts(service.get(), made,
+                          R"({"prompt":"a","strength":0.5,"image":")" +
+                              encoded + "\"}")
+               << Accepts(service.get(), edits, form("mask")) << '\n';
   }
 
   const auto check = [](std::string_view name,
                         const server::ImageLoraOptions& options) {
     Record(name, [&] {
-      server::ValidateLoraOptions(options);
+      const Capture quiet;
+      const server::ImageService service(std::make_shared<FakeRunner>(), "one",
+                                         {}, options);
       return std::string("ok");
     });
   };
@@ -689,6 +765,39 @@ void RegisterProviders(ext::Registry& registry, bool builtin) {
 }
 
 /// Runs `launch` and records its result and what it logged, in order.
+struct ImageConfig {
+  fs::path model;
+  std::vector<std::string> served_model_names;
+  server::ImageLoraOptions loras;
+  int steps_default{0};
+};
+
+/// The launch of the serve command, which owns the service it starts.
+struct ImageLauncher {
+  const ImageConfig& config;
+  GufoImageService* service{nullptr};
+
+  static int Run(void* context, const GufoServeHost* host,
+                 const void** service) noexcept {
+    auto& self = *static_cast<ImageLauncher*>(context);
+    const auto& config = self.config;
+    std::vector<GufoServeBytes> names;
+    for (const auto& name : config.served_model_names)
+      names.push_back(server::ServeBytes(name));
+    const std::string model = server::ServePathBytes(config.model);
+    const server::ImageOptionBytes bytes(std::move(names), config.loras,
+                                         config.steps_default);
+    const auto options = bytes.get();
+    const int exit = gufo_image_service_launch(host, server::ServeBytes(model),
+                                               &options, &self.service);
+    *service = self.service;
+    return exit;
+  }
+  static void Release(void* context) noexcept {
+    gufo_image_service_free(static_cast<ImageLauncher*>(context)->service);
+  }
+};
+
 template<typename Config, typename Launch, typename Started>
 void Serve(std::string_view name, Config config, Launch launch, Started started,
            const fs::path& base, server::ServeServerConfig shared = {},
@@ -731,22 +840,35 @@ void Serve(std::string_view name, Config config, Launch launch, Started started,
 void ImageLaunches(const fs::path& base) {
   Section("image launch");
   const auto started = [](server::ServeServices& services) {
-    const auto& images = *services.images;
-    std::string out = "id='" + images.model_id() + "' aliases=";
-    for (const auto& alias : images.model_aliases())
-      out += '[' + alias + ']';
-    return out + " steps=" + std::to_string(images.steps_default()) +
-           " adapters=" + std::to_string(images.loras().files.size());
+    const auto* images = services.model.images;
+    const auto adapters =
+        gufo::json::parse(Ask(images, "GET", "/sdapi/v1/loras").body);
+    return Names(images) + " steps=" + Steps(images) +
+           " adapters=" + std::to_string(adapters.size());
   };
-  const auto run = [&](std::string_view name, server::ImageServeConfig config,
+  const auto run = [&](std::string_view name, const ImageConfig& config,
                        std::vector<std::string> tokens = {},
                        server::ServeServerConfig shared = {},
                        bool check_only = false, bool builtin = false) {
-    Serve(name, std::move(config), server::LaunchImageServer, started, base,
-          std::move(shared), check_only, std::move(tokens), builtin);
+    ImageLauncher launcher{config};
+    const GufoServeLaunch owner{.context = &launcher,
+                                .launch = ImageLauncher::Run,
+                                .release = ImageLauncher::Release};
+    const auto launch = [&](server::ServeLaunchContext& context,
+                            const ImageConfig&) {
+      server::ModelServeConfig model{
+          .capability = ext::Capability::kImageGeneration,
+          .model = config.model,
+          .launch = &owner,
+          .served_model_name = {},
+          .projector = {}};
+      return server::LaunchModelServer(context, model);
+    };
+    Serve(name, config, launch, started, base, std::move(shared), check_only,
+          std::move(tokens), builtin);
   };
   const auto model = [&](const char* directory) {
-    server::ImageServeConfig config;
+    ImageConfig config;
     config.model = base / directory;
     return config;
   };
@@ -789,9 +911,6 @@ void ImageLaunches(const fs::path& base) {
   run("an option without an options factory", model("other"), {"--other"});
   run("a plain factory", model("other"));
   run("no factory", model("probe"));
-  auto named = model("fake");
-  named.served_model_names = {""};
-  run("an empty served name", named);
   auto refused = adapters;
   refused.loras.files.push_back({"bad", base / "bad.safetensors"});
   run("an adapter the runner refuses", refused);

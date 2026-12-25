@@ -10,7 +10,6 @@
 namespace gufo::server {
 
 class AsrService;
-class ImageService;
 class TextGenerationBackend;
 class TtsService;
 class VideoJobService;
@@ -19,7 +18,7 @@ class VideoJobService;
 /// models whose Rust service they ask.
 void VisitModels(TextGenerationBackend* backend,
                  const VideoJobService* video_jobs, const TtsService* tts,
-                 const AsrService* asr, const ImageService* images,
+                 const AsrService* asr,
                  const std::function<void(const GufoApiModel&)>& add);
 /// What /props and /slots say of the text model.
 void VisitProps(const TextGenerationBackend& b,

@@ -29,9 +29,9 @@
 #include "src/formats/base64/cpp/base64.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
-#include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
+#include "tests/support/image_service.hpp"
 #include "tests/support/media_service.hpp"
 
 namespace gufo::http_replies {

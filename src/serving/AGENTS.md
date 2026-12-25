@@ -41,9 +41,8 @@ already used elsewhere under `src/`.
   one answers 404. What a route needs from C++ is a callback that
   `api/api_host.cpp` fills in; see `src/platform/ffi/rust_bundle/AGENTS.md`.
 - The embedding, rerank, decision, image and media routes use their Rust
-  services directly. `api/model_service_host`, with `image_runner_host.cpp`,
-  gives the router those services and the calls of the C++ image runner; it
-  holds no request rules.
+  services directly. `api/model_service_host` gives the router those services
+  and holds no request rules.
   `api/text_runner_host.cpp` does the same for the text model and the routes
   that answer with one JSON document. Tests call such a route without a server
   through `tests/serving/api/route_answer.hpp`.

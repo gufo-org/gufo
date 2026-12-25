@@ -25,7 +25,7 @@ pub enum Api {
     Img2img = 3,
 }
 
-/// `GufoApiImageSource` of `gufo/api.h`.
+/// `GufoImageSource` of `gufo/image_service.h`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Upload = 0,

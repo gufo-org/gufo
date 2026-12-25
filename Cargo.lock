@@ -401,6 +401,7 @@ dependencies = [
  "gufo-eval",
  "gufo-extension-manager",
  "gufo-ffi",
+ "gufo-image-service",
  "gufo-json",
  "gufo-media-service",
  "gufo-serve-host",
@@ -549,6 +550,7 @@ version = "0.0.0"
 dependencies = [
  "gufo-crypto",
  "gufo-ffi",
+ "gufo-image-request",
  "gufo-png",
  "gufo-serve-host",
 ]

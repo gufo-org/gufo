@@ -1,6 +1,6 @@
-#include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
 #include "tests/support/doctest.hpp"
+#include "tests/support/image_service.hpp"
 
 // A server with only an embedding service and no text backend answers
 // /v1/embeddings, lists the model, and reports readiness.

@@ -27,7 +27,6 @@ pub(crate) use crate::values::{
     GufoCliSigned, GufoCliString, GufoCliUnsigned, signed, string, texts, unsigned,
 };
 
-pub(crate) use image::GufoCliServeImage;
 pub(crate) use model::GufoCliServeModel;
 pub(crate) use speech::GufoCliServeSpeech;
 pub(crate) use text::GufoCliServeLlm;
@@ -52,7 +51,6 @@ pub struct GufoCliServeRequest {
     pub provider_option_count: usize,
     pub llm: *const GufoCliServeLlm,
     pub video: *const GufoCliServeVideo,
-    pub image: *const GufoCliServeImage,
     pub speech: *const GufoCliServeSpeech,
     /// A model whose service this command owns.
     pub model: *const GufoCliServeModel,
@@ -83,7 +81,6 @@ impl Request {
             provider_option_count: options.len(),
             llm: std::ptr::null(),
             video: std::ptr::null(),
-            image: std::ptr::null(),
             speech: std::ptr::null(),
             model: std::ptr::null(),
             check_only: missing.is_some(),
@@ -102,11 +99,6 @@ impl Request {
                 request.video = &config;
                 run(&request)
             }
-            Modality::Image(config) => {
-                let (config, _arrays) = config.ffi();
-                request.image = &config;
-                run(&request)
-            }
             Modality::Speech(config) => {
                 let (config, _arrays) = config.ffi();
                 request.speech = &config;
@@ -121,6 +113,10 @@ impl Request {
                 run(&request)
             }),
             Modality::Rerank(config) => config.serve(|model| {
+                request.model = model;
+                run(&request)
+            }),
+            Modality::Image(config) => config.serve(|model| {
                 request.model = model;
                 run(&request)
             }),

@@ -388,24 +388,6 @@ typedef struct GufoCliServeVideo {
   size_t served_model_name_count;
 } GufoCliServeVideo;
 
-/* `--lora-default NAME:SCALE`. */
-typedef struct GufoCliServeLoraDefault {
-  GufoCliBytes name;
-  float scale;
-} GufoCliServeLoraDefault;
-
-/* `gufo serve image`; `loras` in command-line order. */
-typedef struct GufoCliServeImage {
-  GufoCliBytes model;
-  const GufoCliBytes* served_model_names;
-  size_t served_model_name_count;
-  const GufoCliServePair* loras;
-  size_t lora_count;
-  const GufoCliServeLoraDefault* lora_defaults;
-  size_t lora_default_count;
-  GufoCliUnsigned steps_default;
-} GufoCliServeImage;
-
 /* `gufo serve tts` (`tts`) or `asr`. `voices` are in command-line order;
    the names of `voice_texts` and `voice_languages` are unique. */
 typedef struct GufoCliServeSpeech {
@@ -430,6 +412,7 @@ typedef enum GufoCliModelKind {
   GUFO_CLI_MODEL_AUDIO_GENERATION = 3,
   GUFO_CLI_MODEL_FRAME_POSTPROCESS = 4,
   GUFO_CLI_MODEL_OBJECT_GENERATION = 5,
+  GUFO_CLI_MODEL_IMAGE = 6,
 } GufoCliModelKind;
 
 /* A model whose service the command owns: a GufoEmbedService for the first
@@ -455,7 +438,6 @@ typedef struct GufoCliServeRequest {
   size_t provider_option_count;
   const GufoCliServeLlm* llm;
   const GufoCliServeVideo* video;
-  const GufoCliServeImage* image;
   const GufoCliServeSpeech* speech;
   const GufoCliServeModel* model;
   /* Only check the request, before its model is downloaded: every error that

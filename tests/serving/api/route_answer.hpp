@@ -19,8 +19,8 @@
 #include "src/serving/audio/cpp/speech_runner.hpp"
 #include "src/serving/audio/cpp/transcription_runner.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
-#include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "tests/support/http_server.hpp"
+#include "tests/support/image_service.hpp"
 #include "tests/support/media_service.hpp"
 #include "tests/support/model_services.hpp"
 
@@ -213,10 +213,15 @@ inline server::HttpResponse HandleAudioTtsApiRequest(
 
 /// Every image route: OpenAI's and A1111's.
 inline server::HttpResponse HandleImageRoute(const server::HttpRequest& request,
-                                             server::ImageService& service) {
+                                             const GufoImageService* service) {
   GufoApiHost host{};
-  host.images = server::ImageHost(service);
+  host.images = service;
   return RouteAnswer(host, request);
+}
+
+inline server::HttpResponse HandleImageRoute(
+    const server::HttpRequest& request, const server::ImageService& service) {
+  return HandleImageRoute(request, service.get());
 }
 
 inline server::HttpResponse HandleMediaRoute(const server::HttpRequest& request,
@@ -249,9 +254,10 @@ inline MediaJobCounts CountMediaJobs(const server::MediaService& service) {
 }
 
 /// Whether an image server has a Rust route for `path`.
-inline bool IsImagePath(std::string_view path, server::ImageService& service) {
+inline bool IsImagePath(std::string_view path,
+                        const server::ImageService& service) {
   GufoApiHost host{};
-  host.images = server::ImageHost(service);
+  host.images = service.get();
   server::HttpRequest request;
   request.method = "HEAD";
   request.path = path;

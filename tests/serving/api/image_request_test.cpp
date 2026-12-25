@@ -25,7 +25,6 @@
 
 #include "src/formats/base64/cpp/base64.hpp"
 #include "src/runtime/logging/logging.hpp"
-#include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "tests/serving/api/pinned_outcomes.hpp"
 #include "tests/serving/api/route_answer.hpp"
 #include "tests/support/http_server.hpp"
@@ -240,7 +239,9 @@ struct Harness {
 
   void Check(int endpoint, HttpRequest request, const std::string& label) {
     request.request_id = "r1";
-    const Handle handle = gufo::test::HandleImageRoute;
+    const Handle handle = [](const HttpRequest& asked, ImageService& service) {
+      return gufo::test::HandleImageRoute(asked, service);
+    };
     auto result = Run(handle, side, request);
     if (result.status == 200 && !result.requests.empty())
       Reseed(handle, side, request, result);
@@ -742,6 +743,7 @@ void Edges(Harness& harness) {
 }
 
 #include "tests/serving/api/image_request_expected.inc"
+#include "tests/support/image_service.hpp"
 
 }  // namespace
 

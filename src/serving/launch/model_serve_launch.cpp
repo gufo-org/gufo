@@ -11,6 +11,7 @@
 #include "src/serving/launch/serve_host/cpp/serve_host.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "src/serving/media/media_service/cpp/media_serve_launch.hpp"
+#include "src/serving/vision/image_service/cpp/image_serve_launch.hpp"
 
 namespace gufo::server {
 namespace {
@@ -57,12 +58,17 @@ std::optional<ServeResult> LaunchModelServer(ServeLaunchContext& context,
                    ext::ParsedOptions options, std::string* text) {
         return Open(config, root.string(), std::move(options), &model, text);
       });
-  // A media launch selects the provider before it loads the model.
+  // A media or image launch selects the provider before it loads the model.
   MediaLaunch media(context.registry(), config.capability, config.model,
                     serve_host, &model.runner);
   const GufoMediaHost media_host = media.host();
   GufoServeHost host = serve_host.host();
   host.modality = &media_host;
+  ImageLaunch image(context.registry(), config.model, serve_host,
+                    &model.runner);
+  const GufoImageHost image_host = image.host();
+  if (config.capability == ext::Capability::kImageGeneration)
+    host.modality = &image_host;
   const void* service = nullptr;
   const auto exit_code =
       config.launch->launch(config.launch->context, &host, &service);
@@ -74,6 +80,8 @@ std::optional<ServeResult> LaunchModelServer(ServeLaunchContext& context,
     model.embeddings.service = static_cast<const GufoEmbedService*>(service);
   else if (config.capability == ext::Capability::kRerank)
     model.rerank.service = static_cast<const GufoEmbedService*>(service);
+  else if (config.capability == ext::Capability::kImageGeneration)
+    model.images = static_cast<const GufoImageService*>(service);
   else if (config.capability != ext::Capability::kDecision)
     model.media = static_cast<const GufoMediaService*>(service);
   else

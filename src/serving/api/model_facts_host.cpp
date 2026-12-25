@@ -12,7 +12,6 @@
 #include "src/serving/audio/cpp/tts_service.hpp"
 #include "src/serving/text/generation_metrics.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
-#include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 
 namespace gufo::server {
@@ -73,7 +72,7 @@ std::string LlamaMetrics(TextGenerationBackend& b) {
 /// Passes every served model to `add`, in listing order.
 void VisitModels(TextGenerationBackend* backend,
                  const VideoJobService* video_jobs, const TtsService* tts,
-                 const AsrService* asr, const ImageService* images,
+                 const AsrService* asr,
                  const std::function<void(const GufoApiModel&)>& add) {
   const auto add_all =
       [&](const std::string& primary, const std::vector<std::string>& aliases,
@@ -125,9 +124,6 @@ void VisitModels(TextGenerationBackend* backend,
   if (asr != nullptr && asr->ready())
     add_all(asr->model_id(), asr->model_aliases(), "operator-supplied-qwen",
             "audio_asr");
-  if (images != nullptr)
-    add_all(images->model_id(), images->model_aliases(),
-            "operator-supplied-qwen", "image");
 }
 
 void VisitProps(const TextGenerationBackend& b,

@@ -25,7 +25,6 @@
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "src/serving/launch/serve_process.hpp"
 #include "src/serving/text/inference_backend.hpp"
-#include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 
 namespace gufo::server {
@@ -41,10 +40,6 @@ std::optional<ServeResult> Launch(ServeLaunchContext& context,
   return LaunchVideoServer(context, config);
 }
 std::optional<ServeResult> Launch(ServeLaunchContext& context,
-                                  ImageServeConfig& config) {
-  return LaunchImageServer(context, config);
-}
-std::optional<ServeResult> Launch(ServeLaunchContext& context,
                                   SpeechServeConfig& config) {
   return LaunchSpeechServer(context, config);
 }
@@ -58,9 +53,6 @@ ext::Capability CapabilityOf(const TextServeConfig& /*config*/) {
 }
 ext::Capability CapabilityOf(const VideoServeConfig& /*config*/) {
   return ext::Capability::kVideoGeneration;
-}
-ext::Capability CapabilityOf(const ImageServeConfig& /*config*/) {
-  return ext::Capability::kImageGeneration;
 }
 ext::Capability CapabilityOf(const SpeechServeConfig& config) {
   return config.tts ? ext::Capability::kSpeechSynthesis
@@ -222,11 +214,11 @@ ServeResult ServeLaunchContext::Serve() {
        .video_jobs = services_.video_jobs,
        .tts = services_.tts,
        .asr = services_.asr,
-       .images = services_.images,
        .embeddings = services_.model.embeddings,
        .rerank = services_.model.rerank,
        .decisions = services_.model.decisions,
-       .media = services_.model.media},
+       .media = services_.model.media,
+       .images = services_.model.images},
       {.max_request_body_bytes = server_.max_request_body_bytes,
        .max_connections = server_.max_connections},
       [&device_lost] {

@@ -770,11 +770,9 @@ endif()
 
 add_library(gufo_http STATIC
   src/serving/audio/cpp/audio_buffer.cpp
-  src/serving/vision/image_service/cpp/image_service.cpp
-  src/serving/vision/image_service/cpp/image_service_abi.cpp
+  src/serving/vision/image_service/cpp/image_model.cpp
   src/serving/audio/cpp/audio_service.cpp
   src/serving/audio/cpp/asr_service.cpp
-  src/serving/api/image_runner_host.cpp
   src/serving/api/generation_host.cpp
   src/serving/api/text_runner_host.cpp
   src/serving/api/video_runner_host.cpp

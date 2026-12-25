@@ -489,7 +489,6 @@ void TestStepsDefault() {
       Generation(R"({"prompt":"cube","size":"256x256","steps":30})");
 
   server::ImageService plain(runner, "plain");
-  Require(plain.steps_default() == 0, "no default without the option");
   Require(steps(plain, omitted) == 0, "omitted steps keep the checkpoint's");
   Require(steps(plain, given) == 30, "request steps forwarded");
 

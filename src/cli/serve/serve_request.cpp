@@ -118,22 +118,6 @@ server::VideoServeConfig VideoOf(const GufoCliServeVideo& options) {
   return video;
 }
 
-server::ImageServeConfig ImageOf(const GufoCliServeImage& options) {
-  server::ImageServeConfig image;
-  image.model = PathOf(options.model);
-  image.served_model_names =
-      Strings(options.served_model_names, options.served_model_name_count);
-  for (const auto& lora : Pairs(options.loras, options.lora_count))
-    image.loras.files.emplace_back(Native(lora.name), PathOf(lora.value));
-  if (options.lora_default_count != 0) {
-    for (const auto& lora :
-         std::span(options.lora_defaults, options.lora_default_count))
-      image.loras.defaults.push_back({Native(lora.name), lora.scale});
-  }
-  Set(options.steps_default, &image.steps_default);
-  return image;
-}
-
 server::SpeechServeConfig SpeechOf(const GufoCliServeSpeech& options) {
   server::SpeechServeConfig speech;
   speech.tts = options.tts;
@@ -165,6 +149,8 @@ ext::Capability CapabilityOf(GufoCliModelKind kind) {
       return ext::Capability::kFramePostprocess;
     case GUFO_CLI_MODEL_OBJECT_GENERATION:
       return ext::Capability::kObjectGeneration;
+    case GUFO_CLI_MODEL_IMAGE:
+      return ext::Capability::kImageGeneration;
     case GUFO_CLI_MODEL_DECISION:
       break;
   }
@@ -183,8 +169,6 @@ server::ModelServeConfig ModelOf(const GufoCliServeModel& options) {
 server::ServeModalityConfig ModalityOf(const GufoCliServeRequest& request) {
   if (request.video != nullptr)
     return VideoOf(*request.video);
-  if (request.image != nullptr)
-    return ImageOf(*request.image);
   if (request.speech != nullptr)
     return SpeechOf(*request.speech);
   if (request.model != nullptr)

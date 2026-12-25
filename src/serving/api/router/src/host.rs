@@ -18,6 +18,7 @@ use gufo_audio::speech::Speaker;
 use gufo_embedding_request::GufoEmbeddingOptions;
 use gufo_ffi::guard;
 use gufo_http_server::{GufoHttpBytesSink, GufoHttpSliceView};
+use gufo_image_service::GufoImageService;
 use gufo_media_service::GufoMediaService;
 use gufo_serve_host::ServedNames;
 use std::ffi::c_void;
@@ -131,6 +132,7 @@ const _: () = {
     shared::<gufo_embed::GufoEmbedService>();
     shared::<gufo_decision::GufoDecisionService>();
     shared::<gufo_media_service::GufoMediaService>();
+    shared::<gufo_image_service::GufoImageService>();
 };
 
 #[allow(unsafe_code)]
@@ -170,7 +172,8 @@ impl Host {
     pub fn device_lost(&self) -> bool {
         let models = [self.embeddings(), self.rerank()];
         let lost = models.iter().flatten().any(|model| model.service.device_lost())
-            || self.media().is_some_and(GufoMediaService::device_lost);
+            || self.media().is_some_and(GufoMediaService::device_lost)
+            || self.image_service().is_some_and(GufoImageService::device_lost);
         // SAFETY: `new` requires valid callbacks; so for every call below.
         self.table.device_lost.is_some_and(|call| unsafe { call(self.table.context, lost) } != 0)
     }
@@ -216,7 +219,8 @@ impl Host {
         }
         let models = [self.embeddings(), self.rerank()];
         let ready = models.into_iter().flatten().find(|model| model.service.ready().is_ok());
-        let names = || Some(self.decisions()?.names());
+        let names = || self.image_service().map(|images| images.service().names());
+        let names = || names().or_else(|| Some(self.decisions()?.names()));
         let names = || names().or_else(|| self.media().map(GufoMediaService::names));
         let id = ready.map(Model::id).or_else(|| Some(&names()?.primary[..]));
         Ok(id.map(<[u8]>::to_vec))
@@ -257,6 +261,9 @@ impl Host {
                 }
             };
         let ready = |model: &Model<'_>| model.service.ready().is_ok();
+        if let Some(images) = self.image_service() {
+            list(images.service().names(), "operator-supplied-qwen", "image", b"", 0);
+        }
         if let Some(model) = self.embeddings().filter(ready) {
             list(model.service.names(), "operator-supplied-gemma", "embedding", b"", 0);
         }
@@ -305,9 +312,13 @@ impl Host {
         unsafe { Decider::new(&self.table.decisions) }
     }
 
-    pub fn images(&self) -> Option<Painter<'_>> {
+    fn image_service(&self) -> Option<&GufoImageService> {
         // SAFETY: as above.
-        unsafe { Painter::new(&self.table.images) }
+        unsafe { self.table.images.as_ref() }
+    }
+
+    pub fn images(&self) -> Option<Painter<'_>> {
+        self.image_service().map(Painter::new)
     }
 
     pub fn media(&self) -> Option<&GufoMediaService> {

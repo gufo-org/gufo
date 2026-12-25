@@ -1,7 +1,7 @@
 === image service ===
 plain: id='one' aliases= serves=001000 steps=0 lost=0
 aliases: id='one' aliases=[two][] serves=101100 steps=20 lost=0
-adapters: id='one' aliases= serves=001000 steps=0 lost=0 info=peft,12,4,16
+adapters: id='one' aliases= serves=001000 steps=0 lost=0
   | [INFO] [image] event=lora_registered name=style file=x.safetensors format=peft targets=12 rank=4-16
   | [INFO] [image] event=lora_registered name=other file=x.safetensors format=peft targets=12 rank=4-16
   | [INFO] [image] event=lora_registered name=solo file=y z.safetensors format=peft targets=12 rank=4-16
@@ -352,15 +352,6 @@ no factory:
   | [INFO] [loader] event=load_started kind=probe_only_image artifact=<base>/probe rss_mib=N host_available_mib=N
   | Error loading image model probe-only-image: image provider probe-only-image cannot run in this build
   | [ERROR] [loader] event=load_failed kind=probe_only_image rss_mib=N host_available_mib=N
-  | launch returned
-  exit=1 usage=0
-an empty served name:
-  | [INFO] [gpu] event=queue_budget ...
-  | [INFO] [loader] event=load_started kind=fake_image artifact=<base>/fake rss_mib=N host_available_mib=N
-  | create fake
-  | runner unloaded
-  | Error loading image model fake-image: image model ID must not be empty
-  | [ERROR] [loader] event=load_failed kind=fake_image rss_mib=N host_available_mib=N
   | launch returned
   exit=1 usage=0
 an adapter the runner refuses:

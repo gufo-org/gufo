@@ -22,7 +22,6 @@
 namespace gufo::server {
 
 class AsrService;
-class ImageService;
 class InferenceBackend;
 class TtsService;
 class VideoJobService;
@@ -43,6 +42,7 @@ struct OwnedModel {
   GufoApiModelRunner rerank{};
   GufoApiDecisionRunner decisions{};
   const GufoMediaService* media{};
+  const GufoImageService* images{};
 };
 
 /// The services one modality loads; the server answers for whichever are set.
@@ -51,7 +51,6 @@ struct ServeServices {
   std::shared_ptr<VideoJobService> video_jobs;
   std::shared_ptr<TtsService> tts;
   std::shared_ptr<AsrService> asr;
-  std::shared_ptr<ImageService> images;
   OwnedModel model;
   /// TP=2 rank 0: the watch that exits once the pair broke. It holds the
   /// backend only while it checks it; Serve stops and joins it first.

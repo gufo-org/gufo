@@ -154,7 +154,7 @@ void TestModelOwnership() {
 }
 
 void TestServerOptions() {
-  auto config = Config(server::ImageServeConfig{});
+  auto config = Config(server::SpeechServeConfig{});
   config.server.host = "bad";
   RequireError(config, 2, "Error: --host must be an IPv4 or IPv6 address\n");
   config.server.host = "::1";
@@ -170,8 +170,6 @@ void TestServerOptions() {
 }
 
 void TestModalityErrors() {
-  RequireError(Config(server::ImageServeConfig{}), 2,
-               "Error: --model <DIR> is required for image server\n");
   RequireError(Config<server::SpeechServeConfig>([](auto& c) { c.tts = true; }),
                2, "Error: --model <DIR> is required for tts server\n");
   RequireError(Config<server::SpeechServeConfig>([](auto& c) {
@@ -221,8 +219,8 @@ void TestProviderOptions() {
       server::SelectProviderOptions(registry, "serve", {}, "unknown").empty(),
       "empty selection");
   // Options no provider declares are a usage error.
-  auto config = Config(server::ImageServeConfig{});
-  config.provider_options.command = "serve image";
+  auto config = Config(server::SpeechServeConfig{});
+  config.provider_options.command = "serve asr";
   config.provider_options.tokens = {"--bogus=1"};
   const auto outcome = Run(std::move(config));
   Require(outcome.result.exit_code == 2, "unknown provider option status");
@@ -273,29 +271,31 @@ void TestCheckOnly() {
   tts.tts = true;
   check(Config(server::TextServeConfig{}), "text", "");
   check(Config(asr), "asr", "");
-  check(Config(server::ImageServeConfig{}), "image", "");
   check(Config(server::VideoServeConfig{}), "video", "");
   // These stop in the launch, which the command owns.
   int status = 1;
   const auto launch = LaunchOf(&status);
+  const auto owned = [&](Capability capability) {
+    return Config(server::ModelServeConfig{.capability = capability,
+                                           .model = {},
+                                           .launch = &launch,
+                                           .served_model_name = {},
+                                           .projector = {}});
+  };
   for (const auto& [capability, provider] :
        {std::pair{Capability::kEmbeddings, "embed"},
         {Capability::kRerank, "rerank"},
-        {Capability::kDecision, "decide"}})
-    check(Config(server::ModelServeConfig{.capability = capability,
-                                          .model = {},
-                                          .launch = &launch,
-                                          .served_model_name = {},
-                                          .projector = {}}),
-          provider, "");
+        {Capability::kDecision, "decide"},
+        {Capability::kImageGeneration, "image"}})
+    check(owned(capability), provider, "");
   // Another provider of the extension that lists the model serves it too.
   check(Config(tts), "asr", "");
   check(Config(tts), "text", "");
-  check(Config(server::ImageServeConfig{}), "asr", "serves another kind");
+  check(owned(Capability::kImageGeneration), "asr", "serves another kind");
   check(Config(server::TextServeConfig{}), "gone",
         "is not built or not loaded");
   // A repository's provider is not known yet.
-  check(Config(server::ImageServeConfig{}), "", "");
+  check(owned(Capability::kImageGeneration), "", "");
   const auto draft = [](std::string mode) {
     return Config<server::TextServeConfig>(
         [&](auto& c) { c.speculative_backend = std::move(mode); });

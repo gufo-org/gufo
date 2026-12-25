@@ -1,11 +1,12 @@
-//! The embedding, rerank, decision and media servers: Rust runs the launch and owns
+//! The embedding, rerank, decision, media and image servers: Rust runs the launch and owns
 //! the service it starts, C++ opens the model and runs its requests.
 
-use super::{decision, embedding, media, rerank};
+use super::{decision, embedding, image, media, rerank};
 use crate::abi::GufoCliBytes;
 use crate::args::os_string;
 use gufo_decision::GufoDecisionService;
 use gufo_embed::{Capability, GufoEmbedService};
+use gufo_image_service::GufoImageService;
 use gufo_media_service::GufoMediaService;
 use gufo_serve_host::{Exit, GufoServeLaunch, HostRef, ServedNames, with_launch};
 
@@ -18,6 +19,7 @@ const DECISION: GufoCliModelKind = 2;
 const AUDIO_GENERATION: GufoCliModelKind = 3;
 const FRAME_POSTPROCESS: GufoCliModelKind = 4;
 const OBJECT_GENERATION: GufoCliModelKind = 5;
+const IMAGE: GufoCliModelKind = 6;
 
 /// What C++ needs to open the model of a [`GufoServeLaunch`].
 #[repr(C)]
@@ -110,6 +112,32 @@ impl media::Config {
         with_launch(
             |host| self.launch(capability, host),
             |launch| serve(&parts(kind, launch, &self.model, &self.served_model_names)),
+        )
+    }
+}
+
+impl image::Config {
+    #[allow(unsafe_code)]
+    fn launch(&self, host: &HostRef) -> Result<GufoImageService, Exit> {
+        use gufo_image_service::{Adapter, Adapters, LaunchConfig, Lora};
+        let files = self.loras.iter().map(|(name, path)| Adapter::new(name, path));
+        let defaults = self.lora_defaults.iter().map(|(name, scale)| Lora { name, scale: *scale });
+        let config = LaunchConfig {
+            model: &self.model,
+            names: ServedNames::new(self.served_model_names.iter().cloned()),
+            adapters: Adapters { files: files.collect(), defaults: defaults.collect() },
+            // The parser accepts 2 to 100.
+            steps_default: self.steps_default.map_or(0, |steps| i32::try_from(steps).unwrap_or(0)),
+        };
+        // SAFETY: C++ sets the modality of an image model to a GufoImageHost,
+        // and frees that model after the service (`OwnedModel`).
+        unsafe { gufo_image_service::serve(host, config) }
+    }
+
+    pub(super) fn serve<R>(&self, serve: impl FnOnce(&GufoCliServeModel) -> R) -> R {
+        with_launch(
+            |host| self.launch(host),
+            |launch| serve(&parts(IMAGE, launch, &self.model, &self.served_model_names)),
         )
     }
 }
