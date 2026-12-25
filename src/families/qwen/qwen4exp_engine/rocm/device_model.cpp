@@ -729,6 +729,8 @@ struct Uploader {
     std::erase(allocations, combined.data);
     (void)hipFree(combined.data);
     bytes -= combined_bytes + kTailMargin;
+    if (weights->placement() == hip::Placement::kManaged)
+      hip::UncountManaged(combined_bytes + kTailMargin);
   }
 
   /// Uploads matrices of one type stacked along rows; every input shares

@@ -14,6 +14,7 @@
 
 #include "src/formats/json/cpp/json.hpp"
 #include "src/runtime/cache/ledger.hpp"
+#include "src/runtime/diagnostics/machine_inventory.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/account.hpp"
 #include "src/runtime/mem/ledger.hpp"
@@ -291,7 +292,13 @@ ValidatedRunner ValidateRunner(std::shared_ptr<TextModelRunner> runner,
               << state_count << " sessions at " << descriptor.max_context
               << "-token context need " << describe(per_request)
               << " each, but only " << describe(capacity)
-              << " of device memory is available; ";
+              << " of GPU memory is available";
+      // The kernel charges GPU memory to two budgets. Weights in managed memory
+      // count only against the RAM one, so either can be the one that is short.
+      if (const auto gtt = diagnostics::QueryGtt())
+        message << "; GTT limit " << describe(gtt->total_bytes);
+      message << "; available RAM " << describe(ext::HostAvailableBytes())
+              << "; ";
       if (fitting == 0) {
         message << "no session fits at this context, reduce --context";
       } else {
