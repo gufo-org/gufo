@@ -60,7 +60,7 @@ class WorkflowTest(unittest.TestCase):
         """A skipped job passes as a required check, also after the pull request is reopened."""
         for name in ("checks.yml", "devlab-windows.yml", "devlab-linux.yml", "pr-title.yml", "windows-build.yml"):
             triggers = self.text[name].split("\njobs:")[0]
-            self.assertNotRegex(triggers, r"types:.*\bclosed\b", name)
+            self.assertNotRegex(re.sub(r"#.*", "", triggers), r"\bclosed\b", name)
 
     def test_every_save_asks_for_room(self):
         saves = 0

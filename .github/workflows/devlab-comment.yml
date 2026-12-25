@@ -23,15 +23,12 @@ concurrency:
 jobs:
   publish:
     name: Update PR comment
-    # A skipped run never had a comment, and a successful run of a branch of
-    # this repository has replaced its own. Both would only cost API requests.
+    # A skipped run, such as one for another label, never had a comment, and an
+    # older run that still goes on replaces its own when it ends.
     if: >-
       github.repository == 'gufo-org/gufo' &&
       github.event.workflow_run.event == 'pull_request' &&
-      (github.event.action != 'completed' ||
-       (github.event.workflow_run.conclusion != 'skipped' &&
-        (github.event.workflow_run.conclusion != 'success' ||
-         github.event.workflow_run.head_repository.full_name != github.repository)))
+      (github.event.action != 'completed' || github.event.workflow_run.conclusion != 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -52,7 +49,7 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
 
-      - name: Publish PR comment and advisory status
+      - name: Publish PR comment and status
         env:
           GH_TOKEN: ${{ github.token }}
           ACTION: ${{ github.event.action }}
@@ -69,16 +66,19 @@ jobs:
           running='<!-- devlab-functional:running -->'
 
           # Fork runs carry no pull_requests; match the open PR by head. A run
-          # for an older head is superseded and must not touch the comment.
-          pr=$(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open \
+          # for an older head or a closed PR is superseded: when it ends, it may
+          # only replace its own placeholder, in the branch's newest PR.
+          pr=$(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" -f state=all \
             -f head="$HEAD_OWNER:$HEAD_BRANCH" -f per_page=100 |
-            jq -r --arg sha "$HEAD_SHA" '[.[] | select(.head.sha == $sha)] |
-              if length == 1 then .[0] | "\(.number) \(.draft)" else "" end')
-          if [[ -z "$pr" ]]; then
+            jq -r --arg sha "$HEAD_SHA" '
+              ([.[] | select(.state == "open" and .head.sha == $sha)] | if length == 1 then .[0] else null end) as $current |
+              ($current // max_by(.number)) |
+              if . then "\(.number) \(.draft) \($current != null)" else "" end')
+          read -r pr_number draft current <<<"$pr" || true
+          if [[ "${current:-}" != true ]]; then
             echo "::notice::No single open PR has head $HEAD_SHA; a newer run reports instead."
-            exit 0
+            [[ -n "${pr_number:-}" && "$ACTION" == completed ]] || exit 0
           fi
-          read -r pr_number draft <<<"$pr"
 
           # Update one comment per PR instead of adding one per run.
           # Both the placeholder and the report link their run.
@@ -121,12 +121,17 @@ jobs:
 
           [![Cancel run](https://img.shields.io/badge/%E2%8F%B9%20Cancel%20run-cf222e?style=for-the-badge)]($RUN_URL)
 
-          <sub>The button opens the [workflow run]($RUN_URL); choose **Cancel workflow** there (requires write access). \`devlab/functional\` is advisory on PRs; only the automatic release merge waits for it.</sub>
+          <sub>The button opens the [workflow run]($RUN_URL); choose **Cancel workflow** there (requires write access). \`devlab/functional\` must pass before merging.</sub>
           EOF
             publish placeholder.md
             # Same-repository runs set their own pending status.
             [[ "$fork" == false ]] || set_status pending "Functional checks running"
             exit 0
+          fi
+
+          if [[ "$current" != true ]]; then
+            [[ "${comment_running:-}" == true && "${comment_this_run:-}" == true ]] || exit 0
+            rm -f report/comment.md
           fi
 
           if [[ -f report/comment.md ]]; then
