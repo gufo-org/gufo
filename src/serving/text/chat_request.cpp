@@ -11,7 +11,6 @@
 
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/runtime/constraint/json_constraint.hpp"
-#include "src/serving/api/responses_logprobs.hpp"
 #include "src/serving/text/response_format.hpp"
 #include "src/serving/text/sampling_request.hpp"
 
@@ -221,27 +220,6 @@ struct Decoder {
               ChatRejection(400, error.what(), "invalid_response_format"));
         }
         return GUFO_CHAT_HOST_OK;
-      case GUFO_CHAT_FIELD_RESPONSES_OPTIONS:
-      case GUFO_CHAT_FIELD_MESSAGES_OPTIONS: {
-        if (!environment.compatibility)
-          throw std::logic_error("chat decode needs a compatibility check");
-        std::size_t max_tokens = 0;
-        const auto api = field == GUFO_CHAT_FIELD_RESPONSES_OPTIONS
-                             ? ChatApi::kResponses
-                             : ChatApi::kMessages;
-        if (auto error =
-                environment.compatibility(api, *found, Thinking(argument),
-                                          &max_tokens, &pending.sampling))
-          return Reject(std::move(*error));
-        pending.max_tokens = max_tokens;
-        if (api == ChatApi::kResponses) {
-          if (const auto error =
-                  ParseResponsesLogprobs(*found, &pending.sampling))
-            return Reject(ChatRejection(400, UpToNul(error->message),
-                                        error->code.c_str()));
-        }
-        return GUFO_CHAT_HOST_OK;
-      }
       case GUFO_CHAT_FIELD_TEXT_FORMAT:
         try {
           chat.response_format = ParseResponseFormat(found, true);
@@ -565,7 +543,6 @@ ChatDecodeEnvironment ChatEnvironment(const TextGenerationBackend& backend) {
               const json::Value& schema) mutable {
             (void)sampling::JsonConstraint::Compile(schema, true, false, &work);
           },
-      .compatibility = {},
   };
 }
 
@@ -580,6 +557,7 @@ std::optional<RefusedRequest> DecodeChatRequest(
       .model_id = {Bytes(environment.model_id), environment.model_id.size()},
       .reasoning = ToC(environment.reasoning_defaults),
       .lora_count = environment.lora_count,
+      .max_tokens = environment.sampling_defaults.max_tokens,
   };
   const GufoChatApi raw = api == ChatApi::kChat        ? GUFO_CHAT_API_CHAT
                           : api == ChatApi::kResponses ? GUFO_CHAT_API_RESPONSES

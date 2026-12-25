@@ -4,8 +4,6 @@
 #include <string>
 #include <vector>
 
-#include "src/serving/api/responses_logprobs.hpp"
-
 int main() {
   using namespace gufo::server;
   // Independent byte-fallback fixture: alternatives use preceding sampled
@@ -20,24 +18,4 @@ int main() {
       decoder.DecodeToken({{1, -0.1}, {{3, -2}, {1, -0.1}}}, decode);
   assert(second.entries.size() == 2);
   assert(second.entries[0].token == "é" && second.entries[1].token == "ê");
-  gufo::sampling::SamplingConfig config;
-  for (const auto* body :
-       {"{}", R"({"include":null})", R"({"include":[],"top_logprobs":20})",
-        R"({"include":["reasoning.encrypted_content"]})"}) {
-    config.logprobs = 20;
-    assert(!ParseResponsesLogprobs(gufo::json::parse(body), &config));
-    assert(!config.logprobs);
-  }
-  for (const auto* body :
-       {R"({"include":"message.output_text.logprobs"})",
-        R"({"include":[null]})", R"({"include":[false]})",
-        R"({"top_logprobs":-1})", R"({"top_logprobs":21})",
-        R"({"top_logprobs":1.5})", R"({"top_logprobs":true})",
-        R"({"top_logprobs":"3"})"})
-    assert(ParseResponsesLogprobs(gufo::json::parse(body), &config));
-  assert(!ParseResponsesLogprobs(
-      gufo::json::parse(
-          R"({"include":["message.output_text.logprobs"],"top_logprobs":null})"),
-      &config));
-  assert(config.logprobs == 0);
 }
