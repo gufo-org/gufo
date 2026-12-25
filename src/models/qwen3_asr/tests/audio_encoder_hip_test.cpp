@@ -297,7 +297,30 @@ double Cosine(std::span<const float> left, std::span<const float> right) {
   return dot / std::sqrt(left_norm * right_norm);
 }
 
+// While set, every large upload must read memory that HIP owns.
+bool g_check_uploads = false;
+int g_large_uploads = 0;
+
 }  // namespace
+
+extern "C" hipError_t __real_hipMemcpyAsync(void*, const void*, std::size_t,
+                                            hipMemcpyKind, hipStream_t);
+extern "C" hipError_t __wrap_hipMemcpyAsync(void* destination,
+                                            const void* source,
+                                            std::size_t bytes,
+                                            hipMemcpyKind kind,
+                                            hipStream_t stream) {
+  if (g_check_uploads && kind == hipMemcpyHostToDevice &&
+      bytes >= std::size_t{1} << 20) {
+    ++g_large_uploads;
+    hipMemoryType type{};
+    Check(hipPointerGetAttribute(&type, HIP_POINTER_ATTRIBUTE_MEMORY_TYPE,
+                                 const_cast<void*>(source)) == hipSuccess &&
+              type != hipMemoryTypeUnregistered,
+          "a large upload reads pageable memory");
+  }
+  return __real_hipMemcpyAsync(destination, source, bytes, kind, stream);
+}
 
 int main() {
   CheckConvolutions();
@@ -387,6 +410,17 @@ int main() {
                                     expected_final.values);
   Check(final_quality.first > 0.999 && final_quality.second < 0.03,
         "native audio encoder final diverges from official reference");
+
+  // 30 s of frames, 1.5 MiB, on the path the server takes.
+  std::vector<float> long_features;
+  for (int copy = 0; copy < 3; ++copy)
+    long_features.insert(long_features.end(), features.values.begin(),
+                         features.values.end());
+  qwen3_asr_hip::AudioEncoderDeviceOutput on_device;
+  g_check_uploads = true;
+  Check(runtime->EncodeDevice(long_features, 3000, &on_device, &error), error);
+  g_check_uploads = false;
+  Check(g_large_uploads == 1, "the frames are one large upload");
 
   std::cout << "PASS qwen3_asr_audio_encoder_hip_test\n";
   return 0;
