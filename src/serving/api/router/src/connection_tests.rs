@@ -247,3 +247,16 @@ fn a_connection_that_closes_gives_up_its_place_at_once() {
     server.gate.wait_for(1);
     assert_eq!(echo_status(&server), 200);
 }
+
+/// A slow client's bytes end neither its request nor the next one.
+#[test]
+fn a_request_may_arrive_byte_by_byte() {
+    let server = server(|_| {});
+    let mut client = connect(&server);
+    for _ in 0..2 {
+        for byte in "POST /echo HTTP/1.1\r\nContent-Length: 4\r\n\r\nping".chars() {
+            client.send(byte.to_string());
+        }
+        assert_eq!(client.reply().text(), "127.0.0.1 sent ping");
+    }
+}
