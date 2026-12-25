@@ -129,7 +129,7 @@ enum Next {
     End(Box<End>),
 }
 
-/// The client's side of a request.
+/// `GufoSchedulerRequest`: the client's side of a request.
 pub struct Consumer {
     pub request: Arc<Request>,
     /// What the last event lends.

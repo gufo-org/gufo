@@ -4,7 +4,7 @@ use std::ffi::c_void;
 
 pub use gufo_ffi::Text as GufoSchedulerBytes;
 
-use crate::request::Watch as GufoSchedulerWatch;
+use crate::request::Watch;
 
 /// The status of a host call that kept an exception in its lane.
 pub const FAILED: i32 = -1;
@@ -137,7 +137,7 @@ pub struct GufoSchedulerRound {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct GufoSchedulerAdmit {
-    pub watch: *mut GufoSchedulerWatch,
+    pub watch: *mut Watch,
     pub waited_checkpoint: u64,
     pub beside_after_us: i64,
     pub round: GufoSchedulerRound,

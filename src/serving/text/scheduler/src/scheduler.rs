@@ -256,7 +256,7 @@ pub struct Submission {
     pub memory: PromptMemory,
 }
 
-/// The scheduler and its threads.
+/// `GufoScheduler`: the scheduler and its threads.
 pub struct Scheduler {
     pub shared: Arc<Shared>,
     stall: Arc<Stop>,

@@ -148,7 +148,8 @@ impl Drop for Request {
     }
 }
 
-/// The runner's view of a request, to stop work nobody waits for.
+/// `GufoSchedulerWatch`: the runner's view of a request, to stop work nobody
+/// waits for.
 pub struct Watch {
     pub request: Weak<Request>,
     pub common: Arc<Common>,
