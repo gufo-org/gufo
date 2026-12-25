@@ -67,7 +67,7 @@ def requests(root):
     parts = {'input': [{'content': [{'type': 'text', 'text': 'a'},
                                     {'type': 'image_url', 'image_url': {'url': 'AAAA'}}]}]}
     video = {'model': 'model', 'prompt': 'p', 'size': '640x384', 'seconds': '2', 'seed': 1}
-    image = {'model': 'model', 'prompt': 'p', 'size': '64x64', 'n': 1, 'seed': 1}
+    image = {'model': 'model', 'prompt': 'p', 'size': '64x64', 'n': 1, 'seed': 1, 'steps': 2}
     speech = {'model': 'model', 'input': 'hi', 'voice': 'alloy', 'response_format': 'pcm',
               'stream_format': 'sse', 'instructions': 'i', 'seed': 1, 'temperature': 0.5}
     sdapi = {'prompt': 'p <lora:a:1>', 'negative_prompt': 'n', 'width': 64, 'height': 64,
@@ -99,9 +99,58 @@ def messages(root):
               {'type': 'conversation.item.delete', 'item_id': 'a'}]
     for flags in (0, 12, 24):
         yield flags, '\n'.join(map(json.dumps, events)).encode()
-    for kind in range(1, 10):
-        yield 1, struct.pack('<QI', 1, kind) + bytes(64)
-        yield 2, struct.pack('<QI', 1, kind) + bytes(64)
+    # Route 1 reads commands and 2 responses of request 1; 4 and 5 read those
+    # outside a request.
+    yield 1, tp_request()
+    yield 1, tp_request(tp_constraint())
+    yield 4, struct.pack('<QI', 0, 3)
+    member = struct.Struct('<QIiIQiI')
+    for operation, fields in {
+            2: {'count': 1, 'prompt_size': 4, 'lookahead': 1, 'prompt_end': 4, 'plan': 1},
+            3: {'token': 5}, 4: {'count': 2, 'rng': 7, 'pending': 5, 'drafts': 1},
+            5: {'count': 1, 'digest': 9}, 9: {'prompt_size': 4}, 10: {}}.items():
+        yield 1, tp_instruction(1, operation, **fields)
+    for operation, fields in {
+            1: {}, 11: {'batch': [member.pack(i, i, 5, 0, 0, -1, 0) for i in (1, 2)]}, 12: {},
+            15: {'batch': [member.pack(i, i, 0, 2, 7, 5, 0) for i in (1, 2)], 'batch_drafts': 1},
+            16: {'positions': [(0, 4), (1, 2)]}, 17: {'positions': [(0, 4)]},
+            18: {'first': 1, 'end': 2}, 19: {'end': 2, 'key': 3},
+            20: {'end': 2, 'key': 3, 'key_first': 1, 'private': 1}}.items():
+        yield 4, tp_instruction(0, operation, **fields)
+    yield 2, struct.pack('<QIQI', 1, 2, 3, 0)
+    yield 2, struct.pack('<QIQI', 1, 2, 3, 1) + b'e'
+    yield 2, struct.pack('<QIIQQIQ2iI', 1, 1, 2, 4, 3, 2, 64, 5, 6, 0)
+    yield 5, struct.pack('<QIQI', 0, 2, 3, 0)
+
+
+def tp_string(text):
+    return struct.pack('<I', len(text)) + text
+
+
+def tp_constraint():
+    tool = b''.join(map(tp_string, (b'f', b'd', b'{"type":"object"}', b'{}')))
+    return tp_string(b'{"type":"json_object"}') + struct.pack('<III', 2, 0, 1) + tool
+
+
+def tp_request(constraint=b''):
+    """Request 1 with three prompt tokens, a client and a prompt context."""
+    flags = 1 | 4 | 8 if constraint else 0
+    return (struct.pack('<QI6I3i', 1, 1, 8, 1, 2, 3, 1, 1, 5, 6, 7) + b'cx'
+            + struct.pack('<fiffQqfQffII', 0.5, 4, 0.9, 0, 1, 1, 1, 64, 0, 0, 2, flags)
+            + constraint + (struct.pack('<QI', 16, 1) if constraint else b''))
+
+
+def tp_instruction(sequence, operation, positions=(), batch=(), **fields):
+    def value(name, default=0):
+        return fields.get(name, default)
+    return (struct.pack(
+        '<QIIQIiIIIQQiIIQQQQI', sequence, 2, operation, 1, 0, value('token'), value('offset'),
+        value('count'), value('prompt_size'), value('digest'), value('rng'), value('pending', -1),
+        0, value('private'), value('first'), value('end'), value('key'), value('key_first'),
+        len(positions))
+        + b''.join(struct.pack('<IQ', *position) for position in positions)
+        + struct.pack('<6I', value('batch_drafts'), value('lookahead'), value('prompt_end'),
+                      value('plan'), value('drafts'), len(batch)) + b''.join(batch))
 
 
 def frame(opcode, payload, fin=True):

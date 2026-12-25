@@ -107,6 +107,8 @@ pub fn requests(data: &[u8]) {
 /// the frames of a TP=2 peer.
 pub fn messages(data: &[u8]) {
     let Some((route, bytes)) = data.split_first() else { return };
+    // Batches, cache transfers and the goodbye belong to no request.
+    let sequence = u64::from(route / 3 % 2 == 0);
     match route % 3 {
         0 => {
             let session = realtime::Session::new("id".to_owned(), "model".to_owned());
@@ -116,12 +118,12 @@ pub fn messages(data: &[u8]) {
             }
         }
         1 => {
-            if let Ok(command) = peer::command::decode(bytes, 1) {
+            if let Ok(command) = peer::command::decode(bytes, sequence) {
                 let _ = peer::command::encode(&command, &mut peer::wire::Writer(Vec::new()));
             }
         }
         _ => {
-            if let Ok(response) = peer::response::decode(bytes, 1) {
+            if let Ok(response) = peer::response::decode(bytes, sequence) {
                 let _ = peer::response::encode(&response, &mut peer::wire::Writer(Vec::new()));
             }
         }

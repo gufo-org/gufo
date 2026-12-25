@@ -13,11 +13,13 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let name = args.next().expect("a target name");
     let (_, run) = gufo_fuzz::TARGETS.iter().find(|(target, _)| *target == name).expect("a target");
+    let mut failed = false;
     for path in args {
         let input = std::fs::read(&path).expect("read the input");
         let start = std::time::Instant::now();
         let thread = std::thread::Builder::new().stack_size(HANDLER_STACK_BYTES);
         let outcome = thread.spawn(move || run(&input)).expect("start a thread").join();
+        failed |= outcome.is_err();
         println!(
             "{} {:.3} s, peak {} MiB: {path}",
             if outcome.is_ok() { "ok" } else { "PANIC" },
@@ -25,4 +27,5 @@ fn main() {
             peak_kib() / 1024,
         );
     }
+    std::process::exit(i32::from(failed));
 }

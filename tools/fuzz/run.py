@@ -41,8 +41,9 @@ def environment():
     # The pinned stable toolchain has the ASan runtime but accepts
     # -Zsanitizer only with this; no other build sets it.
     env['RUSTC_BOOTSTRAP'] = '1'
-    env.setdefault('CC', 'clang')
-    env.setdefault('CXX', 'clang++')
+    # Not a default: `nix develop` sets both to GCC, which has no libFuzzer.
+    env['CC'] = 'clang'
+    env['CXX'] = 'clang++'
     env['ASAN_OPTIONS'] = 'allocator_may_return_null=1:detect_stack_use_after_return=0'
     return env
 
