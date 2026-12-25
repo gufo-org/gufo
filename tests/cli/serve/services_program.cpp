@@ -1,6 +1,7 @@
 // `gufo serve embedding|rerank|decision` and `gufo decide` as a process, with
 // models that need no weights. services_program_test.py runs it. `main` comes
 // from gufo_rust, as in gufo.
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -10,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -136,6 +138,11 @@ std::unique_ptr<Base> Load(const Options& options, std::string* error) {
     *error = "weights are missing";
     return nullptr;
   }
+  // Until the test adds the file.
+  while (name == "waits" &&
+         !std::filesystem::exists(std::filesystem::path(options.model_root) /
+                                  "go"))
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
   std::string details =
       " options=" + std::to_string(options.provider_options.size());
   if constexpr (std::is_same_v<Options, ext::DecisionRunnerOptions>)
@@ -253,6 +260,13 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
       .decide = Decide,
       .flush_output = cli::FlushOutput,
   };
+  // Only for peers_program_test.py, which needs a short beat: other tests run
+  // beside each other and must not meet.
+  static GufoCliPeersHost peers = cli::PeersHost();
+  if (const char* beat = std::getenv("GUFO_TEST_PEERS_BEAT_MS")) {
+    peers.beat_ms = static_cast<std::uint32_t>(std::stoul(beat));
+    host.peers = &peers;
+  }
   FillAll(host.disable_extension_modules, host.video_preset,
           host.video_describe, host.video_generate, host.exit_on_signal,
           host.probe_hip, host.probe_speak, host.speak_driver,

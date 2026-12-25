@@ -83,6 +83,7 @@ impl GufoServerProcess {
             let signal = self.signal();
             if signal != 0 {
                 self.log(INFO, &format!("event=shutdown_requested signal={signal}"));
+                gufo_peers::set_state(gufo_peers::State::Stopping);
                 server.stop();
                 if let Some(handled) = self.signal_handled {
                     // SAFETY: as in `signal`.
@@ -146,6 +147,7 @@ fn run(
                 config.max_request_body_bytes
             ),
         );
+        gufo_peers::set_state(gufo_peers::State::Ready);
         // The watch ends even if the server panics.
         guard((), || drop(server.run()));
         done.store(true, Ordering::Release);

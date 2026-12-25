@@ -204,6 +204,18 @@ fn modality_defaults_set_by_the_command_line() {
 }
 
 #[test]
+fn the_identity_has_no_path() {
+    let identity = |kind: &[u8], given: &[&str]| {
+        speech::parse(kind, &args(given), &[], &float).unwrap().unwrap().2
+    };
+    let model = ["--model", "/home/me/models/voice/"];
+    let named =
+        Modality::Speech(identity(b"tts", &[&model[..], &["--served-model-name", "x"]].concat()));
+    assert_eq!(named.identity(), ("tts", "x".to_owned()));
+    assert_eq!(Modality::Speech(identity(b"asr", &model)).identity(), ("asr", "voice".to_owned()));
+}
+
+#[test]
 fn overview_lists_every_modality() {
     let text = String::from_utf8(overview()).unwrap();
     assert!(text.contains("Usage: gufo serve [OPTIONS] [COMMAND]\n"), "{text}");

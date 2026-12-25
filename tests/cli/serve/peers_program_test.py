@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""How `gufo serve` processes find each other (src/serving/peers).
+
+Real servers with models that need no weights (services_program.cpp) start,
+end, are killed and are stopped, each scenario with a runtime directory of its
+own. The protocol itself is tested in the crate.
+
+Usage: peers_program_test.py <program>
+"""
+
+from concurrent.futures import ThreadPoolExecutor
+import contextlib
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import sys
+import tempfile
+import time
+
+from services_program_test import Server
+
+BEAT_MS = 300
+LIMIT = 30
+
+
+class Bus:
+    """The servers of one runtime directory."""
+
+    def __init__(self, program, root):
+        self.program = program
+        self.root = root
+        self.directory = Path(root, "gufo", "peers")
+        for model in ("model", "waits"):
+            Path(root, model).mkdir()
+
+    def start(self, name, model="model"):
+        server = Server(
+            self.program, "rerank", self.root, "--served-model-name", name,
+            model=model, environment={"XDG_RUNTIME_DIR": self.root,
+                                      "GUFO_TEST_PEERS_BEAT_MS": str(BEAT_MS)})
+        server.name = name
+        return server
+
+    def read(self):
+        """What the host tells: its ID, and state and PID by name."""
+        with contextlib.closing(socket.socket(socket.AF_UNIX)) as client:
+            client.settimeout(1)
+            client.connect(str(self.directory / "bus.sock"))
+            line = json.loads(client.makefile().readline())
+        members = [(member["status"], member["responding"])
+                   for member in line["members"]]
+        host = next(status["model"] for status, _ in members
+                    if status["id"] == line["host"])
+        return host, {
+            status["model"]: status["state"] if responding else "silent"
+            for status, responding in members}
+
+    def until(self, servers, state="ready", **other):
+        """Waits until exactly `servers` are there; the host's name."""
+        wanted = {server.name: state for server in servers} | other
+        found = None
+        deadline = time.monotonic() + LIMIT
+        while time.monotonic() < deadline:
+            with contextlib.suppress(OSError, ValueError, StopIteration):
+                host, found = self.read()
+                if found == wanted:
+                    return host
+            time.sleep(0.005)
+        raise AssertionError(f"{found} instead of {wanted}")
+
+
+def events(server, *names):
+    """The names in the server's log lines of these events, in order."""
+    return [found[1] for line in list(server.lines) if (
+        found := re.search(rf"event=(?:{'|'.join(names)}) .*?model=(\S+)", line))]
+
+
+def kill(server):
+    server.process.kill()
+    server.process.wait()
+
+
+def split(servers, host):
+    """The host and the others."""
+    return (next(server for server in servers if server.name == host),
+            [server for server in servers if server.name != host])
+
+
+def end(*servers):
+    for server in servers:
+        text = server.end()
+        assert text.startswith("exit=0\n"), text
+
+
+def three(bus):
+    """Three servers see each other; one is killed, one ends."""
+    a = bus.start("a")
+    bus.until([a])
+    assert not any("peer" in line for line in a.lines), a.lines
+    b = bus.start("b")
+    c = bus.start("c")
+    bus.until([a, b, c])
+    for server in (a, b, c):
+        for other in {"a", "b", "c"} - {server.name}:
+            server.wait(f"event=peer_joined kind=rerank model={other} ")
+    kill(c)
+    for server in (a, b):
+        server.wait("event=peer_left kind=rerank model=c ")
+    # The host ends in the normal way.
+    end(a)
+    b.wait("event=peer_left kind=rerank model=a ")
+    assert bus.until([b]) == "b"
+    end(b)
+
+
+def killed_host(bus):
+    """The host is killed, and the next one as soon as it hosts. Nobody sees
+    another one leave who is still there."""
+    servers = [bus.start(name) for name in "abcde"]
+    host = bus.until(servers)
+    first, servers = split(servers, host)
+    for server in servers:
+        while len(events(server, "peer_joined")) < 4:
+            time.sleep(0.001)
+    kill(first)
+    deadline = time.monotonic() + LIMIT
+    while True:
+        with contextlib.suppress(OSError, ValueError):
+            host, _ = bus.read()
+            if host != first.name:
+                break
+        assert time.monotonic() < deadline
+    second, servers = split(servers, host)
+    kill(second)
+    bus.until(servers)
+    for server in servers:
+        server.wait(f"event=peer_left kind=rerank model={second.name} ")
+        gone = events(server, "peer_left")
+        assert sorted(gone) == sorted([first.name, second.name]), server.lines
+        assert len(events(server, "peer_joined")) == 4, server.lines
+        assert not any("peers_unavailable" in line for line in server.lines)
+    end(*servers)
+
+
+def stopped_host(bus):
+    """A host that is stopped keeps its place; the others wait for it."""
+    servers = [bus.start(name) for name in "abc"]
+    host, others = split(servers, bus.until(servers))
+    os.kill(host.process.pid, signal.SIGSTOP)
+    for server in others:
+        server.wait("event=peers_silent")
+        server.listening()
+        assert server.post("answer").startswith("200 ")
+    # One who comes now is alone as well, and serves.
+    late = bus.start("late")
+    late.listening()
+    assert late.post("answer").startswith("200 ")
+    late.wait("event=peers_silent")
+    os.kill(host.process.pid, signal.SIGCONT)
+    for server in others:
+        server.wait("event=peers_back")
+    assert bus.until([*servers, late]) == host.name
+    # Killed while it is stopped, it is replaced.
+    os.kill(host.process.pid, signal.SIGSTOP)
+    late.wait("event=peer_joined")
+    kill(host)
+    assert bus.until([*others, late]) != host.name
+    end(*others, late)
+
+
+def stopped_member(bus):
+    """A member that is stopped stays, as one that does not respond."""
+    servers = [bus.start(name) for name in "abc"]
+    host, (member, other) = split(servers, bus.until(servers))
+    os.kill(member.process.pid, signal.SIGSTOP)
+    bus.until([host, other], **{member.name: "silent"})
+    silent = f"event=peer_changed kind=rerank model={member.name} state=not_responding "
+    for server in (host, other):
+        server.wait(silent)
+    os.kill(member.process.pid, signal.SIGCONT)
+    assert bus.until(servers) == host.name
+    for server in (host, other):
+        assert not events(server, "peer_left"), server.lines
+    # A stopped one that is killed is gone at once.
+    os.kill(member.process.pid, signal.SIGSTOP)
+    bus.until([host, other], **{member.name: "silent"})
+    kill(member)
+    other.wait(f"event=peer_left kind=rerank model={member.name} ")
+    end(host, other)
+
+
+def loading(bus):
+    """A server is there from the start of its load."""
+    a = bus.start("a", model="waits")
+    bus.until([], a="loading")
+    b = bus.start("b")
+    b.wait("event=peer_joined kind=rerank model=a state=loading ")
+    bus.until([b], a="loading")
+    Path(bus.root, "waits", "go").touch()
+    b.wait("event=peer_changed kind=rerank model=a state=ready ")
+    bus.until([a, b])
+    end(b, a)
+
+
+def at_once(bus):
+    """Servers that start at the same moment find each other, also beside
+    what killed ones left."""
+    for _ in range(4):
+        servers = [bus.start(name) for name in "abcd"]
+        bus.until(servers)
+        for server in servers:
+            kill(server)
+        assert (bus.directory / "bus.sock").exists()
+
+
+def mute_host(bus):
+    """A host that takes connections and never answers slows down nobody."""
+    bus.directory.mkdir(parents=True, mode=0o700)
+    with (open(bus.directory / "bus.lock", "w") as lock,
+          contextlib.closing(socket.socket(socket.AF_UNIX)) as listener):
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        listener.bind(str(bus.directory / "bus.sock"))
+        listener.listen()
+        servers = [bus.start(name) for name in "ab"]
+        for server in servers:
+            server.listening()
+            assert server.post("answer").startswith("200 ")
+            server.wait("event=peers_silent")
+    bus.until(servers)
+    end(*servers)
+
+
+def no_directory(bus):
+    """Without the directory a server says so once and runs."""
+    Path(bus.root, "gufo").write_text("")
+    server = bus.start("a")
+    server.listening()
+    assert server.post("answer").startswith("200 ")
+    server.wait("event=peers_unavailable")
+    end(server)
+    assert sum("peer" in line for line in server.lines) == 1, server.lines
+
+
+def run(program, scenario):
+    # A socket name has at most 107 bytes, which a build directory may exceed.
+    with tempfile.TemporaryDirectory(prefix="gufo-", dir="/tmp") as root:
+        begin = time.monotonic()
+        scenario(Bus(program, root))
+        print(f"{scenario.__name__}: {time.monotonic() - begin:.1f} s", flush=True)
+
+
+def main():
+    scenarios = (three, killed_host, stopped_host, stopped_member, loading,
+                 at_once, mute_host, no_directory)
+    try:
+        with ThreadPoolExecutor(4) as pool:
+            for result in [pool.submit(run, sys.argv[1], scenario)
+                           for scenario in scenarios]:
+                result.result()
+    finally:
+        for process in Server.running:
+            if process.poll() is None:
+                process.kill()
+
+
+if __name__ == "__main__":
+    main()

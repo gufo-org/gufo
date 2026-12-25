@@ -1325,6 +1325,7 @@
         "tools/**",
         "schemas/**",
         "examples/**",
+        "src/serving/peers/**",
         "src/tooling/**",
         "include/gufo/ext/**",
         "assets/**",

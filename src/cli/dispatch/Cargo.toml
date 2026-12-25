@@ -18,6 +18,7 @@ gufo-ffi = { path = "../../platform/ffi" }
 gufo-image-service = { path = "../../serving/vision/image_service" }
 gufo-json = { path = "../../formats/json" }
 gufo-media-service = { path = "../../serving/media/media_service" }
+gufo-peers = { path = "../../serving/peers" }
 gufo-serve-host = { path = "../../serving/launch/serve_host" }
 gufo-video-jobs = { path = "../../serving/vision/video_jobs" }
 gufo-video-parameters = { path = "../../ext/video_parameters" }

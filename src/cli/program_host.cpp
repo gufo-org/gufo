@@ -154,6 +154,7 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
       .speak_driver = SpeakDriver,
       .diagnose_collect = DiagnoseCollect,
       .diagnose_machine = DiagnoseMachine,
+      .peers = &gufo::cli::PeersHost(),
   };
   Flush();
   return run(context, &host);

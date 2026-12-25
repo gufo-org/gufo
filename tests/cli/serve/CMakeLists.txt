@@ -40,6 +40,14 @@ add_test(NAME server_program_test
     $<TARGET_FILE:gufo_services_program>)
 set_tests_properties(server_program_test PROPERTIES
   LABELS "cpu;server;cli" PROCESSORS 4 TIMEOUT 120)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_test(NAME peers_program_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/peers_program_test.py
+      $<TARGET_FILE:gufo_services_program>)
+  set_tests_properties(peers_program_test PROPERTIES
+    LABELS "cpu;server;cli" PROCESSORS 4 TIMEOUT 120)
+endif()
 add_test(NAME media_program_test
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/media_program_test.py
     $<TARGET_FILE:gufo_services_program>)
