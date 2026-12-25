@@ -17,8 +17,8 @@ use axum::response::Response;
 use axum::routing::{MethodRouter, any};
 use bytes::Bytes;
 use gufo_http_server::{
-    Application, Exchange, GufoHttpResponder, HandlerRequest, HeartbeatCallback, Reply,
-    ReplyFuture, gufo_http_cancel_is_cancelled, gufo_http_cancel_release, gufo_http_cancel_retain,
+    Application, Exchange, GufoHttpResponder, HandlerRequest, Reply, ReplyFuture, SentCallback,
+    gufo_http_cancel_is_cancelled, gufo_http_cancel_release, gufo_http_cancel_retain,
 };
 use http::header::{AsHeaderName, CONTENT_TYPE};
 use http::request::Parts;
@@ -415,8 +415,8 @@ fn answer(
     let streamed = |responder: &mut GufoHttpResponder, stream: Stream<'_>, status: u16, headers| {
         let Stream { events, defer, run } = stream;
         let sent = traced.then(|| Arc::new(Mutex::new(Vec::new())));
-        let pings =
-            sent.clone().map(|sent| HeartbeatCallback::from_fn(move |ping| record(&sent, ping)));
+        let on_sent =
+            sent.clone().map(|sent| SentCallback::from_fn(move |piece| record(&sent, piece)));
         let trace = |outcome: &str| {
             if let Some(sent) = &sent {
                 let sent = sent.lock().map(|mut sent| std::mem::take(&mut *sent));
@@ -425,17 +425,8 @@ fn answer(
         };
         let mut ended = Ended::default();
         let written =
-            responder.try_respond_stream(status, headers, events, defer, pings, |write| {
-                ended = match &sent {
-                    None => run(write),
-                    Some(sent) => run(&mut |piece| {
-                        let connected = write(piece);
-                        if connected {
-                            record(sent, piece);
-                        }
-                        connected
-                    }),
-                }?;
+            responder.try_respond_stream(status, headers, events, defer, on_sent, |write| {
+                ended = run(write)?;
                 let _ = host.device_lost();
                 Ok(ended.error_code.is_none() || ended.error_sent)
             });

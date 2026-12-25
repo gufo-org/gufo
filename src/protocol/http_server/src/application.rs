@@ -188,7 +188,6 @@ mod tests {
     use crate::bridge::StreamItem;
     use crate::connection::ConnectionTracker;
     use http_body_util::BodyExt;
-    use std::sync::Mutex;
     use tokio::sync::mpsc;
     use tokio::time::timeout;
 
@@ -233,7 +232,7 @@ mod tests {
             rx,
             heartbeat: None,
             heartbeat_interval: Duration::ZERO,
-            on_heartbeat: Arc::new(Mutex::new(None)),
+            on_sent: None,
             cancel: Arc::clone(&cancel),
             done: false,
             yielded_chunk: false,

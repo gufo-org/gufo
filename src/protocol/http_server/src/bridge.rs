@@ -63,11 +63,18 @@ impl GufoHttpCancel {
     }
 }
 
-/// Called when a stream sends a ping (used by `--trace` to record its bytes).
-pub struct HeartbeatCallback(Box<OnPing>);
-type OnPing = dyn Fn(&[u8]) + Send;
+/// Called with each piece and ping of a stream, in the order the client gets
+/// them (used by `--trace` to record a response).
+pub struct SentCallback(Box<OnSent>);
+type OnSent = dyn Fn(&[u8]) + Send;
 
-impl HeartbeatCallback {
+/// Two threads add to a stream: the handler queues pieces, the connection sends
+/// pings. Each reports what it adds under this lock, so that no other piece or
+/// ping gets between the report and its place in the stream. Empty once the
+/// handler is done.
+type SharedSent = Arc<Mutex<Option<SentCallback>>>;
+
+impl SentCallback {
     pub fn from_fn(call: impl Fn(&[u8]) + Send + 'static) -> Self {
         Self(Box::new(call))
     }
@@ -104,7 +111,7 @@ pub enum ResponseBody {
         rx: mpsc::Receiver<StreamItem>,
         heartbeat: Option<Pin<Box<Sleep>>>,
         heartbeat_interval: Duration,
-        on_heartbeat: Arc<Mutex<Option<HeartbeatCallback>>>,
+        on_sent: Option<SharedSent>,
         cancel: Arc<GufoHttpCancel>,
         done: bool,
         yielded_chunk: bool,
@@ -141,7 +148,7 @@ impl Body for ResponseBody {
                 rx,
                 heartbeat,
                 heartbeat_interval,
-                on_heartbeat,
+                on_sent,
                 cancel,
                 done,
                 yielded_chunk,
@@ -194,11 +201,16 @@ impl Body for ResponseBody {
                                 Box::pin(tokio::time::sleep(*heartbeat_interval))
                             });
                             if sleep.as_mut().poll(cx).is_ready() {
+                                let sent = on_sent.as_ref().and_then(|sent| sent.lock().ok());
+                                // A piece reported since `rx` was polled goes
+                                // out first.
+                                if sent.is_some() && !rx.is_empty() {
+                                    cx.waker().wake_by_ref();
+                                    return Poll::Pending;
+                                }
                                 sleep.as_mut().reset(Instant::now() + *heartbeat_interval);
-                                if let Ok(guard) = on_heartbeat.lock()
-                                    && let Some(cb) = guard.as_ref()
-                                {
-                                    cb.notify(SSE_PING);
+                                if let Some(callback) = sent.as_ref().and_then(|s| s.as_ref()) {
+                                    callback.notify(SSE_PING);
                                 }
                                 return Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(
                                     SSE_PING,
@@ -348,11 +360,11 @@ impl GufoHttpResponder {
         headers: Vec<(HeaderName, HeaderValue)>,
         events: bool,
         defer_headers: bool,
-        on_heartbeat: Option<HeartbeatCallback>,
+        on_sent: Option<SentCallback>,
         write: impl FnOnce(&mut (dyn FnMut(&[u8]) -> bool + Send)) -> Result<bool, E>,
     ) -> Result<bool, (E, bool)> {
         let Some(mut stream) =
-            self.respond_stream_begin(status, headers, events, defer_headers, on_heartbeat)
+            self.respond_stream_begin(status, headers, events, defer_headers, on_sent)
         else {
             return Ok(false);
         };
@@ -375,7 +387,7 @@ impl GufoHttpResponder {
         headers: Vec<(HeaderName, HeaderValue)>,
         is_sse: bool,
         defer_headers: bool,
-        on_heartbeat: Option<HeartbeatCallback>,
+        on_sent: Option<SentCallback>,
     ) -> Option<GufoHttpStream> {
         let tx = self.tx.take()?;
         let (chunk_tx, chunk_rx) = mpsc::channel(STREAM_CHANNEL_CAPACITY);
@@ -385,14 +397,14 @@ impl GufoHttpResponder {
             Duration::ZERO
         };
 
-        let on_heartbeat = Arc::new(Mutex::new(on_heartbeat));
+        let on_sent = on_sent.map(|callback| Arc::new(Mutex::new(Some(callback))));
         let pending_head = PendingStreamHead {
             status,
             headers,
             force_close: self.force_close || self.is_head,
             chunk_rx: Some(chunk_rx),
             heartbeat_interval,
-            on_heartbeat: Arc::clone(&on_heartbeat),
+            on_sent: on_sent.clone(),
             cancel: Arc::clone(&self.cancel),
         };
 
@@ -400,7 +412,8 @@ impl GufoHttpResponder {
             responder_tx: Some(tx),
             pending_head: Some(pending_head),
             chunk_tx,
-            on_heartbeat,
+            runtime: self.runtime.clone(),
+            on_sent,
             started: false,
             connected: true,
         };
@@ -473,7 +486,7 @@ struct PendingStreamHead {
     force_close: bool,
     chunk_rx: Option<mpsc::Receiver<StreamItem>>,
     heartbeat_interval: Duration,
-    on_heartbeat: Arc<Mutex<Option<HeartbeatCallback>>>,
+    on_sent: Option<SharedSent>,
     cancel: Arc<GufoHttpCancel>,
 }
 
@@ -483,15 +496,16 @@ pub struct GufoHttpStream {
     responder_tx: Option<oneshot::Sender<Response<ResponseBody>>>,
     pending_head: Option<PendingStreamHead>,
     chunk_tx: mpsc::Sender<StreamItem>,
-    on_heartbeat: Arc<Mutex<Option<HeartbeatCallback>>>,
+    runtime: Handle,
+    on_sent: Option<SharedSent>,
     started: bool,
     connected: bool,
 }
 
 impl Drop for GufoHttpStream {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.on_heartbeat.lock() {
-            *guard = None;
+        if let Some(Ok(mut sent)) = self.on_sent.as_ref().map(|sent| sent.lock()) {
+            *sent = None;
         }
     }
 }
@@ -531,7 +545,7 @@ impl GufoHttpStream {
             rx: chunk_rx,
             heartbeat: None,
             heartbeat_interval: head.heartbeat_interval,
-            on_heartbeat: head.on_heartbeat,
+            on_sent: head.on_sent,
             cancel: head.cancel,
             done: false,
             yielded_chunk: false,
@@ -561,15 +575,31 @@ impl GufoHttpStream {
         }
         const MAX_CHUNK_BYTES: usize = 64 * 1024;
         for piece in data.chunks(MAX_CHUNK_BYTES) {
-            if self
-                .chunk_tx
-                .blocking_send(StreamItem::Chunk(Bytes::copy_from_slice(piece)))
-                .is_err()
-            {
+            if !self.queue(piece) {
                 self.connected = false;
                 return false;
             }
         }
+        true
+    }
+
+    /// Queues a piece once there is room, or returns false when the client has
+    /// left. Only a piece that has its place in the queue is reported.
+    fn queue(&self, piece: &[u8]) -> bool {
+        let item = StreamItem::Chunk(Bytes::copy_from_slice(piece));
+        let Some(sent) = &self.on_sent else {
+            return self.chunk_tx.blocking_send(item).is_ok();
+        };
+        // The wait for room is over before the lock is taken: the connection
+        // makes room, and may need the lock for a ping.
+        let Ok(place) = self.runtime.block_on(self.chunk_tx.reserve()) else {
+            return false;
+        };
+        let sent = sent.lock();
+        if let Ok(Some(callback)) = sent.as_deref() {
+            callback.notify(piece);
+        }
+        place.send(item);
         true
     }
 
@@ -598,5 +628,40 @@ impl GufoHttpStream {
 fn apply_headers(map: &mut HeaderMap, headers: Vec<(HeaderName, HeaderValue)>) {
     for (name, value) in headers {
         map.append(name, value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    /// The ping is due while the piece is reported but not queued yet.
+    #[tokio::test]
+    async fn a_ping_due_while_a_piece_is_queued_is_reported_in_the_order_sent() {
+        const PIECE: &[u8] = b"data: text\n\n";
+        const INTERVAL: Duration = Duration::from_millis(1);
+        let (answer, answered) = oneshot::channel();
+        let (_stop, shutdown) = watch::channel(false);
+        let cancel = Arc::new(GufoHttpCancel::new(shutdown.clone()));
+        let runtime = Handle::current();
+        let mut responder =
+            GufoHttpResponder::new(answer, None, runtime, shutdown, cancel, false, false, INTERVAL);
+        let reported = Arc::new(Mutex::new(Vec::new()));
+        let report = Arc::clone(&reported);
+        let on_sent = SentCallback::from_fn(move |bytes| {
+            report.lock().unwrap().extend_from_slice(bytes);
+            if bytes == PIECE {
+                std::thread::sleep(50 * INTERVAL);
+            }
+        });
+        let handler = std::thread::spawn(move || {
+            responder.try_respond_stream(200, Vec::new(), true, false, Some(on_sent), |write| {
+                Ok::<_, ()>(write(PIECE) && write(PIECE))
+            })
+        });
+        let sent = answered.await.unwrap().into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(handler.join().unwrap(), Ok(true));
+        assert_eq!(sent, reported.lock().unwrap().as_slice());
     }
 }
