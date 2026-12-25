@@ -7,17 +7,17 @@ against `main` at `87d79697`. `gufo bench`, one build at a time in the order
 main, new, main; decode tok/s, the mean of the two `main` runs first. Output
 hashes are identical in every row.
 
-| Model | Drafter | Shallow | 4,096 tokens | 32,768 tokens |
-| --- | --- | ---: | ---: | ---: |
-| Flash-Next | none | 36.10 → 37.02 (+2.5%) | 35.35 → 35.96 (+1.7%) | 35.13 → 35.73 (+1.7%) |
-| Flash-Next | MTP | 79.12 → 79.63 (+0.6%) | | |
-| Flash-Next | DFlash2 | 81.81 → 82.49 (+0.8%) | | |
-| Qwen4 Q4 | none | 70.94 → 71.52 (+0.8%) | 68.71 → 69.07 (+0.5%) | 67.65 → 67.98 (+0.5%) |
-| Qwen4 Q4 | MTP | 112.56 → 112.97 (+0.4%) | | |
-| Qwen4 Q4 | DFlash2 | 116.09 → 116.66 (+0.5%) | | |
-| Qwen4 Q8 | none | 53.00 → 53.35 (+0.7%) | 52.09 → 52.38 (+0.6%) | 51.61 → 51.88 (+0.5%) |
-| Qwen4 Q8 | MTP | 197.10 → 197.36 (+0.1%) | | |
-| Qwen4 Q8 | DFlash2 | 190.36 → 190.73 (+0.2%) | | |
+| Model | Drafter | Shallow | 4,096 tokens | 32,768 tokens | 131,072 tokens |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Flash-Next | none | 36.11 → 37.67 (+4.3%) | 35.36 → 36.82 (+4.1%) | 35.14 → 36.56 (+4.1%) | 34.69 → 36.09 (+4.1%) |
+| Flash-Next | MTP | 79.10 → 80.58 (+1.9%) | 66.88 → 68.80 (+2.9%) | | |
+| Flash-Next | DFlash2 | 81.78 → 83.41 (+2.0%) | 52.05 → 53.54 (+2.9%) | | |
+| Qwen4 Q4 | none | 70.93 → 72.89 (+2.8%) | 68.70 → 70.69 (+2.9%) | 67.65 → 69.58 (+2.9%) | 66.00 → 67.91 (+2.9%) |
+| Qwen4 Q4 | MTP | 112.47 → 114.40 (+1.7%) | 420.70 → 422.21 (+0.4%) | | |
+| Qwen4 Q4 | DFlash2 | 116.06 → 118.00 (+1.7%) | 425.99 → 426.60 (+0.1%) | | |
+| Qwen4 Q8 | none | 52.98 → 54.30 (+2.5%) | 52.09 → 53.50 (+2.7%) | 51.61 → 53.02 (+2.7%) | 50.82 → 52.16 (+2.6%) |
+| Qwen4 Q8 | MTP | 196.85 → 197.09 (+0.1%) | 259.35 → 259.49 (+0.1%) | | |
+| Qwen4 Q8 | DFlash2 | 190.19 → 190.63 (+0.2%) | 261.25 → 261.27 (level) | | |
 
 | Experiment | Outcome |
 | --- | --- |
@@ -50,7 +50,7 @@ hashes are identical in every row.
 | DFlash2 widths that also weigh whether the prompt copy agrees with the draft, or copies that replace a draft after 5, 8 or 12 matching tokens | Rejected: −0.4% to +0.2% in replays of 16 prompts. Knowing every accepted length in advance would gain 11–12%. |
 
 One token reads about 5.75 GB, 23.1 ms at the 249 GB/s this machine reaches, and
-now takes 27.0 ms. Bare reads of expert-sized pieces reach 213, 220 and 233
+now takes 26.5 ms. Bare reads of expert-sized pieces reach 213, 220 and 233
 GB/s for 10, 25 and 50 pieces per launch, and the expert kernels already run at
 200–220.
 
