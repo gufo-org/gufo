@@ -10,16 +10,40 @@ use crate::scheduler::{PromptMemory, Shared, Submission};
 use crate::stops::StopFilter;
 use crate::sync::{elapsed_ms, lock};
 use std::ffi::c_void;
+use std::panic::resume_unwind;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
-use std::time::Instant;
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
 
 /// Runs `test` with a worker whose steps take up to three requests.
-fn with_worker(options: GufoSchedulerOptions, test: impl FnOnce(&mut Worker, &Model)) {
+fn with_worker(
+    options: impl FnOnce() -> GufoSchedulerOptions + Send + 'static,
+    test: impl FnOnce(&mut Worker, &Model) + Send + 'static,
+) {
     with_model(Fault::None, options, test);
 }
 
-fn with_model(fault: Fault, options: GufoSchedulerOptions, test: impl FnOnce(&mut Worker, &Model)) {
+/// A worker that makes no progress would keep the whole run from ending, so
+/// the test fails after a minute and leaves its thread behind.
+fn with_model(
+    fault: Fault,
+    options: impl FnOnce() -> GufoSchedulerOptions + Send + 'static,
+    test: impl FnOnce(&mut Worker, &Model) + Send + 'static,
+) {
+    let (done, finished) = channel();
+    let thread = std::thread::spawn(move || {
+        run(fault, options(), test);
+        done.send(()).unwrap();
+    });
+    let waited = finished.recv_timeout(Duration::from_secs(60));
+    assert_ne!(waited, Err(RecvTimeoutError::Timeout), "the worker makes no progress");
+    if let Err(panic) = thread.join() {
+        resume_unwind(panic);
+    }
+}
+
+fn run(fault: Fault, options: GufoSchedulerOptions, test: impl FnOnce(&mut Worker, &Model)) {
     let model = Model::new(fault);
     let (metrics, slot) = metrics();
     let plans = (1..=3).map(|width| GufoSchedulerPlan { width, batched: width > 1 }).collect();
@@ -94,7 +118,7 @@ fn steps(model: &Model) -> Vec<String> {
 
 #[test]
 fn a_request_that_missed_its_step_for_a_capture_is_due_again() {
-    with_worker(options(), |worker, model| {
+    with_worker(options, |worker, model| {
         let request = admit_decoder(worker, model, 'a', 0);
         // Finished right after the step was skipped for it.
         request.lane().captures.store(1, SeqCst);
@@ -109,8 +133,11 @@ fn a_request_that_missed_its_step_for_a_capture_is_due_again() {
 #[test]
 fn a_prompt_does_not_go_first_to_join_a_decoder_that_had_its_turn() {
     // One unit holds the prompt, so that it could go first.
-    let mut options = options();
-    options.profile.unit_tokens = 8;
+    let options = || {
+        let mut options = options();
+        options.profile.unit_tokens = 8;
+        options
+    };
     with_worker(options, |worker, model| {
         let _due = admit_decoder(worker, model, 'a', 1);
         worker.queues.decoding[0].decode_due = true;
@@ -124,8 +151,11 @@ fn a_prompt_does_not_go_first_to_join_a_decoder_that_had_its_turn() {
 
 #[test]
 fn a_decoder_with_a_token_does_not_wait_for_a_prompt_to_join_it() {
-    let mut options = options();
-    options.profile.unit_tokens = 8;
+    let options = || {
+        let mut options = options();
+        options.profile.unit_tokens = 8;
+        options
+    };
     with_worker(options, |worker, model| {
         let _decoder = admit_decoder(worker, model, 'a', 0);
         worker.step(false);
@@ -139,7 +169,7 @@ fn a_decoder_with_a_token_does_not_wait_for_a_prompt_to_join_it() {
 
 #[test]
 fn a_round_between_layer_groups_ends_the_round_it_interrupts() {
-    with_worker(options(), |worker, model| {
+    with_worker(options, |worker, model| {
         let _requests = ['a', 'b'].map(|name| admit_decoder(worker, model, name, 1));
         worker.core.round_remaining = 1;
         assert!(worker.yield_round());
@@ -150,7 +180,7 @@ fn a_round_between_layer_groups_ends_the_round_it_interrupts() {
 
 #[test]
 fn the_last_adapted_request_ends_the_round() {
-    with_worker(options(), |worker, model| {
+    with_worker(options, |worker, model| {
         let _requests = ['a', 'b'].map(|name| admit_decoder(worker, model, name, 0));
         let adapted = admit_decoder(worker, model, 'c', 1);
         worker.core.round_remaining = 1;
@@ -168,7 +198,7 @@ fn the_last_adapted_request_ends_the_round() {
 
 #[test]
 fn a_decoder_paused_for_memory_leaves_the_round() {
-    let options = GufoSchedulerOptions { shared_state: true, ..options() };
+    let options = || GufoSchedulerOptions { shared_state: true, ..options() };
     with_worker(options, |worker, model| {
         let requests = ['a', 'b', 'c'].map(|name| admit_decoder(worker, model, name, 1));
         // The third one had its turn.
@@ -185,7 +215,7 @@ fn a_decoder_paused_for_memory_leaves_the_round() {
 fn only_a_pass_that_nobody_waited_for_measures_the_rate() {
     let measured = |worker: &Worker| worker.core.prefill_rate.estimate(256).is_some();
     let run = |test: fn(&mut Worker, &Model) -> Vec<Client>, expected: bool| {
-        with_worker(options(), |worker, model| {
+        with_worker(options, move |worker, model| {
             // Fewer tokens or less time are no sample.
             model.pass_tokens.store(256, SeqCst);
             model.pass_ms.store(2, SeqCst);
@@ -212,7 +242,7 @@ fn only_a_pass_that_nobody_waited_for_measures_the_rate() {
 
 #[test]
 fn the_time_of_a_pass_excludes_the_round_between_its_groups() {
-    with_model(Fault::RoundInEachPass, options(), |worker, model| {
+    with_model(Fault::RoundInEachPass, options, |worker, model| {
         model.step_ms.store(50, SeqCst);
         let _decoder = admit_decoder(worker, model, 'a', 0);
         let _prompt = admit(worker, model, 'p', 0);
