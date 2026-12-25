@@ -137,19 +137,9 @@ pub fn measure_cpu(options: &Options, sum: impl Fn(&[u8]) -> u64) -> Vec<PathRes
     vec![copy, read, write]
 }
 
-/// A speed in the text report: its whole part and its hundredths.
-#[allow(clippy::cast_possible_truncation)]
-fn speed(value: f64) -> String {
-    // What x86-64 gives for a number that no `int` holds.
-    let int = |value: f64| {
-        let whole = value.trunc();
-        if whole > f64::from(i32::MIN) && whole <= f64::from(i32::MAX) {
-            whole as i32
-        } else {
-            i32::MIN
-        }
-    };
-    format!("{}.{}", int(value), int(value * 100.0) % 100)
+/// A speed in the text report.
+pub(crate) fn speed(value: f64) -> String {
+    format!("{value:.2}")
 }
 
 impl Report {

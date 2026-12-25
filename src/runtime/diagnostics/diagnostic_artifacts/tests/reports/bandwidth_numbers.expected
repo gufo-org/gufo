@@ -125,9 +125,9 @@ Working Set     : 256 MiB
 
 Backend Path                      Median GB/s   P95 GB/s    Max GB/s    Status      
 ------------------------------------------------------------------------------------
-cpu     one                       0.0           0.0         0.0         completed   
-cpu     none                      0.0           0.0         0.0         completed   
-cpu     large                     268435456.-48 -2147483648.-48-2147483648.-48completed   
+cpu     one                       0.00          0.00        0.00        completed   
+cpu     none                      0.00          0.00        0.00        completed   
+cpu     large                     268435456.00  9007199254740992.009007199254740992.00completed   
 cpu     halves                    0.69          2.67        2.67        completed   
-cpu     twenty                    10.50         19.0        20.0        completed   
-cpu     twenty_one                11.0          20.0        21.0        completed   
+cpu     twenty                    10.50         19.00       20.00       completed   
+cpu     twenty_one                11.00         20.00       21.00       completed   

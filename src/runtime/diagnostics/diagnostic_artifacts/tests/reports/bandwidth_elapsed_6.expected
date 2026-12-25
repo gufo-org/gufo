@@ -40,4 +40,4 @@ Working Set     : 256 MiB
 
 Backend Path                      Median GB/s   P95 GB/s    Max GB/s    Status      
 ------------------------------------------------------------------------------------
-cpu     a_name_longer_than_its_column_of_261.0           1.0         1.0         completed   
+cpu     a_name_longer_than_its_column_of_261.00          1.00        1.00        completed   

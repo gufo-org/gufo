@@ -91,7 +91,7 @@ Working Set     : 256 MiB
 
 Backend Path                      Median GB/s   P95 GB/s    Max GB/s    Status      
 ------------------------------------------------------------------------------------
-cpu     cpu_copy                  61.0          62.50       62.50       completed   
-cpu     cpu_read                  12.5          12.5        12.5        completed   
-cpu     cpu_write                 0.7           0.50        0.50        completed   
-hip     hip_h2d                   100.0         100.0       100.0       completed   
+cpu     cpu_copy                  61.01         62.50       62.50       completed   
+cpu     cpu_read                  12.05         12.05       12.05       completed   
+cpu     cpu_write                 0.08          0.50        0.50        completed   
+hip     hip_h2d                   100.00        100.00      100.00      completed   

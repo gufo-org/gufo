@@ -57,6 +57,6 @@ Working Set     : 256 MiB
 
 Backend Path                      Median GB/s   P95 GB/s    Max GB/s    Status      
 ------------------------------------------------------------------------------------
-hip     hip_device_visible        0.0           0.0         0.0         unavailable  (No HIP GPU device found)
-hip     q"\	x                     0.0           0.0         0.0         unavailable  (quote " back \ line 
+hip     hip_device_visible        0.00          0.00        0.00        unavailable  (No HIP GPU device found)
+hip     q"\	x                     0.00          0.00        0.00        unavailable  (quote " back \ line 
  tab 	 end)

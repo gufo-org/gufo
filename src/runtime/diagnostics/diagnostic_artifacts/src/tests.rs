@@ -1,6 +1,7 @@
 //! `tests/reports`: each `.report` file has the measured values, and
 //! `.expected` the JSON and the text that the C++ writer, which this crate
-//! replaced, made of them.
+//! replaced, made of them; the speeds in the text are corrected to two
+//! decimals.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -372,4 +373,10 @@ fn reports_follow_their_schemas() {
         follows(&parse(&report), &schema, name);
         assert!(Validation::of(&report).is_valid(), "{name}");
     }
+}
+
+#[test]
+fn text_speeds_keep_their_hundredths() {
+    let shown = [12.05, 12.5, 12.0, 0.05, 0.075, 12.999].map(crate::bandwidth::speed);
+    assert_eq!(shown, ["12.05", "12.50", "12.00", "0.05", "0.07", "13.00"]);
 }
