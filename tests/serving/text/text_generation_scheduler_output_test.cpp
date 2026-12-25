@@ -3,40 +3,6 @@
 
 namespace {
 
-TEST_CASE("TestStopSequenceChunkBoundaries") {
-  using gufo::server::StopSequenceFilter;
-  const auto check = [](std::vector<std::string> stops, std::string text,
-                        std::string expected, std::string matched) {
-    // Include single-byte token pieces and every two-piece boundary.
-    for (std::size_t split = 0; split <= text.size() + 1; ++split) {
-      StopSequenceFilter filter(stops);
-      std::string output;
-      if (split > text.size()) {
-        for (const char byte : text)
-          output += filter.Push(std::string_view(&byte, 1));
-      } else {
-        output += filter.Push(std::string_view(text).substr(0, split));
-        output += filter.Push(std::string_view(text).substr(split));
-      }
-      output += filter.Finish();
-      Expect(output == expected,
-             "stop matching is independent of token boundaries");
-      Expect(filter.stopped() == !matched.empty(), "correct stop detection");
-      if (filter.stopped())
-        Expect(filter.matched_sequence() == matched,
-               "correct matched sequence");
-    }
-  };
-  check({"<STOP>"}, "before<STOP>after", "before", "<STOP>");
-  check({"END", "STOP"}, "stENDlaterSTOP", "st", "END");
-  check({"abc", "b"}, "abc", "a", "b");
-  check({"aba", "ba"}, "aba", "", "aba");
-  check({"abab"}, "aaababtail", "aa", "abab");
-  check({"┌終"}, "hi┌終later", "hi", "┌終");
-  check({"STOP"}, "SSTOSTxST", "SSTOSTxST", "");
-  check({"STOP"}, "STOP", "", "STOP");
-}
-
 TEST_CASE("TestStopSequencesPreserveExecutedState") {
   using Finish = gufo::server::TextGenerationBackend::FinishReason;
   for (const bool multi : {false, true}) {

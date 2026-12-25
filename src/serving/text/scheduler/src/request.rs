@@ -356,14 +356,14 @@ impl Job {
                 common.output_budget.release(std::mem::take(&mut output.buffered));
             }
             self.numbers.max_buffered_output_bytes = output.high_water;
-            output.end = Some(End {
+            output.end = Some(Box::new(End {
                 failed,
                 numbers: self.numbers,
                 text: std::mem::take(&mut self.text),
                 tokens: std::mem::take(&mut self.tokens),
                 piece_ends: std::mem::take(&mut self.piece_ends),
                 stop_sequence: self.stops.matched().unwrap_or_default().to_vec(),
-            });
+            }));
             request.release_charge();
             if std::mem::take(&mut self.processing) {
                 if let Some(session) = self.session.take() {

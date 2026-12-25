@@ -80,8 +80,8 @@ impl Queue {
         self.clients.iter().flatten().map(|job| &**job)
     }
 
-    pub fn drain(&mut self) -> Vec<Box<Job>> {
-        let jobs: Vec<_> = self.clients.drain(..).flatten().collect();
+    pub fn drain(&mut self) -> VecDeque<Box<Job>> {
+        let jobs: VecDeque<_> = self.clients.drain(..).flatten().collect();
         self.removed(jobs.len());
         jobs
     }

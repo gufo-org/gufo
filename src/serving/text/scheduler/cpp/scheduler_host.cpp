@@ -268,9 +268,8 @@ std::int32_t ExtendState(void* context, void* lane, std::size_t generated,
     const std::size_t prompt = self.runner_request.prompt_tokens();
     const std::size_t position = prompt + generated;
     // Where this request ends: its token limit, or the context.
-    const std::size_t end =
-        std::min<std::size_t>(pool.runner().Descriptor().max_context,
-                              prompt + token_limit);
+    const std::size_t end = std::min<std::size_t>(
+        pool.runner().Descriptor().max_context, prompt + token_limit);
     const std::size_t need = account->need_tokens();
     if (need >= end || need >= position + kStateLeadTokens)
       return true;
@@ -443,21 +442,21 @@ void Decide(void* context, GufoSchedulerDecision decision,
     return;
   }
   host.decoding.clear();
-  for (const auto& decoder : std::span(queues->decoding, queues->decoding_count))
+  for (const auto& decoder :
+       std::span(queues->decoding, queues->decoding_count))
     host.decoding.push_back({.due = decoder.due, .started = decoder.started});
   if (decision == GUFO_SCHEDULER_DECIDE_BETWEEN_GROUPS) {
     if (const auto unit = host.policy.BetweenGroups(host.decoding))
       *work = ToWork(*unit);
     return;
   }
-  const auto next =
-      host.policy.Next({.prefilling = host.prefilling,
-                        .decoding = host.decoding,
-                        .capturing = queues->capturing,
-                        .forming_batch = queues->forming_batch,
-                        .after_decode = queues->after_decode,
-                        .admission_open = queues->admission_open},
-                       host.prefill_rate);
+  const auto next = host.policy.Next({.prefilling = host.prefilling,
+                                      .decoding = host.decoding,
+                                      .capturing = queues->capturing,
+                                      .forming_batch = queues->forming_batch,
+                                      .after_decode = queues->after_decode,
+                                      .admission_open = queues->admission_open},
+                                     host.prefill_rate);
   if (const auto* decode = std::get_if<sched::DecodeWork>(&next)) {
     *work = ToWork(*decode);
     return;
@@ -644,8 +643,8 @@ std::int32_t Finish(void* lane, GufoSchedulerFinish finish,
     // A stop sequence may land on a preview, an unadvanced AR token, or inside
     // an accepted speculative block. Retain only correctly labelled executed
     // state, as for an interrupted request.
-    auto retained = finish == GUFO_SCHEDULER_COMMIT ? request.Commit()
-                                                    : request.Cancel();
+    auto retained =
+        finish == GUFO_SCHEDULER_COMMIT ? request.Commit() : request.Cancel();
     self.component_cache = std::move(retained.component_cache);
     numbers->cache_snapshot_bytes = retained.snapshot_bytes;
     numbers->cache_snapshot_ms = retained.snapshot_ms;

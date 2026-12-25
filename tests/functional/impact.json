@@ -874,6 +874,7 @@
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
         "src/serving/*/text_generation_scheduler.*",
+        "src/serving/text/scheduler/**",
         "src/serving/*/text_model_runner.*",
         "src/models/qwen38_flash_next/**"
       ]
@@ -1025,6 +1026,7 @@
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
         "src/serving/*/text_generation_scheduler.*",
+        "src/serving/text/scheduler/**",
         "src/serving/*/text_model_runner.*",
         "tests/functional/cache_growth.py"
       ]
@@ -1053,6 +1055,7 @@
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
         "src/serving/*/text_generation_scheduler.*",
+        "src/serving/text/scheduler/**",
         "src/serving/*/text_model_runner.*",
         "src/models/qwen38_flash_next/**",
         "tests/functional/cache_depth.py"
@@ -1083,6 +1086,7 @@
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
         "src/serving/*/text_generation_scheduler.*",
+        "src/serving/text/scheduler/**",
         "src/serving/*/text_model_runner.*",
         "tests/functional/cache_stalls.py"
       ]
@@ -1111,6 +1115,7 @@
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
         "src/serving/*/text_generation_scheduler.*",
+        "src/serving/text/scheduler/**",
         "src/serving/*/text_model_runner.*",
         "tests/functional/cache_rotation.py"
       ]
@@ -1140,6 +1145,7 @@
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
         "src/serving/*/text_generation_scheduler.*",
+        "src/serving/text/scheduler/**",
         "src/serving/*/text_model_runner.*",
         "tests/functional/cache_concurrency.py"
       ]
@@ -1169,6 +1175,7 @@
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
         "src/serving/*/text_generation_scheduler.*",
+        "src/serving/text/scheduler/**",
         "src/serving/*/text_model_runner.*",
         "tests/functional/cache_shared_prefix.py"
       ]
@@ -1197,6 +1204,7 @@
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
         "src/serving/*/text_generation_scheduler.*",
+        "src/serving/text/scheduler/**",
         "src/serving/*/text_model_runner.*",
         "tests/functional/cache_bridge.py"
       ]

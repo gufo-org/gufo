@@ -8,6 +8,7 @@ use crate::request::{Request, RequestOptions, Watch};
 use crate::scheduler::{PromptMemory, Scheduler, Submission};
 use crate::stops::StopFilter;
 use gufo_ffi::{export_free, guard, guard_or, input, output, try_box};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 export_free! {
@@ -123,7 +124,14 @@ pub unsafe extern "C" fn gufo_scheduler_submit(
             },
         };
         match shared.submit(submission) {
-            Ok(request) => Some(try_box(Consumer::new(request))),
+            Ok(request) => {
+                let consumer = try_box(Consumer::new(Arc::clone(&request)));
+                if consumer.is_null() {
+                    // It is queued already, and nobody would read it.
+                    request.cancel();
+                }
+                Some(consumer)
+            }
             Err(refused) => {
                 *refusal = refused;
                 None

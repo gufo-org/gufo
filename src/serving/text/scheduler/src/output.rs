@@ -43,7 +43,7 @@ pub struct Output {
     admitted: bool,
     /// The latest unread progress.
     progress: Option<Progress>,
-    pub end: Option<End>,
+    pub end: Option<Box<End>>,
 }
 
 impl Job {
@@ -126,7 +126,7 @@ enum Next {
     Start,
     Progress(Progress),
     Piece(Piece),
-    End(End),
+    End(Box<End>),
 }
 
 /// The client's side of a request.
@@ -134,7 +134,7 @@ pub struct Consumer {
     pub request: Arc<Request>,
     /// What the last event lends.
     piece: Vec<u8>,
-    end: Option<End>,
+    end: Option<Box<End>>,
 }
 
 impl Consumer {

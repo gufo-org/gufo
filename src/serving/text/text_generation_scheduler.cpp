@@ -318,11 +318,9 @@ Result ToResult(const GufoSchedulerEvent& event, SchedulerLane& lane,
   result.decode_ms = numbers.decode_ms;
   result.client_id = std::move(lane.client_id);
   if (numbers.batched_width != 0)
-    result.execution_plan =
-        "batched-w" + std::to_string(numbers.batched_width);
+    result.execution_plan = "batched-w" + std::to_string(numbers.batched_width);
   else
-    result.execution_plan =
-        capacity == 1 ? "serial-c1" : "serial-fallback";
+    result.execution_plan = capacity == 1 ? "serial-c1" : "serial-fallback";
   if (numbers.prefill_unsplit)
     result.prefill_fallback_reason = "incremental_prefill_unavailable";
   result.cache_miss_reason = std::move(lane.cache_miss_reason);
@@ -435,8 +433,9 @@ struct TextGenerationScheduler::Impl {
           .draft_accepted_tokens = slot.draft_accepted_tokens.cell(),
       });
       const auto plan = runner_pool->SelectDecodePlan(slots.size());
-      plans.push_back({.width = plan.physical_width,
-                       .batched = plan.kind == TextExecutionPlanKind::kBatched});
+      plans.push_back(
+          {.width = plan.physical_width,
+           .batched = plan.kind == TextExecutionPlanKind::kBatched});
     }
     const GufoSchedulerOptions options{
         .host = &table,
@@ -810,11 +809,10 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
       impl_->scheduler_policy.request_timeout.count() > 0) {
     const auto timeout = impl_->scheduler_policy.request_timeout;
     const auto remaining = Clock::time_point::max() - metadata.request_start;
-    deadline =
-        timeout >
-                std::chrono::duration_cast<std::chrono::milliseconds>(remaining)
-            ? Clock::time_point::max()
-            : metadata.request_start + timeout;
+    deadline = timeout > std::chrono::duration_cast<std::chrono::milliseconds>(
+                             remaining)
+                   ? Clock::time_point::max()
+                   : metadata.request_start + timeout;
   }
 
   auto handle = std::make_unique<Request::Impl>();
