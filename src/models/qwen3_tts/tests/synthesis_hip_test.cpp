@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cassert>
@@ -9,14 +10,217 @@
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <span>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#include "src/models/qwen3_tts/hip/speaker_encoder_runtime.hpp"
 #include "src/models/qwen3_tts/hip/synthesis_runtime.hpp"
+#include "src/models/qwen3_tts/hip/talker_runtime.hpp"
 #include "tests/support/model_path.hpp"
 #include "tests/support/source_path.hpp"
+
+namespace {
+
+namespace qwen3_tts = gufo::models::qwen3_tts;
+
+// Upstream's greedy live codes for a cloned voice (speaker embedding of
+// clear-english-voice.wav), up to the end of the speech. See "base_xvector"
+// under "live_greedy" in reference_contract.json.
+constexpr const char* kCloneText = "See you tomorrow at nine.";
+constexpr std::size_t kCloneTextTokens = 6;
+constexpr std::array<std::uint32_t, 3 + kCloneTextTokens + 5> kCloneTokens{
+    151644, 77091, 198,    9830, 498,    16577, 518,
+    11627,  13,    151645, 198,  151644, 77091, 198};
+constexpr std::array<std::uint32_t, 30 * 16> kCloneCodes{
+    1995, 1486, 897,  1394, 1055, 1543, 1751, 1804, 488,  240,  743,  146,
+    996,  1953, 599,  206,  215,  1039, 604,  1459, 171,  1153, 1579, 1811,
+    996,  240,  1358, 146,  1555, 1866, 0,    397,  1521, 1039, 604,  1459,
+    2047, 74,   1579, 1296, 1615, 1179, 288,  1630, 527,  715,  85,   1435,
+    690,  1039, 1871, 1518, 1795, 449,  725,  2029, 1172, 103,  743,  362,
+    1713, 781,  812,  803,  690,  1039, 1871, 575,  145,  69,   725,  1908,
+    1615, 1584, 743,  823,  1713, 1529, 376,  1401, 951,  1039, 604,  990,
+    1027, 407,  853,  1296, 1615, 1741, 743,  55,   1108, 1857, 1150, 1023,
+    543,  157,  951,  6,    343,  1747, 1271, 695,  219,  241,  1004, 243,
+    121,  1896, 185,  1748, 1035, 1062, 529,  8,    149,  747,  1228, 916,
+    763,  591,  1237, 1076, 1141, 366,  214,  1395, 1575, 685,  1291, 1111,
+    147,  476,  864,  150,  1950, 1338, 2006, 1014, 1984, 777,  1023, 616,
+    1173, 205,  1396, 1111, 1361, 237,  828,  14,   1562, 1721, 831,  67,
+    408,  1074, 1163, 2014, 774,  176,  1092, 1827, 558,  569,  492,  1924,
+    1673, 1467, 264,  256,  20,   1471, 608,  38,   1009, 1297, 354,  74,
+    407,  516,  141,  1815, 1754, 384,  1417, 68,   55,   1869, 219,  621,
+    1252, 607,  1018, 77,   448,  270,  614,  342,  1296, 1414, 25,   710,
+    1518, 317,  1007, 1088, 397,  263,  192,  1111, 1254, 1270, 139,  767,
+    152,  121,  759,  632,  105,  2043, 385,  383,  397,  1115, 1315, 1111,
+    845,  1725, 31,   554,  688,  534,  1493, 580,  519,  91,   994,  626,
+    318,  88,   2038, 770,  688,  668,  105,  79,   521,  1075, 1179, 1541,
+    1191, 1832, 566,  1168, 1262, 794,  916,  532,  57,   749,  1416, 609,
+    561,  279,  96,   916,  1029, 340,  625,  367,  1119, 307,  1750, 1330,
+    884,  22,   419,  1085, 1963, 1634, 883,  856,  372,  1085, 564,  961,
+    1512, 129,  1514, 190,  342,  1839, 609,  1499, 1532, 845,  883,  1126,
+    1187, 381,  745,  822,  1949, 359,  581,  809,  1032, 321,  697,  1306,
+    1268, 253,  1000, 242,  708,  809,  352,  5,    1472, 411,  1254, 1230,
+    943,  1625, 577,  930,  1794, 1697, 1691, 167,  217,  612,  1730, 1993,
+    319,  152,  135,  1835, 416,  370,  384,  255,  1106, 22,   38,   127,
+    385,  309,  166,  57,   1665, 630,  1116, 416,  1134, 512,  1095, 255,
+    606,  815,  634,  240,  1540, 914,  1,    702,  189,  222,  569,  421,
+    967,  506,  347,  430,  1711, 782,  703,  138,  1646, 929,  357,  1716,
+    1649, 806,  1224, 17,   643,  35,   988,  1483, 1976, 735,  1612, 57,
+    364,  778,  827,  369,  1645, 869,  1186, 1805, 1630, 638,  1416, 1699,
+    1265, 1830, 1690, 829,  151,  101,  228,  1433, 464,  758,  1993, 1381,
+    153,  623,  798,  832,  1659, 154,  1024, 120,  1106, 773,  907,  714,
+    1897, 1039, 1219, 1004, 258,  429,  1913, 832,  1711, 1083, 1530, 621,
+    313,  766,  1428, 421,  313,  1016, 1663, 1785, 1594, 736,  1109, 987,
+    97,   1772, 145,  1385, 61,   1580, 2016, 461,  1289, 531,  1871, 1198,
+    482,  1200, 1298, 1508, 217,  280,  737,  229,  1881, 16,   348,  906,
+};
+
+enum class LiveLayout { kUpstream, kFirstTokenTwice, kNoEndToken };
+
+struct ReplayedCodes {
+  /// Codes that are not the talker's own choice after the codes before them.
+  std::size_t other_choices{0};
+  /// How far a code is below the talker's first choice, in logits.
+  float worst_main_gap{0.0F};
+  float worst_other_gap{0.0F};
+};
+
+/// Feeds `codes` to the talker as if it had chosen them, with the text of
+/// kCloneTokens in `layout`, and asks it for its own choice at every step.
+ReplayedCodes ReplayClone(qwen3_tts::hip::TalkerHipRuntime& talker,
+                          std::span<const float> speaker,
+                          std::span<const std::uint32_t> codes,
+                          LiveLayout layout) {
+  constexpr std::size_t kGroups = 16;
+  constexpr std::uint32_t kCodebook = 2048;
+  constexpr float kRepetitionPenalty = 1.05F;
+  std::string error;
+  qwen3_tts::hip::VoiceClonePromptInput input;
+  input.input_ids = kCloneTokens;
+  input.speaker_embedding = speaker;
+  input.language = "english";
+  input.icl_mode = false;
+  input.dual_track = true;
+  qwen3_tts::hip::TalkerPromptOutput prompt;
+  assert(talker.BuildVoiceClonePrompt(input, &prompt, &error));
+
+  // The prompt holds the first text token; each frame brings one more.
+  std::vector<std::vector<float>> text_rows;
+  const auto text = std::span(kCloneTokens).subspan(3, kCloneTextTokens);
+  for (std::size_t i = layout == LiveLayout::kFirstTokenTwice ? 0 : 1;
+       i < text.size(); ++i) {
+    assert(talker.ProjectTextTokens(text.subspan(i, 1),
+                                    &text_rows.emplace_back(), &error));
+  }
+  if (layout != LiveLayout::kNoEndToken)
+    text_rows.push_back(prompt.tts_eos);
+
+  ReplayedCodes result;
+  const std::uint32_t end = talker.TalkerEosTokenId();
+  qwen3_tts::hip::TalkerPrefillOutput step;
+  assert(talker.Prefill(prompt.embeddings, prompt.tokens, &step, &error));
+  std::vector<bool> spoken(step.logits.size());
+  const std::size_t frames = codes.size() / kGroups;
+  for (std::size_t frame = 0; frame <= frames; ++frame) {
+    // Greedy sampling of the first group, as the runtime does it.
+    const auto score = [&](std::uint32_t token) {
+      const float logit = step.logits[token];
+      if (!spoken[token])
+        return logit;
+      return logit < 0.0F ? logit * kRepetitionPenalty
+                          : logit / kRepetitionPenalty;
+    };
+    std::uint32_t best = 0;
+    for (std::uint32_t token = 1; token < step.logits.size(); ++token) {
+      const bool allowed = token < kCodebook || (token == end && frame >= 2);
+      if (allowed && score(token) > score(best))
+        best = token;
+    }
+    const std::uint32_t main = frame < frames ? codes[frame * kGroups] : end;
+    result.other_choices += main != best ? 1 : 0;
+    result.worst_main_gap =
+        std::max(result.worst_main_gap, score(best) - score(main));
+    if (frame == frames)
+      break;
+    spoken[main] = true;
+
+    const auto given = codes.subspan(frame * kGroups, kGroups);
+    std::vector<std::uint32_t> chosen;
+    assert(talker.PredictCodeFrame(step.last_hidden, main, &chosen, &error));
+    qwen3_tts::hip::CodePredictorOutput trace;
+    assert(talker.PredictCodeFrameTrace(step.last_hidden, main, &trace, &error,
+                                        given));
+    const std::size_t vocabulary = trace.logits.size() / (kGroups - 1);
+    for (std::size_t group = 1; group < kGroups; ++group) {
+      result.other_choices += chosen[group] != given[group] ? 1 : 0;
+      const auto logits =
+          std::span(trace.logits).subspan((group - 1) * vocabulary, vocabulary);
+      result.worst_other_gap =
+          std::max(result.worst_other_gap,
+                   *std::ranges::max_element(logits) - logits[given[group]]);
+    }
+    const std::span<const float> row =
+        frame < text_rows.size() ? text_rows[frame] : prompt.tts_pad;
+    assert(talker.DecodeCodeFrame(given, row, &step, &error));
+  }
+  return result;
+}
+
+/// Checks the live text of a cloned voice against upstream and against the
+/// talker itself. Comparing free-running codes with upstream's would not do:
+/// two choices can be so close that a rounding change swaps them, and every
+/// later code follows from that one.
+void CheckLiveClone(const std::string& root,
+                    const qwen3_tts::AudioBuffer& reference,
+                    const std::vector<std::uint32_t>& live_codes) {
+  std::string error;
+  auto encoder = qwen3_tts::hip::SpeakerEncoderHipRuntime::Create(root, &error);
+  assert(encoder);
+  qwen3_tts::hip::SpeakerEncoderOutput speaker;
+  assert(encoder->Encode(reference, &speaker, &error));
+  auto talker = qwen3_tts::hip::TalkerHipRuntime::Create(root, 1024, &error);
+  assert(talker);
+  const auto replay = [&](std::string_view name,
+                          std::span<const std::uint32_t> codes,
+                          LiveLayout layout) {
+    const ReplayedCodes result =
+        ReplayClone(*talker, speaker.embedding, codes, layout);
+    std::cout << "live_clone " << name << " layout=" << static_cast<int>(layout)
+              << " other_choices=" << result.other_choices
+              << " worst_main_gap=" << result.worst_main_gap
+              << " worst_other_gap=" << result.worst_other_gap << std::endl;
+    return result;
+  };
+
+  // Upstream's codes are at or near the talker's first choice. Over five
+  // texts and two versions of the speaker features that round differently, the
+  // worst gap was 0.38 for the first group and 2.5 for the others. With the
+  // first text token fed twice this text gives 8.7 and 12.
+  constexpr float kMainMargin = 1.0F;
+  constexpr float kOtherMargin = 4.0F;
+  const ReplayedCodes upstream =
+      replay("upstream", kCloneCodes, LiveLayout::kUpstream);
+  assert(upstream.worst_main_gap <= kMainMargin);
+  assert(upstream.worst_other_gap <= kOtherMargin);
+  const ReplayedCodes twice =
+      replay("upstream", kCloneCodes, LiveLayout::kFirstTokenTwice);
+  assert(twice.worst_main_gap > kMainMargin);
+  assert(twice.worst_other_gap > kOtherMargin);
+
+  // The live request must have fed its text in this layout: then each of its
+  // codes is what the talker chooses here, bit for bit. This also sees a
+  // missing end token, which moves the logits less than the margin.
+  assert(!live_codes.empty() && live_codes.size() % 16 == 0);
+  assert(replay("live", live_codes, LiveLayout::kUpstream).other_choices == 0);
+  assert(
+      replay("live", live_codes, LiveLayout::kFirstTokenTwice).other_choices >
+      0);
+  assert(replay("live", live_codes, LiveLayout::kNoEndToken).other_choices > 0);
+}
+
+}  // namespace
 
 int main(int argc, char** argv) {
   namespace tts = gufo::models::qwen3_tts;
@@ -48,15 +252,18 @@ int main(int argc, char** argv) {
       .instruct = "A warm adult voice with clear diction and calm confidence.",
       .max_new_tokens = 64};
   if (config->variant == tts::ModelVariant::kBase) {
-    if (argc < 4)
-      return 77;
-    std::ifstream input(argv[2], std::ios::binary);
+    const std::filesystem::path fixtures =
+        gufo::testing::SourcePath(GUFO_QWEN3_TTS_SPEECH_FIXTURES);
+    std::ifstream input(argc > 3 ? std::filesystem::path(argv[2])
+                                 : fixtures / "clear-english-voice.wav",
+                        std::ios::binary);
     std::vector<char> bytes((std::istreambuf_iterator<char>(input)), {});
     assert(!bytes.empty());
     assert(tts::DecodeWav(std::as_bytes(std::span(bytes)),
                           &request.reference_audio, &error));
     // Exercise full ICL: reference codec frames must be consumed, not emitted.
-    std::ifstream transcript(argv[3]);
+    std::ifstream transcript(argc > 3 ? std::filesystem::path(argv[3])
+                                      : fixtures / "clear-english-voice.txt");
     request.reference_text.assign(std::istreambuf_iterator<char>(transcript),
                                   {});
     assert(!request.reference_text.empty());
@@ -387,10 +594,11 @@ int main(int argc, char** argv) {
 
     // Upstream greedy parity against official qwen_tts (022e286b) with
     // non_streaming_mode=False (see
-    // src/models/qwen3_tts/tests/reference_contract.json "live_greedy"). "Yes."
-    // encodes to 2 text tokens: text[0] ("Yes") in prefill, text[1] (".") on
-    // step 1, tts_eos on step 2, and tts_pad from step 3 onward, so the first
-    // 5-8 greedy frames cover every dual-track phase.
+    // src/models/qwen3_tts/tests/reference_contract.json "live_greedy"). For
+    // CustomVoice and VoiceDesign, "Yes." encodes to 2 text tokens: text[0]
+    // ("Yes") in prefill, text[1] (".") on step 1, tts_eos on step 2, and
+    // tts_pad from step 3 onward, so the first 5-6 greedy frames cover every
+    // dual-track phase. A cloned voice goes through CheckLiveClone.
     {
       constexpr std::array<std::uint32_t, 5 * 16> kCustomVoiceCodes{
           1995, 1159, 355,  22,  1174, 1093, 625,  1814, 1058, 905,  1846, 1247,
@@ -411,20 +619,6 @@ int main(int argc, char** argv) {
           1093, 677,  293,  964,  1048, 212,  853,  905, 1508, 437, 287,
           1422, 85,   554,  737,  1651, 1351, 287,  705, 1441, 283, 1041,
           1643, 1222, 1014, 1790, 223,  153,  44,   748,
-      };
-      constexpr std::array<std::uint32_t, 8 * 16> kBaseXvectorCodes{
-          1995, 1486, 897,  22,   1153, 278,  1751, 1484, 92,   177,  743,
-          796,  1384, 1087, 1225, 1309, 215,  1039, 1871, 1670, 947,  1153,
-          1751, 2029, 160,  1004, 1035, 823,  1108, 1654, 1772, 1750, 1521,
-          1039, 604,  1459, 1027, 1347, 1579, 428,  564,  240,  1657, 1882,
-          527,  468,  10,   924,  690,  1039, 1871, 1518, 1795, 1985, 1579,
-          428,  632,  240,  1657, 1047, 1713, 1529, 82,   803,  690,  1039,
-          1871, 279,  1795, 1153, 725,  428,  993,  240,  743,  1382, 1555,
-          1529, 1772, 803,  951,  1039, 1871, 575,  145,  1153, 725,  1893,
-          160,  1673, 743,  1377, 527,  1647, 812,  1175, 333,  2025, 825,
-          10,   455,  299,  1419, 23,   367,  1230, 1507, 1045, 230,  561,
-          1481, 184,  1083, 1005, 387,  903,  927,  655,  345,  609,  688,
-          446,  499,  395,  964,  679,  1025, 315,
       };
       tts::SynthesisRequest greedy_live;
       greedy_live.language = "english";
@@ -455,33 +649,45 @@ int main(int argc, char** argv) {
         assert(!wav_bytes.empty());
         assert(tts::DecodeWav(std::as_bytes(std::span(wav_bytes)),
                               &greedy_live.reference_audio, &error));
-        expected = kBaseXvectorCodes;
-        variant_name = "base_xvector";
+        greedy_live.max_new_tokens = 80;
+        // Two pieces, so that the text really arrives while it speaks.
+        const std::string clone_text = kCloneText;
+        greedy_live.next_text =
+            feed({{clone_text.substr(0, 8), std::chrono::milliseconds(0)},
+                  {clone_text.substr(8), std::chrono::milliseconds(200)}});
+        tts::SynthesisResult live;
+        assert(runtime->Generate(greedy_live, {}, &live, &error));
+        assert(live.codes.size() < greedy_live.max_new_tokens * 16);
+        CheckLiveClone(root, greedy_live.reference_audio,
+                       {live.codes.begin(), live.codes.end()});
       }
-      const std::size_t expected_frames = expected.size() / 16;
-      greedy_live.max_new_tokens = expected_frames;
-      greedy_live.next_text = feed({{"Yes", std::chrono::milliseconds(0)},
-                                    {".", std::chrono::milliseconds(0)}});
-      tts::SynthesisResult greedy_result;
-      assert(runtime->Generate(greedy_live, {}, &greedy_result, &error));
-      assert(greedy_result.codes.size() == expected.size());
-      std::size_t semantic_matches = 0;
-      std::size_t total_matches = 0;
-      for (std::size_t idx = 0; idx < expected.size(); ++idx) {
-        if (static_cast<std::uint32_t>(greedy_result.codes[idx]) ==
-            expected[idx]) {
-          ++total_matches;
-          if (idx % 16 == 0) {
-            ++semantic_matches;
+      // The cloned voice has its own check above.
+      if (!expected.empty()) {
+        const std::size_t expected_frames = expected.size() / 16;
+        greedy_live.max_new_tokens = expected_frames;
+        greedy_live.next_text = feed({{"Yes", std::chrono::milliseconds(0)},
+                                      {".", std::chrono::milliseconds(0)}});
+        tts::SynthesisResult greedy_result;
+        assert(runtime->Generate(greedy_live, {}, &greedy_result, &error));
+        assert(greedy_result.codes.size() == expected.size());
+        std::size_t semantic_matches = 0;
+        std::size_t total_matches = 0;
+        for (std::size_t idx = 0; idx < expected.size(); ++idx) {
+          if (static_cast<std::uint32_t>(greedy_result.codes[idx]) ==
+              expected[idx]) {
+            ++total_matches;
+            if (idx % 16 == 0) {
+              ++semantic_matches;
+            }
           }
         }
+        std::cout << "live_upstream_greedy variant=" << variant_name
+                  << " semantic=" << semantic_matches << '/' << expected_frames
+                  << " total=" << total_matches << '/' << expected.size()
+                  << std::endl;
+        assert(semantic_matches == expected_frames);
+        assert(total_matches >= expected.size() / 10);
       }
-      std::cout << "live_upstream_greedy variant=" << variant_name
-                << " semantic=" << semantic_matches << '/' << expected_frames
-                << " total=" << total_matches << '/' << expected.size()
-                << std::endl;
-      assert(semantic_matches == expected_frames);
-      assert(total_matches >= expected.size() / 10);
     }
 
     // Stall after two words for 1.5 s beside a regular request.

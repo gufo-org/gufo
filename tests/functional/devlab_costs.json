@@ -14,7 +14,7 @@
     "qwen27b-gpu": 40,
     "qwen27b-gpu-slow": 490,
     "qwen3-asr-gpu": 1,
-    "qwen3-tts-gpu": 2,
+    "qwen3-tts-gpu": 67,
     "qwen38-flash-next-gpu": 63,
     "qwen38-flash-next-gpu-slow": 720,
     "qwen4-35b-a3b-gpu": 10,
