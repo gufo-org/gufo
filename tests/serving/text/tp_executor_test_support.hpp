@@ -172,6 +172,9 @@ struct ToyOptions {
   /// Each byte of a text or of a chat's messages is a token. Otherwise a text
   /// is one token and chats are not rendered.
   bool byte_tokens{false};
+  /// Chats begin in reasoning, which kThinkClose ends, and take a reasoning
+  /// budget.
+  bool reasons{false};
 };
 
 /// A toy "image": it shifts every logit of the sequence that sees it, and its
@@ -375,6 +378,22 @@ public:
     }
     return text;
   }
+  [[nodiscard]] gufo::ext::InitialOutputState InitialOutputState(
+      const ChatRequest& request) const override {
+    return options_.reasons ? gufo::ext::InitialOutputState::kReasoning
+                            : TextModelRunner::InitialOutputState(request);
+  }
+  [[nodiscard]] gufo::ext::ReasoningTags ReasoningBudgetTags() const override {
+    if (!options_.reasons)
+      return TextModelRunner::ReasoningBudgetTags();
+    return {"<think>", "</think>", {"</think>"}};
+  }
+  [[nodiscard]] std::vector<TextRunnerToken> TokenizeControl(
+      std::string_view text) const override {
+    if (!options_.reasons)
+      return TextModelRunner::TokenizeControl(text);
+    return {text == "<think>" ? kThinkOpen : kThinkClose};
+  }
   static std::string Piece(TextRunnerToken token) {
     return " t" + std::to_string(token) + ";";
   }
@@ -513,7 +532,10 @@ public:
     if (token == kEos) {
       return {.stop = true, .token = token};
     }
-    return {.stop = false, .token = token, .piece = Piece(token)};
+    return {.stop = false,
+            .token = token,
+            .piece = options_.reasons && token == kThinkClose ? "</think>"
+                                                              : Piece(token)};
   }
   void Advance(TextRunnerState& state, TextRunnerToken token) const override {
     if (options_.advance_hook)

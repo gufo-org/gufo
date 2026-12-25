@@ -270,6 +270,39 @@ TEST_CASE("BothRanksSampleAlike") {
   pair.CheckSameCalls("a sampled request");
 }
 
+TEST_CASE("AChatsReasoningEndsAtItsBudget") {
+  auto options = Bytes();
+  options.reasons = true;
+  const auto backend = std::make_shared<InferenceBackend>();
+  std::string error;
+  REQUIRE_MESSAGE(
+      backend->load(std::make_shared<ToyRunner>(options), &error, 1, {}),
+      error);
+  backend->set_model_ids({"scripted"});
+  RunningServer host({}, false, "127.0.0.1", backend);
+  ServedPair pair(options, options);
+  const auto& chat = kTextRoutes[0];
+  for (auto* server : {&host, pair.http.get()}) {
+    for (const bool stream : {false, true}) {
+      CAPTURE(server == &host);
+      CAPTURE(stream);
+      const auto ask = [&](std::string_view extra) {
+        const auto reply = ParseReply(
+            server->Post(chat.path, TextBody(chat, "hello", 5, stream, extra)));
+        CAPTURE(reply.body);
+        CHECK(reply.status == 200);
+        return ReadAnswer(chat, reply, stream);
+      };
+      // Buffered replies trim the reasoning; streams send it as written.
+      const std::string space = stream ? " " : "";
+      CHECK(ask("") == Answer{"", space + "t8; t5; t12; t6; t20;", "length"});
+      CHECK(ask(R"(,"thinking_budget_tokens":2)") ==
+            Answer{" t15; t30;", space + "t8; t5;", "length"});
+    }
+  }
+  pair.CheckSameCalls("a reasoning budget");
+}
+
 TEST_CASE("Rank1HearsNothingOfRequestsRank0Refuses") {
   ServedPair pair;
   const std::string longest(255, 'a');

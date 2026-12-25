@@ -39,6 +39,8 @@ public:
 
   std::string name{"scripted"};
   Phase initial{Phase::kText};
+  /// The syntax of the model's tool calls; none keeps the default.
+  std::optional<gufo::sampling::JsonConstraint::ToolFormat> tool_format;
   /// Raises while the backend prepares a prompt.
   std::function<void()> prepare;
   /// Runs before each decode advance, with the request's label and its
@@ -71,6 +73,15 @@ public:
   }
   [[nodiscard]] Phase InitialOutputState(const ChatRequest&) const override {
     return initial;
+  }
+  [[nodiscard]] gufo::sampling::JsonConstraint::ToolFormat ToolFormat()
+      const override {
+    return tool_format.value_or(AdapterRunner::ToolFormat());
+  }
+  [[nodiscard]] std::string ToolDialectId() const override {
+    return tool_format
+               ? std::string(gufo::ext::BuiltinToolDialectId(*tool_format))
+               : AdapterRunner::ToolDialectId();
   }
   void Advance(TextRunnerState& state, TextRunnerToken token) const override {
     if (before_advance) {

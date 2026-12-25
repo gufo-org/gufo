@@ -165,17 +165,46 @@ TEST_CASE("AResponseFormatConstrainsTheReply") {
   }
 }
 
-// The scripted model does not sample; the trace holds what the scheduler got.
-TEST_CASE("CompletionsPassTheirSamplingOn") {
+/// The sampling the scheduler got for one request: the scripted model does not
+/// sample, but the trace records it. Ends the server.
+gufo::json::Value TracedSampling(Serve& serve, const TextRoute& route,
+                                 std::string_view body) {
   namespace fs = std::filesystem;
   using gufo::server::Trace;
-  Serve serve;
-  serve.Start();
   const auto path = fs::temp_directory_path() /
                     ("gufo-backend-sampling-" +
                      std::to_string(gufo::platform::ProcessId()) + ".jsonl");
   fs::remove(path);
   REQUIRE(!Trace::Open(path.string()).has_value());
+  const auto reply = serve.Post(route.path, body);
+  serve.http.reset();
+  Trace::Close();
+  CHECK(reply.status == 200);
+  std::vector<gufo::json::Value> found;
+  {
+    std::ifstream input(path);
+    for (std::string line; std::getline(input, line);) {
+      const auto record = gufo::json::parse(line);
+      if (record.member_str("event") == "generation")
+        found.push_back(*record.find("sampling"));
+    }
+  }
+  fs::remove(path);
+  REQUIRE(found.size() == 1);
+  return found.front();
+}
+
+void CheckSampling(const gufo::json::Value& sampling,
+                   const std::map<std::string, double>& expected) {
+  for (const auto& [name, value] : expected) {
+    CAPTURE(name);
+    CHECK(sampling.find(name)->as_double() == doctest::Approx(value));
+  }
+}
+
+TEST_CASE("CompletionsPassTheirSamplingOn") {
+  Serve serve;
+  serve.Start();
   const std::map<std::string, double> sent{{"temperature", 0.5},
                                            {"top_k", 4},
                                            {"top_p", 0.75},
@@ -191,28 +220,75 @@ TEST_CASE("CompletionsPassTheirSamplingOn") {
     member << ",\"" << name << "\":" << value;
     extra += member.str();
   }
-  const auto reply = serve.Post(kCompletions.path,
-                                TextBody(kCompletions, "1", 2, false, extra));
-  serve.http.reset();
-  Trace::Close();
-  CHECK(reply.status == 200);
-  std::size_t seen = 0;
-  {
-    std::ifstream input(path);
-    for (std::string line; std::getline(input, line);) {
-      const auto record = gufo::json::parse(line);
-      if (record.member_str("event") != "generation")
-        continue;
-      ++seen;
-      for (const auto& [name, value] : sent) {
-        CAPTURE(name);
-        CHECK(record.find("sampling")->find(name)->as_double() ==
-              doctest::Approx(value));
-      }
-    }
+  CheckSampling(TracedSampling(serve, kCompletions,
+                               TextBody(kCompletions, "1", 2, false, extra)),
+                sent);
+}
+
+TEST_CASE("TheServersSamplingWinsOverTheModels") {
+  for (const auto* route : {&kChat, &kCompletions}) {
+    CAPTURE(route->path);
+    Serve serve;
+    gufo::sampling::TextSamplingValues model;
+    model.temperature = 0.75F;
+    model.top_k = 20;
+    model.top_p = 0.5F;
+    serve.control->sampling_defaults = {model, model, model};
+    serve.Start();
+    // The server sets the first two; an explicit zero counts as well.
+    gufo::sampling::SamplingConfig config;
+    config.temperature = 0.25F;
+    config.top_k = 0;
+    serve.backend->set_sampling_defaults(3, config,
+                                         {.temperature = true, .top_k = true});
+    const std::map<std::string, double> expected{
+        {"temperature", 0.25}, {"top_k", 0}, {"top_p", 0.5}};
+    CheckSampling(*serve.Get("/props")
+                       .json()
+                       .find("default_generation_settings")
+                       ->find("params"),
+                  expected);
+    CheckSampling(TracedSampling(serve, *route, TextBody(*route, "1", 2)),
+                  expected);
   }
-  fs::remove(path);
-  CHECK(seen == 1);
+}
+
+TEST_CASE("ChatReturnsTheModelsToolCall") {
+  Serve serve;
+  serve.runner->tool_format = gufo::sampling::JsonConstraint::ToolFormat::kQwen;
+  serve.control->structured_output = true;
+  serve.control->output_pieces = {"<tool_call>\n<function=weather>\n",
+                                  "<parameter=city>\nRome\n</parameter>\n",
+                                  "</function>\n</tool_call>"};
+  for (std::uint32_t i = 0; i < 3; ++i)
+    serve.control->constraint_pieces[100 + i] = serve.control->output_pieces[i];
+  serve.Start();
+  const std::string_view tools =
+      R"(,"tools":[{"type":"function","function":{"name":"weather","parameters":)"
+      R"({"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}])";
+  for (const bool stream : {false, true}) {
+    CAPTURE(stream);
+    const auto reply =
+        serve.Post(kChat.path, TextBody(kChat, "1", 6, stream, tools));
+    REQUIRE(reply.status == 200);
+    CHECK(ReadAnswer(kChat, reply, stream) == Answer{"", "", "tool_calls"});
+    std::string name;
+    std::string arguments;
+    for (const auto& event :
+         stream ? reply.events() : std::vector{reply.json()}) {
+      const auto& choice = event.find("choices")->items().front();
+      const auto* calls =
+          choice.find(stream ? "delta" : "message")->find("tool_calls");
+      if (calls == nullptr)
+        continue;
+      REQUIRE(calls->size() == 1);
+      const auto* function = calls->items().front().find("function");
+      Append(name, *function, "name");
+      Append(arguments, *function, "arguments");
+    }
+    CHECK(name == "weather");
+    CHECK(gufo::json::parse(arguments).dump() == R"({"city":"Rome"})");
+  }
 }
 
 TEST_CASE("ClientsReadTheServersSizes") {
