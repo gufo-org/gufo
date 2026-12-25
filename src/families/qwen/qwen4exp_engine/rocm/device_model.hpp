@@ -345,6 +345,11 @@ private:
   std::uint32_t tp_rank_{0};
   std::uint32_t tp_world_size_{1};
   std::vector<void*> allocations_;
+  /// Allocates storage the model keeps and counts its bytes.
+  [[nodiscard]] bool Keep(void** pointer, std::size_t bytes);
+  [[nodiscard]] bool FillDraftExtension(
+      const std::vector<std::int32_t>& ids_host, void* rows, void* ids,
+      std::string* error_msg) const;
   std::size_t bytes_{0};
   std::size_t max_half_cols_{1};
   std::size_t max_q8_cols_{32};

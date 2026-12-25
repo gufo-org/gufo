@@ -248,6 +248,8 @@ private:
   std::unique_ptr<ext::qwen::qwen4exp::WeightSource> source_;
   /// Outlives executor_, which calls it.
   std::unique_ptr<ext::qwen::qwen4exp::Stages> stages_;
+  /// Stages::Hooks(), read once.
+  std::uint32_t stage_hooks_{0};
   /// Rows of a narrow prompt pass (WeightSource::PreferredPrefillChunk).
   std::uint32_t prefill_chunk_{0};
   std::unique_ptr<ModelWeights> weights_;
@@ -258,6 +260,18 @@ private:
   /// `planar_head`: output() becomes planar (MakeHeadPlanar) after it.
   [[nodiscard]] bool OpenDflash2(const std::string& path, bool planar_head,
                                  std::string* error_msg);
+  /// The small draft vocabulary, chosen from the tokenizer before the upload:
+  /// what DeviceModel::SetDraftVocab takes, `used` when MTP drafts over it.
+  struct DraftVocabulary {
+    bool used{false};
+    std::vector<std::int32_t> specials;
+    std::vector<std::vector<std::int32_t>> groups;
+  };
+  [[nodiscard]] bool SelectDraftVocabulary(DraftVocabulary* vocabulary,
+                                           std::string* error_msg);
+  /// The options of this model's executor, but for the TP exchange.
+  struct ExecutorSetup;
+  [[nodiscard]] ExecutorSetup SetUpExecutor() const;
   std::unique_ptr<tokenization::QwenTokenizer> tokenizer_;
   std::int32_t think_end_token_{-1};
   // Per token: bit 0 line break, bit 1 blank (filled on first use).

@@ -101,6 +101,10 @@ Model::Model(const ModelOptions& options)
 
 Model::~Model() = default;
 
+struct Model::ExecutorSetup {
+  rocm::Executor::Options options;
+};
+
 std::shared_ptr<Model> Model::Load(const std::string& model_path,
                                    const ModelOptions& options,
                                    std::string* error_msg) {
@@ -229,6 +233,16 @@ std::shared_ptr<Model> Model::Load(
     if (!partition)
       return nullptr;
   }
+  m->stage_hooks_ = m->stages_->Hooks();
+  m->text_lora_traversal_ =
+      m->builtin_traversal_ ||
+      (m->stage_hooks_ & ext::qwen::qwen4exp::kTextAdapters) != 0;
+  if (custom_weights && m->text_lora_traversal_)
+    m->weights_->hadamard_folded |=
+        HadamardFoldedOrUnreadable(model_path, m->base_metadata_unreadable_);
+  DraftVocabulary vocab;
+  if (!m->SelectDraftVocabulary(&vocab, error_msg))
+    return nullptr;
   m->device_ = rocm::DeviceModel::Upload(*m->weights_, m->mtp_weights_.get(),
                                          *m->source_, error_msg,
                                          partition ? &*partition : nullptr);
@@ -244,60 +258,10 @@ std::shared_ptr<Model> Model::Load(
          !m->device_->UseDraftSource(rocm::FromTensor(head), error_msg)))
       return nullptr;
   }
-  if ((m->mtp_weights_ || !options.dflash_model_path.empty()) &&
-      m->device_->output().rows > m->draft_prefix_) {
-    std::vector<std::int32_t> specials;
-    for (std::uint32_t id = m->draft_prefix_; id < m->device_->output().rows;
-         ++id)
-      if (m->tokenizer_->IsSpecialToken(id))
-        specials.push_back(static_cast<std::int32_t>(id));
-    // A vocabulary with more special tokens than table rows drafts over the
-    // full head.
-    if (specials.size() < speculative::kDraftVocabExtraRows &&
-        !m->mtp_weights_) {
-      // DFlash2 (Dflash2::Target::prefix): the drafter keeps the tables.
-      m->draft_specials_ = static_cast<std::uint32_t>(specials.size());
-      m->d2_specials_ = std::move(specials);
-      m->d2_subset_ = true;
-    } else if (specials.size() < speculative::kDraftVocabExtraRows) {
-      // MTP: a request's table also takes each draft vocabulary extension
-      // group (ModelTraits::DraftExtension) once the request commits one of
-      // the group's triggers.
-      auto extension = options.traits->DraftExtension(
-          *m->tokenizer_, m->draft_prefix_, m->device_->output().rows);
-      if (extension.groups.size() > speculative::kDraftExtensionGroups) {
-        if (error_msg != nullptr)
-          *error_msg = "too many draft extension groups";
-        return nullptr;
-      }
-      const auto vocab = static_cast<std::size_t>(m->device_->output().rows);
-      m->draft_extension_group_.assign(vocab, 0);
-      m->draft_extension_widens_.assign(vocab, 0);
-      std::vector<std::vector<std::int32_t>> groups;
-      for (std::size_t g = 0; g < extension.groups.size(); ++g) {
-        const auto bit = static_cast<std::uint16_t>(1U << g);
-        auto& group = extension.groups[g];
-        for (const auto id : group.triggers)
-          if (id >= 0 && static_cast<std::size_t>(id) < vocab)
-            m->draft_extension_widens_[static_cast<std::size_t>(id)] |= bit;
-        for (const auto id : group.ids) {
-          if (id < 0 || static_cast<std::size_t>(id) >= vocab ||
-              m->draft_extension_group_[static_cast<std::size_t>(id)] != 0) {
-            if (error_msg != nullptr)
-              *error_msg = "draft extension groups must be disjoint";
-            return nullptr;
-          }
-          m->draft_extension_group_[static_cast<std::size_t>(id)] = bit;
-        }
-        groups.push_back(std::move(group.ids));
-      }
-      m->draft_specials_ = static_cast<std::uint32_t>(specials.size());
-      if (!m->device_->SetDraftVocab(m->draft_prefix_, std::move(specials),
-                                     std::move(groups), error_msg))
-        return nullptr;
-      m->draft_subset_ = true;
-    }
-  }
+  if (vocab.used &&
+      !m->device_->SetDraftVocab(m->draft_prefix_, std::move(vocab.specials),
+                                 std::move(vocab.groups), error_msg))
+    return nullptr;
   // Decode steps (Session::DecodeStep, and Evaluate after ExpectSelection)
   // screen the output head for greedy and top-k selections
   // (Executor::Forward's `screen`): its planar layout, in its own bytes.
@@ -315,45 +279,7 @@ std::shared_ptr<Model> Model::Load(
     return nullptr;
   if (planar_head && !m->device_->MakeHeadPlanar(error_msg))
     return nullptr;
-  rocm::Executor::Options exec;
-  exec.narrow_batch = m->PrefillThroughCapacity();
-  // A TP=2 prompt pass is at most two narrow batches, whose exchanges
-  // overlap (Executor::ForwardPair). Both ranks size it alike; one host's
-  // wide passes depend on its free memory.
-  exec.max_batch = options.tp_communicator != nullptr
-                       ? std::min(2 * exec.narrow_batch, options.max_context)
-                       : std::min(kWidePrefillChunkTokens + kPrefillTailTokens,
-                                  options.max_context);
-  exec.max_logit_rows =
-      m->mtp_weights_ || m->dflash_
-          ? static_cast<std::uint32_t>(std::min<std::uint64_t>(
-                exec.max_batch, std::uint64_t{options.max_draft_tokens} + 1))
-          : 1;
-  exec.max_speculative = exec.max_logit_rows;
-  // Without a drafter, sessions still verify grammar forced tokens. Their
-  // snapshots, cache identity and hidden rows keep max_speculative == 1.
-  if (exec.max_logit_rows == 1) {
-    exec.max_logit_rows = std::min(exec.max_batch, kGrammarVerifyRows);
-    exec.max_verify = exec.max_logit_rows;
-  }
-  exec.max_context = options.max_context;
-  exec.stages = m->stages_.get();
-  exec.stage_hooks = exec.stages->Hooks();
-  m->text_lora_traversal_ =
-      m->builtin_traversal_ ||
-      (exec.stage_hooks & ext::qwen::qwen4exp::kTextAdapters);
-  if (custom_weights && m->text_lora_traversal_)
-    m->weights_->hadamard_folded |=
-        HadamardFoldedOrUnreadable(model_path, m->base_metadata_unreadable_);
-  if (m->dflash_) {
-    exec.dflash2_layers = m->dflash_->TargetLayers();
-    exec.dflash2_mixed = m->dflash_->feature() == Dflash2::Feature::kMixedRead;
-  }
-  exec.bf16_prefill_residual = options.traits->bf16_prefill_residual();
-  exec.ops = options.ops;
-  exec.text_lora = m->SupportsTextLora();
-  exec.mixed_lora = exec.text_lora && m->builtin_traversal_ &&
-                    options.traits->TextLoraSites().mixed_decode;
+  auto exec = m->SetUpExecutor().options;
   if (options.tp_communicator != nullptr) {
     auto reduce = gufo::distributed::MakeTpAllReduce(options.tp_communicator);
     exec.all_reduce = std::move(reduce.reduce);
@@ -367,6 +293,44 @@ std::shared_ptr<Model> Model::Load(
     return nullptr;
   }
   return m;
+}
+
+Model::ExecutorSetup Model::SetUpExecutor() const {
+  ExecutorSetup setup;
+  auto& exec = setup.options;
+  exec.narrow_batch = PrefillThroughCapacity();
+  // A TP=2 prompt pass is at most two narrow batches, whose exchanges
+  // overlap (Executor::ForwardPair). Both ranks size it alike; one host's
+  // wide passes depend on its free memory.
+  exec.max_batch = options_.tp_communicator != nullptr
+                       ? std::min(2 * exec.narrow_batch, options_.max_context)
+                       : std::min(kWidePrefillChunkTokens + kPrefillTailTokens,
+                                  options_.max_context);
+  exec.max_logit_rows =
+      mtp_weights_ || !options_.dflash_model_path.empty()
+          ? static_cast<std::uint32_t>(std::min<std::uint64_t>(
+                exec.max_batch, std::uint64_t{options_.max_draft_tokens} + 1))
+          : 1;
+  exec.max_speculative = exec.max_logit_rows;
+  // Without a drafter, sessions still verify grammar forced tokens. Their
+  // snapshots, cache identity and hidden rows keep max_speculative == 1.
+  if (exec.max_logit_rows == 1) {
+    exec.max_logit_rows = std::min(exec.max_batch, kGrammarVerifyRows);
+    exec.max_verify = exec.max_logit_rows;
+  }
+  exec.max_context = options_.max_context;
+  exec.stages = stages_.get();
+  exec.stage_hooks = stage_hooks_;
+  if (dflash_) {
+    exec.dflash2_layers = dflash_->TargetLayers();
+    exec.dflash2_mixed = dflash_->feature() == Dflash2::Feature::kMixedRead;
+  }
+  exec.bf16_prefill_residual = options_.traits->bf16_prefill_residual();
+  exec.ops = options_.ops;
+  exec.text_lora = SupportsTextLora();
+  exec.mixed_lora = exec.text_lora && builtin_traversal_ &&
+                    options_.traits->TextLoraSites().mixed_decode;
+  return setup;
 }
 
 std::unique_ptr<Session> Model::CreateSession(core::SessionMode mode,

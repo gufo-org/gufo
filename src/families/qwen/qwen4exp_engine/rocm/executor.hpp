@@ -46,6 +46,8 @@ namespace gufo::models::qwen4exp {
 class Session;
 }  // namespace gufo::models::qwen4exp
 namespace gufo::models::qwen4exp::rocm {
+class BufferSink;
+
 class Executor;
 }  // namespace gufo::models::qwen4exp::rocm
 
@@ -953,6 +955,13 @@ private:
   friend struct ExecutorTestAccess;  // capture failure injection in GPU tests
   friend class ext::qwen::qwen4exp::DefaultStages;
   Executor() = default;
+  /// Resolves the pass widths and the context the buffers are sized for.
+  void SetWidths(const Options& options, std::string* error_msg);
+  /// Decides which routes this device and these stages allow; some of them
+  /// have session state of their own. Call it after SetWidths().
+  void SetRoutes(const Options& options);
+  /// Takes every buffer that exists from the load on.
+  [[nodiscard]] bool TakeBuffers(BufferSink& sink);
 
   /// One session's state as the core allocates it (mem::SessionState), and
   /// the buffer each of the session's pointers takes. Linear layers use
@@ -1052,7 +1061,7 @@ private:
   struct ScreenList;
   ScreenList* screen_list_host_{nullptr};
   ScreenList* screen_list_{nullptr};
-  bool AllocateScreen(std::vector<void*>& buffers, std::string* error);
+  bool AllocateScreen(BufferSink& sink);
   bool UploadScreenMask(std::size_t slot, std::string* error) const;
   /// A session of a screened pass: its rows follow the previous one's.
   struct ScreenItem {
