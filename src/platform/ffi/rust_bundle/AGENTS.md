@@ -37,12 +37,14 @@ and `src/families/`). Read them before adding or changing a crate.
   event framing, logs, traces and metrics. A handler never blocks an async
   worker: C++ that waits, computes or uses the GPU runs on a blocking thread or
   reports through a callback.
-- The engine stays C++: HIP and kernels, model runtimes, the cache (including
-  durability), the scheduler and the extension API types. When an extension API type such as
+- The engine stays C++: HIP and kernels, model runtimes, the scheduler, the
+  extension API types, and the cache's checkpoints, disk store and streaming.
+  The cache's bookkeeping and eviction rules are in Rust
+  (`src/runtime/cache/prompt_cache`). When an extension API type such as
   `ChatRequest` is the output, Rust builds the C++ value through callbacks and
   the C++ interface stays as it is.
 - Refactor tangled engine code that shares GPU or cache state in C++, such as
-  `component_text_cache.cpp`, `text_generation_scheduler.cpp`, `src/runtime/cache/`,
+  `component_text_cache.cpp`, `text_generation_scheduler.cpp`, the rest of `src/runtime/cache/`,
   the model drivers and `json_constraint.cpp`. A C ABI in the middle adds a
   seam without untangling anything.
 - Candidates are GitHub issues; comment on one to be assigned. Propose a
