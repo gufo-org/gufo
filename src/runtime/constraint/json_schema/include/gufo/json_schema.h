@@ -116,11 +116,13 @@ typedef struct GufoJsonSchemaRegexTables {
 /* Compiles the intersection of the count patterns into a DFA whose
    transitions admit at most maximum codepoints, and writes its handle to out
    (null unless GUFO_JSON_SCHEMA_COMPLETE). sets resolves Unicode properties
-   and \s. */
+   and \s. *work holds the work units left for the caller's schema; the compile
+   takes what it uses, also when it fails, and rejects the patterns when that
+   is not enough. */
 GufoJsonSchemaStatus gufo_json_schema_regex_compile(
     const GufoJsonSchemaBytes* patterns, size_t count, uint32_t maximum,
-    GufoJsonSchemaSetFn sets, GufoJsonSchemaBytesFn error, void* context,
-    GufoJsonSchemaRegex** out);
+    uint64_t* work, GufoJsonSchemaSetFn sets, GufoJsonSchemaBytesFn error,
+    void* context, GufoJsonSchemaRegex** out);
 GufoJsonSchemaStatus gufo_json_schema_regex_tables(
     const GufoJsonSchemaRegex* regex, GufoJsonSchemaRegexTables* out);
 /* Null is ignored. */

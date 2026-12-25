@@ -19,6 +19,9 @@
 
 namespace gufo::sampling {
 
+class JsonSchemaWork;
+struct JsonSchemaRegexCache;
+
 // Byte grammar: token boundaries may split UTF-8 characters and JSON escapes.
 // Programs and vocabulary tries are immutable and shared; stacks belong to a
 // request and are copied along with its sampler during speculative
@@ -154,23 +157,35 @@ public:
   using Sequence = std::vector<std::uint32_t>;
   using Rule = std::vector<Sequence>;
 
+  // Work left for the schemas of one request, taken in their order. Beyond it
+  // a strict schema is refused and a non-strict tool gets open arguments.
+  // Cached grammars count too, so the outcome is a function of the request.
+  struct RequestWork {
+    RequestWork();
+    std::uint64_t left;
+  };
   // Response formats pass open_objects: as in llama.cpp, an object then admits
   // extra keys after its declared properties when additionalProperties is
   // true or a schema, or when it declares no properties. Omitting
   // additionalProperties beside properties still closes the object. Tool
   // admission and argument recovery keep closed objects.
   static std::shared_ptr<const JsonConstraint> Compile(
-      const json::Value& schema, bool strict, bool open_objects = false);
+      const json::Value& schema, bool strict, bool open_objects = false,
+      RequestWork* request = nullptr);
   static std::shared_ptr<const JsonConstraint> Object();
   // Resolve a local JSON pointer using the same rules as schema compilation.
   // Throws invalid_argument for malformed or missing references.
+  static const json::Value* ResolveReference(const json::Value& root,
+                                             const json::Value& reference,
+                                             JsonSchemaWork& work);
   static const json::Value* ResolveReference(const json::Value& root,
                                              const json::Value& reference);
   // Native models always retain native parameter tags. Unsupported tool
   // schemas use best-effort arguments without relaxing response-format schemas.
   // Tool choice changes the call envelope, not this cached argument grammar.
   static std::shared_ptr<const JsonConstraint> ToolParameters(
-      const json::Value& schema, bool strict, ToolFormat format);
+      const json::Value& schema, bool strict, ToolFormat format,
+      RequestWork* request = nullptr);
   // Best-effort native framing for non-strict tools with no declared argument
   // types. It preserves the model's native string/DSML typed-value semantics.
   static std::shared_ptr<const JsonConstraint> OpenToolParameters(
@@ -183,7 +198,8 @@ public:
   // kept, and a schema with no usable object becomes any object in that
   // syntax.
   static std::shared_ptr<const JsonConstraint> ToolParameters(
-      const json::Value& schema, bool strict, const ToolSyntax& syntax);
+      const json::Value& schema, bool strict, const ToolSyntax& syntax,
+      RequestWork* request = nullptr);
   static std::shared_ptr<const JsonConstraint> OpenToolParameters(
       const ToolSyntax& syntax);
   // Prefixes `answer` with a reasoning phase that ends at `close` (or, for a
@@ -232,7 +248,8 @@ public:
     bool has_close{false};
   };
 
-  [[nodiscard]] State Start() const;
+  // `steps`, when given, receives the expansion work of the start state.
+  [[nodiscard]] State Start(std::size_t* steps = nullptr) const;
   [[nodiscard]] State Advance(const State& state, unsigned char byte) const;
   [[nodiscard]] bool Complete(const State& state) const;
   /// Deterministic literal bytes required next from `state`, stopping before
@@ -256,7 +273,10 @@ private:
       bool required, bool parallel, const ToolSyntax* syntax,
       bool forbid_calls = false, std::string_view forbid_end = {});
   State CanonicalMaskState(const State& state, std::size_t token_bytes) const;
-  State Expand(State state) const;
+  static std::shared_ptr<const JsonConstraint> NativeToolParameters(
+      const json::Value& schema, bool strict, const ToolSyntax& syntax,
+      JsonSchemaRegexCache& regex_cache);
+  State Expand(State state, std::size_t* steps = nullptr) const;
   // Whether `state` is still in the WithReasoning phase, or its opener.
   bool InReasoning(const State& state) const;
   std::vector<Rule> rules_;
@@ -278,6 +298,8 @@ private:
   // WithReasoning's rules and lexemes are numbered from these on.
   std::uint32_t reasoning_rules_{UINT32_MAX};
   std::uint32_t reasoning_lexemes_{UINT32_MAX};
+  // What the schemas took to compile, an upper bound for the grammar's size.
+  std::uint64_t work_{0};
 };
 
 class ConstraintVocabulary {

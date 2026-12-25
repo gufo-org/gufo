@@ -20,7 +20,7 @@ void CheckTaggedArguments(const JsonConstraint::TaggedArguments& tags);
 /// or an intersection whose constraining parts all are. An unconstrained
 /// schema and a reference cycle are not.
 [[nodiscard]] bool MayBeString(const json::Value& root,
-                               const json::Value& schema);
+                               const json::Value& schema, JsonSchemaWork& work);
 
 /// How a typed value is spelled with TaggedArguments::xml_item, as
 /// llama.cpp's MiniMax-M3 grammar builds it (common/parsers/minimax-m3.cpp,
@@ -50,7 +50,8 @@ using XmlSchemaStore = std::function<const json::Value&(json::Value)>;
 [[nodiscard]] XmlValue PlanXmlValue(const json::Value& root,
                                     const json::Value& schema,
                                     std::string_view item,
-                                    const XmlSchemaStore& store);
+                                    const XmlSchemaStore& store,
+                                    JsonSchemaWork& work);
 
 }  // namespace gufo::sampling
 

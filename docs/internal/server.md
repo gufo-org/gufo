@@ -1475,6 +1475,10 @@ Schemas are limited to 2 MiB, 5,000 properties, 1,000 enum values and 120,000
 characters in names and enum/const strings. Patterns use ECMA-262 Unicode
 semantics; lookbehind, backreferences, inline flags and unbounded repetition
 of assertions are unsupported.
+All tool schemas of a request share one fixed compile budget. When it is used
+up, the remaining strict schemas are refused with status 400, and the remaining
+non-strict tools accept any arguments. A response schema has a budget of its
+own. The cost depends only on the request.
 
 Function `strict:true` constrains tool arguments independently of the response
 schema. Chat Completions and Responses preserve the supplied parameter schema
