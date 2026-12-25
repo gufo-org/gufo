@@ -12,6 +12,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -28,7 +29,15 @@ namespace qwen3_tts = gufo::models::qwen3_tts;
 
 // Upstream's greedy live codes for a cloned voice (speaker embedding of
 // clear-english-voice.wav), up to the end of the speech. See "base_xvector"
-// under "live_greedy" in reference_contract.json.
+// under "live_greedy" in reference_contract.json. To make them again, with
+// upstream at 022e286b (from src/models/qwen3_tts/tests/reference):
+//   python3 generate_artifacts.py --variant base_xvector --live --greedy
+//     --text "See you tomorrow at nine." --language english
+//     --ref-audio <repository>/tests/functional/fixtures/audio/
+//       clear-english-voice.wav
+//     --max-new-tokens 80 --reference-root <upstream checkout>
+//     --dependency-root <its site-packages> --model <Base checkpoint>
+//     --out <directory>
 constexpr const char* kCloneText = "See you tomorrow at nine.";
 constexpr std::size_t kCloneTextTokens = 6;
 constexpr std::array<std::uint32_t, 3 + kCloneTextTokens + 5> kCloneTokens{
@@ -85,6 +94,8 @@ struct ReplayedCodes {
   /// How far a code is below the talker's first choice, in logits.
   float worst_main_gap{0.0F};
   float worst_other_gap{0.0F};
+  /// All gaps of the fifteen other groups together.
+  float other_gap_sum{0.0F};
 };
 
 /// Feeds `codes` to the talker as if it had chosen them, with the text of
@@ -157,15 +168,80 @@ ReplayedCodes ReplayClone(qwen3_tts::hip::TalkerHipRuntime& talker,
       result.other_choices += chosen[group] != given[group] ? 1 : 0;
       const auto logits =
           std::span(trace.logits).subspan((group - 1) * vocabulary, vocabulary);
-      result.worst_other_gap =
-          std::max(result.worst_other_gap,
-                   *std::ranges::max_element(logits) - logits[given[group]]);
+      const float gap =
+          *std::ranges::max_element(logits) - logits[given[group]];
+      result.worst_other_gap = std::max(result.worst_other_gap, gap);
+      result.other_gap_sum += gap;
     }
     const std::span<const float> row =
         frame < text_rows.size() ? text_rows[frame] : prompt.tts_pad;
     assert(talker.DecodeCodeFrame(given, row, &step, &error));
   }
   return result;
+}
+
+/// The prompt must carry the token of the requested language. Neither check of
+/// CheckLiveClone sees a wrong one: the logits hardly change, and the replay
+/// builds its prompt the same way.
+void CheckLanguageRow(qwen3_tts::hip::TalkerHipRuntime& talker,
+                      std::span<const float> speaker) {
+  // codec_language_id and codec_think_id of upstream's config.json.
+  constexpr std::array<std::pair<std::string_view, std::uint32_t>, 10>
+      kLanguages{{{"chinese", 2055},
+                  {"english", 2050},
+                  {"german", 2053},
+                  {"italian", 2070},
+                  {"portuguese", 2071},
+                  {"spanish", 2054},
+                  {"japanese", 2058},
+                  {"korean", 2064},
+                  {"french", 2061},
+                  {"russian", 2069}}};
+  constexpr std::uint32_t kThink = 2154;
+  // After three role rows: think, think_bos, language.
+  constexpr std::size_t kThinkRow = 3;
+  constexpr std::size_t kLanguageRow = 5;
+  std::string error;
+  const std::size_t hidden = talker.TalkerHiddenSize();
+  // A frame differs from the frame with the think token just as the prompt's
+  // two rows do: all other parts of both sums are equal.
+  const auto frame = [&](std::uint32_t token) {
+    std::array<std::uint32_t, 16> codes{};
+    codes[0] = token;
+    std::vector<float> row;
+    assert(talker.BuildCodeFrameEmbedding(codes, std::vector<float>(hidden),
+                                          &row, &error));
+    return row;
+  };
+  const std::vector<float> think = frame(kThink);
+  std::vector<std::vector<float>> frames;
+  for (const auto& [name, token] : kLanguages)
+    frames.push_back(frame(token));
+  for (const auto& [requested, requested_token] : kLanguages) {
+    qwen3_tts::hip::VoiceClonePromptInput input;
+    input.input_ids = kCloneTokens;
+    input.speaker_embedding = speaker;
+    input.language = requested;
+    input.icl_mode = false;
+    input.dual_track = true;
+    qwen3_tts::hip::TalkerPromptOutput prompt;
+    assert(talker.BuildVoiceClonePrompt(input, &prompt, &error));
+    const auto rows = std::span<const float>(prompt.embeddings);
+    std::array<float, kLanguages.size()> distance{};
+    for (std::size_t i = 0; i < kLanguages.size(); ++i) {
+      for (std::size_t x = 0; x < hidden; ++x) {
+        const float in_prompt =
+            rows[kLanguageRow * hidden + x] - rows[kThinkRow * hidden + x];
+        const float difference = in_prompt - (frames[i][x] - think[x]);
+        distance[i] += difference * difference;
+      }
+    }
+    const auto nearest = std::ranges::min_element(distance) - distance.begin();
+    std::cout << "live_clone language=" << requested
+              << " in_prompt=" << kLanguages[nearest].first
+              << " distance=" << distance[nearest] << std::endl;
+    assert(kLanguages[nearest].second == requested_token);
+  }
 }
 
 /// Checks the live text of a cloned voice against upstream and against the
@@ -182,6 +258,7 @@ void CheckLiveClone(const std::string& root,
   assert(encoder->Encode(reference, &speaker, &error));
   auto talker = qwen3_tts::hip::TalkerHipRuntime::Create(root, 1024, &error);
   assert(talker);
+  CheckLanguageRow(*talker, speaker.embedding);
   const auto replay = [&](std::string_view name,
                           std::span<const std::uint32_t> codes,
                           LiveLayout layout) {
@@ -190,7 +267,8 @@ void CheckLiveClone(const std::string& root,
     std::cout << "live_clone " << name << " layout=" << static_cast<int>(layout)
               << " other_choices=" << result.other_choices
               << " worst_main_gap=" << result.worst_main_gap
-              << " worst_other_gap=" << result.worst_other_gap << std::endl;
+              << " worst_other_gap=" << result.worst_other_gap
+              << " other_gap_sum=" << result.other_gap_sum << std::endl;
     return result;
   };
 
@@ -198,12 +276,18 @@ void CheckLiveClone(const std::string& root,
   // texts and two versions of the speaker features that round differently, the
   // worst gap was 0.38 for the first group and 2.5 for the others. With the
   // first text token fed twice this text gives 8.7 and 12.
+  // A wrong speaker embedding makes many gaps a little larger. The sum over
+  // the other groups shows it more clearly than the worst gap: it was 22 to 27
+  // with rounding or added noise, and at least 57 with the embedding halved,
+  // shifted or missing.
   constexpr float kMainMargin = 1.0F;
   constexpr float kOtherMargin = 4.0F;
+  constexpr float kOtherSumMargin = 40.0F;
   const ReplayedCodes upstream =
       replay("upstream", kCloneCodes, LiveLayout::kUpstream);
   assert(upstream.worst_main_gap <= kMainMargin);
   assert(upstream.worst_other_gap <= kOtherMargin);
+  assert(upstream.other_gap_sum <= kOtherSumMargin);
   const ReplayedCodes twice =
       replay("upstream", kCloneCodes, LiveLayout::kFirstTokenTwice);
   assert(twice.worst_main_gap > kMainMargin);
