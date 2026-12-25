@@ -87,6 +87,27 @@ int main() {
         "generated token count must match official output");
   Check(result.audio_tokens == 130U && result.prompt_tokens == 145U,
         "audio and prompt shape must match official output");
+  // Launches that stop at once change nothing but the time. When drafting gives
+  // up, normal decoding produces the same text.
+  const auto check_dispatch = [&](const qwen3_asr_hip::DraftDispatch& dispatch,
+                                  bool gives_up) {
+    const std::size_t stops = runtime->DraftStops();
+    const std::size_t failures = runtime->DraftFailures();
+    runtime->SetDraftDispatch(dispatch);
+    qwen3_asr::TranscriptionResult stopped;
+    Check(runtime->Transcribe({.wav = wav, .max_new_tokens = 128}, {}, &stopped,
+                              &error),
+          error);
+    runtime->SetDraftDispatch({});
+    Check(stopped.text == result.text &&
+              stopped.generated_ids == result.generated_ids,
+          "stopped drafting changes the transcript");
+    Check(runtime->DraftStops() > stops, "no launch was stopped");
+    Check(runtime->DraftFailures() - failures == (gives_up ? 1U : 0U),
+          "a request gives up drafting at most once, and only at the limit");
+  };
+  check_dispatch({.workgroups = 160, .polls = 0, .max_launches = ~0U}, false);
+  check_dispatch({.workgroups = 160, .polls = 0, .max_launches = 3}, true);
   qwen3_asr::AudioBuffer audio;
   Check(qwen3_asr::DecodeWav(wav, &audio, &error), error);
   const auto mono = qwen3_asr::ResampleMono16k(audio);

@@ -113,14 +113,18 @@ struct Sequences {
 struct State {
   // Work is claimed and completed in the order of the network's stages.
   std::uint32_t claimed;
-  std::uint32_t reserved0[31];
-  std::uint32_t completed;
+  /// The items that earlier launches have completed.
+  std::uint32_t resumed_at;
+  std::uint32_t reserved0[30];
+  /// The items completed; once the launch is to stop, also one more than were
+  /// completed at that moment, in the upper half.
+  std::uint64_t progress;
   /// The sequences that have ended, and how many tokens these have.
   std::uint32_t ended;
   std::uint32_t lengths[DraftDecoder::kMaxSequences];
   /// `-log` of the probability that all tokens of a sequence are right.
   float doubts[DraftDecoder::kMaxSequences];
-  std::uint32_t reserved1[30 - (2 * DraftDecoder::kMaxSequences)];
+  std::uint32_t reserved1[29 - (2 * DraftDecoder::kMaxSequences)];
   /// The largest two `logit << 32 | ~token` of every step and sequence.
   std::uint64_t best[DraftDecoder::kMaxTokens][DraftDecoder::kMaxSequences];
   std::uint64_t second[DraftDecoder::kMaxTokens][DraftDecoder::kMaxSequences];
@@ -253,16 +257,61 @@ struct DraftArgs {
   State* state;
   Buffers* buffers;
   std::uint32_t steps;
+  /// How often a workgroup looks for the stage before before it stops the
+  /// launch.
+  std::uint32_t polls;
+  /// `DraftDispatch::delay`.
+  std::uint32_t delay;
   Sequences sequences;
 };
 
-/// Waits until every item before `item` has completed.
-GUFO_INLINE void WaitFor(const State* state, std::uint32_t item) {
-  if (threadIdx.x == 0)
-    while (__hip_atomic_load(&state->completed, __ATOMIC_ACQUIRE,
-                             __HIP_MEMORY_SCOPE_AGENT) < item)
-      __builtin_amdgcn_s_sleep(1);
+/// Holds back the first workgroup at some of its items, for tests.
+GUFO_INLINE void Delay(const DraftArgs& args, std::uint32_t item) {
+  if (args.delay == 0 || blockIdx.x != 0 || item % 4 != 0)
+    return;
+  for (std::uint32_t i = 0; i < args.delay; ++i)
+    __builtin_amdgcn_s_sleep(127);
+}
+
+/// Waits until every item before `item` has completed. Returns false if the
+/// launch stops before that; the workgroup must then end.
+///
+/// The items waited for can be held by workgroups that the device has saved to
+/// memory and that only return once others make room, so no wait may last. All
+/// workgroups judge by the count at the moment of the stop: either every item
+/// of a stage runs or none.
+GUFO_INLINE bool WaitFor(const DraftArgs& args, std::uint32_t item) {
+  __shared__ bool ready;
+  if (threadIdx.x == 0) {
+    Delay(args, item);
+    std::uint64_t* progress = &args.state->progress;
+    std::uint64_t seen = __hip_atomic_load(progress, __ATOMIC_ACQUIRE,
+                                           __HIP_MEMORY_SCOPE_AGENT);
+    for (std::uint32_t poll = 0;;) {
+      const auto completed = static_cast<std::uint32_t>(seen);
+      const auto stopped = static_cast<std::uint32_t>(seen >> 32U);
+      if (stopped != 0 || completed >= item) {
+        ready = stopped == 0 || stopped > item;
+        break;
+      }
+      if (poll++ < args.polls) {
+        __builtin_amdgcn_s_sleep(1);
+        seen = __hip_atomic_load(progress, __ATOMIC_ACQUIRE,
+                                 __HIP_MEMORY_SCOPE_AGENT);
+        continue;
+      }
+      const std::uint64_t stop =
+          seen | (static_cast<std::uint64_t>(completed) + 1U) << 32U;
+      if (__hip_atomic_compare_exchange_strong(
+              progress, &seen, stop, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE,
+              __HIP_MEMORY_SCOPE_AGENT))
+        seen = stop;
+    }
+    Delay(args, item);
+  }
+  // The next write of `ready` follows the barriers that complete this item.
   __syncthreads();
+  return ready;
 }
 
 /// The dot product of a group's codes with its activations.
@@ -297,9 +346,9 @@ struct Loaded {
 /// The products of `kItemRows` rows of `kSets * 1024` columns with every
 /// sequence's activations. The weights' loads are issued before the wait for
 /// the stage that makes the activations, so memory keeps streaming across the
-/// stages.
+/// stages. Returns false if the workgroup must end.
 template<std::uint32_t kSets, bool kNorm, std::uint32_t kSequences>
-GUFO_INLINE void Rows(const State* state, const Matrix matrix,
+GUFO_INLINE bool Rows(const DraftArgs& args, const Matrix matrix,
                       const Activation* activations, std::uint32_t stride,
                       float epsilon, std::uint32_t item, std::uint32_t before,
                       float (&totals)[kSequences][kItemRows]) {
@@ -323,7 +372,8 @@ GUFO_INLINE void Rows(const State* state, const Matrix matrix,
     }
   };
   load(0);
-  WaitFor(state, before);
+  if (!WaitFor(args, before))
+    return false;
   float sums[kSequences][kRowsPerWave] = {};
   float squares[kSequences] = {};
   for (std::uint32_t set = 0;;) {
@@ -374,6 +424,7 @@ GUFO_INLINE void Rows(const State* state, const Matrix matrix,
         totals[v][wave * kRowsPerWave + r] = sums[v][r];
   }
   __syncthreads();
+  return true;
 }
 
 /// Writes a wave's 32 values as one group.
@@ -576,22 +627,29 @@ GUFO_INLINE float LogitOf(std::uint64_t entry) {
                                                       : ~ordered);
 }
 
+constexpr std::uint32_t kQkvItems = kQkvRows / kItemRows;
+constexpr std::uint32_t kOutputItems = kHidden / kItemRows;
+constexpr std::uint32_t kGateUpItems = 2 * kWide / kItemRows;
+constexpr std::uint32_t kDownItems = kHidden / kItemRows;
+
+__host__ __device__ constexpr std::uint32_t LayerItems(
+    std::uint32_t sequences) {
+  return kQkvItems + kKeyHeads * sequences + kOutputItems + kGateUpItems +
+         kDownItems;
+}
+
 /// Runs `args.steps` decode steps in one dispatch. Workgroups claim items of
 /// work in the network's order; an item of a stage waits for the last item of
 /// the stage before, so those that are ahead already hold their weights when
-/// it completes. Only claimed items are waited for, and every claimed item is
-/// in a running workgroup, so any number of workgroups makes progress.
+/// it completes. Nothing is written before that wait, so a workgroup whose wait
+/// fails can end and leave its item to the next launch: any part of the
+/// workgroups makes progress while the device holds back the others.
 template<std::uint32_t kSequences>
 __launch_bounds__(kThreads) __global__ void DraftKernel(DraftArgs args) {
   __shared__ std::uint32_t claimed;
   __shared__ float totals[kSequences][kItemRows];
-  constexpr std::uint32_t kQkvItems = kQkvRows / kItemRows;
   constexpr std::uint32_t kAttentionItems = kKeyHeads * kSequences;
-  constexpr std::uint32_t kOutputItems = kHidden / kItemRows;
-  constexpr std::uint32_t kGateUpItems = 2 * kWide / kItemRows;
-  constexpr std::uint32_t kDownItems = kHidden / kItemRows;
-  constexpr std::uint32_t kLayerItems =
-      kQkvItems + kAttentionItems + kOutputItems + kGateUpItems + kDownItems;
+  constexpr std::uint32_t kLayerItems = LayerItems(kSequences);
   const Program& program = *args.program;
   State* state = args.state;
   Buffers* buffers = args.buffers;
@@ -609,7 +667,8 @@ __launch_bounds__(kThreads) __global__ void DraftKernel(DraftArgs args) {
       return;
     std::uint32_t item = ticket % step_items;
     if (item == 0) {
-      WaitFor(state, ticket);
+      if (!WaitFor(args, ticket))
+        return;
       const std::uint32_t had_ended = state->ended;
       std::uint32_t ended = had_ended;
       float doubts[kSequences];
@@ -652,9 +711,10 @@ __launch_bounds__(kThreads) __global__ void DraftKernel(DraftArgs args) {
       }
     } else if (item > layer_items) {
       item -= 1 + layer_items;
-      Rows<2, true, kSequences>(state, program.head, buffers->normed[0],
+      if (!Rows<2, true, kSequences>(args, program.head, buffers->normed[0],
                                 kHidden / kGroup, epsilon, item, ticket - item,
-                                totals);
+                                totals))
+        return;
       const std::uint32_t v = threadIdx.x / kItemRows;
       const std::uint32_t r = threadIdx.x % kItemRows;
       if (v < kSequences) {
@@ -681,27 +741,31 @@ __launch_bounds__(kThreads) __global__ void DraftKernel(DraftArgs args) {
       const Layer& layer = program.layers[layer_index];
       item = (item - 1) % kLayerItems;
       if (item < kQkvItems) {
-        Rows<2, true, kSequences>(state, layer.qkv, buffers->normed[0],
+        if (!Rows<2, true, kSequences>(args, layer.qkv, buffers->normed[0],
                                   kHidden / kGroup, epsilon, item,
-                                  ticket - item, totals);
+                                  ticket - item, totals))
+          return;
         const std::uint32_t v = threadIdx.x / kItemRows;
         const std::uint32_t r = threadIdx.x % kItemRows;
         if (v < kSequences)
           buffers->qkv[v][item * kItemRows + r] = totals[v][r];
       } else if ((item -= kQkvItems) < kAttentionItems) {
-        WaitFor(state, ticket - item);
+        if (!WaitFor(args, ticket - item))
+          return;
         Attend(args, layer, layer_index, step, item % kKeyHeads,
                item / kKeyHeads);
       } else if ((item -= kAttentionItems) < kOutputItems) {
-        Rows<2, false, kSequences>(state, layer.output, buffers->context[0],
+        if (!Rows<2, false, kSequences>(args, layer.output, buffers->context[0],
                                    kHidden / kGroup, epsilon, item,
-                                   ticket - item, totals);
+                                   ticket - item, totals))
+          return;
         AddResidual<kSequences>(buffers, layer.post_norm, item, totals,
                                 buffers->post_normed);
       } else if ((item -= kOutputItems) < kGateUpItems) {
-        Rows<2, true, kSequences>(state, layer.gate_up, buffers->post_normed[0],
+        if (!Rows<2, true, kSequences>(args, layer.gate_up, buffers->post_normed[0],
                                   kHidden / kGroup, epsilon, item,
-                                  ticket - item, totals);
+                                  ticket - item, totals))
+          return;
         const std::uint32_t v = threadIdx.x / 32, r = threadIdx.x % 32;
         if (v < kSequences) {
           const float gate = totals[v][r], up = totals[v][32 + r];
@@ -710,9 +774,10 @@ __launch_bounds__(kThreads) __global__ void DraftKernel(DraftArgs args) {
         }
       } else {
         item -= kGateUpItems;
-        Rows<6, false, kSequences>(state, layer.down, buffers->activated[0],
+        if (!Rows<6, false, kSequences>(args, layer.down, buffers->activated[0],
                                    kWide / kGroup, epsilon, item, ticket - item,
-                                   totals);
+                                   totals))
+          return;
         AddResidual<kSequences>(buffers,
                                 layer_index + 1 < program.layer_count
                                     ? program.layers[layer_index + 1].input_norm
@@ -722,15 +787,12 @@ __launch_bounds__(kThreads) __global__ void DraftKernel(DraftArgs args) {
     }
     __syncthreads();
     if (threadIdx.x == 0)
-      __hip_atomic_fetch_add(&state->completed, 1U, __ATOMIC_ACQ_REL,
+      __hip_atomic_fetch_add(&state->progress, std::uint64_t{1}, __ATOMIC_ACQ_REL,
                              __HIP_MEMORY_SCOPE_AGENT);
     __syncthreads();
   }
 }
 
-/// More than the 80 to 120 that fit the device at once, so its registers are
-/// always full.
-constexpr std::uint32_t kWorkgroups = 160;
 
 void RequireHip(hipError_t status, const char* operation) {
   if (status != hipSuccess)
@@ -754,6 +816,8 @@ void DraftDecoder::Free() {
   allocation_ = nullptr;
   state_ = nullptr;
   program_ = nullptr;
+  layers_ = 0;
+  head_items_ = 0;
 }
 
 bool DraftDecoder::Create(const DraftSource& source, hipStream_t stream) {
@@ -849,6 +913,8 @@ bool DraftDecoder::Create(const DraftSource& source, hipStream_t stream) {
   program.head_items =
       static_cast<std::uint32_t>(source.vocab_size / kItemRows);
   std::ranges::copy(source.stop_tokens, program.stop_tokens);
+  layers_ = program.layer_count;
+  head_items_ = program.head_items;
   RequireHip(hipMemcpyAsync(program_, &program, sizeof(program),
                             hipMemcpyHostToDevice, stream),
              "copy program");
@@ -859,11 +925,13 @@ bool DraftDecoder::Create(const DraftSource& source, hipStream_t stream) {
 
 void DraftDecoder::Draft(std::span<const DraftSequence> sequences,
                          std::size_t count, std::span<std::uint32_t> tokens,
-                         std::span<std::size_t> lengths, hipStream_t stream) {
+                         std::span<std::size_t> lengths, hipStream_t stream,
+                         const DraftDispatch& dispatch) {
+  launches_ = 0;
   if (allocation_ == nullptr || sequences.empty() ||
       sequences.size() > kMaxSequences || count == 0 || count > kMaxTokens ||
       tokens.size() != sequences.size() * count ||
-      lengths.size() != sequences.size())
+      lengths.size() != sequences.size() || dispatch.workgroups == 0)
     throw std::invalid_argument("Qwen3-ASR draft shape is invalid");
   DraftArgs args{};
   args.program = static_cast<const Program*>(program_);
@@ -871,6 +939,8 @@ void DraftDecoder::Draft(std::span<const DraftSequence> sequences,
   args.buffers = reinterpret_cast<Buffers*>(static_cast<std::uint8_t*>(state_) +
                                             Aligned(sizeof(State)));
   args.steps = static_cast<std::uint32_t>(count);
+  args.polls = dispatch.polls;
+  args.delay = dispatch.delay;
   for (std::size_t s = 0; s < sequences.size(); ++s) {
     args.sequences.key_caches[s] = sequences[s].key_cache;
     args.sequences.value_caches[s] = sequences[s].value_cache;
@@ -879,19 +949,40 @@ void DraftDecoder::Draft(std::span<const DraftSequence> sequences,
     args.sequences.tokens[s] = sequences[s].token;
   }
   RequireHip(hipMemsetAsync(state_, 0, sizeof(State), stream), "clear state");
-  [&]<std::size_t... kIndex>(std::index_sequence<kIndex...>) {
-    (void)((sequences.size() == kIndex + 1 &&
-            (DraftKernel<static_cast<std::uint32_t>(kIndex + 1)>
-             <<<kWorkgroups, kThreads, 0, stream>>>(args),
-             true)) ||
-           ...);
-  }(std::make_index_sequence<kMaxSequences>{});
+  const auto width = static_cast<std::uint32_t>(sequences.size());
+  const std::uint32_t items =
+      args.steps * (1 + layers_ * LayerItems(width) + head_items_);
   State state{};
-  RequireHip(hipMemcpyAsync(&state, state_, offsetof(State, second),
-                            hipMemcpyDeviceToHost, stream),
-             "read tokens");
-  RequireHip(hipStreamSynchronize(stream), "draft");
-  RequireHip(hipGetLastError(), "launch");
+  while (true) {
+    [&]<std::size_t... kIndex>(std::index_sequence<kIndex...>) {
+      (void)((sequences.size() == kIndex + 1 &&
+              (DraftKernel<static_cast<std::uint32_t>(kIndex + 1)>
+               <<<dispatch.workgroups, kThreads, 0, stream>>>(args),
+               true)) ||
+             ...);
+    }(std::make_index_sequence<kMaxSequences>{});
+    ++launches_;
+    RequireHip(hipMemcpyAsync(&state, state_, offsetof(State, second),
+                              hipMemcpyDeviceToHost, stream),
+               "read tokens");
+    RequireHip(hipStreamSynchronize(stream), "draft");
+    RequireHip(hipGetLastError(), "launch");
+    const auto completed = static_cast<std::uint32_t>(state.progress);
+    if (completed == items || state.ended == (1U << width) - 1U)
+      break;
+    // The launch has stopped after whole stages. Every launch completes the
+    // first one it finds, which waits for nothing.
+    if (completed <= state.resumed_at)
+      throw std::runtime_error("Qwen3-ASR draft decoder made no progress");
+    if (launches_ >= dispatch.max_launches)
+      throw std::runtime_error("Qwen3-ASR draft decoder stopped too often");
+    state.claimed = completed;
+    state.resumed_at = completed;
+    state.progress = completed;
+    RequireHip(hipMemcpyAsync(state_, &state, offsetof(State, ended),
+                              hipMemcpyHostToDevice, stream),
+               "resume");
+  }
   for (std::size_t s = 0; s < sequences.size(); ++s) {
     lengths[s] = state.lengths[s] != 0 ? state.lengths[s] : count;
     for (std::size_t step = 0; step < lengths[s]; ++step)

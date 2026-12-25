@@ -34,6 +34,7 @@
 #include "src/models/qwen3_asr/npu/runtime.hpp"
 #include "src/models/qwen3_asr/prompt.hpp"
 #include "src/models/qwen3_asr/tokenizer.hpp"
+#include "src/runtime/logging/logging.hpp"
 
 namespace gufo::models::qwen3_asr::hip {
 namespace {
@@ -124,6 +125,32 @@ struct WaveSync {
   std::condition_variable cv;
 };
 
+/// How drafting went for one request or live session: one log line at its end,
+/// however often the GPU held back workgroups.
+struct DraftReport {
+  std::atomic<std::uint32_t> stops{0U};
+  std::atomic<bool> gave_up{false};
+
+  DraftReport() = default;
+  DraftReport(const DraftReport&) = delete;
+  DraftReport& operator=(const DraftReport&) = delete;
+  ~DraftReport() {
+    using gufo::server::Logger;
+    using gufo::server::LogLevel;
+    if (gave_up) {
+      Logger::LogFormatted(LogLevel::kWarn, "asr",
+                           "drafting gave up after %u stops, decoded without "
+                           "it: the GPU held back workgroups",
+                           stops.load());
+    } else if (stops != 0U) {
+      Logger::LogFormatted(LogLevel::kInfo, "asr",
+                           "drafting continued after %u stops: the GPU held "
+                           "back workgroups",
+                           stops.load());
+    }
+  }
+};
+
 struct ChunkJob {
   LogMelFeatures features;
   std::vector<std::uint32_t> prompt;
@@ -137,6 +164,7 @@ struct ChunkJob {
   bool notify_on_token{false};
   std::atomic<bool> cancel_requested{false};
   std::shared_ptr<WaveSync> sync;
+  std::shared_ptr<DraftReport> drafting;
 
   // Guarded by sync->mutex.
   std::vector<std::uint32_t> generated_ids;
@@ -384,6 +412,34 @@ struct TranscriptionHipRuntime::Impl {
     std::vector<std::uint32_t> drafts;
   };
 
+  /// Records how the last `Draft` for `slot` went. One that gave up is not
+  /// tried again for that request.
+  void ReportDraft(const ActiveSlot& slot, bool ok) {
+    if (slot.job == nullptr || slot.job->drafting == nullptr) {
+      return;
+    }
+    slot.job->drafting->stops += text_decoder->DraftStops();
+    if (!ok) {
+      slot.job->drafting->gave_up = true;
+    }
+  }
+
+  static bool MayDraft(const ActiveSlot& slot) {
+    return slot.job != nullptr &&
+           (slot.job->drafting == nullptr || !slot.job->drafting->gave_up);
+  }
+
+  /// `TextDecoderHipRuntime::Draft`, counted.
+  bool RunDraft(std::span<const std::size_t> slots,
+                std::span<const std::uint32_t> inputs, std::size_t count,
+                std::span<std::uint32_t> drafts,
+                std::span<std::size_t> lengths) {
+    const bool ok = text_decoder->Draft(slots, inputs, count, drafts, lengths);
+    draft_stops += text_decoder->DraftStops();
+    draft_failures += ok ? 0U : 1U;
+    return ok;
+  }
+
   /// Guesses tokens for the slots that have none to check, sharing the rows a
   /// decode step has left. Without them the step just decodes one token.
   void DraftTokens(std::span<ActiveSlot> active, std::size_t active_count) {
@@ -399,18 +455,24 @@ struct TranscriptionHipRuntime::Impl {
     std::size_t drafted = 0U;
     for (std::size_t slot = 0U; slot < active.size(); ++slot) {
       const ActiveSlot& entry = active[slot];
-      if (entry.job != nullptr && entry.drafts.empty() &&
+      if (MayDraft(entry) && entry.drafts.empty() &&
           text_decoder->ReserveDecodeSlot(slot, count + 1U)) {
         slots[drafted] = slot;
         inputs[drafted] = entry.last_token;
         ++drafted;
       }
     }
-    if (drafted == 0U ||
-        !text_decoder->Draft(std::span(slots).first(drafted),
+    if (drafted == 0U) {
+      return;
+    }
+    const bool ok = RunDraft(std::span(slots).first(drafted),
                              std::span(inputs).first(drafted), count,
                              std::span(drafts).first(drafted * count),
-                             std::span(lengths).first(drafted))) {
+                             std::span(lengths).first(drafted));
+    for (std::size_t i = 0U; i < drafted; ++i) {
+      ReportDraft(active[slots[i]], ok);
+    }
+    if (!ok) {
       return;
     }
     for (std::size_t i = 0U; i < drafted; ++i) {
@@ -423,20 +485,25 @@ struct TranscriptionHipRuntime::Impl {
 
   /// Adds drafts for the tokens after `drafts` of an admitted `slot`, whose KV
   /// cache already has the rows of all of these but the last.
-  void ExtendDrafts(std::size_t slot, std::size_t active_count,
+  void ExtendDrafts(std::size_t slot, const ActiveSlot& entry,
+                    std::size_t active_count,
                     std::vector<std::uint32_t>* drafts) {
     const std::size_t rows =
         TextDecoderHipRuntime::kMaxBatchSlots / active_count - 1U;
     if (drafts->empty() || drafts->size() >= rows ||
-        !text_decoder->CanDraft()) {
+        !text_decoder->CanDraft() || !MayDraft(entry)) {
       return;
     }
     const std::uint32_t input = drafts->back();
     std::vector<std::uint32_t> more(rows - drafts->size());
     std::size_t length = 0U;
-    if (text_decoder->ReserveDecodeSlot(slot, more.size()) &&
-        text_decoder->Draft(std::span(&slot, 1U), std::span(&input, 1U),
-                            more.size(), more, std::span(&length, 1U))) {
+    if (!text_decoder->ReserveDecodeSlot(slot, more.size())) {
+      return;
+    }
+    const bool ok = RunDraft(std::span(&slot, 1U), std::span(&input, 1U),
+                             more.size(), more, std::span(&length, 1U));
+    ReportDraft(entry, ok);
+    if (ok) {
       more.resize(length);
       drafts->insert(drafts->end(), more.begin(),
                      std::ranges::find_if(more, IsStopToken));
@@ -625,7 +692,7 @@ struct TranscriptionHipRuntime::Impl {
           active[slot].last_token = last_token;
           if (guess) {
             if (guessed.size() == verified.accepted) {
-              ExtendDrafts(slot, active_count, &guessed);
+              ExtendDrafts(slot, active[slot], active_count, &guessed);
             }
             text_decoder->RewindSlot(slot, verified.accepted);
           }
@@ -1044,6 +1111,7 @@ struct TranscriptionHipRuntime::Impl {
       // Submit chunks in waves of up to `kMaxBatchSlots` so long single-user
       // recordings self-batch across GPU slots while keeping strict in-order
       // streaming and fair admission for concurrent peers.
+      const auto drafting = std::make_shared<DraftReport>();
       for (std::size_t wave_begin = 0U; wave_begin < chunks.size();
            wave_begin += TextDecoderHipRuntime::kMaxBatchSlots) {
         CheckCancellation(is_cancelled);
@@ -1114,6 +1182,7 @@ struct TranscriptionHipRuntime::Impl {
             job->names_language = !language;
             job->notify_on_token = static_cast<bool>(request.on_text);
             job->sync = sync;
+            job->drafting = drafting;
             wave_jobs.push_back(job);
             Enqueue(job);
           }
@@ -1274,6 +1343,7 @@ struct TranscriptionHipRuntime::Impl {
                         const std::optional<std::string>& language,
                         std::span<const std::uint32_t> draft_ids,
                         std::size_t max_new_tokens,
+                        const std::shared_ptr<DraftReport>& drafting,
                         const CancellationCheck& is_cancelled,
                         std::vector<std::uint32_t>* generated_out,
                         std::string* error) {
@@ -1309,6 +1379,7 @@ struct TranscriptionHipRuntime::Impl {
       job->names_language = !language;
       job->draft_ids.assign(draft_ids.begin(), draft_ids.end());
       job->sync = sync;
+      job->drafting = drafting;
       std::vector<std::shared_ptr<ChunkJob>> single{job};
       Enqueue(job);
       struct LiveJobGuard {
@@ -1376,6 +1447,8 @@ struct TranscriptionHipRuntime::Impl {
   std::atomic<std::size_t> queued_audio_bytes{0U};
   std::atomic<std::size_t> active_live_sessions{0U};
   std::atomic<std::size_t> peak_decode_batch{0U};
+  std::atomic<std::size_t> draft_stops{0U};
+  std::atomic<std::size_t> draft_failures{0U};
   std::thread worker_thread;
 
   class LiveSessionLease {
@@ -1572,9 +1645,9 @@ struct TranscriptionHipRuntime::Impl {
                (ext_cancel && ext_cancel());
       };
       std::vector<std::uint32_t> generated;
-      if (!runtime_->RunLiveChunkPass(pcm16k, context_, language_,
-                                      prev_draft_ids_, max_new_tokens_,
-                                      cancel_check, &generated, error)) {
+      if (!runtime_->RunLiveChunkPass(
+              pcm16k, context_, language_, prev_draft_ids_, max_new_tokens_,
+              drafting_, cancel_check, &generated, error)) {
         return false;
       }
 
@@ -1628,6 +1701,7 @@ struct TranscriptionHipRuntime::Impl {
     std::uint32_t input_rate_{kAudioSampleRate};
     std::string context_;
     std::optional<std::string> language_;
+    std::shared_ptr<DraftReport> drafting_{std::make_shared<DraftReport>()};
     CancellationCheck is_cancelled_;
     std::shared_ptr<std::atomic<bool>> closed_{
         std::make_shared<std::atomic<bool>>(false)};
@@ -1700,6 +1774,21 @@ TranscriptionHipRuntime::CreateLiveTranscription(
   }
 }
 
+std::size_t TranscriptionHipRuntime::DraftStops() const noexcept {
+  return impl_ != nullptr ? impl_->draft_stops.load() : 0U;
+}
+
+std::size_t TranscriptionHipRuntime::DraftFailures() const noexcept {
+  return impl_ != nullptr ? impl_->draft_failures.load() : 0U;
+}
+
+void TranscriptionHipRuntime::SetDraftDispatch(
+    const DraftDispatch& dispatch) noexcept {
+  if (impl_ != nullptr && impl_->text_decoder != nullptr) {
+    impl_->text_decoder->SetDraftDispatch(dispatch);
+  }
+}
+
 std::size_t TranscriptionHipRuntime::PeakDecodeBatchSize() const noexcept {
   return impl_ != nullptr
              ? impl_->peak_decode_batch.load(std::memory_order_relaxed)
@@ -1752,6 +1841,16 @@ TranscriptionHipRuntime::CreateLiveTranscription(
   }
   return nullptr;
 }
+
+std::size_t TranscriptionHipRuntime::DraftStops() const noexcept {
+  return 0U;
+}
+
+std::size_t TranscriptionHipRuntime::DraftFailures() const noexcept {
+  return 0U;
+}
+
+void TranscriptionHipRuntime::SetDraftDispatch(const DraftDispatch&) noexcept {}
 
 std::size_t TranscriptionHipRuntime::PeakDecodeBatchSize() const noexcept {
   return 0U;
