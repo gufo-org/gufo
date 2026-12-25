@@ -73,6 +73,21 @@ class GitHub:
         return self.api(f"/actions/runs/{run}/artifacts?name={name}", deadline=deadline)["artifacts"]
 
 
+# The download commands of one job share this file, so that their waits for the
+# request limit together leave time for the tests. Only main() sets it.
+JOB_DEADLINE = None
+
+
+def job_deadline(error, deadline):
+    """The earlier of `deadline` and the job's own, which its first refusal by the limit starts."""
+    if JOB_DEADLINE is None or error.code not in (403, 429):
+        return deadline
+    # The monotonic clock is the same in all processes until a reboot.
+    if not JOB_DEADLINE.exists():
+        JOB_DEADLINE.write_text(str(time.monotonic() + 3900))
+    return min(deadline, float(JOB_DEADLINE.read_text()))
+
+
 def message_of(error):
     """The body of a failed response; it can be read from the connection only once."""
     if not hasattr(error, 'message_text'):
@@ -129,7 +144,7 @@ def rate_limit_delay(error, retries=0):
 def wait_out_rate_limit(error, retries, deadline, pause=None):
     """Sleep through a rate limit or outage and return True, or return False to fail now."""
     delay = rate_limit_delay(error, retries)
-    if delay is None or time.monotonic() + delay > deadline:
+    if delay is None or time.monotonic() + delay > job_deadline(error, deadline):
         return False
     reason = "unavailable" if error.code >= 500 else "rate limited"
     print(f"GitHub API {reason} (HTTP {error.code}); retrying in {delay:.0f}s", flush=True)
@@ -430,6 +445,10 @@ def main():
     parser.add_argument('--variant', choices=sorted(PACKAGES), default='release',
                         help='linux: the release comparison packages or the assertion-enabled candidate')
     args = parser.parse_args()
+    if args.operation != 'fetch' and os.environ.get('RUNNER_TEMP'):
+        # The runner empties this directory for every job.
+        global JOB_DEADLINE
+        JOB_DEADLINE = Path(os.environ['RUNNER_TEMP']) / 'devlab-artifact-deadline'
     github = GitHub(args.repository)
     try:
         run(parser, args, github)

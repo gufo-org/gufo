@@ -6,7 +6,9 @@ from contextlib import redirect_stdout
 import hashlib
 import importlib.util
 import io
+import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, Mock, patch
@@ -306,6 +308,34 @@ class RateLimitTest(unittest.TestCase):
         self.assertIn('HTTP 403; x-ratelimit-remaining: 0, x-ratelimit-reset: ', log)
         self.assertIn('rate limit exceeded', log)
         self.assertNotIn('private', log)
+
+    def test_downloads_of_one_job_share_the_wait(self):
+        link = lambda: http_error(302, location='https://example.org/blob')
+        hour = lambda: self.clock.now + 3900
+        with tempfile.TemporaryDirectory() as directory:
+            shared = Path(directory) / 'deadline'
+            with patch.object(cdn, 'JOB_DEADLINE', shared):
+                # An outage does not start the shared time; the first limit does.
+                self.assertEqual(self.refused([http_error(503), link()], hour())[0], 'https://example.org/blob')
+                self.assertFalse(shared.exists())
+                self.assertEqual(self.refused([self.spent(40), link()], hour())[0], 'https://example.org/blob')
+                # A later command, also when it only polls for the build, gets what is left.
+                self.assertEqual(self.refused([self.spent(10), link()], hour())[0], 'https://example.org/blob')
+                self.assertRegex(str(self.refused([self.spent(30)], hour())[0]), 'HTTP 403')
+                with patch.object(cdn, 'urlopen', side_effect=self.spent(30)), self.assertRaises(HTTPError):
+                    self.github.api('/actions/runs/1', deadline=self.clock.now + 7200)
+            self.assertEqual(self.refused([self.spent(30), link()], hour())[0], 'https://example.org/blob')
+
+    def test_only_the_linux_commands_share_a_deadline(self):
+        for operation, shared in (('linux', Path('/runner/devlab-artifact-deadline')), ('fetch', None)):
+            seen = []
+            arguments = ['x', operation, '--run', '1', '--attempt', '1', '--artifact', '1', '--output', 'x']
+            with patch.object(cdn, 'JOB_DEADLINE', None), patch.object(sys, 'argv', arguments), \
+                    patch.dict(os.environ, {'RUNNER_TEMP': '/runner', 'GITHUB_REPOSITORY': 'o/r'}), \
+                    patch.object(cdn, 'GitHub', side_effect=lambda *_: seen.append(cdn.JOB_DEADLINE) or Mock()), \
+                    patch.object(cdn, 'wait_artifact'), patch.object(cdn, 'fetch'), patch.object(cdn, 'extract_member'):
+                cdn.main()
+            self.assertEqual(seen, [shared])
 
     def test_only_the_windows_bundle_gives_up_before_the_hourly_reset(self):
         for options, expected in (({}, 'https://example.org/blob'), ({'wait': 300}, None)):
