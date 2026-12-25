@@ -368,6 +368,8 @@
                 "tests/fixtures/tls/server.key"
                 "tests/fixtures/tls/server.pem"
                 "tests/ext/extension_manager/http_client_expected.json"
+                # Read by the gufo-media-service tests.
+                "tests/serving/media/media_jobs.golden"
               ] ++ builtins.concatMap (parent: map (name: "${parent}/${name}/Cargo.toml") (builtins.filter
                 (name: builtins.pathExists (./. + "/${parent}/${name}/Cargo.toml"))
                 (builtins.attrNames (builtins.readDir (./. + "/${parent}")))))
