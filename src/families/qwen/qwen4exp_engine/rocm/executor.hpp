@@ -918,11 +918,6 @@ public:
                ? wide_set_rows_[scratch_arena_->mapped_set()]
                : narrow_batch_;
   }
-  /// Bytes the wide scratch maps beyond the narrow rows; zero when wide
-  /// passes are unavailable.
-  [[nodiscard]] std::size_t WidePassBytes() const noexcept {
-    return scratch_arena_ ? scratch_arena_->transient_bytes() : 0;
-  }
   /// Maps the wide pass scratch when the host can spare it: free 2 MiB
   /// blocks above the host floor and room in the device heap after the
   /// state promised to sessions. It never evicts the RAM cache or waits.
@@ -1252,7 +1247,9 @@ private:
                 std::size_t a_bytes, const DeviceTensor* b = nullptr,
                 std::size_t b_bytes = 0) const;
   /// Whether a pass prefetches a layer's output projection beside its
-  /// `input` projection (kPrefetchEarlyBytes).
+  /// `input` projection instead of after it: one-token steps with Q8_0
+  /// inputs. Beside BF16 ones (Qwen4 UD-Q8) steps were 3-8% slower, and
+  /// passes with verification rows 3%.
   [[nodiscard]] static bool PrefetchOutputEarly(const DeviceTensor& input,
                                                 std::uint32_t n_tokens);
   /// Orders the main stream after the queued prefetches.

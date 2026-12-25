@@ -1,5 +1,58 @@
 # Qwen3.8 Flash-Next experiments
 
+## Decode prefetch placement (December 25, 2026)
+
+UD-Q4_K_XL, and Qwen4 35B-A3B UD-Q4_K_XL and UD-Q8_K_XL, ROCm 10.1, gfx1151,
+against `main` at `87d79697`. `gufo bench`, one build at a time in the order
+main, new, main; decode tok/s, the mean of the two `main` runs first. Output
+hashes are identical in every row.
+
+| Model | Drafter | Shallow | 4,096 tokens | 32,768 tokens |
+| --- | --- | ---: | ---: | ---: |
+| Flash-Next | none | 36.10 → 37.02 (+2.5%) | 35.35 → 35.96 (+1.7%) | 35.13 → 35.73 (+1.7%) |
+| Flash-Next | MTP | 79.12 → 79.63 (+0.6%) | | |
+| Flash-Next | DFlash2 | 81.81 → 82.49 (+0.8%) | | |
+| Qwen4 Q4 | none | 70.94 → 71.52 (+0.8%) | 68.71 → 69.07 (+0.5%) | 67.65 → 67.98 (+0.5%) |
+| Qwen4 Q4 | MTP | 112.56 → 112.97 (+0.4%) | | |
+| Qwen4 Q4 | DFlash2 | 116.09 → 116.66 (+0.5%) | | |
+| Qwen4 Q8 | none | 53.00 → 53.35 (+0.7%) | 52.09 → 52.38 (+0.6%) | 51.61 → 51.88 (+0.5%) |
+| Qwen4 Q8 | MTP | 197.10 → 197.36 (+0.1%) | | |
+| Qwen4 Q8 | DFlash2 | 190.36 → 190.73 (+0.2%) | | |
+
+| Experiment | Outcome |
+| --- | --- |
+| The output projection read ahead beside a Q8_0 input projection in one-token steps, instead of after it, on Flash-Next as on Qwen4 Q4 | **Retained**: 27.44 → 27.26 ms per token. |
+| The FFN mixer's down projection no longer read ahead with it | **Retained**: a further 0.09 ms, 0.5% off MTP decode and 0.2% off Qwen4 Q8 steps; Qwen4 Q4 MTP is level. |
+| Read-ahead launches that touch one word per 64-byte line, one load per thread in flight from six blocks, instead of loading every byte eight loads deep from five blocks (Qwen4: four) | **Retained**: 27.18 → 27.00 ms, Qwen4 Q4 13.98 → 13.91, Q8 18.77 → 18.66. Five or seven blocks, two to eight loads, 64 or 128 threads and 128-byte strides: equal or slower on at least one model. |
+| The indexer's raw keys projected and stored by extra blocks of `PrepareAttentionKernel` below 2,048 tokens, as on Qwen4 | **Retained**: two launches fewer per attention layer, 36.92 → 37.01 tok/s. It gained nothing while the output projection's read-ahead ran beside these launches ([earlier test](#lone-greedy-mtp-gate-and-decode-placement-november-29-2026)); that read-ahead now ends before them. |
+| Block pooling as extra blocks of `AttentionMergeKernel` | Rejected: one launch fewer per attention layer, but 37.01 → 36.97 tok/s, Qwen4 Q4 71.53 → 71.61 and Q8 level. |
+| The output projection read ahead beside sparse attention too, past 2,048 tokens | **Retained**: 27.72 → 27.55 ms per token at 4,096 tokens, 27.80 → 27.64 at 32,768 and 28.15 → 27.98 at 131,072; Qwen4 Q4 14.43 → 14.34 and Q8 19.03 → 18.94 at 4,096. 12 MiB is the best or level with the best of 4, 8 and 12. The [November test](#decode-prefetch-and-depth-tuning-november-27-2026) that turned it off used a read-ahead that loaded every byte. |
+| The same read-ahead before the projections join, while the selection waits for them | Rejected: 27.72 → 27.73–27.85 ms. |
+| The selected blocks' K and V rows read ahead while the selection waits for the attention projection | Rejected: 27.55 → 27.68–27.99 ms. |
+| Sparse attention blocks that start at different key batches, fetch shares of the V rows during the scores, or fetch the incomplete block's rows first | Rejected: bit-identical, but 27.54 → 27.59–27.65 ms (level for the last): blocks reading the same rows at once already share them. |
+| A 256 KiB read-ahead on the second queue between the recurrent layers' input projection and the recurrence, in one-token steps with a Q8_0 projection | **Retained**: 26.94 → 26.85 ms per token, Qwen4 Q4 13.93 → 13.84. The gain is the launch, not the data: 64 bytes gain as much, 1–8 MiB no more, and the event without a launch nothing. The same after the output projections or between the expert launches changes nothing. |
+| 8 MiB of the input projection read ahead during its mixer in passes of two to eight rows too, and 4 instead of 12 MiB of the recurrent layers' output projection in those passes | **Retained**: 256 tokens take 3,273 → 3,246 ms with MTP and 3,171 → 3,152 with DFlash2, 3,773 → 3,736 and 4,778 → 4,738 at 4,096 tokens; Qwen4 Q4 2,114 → 2,100 and 2,233 → 2,222, Q8 level. 4, 12 and 16 MiB of input, and 0, 2, 6, 8 and 12 of output, are slower or level on Flash-Next. |
+| The shared expert's gate and up projections read ahead beside the router | **Retained**: 26.84 → 26.46 ms per token, Qwen4 Q4 13.84 → 13.64 and Q8 18.67 → 18.35; 256 MTP tokens 3,245 → 3,234 ms, Qwen4 Q4 2,099 → 2,081. Beside the mixer before the router, with the down projection too, or with 4, 8, 12 or 20 blocks instead of 6: slower on at least one model. |
+| The shared expert itself started beside the router, without a read-ahead | Rejected: 26.84 → 26.95 ms, Qwen4 Q4 level, Q8 18.67 → 18.51. |
+| The chosen experts' down projections read ahead beside their gate and up projections | Rejected: 26.45 → 26.48 ms with 2 MiB, 27.3–33.8 with 4 to 12. |
+| Long launches split so that none lasts 64 µs | Rejected: a launch that waits longer than about 64 µs for the one before it starts 6.5 µs after it instead of 2.0, with and without the profiler, about 150 times per token. Work on a second queue does not prevent it. Two launches for the output projection take 27.00 → 27.08 ms per token, two for each input projection 27.25, three 27.36: emptying and refilling the memory queue costs more than the wait. |
+| All ten loads of a row in flight instead of five in the K 2560 projections, six or eight instead of four at K 6144 | Rejected: 27.18 → 27.21–27.24 ms; Qwen4 Q4 is 1% slower with eight. |
+| The input projection in two launches (65% and the rest) with the read-ahead started between them | Superseded by the first row: 27.45 ms against 27.18. |
+| The early read-ahead delayed by 20–160 µs | Rejected: slower with every added delay (27.45–31.23 ms). |
+| The early read-ahead beside two to eight verification rows, or beside Qwen4 Q8's BF16 input projection | Rejected: decode takes 3% longer with MTP (level at best when delayed by 50 µs), and Q8 steps 3–8%. |
+| 10–17 MiB of the output projection instead of 12, 3–6 MiB of the next mixer and input projections instead of 4, and other sizes for the read-ahead between tokens | Rejected: equal or slower. 5–6 MiB of the input projection saves 0.2% on Flash-Next and costs Qwen4 Q4 0.5–1.7%. |
+| The next layer's mixer and input projections read ahead beside the experts | Rejected: 27.50 → 27.67–30.59 ms. The experts' own 30 MB evict them. |
+| A read-ahead on a low-priority queue that fills idle time | Rejected: 27.46 → 28.25–30.34 ms; the queue's priority has no effect. |
+| One token's routed experts split over two queues | Rejected: 27.60 → 27.63–27.83 ms, Qwen4 Q4 14.02 → 14.02–14.38. |
+| The kernel after a long one already waiting on a second queue, spinning on a counter, to skip the launch gap | Rejected in a microbenchmark: the gap closes, but a step of two kernels takes 6–34 µs longer. |
+| The routed down projection's input quantized inside the gate/up launch for three to eight rows, as one token does | Rejected: bit-identical, but MTP 79.10 → 78.70 and DFlash2 81.80 → 81.29 tok/s. |
+| DFlash2 widths that also weigh whether the prompt copy agrees with the draft, or copies that replace a draft after 5, 8 or 12 matching tokens | Rejected: −0.4% to +0.2% in replays of 16 prompts. Knowing every accepted length in advance would gain 11–12%. |
+
+One token reads about 5.75 GB, 23.1 ms at the 249 GB/s this machine reaches, and
+now takes 27.0 ms. Bare reads of expert-sized pieces reach 213, 220 and 233
+GB/s for 10, 25 and 50 pieces per launch, and the expert kernels already run at
+200–220.
+
 ## Screened head, weight prefetch and draft survival (December 22, 2026)
 
 UD-Q4_K_XL with the shared Q8_0 MTP head, ROCm 10.1, gfx1151, against `main`
