@@ -593,6 +593,80 @@ void TestConcurrentCallers() {
         "some batches hold sequences of more than one call");
 }
 
+/// Sequences that take more of a batch than their tokens.
+void TestCost() {
+  FakeDevice device;
+  BatchScheduler scheduler{
+      kMaxTokens, std::ref(device),
+      [](const Sequence& sequence) { return 2 * sequence.tokens.size(); }};
+  const std::vector<Sequence> sequences = {Tokens(20, 10), Tokens(30, 11),
+                                           Tokens(10, 12)};
+  std::vector<std::vector<float>> embeddings;
+  std::string error;
+  ExpectEmbeddings(sequences, scheduler.Run(sequences, {}, &embeddings, &error),
+                   embeddings, "sequences run at their cost");
+  Check(device.batches() == Batches{{10, 11}, {12}},
+        "a batch holds sequences up to the limit of their costs");
+  Check(scheduler.Run({Tokens(51, 13)}, {}, &embeddings, &error) ==
+            Outcome::kFailed,
+        "a sequence whose cost exceeds a batch fails");
+}
+
+/// With two batches at once, a second starts beside a held one once it is full.
+void TestFullBatchStartsBesideAnother() {
+  std::mutex mutex;
+  std::condition_variable changed;
+  bool held = false, released = false;
+  Batches batches;
+  BatchScheduler scheduler{
+      kMaxTokens,
+      [&](const std::vector<const Sequence*>& sequences,
+          std::vector<std::vector<float>>* embeddings, std::string*) {
+        std::unique_lock lock(mutex);
+        std::vector<std::uint32_t>& ids = batches.emplace_back();
+        for (const Sequence* sequence : sequences) {
+          ids.push_back(sequence->tokens.front());
+          embeddings->push_back(EmbeddingOf(*sequence));
+        }
+        if (ids.front() == kHold) {
+          held = true;
+          changed.notify_all();
+          changed.wait(lock, [&] { return released; });
+        }
+        return true;
+      },
+      {},
+      2};
+  std::deque<Call> calls;
+  calls.emplace_back(scheduler, std::vector{Tokens(10, kHold)}, nullptr);
+  {
+    std::unique_lock lock(mutex);
+    changed.wait(lock, [&] { return held; });
+  }
+  Call& part = calls.emplace_back(scheduler, std::vector{Tokens(40, 10)},
+                                  std::function<bool()>{});
+  while (scheduler.queued() != 1) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  Check(!part.finished, "part of a batch waits for the device");
+  Call& rest = calls.emplace_back(scheduler, std::vector{Tokens(60, 11)},
+                                  std::function<bool()>{});
+  part.thread.join();
+  rest.thread.join();
+  {
+    const std::lock_guard lock(mutex);
+    Check(batches == Batches{{kHold}, {10, 11}},
+          "a full batch starts beside the held one");
+    released = true;
+  }
+  changed.notify_all();
+  calls.front().thread.join();
+  for (const Call& call : calls) {
+    ExpectEmbeddings(call, "calls of overlapping batches get their vectors");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -607,6 +681,8 @@ int main() {
   TestExceptionWhileBuildingBatch();
   TestImageCallerGetsOwnBatch();
   TestConcurrentCallers();
+  TestCost();
+  TestFullBatchStartsBesideAnother();
   std::cout << "PASS embedding_gemma2_batch_scheduler_test\n";
   return 0;
 }

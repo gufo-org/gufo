@@ -15,6 +15,16 @@ list(TRANSFORM encoder_rows REPLACE "(.+)"
   OUTPUT_VARIABLE encoder_outputs)
 gufo_npu_design(qwen3aud VARIANTS ${encoder_rows}
   OUTPUTS qwen3aud_256.xclbin qwen3aud_1024.xclbin ${encoder_outputs})
+set(text_rows 256 384 512 768 1024 1536 2048 2560 3072 3584 4096 5120 6144 7168 8192)
+list(TRANSFORM text_rows REPLACE "(.+)"
+  "gemma2enc_\\1.bin.gz;gemma2enc_\\1.bin.sha256;gemma2enc_\\1_plan.txt"
+  OUTPUT_VARIABLE text_outputs)
+# Its host part needs instructions that Windows builds don't use yet
+# (src/models/embedding_gemma2/npu/encoder_cpu.hpp).
+if(NOT WIN32)
+  gufo_npu_design(gemma2enc VARIANTS ${text_rows}
+    OUTPUTS gemma2enc_8192.xclbin ${text_outputs})
+endif()
 gufo_npu_design(bfpgemm PROGRAMS bfpgemm bfpgemm_s)
 
 if(GUFO_NPU_DESIGNS_AVAILABLE)

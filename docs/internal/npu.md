@@ -14,6 +14,7 @@ changing `src/platform/npu`, `src/families/qwen/npu` or a model's `npu/` runtime
 | `Qwen3Prefill` | `src/families/qwen/npu/qwen3_prefill.*`, `kernels/qwen3pre` | Whole prefills of one or several prompts in one dispatch, up to M rows per program (`qwen3pre_<M>`, M = 128 to 1024); hands the K/V cache to `Qwen3Decoder` |
 | `Qwen3CpuDraft` | `src/families/qwen/npu/qwen3_cpu_draft.*` | Drafts on the CPU beside the decoder's passes, from 3-bit weights and the decoder's own K/V cache |
 | `AudioEncoderLayers` | `src/models/qwen3_asr/npu/audio_encoder.*`, `kernels/qwen3aud` | The 24 layers and projections of Qwen3-ASR's audio encoder in one dispatch |
+| `EncoderLayers` | `src/models/embedding_gemma2/npu/encoder_layers.*`, `kernels/gemma2enc` | The 24 layers of EmbeddingGemma 2 in one dispatch, for one text of up to 8,192 tokens or several side by side |
 | CPU products | `src/families/qwen/npu/cpu_{team,product,avx512}.*` | A team of spinning threads and BF16 products for models' CPU parts |
 | Host operators | `src/platform/npu/host_ops.*` | CPU norms, rotary embeddings, attention, activations, bf16 conversion on a persistent thread pool |
 
@@ -22,7 +23,8 @@ Designs are IRON (mlir-aie) programs compiled at build time when
 `cmake/GufoNpuDesignList.cmake`; each reruns when a file in its
 `kernels/<name>` changes; the kernel directories are `src/platform/npu/kernels` for
 the generic designs, `src/families/qwen/npu/kernels` for `qwen3dec` and
-`qwen3pre`, and `src/models/qwen3_asr/npu/kernels` for `qwen3aud`). They
+`qwen3pre`, `src/models/qwen3_asr/npu/kernels` for `qwen3aud` and
+`src/models/embedding_gemma2/npu/kernels` for `gemma2enc`). They
 install to `share/gufo/npu/<name>` (Windows: `npu\<name>` beside `gufo.exe`);
 `FindDesign` also honors `GUFO_NPU_DESIGNS`.
 The Nix package builds them as a derivation of their own
@@ -64,8 +66,21 @@ instead. Each prompt starts at
 a multiple of 32 rows; the cores read from the norm constants where, and mask
 the attention there.
 
-Both keep their repeated layers in an IRON `range_` loop until lowering emits
-the instruction stream. `Plan.layer_phases` advances weights, norm constants
+`gemma2enc` does the same for EmbeddingGemma 2, whose texts start at a multiple of
+64 rows. Its 15 programs, for 256 to 8,192 rows, share one xclbin and differ
+in their instructions, so changing between them costs nothing. A phase's
+transfers are described while the phase before runs, and start when its last
+results are written. The memory tiles send only what a phase uses of each
+output, because the array writes to memory at about 40 GB/s, slower than the
+cores compute.
+
+`gemma2enc` also computes the rows of a tile past the last text, and discards
+them. Their inputs must still be finite: a masked key has a weight of 2^-126, not
+0, and infinity times that spreads to the texts. The host therefore writes
+rotations for those rows too, and the scratch has a buffer of its own.
+
+All of these programs keep their repeated layers in an IRON `range_` loop until
+lowering emits the instruction stream. `Plan.layer_phases` advances weights, norm constants
 and K/V pieces; activations reuse their scratch regions. Keep this loop staged:
 expanding it in Python makes MLIR verification expensive.
 `npu_prefill_plan_test` checks every phase against the host layout at every row
@@ -76,7 +91,8 @@ The lowered streams still hold every layer, so they are stored as
 uncompressed output (`.bin.sha256`). `Open` inflates them with the Rust gzip
 decoder (`src/formats/gzip`), which checks the CRC32 and length; a missing,
 truncated or corrupt stream is an error naming the file. The seven prefill and
-six encoder streams take 2.5 MB together.
+six audio encoder streams take 2.5 MB together, and the 15 of `gemma2enc`
+14 MB, 236 MB inflated.
 `npu_prefill_stream_test` checks each inflated stream against its recorded
 hash; `npu_instruction_file_test` checks the loader's errors. Keeping the
 loop in the stream itself (a dispatch library, as `qwen3dec` does) does not
@@ -171,10 +187,13 @@ on Windows (November 2026), where they are larger than on Linux:
 ## CPU operators
 
 The CPU parts of Qwen3-ASR and Qwen3-TTS (audio front end, drafts, code
-predictor, codec, reference encoders) use AVX-512 with BF16 and VNNI. They are
+predictor, codec, reference encoders) and of EmbeddingGemma 2 (short texts, the
+inputs and outputs of its layers, the attention between image patches) use
+AVX-512 with BF16 and VNNI. They are
 compiled on x86-64 Linux and chosen at run time. Elsewhere, Windows included,
 AVX2 or portable versions of the front end, the predictor and the codec take
-over, drafts are made on the NPU, and the reference encoders use `BfpGemm`.
+over, drafts are made on the NPU, and the reference encoders and EmbeddingGemma 2
+use `BfpGemm`.
 
 - `CpuTeam` threads spin between the steps of one request, because a step is
   shorter than a wake-up, and sleep when it ends.
@@ -192,7 +211,8 @@ arrives, before its CPU work. Awake with programs loaded, the machine takes
 ## Shim limits that shape the designs
 
 - A buffer descriptor wraps at most 1023 in its inner dimensions and repeats
-  at most 64 times; only the outermost (iteration) dimension may have stride 0.
+  at most 64 times; only the outermost (iteration) dimension may have stride 0,
+  and a stride is at most 2^20 words.
 - Offsets are int32 words: buffers stay under 2 GiB.
 - Switching hardware contexts (xclbins) costs about 2-3 ms each way, so keep a
   phase of work inside one program.
@@ -210,7 +230,9 @@ arrives, before its CPU work. Awake with programs loaded, the machine takes
   reference, and the same bits for a row whatever is beside it.
 - `qwen3_asr_npu_audio_encoder_hip_test`, `qwen3_tts_npu_speech_decoder_hip_test`
   and `qwen3_tts_npu_encoders_hip_test`: a checkpoint's outputs against the
-  GPU's.
+  GPU's. `embedding_gemma2_npu_encoder_hip_test` does so for texts of every
+  program, long before short ones too, and checks that a vector is the same alone
+  and beside others.
 - `GUFO_NPU_PROFILE=1` also prints what each part of a transcription and of a
   speech frame takes.
 - Timings are only meaningful while no other process uses the NPU: designs

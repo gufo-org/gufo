@@ -1,0 +1,76 @@
+#ifndef GUFO_MODELS_EMBEDDING_GEMMA2_NPU_ENCODER_LAYERS_HPP_
+#define GUFO_MODELS_EMBEDDING_GEMMA2_NPU_ENCODER_LAYERS_HPP_
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <span>
+
+#include "gufo/ext/experimental/npu.hpp"
+
+namespace gufo::models::embedding_gemma2::npu {
+
+/// The encoder's 24 layers on the NPU in one dispatch (kernels/gemma2enc), for
+/// several texts side by side. Weights and rows are bf16. There are two sets of
+/// inputs and outputs, so that one can be written while the other's run is
+/// under way; the calls for a set run one at a time, except where noted.
+class EncoderLayers {
+public:
+  static constexpr int kLayers = 24, kHidden = 512, kInner = 2048, kHeads = 4,
+                       kWindow = 512, kPeriod = 6;
+  /// A text starts at a multiple of these rows, which its result then does not
+  /// depend on.
+  static constexpr int kTextRows = 64;
+  static constexpr int kSets = 2;
+  /// Set 0 has room for a text of any length, the other for up to so many rows.
+  static constexpr int kShortRows = 4096;
+
+  /// A layer's matrices, a row of weights per output, and its norms' weights.
+  struct Layer {
+    const std::uint16_t *q, *k, *v, *out, *gate, *up, *down, *own_gate,
+        *own_out;
+    const std::uint16_t *attention_norm, *after_attention_norm, *ffn_norm,
+        *after_ffn_norm, *after_own_norm, *q_norm, *k_norm;
+    float scale;  // of the layer's output
+  };
+
+  EncoderLayers();
+  ~EncoderLayers();
+  EncoderLayers(EncoderLayers&&) noexcept;
+  EncoderLayers& operator=(EncoderLayers&&) noexcept;
+
+  /// With the bases of the rotary embedding of the layers with a window of
+  /// kWindow tokens to either side and of each sixth, which sees every row.
+  static EncoderLayers Open(gufo::npu::Device& device,
+                            const std::filesystem::path& design,
+                            float window_theta, float full_theta);
+
+  [[nodiscard]] int max_rows(int set = 0) const noexcept;
+
+  /// In order, from layer 0 on.
+  void SetLayer(int layer, const Layer& weights);
+
+  /// The texts [first, last) of rows, each from a multiple of kTextRows on.
+  struct Text {
+    int first, last;
+  };
+  /// Before the inputs: what the next run has.
+  void Begin(int set, std::span<const Text> texts);
+  /// Eight rows from `row` on (a multiple of 8) of the first layer's input and
+  /// of a layer's own input, [8][512], zeros after a text. From any threads.
+  void SetInput(int set, int row, const std::uint16_t* x);
+  void SetOwnInput(int set, int layer, int row, const std::uint16_t* x);
+  /// One set at a time.
+  void Run(int set);
+  /// Eight rows of the last layer's output, up to a factor. From any threads.
+  void Output(int set, int row, std::uint16_t* x) const;
+
+private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace gufo::models::embedding_gemma2::npu
+
+#endif  // GUFO_MODELS_EMBEDDING_GEMMA2_NPU_ENCODER_LAYERS_HPP_

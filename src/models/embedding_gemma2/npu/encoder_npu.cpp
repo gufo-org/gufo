@@ -10,6 +10,7 @@
 #include <cstring>
 #include <deque>
 #include <exception>
+#include <future>
 #include <map>
 #include <mutex>
 #include <span>
@@ -20,6 +21,8 @@
 #include "src/models/embedding_gemma2/config.hpp"
 #include "src/models/embedding_gemma2/loader.hpp"
 #include "src/models/embedding_gemma2/npu/audio_npu.hpp"
+#include "src/models/embedding_gemma2/npu/encoder_cpu.hpp"
+#include "src/models/embedding_gemma2/npu/encoder_layers.hpp"
 #include "src/models/embedding_gemma2/npu/vision_npu.hpp"
 #include "src/models/embedding_gemma2/tensor.hpp"
 
@@ -39,6 +42,26 @@ constexpr std::size_t kBandRows = 512, kSmallBandRows = 128;
 constexpr std::size_t kSmallSplitRows = 256;
 // Concurrent parts of a batch (BfpGemm has as many staging lanes).
 constexpr std::size_t kParts = 6;
+// Texts up to this long run on the CPU where it can (encoder_cpu.hpp), as many
+// at once as fit in kCpuRows.
+constexpr std::size_t kCpuTokens = 128, kCpuRows = 1024;
+constexpr std::size_t kMaxTokens = 8192;              // of a text
+constexpr std::size_t kBatchTokens = 2 * kMaxTokens;  // on the NPU
+// A longer text that takes a dispatch per product is a batch of its own: its
+// parts already overlap.
+constexpr std::size_t kAloneTokens = 1024;
+// The products' weights: 586 MiB for the towers, and an image's keys and
+// values.
+constexpr std::size_t kTowerBytes = std::size_t(704) << 20;
+// 169 MiB of a text's, where it takes them. The rest is for keys and values: of
+// up to three bands of a long text, or a sixth of kBatchTokens and one more
+// text of kAloneTokens, 2.3 MiB for every one of at least kNpuAttentionRows, in
+// every part.
+constexpr std::size_t kScratchBytes = std::size_t(64) << 20;
+constexpr std::size_t kTextBytes = std::size_t(576) << 20;
+// Rows that share a dispatch of all layers, whose attention grows with their
+// square: a longer text has one of its own.
+constexpr std::size_t kSharedRows = 1024;
 constexpr std::size_t kGateBlock = 64;  // gate rows per interleaved tile
 
 struct Layer {
@@ -60,7 +83,10 @@ std::vector<float> ToFloat(const Tensor& t) {
 
 struct Encoder::Impl {
   gufo::npu::Device device;
+  // A dispatch per product: the towers', from the first media on, and those of
+  // the text where not all of its layers share one.
   gufo::npu::BfpGemm gemm;
+  bool has_products{};
   // One per concurrent half batch (attention keys and values).
   gufo::npu::BfpGemm::Scratch scratches[kParts];
   // Per part: attention queries and scores (bf16), kept across layers and
@@ -143,10 +169,14 @@ struct Encoder::Impl {
   int ple_model, projection;
   std::vector<float> ple_norm, final_norm;
   std::vector<Layer> layers;
-  std::mutex mutex;
   bool profile{std::getenv("GUFO_NPU_PROFILE") != nullptr};
   ModelConfig text_only;  // the checkpoint's configuration
   std::string model_root;
+  std::unique_ptr<CpuEncoder> cpu;       // short texts, where supported
+  std::unique_ptr<EncoderLayers> whole;  // the others, where supported
+  // One batch at a time has the NPU, and one the CPU's part of its texts; each
+  // has one of the sets of buffers.
+  std::mutex npu, host_work, sets[EncoderLayers::kSets];
   std::unique_ptr<VisionTower> vision;
   std::unique_ptr<AudioTower> audio;
 
@@ -191,19 +221,38 @@ struct Encoder::Impl {
     return gemm.UploadBf16(int(2 * n), int(k), rows);
   }
 
-  void Load(const std::string& model_dir) {
+  void Load(const std::string& model_dir, bool per_product) {
     loaded = LoadModelDirectory(model_dir, false, false);
     if (!loaded.ok)
       throw std::runtime_error(loaded.error);
     config = &loaded.config.text;
     text_only = loaded.config;
     model_root = model_dir;
+    const bool with_cpu = !per_product && CpuEncoder::Supported();
+    // Its weights are packed while the NPU opens.
+    auto for_cpu = std::async(std::launch::async, [&] {
+      return with_cpu ? std::make_unique<CpuEncoder>(*config, *loaded.store)
+                      : nullptr;
+    });
     device = gufo::npu::Device::Open();
-    gemm = gufo::npu::BfpGemm::Open(
-        device, gufo::npu::FindDesign("bfpgemm"),
-        std::size_t(2048) << 20);  // the design's maximum: room for the towers
+    if (with_cpu && FitsLayers(*config))
+      LoadLayers();
+    else
+      LoadProducts();
+    cpu = for_cpu.get();
+  }
+
+  void OpenProducts(std::size_t arena_bytes) {
+    if (!has_products)
+      gemm = gufo::npu::BfpGemm::Open(device, gufo::npu::FindDesign("bfpgemm"),
+                                      arena_bytes);
+    has_products = true;
+  }
+
+  void LoadProducts() {
+    OpenProducts(kTowerBytes + kTextBytes);
     for (auto& scratch : scratches)
-      scratch = gemm.NewScratch(std::size_t(192) << 20);
+      scratch = gemm.NewScratch(kScratchBytes);
     embed = reinterpret_cast<const std::uint16_t*>(
         Find("embed_tokens.weight").data);
     ple_model = Upload({"ple.per_layer_model_projection.weight"});
@@ -233,6 +282,265 @@ struct Encoder::Impl {
       layers.push_back(std::move(layer));
     }
   }
+
+  static bool FitsLayers(const TextConfig& c) {
+    using L = EncoderLayers;
+    bool fits = c.num_hidden_layers == L::kLayers &&
+                c.hidden_size == L::kHidden &&
+                c.hidden_size_per_layer_input == L::kHidden &&
+                c.intermediate_size == L::kInner &&
+                c.num_attention_heads == L::kHeads &&
+                c.sliding_window == L::kWindow && c.rms_norm_eps == 1e-6f;
+    for (std::size_t l = 0; fits && l < c.layers.size(); ++l) {
+      const LayerGeometry& g = c.layers[l];
+      const bool full = l % L::kPeriod == L::kPeriod - 1;
+      fits = g.type == (full ? LayerType::kFullAttention
+                             : LayerType::kSlidingAttention) &&
+             g.head_dim == (full ? 512u : 256u) &&
+             g.num_key_value_heads == (full ? 1u : 2u) &&
+             g.rope_theta == c.layers[full ? L::kPeriod - 1 : 0].rope_theta;
+    }
+    return fits;
+  }
+
+  void LoadLayers() {
+    whole = std::make_unique<EncoderLayers>(EncoderLayers::Open(
+        device, gufo::npu::FindDesign("gemma2enc"),
+        config->layers[0].rope_theta,
+        config->layers[EncoderLayers::kPeriod - 1].rope_theta));
+    if (std::size_t(whole->max_rows()) < kMaxTokens)
+      throw std::runtime_error("the design's rows are fewer than a text's");
+    for (int l = 0; l < EncoderLayers::kLayers; ++l) {
+      const std::string p = "layers." + std::to_string(l) + ".";
+      const auto weights = [&](const char* name) {
+        return reinterpret_cast<const std::uint16_t*>(
+            Find(p + name + ".weight").data);
+      };
+      whole->SetLayer(
+          l, {.q = weights("self_attn.q_proj"),
+              .k = weights("self_attn.k_proj"),
+              .v = weights("self_attn.v_proj"),
+              .out = weights("self_attn.o_proj"),
+              .gate = weights("mlp.gate_proj"),
+              .up = weights("mlp.up_proj"),
+              .down = weights("mlp.down_proj"),
+              .own_gate = weights("ple_block.per_layer_input_gate"),
+              .own_out = weights("ple_block.per_layer_projection"),
+              .attention_norm = weights("input_layernorm"),
+              .after_attention_norm = weights("post_attention_layernorm"),
+              .ffn_norm = weights("pre_feedforward_layernorm"),
+              .after_ffn_norm = weights("post_feedforward_layernorm"),
+              .after_own_norm = weights("ple_block.post_per_layer_input_norm"),
+              .q_norm = weights("self_attn.q_norm"),
+              .k_norm = weights("self_attn.k_norm"),
+              .scale = Vector(p + "layer_scalar")[0]});
+    }
+  }
+
+  // A sequence's own length decides where it runs, so its embedding is the
+  // same alone and in any batch.
+  [[nodiscard]] bool OnCpu(const EncoderSequence& s) const {
+    return cpu && s.tokens.size() <= kCpuTokens && s.images.empty() &&
+           s.audio.empty();
+  }
+  static std::size_t LayerRows(const EncoderSequence& s) {
+    constexpr std::size_t unit = EncoderLayers::kTextRows;
+    return (s.tokens.size() + unit - 1) / unit * unit;
+  }
+
+  // Orders a request's texts for all layers in one dispatch, those that share
+  // one next to each other: each in the first with room for it, from the
+  // longest on. The dispatches go to `first` and `second` in turn, so that the
+  // one's are prepared while the other's run. Those with media follow in
+  // `first`, which has all of the texts at the start.
+  void Order(const std::vector<EncoderSequence>& sequences,
+             std::vector<std::size_t>* first,
+             std::vector<std::size_t>* second) const {
+    std::vector<std::size_t> texts, rest;
+    for (const std::size_t q : *first) {
+      const EncoderSequence& s = sequences[q];
+      (s.images.empty() && s.audio.empty() ? texts : rest).push_back(q);
+    }
+    if (!whole || texts.size() < 2)
+      return;
+    std::ranges::stable_sort(texts, std::ranges::greater{}, [&](std::size_t q) {
+      return LayerRows(sequences[q]);
+    });
+    struct Dispatch {
+      std::size_t rows{};
+      std::vector<std::size_t> texts{};
+    };
+    std::vector<Dispatch> dispatches;
+    for (const std::size_t q : texts) {
+      const std::size_t rows = LayerRows(sequences[q]);
+      auto to = std::ranges::find_if(dispatches, [&](const Dispatch& d) {
+        return d.rows + rows <= kSharedRows;
+      });
+      if (to == dispatches.end())
+        to = dispatches.emplace(to);
+      to->rows += rows;
+      to->texts.push_back(q);
+    }
+    first->clear();
+    for (std::size_t i = 0; i < dispatches.size(); ++i) {
+      auto& to = i % 2 == 0 ? *first : *second;
+      to.insert(to.end(), dispatches[i].texts.begin(),
+                dispatches[i].texts.end());
+    }
+    first->insert(first->end(), rest.begin(), rest.end());
+  }
+
+  using Sequences = std::vector<const EncoderSequence*>;
+  using Embeddings = std::vector<std::vector<float>>;
+
+  static void Join(const Sequences& sequences,
+                   std::vector<std::uint32_t>* tokens,
+                   std::vector<std::size_t>* starts) {
+    starts->assign(1, 0);
+    for (const EncoderSequence* s : sequences) {
+      tokens->insert(tokens->end(), s->tokens.begin(), s->tokens.end());
+      starts->push_back(tokens->size());
+    }
+  }
+
+  bool RunOnCpu(const Sequences& sequences, Embeddings* embeddings) {
+    const auto begin = std::chrono::steady_clock::now();
+    std::vector<std::uint32_t> tokens;
+    std::vector<std::size_t> starts;
+    Join(sequences, &tokens, &starts);
+    *embeddings = cpu->Run(tokens, starts);
+    Report("cpu", tokens.size(), begin);
+    return true;
+  }
+
+  bool RunOnNpu(const Sequences& sequences, Embeddings* embeddings,
+                std::string* error) {
+    // Stops once nobody waits for the batch.
+    const std::function<bool()> cancelled = [&] {
+      return std::ranges::all_of(sequences, [](const EncoderSequence* s) {
+        return s->is_cancelled && s->is_cancelled();
+      });
+    };
+    if (!whole) {
+      std::vector<std::uint32_t> tokens;
+      std::vector<std::size_t> starts;
+      Join(sequences, &tokens, &starts);
+      const std::lock_guard lock(npu);
+      work.media = EncodeMedia(sequences, starts, cancelled);
+      *embeddings = RunSplit(tokens, starts, cancelled);
+      if (embeddings->size() == sequences.size())
+        return true;
+      *error = "request cancelled";
+      return false;
+    }
+    // As many at once as share a dispatch.
+    embeddings->resize(sequences.size());
+    std::vector<std::size_t> dispatch;
+    std::size_t rows = 0;
+    const auto run = [&] {
+      if (!dispatch.empty())
+        RunLayers(sequences, dispatch, cancelled, embeddings);
+      dispatch.clear();
+      rows = 0;
+    };
+    for (std::size_t q = 0; q < sequences.size(); ++q) {
+      const std::size_t more = LayerRows(*sequences[q]);
+      if (rows + more > kSharedRows)
+        run();
+      dispatch.push_back(q);
+      rows += more;
+    }
+    run();
+    return true;
+  }
+
+  void RunLayers(const Sequences& sequences,
+                 const std::vector<std::size_t>& which,
+                 const std::function<bool()>& cancelled,
+                 Embeddings* embeddings) {
+    const auto begin = std::chrono::steady_clock::now();
+    std::vector<std::int64_t> rows;  // tokens, or -1
+    std::vector<EncoderLayers::Text> texts;
+    Sequences part;
+    std::vector<std::size_t> starts;
+    for (const std::size_t q : which) {
+      part.push_back(sequences[q]);
+      starts.push_back(rows.size());
+      const EncoderSequence& s = *sequences[q];
+      const int first = int(rows.size());
+      rows.insert(rows.end(), s.tokens.begin(), s.tokens.end());
+      texts.push_back({first, int(rows.size())});
+      rows.resize(std::size_t(first) + LayerRows(s), -1);
+    }
+    std::vector<Media> media;
+    if (std::ranges::any_of(part, [](const EncoderSequence* s) {
+          return !s->images.empty() || !s->audio.empty();
+        })) {
+      const std::lock_guard lock(npu);
+      media = EncodeMedia(part, starts, cancelled);
+    }
+    std::vector<const float*> soft(rows.size());  // rows that no token embeds
+    for (const Media& m : media)
+      for (std::size_t r = 0; r < m.rows(); ++r)
+        soft[m.row + r] = &m.values[r * kMediaWidth];
+    // One of at most two batches under way. Both may be of long texts, which
+    // only set 0 has room for.
+    const int second = rows.size() <= std::size_t(whole->max_rows(1));
+    std::unique_lock own(sets[second], std::try_to_lock);
+    const int set = own ? second : 0;
+    if (!own)
+      own = std::unique_lock(sets[0]);
+    {
+      const std::lock_guard lock(host_work);
+      whole->Begin(set, texts);
+      cpu->Prepare(rows, soft, *whole, set);
+    }
+    {
+      const std::lock_guard lock(npu);
+      whole->Run(set);
+    }
+    const std::lock_guard lock(host_work);
+    auto vectors = cpu->Collect(texts, *whole, set);
+    for (std::size_t i = 0; i < which.size(); ++i)
+      (*embeddings)[which[i]] = std::move(vectors[i]);
+    Report("npu layers", rows.size(), begin);
+  }
+
+  void Report(const char* where, std::size_t rows,
+              std::chrono::steady_clock::time_point begin) const {
+    if (profile)
+      std::fprintf(stderr, "embedding_gemma2 %s: %zu rows %.2f ms\n", where,
+                   rows,
+                   std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now() - begin)
+                       .count());
+  }
+
+  // Of the kBatchTokens of a batch on the NPU: a full dispatch of all layers
+  // takes them all, as does a text for which the products do.
+  [[nodiscard]] std::size_t Cost(const EncoderSequence& s) const {
+    const std::size_t n = s.tokens.size();
+    if (!whole)
+      return n > kAloneTokens ? kBatchTokens : n;
+    const std::size_t cost =
+        std::min(LayerRows(s), kSharedRows) * (kBatchTokens / kSharedRows);
+    // The tower takes images in pairs.
+    return s.images.empty() ? cost : std::max(cost, kBatchTokens / 2);
+  }
+
+  // One batch at a time on the CPU and one on the NPU, where a full one may
+  // wait prepared. A dispatch of all layers is a batch of its own.
+  BatchScheduler on_cpu{kCpuRows, [this](const Sequences& sequences,
+                                         Embeddings* embeddings, std::string*) {
+                          return RunOnCpu(sequences, embeddings);
+                        }};
+  BatchScheduler on_npu{kBatchTokens,
+                        [this](const Sequences& sequences,
+                               Embeddings* embeddings, std::string* error) {
+                          return RunOnNpu(sequences, embeddings, error);
+                        },
+                        [this](const EncoderSequence& s) { return Cost(s); },
+                        EncoderLayers::kSets};
 
   // Attention of the long sequences on the NPU: per sequence, query band of
   // up to 512 rows and head, scores = Q K^T over the band's key span and
@@ -439,6 +747,17 @@ struct Encoder::Impl {
       v.resize(n);
   }
 
+  // The soft tokens of an image, a video's frame or a clip: the rows from
+  // `row` on, kMediaWidth each.
+  static constexpr std::size_t kMediaWidth = 512;
+  struct Media {
+    std::size_t row;
+    std::vector<float> values;
+    [[nodiscard]] std::size_t rows() const {
+      return values.size() / kMediaWidth;
+    }
+  };
+
   // One request's state, shared by its parts: each part owns a range of
   // rows and only reads other rows' keys and values (qkv, double-buffered by
   // layer parity so a part can start the next layer while another still
@@ -458,11 +777,6 @@ struct Encoder::Impl {
     std::vector<float> state, qkv[2], context, projected;
     std::vector<std::uint16_t> qkv16[2];
     std::vector<std::uint16_t> normed16, context16, act16, ple16, tmp16;
-    // Image, video and audio soft tokens: rows [row, row + values / 512).
-    struct Media {
-      std::size_t row;
-      std::vector<float> values;
-    };
     std::vector<Media> media;
   };
   Work work;  // reused by every request (they run one at a time)
@@ -626,41 +940,57 @@ struct Encoder::Impl {
   // inserts them into the state and the per-layer-input source).
   static void SpliceMedia(const Work& wk, std::size_t r0, std::size_t r1,
                           float* state) {
-    for (const Work::Media& m : wk.media) {
-      const std::size_t count = m.values.size() / 512;
+    for (const Media& m : wk.media) {
       const std::size_t lo = std::max(m.row, r0),
-                        hi = std::min(m.row + count, r1);
+                        hi = std::min(m.row + m.rows(), r1);
       for (std::size_t r = lo; r < hi; ++r)
-        std::memcpy(state + (r - r0) * 512, m.values.data() + (r - m.row) * 512,
-                    512 * sizeof(float));
+        std::memcpy(state + (r - r0) * kMediaWidth,
+                    &m.values[(r - m.row) * kMediaWidth],
+                    kMediaWidth * sizeof(float));
     }
   }
 
   // The towers' soft tokens of every sequence's images, video frames and
   // audio clips, loading each tower on first use.
-  void EncodeMedia(const std::vector<EncoderSequence>& sequences,
-                   const std::vector<std::size_t>& starts,
-                   const std::function<bool()>& cancelled) {
-    work.media.clear();
+  std::vector<Media> EncodeMedia(const Sequences& sequences,
+                                 const std::vector<std::size_t>& starts,
+                                 const std::function<bool()>& cancelled) {
+    std::vector<Media> media;
+    if (std::ranges::any_of(sequences, [](const EncoderSequence* s) {
+          return !s->images.empty() || !s->audio.empty();
+        }))
+      OpenProducts(kTowerBytes);
+    std::vector<VisionTower::Image> images;
+    std::vector<std::size_t> of_image;  // its place in `media`
     for (std::size_t q = 0; q < sequences.size(); ++q) {
-      const EncoderSequence& s = sequences[q];
+      const EncoderSequence& s = *sequences[q];
       const auto& stop = s.is_cancelled ? s.is_cancelled : cancelled;
+      const auto add = [&](std::size_t offset, std::vector<float> values,
+                           std::size_t count) {
+        media.push_back({starts[q] + offset, std::move(values)});
+        if (offset + count > s.tokens.size())
+          throw std::runtime_error("media soft tokens past their sequence");
+      };
       for (const auto& image : s.images) {
-        if (!vision)
-          vision = std::make_unique<VisionTower>(gemm, model_root);
-        work.media.push_back(
-            {starts[q] + image.offset, vision->Run(image.patches, stop)});
+        images.push_back({&image.patches, stop});
+        of_image.push_back(media.size());
+        add(image.offset, {}, image.patches.soft_tokens());
       }
       for (const auto& clip : s.audio) {
         if (!audio)
           audio = std::make_unique<AudioTower>(gemm, model_root);
-        work.media.push_back(
-            {starts[q] + clip.offset, audio->Run(clip.features, stop)});
+        add(clip.offset, audio->Run(clip.features, stop),
+            clip.features.soft_tokens());
       }
     }
-    for (const Work::Media& m : work.media)
-      if (m.row + m.values.size() / 512 > starts.back())
-        throw std::runtime_error("media soft tokens past their sequence");
+    if (images.empty())
+      return media;
+    if (!vision)
+      vision = std::make_unique<VisionTower>(gemm, model_root);
+    auto values = vision->Run(images);
+    for (std::size_t i = 0; i < images.size(); ++i)
+      media[of_image[i]].values = std::move(values[i]);
+    return media;
   }
 
   // The encoder over rows [r0, r1) of `wk`, through the final projection.
@@ -960,10 +1290,10 @@ const ModelConfig& Encoder::config() const {
 Encoder::~Encoder() = default;
 
 std::unique_ptr<Encoder> Encoder::Create(const std::string& model_dir,
-                                         std::string* error) {
+                                         std::string* error, bool per_product) {
   std::unique_ptr<Encoder> encoder(new Encoder());
   try {
-    encoder->impl_->Load(model_dir);
+    encoder->impl_->Load(model_dir, per_product);
   } catch (const std::exception& e) {
     if (error)
       *error = std::string("NPU encoder: ") + e.what();
@@ -972,49 +1302,86 @@ std::unique_ptr<Encoder> Encoder::Create(const std::string& model_dir,
   return encoder;
 }
 
+void Encoder::Wake() const {
+  impl_->device.Wake();
+}
+
 bool Encoder::EmbedMultimodal(const std::vector<EncoderSequence>& sequences,
                               std::vector<std::vector<float>>* embeddings,
                               std::string* error,
                               const std::function<bool()>& is_cancelled,
                               double* queue_ms) {
-  std::vector<std::uint32_t> tokens;
-  std::vector<std::size_t> starts{0};
-  for (const EncoderSequence& s : sequences) {
-    if (s.tokens.empty()) {
-      if (error)
-        *error = "embedding_gemma2: empty sequence";
-      return false;
-    }
-    for (std::uint32_t t : s.tokens)
-      if (t >= impl_->config->vocab_size) {
-        if (error)
-          *error = "embedding_gemma2: token id out of range";
-        return false;
-      }
-    tokens.insert(tokens.end(), s.tokens.begin(), s.tokens.end());
-    starts.push_back(tokens.size());
-  }
-  const auto wait_begin = std::chrono::steady_clock::now();
-  std::lock_guard lock(impl_->mutex);
-  if (queue_ms != nullptr)
-    *queue_ms = std::chrono::duration<double, std::milli>(
-                    std::chrono::steady_clock::now() - wait_begin)
-                    .count();
-  try {
-    impl_->EncodeMedia(sequences, starts, is_cancelled);
-    auto out = impl_->RunSplit(tokens, starts, is_cancelled);
-    if (out.size() != sequences.size()) {
-      if (error)
-        *error = "embedding_gemma2: request cancelled";
-      return false;
-    }
-    *embeddings = std::move(out);
-  } catch (const std::exception& e) {
+  const auto fail = [&](const std::string& message) {
     if (error)
-      *error = std::string("embedding_gemma2 NPU: ") + e.what();
-    std::fprintf(stderr, "embedding_gemma2 NPU: %s\n", e.what());
+      *error = "embedding_gemma2: " + message;
     return false;
+  };
+  for (const EncoderSequence& s : sequences) {
+    if (s.tokens.empty())
+      return fail("empty sequence");
+    if (s.tokens.size() > kMaxTokens)
+      return fail("sequence exceeds " + std::to_string(kMaxTokens) + " tokens");
+    for (const std::uint32_t t : s.tokens)
+      if (t >= impl_->config->vocab_size)
+        return fail("token id out of range");
   }
+  // The request's part for the CPU and those for the NPU run side by side.
+  struct Part {
+    BatchScheduler* scheduler;
+    std::vector<std::size_t> which;
+    std::vector<EncoderSequence> own{};  // unless it is the whole request
+    std::vector<std::vector<float>> embeddings{};
+    std::string error{};
+    double queue_ms{};
+    BatchScheduler::Outcome outcome{};
+  };
+  std::vector<Part> parts{
+      {&impl_->on_cpu, {}}, {&impl_->on_npu, {}}, {&impl_->on_npu, {}}};
+  for (std::size_t q = 0; q < sequences.size(); ++q)
+    parts[!impl_->OnCpu(sequences[q])].which.push_back(q);
+  if (!parts[1].which.empty())
+    impl_->device.Wake();
+  impl_->Order(sequences, &parts[1].which, &parts[2].which);
+  const auto run = [&](Part& part) {
+    try {
+      const bool whole = std::ranges::is_sorted(part.which) &&
+                         part.which.size() == sequences.size();
+      if (!whole)
+        for (const std::size_t q : part.which)
+          part.own.push_back(sequences[q]);
+      part.outcome =
+          part.scheduler->Run(whole ? sequences : part.own, is_cancelled,
+                              &part.embeddings, &part.error, &part.queue_ms);
+    } catch (const std::exception& e) {
+      part.outcome = BatchScheduler::Outcome::kFailed;
+      part.error = e.what();
+    }
+  };
+  std::erase_if(parts, [](const Part& part) { return part.which.empty(); });
+  {
+    std::vector<std::jthread> beside;
+    for (std::size_t i = 1; i < parts.size(); ++i)
+      beside.emplace_back(run, std::ref(parts[i]));
+    if (!parts.empty())
+      run(parts[0]);
+  }
+  double waited = 0;
+  for (const Part& part : parts)
+    waited = std::max(waited, part.queue_ms);
+  if (queue_ms != nullptr)
+    *queue_ms = waited;
+  std::vector<std::vector<float>> out(sequences.size());
+  for (Part& part : parts) {
+    if (part.outcome == BatchScheduler::Outcome::kCancelled)
+      return fail("request cancelled");
+    if (part.outcome == BatchScheduler::Outcome::kFailed) {
+      std::fprintf(stderr, "embedding_gemma2 NPU: %s\n", part.error.c_str());
+      return fail(part.error);
+    }
+    for (std::size_t i = 0; i < part.which.size(); ++i)
+      out[part.which[i]] = std::move(part.embeddings[i]);
+  }
+  *embeddings = std::move(out);
   return true;
 }
 
