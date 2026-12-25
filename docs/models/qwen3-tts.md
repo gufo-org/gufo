@@ -100,7 +100,7 @@ Base, `ref_audio`, `ref_text` and `x_vector_only_mode` pick the voice. With
 the first word (`audio.start` has an empty `sentence_text`); `--npu`, or a Base
 clone with a transcript, waits for `input.done`. `sentence` and `clause` speak
 each piece alone, which can change the intonation. Not reading cancels speech;
-live speech closes with 1011 after 10 s without text or if text is left unspoken.
+1011 ends live speech after 10 s (10 min in total) without text or if text is unspoken.
 
 ## Serving
 

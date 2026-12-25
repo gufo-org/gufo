@@ -32,6 +32,7 @@
 #include "src/models/qwen3_tts/npu/talker_npu.hpp"
 #include "src/models/qwen3_tts/prefix_cache.hpp"
 #include "src/models/qwen3_tts/sampling.hpp"
+#include "src/models/qwen3_tts/text_wait.hpp"
 #include "src/models/qwen3_tts/tokenizer.hpp"
 
 namespace gufo::models::qwen3_tts::hip {
@@ -91,13 +92,8 @@ struct BaseAudioFeatures {
 /// how late a generation that needs text notices it, a cancellation or a
 /// stall.
 constexpr auto kTextPollWait = std::chrono::milliseconds(10);
-/// A batch slot that waits for text and receives none (other than
-/// whitespace) for this long fails, so a stalled client frees its slot.
-constexpr auto kTextStallTimeout = std::chrono::seconds(10);
 constexpr std::string_view kTextUnspokenError =
     "Qwen3-TTS speech ended before its text input";
-constexpr std::string_view kTextStalledError =
-    "Qwen3-TTS text input stalled for 10 seconds";
 /// The empty assistant prompt: text goes between its first three and last
 /// five tokens.
 constexpr std::size_t kAssistantPrefixTokens = 3;
@@ -303,8 +299,8 @@ private:
       const auto now = std::chrono::steady_clock::now();
       if (received) {
         last_text = now;
-      } else if (now - last_text >= kTextStallTimeout) {
-        SetError(error, kTextStalledError);
+      } else if (now - last_text >= TextWait::kStallTimeout) {
+        SetError(error, TextWait::kStalledError);
         return false;
       }
     }
@@ -849,7 +845,7 @@ private:
     std::vector<float> text_row;
     // A slot waiting for text keeps the frame it has yet to decode.
     std::vector<std::uint32_t> pending_frame;
-    std::chrono::steady_clock::time_point waiting_since;
+    TextWait text_wait;
   };
 
   enum class TextRow : std::uint8_t { kReady, kWaiting, kFailed };
@@ -986,7 +982,7 @@ private:
           last_text = now;
           job->text_seen.store(now.time_since_epoch().count(),
                                std::memory_order_release);
-        } else if (now - last_text >= kTextStallTimeout) {
+        } else if (now - last_text >= TextWait::kStallTimeout) {
           // A queued live job has no slot to time it out.
           bool dequeued = false;
           {
@@ -999,7 +995,7 @@ private:
             }
           }
           if (dequeued) {
-            job->FinishError(std::string(kTextStalledError));
+            job->FinishError(std::string(TextWait::kStalledError));
           }
         }
       }
@@ -1487,6 +1483,10 @@ private:
         const auto now = std::chrono::steady_clock::now();
         for (auto& slot : waiting) {
           std::string err;
+          const auto text_seen = std::chrono::steady_clock::time_point(
+              std::chrono::steady_clock::duration(
+                  slot.job->text_seen.load(std::memory_order_acquire)));
+          std::string wait_error = slot.text_wait.Count(now, text_seen);
           const TextRow row = slot.job->Cancelled() || stopping
                                   ? TextRow::kFailed
                                   : NextTextRow(slot, hidden_size, &err);
@@ -1495,12 +1495,7 @@ private:
             resumed.push_back(std::move(slot));
             continue;
           }
-          const auto text_seen = std::chrono::steady_clock::time_point(
-              std::chrono::steady_clock::duration(
-                  slot.job->text_seen.load(std::memory_order_acquire)));
-          if (row == TextRow::kWaiting &&
-              now - std::max(slot.waiting_since, text_seen) <
-                  kTextStallTimeout) {
+          if (row == TextRow::kWaiting && wait_error.empty()) {
             still_waiting.push_back(std::move(slot));
             continue;
           }
@@ -1511,7 +1506,7 @@ private:
           } else if (stopping) {
             err = "Qwen3-TTS runtime stopped";
           } else if (row == TextRow::kWaiting) {
-            err = kTextStalledError;
+            err = std::move(wait_error);
           }
           decoder_hip_->ReleaseSlot(slot.slot_idx);
           release_slot(slot);
@@ -1650,7 +1645,7 @@ private:
           }
           if (row == TextRow::kWaiting) {
             slot.pending_frame = std::move(frame);
-            slot.waiting_since = std::chrono::steady_clock::now();
+            slot.text_wait.Begin(std::chrono::steady_clock::now());
             {
               // Under the mutex, so the caller cannot miss the wakeup.
               std::lock_guard<std::mutex> lock(slot.job->mutex);
