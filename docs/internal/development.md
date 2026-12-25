@@ -17,7 +17,7 @@ contributors are in [AGENTS.md](../../AGENTS.md).
 | `src/formats` | Byte formats: JSON, Base64, UTF-8, GGUF and safetensors headers, images, audio |
 | `src/runtime` | Engine core: model config and GGUF reader, sampling, constraints, speculation, LoRA, quantization, HIP resources, diagnostics, logging |
 | `src/runtime/cache` | Continuation cache: tiers, ledger and the neutral capture/backing contract |
-| `src/runtime/sched` | Text scheduling policy: work-unit decisions and prefill rate, without serving or model code |
+| `src/runtime/sched` | What a text runner tells the scheduler: its scheduling profile, the prefill unit and the cancellable gate |
 | `src/runtime/mem` | State memory: the ledger of promised, mapped and pooled state, and the host floor, without HIP; its page pool and regions are `src/runtime/hip/state_*` (see [state memory](state-memory.md)) |
 | `src/ext` | Extension runtime: registry, options, neutral continuation and host-service contracts |
 | `src/models/<model>` | One model extension: manifest, config, weights, engine, kernels, CPU reference |

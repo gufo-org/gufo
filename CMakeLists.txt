@@ -405,7 +405,6 @@ if (WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
 endif()
 
 add_subdirectory(src/runtime/cache)
-add_subdirectory(src/runtime/sched)
 add_subdirectory(src/runtime/mem)
 
 if (ENGINE_ENABLE_HIP)
@@ -734,7 +733,7 @@ add_library(gufo_serving STATIC
   src/serving/text/inference_backend.cpp
   src/serving/text/speculative_settings.cpp)
 target_link_libraries(gufo_serving PUBLIC gufo_ext_runtime gufo_logging
-  gufo_core gufo_cache gufo_sched gufo_mem)
+  gufo_core gufo_cache gufo_mem)
 target_link_libraries(gufo_serving PRIVATE gufo_diagnostics)
 # Rank 1's store of rank 0's cache entries, mirrored over the bulk connection,
 # and the executor that replays rank 0's model calls on rank 1's runner.
@@ -994,7 +993,6 @@ if (BUILD_TESTING)
     LABELS "cpu;test-support" WILL_FAIL TRUE)
 
   add_subdirectory(tests/runtime/cache)
-  add_subdirectory(tests/runtime/sched)
   add_subdirectory(tests/runtime/mem)
   add_subdirectory(tests/runtime/distributed)
   add_subdirectory(tests/extensions)

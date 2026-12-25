@@ -1,4 +1,4 @@
-# Demand-mapped state memory. Like gufo_cache and gufo_sched, the ledger and
+# Demand-mapped state memory. Like gufo_cache, the ledger and
 # its host policy build without serving, model or HIP code (tests/runtime/mem checks
 # that boundary). The page pool and regions are its HIP backend,
 # gufo_mem_hip, in src/runtime/hip/state_*.
