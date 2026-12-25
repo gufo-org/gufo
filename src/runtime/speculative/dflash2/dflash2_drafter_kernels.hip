@@ -339,8 +339,33 @@ __global__ void __launch_bounds__(256) k_attn_kv(AttnArgs a) {
   __shared__ __attribute__((aligned(16))) _Float16 sv[32][kHead];
   __shared__ float ss[32][SR];  // [key][row] scores
   __shared__ float4 sp[8][32];  // [wave][key] -> p of rows 4w..4w+3
+#if defined(__GFX12__)
+typedef _Float16 v8h_t __attribute__((ext_vector_type(8)));
+#endif
   const int kb = w & 1, qg = (w >> 1) & 1, j16 = l & 15;
   const int Rq = qg * 16 + j16;  // query row: head kvh * 4 + Rq / 8, row Rq % 8
+#if defined(__GFX12__)
+  v8h_t bq[8];
+  const int qhalf = l >> 4;
+  if (w < 4) {
+    const float* qp =
+        a.q + (size_t)(qrow0 + Rq % NQ) * kQ + (kvh * NR + Rq / NQ) * kHead;
+#pragma unroll
+    for (int c = 0; c < 8; ++c) {
+      const float4* q4 = (const float4*)(qp + 16 * c + 8 * qhalf);
+      v8h_t v;
+#pragma unroll
+      for (int i = 0; i < 2; ++i) {
+        const float4 x = q4[i];
+        v[4 * i] = (_Float16)(x.x * scale);
+        v[4 * i + 1] = (_Float16)(x.y * scale);
+        v[4 * i + 2] = (_Float16)(x.z * scale);
+        v[4 * i + 3] = (_Float16)(x.w * scale);
+      }
+      bq[c] = v;
+    }
+  }
+#else
   v16h_t bq[8];
   if (w < 4) {
     const float* qp =
@@ -360,6 +385,7 @@ __global__ void __launch_bounds__(256) k_attn_kv(AttnArgs a) {
       bq[c] = v;
     }
   }
+#endif
   // thread t loads 16 dims (16p..16p+15) of key t / 8 of a tile
   const int lk = t / 8, lp = t % 8;
   uint4 rk[2], rv[2];
@@ -408,16 +434,28 @@ __global__ void __launch_bounds__(256) k_attn_kv(AttnArgs a) {
     if (w < 4) {
       const _Float16* kr = sk[kb * 16 + j16];
       v8f_t c = {0, 0, 0, 0, 0, 0, 0, 0};
+      const int half = l >> 4;
+#if defined(__GFX12__)
+#pragma unroll
+      for (int q = 0; q < 8; ++q) {
+        v8h_t ak;
+        __builtin_memcpy(&ak, kr + 16 * q + 8 * half, sizeof(ak));
+        c = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(ak, bq[q], c);
+      }
+#pragma unroll
+      for (int i = 0; i < 8; ++i)
+        ss[kb * 16 + half * 8 + i][Rq] = c[i];
+#else
 #pragma unroll
       for (int q = 0; q < 8; ++q)
         c = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
             cat16(*(const uint4*)(kr + 16 * q),
                   *(const uint4*)(kr + 16 * q + 8)),
             bq[q], c);
-      const int half = l >> 4;
 #pragma unroll
       for (int i = 0; i < 8; ++i)
         ss[kb * 16 + 2 * i + half][Rq] = c[i];
+#endif
     }
     __syncthreads();
     const bool valid = t0 + l < k1;
@@ -844,16 +882,37 @@ __global__ void __launch_bounds__(256) k_select(float cap, SelectBatch b) {
 // ---- Q4_K int8 WMMA GEMV ----------------------------------------------------
 typedef int v4i __attribute__((ext_vector_type(4)));
 typedef int v8i __attribute__((ext_vector_type(8)));
+#if defined(__GFX12__)
+typedef int v2i __attribute__((ext_vector_type(2)));
+__device__ __forceinline__ v2i half_i8(v4i v, int half) {
+  return half ? v2i{v[2], v[3]} : v2i{v[0], v[1]};
+}
+__device__ __forceinline__ v8i wmma_i8(v4i a, v4i b, v8i c, int half) {
+  return __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(
+      true, half_i8(a, half), true, half_i8(b, half), c, false);
+}
+__device__ __forceinline__ int wmma_row(int i, int half) {
+  return half * 8 + i;
+}
+#else
+__device__ __forceinline__ v8i wmma_i8(v4i a, v4i b, v8i c, int) {
+  return __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a, true, b, c, false);
+}
+__device__ __forceinline__ int wmma_row(int i, int half) {
+  return 2 * i + half;
+}
+#endif
 
 // Per-32-element int8 quantization of F16 activations [nrows][K] into the
 // WMMA tiles of the Q8_0 GEMV (q8_ops.hip) ([ntiles][K/32][2][16] v4i). The per-row
 // values the K-quant GEMVs scale each product by sit where a lane reads its
-// rows (2i + half) with one or two 16-byte loads: row r of tile-block tb at
-// tb * 16 + (r & 1) * 8 + (r >> 1). qs: the int8 scale; xs: the block's F32
-// sum (Q4_K's minimum term); xs16 (may be null): the two 16-value sums
-// (Q2_K's), [tb][2][16] in the same order.
+// rows (2i + half on gfx11, 8*half + i on gfx12) with one or two 16-byte loads.
 __device__ __forceinline__ size_t row_slot(size_t tb, int r) {
+#if defined(__GFX12__)
+  return tb * 16 + r;
+#else
   return tb * 16 + (r & 1) * 8 + (r >> 1);
+#endif
 }
 __global__ void __launch_bounds__(256)
     k_quant_act(const _Float16* __restrict__ x, int nrows, int K,
@@ -974,12 +1033,12 @@ __device__ __forceinline__ void reduce_store(float (&acc)[NTILES][MAX_I],
       __syncthreads();
 #pragma unroll
     for (int i = 0; i < MAX_I; ++i)
-      red[wave][2 * i + half][c16] = acc[t][i];
+      red[wave][wmma_row(i, half)][c16] = acc[t][i];
     __syncthreads();
     if (wave == 0) {
 #pragma unroll
       for (int i = 0; i < MAX_I; ++i) {
-        const int tr = 2 * i + half, gr = t * 16 + tr;
+        const int tr = wmma_row(i, half), gr = t * 16 + tr;
         if (gr < nrows && r0 + c16 < M) {
           float sum = 0.f;
 #pragma unroll
@@ -992,16 +1051,16 @@ __device__ __forceinline__ void reduce_store(float (&acc)[NTILES][MAX_I],
   }
 }
 
-// One block per 16 weight rows; NW waves take the 64-element halves of the
-// superblocks in turn. Q4_K block (144 bytes per 256 values): d, dmin (F16),
-// 12 bytes of 6-bit scales/mins of 8 sub-blocks of 32, 128 bytes of nibbles
-// (byte 32p + l: low nibble = value 64p + l, high = 64p + 32 + l). The nibbles
-// are int8 WMMA operands; sub-block j adds d sc_j sa (q . a) - dmin m_j sum(x).
 template<int NW, int NTILES, int MAX_I>
 __global__ void __launch_bounds__(NW * 32)
     k_gemv_q4k(Q4kSet set, int K, const v4i* __restrict__ qa,
                const float* __restrict__ qs, const float* __restrict__ xs,
                int nrows) {
+#if defined(__GFX12__)
+  constexpr int kEffI = 8;
+#else
+  constexpr int kEffI = MAX_I;
+#endif
   const int wave = threadIdx.x / 32, lane = threadIdx.x % 32;
   const int c16 = lane & 15, half = lane >> 4;
   int by = blockIdx.x, mi = 0;
@@ -1010,11 +1069,11 @@ __global__ void __launch_bounds__(NW * 32)
   const int r0 = by * 16;
   const int nsb = K / 256, nb = K / 32, nunits = nsb * 4;
   const uint8_t* __restrict__ Wrow = set.w[mi] + (size_t)(r0 + c16) * nsb * 144;
-  float acc[NTILES][MAX_I];
+  float acc[NTILES][kEffI];
 #pragma unroll
   for (int t = 0; t < NTILES; ++t)
 #pragma unroll
-    for (int i = 0; i < MAX_I; ++i)
+    for (int i = 0; i < kEffI; ++i)
       acc[t][i] = 0.f;
   const v8i z = {0, 0, 0, 0, 0, 0, 0, 0};
   const int mask = 0x0F0F0F0F;
@@ -1048,21 +1107,19 @@ __global__ void __launch_bounds__(NW * 32)
 #pragma unroll
       for (int t = 0; t < NTILES; ++t) {
         const size_t tb = (size_t)t * nb + b;
-        v8i c = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
-            true, qa[tb * 32 + c16], true, w0, z, false);
-        c = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
-            true, qa[tb * 32 + c16 + 16], true, w1, c, false);
-        float sa[MAX_I], sx[MAX_I];
-        row_vals<MAX_I>(qs, tb, half, sa);
-        row_vals<MAX_I>(xs, tb, half, sx);
+        v8i c = wmma_i8(qa[tb * 32 + c16], w0, z, half);
+        c = wmma_i8(qa[tb * 32 + c16 + 16], w1, c, half);
+        float sa[kEffI], sx[kEffI];
+        row_vals<kEffI>(qs, tb, half, sa);
+        row_vals<kEffI>(xs, tb, half, sx);
 #pragma unroll
-        for (int i = 0; i < MAX_I; ++i)
+        for (int i = 0; i < kEffI; ++i)
           acc[t][i] += ws * sa[i] * (float)c[i] - wm * sx[i];
       }
     }
 #undef SB
   }
-  reduce_store<NW, NTILES, MAX_I>(acc, set.y[mi], set.m[mi], r0, nrows);
+  reduce_store<NW, NTILES, kEffI>(acc, set.y[mi], set.m[mi], r0, nrows);
 }
 
 // Q6_K (210 bytes per 256 values: ql[128] low nibbles, qh[64] 2-bit highs,
@@ -1082,6 +1139,11 @@ template<int NW, int NTILES, int MAX_I>
 __global__ void __launch_bounds__(NW * 32)
     k_gemv_q6k(Q4kSet set, int K, const v4i* __restrict__ qa,
                const float* __restrict__ qs, int nrows) {
+#if defined(__GFX12__)
+  constexpr int kEffI = 8;
+#else
+  constexpr int kEffI = MAX_I;
+#endif
   const int wave = threadIdx.x / 32, lane = threadIdx.x % 32;
   const int c16 = lane & 15, half = lane >> 4;
   int by = blockIdx.x, mi = 0;
@@ -1090,11 +1152,11 @@ __global__ void __launch_bounds__(NW * 32)
   const int r0 = by * 16;
   const int nsb = K / 256, nb = K / 32;
   const uint8_t* __restrict__ Wrow = set.w[mi] + (size_t)(r0 + c16) * nsb * 210;
-  float acc[NTILES][MAX_I];
+  float acc[NTILES][kEffI];
 #pragma unroll
   for (int t = 0; t < NTILES; ++t)
 #pragma unroll
-    for (int i = 0; i < MAX_I; ++i)
+    for (int i = 0; i < kEffI; ++i)
       acc[t][i] = 0.f;
   const v8i z = {0, 0, 0, 0, 0, 0, 0, 0};
   // a wave takes one 128-value half n of a superblock: 64 bytes of low
@@ -1134,19 +1196,17 @@ __global__ void __launch_bounds__(NW * 32)
 #pragma unroll
       for (int t = 0; t < NTILES; ++t) {
         const size_t tb = (size_t)t * nb + b;
-        const v8i c0 = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
-            true, qa[tb * 32 + c16], true, w0, z, false);
-        const v8i c1 = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
-            true, qa[tb * 32 + c16 + 16], true, w1, z, false);
-        float sa[MAX_I];
-        row_vals<MAX_I>(qs, tb, half, sa);
+        const v8i c0 = wmma_i8(qa[tb * 32 + c16], w0, z, half);
+        const v8i c1 = wmma_i8(qa[tb * 32 + c16 + 16], w1, z, half);
+        float sa[kEffI];
+        row_vals<kEffI>(qs, tb, half, sa);
 #pragma unroll
-        for (int i = 0; i < MAX_I; ++i)
+        for (int i = 0; i < kEffI; ++i)
           acc[t][i] += sa[i] * (w0s * (float)c0[i] + w1s * (float)c1[i]);
       }
     }
   }
-  reduce_store<NW, NTILES, MAX_I>(acc, set.y[mi], set.m[mi], r0, nrows);
+  reduce_store<NW, NTILES, kEffI>(acc, set.y[mi], set.m[mi], r0, nrows);
 }
 
 // Q2_K (84 bytes per 256 values: 16 scale bytes (4-bit scale | 4-bit min << 4)
@@ -1191,6 +1251,11 @@ __global__ void __launch_bounds__(NW * 32)
     k_gemv_q2k(Q4kSet set, int K, const v4i* __restrict__ qa,
                const float* __restrict__ qs, const float* __restrict__ xs16,
                int nrows) {
+#if defined(__GFX12__)
+  constexpr int kEffI = 8;
+#else
+  constexpr int kEffI = MAX_I;
+#endif
   const int wave = threadIdx.x / 32, lane = threadIdx.x % 32;
   const int c16 = lane & 15, half = lane >> 4;
   int by = blockIdx.x, mi = 0;
@@ -1198,11 +1263,11 @@ __global__ void __launch_bounds__(NW * 32)
     by -= set.blocks[mi++];
   const int r0 = by * 16;
   const int nsb = K / 256, nb = K / 32;
-  float acc[NTILES][MAX_I];
+  float acc[NTILES][kEffI];
 #pragma unroll
   for (int t = 0; t < NTILES; ++t)
 #pragma unroll
-    for (int i = 0; i < MAX_I; ++i)
+    for (int i = 0; i < kEffI; ++i)
       acc[t][i] = 0.f;
   const v8i z = {0, 0, 0, 0, 0, 0, 0, 0};
   const int mask = 0x03030303;
@@ -1228,21 +1293,19 @@ __global__ void __launch_bounds__(NW * 32)
 #pragma unroll
       for (int t = 0; t < NTILES; ++t) {
         const size_t tb = (size_t)t * nb + b;
-        v8i c = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
-            true, qa[tb * 32 + c16], true, w0, z, false);
-        c = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
-            true, qa[tb * 32 + c16 + 16], true, w1, c, false);
-        float sa[MAX_I], xa[MAX_I], xb[MAX_I];
-        row_vals<MAX_I>(qs, tb, half, sa);
-        row_vals<MAX_I>(xs16, 2 * tb, half, xa);
-        row_vals<MAX_I>(xs16, 2 * tb + 1, half, xb);
+        v8i c = wmma_i8(qa[tb * 32 + c16], w0, z, half);
+        c = wmma_i8(qa[tb * 32 + c16 + 16], w1, c, half);
+        float sa[kEffI], xa[kEffI], xb[kEffI];
+        row_vals<kEffI>(qs, tb, half, sa);
+        row_vals<kEffI>(xs16, 2 * tb, half, xa);
+        row_vals<kEffI>(xs16, 2 * tb + 1, half, xb);
 #pragma unroll
-        for (int i = 0; i < MAX_I; ++i)
+        for (int i = 0; i < kEffI; ++i)
           acc[t][i] += d * sa[i] * (float)c[i] - (m0 * xa[i] + m1 * xb[i]);
       }
     }
   }
-  reduce_store<NW, NTILES, MAX_I>(acc, set.y[mi], set.m[mi], r0, nrows);
+  reduce_store<NW, NTILES, kEffI>(acc, set.y[mi], set.m[mi], r0, nrows);
 }
 
 // Sums the NW waves' accumulators of MT 16-row weight tiles (one activation
@@ -1259,7 +1322,7 @@ __device__ __forceinline__ void reduce_store_mt(float (&acc)[MT][MAX_I],
   for (int t = 0; t < MT; ++t)
 #pragma unroll
     for (int i = 0; i < MAX_I; ++i)
-      red[wave][t][2 * i + half][c16] = acc[t][i];
+      red[wave][t][wmma_row(i, half)][c16] = acc[t][i];
   __syncthreads();
   // thread -> (tile, activation row, column)
   for (int e = threadIdx.x; e < MT * RPT * 16; e += NW * 32) {
@@ -1282,6 +1345,11 @@ __global__ void __launch_bounds__(NW * 32)
     k_gemv_q2k_mt(Q4kSet set, int K, const v4i* __restrict__ qa,
                   const float* __restrict__ qs, const float* __restrict__ xs16,
                   int nrows) {
+#if defined(__GFX12__)
+  constexpr int kEffI = 8;
+#else
+  constexpr int kEffI = MAX_I;
+#endif
   const int wave = threadIdx.x / 32, lane = threadIdx.x % 32;
   const int c16 = lane & 15, half = lane >> 4;
   int by = blockIdx.x, mi = 0;
@@ -1289,11 +1357,11 @@ __global__ void __launch_bounds__(NW * 32)
     by -= set.blocks[mi++];
   const int r0 = by * 16 * MT;
   const int nsb = K / 256;
-  float acc[MT][MAX_I];
+  float acc[MT][kEffI];
 #pragma unroll
   for (int t = 0; t < MT; ++t)
 #pragma unroll
-    for (int i = 0; i < MAX_I; ++i)
+    for (int i = 0; i < kEffI; ++i)
       acc[t][i] = 0.f;
   const v8i z = {0, 0, 0, 0, 0, 0, 0, 0};
   const int mask = 0x03030303;
@@ -1315,10 +1383,10 @@ __global__ void __launch_bounds__(NW * 32)
       const int b = sbk * 8 + 4 * n + j;
       const v4i a0 = qa[(size_t)b * 32 + c16],
                 a1 = qa[(size_t)b * 32 + c16 + 16];
-      float sa[MAX_I], xa[MAX_I], xb[MAX_I];
-      row_vals<MAX_I>(qs, b, half, sa);
-      row_vals<MAX_I>(xs16, 2 * (size_t)b, half, xa);
-      row_vals<MAX_I>(xs16, 2 * (size_t)b + 1, half, xb);
+      float sa[kEffI], xa[kEffI], xb[kEffI];
+      row_vals<kEffI>(qs, b, half, sa);
+      row_vals<kEffI>(xs16, 2 * (size_t)b, half, xa);
+      row_vals<kEffI>(xs16, 2 * (size_t)b + 1, half, xb);
 #pragma unroll
       for (int t = 0; t < MT; ++t) {
         const int swj = j < 2 ? sw0[t] : sw1[t];
@@ -1331,17 +1399,15 @@ __global__ void __launch_bounds__(NW * 32)
         const float m0 = dmin * (sc0 >> 4), m1 = dmin * (sc1 >> 4);
         const v4i w0 = q2_scaled((q0[t] >> (2 * j)) & mask, sc0 & 15);
         const v4i w1 = q2_scaled((q1[t] >> (2 * j)) & mask, sc1 & 15);
-        v8i c = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a0, true, w0,
-                                                           z, false);
-        c = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a1, true, w1, c,
-                                                       false);
+        v8i c = wmma_i8(a0, w0, z, half);
+        c = wmma_i8(a1, w1, c, half);
 #pragma unroll
-        for (int i = 0; i < MAX_I; ++i)
+        for (int i = 0; i < kEffI; ++i)
           acc[t][i] += d * sa[i] * (float)c[i] - (m0 * xa[i] + m1 * xb[i]);
       }
     }
   }
-  reduce_store_mt<NW, MT, MAX_I>(acc, set.y[mi], set.m[mi], r0, nrows);
+  reduce_store_mt<NW, MT, kEffI>(acc, set.y[mi], set.m[mi], r0, nrows);
 }
 
 // Q8_0 -> Q2_K, block per superblock, thread per value: group of 16 = value /

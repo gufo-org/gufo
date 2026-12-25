@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
@@ -293,11 +294,46 @@ void ReleaseSharedTempMapping(SharedTempMapping& mapping) noexcept {
 }
 
 bool DevicePagesUseHostMemory() noexcept {
-  return true;
+  static const bool uses_host = []() -> bool {
+    // Check KFD topology: RDNA 3.5 APUs (gfx1150/gfx1151, target 110500/110501)
+    // share host RAM for device pages; discrete GPUs (e.g. gfx1201 R9700) use
+    // dedicated VRAM.
+    std::error_code ec;
+    const std::filesystem::path nodes("/sys/class/kfd/kfd/topology/nodes");
+    if (!std::filesystem::exists(nodes, ec))
+      return true;
+    bool saw_apu = false;
+    bool saw_discrete = false;
+    for (const auto& entry : std::filesystem::directory_iterator(nodes, ec)) {
+      std::ifstream props(entry.path() / "properties");
+      if (!props)
+        continue;
+      std::string key;
+      std::uint64_t val = 0;
+      std::uint64_t simd = 0;
+      std::uint64_t target = 0;
+      while (props >> key >> val) {
+        if (key == "simd_count")
+          simd = val;
+        else if (key == "gfx_target_version")
+          target = val;
+      }
+      if (simd == 0 || target == 0)
+        continue;
+      if (target == 110500 || target == 110501)
+        saw_apu = true;
+      else
+        saw_discrete = true;
+    }
+    if (saw_discrete && !saw_apu)
+      return false;
+    return true;
+  }();
+  return uses_host;
 }
 
 bool CanMapDeviceFiles() noexcept {
-  return true;
+  return DevicePagesUseHostMemory();
 }
 
 bool IsAddressRangeReserved(const void* address, std::size_t bytes) {

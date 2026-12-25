@@ -62,6 +62,11 @@ const SysfsGpuDevice* SelectRdna35Device(
       return &gpu;
     }
   }
+  for (const auto& gpu : gpus) {
+    if (!gufo::hip::Rdna4PciArch(gpu.pci_id).empty()) {
+      return &gpu;
+    }
+  }
   return nullptr;
 }
 
@@ -160,12 +165,12 @@ SystemInventory CollectSystemInventory(const LinuxSysfs& sysfs) {
       inv.gpu.compute_units = primary_gpu.compute_units;
 
     const std::string_view pci_view = primary_gpu.pci_id;
-    if (const std::string_view pci_arch = gufo::hip::Rdna35PciArch(pci_view);
+    if (const std::string_view pci_arch =
+            gufo::hip::SupportedGpuPciArch(pci_view);
         !pci_arch.empty()) {
       inv.gpu.architecture = std::string(pci_arch);
       inv.gpu.availability = "available";
-      inv.memory.memory_type =
-          std::string(gufo::hip::Rdna35MemoryType(pci_arch));
+      inv.memory.memory_type = std::string(gufo::hip::GpuMemoryType(pci_arch));
     } else {
       inv.gpu.architecture = primary_gpu.pci_id;
       inv.gpu.availability = "unsupported GPU (" + primary_gpu.pci_id + ")";
@@ -225,13 +230,19 @@ SystemInventory CollectSystemInventory(const LinuxSysfs& sysfs) {
       // distinct machines and must not share a fingerprint or a disk-cache
       // identity.
       const std::string_view raw_view(prop.gcnArchName);
-      if (gufo::hip::IsRdna35(raw_view)) {
-        inv.gpu.architecture = std::string(gufo::hip::IsStrixPoint(raw_view)
-                                               ? gufo::hip::kGfx1150
-                                               : gufo::hip::kGfx1151);
+      if (gufo::hip::IsSupportedGpu(raw_view)) {
+        if (gufo::hip::IsRdna35(raw_view)) {
+          inv.gpu.architecture = std::string(gufo::hip::IsStrixPoint(raw_view)
+                                                 ? gufo::hip::kGfx1150
+                                                 : gufo::hip::kGfx1151);
+        } else {
+          inv.gpu.architecture = std::string(
+              raw_view.starts_with(gufo::hip::kGfx1201) ? gufo::hip::kGfx1201
+                                                        : gufo::hip::kGfx1200);
+        }
         inv.gpu.availability = "available";
         inv.memory.memory_type =
-            std::string(gufo::hip::Rdna35MemoryType(inv.gpu.architecture));
+            std::string(gufo::hip::GpuMemoryType(inv.gpu.architecture));
       } else {
         inv.gpu.architecture = prop.gcnArchName;
         inv.gpu.availability = "unsupported architecture";
