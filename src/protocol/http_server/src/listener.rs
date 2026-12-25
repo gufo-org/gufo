@@ -338,7 +338,11 @@ mod tests {
     fn clients_that_never_read_hold_the_stop_for_two_seconds_together() {
         for keep in ["close", "keep-alive"] {
             let (_clients, took) = stopped(&["/large"; 8], keep, |clients| clients);
-            assert!(took >= Duration::from_millis(1900), "{keep}: {took:?}");
+            // Windows takes a whole answer into the socket with one send,
+            // whatever its size, so nothing may be left to wait for.
+            if cfg!(not(windows)) {
+                assert!(took >= Duration::from_millis(1900), "{keep}: {took:?}");
+            }
             assert!(took < Duration::from_secs(4), "{keep}: {took:?}");
         }
     }
