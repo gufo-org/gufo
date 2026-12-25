@@ -517,9 +517,16 @@ JsonConstraint::State TokenConstraint::MaskKey(
   return JsonConstraint::State(key);
 }
 
+const TokenConstraint::MaskEntry* TokenConstraint::Find(
+    const JsonConstraint::State& state) const {
+  const auto slot =
+      gufo_json_masks_find(masks_.get(), grammar->grammar_.get(),
+                           vocabulary->vocabulary_.get(), state.state_.get());
+  return slot < entries_.size() ? &entries_[slot] : nullptr;
+}
+
 TokenConstraint::MaskEntry TokenConstraint::LookupOrBuild(
     const JsonConstraint::State& state) const {
-  const auto key = MaskKey(state);
   {
     const std::lock_guard lock(mutex_);
     if (!masks_) {
@@ -529,10 +536,10 @@ TokenConstraint::MaskEntry TokenConstraint::LookupOrBuild(
       call.Check(gufo_json_masks_new(initial.state_.get(), call, &masks));
       masks_ = {masks, gufo_json_masks_free};
     }
-    const auto slot = gufo_json_masks_find(masks_.get(), key.state_.get());
-    if (slot < entries_.size())
-      return entries_[slot];
+    if (const auto* entry = Find(state))
+      return *entry;
   }
+  const auto key = MaskKey(state);
   auto bytes = std::make_shared<std::vector<std::uint8_t>>(vocabulary->size());
   auto bits = std::make_shared<TokenBitmask>();
   bits->words.resize((bytes->size() + 31U) / 32U);
@@ -542,16 +549,15 @@ TokenConstraint::MaskEntry TokenConstraint::LookupOrBuild(
       vocabulary->vocabulary_.get(), grammar->grammar_.get(), key.state_.get(),
       bytes->data(), bytes->size(), bits->words.data(), &restricts, call));
   bits->restricts = restricts != 0;
-  MaskEntry entry{std::move(bytes), std::move(bits)};
+  MaskEntry built{std::move(bytes), std::move(bits)};
   const std::lock_guard lock(mutex_);
-  auto slot = gufo_json_masks_find(masks_.get(), key.state_.get());
-  if (slot < entries_.size())
-    return entries_[slot];
+  if (const auto* entry = Find(state))
+    return *entry;
   entries_.resize(GUFO_JSON_MASK_SLOTS);
-  slot = gufo_json_masks_insert(masks_.get(), key.state_.get());
+  const auto slot = gufo_json_masks_insert(masks_.get(), key.state_.get());
   if (slot < entries_.size())
-    entries_[slot] = entry;
-  return entry;
+    entries_[slot] = built;
+  return built;
 }
 
 std::shared_ptr<const std::vector<std::uint8_t>> TokenConstraint::Allowed(
@@ -561,10 +567,9 @@ std::shared_ptr<const std::vector<std::uint8_t>> TokenConstraint::Allowed(
 
 std::shared_ptr<const TokenBitmask> TokenConstraint::LookupCachedBitmask(
     const JsonConstraint::State& state) const {
-  const auto key = MaskKey(state);
   const std::lock_guard lock(mutex_);
-  const auto slot = gufo_json_masks_find(masks_.get(), key.state_.get());
-  return slot < entries_.size() ? entries_[slot].bits : nullptr;
+  const auto* entry = Find(state);
+  return entry ? entry->bits : nullptr;
 }
 
 }  // namespace gufo::sampling

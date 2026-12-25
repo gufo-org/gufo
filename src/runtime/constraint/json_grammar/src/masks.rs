@@ -1,6 +1,7 @@
 //! Which masks are kept. The caller stores each in the slot named here.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::matcher::{Stack, Stacks};
 
@@ -9,26 +10,61 @@ use crate::matcher::{Stack, Stacks};
 /// canonical states, so this many keep them without unbounded memory.
 pub const SLOTS: usize = 128;
 
+/// A cheap hash. A request that made its states collide would only slow down
+/// its own search through at most `SLOTS` entries.
+#[derive(Default)]
+struct Fold(u64);
+
+impl Fold {
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+impl Hasher for Fold {
+    fn write(&mut self, bytes: &[u8]) {
+        let (words, rest) = bytes.as_chunks::<8>();
+        words.iter().for_each(|word| self.add(u64::from_le_bytes(*word)));
+        if !rest.is_empty() {
+            let mut last = [0; 8];
+            last[..rest.len()].copy_from_slice(rest);
+            self.add(u64::from_le_bytes(last));
+        }
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.add(value as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        // The map takes its bucket from the low bits; the high ones are mixed
+        // best.
+        self.0.rotate_left(26)
+    }
+}
+
 /// The least recently used masks give way.
 pub struct Masks {
     /// Every request needs the mask of the initial state, even after many
     /// completed calls: it is only evicted as the last one.
     initial: Stacks,
-    slots: HashMap<Stacks, usize>,
+    slots: HashMap<Stacks, usize, BuildHasherDefault<Fold>>,
     /// Slots by their last use, the oldest first.
     order: Vec<usize>,
 }
 
 impl Masks {
     pub fn new(initial: Stacks) -> Self {
-        Self { initial, slots: HashMap::new(), order: Vec::new() }
+        Self { initial, slots: HashMap::default(), order: Vec::new() }
     }
 
     /// The slot of a canonical state's mask.
     pub fn find(&mut self, state: &[Stack]) -> Option<usize> {
         let slot = *self.slots.get(state)?;
-        self.order.retain(|&other| other != slot);
-        self.order.push(slot);
+        if self.order.last() != Some(&slot) {
+            let at = self.order.iter().position(|&other| other == slot)?;
+            self.order[at..].rotate_left(1);
+        }
         Some(slot)
     }
 

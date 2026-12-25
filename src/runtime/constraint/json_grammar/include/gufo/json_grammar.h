@@ -248,9 +248,12 @@ GufoJsonStatus gufo_json_masks_new(const GufoJsonState* initial,
                                    const GufoJsonCalls* calls,
                                    GufoJsonMasks** out);
 void gufo_json_masks_free(GufoJsonMasks* masks);
-// GUFO_JSON_MASK_SLOTS when there is none.
-size_t gufo_json_masks_find(GufoJsonMasks* masks, const GufoJsonState* key);
-// For a key without a slot; the mask in the slot returned is replaced.
+// The slot of `state`'s mask, or GUFO_JSON_MASK_SLOTS when there is none.
+size_t gufo_json_masks_find(GufoJsonMasks* masks,
+                            const GufoJsonGrammar* grammar,
+                            const GufoJsonVocabulary* vocabulary,
+                            const GufoJsonState* state);
+// For a mask key without a slot; the mask in the slot returned is replaced.
 size_t gufo_json_masks_insert(GufoJsonMasks* masks, const GufoJsonState* key);
 
 #ifdef __cplusplus

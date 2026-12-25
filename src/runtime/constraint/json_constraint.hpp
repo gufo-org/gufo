@@ -342,6 +342,8 @@ private:
   };
   [[nodiscard]] JsonConstraint::State MaskKey(
       const JsonConstraint::State& state) const;
+  // The entry of `state`'s mask, or null. The caller holds the mutex.
+  [[nodiscard]] const MaskEntry* Find(const JsonConstraint::State& state) const;
   [[nodiscard]] MaskEntry LookupOrBuild(
       const JsonConstraint::State& state) const;
   mutable std::mutex mutex_;

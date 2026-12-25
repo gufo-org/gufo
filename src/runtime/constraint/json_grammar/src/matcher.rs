@@ -1,6 +1,10 @@
 //! The live alternatives of a grammar after some bytes, and the bytes it
 //! forces next.
 
+use std::borrow::Cow;
+use std::cmp::Ordering;
+use std::hash::{Hash, Hasher};
+
 use crate::error::{Failure, Result};
 use crate::grammar::{ARGUMENTS, Bytes, Grammar, LEAF, LEXEME, TERMINAL};
 use crate::lexeme::Lexeme;
@@ -13,13 +17,52 @@ const STATE_LIMIT: Failure = Failure::Runtime("JSON grammar state limit exceeded
 const STACK_LIMIT: Failure = Failure::Runtime("JSON grammar stack limit exceeded");
 
 /// One way to read the text so far: what must follow, innermost last.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Default, Eq)]
 pub struct Stack {
     pub symbols: Vec<u32>,
     /// Progress through the lexeme on top.
     pub lexeme: Vec<u8>,
     /// The members read of the argument set the stack is in; they never nest.
     pub used: Vec<u64>,
+}
+
+/// Most stacks have no lexeme or argument set, and comparing the bytes of two
+/// empty vectors is slow: glibc's AVX-512 `memcmp` reads their dangling
+/// pointers under an empty mask, which takes the processor about 200 ns.
+fn compare<T: Ord>(a: &[T], b: &[T]) -> Ordering {
+    if a.is_empty() || b.is_empty() { a.len().cmp(&b.len()) } else { a.cmp(b) }
+}
+
+fn is_same<T: Eq>(a: &[T], b: &[T]) -> bool {
+    a.len() == b.len() && (a.is_empty() || a == b)
+}
+
+impl PartialEq for Stack {
+    fn eq(&self, other: &Self) -> bool {
+        is_same(&self.symbols, &other.symbols)
+            && is_same(&self.lexeme, &other.lexeme)
+            && is_same(&self.used, &other.used)
+    }
+}
+
+impl Ord for Stack {
+    fn cmp(&self, other: &Self) -> Ordering {
+        compare(&self.symbols, &other.symbols)
+            .then_with(|| compare(&self.lexeme, &other.lexeme))
+            .then_with(|| compare(&self.used, &other.used))
+    }
+}
+
+impl PartialOrd for Stack {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Hash for Stack {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (&self.symbols, &self.lexeme, &self.used).hash(state);
+    }
 }
 
 impl Stack {
@@ -190,14 +233,27 @@ pub fn in_reasoning(grammar: &Grammar, state: &[Stack]) -> bool {
 
 /// The state that stands for all states with the same mask, for tokens of at
 /// most `token_bytes` bytes.
-pub fn canonical(grammar: &Grammar, state: &[Stack], token_bytes: usize) -> Stacks {
-    let mut canonical = state.to_vec();
-    for stack in &mut canonical {
-        if let Some(lexeme) = stack.top_lexeme(grammar) {
-            lexeme.canonicalize(&mut stack.lexeme, token_bytes);
+pub fn canonical<'a>(
+    grammar: &Grammar,
+    state: &'a [Stack],
+    token_bytes: usize,
+) -> Cow<'a, [Stack]> {
+    let mut canonical = Cow::Borrowed(state);
+    let mut lexeme = Vec::new();
+    for (i, stack) in state.iter().enumerate() {
+        if stack.lexeme.is_empty() {
+            continue;
+        }
+        let Some(top) = stack.top_lexeme(grammar) else { continue };
+        lexeme.clone_from(&stack.lexeme);
+        top.canonicalize(&mut lexeme, token_bytes);
+        if lexeme != stack.lexeme {
+            canonical.to_mut()[i].lexeme.clone_from(&lexeme);
         }
     }
-    normalize(&mut canonical);
+    if let Cow::Owned(stacks) = &mut canonical {
+        normalize(stacks);
+    }
     canonical
 }
 
