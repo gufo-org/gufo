@@ -320,7 +320,9 @@ TEST_CASE("SettingsMayChangeAtAnyTime") {
   std::thread settings([&] {
     for (std::size_t round = 0; !done; ++round) {
       const bool odd = round % 2 == 1;
-      serve.backend->set_model_ids({"scripted", odd ? "odd" : "even"});
+      serve.backend->set_model_ids(
+          odd ? std::vector<std::string>{"scripted", "odd", "odd-alias"}
+              : std::vector<std::string>{"scripted", "even", "even-alias"});
       serve.backend->set_sampling_defaults(odd ? 1 : 2, {});
       serve.backend->set_served_artifact(odd ? "/odd" : "/even", "build");
       serve.backend->set_reasoning_defaults({.enabled = odd});
@@ -340,6 +342,32 @@ TEST_CASE("SettingsMayChangeAtAnyTime") {
       }
     }));
   }
+  // Each reply shows one version of a setting, never parts of two.
+  clients.push_back(std::async(std::launch::async, [&serve] {
+    const auto chat = [&serve](std::string_view model) {
+      return serve.Post("/v1/chat/completions",
+                        R"({"model":")" + std::string(model) +
+                            R"(","messages":[{"role":"user","content":"7"}]})");
+    };
+    for (std::size_t round = 0; round < 30; ++round) {
+      const auto models = serve.Get("/v1/models").body;
+      const auto lists = [&models](std::string_view name) {
+        return models.find("\"" + std::string(name) + "\"") !=
+               std::string::npos;
+      };
+      CHECK(lists("scripted"));
+      CHECK(lists("odd") == lists("odd-alias"));
+      CHECK(lists("even") == lists("even-alias"));
+      CHECK(lists("odd") != lists("even"));
+      const auto reply = chat("scripted");
+      REQUIRE(reply.status == 200);
+      const auto tokens =
+          reply.json().find("usage")->member_size("completion_tokens");
+      CHECK((tokens == 1 || tokens == 2));
+      const auto named = chat("odd-alias").status;
+      CHECK((named == 200 || named == 404));
+    }
+  }));
   for (auto& client : clients)
     client.get();
   done = true;
