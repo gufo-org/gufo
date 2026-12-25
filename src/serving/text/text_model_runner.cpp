@@ -2256,9 +2256,11 @@ bool TextRunnerPool::AlignToLiveFrontier(
     std::shared_ptr<const TextPromptContext>& context,
     const std::vector<std::uint8_t>& selection,
     std::size_t& cache_prefix_tokens, bool chat_template) const {
+  // The limit is exclusive. MaxPromptTokens is below the context, and below the
+  // end of the shared state where that comes first.
   return impl_->component_cache->AlignToLiveFrontier(
-      prompt, context, cache_prefix_tokens,
-      impl_->validated.descriptor.max_context, chat_template, selection);
+      prompt, context, cache_prefix_tokens, MaxPromptTokens() + 1,
+      chat_template, selection);
 }
 
 }  // namespace gufo::server

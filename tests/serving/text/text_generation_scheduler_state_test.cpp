@@ -248,6 +248,57 @@ TEST_CASE("TestAlignedReplayEndsWithTheSharedState") {
       "an aligned replay ends with length at the end of the shared state");
 }
 
+// A replayed answer aligns to its frontier only while the longer prompt still
+// fits. Past the shared state (#2420) or the context, the request keeps its
+// own tokens and runs.
+TEST_CASE("TestAlignedReplayFitsTheSessionState") {
+  struct Limit {
+    std::size_t context;
+    std::optional<std::size_t> shared_sessions;
+    std::size_t max_prompt;
+  };
+  // Sessions of their own, shared state for the full context, and shared state
+  // that ends before the context.
+  for (const auto& limit : {Limit{64, std::nullopt, 63}, Limit{1024, 1, 1023},
+                            Limit{16384 + 500, 1, 16383}}) {
+    // The aligned prompt has two tokens more than the replay.
+    for (const std::size_t aligned :
+         {limit.max_prompt - 1, limit.max_prompt, limit.max_prompt + 1,
+          limit.max_prompt + 2}) {
+      for (const std::size_t max_new_tokens : {0U, 1U}) {
+        auto control = std::make_shared<FakeControl>();
+        control->max_context = limit.context;
+        control->shared_full_sessions = limit.shared_sessions;
+        control->snapshots = true;
+        control->incremental_text_is_exact = true;
+        auto scheduler = MakeScheduler(control, 2);
+        const auto shared = scheduler->SharedStateSnapshot();
+        Expect(shared.has_value() == limit.shared_sessions.has_value() &&
+                   (!shared || shared->max_prompt_tokens == limit.max_prompt),
+               "the case tests the limit it names");
+        const auto first = scheduler->Submit({1, 10}, 3, 0.0F).Wait();
+        Expect(first.tokens == ExpectedTokens(1, 3),
+               "the answer samples 100 to 102");
+        // One token spells the three sampled ones.
+        std::vector<TextRunnerToken> prompt{1, 10, 100101102};
+        prompt.resize(aligned - 2, 7);
+        const auto replay =
+            scheduler->Submit(prompt, max_new_tokens, 0.0F).Wait();
+        const std::size_t expected =
+            aligned <= limit.max_prompt ? aligned : prompt.size();
+        const std::size_t room = limit.max_prompt + 1 - expected;
+        Expect(replay.prompt_tokens == expected &&
+                   replay.tokens.size() ==
+                       (max_new_tokens == 0 ? room : max_new_tokens),
+               "a replay of " + std::to_string(prompt.size()) +
+                   " tokens runs with " + std::to_string(expected) + ", not " +
+                   std::to_string(replay.prompt_tokens) + ", and generates " +
+                   std::to_string(replay.tokens.size()));
+      }
+    }
+  }
+}
+
 // /slots reads a session's prompt size and token limit while admission aligns
 // the replayed answer and rewrites both. ThreadSanitizer reports the race if
 // they are not read and written under one lock.
