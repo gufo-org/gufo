@@ -1365,7 +1365,7 @@ void CheckWmmaLiveExtent() {
   // A row stride narrower than the live extent is a caller error.
   if (accepts(4, 131069, 1024))
     throw std::runtime_error("WMMA accepted a stride below the live extent");
-  // Compact entries hold 28-bit block indices: 2^30 visible tokens at most.
+  // Block indices stay in 28 bits: 2^30 visible tokens at most.
   const std::uint32_t limit =
       q::WmmaCausalAttentionContextLimit(kHeads, kKvHeads, kDim, kRatio);
   if (limit != (1U << 30))
