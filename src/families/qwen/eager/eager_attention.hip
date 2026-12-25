@@ -7,6 +7,20 @@
 namespace gufo::qwen::eager {
 namespace {
 
+#if defined(__GFX12__)
+using Fragment = __attribute__((ext_vector_type(8))) short;
+using Accumulator = __attribute__((ext_vector_type(8))) float;
+
+__device__ Fragment Load(const std::uint16_t* x) {
+  union {
+    Fragment b;
+    uint4 u;
+  } value;
+  const unsigned half_id = (threadIdx.x & 31U) >> 4U;
+  value.u = *reinterpret_cast<const uint4*>(x + half_id * 8U);
+  return value.b;
+}
+#else
 using Fragment = __attribute__((ext_vector_type(16))) short;
 using Accumulator = __attribute__((ext_vector_type(8))) float;
 
@@ -19,6 +33,7 @@ __device__ Fragment Load(const std::uint16_t* x) {
   value.u[1] = *reinterpret_cast<const uint4*>(x + 8);
   return value.b;
 }
+#endif
 
 // One head's key/value segments, copied out of the kernel arguments once.
 // Row r of segment i is at keys[i] + (shift[i] + r) * 128. Selecting among
@@ -178,11 +193,19 @@ __device__ __forceinline__ void FusedAttentionBody(
           else
             k = Load(keys + static_cast<std::size_t>(kr) * 128 + d);
         }
+#if defined(__GFX12__)
+        dot = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(q, k, dot);
+#else
         dot = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(q, k, dot);
+#endif
       }
 #pragma unroll
       for (int i = 0; i < 8; ++i) {
+#if defined(__GFX12__)
+        const int q = qoff + (wave / 2) * 16 + (lane / 16) * 8 + i;
+#else
         const int q = qoff + (wave / 2) * 16 + 2 * i + lane / 16;
+#endif
         const int k = (wave % 2) * 16 + lane % 16;
         int limit = count;
         if constexpr (Masked) {

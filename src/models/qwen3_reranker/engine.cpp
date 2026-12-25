@@ -83,6 +83,7 @@ struct DevBuf {
 struct Engine::Impl {
   ModelConfig cfg;
   EngineOptions opts;
+  int device{0};
   hipStream_t stream{nullptr};
 
   struct LayerW {
@@ -142,6 +143,7 @@ struct Engine::Impl {
   }
 
   ~Impl() {
+    (void)hipSetDevice(device);
     for (auto e : event_pool)
       (void)hipEventDestroy(e);
     if (stream)
@@ -612,6 +614,7 @@ std::unique_ptr<Engine> Engine::Create(const std::string& model_dir,
         *err = why;
       return nullptr;
     }
+    QRR_HIP(hipGetDevice(&impl->device));
     QRR_HIP(hipStreamCreate(&impl->stream));
     impl->LoadWeights(model_dir);
     QRR_HIP(hipStreamSynchronize(impl->stream));
@@ -629,6 +632,7 @@ Status Engine::Score(const std::vector<std::vector<std::int32_t>>& seqs,
                      std::size_t shared_prefix) {
   Impl& m = *impl_;
   try {
+    QRR_HIP(hipSetDevice(m.device));
     out->assign(seqs.size(), PairScore{});
     m.hidden_rows.clear();
     if (m.opts.dump_hidden)

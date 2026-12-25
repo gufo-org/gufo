@@ -12,6 +12,21 @@
 
 namespace gufo::hip {
 
+/// True when the active HIP device is a discrete GPU (dedicated VRAM) rather
+/// than an integrated APU sharing host RAM.
+[[nodiscard]] inline bool IsDiscreteDevice() noexcept {
+  int device = 0;
+  if (hipGetDevice(&device) != hipSuccess)
+    return false;
+  int integrated = 1;
+  if (hipDeviceGetAttribute(&integrated, hipDeviceAttributeIntegrated,
+                            device) != hipSuccess) {
+    (void)hipGetLastError();
+    return false;
+  }
+  return integrated == 0;
+}
+
 /// Managed memory is fine-grain by default, so the GPU keeps it coherent
 /// with the CPU during a kernel. Weights and state are filled with hipMemcpy
 /// or by kernels, so coarse-grain is enough and lets the GPU cache the pages
@@ -24,7 +39,10 @@ namespace gufo::hip {
       bytes == 0) {
     return status;
   }
-  if (hipMemAdvise(*pointer, bytes, hipMemAdviseSetCoarseGrain, 0) !=
+  int device = 0;
+  if (hipGetDevice(&device) != hipSuccess)
+    device = 0;
+  if (hipMemAdvise(*pointer, bytes, hipMemAdviseSetCoarseGrain, device) !=
       hipSuccess) {
     // The error is sticky; clear it so later calls do not see it.
     (void)hipGetLastError();
@@ -35,7 +53,7 @@ namespace gufo::hip {
 [[nodiscard]] inline hipError_t AllocateDeviceOrManaged(void** pointer,
                                                         std::size_t bytes) {
   hipError_t status = hipMalloc(pointer, bytes);
-  if (status == hipErrorOutOfMemory) {
+  if (status == hipErrorOutOfMemory && !IsDiscreteDevice()) {
     // Clear the error as it remains sticky
     (void)hipGetLastError();
     status = AllocateManaged(pointer, bytes);
@@ -45,10 +63,13 @@ namespace gufo::hip {
 
 /// Session state and scratch. On the gfx1151 APU the device heap is a cap
 /// below physical unified memory (ttm.pages_limit, half of RAM by default)
-/// while managed allocations draw on the whole system pool. Both are the
-/// same DRAM, so kernels see identical memory either way.
+/// while managed allocations draw on the whole system pool. On discrete GPUs
+/// (e.g. R9700) stay strictly in GDDR6 VRAM via hipMalloc rather than silently
+/// spilling across PCIe into managed host memory.
 [[nodiscard]] inline hipError_t AllocateDevice(void** pointer,
                                                std::size_t bytes) {
+  if (IsDiscreteDevice())
+    return hipMalloc(pointer, bytes);
   std::size_t free_bytes = 0;
   std::size_t total_bytes = 0;
   if (mem::MemGetInfo(&free_bytes, &total_bytes) != hipSuccess ||
@@ -86,6 +107,8 @@ public:
 
 private:
   static Placement Decide(std::uint64_t total_weight_bytes) {
+    if (IsDiscreteDevice())
+      return Placement::kMalloc;
     std::size_t free_bytes = 0;
     std::size_t total_bytes = 0;
     if (mem::MemGetInfo(&free_bytes, &total_bytes) != hipSuccess)

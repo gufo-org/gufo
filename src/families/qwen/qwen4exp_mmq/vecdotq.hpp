@@ -5,6 +5,11 @@
 #include <cstdint>
 
 static __device__ __forceinline__ int get_int_b1(const void * x, const int & i32) {
+#if defined(__GFX12__)
+    int x32;
+    __builtin_memcpy(&x32, static_cast<const char *>(x) + 4 * i32, sizeof(x32));
+    return x32;
+#else
     const uint8_t * x8 = (const uint8_t *) x;
 
     int x32  = x8[4*i32 + 0] <<  0;
@@ -13,15 +18,22 @@ static __device__ __forceinline__ int get_int_b1(const void * x, const int & i32
     x32     |= x8[4*i32 + 3] << 24;
 
     return x32;
+#endif
 }
 
 static __device__ __forceinline__ int get_int_b2(const void * x, const int & i32) {
+#if defined(__GFX12__)
+    int x32;
+    __builtin_memcpy(&x32, static_cast<const char *>(x) + 4 * i32, sizeof(x32));
+    return x32;
+#else
     const uint16_t * x16 = (const uint16_t *) x; // assume at least 2 byte alignment
 
     int x32  = x16[2*i32 + 0] <<  0;
     x32     |= x16[2*i32 + 1] << 16;
 
     return x32;
+#endif
 }
 
 static __device__ __forceinline__ int get_int_b4(const void * x, const int & i32) {

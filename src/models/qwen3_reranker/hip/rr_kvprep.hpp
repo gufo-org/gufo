@@ -35,7 +35,12 @@ __device__ __forceinline__ size_t KfIndex(uint32_t h, uint32_t nkt,
 }
 __device__ __forceinline__ size_t VfIndex(uint32_t h, uint32_t nkt,
                                           uint32_t slot, uint32_t d) {
-  const uint32_t key = slot & 15, m = (key & 1) ? 8 + (key >> 1) : (key >> 1);
+  const uint32_t key = slot & 15;
+#if defined(__GFX12__)
+  const uint32_t m = key;
+#else
+  const uint32_t m = (key & 1) ? 8 + (key >> 1) : (key >> 1);
+#endif
   return ((size_t)((h * 8 + (d >> 4)) * nkt + (slot >> 4))) * 256 +
          (d & 15) * 16 + m;
 }

@@ -195,10 +195,24 @@ __global__ __launch_bounds__(32 * waves) void WaveKernel(
       const int s = g % 4;
       const UInt4 codes = q6p::Codes(hi[p][s % 2], lo[p], s);
       const auto& y = x[b * 8 + g / 2];
-      Int4 a;
-      __builtin_memcpy(&a, y.qs + (g % 2) * 16, 16);
       const float ds = q6p::SubScale(d, scales[p], s);
       const float d8 = __low2float(y.ds);
+#if defined(__GFX12__)
+      using Int2 = __attribute__((ext_vector_type(2))) int;
+      Int2 a;
+      __builtin_memcpy(&a, y.qs + (g % 2) * 16 + half * 8, 8);
+      const Int2 w2 = {static_cast<int>(codes[half * 2]),
+                       static_cast<int>(codes[half * 2 + 1])};
+      const Int8 dot = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(
+          true, a, true, w2, Int8{}, false);
+#pragma unroll
+      for (int i = 0; i < 8; ++i) {
+        const float prod = __fmul_rn(__shfl(d8, half * 8 + i, 32), ds);
+        acc[i] = __fmaf_rn(static_cast<float>(dot[i]), prod, acc[i]);
+      }
+#else
+      Int4 a;
+      __builtin_memcpy(&a, y.qs + (g % 2) * 16, 16);
       const Int8 dot = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
           true, a, true, __builtin_bit_cast(Int4, codes), Int8{}, false);
 #pragma unroll
@@ -206,11 +220,16 @@ __global__ __launch_bounds__(32 * waves) void WaveKernel(
         const float prod = __fmul_rn(__shfl(d8, 2 * i + half, 32), ds);
         acc[i] = __fmaf_rn(static_cast<float>(dot[i]), prod, acc[i]);
       }
+#endif
     }
   }
 #pragma unroll
   for (int i = 0; i < 8; ++i) {
+#if defined(__GFX12__)
+    const int token = first + half * 8 + i;
+#else
     const int token = first + 2 * i + half;
+#endif
     if (row < rows && token < tokens)
       out[static_cast<size_t>(token) * rows + row] = acc[i];
   }
@@ -541,7 +560,8 @@ bool PlanarShape(const void* W, int M, int K) {
   const auto& device = ggml_hip_info().devices[ggml_hip_get_device()];
   return W != nullptr && M >= 256 && M % q6p::kGroupRows == 0 &&
          K == q6p::kCols && reinterpret_cast<uintptr_t>(W) % 128 == 0 &&
-         device.cc == GGML_HIP_CC_OFFSET_AMD + 0x1151 &&
+         (device.cc == GGML_HIP_CC_OFFSET_AMD + 0x1151 ||
+          GGML_HIP_CC_IS_RDNA4(device.cc)) &&
          device.warp_size == 32;
 }
 

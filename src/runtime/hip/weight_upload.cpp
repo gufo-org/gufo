@@ -112,6 +112,7 @@ struct WeightUpload::State {
   std::size_t chunk_bytes{kLargeChunkBytes};
   std::vector<Shard> shards;
   HostAllocations host_allocations;
+  int device{0};
   std::vector<hipStream_t> streams;
   std::vector<Slot> slots;
   std::vector<std::jthread> readers;
@@ -287,6 +288,7 @@ struct WeightUpload::State {
   }
 
   void Run(Slot& slot) {
+    (void)hipSetDevice(device);
     for (;;) {
       Task task{};
       {
@@ -322,6 +324,7 @@ std::unique_ptr<WeightUpload> WeightUpload::Create(
     Staging staging) {
   std::unique_ptr<WeightUpload> uploader(new WeightUpload());
   auto& s = *uploader->state_;
+  (void)hipGetDevice(&s.device);
   const bool small = staging == Staging::kSmall;
   s.chunk_bytes = small ? kSmallChunkBytes : kLargeChunkBytes;
   s.slots.resize(small ? kSmallReaders : kLargeReaders);

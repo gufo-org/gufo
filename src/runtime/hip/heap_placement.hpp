@@ -8,18 +8,19 @@ namespace gufo::hip {
 /// Keep this much free in the device heap for driver command submission.
 inline constexpr std::uint64_t kDispatchReserve = 4ull << 30;
 
-/// True when `bytes` can be taken from `free_bytes` and still leave
-/// kDispatchReserve.
-[[nodiscard]] inline bool HeapFitsAboveReserve(std::uint64_t free_bytes,
-                                               std::uint64_t bytes) {
-  return bytes <= free_bytes && free_bytes - bytes >= kDispatchReserve;
+/// True when `bytes` can be taken from `free_bytes` and still leave `reserve`.
+[[nodiscard]] inline bool HeapFitsAboveReserve(
+    std::uint64_t free_bytes, std::uint64_t bytes,
+    std::uint64_t reserve = kDispatchReserve) {
+  return bytes <= free_bytes && free_bytes - bytes >= reserve;
 }
 
 enum class Placement { kMalloc, kManaged };
 
 [[nodiscard]] inline Placement ChooseWeightPlacement(
-    std::uint64_t free_bytes, std::uint64_t total_weight_bytes) {
-  return HeapFitsAboveReserve(free_bytes, total_weight_bytes)
+    std::uint64_t free_bytes, std::uint64_t total_weight_bytes,
+    std::uint64_t reserve = kDispatchReserve) {
+  return HeapFitsAboveReserve(free_bytes, total_weight_bytes, reserve)
              ? Placement::kMalloc
              : Placement::kManaged;
 }

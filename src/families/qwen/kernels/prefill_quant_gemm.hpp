@@ -19,6 +19,7 @@
 
 namespace gufo::hip {
 
+using int32x2_t = __attribute__((__vector_size__(2 * sizeof(int)))) int;
 using int32x4_t = __attribute__((__vector_size__(4 * sizeof(int)))) int;
 using int32x8_t = __attribute__((__vector_size__(8 * sizeof(int)))) int;
 
@@ -120,6 +121,26 @@ template<int WaveSize>
 using WmmaQuantAccumulator =
     std::conditional_t<WaveSize == 64, int32x4_t, int32x8_t>;
 
+#if defined(__GFX12__)
+template<int WaveSize>
+using WmmaQuantFragment = std::conditional_t<WaveSize == 64, int, int32x2_t>;
+
+template<int WaveSize>
+__device__ __forceinline__ WmmaQuantAccumulator<WaveSize> WmmaQuant(
+    WmmaQuantFragment<WaveSize> a, WmmaQuantFragment<WaveSize> b,
+    WmmaQuantAccumulator<WaveSize> c) {
+  if constexpr (WaveSize == 64) {
+    return __builtin_amdgcn_wmma_i32_16x16x16_iu8_w64_gfx12(true, a, true, b, c,
+                                                            true);
+  } else {
+    return __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(true, a, true, b, c,
+                                                            true);
+  }
+}
+#else
+template<int WaveSize>
+using WmmaQuantFragment = int32x4_t;
+
 template<int WaveSize>
 __device__ __forceinline__ WmmaQuantAccumulator<WaveSize> WmmaQuant(
     int32x4_t a, int32x4_t b, WmmaQuantAccumulator<WaveSize> c) {
@@ -131,6 +152,7 @@ __device__ __forceinline__ WmmaQuantAccumulator<WaveSize> WmmaQuant(
                                                       true);
   }
 }
+#endif
 // Both wave sizes preserve every K32 accumulator update, including the affine
 // minimum correction and the separate Q6/Q3 half-block scales. Activation
 // staging uses 32-thread groups; the native WMMA wave determines C ownership.
@@ -349,9 +371,16 @@ __launch_bounds__(WM * WN * WaveSize, 1) __global__
       const int kk = idx % BK;
       const int rs = rr / 16;
       const int rl = rr % 16;
+#if defined(__GFX12__)
+      const int slot =
+          WaveSize == 32
+              ? rl
+              : (((((rl >> 3) & 1) | (((rl >> 2) & 1) << 1)) * 4) + (rl & 3));
+#else
       const int slot = WaveSize == 32
                            ? ((rl % 2 == 0) ? (rl / 2) : (8 + (rl / 2)))
                            : ((rl % 4) * 4 + rl / 4);
+#endif
       weight_stage(kk)[rs][rl] = r_q0[p];
       weight_stage(kk)[rs][16 + rl] = r_q1[p];
       s_dw[kk][0][rs][slot] = r_dw0[p];
@@ -392,8 +421,9 @@ __launch_bounds__(WM * WN * WaveSize, 1) __global__
     // BK=4 stage spills with clang 23 (see W8A8BlockedWmmaGEMMKernel).
 #pragma unroll(BK <= 2 ? BK : 1)
     for (int kb = 0; kb < BK; ++kb) {
-      int32x4_t a0[kWaveRowTiles];
-      int32x4_t a1[kWaveRowTiles];
+      using Frag = WmmaQuantFragment<WaveSize>;
+      Frag a0[kWaveRowTiles];
+      Frag a1[kWaveRowTiles];
       float dw0[kWaveRowTiles][kAccumulatorElements];
 
       float dw1[PerHalfScale ? kWaveRowTiles : 1][kAccumulatorElements];
@@ -401,8 +431,15 @@ __launch_bounds__(WM * WN * WaveSize, 1) __global__
 #pragma unroll
       for (int i = 0; i < kWaveRowTiles; ++i) {
         const int rs = (wave_row * kWaveRowTiles) + i;
+#if defined(__GFX12__)
+        a0[i] = reinterpret_cast<const Frag*>(
+            &weight_stage(kb)[rs][sub_lane])[half_id];
+        a1[i] = reinterpret_cast<const Frag*>(
+            &weight_stage(kb)[rs][16 + sub_lane])[half_id];
+#else
         a0[i] = weight_stage(kb)[rs][sub_lane];
         a1[i] = weight_stage(kb)[rs][16 + sub_lane];
+#endif
         const float4 lo = *reinterpret_cast<const float4*>(
             &s_dw[kb][0][rs][half_id * kAccumulatorElements]);
         dw0[i][0] = lo.x;
@@ -453,8 +490,15 @@ __launch_bounds__(WM * WN * WaveSize, 1) __global__
 #pragma unroll
       for (int j = 0; j < kWaveTokTiles; ++j) {
         const int ts = (wave_tok * kWaveTokTiles) + j;
+#if defined(__GFX12__)
+        const Frag b0 =
+            reinterpret_cast<const Frag*>(&s_b[kb][ts][sub_lane])[half_id];
+        const Frag b1 =
+            reinterpret_cast<const Frag*>(&s_b[kb][ts][16 + sub_lane])[half_id];
+#else
         const int32x4_t b0 = s_b[kb][ts][sub_lane];
         const int32x4_t b1 = s_b[kb][ts][16 + sub_lane];
+#endif
         const float dx = s_dx[kb][ts][sub_lane];
 
         float sx = 0.0F;
@@ -525,11 +569,21 @@ __launch_bounds__(WM * WN * WaveSize, 1) __global__
     for (int i = 0; i < kWaveRowTiles; ++i) {
 #pragma unroll
       for (int j = 0; j < kWaveTokTiles; ++j) {
+#if defined(__GFX12__)
+        const int row_base = WaveSize == 32
+                                 ? (half_id * 8)
+                                 : (((half_id & 1) * 8) + ((half_id >> 1) * 4));
+#pragma unroll
+        for (int l = 0; l < kAccumulatorElements; ++l) {
+          tile_scratch[(sub_lane * 16) + row_base + l] = acc[i][j][l];
+        }
+#else
 #pragma unroll
         for (int l = 0; l < kAccumulatorElements; ++l) {
           tile_scratch[(sub_lane * 16) + ((WaveSize / 16) * l) + half_id] =
               acc[i][j][l];
         }
+#endif
         __builtin_amdgcn_wave_barrier();
         const std::size_t r0 =
             r_block +

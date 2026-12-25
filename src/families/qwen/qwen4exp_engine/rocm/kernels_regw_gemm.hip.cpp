@@ -15,6 +15,28 @@ template<int NA>
 __device__ __forceinline__ void TokensOfChannel(v8f (&acc)[NA][2], int half) {
 #pragma unroll
   for (int f = 0; f < NA; ++f) {
+#if defined(__GFX12__)
+    // On gfx12, acc[f][0] holds channel (lane & ~16) and acc[f][1] holds
+    // channel (lane | 16), with tokens half*8..half*8+7 in each half-wave.
+    // Exchange the half owned by the other half-wave so every lane holds all
+    // 16 tokens of its own channel in acc[f][0][0..7] (0..7) and
+    // acc[f][1][0..7] (8..15).
+    float r[16];
+#pragma unroll
+    for (int e = 0; e < 8; ++e) {
+      const float own = half != 0 ? acc[f][1][e] : acc[f][0][e];
+      const float sent = half != 0 ? acc[f][0][e] : acc[f][1][e];
+      const float other = __builtin_bit_cast(
+          float, SwapHalves(__builtin_bit_cast(std::uint32_t, sent)));
+      r[e] = half != 0 ? other : own;
+      r[8 + e] = half != 0 ? own : other;
+    }
+#pragma unroll
+    for (int i = 0; i < 16; ++i) {
+      asm("" : "+v"(r[i]));
+      acc[f][i / 8][i % 8] = r[i];
+    }
+#else
     float r[16];
 #pragma unroll
     for (int e = 0; e < 8; ++e) {
@@ -30,6 +52,7 @@ __device__ __forceinline__ void TokensOfChannel(v8f (&acc)[NA][2], int half) {
       asm("" : "+v"(r[i]));  // one fragment's temporaries at a time
       acc[f][i / 8][i % 8] = r[i];
     }
+#endif
   }
 }
 
@@ -175,6 +198,31 @@ __device__ __forceinline__ void RegWTile(const RegWArgs& g, int t0, int r0,
 #pragma unroll
       for (int f = 0; f < NA; ++f)
         asm volatile("" : "+v"(acc[f][0]), "+v"(acc[f][1]));
+#if defined(__GFX12__)
+      const v16h decoded = row.Decode(block, part);
+      RegWords4 own_lo, own_hi;
+      __builtin_memcpy(&own_lo, &decoded, 16);
+      __builtin_memcpy(&own_hi, reinterpret_cast<const char*>(&decoded) + 16,
+                       16);
+      const RegWords4 send = half == 0 ? own_hi : own_lo;
+      RegWords4 recv;
+#pragma unroll
+      for (int i = 0; i < 4; ++i)
+        recv[i] = SwapHalves(send[i]);
+      const v8h b0 = __builtin_bit_cast(v8h, half == 0 ? own_lo : recv);
+      const v8h b1 = __builtin_bit_cast(v8h, half == 0 ? recv : own_hi);
+      const int chunk = kb * 4 + part * 2 + half;
+      const int slot = sub * kChunks + (chunk ^ (sub & 7));
+#pragma unroll
+      for (int f = 0; f < NA; ++f) {
+        const uint4* tokens =
+            lds + (buffer * kRegWTileTokens + 16 * f) * kChunks;
+        const RegWords4 v = *reinterpret_cast<const RegWords4*>(tokens + slot);
+        const v8h a = __builtin_bit_cast(v8h, v);
+        acc[f][0] = Wmma(a, b0, acc[f][0]);
+        acc[f][1] = Wmma(a, b1, acc[f][1]);
+      }
+#else
       Fragment own, other;
       own.v = row.Decode(block, part);
       other.v = SwapHalves(own.v);
@@ -193,6 +241,7 @@ __device__ __forceinline__ void RegWTile(const RegWArgs& g, int t0, int r0,
         acc[f][0] = Wmma(a.v, own.v, acc[f][0]);
         acc[f][1] = Wmma(a.v, other.v, acc[f][1]);
       }
+#endif
     }
   };
 
@@ -215,6 +264,26 @@ __device__ __forceinline__ void RegWTile(const RegWArgs& g, int t0, int r0,
   if constexpr (kOut == RegWOut::kSsm) {
     SsmEpilogue<NA>(g, acc, t0, count, channel, half);
   } else {
+#if defined(__GFX12__)
+    const unsigned base_channel = channel & ~16U;
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+      unsigned offset = static_cast<unsigned>(
+          ((half * 8) * g.m + base_channel + (16U * j)) * sizeof(float));
+#pragma unroll
+      for (int f = 0; f < NA; ++f) {
+        asm volatile("" : "+v"(acc[f][j]));
+        const bool whole = 16 * f + 16 <= count;
+#pragma unroll
+        for (int e = 0; e < 8; ++e) {
+          const UniformBase out(
+              g.y + static_cast<std::size_t>(t0 + 16 * f + e) * g.m);
+          if (whole || 16 * f + half * 8 + e < count)
+            out.Store(offset, static_cast<float>(acc[f][j][e]));
+        }
+      }
+    }
+#else
 #pragma unroll
     for (int j = 0; j < 2; ++j) {
       unsigned offset = static_cast<unsigned>(
@@ -232,6 +301,7 @@ __device__ __forceinline__ void RegWTile(const RegWArgs& g, int t0, int r0,
         }
       }
     }
+#endif
   }
 }
 

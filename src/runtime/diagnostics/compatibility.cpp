@@ -64,22 +64,21 @@ CompatibilityReport EvaluateCompatibility(const SystemInventory& inventory,
     report.items.push_back(std::move(platform_item));
   }
 
-  // 2. GPU Architecture Check (RDNA 3.5)
+  // 2. GPU Architecture Check (RDNA 3.5 or RDNA 4)
   if (section == "all" || section == "gpu" || section == "inventory") {
     CompatibilityItem gpu_item;
     gpu_item.component = "gpu";
     gpu_item.detected_value = inventory.gpu.architecture;
-    gpu_item.required_value = "gfx1151 or gfx1150";
+    gpu_item.required_value = "gfx1151, gfx1150, gfx1201 or gfx1200";
     gpu_item.evidence = inventory.gpu.source;
-    if (gufo::hip::IsRdna35(inventory.gpu.architecture)) {
+    if (gufo::hip::IsSupportedGpu(inventory.gpu.architecture)) {
       gpu_item.verdict = CompatibilityVerdict::kSupported;
       gpu_item.remediation_hint = "None";
     } else {
       gpu_item.verdict = CompatibilityVerdict::kUnsupported;
       gpu_item.remediation_hint =
-          "gufo requires an AMD RDNA 3.5 integrated GPU: gfx1151 (Strix "
-          "Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S) or gfx1150 "
-          "(Strix Point or Gorgon Point, Radeon 890M/880M). "
+          "gufo requires an AMD RDNA 3.5 APU (gfx1151/gfx1150) or RDNA 4 "
+          "GPU (gfx1201 Radeon AI PRO R9700 / RX 9070, gfx1200). "
           "Detected: " +
           inventory.gpu.architecture;
       overall = CompatibilityVerdict::kUnsupported;

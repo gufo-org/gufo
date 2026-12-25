@@ -180,15 +180,17 @@ void CollectMachine(const diagnostics::LinuxSysfs& sysfs,
 
   const auto& [cpu, memory, gpu, toolchain] = inventory;
   const bool rdna35 = hip::IsRdna35(gpu.architecture);
-  // gfx1151 and the PCI id are shared by Strix Halo and Gorgon Halo; the CPU
-  // model and the GPU name tell them apart.
+  const bool supported_gpu = hip::IsSupportedGpu(gpu.architecture);
   const std::string product(
-      rdna35
-          ? hip::Rdna35MarketingName(gpu.architecture, gpu.name, cpu.model_name)
+      supported_gpu
+          ? hip::GpuMarketingName(gpu.architecture, gpu.name, cpu.model_name)
           : std::string_view());
   const bool everything = section == "all" || section == "inventory";
+  // The GTT pool caps how much system memory an APU can map. Skip APU GTT
+  // sizing warnings on discrete RDNA 4 cards with dedicated VRAM.
   std::optional<GufoCliGtt> gtt;
-  if ((everything || section == "gpu") && gpu.gtt && memory.total_bytes != 0)
+  if (!hip::IsRdna4(gpu.architecture) && (everything || section == "gpu") &&
+      gpu.gtt && memory.total_bytes != 0)
     gtt = GttOf(*gpu.gtt, memory.total_bytes, rdna35);
   std::optional<NpuState> npu;
   std::optional<GufoCliNpu> npu_view;
@@ -228,7 +230,7 @@ void CollectMachine(const diagnostics::LinuxSysfs& sysfs,
       .gpu_power_mode = Bytes(gpu.power_mode),
       .gpu_availability = Bytes(gpu.availability),
       .hip_device_index = gpu.hip_device_index,
-      .gpu_supported = rdna35,
+      .gpu_supported = supported_gpu,
       .gpu_product = Bytes(product),
       .gtt = gtt ? &*gtt : nullptr,
       .npu = npu_view ? &*npu_view : nullptr,

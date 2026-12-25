@@ -261,10 +261,27 @@ __global__ void QkvRope(const float* input, const float* bias, Bf16* q, Bf16* k,
 // instructions, an online softmax and an FP32 value product, so neither the
 // scores nor the probabilities go through global memory. The head dimension
 // (72) is zero-padded to 80 for the K-steps of the QK product.
+#if defined(__GFX12__)
+using Fragment = __attribute__((ext_vector_type(8))) short;
+using Accumulator = __attribute__((ext_vector_type(8))) float;
+
+__device__ __forceinline__ Fragment LoadRow(const Bf16* row, unsigned d,
+                                            unsigned half_id) {
+  union {
+    Fragment f;
+    uint4 u;
+  } value;
+  const unsigned d_off = d + half_id * 8;
+  value.u = d_off < kHeadDim ? *reinterpret_cast<const uint4*>(row + d_off)
+                             : uint4{0, 0, 0, 0};
+  return value.f;
+}
+#else
 using Fragment = __attribute__((ext_vector_type(16))) short;
 using Accumulator = __attribute__((ext_vector_type(8))) float;
 
-__device__ __forceinline__ Fragment LoadRow(const Bf16* row, unsigned d) {
+__device__ __forceinline__ Fragment LoadRow(const Bf16* row, unsigned d,
+                                            unsigned) {
   union {
     Fragment f;
     uint4 u[2];
@@ -274,6 +291,7 @@ __device__ __forceinline__ Fragment LoadRow(const Bf16* row, unsigned d) {
   value.u[1] = d + 16 <= kHeadDim ? x[1] : uint4{0, 0, 0, 0};
   return value.f;
 }
+#endif
 
 __global__ __launch_bounds__(256) void FusedAttention(
     const Bf16* q, const Bf16* k, const Bf16* v, Bf16* output, unsigned count) {
@@ -299,17 +317,28 @@ __global__ __launch_bounds__(256) void FusedAttention(
       const unsigned kr = base + (wave % 2) * 16 + lane % 16;
 #pragma unroll
       for (unsigned d = 0; d < kHeadDim; d += 16) {
+        const unsigned half_id = lane / 16;
         const Fragment a = qr < count
-                               ? LoadRow(q + std::size_t{qr} * kHeadDim, d)
+                               ? LoadRow(q + std::size_t{qr} * kHeadDim, d,
+                                         half_id)
                                : Fragment{};
         const Fragment b = kr < count
-                               ? LoadRow(k + std::size_t{kr} * kHeadDim, d)
+                               ? LoadRow(k + std::size_t{kr} * kHeadDim, d,
+                                         half_id)
                                : Fragment{};
+#if defined(__GFX12__)
+        dot = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(a, b, dot);
+#else
         dot = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a, b, dot);
+#endif
       }
 #pragma unroll
       for (unsigned i = 0; i < 8; ++i) {
+#if defined(__GFX12__)
+        const unsigned row = qoff + (wave / 2) * 16 + (lane / 16) * 8 + i;
+#else
         const unsigned row = qoff + (wave / 2) * 16 + 2 * i + lane / 16;
+#endif
         const unsigned key = (wave % 2) * 16 + lane % 16;
         p[key][row] = base + key < count ? dot[i] * scale : -INFINITY;
       }
