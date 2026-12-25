@@ -41,6 +41,9 @@ nix develop -c env ASAN_OPTIONS=detect_stack_use_after_return=1 \
   ctest --preset cpu-sanitizer -R '^<test>(\.|$)' --output-on-failure
 ```
 
+To feed damaged input to the readers of requests and files, see
+[fuzzing](fuzzing.md). That is a manual tool, not part of CI.
+
 Preset definitions, build options and repository mechanics are in
 [development](development.md). Formatting and the Python
 documentation/dependency checks run on the editing host without building Gufo;

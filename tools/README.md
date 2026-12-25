@@ -16,6 +16,7 @@ benchmark/tuning executables; Python tools run from this source tree.
 | `qwen-flash/` | Flash-Next projection and MoE microbenchmarks |
 | `h3/` | MiniMax inventory and quality-artifact commands |
 | `audio/` | Audio reference and quality tools |
+| `fuzz/` | Fuzz targets for the readers of requests and files; see [fuzzing](../docs/internal/fuzzing.md) |
 | `ci/` | Repository, dependency, and documentation checks |
 | `llama_parity/` | Regenerates the llama.cpp tool-grammar verdicts `json_constraint_test` replays |
 | `gufo/` | Shared Python helpers and model-specific reference implementations |
