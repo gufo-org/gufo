@@ -628,7 +628,6 @@ __global__ void HcCombineVec4Kernel(
   }
   ResT* dst = res + static_cast<std::size_t>(t) * hc_dim;
   const float* src = block_out + static_cast<std::size_t>(t) * hidden;
-  const std::uint32_t chunks = static_cast<std::uint32_t>(hc_dim / 4);
   float steer_scale = 0.0F;
   if constexpr (kSteer)
     steer_scale =
@@ -1099,25 +1098,6 @@ __global__ void SwigluHalfKernel(const float* __restrict__ gate,
   *reinterpret_cast<__half2*>(out + i + 2) = hi;
 }
 
-/// up = silu(gate) * up over F16 rows (the separate routed Q8_0 gate and
-/// up projections), in F32, rounded once to F16.
-__global__ void SwigluHalfInPlaceKernel(const __half* __restrict__ gate,
-                                        __half* __restrict__ up,
-                                        std::size_t count) {
-  const std::size_t i =
-      (blockIdx.x * static_cast<std::size_t>(blockDim.x) + threadIdx.x) * 2;
-  if (i + 2 > count) {
-    if (i < count) {
-      up[i] = __float2half(SiluF(__half2float(gate[i])) * __half2float(up[i]));
-    }
-    return;
-  }
-  const float2 g = __half22float2(*reinterpret_cast<const __half2*>(gate + i));
-  const float2 u = __half22float2(*reinterpret_cast<const __half2*>(up + i));
-  *reinterpret_cast<__half2*>(up + i) =
-      __floats2half2_rn(SiluF(g.x) * u.x, SiluF(g.y) * u.y);
-}
-
 /// silu(gate) * up over rows of `k` elements, written only as the W8A8
 /// tiled Q8 layout: four elements per lane, eight lanes per K block.
 __global__ void SwigluQ8Kernel(const float* gate, const float* up, void* out_q8,
@@ -1327,28 +1307,17 @@ namespace {
 
 __global__ __launch_bounds__(256) void PrefetchRangesKernel(
     PrefetchRanges ranges, unsigned* sink) {
-  // Eight loads per thread in flight: a few blocks then stream at the rate
-  // DRAM has left, and leave the compute units to the pass's own kernels.
-  constexpr int kLoads = 8;
+  // One word per cache line and one load per thread in flight: the cache
+  // fills whole lines, and the pass's own kernels keep the memory pipeline.
+  constexpr std::size_t kLine = 64;
   const std::size_t stride = std::size_t{gridDim.x} * blockDim.x;
   unsigned acc = 0;
   for (int r = 0; r < ranges.count; ++r) {
-    const auto* p = static_cast<const uint4*>(ranges.data[r]);
-    const std::size_t n = ranges.bytes[r] / sizeof(uint4);
-    std::size_t i = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x;
-    for (; i + (kLoads - 1) * stride < n; i += kLoads * stride) {
-      uint4 v[kLoads];
-#pragma unroll
-      for (int k = 0; k < kLoads; ++k)
-        v[k] = p[i + k * stride];
-#pragma unroll
-      for (int k = 0; k < kLoads; ++k)
-        acc ^= v[k].x ^ v[k].w;
-    }
-    for (; i < n; i += stride) {
-      const uint4 v = p[i];
-      acc ^= v.x ^ v.w;
-    }
+    const auto* p = static_cast<const unsigned*>(ranges.data[r]);
+    const std::size_t lines = ranges.bytes[r] / kLine;
+    for (std::size_t i = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x;
+         i < lines; i += stride)
+      acc ^= p[i * (kLine / sizeof(unsigned))];
   }
   // Keeps the loads; never true in practice, and sink is null.
   if (acc == 0x9e3779b9u && sink != nullptr)
@@ -1998,12 +1967,6 @@ void SwigluHalf(const float* gate, const float* up, __half* out,
                 std::size_t count, hipStream_t stream) {
   hipLaunchKernelGGL(SwigluHalfKernel, dim3(Blocks((count + 3) / 4)),
                      dim3(kThreads), 0, stream, gate, up, out, count);
-}
-
-void SwigluHalfInPlace(const __half* gate, __half* up, std::size_t count,
-                       hipStream_t stream) {
-  hipLaunchKernelGGL(SwigluHalfInPlaceKernel, dim3(Blocks((count + 1) / 2)),
-                     dim3(kThreads), 0, stream, gate, up, count);
 }
 
 bool SwigluQ8Tiled(const float* gate, const float* up, void* out_q8,

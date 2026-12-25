@@ -146,25 +146,28 @@ void CheckPreparation(std::uint32_t n, std::uint32_t start,
   Upload(&q_gamma, qg);
   Upload(&k_gamma, kg);
 
-  // The 16-head decode cases also project raw indexer keys. Compare every
-  // ring slot, including untouched rows and both sides of a wrap on replay.
-  constexpr unsigned width = 128, hidden = 2048, capacity = 16;
+  // The decode cases also project raw indexer keys. Compare every ring slot,
+  // including untouched rows and both sides of a wrap on replay.
+  constexpr unsigned width = 128, capacity = 16;
+  const unsigned hidden = kHeads == 16 ? 2048 : 2560;
   struct Indexer {
-    HipBuffer<std::uint16_t> weights{width * hidden};
+    explicit Indexer(unsigned hidden) : weights(width * hidden) {}
+    HipBuffer<std::uint16_t> weights;
     HipBuffer<float> rows{8 * width};
     HipBuffer<float> expected{capacity * width};
     HipBuffer<float> actual{capacity * width};
   };
   std::optional<Indexer> index;
   q::RawIndexerKeys keys{};
-  if (kHeads == 16 && n <= 8) {
-    index.emplace();
+  if (n <= 8) {
+    index.emplace(hidden);
     const auto values = MakeValues(width * hidden, 71, 0.125F);
     std::vector<std::uint16_t> weights(values.size());
     for (std::size_t i = 0; i < values.size(); ++i)
       weights[i] = std::bit_cast<std::uint32_t>(values[i]) >> 16;
     Upload(&index->weights, weights);
-    keys = {index->weights.get(), packed.get(), index->actual.get(), capacity};
+    keys = {index->weights.get(), packed.get(), index->actual.get(), capacity,
+            hidden};
   }
 
   struct Capture {

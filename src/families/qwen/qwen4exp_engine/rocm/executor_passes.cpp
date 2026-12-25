@@ -1006,14 +1006,15 @@ bool Executor::MixerInput(const DeviceLayer& l, std::uint32_t il,
       l.ssm_alpha_beta.type == GgmlType::kF16 &&
       l.ssm_alpha_beta.cols == l.ssm_in.cols && !HasMixerInputLora(l);
   mix_next_ = l.linear ? &l.ssm_in : &l.attn_qkv;
-  // The mixer's own small reads leave DRAM idle in one-token steps.
+  // The mixer's own small reads leave DRAM idle in decode passes.
   // A sparse layer's indexer then runs beside the input projection, which
   // reads DRAM at full rate: warm the indexer's weights instead.
-  if (rows == 1 && sparse && !l.linear)
+  if (sparse && !l.linear)
     Prefetch(rows, &l.indexer_k, kPrefetchInputBytes, &l.indexer_q,
              kPrefetchInputBytes);
-  else if (rows == 1)
-    Prefetch(rows, mix_next_, kPrefetchInputBytes);
+  else
+    Prefetch(rows, mix_next_,
+             rows == 1 ? kPrefetchInputBytes : kPrefetchRowsInputBytes);
   const bool ok = HcMix(l.hc_attn, s_.res, normed, s_.mixed, s_.inject, rows,
                         error_msg, half_only);
   mix_next_ = nullptr;

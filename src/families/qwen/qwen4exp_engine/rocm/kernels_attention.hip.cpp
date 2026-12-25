@@ -70,8 +70,8 @@ __global__ void PrepareAttentionKernel(
     if (first < 128 / kWaves) {
       const auto slot = pos & (table.capacity - 1);
       SmallGemmRow<WeightType::kBF16, 1, true>(
-          table.weights, table.input + t * 2048,
-          table.ring + std::size_t{slot} * 128, 128, 2048,
+          table.weights, table.input + std::size_t{t} * table.cols,
+          table.ring + std::size_t{slot} * 128, 128, table.cols,
           first * kWaves + tid / 32, tid % 32);
       return;
     }
@@ -1669,7 +1669,8 @@ bool PrepareAttention(const float* packed, std::uint32_t stride,
     return true;
   if (keys.ring) {
     if (prefill || n_tokens > 8 || keys.capacity < n_tokens ||
-        (keys.capacity & (keys.capacity - 1)) != 0)
+        (keys.capacity & (keys.capacity - 1)) != 0 || keys.cols == 0 ||
+        keys.cols % 512 != 0)
       return false;
     const auto launch = [&]<bool kYarn>() {
       hipLaunchKernelGGL(
