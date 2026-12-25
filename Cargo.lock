@@ -614,6 +614,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-prompt-cache"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
+]
+
+[[package]]
 name = "gufo-realtime-voice"
 version = "0.0.0"
 dependencies = [
@@ -654,6 +661,7 @@ dependencies = [
  "gufo-media-service",
  "gufo-metrics",
  "gufo-png",
+ "gufo-prompt-cache",
  "gufo-safetensors",
  "gufo-serve-host",
  "gufo-text-launch",
