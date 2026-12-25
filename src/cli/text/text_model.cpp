@@ -17,7 +17,7 @@
 #include "src/platform/os/mapped_file.hpp"
 #include "src/platform/os/utf8_console.hpp"
 #include "src/runtime/logging/logging.hpp"
-#include "src/runtime/sched/policy.hpp"
+#include "src/runtime/sched/prefill_unit.hpp"
 #include "src/serving/text/speculative_settings.hpp"
 
 namespace gufo::cli {

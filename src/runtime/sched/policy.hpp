@@ -9,17 +9,10 @@
 #include <variant>
 
 #include "src/runtime/sched/prefill_rate.hpp"
+#include "src/runtime/sched/prefill_unit.hpp"
 #include "src/runtime/sched/profile.hpp"
 
 namespace gufo::sched {
-
-/// The policy's prompt granularity. A prompt within it runs unsplit beside
-/// decoders, a layered pass gets at most one group per unit of its tokens
-/// (arXiv 2510.08055, section 4.4), and a long prompt alone stops after each
-/// unit while a short peer or a capture waits. While a session is free, a
-/// lone prompt keeps the profile's pass width, so an arrival waits at most
-/// one such pass.
-inline constexpr std::size_t kPrefillUnitTokens = 512;
 
 /// Longest a decoder should wait for one layer group of a prompt pass. The
 /// group count follows from the measured pass time, up to the profile's
