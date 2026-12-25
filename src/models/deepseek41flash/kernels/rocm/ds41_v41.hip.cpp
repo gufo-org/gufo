@@ -1340,14 +1340,16 @@ __global__ void hc_sinkhorn_kernel(const float* all_mixes, const float* scale,
  * with 16-byte loads, unrolled so a thread's loads are in flight together.
  * Blocks leave partial sums in g_mix_dot and g_mix_ss; the last block to finish
  * a token (counted in g_mix_done, which it resets) reduces them and runs that
- * token's Sinkhorn. */
+ * token's Sinkhorn. Every launch uses the same slots, so two must never
+ * overlap: that can also spoil the counts for the next launches. */
 constexpr uint32_t kMixSmallTokens = 16;
 constexpr uint32_t kMixSmallThreads = 256;
 constexpr uint32_t kMixSlices = 8;
 constexpr uint32_t kMixMax = 24;
-__device__ uint32_t g_mix_done[kMixSmallTokens];
-__device__ float g_mix_dot[kMixSmallTokens][kMixMax * kMixSlices];
-__device__ float g_mix_ss[kMixSmallTokens][kMixMax * kMixSlices];
+constexpr uint32_t kMixSlots = DS41_V41_MIX_UNORDERED_ROWS;
+__device__ uint32_t g_mix_done[kMixSlots];
+__device__ float g_mix_dot[kMixSlots][kMixMax * kMixSlices];
+__device__ float g_mix_ss[kMixSlots][kMixMax * kMixSlices];
 
 template<uint32_t hc>
 __global__ void __launch_bounds__(kMixSmallThreads)
@@ -4424,7 +4426,8 @@ extern "C" int ds41_v41_hc_mix(const float* fn, const float* h,
                                const ds41_v41_ticket* after) {
   if (after && (!unordered || stream || n > kMixSmallTokens))
     return 1;
-  if (n <= kMixSmallTokens && hc == 4 && (hc * dim) % 4 == 0) {
+  const uint32_t most = unordered && !stream ? kMixSlots : kMixSmallTokens;
+  if (n <= most && hc == 4 && (hc * dim) % 4 == 0) {
     if (unordered && !stream) {
       ds41_launch_unordered(
           hc_mix_small_kernel<4>, dim3((2 * hc + hc * hc) * kMixSlices, n),
