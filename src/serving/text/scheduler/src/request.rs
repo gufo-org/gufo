@@ -204,6 +204,8 @@ pub struct Job {
 
     /// Holds a session and a runner lease.
     pub admitted: bool,
+    /// Its admission began, so that its lane may hold a lease already.
+    pub admitting: bool,
     pub constrained: bool,
     pub position: usize,
     pub prefill_complete: bool,
@@ -264,6 +266,7 @@ impl Job {
             logged_ms: 0.0,
             prefill_start: None,
             admitted: false,
+            admitting: false,
             constrained: false,
             position: 0,
             prefill_complete: false,
@@ -384,7 +387,7 @@ impl Drop for Job {
         if !self.done {
             let common = &self.request.common;
             common.host.fail(&self.request.lane, REASON_INTERNAL);
-            if self.admitted {
+            if self.admitting {
                 lock(&common.retained).push(Arc::clone(&self.request));
             }
             self.publish_end(true, true);

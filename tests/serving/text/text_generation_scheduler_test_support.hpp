@@ -235,6 +235,8 @@ struct FakeControl {
   // Runs where a restore copies its first rows in; set before the scheduler
   // starts.
   std::function<void()> restore_callback;
+  // Runs once a restore has copied a piece in.
+  std::function<void()> restored_piece_callback;
   // Whether restores may copy beside decode (a restore queue of its own).
   bool restore_beside_decode{true};
   std::atomic<bool> yielding{false};
@@ -347,7 +349,13 @@ public:
                                      gufo::cache::Stream& stream) override {
     if (first == 0 && control_->restore_callback)
       control_->restore_callback();
-    return FakeAdapter::CopyRowsIn(slot, id, first, end, bytes, stream);
+    return Copied(FakeAdapter::CopyRowsIn(slot, id, first, end, bytes, stream));
+  }
+  gufo::cache::Completion LoadPrivatePiece(
+      gufo::cache::Slot& slot, gufo::cache::ComponentId id, std::size_t offset,
+      std::span<const std::byte> bytes, gufo::cache::Stream& stream) override {
+    return Copied(
+        FakeAdapter::LoadPrivatePiece(slot, id, offset, bytes, stream));
   }
   gufo::cache::Completion CapturePrivatePiece(
       const gufo::cache::Slot& slot, gufo::cache::ComponentId id,
@@ -361,6 +369,12 @@ public:
   }
 
 private:
+  gufo::cache::Completion Copied(gufo::cache::Completion piece) const {
+    if (control_->restored_piece_callback)
+      control_->restored_piece_callback();
+    return piece;
+  }
+
   std::shared_ptr<FakeControl> control_;
 };
 

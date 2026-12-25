@@ -514,6 +514,12 @@ struct Client {
 
 impl Client {
     #[allow(unsafe_code)]
+    fn cancel(&self) {
+        // SAFETY: the consumer keeps the lane.
+        unsafe { &*self.lane }.cancelled.store(true, SeqCst);
+    }
+
+    #[allow(unsafe_code)]
     fn wait(mut self) -> Ending {
         let event = self.consumer.next(false);
         assert_eq!(event.kind, EVENT_END);
@@ -564,6 +570,13 @@ fn every_client_hears_of_a_panic(fault: Fault) {
         while !shared.device_lost() {
             std::thread::yield_now();
         }
+        // The worker lets go of a request shortly after its client hears.
+        let leased = run.model.admissions.load(SeqCst);
+        while run.live.load(SeqCst) > leased {
+            std::thread::yield_now();
+        }
+        assert!(leased >= 2);
+        assert_eq!(run.live.load(SeqCst), leased, "a lane with a lease stays until the end");
         let refusal = run.submit(1, None).err().unwrap();
         assert_eq!(refusal.kind, REFUSED_DEVICE_LOST);
         drop(shared);
@@ -607,6 +620,28 @@ fn a_stopped_request_does_not_end_with_the_error_of_its_last_step() {
         let ending = run.submit(4, Some(Duration::from_millis(200))).unwrap().wait();
         assert!(ending.failed, "{ending:?}");
         assert_eq!(ending.reason, REASON_DEADLINE);
+        run.end();
+    });
+}
+
+#[test]
+fn a_queued_request_ends_at_its_deadline_while_every_session_is_taken() {
+    within_seconds(20, || {
+        let run = Run::new(Fault::None);
+        let running: Vec<_> = (0..3).map(|_| run.submit(usize::MAX, None).unwrap()).collect();
+        while run.model.prefills.load(SeqCst) < 3 {
+            std::thread::yield_now();
+        }
+        let ending = run.submit(1, Some(Duration::from_millis(50))).unwrap().wait();
+        assert!(ending.failed && !ending.cancelled, "{ending:?}");
+        assert_eq!(ending.reason, REASON_DEADLINE);
+        assert_eq!(run.model.admissions.load(SeqCst), 3, "it never had a session");
+        for client in &running {
+            client.cancel();
+        }
+        for client in running {
+            assert!(client.wait().cancelled);
+        }
         run.end();
     });
 }

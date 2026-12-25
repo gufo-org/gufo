@@ -300,6 +300,7 @@ impl Worker<'_> {
         // A restore's copies use restore streams only, and a wait for a disk
         // write uses none, so running decoders keep stepping while they run.
         let mut round = || self.yield_round();
+        job.admitting = true;
         let admitted = common.host.admit(
             job.lane(),
             Admit {
