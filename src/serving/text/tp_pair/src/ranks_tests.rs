@@ -5,7 +5,7 @@ use crate::decision::Choice;
 use crate::link::{Link, TcpLink, milliseconds};
 use crate::net::{Failure, NO_SOCKET, Net, Socket, Wait};
 use crate::pairing::UnconnectedLink;
-use crate::ranks::{Devices, RankSettings, Ranks, pair_ranks};
+use crate::ranks::{Devices, RankSettings, Ranks, pair_ranks, split_address};
 use gufo_tp_wire::abi::GufoTpLinkInfo;
 use gufo_tp_wire::transport::{Device, NAME_BYTES, Offer, Transport};
 use std::collections::HashMap;
@@ -212,6 +212,50 @@ impl Devices for Rank {
 fn port() -> u16 {
     static NEXT: AtomicU16 = AtomicU16::new(20000);
     NEXT.fetch_add(3, Ordering::Relaxed)
+}
+
+#[test]
+fn addresses_split_into_host_and_port() {
+    for (text, host, port) in [
+        ("192.0.2.1:29600", "192.0.2.1", 29600),
+        ("[2001:db8::1]:1", "2001:db8::1", 1),
+        ("peer.example:65535", "peer.example", 65535),
+        ("host:1", "host", 1),
+        ("host:65535", "host", 65535),
+        ("host:00080", "host", 80),
+        ("[::1]:80", "::1", 80),
+        ("::1:80", "::1", 80),
+        ("a:b:80", "a:b", 80),
+        ("[host:80", "[host", 80),
+        ("]:80", "]", 80),
+    ] {
+        assert_eq!(split_address(text.as_bytes()), Some((host.as_bytes(), port)), "{text}");
+    }
+    for bad in [
+        "",
+        "192.0.2.1",
+        "192.0.2.1:",
+        ":29600",
+        "192.0.2.1:0",
+        "192.0.2.1:65536",
+        "192.0.2.1:99999999999",
+        "192.0.2.1:29a",
+        "192.0.2.1:-1",
+        "[]:29600",
+        "host:65536",
+        "host:0",
+        "host:",
+        ":80",
+        "host",
+        "[]:80",
+        "[::1]",
+        "host:8 0",
+        "host:+80",
+        "host:-1",
+        "host:99999999999999999999",
+    ] {
+        assert_eq!(split_address(bad.as_bytes()), None, "{bad}");
+    }
 }
 
 #[test]

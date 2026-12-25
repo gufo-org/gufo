@@ -585,27 +585,6 @@ rank 1 gets SIGSTOP
   control: error: TP peer closed the connection
   bulk: error: TP peer closed the connection
 a receive with signals: ok
-=== addresses ===
-'host:1' is host 1
-'host:65535' is host 65535
-'host:65536' refused unset 9
-'host:0' refused unset 9
-'host:' refused unset 9
-':80' refused unset 9
-'host' refused unset 9
-'' refused unset 9
-'[::1]:80' is ::1 80
-'[]:80' refused unset 9
-'::1:80' is ::1 80
-'[::1]' refused unset 9
-'host:8 0' refused unset 9
-'host:+80' refused unset 9
-'host:-1' refused unset 9
-'a:b:80' is a:b 80
-'host:00080' is host 80
-'host:99999999999999999999' refused unset 9
-'[host:80' is [host 80
-']:80' is ] 80
 === transport decisions ===
 nothing and nothing
   none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: no devices)' error=''

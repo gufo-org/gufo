@@ -282,10 +282,6 @@ typedef struct GufoTpDevices {
 int gufo_tp_decide(const GufoTpOffer* rank0, const GufoTpOffer* rank1,
                    GufoTpSelect select, GufoTpDecisionSink accept);
 
-/* Splits HOST:PORT, also [V6]:PORT; `host` points into `text`. 0 when either
-   part is missing. */
-int gufo_tp_split_address(GufoTpText text, GufoTpText* host, uint16_t* port);
-
 typedef struct GufoTpRankOptions {
   /* Rank 0: ADDR:PORT to listen on, and on the two ports after it. */
   GufoTpText bind;

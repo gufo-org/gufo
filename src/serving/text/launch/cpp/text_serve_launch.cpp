@@ -178,22 +178,6 @@ GufoTextHost TextLaunch::host() {
                       .empty();
         });
       },
-      .split_tp_address = [](void* context, GufoServeBytes address,
-                             GufoServeWriteFn write_host, void* write_ctx,
-                             std::uint16_t* port) noexcept -> bool {
-#if defined(GUFO_HAS_TP2)
-        return Call<TextLaunch>(context, false, [&](TextLaunch&) {
-          std::string host;
-          if (!SplitTpAddress(std::string(ServeText(address)), &host, port))
-            return false;
-          const auto bytes = ServeBytes(host);
-          write_host(write_ctx, bytes.data, bytes.len);
-          return true;
-        });
-#else
-        return false;
-#endif
-      },
       .set_drafter =
           [](void* context, GufoTextDrafter drafter, bool off,
              GufoServeBytes model_path) noexcept {
