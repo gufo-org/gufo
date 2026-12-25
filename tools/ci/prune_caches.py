@@ -16,6 +16,9 @@ times idle time, so a few large idle entries go before thousands of tiny
 Magic Nix Cache entries, and one run deletes at most MAX_DELETES entries;
 the nightly sweep continues where a run stopped.
 
+A full list takes one request per 100 entries, about 70 of the hourly quota
+that all jobs share. `Listing` reads only the pages that a decision needs.
+
 GitHub rate-limits cache deletes. A 429, or a 403 that reports a rate limit,
 is retried after Retry-After, or X-RateLimit-Reset once the primary quota is
 spent, else after 60 s doubling, for at most RETRY_SECONDS in total. Past that the prune stops with a
@@ -38,6 +41,7 @@ from typing import Callable
 PR_REF = re.compile(r"refs/pull/([0-9]+)/")
 PER_RUN = re.compile(r"-([0-9]{8,})-([0-9]+)$")
 MB = 10**6
+PAGE = 100
 # Every cache main holds, by key prefix, and the most one copy may take. It is
 # the budget of main_caches.py: main keeps two copies of each at worst
 # (main_caches.SINGLE: one), so twice their sum, the other refs' cap and about
@@ -122,6 +126,9 @@ class Api:
     retry_seconds: float = 240.0
     pause_seconds: float = 1.0
     waited: float = 0.0
+    requests: int = 0
+    used: list[str] = field(default_factory=list)
+    remaining: str = "?"
 
     def wait_for(self, response: Response, attempt: int) -> float:
         if response.headers.get("retry-after", "").isdigit():
@@ -138,6 +145,10 @@ class Api:
         attempt = 0
         while True:
             response = self.run(args)
+            self.requests += 1
+            if "x-ratelimit-used" in response.headers:
+                self.used = [*self.used[:1], response.headers["x-ratelimit-used"]]
+                self.remaining = response.headers.get("x-ratelimit-remaining", "?")
             if not rate_limited(response):
                 return response
             delay = self.wait_for(response, attempt)
@@ -148,18 +159,24 @@ class Api:
             self.waited += delay
             attempt += 1
 
+    def usage(self) -> str:
+        """Every job of the repository draws on the same quota, so `used` also grows by their requests."""
+        return (f"GitHub API: {self.requests} requests here; x-ratelimit-used {' to '.join(self.used) or '?'}, "
+                f"x-ratelimit-remaining {self.remaining}")
+
+    def page(self, page: int, extra: str = "") -> dict:
+        query = f"repos/{self.repo}/actions/caches?per_page={PAGE}&page={page}{extra}"
+        response = self.call(["-X", "GET", query])
+        if response.status != 200:
+            raise RuntimeError(f"listing caches failed: HTTP {response.status} {response.error}")
+        return json.loads(response.body)
+
     def caches(self, ref: str | None = None) -> list[dict]:
         entries, page = [], 1
         while True:
-            query = f"repos/{self.repo}/actions/caches?per_page=100&page={page}"
-            if ref:
-                query += f"&ref={ref}"
-            response = self.call(["-X", "GET", query])
-            if response.status != 200:
-                raise RuntimeError(f"listing caches failed: HTTP {response.status} {response.error}")
-            batch = json.loads(response.body).get("actions_caches", [])
+            batch = self.page(page, f"&ref={ref}" if ref else "").get("actions_caches", [])
             entries += batch
-            if len(batch) < 100:
+            if len(batch) < PAGE:
                 return entries
             page += 1
 
@@ -174,6 +191,85 @@ class Api:
         # GitHub asks for a pause between mutating requests.
         self.sleep(self.pause_seconds)
         return response
+
+
+class Listing:
+    """The repository's caches, read only as far as a decision needs.
+
+    Most entries are Nix files of a few hundred bytes, so nearly all bytes are
+    on the first pages of the list by size. An unread entry is no larger than
+    the last one read before it and no smaller than the next one read after it,
+    which bounds the size of all unread ones together. main's entries are read
+    in full. Nothing is ever chosen for deletion from an incomplete list."""
+
+    def __init__(self, api: Api, protected: str = "refs/heads/main"):
+        self.api, self.protected = api, protected
+        self.main = api.caches(protected)
+        self.pages: dict[int, list[dict]] = {}
+        self.count = 0
+        self.read(1)
+
+    def read(self, page: int) -> None:
+        body = self.api.page(page, "&sort=size_in_bytes&direction=desc")
+        self.pages[page] = body.get("actions_caches", [])
+        self.count = max(self.count, body.get("total_count", 0))
+
+    def gaps(self) -> list[tuple[int, int, int, int]]:
+        """Unread ranges: the page before, how many entries, the least and the most bytes they hold."""
+        found, read = [], sorted(self.pages)
+        for page, after in zip(read, [*read[1:], None]):
+            entries = min((after - 1) * PAGE, self.count) if after else self.count
+            entries -= page * PAGE
+            if entries <= 0 or not self.pages[page] or after == page + 1:
+                continue
+            smallest = self.pages[after][0]["size_in_bytes"] if after and self.pages[after] else 0
+            found.append((page, entries, entries * smallest, entries * self.pages[page][-1]["size_in_bytes"]))
+        return found
+
+    def ordered(self) -> bool:
+        sizes = [e["size_in_bytes"] for page in sorted(self.pages) for e in self.pages[page]]
+        return all(a >= b for a, b in zip(sizes, sizes[1:]))
+
+    def known(self) -> list[dict]:
+        entries = {e["id"]: e for e in self.main}
+        for page in sorted(self.pages):
+            entries.update((e["id"], e) for e in self.pages[page])
+        return list(entries.values())
+
+    def bounds(self) -> tuple[list[dict], list[dict]]:
+        """The entries read, plus one that stands for the unread: at its least and at its most."""
+        gaps, unread_main = self.gaps(), len({e["id"] for e in self.main} - {
+            e["id"] for page in self.pages.values() for e in page})
+        # main's unread entries are in the gaps too, and already known.
+        least = sum(low * max(0, entries - unread_main) // entries for _, entries, low, _ in gaps)
+        return tuple([*self.known(), dict(id=0, ref="", key="", size_in_bytes=size, created_at="", last_accessed_at="")]
+                     for size in (least, sum(high for *_, high in gaps)))
+
+    def enough(self, question: Callable[[list[dict]], object], within: int | None = None) -> list[dict]:
+        """Entries for which `question` gives the full list's answer. It may
+        look at refs other than main only through their total size, and each
+        yes or no in it must turn at most once as that grows. `within`: also
+        read until the total is known to this many bytes."""
+        while gaps := self.gaps():
+            if not self.ordered():
+                return self.everything()
+            least, most = self.bounds()
+            if question(least) == question(most) and (
+                    within is None or most[-1]["size_in_bytes"] - least[-1]["size_in_bytes"] <= within):
+                break
+            page, entries, *_ = max(gaps, key=lambda gap: gap[3] - gap[2])
+            # Sizes fall steeply, so split near the large end.
+            self.read(page + 1 + (entries - 1) // PAGE // 5)
+        return self.bounds()[1]
+
+    def everything(self) -> list[dict]:
+        page = 1
+        while True:
+            if page not in self.pages:
+                self.read(page)
+            if len(self.pages[page]) < PAGE:
+                return self.known()
+            page += 1
 
 
 @dataclass
@@ -238,13 +334,35 @@ class Pruner:
         return [e for e in entries if e["ref"] == self.protected and e["key"].startswith("gufo-")
                 and not family_of(e["key"]) and e["size_in_bytes"] > UNCAPPED and self.idle(e) > self.recent]
 
+    def totals(self, entries: list[dict]) -> tuple[int, int]:
+        """Bytes of all entries, and of those of refs other than main."""
+        return (sum(e["size_in_bytes"] for e in entries),
+                sum(e["size_in_bytes"] for e in entries if e["ref"] != self.protected))
+
+    def fits(self, entries: list[dict]) -> bool:
+        total, others = self.totals(entries)
+        return total <= self.budget and others <= self.others
+
+    def show(self, entries: list[dict], bound: str = "") -> None:
+        total, others = self.totals(entries)
+        print(f"cache total {bound}{total / 2**30:.2f} GiB, budget {self.budget / 2**30:.2f} GiB; "
+              f"other refs {bound}{others / 2**30:.2f} GiB, cap {self.others / 2**30:.2f} GiB")
+
+    def evict(self) -> None:
+        """An entry deleted a moment ago may still be listed. That can only make
+        the caches look too large, and then the full list decides."""
+        listing = Listing(self.api, self.protected)
+        entries = listing.enough(self.fits)
+        if self.fits(entries):
+            self.show(entries, "at most ")
+        else:
+            self.remove(self.over_budget(listing.everything()), "over budget")
+
     def over_budget(self, entries: list[dict]) -> list[dict]:
         """Other refs' entries, large and idle first, until they and the total fit."""
         live = [e for e in entries if e["id"] not in self.deleted]
-        total = sum(e["size_in_bytes"] for e in live)
-        others = sum(e["size_in_bytes"] for e in live if e["ref"] != self.protected)
-        print(f"cache total {total / 2**30:.2f} GiB, budget {self.budget / 2**30:.2f} GiB; "
-              f"other refs {others / 2**30:.2f} GiB, cap {self.others / 2**30:.2f} GiB")
+        self.show(live)
+        total, others = self.totals(live)
         victims = sorted((e for e in live if e["ref"] != self.protected and self.idle(e) > self.recent),
                          key=lambda e: -e["size_in_bytes"] * self.idle(e))
         chosen = []
@@ -261,13 +379,13 @@ class Pruner:
             entries = sorted(self.api.caches(ref), key=lambda e: -e["size_in_bytes"])
             if not self.remove(entries, "closed PR"):
                 return
-        self.remove(self.over_budget(self.api.caches()), "over budget")
+        self.evict()
 
     def caller(self, ref: str) -> None:
         entries = self.api.caches(ref)
         if (self.remove(self.superseded(entries), "superseded")
                 and self.remove(self.uncapped(entries), "no cap")):
-            self.remove(self.over_budget(self.api.caches()), "over budget")
+            self.evict()
 
     def sweep(self) -> None:
         entries = self.api.caches()
@@ -313,6 +431,7 @@ def main(env: dict[str, str] = os.environ, api: Api | None = None,
             return 1
     except RateLimited as stop:
         print(f"::warning::{stop}; stopped after {len(pruner.deleted)} deletes, the nightly sweep continues")
+    print(api.usage())
     for line in pruner.errors:
         print(f"::error::deleting a cache failed: {line}")
     return 1 if pruner.errors else 0

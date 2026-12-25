@@ -38,6 +38,16 @@ PR_SAVES = {
 UPLOAD = timedelta(minutes=3)
 
 
+def serve(entries, query):
+    """What GitHub's cache list answers to `query`."""
+    query = dict(part.split("=", 1) for part in query.split("&"))
+    rows = [e for e in entries if e["ref"] == query.get("ref", e["ref"])]
+    if query.get("sort") == "size_in_bytes" and query["direction"] == "desc":
+        rows = sorted(rows, key=lambda e: -e["size_in_bytes"])
+    start = (int(query["page"]) - 1) * int(query["per_page"])
+    return {"total_count": len(rows), "actions_caches": rows[start:start + int(query["per_page"])]}
+
+
 def text(when):
     return when.isoformat().replace("+00:00", "Z")
 
@@ -73,6 +83,9 @@ class Store:
 
     def caches(self, ref=None):
         return [e for e in self.entries if ref is None or e["ref"] == ref]
+
+    def page(self, page, extra=""):
+        return serve(self.entries, f"per_page={prune_caches.PAGE}&page={page}{extra}")
 
     def pr_state(self, _):
         return "open"
