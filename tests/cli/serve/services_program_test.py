@@ -299,7 +299,16 @@ def device_lost(program, kind, directory):
     server = Server(program, kind, directory)
     server.listening()
     answer = server.post("lose")
-    return f"lose: {answer}\n" + server.end(stop=False)
+    log = server.end(stop=False)
+    # The request reports the lost device before it logs its end, unless the
+    # listener's regular check was first: then either line can come first. List
+    # the end after the report.
+    end = re.search(r".* event=completed .*\n", log)
+    if end:
+        log = re.sub(r".* event=device_lost_shutdown .*\n",
+                     lambda report: report[0] + end[0],
+                     log.replace(end[0], "", 1))
+    return f"lose: {answer}\n" + log
 
 
 def restart(program, kind, directory):
