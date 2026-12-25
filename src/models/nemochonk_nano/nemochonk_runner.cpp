@@ -1547,6 +1547,12 @@ std::shared_ptr<ext::TextModelRunner> CreateNemoChonkTextRunner(
         *error = "nemochonk: " + why;
       return nullptr;
     }
+    server::Logger::Info(
+        "nemochonk",
+        access->engine->side_concurrent()
+            ? "event=side_stream concurrent=true"
+            : "event=side_stream concurrent=false: no separate hardware queue "
+              "found at load, decoding runs without weight prefetch");
     if (access->engine->expert_store()) {
       const auto& d = access->engine->streaming_decision();
       const std::string resident =

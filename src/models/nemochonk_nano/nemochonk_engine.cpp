@@ -872,12 +872,15 @@ std::unique_ptr<Engine> Engine::Load(
       throw std::runtime_error("nemochonk: wave32 device required");
     Check(hipStreamCreateWithFlags(&e->stream_, hipStreamNonBlocking),
           "stream");
-    // Create the side stream immediately beside the main stream and claim both
-    // hardware queues together before any upload lanes, default-stream calls,
-    // or auxiliary streams, so they stay on distinct queues whenever
-    // GPU_MAX_HW_QUEUES >= 2. Verify concurrency so cross-stream spin-waits
-    // (prefetch, one-row expert hold) are disabled if a cap or driver aliases
-    // them onto one hardware queue.
+    // Create the side stream immediately beside the main stream, before any
+    // upload lanes, default-stream calls or auxiliary streams. On Windows a
+    // stream keeps the hardware queue it gets at creation, the least used one,
+    // so with GPU_MAX_HW_QUEUES >= 2 the two normally stay apart. On Linux the
+    // runtime may take the queue of an idle stream back and later give it
+    // another one, so the check below holds for the time of loading only. It
+    // turns the cross-stream spin-waits (prefetch, one-row expert hold) off
+    // when both streams share a queue. The waits are bounded: a queue shared
+    // later costs time, not correctness.
     Check(hipStreamCreateWithFlags(&e->side_, hipStreamNonBlocking),
           "side stream");
     e->side_concurrent_ = hipk::StreamsConcurrent(e->stream_, e->side_);

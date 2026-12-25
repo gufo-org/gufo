@@ -3,6 +3,10 @@
 // and norm) and the prompt-pass GEMMs (MoeUpGemm, MoeDownGemm) must give the
 // same results, bit for bit. Random experts, scattered in a slot buffer in a
 // permuted order; never loads the model.
+//
+// With `--queues N`, under GPU_MAX_HW_QUEUES=N, it checks StreamsConcurrent
+// instead: two streams that share the only hardware queue are not concurrent,
+// two streams with a queue each are.
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -16,6 +20,7 @@
 #include <vector>
 
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_prefetch.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_prefill.hpp"
 
 namespace hipk = gufo::models::nemochonk::hipk;
@@ -245,9 +250,32 @@ void Prefill(const Experts& up, const Experts& down, int rows) {
     (void)hipFree(p);
 }
 
+int Queues(int queues) {
+  // As in Engine::Load, the first two streams of the process.
+  hipStream_t main = nullptr, side = nullptr;
+  HIPC(hipStreamCreateWithFlags(&main, hipStreamNonBlocking));
+  HIPC(hipStreamCreateWithFlags(&side, hipStreamNonBlocking));
+  bool ok = !hipk::StreamsConcurrent(nullptr, side) &&
+            !hipk::StreamsConcurrent(main, nullptr) &&
+            !hipk::StreamsConcurrent(main, main);
+  // A busy GPU can delay one of the two kernels past the check's window, so
+  // separate queues need one success. A shared queue must never have one.
+  int concurrent = 0;
+  for (int i = 0; i < 5; ++i)
+    concurrent += hipk::StreamsConcurrent(main, side) ? 1 : 0;
+  ok = ok && (queues == 1 ? concurrent == 0 : concurrent > 0);
+  HIPC(hipStreamDestroy(side));
+  HIPC(hipStreamDestroy(main));
+  std::printf("%s: %d queues, concurrent in %d of 5 checks\n",
+              ok ? "PASS" : "FAIL", queues, concurrent);
+  return ok ? 0 : 1;
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 3 && std::string(argv[1]) == "--queues")
+    return Queues(std::atoi(argv[2]));
   const Experts up = Make(kFf, kLatent, false, 121, 21);
   const Experts down = Make(kLatent, kFf, true, 119, 22);
   for (int rows : {1, 2, 3, 4, 7, 16})
