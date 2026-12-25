@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "src/models/qwen3_asr/hip/draft_decoder.hpp"
 #include "src/models/qwen3_asr/transcription.hpp"
 
 namespace gufo::models::qwen3_asr::hip {
@@ -120,6 +121,12 @@ public:
                            std::size_t count, std::span<std::uint32_t> drafts,
                            std::span<std::size_t> lengths,
                            std::string* error = nullptr);
+
+  /// How often the last `Draft` stopped because the GPU held back workgroups.
+  [[nodiscard]] std::uint32_t DraftStops() const noexcept;
+
+  /// How the following `Draft` calls run, for tests.
+  void SetDraftDispatch(const DraftDispatch& dispatch) noexcept;
 
   /// Forgets the last `tokens` tokens of `slot`: the drafts that did not hold.
   void RewindSlot(std::size_t slot, std::size_t tokens);
