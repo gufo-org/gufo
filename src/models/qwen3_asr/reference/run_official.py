@@ -20,9 +20,19 @@ import torch
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--reference-root", type=Path, required=True)
+    parser.add_argument(
+        "--dependency-root",
+        type=Path,
+        help="folder with the official pinned packages, such as transformers",
+    )
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--audio", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument(
+        "--fixtures",
+        type=Path,
+        help="also write the files that the tests read to this folder",
+    )
     parser.add_argument("--context", default="")
     parser.add_argument("--language")
     parser.add_argument("--max-new-tokens", type=int, default=256)
@@ -50,6 +60,24 @@ def to_numpy(tensor: torch.Tensor) -> np.ndarray:
     return tensor.detach().to(torch.float32).cpu().numpy()
 
 
+def write_fixtures(
+    out: Path, exact: dict[str, np.ndarray], captured: dict[str, np.ndarray]
+) -> None:
+    """Write the inputs and tokens as they are and the activations as bits.
+
+    The model computes in bfloat16, so the upper half of each float32 value
+    holds all of it.
+    """
+    out.mkdir(parents=True, exist_ok=True)
+    for name, values in exact.items():
+        np.save(out / f"{name}.npy", np.ascontiguousarray(values))
+    for name, values in captured.items():
+        bits = np.ascontiguousarray(values.astype("<f4")).view("<u4")
+        if (bits & 0xFFFF).any():
+            raise ValueError(f"{name} holds values that are not bfloat16")
+        np.save(out / f"{name}_bf16.npy", (bits >> 16).astype("<u2"))
+
+
 def sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -74,6 +102,8 @@ def main() -> int:
         raise ValueError("--max-new-tokens must be positive")
 
     sys.path.insert(0, str(args.reference_root))
+    if args.dependency_root:
+        sys.path.insert(0, str(args.dependency_root))
     from qwen_asr import Qwen3ASRModel
     from qwen_asr.inference.utils import (
         normalize_audio_input,
@@ -237,6 +267,15 @@ def main() -> int:
         raise RuntimeError(f"missing official captures: {missing}")
     for name, value in captured.items():
         np.save(args.out / f"{name}.npy", value.astype("<f4", copy=False))
+    if args.fixtures:
+        write_fixtures(
+            args.fixtures,
+            {
+                name: np.load(args.out / f"{name}.npy")
+                for name in ("input_features", "prompt_ids", "generated_ids")
+            },
+            {name: captured[name] for name in sorted(required_captures)},
+        )
 
     artifact_names = [
         "waveform.npy",

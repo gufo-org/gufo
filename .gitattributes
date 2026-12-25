@@ -11,6 +11,7 @@ src/serving/audio/src/voice.html text eol=lf
 src/serving/vision/image_service/src/recorded.txt text eol=lf
 # Compressed fixtures are binary (zip CRLF bytes must survive).
 *.npz binary
+*.npy binary
 *.mp4 binary
 *.webm binary
 # Audio fixtures are decoded byte for byte.
