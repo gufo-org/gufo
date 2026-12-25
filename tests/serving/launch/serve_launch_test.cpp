@@ -1,10 +1,11 @@
-// server::RunServer's usage errors: every one is reported before a model
+// server::LoadedServer's usage errors: every one is reported before a model
 // loads, with the exit status and message `gufo serve` has always used.
 // Host-only: the registry is empty and no path names a real model.
 #include "src/serving/launch/serve_launch.hpp"
 
 #include <gufo/serve_host.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -13,8 +14,10 @@
 #include <span>
 #include <sstream>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -41,7 +44,8 @@ Outcome Run(server::ServeConfig config, const ext::Registry& registry = {}) {
   auto* previous = std::cerr.rdbuf(captured.rdbuf());
   server::ServeResult result;
   try {
-    result = server::RunServer(registry, std::move(config));
+    // Every case ends before there is a model to serve.
+    result = server::LoadedServer(registry, std::move(config)).Load().value();
   } catch (...) {
     std::cerr.rdbuf(previous);
     throw;
@@ -301,6 +305,23 @@ void TestCheckOnly() {
 
 }  // namespace
 
+/// The end of a served pair is in text_scenario_test, which needs HIP.
+void TestStopEndsPairWatch() {
+  const ext::Registry registry;
+  server::ServeLaunchContext context(registry, {},
+                                     {.command = "serve llm", .tokens = {}});
+  std::atomic<bool> ended{false};
+  context.services().tp_watch = std::jthread([&](std::stop_token stop) {
+    while (!stop.stop_requested())
+      std::this_thread::yield();
+    ended = true;
+  });
+  const auto served = context.Served();
+  served.stopped(served.context);
+  Require(ended && !context.services().tp_watch.joinable(),
+          "a normal stop ends the pair watch");
+}
+
 int main() {
   TestCheckOnly();
   TestModelOwnership();
@@ -308,6 +329,7 @@ int main() {
   TestModalityErrors();
   TestTextErrors();
   TestProviderOptions();
+  TestStopEndsPairWatch();
   std::cout << "serve_launch_test passed\n";
   return 0;
 }

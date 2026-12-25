@@ -787,7 +787,7 @@ add_library(gufo_http STATIC
   src/serving/vision/video_jobs/cpp/video_model.cpp
   src/serving/vision/video_jobs/cpp/video_provider.cpp
   src/serving/api/api_host.cpp
-  src/serving/api/api_server.cpp
+  src/serving/api/server_process.cpp
   src/serving/api/chat_decode_host.cpp
   src/serving/api/model_facts_host.cpp
   src/serving/launch/loading_responder.cpp

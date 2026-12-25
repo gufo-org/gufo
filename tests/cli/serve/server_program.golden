@@ -1,0 +1,197 @@
+=== SIGINT, idle ===
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [server] event=shutdown_requested signal=2
+  | [ERROR] [model] unloaded
+=== SIGINT, a request waits ===
+the client of 'wait' reads: ''
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/rerank body_bytes=44
+  | [ERROR] [model] began wait
+  | [INFO] [server] event=shutdown_requested signal=2
+  | [ERROR] [model] cancelled wait
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=<either>  error_code=cancelled rss_mib=N host_available_mib=N
+  | [ERROR] [model] unloaded
+=== SIGINT, a request holds ===
+the client of 'hold' reads: ''
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/rerank body_bytes=44
+  | [ERROR] [model] began hold
+  | [INFO] [server] event=shutdown_requested signal=2
+  | [ERROR] [model] finished hold
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=<either>  error_code=cancelled rss_mib=N host_available_mib=N
+  | [ERROR] [model] unloaded
+=== SIGTERM, idle ===
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== SIGTERM, a request waits ===
+the client of 'wait' reads: ''
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/rerank body_bytes=44
+  | [ERROR] [model] began wait
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] cancelled wait
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=<either>  error_code=cancelled rss_mib=N host_available_mib=N
+  | [ERROR] [model] unloaded
+=== SIGTERM, a request holds ===
+the client of 'hold' reads: ''
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/rerank body_bytes=44
+  | [ERROR] [model] began hold
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] finished hold
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=<either>  error_code=cancelled rss_mib=N host_available_mib=N
+  | [ERROR] [model] unloaded
+=== SIGTERM twice ===
+the client of 'hold' reads: ''
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/rerank body_bytes=44
+  | [ERROR] [model] began hold
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] finished hold
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=<either>  error_code=cancelled rss_mib=N host_available_mib=N
+  | [ERROR] [model] unloaded
+=== SIGTERM, then SIGINT ===
+the client of 'hold' reads: ''
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/rerank body_bytes=44
+  | [ERROR] [model] began hold
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] finished hold
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=<either>  error_code=cancelled rss_mib=N host_available_mib=N
+  | [ERROR] [model] unloaded
+=== SIGTERM while the model unloads ===
+answer: 200 {"model":"fake-reranker-model","object":"list","usage":{"prompt_tokens":4,"total_tokens":4},"results":[{"index":1,"relevance_score":0.75},{"index":0,"relevance_score":0.25}]}
+exit=-15
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/rerank body_bytes=53
+  | [ERROR] [model] began unload slowly
+  | [ERROR] [model] finished unload slowly
+  | [INFO] [http] request=r1 event=completed method=POST path=/v1/rerank status=200 duration_ms=N outcome=completed model=fake-reranker-model documents=2 results=2 prompt_tokens=4 shape=jina rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloading
+=== a late client ===
+a late client reads: ConnectionRefusedError
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/rerank body_bytes=44
+  | [ERROR] [model] began hold
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] finished hold
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=<either>  error_code=cancelled rss_mib=N host_available_mib=N
+  | [ERROR] [model] unloaded
+=== a taken port ===
+serve rerank --model <dir>/model --host 127.0.0.1 --port <port>
+exit=1
+  err| [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  err| [ERROR] [model] loaded model options=0
+  err| [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  err| Error starting HTTP server: bind() failed on 127.0.0.1:<port> (Address already in use (os error 98)): the port is already in use, another server (gufo?) listens on it
+  err| [ERROR] [model] unloaded
+=== device lost, a request waits ===
+at once
+exit=75
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/rerank body_bytes=44
+  | [ERROR] [model] began wait
+  | [INFO] [http] request=r2 event=received method=POST path=/v1/rerank body_bytes=44
+  | [ERROR] [model] began lose
+  | [ERROR] [model] finished lose
+  | [ERROR] [server] event=device_lost_shutdown exit_status=75 timeout_s=10
+  | [ERROR] [http] request=r2 event=completed method=POST path=/v1/rerank status=503 duration_ms=N outcome=completed  error_code=device_lost rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] cancelled wait
+  | [ERROR] [http] request=r1 event=completed method=POST path=/v1/rerank status=503 duration_ms=N outcome=<either>  error_code=device_lost rss_mib=N host_available_mib=N
+=== device lost, a request hangs ===
+at the time limit
+exit=75
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/rerank body_bytes=44
+  | [ERROR] [model] began hang
+  | [INFO] [http] request=r2 event=received method=POST path=/v1/rerank body_bytes=44
+  | [ERROR] [model] began lose
+  | [ERROR] [model] finished lose
+  | [ERROR] [server] event=device_lost_shutdown exit_status=75 timeout_s=10
+  | [ERROR] [http] request=r2 event=completed method=POST path=/v1/rerank status=503 duration_ms=N outcome=completed  error_code=device_lost rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+=== failed launches ===
+serve rerank
+exit=2
+  err| Error: --model <DIR> is required for rerank server
+serve rerank --model <dir>/refused
+exit=1
+  err| [INFO] [loader] event=load_started kind=rerank artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error enabling rerank service: rerank model failed to load: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=rerank rss_mib=N host_available_mib=N
+serve rerank --model <dir>/unknown
+exit=1
+  err| [INFO] [loader] event=load_started kind=rerank artifact=<dir>/unknown rss_mib=N host_available_mib=N
+  err| Error enabling rerank service: rerank provider not available for model: <dir>/unknown
+  err| [ERROR] [loader] event=load_failed kind=rerank rss_mib=N host_available_mib=N
+serve rerank --model <dir>/model --host 192.0.2.1
+exit=1
+  err| [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  err| [ERROR] [model] loaded model options=0
+  err| [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  err| Error starting HTTP server: bind() failed on 192.0.2.1:8080 (Cannot assign requested address (os error 99))
+  err| [ERROR] [model] unloaded
+serve rerank --model <dir>/model --max-connections 0
+exit=2
+  err| Error: server limits must be positive
+serve rerank --model <dir>/broken
+exit=1
+  err| [INFO] [loader] event=load_started kind=rerank artifact=<dir>/broken rss_mib=N host_available_mib=N
+  err| Error loading rerank model: the load threw
+  err| [ERROR] [loader] event=load_failed kind=rerank rss_mib=N host_available_mib=N
+=== no thread for signals ===
+serve rerank --model <dir>/model --host 127.0.0.1 --port 0
+exit=1
+  err| [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  err| [ERROR] [model] loaded model options=0
+  err| [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  err| Error starting HTTP server: cannot watch for signals: Resource temporarily unavailable (os error 11)
+  err| [ERROR] [model] unloaded

@@ -440,12 +440,16 @@ typedef struct GufoCliServeRequest {
   GufoCliBytes model_provider;
   GufoCliBytes model_extension;
 } GufoCliServeRequest;
-/* Validates the request, loads the model and serves until shutdown, over
-   the registry the command opened; sets `print_usage` when the usage
-   follows the error it printed. */
-typedef int32_t (*GufoCliServeFn)(GufoCliRegistry* registry,
-                                  const GufoCliServeRequest* request,
-                                  bool* print_usage);
+/* A server with its model loaded. */
+typedef struct GufoCliServer GufoCliServer;
+/* Validates the request and loads the model, over the registry the command
+   opened. Returns the server with what it serves, or NULL and the exit code
+   after printing why; sets `print_usage` when the usage follows that error. */
+typedef GufoCliServer* (*GufoCliOpenServerFn)(
+    GufoCliRegistry* registry, const GufoCliServeRequest* request,
+    GufoServedModel* served, int32_t* exit_code, bool* print_usage);
+/* Unloads the model. */
+typedef void (*GufoCliCloseServerFn)(GufoCliServer* server);
 
 /* The draft models given to `prompt`, `chat` or `bench`. */
 typedef struct GufoCliDraft {
@@ -811,7 +815,8 @@ typedef struct GufoCliHost {
   GufoCliParseFloatFn parse_float_chars;
   /* `PrepareServeProcess`, before `gufo serve` reads its command line. */
   GufoCliPrintFn prepare_serve_process;
-  GufoCliServeFn serve;
+  GufoCliOpenServerFn open_server;
+  GufoCliCloseServerFn close_server;
   /* While enabled, SIGINT or SIGTERM exits at once with a message that the
      download can resume. */
   GufoCliExitOnSignalFn exit_on_signal;

@@ -3,10 +3,8 @@
 #include <cstdlib>
 #include <exception>
 #include <sstream>
-#include <thread>
 #include <utility>
 
-#include "src/platform/os/shutdown_signal.hpp"
 #include "src/runtime/diagnostics/linux_sysfs.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/ledger.hpp"
@@ -115,25 +113,6 @@ void ReportTerminationReason() {
     }
     std::abort();
   });
-}
-
-void ShutdownAfterDeviceLoss() {
-  constexpr auto kShutdownTimeout = std::chrono::seconds(10);
-  // Arm the watchdog before logging or shutdown: neither a blocked log sink
-  // nor a dead-device join may prevent the forced exit.
-  try {
-    std::thread([kShutdownTimeout] {
-      std::this_thread::sleep_for(kShutdownTimeout);
-      ::_exit(kDeviceLostExitStatus);
-    }).detach();
-  } catch (...) {
-    ::_exit(kDeviceLostExitStatus);
-  }
-  Logger::Error("server",
-                "event=device_lost_shutdown exit_status=" +
-                    std::to_string(kDeviceLostExitStatus) +
-                    " timeout_s=" + std::to_string(kShutdownTimeout.count()));
-  platform::RaiseShutdownSignal();
 }
 
 }  // namespace gufo::server

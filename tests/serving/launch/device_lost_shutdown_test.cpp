@@ -16,10 +16,12 @@
 #include "gufo/ext/registry.hpp"
 #include "src/platform/os/net.hpp"
 #include "src/platform/os/os_info.hpp"
+#include "src/platform/os/shutdown_signal.hpp"
 #include "src/platform/os/watched_process.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
-#include "src/serving/launch/serve_process.hpp"
+#include "src/serving/text/inference_backend.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
+#include "tests/serving/text/text_generation_scheduler_test_support.hpp"
 #include "tests/support/doctest.hpp"
 #include "tests/support/http_server.hpp"
 #include "tests/support/image_service.hpp"
@@ -63,6 +65,50 @@ private:
   std::atomic<bool> lost_{false};
 };
 
+/// Sends one request, a method with its path, once the server listens. Empty
+/// when no reply came.
+std::string Request(int port, std::string_view path, std::string_view body,
+                    Clock::time_point* sent) {
+  net::Socket fd = net::kInvalidSocket;
+  const auto deadline = Clock::now() + 20s;
+  while (fd == net::kInvalidSocket && Clock::now() < deadline) {
+    fd = ConnectTo("127.0.0.1", port);
+    if (fd == net::kInvalidSocket)
+      std::this_thread::sleep_for(10ms);
+  }
+  if (fd == net::kInvalidSocket)
+    return {};
+  *sent = Clock::now();
+  SendAll(fd, std::string(path) +
+                  " HTTP/1.1\r\nContent-Type: "
+                  "application/json\r\nContent-Length: " +
+                  std::to_string(body.size()) + "\r\n\r\n" + std::string(body));
+  std::string reply;
+  char buffer[4096];
+  for (;;) {
+    const auto count = net::Receive(fd, buffer, sizeof(buffer));
+    if (count <= 0)
+      break;
+    reply.append(buffer, static_cast<std::size_t>(count));
+  }
+  net::CloseSocket(fd);
+  return reply;
+}
+
+/// Loses the device of an idle text model once the server answers, and stops
+/// the server without another request, so none reports the loss.
+void LoseIdle(int port, const gufo::server::InferenceBackend& backend,
+              FakeControl& control) {
+  Clock::time_point sent;
+  while (!Request(port, "GET /health", {}, &sent).starts_with("HTTP/1.1 200"))
+    std::this_thread::sleep_for(10ms);
+  control.idle_probe_status =
+      gufo::ext::TextModelRunner::DeviceProbeStatus::kLost;
+  while (!backend.device_lost())
+    std::this_thread::sleep_for(1ms);
+  gufo::platform::RaiseShutdownSignal();
+}
+
 /// `--serve <port> <kind>`: what `gufo serve` does once its model is loaded.
 int Serve(int argc, char** argv) {
   if (argc != 4)
@@ -81,11 +127,26 @@ int Serve(int argc, char** argv) {
                               .release = [](void*) noexcept { std::_Exit(4); }};
   auto& model = context.services().model;
   model.service.reset(&owner);
-  if (std::string_view(argv[3]) == "image")
+  const std::string_view kind(argv[3]);
+  const auto control = std::make_shared<FakeControl>();
+  std::jthread loss;
+  if (kind == "image") {
     model.images = images.get();
-  else
+  } else if (kind == "rerank") {
     model.rerank = service.host();
-  return context.Serve().exit_code;
+  } else {
+    const auto backend = std::make_shared<gufo::server::InferenceBackend>();
+    std::string error;
+    if (!backend->load(std::make_shared<FakeRunner>(control), &error, 1,
+                       {.device_probe_interval = 10ms}))
+      return 5;
+    context.services().backend = backend;
+    loss = std::jthread([&, backend, port = server.port] {
+      LoseIdle(port, *backend, *control);
+    });
+  }
+  const auto served = context.Served();
+  return gufo_api_serve(&served);
 }
 const gufo::test::Command kServe("--serve", Serve);
 
@@ -98,46 +159,18 @@ int FreePort() {
   return probe.port();
 }
 
-/// Sends one request once the server listens. Empty when no reply came.
-std::string Request(int port, std::string_view path, std::string_view body,
-                    Clock::time_point* sent) {
-  net::Socket fd = net::kInvalidSocket;
-  const auto deadline = Clock::now() + 20s;
-  while (fd == net::kInvalidSocket && Clock::now() < deadline) {
-    fd = ConnectTo("127.0.0.1", port);
-    if (fd == net::kInvalidSocket)
-      std::this_thread::sleep_for(10ms);
-  }
-  if (fd == net::kInvalidSocket)
-    return {};
-  *sent = Clock::now();
-  SendAll(fd, "POST " + std::string(path) +
-                  " HTTP/1.1\r\nContent-Type: "
-                  "application/json\r\nContent-Length: " +
-                  std::to_string(body.size()) + "\r\n\r\n" + std::string(body));
-  std::string reply;
-  char buffer[4096];
-  for (;;) {
-    const auto count = net::Receive(fd, buffer, sizeof(buffer));
-    if (count <= 0)
-      break;
-    reply.append(buffer, static_cast<std::size_t>(count));
-  }
-  net::CloseSocket(fd);
-  return reply;
-}
-
 /// Serves a model of `kind`, whose first request loses the device.
 void CheckShutdown(const std::string& kind, std::string_view path,
                    std::string_view body) {
   const int port = FreePort();
+  const auto request = "POST " + std::string(path);
   std::string reply;
   Clock::time_point sent;
   gufo::platform::ProcessResult server;
   Clock::time_point ended;
   {
     const std::jthread client(
-        [&] { reply = Request(port, path, body, &sent); });
+        [&] { reply = Request(port, request, body, &sent); });
     const auto self = gufo::platform::ExecutablePath().string();
     const std::vector<std::string> arguments{"--serve", std::to_string(port),
                                              kind};
@@ -149,7 +182,7 @@ void CheckShutdown(const std::string& kind, std::string_view path,
   }
   INFO(server.error);
   CHECK(server.end == gufo::platform::ProcessEnd::kExited);
-  CHECK(server.status == gufo::server::kDeviceLostExitStatus);
+  CHECK(server.status == 75);
   // A shutdown that hangs is cut off ten seconds after the loss, so this one
   // ran to its end.
   CHECK(ended - sent < 10s);
@@ -167,6 +200,18 @@ TEST_CASE("A lost device shuts gufo serve down with status 75") {
 TEST_CASE("A lost device releases no service or model of the serve command") {
   CheckShutdown("rerank", "/v1/rerank",
                 R"({"query":"a cat","documents":["a dog"]})");
+}
+
+TEST_CASE("A loss that only the text model knows of ends with status 75") {
+  const auto self = gufo::platform::ExecutablePath().string();
+  const std::vector<std::string> arguments{"--serve",
+                                           std::to_string(FreePort()), "text"};
+  const auto server = gufo::platform::RunWatched(
+      self.c_str(), arguments,
+      {.output = {}, .is_cancelled = {}, .limits = {.stall = 40s}});
+  INFO(server.error);
+  CHECK(server.end == gufo::platform::ProcessEnd::kExited);
+  CHECK(server.status == 75);
 }
 
 }  // namespace

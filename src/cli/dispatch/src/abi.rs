@@ -3,8 +3,9 @@
 
 use std::ffi::c_void;
 use std::io::{self, Write};
+use std::mem::MaybeUninit;
 
-use gufo_api::GufoApiDecisionRunner;
+use gufo_api::{GufoApiDecisionRunner, GufoServedModel};
 use gufo_extension_manager::{
     Found, GufoExtensionBytes, GufoExtensionConfig, GufoExtensionHost, GufoExtensionStatus,
     extension_run, model_ensure, model_resolve_arguments, model_run,
@@ -123,13 +124,16 @@ pub type GufoCliSpeakDriverFn = Option<
     unsafe extern "C" fn(provider: GufoCliBytes, request: *const GufoCliSpeakRequest) -> i32,
 >;
 
-pub type GufoCliServeFn = Option<
+pub type GufoCliOpenServerFn = Option<
     unsafe extern "C" fn(
         registry: *mut c_void,
         request: *const GufoCliServeRequest,
+        served: *mut GufoServedModel,
+        exit_code: *mut i32,
         print_usage: *mut bool,
-    ) -> i32,
+    ) -> *mut c_void,
 >;
+pub type GufoCliCloseServerFn = Option<unsafe extern "C" fn(server: *mut c_void)>;
 #[repr(C)]
 pub struct GufoCliHipDevice {
     pub name: GufoCliBytes,
@@ -185,7 +189,8 @@ pub struct GufoCliHost {
     pub video_generate: GufoCliVideoGenerateFn,
     pub parse_float_chars: GufoCliParseFloatFn,
     pub prepare_serve_process: GufoCliPrintFn,
-    pub serve: GufoCliServeFn,
+    pub open_server: GufoCliOpenServerFn,
+    pub close_server: GufoCliCloseServerFn,
     pub exit_on_signal: GufoCliExitOnSignalFn,
     pub stderr_is_terminal: GufoCliStderrIsTerminalFn,
     pub probe_hip: GufoCliHipProbeFn,
@@ -249,15 +254,30 @@ impl CheckedHost<'_> {
         request: &serve::Request,
         missing: Option<&Missing>,
     ) -> (i32, bool) {
-        let run = self.host.serve.expect("checked by run_command_line");
+        let open = self.host.open_server.expect("checked by run_command_line");
+        let close = self.host.close_server.expect("checked by run_command_line");
         request.with_ffi(missing, |request| {
             flush();
-            let mut print_usage = false;
+            let (mut code, mut print_usage) = (0, false);
+            let mut served = MaybeUninit::uninit();
             // SAFETY: the host's callback with its registry; the request, the
-            // ranges and arrays it points into and `print_usage` outlive the
+            // ranges and arrays it points into and the results outlive the
             // call.
-            let code = unsafe { run(registry.0, request, &mut print_usage) };
-            (code, print_usage)
+            let server = unsafe {
+                open(registry.0, request, served.as_mut_ptr(), &mut code, &mut print_usage)
+            };
+            if server.is_null() {
+                return (code, print_usage);
+            }
+            // SAFETY: the callback filled `served`, which is valid until the
+            // server is closed.
+            let code = unsafe { gufo_api::serve(served.assume_init_ref()) }.unwrap_or_else(|why| {
+                crate::dispatch::error(&[b"Error starting HTTP server: ", why.as_bytes(), b"\n"]);
+                1
+            });
+            // SAFETY: opened above, and no longer used.
+            unsafe { close(server) };
+            (code, false)
         })
     }
 
@@ -786,7 +806,8 @@ unsafe fn complete(host: &GufoCliHost) -> bool {
         && host.video_generate.is_some()
         && host.parse_float_chars.is_some()
         && host.prepare_serve_process.is_some()
-        && host.serve.is_some()
+        && host.open_server.is_some()
+        && host.close_server.is_some()
         && host.exit_on_signal.is_some()
         // SAFETY: as the caller guarantees.
         && unsafe { host.text.as_ref() }.is_some_and(GufoCliTextHost::complete)
@@ -1059,16 +1080,23 @@ mod tests {
     unsafe extern "C" fn serve(
         _: *mut c_void,
         request: *const GufoCliServeRequest,
+        _: *mut GufoServedModel,
+        exit_code: *mut i32,
         _: *mut bool,
-    ) -> i32 {
+    ) -> *mut c_void {
         // SAFETY: run_command_line lends a valid request for the call.
         let request = unsafe { &*request };
         assert!(request.llm.is_null() && !request.model.is_null());
         // SAFETY: as above.
         let name = unsafe { (*request.model).served_model_name.get() }.unwrap();
-        i32::try_from(request.server.port.value).unwrap() + i32::try_from(name.len()).unwrap()
+        let code =
+            i32::try_from(request.server.port.value).unwrap() + i32::try_from(name.len()).unwrap();
+        // SAFETY: as above.
+        unsafe { *exit_code = code };
+        std::ptr::null_mut()
     }
 
+    unsafe extern "C" fn close_server(_: *mut c_void) {}
     unsafe extern "C" fn exit_on_signal(_: bool) {}
 
     fn config() -> &'static GufoExtensionConfig {
@@ -1139,7 +1167,8 @@ mod tests {
             video_generate: Some(video_generate),
             parse_float_chars: Some(float),
             prepare_serve_process: Some(print),
-            serve: Some(serve),
+            open_server: Some(serve),
+            close_server: Some(close_server),
             exit_on_signal: Some(exit_on_signal),
         }
     }

@@ -192,17 +192,6 @@ GufoCliBytes Bytes(std::string_view text) {
   return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
 }
 
-// As src/cli/program_host.cpp: an exception ends the process.
-std::int32_t Serve(GufoCliRegistry* registry,
-                   const GufoCliServeRequest* request,
-                   bool* print_usage) noexcept {
-  const auto result =
-      server::RunServer(registry->registry, cli::ServeConfigOf(*request));
-  *print_usage = result.print_usage;
-  cli::FlushOutput();
-  return result.exit_code;
-}
-
 }  // namespace
 
 void gufo::ext::RegisterBuiltExtensions(gufo::ext::Registry& registry) {
@@ -258,7 +247,8 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
       .transcribe = &transcribe,
       .parse_float_chars = cli::ParseFloatChars,
       .prepare_serve_process = +[] { server::PrepareServeProcess(); },
-      .serve = Serve,
+      .open_server = cli::OpenServer,
+      .close_server = cli::CloseServer,
       .stderr_is_terminal = +[] { return false; },
       .decide = Decide,
       .flush_output = cli::FlushOutput,

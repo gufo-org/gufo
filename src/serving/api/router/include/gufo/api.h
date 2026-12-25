@@ -594,6 +594,50 @@ GufoHttpServer* gufo_api_server_start(const GufoHttpServerConfig* config,
                                       GufoHttpBytesSink error_sink,
                                       void* error_context);
 
+/* What a server needs of its process. The callbacks are valid until the
+   process ends, on any thread. */
+typedef struct GufoServerProcess {
+  /* Starts and stops the handling of shutdown signals; a start forgets an
+     earlier signal. NULL leaves signals to someone else. */
+  void (*handle_signals)(bool on);
+  /* The signal that came, or 0. */
+  int (*signal)(void);
+  /* Shuts the process down as a SIGTERM from outside does. */
+  void (*raise_signal)(void);
+  /* The server stopped taking requests after a signal. */
+  void (*signal_handled)(void);
+  int64_t (*monotonic_us)(void);
+  void (*log)(uint32_t level, GufoHttpSliceView component,
+              GufoHttpSliceView text);
+} GufoServerProcess;
+
+/* A loaded model and the routes that serve it. */
+typedef struct GufoServedModel {
+  GufoApiHost routes;
+  GufoHttpServerConfig config;
+  GufoServerProcess process;
+  void* context;
+  /* Whether the model knows of a lost device that no request reported. */
+  bool (*device_lost)(void* context);
+  /* The last request ended after a normal shutdown. Not called when the
+     listener did not start or the device was lost. */
+  void (*stopped)(void* context);
+} GufoServedModel;
+
+/* Serves until a signal ended the last request, and returns the exit status.
+   After a lost device it ends the process with status 75 instead. */
+int gufo_api_serve(const GufoServedModel* served);
+
+/* The model of the running server lost its device: shuts the server down, and
+   ends the process with status 75 after ten seconds at the latest. */
+void gufo_api_device_lost(const GufoServerProcess* process);
+
+/* What `gufo_api_serve` does between the start of the listener and the end of
+   its last request. */
+void gufo_api_server_run(const GufoHttpServer* server,
+                         const GufoHttpServerConfig* config,
+                         const GufoServerProcess* process);
+
 /* The answer of a route, before the headers every reply carries. `headers`
    lists names and values by turns. */
 typedef struct GufoApiAnswer {

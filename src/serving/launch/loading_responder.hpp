@@ -17,7 +17,7 @@ namespace gufo::server {
 ///
 /// Best effort: when the address cannot be bound, or for port 0, nothing
 /// listens and the caller proceeds exactly as without it. stop() closes the
-/// socket so `ApiServer::start` can bind the same address.
+/// socket so the server can bind the same address.
 ///
 /// Beside the `error` object the body reports the load stage as top-level
 /// `progress` (0 to 1) and `message`, which llama-swap v269 and later show

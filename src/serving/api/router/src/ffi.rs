@@ -852,6 +852,22 @@ pub struct GufoApiHost {
     pub sockets: GufoApiSocketModels,
 }
 
+/// Binds and listens; the error is the message to show.
+///
+/// # Safety
+/// `config`'s address is valid for the call; `host`'s callbacks and context
+/// stay valid until the server is dropped, for calls from any thread.
+#[allow(unsafe_code)]
+pub(crate) unsafe fn start(
+    config: &GufoHttpServerConfig,
+    host: &GufoApiHost,
+) -> Result<GufoHttpServer, String> {
+    // SAFETY: as the caller guarantees.
+    let host = unsafe { Host::new(host) }.ok_or("missing server callback")?;
+    // SAFETY: as the caller guarantees.
+    unsafe { GufoHttpServer::with_application(config, Arc::new(Api::new(host))) }
+}
+
 /// # Safety
 /// `config` and `host` must be null or valid, with the bytes they name;
 /// `host`'s callbacks and context must stay valid until the server is freed,
@@ -867,18 +883,9 @@ pub unsafe extern "C" fn gufo_api_server_start(
     guard(std::ptr::null_mut(), || {
         // SAFETY: the caller passes null or valid pointers.
         let (config, host) = unsafe { (config.as_ref(), host.as_ref()) };
-        let started = match config.zip(host) {
-            None => Err("null server config".to_string()),
-            Some((config, host)) => {
-                // SAFETY: the caller keeps the callbacks and context valid
-                // for the server's lifetime, on every thread.
-                let host = unsafe { Host::new(host) };
-                host.ok_or_else(|| "missing server callback".to_string()).and_then(|host| {
-                    // SAFETY: the caller guarantees the configured address.
-                    unsafe { GufoHttpServer::with_application(config, Arc::new(Api::new(host))) }
-                })
-            }
-        };
+        let started = config.zip(host).ok_or_else(|| "null server config".to_owned());
+        // SAFETY: as the caller guarantees for `start`.
+        let started = started.and_then(|(config, host)| unsafe { start(config, host) });
         match started {
             Ok(server) => gufo_ffi::try_box(server),
             Err(message) => {
