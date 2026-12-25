@@ -93,14 +93,12 @@ repeat the rules the crate's tests check.
 
 - **Use `gufo-testing`** ([support/rust](support/rust/src/lib.rs)) under
   `[dev-dependencies]` for temporary directories, a loopback HTTP or HTTPS
-  server, an HTTP client and goldens. It has no fakes of a crate's own types;
+  server and an HTTP client. It has no fakes of a crate's own types;
   they stay with that crate. No shipped code may depend on it, which
   `tools/ci/check-rust-workspace.py` checks.
 - **Run it under CTest when it replaces a C++ or Python test:** add
   `gufo_add_cargo_test` ([GufoTests.cmake](../cmake/GufoTests.cmake)) with the
   test's old name and labels. Other Rust tests run with `cargo test` alone.
-- **Update a golden** with `GUFO_GOLDEN_WRITE=1`. The run writes the file and
-  fails; a second run without the variable compares.
 - **When a test moves to Rust, show that it still finds bugs.** Plant the same
   small bugs in the product code under the old and the new test, and list in
   the pull request what each of them caught.

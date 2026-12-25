@@ -6,12 +6,10 @@
 //! - `Server`: a loopback HTTP or HTTPS origin or proxy that keeps the requests
 //!   it got.
 //! - `Client`: a connection to a server under test, reply by reply.
-//! - `golden`: comparison with a recorded file, and its explicit update.
 
 #![forbid(unsafe_code)]
 
 mod client;
-mod golden;
 mod message;
 mod server;
 mod temp;
@@ -19,7 +17,6 @@ mod temp;
 mod tests;
 
 pub use client::{Client, events};
-pub use golden::golden;
 pub use message::{Headers, Reply, Request, reply};
 pub use server::{CA, Server};
 pub use temp::TempDir;
