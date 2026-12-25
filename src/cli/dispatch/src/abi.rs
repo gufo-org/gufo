@@ -540,7 +540,19 @@ impl Host for CheckedHost<'_> {
                 diagnose::write_output(&text, &request.output);
                 i32::from(!healthy)
             }
-            Mode::ValidateArtifact | Mode::Benchmark | Mode::Fingerprint => {
+            Mode::Fingerprint => {
+                flush();
+                let measure = self.host.diagnose_machine.expect("checked by run_command_line");
+                // SAFETY: the host's callback.
+                let Some(text) = (unsafe { crate::machine::fingerprint(measure, request.json) })
+                else {
+                    crate::dispatch::error(&[b"diagnose: missing collection result\n"]);
+                    return 1;
+                };
+                diagnose::write_output(&text, &request.output);
+                0
+            }
+            Mode::ValidateArtifact | Mode::Benchmark => {
                 flush();
                 match diagnose::run_collection(self.host.diagnose_collect, request) {
                     Ok(collection) => {
@@ -952,21 +964,24 @@ mod tests {
     }
     unsafe extern "C" fn diagnose_machine(
         section: GufoCliBytes,
-        json: bool,
         context: *mut c_void,
         result: crate::machine::GufoCliMachineResultFn,
     ) {
         CALLS.fetch_add(10, Ordering::SeqCst);
         // SAFETY: the section is lent for the call.
-        if unsafe { section.get() } == Some(b"all") {
+        if matches!(unsafe { section.get() }, Some(b"all" | b"")) {
             // SAFETY: zeros are null pointers, empty ranges and false.
-            let machine: crate::machine::GufoCliMachine = unsafe { std::mem::zeroed() };
+            let (host, mut machine): (
+                gufo_machine_inventory::abi::GufoMachineHost,
+                crate::machine::GufoCliMachine,
+            ) = unsafe { std::mem::zeroed() };
+            machine.host = &raw const host;
             // SAFETY: the callback and context of this call.
             unsafe { result.unwrap()(context, &machine) };
             return;
         }
         // SAFETY: as above.
-        assert_eq!((unsafe { section.get() }, json), (Some(&b"gpu"[..]), true));
+        assert_eq!(unsafe { section.get() }, Some(&b"gpu"[..]));
     }
     unsafe extern "C" fn list_extensions(
         _: *mut c_void,
@@ -1225,7 +1240,7 @@ mod tests {
             let code = call(&[&[&b"gufo"[..]], args].concat(), &host());
             (code, CALLS.load(Ordering::SeqCst) - before)
         };
-        assert_eq!(run(&[b"diagnose", b"--fingerprint"]), (0, 1));
+        assert_eq!(run(&[b"diagnose", b"--fingerprint"]), (0, 10));
         assert_eq!(run(&[b"diagnose", b"--benchmark", b"bandwidth", b"--warmup=2"]), (0, 1));
         // This host gives no result.
         assert_eq!(run(&[b"diagnose", b"--section", b"gpu", b"--json"]), (1, 10));

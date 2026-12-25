@@ -35,6 +35,7 @@ gufo-jpeg-decode = { path = "../../../formats/jpeg_decode" }
 gufo-json = { path = "../../../formats/json" }
 gufo-json-schema = { path = "../../../runtime/constraint/json_schema" }
 gufo-logit-sampler = { path = "../../../runtime/sampling/logit_sampler" }
+gufo-machine-inventory = { path = "../../../runtime/diagnostics/machine_inventory" }
 gufo-media-service = { path = "../../../serving/media/media_service" }
 gufo-metrics = { path = "../../../serving/metrics" }
 gufo-png = { path = "../../../formats/png" }

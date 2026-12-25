@@ -290,9 +290,7 @@ def stop_while_running(program, kind, directory, task):
         with contextlib.suppress(OSError):
             answer = client.recv(1 << 16).split(b"\r\n", 1)[0].decode()
             out = f"the client reads: {answer!r}\n"
-    # The stop may close the connection before or after its reply is written.
-    return out + re.sub(r"(status=499 .*outcome=)(completed|disconnected)",
-                        r"\1<either>", server.end(stop=False))
+    return out + server.end(stop=False)
 
 
 def device_lost(program, kind, directory):
@@ -358,10 +356,7 @@ def loads(program, kind, directory):
                    "nope") for name in ("model", "prompts")]
     if kind == "decision":
         lines.append((*model, f"{directory}/model", "--context", "0"))
-    # An exception ends the decision server.
-    return "".join(command(program, directory, *line,
-                           posix=kind == "decision" and line[-1].endswith("/broken"))
-                   for line in lines)
+    return "".join(command(program, directory, *line) for line in lines)
 
 
 def starts(program, kind, directory):

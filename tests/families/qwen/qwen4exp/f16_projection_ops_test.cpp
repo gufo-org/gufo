@@ -838,8 +838,6 @@ void SmallLegacyCrossCheck() {
   }
 }
 
-/// SwigluHalfInPlace: up = silu(gate) * up in F32, rounded once to F16,
-/// including an odd tail.
 /// NarrowActivationRows stores each row's halves bit for bit as
 /// NarrowActivations does, `stride` apart, and leaves the gaps alone. Values
 /// cover F16 overflow, subnormals, signed zeros and NaN; more than 65,535
@@ -879,33 +877,6 @@ void NarrowRowsCase(std::size_t rows, std::size_t cols, std::size_t stride) {
       ++failures;
       return;
     }
-  }
-}
-
-void SwigluCase(std::size_t count) {
-  const std::vector<__half> gate = Activations(count, 41U);
-  std::vector<__half> up = Activations(count, 42U);
-  Device dg(count * sizeof(__half));
-  Device du(count * sizeof(__half));
-  dg.Upload(gate);
-  du.Upload(up);
-  q::SwigluHalfInPlace(dg.as<__half>(), du.as<__half>(), count, nullptr);
-  CheckHip(hipDeviceSynchronize(), "swiglu");
-  const auto out = du.Download();
-  int bad = 0;
-  for (std::size_t i = 0; i < count; ++i) {
-    const double gd = __half2float(gate[i]);
-    const double ref = gd / (1.0 + std::exp(-gd)) * __half2float(up[i]);
-    __half got;
-    std::memcpy(&got, out.data() + i * sizeof(__half), sizeof(__half));
-    // One F16 rounding of the F32 result, plus F32 silu error.
-    if (std::fabs(double(__half2float(got)) - ref) >
-        std::fabs(ref) * 1.5e-3 + 1e-7)
-      ++bad;
-  }
-  if (bad != 0) {
-    std::fprintf(stderr, "FAIL swiglu %zu: %d values off\n", count, bad);
-    ++failures;
   }
 }
 
@@ -984,7 +955,6 @@ int main() try {
   WholeRowsCase(2048, 8192, true);  // MTP hidden projection
   WholeRowsCase(512, 2048, false);
   WholeRowsCase(1024, 512, true);
-  SwigluCase(512 * 2048 + 1);
   NarrowRowsCase(1031, 4096, 4096 + 32);  // padded attention output rows
   NarrowRowsCase(65535 + 3, 4, 12);       // two launches
   C12Case(2048, 4096, false);             // SSM and attention output (2 chunks)

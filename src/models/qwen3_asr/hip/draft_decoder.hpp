@@ -54,6 +54,22 @@ struct DraftSequence {
   std::uint32_t token{0};
 };
 
+struct DraftDispatch {
+  /// More than the 80 to 120 that fit the device at once, so its registers are
+  /// always full.
+  std::uint32_t workgroups{160};
+  /// How often a workgroup looks for the stage before until it stops the
+  /// launch; the next one continues. These take 0.5 to 0.7 ms, far above the
+  /// time of a stage. Only polls count: while the device holds the workgroup
+  /// back, none pass.
+  std::uint32_t polls{4096};
+  /// `Draft` throws after this many: decoding goes on without the guesses.
+  std::uint32_t max_launches{64};
+  /// For tests: how long the first workgroup sleeps before and after some of
+  /// its waits, as if the device had held it back, in about 3 us.
+  std::uint32_t delay{0};
+};
+
 /// Guesses the tokens the decoder will select next.
 ///
 /// One-token decode is bound by the memory the weights are read from. This
@@ -88,7 +104,10 @@ public:
   /// replaces.
   void Draft(std::span<const DraftSequence> sequences, std::size_t count,
              std::span<std::uint32_t> tokens, std::span<std::size_t> lengths,
-             hipStream_t stream);
+             hipStream_t stream, const DraftDispatch& dispatch = {});
+
+  /// The launches the last `Draft` took: one unless workgroups had to stop.
+  [[nodiscard]] std::uint32_t launches() const { return launches_; }
 
 private:
   void Free();
@@ -96,6 +115,9 @@ private:
   void* allocation_{nullptr};
   void* state_{nullptr};
   void* program_{nullptr};
+  std::uint32_t layers_{0};
+  std::uint32_t head_items_{0};
+  std::uint32_t launches_{0};
 };
 
 }  // namespace gufo::models::qwen3_asr::hip

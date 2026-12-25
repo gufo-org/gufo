@@ -7,6 +7,7 @@
 
 #include "gufo/api.h"
 #include "gufo/extension_manager.h"
+#include "gufo/machine_inventory.h"
 #include "gufo/serve_host.h"
 #include "gufo/video_parameters.h"
 
@@ -663,17 +664,8 @@ typedef void (*GufoCliDiagnoseCollectFn)(void* context,
                                          const GufoCliDiagnoseRequest* request,
                                          GufoCliDiagnoseCollectResultFn result);
 
-/* What `gufo diagnose` reports about the machine; the checks and their texts
-   are in dispatch/src/machine.rs. */
-typedef struct GufoCliGtt {
-  uint64_t total_bytes;
-  uint64_t used_bytes;
-  uint64_t vram_bytes; /* 0 when unknown */
-  uint64_t recommended_bytes;
-  bool below_recommended;
-  /* The BIOS reserves more than the minimum of an RDNA 3.5 APU's memory. */
-  bool bios_reserve;
-} GufoCliGtt;
+/* What `gufo diagnose` cannot read from the kernel's files; the rest and the
+   report are in Rust. */
 typedef struct GufoCliNpu {
   size_t device_count;
   /* The first device. */
@@ -707,46 +699,16 @@ typedef struct GufoCliRdma {
   size_t device_count;
 } GufoCliRdma;
 typedef struct GufoCliMachine {
-  GufoCliBytes engine_revision;
   GufoCliBytes timestamp;
-  /* Rendered as JSON or as text, as asked. */
-  GufoCliBytes fingerprint;
-  GufoCliBytes inventory;
-  GufoCliBytes compatibility;
-  GufoCliBytes fingerprint_id;
-  bool compatible;
-  GufoCliBytes os_name;
-  GufoCliBytes target_platform;
-  GufoCliBytes kernel_release;
-  GufoCliBytes amdgpu_status;
-  GufoCliBytes rocm_version;
-  GufoCliBytes cpu_model;
-  uint32_t logical_cores;
-  uint32_t physical_cores;
-  uint64_t memory_total_bytes;
-  uint64_t memory_available_bytes;
-  uint64_t cgroup_limit_bytes; /* 0 without a limit */
-  GufoCliBytes memory_type;
-  GufoCliBytes gpu_name;
-  GufoCliBytes gpu_architecture;
-  uint32_t compute_units;
-  GufoCliBytes gpu_driver;
-  GufoCliBytes gpu_pci_id;
-  GufoCliBytes gpu_power_mode;
-  GufoCliBytes gpu_availability;
-  int32_t hip_device_index; /* -1 when no HIP device matches */
-  bool gpu_supported;
-  GufoCliBytes gpu_product;
-  /* Null when the driver does not report GTT or the section leaves the check
-     out. */
-  const GufoCliGtt* gtt;
+  const GufoMachineHost* host;
+  /* Null when the section leaves them out. */
   const GufoCliNpu* npu;
   const GufoCliRdma* rdma;
 } GufoCliMachine;
 typedef void (*GufoCliMachineResultFn)(void* context,
                                        const GufoCliMachine* machine);
 /* Calls `result` once, with values lent for the call. */
-typedef void (*GufoCliMachineFn)(GufoCliBytes section, bool json, void* context,
+typedef void (*GufoCliMachineFn)(GufoCliBytes section, void* context,
                                  GufoCliMachineResultFn result);
 
 /* What `gufo --version` and `gufo diagnose` report about the extensions; the

@@ -11,7 +11,7 @@ use crate::work::{Codec, DecodeOptions, Limits, Member, Stop, Task, Turn, VideoI
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -162,21 +162,36 @@ fn a_deleted_running_job_keeps_its_id_until_its_files_are_gone() {
 #[test]
 fn the_queue_is_bounded_and_ends_with_the_store() {
     let jobs = Jobs::new(1);
-    let (work, started, finish) = held();
-    jobs.create("a", work).unwrap();
+    let (start, started) = mpsc::channel();
+    let start = Mutex::new(start);
+    // Ends once the worker was told to stop.
+    let work = move |run: &Running<'_>| {
+        start.lock().unwrap().send(()).unwrap();
+        let start = Instant::now();
+        while !run.cancelled() {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            std::thread::yield_now();
+        }
+        Ok(())
+    };
+    jobs.create("a", Box::new(work)).unwrap();
     started.recv().unwrap();
-    jobs.create("b", Box::new(|_| panic!("a queued job never runs"))).unwrap();
+    // The worker's end would hide a panic.
+    let queued_ran = Arc::new(AtomicBool::new(false));
+    let ran = Arc::clone(&queued_ran);
+    let work = move |_: &Running<'_>| {
+        ran.store(true, Ordering::Relaxed);
+        Ok(())
+    };
+    jobs.create("b", Box::new(work)).unwrap();
     assert_eq!(jobs.create("c", Box::new(|_| Ok(()))), Err(Refusal::QueueFull));
     assert_eq!(jobs.store.counts(), (1, 1));
     assert_eq!(jobs.root.names(), ["a", "b"]);
     let a = jobs.store.get(b"a").unwrap();
     let Jobs { store, root: _root, .. } = jobs;
-    let stopping = std::thread::spawn(move || drop(store));
-    // The worker is told to stop before the running job ends.
-    std::thread::sleep(Duration::from_millis(20));
-    finish.send(()).unwrap();
-    stopping.join().unwrap();
+    drop(store);
     assert_eq!(a.record().status, Status::Cancelled);
+    assert!(!queued_ran.load(Ordering::Relaxed));
 }
 
 #[test]

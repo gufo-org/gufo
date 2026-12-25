@@ -2,6 +2,7 @@
 // of a request says what the model does; vision_program_test.py runs them.
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -129,6 +130,9 @@ struct Director final : ext::VideoRunner {
       *error = "cancelled";
       return false;
     }
+    // Without the words after it, a runner that does not report its loss.
+    if (lost && request.prompt.ends_with("for good"))
+      lost_for_good = true;
     if (task == "fail" || lost)
       *error = lost ? "the device is lost" : "the graph failed";
     if (task == "fail" || task == "silent" || lost)
@@ -139,6 +143,8 @@ struct Director final : ext::VideoRunner {
     telemetry->total_ms = 5;
     return true;
   }
+
+  bool DeviceLost() const override { return lost_for_good; }
 
   static void Write(const ext::VideoRequest& request) {
     if (request.parameters.mux) {
@@ -155,6 +161,7 @@ struct Director final : ext::VideoRunner {
           << "P6\n1 1\n255\nabc";
     }
   }
+  std::atomic<bool> lost_for_good{false};
   Unload unload;
 };
 

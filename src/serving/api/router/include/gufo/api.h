@@ -620,16 +620,18 @@ typedef struct GufoServedModel {
   /* Whether the model knows of a lost device that no request reported. */
   bool (*device_lost)(void* context);
   /* The last request ended after a normal shutdown. Not called when the
-     listener did not start or the device was lost. */
+     listener did not start, the server failed or the device was lost. */
   void (*stopped)(void* context);
 } GufoServedModel;
 
-/* Serves until a signal ended the last request, and returns the exit status.
-   After a lost device it ends the process with status 75 instead. */
+/* Serves until a signal ended the last request, and returns the exit status: 0,
+   or 1 when the HTTP server failed. After a lost device it ends the process
+   with status 75 instead. */
 int gufo_api_serve(const GufoServedModel* served);
 
-/* The model of the running server lost its device: shuts the server down, and
-   ends the process with status 75 after ten seconds at the latest. */
+/* The model of the running server lost its device: the server shuts down once
+   no request is being answered, after a second at the latest, and the process
+   ends with status 75 after ten seconds at the latest. */
 void gufo_api_device_lost(const GufoServerProcess* process);
 
 /* What `gufo_api_serve` does between the start of the listener and the end of

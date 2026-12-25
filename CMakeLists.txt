@@ -510,10 +510,7 @@ target_link_libraries(gufo_safetensors PRIVATE gufo_rust)
 
 add_library(gufo_diagnostics STATIC
   src/runtime/diagnostics/gpu_queues.cpp
-  src/runtime/diagnostics/linux_sysfs.cpp
-  src/runtime/diagnostics/system_inventory.cpp
-  src/runtime/diagnostics/compatibility.cpp
-  src/runtime/diagnostics/fingerprint.cpp
+  src/runtime/diagnostics/machine_inventory.cpp
   src/runtime/diagnostics/artifact_validator.cpp
   src/runtime/diagnostics/allocation_benchmark.cpp
   src/runtime/diagnostics/bandwidth.cpp
@@ -1159,6 +1156,8 @@ function(gufo_qwen3_asr_register_tests)
       ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/tests/audio_encoder_hip_test.cpp)
     target_link_libraries(qwen3_asr_audio_encoder_hip_test PRIVATE
       gufo_qwen3_asr gufo_qwen3_asr_hip hip::host gufo_test_source_path)
+    target_link_options(qwen3_asr_audio_encoder_hip_test PRIVATE
+      "LINKER:--wrap=hipMemcpyAsync")
     target_compile_definitions(qwen3_asr_audio_encoder_hip_test PRIVATE
       ENGINE_ENABLE_HIP=1 ${reference_definitions})
     add_test(NAME qwen3_asr_audio_encoder_hip_test
@@ -1185,6 +1184,28 @@ function(gufo_qwen3_asr_register_tests)
         add_dependencies(qwen3_asr_npu_audio_encoder_hip_test npu_design_${design})
       endif()
     endforeach()
+
+    add_executable(qwen3_asr_mel_upload_test
+      ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/tests/mel_upload_test.cpp)
+    target_link_libraries(qwen3_asr_mel_upload_test PRIVATE
+      gufo_qwen3_asr_hip gufo_hip_host hip::host)
+    target_link_options(qwen3_asr_mel_upload_test PRIVATE
+      "LINKER:--wrap=hipMemcpyAsync")
+    add_test(NAME qwen3_asr_mel_upload_test
+      COMMAND qwen3_asr_mel_upload_test)
+    set_tests_properties(qwen3_asr_mel_upload_test PROPERTIES
+      LABELS "hip;gpu;qwen3-asr;audio-encoder")
+
+    add_executable(qwen3_asr_draft_decoder_hip_test
+      ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/tests/draft_decoder_hip_test.cpp)
+    target_link_libraries(qwen3_asr_draft_decoder_hip_test PRIVATE
+      gufo_qwen3_asr gufo_qwen3_asr_hip hip::host)
+    add_test(NAME qwen3_asr_draft_decoder_hip_test
+      COMMAND qwen3_asr_draft_decoder_hip_test)
+    set_tests_properties(qwen3_asr_draft_decoder_hip_test PROPERTIES
+      LABELS "hip;gpu;models;qwen3-asr;text-decoder;quality;qwen3-asr-gpu"
+      SKIP_RETURN_CODE 77
+      RUN_SERIAL TRUE)
 
     add_executable(qwen3_asr_text_decoder_hip_test
       ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/tests/text_decoder_hip_test.cpp)

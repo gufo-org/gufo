@@ -210,7 +210,8 @@ bool MixCase(uint32_t n, std::mt19937& rng) {
                          want[0] + t * kMix, want[1] + t * kHc,
                          want[2] + t * kHc, want[3] + t * kHc * kHc, kHc, kDim,
                          eps, iters, hc_eps, 1, nullptr, 0) == 0;
-  ok = ok &&
+  /* The unordered launch shares its partial sums with the one before. */
+  ok = ok && hipDeviceSynchronize() == hipSuccess &&
        ds41_v41_hc_mix(fn, h, scale, base, got[0], got[1], got[2], got[3], kHc,
                        kDim, eps, iters, hc_eps, n, nullptr, 1) == 0 &&
        hipDeviceSynchronize() == hipSuccess;
@@ -528,7 +529,7 @@ int main(int argc, char** argv) {
       ok = Case(n, rows, rng) && ok;
   for (uint32_t n : {16u, 37u})
     ok = DeferredCase(n, rng) && ok;
-  for (uint32_t n : {2u, 5u, 6u, 9u, 16u})
+  for (uint32_t n : {2u, 5u, 6u, 9u, 16u, 17u, 20u, 40u})
     ok = MixCase(n, rng) && ok;
   /* Up to 16 tokens take the split kernels, more the one-block form. */
   for (uint32_t n : {1u, 4u, 8u, 16u, 17u})

@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -28,13 +28,17 @@ const SSE_PING: &[u8] = b": ping\n\n";
 pub struct GufoHttpCancel {
     cancelled: AtomicBool,
     shutdown: watch::Receiver<bool>,
-    /// The handler was told of the server stop.
-    stop_seen: AtomicBool,
+    /// What came first, the end of the answer or the news of the server stop.
+    first: AtomicU8,
 }
+
+const NEITHER: u8 = 0;
+const STOP_SEEN: u8 = 1;
+const FINISHED: u8 = 2;
 
 impl GufoHttpCancel {
     pub(crate) fn new(shutdown: watch::Receiver<bool>) -> Self {
-        Self { cancelled: AtomicBool::new(false), shutdown, stop_seen: AtomicBool::new(false) }
+        Self { cancelled: AtomicBool::new(false), shutdown, first: AtomicU8::new(NEITHER) }
     }
 
     pub(crate) fn cancel(&self) {
@@ -50,16 +54,30 @@ impl GufoHttpCancel {
         }
         let stopped = *self.shutdown.borrow();
         if stopped {
-            self.stop_seen.store(true, Ordering::Release);
+            self.comes_first(STOP_SEEN);
         }
         stopped
     }
 
     /// The connection is about to close without another byte. What a handler
-    /// that saw the stop still sends must not get ahead of that. An answer
-    /// finished without seeing it is whole, and may still go out.
+    /// that saw the stop still sends must not get ahead of that.
     pub(crate) fn stop_seen(&self) -> bool {
-        self.stop_seen.load(Ordering::Acquire)
+        self.first.load(Ordering::Acquire) == STOP_SEEN
+    }
+
+    /// The answer is whole. False when the handler saw the stop before, which
+    /// may have cut it short. Any other still goes out after a stop.
+    fn finish(&self) -> bool {
+        self.comes_first(FINISHED)
+    }
+
+    pub(crate) fn finished(&self) -> bool {
+        self.first.load(Ordering::Acquire) == FINISHED
+    }
+
+    fn comes_first(&self, this: u8) -> bool {
+        let set = self.first.compare_exchange(NEITHER, this, Ordering::AcqRel, Ordering::Acquire);
+        set.is_ok() || set == Err(this)
     }
 }
 
@@ -282,7 +300,8 @@ impl GufoHttpResponder {
         self.tx.is_none()
     }
 
-    /// Sends the whole response; false when the client has left.
+    /// Sends the whole response; false when the client has left, or does not
+    /// get it because the handler saw the server stop.
     pub fn respond_buffered(
         &mut self,
         status: u16,
@@ -327,14 +346,15 @@ impl GufoHttpResponder {
         let Ok(response) = builder.body(resp_body) else {
             return false;
         };
-        tx.send(response).is_ok()
+        let finished = self.cancel.finish();
+        tx.send(response).is_ok() && finished
     }
 
     /// Sends a response whose body `write` hands over in pieces, each when the
     /// client has room for it; its writer returns false once the client has
     /// left. `write` returns whether the body is whole; the client sees any
-    /// other as cut. An event stream gets pings while it is silent. False when
-    /// the client has left.
+    /// other as cut. An event stream gets pings while it is silent. False as
+    /// for `respond_buffered`.
     pub fn respond_stream(
         &mut self,
         status: u16,
@@ -413,6 +433,7 @@ impl GufoHttpResponder {
             pending_head: Some(pending_head),
             chunk_tx,
             runtime: self.runtime.clone(),
+            cancel: Arc::clone(&self.cancel),
             on_sent,
             started: false,
             connected: true,
@@ -497,6 +518,7 @@ pub struct GufoHttpStream {
     pending_head: Option<PendingStreamHead>,
     chunk_tx: mpsc::Sender<StreamItem>,
     runtime: Handle,
+    cancel: Arc<GufoHttpCancel>,
     on_sent: Option<SharedSent>,
     started: bool,
     connected: bool,
@@ -607,6 +629,9 @@ impl GufoHttpStream {
         if !self.started && complete {
             self.commit_headers();
         }
+        if complete && !self.cancel.finish() {
+            self.connected = false;
+        }
         if self.connected
             && self.started
             && self.chunk_tx.blocking_send(StreamItem::End(complete)).is_err()
@@ -663,5 +688,33 @@ mod tests {
         let sent = answered.await.unwrap().into_body().collect().await.unwrap().to_bytes();
         assert_eq!(handler.join().unwrap(), Ok(true));
         assert_eq!(sent, reported.lock().unwrap().as_slice());
+    }
+
+    /// The connection still holds the stream, so only the stop tells.
+    #[test]
+    fn a_stream_of_a_handler_that_saw_the_stop_does_not_count_as_sent() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        for (stops, asks) in [(false, true), (true, false), (true, true)] {
+            let (answer, mut answered) = oneshot::channel();
+            let (stop, shutdown) = watch::channel(false);
+            let cancel = Arc::new(GufoHttpCancel::new(shutdown.clone()));
+            let mut responder = GufoHttpResponder::new(
+                answer,
+                None,
+                runtime.handle().clone(),
+                shutdown,
+                Arc::clone(&cancel),
+                false,
+                false,
+                Duration::ZERO,
+            );
+            let sent = responder.respond_stream(200, Vec::new(), false, |write| {
+                stop.send_replace(stops);
+                assert!(!asks || cancel.is_cancelled() == stops);
+                write(b"text")
+            });
+            assert_eq!(sent, !(stops && asks));
+            assert!(answered.try_recv().is_ok());
+        }
     }
 }

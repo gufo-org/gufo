@@ -171,6 +171,7 @@ fn generate(
                     });
                     reply(503, body)
                 }
+                Failure::Cancelled => error(499, crate::images::CANCELLED),
                 Failure::Failed(message) => error(500, &message),
                 Failure::Unknown => Err(unknown()),
             };

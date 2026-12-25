@@ -71,6 +71,12 @@ if(NOT ENGINE_ENABLE_HIP OR NOT TARGET gufo_qwen3_tts_hip)
   return()
 endif()
 
+gufo_add_test(qwen3_tts_encoder_ops_hip_test
+  SOURCES encoder_ops_hip_test.cpp
+  LIBS gufo_qwen3_tts gufo_qwen3_tts_hip gufo_platform hip::host
+  LABELS hip gpu models qwen3-tts quality qwen3-tts-gpu
+  SKIP_RETURN_CODE 77)
+
 gufo_add_test(qwen3_tts_synthesis_hip_test
   SOURCES synthesis_hip_test.cpp
   LIBS gufo_qwen3_tts gufo_qwen3_tts_hip gufo_test_source_path
@@ -81,7 +87,7 @@ target_compile_definitions(qwen3_tts_synthesis_hip_test PRIVATE
 
 gufo_add_test(qwen3_tts_speech_decoder_hip_test
   SOURCES speech_decoder_hip_test.cpp
-  LIBS gufo_qwen3_tts gufo_qwen3_tts_hip hip::host
+  LIBS gufo_qwen3_tts gufo_qwen3_tts_hip hip::host gufo_test_source_path
   LABELS hip gpu rdna35 models qwen3-tts speech-decoder audio quality
     external-model slow opt-qwen3-tts-device-copy qwen3-tts-gpu
   SKIP_RETURN_CODE 77)
@@ -93,11 +99,19 @@ gufo_add_test(qwen3_tts_talker_hip_prefill_test
     qwen3-tts-custom-gpu
   SKIP_RETURN_CODE 77)
 
+# One executable, two models: Devlab runs each variant in its model's own job.
 gufo_add_test(qwen3_tts_variant_talker_hip_test
   SOURCES variant_talker_hip_test.cpp
-  LIBS gufo_qwen3_tts gufo_qwen3_tts_hip hip::host
-  LABELS hip gpu rdna35 models qwen3-tts talker voice-design base quality
-    external-model slow qwen3-tts-gpu
+  LIBS gufo_qwen3_tts gufo_qwen3_tts_hip hip::host gufo_test_source_path
+  ARGS base
+  LABELS hip gpu rdna35 models qwen3-tts talker base quality external-model slow
+    qwen3-tts-gpu
+  SKIP_RETURN_CODE 77)
+add_test(NAME qwen3_tts_voice_design_talker_hip_test
+  COMMAND qwen3_tts_variant_talker_hip_test voice_design
+  WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
+set_tests_properties(qwen3_tts_voice_design_talker_hip_test PROPERTIES
+  LABELS "hip;gpu;rdna35;models;qwen3-tts;talker;voice-design;quality;external-model;slow;qwen3-tts-design-gpu"
   SKIP_RETURN_CODE 77)
 
 # The NPU Base encoders against the GPU ones (needs both; label npu).
@@ -122,7 +136,13 @@ gufo_add_test(qwen3_tts_npu_speech_decoder_hip_test
 
 gufo_add_test(qwen3_tts_base_encoders_hip_test
   SOURCES base_encoders_hip_test.cpp
-  LIBS gufo_qwen3_tts gufo_qwen3_tts_hip hip::host
+  LIBS gufo_qwen3_tts gufo_qwen3_tts_hip hip::host gufo_test_source_path
   LABELS hip gpu rdna35 models qwen3-tts base speech-encoder speaker-encoder
     quality external-model slow qwen3-tts-gpu
   SKIP_RETURN_CODE 77)
+
+# Upstream's values, committed beside the tests (fixtures/reference/README.md).
+foreach(test IN ITEMS speech_decoder base_encoders variant_talker)
+  target_compile_definitions(qwen3_tts_${test}_hip_test PRIVATE
+    GUFO_QWEN3_TTS_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/reference")
+endforeach()

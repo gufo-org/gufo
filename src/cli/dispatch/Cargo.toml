@@ -17,6 +17,7 @@ gufo-extension-manager = { path = "../../ext/extension_manager" }
 gufo-ffi = { path = "../../platform/ffi" }
 gufo-image-service = { path = "../../serving/vision/image_service" }
 gufo-json = { path = "../../formats/json" }
+gufo-machine-inventory = { path = "../../runtime/diagnostics/machine_inventory" }
 gufo-media-service = { path = "../../serving/media/media_service" }
 gufo-peers = { path = "../../serving/peers" }
 gufo-serve-host = { path = "../../serving/launch/serve_host" }

@@ -1,6 +1,8 @@
 #include "src/serving/vision/image_service/cpp/image_model.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <memory>
 #include <new>
 #include <optional>
 #include <string>
@@ -97,11 +99,25 @@ GufoImageStatus Run(ext::ImageRunner& runner, GufoImage& image,
   std::string own;
   if (!prompt.empty())
     own = std::exchange(request.prompt, std::string(prompt));
+  // Shared, as the runner may keep a copy of the check.
+  const auto left = std::make_shared<std::atomic<bool>>(false);
+  ext::CancellationCheck check = HeldCheck(cancel);
+  if (check)
+    check = [left, held = std::move(check)] {
+      if (!held())
+        return false;
+      *left = true;
+      return true;
+    };
   try {
-    result = runner.Generate(request, HeldCheck(cancel));
+    result = runner.Generate(request, check);
   } catch (const std::exception& e) {
-    if (!runner.DeviceLost())
+    if (!runner.DeviceLost()) {
+      // What a runner throws once it saw the client leave is its way to stop.
+      if (*left)
+        return GUFO_IMAGE_CANCELLED;
       throw;
+    }
     // The client learns of the loss alone, so the log keeps its cause. No
     // later request reaches the runner to log another.
     Logger::Error("image", "event=device_lost remedy=restart reason=" +

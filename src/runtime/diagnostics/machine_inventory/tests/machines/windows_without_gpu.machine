@@ -1,0 +1,6 @@
+# Made: Windows without a processor name, memory status or HIP device.
+os Windows
+cpu -
+cpu_logical 4
+cpu_physical 2
+hip_error hipErrorNoDevice

@@ -6,6 +6,7 @@
 
 #include <gufo/video_jobs.h>
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -23,8 +24,10 @@ public:
   using Runner = std::function<bool(
       const ext::VideoRequest&, const ext::CancellationCheck&,
       ext::VideoProgress, void*, ext::VideoTelemetry*, std::string*)>;
+  /// `lost`: whether the runner lost its device; empty when it never does.
   VideoModel(std::filesystem::path model_root,
-             std::filesystem::path source_manifest, Runner runner);
+             std::filesystem::path source_manifest, Runner runner,
+             std::function<bool()> lost = {});
 
   /// Valid while this object lives. The service has its own clock and IDs.
   [[nodiscard]] GufoVideoJobsHost calls();
@@ -39,6 +42,8 @@ private:
   std::filesystem::path model_root_;
   std::filesystem::path source_manifest_;
   Runner runner_;
+  std::function<bool()> lost_;
+  std::atomic<bool> loss_logged_{false};
 };
 
 /// The C++ side of a launch, which opens the model.

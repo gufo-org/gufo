@@ -301,9 +301,9 @@ std::string BandwidthReport::ToHuman() const {
 }
 
 BandwidthReport RunBandwidthBenchmark(const BandwidthOptions& options,
-                                      const MachineFingerprint& fingerprint) {
+                                      const std::string& fingerprint_id) {
   BandwidthReport report;
-  report.fingerprint_id = fingerprint.fingerprint_id;
+  report.fingerprint_id = fingerprint_id;
   report.timestamp = CurrentIso8601Utc();
   report.options = options;
 

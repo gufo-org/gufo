@@ -146,6 +146,9 @@ public:
                                    std::span<std::size_t> lengths,
                                    std::string* error = nullptr) = 0;
 
+  /// How often the last `Draft` stopped because the device held back work.
+  [[nodiscard]] virtual std::uint32_t DraftStops() const noexcept { return 0U; }
+
   /// Forgets the last `tokens` tokens of `slot`: the drafts that did not hold.
   virtual void RewindSlot(std::size_t slot, std::size_t tokens) = 0;
 

@@ -631,7 +631,7 @@ struct TextDecoderHipRuntime::Impl {
           .token = input_tokens[i]};
     }
     draft_decoder.Draft(std::span(sequences).first(slots.size()), count, drafts,
-                        lengths, stream);
+                        lengths, stream, draft_dispatch);
   }
 
   /// `LaunchTextDecodeGemv` and its batched form, over the packed copies when
@@ -1486,6 +1486,7 @@ struct TextDecoderHipRuntime::Impl {
   eager::PackedWeights packed_weights;
   eager::DecodeProgram decode_program;
   DraftDecoder draft_decoder;
+  DraftDispatch draft_dispatch;
   eager::TiledWeights tiled_weights;
   hipStream_t stream{nullptr};
   hipblasHandle_t blas{nullptr};
@@ -1768,6 +1769,15 @@ bool TextDecoderHipRuntime::Draft(std::span<const std::size_t> slots,
   }
 }
 
+std::uint32_t TextDecoderHipRuntime::DraftStops() const noexcept {
+  return std::max(impl_->draft_decoder.launches(), 1U) - 1U;
+}
+
+void TextDecoderHipRuntime::SetDraftDispatch(
+    const DraftDispatch& dispatch) noexcept {
+  impl_->draft_dispatch = dispatch;
+}
+
 void TextDecoderHipRuntime::RewindSlot(std::size_t slot, std::size_t tokens) {
   std::size_t& cached = impl_->slot_cache_tokens.at(slot);
   cached -= std::min(tokens, cached);
@@ -1875,6 +1885,12 @@ bool TextDecoderHipRuntime::Draft(std::span<const std::size_t>,
                                   std::span<std::size_t>, std::string*) {
   return false;
 }
+
+std::uint32_t TextDecoderHipRuntime::DraftStops() const noexcept {
+  return 0U;
+}
+
+void TextDecoderHipRuntime::SetDraftDispatch(const DraftDispatch&) noexcept {}
 
 void TextDecoderHipRuntime::RewindSlot(std::size_t, std::size_t) {}
 

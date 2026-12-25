@@ -32,6 +32,7 @@
 | Attention that serves both query heads of a key head and several tokens with one read | Retained; bit for bit the kernels for one token, shared with Qwen3-TTS. |
 | Draft pass on a second stream | Rejected; both passes need the whole memory bandwidth. |
 | Prompt pass in one dispatch | Rejected; Qwen3-TTS uses one up to 24 rows, but at 64 rows and more the separate GEMMs are faster. |
+| Stop a draft launch whose workgroups wait too long | Retained; beside another GPU process the device can hold back workgroups until others end, so no wait may last. The launch ends after whole stages and the next one continues, with the same bits and no loss of speed. |
 | End a draft pass at a doubtful token | Retained; it ends once the leads over the runners-up put the chance that all tokens are right below 86%. Seven drafts at any rate made reversed speech up to 19% slower than no drafts, as one of seven held; with this it takes 38–48% less time than without drafts, and clean speech as long as before. |
 | One request before the further pieces of another | Retained; a recording admits its pieces eight decode steps apart while another request decodes. A short clip behind a 310 s recording takes 0.2–0.3 s instead of up to 1 s, the recording as long as before. |
 | Decode weights in 8 bits with a scale per 32 columns, activations in 16 (`--npu`) | Retained; the state is 3.8% off that of the BF16 weights, with 8-bit activations before 6.9%. 500 LibriSpeech utterances have 164 word errors, the GPU 163. |

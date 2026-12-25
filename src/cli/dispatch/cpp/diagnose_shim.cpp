@@ -36,9 +36,8 @@ void DiagnoseCollect(void* context, const GufoCliDiagnoseRequest* request,
   result(context, Bytes(content), status);
 }
 
-void DiagnoseMachine(GufoCliBytes section, bool json, void* context,
+void DiagnoseMachine(GufoCliBytes section, void* context,
                      GufoCliMachineResultFn result) noexcept {
-  gufo::cli::CollectMachine(gufo::diagnostics::LinuxSysfs(),
-                            gufo::cli::View(section), json, context, result);
+  gufo::cli::CollectMachine(gufo::cli::View(section), context, result);
   gufo::cli::FlushOutput();
 }

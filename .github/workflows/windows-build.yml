@@ -872,7 +872,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'cannot stage the bundle runtime' }
           # bandwidth_test reads its schema fixture relative to the working directory.
           Copy-Item tests\fixtures\diagnostics, tests\fixtures\embedding_gemma2 "$dist\tests\fixtures" -Recurse
-          Copy-Item tests\functional\family_smoke.py, tests\functional\devlab.json "$dist\tests\functional"
+          Copy-Item tests\functional\family_smoke.py, tests\functional\own_runtime.py, tests\functional\devlab.json "$dist\tests\functional"
           Copy-Item tests\functional\fixtures\audio "$dist\tests\functional\fixtures" -Recurse
           $files = Get-ChildItem $dist -Recurse -File
           # The Devlab job checks the download against this list.

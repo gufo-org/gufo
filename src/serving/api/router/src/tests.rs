@@ -1073,7 +1073,7 @@ fn a_lost_device_comes_before_the_cancellation_of_an_image_request() {
         HeaderMap::from_iter([(CONTENT_TYPE, HeaderValue::from_static("application/json"))]);
     for (state, status, text) in [
         (lost as extern "C" fn(*mut c_void) -> bool, 503, "lost"),
-        (working, 500, "image request cancelled"),
+        (working, 499, "image request cancelled"),
     ] {
         let mut table = table(std::ptr::null_mut());
         let service = painter(state);

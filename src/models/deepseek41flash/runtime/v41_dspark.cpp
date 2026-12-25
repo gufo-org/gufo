@@ -305,17 +305,13 @@ bool hc_mix(const ds41_dspark_tensor& fn, const ds41_dspark_tensor& scale,
 
 /* Launches the waiting mix, if any, beside the ordinary launch just made. */
 bool start_mix(ds41_dspark_scratch& s) {
-  constexpr uint32_t kMixRows = 16;  // one kernel's
+  /* One launch for all rows: two would overlap in the kernel's shared sums. */
+  static_assert(kMaxRows <= DS41_V41_MIX_UNORDERED_ROWS);
   const auto m = std::exchange(s.mix, {});
-  for (uint32_t r = 0; r < m.n; r += kMixRows)
-    if (ds41_v41_hc_mix(m.fn, m.h + (uint64_t)r * kHc * kDim, m.scale, m.base,
-                        s.mixes + (uint64_t)r * kMixes,
-                        m.pre + (uint64_t)r * kHc, m.post + (uint64_t)r * kHc,
-                        m.comb + (uint64_t)r * kHc * kHc, kHc, kDim,
-                        DS41_RMS_EPS, DS41_N_HC_SINKHORN_ITER, DS41_HC_EPS,
-                        std::min(kMixRows, m.n - r), nullptr, 1))
-      return false;
-  return true;
+  return !m.n || ds41_v41_hc_mix(m.fn, m.h, m.scale, m.base, s.mixes, m.pre,
+                                 m.post, m.comb, kHc, kDim, DS41_RMS_EPS,
+                                 DS41_N_HC_SINKHORN_ITER, DS41_HC_EPS, m.n,
+                                 nullptr, 1) == 0;
 }
 
 /* The DSparkAttention of one stage for every job's block rows in xn: the

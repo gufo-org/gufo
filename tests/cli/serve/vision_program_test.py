@@ -298,8 +298,7 @@ def image_stop(program, task, directory):
         with contextlib.suppress(OSError):
             answer = client.recv(1 << 16).split(b"\r\n", 1)[0].decode()
             out = f"the client reads: {answer!r}\n"
-    return out + re.sub(r"(status=499 .*outcome=)(completed|disconnected)",
-                        r"\1<either>", server.end(stop=False))
+    return out + server.end(stop=False)
 
 
 def image_lost(program, path, directory):
@@ -402,6 +401,18 @@ def video_jobs(program, directory):
     return "".join(out) + media.quiet(server)
 
 
+def video_lost(program, directory):
+    """No request needs to come after the job for the server to end."""
+    server = Videos(program, directory)
+    server.job("lose for good")
+    status = server.process.wait(30)
+    server.reader.join()
+    server.process.stdout.close()
+    lost = sorted("  | " + line.split(" ", 2)[-1] for line in server.lines
+                  if "event=device_lost" in line)
+    return f"exit={status}\n{''.join(lost)}"
+
+
 def video_queue(program, directory):
     server = Videos(program, directory)
     running = server.job("wait")
@@ -491,6 +502,7 @@ def scenarios(program, hip):
         yield f"image stop during '{task}'", image_stop, (program, task)
     if hip:
         yield "video jobs", video_jobs, (program,)
+        yield "video device lost", video_lost, (program,)
         yield "video queue", video_queue, (program,)
         for task in ("wait", "hold"):
             yield f"video stop during '{task}'", video_stop, (program, task)

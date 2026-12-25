@@ -113,7 +113,7 @@ struct PrefetchRanges {
   int count{0};
 };
 
-/// Reads every range of `ranges` with `blocks` blocks; the values are
+/// Touches every cache line of `ranges` with `blocks` blocks; the values are
 /// discarded. Only the cache state changes.
 void PrefetchRangesKernelLaunch(const PrefetchRanges& ranges,
                                 std::uint32_t blocks, hipStream_t stream);
@@ -255,9 +255,6 @@ void Swiglu(float* gate, const float* up, std::size_t count,
 /// out[i] = silu(gate[i]) * up[i] as F16 (`count` elements).
 void SwigluHalf(const float* gate, const float* up, __half* out,
                 std::size_t count, hipStream_t stream);
-/// up = silu(gate) * up over F16 rows, computed in F32.
-void SwigluHalfInPlace(const __half* gate, __half* up, std::size_t count,
-                       hipStream_t stream);
 /// silu(gate) * up over n_rows rows of k elements, written only into the
 /// W8A8 tiled Q8 layout `out_q8`; false (nothing launched) unless k % 32 == 0.
 bool SwigluQ8Tiled(const float* gate, const float* up, void* out_q8,
@@ -738,13 +735,15 @@ void UnpackQGate(const float* qg, std::uint32_t qg_stride, float* q,
                  std::uint32_t heads, std::uint32_t d, std::uint32_t kv_width,
                  hipStream_t stream);
 
-/// Optional BF16 [128, 2048] projection of the FP32 mixer input into a
-/// power-of-two ring of 128-wide FP32 rows. Both inputs are 16-byte aligned.
+/// Optional BF16 [128, cols] projection of the FP32 mixer input into a
+/// power-of-two ring of 128-wide FP32 rows. Both inputs are 16-byte aligned;
+/// cols is a multiple of 512.
 struct RawIndexerKeys {
   const void* weights{};
   const float* input{};
   float* ring{};
   std::uint32_t capacity{};
+  std::uint32_t cols{};
 };
 
 /// Unpacks a stacked Q/gate/K/V projection, normalizes and rotates Q/K,

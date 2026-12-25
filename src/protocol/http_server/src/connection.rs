@@ -24,7 +24,7 @@ use tokio::sync::{Notify, watch};
 use tokio::time::Sleep;
 
 use crate::application::{Application, BoxError, Exchange, Reply};
-use crate::bridge::ResponseBody;
+use crate::bridge::{GufoHttpCancel, ResponseBody};
 
 /// A request body that stops arriving, or a client that stops reading its
 /// response, fails after this long without progress, like the socket timeouts
@@ -58,11 +58,26 @@ struct TrackedConnection {
 pub(crate) struct ConnectionTracker {
     next_id: AtomicUsize,
     conns: Mutex<HashMap<usize, TrackedConnection>>,
+    /// Running handlers. One still logs its answer after the last byte.
+    handlers: AtomicUsize,
+}
+
+/// Counts a handler while it lives.
+pub(crate) struct RunningHandler(Arc<ConnectionTracker>);
+
+impl Drop for RunningHandler {
+    fn drop(&mut self) {
+        self.0.handlers.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl ConnectionTracker {
     pub(crate) fn new() -> Self {
-        Self { next_id: AtomicUsize::new(1), conns: Mutex::new(HashMap::new()) }
+        Self {
+            next_id: AtomicUsize::new(1),
+            conns: Mutex::new(HashMap::new()),
+            handlers: AtomicUsize::new(0),
+        }
     }
 
     /// Tries to admit a new connection. Returns `Some((id, evict_notify))` if
@@ -137,6 +152,12 @@ impl ConnectionTracker {
         }
     }
 
+    /// Whether a request is being answered, or a connection may bring one.
+    pub(crate) fn is_answering(&self) -> bool {
+        self.handlers.load(Ordering::Acquire) > 0
+            || self.conns.lock().is_ok_and(|guard| guard.values().any(|c| c.serving))
+    }
+
     /// True once every admitted connection and the handlers it started have
     /// finished.
     pub(crate) fn is_empty(&self) -> bool {
@@ -154,16 +175,36 @@ pub(crate) struct ConnSlot {
     /// Signalled each time the connection parks or starts waiting for the
     /// rest of a next request head, for its idle timer.
     wait: Notify,
+    /// The last request that reached its handler, until the next one arrives.
+    request: Mutex<Option<Arc<GufoHttpCancel>>>,
 }
 
 impl ConnSlot {
     pub(crate) fn new(tracker: Arc<ConnectionTracker>, id: usize) -> Self {
-        Self { tracker, id, wait: Notify::new() }
+        Self { tracker, id, wait: Notify::new(), request: Mutex::new(None) }
     }
 
     /// A request is in progress: it counts toward the limit.
     fn mark_serving(&self) {
+        self.set_request(None);
         self.tracker.set_state(self.id, true, false);
+    }
+
+    pub(crate) fn run_handler(&self) -> RunningHandler {
+        self.tracker.handlers.fetch_add(1, Ordering::AcqRel);
+        RunningHandler(Arc::clone(&self.tracker))
+    }
+
+    pub(crate) fn set_request(&self, request: Option<Arc<GufoHttpCancel>>) {
+        if let Ok(mut current) = self.request.lock() {
+            *current = request;
+        }
+    }
+
+    /// Whether the last request has its whole answer, which may not be written
+    /// yet.
+    fn answer_finished(&self) -> bool {
+        self.request.lock().is_ok_and(|request| request.as_ref().is_some_and(|r| r.finished()))
     }
 
     /// The connection waits idle for its next request and may be evicted.
@@ -201,6 +242,12 @@ impl ConnSlot {
     /// The response is done and the connection is closing.
     fn mark_released(&self) {
         self.tracker.set_state(self.id, false, false);
+    }
+
+    fn is_released(&self) -> bool {
+        self.tracker.conns.lock().is_ok_and(|conns| {
+            conns.get(&self.id).is_some_and(|c| !c.serving && c.parked_since.is_none())
+        })
     }
 }
 
@@ -573,6 +620,7 @@ pub(crate) async fn serve_connection(
             slot.mark_serving();
             let n = served.fetch_add(1, Ordering::AcqRel) + 1;
             let client_wants_keep = client_requests_keep_alive(&req);
+            let old_client = req.version() == Version::HTTP_10;
             let force_close = !options.keep_alive
                 || !client_wants_keep
                 || n >= options.max_requests_per_connection;
@@ -589,10 +637,15 @@ pub(crate) async fn serve_connection(
             )
             .await;
             let saw_trailing = pipelined.swap(false, Ordering::AcqRel);
+            // Only the end of the connection ends a body without a length for a
+            // client of HTTP/1.0, whatever the header says.
             let closing = resp
                 .headers()
                 .get(http::header::CONNECTION)
-                .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"close"));
+                .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"close"))
+                || (old_client
+                    && resp.body().size_hint().exact().is_none()
+                    && !resp.headers().contains_key(http::header::CONTENT_LENGTH));
             let after = if resp.status() == StatusCode::SWITCHING_PROTOCOLS {
                 AfterResponse::Keep
             } else if closing {
@@ -628,9 +681,20 @@ pub(crate) async fn serve_connection(
         }
         // Shutdown closes the connection at once, like the C++ transport's
         // socket shutdown: dropping it cancels a request in progress, so
-        // `run` returns as soon as handlers observe the cancellation.
+        // `run` returns as soon as handlers observe the cancellation. Only an
+        // answer that was finished before is still written, for a short time
+        // that starts for all connections with the shutdown.
         // `wait_for` also sees a shutdown sent before this task first ran.
-        _ = async { drop(shutdown.wait_for(|stopped| *stopped).await) } => {}
+        _ = async { drop(shutdown.wait_for(|stopped| *stopped).await) } => {
+            if slot.answer_finished() {
+                // After the last answer of a connection hyper closes by itself,
+                // and would now close before it has written its buffer.
+                if !slot.is_released() {
+                    Pin::as_mut(&mut conn).graceful_shutdown();
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(2), &mut conn).await;
+            }
+        }
     }
 }
 

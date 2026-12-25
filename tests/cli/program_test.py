@@ -20,6 +20,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "functional"))
+import own_runtime  # noqa: E402,F401
+
 GOLDEN = Path(__file__).with_name("program.golden")
 POSIX = os.name == "posix"
 COMMANDS = ("serve", "prompt", "chat", "bench", "eval", "video", "transcribe",
@@ -74,7 +77,7 @@ COMMAND_LINES = [
 def environment(directory):
     """Nothing from the user's: no installed modules, models or settings."""
     keep = ("PATH", "LD_LIBRARY_PATH", "SYSTEMROOT", "SystemRoot", "TEMP",
-            "TMP", "ASAN_OPTIONS", "LSAN_OPTIONS", "UBSAN_OPTIONS")
+            "TMP", "XDG_RUNTIME_DIR", "ASAN_OPTIONS", "LSAN_OPTIONS", "UBSAN_OPTIONS")
     env = {name: os.environ[name] for name in keep if name in os.environ}
     env.update(HOME=directory, USERPROFILE=directory, LOCALAPPDATA=directory,
                XDG_DATA_HOME=directory, XDG_CACHE_HOME=directory,

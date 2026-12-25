@@ -5,7 +5,7 @@
 #include <sstream>
 #include <utility>
 
-#include "src/runtime/diagnostics/linux_sysfs.hpp"
+#include "src/runtime/diagnostics/machine_inventory.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/ledger.hpp"
 
@@ -33,7 +33,7 @@ std::string GpuMemoryStatus() {
     (void)hipGetLastError();
   }
 #endif
-  if (const auto gtt = diagnostics::LinuxSysfs().QueryGtt()) {
+  if (const auto gtt = diagnostics::QueryGtt()) {
     out << " gtt_used_mib=" << gtt->used_bytes / (1024 * 1024)
         << " gtt_total_mib=" << gtt->total_bytes / (1024 * 1024);
   }

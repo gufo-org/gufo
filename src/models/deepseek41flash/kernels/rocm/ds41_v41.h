@@ -369,11 +369,16 @@ int ds41_v41_hc_sinkhorn(const float* mixes, const float* scale,
                          const float* base, float* pre, float* post,
                          float* comb, uint32_t hc, uint32_t iters, float eps,
                          uint32_t n);
+/* The most tokens an `unordered` hc_mix takes. */
+#define DS41_V41_MIX_UNORDERED_ROWS 40u
 /* hc_mixes followed by hc_sinkhorn (iters, hc_eps); up to 16 tokens run as one
- * kernel, the only form that takes a stream (larger batches need a null one) or
- * `unordered`: a launch on the null stream that may start before the launches
- * ahead of it end. Its inputs must be complete when the launch right before it
- * starts; the next ordinary launch waits for both. */
+ * kernel, the only form that takes a stream (larger batches need a null one).
+ * `unordered` runs up to DS41_V41_MIX_UNORDERED_ROWS tokens as that kernel, in
+ * a launch on the null stream that may start before the launches ahead of it
+ * end. Its inputs must be complete when the launch right before it starts; the
+ * next ordinary launch waits for both. The kernel keeps its partial sums in
+ * memory that all launches share: put an ordinary launch between two of them.
+ */
 int ds41_v41_hc_mix(const float* fn, const float* h, const float* scale,
                     const float* base, float* mixes, float* pre, float* post,
                     float* comb, uint32_t hc, uint32_t dim, float eps,

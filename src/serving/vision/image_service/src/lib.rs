@@ -41,6 +41,8 @@ pub enum Failure {
     NoGpuMemory(Vec<u8>),
     /// To the request that ran into the loss and to every later one.
     DeviceLost,
+    /// The client left before its images were finished.
+    Cancelled,
     Failed(Vec<u8>),
     /// The model raised something without a message.
     Unknown,
