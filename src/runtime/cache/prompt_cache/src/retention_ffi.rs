@@ -89,10 +89,16 @@ pub struct GufoRetentionRecord {
 pub type GufoRetentionAskFn =
     unsafe extern "C" fn(context: *mut c_void, question: u8, slot: usize) -> i32;
 
-pub const GUFO_RETENTION_PERSISTING: u8 = Question::Persisting as u8;
-pub const GUFO_RETENTION_RETURNS_MEMORY: u8 = Question::ReturnsMemory as u8;
-pub const GUFO_RETENTION_DURABLE: u8 = Question::Durable as u8;
-pub const GUFO_RETENTION_DURABLE_COPY: u8 = Question::DurableCopy as u8;
+pub const GUFO_RETENTION_PERSISTING: u8 = 0;
+pub const GUFO_RETENTION_RETURNS_MEMORY: u8 = 1;
+pub const GUFO_RETENTION_DURABLE: u8 = 2;
+pub const GUFO_RETENTION_DURABLE_COPY: u8 = 3;
+const _: () = assert!(
+    GUFO_RETENTION_PERSISTING == Question::Persisting as u8
+        && GUFO_RETENTION_RETURNS_MEMORY == Question::ReturnsMemory as u8
+        && GUFO_RETENTION_DURABLE == Question::Durable as u8
+        && GUFO_RETENTION_DURABLE_COPY == Question::DurableCopy as u8
+);
 
 /// # Safety
 /// Each pointer of `sequence` has its count of values, readable for `'a`.

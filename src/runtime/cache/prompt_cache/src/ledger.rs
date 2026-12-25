@@ -281,6 +281,14 @@ impl Ledger {
         Ok(())
     }
 
+    /// Admits `bytes` more for metadata already charged, like `resize`.
+    pub fn grow_metadata(&self, bytes: usize) -> Result<()> {
+        let mut locked = self.lock(Step::Reserve);
+        locked.state.admit(Category::Metadata, bytes)?;
+        locked.state.peaks(Category::Metadata);
+        Ok(())
+    }
+
     pub fn release_metadata(&self, bytes: usize) {
         if bytes != 0 {
             self.lock(Step::Release).state.release(Category::Metadata, bytes);

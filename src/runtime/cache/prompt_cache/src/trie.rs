@@ -363,6 +363,11 @@ impl<R: Records> Trie<R> {
         std::iter::successors(Some(at), |&id| self.parent(id)).map(|id| &self.node(id).edge[..])
     }
 
+    /// The tokens on the path to `at`.
+    pub fn depth(&self, at: NodeId) -> usize {
+        self.edges_up(at).map(<[Token]>::len).sum()
+    }
+
     /// Whether the path to `at`, `depth` tokens long, is a prefix of `tokens`.
     pub fn path_is_prefix(&self, at: NodeId, depth: usize, tokens: &[Token]) -> bool {
         let Some(mut left) = tokens.get(..depth) else { return false };

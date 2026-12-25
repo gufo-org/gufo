@@ -9,9 +9,10 @@ extern "C" {
 #endif
 
 /* The C interface of the prompt cache's Rust core: the resource ledger, the
-   token index and the RAM retention rules. The classes in src/runtime/cache own
-   these handles; use those. Every handle is freed once with its _free function,
-   and a null handle or missing pointer returns GUFO_LEDGER_INTERNAL. */
+   token index, the RAM retention rules and the disk catalog. The classes in
+   src/runtime/cache own these handles; use those. Every handle is freed once
+   with its _free function, and a null handle or missing pointer returns
+   GUFO_LEDGER_INTERNAL. */
 typedef enum GufoLedgerStatus {
   GUFO_LEDGER_OK = 0,
   /* The budget is full; eviction may help. */
@@ -277,6 +278,115 @@ GufoLedgerStatus gufo_retention_admit(GufoRetention* policy,
                                       uint32_t* rank);
 void gufo_retention_erase(GufoRetention* policy, size_t slot);
 void gufo_retention_touch(GufoRetention* policy, size_t slot);
+
+/* The disk checkpoints a server tracks, by checkpoint id. The caller owns the
+   store's descriptions and serializes all calls. */
+typedef struct GufoCatalog GufoCatalog;
+
+typedef struct GufoCatalogPayload {
+  uint8_t file[16];
+  uint64_t bytes;
+  int private_file;
+} GufoCatalogPayload;
+
+enum {
+  GUFO_CATALOG_PROMPT = 0,
+  GUFO_CATALOG_LEARNED = 1,
+  GUFO_CATALOG_GENERATED = 2,
+};
+
+typedef struct GufoCatalogPublication {
+  uint64_t id;
+  uint64_t epoch;
+  uint8_t digest[32];
+  uint64_t lineage;
+  uint8_t purpose;
+  const uint8_t* input;
+  size_t input_len;
+  const uint32_t* tokens;
+  size_t token_count;
+  /* Take the tokens gufo_catalog_add_pending holds for the epoch. */
+  int take_pending;
+  const GufoCatalogPayload* payloads;
+  size_t payload_count;
+  size_t store_bytes; /* RAM the store holds for it */
+  uint64_t used;
+  int64_t used_at; /* wall-clock seconds */
+  int has_reuse;
+  uint64_t reused_at;
+  int recovered; /* found at startup, not published now */
+} GufoCatalogPublication;
+
+typedef struct GufoCatalogRecord {
+  uint64_t used;
+  uint64_t published;
+  int64_t used_at;
+  int has_reuse;
+  uint64_t reused_at;
+  int invalid;
+  int use_dirty; /* the use history changed since it was written */
+  size_t tokens;
+  size_t branch;
+  uint64_t order[5];
+  uint64_t unique_bytes;
+} GufoCatalogRecord;
+
+GufoCatalog* gufo_catalog_new(const GufoLedger* ledger);
+void gufo_catalog_free(GufoCatalog* catalog);
+void gufo_catalog_set_turnover(GufoCatalog* catalog, uint64_t bytes);
+/* Recovered tokens wait here for their records. */
+GufoLedgerStatus gufo_catalog_add_pending(GufoCatalog* catalog, uint64_t epoch,
+                                          const uint8_t* digest, uint64_t id,
+                                          const uint32_t* tokens, size_t count);
+/* 1 when tokens wait for this entry, 0 when none do, -1 when those of its
+   epoch belong to another one. */
+int gufo_catalog_pending(const GufoCatalog* catalog, uint64_t epoch,
+                         const uint8_t* digest, uint64_t id, size_t count);
+void gufo_catalog_release_pending(GufoCatalog* catalog);
+/* The next use tick, 0 once exhausted, and the byte clock use history is
+   written with. */
+uint64_t gufo_catalog_tick(GufoCatalog* catalog);
+uint64_t gufo_catalog_admitted_bytes(const GufoCatalog* catalog);
+void gufo_catalog_restore_admitted_bytes(GufoCatalog* catalog, uint64_t bytes);
+/* What adding would add to gufo_catalog_metadata_bytes. */
+size_t gufo_catalog_preview(const GufoCatalog* catalog,
+                            const GufoCatalogPublication* publication);
+/* Adds a record with an unknown id, or changes nothing but the clocks. */
+GufoLedgerStatus gufo_catalog_add(GufoCatalog* catalog,
+                                  const GufoCatalogPublication* publication);
+void gufo_catalog_erase(GufoCatalog* catalog, uint64_t id);
+/* 0 when the id is unknown. */
+int gufo_catalog_record(const GufoCatalog* catalog, uint64_t id,
+                        GufoCatalogRecord* record);
+/* 1 when the record's tokens start `tokens`. */
+int gufo_catalog_is_prefix(const GufoCatalog* catalog, uint64_t id,
+                           uint64_t epoch, const uint32_t* tokens,
+                           size_t count);
+/* Writes the record's tokens; 0 unless they are exactly `count`. */
+int gufo_catalog_tokens(const GufoCatalog* catalog, uint64_t id,
+                        uint32_t* tokens, size_t count);
+/* The records that need a file. Returns their number, of which the first
+   `capacity` ids are written. */
+size_t gufo_catalog_references(const GufoCatalog* catalog, int private_file,
+                               const uint8_t* file, uint64_t* ids,
+                               size_t capacity);
+void gufo_catalog_invalidate(GufoCatalog* catalog, uint64_t id);
+/* A restore; 0 for an unknown or invalid record, -1 once the clock is
+   exhausted. */
+int gufo_catalog_touch(GufoCatalog* catalog, uint64_t id, int64_t used_at);
+void gufo_catalog_use_flushed(GufoCatalog* catalog, uint64_t id);
+/* Orders every record for the following gufo_catalog_next_victim calls. */
+GufoLedgerStatus gufo_catalog_rank(GufoCatalog* catalog);
+/* The best record not tried since the ranking; 0 when none is left. With a
+   digest, a record that these tokens just extended stays. The tier is 0 for a
+   superseded and 2 for a reused record. */
+int gufo_catalog_next_victim(GufoCatalog* catalog, const uint8_t* digest,
+                             const uint32_t* tokens, size_t count, uint64_t* id,
+                             uint64_t* tier);
+size_t gufo_catalog_metadata_bytes(const GufoCatalog* catalog);
+size_t gufo_catalog_token_bytes(const GufoCatalog* catalog);
+/* Whether every total equals its recomputation, for tests. */
+int gufo_catalog_is_consistent(const GufoCatalog* catalog);
 
 #ifdef __cplusplus
 }

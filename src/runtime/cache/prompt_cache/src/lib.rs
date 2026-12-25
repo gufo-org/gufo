@@ -6,6 +6,8 @@
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+pub mod catalog;
+pub mod catalog_ffi;
 pub mod index;
 pub mod ledger;
 pub mod retention;
@@ -59,6 +61,7 @@ pub type GufoLedger = Ledger;
 pub type GufoCharge = Charge;
 pub type GufoChargePin = Pin;
 pub type GufoCacheIndex = Index;
+pub type GufoCatalog = catalog::Catalog;
 pub type GufoRetention = retention::Retention;
 /// `GufoLedgerLimits`.
 pub type GufoLedgerLimits = Limits;
