@@ -131,7 +131,7 @@ pub fn get(url: &[u8], limit: u64, user_cache: Option<&Path>) -> Result<Vec<u8>>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::env;
+    use gufo_testing::{TempDir, env};
 
     #[test]
     fn escape_keeps_unreserved_bytes_and_slashes() {
@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn settings_follow_the_environment() {
         let _lock = env::lock();
-        let dir = crate::fs::scratch("hub-settings");
+        let dir = TempDir::new("hub-settings");
         for name in ["HF_ENDPOINT", "HF_TOKEN", "HF_HOME", "HF_HUB_CACHE"] {
             env::set(name, None);
         }

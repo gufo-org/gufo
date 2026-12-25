@@ -2,7 +2,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 
 use gufo_ffi::Text;
 
-use super::serve;
+use super::{serve, silent};
 use crate::error::Error;
 use crate::ffi::{FetchRequest, Header, Response, gufo_http_fetch};
 
@@ -41,7 +41,7 @@ fn call(request: Option<&FetchRequest>) -> (i32, u16, String) {
 
 #[test]
 fn ffi_rejects_bad_input_and_reports_aborts() {
-    let port = serve(Some(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".to_vec()));
+    let port = serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").port;
     let url = format!("http://127.0.0.1:{port}/");
     let good = FetchRequest::for_test(Text::new(url.as_bytes()), 0, 1000);
     assert_eq!(call(Some(&good)), (2, 0, "internal_error".into()));
@@ -84,7 +84,7 @@ unsafe extern "C" fn never(_: *mut c_void, _: *const u8, _: usize) -> c_int {
 
 #[test]
 fn ffi_head_sink_sees_the_final_response_and_can_stop_it() {
-    let port = serve(Some(b"HTTP/1.1 201 OK\r\nX-One: 1\r\nContent-Length: 2\r\n\r\n{}".to_vec()));
+    let port = serve("HTTP/1.1 201 OK\r\nX-One: 1\r\nContent-Length: 2\r\n\r\n{}").port;
     let url = format!("http://127.0.0.1:{port}");
     let mut request = FetchRequest::for_test(Text::new(url.as_bytes()), 0, 1000);
     request.head = Some(refuse_head);
@@ -108,7 +108,7 @@ unsafe extern "C" fn only_v4_loopback(
 
 #[test]
 fn ffi_address_filter_needs_direct() {
-    let port = serve(Some(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()));
+    let port = serve("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").port;
     let (good, bad) = (format!("http://127.0.0.1:{port}/"), format!("http://127.0.0.2:{port}/"));
     let mut request = FetchRequest::for_test(Text::new(bad.as_bytes()), 0, 1000);
     request.allow_address = Some(only_v4_loopback);
@@ -125,11 +125,11 @@ unsafe extern "C" fn stop(_: *mut c_void) -> c_int {
 
 #[test]
 fn ffi_cancel_allows_no_total_and_stops_the_call() {
-    let url = format!("http://127.0.0.1:{}/", serve(None));
+    let url = silent().url();
     let mut request = FetchRequest::for_test(Text::new(url.as_bytes()), 0, 0);
     request.cancelled = Some(stop);
     assert_eq!(call(Some(&request)), (2, 0, "internal_error".into()));
-    let url = format!("http://127.0.0.1:{}/", serve(None));
+    let url = silent().url();
     request.url = Text::new(url.as_bytes());
     request.cancelled = None;
     (request.low_speed_bytes, request.low_speed_seconds) = (1, 1);

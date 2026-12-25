@@ -177,6 +177,10 @@ let
       # `gufo eval` reads its default dataset at run time and that dataset is
       # core-owned, so exactly one test-tree file is admitted: the core eval
       # fixture. No model test file enters the production derivation.
+      # Cargo reads the manifest of every workspace member, so the crate that
+      # Rust tests share comes along; nothing builds it.
+      || lib.hasPrefix "tests/support/rust" relativePath
+      || lib.hasPrefix "${relativePath}/" "tests/support/rust"
       || relativePath == evalFixture
       || lib.hasPrefix "${relativePath}/" evalFixture;
   };

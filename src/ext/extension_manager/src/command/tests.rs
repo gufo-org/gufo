@@ -4,14 +4,14 @@
 use crate::config::Config;
 use crate::digest;
 use crate::error::Error;
-use crate::fs;
+use crate::host::Stream;
 use crate::host::test::Script;
-use crate::host::{Stream, env};
+use gufo_testing::{TempDir, env};
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
 struct Fixture {
-    root: PathBuf,
+    root: TempDir,
     store: PathBuf,
     sdk: PathBuf,
     registry: PathBuf,
@@ -20,7 +20,6 @@ struct Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
         for name in ["GUFO_EXTENSIONS_DIR", "GUFO_SDK_DIR", "GUFO_EXTENSION_REGISTRY"] {
             env::set(name, None);
         }
@@ -29,7 +28,7 @@ impl Drop for Fixture {
 
 fn fixture(name: &str) -> Fixture {
     let guard = env::lock();
-    let root = fs::scratch(&format!("command-{name}"));
+    let root = TempDir::new(&format!("command-{name}"));
     let store = root.join("store");
     let sdk = root.join("sdk");
     let registry = root.join("index.json");
@@ -51,7 +50,7 @@ fn fixture(name: &str) -> Fixture {
     Fixture { root, store, sdk, registry, _env: guard }
 }
 
-fn config() -> Config {
+pub fn config() -> Config {
     Config {
         build_id: "bid".into(),
         api_version: "0.3.2".into(),

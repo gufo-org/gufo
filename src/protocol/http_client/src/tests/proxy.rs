@@ -1,4 +1,6 @@
-use super::{CA, env};
+use gufo_testing::{CA, TempDir};
+
+use super::env;
 use crate::error::Error;
 use crate::proxy::{no_proxy, select};
 use crate::tls;
@@ -96,10 +98,8 @@ fn no_proxy_matches_curl() {
 
 #[test]
 fn roots_come_from_nix_ssl_cert_file_alone() {
-    let dir = std::env::temp_dir().join(format!("gufo-http-client-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let ca = dir.join("ca.pem");
-    std::fs::write(&ca, CA).unwrap();
+    let dir = TempDir::new("http-client");
+    let ca = dir.write("ca.pem", CA);
     let ca = ca.to_str().unwrap();
     assert!(
         tls::config(&env(&[("NIX_SSL_CERT_FILE", ca), ("SSL_CERT_FILE", "/nonexistent")])).is_ok()
@@ -108,5 +108,4 @@ fn roots_come_from_nix_ssl_cert_file_alone() {
         let result = tls::config(&env(&[("NIX_SSL_CERT_FILE", file), ("SSL_CERT_FILE", ca)]));
         assert_eq!(result.err(), Some(Error::TlsRootsUnavailable), "{file}");
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }

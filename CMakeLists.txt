@@ -1361,6 +1361,11 @@ endfunction()
     TIMEOUT 30
     DISCOVER)
 
+  gufo_add_cargo_test(http_connection_test
+    PACKAGE gufo-api MODULE connection_tests::
+    LABELS cpu server http
+    TIMEOUT 60)
+
   add_executable(asr_metrics_test tests/serving/audio/asr_metrics_test.cpp)
   target_link_libraries(asr_metrics_test PRIVATE gufo_http)
   add_test(NAME asr_metrics_test COMMAND asr_metrics_test)

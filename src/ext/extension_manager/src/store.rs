@@ -169,6 +169,7 @@ pub fn installed_module_path(
 mod tests {
     use super::*;
     use crate::error::Error;
+    use gufo_testing::TempDir;
 
     const STATE: &str = concat!(
         r#"{"schema":1,"extensions":[{"name":"a","version":"0.1.0","source":{"kind":"path","#,
@@ -180,7 +181,7 @@ mod tests {
 
     #[test]
     fn read_then_write_keeps_the_bytes() {
-        let root = fs::scratch("store-roundtrip");
+        let root = TempDir::new("store-roundtrip");
         std::fs::write(root.join("installed.json"), STATE).unwrap();
         let installed = read(&root).unwrap();
         assert_eq!(installed.len(), 2);
@@ -194,7 +195,7 @@ mod tests {
 
     #[test]
     fn wrong_types_read_as_defaults() {
-        let root = fs::scratch("store-defaults");
+        let root = TempDir::new("store-defaults");
         let text = r#"{"schema":1.0,"extensions":[{"name":1,"replace_builtin":"true","source":"x"},{"source":{"kind":true}},2]}"#;
         std::fs::write(root.join("installed.json"), text).unwrap();
         let installed = read(&root).unwrap();
@@ -208,7 +209,7 @@ mod tests {
 
     #[test]
     fn schema_variants_and_truncations_fail_as_cpp() {
-        let root = fs::scratch("store-schema");
+        let root = TempDir::new("store-schema");
         let path = root.join("installed.json");
         for schema in ["2", "\"1\"", "1.5", "-1", "null"] {
             std::fs::write(&path, format!(r#"{{"schema":{schema},"extensions":[]}}"#)).unwrap();
@@ -236,7 +237,7 @@ mod tests {
 
     #[test]
     fn a_missing_store_or_a_file_store_is_empty() {
-        let root = fs::scratch("store-missing");
+        let root = TempDir::new("store-missing");
         assert!(read(&root.join("missing")).unwrap().is_empty());
         std::fs::write(root.join("file"), b"x").unwrap();
         assert!(read(&root.join("file")).unwrap().is_empty());

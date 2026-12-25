@@ -325,6 +325,7 @@ dependencies = [
  "gufo-media-service",
  "gufo-serve-host",
  "gufo-speech-request",
+ "gufo-testing",
  "gufo-video-jobs",
  "gufo-video-parameters",
  "gufo-video-request",
@@ -446,6 +447,7 @@ dependencies = [
  "clap",
  "gufo-http-client",
  "gufo-json",
+ "gufo-testing",
 ]
 
 [[package]]
@@ -458,6 +460,7 @@ dependencies = [
  "gufo-http-client",
  "gufo-json",
  "gufo-sha1",
+ "gufo-testing",
 ]
 
 [[package]]
@@ -501,6 +504,7 @@ version = "0.0.0"
 dependencies = [
  "bytes",
  "gufo-ffi",
+ "gufo-testing",
  "http",
  "http-body-util",
  "hyper",
@@ -688,6 +692,13 @@ name = "gufo-speech-stream"
 version = "0.0.0"
 dependencies = [
  "gufo-json",
+]
+
+[[package]]
+name = "gufo-testing"
+version = "0.0.0"
+dependencies = [
+ "rustls",
 ]
 
 [[package]]

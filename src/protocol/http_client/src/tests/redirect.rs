@@ -1,4 +1,6 @@
-use super::{Fixture, get, run};
+use gufo_testing::{Server, reply};
+
+use super::{get, run};
 use crate::Request;
 use crate::error::Error;
 use crate::redirect::{normalize, resolve};
@@ -60,31 +62,27 @@ fn location_resolves_by_rfc_3986() {
 
 /// `/to<status>/<location>` redirects there, `/hop/<n>` counts down to 0,
 /// and anything unlisted answers 200 with `ok:<path>`.
-fn origin() -> Fixture {
-    Fixture::new(|head| {
-        let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
-        let reply = |status: &str, extra: &str, body: &str| {
-            let length = body.len();
-            format!("HTTP/1.1 {status} X\r\n{extra}Content-Length: {length}\r\n\r\n{body}")
-                .into_bytes()
-        };
+fn origin() -> Server {
+    Server::new(|request| {
+        let path = request.target.as_str();
+        let to = |status, location: &str| reply(status, &[("Location", location)], "");
         if let Some((status, location)) = path.strip_prefix("/to").and_then(|r| r.split_once('/')) {
-            return reply(status, &format!("Location: {location}\r\n"), "");
+            return to(status.parse().unwrap(), location);
         }
         if let Some(n) = path.strip_prefix("/hop/").and_then(|n| n.parse::<u32>().ok())
             && n > 0
         {
-            return reply("302", &format!("Location: /hop/{}\r\n", n - 1), "");
+            return to(302, &format!("/hop/{}", n - 1));
         }
-        match path.as_str() {
-            "/bare" => reply("302", "", ""),
-            "/empty" => reply("302", "Location: \r\n", ""),
-            "/dup" => reply("302", "Location: /a\r\nLocation: /a\r\n", ""),
-            "/conflict" => reply("302", "Location: /a\r\nLocation: /b\r\n", ""),
-            "/big" => reply("302", "Location: /done\r\n", &"x".repeat(100)),
-            "/weird" => reply("302", "Location: /p q/%2f|{}?a b&c=%2f+|{}\r\n", ""),
-            "/abort" => reply("200", "X-Abort: 1\r\n", "x"),
-            _ => reply("200", "", &format!("ok:{path}")),
+        match path {
+            "/bare" => reply(302, &[], ""),
+            "/empty" => to(302, ""),
+            "/dup" => reply(302, &[("Location", "/a"), ("Location", "/a")], ""),
+            "/conflict" => reply(302, &[("Location", "/a"), ("Location", "/b")], ""),
+            "/big" => reply(302, &[("Location", "/done")], "x".repeat(100)),
+            "/weird" => to(302, "/p q/%2f|{}?a b&c=%2f+|{}"),
+            "/abort" => reply(200, &[("X-Abort", "1")], "x"),
+            _ => reply(200, &[], format!("ok:{path}")),
         }
     })
 }
@@ -98,7 +96,7 @@ fn follow(url: &str, max_redirects: u32) -> (Result<u16, Error>, String) {
 #[test]
 fn redirects_follow_any_3xx_with_a_location() {
     let a = origin();
-    let base = format!("http://127.0.0.1:{}", a.port);
+    let base = a.url();
     for status in [300, 301, 302, 303, 304, 305, 306, 307, 308, 399] {
         assert_eq!(follow(&format!("{base}/to{status}//done"), 1), (Ok(200), "ok:/done".into()));
     }
@@ -116,8 +114,8 @@ fn redirects_follow_any_3xx_with_a_location() {
     assert_eq!(follow(&format!("{base}/hop/1"), 0), (Ok(302), String::new()));
     let weird = run(&Request { max_redirects: 1, ..get(&format!("{base}/weird")) }, &[]);
     assert_eq!((weird.0, weird.2), (Ok(200), format!("{base}/p%20q/%2F|{{}}?a+b&c=%2F+|{{}}")));
-    let last = a.heads().pop().unwrap();
-    assert!(last.starts_with("GET /p%20q/%2F|{}?a+b&c=%2F+|{} HTTP/1.1\r\n"), "{last}");
+    let last = a.take_requests().pop().unwrap();
+    assert_eq!(last.target, "/p%20q/%2F|{}?a+b&c=%2F+|{}");
     let abort = run(&Request { max_redirects: 1, ..get(&format!("{base}/to302//abort")) }, &[]);
     assert_eq!((abort.0, abort.1.len()), (Err(Error::Aborted), 0));
     let post = Request { method: crate::Method::Post, max_redirects: 1, ..get(&base) };
@@ -135,10 +133,11 @@ fn authorization_stays_with_the_first_origin() {
         format!("http://127.0.0.1:{}/to302/http://127.0.0.1:{}/to302/{back}", a.port, b.port);
     let request = Request { headers, max_redirects: 5, ..get(&chain) };
     assert_eq!(run(&request, &[]).0, Ok(200));
-    let sent = |heads: Vec<String>| {
-        heads.iter().map(|h| h.contains("Authorization: Bearer t")).collect::<Vec<_>>()
+    let sent = |origin: &Server| -> Vec<bool> {
+        let requests = origin.take_requests();
+        requests.iter().map(|r| r.header("authorization") == Some("Bearer t")).collect()
     };
-    assert_eq!((sent(a.heads()), sent(b.heads())), (vec![true, true], vec![false]));
+    assert_eq!((sent(&a), sent(&b)), (vec![true, true], vec![false]));
     let c = origin();
     let host = format!(
         "http://127.0.0.1:{}/to302/http://LOCALHOST:{}/to302/http://localhost:{0}/x",
@@ -146,10 +145,10 @@ fn authorization_stays_with_the_first_origin() {
     );
     let request = Request { headers, max_redirects: 5, ..get(&host) };
     assert_eq!(run(&request, &[]).0, Ok(200));
-    assert_eq!(sent(c.heads()), [true, false, false]);
+    assert_eq!(sent(&c), [true, false, false]);
     let d = origin();
     let case = format!("http://LOCALHOST:{}/to302/http://localhost:{0}/x", d.port);
     let request = Request { headers, max_redirects: 5, ..get(&case) };
     assert_eq!(run(&request, &[]).0, Ok(200));
-    assert_eq!(sent(d.heads()), [true, true]);
+    assert_eq!(sent(&d), [true, true]);
 }

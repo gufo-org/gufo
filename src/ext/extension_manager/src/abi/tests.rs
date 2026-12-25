@@ -4,8 +4,8 @@
 
 use super::types::*;
 use super::*;
-use crate::host::env;
 use crate::model::Found;
+use gufo_testing::{TempDir, env};
 use std::ffi::{c_int, c_void};
 use std::ptr;
 
@@ -182,19 +182,18 @@ fn host_statuses_reach_the_caller() {
 
     // A missing callback the command needs is a caller bug.
     let _env = env::lock();
-    let root = crate::fs::scratch("abi-missing");
+    let root = TempDir::new("abi-missing");
     env::set("GUFO_EXTENSIONS_DIR", Some(&root));
     let mut state = State::default();
     let host = table(&mut state);
     assert_eq!(run(&[b"remove", b"x"], &host).0, GufoExtensionStatus::Internal);
     env::set("GUFO_EXTENSIONS_DIR", None);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn store_read_reports_the_directory_then_entries() {
     let _env = env::lock();
-    let root = crate::fs::scratch("abi-store");
+    let root = TempDir::new("abi-store");
     env::set("GUFO_EXTENSIONS_DIR", Some(&root));
     let call = |state: &mut State| {
         let config = config(b".so");
@@ -237,7 +236,6 @@ fn store_read_reports_the_directory_then_entries() {
     };
     assert_eq!(status, GufoExtensionStatus::Internal);
     env::set("GUFO_EXTENSIONS_DIR", None);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -261,7 +259,7 @@ fn model_run_checks_like_extension_run() {
 
     // `list` needs the model sources, which this table leaves out.
     let _env = env::lock();
-    let root = crate::fs::scratch("abi-model");
+    let root = TempDir::new("abi-model");
     env::set("GUFO_MODELS_DIR", Some(&root));
     env::set("GUFO_EXTENSIONS_DIR", Some(&root.join("extensions")));
     // SAFETY: as above.
@@ -269,13 +267,12 @@ fn model_run_checks_like_extension_run() {
     assert_eq!(result.0, GufoExtensionStatus::Internal);
     env::set("GUFO_MODELS_DIR", None);
     env::set("GUFO_EXTENSIONS_DIR", None);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn resolve_arguments_reports_each_replacement() {
     let _env = env::lock();
-    let root = crate::fs::scratch("abi-arguments");
+    let root = TempDir::new("abi-arguments");
     env::set("GUFO_MODELS_DIR", Some(&root));
     env::set("GUFO_EXTENSIONS_DIR", Some(&root.join("extensions")));
     std::fs::write(
@@ -352,7 +349,6 @@ fn resolve_arguments_reports_each_replacement() {
     }
     env::set("GUFO_MODELS_DIR", None);
     env::set("GUFO_EXTENSIONS_DIR", None);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 unsafe extern "C" fn space(_: *mut c_void, _: GufoExtensionBytes, bytes: *mut u64) -> c_int {
@@ -398,7 +394,7 @@ fn hub_exports_answer_through_sinks() {
     assert_eq!(status, GufoExtensionStatus::Internal);
 
     // A fetch of nothing needs no transfer, and a broken item is refused.
-    let root = crate::fs::scratch("abi-fetch");
+    let root = TempDir::new("abi-fetch");
     let mut host = table(&mut state);
     host.available_space = Some(space);
     let store = GufoExtensionBytes::new(crate::fs::bytes(&root));
@@ -420,5 +416,4 @@ fn hub_exports_answer_through_sinks() {
         gufo_model_fetch(broken.as_ptr(), 1, store, 4, 1 << 20, &config, &host, some_sink, context)
     };
     assert_eq!(status, GufoExtensionStatus::Internal);
-    let _ = std::fs::remove_dir_all(root);
 }

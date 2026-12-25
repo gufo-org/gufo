@@ -4,9 +4,8 @@ use super::catalog::{self, Catalog, safe_relative_path};
 use super::store::{self, Installed};
 use super::*;
 use crate::error::{Error, parse};
-use crate::fs;
-use crate::host::env;
 use crate::host::test::{Script, blob};
+use gufo_testing::{TempDir, env};
 use std::path::{Path, PathBuf};
 
 const REV: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -74,14 +73,14 @@ fn drafting(dflash: &str, mtp: &str) -> String {
 }
 
 struct Fixture {
-    root: PathBuf,
+    root: TempDir,
     _env: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Fixture {
     fn new(name: &str) -> Self {
         let lock = env::lock();
-        let root = fs::scratch(name);
+        let root = TempDir::new(name);
         env::set("GUFO_MODELS_DIR", Some(&root.join("models")));
         env::set("GUFO_EXTENSIONS_DIR", Some(&root.join("extensions")));
         Fixture { root, _env: lock }
@@ -96,7 +95,6 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         env::set("GUFO_MODELS_DIR", None);
         env::set("GUFO_EXTENSIONS_DIR", None);
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 

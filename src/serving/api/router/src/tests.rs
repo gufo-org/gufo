@@ -54,10 +54,12 @@ pub struct Gate {
     /// Whether the device is lost, and how often the server was told so.
     pub lost: AtomicBool,
     pub told: AtomicUsize,
+    /// The log waits at the gate with the next request's record.
+    pub hold_record: AtomicBool,
 }
 
 impl Gate {
-    fn hold(&self, held: bool) {
+    pub fn hold(&self, held: bool) {
         self.state.lock().unwrap().held = held;
         self.changed.notify_all();
     }
@@ -70,6 +72,11 @@ impl Gate {
         state.waiting -= 1;
         state.served += 1;
         self.changed.notify_all();
+    }
+
+    /// Waits until `count` calls wait at the gate.
+    pub fn wait_for(&self, count: usize) {
+        self.wait(|state| state.waiting == count);
     }
 
     fn wait(&self, ready: impl Fn(&State) -> bool) {
@@ -141,6 +148,19 @@ extern "C" fn log_enabled(_: *mut c_void, _: u32) -> c_int {
 }
 extern "C" fn log(_: *mut c_void, _: u32, _: GufoHttpSliceView, _: GufoHttpSliceView) {}
 extern "C" fn log_request(_: *mut c_void, _: *const GufoApiRequestLog) {}
+
+extern "C" fn log_all(_: *mut c_void, _: u32) -> c_int {
+    1
+}
+
+#[allow(unsafe_code)]
+extern "C" fn gate_record(context: *mut c_void, _: *const GufoApiRequestLog) {
+    // SAFETY: as in `enter`.
+    let gate = unsafe { &*context.cast::<Gate>() };
+    if gate.hold_record.swap(false, Ordering::SeqCst) {
+        gate.pass();
+    }
+}
 
 pub const NO_SPEECH: GufoApiSpeechRunner =
     GufoApiSpeechRunner { service: std::ptr::null(), runner: GufoSpeechRunner::NONE };
@@ -264,7 +284,7 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
 pub struct Server {
     server: Arc<GufoHttpServer>,
     pub gate: Arc<Gate>,
-    port: u16,
+    pub port: u16,
     run: Option<JoinHandle<()>>,
 }
 
@@ -286,6 +306,8 @@ impl Server {
         let gate = Arc::new(Gate::default());
         let table = GufoApiHost {
             device_lost: Some(gate_lost),
+            log_enabled: Some(log_all),
+            log_request: Some(gate_record),
             ..table(Arc::as_ptr(&gate).cast_mut().cast())
         };
         let address = "127.0.0.1";
@@ -379,7 +401,7 @@ fn the_connection_limit_counts_running_handlers() {
         let server = Server::start(2);
         server.gate.hold(true);
         let held = [server.get(path), server.get(path)];
-        server.gate.wait(|state| state.waiting == 2);
+        server.gate.wait_for(2);
         for other in ROUTES {
             assert_eq!(status(server.get(other)), 503, "{other} beside {path}");
         }
@@ -397,7 +419,7 @@ fn a_client_that_leaves_keeps_its_place_until_the_handler_returns() {
         let server = Server::start(1);
         server.gate.hold(true);
         let client = server.get(path);
-        server.gate.wait(|state| state.waiting == 1);
+        server.gate.wait_for(1);
         client.shutdown(Shutdown::Both).unwrap();
         drop(client);
         std::thread::sleep(Duration::from_millis(50));
@@ -444,7 +466,7 @@ fn stopping_waits_for_running_handlers() {
         let mut server = Server::start(4);
         server.gate.hold(true);
         let client = server.get(path);
-        server.gate.wait(|state| state.waiting == 1);
+        server.gate.wait_for(1);
         server.stop();
         let run = server.run.take().unwrap();
         std::thread::sleep(Duration::from_millis(100));

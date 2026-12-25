@@ -143,6 +143,7 @@ mod tests {
     use super::*;
     use crate::error::Error;
     use crate::host::test::Script;
+    use gufo_testing::TempDir;
 
     fn sdk(description: &str) -> Sdk {
         Sdk { root: PathBuf::from("/sdk"), description: parse(description.as_bytes()).unwrap() }
@@ -181,7 +182,7 @@ mod tests {
             (&b"/bin/cmake"[..], &b"/bin/ninja"[..])
         );
         assert_eq!(host.names(), ["find_executable", "find_executable"]);
-        let root = fs::scratch("sdk-recorded");
+        let root = TempDir::new("sdk-recorded");
         let recorded = fs::bytes(&root).to_vec();
         let cmake = gufo_json::dump(
             &crate::fields::string(root.to_str().unwrap()),

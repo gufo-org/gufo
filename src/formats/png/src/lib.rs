@@ -4,6 +4,8 @@
 mod decode;
 mod encode;
 mod rgba;
+#[cfg(test)]
+mod tests;
 
 use std::ffi::c_void;
 

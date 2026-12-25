@@ -9,5 +9,7 @@ pub mod hub;
 pub mod metadata;
 pub mod registry;
 mod sha256;
+#[cfg(test)]
+mod tests;
 
 pub use sha256::Hashers;

@@ -47,6 +47,8 @@ pub use decision::{DecideError, Decided, decide_body};
 pub use ffi::*;
 
 #[cfg(test)]
+mod connection_tests;
+#[cfg(test)]
 mod generation_tests;
 #[cfg(test)]
 mod media_tests;
