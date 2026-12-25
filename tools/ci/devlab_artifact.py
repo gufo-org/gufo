@@ -28,6 +28,7 @@ class GitHub:
         self.repository = repository
         self.root = f"https://api.github.com/repos/{repository}"
         self.requests, self.used, self.remaining = 0, [], '?'
+        self.pause = None  # Replaces time.sleep while waiting, if set.
 
     def count(self, headers):
         """Note one request, and the quota that GitHub reports with its answer."""
@@ -62,7 +63,8 @@ class GitHub:
                 self.count(error.headers)
                 if missing and error.code == 404:
                     return None
-                if (once and error.code >= 500) or not wait_out_rate_limit(error, retries, deadline):
+                if (once and error.code >= 500) or not wait_out_rate_limit(
+                        error, retries, deadline, self.pause):
                     raise
                 retries += 1
 
@@ -109,14 +111,14 @@ def rate_limit_delay(error, retries=0):
     return None
 
 
-def wait_out_rate_limit(error, retries, deadline):
+def wait_out_rate_limit(error, retries, deadline, pause=None):
     """Sleep through a rate limit or outage and return True, or return False to fail now."""
     delay = rate_limit_delay(error, retries)
     if delay is None or time.monotonic() + delay > deadline:
         return False
     reason = "unavailable" if error.code >= 500 else "rate limited"
     print(f"GitHub API {reason} (HTTP {error.code}); retrying in {delay:.0f}s", flush=True)
-    time.sleep(delay)
+    (pause or time.sleep)(delay)
     return True
 
 

@@ -73,6 +73,39 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      # Before any wait for GitHub's request limit, so that a manual run tests the
+      # commits it was started for. Git does not use that limit. The job's
+      # outputs are set only after the authorization.
+      - name: Read PR revisions
+        id: started
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::Invalid PR number"; exit 1; }
+          url=https://github.com/gufo-org/gufo.git
+          refs=$(git ls-remote "$url" "refs/pull/$PR_NUMBER/head" "refs/pull/$PR_NUMBER/merge")
+          head=$(awk '$2 ~ /\/head$/ { print $1 }' <<<"$refs")
+          merge=$(awk '$2 ~ /\/merge$/ { print $1 }' <<<"$refs")
+          [[ -n "$head" && -n "$merge" ]] || {
+            echo "::error::PR has no merge commit; it is closed or conflicts with main."
+            exit 1
+          }
+          git fetch --quiet "$url" "$merge" "+refs/heads/main:refs/ci/main"
+          [[ "$(git rev-parse "$merge^2")" == "$head" ]] || {
+            echo "::error::GitHub has no merge commit for $head: start again in a minute, or rebase the PR if it conflicts with main."
+            exit 1
+          }
+          # The merge commit stays behind when main moves on into a conflict.
+          git merge-tree --write-tree refs/ci/main "$head" > /dev/null || {
+            echo "::error::PR does not merge cleanly into main; rebase it."
+            exit 1
+          }
+          echo "Testing $head, merged as $merge"
+          printf 'head=%s\nmerge=%s\n' "$head" "$merge" >> "$GITHUB_OUTPUT"
+
       # Pull requests follow the repository's fork approval policy, like CI.
       # Dispatches require Maintain or Admin.
       - name: Authorize manual run
@@ -84,8 +117,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for actor in "$DISPATCH_ACTOR" "$RERUN_ACTOR"; do
-            role=$(python3 tools/ci/devlab_status.py role --actor "$actor" || true)
+          roles=$(python3 tools/ci/devlab_status.py role --actor "$DISPATCH_ACTOR" --actor "$RERUN_ACTOR") || roles=
+          mapfile -t roles <<<"$roles"
+          actors=("$DISPATCH_ACTOR" "$RERUN_ACTOR")
+          [[ ${#roles[@]} -le 2 ]] || roles=()
+          for i in 0 1; do
+            actor=${actors[i]} role=${roles[i]:-}
             case "$role" in
               admin|maintain) echo "Authorized $actor" ;;
               *) echo "::error::Dispatching functional checks requires Maintain or Admin access."; exit 1 ;;
@@ -95,24 +132,17 @@ jobs:
       - name: Pin PR revisions
         id: revision
         env:
-          GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number }}
-          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
-          EVENT_MERGE: ${{ github.event_name == 'pull_request' && github.sha || '' }}
+          # Test the revision that triggered the event; a later push starts its own run.
+          # Like CI, test the PR merged into main: suites from main then always
+          # run against a binary that contains the server changes they expect.
+          head: ${{ steps.started.outputs.head || github.event.pull_request.head.sha }}
+          merge: ${{ steps.started.outputs.merge || (github.event_name == 'pull_request' && github.sha) || '' }}
         shell: bash
         run: |
           set -euo pipefail
           [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::Invalid PR number"; exit 1; }
-          # Test the revision that triggered the event; a later push starts its own run.
-          # Like CI, test the PR merged into main: suites from main then always
-          # run against a binary that contains the server changes they expect.
-          head=$EVENT_HEAD merge=$EVENT_MERGE
-          if [[ -z "$head" || -z "$merge" ]]; then
-            pull=$(python3 tools/ci/devlab_status.py revision --pr "$PR_NUMBER")
-            head=$(sed -n 's/^head=//p' <<<"$pull")
-            merge=$(sed -n 's/^merge=//p' <<<"$pull")
-          fi
-          [[ -n "$merge" ]] || { echo "::error::PR does not merge cleanly into main; rebase it."; exit 1; }
+          [[ -n "$head" && -n "$merge" ]] || { echo "::error::No PR revisions"; exit 1; }
           {
             echo "head=$head"
             echo "merge=$merge"
@@ -657,12 +687,14 @@ jobs:
           PR_NUMBER: ${{ needs.authorize.outputs.pr }}
           HEAD_SHA: ${{ needs.authorize.outputs.head }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # A cancelled run has a successor that starts only after this job.
+          WAIT: ${{ contains(needs.*.result, 'cancelled') && 60 || 3900 }}
         shell: bash
         run: |
           set -euo pipefail
           state=$(sed -n 's/^state=//p' status.env)
           description=$(sed -n 's/^description=//p' status.env)
-          python3 tools/ci/devlab_status.py status --sha "$HEAD_SHA" \
-            --state "$state" --description "$description" --url "$RUN_URL"
-          # Update one comment per PR instead of adding one per run.
-          python3 tools/ci/devlab_status.py comment --pr "$PR_NUMBER" --body comment.md
+          # Updates one comment per PR instead of adding one per run.
+          python3 tools/ci/devlab_status.py --wait "$WAIT" publish --sha "$HEAD_SHA" \
+            --state "$state" --description "$description" --url "$RUN_URL" \
+            --pr "$PR_NUMBER" --body comment.md

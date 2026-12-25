@@ -53,7 +53,13 @@ All jobs of all workflows share one hourly quota of GitHub API requests. When it
 is spent, a functional run still starts: the pending status only informs, so a
 failure to set it is a warning. The result is what merging requires, so
 `tools/ci/devlab_status.py` waits for up to 65 minutes to set it and fails the
-job otherwise; a manual run waits the same way for its authorization. Jobs that
+job otherwise; a manual run waits the same way for its authorization, with the
+commits it was started for. The result job also runs after a cancel, and the
+next run of the pull request starts after it. It therefore stops waiting when
+the run was cancelled or the pull request has a new head. Only a restart for the
+same commit can wait longer; a force-cancel ends that. The results of forks come
+from `devlab-comment.yml`, which does not wait: at the limit their status stays
+missing or pending until that workflow is run again. Jobs that
 call the API log the quota's `x-ratelimit-used` and `x-ratelimit-remaining`.
 
 ## Caches

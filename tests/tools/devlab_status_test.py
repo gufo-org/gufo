@@ -3,13 +3,14 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from email.message import Message
+from http.client import RemoteDisconnected
 import io
 import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/ci'))
@@ -37,9 +38,9 @@ class Answer(io.BytesIO):
         self.headers = headers(**values)
 
 
-def run(*arguments, answers=()):
-    """Exit code, output, log, the requests made and the waits."""
-    sent, waits, answers = [], [], list(answers)
+def run(*arguments, answers=(), moves=()):
+    """Exit code, output, log, the requests made and the waits. `moves`: what each look at the head finds."""
+    sent, waits, answers, moves = [], [], list(answers), list(moves)
 
     def urlopen(request, timeout):
         sent.append((request.get_method(), request.full_url.partition('/repos/o/r')[2],
@@ -57,6 +58,7 @@ def run(*arguments, answers=()):
         clock[0] += seconds
 
     with patch.object(devlab_artifact, 'urlopen', urlopen), patch.dict('os.environ', GH_TOKEN='t'), \
+            patch.object(devlab_status, 'moved', lambda *_: moves.pop(0) if moves else False), \
             patch.object(devlab_artifact.time, 'sleep', sleep), \
             patch.object(devlab_artifact.time, 'monotonic', lambda: clock[0]), \
             redirect_stdout(out), redirect_stderr(log):
@@ -89,14 +91,13 @@ class StatusTest(unittest.TestCase):
         self.assertIn('x-ratelimit-used 5000 to 1', log)
 
     def test_result_that_cannot_be_set_fails(self):
-        for answer in (error(403, b'{"message": "Resource not accessible by integration"}'), error(422),
-                       URLError('unreachable')):
+        for answer in (error(403, b'{"message": "Resource not accessible by integration"}'), error(422)):
             code, _, log, _, waits = status(answers=[answer])
             self.assertEqual((code, waits), (1, []))
             self.assertIn('::error::', log)
 
     def test_pending_status_only_warns(self):
-        for answer in (self.spent(1800), error(403), error(422), URLError('unreachable'), TimeoutError()):
+        for answer in (self.spent(1800), error(403), error(422)):
             code, _, log, sent, waits = status('pending', '--optional', '--wait', '60', answers=[answer])
             self.assertEqual((code, len(sent), waits), (0, 1, []))
             self.assertIn('::warning::', log)
@@ -108,30 +109,50 @@ class StatusTest(unittest.TestCase):
         self.assertNotIn('::warning::', log)
 
 
+    def test_dropped_connections_and_internal_errors_are_retried(self):
+        for failure in (error(500), URLError('unreachable'), TimeoutError(), ConnectionResetError(),
+                        RemoteDisconnected('closed')):
+            code, _, _, sent, waits = status(answers=[failure, failure, Answer({})])
+            self.assertEqual((code, len(sent), len(waits)), (0, 3, 2))
+        code, _, log, sent, waits = status(answers=[URLError('unreachable')] * 20)
+        self.assertEqual((code, len(sent)), (1, 7))
+        self.assertLess(sum(waits), 3900)
+        code, _, log, _, waits = status('pending', '--optional', '--wait', '60', answers=[URLError('x')] * 20)
+        self.assertEqual(code, 0)
+        self.assertLess(sum(waits), 60)
+        self.assertIn('::warning::', log)
+
+
 class LookupTest(unittest.TestCase):
-    def test_role_prints_nothing_but_the_role(self):
-        code, out, _, sent, _ = run('role', '--actor', 'app[bot]', answers=[error(503), Answer({'role_name': 'admin'})])
-        self.assertEqual((code, out), (0, 'admin\n'))
+    def test_role_prints_nothing_but_the_roles(self):
+        code, out, _, sent, _ = run('role', '--actor', 'app[bot]', '--actor', 'x', answers=[
+            error(503), Answer({'role_name': 'admin'}), Answer({'role_name': 'write'})])
+        self.assertEqual((code, out), (0, 'admin\nwrite\n'))
         self.assertEqual(sent[0][1], '/collaborators/app%5Bbot%5D/permission')
+
+    def test_one_actor_takes_one_request(self):
+        code, out, _, sent, _ = run('role', '--actor', 'x', '--actor', 'x', answers=[Answer({'role_name': 'admin'})])
+        self.assertEqual((code, out, len(sent)), (0, 'admin\nadmin\n', 1))
 
     def test_unknown_role_is_no_role(self):
         for answer in (error(404), error(403), Answer({})):
-            code, out, *_ = run('role', '--actor', 'x', answers=[answer])
+            code, out, *_ = run('role', '--actor', 'x', '--actor', 'y', answers=[Answer({'role_name': 'admin'}), answer])
             self.assertEqual((code, out), (1, ''))
-
-    def test_revision_takes_one_request(self):
-        for merge, line in (('m' * 40, 'm' * 40), (None, '')):
-            code, out, _, sent, _ = run('revision', '--pr', '7', answers=[
-                Answer({'head': {'sha': SHA}, 'merge_commit_sha': merge})])
-            self.assertEqual((code, out, len(sent)), (0, f'head={SHA}\nmerge={line}\n', 1))
 
 
 class CommentTest(unittest.TestCase):
-    def comment(self, answers, text=devlab_status.MARKER + ' new'):
+    def comment(self, answers, text=devlab_status.MARKER + ' new', **options):
+        """The requests after the one for the status."""
+        code, out, log, sent, waits = self.publish([Answer({}), *answers], text, **options)
+        self.assertEqual(sent[0][:2], ('POST', f'/statuses/{SHA}'))
+        return code, out, log, sent[1:], waits
+
+    def publish(self, answers, text=devlab_status.MARKER + ' new', **options):
         with tempfile.TemporaryDirectory() as directory:
             body = Path(directory) / 'comment.md'
             body.write_text(text, encoding='utf-8')
-            return run('comment', '--pr', '7', '--body', str(body), answers=answers)
+            return run('publish', '--sha', SHA, '--state', 'failure', '--description', 'd', '--url', 'u',
+                       '--pr', '7', '--body', str(body), answers=answers, **options)
 
     def row(self, id_, login='github-actions[bot]', body=devlab_status.MARKER + ' old'):
         return {'id': id_, 'user': {'login': login}, 'body': body}
@@ -145,8 +166,30 @@ class CommentTest(unittest.TestCase):
             ('PATCH', '/issues/comments/200')])
 
     def test_new_comment_is_not_repeated_after_a_gateway_error(self):
-        code, _, _, sent, _ = self.comment([Answer([]), error(502)])
-        self.assertEqual((code, [m for m, *_ in sent]), (1, ['GET', 'POST']))
+        for failure in (error(502), error(500), URLError('dropped')):
+            code, _, _, sent, _ = self.comment([Answer([]), failure])
+            self.assertEqual((code, [m for m, *_ in sent]), (1, ['GET', 'POST']))
+
+    def test_status_and_comment_share_one_deadline(self):
+        limited = error(429, retry_after='2400')
+        code, _, _, sent, waits = self.publish([limited, Answer({}), error(429, retry_after='2400')])
+        self.assertEqual((code, [p for _, p, _ in sent]), (1, [f'/statuses/{SHA}'] * 2 + [
+            '/issues/7/comments?per_page=100&page=1']))
+        self.assertLess(sum(waits), 3900)
+
+    def test_a_new_head_ends_the_wait(self):
+        for failure, moves in ((error(429, retry_after='3000'), [False, True]), (URLError('x'), [True])):
+            code, _, log, sent, waits = self.publish([failure], moves=moves)
+            self.assertEqual((code, len(sent)), (1, 1))
+            self.assertLessEqual(sum(waits), 60)
+            self.assertIn('no longer the head', log)
+
+    def test_head_is_read_with_git(self):
+        for answer, expected in ((f'{SHA}\trefs/pull/7/head\n', False), (f'{"b" * 40}\trefs/pull/7/head\n', True), ('', False)):
+            with patch.object(devlab_status.subprocess, 'run', return_value=Mock(stdout=answer)):
+                self.assertEqual(devlab_status.moved('o/r', '7', SHA), expected)
+        with patch.object(devlab_status.subprocess, 'run', side_effect=OSError):
+            self.assertFalse(devlab_status.moved('o/r', '7', SHA))
 
     def test_comment_without_marker_is_refused(self):
         self.assertEqual(self.comment([], text='x')[0], 1)
