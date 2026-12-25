@@ -46,6 +46,9 @@ When the GPU driver resets, the process can't recover:
   `device_lost`;
 - Gufo logs `event=device_lost`, shuts down and exits with status 75.
 
+If the HTTP server itself fails, Gufo logs `event=server_failed`, unloads the
+model and exits with status 1.
+
 Run it under a supervisor that restarts on failure, such as systemd's
 `Restart=on-failure` or a container restart policy: a restart is the only
 recovery.

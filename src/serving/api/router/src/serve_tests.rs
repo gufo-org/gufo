@@ -2,20 +2,32 @@
 //! test's own. The real process is in tests/cli/serve/server_program_test.py.
 #![allow(unsafe_code)]
 
-use crate::serve::{GufoServedModel, GufoServerProcess, serve};
+use crate::serve::{GufoServedModel, GufoServerProcess, serve, serve_on};
 use crate::tests::table;
 use gufo_ffi::input;
-use gufo_http_server::{GufoHttpServerConfig, GufoHttpSliceView};
+use gufo_http_server::{
+    Application, Exchange, GufoHttpServer, GufoHttpServerConfig, GufoHttpSliceView, ReplyFuture,
+};
+use http::Request;
 use std::ffi::{c_int, c_void};
 use std::io::Write;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Set once the server listens.
 static SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+/// The tests share the process of the callbacks, so one runs at a time.
+fn alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    let alone = ALONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    SEEN.lock().unwrap().clear();
+    SIGNAL.store(0, Ordering::SeqCst);
+    alone
+}
 
 fn saw(what: impl Into<String>) {
     SEEN.lock().unwrap().push(what.into());
@@ -110,6 +122,7 @@ fn limited<T>(call: impl FnOnce() -> T) -> T {
 
 #[test]
 fn a_server_handles_signals_before_it_says_that_it_listens() {
+    let _alone = alone();
     // A server that does not start leaves the signals alone, and its model
     // does not hear of a stop.
     // SAFETY: the callbacks are static, and so are the addresses.
@@ -138,4 +151,42 @@ fn a_server_handles_signals_before_it_says_that_it_listens() {
             "stopped",
         ]
     );
+}
+
+/// Panics where the listener asks it for a lost device.
+struct Panics;
+
+impl Application for Panics {
+    fn call(&self, _: Request<Exchange>) -> ReplyFuture {
+        unreachable!("no request comes")
+    }
+
+    fn device_lost(&self) -> bool {
+        panic!("the listener's own")
+    }
+
+    fn liveness(&self) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+#[test]
+fn a_server_that_fails_is_no_normal_stop() {
+    let _alone = alone();
+    let model = served("127.0.0.1", 0);
+    // SAFETY: the callbacks are static, and so is the address.
+    let start = |app| unsafe { GufoHttpServer::with_application(&model.config, app) }.unwrap();
+    let ran = start(Arc::new(Panics));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ran.run())).is_err());
+    for (server, why) in [
+        (start(Arc::new(Panics)), "the HTTP server panicked"),
+        (ran, "HTTP server has already been run"),
+    ] {
+        // SAFETY: as above.
+        assert_eq!(limited(|| unsafe { serve_on(server, &model) }), Ok(1));
+        let seen = std::mem::take(&mut *SEEN.lock().unwrap());
+        let failed = format!("3 event=server_failed exit_status=1 reason={why}");
+        assert_eq!(seen.last(), Some(&failed), "{seen:?}");
+        assert!(!seen.contains(&"stopped".to_owned()), "{seen:?}");
+    }
 }
