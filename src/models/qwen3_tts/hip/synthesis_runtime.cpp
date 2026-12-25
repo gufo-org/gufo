@@ -1483,19 +1483,18 @@ private:
         const auto now = std::chrono::steady_clock::now();
         for (auto& slot : waiting) {
           std::string err;
+          const auto text_seen = std::chrono::steady_clock::time_point(
+              std::chrono::steady_clock::duration(
+                  slot.job->text_seen.load(std::memory_order_acquire)));
+          std::string wait_error = slot.text_wait.Count(now, text_seen);
           const TextRow row = slot.job->Cancelled() || stopping
                                   ? TextRow::kFailed
                                   : NextTextRow(slot, hidden_size, &err);
           if (row == TextRow::kReady) {
-            slot.text_wait.End(now);
             slot.job->wants_text.store(false, std::memory_order_release);
             resumed.push_back(std::move(slot));
             continue;
           }
-          const auto text_seen = std::chrono::steady_clock::time_point(
-              std::chrono::steady_clock::duration(
-                  slot.job->text_seen.load(std::memory_order_acquire)));
-          std::string wait_error = slot.text_wait.Error(now, text_seen);
           if (row == TextRow::kWaiting && wait_error.empty()) {
             still_waiting.push_back(std::move(slot));
             continue;

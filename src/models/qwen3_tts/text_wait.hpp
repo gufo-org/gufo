@@ -24,23 +24,25 @@ public:
   /// 2.4 codec frames per text token (ten texts in nine languages), so the
   /// default context of 4096 positions ends an utterance after some 1700
   /// tokens. A language model that writes five tokens per second needs under
-  /// 6 minutes for those, which leaves the rest for its pauses.
+  /// 6 minutes for those, which leaves the rest for its pauses. One that writes
+  /// fewer than about two per second can reach the limit with a long text.
   static constexpr auto kTotalLimit = std::chrono::minutes(10);
 
   /// The slot starts to wait.
-  void Begin(Clock::time_point now) { since_ = now; }
+  void Begin(Clock::time_point now) { since_ = counted_ = now; }
 
-  /// The slot has text again.
-  void End(Clock::time_point now) { total_ += now - since_; }
-
-  /// Why a slot that still waits must fail, or empty while it may go on.
-  /// `text_seen` is when text other than whitespace last arrived.
-  [[nodiscard]] std::string Error(Clock::time_point now,
-                                  Clock::time_point text_seen) const {
+  /// Counts the wait up to `now` and tells why the slot must fail if it still
+  /// has no text, or empty while it may go on. Each look for text calls it,
+  /// also the one that finds some. `text_seen` is when text other than
+  /// whitespace last arrived.
+  [[nodiscard]] std::string Count(Clock::time_point now,
+                                  Clock::time_point text_seen) {
+    total_ += now - counted_;
+    counted_ = now;
     if (now - std::max(since_, text_seen) >= kStallTimeout) {
       return std::string(kStalledError);
     }
-    if (total_ + (now - since_) >= kTotalLimit) {
+    if (total_ >= kTotalLimit) {
       return "Qwen3-TTS waited " + std::to_string(kTotalLimit.count()) +
              " minutes in total for text input";
     }
@@ -49,6 +51,7 @@ public:
 
 private:
   Clock::time_point since_;
+  Clock::time_point counted_;
   Clock::duration total_{};
 };
 

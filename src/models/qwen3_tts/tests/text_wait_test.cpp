@@ -25,7 +25,7 @@ struct Slot {
   TextWait::Clock::time_point now{std::chrono::hours(100)};
   TextWait::Clock::time_point text_seen{};
 
-  [[nodiscard]] std::string Error() const { return wait.Error(now, text_seen); }
+  [[nodiscard]] std::string Error() { return wait.Count(now, text_seen); }
 
   /// Waits for `gap`, then gets text. Returns the error just before it.
   std::string WaitForText(TextWait::Clock::duration gap) {
@@ -33,7 +33,6 @@ struct Slot {
     now += gap;
     std::string error = Error();
     text_seen = now;
-    wait.End(now);
     return error;
   }
 };
@@ -93,6 +92,19 @@ void TestLettersOfOneWordCountInTotal() {
   Check(slot.Error() == kTotalError, "one long wait reaches the total");
 }
 
+void TestPollingDoesNotChangeTheTotal() {
+  // The runner looks for text every few milliseconds during a wait.
+  Slot slot;
+  int looks = 0;
+  slot.wait.Begin(slot.now);
+  while (slot.Error().empty()) {
+    slot.now += 5ms;
+    slot.text_seen = slot.now;
+    Check(++looks <= 120000, "600 s are 120000 looks of 5 ms");
+  }
+  Check(looks == 120000, "looking often does not count a wait twice");
+}
+
 void TestSpeakingDoesNotCount() {
   Slot slot;
   for (int i = 0; i < 1000; ++i) {
@@ -109,6 +121,11 @@ void TestNormalClientsStayBelow() {
     Check(model.WaitForText(token % 68 == 0 ? 9900ms : 200ms).empty(),
           "a slow language model with pauses never reaches the limit");
   }
+  // A language model with three tokens per second and the same text.
+  Slot slow;
+  for (int token = 1; token <= 1700; ++token) {
+    Check(slow.WaitForText(333ms).empty(), "three tokens per second go on");
+  }
   // A person who types a token per second for more than nine minutes.
   Slot typist;
   for (int token = 1; token <= 590; ++token) {
@@ -123,6 +140,7 @@ int main() {
   TestSlowClientReachesTheTotalLimit();
   TestTotalLimitIsExact();
   TestLettersOfOneWordCountInTotal();
+  TestPollingDoesNotChangeTheTotal();
   TestSpeakingDoesNotCount();
   TestNormalClientsStayBelow();
   return 0;

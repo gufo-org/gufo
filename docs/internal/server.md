@@ -661,7 +661,8 @@ live sessions together with every other connection. The session's
 16384-byte utterance cap bounds the queued text. Qwen3-TTS fails a live
 request that gets no text for 10 seconds (before its first word, while
 queued or while its slot waits), whose slot has waited 10 minutes in total
-(`TextWait::kTotalLimit`), or whose speech ends (EOS or
+(`TextWait::kTotalLimit`; a long text at fewer than about two tokens per
+second can reach it), or whose speech ends (EOS or
 `max_new_tokens`) before text it has received; the synthesis thread then
 reports the error itself and closes the socket (1011). Otherwise output
 streaming does not change model prompt construction.
