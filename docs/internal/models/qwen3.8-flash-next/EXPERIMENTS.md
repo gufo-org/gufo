@@ -1,5 +1,36 @@
 # Qwen3.8 Flash-Next experiments
 
+## Recurrence of several users (December 26, 2026)
+
+UD-Q4_K_XL, and Qwen4 35B-A3B UD-Q4_K_XL, ROCm 10.1, gfx1151, against `main` at
+`2e12381fd`. `gufo serve`, greedy completions that decode together, no drafter;
+total decode tok/s, builds in the order main, new, new, main, the means of six
+rounds a side (four with long prompts). Texts are identical in every row.
+
+| Model | Users | `main` | New | |
+| --- | ---: | ---: | ---: | --- |
+| Flash-Next | 3 | 66.32 | 66.16 | same path |
+| Flash-Next | 4 | 75.64 | 76.01 | +0.5%, within the spread |
+| Flash-Next | 6 | 89.56 | 90.62 | +1.2%, one slow `main` round; +0.7% without it |
+| Flash-Next | 8 | 97.57 | 98.71 | +1.2%, every round above every `main` round |
+| Flash-Next, prompts of about 4,700 tokens | 4 | 73.72 | 74.03 | +0.4%, within the spread |
+| Flash-Next, prompts of about 4,700 tokens | 8 | 96.24 | 99.27 | +3.1%, every round above every `main` round |
+| Qwen4 Q4 | 4 | 154.47 | 154.63 | same path |
+| Qwen4 Q4 | 6 | 186.16 | 186.58 | +0.2%, within the spread |
+| Qwen4 Q4 | 8 | 207.59 | 208.30 | +0.3%, within the spread |
+
+DFlash2 with four and eight users: +1.3% and +1.9% on Flash-Next, +0.2% and
++0.8% on Qwen4 Q4, all within a spread of 2 to 10%.
+
+| Experiment | Outcome |
+| --- | --- |
+| The recurrence of a chained batch in launches of its own (convolution with the q and k norms, recurrence, epilogue) instead of `GdnDecodeFusedKernel`, from 192 value heads over all users: four users of Flash-Next, six of Qwen4 | **Retained**: no block waits for another. In the fused launch, waiting blocks hold wave slots, the likely reason for its slower reads. Cold states, mean over a 16-row chain: 200 → 172 µs per layer at eight users (reading the states alone takes 105), 105 → 96 at four; with 32 heads 135 → 122 and 71 → 69. Two users are level or slower and keep the fused launch. `gdn_ops` compares the bytes of all routes. |
+| Plain instead of nontemporal stores when these launches write the state back | **Retained**: 622 → 356 µs for such a pass at eight users. The fused launch keeps its nontemporal stores and takes 297. |
+| Convolution and norms as two launches, from three users on | Replaced: Qwen4 lost 1.2% at four users. In one launch a wave owns a whole head, so its norm needs no other block. |
+| Keys and queries read once per block into LDS | Rejected: 145–187 µs without a replay and 249–329 with eight rows, against 136 and 168. |
+| 16 instead of 12 waves per SIMD for the recurrence | Rejected: capped at 96 registers it spills. A copy without the rollback branch needs 94 to 99 depending on small changes, and at 94 gains 6% with 14 replayed rows but nothing without a replay. |
+| Distinct experts per layer | Measured: 19.6 of 20 at two users, 37.9 of 40 at four, 70.3 of 80 at eight (Qwen4 15.8 of 16, 29.8 of 32, 54.2 of 64). At eight users the gate and up launch takes 576 µs against 538 to read its weights, the down launch 373 against 359. |
+
 ## Decode prefetch placement (December 25, 2026)
 
 UD-Q4_K_XL, and Qwen4 35B-A3B UD-Q4_K_XL and UD-Q8_K_XL, ROCm 10.1, gfx1151,
