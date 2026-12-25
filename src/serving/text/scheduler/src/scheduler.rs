@@ -5,6 +5,7 @@ use crate::budget::{OutputBudget, PromptBudget};
 use crate::host::{Host, Lane, Settings};
 use crate::log::Level;
 use crate::metrics::{Metrics, SlotMetrics};
+use crate::policy::Policy;
 use crate::queue::Queue;
 use crate::request::{Job, Request, RequestOptions};
 use crate::stall::{Stop, monitor};
@@ -64,6 +65,7 @@ pub struct Shared {
     pub common: Arc<Common>,
     pub slots: Vec<SlotMetrics>,
     pub plans: Vec<GufoSchedulerPlan>,
+    pub policy: Policy,
     pub queue: Mutex<Queue>,
     /// The queue's length, so that the worker takes its lock only for work.
     pub queued: Arc<AtomicUsize>,
@@ -265,7 +267,7 @@ pub struct Scheduler {
 }
 
 impl Scheduler {
-    /// `None` when a thread does not start.
+    /// `None` for an incomplete profile, or when a thread does not start.
     pub fn start(
         host: Host,
         options: Settings,
@@ -273,6 +275,7 @@ impl Scheduler {
         slots: Vec<SlotMetrics>,
         plans: Vec<GufoSchedulerPlan>,
     ) -> Option<Self> {
+        let policy = Policy::new(options.profile, options.incremental_prefill)?;
         let capacity = options.capacity;
         let stall_timeout = Duration::from_millis(options.stall_timeout_ms);
         let queued = Arc::new(AtomicUsize::new(0));
@@ -290,6 +293,7 @@ impl Scheduler {
             }),
             slots,
             plans,
+            policy,
             queue: Mutex::new(Queue::new(Arc::clone(&queued), metrics.requests_deferred)),
             queued,
             arrived: Condvar::new(),

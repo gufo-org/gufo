@@ -31,7 +31,13 @@ enum Fault {
     /// No fault: prompts share their first six tokens, the first request
     /// continues a state of two, and its first pass is held.
     SharedPrefix,
+    /// Each request has a token left to prefill, after `CACHED` ones, and the
+    /// pass takes longer than decoders should wait.
+    SlowShortPass,
 }
+
+/// What the requests of `SlowShortPass` restored from the cache.
+const CACHED: [usize; 3] = [1000, 1, 1000];
 
 struct Model {
     fault: Fault,
@@ -44,6 +50,8 @@ struct Model {
     decoded: AtomicUsize,
     admissions: AtomicUsize,
     prefills: AtomicUsize,
+    /// The layer groups of each pass.
+    layer_groups: Mutex<Vec<usize>>,
     live: Arc<AtomicUsize>,
 }
 
@@ -174,7 +182,8 @@ mod table {
         unsafe {
             crate::ffi::gufo_scheduler_watch_free((*admit).watch);
             let model = model(context);
-            let third = model.admissions.fetch_add(1, SeqCst) == 2;
+            let earlier = model.admissions.fetch_add(1, SeqCst);
+            let third = earlier == 2;
             if third && model.fault == Fault::RoundInAdmission {
                 faulty_rounds(model, (*admit).round);
             }
@@ -182,6 +191,10 @@ mod table {
             if model.fault == Fault::SharedPrefix {
                 (*admission).position = 2;
                 (*admission).cached_prompt_tokens = 2;
+            }
+            if model.fault == Fault::SlowShortPass {
+                (*admission).position = CACHED[earlier];
+                (*admission).prompt_tokens = CACHED[earlier] + 1;
             }
         }
         YES
@@ -192,7 +205,7 @@ mod table {
     pub unsafe extern "C" fn prefill(
         raw: *mut c_void,
         _: usize,
-        _: usize,
+        layer_groups: usize,
         round: GufoSchedulerRound,
         prefill: *mut GufoSchedulerPrefill,
     ) -> i32 {
@@ -202,44 +215,35 @@ mod table {
             let state = [std::hint::black_box(1_u8); 6 << 20];
             std::hint::black_box(&state);
         }
+        model.layer_groups.lock().unwrap().push(layer_groups);
         // The third request's pass overflows the total, or runs the rounds.
-        let pass = model.prefills.fetch_add(1, SeqCst);
-        let third = pass == 2;
-        let partial = pass == 0 && model.fault == Fault::SharedPrefix;
+        let earlier = model.prefills.fetch_add(1, SeqCst);
+        let third = earlier == 2;
+        let partial = earlier == 0 && model.fault == Fault::SharedPrefix;
         while partial && !model.released.load(SeqCst) {
             std::thread::yield_now();
         }
         if third && model.fault == Fault::RoundInPrefill {
             faulty_rounds(model, round);
         }
-        let consumed_tokens = if third && model.fault == Fault::Prefill { usize::MAX } else { 8 };
+        let mut consumed_tokens =
+            if third && model.fault == Fault::Prefill { usize::MAX } else { 8 };
+        let mut position = 8;
+        if model.fault == Fault::SlowShortPass {
+            std::thread::sleep(Duration::from_millis(300));
+            consumed_tokens = 1;
+            position = CACHED[earlier] + 1;
+        }
         // SAFETY: writable for the call.
         unsafe {
             *prefill = GufoSchedulerPrefill {
                 consumed_tokens,
-                position: if partial { 4 } else { 8 },
+                position: if partial { 4 } else { position },
                 decode_ready: !partial,
                 prefill_complete: !partial,
             };
         }
         YES
-    }
-    pub unsafe extern "C" fn observe_prefill(_: *mut c_void, _: usize, _: usize, _: f64, _: bool) {}
-    pub unsafe extern "C" fn decide(
-        _: *mut c_void,
-        decision: u32,
-        queues: *const GufoSchedulerQueues,
-        work: *mut GufoSchedulerWork,
-    ) {
-        // SAFETY: both are valid for the call.
-        let (queues, work) = unsafe { (&*queues, &mut *work) };
-        let decoders = queues.decoding_count;
-        // A new prompt runs first, beside whoever decodes.
-        work.decode = decision == DECIDE_BETWEEN_GROUPS || queues.prefilling_count == 0;
-        work.candidates = decoders;
-        work.beside_decoders = decoders > 0;
-        work.whole_prompt = true;
-        work.layer_groups = 2;
     }
     pub unsafe extern "C" fn decode(
         context: *mut c_void,
@@ -348,8 +352,6 @@ fn host(model: &Model) -> GufoSchedulerHost {
         admit: table::admit,
         prepare_batch: table::prepare_batch,
         prefill: table::prefill,
-        observe_prefill: table::observe_prefill,
-        decide: table::decide,
         decode: table::decode,
         keep_logprobs: table::keep_logprobs,
         snapshot: table::snapshot,
@@ -443,6 +445,7 @@ impl Run {
             decoded: AtomicUsize::new(0),
             admissions: AtomicUsize::new(0),
             prefills: AtomicUsize::new(0),
+            layer_groups: Mutex::default(),
             live: Arc::clone(&live),
         });
         let hour = 3_600_000;
@@ -451,6 +454,14 @@ impl Run {
             metrics: std::ptr::null(),
             slots: std::ptr::null(),
             plans: std::ptr::null(),
+            // A prompt of 8 tokens beside decoders runs in two groups.
+            profile: GufoSchedulerProfile {
+                unit_tokens: 1,
+                pass_tokens: 8,
+                max_layer_groups: 2,
+                max_yield_decode_width: 3,
+                shared_pass_tokens: 0,
+            },
             capacity: 3,
             max_pending_requests: 8,
             max_pending_requests_per_client: 8,
@@ -505,6 +516,10 @@ impl Run {
             },
         }));
         let now = Instant::now();
+        let prompt_tokens = match self.model.fault {
+            Fault::SlowShortPass => CACHED[self.model.admissions.load(SeqCst)] + 1,
+            _ => 8,
+        };
         let request = shared.submit(Submission {
             lane: shared.common.host.lane(raw.cast()),
             id: shared.next_id(),
@@ -522,7 +537,7 @@ impl Run {
                 publish_progress: false,
             },
             stops: StopFilter::new(Vec::new()),
-            prompt_tokens: 8,
+            prompt_tokens,
             token_limit,
             memory: PromptMemory { state_bytes: 0, budget_bytes: 0, host_shortfall: None },
         })?;
@@ -688,6 +703,25 @@ fn a_model_has_the_stack_of_a_cpp_thread() {
         let run = Run::new(Fault::DeepStack);
         let ending = run.submit(2, None).unwrap().wait();
         assert!(!ending.failed && ending.tokens == 2, "{ending:?}");
+        run.end();
+    });
+}
+
+#[test]
+fn a_short_pass_is_measured_at_the_depth_it_started_from() {
+    within_seconds(20, || {
+        let run = Run::new(Fault::SlowShortPass);
+        let running = run.submit(usize::MAX, None).unwrap();
+        run.until_decoding();
+        // Beside the decoder: near the start of its context, where the slow
+        // pass says little, and as deep as that pass.
+        for _ in 0..2 {
+            let ending = run.submit(1, None).unwrap().wait();
+            assert!(!ending.failed, "{ending:?}");
+        }
+        running.cancel();
+        assert!(running.wait().cancelled);
+        assert_eq!(*run.model.layer_groups.lock().unwrap(), [1, 1, 2]);
         run.end();
     });
 }

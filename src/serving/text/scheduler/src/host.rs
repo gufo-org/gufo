@@ -308,36 +308,6 @@ impl Host {
         Ok(prefill)
     }
 
-    pub fn observe_prefill(&self, tokens: usize, depth: usize, milliseconds: f64, alone: bool) {
-        // SAFETY: as above.
-        unsafe { (self.0.observe_prefill)(self.0.context, tokens, depth, milliseconds, alone) }
-    }
-
-    pub fn decide(
-        &self,
-        decision: GufoSchedulerDecision,
-        prefilling: &[GufoSchedulerPrompt],
-        decoding: &[GufoSchedulerDecoder],
-        flags: QueueFlags,
-    ) -> GufoSchedulerWork {
-        let queues = GufoSchedulerQueues {
-            prefilling: prefilling.as_ptr(),
-            prefilling_count: prefilling.len(),
-            decoding: decoding.as_ptr(),
-            decoding_count: decoding.len(),
-            capturing: flags.capturing,
-            forming_batch: flags.forming_batch,
-            after_decode: flags.after_decode,
-            admission_open: flags.admission_open,
-        };
-        let mut work = GufoSchedulerWork::default();
-        // SAFETY: as above; the queues live for the call.
-        unsafe {
-            (self.0.decide)(self.0.context, decision, &raw const queues, &raw mut work);
-        }
-        work
-    }
-
     /// Runs `step` for the rows, as one batch when there is more than one.
     pub fn decode(
         &self,
@@ -460,15 +430,6 @@ impl Host {
             );
         }
     }
-}
-
-/// The queue facts of a decision beyond the queues themselves.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct QueueFlags {
-    pub capturing: bool,
-    pub forming_batch: bool,
-    pub after_decode: bool,
-    pub admission_open: bool,
 }
 
 /// One request in a decode unit, and what the unit did for it. What it lends

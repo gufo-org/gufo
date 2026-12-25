@@ -1,7 +1,7 @@
 //! One prompt pass.
 
-use crate::abi::GufoSchedulerWork;
 use crate::host::Failure;
+use crate::policy::PrefillWork;
 use crate::request::{Job, Phase};
 use crate::sync::elapsed_ms;
 use crate::worker::Worker;
@@ -11,7 +11,7 @@ use std::time::Instant;
 impl Worker<'_> {
     /// Runs the pass `work` describes. The request is in no queue meanwhile;
     /// between layer groups the decoders step.
-    pub fn step_prefill(&mut self, job: &mut Job, work: &GufoSchedulerWork) {
+    pub fn step_prefill(&mut self, job: &mut Job, work: &PrefillWork) {
         if self.core.stopped(job) {
             return;
         }
@@ -25,7 +25,7 @@ impl Worker<'_> {
         }
     }
 
-    fn prefill(&mut self, job: &mut Job, work: &GufoSchedulerWork) -> Result<Phase, Failure> {
+    fn prefill(&mut self, job: &mut Job, work: &PrefillWork) -> Result<Phase, Failure> {
         let shared = self.core.shared;
         let common = &shared.common;
         job.request.set_phase(Phase::Prefilling);
@@ -34,7 +34,7 @@ impl Worker<'_> {
         {
             job.numbers.prefill_unsplit = true;
         }
-        let budget = if work.whole_prompt { job.numbers.prompt_tokens } else { work.max_tokens };
+        let budget = work.max_tokens.unwrap_or(job.numbers.prompt_tokens);
         let start = Instant::now();
         let rounds_before = self.core.yield_rounds;
         let yield_ms_before = self.core.yield_ms;
@@ -63,8 +63,13 @@ impl Worker<'_> {
         numbers.prefill_tokens += tokens;
         numbers.prefill_chunks += 1;
         numbers.max_prefill_chunk_tokens = numbers.max_prefill_chunk_tokens.max(tokens);
-        let alone = !work.beside_decoders && !work.peer_waiting;
-        common.host.observe_prefill(tokens, depth, step_ms, alone);
+        let rate = &mut self.core.prefill_rate;
+        if !work.beside_decoders && !work.peer_waiting {
+            rate.observe(tokens, step_ms);
+        }
+        // A pass costs the same beside decoders, whose rounds between its
+        // groups are not counted in it.
+        rate.observe_context(tokens, depth, step_ms);
         job.request.live.prefill_tokens.store(numbers.prefill_tokens, Ordering::Relaxed);
         common.metrics.prompt_tokens.add_u64(tokens as u64);
         if let Some(slot) = &job.slot {

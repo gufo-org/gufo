@@ -1,6 +1,9 @@
-use crate::abi::GufoSchedulerProfile;
+use std::time::{Duration, Instant};
+
+use crate::abi::{GufoSchedulerProfile, GufoSchedulerPublication};
 use crate::policy::{DecodeWork, Decoder, Policy, PrefillWork, Prompt, Work, WorkQueues};
 use crate::prefill_rate::{MAXIMUM_WAIT_MS, PrefillRate};
+use crate::request::PublicationWait;
 
 /// `sched::kPrefillUnitTokens`.
 const UNIT: usize = 512;
@@ -279,6 +282,46 @@ fn a_wait_for_a_disk_job_costs_at_most_its_gain() {
         rate.observe(4096, 100.0);
     }
     assert_eq!(rate.wait_limit(8192), Some(200.0));
+}
+
+#[test]
+fn a_wait_for_a_disk_job_only_gets_shorter() {
+    let pending = |pending_tokens, available_tokens| GufoSchedulerPublication {
+        pending_tokens,
+        available_tokens,
+        worthwhile: true,
+        ..GufoSchedulerPublication::default()
+    };
+    let started = |ms_ago| Some(Instant::now() - Duration::from_millis(ms_ago));
+    let mut wait = PublicationWait::default();
+    assert!(!wait.begin(pending(5000, 0), &PrefillRate::default()));
+    assert!(!wait.waiting && wait.start.is_none());
+
+    // 1 ms a token. Only what the job adds to the usable cache counts.
+    let rate = rate_of(1000, 1000.0);
+    assert!(wait.begin(pending(50_000, 10_000), &rate));
+    assert!(wait.waiting && wait.start.is_some() && !wait.exhausted);
+    assert_eq!(wait.limit_ms, 40_000.0);
+    // More usable cache shortens it, a slower rate does not extend it.
+    assert_eq!(wait.update(pending(50_000, 20_000), &rate), None);
+    assert_eq!(wait.limit_ms, 30_000.0);
+    assert_eq!(wait.update(pending(50_000, 20_000), &rate_of(1000, 2000.0)), None);
+    assert_eq!(wait.limit_ms, 30_000.0);
+    // It ends at the limit, or when the job is not worth it any more.
+    wait.start = started(31_000);
+    assert_eq!(wait.update(pending(50_000, 0), &rate), Some("cost_bound"));
+    assert!(wait.exhausted);
+    let useless = GufoSchedulerPublication { worthwhile: false, ..pending(50_000, 0) };
+    assert_eq!(wait.update(useless, &rate), Some("available"));
+    assert_eq!(wait.update(pending(50_000, 0), &PrefillRate::default()), Some("no_estimate"));
+
+    // The longest wait allowed is its own reason.
+    let mut longest = PublicationWait::default();
+    assert!(longest.begin(pending(500_000, 0), &rate));
+    longest.start = started(119_000);
+    assert_eq!(longest.update(pending(500_000, 0), &rate), None);
+    longest.start = started(121_000);
+    assert_eq!(longest.update(pending(500_000, 0), &rate), Some("cap"));
 }
 
 #[test]

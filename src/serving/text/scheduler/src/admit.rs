@@ -91,27 +91,7 @@ impl Worker<'_> {
                 // Published, failed or superseded: the matching job is no
                 // longer pending. Its completion log has this checkpoint ID.
                 None => Some("not_pending"),
-                Some(pending) => {
-                    let wait = &mut job.publication;
-                    wait.publication = pending;
-                    if !pending.worthwhile {
-                        Some("available")
-                    } else if pending.limit_ms < 0.0 {
-                        Some("no_estimate")
-                    } else {
-                        // Better usable cache or faster recent prefill may
-                        // shorten the original deadline. Neither slower samples
-                        // nor a new disk job may extend it or restart this
-                        // request's one publication wait.
-                        if pending.limit_ms < wait.limit_ms {
-                            wait.limit_ms = pending.limit_ms;
-                            wait.capped = pending.capped;
-                        }
-                        wait.exhausted =
-                            wait.start.is_some_and(|start| elapsed_ms(start) >= wait.limit_ms);
-                        wait.exhausted.then_some(if wait.capped { "cap" } else { "cost_bound" })
-                    }
-                }
+                Some(pending) => job.publication.update(pending, &self.core.prefill_rate),
             } {
                 shared.end_publication_wait(job, ended);
             }
@@ -213,15 +193,10 @@ impl Worker<'_> {
         let Some(pending) = shared.common.host.pending_publication(job.lane(), 0)? else {
             return Ok(false);
         };
-        job.publication.publication = pending;
-        if pending.limit_ms < 0.0 {
+        if !job.publication.begin(pending, &self.core.prefill_rate) {
             shared.log_publication_wait(job, "skip", "no_estimate");
             return Ok(false);
         }
-        job.publication.limit_ms = pending.limit_ms;
-        job.publication.capped = pending.capped;
-        job.publication.start = Some(Instant::now());
-        job.publication.waiting = true;
         shared.log_publication_wait(job, "start", "");
         Ok(true)
     }

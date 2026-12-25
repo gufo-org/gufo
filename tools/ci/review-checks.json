@@ -21,7 +21,7 @@
      "check": "Cache: run the `cache` and `long-context` functional suites on an affected model; repeat `cache_streaming_test` 20 times."},
     {"paths": ["src/runtime/mem/**"],
      "check": "Memory: run the GPU `mem` tests; check two models sharing one device and state paging under pressure."},
-    {"paths": ["src/runtime/sched/**"],
+    {"paths": ["src/runtime/sched/**", "src/serving/text/scheduler/**"],
      "check": "Scheduling: per-request token gaps and time to first token are unchanged under concurrent requests."},
     {"paths": ["src/runtime/hip/**", "**/*.hip", "src/families/*/kernels/**"],
      "check": "GPU code: follow `.agents/skills/optimize-kernel/SKILL.md`; check numerical quality against a reference and matched timings on gfx1151."},

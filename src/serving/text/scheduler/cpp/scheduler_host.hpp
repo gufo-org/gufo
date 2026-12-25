@@ -10,12 +10,10 @@
 #include <vector>
 
 #include "gufo/text_scheduler.h"
-#include "src/runtime/sched/policy.hpp"
 #include "src/serving/text/logprobs.hpp"
 #include "src/serving/text/text_generation_scheduler.hpp"
 #include "src/serving/text/text_lora.hpp"
 #include "src/serving/text/text_model_runner.hpp"
-#include "src/serving/text/text_publication_wait.hpp"
 
 namespace gufo::server::detail {
 
@@ -80,19 +78,13 @@ struct SchedulerLane {
 /// belongs to the scheduler's worker thread.
 class SchedulerHost {
 public:
-  SchedulerHost(std::shared_ptr<TextRunnerPool> runner_pool,
-                sched::Policy scheduling_policy)
-      : pool(std::move(runner_pool)), policy(std::move(scheduling_policy)) {}
+  explicit SchedulerHost(std::shared_ptr<TextRunnerPool> runner_pool)
+      : pool(std::move(runner_pool)) {}
 
   /// The function table, with this host as its context.
   [[nodiscard]] GufoSchedulerHost Table();
 
   const std::shared_ptr<TextRunnerPool> pool;
-  const sched::Policy policy;
-  PublicationWaitEstimate prefill_rate;
-  // Reused by every decision.
-  std::vector<sched::PrefillingRequest> prefilling;
-  std::vector<sched::DecodingRequest> decoding;
 };
 
 }  // namespace gufo::server::detail
