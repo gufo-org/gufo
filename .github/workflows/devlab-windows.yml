@@ -81,10 +81,47 @@ jobs:
       pull-requests: read
     uses: ./.github/workflows/caches.yml
 
+  # The Linux planner's selection (tests/functional/devlab.json): a change that
+  # selects no model there, such as docs, skips the Devlab job here too.
+  select:
+    name: Select Windows model checks
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      has_work: ${{ steps.plan.outputs.has_work }}
+    steps:
+      # The PR merged into main; its first parent is the diff base.
+      - name: Check out merge commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Plan from changed files
+        id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/functional/devlab_plan.py --repo . --base HEAD^1 --head HEAD \
+            --tier pr --output functional-plan.json
+          work=$(python3 -c "import json; print(str(bool(json.load(open('functional-plan.json'))['models'])).lower())")
+          # Linux Devlab ignores these, but they make or run the Windows bundle.
+          if ! git diff --quiet HEAD^1 HEAD -- .github/workflows/devlab-windows.yml \
+              .github/workflows/windows-build.yml tools/windows tools/ci/npu_artifacts.py; then
+            work=true
+          fi
+          echo "has_work=$work" >> "$GITHUB_OUTPUT"
+          echo "Windows model checks selected: $work" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # A required check: skipped counts as passed, so only an explicit "false"
+  # skips it. A failed selection runs the checks.
   devlab:
     name: Run Windows model checks
-    needs: build
+    needs: [ build, select ]
     if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      needs.select.outputs.has_work != 'false' &&
       github.repository == 'gufo-org/gufo' &&
       (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
       !inputs.caches-only
