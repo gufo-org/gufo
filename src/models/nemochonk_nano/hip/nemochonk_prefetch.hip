@@ -100,6 +100,10 @@ bool StreamsConcurrent(hipStream_t producer, hipStream_t consumer) {
       hipStreamSynchronize(consumer) != hipSuccess ||
       hipStreamSynchronize(producer) != hipSuccess)
     return false;
+  // Keep both hipStreamQuery calls: on Linux the result with one hardware
+  // queue depends on them. ROCm 10.1 leaves out the barrier between kernels of
+  // different streams on a shared queue, and without the calls the check then
+  // reports two such streams as concurrent.
   ProbeWaitKernel<<<1, 32, 0, consumer>>>(words, kProbeSpins);
   (void)hipStreamQuery(consumer);
   ProbeSignalKernel<<<1, 32, 0, producer>>>(words, kProbeSpins);
