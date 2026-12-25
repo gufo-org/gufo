@@ -1142,6 +1142,8 @@ function(gufo_qwen3_asr_register_tests)
       ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/tests/audio_encoder_hip_test.cpp)
     target_link_libraries(qwen3_asr_audio_encoder_hip_test PRIVATE
       gufo_qwen3_asr gufo_qwen3_asr_hip hip::host gufo_test_source_path)
+    target_link_options(qwen3_asr_audio_encoder_hip_test PRIVATE
+      "LINKER:--wrap=hipMemcpyAsync")
     target_compile_definitions(qwen3_asr_audio_encoder_hip_test PRIVATE
       ENGINE_ENABLE_HIP=1 ${reference_definitions})
     add_test(NAME qwen3_asr_audio_encoder_hip_test
