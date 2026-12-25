@@ -1,6 +1,6 @@
 # NPU designs (IRON, <kernels>/<name>/<name>.py for a directory in
-# GUFO_NPU_KERNELS: the generic ones in src/platform/npu/kernels, model-family ones
-# such as src/families/qwen/npu/kernels), listed in
+# GUFO_NPU_KERNELS: the generic ones in src/platform/npu/kernels, those of model
+# families and models such as src/families/qwen/npu/kernels), listed in
 # GufoNpuDesignList.cmake, compiled at build time when an mlir-aie Python is
 # available: GUFO_IRON_PYTHON (the dev shell sets it; on Windows the venv
 # C:\iron from tools/windows/iron-requirements.txt is found by default), with
@@ -15,7 +15,8 @@ include_guard(GLOBAL)
 # .devops/nix/npu-designs.nix reads these paths to select each design's sources.
 set(GUFO_NPU_KERNELS
   "${CMAKE_CURRENT_LIST_DIR}/../src/platform/npu/kernels"
-  "${CMAKE_CURRENT_LIST_DIR}/../src/families/qwen/npu/kernels")
+  "${CMAKE_CURRENT_LIST_DIR}/../src/families/qwen/npu/kernels"
+  "${CMAKE_CURRENT_LIST_DIR}/../src/models/qwen3_asr/npu/kernels")
 set(_gufo_npu_kernels)
 foreach(kernels IN LISTS GUFO_NPU_KERNELS)
   get_filename_component(kernels "${kernels}" ABSOLUTE)

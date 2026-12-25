@@ -84,12 +84,71 @@ public:
   [[nodiscard]] virtual bool BuildVoiceClonePrompt(
       const VoiceClonePromptInput& input, TalkerPromptOutput* output,
       std::string* error = nullptr) = 0;
-  [[nodiscard]] virtual bool Generate(
-      const TalkerPromptOutput& prompt, std::size_t maximum_new_tokens,
-      const SamplingOptions& sampling, const CancellationCheck& is_cancelled,
-      TalkerGenerationOutput* output, std::string* error = nullptr,
-      const std::function<bool(const TalkerGenerationOutput&)>& on_codes =
-          {}) = 0;
+  /// Projects text token IDs into `[token_ids.size(), hidden_size]`
+  /// BF16-rounded talker text embeddings for live dual-track streaming.
+  [[nodiscard]] virtual bool ProjectTextTokens(
+      std::span<const std::uint32_t> token_ids, std::vector<float>* embeddings,
+      std::string* error = nullptr) = 0;
+
+  static constexpr std::size_t kMaxBatchSlots = 8;
+
+  /// How many requests it runs at a time.
+  [[nodiscard]] virtual std::size_t MaxSlots() const noexcept {
+    return kMaxBatchSlots;
+  }
+  /// Tells that a prompt comes soon, from any thread. Optional.
+  virtual void Expect() {}
+  [[nodiscard]] virtual std::size_t TalkerVocabSize() const noexcept = 0;
+  [[nodiscard]] virtual std::size_t TalkerHiddenSize() const noexcept = 0;
+  [[nodiscard]] virtual std::size_t TalkerCodeGroups() const noexcept = 0;
+  [[nodiscard]] virtual std::uint32_t TalkerEosTokenId() const noexcept = 0;
+
+  /// Prefills requests for different slots, sharing one weight pass per layer.
+  /// Each gets the bits it would get alone, and `ok` or its own `error`, or
+  /// neither when more of it is left: a call runs all short prompts or, when
+  /// there is none, a part of a long one, and `prefilled` tells where the next
+  /// call goes on. It asks `may_run` first, with the tokens of the pass; the
+  /// NPU's talker counts what its programs compute instead. The slots allocate
+  /// lazily from the prompt length and grow on demand during decode up to
+  /// `maximum_tokens`. Returns the tokens it has run, counted so.
+  virtual std::size_t PrefillSlots(
+      std::span<TalkerPrefillRequest> requests,
+      const std::function<bool(std::size_t)>& may_run) = 0;
+
+  /// Frees lazy KV caches allocated for extra batch slots (1..kMaxBatchSlots-1)
+  /// once the worker goes idle so steady-state device memory matches C == 1.
+  virtual void ReleaseExtraSlots() = 0;
+
+  /// Selects the next first-codebook token for one slot using its own history,
+  /// sampling parameters, and RNG state.
+  [[nodiscard]] virtual std::uint32_t SelectMainToken(
+      std::span<const float> logits,
+      std::span<const std::uint8_t> generated_first_codes, std::size_t step,
+      const SamplingOptions& sampling, std::mt19937* rng) = 0;
+
+  /// Runs the 15-step code predictor in lockstep across all active slots,
+  /// sharing one weight pass per layer while keeping each slot's KV, sampling
+  /// parameters, and RNG strictly independent and bit-identical to B == 1.
+  [[nodiscard]] virtual bool PredictCodeFramesBatch(
+      std::span<const std::size_t> slots,
+      std::span<const std::span<const float>> talker_hiddens,
+      std::span<const std::uint32_t> first_codes,
+      std::span<const SamplingOptions> samplings,
+      std::span<std::mt19937* const> rngs,
+      std::vector<std::vector<std::uint32_t>>* frames_out,
+      std::string* error = nullptr) = 0;
+
+  /// Advances the 28-layer talker by one codec frame across all active slots,
+  /// sharing one weight pass per layer while keeping each slot's KV cache and
+  /// floating-point reduction order bit-identical to B == 1. `meanwhile`, which
+  /// must not throw, runs once, beside the pass where the talker leaves the CPU
+  /// free.
+  [[nodiscard]] virtual bool DecodeCodeFramesBatch(
+      std::span<const std::size_t> slots,
+      std::span<const std::span<const std::uint32_t>> frames,
+      std::span<const std::span<const float>> text_embeddings,
+      std::vector<TalkerPrefillOutput>* outputs, std::string* error = nullptr,
+      const std::function<void()>& meanwhile = {}) = 0;
 };
 
 class TalkerHipRuntime : public TalkerBackend {
@@ -133,11 +192,9 @@ public:
       const VoiceClonePromptInput& input, TalkerPromptOutput* output,
       std::string* error = nullptr) override;
 
-  /// Projects text token IDs into `[token_ids.size(), hidden_size]`
-  /// BF16-rounded talker text embeddings for live dual-track streaming.
   [[nodiscard]] bool ProjectTextTokens(std::span<const std::uint32_t> token_ids,
                                        std::vector<float>* embeddings,
-                                       std::string* error = nullptr);
+                                       std::string* error = nullptr) override;
 
   /// Greedily expands one first-codebook token into all codec groups.
   [[nodiscard]] bool PredictCodeFrame(std::span<const float> talker_hidden,
@@ -183,40 +240,21 @@ public:
       const TalkerPromptOutput& prompt, std::size_t maximum_new_tokens,
       const SamplingOptions& sampling, const CancellationCheck& is_cancelled,
       TalkerGenerationOutput* output, std::string* error = nullptr,
-      const std::function<bool(const TalkerGenerationOutput&)>& on_codes = {})
-      override;
+      const std::function<bool(const TalkerGenerationOutput&)>& on_codes = {});
 
-  static constexpr std::size_t kMaxBatchSlots = 8;
+  [[nodiscard]] std::size_t TalkerVocabSize() const noexcept override;
+  [[nodiscard]] std::size_t TalkerHiddenSize() const noexcept override;
+  [[nodiscard]] std::size_t TalkerCodeGroups() const noexcept override;
+  [[nodiscard]] std::uint32_t TalkerEosTokenId() const noexcept override;
 
-  [[nodiscard]] std::size_t TalkerVocabSize() const noexcept;
-  [[nodiscard]] std::size_t TalkerHiddenSize() const noexcept;
-  [[nodiscard]] std::size_t TalkerCodeGroups() const noexcept;
-  [[nodiscard]] std::uint32_t TalkerEosTokenId() const noexcept;
-
-  /// Prefills requests for different slots, sharing one weight pass per layer.
-  /// Each gets the bits it would get alone, and `ok` or its own `error`, or
-  /// neither when more of it is left: a call runs all short prompts or, when
-  /// there is none, a part of a long one, and `prefilled` tells where the next
-  /// call goes on. It asks `may_run` first, with the tokens of the pass. The
-  /// slots allocate lazily from the prompt length and grow on demand during
-  /// decode up to `maximum_tokens`. Returns the tokens it has run.
-  std::size_t PrefillSlots(std::span<TalkerPrefillRequest> requests,
-                           const std::function<bool(std::size_t)>& may_run);
-
-  /// Frees lazy KV caches allocated for extra batch slots (1..kMaxBatchSlots-1)
-  /// once the worker goes idle so steady-state device memory matches C == 1.
-  void ReleaseExtraSlots();
-
-  /// Selects the next first-codebook token for one slot using its own history,
-  /// sampling parameters, and RNG state.
+  std::size_t PrefillSlots(
+      std::span<TalkerPrefillRequest> requests,
+      const std::function<bool(std::size_t)>& may_run) override;
+  void ReleaseExtraSlots() override;
   [[nodiscard]] std::uint32_t SelectMainToken(
       std::span<const float> logits,
       std::span<const std::uint8_t> generated_first_codes, std::size_t step,
-      const SamplingOptions& sampling, std::mt19937* rng);
-
-  /// Runs the 15-step code predictor in lockstep across all active slots,
-  /// sharing one weight pass per layer while keeping each slot's KV, sampling
-  /// parameters, and RNG strictly independent and bit-identical to B == 1.
+      const SamplingOptions& sampling, std::mt19937* rng) override;
   [[nodiscard]] bool PredictCodeFramesBatch(
       std::span<const std::size_t> slots,
       std::span<const std::span<const float>> talker_hiddens,
@@ -224,16 +262,13 @@ public:
       std::span<const SamplingOptions> samplings,
       std::span<std::mt19937* const> rngs,
       std::vector<std::vector<std::uint32_t>>* frames_out,
-      std::string* error = nullptr);
-
-  /// Advances the 28-layer talker by one codec frame across all active slots,
-  /// sharing one weight pass per layer while keeping each slot's KV cache and
-  /// floating-point reduction order bit-identical to B == 1.
+      std::string* error = nullptr) override;
   [[nodiscard]] bool DecodeCodeFramesBatch(
       std::span<const std::size_t> slots,
       std::span<const std::span<const std::uint32_t>> frames,
       std::span<const std::span<const float>> text_embeddings,
-      std::vector<TalkerPrefillOutput>* outputs, std::string* error = nullptr);
+      std::vector<TalkerPrefillOutput>* outputs, std::string* error = nullptr,
+      const std::function<void()>& meanwhile = {}) override;
 
 private:
   struct Impl;

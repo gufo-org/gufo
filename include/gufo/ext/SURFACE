@@ -62,6 +62,9 @@ include/gufo/ext/families/qwen/models/flash_next/traits.hpp
 include/gufo/ext/families/qwen/models/flash_next/weight_source.hpp
 include/gufo/ext/families/qwen/models/flash_next/weights.hpp
 include/gufo/ext/families/qwen/models/qwen4_35b_a3b/traits.hpp
+include/gufo/ext/families/qwen/npu/cpu_avx512.hpp
+include/gufo/ext/families/qwen/npu/cpu_product.hpp
+include/gufo/ext/families/qwen/npu/cpu_team.hpp
 include/gufo/ext/families/qwen/npu/qwen3_decoder.hpp
 include/gufo/ext/families/qwen/npu/qwen3_prefill.hpp
 include/gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h
@@ -143,6 +146,10 @@ src/families/qwen/kernels/ops/gemm.hpp
 src/families/qwen/kernels/ops/token.hpp
 src/families/qwen/kernels/prefill_quant_gemm.hpp
 src/families/qwen/kernels/small_batch_gemm.hpp
+src/families/qwen/npu/cpu_avx512.hpp
+src/families/qwen/npu/cpu_product.hpp
+src/families/qwen/npu/cpu_team.hpp
+src/families/qwen/npu/qwen3_cpu_draft.hpp
 src/families/qwen/npu/qwen3_decoder.hpp
 src/families/qwen/npu/qwen3_prefill.hpp
 src/families/qwen/qwen4exp_engine/dflash2.hpp

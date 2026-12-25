@@ -412,13 +412,14 @@ int main() {
         "native audio encoder final diverges from official reference");
 
   // 30 s of frames, 1.5 MiB, on the path the server takes.
-  std::vector<float> long_features;
+  gufo::models::qwen3_asr::LogMelFeatures long_features;
+  long_features.frames = 3000;
   for (int copy = 0; copy < 3; ++copy)
-    long_features.insert(long_features.end(), features.values.begin(),
-                         features.values.end());
-  qwen3_asr_hip::AudioEncoderDeviceOutput on_device;
+    long_features.values.insert(long_features.values.end(),
+                                features.values.begin(), features.values.end());
+  gufo::models::qwen3_asr::AudioEncoderDeviceOutput on_device;
   g_check_uploads = true;
-  Check(runtime->EncodeDevice(long_features, 3000, &on_device, &error), error);
+  Check(runtime->EncodeDevice(long_features, &on_device, &error), error);
   g_check_uploads = false;
   Check(g_large_uploads == 1, "the frames are one large upload");
 

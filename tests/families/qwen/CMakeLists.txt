@@ -23,7 +23,7 @@ add_test(NAME qwen_tool_call_scan_test COMMAND qwen_tool_call_scan_test)
 set_tests_properties(qwen_tool_call_scan_test PROPERTIES
   LABELS "cpu;families;qwen;tokenization;performance" TIMEOUT 300)
 
-# The Qwen3 NPU designs' transfer plans, checked against snapshots without IRON
+# The Qwen3 NPU designs' transfer plans, checked without IRON
 # or an NPU.
 add_test(NAME npu_decoder_plan_test
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/npu_decoder_plan_test.py)
@@ -47,15 +47,21 @@ if(GUFO_NPU_DESIGNS_AVAILABLE)
   set_tests_properties(npu_prefill_stream_test PROPERTIES LABELS "cpu;npu" TIMEOUT 30)
 endif()
 
-# On-device check of Qwen3Decoder against a double reference (compiled designs
-# only); skipped without an NPU.
+# On-device checks of Qwen3Decoder and Qwen3Prefill against a plain reference
+# (compiled designs only); skipped without an NPU.
 if(GUFO_NPU_DESIGNS_AVAILABLE)
   add_executable(npu_qwen3dec_device_test npu_qwen3dec_device_test.cpp)
   target_include_directories(npu_qwen3dec_device_test PRIVATE ${PROJECT_SOURCE_DIR})
   target_link_libraries(npu_qwen3dec_device_test PRIVATE gufo_qwen_npu)
   add_dependencies(npu_qwen3dec_device_test npu_design_qwen3dec)
-  add_test(NAME npu_qwen3dec_device_test COMMAND npu_qwen3dec_device_test "${qwen3dec_NPU_DIR}" 5)
-  set_tests_properties(npu_qwen3dec_device_test PROPERTIES LABELS "cpu;npu" SKIP_RETURN_CODE 77)
+  add_test(NAME npu_qwen3dec_device_test COMMAND npu_qwen3dec_device_test "${qwen3dec_NPU_DIR}")
+  set_tests_properties(npu_qwen3dec_device_test PROPERTIES LABELS "cpu;npu" SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+  add_executable(npu_qwen3pre_device_test npu_qwen3pre_device_test.cpp)
+  target_include_directories(npu_qwen3pre_device_test PRIVATE ${PROJECT_SOURCE_DIR})
+  target_link_libraries(npu_qwen3pre_device_test PRIVATE gufo_qwen_npu)
+  add_dependencies(npu_qwen3pre_device_test npu_design_qwen3pre)
+  add_test(NAME npu_qwen3pre_device_test COMMAND npu_qwen3pre_device_test "${qwen3pre_NPU_DIR}")
+  set_tests_properties(npu_qwen3pre_device_test PROPERTIES LABELS "cpu;npu" SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
 endif()
 
 # The BF16 kernels Qwen3-TTS, Qwen3-ASR and YuE2 share, against the arithmetic

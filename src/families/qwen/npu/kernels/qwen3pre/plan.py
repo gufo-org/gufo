@@ -1,134 +1,140 @@
-"""Phase plan of the Qwen3 prefill xclbin (qwen3pre.py), shared with the host.
+"""Phase plan of the Qwen3 prefill (qwen3pre.py), shared with the host.
 
-Ported from LFM3's prefill (lfm3-gufo-extension npu/iron/prefill).
 Buffers (bf16 elements unless noted):
-  a: token records, M x REC: [xn | x | o | pad], RoPE tables at 4096 of the qkv rows
-  b: GEMM weights, bfp16ebs8 blocks (9 bytes per 8 values), in phase order
-  c: scratch: SwiGLU output, qkv rows, per-(layer, pass) K/V pieces, attention
-     outputs and A blocks (128 x 512) of small per-phase constants
+  a: token records, M x REC: [xn | x | o | pad]
+  b: matrix weights, bfp16ebs8 blocks (9 bytes per 8 values), in phase order
+  c: scratch: SwiGLU outputs, qkv rows with their RoPE tables, attention
+     outputs, and per layer the q/k norm weights and the queries, keys and
+     values ("pieces")
+
+The products read their activations in bfp16 as chunks of 16 rows x 64 columns
+(CHUNK elements), in the order of the matmul: [8][2 halves of the rows] 8 x 8
+blocks. A chunk starts every 1024 elements of a C object as DDR gets it:
+  xn: core q < 2 of 16 rows' norms writes 16 chunks, columns 1024 q + 64 i,
+      where row i of the records has its xn
+  attention: [2 x 16 rows][2 x 64 columns] of a head
+  SwiGLU: a C object starts with the eight chunks of its 64 columns
+
+A layer runs qkv (one product), the q/k norms and rotations into pieces, the
+attention, o_proj, the residual and norm, gate and up (one product, SwiGLU),
+down, and the residual and norm. RMSNorm weights fold into the product that
+follows. After the last layer the host reads the K/V cache from the pieces, and
+the hidden states x + o from the records.
+
+A piece is one core's C object of 16 rows, 16 chunks of 64 columns; core q of a
+column has query heads 4 q + j and K/V heads 2 q + j:
+  [4 query heads][2], then [2 K/V heads][keys, values][2]
+with the 8 x 8 blocks of the values transposed.
 """
 
 H, I, REC = 2048, 6144, 8192
-M_TILE, N_TILE, K_TILE, MTK = 128, 128, 64, 512
-QKV_ROW = 4608
+M_TILE, N_TILE, K_TILE = 128, 128, 64
+QKV_ROW = 4608                     # [q 2048 | k 1024 | v 1024 | cos 64 | sin 64 | pad]
 PIECE = 16384                      # one core's C object
+OBJECT = 4608                      # a B object
+CHUNK = 576                        # 16 rows x 64 columns in bfp16
+SW_TILES = 96                      # column tiles of the SwiGLU
 LAYERS = 28
-HEAD_ROWS = 512
-STATE = 6
-ABLOCK = M_TILE * MTK
-PASSES = 2                         # kv heads 0..3, then 4..7
+SWEEP_ROWS = 512                   # of a wide product: 4 core rows' row tiles
+VARIANTS = (128, 256, 384, 512, 640, 768, 1024)  # rows, multiples of 128
+MAX_ROWS = VARIANTS[-1]
 
 
-def narrow_tiles(N):
-    """Tiles per column and K step of a narrow GEMM (rows < 512): the largest T <= 4
-    dividing the column's tiles; core rows >= T idle."""
+def narrow_tiles(M, N):
+    """Column tiles per column and K step of a product of fewer than 512 rows:
+    the largest T <= 4 dividing the column's tiles, or 2 when pairs of core
+    rows share their column tile (256 rows). None: a whole K sweep is one
+    column tile's, and a core row has a row tile (the last ones may idle)."""
+    if M > 256:
+        return None
+    if M == 256:
+        return 2
     per_col = N // N_TILE // 8
     return next(t for t in (4, 3, 2, 1) if per_col % t == 0)
 
 
 class Plan:
-    """Qwen3 dense prefill (28 x 2048, 16 q / 8 kv heads of 128, SwiGLU 6144).
-
-    The core attention handles 4 kv heads with 4 query heads each, so a layer
-    runs attention in two passes (kv heads 0..3, then 4..7); a pass's query
-    heads 4 p + j are query heads 2 p + j (j < 2) of its kv head p and zero
-    rows otherwise (their outputs get zero o_proj weights). The pass's gate
-    rows are zero, so sigmoid(0) = 1/2 scales every head: o_proj doubles.
-    o_proj's inputs are pass 1's 16 heads, then pass 0's.
-    Norm phases are plain residuals (x += o, then xn = rmsnorm(x)); RMSNorm
-    weights fold into the following GEMM.
-    """
+    """Qwen3 dense prefill (28 x 2048, 16 q / 8 kv heads of 128, SwiGLU 6144)."""
 
     def __init__(self, M=512):
-        self.M, self.kinds = M, ["attn"] * LAYERS
+        self.M = M
         self.c_off = 0
         self.b_off = 0
-        self.sw = self._c(M * 2 * I)
-        self.qs = self._c(M * QKV_ROW + 512)
-        self.oh = 16 * M * 128               # one pass's head-major attention output
-        self.ablocks = []          # (c offset, what) for the host to fill
-        self.pieces = {}           # (layer, pass) -> c offset of its K/V pieces
-        # Both passes' outputs adjacent, pass 1 first ([32 heads][M][128]: pass
-        # 1's 16 heads, then pass 0's), reused by every layer. Each pass drains
-        # three junk quarters oh apart below its output: pass 0's land on pass
-        # 1's region before pass 1 writes it, pass 1's below both.
-        base = self._c(5 * self.oh)
-        ao = [base + 4 * self.oh, base + 3 * self.oh]
-        self.phases = [self._norm(("embed",))]
+        # What the host writes comes first: every variant shares it.
+        self.norms = [self._c(OBJECT) for _ in range(LAYERS)]
+        self.qs = self._c(MAX_ROWS * QKV_ROW)
+        self.sw = self._c(M // M_TILE * SW_TILES * PIECE)
+        # The attention output [16 heads][M][128]; a round drains three junk
+        # quarters of its C objects below it, each `oh` before the next.
+        self.oh = 16 * M * 128
+        self.ao = self._c(4 * self.oh) + 3 * self.oh
+        self.pieces = []           # per layer
+        self.phases = [dict(kind="norm")]
         for l in range(LAYERS):
-            for p_ in range(PASSES):
-                piece = self.pieces[(l, p_)] = self._c(M // 16 * 4 * PIECE)
-                self.phases += [
-                    self._gemm(H, 4096, "plain", ("rec",), ("plain", self.qs, QKV_ROW), (l, "qkv", p_)),
-                    dict(kind="qkr", w=self._ablock((l, "qkn")), qs=self.qs, piece=piece, mode=0),
-                    dict(kind="attn", piece=piece, ao=ao[p_], mode=0),
-                ]
+            self.pieces.append(self._c(M // 16 * 4 * PIECE))
             self.phases += [
-                self._gemm(2 * H, H, "plain", ("heads", ao[1]), ("o",), (l, "attn_out")),
-                self._norm((l, "post")),
-                self._gemm(H, 2 * I, "swiglu", ("rec",), ("plain", self.sw, 2 * I), (l, "gate_up")),
-                self._gemm(I, H, "plain", ("half", self.sw, 2 * I), ("o",), (l, "down")),
-                self._norm((l, "ffn_post")),
+                self._gemm(H, 4096, False, "xn", "qs", (l, "qkv")),
+                dict(kind="qkv", norm=self.norms[l], piece=self.pieces[l]),
+                dict(kind="attn", piece=self.pieces[l]),
+                self._gemm(H, H, False, "heads", "o", (l, "attn_out")),
+                dict(kind="norm"),
+                self._gemm(H, 2 * I, True, "xn", "sw", (l, "gate_up")),
+                self._gemm(I, H, False, "sw", "o", (l, "down")),
+                dict(kind="norm"),
             ]
-        self.junk = self._c(3 * M_TILE * N_TILE)  # idle core rows of narrow GEMMs drain here
+        self.phases.pop()  # the host adds the last output
+        # K/V objects of the last pieces read past them; idle core rows of
+        # narrow products drain here.
+        self.junk = self._c(3 * M_TILE * N_TILE)
         self.b_size = self.b_off
         self.c_size = self.c_off
+        self.per_layer = 8
 
-    def layer_phases(self, layer):
-        """One layer's schedule, with an integer or staged layer index.
-
-        Only weights, norm constants and KV pieces advance between layers;
-        activations and attention outputs reuse the same scratch regions.
-        """
-        count = (len(self.phases) - 1) // LAYERS
-        first = self.phases[1:1 + count]
-        second = self.phases[1 + count:1 + 2 * count]
-        for base, following in zip(first, second):
-            ph = dict(base)
-            for key in ("b", "w", "piece"):
-                if key in base:
-                    ph[key] = base[key] + layer * (following[key] - base[key])
-            if "what" in base:
-                ph["what"] = (layer, *base["what"][1:])
-            yield ph
+    def schedule(self, loop):
+        """The phases in runs whose products follow a phase of the same run, so
+        that their weights can be on the way before it ends. The run between
+        the first and the last repeats, from a layer's q/k norms to the next
+        one's product: `loop(n)` yields its integer or staged indices. Only
+        weights, norms and pieces advance between layers."""
+        n = self.per_layer
+        yield self.phases[:2]
+        for layer in loop(LAYERS - 1):
+            run = []
+            for base, following in zip(self.phases[2:2 + n], self.phases[2 + n:2 + 2 * n]):
+                run.append(dict(base))
+                for key in ("b", "norm", "piece"):
+                    if key in base:
+                        run[-1][key] = base[key] + layer * (following[key] - base[key])
+            yield run
+        yield self.phases[2 + n * (LAYERS - 1):]
 
     def write(self, path):
         """The layout gufo::npu::Qwen3Prefill reads (qwen3pre_<M>_plan.txt):
-        key-value lines, then one line per GEMM (layer, name, pass, K, N, B
-        offset in bfp16 blocks), per A block (C offset, layer, name) and per
-        K/V piece (layer, pass, C offset). Offsets are bf16 elements unless
-        noted."""
+        key-value lines, then one line per product (layer, name, K, N, B offset
+        in bfp16 blocks) and per layer (C offsets of its norm weights and
+        pieces). Offsets are bf16 elements unless noted."""
         with open(path, "w") as f:
             f.write(f"M {self.M}\nrec {REC}\nqkv_row {QKV_ROW}\npiece_size {PIECE}\n")
             f.write(f"b_size {self.b_size}\nc_size {self.c_size}\nqs {self.qs}\n")
             for ph in self.phases:
                 if ph["kind"] == "gemm":
-                    w = ph["what"]
-                    f.write(f"gemm {w[0]} {w[1]} {w[2] if len(w) > 2 else 0} {ph['K']} {ph['N']} {ph['b']}\n")
-            for off, w in self.ablocks:
-                f.write(f"ablock {off} {w[0] if w[0] != 'embed' else -1} {w[1] if len(w) > 1 else 'embed'}\n")
-            for (l, p_), off in sorted(self.pieces.items()):
-                f.write(f"piece {l} {p_} {off}\n")
+                    f.write(f"gemm {ph['what'][0]} {ph['what'][1]} {ph['K']} {ph['N']} {ph['b']}\n")
+            for l in range(LAYERS):
+                f.write(f"layer {l} {self.norms[l]} {self.pieces[l]}\n")
 
     def codes(self):
         """One code per phase for the core interpreter (see prefill_next)."""
         out = []
         for ph in self.phases:
             if ph["kind"] == "gemm":
-                pair = 0
-                if ph["rows"] == 256:  # pair: two row tiles, T = 2 column tiles each
-                    t_, pair = 2, 1
-                    tiles = ph["N"] // N_TILE // 8 // t_
-                elif ph["rows"] < HEAD_ROWS:  # narrow: groups of T tiles per column
-                    t_ = narrow_tiles(ph["N"])
-                    tiles = ph["N"] // N_TILE // 8 // t_
-                else:
-                    t_, tiles = 0, (ph["rows"] // M_TILE) * (ph["N"] // N_TILE) // 32
+                t = narrow_tiles(self.M, ph["N"])
+                per_col = ph["N"] // N_TILE // 8
+                tiles = per_col // t if t else -(-self.M // SWEEP_ROWS) * per_col
                 assert tiles < 128
-                mode = {"plain": 0, "swiglu": 1}[ph["mode"]]
-                out.append(0 | mode << 3 | tiles << 5 | (ph["K"] // K_TILE) << 12 | t_ << 20 | pair << 23)
+                out.append(ph["activate"] << 3 | tiles << 5 | (ph["K"] // K_TILE) << 12 | (t or 0) << 20
+                           | (self.M == 256) << 23)
             else:
-                out.append({"norm": 1, "qkr": 3, "attn": 4}[ph["kind"]] | ph.get("mode", 0) << 3)
+                out.append({"norm": 1, "qkv": 2, "attn": 3}[ph["kind"]])
         return out
 
     def _c(self, n):
@@ -136,28 +142,7 @@ class Plan:
         self.c_off += (n + 63) // 64 * 64
         return at
 
-    def _ablock(self, what):
-        at = self._c(ABLOCK)
-        self.ablocks.append((at, what))
-        return at
-
-    def _norm(self, what):
-        return dict(kind="norm", w=self._ablock(what))
-
-    def _gemm(self, K, N, mode, a, c, what, rows=None):
+    def _gemm(self, K, N, activate, a, c, what):
         at = self.b_off
         self.b_off += K * N // 8
-        return dict(kind="gemm", K=K, N=N, mode=mode, a=a, c=c, b=at, what=what, rows=rows or self.M)
-
-
-def ablock_put(vec):
-    """A 128 x 512 A block whose first L1 objects hold vec linearly, 2048 values each
-    (object i: rows 32 i .. 32 i + 31 of columns 0..63, blocked [m/r][k/s][r][s])."""
-    import numpy as np
-    vec = np.asarray(vec, np.uint16).reshape(-1)
-    assert vec.size <= 4 * 2048
-    z = np.zeros((M_TILE, MTK), np.uint16)
-    p = np.arange(vec.size)
-    obj, q = p // 2048, p % 2048
-    z[obj * 32 + (q // 512) * 8 + (q // 8) % 8, ((q // 64) % 8) * 8 + q % 8] = vec
-    return z.reshape(-1)
+        return dict(kind="gemm", K=K, N=N, activate=activate, a=a, c=c, b=at, what=what)

@@ -64,11 +64,14 @@
     }
   },
   "runs": {
-    "gufo-2026-11-13-npu": {
+    "gufo-2026-12-25-npu": {
       "engine": "gufo",
-      "version": "unrecorded",
-      "date": "2026-11-13",
+      "version": "87d79697e667b7783520784f3e32f9442ea1b1e5",
+      "dirty": true,
+      "patch_id": "678d03e9a3505b0be1a431d48b333f54ff6145f4",
+      "date": "2026-12-25",
       "host": "gfx1151-linux",
+      "build": "release",
       "command": [
         "gufo",
         "serve",
@@ -76,8 +79,9 @@
         "--npu"
       ],
       "notes": [
-        "The doc records no Gufo commit for this run; `version` is what the doc says.",
-        "Buffered WAV; GPU and NPU on the same build, the NPU with HIP_VISIBLE_DEVICES=-1."
+        "GPU and NPU on the same build, the GPU rows without --npu and the NPU rows with HIP_VISIBLE_DEVICES=-1.",
+        "CustomVoice, voice ryan, buffered WAV over HTTP, one request at a time: four English sentences with two seeds each after one warm-up request; total time / total audio.",
+        "patch_id is that of src and cmake."
       ]
     },
     "gufo-2026-12-24-70474eaf-single-request-2": {
@@ -773,10 +777,10 @@
             "device": "GPU"
           },
           "status": "measured",
-          "run": "gufo-2026-11-13-npu",
+          "run": "gufo-2026-12-25-npu",
           "metrics": {
             "rtf": {
-              "value": 0.396,
+              "value": 0.248,
               "digits": 3
             }
           }
@@ -788,10 +792,11 @@
             "device": "NPU"
           },
           "status": "measured",
-          "run": "gufo-2026-11-13-npu",
+          "run": "gufo-2026-12-25-npu",
           "metrics": {
             "rtf": {
-              "value": 0.72
+              "value": 0.437,
+              "digits": 3
             }
           }
         }

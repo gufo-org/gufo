@@ -35,7 +35,12 @@
 | Stop a draft launch whose workgroups wait too long | Retained; beside another GPU process the device can hold back workgroups until others end, so no wait may last. The launch ends after whole stages and the next one continues, with the same bits and no loss of speed. |
 | End a draft pass at a doubtful token | Retained; it ends once the leads over the runners-up put the chance that all tokens are right below 86%. Seven drafts at any rate made reversed speech up to 19% slower than no drafts, as one of seven held; with this it takes 38–48% less time than without drafts, and clean speech as long as before. |
 | One request before the further pieces of another | Retained; a recording admits its pieces eight decode steps apart while another request decodes. A short clip behind a 310 s recording takes 0.2–0.3 s instead of up to 1 s, the recording as long as before. |
+| Decode weights in 8 bits with a scale per 32 columns, activations in 16 (`--npu`) | Retained; the state is 3.8% off that of the BF16 weights, with 8-bit activations before 6.9%. 500 LibriSpeech utterances have 164 word errors, the GPU 163. |
+| Decode weights in 7 bits (`--npu`) | Rejected; 7% faster on a 10 s clip and 162 word errors, but the state is 6.5% off. |
+| Drafts from 3-bit weights on the CPU (`--npu`) | Retained; the NPU checks up to 16 tokens in the time of one while the CPU drafts the next, from its own path to memory. |
+| Audio encoder in one dispatch, its convolutions on the CPU (`--npu`) | Retained; 77 ms of `BfpGemm` products become one program and 7 ms of CPU. |
+| Drafts with fewer layers, or a head of 1 bit or reduced width (`--npu`) | Rejected; they did not pay off. |
 
 Next: cold-weight GEMM plan selection, launch overhead and long-form quality.
-No precision reduction is qualified by these experiments; the 3-bit copy only
-proposes tokens.
+No precision reduction is qualified on the GPU by these experiments; the 3-bit
+copies only propose tokens.

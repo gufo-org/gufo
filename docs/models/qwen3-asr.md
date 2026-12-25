@@ -105,6 +105,7 @@ on other languages and on long recordings haven't been measured
 ## On the NPU
 
 `--npu` (on `gufo serve asr` and `gufo transcribe`) runs the model on the
-XDNA NPU with the GPU off: a 10-second recording takes about 1.3 s, instead
-of 0.2 s on the GPU. See the
+XDNA NPU and the CPU, with the GPU off. As of December 25, 2026, on Linux, a
+10-second recording takes about 0.31 s, instead of 0.21 s on the GPU, and its
+first text comes after 0.08 s. See the
 [NPU benchmarks](https://gufo.blog/benchmarks/qwen3-asr).

@@ -47,6 +47,9 @@ public:
                                     SpeechEncoderOutput* output,
                                     std::string* error = nullptr,
                                     SpeechEncoderTrace* trace = nullptr) = 0;
+  /// Whether a thread other than the synthesis worker's may encode while that
+  /// one uses the device.
+  [[nodiscard]] virtual bool Independent() const noexcept { return false; }
 };
 
 class SpeechEncoderHipRuntime : public SpeechEncoderBackend {

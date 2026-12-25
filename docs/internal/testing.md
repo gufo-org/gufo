@@ -588,9 +588,10 @@ for cancellation, thinking controls and disk restart.
 The dev shell carries the IRON toolchain (`.#iron`: mlir-aie and Peano) and
 sets `GUFO_IRON_PYTHON`. CMake then compiles the in-tree NPU designs
 (`src/platform/npu/kernels`, `src/families/qwen/npu/kernels`,
-`cmake/GufoNpuDesigns.cmake`) and adds
-`npu_device_test`, which runs `npu::Q8Gemm` against a double reference. It
-exits as skipped without an NPU. `gufo diagnose --section npu` reports the
+`src/models/qwen3_asr/npu/kernels`, `cmake/GufoNpuDesigns.cmake`) and adds
+the tests labelled `npu`, such as `npu_device_test`, which runs `npu::Q8Gemm`
+against a double reference. They exit as skipped without an NPU; the
+[NPU notes](npu.md#testing) list them. `gufo diagnose --section npu` reports the
 accel node, driver, firmware and whether XRT opens the device.
 
 ```sh

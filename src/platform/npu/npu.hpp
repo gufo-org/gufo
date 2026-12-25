@@ -236,6 +236,10 @@ public:
 
   [[nodiscard]] std::string name() const;
 
+  /// Tells that a run comes soon, and returns at once. On Linux an idle NPU
+  /// sleeps and takes 110 ms to wake; it stays awake for 30 s after a run.
+  void Wake() const;
+
   struct Impl;
 
 private:

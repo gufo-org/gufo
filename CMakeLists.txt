@@ -1136,6 +1136,22 @@ function(gufo_qwen3_asr_register_tests)
   set_tests_properties(qwen3_asr_audio_api_test PROPERTIES
     LABELS "cpu;models;qwen3-asr;server;api;audio;quality")
 
+  add_executable(qwen3_asr_audio_front_test
+    ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/tests/audio_front_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/npu/audio_front.cpp)
+  target_link_libraries(qwen3_asr_audio_front_test PRIVATE
+    gufo_qwen3_asr gufo_qwen_npu)
+  if(NOT WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+    set_source_files_properties(
+      ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/npu/audio_front.cpp
+      PROPERTIES COMPILE_OPTIONS
+      "-mavx2;-mfma;-mavx512f;-mavx512bw;-mavx512dq;-mavx512vl;-mavx512bf16;-O3")
+  endif()
+  add_test(NAME qwen3_asr_audio_front_test COMMAND qwen3_asr_audio_front_test)
+  set_tests_properties(qwen3_asr_audio_front_test PROPERTIES
+    LABELS "cpu;models;qwen3-asr;npu"
+    SKIP_RETURN_CODE 77)
+
   if (ENGINE_ENABLE_HIP AND TARGET gufo_qwen3_asr_hip)
     add_executable(qwen3_asr_audio_encoder_hip_test
       ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/tests/audio_encoder_hip_test.cpp)
@@ -1151,6 +1167,24 @@ function(gufo_qwen3_asr_register_tests)
       LABELS "hip;gpu;models;qwen3-asr;audio-encoder;quality;external-model;qwen3-asr-gpu"
       SKIP_RETURN_CODE 77
       RUN_SERIAL TRUE)
+
+    # The NPU's audio encoder against the GPU's (needs both; label npu).
+    add_executable(qwen3_asr_npu_audio_encoder_hip_test
+      ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/tests/npu_audio_encoder_hip_test.cpp)
+    target_link_libraries(qwen3_asr_npu_audio_encoder_hip_test PRIVATE
+      gufo_qwen3_asr gufo_qwen3_asr_hip hip::host)
+    add_test(NAME qwen3_asr_npu_audio_encoder_hip_test
+      COMMAND qwen3_asr_npu_audio_encoder_hip_test
+        ${PROJECT_SOURCE_DIR}/tests/functional/fixtures/audio/clear-english-voice.wav)
+    set_tests_properties(qwen3_asr_npu_audio_encoder_hip_test PROPERTIES
+      LABELS "npu;hip;gpu;models;qwen3-asr;audio-encoder;external-model"
+      SKIP_RETURN_CODE 77
+      RUN_SERIAL TRUE)
+    foreach(design qwen3aud qwen3dec qwen3pre)
+      if(TARGET npu_design_${design})
+        add_dependencies(qwen3_asr_npu_audio_encoder_hip_test npu_design_${design})
+      endif()
+    endforeach()
 
     add_executable(qwen3_asr_mel_upload_test
       ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/tests/mel_upload_test.cpp)

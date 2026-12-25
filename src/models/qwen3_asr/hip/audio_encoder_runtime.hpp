@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "src/models/qwen3_asr/runtime.hpp"
+
 namespace gufo::models::qwen3_asr::hip {
 
 struct AudioEncoderOutput {
@@ -23,16 +25,9 @@ struct AudioEncoderTrace {
   AudioEncoderOutput final;
 };
 
-struct AudioEncoderDeviceOutput {
-  // Device-resident float32 [tokens, 2048]. The pointer remains valid until
-  // the next call on this runtime.
-  const float* values{nullptr};
-  std::size_t tokens{0};
-};
-
-class AudioEncoderHipRuntime {
+class AudioEncoderHipRuntime final : public AudioEncoder {
 public:
-  ~AudioEncoderHipRuntime();
+  ~AudioEncoderHipRuntime() override;
 
   AudioEncoderHipRuntime(const AudioEncoderHipRuntime&) = delete;
   AudioEncoderHipRuntime& operator=(const AudioEncoderHipRuntime&) = delete;
@@ -58,9 +53,9 @@ public:
   /// Production path. Runs the same encoder without intermediate host captures
   /// and retains the final embeddings on the GPU.
   [[nodiscard]] bool EncodeDevice(
-      std::span<const float> log_mel, std::size_t frames,
-      AudioEncoderDeviceOutput* output, std::string* error = nullptr,
-      const std::function<bool()>& is_cancelled = {});
+      const LogMelFeatures& features, AudioEncoderDeviceOutput* output,
+      std::string* error = nullptr,
+      const CancellationCheck& is_cancelled = {}) override;
 
 private:
   struct Impl;

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "src/models/qwen3_asr/hip/draft_decoder.hpp"
+#include "src/models/qwen3_asr/runtime.hpp"
 #include "src/models/qwen3_asr/transcription.hpp"
 
 namespace gufo::models::qwen3_asr::hip {
@@ -21,22 +22,9 @@ struct TextDecoderTrace {
   std::vector<float> logits;
 };
 
-class TextDecoderHipRuntime {
+class TextDecoderHipRuntime final : public TextDecoder {
 public:
-  static constexpr std::size_t kMaxBatchSlots = 8;
-
-  struct PrefixVerifyResult {
-    /// Leading draft tokens verified as bit-exact greedy matches on the new
-    /// audio embeddings.
-    std::size_t accepted{0U};
-    /// Exact greedy token immediately following the verified prefix (may be a
-    /// stop token).
-    std::uint32_t next_token{0U};
-    /// The smallest lead among these tokens over the logit of the runner-up.
-    float lead{0.0F};
-  };
-
-  ~TextDecoderHipRuntime();
+  ~TextDecoderHipRuntime() override;
 
   TextDecoderHipRuntime(const TextDecoderHipRuntime&) = delete;
   TextDecoderHipRuntime& operator=(const TextDecoderHipRuntime&) = delete;
@@ -82,63 +70,40 @@ public:
       std::uint32_t* first_token, std::string* error = nullptr,
       const CancellationCheck& is_cancelled = {});
 
-  /// Single-pass exact greedy verification of `draft_ids` after `prompt_ids`
-  /// into `slot`. Rewinds `slot`'s KV position to `prompt_ids.size() +
-  /// result->accepted` so subsequent `DecodeStepBatch` calls continue from
-  /// `result->next_token`.
   [[nodiscard]] bool PrefillAndVerifyPrefixDevice(
       std::size_t slot, std::span<const std::uint32_t> prompt_ids,
       const float* audio_embeddings_device, std::size_t audio_tokens,
       std::span<const std::uint32_t> draft_ids, PrefixVerifyResult* result,
-      std::string* error = nullptr, const CancellationCheck& is_cancelled = {});
+      std::string* error = nullptr,
+      const CancellationCheck& is_cancelled = {}) override;
 
-  /// Runs `slots.size()` rows (`1..kMaxBatchSlots`), one token each, in a
-  /// single shared pass over the decoder and lm_head weights and returns the
-  /// greedy token after each. Adjacent rows of one slot are its next tokens in
-  /// order, so drafts can follow a slot's token: every row gets the bits it
-  /// would get in a step of its own.
   [[nodiscard]] bool DecodeStepBatch(
       std::span<const std::size_t> slots,
       std::span<const std::uint32_t> input_tokens,
       std::span<std::uint32_t> next_tokens, std::string* error = nullptr,
-      const CancellationCheck& is_cancelled = {});
+      const CancellationCheck& is_cancelled = {}) override;
 
-  /// Grows `slot`'s KV cache, when needed, to hold its next `tokens` decode
-  /// tokens. `DecodeStepBatch` would grow it too, but there a failed allocation
-  /// fails every slot of the step; calling this first fails only `slot`.
   [[nodiscard]] bool ReserveDecodeSlot(std::size_t slot, std::size_t tokens,
-                                       std::string* error = nullptr);
+                                       std::string* error = nullptr) override;
 
-  /// Whether `Draft` has weights to draft with.
-  [[nodiscard]] bool CanDraft() const noexcept;
+  [[nodiscard]] bool CanDraft() const noexcept override;
 
-  /// Guesses up to `count` tokens after `input_tokens`, the next token of each
-  /// of `slots`, for `DecodeStepBatch` to check; `drafts` receives those of
-  /// `slots[i]` from `i * count` on, `lengths` how many are worth checking. The
-  /// slots keep their positions and need room for `count` tokens.
   [[nodiscard]] bool Draft(std::span<const std::size_t> slots,
                            std::span<const std::uint32_t> input_tokens,
                            std::size_t count, std::span<std::uint32_t> drafts,
                            std::span<std::size_t> lengths,
-                           std::string* error = nullptr);
+                           std::string* error = nullptr) override;
 
-  /// How often the last `Draft` stopped because the GPU held back workgroups.
-  [[nodiscard]] std::uint32_t DraftStops() const noexcept;
+  [[nodiscard]] std::uint32_t DraftStops() const noexcept override;
 
   /// How the following `Draft` calls run, for tests.
   void SetDraftDispatch(const DraftDispatch& dispatch) noexcept;
 
-  /// Forgets the last `tokens` tokens of `slot`: the drafts that did not hold.
-  void RewindSlot(std::size_t slot, std::size_t tokens);
+  void RewindSlot(std::size_t slot, std::size_t tokens) override;
 
-  /// Frees the KV caches of extra batch slots (`slot >= 1`), and optionally the
-  /// batched logits buffer once the worker goes idle, so steady-state device
-  /// memory matches C == 1. Passing `release_batched_logits = false` keeps the
-  /// small batched logits scratch across live-session pushes to avoid per-step
-  /// reallocations while a live stream is active.
-  void ReleaseExtraSlots(bool release_batched_logits = true);
+  void ReleaseExtraSlots(bool release_batched_logits = true) override;
 
-  [[nodiscard]] std::size_t VocabSize() const noexcept;
+  [[nodiscard]] std::size_t VocabSize() const noexcept override;
 
 private:
   struct Impl;

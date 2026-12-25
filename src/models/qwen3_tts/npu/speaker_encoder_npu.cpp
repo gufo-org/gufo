@@ -10,6 +10,7 @@
 
 #include "src/models/qwen3_tts/loader.hpp"
 #include "src/models/qwen3_tts/npu/cpu_conv.hpp"
+#include "src/models/qwen3_tts/npu/encoders_cpu.hpp"
 #include "src/models/qwen3_tts/npu/npu_common.hpp"
 #include "src/models/qwen3_tts/npu/npu_conv.hpp"
 #include "src/models/qwen3_tts/speaker_features.hpp"
@@ -40,6 +41,8 @@ struct Res2Net {
 
 struct SpeakerEncoderNpuRuntime::Impl {
   LoadResult model;
+  std::unique_ptr<CpuSpeakerEncoder>
+      cpu;  // does it all; the rest is unused then
   CpuConv block0, mfa, asp_tdnn, asp_conv, fc;
   std::vector<Res2Net> blocks;
 
@@ -130,6 +133,18 @@ std::unique_ptr<SpeakerEncoderNpuRuntime> SpeakerEncoderNpuRuntime::Create(
       throw std::invalid_argument(
           "Qwen3-TTS speaker encoding requires a Base model");
     Impl& m = *impl;
+    if (CpuEncodersSupported()) {
+      m.cpu = std::make_unique<CpuSpeakerEncoder>([&](const std::string& name) {
+        const Tensor* t = m.model.store->Find("speaker_encoder." + name);
+        if (t == nullptr)
+          throw std::runtime_error("missing Qwen3-TTS speaker tensor " + name);
+        std::vector<float> v = FloatVector(*t);
+        RoundAll(v);
+        return v;
+      });
+      return std::unique_ptr<SpeakerEncoderNpuRuntime>(
+          new SpeakerEncoderNpuRuntime(std::move(impl)));
+    }
     m.block0 = m.Load("blocks.0.conv", 128, 512, 5);
     for (std::size_t block = 1; block <= 3; ++block) {
       const std::string p = "blocks." + std::to_string(block);
@@ -157,6 +172,10 @@ std::unique_ptr<SpeakerEncoderNpuRuntime> SpeakerEncoderNpuRuntime::Create(
 }
 
 // As SpeakerEncoderHipRuntime::Encode.
+bool SpeakerEncoderNpuRuntime::Independent() const noexcept {
+  return impl_->cpu != nullptr;
+}
+
 bool SpeakerEncoderNpuRuntime::Encode(const AudioBuffer& audio,
                                       hip::SpeakerEncoderOutput* output,
                                       std::string* error,
@@ -174,6 +193,10 @@ bool SpeakerEncoderNpuRuntime::Encode(const AudioBuffer& audio,
     const Impl& m = *impl_;
     SpeakerFeatures features = ComputeSpeakerFeatures(audio);
     const std::size_t rows = features.frames;
+    if (m.cpu) {
+      output->embedding = m.cpu->Encode(features.values);
+      return true;
+    }
     RoundAll(features.values);
     const std::vector<float> x0 = m.Conv(m.block0, features.values, rows, true);
     const std::vector<float> h1 = m.Block(m.blocks[0], x0, rows);
