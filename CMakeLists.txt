@@ -566,6 +566,7 @@ add_library(gufo_core STATIC
   src/runtime/constraint/json_constraint_forced.cpp
   src/runtime/constraint/json_constraint_reasoning.cpp
   src/runtime/constraint/json_constraint_state.cpp
+  src/runtime/constraint/json_constraint_tools.cpp
   src/runtime/constraint/json_tool_syntax.cpp
   src/runtime/constraint/json_tool_tags.cpp
   src/runtime/constraint/json_schema_lexeme.cpp

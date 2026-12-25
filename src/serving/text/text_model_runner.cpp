@@ -133,6 +133,7 @@ std::optional<ChatRequest> ConstrainChatRequest(
   if (!request.tools.empty() &&
       request.tool_choice != ChatRequest::ToolChoice::kNone) {
     std::vector<sampling::JsonConstraint::Tool> tools;
+    sampling::JsonConstraint::RequestWork work;
     const bool required =
         request.tool_choice == ChatRequest::ToolChoice::kRequired;
     const auto native_syntax = runner.ToolGrammarSyntax(request);
@@ -149,9 +150,9 @@ std::optional<ChatRequest> ConstrainChatRequest(
       const bool enforce = strict && strict->as_bool();
       auto schema = json::parse(tool.parameters_json);
       auto native = syntax ? sampling::JsonConstraint::ToolParameters(
-                                 schema, enforce, *syntax)
+                                 schema, enforce, *syntax, &work)
                            : sampling::JsonConstraint::ToolParameters(
-                                 schema, enforce, format);
+                                 schema, enforce, format, &work);
       tools.emplace_back(tool.name, std::move(native));
     }
     const bool parallel =

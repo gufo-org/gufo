@@ -113,8 +113,15 @@ std::shared_ptr<const JsonConstraint> JsonConstraint::WithReasoning(
   const std::lock_guard lock(mutex);
   if (const auto found = cache.find(key); found != cache.end())
     return found->second;
-  if (cache.size() >= 16)
+  // The cache keeps the answers' grammars alive too: bound their total size.
+  auto kept = grammar->work_;
+  for (const auto& [_, combined] : cache)
+    kept += combined->work_;
+  while (!cache.empty() &&
+         (cache.size() >= 16 || kept > detail::kMaxCachedWork)) {
+    kept -= cache.begin()->second->work_;
     cache.erase(cache.begin());
+  }
   return cache.emplace(std::move(key), std::move(grammar)).first->second;
 }
 

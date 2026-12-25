@@ -561,8 +561,9 @@ ChatDecodeEnvironment ChatEnvironment(const TextGenerationBackend& backend) {
             return core::ReadImageUrl(url, budget);
           },
       .compile_schema =
-          [](const json::Value& schema) {
-            (void)sampling::JsonConstraint::Compile(schema, true);
+          [work = sampling::JsonConstraint::RequestWork()](
+              const json::Value& schema) mutable {
+            (void)sampling::JsonConstraint::Compile(schema, true, false, &work);
           },
       .compatibility = {},
   };

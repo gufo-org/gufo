@@ -232,11 +232,12 @@ unsafe fn borrow_all<'a, const N: usize>(
 }
 
 /// Compiles the intersection of `patterns` into a DFA admitting at most
-/// `maximum` codepoints. `sets` resolves ICU UnicodeSet patterns.
+/// `maximum` codepoints. `sets` resolves ICU UnicodeSet patterns. `work` is
+/// the budget the caller shares between the patterns of a schema.
 ///
 /// # Safety
 /// `patterns` points to `count` entries, each naming `len` readable bytes
-/// (or `len` 0); `out` is writable; each callback may be called with
+/// (or `len` 0); `work` is null or writable; `out` is writable; each callback may be called with
 /// `context` until this returns.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
@@ -244,6 +245,7 @@ pub unsafe extern "C" fn gufo_json_schema_regex_compile(
     patterns: *const GufoJsonSchemaBytes,
     count: usize,
     maximum: u32,
+    work: *mut u64,
     sets: Option<GufoJsonSchemaSetFn>,
     error: Option<GufoJsonSchemaBytesFn>,
     context: *mut c_void,
@@ -266,9 +268,11 @@ pub unsafe extern "C" fn gufo_json_schema_regex_compile(
             let text = unsafe { gufo_ffi::input(entry.data, entry.len) }?;
             texts.push(text);
         }
+        // SAFETY: the caller passes a writable `work`; `as_mut` rejects null.
+        let work = unsafe { work.as_mut() }?;
         let mut callbacks = Callbacks::new(context, error);
         callbacks.sets = sets;
-        let result = regex::compile(&texts, maximum, &mut callbacks);
+        let result = regex::compile(&texts, maximum, &mut callbacks, work);
         let (status, dfa) = callbacks.status(result);
         if let Some(dfa) = dfa {
             let mut class_offsets = Vec::with_capacity(dfa.alphabet.len() + 1);

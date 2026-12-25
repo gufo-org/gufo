@@ -4,6 +4,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "src/runtime/constraint/json_schema_work.hpp"
+
 namespace gufo::sampling {
 namespace {
 
@@ -47,9 +49,10 @@ bool Unconstrained(const json::Value& schema) {
   return !HasProperties(schema) && !StringFormat(schema);
 }
 
-const json::Value* Target(const json::Value& root, const json::Value& schema) {
+const json::Value* Target(const json::Value& root, const json::Value& schema,
+                          JsonSchemaWork& work) {
   try {
-    return JsonConstraint::ResolveReference(root, *schema.find("$ref"));
+    return JsonConstraint::ResolveReference(root, *schema.find("$ref"), work);
   } catch (const std::invalid_argument&) {
     return nullptr;
   }
@@ -57,7 +60,8 @@ const json::Value* Target(const json::Value& root, const json::Value& schema) {
 
 class StringCheck {
 public:
-  explicit StringCheck(const json::Value& root) : root_(root) {}
+  StringCheck(const json::Value& root, JsonSchemaWork& work)
+      : root_(root), work_(work) {}
 
   // With `kind`, one alternative of the schema's type list.
   bool MayBe(const json::Value& schema, const json::Value* kind = nullptr) {
@@ -72,10 +76,11 @@ public:
 
 private:
   bool Classify(const json::Value& schema, const json::Value* kind) {
+    work_.Search(schema);
     if (kind == nullptr) {
       if (schema.contains("$ref")) {
         // A cycle is taken as not a string, as in llama.cpp.
-        const auto* target = Target(root_, schema);
+        const auto* target = Target(root_, schema, work_);
         if (target == nullptr || !visited_.insert(target).second)
           return false;
         const bool result = MayBe(*target);
@@ -106,6 +111,7 @@ private:
     if (const auto* values = schema.find("enum")) {
       if (!values->is_array())
         return false;
+      work_.Search(*values);
       for (const auto& value : values->items())
         if (value.is_string())
           return true;
@@ -135,8 +141,10 @@ private:
     const auto* parts = schema.find("allOf");
     if (!parts->is_array())
       return false;
+    work_.Search(*parts);
     bool any = false;
     for (const auto& part : parts->items()) {
+      work_.Search(part);
       if (Unconstrained(part))
         continue;
       if (!MayBe(part))
@@ -147,6 +155,7 @@ private:
   }
 
   const json::Value& root_;
+  JsonSchemaWork& work_;
   std::set<const json::Value*> visited_;
   std::size_t depth_{0};
 };
@@ -157,11 +166,12 @@ XmlValue Json(const json::Value* schema) {
 
 XmlValue Plan(const json::Value& root, const json::Value& schema,
               std::string_view item, const XmlSchemaStore& store,
-              std::size_t depth) {
-  if (MayBeString(root, schema))
+              JsonSchemaWork& work, std::size_t depth) {
+  if (MayBeString(root, schema, work))
     return {.kind = XmlValue::Kind::kText};
   if (!schema.is_object())
     return Json(nullptr);
+  work.Search(schema);
   // A reference, an intersection, a const or enum, a tuple, an object
   // without declared properties and a scalar are JSON, as in llama.cpp,
   // whose value_of follows no reference.
@@ -174,7 +184,7 @@ XmlValue Plan(const json::Value& root, const json::Value& schema,
     XmlValue choice{.kind = XmlValue::Kind::kChoice};
     for (const auto& alternative : choices->items())
       choice.children.push_back(
-          Plan(root, alternative, item, store, depth + 1));
+          Plan(root, alternative, item, store, work, depth + 1));
     return choice;
   }
   if (const auto* kinds = schema.find("type");
@@ -183,6 +193,7 @@ XmlValue Plan(const json::Value& root, const json::Value& schema,
     XmlValue choice{.kind = XmlValue::Kind::kChoice};
     for (const auto& kind : kinds->items()) {
       // Each type reads only its own keywords, as llama.cpp's builders do.
+      work.Search(schema);
       const std::string type = kind.is_string() ? kind.str() : "";
       auto alternative = json::Value::object();
       for (const auto& [key, value] : schema.members()) {
@@ -201,12 +212,15 @@ XmlValue Plan(const json::Value& root, const json::Value& schema,
                                      key == "minLength" || key == "maxLength"
                                  ? type == "string"
                                  : true;
-        if (applies)
-          alternative.append_member(key, value);
+        if (!applies)
+          continue;
+        work.Charge(detail::kByteWork * key.size());
+        work.Copy(value);
+        alternative.append_member(key, value);
       }
       alternative["type"] = kind;
-      choice.children.push_back(
-          Plan(root, store(std::move(alternative)), item, store, depth + 1));
+      choice.children.push_back(Plan(root, store(std::move(alternative)), item,
+                                     store, work, depth + 1));
     }
     return choice;
   }
@@ -230,12 +244,14 @@ XmlValue Plan(const json::Value& root, const json::Value& schema,
       return Json(&schema);
     std::set<std::string> required;
     if (const auto* names = schema.find("required");
-        names != nullptr && names->is_array())
+        names != nullptr && names->is_array()) {
+      work.Copy(*names);
       for (const auto& name : names->items())
         if (name.is_string())
           required.insert(name.str());
+    }
     for (const auto& [name, property] : properties->members()) {
-      auto value = Plan(root, property, item, store, depth + 1);
+      auto value = Plan(root, property, item, store, work, depth + 1);
       value.tag = name;
       value.required = required.contains(name);
       elements.children.push_back(std::move(value));
@@ -249,8 +265,9 @@ XmlValue Plan(const json::Value& root, const json::Value& schema,
       items = schema.find("prefixItems");
     if (items != nullptr && items->is_array())
       return Json(&schema);
-    auto value = items != nullptr ? Plan(root, *items, item, store, depth + 1)
-                                  : Json(nullptr);
+    auto value = items != nullptr
+                     ? Plan(root, *items, item, store, work, depth + 1)
+                     : Json(nullptr);
     value.tag = std::string(item);
     elements.children.push_back(std::move(value));
     return elements;
@@ -277,13 +294,15 @@ void CheckTaggedArguments(const JsonConstraint::TaggedArguments& tags) {
     Invalid("xml_item needs equal value openers and per-key closers");
 }
 
-bool MayBeString(const json::Value& root, const json::Value& schema) {
-  return StringCheck(root).MayBe(schema);
+bool MayBeString(const json::Value& root, const json::Value& schema,
+                 JsonSchemaWork& work) {
+  return StringCheck(root, work).MayBe(schema);
 }
 
 XmlValue PlanXmlValue(const json::Value& root, const json::Value& schema,
-                      std::string_view item, const XmlSchemaStore& store) {
-  return Plan(root, schema, item, store, 0);
+                      std::string_view item, const XmlSchemaStore& store,
+                      JsonSchemaWork& work) {
+  return Plan(root, schema, item, store, work, 0);
 }
 
 }  // namespace gufo::sampling
