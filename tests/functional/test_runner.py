@@ -134,6 +134,8 @@ class FunctionalRunnerTest(unittest.TestCase):
             ({"resume_equal": False, "followup_equal": None}, None),
             ({"temperature": 0}, None),
             ({"prefill": 0}, None),
+            # The third turn prefills in another shape than it did live.
+            ({"prefill": 0, "followup_equal": False, "followup_live_prefill": 21}, None),
             ({"followup_cached": 513}, None),
             ({"followup_cached": 512}, "disk-restored third turn differs"),
             ({"followup_cached": 0}, "disk-restored third turn differs"),
@@ -147,7 +149,7 @@ class FunctionalRunnerTest(unittest.TestCase):
         for changes, error in cases:
             settings = {"temperature": .8, "prefill": 37, "cached": 672, "disk": True,
                         "resume_equal": True, "followup_equal": True, "followup_cached": 672,
-                        "followup_live": 2560, **changes}
+                        "followup_live": 2560, "followup_live_prefill": 37, **changes}
             with self.subTest(changes=changes), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 output = root / "restored.json"
@@ -158,7 +160,8 @@ class FunctionalRunnerTest(unittest.TestCase):
                 if settings["followup_equal"] is not None:
                     previous["followup"] = {"request": {"temperature": settings["temperature"]},
                                             "sha256": continuation.digest(result("seven")),
-                                            "prompt": 709, "cached": settings["followup_live"]}
+                                            "prompt": 709, "cached": settings["followup_live"],
+                                            "prefill": settings["followup_live_prefill"]}
                     replies.append(result("seven" if settings["followup_equal"] else "eight",
                                           cached=settings["followup_cached"]))
                 source = root / "previous.json"
@@ -183,37 +186,67 @@ class FunctionalRunnerTest(unittest.TestCase):
                         self.assertEqual(report.get("status"), "passed")
                         self.assertEqual(report.get("exact_required"),
                                          settings["temperature"] == 0 or settings["prefill"] == 0)
+                        self.assertEqual(report["lost_tokens"], 0)
                     http.assert_not_called()
 
-    def test_a_shorter_restored_prompt_is_compared_with_a_cold_answer(self):
+    def test_a_shorter_restored_prompt_needs_cancelled_text_and_a_cold_answer(self):
         import continuation
 
-        def result(text, prompt, cached):
+        def result(text, prompt, cached=560):
             return {"choices": [{"message": {"role": "assistant", "content": text}}],
                     "usage": {"prompt_tokens": prompt, "cached_tokens": cached, "gufo": {
                         "prefill_tokens": prompt - cached, "ttft_ms": 1, "cache_disk_hit": bool(cached)}}}
 
-        live = {"prompt": 601, "sha256": continuation.digest(result("7", 601, 590))}
-        request = {"temperature": 0, "messages": []}
-        for prompt, cold, expected in (
-                (601, None, "7"),
-                (600, result("You", 600, 0), "You"),
-                (600, result("You", 600, 512), "invalid cold control"),
-                (600, result("You", 599, 0), "invalid cold control"),
-                (597, None, "597 tokens after the restart, 601 before"),
-                (602, None, "602 tokens after the restart, 601 before")):
-            with self.subTest(prompt=prompt, expected=expected), \
-                    patch.object(continuation, "call", return_value=cold) as call:
-                check = lambda: continuation.reference("url", "case", request, result("x", prompt, 512), live)
-                if len(expected) > 3:
-                    with self.assertRaisesRegex(RuntimeError, expected):
-                        check()
-                else:
-                    self.assertEqual(check(), continuation.digest(result(expected, 1, 0)))
-                if cold:
-                    call.assert_called_once_with("url", {**request, "cache_prompt": False})
-                else:
-                    call.assert_not_called()
+        def turn(text, prompt, temperature):
+            return {"request": {"temperature": temperature, "prompt": prompt}, "prompt": prompt,
+                    "sha256": continuation.digest(result(text, prompt)), "cached": 580,
+                    "prefill": prompt - 580}
+
+        # The live turns had 601 and 624 tokens and answered "7" and "seven".
+        restored = [result("You", 600), result("The", 623)]
+        cold = [result("You", 600, 0), result("The", 623, 0)]
+        shorter = "600 tokens after the restart, 601 before"
+        for name, replies, changes, expected in (
+                ("both turns shorter", restored + cold, {}, (1, 1, True)),
+                ("same prompts", [result("7", 601), result("seven", 624)], {}, (0, 0, True)),
+                ("only the third shorter", [result("7", 601), result("The", 623), cold[1]], {}, (0, 1, True)),
+                ("no cancelled text", restored, {"cancelled_text": False}, shorter),
+                ("no flag", restored, {"cancelled_text": None}, shorter),
+                ("no text, sampled", restored, {"cancelled_text": False, "temperature": .8}, shorter),
+                ("third turn too short", [result("7", 601), result("The", 621)], {},
+                 "621 tokens after the restart, 624 before"),
+                ("too short", [result("You", 598)], {}, "598 tokens after the restart, 601 before"),
+                ("longer", [result("You", 602)], {}, "602 tokens after the restart, 601 before"),
+                ("wrong state", restored + [result("7", 600, 0)], {}, "changed seeded output"),
+                ("wrong third turn", restored + [cold[0], result("seven", 623, 0)], {}, "third turn differs"),
+                ("control reads the cache", restored + [result("You", 600, 512)], {}, "invalid cold control"),
+                ("control has another prompt", restored + [result("You", 599, 0)], {}, "invalid cold control"),
+                # A cold prefill has another chunk shape, which sampling may show.
+                ("sampled", restored, {"temperature": .8}, (1, 1, False))):
+            settings = {"temperature": 0, "cancelled_text": True, **changes}
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                source, output = Path(directory) / "live.json", Path(directory) / "restored.json"
+                item = {"case": "synthetic", **turn("7", 601, settings["temperature"]),
+                        "followup": turn("seven", 624, settings["temperature"])}
+                if settings["cancelled_text"] is not None:
+                    item["cancelled_text"] = settings["cancelled_text"]
+                source.write_text(json.dumps([item]))
+                with patch.object(sys, "argv", ["continuation.py", "--restore", str(source),
+                                                "--output", str(output)]), \
+                        patch.object(continuation.TRACE, "path", None), \
+                        patch.object(continuation, "call", side_effect=replies) as call, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    if isinstance(expected, str):
+                        with self.assertRaisesRegex(RuntimeError, expected):
+                            continuation.main()
+                        continue
+                    continuation.main()
+                self.assertEqual(call.call_count, len(replies))
+                for control in call.call_args_list[2:]:
+                    self.assertIs(control.args[1]["cache_prompt"], False)
+                report, = json.loads(output.read_text())
+                self.assertEqual((report["lost_tokens"], report["followup_lost_tokens"],
+                                  report["exact_required"]), expected)
 
     def test_continuation_drop_reasoning_omits_seeded_tool_thought(self):
         import continuation

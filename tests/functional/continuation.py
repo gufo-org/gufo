@@ -111,20 +111,23 @@ def metrics(result):
             "proposed": usage.get("draft_tokens", 0)}
 
 
-def reference(url, name, request, restored, live):
-    """The answer that a restored one must repeat: one to a prompt of as many tokens.
+def lost_tokens(name, restored, live, cancelled_text):
+    """How many tokens shorter the prompt is than before the restart.
 
     A live session keeps the tokens it sampled before a cancel, also a last
-    space that the chat template trims. A restart without a stored checkpoint of
-    them tokenizes the text instead. That prompt is a little shorter and may
-    have another answer, so a request that reads no cache supplies it.
+    space that the chat template trims. A restart tokenizes the text instead,
+    so a prompt with the cancelled text may be a little shorter. No other may.
     """
     prompt = metrics(restored)["prompt"]
-    if prompt == live["prompt"]:
-        return live["sha256"]
-    if not 0 < live["prompt"] - prompt <= UNSEEN_TOKENS:
+    lost = live["prompt"] - prompt
+    if not 0 <= lost <= (UNSEEN_TOKENS if cancelled_text else 0):
         raise RuntimeError(f"{name}: the prompt has {prompt} tokens after the restart, "
                            f"{live['prompt']} before")
+    return lost
+
+
+def cold_answer(url, name, request, prompt):
+    """The answer to a shorter prompt, from a request that reads no cache."""
     cold = call(url, {**request, "cache_prompt": False})
     measured = metrics(cold)
     if measured["prompt"] != prompt or measured["cached"]:
@@ -178,36 +181,49 @@ def main():
             measured = metrics(result)
             if not measured["disk"] or measured["cached"] == 0:
                 raise RuntimeError(f"{item['case']}: restart did not restore disk state")
+            if measured["prefill"] >= DISK_CHECKPOINT_STEP:
+                raise RuntimeError(f"{item['case']}: disk restore lost too much: {measured}")
+            cancelled_text = item.get("cancelled_text", False)
+            lost = lost_tokens(item["case"], result, item, cancelled_text)
             # Disk skips checkpoints within one step of a stored prefix, so a
             # restart may re-prefill that gap. Sampled output can then follow
             # other prefill chunk shapes; greedy and exact restores cannot.
-            if measured["prefill"] >= DISK_CHECKPOINT_STEP:
-                raise RuntimeError(f"{item['case']}: disk restore lost too much: {measured}")
-            exact_required = not item["request"]["temperature"] or measured["prefill"] == 0
-            followup = (call(args.url, item["followup"]["request"])
-                        if "followup" in item else None)
+            # A cold answer to a shorter prompt has another shape as well.
+            greedy = not item["request"]["temperature"]
+            exact_required = greedy or (measured["prefill"] == 0 and not lost)
+            followup = followup_lost = followup_required = None
+            if "followup" in item:
+                live = item["followup"]
+                followup = call(args.url, live["request"])
+                followup_lost = lost_tokens(item["case"], followup, live, cancelled_text)
+                followup_required = greedy or (
+                    exact_required and not followup_lost and
+                    metrics(followup)["prefill"] in (0, live["prefill"]))
 
-            def repeats(restored, live):
+            def repeats(restored, live, lost):
                 # Cold controls come last: they may store state of their own.
-                expected = (reference(args.url, item["case"], live["request"], restored, live)
-                            if exact_required else live["sha256"])
+                expected = (cold_answer(args.url, item["case"], live["request"],
+                                        metrics(restored)["prompt"])
+                            if lost and greedy else live["sha256"])
                 return digest(restored) == expected
 
-            exact = repeats(result, item)
+            exact = repeats(result, item, lost)
             if exact_required and not exact:
                 raise RuntimeError(f"{item['case']}: disk restore changed seeded output")
             if followup:
-                followup_exact = repeats(followup, item["followup"])
+                followup_exact = repeats(followup, live, followup_lost)
                 # The follow-up shares less than the whole stored request, so
                 # bound it by its live reuse, less the same disk step.
                 followup_cached = metrics(followup)["cached"]
                 if (not followup_cached or followup_cached <=
-                        item["followup"]["cached"] - DISK_CHECKPOINT_STEP) or (
-                        exact_required and not followup_exact):
+                        live["cached"] - DISK_CHECKPOINT_STEP) or (
+                        followup_required and not followup_exact):
                     raise RuntimeError(f"{item['case']}: disk-restored third turn differs")
                 exact = exact and followup_exact
             report = {"case": item["case"], **measured, "status": "passed",
-                      "exact": exact, "exact_required": exact_required}
+                      "exact": exact, "exact_required": exact_required,
+                      "followup_exact_required": followup_required,
+                      "lost_tokens": lost, "followup_lost_tokens": followup_lost}
             reports.append(report)
             print(json.dumps(report), flush=True)
     else:
@@ -331,6 +347,8 @@ def main():
                     raise RuntimeError(f"{name}: third-turn snapshot changed seeded output")
                 report = {"case": name, "request": body, "sha256": digest(resumed),
                           "discard_assistant": args.discard_assistant,
+                          "cancelled_text": not args.discard_assistant and bool(
+                              assistant.get("content") or assistant.get("reasoning_content")),
                           "drop_reasoning": args.drop_reasoning,
                           "rewritten_tool_reasoning": rewritten_tool_reasoning,
                           "append_image": args.append_image,
