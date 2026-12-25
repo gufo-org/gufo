@@ -59,12 +59,11 @@ bool ReadMachine(GufoCliPeersMachine* found) {
   }
   if (!available || !sample || largest.vram_bytes >= largest.total_bytes)
     return false;
-  *found = {
-      .total_bytes = sample->total,
-      .available_bytes = *available,
-      .gpu_used_bytes = used,
-      .gpu_free_bytes = largest.total_bytes -
-                        std::min(largest.used_bytes, largest.total_bytes),
+  *found = {.total_bytes = sample->total,
+            .available_bytes = *available,
+            .gpu_used_bytes = used,
+            .gpu_free_bytes = largest.total_bytes -
+                              std::min(largest.used_bytes, largest.total_bytes),
             // The cache of ZFS.
             .hidden_cache = !ReadText("/proc/spl/kstat/zfs/arcstats").empty()};
   return true;
