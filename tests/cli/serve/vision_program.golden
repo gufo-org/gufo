@@ -596,9 +596,9 @@ exit=0
   | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
   | [ERROR] [model] began wait
   | [INFO] [http] request=r2 event=received method=POST path=/v1/images/generations body_bytes=49
-  | [ERROR] [http] request=r2 event=completed method=POST path=/v1/images/generations status=500 duration_ms=N outcome=disconnected  error_code=image_generation_failed rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r2 event=completed method=POST path=/v1/images/generations status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
   | [ERROR] [model] cancelled wait
-  | [ERROR] [http] request=r1 event=completed method=POST path=/v1/images/generations status=500 duration_ms=N outcome=disconnected  error_code=image_generation_failed rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/images/generations status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
   | [INFO] [http] request=r3 event=received method=POST path=/v1/images/generations body_bytes=50
   | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
   | [ERROR] [model] began answer
@@ -635,9 +635,9 @@ exit=0
   | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
   | [ERROR] [model] began wait
   | [INFO] [http] request=r2 event=received method=POST path=/sdapi/v1/txt2img body_bytes=59
-  | [ERROR] [http] request=r2 event=completed method=POST path=/sdapi/v1/txt2img status=500 duration_ms=N outcome=disconnected rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r2 event=completed method=POST path=/sdapi/v1/txt2img status=499 duration_ms=N outcome=disconnected rss_mib=N host_available_mib=N
   | [ERROR] [model] cancelled wait
-  | [ERROR] [http] request=r1 event=completed method=POST path=/sdapi/v1/txt2img status=500 duration_ms=N outcome=disconnected rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/sdapi/v1/txt2img status=499 duration_ms=N outcome=disconnected rss_mib=N host_available_mib=N
   | [INFO] [http] request=r3 event=received method=POST path=/v1/images/generations body_bytes=50
   | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
   | [ERROR] [model] began answer
@@ -679,7 +679,7 @@ exit=0
   | [ERROR] [model] began wait
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] cancelled wait
-  | [ERROR] [http] request=r1 event=completed method=POST path=/v1/images/generations status=500 duration_ms=N outcome=disconnected  error_code=image_generation_failed rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/images/generations status=499 duration_ms=N outcome=<either>  error_code=cancelled rss_mib=N host_available_mib=N
   | [ERROR] [model] unloaded
 === image stop during 'hold' ===
 the client reads: ''
@@ -857,6 +857,10 @@ exit=0
   | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] unloaded
+=== video device lost ===
+exit=75
+  | [ERROR] [server] event=device_lost_shutdown exit_status=75 timeout_s=10
+  | [ERROR] [video] event=device_lost remedy=restart reason=the device is lost
 === video queue ===
 running: 200 {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"in_progress","progress":45,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":null,"expires_at":null,"error":null}
 queued: 200 {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"queued","progress":0,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":null,"expires_at":null,"error":null}

@@ -203,7 +203,7 @@ fn a_runner_without_capabilities_gets_the_framed_prompt() {
 fn a_cancelled_request_does_not_run() {
     let service = service(Some(EVERYTHING));
     let job = FakeJob { polls: Some(Cell::new(0)), pixels: vec![0; 8], ..FakeJob::default() };
-    let cancelled = Err(Failure::Failed(b"image request cancelled".to_vec()));
+    let cancelled = Err(Failure::Cancelled);
     assert_eq!(service.generate(&request(), 1, LABEL, &job), cancelled);
     assert!(job.runs.borrow().is_empty());
     // Between two images of one request.

@@ -712,14 +712,11 @@ exit=1
   err| [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=fake-decision-model context_tokens=8192 rss_mib=N host_available_mib=N
   err| Error starting HTTP server: bind() failed on 192.0.2.1:8080 (Cannot assign requested address (os error 99))
   err| [ERROR] [model] unloaded
-[POSIX] serve decision --model <dir>/broken
-exit=-6
+serve decision --model <dir>/broken
+exit=1
   err| [INFO] [loader] event=load_started kind=decision artifact=<dir>/broken rss_mib=N host_available_mib=N
+  err| Error loading decision model: the load threw
   err| [ERROR] [loader] event=load_failed kind=decision rss_mib=N host_available_mib=N
-  err| [ERROR] [server] event=terminated reason=the load threw
-  err| terminate called after throwing an instance of 'std::runtime_error'
-  err|   what():  the load threw
-  err| [ERROR] [server] event=fatal_signal signal=6
 serve decision --model <dir>/incomplete
 exit=1
   err| [INFO] [loader] event=load_started kind=decision artifact=<dir>/incomplete rss_mib=N host_available_mib=N

@@ -112,6 +112,7 @@ fn outcome(failure: &Failure, raised: &str) -> String {
     match failure {
         Failure::Invalid(reason) => format!("invalid_argument: {}", text(reason)),
         Failure::Failed(reason) => format!("runtime_error: {}", text(reason)),
+        Failure::Cancelled => "runtime_error: image request cancelled".to_owned(),
         // Stands for whatever the runner raised.
         _ => raised.to_owned(),
     }

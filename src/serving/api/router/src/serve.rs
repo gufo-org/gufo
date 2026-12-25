@@ -2,6 +2,7 @@
 //! device, and how the process ends.
 
 use crate::ffi::{GufoApiHost, start};
+use crate::host::Host;
 use gufo_ffi::{guard, guard_or, input};
 use gufo_http_server::{GufoHttpServer, GufoHttpServerConfig, GufoHttpSliceView};
 use std::ffi::{c_int, c_void};
@@ -12,6 +13,8 @@ use std::time::Duration;
 /// Exit status after the GPU context is lost (EX_TEMPFAIL). Only a new process
 /// recovers, so a supervisor must restart it.
 const DEVICE_LOST: c_int = 75;
+/// Exit status after the HTTP server failed.
+const FAILED: c_int = 1;
 /// How long the shutdown after a lost device may take: joining requests or
 /// freeing device memory may block on the dead device.
 const LOST_LIMIT: Duration = Duration::from_secs(10);
@@ -116,13 +119,14 @@ impl Drop for Signals {
     }
 }
 
-/// Serves until a signal, or `stop` from elsewhere, ended the last request.
+/// Serves until a signal, or `stop` from elsewhere, ended the last request, or
+/// until the server failed, which is the inner result.
 fn run(
     server: &GufoHttpServer,
     host: &str,
     config: &GufoHttpServerConfig,
     process: &GufoServerProcess,
-) -> Result<(), String> {
+) -> Result<Result<(), String>, String> {
     let signals = process.handle_signals.map(Signals::new);
     let done = AtomicBool::new(false);
     std::thread::scope(|scope| {
@@ -149,31 +153,56 @@ fn run(
         );
         gufo_peers::set_state(gufo_peers::State::Ready);
         // The watch ends even if the server panics.
-        guard((), || drop(server.run()));
+        let ended = guard(Err("the HTTP server panicked".to_owned()), || server.run());
         done.store(true, Ordering::Release);
-        Ok(())
+        Ok(ended)
     })
 }
 
-/// Serves a loaded model until the process should end. The exit status, or why
-/// the listener did not start.
+/// Serves a loaded model until the process should end. The exit status, 1 after
+/// the server failed, or why it did not start.
 ///
 /// # Safety
 /// `served` and what it points to are valid for the call, from any thread.
 #[allow(unsafe_code)]
 pub unsafe fn serve(served: &GufoServedModel) -> Result<c_int, String> {
+    // SAFETY: as the caller guarantees.
+    let server = unsafe { start(&served.config, &served.routes) }?;
+    // SAFETY: as the caller guarantees.
+    unsafe { serve_on(server, served) }
+}
+
+/// `serve` on a server that has its listener.
+///
+/// # Safety
+/// As for `serve`.
+#[allow(unsafe_code)]
+pub(crate) unsafe fn serve_on(
+    server: GufoHttpServer,
+    served: &GufoServedModel,
+) -> Result<c_int, String> {
     let GufoServedModel { routes, config, process, .. } = served;
     // SAFETY: as the caller guarantees.
-    let (server, host) = unsafe { (start(config, routes)?, input(config.host, config.host_len)) };
+    let host = unsafe { input(config.host, config.host_len) };
     let host = String::from_utf8_lossy(host.unwrap_or_default());
-    // `run` joins every request thread, so no callback of a route outlives it.
-    run(&server, &host, config, process)?;
-    // The model is asked as well: a signal from outside can stop the server
-    // after the scheduler recorded the loss but before a request reported it.
+    let ended = run(&server, &host, config, process)?;
+    // Joins every request thread, also those a failed server left, so no
+    // callback of a route outlives it.
+    drop(server);
+    // The models are asked as well: a signal from outside can stop the server
+    // after a job or the scheduler recorded the loss but before a request or
+    // the listener reported it.
+    // SAFETY: as the caller guarantees.
+    let jobs_lost = unsafe { Host::new(routes) }.is_some_and(|host| host.models_lost());
     // SAFETY: as the caller guarantees.
     let model_lost = served.device_lost.is_some_and(|lost| unsafe { lost(served.context) });
-    if LOST.load(Ordering::Acquire) || model_lost {
+    if LOST.load(Ordering::Acquire) || jobs_lost || model_lost {
         exit_now();
+    }
+    if let Err(why) = ended {
+        // Not a normal stop: `stopped` stays uncalled, and the caller unloads.
+        process.log(ERROR, &format!("event=server_failed exit_status={FAILED} reason={why}"));
+        return Ok(FAILED);
     }
     if let Some(stopped) = served.stopped {
         // SAFETY: as the caller guarantees.

@@ -3,10 +3,10 @@
 
 use crate::adapters::Adapter;
 use crate::ffi::{
-    GUFO_IMAGE_DEVICE_LOST, GUFO_IMAGE_INVALID, GUFO_IMAGE_NO_GPU_MEMORY, GUFO_IMAGE_NOT_BASE64,
-    GUFO_IMAGE_OK, GUFO_IMAGE_UNKNOWN, GufoImage, GufoImageAdapterInfo, GufoImageCancel,
-    GufoImageHost, GufoImageLora, GufoImageMetrics, GufoImageModel, GufoImageOptions,
-    GufoImagePixels, LogFn,
+    GUFO_IMAGE_CANCELLED, GUFO_IMAGE_DEVICE_LOST, GUFO_IMAGE_INVALID, GUFO_IMAGE_NO_GPU_MEMORY,
+    GUFO_IMAGE_NOT_BASE64, GUFO_IMAGE_OK, GUFO_IMAGE_UNKNOWN, GufoImage, GufoImageAdapterInfo,
+    GufoImageCancel, GufoImageHost, GufoImageLora, GufoImageMetrics, GufoImageModel,
+    GufoImageOptions, GufoImagePixels, LogFn,
 };
 use crate::generate::{Metrics, Rendered};
 use crate::launch::{ImageHost, LaunchConfig, start};
@@ -38,6 +38,7 @@ fn outcome(status: c_int, reason: Vec<u8>) -> Result<bool, Failure> {
         GUFO_IMAGE_NO_GPU_MEMORY => Err(Failure::NoGpuMemory(reason)),
         GUFO_IMAGE_DEVICE_LOST => Err(Failure::DeviceLost),
         GUFO_IMAGE_UNKNOWN => Err(Failure::Unknown),
+        GUFO_IMAGE_CANCELLED => Err(Failure::Cancelled),
         _ => Err(Failure::Failed(reason)),
     }
 }
