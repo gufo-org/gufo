@@ -231,7 +231,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(self.models('tests/cli/unlisted_test.cpp'), set())
         for path in ('tools/bench/model-bench.py', 'schemas/benchmarks.schema.json', 'vcpkg.json',
                      'examples/extension_template/extension.json', 'include/gufo/ext/tts.hpp',
-                     'src/tooling/eval/src/lib.rs', 'src/serving/decision/cpp/decision_service.cpp',
+                     'src/tooling/eval/src/lib.rs', 'src/serving/decision/cpp/decision_runner.cpp',
                      'src/serving/vision/video_jobs/src/lib.rs', 'src/ext/video.hpp'):
             with self.subTest(path=path):
                 self.assertEqual(self.models(path), set())
@@ -288,9 +288,11 @@ class PlanTest(unittest.TestCase):
                      'src/platform/ffi/rust_bundle/src/lib.rs', 'tests/functional/runner.py'):
             with self.subTest(path=path):
                 self.assertLessEqual(llms, self.models(path))
-        # The reranker launches through the service host, and so does each service that moves to Rust.
-        self.assertEqual(self.models('src/serving/launch/serve_host/src/launch.rs'),
-                         everything | {'qwen3-reranker-0.6b', 'yue2-3b'})
+        # The reranker launches through these files, and so does each service that moves to Rust.
+        for path in ('src/serving/launch/serve_host/src/launch.rs', 'src/serving/launch/model_serve_launch.cpp',
+                     shims + 'src/serve/model.rs'):
+            with self.subTest(path=path):
+                self.assertEqual(self.models(path), everything | {'qwen3-reranker-0.6b', 'yue2-3b'})
 
     def test_only_workflows_devlab_runs_select_models(self):
         """The Linux validation workflow and the build it calls; the rest cannot change what Devlab tests."""
