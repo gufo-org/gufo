@@ -1,6 +1,6 @@
 {
  "schema": "gufo.kernel-resources.v1",
- "note": "Made from the release preset binary (cmake --preset release, Nix dev shell, AMD clang 24) at 031a0580 plus the tests-p0b changes. 85 allowances carry over from the b722a61 file (84 of them renamed from qfn_mmq to qwen4exp_mmq, none larger); 79 accrued while no CI job ran this check and are accepted as they stand, not reviewed one by one. The kernels in this file use scratch by design. Make the file again only after you decide that a new allowance is correct: python3 tools/ci/check-kernel-resources.py result/bin/gufo --write-baseline tools/ci/kernel-resources.json --note TEXT",
+ "note": "Made from the release preset binary (cmake --preset release, Nix dev shell, AMD clang 24) at 031a0580 plus the tests-p0b changes. 85 allowances carry over from the b722a61 file (84 of them renamed from qfn_mmq to qwen4exp_mmq, none larger); 79 accrued while no CI job ran this check and are accepted as they stand, not reviewed one by one. The kernels in this file use scratch by design; entries with a reason were added later. Make the file again only after you decide that a new allowance is correct: python3 tools/ci/check-kernel-resources.py result/bin/.gufo-wrapped --write-baseline tools/ci/kernel-resources.json --note TEXT",
  "default_max_scratch": 0,
  "allow": {
   "_ZN12_GLOBAL__N_117routed_f16_kernelILi39ELi128ELb0ELb0ELb0EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiii": {
@@ -93,26 +93,12 @@
   "_ZN12_GLOBAL__N_117split_gemv_kernelILi8ELi8ELb0ELi8EEEvPKhS2_fPKfmPfjjjjS2_S5_jjS5_Pj": {
    "max_scratch": 36
   },
-  "_ZN12_GLOBAL__N_125router_bf16_logits_kernelILj4EEEvPKtPKfPfjjj": {
-   "max_scratch": 336
-  },
-  "_ZN12_GLOBAL__N_125router_bf16_logits_kernelILj8EEEvPKtPKfPfjjj": {
-   "max_scratch": 336
+  "_ZN12qwen4exp_mmq12_GLOBAL__N_112ScreenKernelILi1ELi8EEEvPKhPKNS_10block_q8_1EPfPNS_15qwen4exp_screen7ScratchEPK29qwen4exp_mmq_screen_selectionPKjii": {
+   "max_scratch": 16,
+   "reason": "Three register spills, each saved and read once outside the loops. Runs once per token of a Q6_K head."
   },
   "_ZN12qwen4exp_mmqL21group_moe_batch_splitEPKiPiii": {
    "max_scratch": 76
-  },
-  "_ZN12qwen4exp_mmqL25mul_mat_vec_moe_down_runsILNS_9ggml_typeE13ELi4ELi2ELi2EEEvPKvPKNS_10block_q8_1EPKiS8_S8_Pfiii": {
-   "max_scratch": 20
-  },
-  "_ZN12qwen4exp_mmqL25mul_mat_vec_moe_down_runsILNS_9ggml_typeE13ELi4ELi2ELi8EEEvPKvPKNS_10block_q8_1EPKiS8_S8_Pfiii": {
-   "max_scratch": 20
-  },
-  "_ZN12qwen4exp_mmqL25mul_mat_vec_moe_down_runsILNS_9ggml_typeE13ELi8ELi1ELi2EEEvPKvPKNS_10block_q8_1EPKiS8_S8_Pfiii": {
-   "max_scratch": 112
-  },
-  "_ZN12qwen4exp_mmqL25mul_mat_vec_moe_down_runsILNS_9ggml_typeE13ELi8ELi2ELi2EEEvPKvPKNS_10block_q8_1EPKiS8_S8_Pfiii": {
-   "max_scratch": 764
   },
   "_ZN12qwen4exp_mmqL9mul_mat_qILNS_9ggml_typeE12ELi104ELb0ELb0ELb0EEEvPKcPKiS5_S5_PfS6_15HIP_vector_typeIjLj3EEiiiiiS8_S8_iiiS8_S8_iiiS8_S3_lPKfSA_S6_P6__halff": {
    "max_scratch": 16
@@ -474,23 +460,16 @@
   "_ZN4gufo6models8qwen4exp4rocm18DenseF16GEMMKernelILi256ELi128ELi2ELi8ELi1ELi5ELb0ELb0ELb0ELb0ELb0ELb1ELb0ELb0ELb1EEEvPKvPK6__halfPfmmmS8_PS6_PvPKfS9_NS2_25AttentionProjectionOutputENS2_15PassCheckpointsEmjjmm": {
    "max_scratch": 20
   },
-  "_ZN4gufo6models9nemochonk4hipk12_GLOBAL__N_113MoeRegWKernelILi5ELb1ELi16ELi128ELb0ELb0ELb0ELb1ELb0ELb0EEEvNS3_8GemmArgsE": {
-   "max_scratch": 52
-  },
-  "_ZN4gufo6models9nemochonk4hipk12_GLOBAL__N_113MoeRegWKernelILi5ELb1ELi16ELi128ELb0ELb0ELb0ELb1ELb1ELb0EEEvNS3_8GemmArgsE": {
-   "max_scratch": 56
-  },
-  "_ZN4gufo6models9nemochonk4hipk12_GLOBAL__N_113MoeRegWKernelILi6ELb1ELi16ELi128ELb0ELb0ELb0ELb0ELb0ELb0EEEvNS3_8GemmArgsE": {
-   "max_scratch": 8
-  },
-  "_ZN4gufo6models9nemochonk4hipk12_GLOBAL__N_113MoeRegWKernelILi6ELb1ELi16ELi128ELb0ELb0ELb0ELb0ELb1ELb0EEEvNS3_8GemmArgsE": {
-   "max_scratch": 8
-  },
   "_ZN4gufo6models9nemochonk4hipk12_GLOBAL__N_114MoeGroupKernelEPKiiibPiP15HIP_vector_typeIiLj4EES6_": {
    "max_scratch": 272
   },
-  "_ZN4gufo6models9qwen3_asr3hip12_GLOBAL__N_128SegmentedSelfAttentionKernelILb1EEEvPKfS6_S6_PfP12hip_bfloat16mmmm": {
-   "max_scratch": 272
+  "_ZN4gufo6models9nemochonk4hipk12_GLOBAL__N_120AttentionLanesKernelEPKfiNS2_9AttnLanesEPKiS8_iiPfS9_i": {
+   "max_scratch": 80,
+   "reason": "Four vectors written to scratch and one read back, once per split block. Not a register spill."
+  },
+  "_ZN4gufo6models9nemochonk4hipk12_GLOBAL__N_127AttentionSplitCombineKernelEPKfiPK6__halfS8_iPKiSA_iiPfSB_ii": {
+   "max_scratch": 80,
+   "reason": "Four vectors written to scratch and one read back, once per split block. Not a register spill."
   }
  }
 }
