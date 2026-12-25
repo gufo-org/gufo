@@ -111,6 +111,9 @@ pub(crate) struct Shared<H: Host> {
     /// change, so `/health` and `/ready` read them without the lock (#2291).
     pub queued: AtomicUsize,
     pub running: AtomicUsize,
+    /// What a reader can see: both counts after each store.
+    #[cfg(test)]
+    pub seen_counts: Mutex<Vec<(usize, usize)>>,
 }
 
 impl<H: Host> Shared<H> {
@@ -121,10 +124,21 @@ impl<H: Host> Shared<H> {
     }
 
     /// Publishes the queue length and whether a job runs. Callers hold the
-    /// lock and call it after changing either.
+    /// lock and call it after changing either. A starting job is running
+    /// before it leaves the queue, so a reader never sees it in neither count.
     pub fn publish_counts(&self, state: &State<H::Payload>) {
-        self.queued.store(state.queue.len(), Ordering::Release);
         self.running.store(usize::from(state.active.is_some()), Ordering::Release);
+        #[cfg(test)]
+        self.record_counts();
+        self.queued.store(state.queue.len(), Ordering::Release);
+        #[cfg(test)]
+        self.record_counts();
+    }
+
+    #[cfg(test)]
+    fn record_counts(&self) {
+        let counts = (self.queued.load(Ordering::Acquire), self.running.load(Ordering::Acquire));
+        self.seen_counts.lock().unwrap().push(counts);
     }
 
     pub fn persist(&self, snapshot: &Snapshot) -> Result<(), String> {
@@ -290,7 +304,7 @@ pub(crate) fn content_of(directory: &Path, output_format: &str) -> (PathBuf, &'s
 }
 
 pub struct Service<H: Host> {
-    shared: Arc<Shared<H>>,
+    pub(crate) shared: Arc<Shared<H>>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -324,6 +338,8 @@ impl<H: Host> Service<H> {
             wake: Condvar::new(),
             queued: AtomicUsize::new(0),
             running: AtomicUsize::new(0),
+            #[cfg(test)]
+            seen_counts: Mutex::default(),
         });
         shared.recover(&mut shared.lock())?;
         let runner = Arc::clone(&shared);
@@ -347,7 +363,11 @@ impl<H: Host> Service<H> {
     /// health poll never waits on a sweep or a persist (#2291). A deleted
     /// job still counts as running until the worker is done with it.
     pub fn counts(&self) -> (usize, usize) {
-        (self.shared.queued.load(Ordering::Acquire), self.shared.running.load(Ordering::Acquire))
+        // The queue first, the reverse of `publish_counts`: a queue the job has
+        // left was published after the job was running. Read the other way
+        // round, a job that starts in between is in neither count.
+        let queued = self.shared.queued.load(Ordering::Acquire);
+        (queued, self.shared.running.load(Ordering::Acquire))
     }
 
     /// Admits a job: checks it, stages its keyframes in a new job
