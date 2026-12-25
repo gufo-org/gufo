@@ -258,7 +258,7 @@ fn the_text_names_what_is_missing_who_has_it_and_what_helps() {
     assert_eq!(
         text,
         "Not enough memory for this model: it needs 45.0 GiB, about 13.0 GiB more than can be \
-         made free. It loads anyway, but the machine may run out of memory. Memory in use: flash \
+         made free. The load goes on, but it may fail or the machine may run out of memory. Memory in use: flash \
          (PID 7) 10.0 GiB and 72.0 GiB more as it loads, ears (PID 7) 7.0 GiB, the system and \
          other programs 8.0 GiB. To make room, stop flash (PID 7), or choose a model file at \
          least 13.0 GiB smaller."
@@ -268,6 +268,6 @@ fn the_text_names_what_is_missing_who_has_it_and_what_helps() {
     assert_eq!(
         check(&own, &none, &[]).unwrap().text(),
         "Not enough memory for this model: it needs 60.0 GiB, about 20.0 GiB more than can be \
-         made free. It loads anyway, but the machine may run out of memory."
+         made free. The load goes on, but it may fail or the machine may run out of memory."
     );
 }

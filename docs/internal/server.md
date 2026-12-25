@@ -2596,24 +2596,25 @@ server that hosts the socket is stopped but not ended (`event=peers_silent`), th
 others learn nothing new.
 
 A server warns before it loads a model that does not fit (`Not enough memory for
-this model`), and loads it anyway. Once the model has announced its need, the
-server adds what other servers still load, and compares that with the available
-memory and all that the caches of the other servers could give back. GPU memory
-that no listed server holds counts as if it could come back, as it may belong to
-a server of another user. The warning names what is missing, who uses the memory
+this model`), and goes on loading it. Such a load may fail, as the prompt cache
+has to leave 4 GiB free. Once the model has announced its need, the server adds
+what other servers still load, and compares that with the available memory and
+all that the caches of the other servers could give back. GPU memory that no
+listed server holds counts as if it could come back, as it may belong to a
+server of another user. The warning names what is missing, who uses the memory
 and only the steps that would make enough room. It stays silent when a number is
-missing: a need that was never measured, a server of an older
-version on the bus, no bus, a container that shows its own `/proc/meminfo`, or
-GPU memory reserved by the BIOS. Memory cgroup limits are not part of it. The
-4 GiB at which servers begin to give back their caches are not asked for on top;
-they cover the measured error of the needs, and a larger error raises the
-threshold. The need is that of the moment at which a model is ready.
-The buffers of the first passes and conversations (`growth_mib`) take more
-later, so two servers that fit now can still run short.
+missing: a need that was never measured, a server of an older version on the
+bus, no bus, a container that shows its own `/proc/meminfo`, or GPU memory
+reserved by the BIOS. Memory cgroup limits are not part of it. The 4 GiB at
+which servers begin to give back their caches are not asked for on top; they
+cover the measured error of the needs, and a larger error raises the threshold.
+The need is that of the moment at which a model is ready. The buffers of the
+first passes and conversations (`growth_mib`) take more later, so two servers
+that fit now can still run short.
 
 A model whose weights find no room in the GPU's memory puts them into managed
 memory and then usually does not start
-([#2574](https://github.com/gufo-org/gufo/issues/2574)). The warning then says
+([#2575](https://github.com/gufo-org/gufo/issues/2575)). The warning then says
 so and gives the amount that is missing on the GPU, although such a need was
 never measured.
 

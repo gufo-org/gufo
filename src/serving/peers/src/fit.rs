@@ -95,9 +95,9 @@ fn stops(gains: &[(String, u64)], missing: u64) -> Option<Step> {
 }
 
 /// A model whose weights find no room in the GPU's memory puts them into managed
-/// memory, and then usually does not start (issue 2574). Its need was never measured, so
-/// `shortage` says nothing of it. This goes away when that issue is fixed; from
-/// then on such a need has to be measured like any other.
+/// memory, and then usually does not start (tracked in issue 2575). Its need was
+/// never measured, so `shortage` says nothing of it. This goes away when that is
+/// fixed; from then on such a need has to be measured like any other.
 pub(crate) fn cannot_start<'a>(
     own: &Memory,
     machine: &Machine,
@@ -225,8 +225,8 @@ impl Shortage {
             format!("Not enough memory for this model: it needs {}, ", gib(self.need_bytes));
         text.push_str(&match (self.fails, self.missing_bytes) {
             (false, _) => format!(
-                "about {missing} more than can be made free. It loads anyway, but the machine may \
-                 run out of memory."
+                "about {missing} more than can be made free. The load goes on, but it may fail or the \
+                 machine may run out of memory."
             ),
             (true, 0) => {
                 "and the GPU has no room for its weights. It will probably not start.".to_owned()
