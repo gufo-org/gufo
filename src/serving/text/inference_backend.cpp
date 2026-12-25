@@ -211,6 +211,7 @@ struct InferenceBackend::Impl {
     std::uint32_t max_context{0};
     std::optional<std::uint32_t> draft_limit;
     bool supports_images{false};
+    bool supports_prefix{false};
     ReasoningOptions reasoning_defaults;
     std::string model_path;
     std::string build_info;
@@ -737,6 +738,7 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
     new_state->sampling_defaults.sampling = sampling::SamplingConfig{};
     new_state->sampling_defaults.supplied = {};
     new_state->supports_images = desc.capabilities.supports_vision;
+    new_state->supports_prefix = desc.capabilities.assistant_prefix;
     new_state->model_id = desc.model_id;
     new_state->max_context = desc.max_context;
     new_state->draft_limit = desc.draft_limit;
@@ -1202,7 +1204,8 @@ InferenceBackend::RequestCapabilities InferenceBackend::request_capabilities()
     const {
   const auto state = impl_->Snapshot();
   return {state && state->supports_images,
-          state && state->registry ? state->registry->size() : 0};
+          state && state->registry ? state->registry->size() : 0,
+          state && state->supports_prefix};
 }
 
 std::uint32_t InferenceBackend::max_context() const {

@@ -157,6 +157,7 @@ std::vector<Message> ToMessages(const g::ChatRequest& request) {
         r.reasoning = m.thought;
     }
     r.tool_call_id = m.tool_call_id;
+    r.prefix = m.prefix;
     for (const auto& c : m.tool_calls)
       r.tool_calls.push_back({c.id, c.name, Arguments(c)});
     out.push_back(std::move(r));

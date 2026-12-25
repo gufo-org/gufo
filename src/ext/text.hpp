@@ -233,6 +233,9 @@ struct TextExecutionPlan {
 
 struct TextRunnerCapabilities {
   bool supports_vision{false};
+  /// The template can leave a trailing assistant message open for the model
+  /// to continue (ChatMessage::prefix); without it such requests get a 400.
+  bool assistant_prefix{false};
   bool incremental_prefill{false};
   bool final_token_advance_required{true};
   bool incremental_text_is_exact{false};
@@ -568,6 +571,10 @@ struct ChatMessage {
     std::optional<std::string> partial_arguments;
   };
   std::vector<ToolCall> tool_calls;
+  /// The model continues this assistant message (the request's last): the
+  /// template leaves its turn open. Only runners with
+  /// TextRunnerCapabilities::assistant_prefix receive one.
+  bool prefix{false};
 };
 
 struct ChatTool {
