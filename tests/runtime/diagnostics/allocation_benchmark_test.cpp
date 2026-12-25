@@ -12,8 +12,7 @@
 #include <vector>
 
 #include "src/runtime/diagnostics/artifact_validator.hpp"
-#include "src/runtime/diagnostics/fingerprint.hpp"
-#include "src/runtime/diagnostics/system_inventory.hpp"
+#include "src/runtime/diagnostics/machine_inventory.hpp"
 
 namespace {
 
@@ -69,17 +68,15 @@ void TestStatistics() {
 }
 
 void TestBoundedDiagnostic() {
-  const auto inventory = gufo::diagnostics::CollectSystemInventory();
-  const auto fingerprint =
-      gufo::diagnostics::GenerateMachineFingerprint(inventory);
+  const auto machine = gufo::diagnostics::CollectMachineSummary();
   gufo::diagnostics::AllocationBenchmarkOptions options;
   options.working_set_bytes = {4ULL * 1024ULL * 1024ULL};
   options.warmup = 1;
   options.repetitions = 2;
   options.transfer_chunk_bytes = 1ULL * 1024ULL * 1024ULL;
 
-  const auto report = gufo::diagnostics::RunHipAllocationBenchmark(
-      options, inventory, fingerprint);
+  const auto report =
+      gufo::diagnostics::RunHipAllocationBenchmark(options, machine);
   Expect(report.paths.size() == 5, "all five allocation paths reported");
   Expect(report.all_requested_paths_reported,
          "requested path coverage is explicit");

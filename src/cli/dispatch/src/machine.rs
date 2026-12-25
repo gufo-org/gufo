@@ -5,18 +5,9 @@ use std::collections::BTreeMap;
 use std::ffi::c_void;
 
 use crate::abi::GufoCliBytes;
+use gufo_machine_inventory::abi::GufoMachineHost;
+use gufo_machine_inventory::{Compatibility, Fingerprint, GttAdvice, Inventory, Sysfs};
 use gufo_peers::Peer;
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoCliGtt {
-    pub total_bytes: u64,
-    pub used_bytes: u64,
-    pub vram_bytes: u64,
-    pub recommended_bytes: u64,
-    pub below_recommended: bool,
-    pub bios_reserve: bool,
-}
 
 #[repr(C)]
 pub struct GufoCliNpu {
@@ -60,45 +51,17 @@ pub struct GufoCliRdma {
 
 #[repr(C)]
 pub struct GufoCliMachine {
-    pub engine_revision: GufoCliBytes,
     pub timestamp: GufoCliBytes,
-    pub fingerprint: GufoCliBytes,
-    pub inventory: GufoCliBytes,
-    pub compatibility: GufoCliBytes,
-    pub fingerprint_id: GufoCliBytes,
-    pub compatible: bool,
-    pub os_name: GufoCliBytes,
-    pub target_platform: GufoCliBytes,
-    pub kernel_release: GufoCliBytes,
-    pub amdgpu_status: GufoCliBytes,
-    pub rocm_version: GufoCliBytes,
-    pub cpu_model: GufoCliBytes,
-    pub logical_cores: u32,
-    pub physical_cores: u32,
-    pub memory_total_bytes: u64,
-    pub memory_available_bytes: u64,
-    pub cgroup_limit_bytes: u64,
-    pub memory_type: GufoCliBytes,
-    pub gpu_name: GufoCliBytes,
-    pub gpu_architecture: GufoCliBytes,
-    pub compute_units: u32,
-    pub gpu_driver: GufoCliBytes,
-    pub gpu_pci_id: GufoCliBytes,
-    pub gpu_power_mode: GufoCliBytes,
-    pub gpu_availability: GufoCliBytes,
-    pub hip_device_index: i32,
-    pub gpu_supported: bool,
-    pub gpu_product: GufoCliBytes,
-    pub gtt: *const GufoCliGtt,
+    pub host: *const GufoMachineHost,
     pub npu: *const GufoCliNpu,
     pub rdma: *const GufoCliRdma,
 }
 
 pub type GufoCliMachineResultFn = Option<unsafe extern "C" fn(*mut c_void, *const GufoCliMachine)>;
 pub type GufoCliMachineFn =
-    Option<unsafe extern "C" fn(GufoCliBytes, bool, *mut c_void, GufoCliMachineResultFn)>;
+    Option<unsafe extern "C" fn(GufoCliBytes, *mut c_void, GufoCliMachineResultFn)>;
 
-/// `GufoCliMachine` with its ranges borrowed.
+/// What the report says about the machine.
 #[derive(Debug, Clone, Default)]
 struct Machine<'a> {
     engine_revision: &'a [u8],
@@ -130,7 +93,7 @@ struct Machine<'a> {
     hip_device_index: i32,
     gpu_supported: bool,
     gpu_product: &'a [u8],
-    gtt: Option<GufoCliGtt>,
+    gtt: Option<GttAdvice>,
     npu: Option<Npu<'a>>,
     rdma: Option<Rdma<'a>>,
     /// The servers on this machine, where they tell; not from the host.
@@ -164,47 +127,82 @@ struct RdmaDevice<'a> {
     ports: &'a [GufoCliRdmaPort],
 }
 
+/// The parts of the report the inventory crate writes.
+struct Texts {
+    fingerprint: Vec<u8>,
+    fingerprint_id: String,
+    inventory: Vec<u8>,
+    compatibility: Vec<u8>,
+    compatible: bool,
+}
+
+impl Texts {
+    fn new(inventory: &Inventory, section: &[u8], json: bool) -> Self {
+        let fingerprint = Fingerprint::new(inventory);
+        let compatibility = Compatibility::evaluate(inventory, section);
+        let pick = |human: Vec<u8>, written: Vec<u8>| if json { written } else { human };
+        Self {
+            fingerprint: pick(fingerprint.human(), fingerprint.json()),
+            fingerprint_id: fingerprint.id,
+            inventory: pick(inventory.human(), inventory.json()),
+            compatibility: pick(compatibility.human(), compatibility.json()),
+            compatible: compatibility.supported(),
+        }
+    }
+}
+
 impl<'a> Machine<'a> {
+    /// The machine `section` reports on.
+    ///
     /// # Safety
     /// The pointers and ranges in `machine` are valid for `'a`.
     #[allow(unsafe_code)]
-    unsafe fn read(machine: &'a GufoCliMachine) -> Self {
+    unsafe fn read(
+        machine: &'a GufoCliMachine,
+        inventory: &'a Inventory,
+        texts: &'a Texts,
+        section: &[u8],
+    ) -> Self {
         // SAFETY: as the caller guarantees.
         let bytes = |text: GufoCliBytes| unsafe { text.get() }.unwrap_or_default();
         // SAFETY: as the caller guarantees.
-        let (gtt, npu, rdma) =
-            unsafe { (machine.gtt.as_ref(), machine.npu.as_ref(), machine.rdma.as_ref()) };
+        let (npu, rdma) = unsafe { (machine.npu.as_ref(), machine.rdma.as_ref()) };
+        let Inventory { cpu, memory, gpu, toolchain, engine_revision } = inventory;
+        let with_gtt = matches!(section, b"all" | b"inventory" | b"gpu");
         Self {
-            engine_revision: bytes(machine.engine_revision),
+            engine_revision,
             timestamp: bytes(machine.timestamp),
-            fingerprint: bytes(machine.fingerprint),
-            inventory: bytes(machine.inventory),
-            compatibility: bytes(machine.compatibility),
-            fingerprint_id: bytes(machine.fingerprint_id),
-            compatible: machine.compatible,
-            os_name: bytes(machine.os_name),
-            target_platform: bytes(machine.target_platform),
-            kernel_release: bytes(machine.kernel_release),
-            amdgpu_status: bytes(machine.amdgpu_status),
-            rocm_version: bytes(machine.rocm_version),
-            cpu_model: bytes(machine.cpu_model),
-            logical_cores: machine.logical_cores,
-            physical_cores: machine.physical_cores,
-            memory_total_bytes: machine.memory_total_bytes,
-            memory_available_bytes: machine.memory_available_bytes,
-            cgroup_limit_bytes: machine.cgroup_limit_bytes,
-            memory_type: bytes(machine.memory_type),
-            gpu_name: bytes(machine.gpu_name),
-            gpu_architecture: bytes(machine.gpu_architecture),
-            compute_units: machine.compute_units,
-            gpu_driver: bytes(machine.gpu_driver),
-            gpu_pci_id: bytes(machine.gpu_pci_id),
-            gpu_power_mode: bytes(machine.gpu_power_mode),
-            gpu_availability: bytes(machine.gpu_availability),
-            hip_device_index: machine.hip_device_index,
-            gpu_supported: machine.gpu_supported,
-            gpu_product: bytes(machine.gpu_product),
-            gtt: gtt.copied(),
+            fingerprint: &texts.fingerprint,
+            inventory: &texts.inventory,
+            compatibility: &texts.compatibility,
+            fingerprint_id: texts.fingerprint_id.as_bytes(),
+            compatible: texts.compatible,
+            os_name: &toolchain.os_name,
+            target_platform: &toolchain.target_platform,
+            kernel_release: &toolchain.kernel_release,
+            amdgpu_status: toolchain.amdgpu_status.as_bytes(),
+            rocm_version: &toolchain.rocm_version,
+            cpu_model: &cpu.model_name,
+            logical_cores: cpu.logical_cores,
+            physical_cores: cpu.physical_cores,
+            memory_total_bytes: memory.total_bytes,
+            memory_available_bytes: memory.available_bytes,
+            cgroup_limit_bytes: memory.cgroup_limit_bytes,
+            memory_type: memory.memory_type.as_bytes(),
+            gpu_name: &gpu.name,
+            gpu_architecture: &gpu.architecture,
+            compute_units: gpu.compute_units,
+            gpu_driver: &gpu.driver,
+            gpu_pci_id: &gpu.pci_id,
+            gpu_power_mode: &gpu.power_mode,
+            gpu_availability: &gpu.availability,
+            hip_device_index: gpu
+                .hip_device_index
+                .and_then(|index| i32::try_from(index).ok())
+                .unwrap_or(-1),
+            gpu_supported: inventory.supported_gpu(),
+            gpu_product: inventory.product().as_bytes(),
+            gtt: inventory.gtt_advice().filter(|_| with_gtt),
             npu: npu.map(|npu| Npu {
                 device_count: npu.device_count,
                 node: bytes(npu.node),
@@ -382,7 +380,7 @@ fn gpu_check(machine: &Machine<'_>, errors: &mut Vec<Vec<u8>>) -> Check {
 
 /// The GTT pool caps how much system memory the GPU can map. The amdgpu
 /// default is half of RAM; docs/install/host.md recommends RAM less 4 GiB.
-fn gtt_check(gtt: &GufoCliGtt, memory_bytes: u64) -> Check {
+fn gtt_check(gtt: &GttAdvice, memory_bytes: u64) -> Check {
     let (total, recommended) = (gib(gtt.total_bytes), gib(gtt.recommended_bytes));
     let (status, message) = if gtt.bios_reserve {
         (
@@ -715,27 +713,52 @@ pub(crate) fn quote(text: &[u8], out: &mut Vec<u8>) {
     out.push(b'"');
 }
 
-struct Rendering<'a> {
-    section: &'a [u8],
-    json: bool,
-    /// The report and whether it is healthy.
-    result: Option<(Vec<u8>, bool)>,
+type MeasureFn = unsafe extern "C" fn(GufoCliBytes, *mut c_void, GufoCliMachineResultFn);
+
+/// What one call of the host's `measure` lends its result to.
+struct Measurement<F, T> {
+    receive: Option<F>,
+    result: Option<T>,
 }
 
 /// # Safety
-/// `context` is the `Rendering` the call lends; `machine` and what it points
+/// `context` is the `Measurement` the call lends; `machine` and what it points
 /// to are valid for the call.
 #[allow(unsafe_code)]
-unsafe extern "C" fn receive_machine(context: *mut c_void, machine: *const GufoCliMachine) {
+unsafe extern "C" fn receive_machine<F, T>(context: *mut c_void, machine: *const GufoCliMachine)
+where
+    F: FnOnce(&GufoCliMachine, &Inventory) -> T,
+{
     // SAFETY: as the caller guarantees.
-    let (rendering, mut machine) =
-        unsafe { (&mut *context.cast::<Rendering<'_>>(), Machine::read(&*machine)) };
-    if matches!(rendering.section, b"all" | b"inventory") {
-        machine.servers = gufo_peers::list();
+    let (measurement, machine) =
+        unsafe { (&mut *context.cast::<Measurement<F, T>>(), machine.as_ref()) };
+    let host = machine.and_then(|machine| {
+        // SAFETY: as the caller guarantees.
+        unsafe { machine.host.as_ref()?.read() }
+    });
+    if let (Some(machine), Some(host), Some(receive)) = (machine, host, measurement.receive.take())
+    {
+        let inventory = Inventory::collect(&Sysfs::default(), &host);
+        measurement.result = Some(receive(machine, &inventory));
     }
-    let report = Report::new(&machine, rendering.section);
-    let text = if rendering.json { report.json() } else { report.human() };
-    rendering.result = Some((text, report.status != Status::Fail));
+}
+
+/// What `receive` makes of the machine, measured for `section`; `None` when
+/// the host gives no result.
+///
+/// # Safety
+/// `measure` may be called.
+#[allow(unsafe_code)]
+unsafe fn measured<F, T>(measure: MeasureFn, section: &[u8], receive: F) -> Option<T>
+where
+    F: FnOnce(&GufoCliMachine, &Inventory) -> T,
+{
+    let mut measurement = Measurement { receive: Some(receive), result: None };
+    let context = (&raw mut measurement).cast();
+    // SAFETY: as the caller guarantees; `section` and `measurement` outlive
+    // the call.
+    unsafe { measure(GufoCliBytes::new(section), context, Some(receive_machine::<F, T>)) };
+    measurement.result
 }
 
 /// The report for `section` and whether it is healthy; `None` when the host
@@ -745,22 +768,38 @@ unsafe extern "C" fn receive_machine(context: *mut c_void, machine: *const GufoC
 /// `measure` may be called.
 #[allow(unsafe_code)]
 pub(crate) unsafe fn report(
-    measure: unsafe extern "C" fn(GufoCliBytes, bool, *mut c_void, GufoCliMachineResultFn),
+    measure: MeasureFn,
     section: &[u8],
     json: bool,
 ) -> Option<(Vec<u8>, bool)> {
-    let mut rendering = Rendering { section, json, result: None };
-    // SAFETY: as the caller guarantees; `section` and `rendering` outlive the
-    // call.
-    unsafe {
-        measure(
-            GufoCliBytes::new(section),
-            json,
-            (&raw mut rendering).cast(),
-            Some(receive_machine),
-        )
+    let render = |machine: &GufoCliMachine, inventory: &Inventory| {
+        let texts = Texts::new(inventory, section, json);
+        // SAFETY: the host lends the machine for this call.
+        let mut machine = unsafe { Machine::read(machine, inventory, &texts, section) };
+        if matches!(section, b"all" | b"inventory") {
+            machine.servers = gufo_peers::list();
+        }
+        let report = Report::new(&machine, section);
+        let text = if json { report.json() } else { report.human() };
+        (text, report.status != Status::Fail)
     };
-    rendering.result
+    // SAFETY: as the caller guarantees.
+    unsafe { measured(measure, section, render) }
+}
+
+/// `gufo diagnose --fingerprint`; `None` when the host gives no result.
+///
+/// # Safety
+/// `measure` may be called.
+#[allow(unsafe_code)]
+pub(crate) unsafe fn fingerprint(measure: MeasureFn, json: bool) -> Option<Vec<u8>> {
+    // SAFETY: as the caller guarantees. The empty section has no NPU or RDMA.
+    unsafe {
+        measured(measure, b"", |_, inventory| {
+            let fingerprint = Fingerprint::new(inventory);
+            if json { fingerprint.json() } else { fingerprint.human() }
+        })
+    }
 }
 
 #[cfg(test)]

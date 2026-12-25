@@ -1,12 +1,14 @@
 #include "src/runtime/diagnostics/artifact_validator.hpp"
 
+#include <gufo/machine_inventory.h>
+
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <fstream>
 #include <sstream>
 
 #include "src/formats/json/cpp/json.hpp"
-#include "src/runtime/diagnostics/fingerprint.hpp"
 #include "src/runtime/hip/arch.hpp"
 
 namespace gufo::diagnostics {
@@ -99,30 +101,41 @@ ValidationResult ValidateArtifactContent(std::string_view content) {
       check_architecture(Object(root, "machine"));
     if (root.contains("canonical")) {
       const auto& block = Object(root, "canonical");
-      CanonicalFingerprint canonical;
-      canonical.schema_version = String(block, "schemaVersion");
-      canonical.cpp_standard = String(block, "cppStandard");
-      canonical.cpu_architecture = String(block, "cpuArchitecture");
-      canonical.cpu_logical_cores = static_cast<std::uint32_t>(
-          Uint(block, "cpuLogicalCores", UINT32_MAX));
-      canonical.cpu_model = String(block, "cpuModel");
-      canonical.cpu_physical_cores = static_cast<std::uint32_t>(
-          Uint(block, "cpuPhysicalCores", UINT32_MAX));
-      canonical.cxx_compiler = String(block, "cxxCompiler");
-      canonical.gpu_architecture = String(block, "gpuArchitecture");
-      canonical.gpu_compute_units = static_cast<std::uint32_t>(
-          Uint(block, "gpuComputeUnits", UINT32_MAX));
-      canonical.gpu_driver = String(block, "gpuDriver");
-      canonical.gpu_name = String(block, "gpuName");
-      canonical.gpu_pci_id = String(block, "gpuPciId");
-      canonical.kernel_release = String(block, "kernelRelease");
-      canonical.memory_total_bytes = Uint(block, "memoryTotalBytes");
-      canonical.memory_type = String(block, "memoryType");
-      canonical.rocm_version = String(block, "rocmVersion");
+      std::deque<std::string> texts;  // what `canonical` lends
+      const auto text = [&](const char* name) -> GufoMachineBytes {
+        const auto& value = texts.emplace_back(String(block, name));
+        return {reinterpret_cast<const std::uint8_t*>(value.data()),
+                value.size()};
+      };
+      const auto count = [&](const char* name) {
+        return static_cast<std::uint32_t>(Uint(block, name, UINT32_MAX));
+      };
+      const GufoMachineCanonical canonical{
+          .schema_version = text("schemaVersion"),
+          .cpp_standard = text("cppStandard"),
+          .cpu_architecture = text("cpuArchitecture"),
+          .cpu_logical_cores = count("cpuLogicalCores"),
+          .cpu_model = text("cpuModel"),
+          .cpu_physical_cores = count("cpuPhysicalCores"),
+          .cxx_compiler = text("cxxCompiler"),
+          .gpu_architecture = text("gpuArchitecture"),
+          .gpu_compute_units = count("gpuComputeUnits"),
+          .gpu_driver = text("gpuDriver"),
+          .gpu_name = text("gpuName"),
+          .gpu_pci_id = text("gpuPciId"),
+          .kernel_release = text("kernelRelease"),
+          .memory_total_bytes = Uint(block, "memoryTotalBytes"),
+          .memory_type = text("memoryType"),
+          .rocm_version = text("rocmVersion"),
+      };
+      std::string id(64, '0');
+      if (!gufo_machine_fingerprint_id(
+              &canonical, reinterpret_cast<std::uint8_t*>(id.data())))
+        throw std::runtime_error("Fingerprint ID could not be computed");
 
-      if (canonical.schema_version != res.schema_version)
+      if (texts.front() != res.schema_version)
         fail("Canonical schemaVersion does not match the artifact");
-      if (canonical.ComputeFingerprintId() != res.fingerprint_id)
+      if (id != res.fingerprint_id)
         fail("Fingerprint ID mismatch over canonical fields");
       check_architecture(block);
     }

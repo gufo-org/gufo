@@ -6,19 +6,17 @@
 #include <string_view>
 
 #include "gufo/cli.h"
-#include "src/runtime/diagnostics/linux_sysfs.hpp"
 
 namespace gufo::cli {
 
-// Reads what `section` of the `gufo diagnose` report needs and calls `result`
-// with it; the Rust command builds the checks and the report.
-void CollectMachine(const diagnostics::LinuxSysfs& sysfs,
-                    std::string_view section, bool json, void* context,
+// Asks HIP, the OS, and for the sections that report them the NPU and RDMA,
+// and calls `result` with the answers; the Rust command reads the kernel's
+// files and builds the report.
+void CollectMachine(std::string_view section, void* context,
                     GufoCliMachineResultFn result);
 
-// `gufo diagnose --validate-artifact`, `--benchmark` and `--fingerprint`,
-// whose command line the Rust dispatcher read and checked. Exactly the first
-// one set runs; without the first two it is the fingerprint.
+// `gufo diagnose --validate-artifact` and `--benchmark`, whose command line the
+// Rust dispatcher read and checked. Exactly the first one set runs.
 struct DiagnoseOptions {
   bool json = false;
   std::string validate_artifact;

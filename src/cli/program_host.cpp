@@ -41,7 +41,7 @@ void ProbeHip(void* context, GufoCliHipProbe* probe,
               GufoCliHipDeviceFn device) noexcept;
 void DiagnoseCollect(void* context, const GufoCliDiagnoseRequest* request,
                      GufoCliDiagnoseCollectResultFn result) noexcept;
-void DiagnoseMachine(GufoCliBytes section, bool json, void* context,
+void DiagnoseMachine(GufoCliBytes section, void* context,
                      GufoCliMachineResultFn result) noexcept;
 bool ProbeSpeak(GufoCliBytes model, void* context,
                 GufoCliSpeakProviderFn report) noexcept;

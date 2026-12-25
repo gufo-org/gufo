@@ -510,10 +510,7 @@ target_link_libraries(gufo_safetensors PRIVATE gufo_rust)
 
 add_library(gufo_diagnostics STATIC
   src/runtime/diagnostics/gpu_queues.cpp
-  src/runtime/diagnostics/linux_sysfs.cpp
-  src/runtime/diagnostics/system_inventory.cpp
-  src/runtime/diagnostics/compatibility.cpp
-  src/runtime/diagnostics/fingerprint.cpp
+  src/runtime/diagnostics/machine_inventory.cpp
   src/runtime/diagnostics/artifact_validator.cpp
   src/runtime/diagnostics/allocation_benchmark.cpp
   src/runtime/diagnostics/bandwidth.cpp

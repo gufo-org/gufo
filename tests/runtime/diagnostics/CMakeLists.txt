@@ -3,13 +3,10 @@ gufo_add_test(gpu_queues_test
   LIBS gufo_diagnostics gufo_platform
   LABELS cpu diagnostics serving)
 
-# The test describes its GPUs through a fake sysfs. Hide the host's GPUs
-# from HIP builds, which would otherwise merge in HIP device 0.
-gufo_add_test(linux_sysfs_test
-  SOURCES linux_sysfs_test.cpp
+gufo_add_test(machine_inventory_test
+  SOURCES machine_inventory_test.cpp
   LIBS gufo_diagnostics gufo_platform
-  LABELS cpu diagnostics
-  PROPERTIES ENVIRONMENT "HIP_VISIBLE_DEVICES=-1")
+  LABELS cpu diagnostics)
 
 gufo_add_test(bandwidth_test
   SOURCES bandwidth_test.cpp
