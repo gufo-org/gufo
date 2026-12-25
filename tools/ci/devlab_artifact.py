@@ -27,9 +27,25 @@ class GitHub:
             raise ValueError("Invalid repository")
         self.repository = repository
         self.root = f"https://api.github.com/repos/{repository}"
+        self.requests, self.used, self.remaining = 0, [], '?'
+        self.pause = None  # Replaces time.sleep while waiting, if set.
 
-    def api(self, path, data=None, method=None, missing=False, deadline=None):
+    def count(self, headers):
+        """Note one request, and the quota that GitHub reports with its answer."""
+        self.requests += 1
+        used = headers.get('x-ratelimit-used') if headers else None
+        if used:
+            self.used = [*self.used[:1], used]
+            self.remaining = headers.get('x-ratelimit-remaining', '?')
+
+    def usage(self):
+        # Every job of the repository draws on the same quota, so `used` also grows by their requests.
+        return (f"GitHub API: {self.requests} requests here; x-ratelimit-used {' to '.join(self.used) or '?'}, "
+                f"x-ratelimit-remaining {self.remaining}")
+
+    def api(self, path, data=None, method=None, missing=False, deadline=None, once=False):
         # Rate-limit waits never outlast the caller's deadline (an hour by default).
+        # `once`: a gateway error may hide a request that took effect, so do not repeat it.
         deadline = time.monotonic() + 3600 if deadline is None else deadline
         retries = 0
         while True:
@@ -40,12 +56,15 @@ class GitHub:
                                        "Content-Type": "application/json"})
             try:
                 with urlopen(request, timeout=60) as response:
+                    self.count(response.headers)
                     body = response.read()
                     return json.loads(body) if body else None
             except HTTPError as error:
+                self.count(error.headers)
                 if missing and error.code == 404:
                     return None
-                if not wait_out_rate_limit(error, retries, deadline):
+                if (once and error.code >= 500) or not wait_out_rate_limit(
+                        error, retries, deadline, self.pause):
                     raise
                 retries += 1
 
@@ -92,14 +111,14 @@ def rate_limit_delay(error, retries=0):
     return None
 
 
-def wait_out_rate_limit(error, retries, deadline):
+def wait_out_rate_limit(error, retries, deadline, pause=None):
     """Sleep through a rate limit or outage and return True, or return False to fail now."""
     delay = rate_limit_delay(error, retries)
     if delay is None or time.monotonic() + delay > deadline:
         return False
     reason = "unavailable" if error.code >= 500 else "rate limited"
     print(f"GitHub API {reason} (HTTP {error.code}); retrying in {delay:.0f}s", flush=True)
-    time.sleep(delay)
+    (pause or time.sleep)(delay)
     return True
 
 
@@ -245,6 +264,7 @@ def signed_url(github, artifact, deadline=None):
         try:
             build_opener(NoRedirect).open(request, timeout=30)
         except HTTPError as error:
+            github.count(error.headers)
             if error.code == 302 and error.headers['Location'].startswith('https://'):
                 return error.headers['Location']
             if wait_out_rate_limit(error, retries, deadline):
@@ -394,6 +414,13 @@ def main():
                         help='linux: the release comparison packages or the assertion-enabled candidate')
     args = parser.parse_args()
     github = GitHub(args.repository)
+    try:
+        run(parser, args, github)
+    finally:
+        print(github.usage(), flush=True)
+
+
+def run(parser, args, github):
     if args.operation == 'fetch':
         if not args.artifact:
             parser.error('--artifact is required')
