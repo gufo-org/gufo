@@ -17,7 +17,7 @@ comparisons are from December 25, 2026, Base with the
 | VoiceDesign / Base choices at those steps | 71/80 / 72/80 equal; the official model in float32 has 71/80 / 73/80 |
 | VoiceDesign / Base free greedy codes versus official | 5/5 semantic tokens each; 13/80 / 31/80 codec codes |
 | Base speech encoder before the quantizer versus official | Relative L2 0.0058 semantic, 0.0050 acoustic; official float32 0.042 and 0.084 |
-| Base speech reconstruction versus official | Cosine 0.969314; mean absolute error 0.01945, 18.6% of the mean level |
+| Base speech reconstruction versus official | Cosine 0.969314; mean absolute error 0.01945, 18.6% of the mean level (limit 25%) |
 | State and streaming | Seeded replay, cancellation/reuse, reference replacement and decoder history across the 300-frame reset pass |
 
 ## Intelligibility
@@ -55,6 +55,12 @@ The paragraph is:
   self-agreement is 32.45%. The official quantizer gives Gufo's codes from Gufo's
   values, so the difference is rounding in the encoder. Waveform and embedding
   gates still apply.
+- **The waveform error limit is relative to the audio's level** because the
+  recording is about three times as loud as the earlier one. Rounding alone
+  moves the error between 16% and 20% (24 random cases, four above the earlier
+  absolute limit of 0.02); official F32 has 36%. The limit of 25% is 0.026 for
+  this recording, so it is looser than 0.02 here. See the
+  [measurements](../../../../src/models/qwen3_tts/tests/fixtures/reference/README.md).
 - Multilingual, voice-similarity and long-form quality, including references
   beyond the 250-frame encoder window, remain unqualified. Incremental text
   segmentation is not guaranteed to preserve the full-text waveform.

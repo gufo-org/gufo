@@ -15,7 +15,36 @@ prompt rows are sampled like the large decoder stages.
 Gufo does not choose the same code everywhere. Where the two best candidates
 are close, rounding decides, and every later code follows from that choice. The
 official model in float32 differs from itself in bfloat16 about as often. The
-talker test therefore gives Gufo the official codes at every step and compares the logits.
+talker test therefore gives Gufo the official codes at every step and compares
+the logits.
+
+The encoder test decodes Gufo's codes and the official codes of the recording
+and allows a mean absolute error of 25% of the audio's mean level. An absolute
+limit of 0.02, made for a recording with about a third of this level, was too
+close here:
+
+| Case | Error, relative | Absolute |
+| --- | ---: | ---: |
+| Gufo | 18.6% | 0.0194 |
+| Gufo's values before the quantizer moved by one bfloat16 step, 24 random cases | 16-20% | 0.016-0.021, four above 0.02 |
+| Official model in float32 | 36% | 0.038 |
+| Planted encoder faults | 29% and 48% | 0.030 and 0.050 |
+
+For this recording 25% is 0.026, so the limit is looser than 0.02. Some faults
+in the quantizer stay below it: a wrong last codebook gives 24%. The other
+checks of the encoder test cover them:
+
+- **Values before the quantizer:** relative L2 below 1% from the official ones.
+- **Quantizer:** every code must be the one that a second, plain quantizer
+  chooses from the same values. It is part of the test, reads the codebooks from
+  the model file itself and shares no code with the runtime. Another code is
+  accepted only if its distance is equal within the rounding of a float sum.
+- **Codes after the official codes:** with the official codes given at every
+  step, at least 85% of each group's codes are equal.
+- **Codes in a free run:** more than 55% equal in all, 95% in the first group
+  and 90% in the second.
+- **Rebuilt audio:** cosine above 0.93, besides the error limit.
+- **Speaker embedding:** cosine above 0.9999.
 
 ## Origin
 
