@@ -18,6 +18,7 @@ if (NOT ENGINE_ENABLE_HIP)
 endif()
 
 add_library(gufo_distributed_hip STATIC EXCLUDE_FROM_ALL
+  "$<$<NOT:$<PLATFORM_ID:Windows>>:${CMAKE_CURRENT_SOURCE_DIR}/ipc_communicator.cpp>"
   "$<$<NOT:$<PLATFORM_ID:Windows>>:${CMAKE_CURRENT_SOURCE_DIR}/rdma_communicator.cpp>"
   "$<$<PLATFORM_ID:Windows>:${CMAKE_CURRENT_SOURCE_DIR}/rdma_communicator_windows.cpp>"
   pair_communicator.cpp

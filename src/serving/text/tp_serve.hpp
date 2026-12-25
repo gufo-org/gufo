@@ -50,6 +50,9 @@ struct TpServeOptions {
   std::string token;
   /// `--tp-transport`; unset lets rank 0 choose (DecideTpTransport).
   std::optional<TpTransport> transport;
+  /// True when `--tp-transport ipc` selects single-host HIP P2P IPC for tensor
+  /// collectives (while control and bulk connections use loopback TCP).
+  bool ipc_tensors{false};
   std::string rdma_device;
   std::uint8_t rdma_port{1};
   std::optional<std::uint32_t> gid_index;

@@ -161,6 +161,8 @@ public:
 struct TpPair {
   std::uint32_t rank{0};
   std::uint32_t world_size{2};
+  /// True to exchange tensors over single-host HIP P2P IPC instead of RDMA.
+  bool use_ipc{false};
   /// The transport's settings: `--tp-rdma-device`, `--tp-rdma-port` and
   /// `--tp-gid-index` (unset: the transport's default GID).
   std::string rdma_device;

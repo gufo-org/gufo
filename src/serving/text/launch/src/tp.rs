@@ -83,8 +83,8 @@ impl TpOptions<'_> {
         if self.token_file.is_empty() {
             return refuse("TP=2 requires --tp-token-file");
         }
-        if !matches!(self.transport, b"" | b"tcp" | b"rdma") {
-            return refuse("--tp-transport must be tcp or rdma");
+        if !matches!(self.transport, b"" | b"tcp" | b"rdma" | b"ipc") {
+            return refuse("--tp-transport must be tcp, rdma or ipc");
         }
         if !(1..=255).contains(&self.rdma_port) {
             return refuse("--tp-rdma-port must be between 1 and 255");

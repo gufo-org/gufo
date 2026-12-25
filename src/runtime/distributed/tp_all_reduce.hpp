@@ -25,10 +25,37 @@ namespace gufo::distributed {
 struct TpAllReduce {
   using Sum =
       std::function<bool(float*, std::size_t, hipStream_t, std::string*)>;
+  using FinishPeer = std::function<const float*(float*, std::size_t,
+                                                hipStream_t, std::string*)>;
+  using Gather = std::function<bool(const float*, float*, std::size_t,
+                                    hipStream_t, std::string*)>;
+  using GatherRows =
+      std::function<bool(const float*, float*, std::size_t, std::size_t,
+                         hipStream_t, std::string*)>;
   Sum reduce;
   Sum start;
   Sum finish;
+  /// Waits for the peer's partial without launching AddPeerPartial, returning
+  /// the device pointer to the peer's partial so the consumer kernel (e.g.
+  /// HcCombineVec4Kernel) can add it in registers. Returns nullptr on error.
+  FinishPeer finish_peer;
+  /// Synchronous single-stream StagePartial + WaitValue returning peer pointer
+  /// (avoids cross-stream SDMA/event bubbles when there is no overlapped lane).
+  FinishPeer sync_peer;
+  Gather all_gather;
+  GatherRows all_gather_rows;
+  std::function<bool(hipStream_t, std::string*)> barrier;
+  std::function<bool(const void*, void**, hipStream_t, std::string*)>
+      map_peer_ptr;
+  std::function<bool(std::uint64_t, hipStream_t, std::string*)> sp_signal;
+  std::function<bool(std::uint64_t, hipStream_t, std::string*)> sp_wait;
   std::function<bool(std::string*)> status;
+  /// True when `reduce` / `all_gather` / `all_gather_rows` are purely GPU-side
+  /// and safe to capture & replay inside HIP decode graphs.
+  bool device_graph{false};
+  /// Non-null when the communicator exposes a GPU-autonomous fast ring that
+  /// kernels like HcMixQ8Fused can execute inline.
+  TpCommunicator::DeviceFastRing fast_ring{};
 };
 [[nodiscard]] TpAllReduce MakeTpAllReduce(
     std::shared_ptr<TpCommunicator> communicator);
