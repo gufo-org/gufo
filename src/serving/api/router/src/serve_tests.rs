@@ -48,10 +48,11 @@ unsafe extern "C" fn log(level: u32, component: GufoHttpSliceView, text: GufoHtt
         String::from_utf8(bytes.to_vec()).unwrap()
     });
     assert_eq!(component, "server");
+    saw(format!("{level} {text}"));
+    // Only now: the server can see the signal at once, on another thread.
     if text.starts_with("event=listening") {
         SIGNAL.store(15, Ordering::SeqCst);
     }
-    saw(format!("{level} {text}"));
 }
 
 unsafe extern "C" fn device_lost(_: *mut c_void) -> bool {
