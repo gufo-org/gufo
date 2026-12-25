@@ -764,9 +764,23 @@ typedef struct GufoCliPeersMemory {
   /* The largest error of that number measured in this setup; UINT64_MAX when
      it was never measured. */
   uint64_t need_error_bytes;
+  /* The parts of it for weights and for session state. */
+  uint64_t need_weight_bytes;
+  uint64_t need_state_bytes;
   /* The most its caches give back when the machine runs short of memory. */
   uint64_t releasable_bytes;
 } GufoCliPeersMemory;
+
+/* The memory of the machine, which the GPU shares. */
+typedef struct GufoCliPeersMachine {
+  uint64_t total_bytes;
+  /* What new GPU memory can take without anything being given back. */
+  uint64_t available_bytes;
+  /* GPU memory of all processes. */
+  uint64_t gpu_used_bytes;
+  /* What is left of what the driver lets the GPU have. */
+  uint64_t gpu_free_bytes;
+} GufoCliPeersMachine;
 
 /* What a server that tells the others on this machine about itself
    (src/serving/peers) needs; valid on any thread until the process ends. */
@@ -776,6 +790,11 @@ typedef struct GufoCliPeersHost {
   /* A log line at a level of `GufoServerProcess`. */
   void (*log)(uint32_t level, GufoCliBytes component, GufoCliBytes text);
   void (*memory)(GufoCliPeersMemory* found);
+  /* False, with `found` as it was, when the system does not tell. */
+  bool (*machine)(GufoCliPeersMachine* found);
+  /* Calls `announced` whenever the model has told its need, on the thread
+     that loads it. */
+  void (*observe_need)(void (*announced)(void));
 } GufoCliPeersHost;
 
 typedef struct GufoCliHost {

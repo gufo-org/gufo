@@ -3,6 +3,8 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <span>
@@ -13,8 +15,11 @@
 
 #include "src/cli/cli_host.hpp"
 #include "src/cli/video/video.hpp"
+#include "src/ext/host_budget.hpp"
 #include "src/ext/memory_need.hpp"
+#include "src/ext/memory_need_observer.hpp"
 #include "src/ext/process_gtt.hpp"
+#include "src/runtime/diagnostics/linux_sysfs.hpp"
 #include "src/runtime/hip/heap_placement.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/ledger.hpp"
@@ -26,6 +31,45 @@ struct GufoCliServer : gufo::server::LoadedServer {
 
 namespace gufo::cli {
 namespace {
+
+std::string ReadText(const char* path) {
+  std::ifstream file(path);
+  return {std::istreambuf_iterator<char>(file), {}};
+}
+
+/// What the machine has for GPU memory. Cgroup limits stay out: whether the
+/// kernel charges GPU memory to them shows only once it is taken. False when
+/// /proc/meminfo describes a container, when the GPU's use is unknown, and
+/// when its memory is what the BIOS reserves, which the host does not see.
+bool ReadMachine(GufoCliPeersMachine* found) {
+  if (ext::ProcMeminfoIsLxcfs(ReadText("/proc/self/mountinfo")))
+    return false;
+  const auto meminfo = ReadText("/proc/meminfo");
+  const auto available = ext::MeminfoAvailableBytes(meminfo);
+  const auto sample = ext::MeminfoSample(meminfo);
+  // The integrated GPU is the one with the most host memory. What a card
+  // beside it uses of that memory counts as well.
+  diagnostics::GttInfo largest;
+  std::uint64_t used = 0;
+  for (const auto& gpu : diagnostics::LinuxSysfs().QueryDrmGpuDevices()) {
+    if (!gpu.gtt)
+      continue;
+    used += gpu.gtt->used_bytes;
+    if (gpu.gtt->total_bytes > largest.total_bytes)
+      largest = *gpu.gtt;
+  }
+  if (!available || !sample || largest.vram_total_bytes >= largest.total_bytes)
+    return false;
+  *found = {
+      .total_bytes = sample->total,
+      .available_bytes = *available,
+      .gpu_used_bytes = used,
+      .gpu_free_bytes = largest.total_bytes -
+                        std::min(largest.used_bytes, largest.total_bytes)};
+  return true;
+}
+
+void (*need_announced)() = nullptr;
 
 std::span<const GufoCliServePair> Pairs(const GufoCliServePair* items,
                                         std::size_t count) {
@@ -251,9 +295,24 @@ const GufoCliPeersHost& PeersHost() noexcept {
                 need && need->error_bytes
                     ? *need->error_bytes
                     : std::numeric_limits<std::uint64_t>::max();
+            found->need_weight_bytes = need ? need->weight_bytes : 0;
+            found->need_state_bytes = need ? need->state_bytes : 0;
             found->releasable_bytes = totals.pooled_bytes +
                                       totals.lendable_bytes +
                                       mem::ReleasableMemory::Process().bytes();
+          },
+      .machine =
+          [](GufoCliPeersMachine* found) noexcept {
+            try {
+              return ReadMachine(found);
+            } catch (...) {
+              return false;
+            }
+          },
+      .observe_need =
+          [](void (*announced)()) noexcept {
+            need_announced = announced;
+            ext::SetNeedObserver([]() noexcept { need_announced(); });
           },
   };
   return kHost;

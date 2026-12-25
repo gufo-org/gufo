@@ -8,6 +8,7 @@
 //! nobody does. The host passes everybody's status on ([`Host`]); all it knows
 //! the others know as well, so any of them can take over.
 
+use crate::fit::{cannot_start, shortage};
 use crate::message::{
     self, ALIVE, LIST_BYTES, List, MAX_CONNECTIONS, Message, Peer, STATUS_BYTES, Status,
 };
@@ -19,6 +20,7 @@ use std::io::{self, Read as _};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -29,6 +31,7 @@ use tokio::time::{Instant, interval_at, sleep, timeout};
 
 const DEBUG: u32 = 0;
 pub(crate) const INFO: u32 = 1;
+const WARN: u32 = 2;
 /// The smallest change of a process's memory that it tells.
 const STEP_BYTES: u64 = 256 << 20;
 /// The first wait between two attempts to take part; it doubles up to a beat.
@@ -52,6 +55,10 @@ pub(crate) struct Bus {
     own: watch::Sender<Status>,
     /// The last list, without this process.
     others: Mutex<List>,
+    /// The host has told everybody the need of this process. Whoever told
+    /// theirs before is in the list by then, so of two servers that start
+    /// together at least one counts the other.
+    need_heard: AtomicBool,
     /// The memory should be read now.
     wake: Notify,
     stop: Notify,
@@ -82,6 +89,7 @@ impl Bus {
             state: Mutex::new(State::Loading),
             own: watch::Sender::new(own),
             others: Mutex::default(),
+            need_heard: AtomicBool::new(false),
             wake: Notify::new(),
             stop: Notify::new(),
         };
@@ -92,6 +100,10 @@ impl Bus {
     /// The others hear it with the memory at that time, once that is read.
     pub(crate) fn set_state(&self, state: State) {
         *locked(&self.state) = state;
+        self.wake.notify_one();
+    }
+
+    pub(crate) fn need_announced(&self) {
         self.wake.notify_one();
     }
 
@@ -141,7 +153,7 @@ impl Bus {
     /// Takes over a list and logs what is new in it. Whether this process is
     /// in it.
     fn learn(&self, mut list: List) -> bool {
-        let taken = list.peers.remove(&self.own.borrow().id).is_some();
+        let taken = list.peers.remove(&self.own.borrow().id);
         let mut others = locked(&self.others);
         let count = list.peers.len();
         let log = |level: u32, event: &str, peer: &Peer| {
@@ -172,7 +184,29 @@ impl Bus {
             self.wake.notify_one();
         }
         *others = list;
-        taken
+        drop(others);
+        if taken.as_ref().is_some_and(|own| own.status.need_bytes != 0)
+            && !self.need_heard.swap(true, Ordering::AcqRel)
+        {
+            self.wake.notify_one();
+        }
+        taken.is_some()
+    }
+
+    /// Warns when the model that this process loads does not fit.
+    async fn check_fit(&self, own: Memory) {
+        let machine = self.config.machine.clone();
+        let reading = tokio::task::spawn_blocking(move || machine());
+        let Ok(Ok(Some(machine))) = timeout(STUCK, reading).await else { return };
+        let found = {
+            let others = locked(&self.others);
+            let others = others.peers.values();
+            cannot_start(&own, &machine, others.clone())
+                .or_else(|| shortage(self.config.kind, &own, &machine, others))
+        };
+        if let Some(found) = found {
+            (self.config.log)(WARN, found.text().as_bytes());
+        }
     }
 }
 
@@ -189,8 +223,11 @@ pub(crate) async fn run(bus: &Arc<Bus>) {
 /// can hold up a reading, so another thread does it.
 async fn measure(bus: &Bus) {
     let mut last = Memory::default();
+    let mut checked = false;
     loop {
-        if locked(&bus.others).peers.is_empty() {
+        // The wait at the end may have taken the wake that came with the need.
+        let due = !checked && bus.need_heard.load(Ordering::Acquire);
+        if !due && locked(&bus.others).peers.is_empty() {
             bus.wake.notified().await;
         }
         let state = *locked(&bus.state);
@@ -208,6 +245,10 @@ async fn measure(bus: &Bus) {
         // reading, as this one may be older.
         if *locked(&bus.state) == state {
             bus.tell(state, last);
+        }
+        if !checked && state == State::Loading && bus.need_heard.load(Ordering::Acquire) {
+            checked = true;
+            bus.check_fit(last).await;
         }
         let _ = timeout(bus.config.beat / 2, bus.wake.notified()).await;
     }

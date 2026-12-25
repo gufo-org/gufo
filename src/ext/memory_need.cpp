@@ -1,19 +1,31 @@
 #include "src/ext/memory_need.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
+
+#include "src/ext/memory_need_observer.hpp"
 
 namespace gufo::ext {
 namespace {
 
 std::mutex mutex;
 std::optional<MemoryNeed> announced;
+std::atomic<void (*)() noexcept> need_observer{nullptr};
 
 }  // namespace
 
 void AnnounceNeed(const MemoryNeed& need) noexcept {
-  const std::lock_guard lock(mutex);
-  announced = need;
+  {
+    const std::lock_guard lock(mutex);
+    announced = need;
+  }
+  if (auto* const observer = need_observer.load())
+    observer();
+}
+
+void SetNeedObserver(void (*observer)() noexcept) noexcept {
+  need_observer = observer;
 }
 
 void CorrectManaged(std::uint64_t taken_bytes) noexcept {

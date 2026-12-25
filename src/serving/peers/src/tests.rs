@@ -7,7 +7,7 @@ use crate::message::{
 };
 use crate::server::{END_WAIT, Started, launch};
 use crate::weights::weight_bytes;
-use crate::{Config, Memory, Need, State};
+use crate::{Config, Machine, Memory, Need, State};
 use gufo_testing::TempDir;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
@@ -154,6 +154,11 @@ fn weights_are_the_files_of_the_model() {
     assert_eq!(weight_bytes(Path::new("/no/such/model")), 0);
 }
 
+fn need(gib: u64) -> Need {
+    let bytes = gib * GIB;
+    Need { bytes, error_bytes: Some(0), weight_bytes: bytes, state_bytes: 0, managed_bytes: 0 }
+}
+
 /// A process on the bus, as a thread.
 struct Process {
     started: Started,
@@ -202,9 +207,22 @@ impl Process {
                 drop(memory.2.lock());
                 found
             }),
+            machine: Arc::new(|| {
+                Some(Machine {
+                    total_bytes: 128 * GIB,
+                    available_bytes: 120 * GIB,
+                    gpu_used_bytes: 0,
+                    gpu_free_bytes: 20 * GIB,
+                })
+            }),
         };
         let started = launch(config, base.to_owned(), 10 * GIB).unwrap();
         Self { started, log, held, managed, promised, releasable, need, driver, readings }
+    }
+
+    fn announce(&self, need: Need) {
+        *self.need.lock().unwrap() = Some(need);
+        self.started.bus.need_announced();
     }
 
     fn set_state(&self, state: State) {
@@ -347,15 +365,13 @@ fn an_announced_need_replaces_the_size_of_the_files() {
     };
     member.held.store(2 * GIB, Ordering::Relaxed);
     told(8 * GIB, 0, None);
-    *member.need.lock().unwrap() =
-        Some(Need { bytes: 14 * GIB, managed_bytes: 0, error_bytes: None });
+    *member.need.lock().unwrap() = Some(Need { error_bytes: None, ..need(14) });
     told(12 * GIB, 14 * GIB, None);
-    *member.need.lock().unwrap() =
-        Some(Need { bytes: 14 * GIB, managed_bytes: 0, error_bytes: Some(GIB) });
+    *member.need.lock().unwrap() = Some(Need { error_bytes: Some(GIB), ..need(14) });
     told(12 * GIB, 14 * GIB, Some(GIB));
     // Managed weights are part of the need, but held_bytes never shows them.
     *member.need.lock().unwrap() =
-        Some(Need { bytes: 14 * GIB, managed_bytes: 9 * GIB, error_bytes: Some(GIB) });
+        Some(Need { error_bytes: Some(GIB), managed_bytes: 9 * GIB, ..need(14) });
     until(&base, |list| list.peers.values().any(|peer| peer.status.managed_bytes == 9 * GIB));
     told(12 * GIB, 14 * GIB, Some(GIB));
     member.managed.store(9 * GIB, Ordering::Relaxed);
@@ -363,6 +379,86 @@ fn an_announced_need_replaces_the_size_of_the_files() {
     // Ready, it is expected to take what it promised, and the need stays.
     member.set_state(State::Ready);
     told(GIB, 14 * GIB, Some(GIB));
+}
+
+/// Nothing else happens by itself here, so each part follows from the last.
+#[test]
+fn a_load_that_does_not_fit_is_warned_about_once() {
+    let base = TempDir::new("peers");
+    let first = Process::new(&base, "first", LONG);
+    models(&base, 1);
+    // Alone, nothing but the need itself starts the check.
+    let alone = TempDir::new("peers");
+    let huge = Process::new(&alone, "huge", LONG);
+    models(&alone, 1);
+    huge.announce(need(130));
+    huge.logs(&["level=2", "about 10.0 GiB more"]);
+    // Its weights found no room on the GPU, where 20 are free.
+    let alone = TempDir::new("peers");
+    let placed = Process::new(&alone, "placed", LONG);
+    models(&alone, 1);
+    placed.announce(Need { error_bytes: None, managed_bytes: 30 * GIB, ..need(30) });
+    placed.logs(&["level=2", "about 14.0 GiB more than the GPU has free", "not start"]);
+    // It fits, alone and hosting.
+    first.announce(need(70));
+    until(&base, |list| list.peers.values().any(|peer| peer.status.need_bytes == 70 * GIB));
+    let second = Process::new(&base, "second", LONG);
+    second.logs(&["peer_joined", "model=first"]);
+    second.announce(need(60));
+    second.logs(&["level=2", "needs 60.0 GiB, about 10.0 GiB more", "first (PID"]);
+    second.announce(need(61));
+    let shows = |bytes: u64, state: &str| {
+        until(&base, |list| {
+            list.peers
+                .values()
+                .map(|peer| &peer.status)
+                .any(|status| (status.need_bytes, status.state.as_str()) == (bytes * GIB, state))
+        });
+    };
+    shows(61, "loading");
+    second.set_state(State::Ready);
+    shows(61, "ready");
+    // Nothing is left to warn about once the model is loaded.
+    let late = Process::new(&base, "late", LONG);
+    late.set_state(State::Ready);
+    late.announce(need(129));
+    shows(129, "ready");
+    late.set_state(State::Stopping);
+    shows(129, "stopping");
+    // A third one, too large for the machine whatever the others do.
+    let third = Process::new(&base, "third", LONG);
+    models(&base, 4);
+    third.announce(need(130));
+    let warned = |process: &Process, wait| loop {
+        match process.log.recv_timeout(wait) {
+            Ok(line) if line.starts_with("level=2 ") => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    };
+    assert!(warned(&third, SOON));
+    // By now the others would have.
+    assert!(!warned(&first, Duration::ZERO));
+    assert!(!warned(&second, Duration::ZERO));
+    assert!(!warned(&late, Duration::ZERO));
+}
+
+/// Of two that load together at least one counts the other.
+#[test]
+fn two_loads_at_once_do_not_miss_each_other() {
+    for _ in 0..20 {
+        let base = TempDir::new("peers");
+        let pair = ["a", "b"].map(|name| Process::new(&base, name, LONG));
+        for process in &pair {
+            process.announce(need(70));
+        }
+        let deadline = Instant::now() + SOON;
+        let warned = |process: &Process| process.log.try_iter().any(|l| l.starts_with("level=2 "));
+        while !pair.iter().any(warned) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 }
 
 /// A state set while a reading runs does not go with its older numbers.
@@ -433,6 +529,7 @@ fn the_end_waits_only_a_moment_for_a_stuck_thread() {
             let _ = held_up.lock().unwrap().recv_timeout(SOON);
         }),
         memory: Arc::new(Memory::default),
+        machine: Arc::new(|| None),
     };
     let started = launch(config, "/no/such/directory".into(), 0).unwrap();
     stuck.recv_timeout(SOON).unwrap();

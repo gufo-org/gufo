@@ -5,11 +5,16 @@
 //!
 //! The first process hosts the bus ([`bus`]); when it ends, another takes
 //! over. A server calls [`prepare`] before it opens a model, [`start`] when the
-//! load begins and [`set_state`] as it goes on; `gufo diagnose` calls [`list`].
+//! load begins, [`need_announced`] when the model told its need and
+//! [`set_state`] as it goes on; `gufo diagnose` calls [`list`].
 #![forbid(unsafe_code)]
 
 #[cfg(target_os = "linux")]
 mod bus;
+#[cfg(target_os = "linux")]
+mod fit;
+#[cfg(all(test, target_os = "linux"))]
+mod fit_tests;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod message;
 #[cfg(target_os = "linux")]
@@ -25,12 +30,12 @@ mod server;
 mod weights;
 
 pub use message::{Peer, Status};
-pub use server::{Running, list, prepare, set_state, start};
+pub use server::{Running, list, need_announced, prepare, set_state, start};
 
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Writes a line to the log at a level: 0 is debug, 1 info.
+/// Writes a line to the log at a level: 0 is debug, 1 info, 2 a warning.
 pub type Log = dyn Fn(u32, &[u8]) + Send + Sync;
 
 /// What the process says about itself, and what the bus needs of it.
@@ -43,6 +48,20 @@ pub struct Config {
     pub beat: Duration,
     pub log: Arc<Log>,
     pub memory: Arc<dyn Fn() -> Memory + Send + Sync>,
+    /// `None` when the system does not tell it, or in terms that do not fit.
+    pub machine: Arc<dyn Fn() -> Option<Machine> + Send + Sync>,
+}
+
+/// The memory of the machine, which the GPU shares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Machine {
+    pub total_bytes: u64,
+    /// What new GPU memory can take without anything being given back.
+    pub available_bytes: u64,
+    /// GPU memory of all processes.
+    pub gpu_used_bytes: u64,
+    /// What is left of what the driver lets the GPU have.
+    pub gpu_free_bytes: u64,
 }
 
 /// The memory of this process.
@@ -69,6 +88,9 @@ pub struct Need {
     /// The largest error of the number measured in this setup; none when it was
     /// never measured.
     pub error_bytes: Option<u64>,
+    /// The parts of it that a smaller file or a smaller context reduces.
+    pub weight_bytes: u64,
+    pub state_bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

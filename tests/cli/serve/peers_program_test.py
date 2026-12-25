@@ -37,11 +37,12 @@ class Bus:
         for model in ("model", "waits"):
             Path(root, model).mkdir()
 
-    def start(self, name, model="model"):
+    def start(self, name, model="model", **environment):
         server = Server(
             self.program, "rerank", self.root, "--served-model-name", name,
             model=model, environment={"XDG_RUNTIME_DIR": self.root,
-                                      "GUFO_TEST_PEERS_BEAT_MS": str(BEAT_MS)})
+                                      "GUFO_TEST_PEERS_BEAT_MS": str(BEAT_MS),
+                                      **environment})
         server.name = name
         return server
 
@@ -206,6 +207,44 @@ def loading(bus):
     end(b, a)
 
 
+def too_large(bus):
+    """A server warns before it loads what does not fit beside one that is
+    still loading, and loads it. With room it says nothing."""
+    machine = {"GUFO_TEST_PEERS_AVAILABLE_GIB": "120"}
+    Path(bus.root, "waits", "need").write_text("80")
+    for model, need in (("waits-huge", "130"), ("waits-placed", "118 118"),
+                        ("waits-large", "60"), ("small", "30")):
+        Path(bus.root, model).mkdir()
+        Path(bus.root, model, "need").write_text(need)
+    # Alone, only the model's own word starts the check.
+    huge = bus.start("huge", model="waits-huge", **machine)
+    huge.wait("it needs 130.0 GiB, about 10.0 GiB more than can be made free.")
+    kill(huge)
+    placed = bus.start("placed", model="waits-placed", **machine)
+    placed.wait("it needs 118.0 GiB, about 2.0 GiB more than the GPU has free. "
+                "It will probably not start.")
+    kill(placed)
+    a = bus.start("a", model="waits", **machine)
+    bus.until([], a="loading")
+    fits = bus.start("fits", model="small", **machine)
+    bus.until([fits], a="loading")
+    b = bus.start("b", model="waits-large", **machine)
+    b.wait("Not enough memory for this model: it needs 60.0 GiB, about 20.0 "
+           "GiB more than can be made free.")
+    b.wait(f"a (PID {a.process.pid}) 0.0 GiB and 80.0 GiB more as it loads")
+    Path(bus.root, "waits-large", "go").touch()
+    bus.until([b, fits], a="loading")
+    b.listening()
+    assert b.post("answer").startswith("200 ")
+    Path(bus.root, "waits", "go").touch()
+    bus.until([a, b, fits])
+    end(b, fits, a)
+    for server in (a, fits):
+        assert not any("Not enough" in line for line in server.lines), (
+            server.lines)
+    assert sum("Not enough" in line for line in b.lines) == 1, b.lines
+
+
 def at_once(bus):
     """Servers that start at the same moment find each other, also beside
     what killed ones left."""
@@ -255,7 +294,7 @@ def run(program, scenario):
 
 def main():
     scenarios = (three, killed_host, stopped_host, stopped_member, loading,
-                 at_once, mute_host, no_directory)
+                 too_large, at_once, mute_host, no_directory)
     try:
         with ThreadPoolExecutor(4) as pool:
             for result in [pool.submit(run, sys.argv[1], scenario)

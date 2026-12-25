@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <span>
@@ -16,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "gufo/ext/memory_need.hpp"
 #include "gufo/ext/registry.hpp"
 #include "src/cli/cli_host.hpp"
 #include "src/cli/program_host.hpp"
@@ -138,8 +140,21 @@ std::unique_ptr<Base> Load(const Options& options, std::string* error) {
     *error = "weights are missing";
     return nullptr;
   }
+  // What the model says it needs, in GiB, and how much of it has no room on the
+  // GPU.
+  if (std::ifstream need(std::filesystem::path(options.model_root) / "need");
+      need) {
+    std::uint64_t gib = 0;
+    std::uint64_t managed = 0;
+    need >> gib >> managed;
+    ext::MemoryNeed told{.weight_bytes = gib << 30,
+                         .managed_bytes = managed << 30};
+    if (managed == 0)
+      told.error_bytes = 0;
+    ext::AnnounceNeed(told);
+  }
   // Until the test adds the file.
-  while (name == "waits" &&
+  while (name.starts_with("waits") &&
          !std::filesystem::exists(std::filesystem::path(options.model_root) /
                                   "go"))
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -266,6 +281,17 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
   if (const char* beat = std::getenv("GUFO_TEST_PEERS_BEAT_MS")) {
     peers.beat_ms = static_cast<std::uint32_t>(std::stoul(beat));
     host.peers = &peers;
+    // A machine of its own, as nothing else is known of the real one.
+    if (std::getenv("GUFO_TEST_PEERS_AVAILABLE_GIB"))
+      peers.machine = [](GufoCliPeersMachine* found) noexcept {
+        const auto available =
+            std::stoull(std::getenv("GUFO_TEST_PEERS_AVAILABLE_GIB"));
+        *found = {.total_bytes = std::uint64_t{128} << 30,
+                  .available_bytes = available << 30,
+                  .gpu_used_bytes = 0,
+                  .gpu_free_bytes = available << 30};
+        return true;
+      };
   }
   FillAll(host.disable_extension_modules, host.video_preset,
           host.video_describe, host.video_generate, host.exit_on_signal,
