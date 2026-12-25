@@ -258,19 +258,21 @@ them again with `--record`, and the baseline glibc table with
 outcome, so diffing the dumps of two builds finds the first change. It runs
 in the CPU suite.
 
-`json_schema_test` checks expected results of the Rust JSON Schema compiler
-through its C++ callers: `JsonSchemaRegex` with ICU's sets, the string and
-number lexemes, `IntersectMultipleOf` and `Format`. Patterns must accept, keep
-alive or reject listed texts: ECMAScript classes and escapes, Unicode
-properties, properties of strings such as `\p{RGI_Emoji_Flag_Sequence}`,
-ill-formed UTF-8 read as U+FFFD, assertions, length bounds with their
-`MaximumSuffix`, and `CanFinish` and `CanAdvance` far beyond the states.
-Rejections and the size, nesting, repetition and state limits must give their
-exception and message. String schemas check lengths in codepoints, escapes,
-patterns, formats and canonical mask states; number schemas check bounds,
-exclusivity, `multipleOf`, the plain-decimal spelling and `AcceptValue`. It
-runs in the CPU suite; the crate's Rust tests cover the decimal arithmetic, the
-keywords, a few languages and rejections, and the C ABI.
+`json_schema_test` checks what a caller of `JsonConstraint` sees of single
+values, with ICU's sets: patterns must accept, keep alive or reject listed
+texts (ECMAScript classes and escapes, Unicode properties, properties of
+strings such as `\p{RGI_Emoji_Flag_Sequence}`, ill-formed UTF-8 read as
+U+FFFD, assertions), and rejections and the size, nesting, repetition and state
+limits must give their exception and message. String schemas check lengths in
+codepoints, escapes, patterns and formats; number schemas check bounds,
+exclusivity, `multipleOf`, the plain-decimal spelling and constants. It runs in
+the CPU suite. The Rust tests of `constraint/json_grammar/` cover what no
+caller sees: length bounds of patterns, how far a value can still go, canonical
+mask states, combined `multipleOf`, the caches and the C boundary.
+
+`constraint_bench` (option `GUFO_BUILD_TOOLS`) times the
+grammar per token with a model's vocabulary, and records every mask, forced
+token and error of a schema corpus, so that two builds can be compared.
 
 `chat_request_test` checks the Rust chat request decoder
 (`src/protocol/chat_request`) through its C++ caller,

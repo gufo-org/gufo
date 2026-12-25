@@ -42,8 +42,8 @@ and `src/families/`). Read them before adding or changing a crate.
   `ChatRequest` is the output, Rust builds the C++ value through callbacks and
   the C++ interface stays as it is.
 - Refactor tangled engine code that shares GPU or cache state in C++, such as
-  `component_text_cache.cpp`, `src/runtime/cache/`,
-  the model drivers and `json_constraint.cpp`. A C ABI in the middle adds a
+  `component_text_cache.cpp`, `src/runtime/cache/`
+  and the model drivers. A C ABI in the middle adds a
   seam without untangling anything.
 - Candidates are GitHub issues; comment on one to be assigned. Propose a
   component without an issue in
@@ -57,7 +57,7 @@ and `src/families/`). Read them before adding or changing a crate.
   Do not port a tangled C++ file one to one into a single large Rust file.
 - Keep one crate per component in its layer: `src/protocol/<name>` for wire
   formats, `src/formats/<name>` for byte formats, otherwise beside the code that
-  uses it (`src/platform/ffi`, `src/runtime/constraint/json_schema`). Register it in the root
+  uses it (`src/platform/ffi`, `src/runtime/constraint/json_grammar`). Register it in the root
   workspace and link it through `gufo-rust`, directly or through another
   component. Direct dependencies of `gufo-rust` need an `extern crate` in its
   `src/lib.rs`. Add C header directories to its `CMakeLists.txt`.

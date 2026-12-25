@@ -92,10 +92,10 @@ class ReviewRiskTest(unittest.TestCase):
 
     def test_crates_of_changed_paths(self):
         crates = RISK.touched_crates(["src/protocol/chat_request/src/lib.rs",
-                                      "src/runtime/constraint/json_schema/src/lib.rs",
+                                      "src/runtime/constraint/json_grammar/src/lib.rs",
                                       "src/runtime/cache/store.cpp"], ROOT)
         self.assertEqual(crates, {"src/protocol/chat_request": {"gufo-chat-request"},
-                                  "src/runtime/constraint": {"gufo-json-schema"}})
+                                  "src/runtime/constraint": {"gufo-json-grammar"}})
 
     def test_include_graph_reaches_models(self):
         users = RISK.include_graph(ROOT)["src/runtime/hip"]

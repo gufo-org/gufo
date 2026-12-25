@@ -1,7 +1,7 @@
-// Expected results of the Rust JSON Schema compiler through its C++ callers:
-// JsonSchemaRegex (with ICU's sets), the string and number lexemes,
-// IntersectMultipleOf and Format. Each pattern or schema compiles and matches
-// the listed texts, or fails with its exception type and message.
+// Patterns, formats, strings and numbers of a JSON schema as a caller of
+// JsonConstraint sees them, with ICU's sets: each schema compiles and matches
+// the listed texts, or fails with its exception type and message. The Rust
+// tests of json_grammar cover what no caller sees.
 
 #include <cstdint>
 #include <cstdio>
@@ -9,6 +9,7 @@
 #include <exception>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -17,16 +18,14 @@
 #include <vector>
 
 #include "src/formats/json/cpp/json.hpp"
-#include "src/runtime/constraint/json_constraint_limits.hpp"
-#include "src/runtime/constraint/json_schema_lexeme.hpp"
-#include "src/runtime/constraint/json_schema_regex.hpp"
+#include "src/runtime/constraint/constraint_error.hpp"
+#include "src/runtime/constraint/json_constraint.hpp"
 
 namespace {
 
 using gufo::json::Value;
+using gufo::sampling::JsonConstraint;
 using gufo::sampling::JsonSchemaEmpty;
-using gufo::sampling::JsonSchemaLexeme;
-using gufo::sampling::JsonSchemaRegex;
 
 constexpr std::uint32_t kAny = UINT32_MAX;
 constexpr std::string_view kOk = "ok";
@@ -73,68 +72,114 @@ std::string Invalid(std::string_view reason) {
   return "invalid: JSON Schema: " + std::string(reason);
 }
 
+// The object needs its member, and the member has no value.
+constexpr std::string_view kNoValue = "schema has no finite value";
+
 std::string Empty(std::string_view reason) {
   return "empty: JSON Schema: " + std::string(reason);
 }
 
-// ---- Regex ----
+// ---- Values ----
 
-std::vector<std::uint32_t> Codepoints(std::string_view utf8) {
-  std::vector<std::uint32_t> out;
-  for (std::size_t i = 0; i < utf8.size();) {
-    const auto lead = static_cast<unsigned char>(utf8[i]);
-    const std::size_t width = lead < 0x80   ? 1
-                              : lead < 0xe0 ? 2
-                              : lead < 0xf0 ? 3
-                                            : 4;
-    std::uint32_t cp = width == 1 ? lead : lead & (0x7f >> width);
-    for (std::size_t k = 1; k < width; ++k)
-      cp = (cp << 6) | (static_cast<unsigned char>(utf8[i + k]) & 0x3f);
-    out.push_back(cp);
-    i += width;
+// A value of one schema, as the only member of an object.
+class ValueGrammar {
+public:
+  // `base` is a schema that the value satisfies too.
+  explicit ValueGrammar(const Value& schema, const Value* base = nullptr) {
+    Value object = Value::object();
+    if (base)
+      object["$defs"]["base"] = *base;
+    object["type"] = "object";
+    object["properties"]["a"] = schema;
+    object["required"] = Value::array();
+    object["required"].push_back("a");
+    object["additionalProperties"] = false;
+    grammar_ = JsonConstraint::Compile(object, true);
+    start_ = Advance(grammar_->Start(), "{\"a\":");
   }
-  return out;
-}
 
-// 'y' if the regex accepts `text`, 'p' if it is a live prefix, 'd' if a
-// codepoint leads to the dead state.
-char Match(const JsonSchemaRegex& regex, std::string_view text) {
-  auto state = regex.Start();
-  for (const auto cp : Codepoints(text)) {
-    state = regex.Advance(state, cp);
-    if (state == JsonSchemaRegex::kDead)
-      return 'd';
+  // Whether the value can go on after `text`, and whether it can end there.
+  struct Match {
+    bool prefix{false};
+    bool complete{false};
+  };
+  [[nodiscard]] Match Check(std::string_view text) const {
+    const auto state = Advance(start_, text);
+    Match match;
+    if (state.empty())
+      return match;
+    match.complete = grammar_->Complete(Advance(state, "}"));
+    // Whitespace and the brace may also follow a finished value.
+    constexpr std::string_view kAfter = "} \t\r\n";
+    for (int byte = 0; byte < 256 && !match.prefix; ++byte)
+      match.prefix =
+          kAfter.find(static_cast<char>(byte)) == kAfter.npos &&
+          !grammar_->Advance(state, static_cast<unsigned char>(byte)).empty();
+    return match;
   }
-  return regex.Accepting(state) ? 'y' : 'p';
+
+private:
+  [[nodiscard]] JsonConstraint::State Advance(JsonConstraint::State state,
+                                              std::string_view text) const {
+    for (const unsigned char byte : text) {
+      if (state.empty())
+        break;
+      state = grammar_->Advance(state, byte);
+    }
+    return state;
+  }
+
+  std::shared_ptr<const JsonConstraint> grammar_;
+  JsonConstraint::State start_;
+};
+
+// ---- Patterns ----
+
+// 'y' if the pattern accepts `text`, 'p' if it is a live prefix, 'd' if no
+// accepted string starts with it.
+char Match(const ValueGrammar& grammar, std::string_view text) {
+  auto quoted = Value(std::string(text)).dump();
+  if (grammar.Check(quoted).complete)
+    return 'y';
+  quoted.pop_back();
+  return grammar.Check(quoted).prefix ? 'p' : 'd';
 }
 
 using Texts = std::vector<std::pair<std::string_view, char>>;
 
-std::shared_ptr<const JsonSchemaRegex> Regex(
-    const std::vector<std::string>& patterns, std::uint32_t maximum,
-    std::string_view expected, Texts texts = {}) {
+// Strings of at most `maximum` codepoints that match one or two patterns.
+void Regex(const std::vector<std::string>& patterns, std::uint32_t maximum,
+           std::string_view expected, Texts texts = {}) {
   std::string name = "regex";
+  auto schema = Value::object();
+  schema["type"] = "string";
+  auto base = schema;
   for (const auto& pattern : patterns)
     name += " /" + Show(pattern) + "/";
-  name += " max " + std::to_string(maximum);
-  std::shared_ptr<const JsonSchemaRegex> regex;
-  std::uint64_t work = gufo::sampling::detail::kMaxSchemaWork;
-  const auto got =
-      Run([&] { regex = JsonSchemaRegex::Compile(patterns, maximum, &work); });
-  if (got != expected) {
-    Fail(name + ": " + got + ", expected " + std::string(expected));
-    return nullptr;
+  if (!patterns.empty())
+    schema["pattern"] = patterns[0];
+  if (patterns.size() > 1) {
+    base["pattern"] = patterns[1];
+    schema["$ref"] = "#/$defs/base";
   }
+  if (maximum != kAny) {
+    name += " max " + std::to_string(maximum);
+    schema["maxLength"] = static_cast<double>(maximum);
+  }
+  std::optional<ValueGrammar> grammar;
+  const auto got = Run(
+      [&] { grammar.emplace(schema, patterns.size() > 1 ? &base : nullptr); });
+  if (got != expected)
+    return Fail(name + ": " + got + ", expected " + std::string(expected));
   for (const auto& [text, want] : texts)
-    if (const char result = regex ? Match(*regex, text) : '-'; result != want)
+    if (const char result = grammar ? Match(*grammar, text) : '-';
+        result != want)
       Fail(name + " on \"" + Show(text) + "\": " + result + ", expected " +
            want);
-  return regex;
 }
 
-std::shared_ptr<const JsonSchemaRegex> Anchored(std::string_view atom,
-                                                Texts texts) {
-  return Regex({"^" + std::string(atom) + "$"}, kAny, kOk, texts);
+void Anchored(std::string_view atom, Texts texts) {
+  Regex({"^" + std::string(atom) + "$"}, kAny, kOk, texts);
 }
 
 // Classes and properties as ECMAScript's Unicode mode defines them, with
@@ -161,7 +206,7 @@ void Classes() {
                  {"\r", 'd'},
                  {"\xe2\x80\xa8", 'd'}});
   Anchored("[^x]", {{"x", 'd'}, {"\n", 'y'}});
-  Anchored("[]", {{"", 'p'}, {"a", 'd'}});
+  Regex({"^[]$"}, kAny, Empty(kNoValue));
   Anchored("[^]", {{"\n", 'y'}, {"\xf0\x9f\x98\x80", 'y'}});
   Anchored("[\\s\\S]", {{"\n", 'y'}});
   Anchored("\\p{L}", {{"\xc3\xa9", 'y'}, {"\xce\xb1", 'y'}, {"5", 'd'}});
@@ -185,10 +230,10 @@ void Classes() {
   Anchored("[a-]", {{"-", 'y'}, {"a", 'y'}});
   Anchored("(?:ab)", {{"a", 'p'}, {"ab", 'y'}});
   // Assertions.
-  Anchored("\\b", {{"", 'p'}});
+  Regex({"^\\b$"}, kAny, Empty(kNoValue));
   Anchored("\\B", {{"", 'y'}});
   Anchored("^", {{"", 'y'}});
-  Anchored("(?=a)", {{"", 'p'}});
+  Regex({"^(?=a)$"}, kAny, Empty(kNoValue));
   Anchored("(?!b)", {{"", 'y'}});
   Regex({"^(?=a){2}"}, kAny, kOk, {{"a", 'y'}, {"b", 'd'}});
   // Unanchored patterns match anywhere; every pattern must hold.
@@ -221,14 +266,12 @@ void Fixtures() {
 
 // Sets of strings match no codepoint, but stay distinct from the empty set.
 void StringProperties() {
-  Regex({"\\p{RGI_Emoji_Flag_Sequence}"}, kAny, kOk,
-        {{"", 'p'}, {"a", 'd'}, {"\xf0\x9f\x87\xae\xf0\x9f\x87\xb9", 'd'}});
-  Anchored("\\p{Emoji_Keycap_Sequence}",
-           {{"", 'p'}, {"1\xef\xb8\x8f\xe2\x83\xa3", 'd'}});
+  Regex({"\\p{RGI_Emoji_Flag_Sequence}"}, kAny, Empty(kNoValue));
+  Regex({"^\\p{Emoji_Keycap_Sequence}$"}, kAny, Empty(kNoValue));
   Anchored("[^\\p{RGI_Emoji_Flag_Sequence}]",
            {{"", 'p'}, {"a", 'y'}, {"\xe2\x8c\x9a", 'y'}});
   Regex({"[^\\p{RGI_Emoji_Flag_Sequence}]*a[^\\p{RGI_Emoji_Flag_Sequence}]*"},
-        3, kOk, {{"x", 'p'}, {"aaaa", 'y'}});
+        3, kOk, {{"x", 'p'}, {"aaa", 'y'}, {"aaaa", 'd'}});
   Anchored("[\\p{RGI_Emoji}a]+",
            {{"\xe2\x8c\x9a", 'y'}, {"aaaa", 'y'}, {"1\xef\xb8\x8f", 'd'}});
   Anchored("(?:[\\p{Basic_Emoji}]|x)*",
@@ -314,207 +357,49 @@ void Limits() {
   Regex({"^[ab]*a[ab]{12}$"}, kAny,
         Invalid("compiled regex exceeds the state budget"));
   // Under a bound the same language fits.
-  Regex({"^[ab]*a[ab]{12}$"}, 12, kOk);
+  Regex({"^[ab]*a[ab]{12}$"}, 12, Empty(kNoValue));
   Regex({"(?:(?:(?:a|b|c|d){1,20}x){1,20}y){1,20}"}, kAny, kOk);
-}
-
-// The bound caps repetitions and MaximumSuffix; the lexeme counts the rest.
-void Bounds() {
-  struct Case {
-    const char* pattern;
-    std::uint32_t maximum, suffix;
-    Texts texts;
-  };
-  for (const auto& [pattern, maximum, suffix, texts] :
-       std::initializer_list<Case>{
-           {"^a*$", 0, 0, {{"", 'y'}, {"a", 'd'}}},
-           {"^a*$", kAny, 0, {{"aaa", 'y'}}},
-           {"^a*?$", kAny, 0, {{"aaa", 'y'}}},
-           {"^a+$", 0, 0, {{"a", 'd'}}},
-           {"^a+$", 2, 1, {{"aaa", 'y'}}},
-           {"^a?$", 0, 0, {{"", 'y'}, {"a", 'd'}}},
-           {"^a{0}$", kAny, 0, {{"", 'y'}, {"a", 'd'}}},
-           {"^a{2}$", 2, 2, {{"a", 'p'}, {"aa", 'y'}}},
-           {"^a{1,3}$", 2, 1, {{"aa", 'y'}, {"aaa", 'd'}}},
-           {"^a{1,3}$", kAny, 1, {{"aaa", 'y'}}},
-           {"^a{2,}$", 2, 2, {{"aa", 'y'}, {"aaa", 'd'}}},
-           {"^a{2,}$", kAny, 2, {{"aaa", 'y'}}},
-           {"^a{3}$", 3, 3, {{"aaa", 'y'}}},
-           {"^a{0,5}$", 3, 0, {{"aaa", 'y'}, {"aaaa", 'd'}}},
-           {"^a{33}$", 2, 0, {{"a", 'd'}}},
-           {"^a{33}$", kAny, 33, {{"a", 'p'}}},
-           // States first reached at the bound have no transitions.
-           {"^(?:ab|ba)*$", 1, 0, {{"", 'y'}, {"ab", 'd'}}},
-           {"^[ab]*a[ab]{8}$", kAny, 9, {{"ab", 'p'}}},
-           {"^[ab]*a[ab]{12}$", 12, 0, {}},
-           {"(?:(?:(?:a|b|c|d){1,20}x){1,20}y){1,20}", 12, 4, {}},
-           {"(?:(?:(?:a|b|c|d){1,20}x){1,20}y){1,20}", kAny, 3, {}},
-       }) {
-    const auto regex = Regex({pattern}, maximum, kOk, texts);
-    if (regex && regex->MaximumSuffix() != suffix)
-      Fail(std::string(pattern) + " max " + std::to_string(maximum) +
-           ": MaximumSuffix " + std::to_string(regex->MaximumSuffix()));
-  }
-}
-
-// CanFinish and CanAdvance from the start state and after "a", including
-// lengths far beyond the states (the cycle skip).
-void Lengths() {
-  struct Finish {
-    std::uint32_t low, high;
-    bool expected;
-  };
-  struct Step {
-    std::uint32_t first, last, low, high;
-    bool expected;
-  };
-  struct Case {
-    const char* pattern;
-    std::vector<Finish> start, after_a;
-    std::vector<Step> steps;
-  };
-  constexpr std::uint32_t kAll = 0x10ffff;
-  for (const auto& [pattern, start, after_a, steps] :
-       std::initializer_list<Case>{
-           {"^(?:abc)*$",
-            {{0, 0, true},
-             {2, 2, false},
-             {1, 40, true},
-             {1000003, kAny, true},
-             {1000003, 1000003, false},
-             {4294967290U, kAny, true},
-             {kAny, kAny, true},
-             {999999937, 999999942, true},
-             {999999937, 999999938, false}},
-            {{0, 0, false}, {2, 2, true}, {1000001, kAny, true}},
-            {{0, kAll, 1, 1, false},
-             {0, kAll, 2, 2, true},
-             {'a', 'a', 2, 2, true},
-             {'b', 'c', 2, 2, false},
-             {0, kAll, 1000003, kAny, true},
-             {0, kAll, 1000002, 1000002, false},
-             {5, 4, 2, 2, false}}},
-           {"^(?:ab|ba)*$",
-            {{2, 2, true},
-             {1000003, 1000003, false},
-             {4294967290U, kAny, true},
-             {kAny, kAny, false},
-             {999999937, 999999938, true}},
-            {{0, 0, false}, {2, 2, false}, {1000001, kAny, true}},
-            {{'b', 'c', 1, 1, true},
-             {0, kAll, 2, 2, false},
-             {0, kAll, 1000002, 1000002, false}}},
-           {"^(?:abc)*d$",
-            {{63, 63, false},
-             {64, 64, true},
-             {65, 65, false},
-             {65, 67, true},
-             {1000000, 1000000, true}},
-            {{63, 63, true}, {64, 64, false}, {65, 66, true}},
-            {{'a', 'd', 63, 63, true}, {'d', 'd', 64, 64, false}}},
-           // Sharing a residue does not make every intervening length
-           // reachable.
-           {"^(?:a|b{5}|c{13})$",
-            {{5, 5, true}, {9, 9, false}, {9, 13, true}, {14, kAny, false}},
-            {{0, 0, true}, {1, kAny, false}},
-            {}},
-           {"^(?:aa|bbb)*$",
-            {{1, 1, false}, {2, 2, true}, {5, 5, true}, {kAny, kAny, true}},
-            {{0, 0, false}, {1, 1, true}},
-            {}},
-           // One arm can loop forever while the other ends after a long chain.
-           {"^(?:a*|x(?:ab){65})$",
-            {{kAny, kAny, true}},
-            {{1000, 1000, true}},
-            {{'x', 'x', 129, 129, false},
-             {'x', 'x', 130, 130, true},
-             {'x', 'x', 131, kAny, false}}},
-           {"^[a-c]{2,5}$",
-            {{0, 0, false},
-             {0, 3, true},
-             {7, 1000, false},
-             {1000003, kAny, false}},
-            {{0, 0, false}, {2, 2, true}, {1000001, kAny, false}},
-            {{0, kAll, 0, 0, false},
-             {0, kAll, 3, 3, true},
-             {'0', '9', 1, 1, false},
-             {0, kAll, 1000003, kAny, false}}},
-           // A class can have disjoint ranges. Exactly four more codepoints
-           // are needed after any matching first digit.
-           {"^[0-246-8]{5}$",
-            {},
-            {},
-            {{'0', '0', 0, 3, false},
-             {'2', '3', 0, 4, true},
-             {'3', '3', 0, 4, false},
-             {'5', '6', 4, 4, true},
-             {'8', '9', 5, kAny, false},
-             {'9', kAll, 0, kAny, false}}},
-           {"^(?:a|bc)+$",
-            {{0, 0, false}, {1000003, 1000003, true}},
-            {{0, 0, true}},
-            {{'b', 'c', 0, 0, false}, {'b', 'c', 1, 1, true}}},
-       }) {
-    const auto regex = Regex({pattern}, kAny, kOk);
-    if (!regex)
-      continue;
-    const auto a = regex->Advance(regex->Start(), 'a');
-    for (const bool after : {false, true})
-      for (const auto& [low, high, expected] : after ? after_a : start)
-        if (regex->CanFinish(after ? a : regex->Start(), low, high) != expected)
-          Fail(std::string(pattern) + (after ? " after a" : "") +
-               ": CanFinish(" + std::to_string(low) + ", " +
-               std::to_string(high) + ") != " + (expected ? "true" : "false"));
-    for (const auto& [first, last, low, high, expected] : steps)
-      if (regex->CanAdvance(regex->Start(), first, last, low, high) != expected)
-        Fail(std::string(pattern) + ": CanAdvance(" + std::to_string(first) +
-             "-" + std::to_string(last) + ", " + std::to_string(low) + ", " +
-             std::to_string(high) + ") != " + (expected ? "true" : "false"));
-  }
-  // Surrogates and codepoints past U+10FFFF are dead; states are checked.
-  const auto regex = Regex({"^[^]*$"}, kAny, kOk);
-  if (regex->Advance(0, 0xd800) != JsonSchemaRegex::kDead ||
-      regex->Advance(0, 0xdfff) != JsonSchemaRegex::kDead ||
-      regex->Advance(0, 0x110000) != JsonSchemaRegex::kDead ||
-      regex->Advance(0, 0x10ffff) == JsonSchemaRegex::kDead)
-    Fail("^[^]*$: Advance outside the scalars");
-  if (const auto got = Run([&] { (void)regex->Accepting(99999); });
-      got != "other: JSON Schema regex state out of range")
-    Fail("Accepting(99999): " + got);
 }
 
 // ---- String lexemes ----
 
-const char* Name(JsonSchemaLexeme::Match match) {
+const char* Name(ValueGrammar::Match match) {
   return match.prefix ? (match.complete ? "PC" : "P")
                       : (match.complete ? "C" : "-");
 }
 
 using Checks = std::vector<std::pair<std::string_view, const char*>>;
 
-void CheckAll(const std::string& name, const JsonSchemaLexeme& lexeme,
+void CheckAll(const std::string& name, const ValueGrammar& grammar,
               Checks checks) {
   for (const auto& [text, expected] : checks)
-    if (const auto got = Name(lexeme.Check(text));
+    if (const auto got = Name(grammar.Check(text));
         std::string_view(got) != expected)
       Fail(name + " on \"" + Show(text) + "\": " + got + ", expected " +
            expected);
 }
 
-std::shared_ptr<const JsonSchemaLexeme> String(std::string_view schema,
-                                               std::string_view expected,
-                                               Checks checks = {}) {
-  std::shared_ptr<const JsonSchemaLexeme> lexeme;
-  const auto got = Run(
-      [&] { lexeme = JsonSchemaLexeme::String(gufo::json::parse(schema)); });
-  const auto name = "string " + std::string(schema);
-  if (got != expected) {
-    Fail(name + ": " + got + ", expected " + std::string(expected));
-    return nullptr;
-  }
-  if (lexeme)
-    CheckAll(name, *lexeme, checks);
-  return lexeme;
+// The keywords of `schema` for a value of `type`.
+Value Typed(std::string_view schema, const char* type) {
+  auto value = gufo::json::parse(schema);
+  value["type"] = type;
+  return value;
+}
+
+void Check(std::string_view schema, const char* type, std::string_view expected,
+           Checks checks) {
+  std::optional<ValueGrammar> grammar;
+  const auto got = Run([&] { grammar.emplace(Typed(schema, type)); });
+  const auto name = std::string(type) + " " + std::string(schema);
+  if (got != expected)
+    return Fail(name + ": " + got + ", expected " + std::string(expected));
+  if (grammar)
+    CheckAll(name, *grammar, checks);
+}
+
+void String(std::string_view schema, std::string_view expected,
+            Checks checks = {}) {
+  Check(schema, "string", expected, checks);
 }
 
 void Strings() {
@@ -573,12 +458,9 @@ void Strings() {
   String(R"({"format":"hostname","minLength":253})", kOk);
   constexpr auto kLengths =
       "string lengths must be nonnegative integers up to 1048576";
-  constexpr auto kNoValue =
-      "string predicates and lengths have no matching value";
   for (const auto& [schema, error] :
        std::initializer_list<std::pair<const char*, std::string>>{
-           {R"({"minLength":4,"maxLength":2})",
-            Empty("minLength exceeds maxLength")},
+           {R"({"minLength":4,"maxLength":2})", Empty(kNoValue)},
            {R"({"minLength":-1})", Invalid(kLengths)},
            {R"({"maxLength":1.5})", Invalid(kLengths)},
            {R"({"maxLength":1048577})", Invalid(kLengths)},
@@ -596,79 +478,28 @@ void Strings() {
     String(schema, error);
 }
 
-// The canonical mask state forgets counts that cannot change a token's mask.
-void MaskStates() {
-  struct Case {
-    const char* schema;
-    std::string_view a;
-    std::size_t a_bytes;
-    std::string_view b;
-    std::size_t b_bytes;
-    bool same;
-  };
-  for (const auto& [schema, a, a_bytes, b, b_bytes, same] :
-       std::initializer_list<Case>{
-           // Without a pattern or bounds every count is the same, and
-           // completed characters forget their spelling.
-           {"{}", "\"", 1, "\"ab", 1, true},
-           {"{}", "\"\\u00e9", 1, "\"\xc3\xa9", 1, true},
-           {"{}", "\"a", 1, "\"\xc3", 1, false},
-           {"{}", "\"\\u00", 1, "\"\\u0", 1, false},
-           // Far below minLength the count resets; within a token's reach
-           // it stays.
-           {R"({"minLength":10})", "\"a", 2, "\"ab", 2, true},
-           {R"({"minLength":10})", "\"ab", 9, "\"abc", 9, false},
-           {R"({"minLength":10})", "\"abcdefghijk", 1, "\"abcdefghijkl", 1,
-            true},
-           // Far below maxLength it reaches the minimum.
-           {R"({"maxLength":10})", "\"a", 2, "\"abcdefgh", 2, true},
-           {R"({"maxLength":10})", "\"a", 2, "\"abcdefghi", 2, false},
-           {R"({"pattern":"^a+$","minLength":3})", "\"aaa", 5, "\"aaaa", 5,
-            true},
-           {R"({"pattern":"^a+$","minLength":3})", "\"aa", 5, "\"aaa", 5,
-            false},
-       }) {
-    const auto lexeme = JsonSchemaLexeme::String(gufo::json::parse(schema));
-    const auto state = [&](std::string_view text, std::size_t bytes) {
-      std::string encoded;
-      for (const unsigned char byte : text)
-        if (!lexeme->Advance(encoded, byte).prefix)
-          Fail(std::string(schema) + ": \"" + Show(text) + "\" is dead");
-      lexeme->CanonicalMaskState(encoded, bytes);
-      return encoded;
-    };
-    if ((state(a, a_bytes) == state(b, b_bytes)) != same)
-      Fail(std::string(schema) + ": \"" + Show(a) + "\" and \"" + Show(b) +
-           (same ? "\" differ" : "\" coincide"));
-  }
-}
-
 // ---- Number lexemes ----
 
 void Number(std::string_view schema, bool integer, std::string_view expected,
             Checks checks = {},
             std::initializer_list<std::pair<const char*, bool>> values = {}) {
-  std::shared_ptr<const JsonSchemaLexeme> lexeme;
-  const auto got = Run([&] {
-    lexeme = JsonSchemaLexeme::Number(gufo::json::parse(schema), integer);
-  });
-  const auto name =
-      std::string(integer ? "integer " : "number ") + std::string(schema);
-  if (got != expected)
-    return Fail(name + ": " + got + ", expected " + std::string(expected));
-  if (!lexeme)
-    return;
-  CheckAll(name, *lexeme, checks);
-  for (const auto& [text, accepted] : values)
-    if (lexeme->AcceptValue(gufo::json::parse(text)) != accepted)
-      Fail(name + ": AcceptValue(" + text +
-           ") != " + (accepted ? "true" : "false"));
+  const auto* type = integer ? "integer" : "number";
+  Check(schema, type, expected, checks);
+  // A constant value may have any spelling.
+  for (const auto& [text, accepted] : values) {
+    auto constant = Typed(schema, type);
+    constant["const"] = gufo::json::parse(text);
+    const auto got = Run([&] { ValueGrammar{constant}; });
+    if ((got == kOk) != accepted)
+      Fail(std::string(type) + " " + std::string(schema) + " with " + text +
+           ": " + got);
+  }
 }
 
 void Numbers() {
-  // Values are written as plain decimals: no exponent, no leading zeros, at
-  // most 16 significant digits. AcceptValue takes any spelling.
-  Number("{}", false, kOk,
+  // Bounded values are written as plain decimals: no exponent, no leading
+  // zeros, at most 16 significant digits.
+  Number(R"({"minimum":-1e300})", false, kOk,
          {{"", "P"},
           {"-", "P"},
           {"0", "PC"},
@@ -687,7 +518,7 @@ void Numbers() {
           {"0.000000000000000000001", "-"}},
          {{"1e3", true}, {"1e-7", true}, {"-1e22", true}, {"\"1\"", false}});
   Number("{}", true, kOk,
-         {{"0", "PC"}, {"-0", "PC"}, {"1000", "PC"}, {"1.", "-"}, {"1.0", "-"}},
+         {{"0", "C"}, {"-0", "C"}, {"1000", "PC"}, {"1.", "-"}, {"1.0", "-"}},
          {{"1.0", true},
           {"1e1", true},
           {"-1e22", true},
@@ -706,7 +537,7 @@ void Numbers() {
           {"11", "-"}},
          {{"1e1", true}, {"1e3", false}, {"0.5", false}});
   Number(R"({"minimum":1,"maximum":10,"multipleOf":0.5})", true, kOk,
-         {{"1.5", "-"}, {"2.5", "-"}, {"3", "PC"}});
+         {{"1.5", "-"}, {"2.5", "-"}, {"3", "C"}});
   Number(R"({"exclusiveMinimum":-1.5,"exclusiveMaximum":2.5})", false, kOk,
          {{"-", "P"}, {"-1", "PC"}, {"-1.5", "-"}, {"2", "PC"}, {"2.5", "-"}},
          {{"1e-7", true}, {"-2.5", false}});
@@ -734,9 +565,6 @@ void Numbers() {
          kOk, {{"0", "PC"}, {"-0", "PC"}, {"1", "-"}});
   Number(R"({"minimum":0.30000000000000004,"maximum":0.4,"multipleOf":0.1})",
          false, kOk, {{"0", "P"}, {"0.3", "-"}, {"0.4", "PC"}});
-  constexpr auto kInterval = "numeric constraints describe an empty interval";
-  constexpr auto kNoMultiple =
-      "numeric constraints contain no multipleOf value";
   for (const auto& [schema, integer, error] :
        std::initializer_list<std::tuple<const char*, bool, std::string>>{
            {R"({"multipleOf":0})", false,
@@ -749,85 +577,18 @@ void Numbers() {
             Invalid("maximum must be a finite number")},
            {R"({"multipleOf":true})", false,
             Invalid("multipleOf must be a finite number")},
-           {R"({"minimum":2,"maximum":1})", false, Empty(kInterval)},
-           {R"({"minimum":1,"exclusiveMaximum":1})", false, Empty(kInterval)},
-           {R"({"minimum":0.5,"maximum":0.5})", true, Empty(kInterval)},
-           {R"({"minimum":1.1,"maximum":1.9})", true, Empty(kNoMultiple)},
+           {R"({"minimum":2,"maximum":1})", false, Empty(kNoValue)},
+           {R"({"minimum":1,"exclusiveMaximum":1})", false, Empty(kNoValue)},
+           {R"({"minimum":0.5,"maximum":0.5})", true, Empty(kNoValue)},
+           {R"({"minimum":1.1,"maximum":1.9})", true, Empty(kNoValue)},
            {R"({"exclusiveMinimum":0,"exclusiveMaximum":0.1,"multipleOf":0.1})",
-            false, Empty(kNoMultiple)},
+            false, Empty(kNoValue)},
        })
     Number(schema, integer, error);
 }
 
-void MultipleOf() {
-  for (const auto& [a, b, expected] :
-       std::initializer_list<std::tuple<const char*, const char*, std::string>>{
-           {"0.4", "0.6", "12e-1"},
-           {"3", "5", "15e0"},
-           {"3", "3", "3e0"},
-           {"0.1", "0.25", "5e-1"},
-           {"0.25", "0.1", "5e-1"},
-           {"0.1", "0.3", "3e-1"},
-           {"1e-3", "7.5", "75e-1"},
-           {"123456789.125", "0.3", "14814814695e-1"},
-           {"1e300", "7", "7e300"},
-           {"1e300", "1e-300", "1e300"},
-           {"1e-300", "1e-300", "1e-300"},
-           {"0", "3", Invalid("multipleOf must be a positive finite number")},
-           {"-2", "3", Invalid("multipleOf must be a positive finite number")},
-           {"\"1\"", "3",
-            Invalid("multipleOf must be a positive finite number")},
-           // The common multiple is read back as JSON, which has no infinity.
-           {"1e308", "3", "other: JSON parse error: bad number"},
-           {"9007199254740991", "3",
-            Invalid(
-                "combined multipleOf exceeds the exact schema-number range")},
-       }) {
-    Value common;
-    auto got = Run([&] {
-      common = JsonSchemaLexeme::IntersectMultipleOf(gufo::json::parse(a),
-                                                     gufo::json::parse(b));
-    });
-    if (got == kOk)
-      got = common.dump(Value::Numbers::kAsParsed);
-    if (got != expected)
-      Fail(std::string("multipleOf ") + a + " and " + b + ": " + got +
-           ", expected " + expected);
-  }
-}
-
 void Formats() {
   const std::string long_label = "\"" + std::string(64, 'a') + ".com\"";
-  for (const auto& [format, pattern, maximum] :
-       std::initializer_list<std::tuple<const char*, const char*, int>>{
-           {"uuid", "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
-            0},
-           {"ipv4",
-            "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}"
-            "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$",
-            0},
-           {"email", "^[^@\\s]+@[^@\\s]+$", 0},
-           {"time",
-            "^(?:[01][0-9]|2[0-3]):[0-5][0-9]:(?:[0-5][0-9]|60)(?:\\.[0-9]+)?"
-            "(?:[zZ]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$",
-            0},
-           {"hostname",
-            "^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
-            "(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\\.?$",
-            253},
-       }) {
-    const auto schema = JsonSchemaLexeme::Format(format);
-    const auto* length = schema.find("maxLength");
-    if (schema.member_str("pattern") != pattern ||
-        schema.members().size() != (maximum ? 2U : 1U) ||
-        (maximum && (!length || length->as_size(0) != std::size_t(maximum))))
-      Fail(std::string("format ") + format + ": " + schema.dump());
-  }
-  for (const char* format : {"uri", "", "Date"})
-    if (const auto got = Run([&] { (void)JsonSchemaLexeme::Format(format); });
-        got != Invalid("unsupported string format"))
-      Fail(std::string("format \"") + format + "\": " + got);
-  // The long formats, through the string lexeme.
   for (const auto& [format, checks] :
        std::initializer_list<std::pair<const char*, Checks>>{
            {"date",
@@ -860,34 +621,20 @@ void Formats() {
              {"\"-a.com\"", "-"},
              {long_label, "-"}}},
        })
-    if (const auto lexeme =
-            String(std::string(R"({"format":")") + format + "\"}", kOk))
-      CheckAll(std::string("format ") + format, *lexeme, checks);
+    String(std::string(R"({"format":")") + format + "\"}", kOk, checks);
 }
 
 }  // namespace
 
 int main() {
-  for (const auto length : {255, 256, 257, 513}) {
-    const std::string delimiter(length, 'x');
-    const auto lexeme =
-        JsonSchemaLexeme::RawString(gufo::json::parse("{}"), delimiter);
-    if (!lexeme->Check(delimiter.substr(1)).prefix ||
-        lexeme->Check(delimiter).prefix)
-      Fail("raw string must stop at its complete delimiter");
-  }
   Classes();
   Fixtures();
   StringProperties();
   IllFormed();
   Rejections();
   Limits();
-  Bounds();
-  Lengths();
   Strings();
-  MaskStates();
   Numbers();
-  MultipleOf();
   Formats();
   if (failures) {
     std::fprintf(stderr, "json_schema_test: %d failures\n", failures);

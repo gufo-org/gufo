@@ -1,27 +1,26 @@
 #ifndef GUFO_CORE_JSON_CONSTRAINT_HPP_
 #define GUFO_CORE_JSON_CONSTRAINT_HPP_
 
-#include <bitset>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <list>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "src/formats/json/cpp/json.hpp"
-#include "src/runtime/constraint/json_schema_lexeme.hpp"
+
+// Handles of the Rust implementation (json_grammar/).
+struct GufoJsonGrammar;
+struct GufoJsonMasks;
+struct GufoJsonState;
+struct GufoJsonVocabulary;
 
 namespace gufo::sampling {
-
-class JsonSchemaWork;
-struct JsonSchemaRegexCache;
 
 // Byte grammar: token boundaries may split UTF-8 characters and JSON escapes.
 // Programs and vocabulary tries are immutable and shared; stacks belong to a
@@ -152,38 +151,20 @@ public:
   class State {
   public:
     State() = default;
-    [[nodiscard]] bool empty() const noexcept { return !stacks_; }
-    void clear() noexcept { stacks_.reset(); }
+    [[nodiscard]] bool empty() const noexcept { return !state_; }
+    void clear() noexcept { state_.reset(); }
     friend bool operator==(const State& a, const State& b) {
-      return a.stacks_ == b.stacks_ ||
-             (a.stacks_ && b.stacks_ && *a.stacks_ == *b.stacks_);
+      return a.state_ == b.state_ || Equal(a, b);
     }
 
   private:
     friend class JsonConstraint;
     friend class ConstraintVocabulary;
     friend struct TokenConstraint;
-    struct Stack {
-      std::vector<std::uint32_t> symbols;
-      std::string lexeme;
-      // Wide native argument sets retain only the subset chosen by this
-      // request.
-      std::vector<std::uint64_t> used_parameters;
-      auto operator<=>(const Stack&) const = default;
-    };
-    using Stacks = std::vector<Stack>;
-    explicit State(Stacks stacks)
-        : stacks_(stacks.empty()
-                      ? nullptr
-                      : std::make_shared<const Stacks>(std::move(stacks))) {}
-    [[nodiscard]] const Stacks& Get() const {
-      static const Stacks kNone;
-      return stacks_ ? *stacks_ : kNone;
-    }
-    std::shared_ptr<const Stacks> stacks_;
+    explicit State(GufoJsonState* state);
+    static bool Equal(const State& a, const State& b);
+    std::shared_ptr<const GufoJsonState> state_;
   };
-  using Sequence = std::vector<std::uint32_t>;
-  using Rule = std::vector<Sequence>;
 
   // Work left for the schemas of one request, taken in their order. Beyond it
   // a strict schema is refused and a non-strict tool gets open arguments.
@@ -203,9 +184,6 @@ public:
   static std::shared_ptr<const JsonConstraint> Object();
   // Resolve a local JSON pointer using the same rules as schema compilation.
   // Throws invalid_argument for malformed or missing references.
-  static const json::Value* ResolveReference(const json::Value& root,
-                                             const json::Value& reference,
-                                             JsonSchemaWork& work);
   static const json::Value* ResolveReference(const json::Value& root,
                                              const json::Value& reference);
   // Native models always retain native parameter tags. Unsupported tool
@@ -276,8 +254,7 @@ public:
     bool has_close{false};
   };
 
-  // `steps`, when given, receives the expansion work of the start state.
-  [[nodiscard]] State Start(std::size_t* steps = nullptr) const;
+  [[nodiscard]] State Start() const;
   [[nodiscard]] State Advance(const State& state, unsigned char byte) const;
   [[nodiscard]] bool Complete(const State& state) const;
   /// Deterministic literal bytes required next from `state`, stopping before
@@ -291,48 +268,21 @@ public:
   [[nodiscard]] const std::string& prompt() const { return prompt_; }
 
 private:
-  JsonConstraint() = default;
-  friend class JsonConstraintCompiler;
+  explicit JsonConstraint(std::shared_ptr<const GufoJsonGrammar> grammar);
   friend class ConstraintVocabulary;
   friend class SamplerState;
   friend struct TokenConstraint;
+  friend std::string DescribeJsonConstraint(const JsonConstraint& grammar);
   static std::shared_ptr<const JsonConstraint> BuildTools(
-      std::shared_ptr<const JsonConstraint> answer, std::vector<Tool> tools,
-      bool required, bool parallel, const ToolSyntax* syntax,
-      bool forbid_calls = false, std::string_view forbid_end = {});
-  static std::shared_ptr<const JsonConstraint> NativeToolParameters(
-      const json::Value& schema, bool strict, const ToolSyntax& syntax,
-      JsonSchemaRegexCache& regex_cache);
-  using Stack = State::Stack;
-  using Stacks = State::Stacks;
-  Stacks CanonicalMaskState(const Stacks& state, std::size_t token_bytes) const;
-  Stacks Expand(Stacks state, std::size_t* steps = nullptr) const;
-  Stacks Advance(const Stacks& state, unsigned char byte) const;
-  static bool Complete(const Stacks& state);
-  bool InReasoning(const Stacks& state) const;
+      const JsonConstraint* answer, const std::vector<Tool>& tools,
+      bool required, bool parallel, const ToolSyntax* syntax);
+  // The one object of a grammar, so that equal requests share their bindings.
+  static std::shared_ptr<const JsonConstraint> Own(GufoJsonGrammar* grammar);
   // Whether `state` is still in the WithReasoning phase, or its opener.
-  bool InReasoning(const State& state) const;
-  std::vector<Rule> rules_;
-  std::vector<std::bitset<256>> classes_;
-  std::vector<std::shared_ptr<const JsonSchemaLexeme>> lexemes_;
-  // Only outer native parameter lists use these sets; their values remain
-  // ordinary JSON/string rules, so sets never nest within a request stack.
-  struct ArgumentSet {
-    Sequence members;
-    std::vector<std::uint64_t> required;
-  };
-  std::vector<ArgumentSet> argument_sets_;
-  std::uint32_t root_{0};
+  [[nodiscard]] bool InReasoning(const State& state) const;
+  std::shared_ptr<const GufoJsonGrammar> grammar_;
   std::string prompt_;
   bool stop_only_when_complete_{true};
-  bool automatic_tools_{false};
-  std::string reasoning_tool_prefix_;
-  std::uint32_t reasoning_tool_root_{0};
-  // WithReasoning's rules and lexemes are numbered from these on.
-  std::uint32_t reasoning_rules_{UINT32_MAX};
-  std::uint32_t reasoning_lexemes_{UINT32_MAX};
-  // What the schemas took to compile, an upper bound for the grammar's size.
-  std::uint64_t work_{0};
 };
 
 class ConstraintVocabulary {
@@ -358,28 +308,14 @@ public:
   [[nodiscard]] std::vector<std::uint32_t> TokenizeForcedPrefix(
       const JsonConstraint& grammar, const JsonConstraint::State& state,
       std::string_view bytes, std::size_t max_tokens) const;
-  [[nodiscard]] std::string_view PieceText(std::uint32_t token) const noexcept {
-    return token < pieces_.size() ? std::string_view(pieces_[token].text)
-                                  : std::string_view{};
-  }
-  [[nodiscard]] std::size_t size() const { return pieces_.size(); }
+  // Empty for a token outside the vocabulary.
+  [[nodiscard]] std::string_view PieceText(std::uint32_t token) const noexcept;
+  [[nodiscard]] std::size_t size() const { return size_; }
 
 private:
   friend struct TokenConstraint;
-  using Stacks = JsonConstraint::State::Stacks;
-  [[nodiscard]] std::vector<std::uint8_t> Allowed(const JsonConstraint& grammar,
-                                                  const Stacks& state) const;
-  struct Node {
-    std::uint32_t child{UINT32_MAX};
-    std::uint32_t sibling{UINT32_MAX};
-    std::uint32_t token{UINT32_MAX};
-    unsigned char byte{0};
-  };
-  std::vector<Node> trie_{1};
-  std::vector<Piece> pieces_;
-  std::vector<std::uint32_t> next_token_;
-  std::vector<std::uint32_t> reasoning_boundary_tokens_;
-  std::size_t max_token_bytes_{0};
+  std::shared_ptr<const GufoJsonVocabulary> vocabulary_;
+  std::size_t size_;
 };
 
 /// A vocabulary mask packed 32 tokens per word (bit `t % 32` of word
@@ -400,22 +336,18 @@ struct TokenConstraint {
       const JsonConstraint::State& state) const;
 
 private:
-  using Stacks = JsonConstraint::State::Stacks;
-  static constexpr std::size_t kMaskCacheEntries = 128;
   struct MaskEntry {
     std::shared_ptr<const std::vector<std::uint8_t>> bytes;
     std::shared_ptr<const TokenBitmask> bits;
   };
-  struct CacheSlot {
-    MaskEntry entry;
-    std::list<Stacks>::iterator lru;
-  };
+  [[nodiscard]] JsonConstraint::State MaskKey(
+      const JsonConstraint::State& state) const;
   [[nodiscard]] MaskEntry LookupOrBuild(
       const JsonConstraint::State& state) const;
   mutable std::mutex mutex_;
-  mutable Stacks initial_state_;
-  mutable std::list<Stacks> lru_;
-  mutable std::map<Stacks, CacheSlot> masks_;
+  // Which states have a mask, and in which of the entries.
+  mutable std::shared_ptr<GufoJsonMasks> masks_;
+  mutable std::vector<MaskEntry> entries_;
 };
 
 }  // namespace gufo::sampling

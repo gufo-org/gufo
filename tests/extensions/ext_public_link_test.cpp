@@ -30,7 +30,7 @@
 #endif
 
 // Linking the implementation must not publish the private headers behind it.
-#if __has_include("src/runtime/constraint/json_schema_regex.hpp")
+#if __has_include("src/runtime/constraint/json_unicode_sets.hpp")
 #error "a private header is reachable through the public link targets"
 #endif
 #if __has_include(<gufo/logit_sampler.h>)
