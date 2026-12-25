@@ -1349,10 +1349,10 @@ bool TpMirroredRunner::AwaitDependencies(std::uint64_t sequence) const {
   // A verdict follows within one round trip once rank 1 reaches a producer's
   // end, so only a producer that has ended can be overdue. One still open may
   // legitimately run for much longer than this request.
-  const auto grace = dependency_grace_;
   std::unique_lock<std::mutex> lock(mutex_);
   std::optional<std::chrono::steady_clock::time_point> deadline;
   for (;;) {
+    const auto grace = dependency_grace_;
     const auto found = dependencies_.find(sequence);
     if (found == dependencies_.end()) {
       return true;

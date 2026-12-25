@@ -369,7 +369,10 @@ def image(program, directory):
         out.append(f"waits: {not answer.done()}\n")
         server.ask("DELETE", f"{path}/{job}")
         out.append(f"then: {answer.result()}\n")
-    # Its client leaves while the model works.
+    # Its client leaves while the model works. The job's worker and the
+    # requests log their ends after the answers, so await those lines first.
+    server.wait(f"job={job} event=finished")
+    server.settled()
     server.lines.clear()
     data = json.dumps({**fields, "gufo": {"do": "wait"}}).encode()
     client = services.socket.create_connection(("127.0.0.1", server.port), 30)

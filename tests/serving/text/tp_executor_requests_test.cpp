@@ -198,6 +198,9 @@ TEST_CASE("OpenProducerIsNotOverdue") {
   Require(second_end.wait_for(std::chrono::milliseconds(50)) ==
               std::future_status::timeout,
           "a reuser outlasts the grace while its producer stays open");
+  // From the producer's end on, the grace bounds the verdict's round trip,
+  // which a loaded host can stretch past 5 ms.
+  pair.SetDependencyGrace(std::chrono::seconds(60));
   const auto first_end = pair.Close(std::move(first));
   const auto closed = second_end.get();
   Require(first_end.worker_error.empty() && closed.worker_error.empty(),

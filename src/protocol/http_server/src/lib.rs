@@ -20,7 +20,7 @@ use std::time::Duration;
 use gufo_ffi::{guard, guard_or, input};
 
 pub use application::{Application, BoxError, Exchange, HandlerRequest, Reply, ReplyFuture};
-pub use bridge::{GufoHttpCancel, GufoHttpResponder, HeartbeatCallback, ResponseBody};
+pub use bridge::{GufoHttpCancel, GufoHttpResponder, ResponseBody, SentCallback};
 pub use listener::GufoHttpServer;
 pub use loading::GufoLoadingResponder;
 pub use platform::is_listen_address;

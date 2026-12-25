@@ -23,7 +23,7 @@ using namespace gufo::cache::testing;
 namespace fs = std::filesystem;
 namespace {
 struct Directory {
-  TemporaryDirectory owner{"gufo-streaming-test"};
+  TemporaryDirectory owner{"gufo-streaming-test", MemoryDirectory()};
   fs::path path{owner.path()};
 };
 struct Guard final : MutationGuard {

@@ -133,6 +133,20 @@ class Server:
                     lambda: any(text in line for line in self.lines), 30):
                 raise AssertionError(f"no '{text}' in:\n{''.join(self.lines)}")
 
+    def settled(self):
+        """Until every request so far has logged its end, which a client can
+        be ahead of."""
+        def open_requests():
+            ids = {event: {found[1] for line in self.lines if (
+                found := re.search(rf"request=(\S+) event={event}", line))}
+                for event in ("received", "completed")}
+            return ids["received"] - ids["completed"]
+
+        with self.changed:
+            if not self.changed.wait_for(lambda: not open_requests(), 30):
+                raise AssertionError(
+                    f"no end of {open_requests()} in:\n{''.join(self.lines)}")
+
     def listening(self):
         self.wait("event=listening")
         self.port = next(int(found[1]) for line in self.lines if (
@@ -285,7 +299,16 @@ def device_lost(program, kind, directory):
     server = Server(program, kind, directory)
     server.listening()
     answer = server.post("lose")
-    return f"lose: {answer}\n" + server.end(stop=False)
+    log = server.end(stop=False)
+    # The request reports the lost device before it logs its end, unless the
+    # listener's regular check was first: then either line can come first. List
+    # the end after the report.
+    end = re.search(r".* event=completed .*\n", log)
+    if end:
+        log = re.sub(r".* event=device_lost_shutdown .*\n",
+                     lambda report: report[0] + end[0],
+                     log.replace(end[0], "", 1))
+    return f"lose: {answer}\n" + log
 
 
 def restart(program, kind, directory):
