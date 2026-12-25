@@ -597,6 +597,16 @@ public:
     Line(line);
   }
 
+  /// Waits until `count` requests hold a session.
+  void UntilSessions(std::ptrdiff_t count) {
+    Until(
+        [&] {
+          return std::ranges::count_if(
+                     scheduler->SessionStates(),
+                     [](const auto& slot) { return slot.processing; }) == count;
+        },
+        "requests with a session");
+  }
   void UntilTerminal(TextRunnerToken label) {
     Until(
         [&] {
@@ -1648,6 +1658,12 @@ public:
     tokens.front() = label;
     return tokens;
   }
+  /// Lets the calling thread read files ahead, however little memory is free.
+  /// The figures are per thread, and the scheduler's asks for the read.
+  static void ReadAhead() {
+    static thread_local const gufo::mem::HostBudgetTesting budget{
+        std::uint64_t{64} << 30, 0};
+  }
   void Hold(DiskCall call) { disk_hold.Hold(call); }
   void UntilHeld() {
     Until([] { return disk_hold.Reached(); }, "a held disk call");
@@ -1655,18 +1671,18 @@ public:
   /// Waits until the write of `prompt` has ended.
   void UntilWritten(const std::vector<TextRunnerToken>& prompt) {
     // A live session makes a write that is under way no gain, so only its ID
-    // finds it. IDs are per process and few.
+    // finds it. IDs count up in the process: one allocated now ends them.
     const auto pending = [&](std::uint64_t id) {
       return pool->PendingPublication(prompt, nullptr, id).has_value();
     };
-    for (std::uint64_t id = 1; id != 1024; ++id)
+    const auto end =
+        gufo::cache::ExecutionHistory::AllocateCheckpointId().value;
+    for (std::uint64_t id = 1; id != end; ++id)
       Until([&] { return !pending(id); }, "the disk write");
   }
 
 private:
   const ::TemporaryDirectory directory_{"gufo-scheduler-scenario"};
-  // Files may always be read ahead, however little memory is free.
-  const gufo::mem::HostBudgetTesting budget_{std::uint64_t{64} << 30, 0};
 };
 
 void DiskWaits() {
@@ -1677,12 +1693,14 @@ void DiskWaits() {
     s.Submit(1, {.max = 1, .tokens = s.Long(1)});
     s.Results();
     s.UntilWritten(s.Long(1));
-    s.At("prefill 2 at=0 n=2", [&] { s.Submit(3, {.max = 1}); });
-    s.Submit(2, {.max = 2});
-    s.UntilTerminal(2);
+    // Two short prompts, one after the other, take the sessions' places.
+    s.Submit(2, {.max = 1});
+    s.Results();
+    s.Submit(3, {.max = 1});
     s.Results();
     std::shared_ptr<const std::atomic<bool>> read;
     s.At("advance 4 #0", [&] {
+      s.ReadAhead();
       s.Hold(DiskCall::kRead);
       s.Submit(1, {.max = 1, .tokens = s.Long(1)});
     });
@@ -1700,19 +1718,62 @@ void DiskWaits() {
     s.UntilTerminal(4);
     s.Results();
   }
+  {
+    // The read ends only after each of them did.
+    DiskScenario s("stopped while a checkpoint is read from disk");
+    s.Start(4, 512);
+    s.SettleCaptures();
+    s.Submit(1, {.max = 1, .tokens = s.Long(1)});
+    s.Results();
+    s.UntilWritten(s.Long(1));
+    for (const TextRunnerToken label : {2, 3, 8, 9}) {
+      s.Submit(label, {.max = 1});
+      s.Results();
+    }
+    s.At("advance 4 #0", [&] {
+      s.ReadAhead();
+      s.Hold(DiskCall::kRead);
+      s.Submit(5, {.max = 1, .tokens = s.Long(1)});
+      s.Submit(6, {.max = 1, .tokens = s.Long(1)});
+      s.Submit(7,
+               {.max = 1, .deadline = milliseconds(1000), .tokens = s.Long(1)});
+    });
+    s.At("advance 4 #1", [&] {
+      s.UntilHeld();
+      s.Phases({4, 5, 6, 7});
+      s.Cancel(5);
+    });
+    s.At("advance 4 #2", [&] {
+      s.Phases({4, 5, 6, 7});
+      s.Disconnect(6);
+    });
+    s.At("advance 4 #3", [&] {
+      s.Phases({4, 5, 6, 7});
+      Pass(1000);
+    });
+    s.At("advance 4 #4", [&] {
+      s.Phases({4, 5, 6, 7});
+      disk_hold.Release();
+    });
+    s.Submit(4, {.max = 6});
+    s.UntilTerminal(4);
+    s.Results();
+  }
   // Request 5 repeats a prompt whose only checkpoint is still being written.
-  const auto write = [](DiskScenario& s) {
-    s.Start(2, 512);
+  const auto write = [](DiskScenario& s, std::size_t capacity = 2) {
+    s.Start(capacity, 512);
     s.SettleCaptures();
     s.At("advance 1 #0", [&] { s.Hold(DiskCall::kWrite); });
     s.Submit(1, {.max = 1, .tokens = s.Long(1)});
     s.Results();
     s.UntilHeld();
   };
-  const auto next_turn = [](DiskScenario& s) {
+  const auto next_turn = [](DiskScenario& s, TextRunnerToken label = 5,
+                            std::optional<milliseconds> deadline = {}) {
     auto tokens = s.Long(1);
     tokens.push_back(7);
-    s.Submit(5, {.max = 1, .tokens = std::move(tokens)});
+    s.Submit(label,
+             {.max = 1, .deadline = deadline, .tokens = std::move(tokens)});
   };
   {
     // Nothing runs meanwhile: the cache writes only beside idle sessions.
@@ -1726,8 +1787,38 @@ void DiskWaits() {
     s.Results();
   }
   {
+    // The write ends only after each of them did.
+    DiskScenario s("stopped while a prefix is written to disk");
+    write(s, 4);
+    // Each takes its session before the next arrives, so none is queued
+    // behind another.
+    next_turn(s, 5);
+    s.UntilSessions(1);
+    next_turn(s, 6);
+    s.UntilSessions(2);
+    next_turn(s, 7, milliseconds(1000));
+    s.UntilSessions(3);
+    const auto epoch = capture_epoch.load();
+    Until([&] { return capture_epoch > epoch + 2; }, "the scheduler's polls");
+    s.Phases({5, 6, 7});
+    s.Cancel(5);
+    s.UntilTerminal(5);
+    s.Phases({5, 6, 7});
+    s.Disconnect(6);
+    s.UntilTerminal(6);
+    s.Phases({5, 6, 7});
+    Pass(1000);
+    s.UntilTerminal(7);
+    disk_hold.Release();
+    s.Results();
+  }
+  {
     // The write is still held when the wait ends; request 5 prefills again.
+    // The cache finds the write worth waiting for too, but its session's
+    // admission does not wait a second time.
     DiskScenario s("a prompt waits for a write no longer than its prefill");
+    s.control->cost = gufo::cache::CostEstimate{
+        .d = 0.001, .ram_bytes_per_second = 1e9, .disk_bytes_per_second = 1e9};
     write(s);
     s.At("advance 4 #1", [&] { next_turn(s); });
     s.At("advance 4 #3", [&] {
