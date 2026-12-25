@@ -1,14 +1,16 @@
 #include "src/runtime/cache/prefix_index.hpp"
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <map>
 #include <stdexcept>
 #include <tuple>
-#include <type_traits>
 #include <utility>
 
-#include "src/runtime/cache/token_trie.hpp"
+#include "gufo/prompt_cache.h"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
+#include "src/runtime/cache/ledger_handle.hpp"
 
 namespace gufo::cache {
 namespace {
@@ -39,6 +41,13 @@ void ValidateAvailability(std::span<const ComponentAvailability> list,
         throw std::invalid_argument("duplicate availability component");
   }
 }
+// Ledger charges of the index, one of its trees, a record and a trie node
+// before its tokens. They decide how much a budget holds, so they are
+// constants of the cache rather than the sizes of today's structures.
+constexpr std::size_t kIndexBytes = 128;
+constexpr std::size_t kTreeBytes = 144;
+constexpr std::size_t kRecordBytes = 248;
+constexpr std::size_t kNodeBytes = 168;
 }  // namespace
 PrefixLookup& PrefixLookup::operator=(PrefixLookup&& other) noexcept {
   if (this != &other) {
@@ -53,7 +62,6 @@ PrefixLookup& PrefixLookup::operator=(PrefixLookup&& other) noexcept {
 struct PrefixIndex::Impl {
   struct Tree;
   struct Record {
-    ResourceCharge metadata;
     IndexEntryId id;
     std::shared_ptr<const Checkpoint> checkpoint;
     std::optional<LiveFrontier> live;
@@ -61,7 +69,6 @@ struct PrefixIndex::Impl {
     std::shared_ptr<const DiskDescription> durable;
     Tree* tree{};
     Rows stable{};
-    std::size_t bytes{};
     [[nodiscard]] Rows Boundary() const {
       if (checkpoint)
         return checkpoint->Boundary();
@@ -81,37 +88,46 @@ struct PrefixIndex::Impl {
       throw std::logic_error("empty prefix index record");
     }
   };
-  using Trie = TokenTrie<std::map<std::uint64_t, Record>>;
-  using Node = Trie::Node;
   struct Tree {
     ResourceCharge metadata;
     std::vector<ComponentDescriptor> descriptors;
     std::optional<CompatibilityDigest> digest;
     std::shared_ptr<const CandidateAvailability> disk_availability;
-    std::unique_ptr<Node> root;
+    std::uint32_t root{};
     std::size_t durable_records{};
     std::size_t bytes{};
   };
   ResourceLedger* ledger;
   ResourceCharge metadata;
   std::map<Identity, Tree> trees;
-  std::map<std::uint64_t, Node*> directory;
-  std::uint64_t next{1};
+  // Entries, their tokens and their ledger bytes. It returns each record's
+  // address, which this owns until the entry is erased.
+  GufoCacheIndex* index;
   Impl(ResourceLedger& l, ResourceReservation reservation)
-      : ledger(&l), metadata(reservation.Convert()) {}
+      : ledger(&l),
+        metadata(reservation.Convert()),
+        index(gufo_cache_index_new(detail::LedgerHandle(l), kNodeBytes)) {
+    if (!index)
+      throw std::bad_alloc();
+  }
   ~Impl() {
-    for (auto& [identity, tree] : trees) {
-      (void)identity;
-      Trie::Clear(*tree.root);
-    }
+    ForEach([](Record& record) { delete &record; });
+    gufo_cache_index_free(index);
+  }
+  // Visits every record in entry order.
+  template<class Visit>
+  void ForEach(Visit visit) const {
+    std::uint64_t id{};
+    while (auto* record = gufo_cache_index_next(index, &id))
+      visit(*static_cast<Record*>(record));
+  }
+  Record* Find(IndexEntryId id) const {
+    return static_cast<Record*>(gufo_cache_index_find(index, id.value));
   }
   Impl(const Impl&) = delete;
   Impl& operator=(const Impl&) = delete;
   Impl(Impl&&) = delete;
   Impl& operator=(Impl&&) = delete;
-  ResourceCharge Charge(std::size_t size) {
-    return ledger->Reserve(ResourceCategory::kMetadata, size).Convert();
-  }
   static void ForgetDurable(Tree& tree) {
     if (--tree.durable_records == 0)
       tree.disk_availability.reset();
@@ -122,46 +138,28 @@ struct PrefixIndex::Impl {
       throw std::invalid_argument("unregistered compatibility identity");
     return it->second;
   }
-  Record& Get(IndexEntryId id) {
-    auto it = directory.find(id.value);
-    if (it == directory.end())
-      throw std::invalid_argument("unknown prefix index entry");
-    return it->second->records.at(id.value);
+  Record& Get(IndexEntryId id) const {
+    if (auto* record = Find(id))
+      return *record;
+    throw std::invalid_argument("unknown prefix index entry");
   }
   IndexEntryId Publish(Tree& tree, std::span<const Token> tokens,
-                       Record record) {
-    if (next == std::numeric_limits<std::uint64_t>::max())
-      throw std::overflow_error("prefix index identifiers exhausted");
-    record.id = {next};
-    // Preallocate publication map nodes before touching the token tree. Node
-    // handle insertion below cannot allocate after a successful edge split.
-    std::map<std::uint64_t, Record> pending;
-    pending.emplace(next, std::move(record));
-    auto entry = pending.extract(next);
-    directory.emplace(next, nullptr);
-    Node* node = nullptr;
-    try {
-      node = Trie::Place(*ledger, *tree.root, tokens);
-    } catch (...) {
-      directory.erase(next);
-      throw;
+                       std::unique_ptr<Record> record) {
+    auto bytes = kRecordBytes;
+    if (const auto& live = record->live) {
+      bytes = Add(bytes, Bytes(live->tokens.capacity(), sizeof(Token)));
+      bytes = Add(bytes, live->compatibility.capacity());
+      bytes = Add(bytes, live->input.capacity());
+      bytes = Add(bytes,
+                  Bytes(live->positions.capacity(), sizeof(ComponentPosition)));
     }
-    node->records.insert(std::move(entry));
-    directory.at(next) = node;
-    return {next++};
-  }
-  std::size_t RecordBytes(const Record& r) const {
-    auto bytes = sizeof(decltype(directory)::value_type) +
-                 sizeof(decltype(Node::records)::value_type);
-
-    if (r.live) {
-      bytes = Add(bytes, Bytes(r.live->tokens.capacity(), sizeof(Token)));
-      bytes = Add(bytes, r.live->compatibility.capacity());
-      bytes = Add(bytes, r.live->input.capacity());
-      bytes = Add(bytes, Bytes(r.live->positions.capacity(),
-                               sizeof(ComponentPosition)));
-    }
-    return bytes;
+    IndexEntryId id;
+    detail::CheckLedger(gufo_cache_index_insert(index, tree.root, tokens.data(),
+                                                tokens.size(), record.get(),
+                                                bytes, &id.value));
+    record->id = id;
+    (void)record.release();
+    return id;
   }
   bool CheckpointCoherent(const Tree& tree,
                           const Checkpoint& checkpoint) const {
@@ -353,39 +351,43 @@ struct PrefixIndex::Impl {
     }
     return true;
   }
-  // Visits each node on the path of `tokens`. A visitor that returns bool
-  // stops the walk by returning true.
-  template<class Visit>
-  void Path(const Tree& tree, std::span<const Token> tokens,
-            Visit visit) const {
-    const auto stop = [&](const auto& node) {
-      if constexpr (std::is_same_v<decltype(visit(node)), bool>)
-        return visit(node);
-      else {
-        visit(node);
-        return false;
+  // The records whose tokens are a prefix of `tokens`, shortest first, then
+  // in entry order.
+  class Matches {
+  public:
+    Matches(const Impl& impl, const Tree& tree, std::span<const Token> tokens) {
+      const auto find = [&](std::span<void*> owners) {
+        return gufo_cache_index_prefixes(impl.index, tree.root, tokens.data(),
+                                         tokens.size(), owners.data(),
+                                         owners.size());
+      };
+      const auto count = find(few_);
+      if (count > few_.size()) {
+        many_.resize(count);
+        (void)find(many_);
       }
-    };
-    auto* node = tree.root.get();
-    if (stop(*node))
-      return;
-    while (!tokens.empty()) {
-      auto it = node->children.find(tokens.front());
-      if (it == node->children.end())
-        return;
-      node = it->second.get();
-      auto common =
-          std::ranges::mismatch(node->edge, tokens).in1 - node->edge.begin();
-      if (static_cast<std::size_t>(common) != node->edge.size())
-        return;
-      tokens = tokens.subspan(node->edge.size());
-      if (stop(*node))
-        return;
+      records_ = count > few_.size()
+                     ? std::span<void* const>(many_)
+                     : std::span<void* const>(few_).first(count);
     }
-  }
+    Matches(const Matches&) = delete;
+    Matches& operator=(const Matches&) = delete;
+    Matches(Matches&&) = delete;
+    Matches& operator=(Matches&&) = delete;
+    ~Matches() = default;
+    [[nodiscard]] std::size_t Size() const { return records_.size(); }
+    [[nodiscard]] const Record& operator[](std::size_t i) const {
+      return *static_cast<const Record*>(records_[i]);
+    }
+
+  private:
+    std::array<void*, 32> few_{};
+    std::vector<void*> many_;
+    std::span<void* const> records_;
+  };
 };
 PrefixIndex::PrefixIndex(ResourceLedger& ledger) {
-  auto reservation = ledger.Reserve(ResourceCategory::kMetadata, sizeof(Impl));
+  auto reservation = ledger.Reserve(ResourceCategory::kMetadata, kIndexBytes);
   impl_ = std::make_unique<Impl>(ledger, std::move(reservation));
 }
 PrefixIndex::~PrefixIndex() = default;
@@ -423,10 +425,9 @@ void PrefixIndex::Register(Identity identity,
       it->second.digest = digest;
     return;
   }
-  const auto bytes =
-      Add(sizeof(decltype(impl_->trees)::value_type),
-          Add(identity.capacity(),
-              Bytes(descriptors.size(), sizeof(ComponentDescriptor))));
+  const auto bytes = Add(
+      kTreeBytes, Add(identity.capacity(),
+                      Bytes(descriptors.size(), sizeof(ComponentDescriptor))));
   auto reservation = impl_->ledger->Reserve(ResourceCategory::kMetadata, bytes);
   Impl::Tree tree;
   tree.digest = digest;
@@ -435,15 +436,19 @@ void PrefixIndex::Register(Identity identity,
   if (tree.descriptors.capacity() != descriptors.size())
     throw std::logic_error("unexpected prefix inventory capacity");
   tree.bytes = bytes;
-  tree.root = Impl::Trie::MakeNode(*impl_->ledger, {}, nullptr);
-  tree.metadata = reservation.Convert();
-  impl_->trees.emplace(std::move(identity), std::move(tree));
+  detail::CheckLedger(gufo_cache_index_add_tree(impl_->index, &tree.root));
+  try {
+    tree.metadata = reservation.Convert();
+    impl_->trees.emplace(std::move(identity), std::move(tree));
+  } catch (...) {
+    (void)gufo_cache_index_remove_tree(impl_->index, tree.root);
+    throw;
+  }
 }
 bool PrefixIndex::Unregister(const Identity& identity) {
   const auto it = impl_->trees.find(identity);
-  // A tree without records keeps no nodes below its root (Trie::Prune).
-  if (it == impl_->trees.end() || !it->second.root->records.empty() ||
-      !it->second.root->children.empty())
+  if (it == impl_->trees.end() ||
+      !gufo_cache_index_remove_tree(impl_->index, it->second.root))
     return false;
   impl_->trees.erase(it);
   return true;
@@ -455,24 +460,20 @@ IndexEntryId PrefixIndex::Insert(
     throw std::invalid_argument("invalid indexed checkpoint");
   auto& tree = impl_->Get(checkpoint->Compatibility());
   ValidateAvailability(availability, tree.descriptors);
-  Impl::Record r;
-  r.checkpoint = std::move(checkpoint);
-  r.availability = impl_->Availability(std::move(availability));
-  r.tree = &tree;
-  r.stable = stable;
-  r.bytes = impl_->RecordBytes(r);
-  r.metadata = impl_->Charge(r.bytes);
-  auto tokens = r.checkpoint->Tokens();
+  auto r = std::make_unique<Impl::Record>();
+  r->checkpoint = std::move(checkpoint);
+  r->availability = impl_->Availability(std::move(availability));
+  r->tree = &tree;
+  r->stable = stable;
+  auto tokens = r->checkpoint->Tokens();
   return impl_->Publish(tree, tokens, std::move(r));
 }
 IndexEntryId PrefixIndex::Insert(LiveFrontier frontier) {
   auto& tree = impl_->Get(frontier.compatibility);
-  Impl::Record r;
-  r.live = std::move(frontier);
-  r.tree = &tree;
-  r.bytes = impl_->RecordBytes(r);
-  r.metadata = impl_->Charge(r.bytes);
-  auto tokens = std::span<const Token>(r.live->tokens);
+  auto r = std::make_unique<Impl::Record>();
+  r->live = std::move(frontier);
+  r->tree = &tree;
+  auto tokens = std::span<const Token>(r->live->tokens);
   return impl_->Publish(tree, tokens, std::move(r));
 }
 IndexEntryId PrefixIndex::Insert(Identity compatibility,
@@ -491,16 +492,14 @@ IndexEntryId PrefixIndex::Insert(Identity compatibility,
       stable > durable->TokenCount() ||
       !impl_->DurableCoherent(tree, *durable) || !durable->Pin())
     throw std::invalid_argument("invalid durable checkpoint description");
-  Impl::Record record;
   auto disk_availability = tree.disk_availability
                                ? tree.disk_availability
                                : impl_->DurableAvailability(tree);
-  record.availability = disk_availability;
-  record.durable = std::move(durable);
-  record.tree = &tree;
-  record.stable = stable;
-  record.bytes = impl_->RecordBytes(record);
-  record.metadata = impl_->Charge(record.bytes);
+  auto record = std::make_unique<Impl::Record>();
+  record->availability = disk_availability;
+  record->durable = std::move(durable);
+  record->tree = &tree;
+  record->stable = stable;
   auto id = impl_->Publish(tree, tokens, std::move(record));
   tree.disk_availability = std::move(disk_availability);
   ++tree.durable_records;
@@ -575,14 +574,12 @@ void PrefixIndex::VisitGenerated(
   // skips them.
   std::size_t deepest{};
   bool any{};
-  for (const auto& [id, node] : impl_->directory) {
-    (void)node;
-    const auto& record = impl_->Get(IndexEntryId{id});
+  impl_->ForEach([&](const Impl::Record& record) {
     if (record.tree == &tree->second && durable_only(record)) {
       any = true;
       deepest = std::max(deepest, static_cast<std::size_t>(record.Boundary()));
     }
-  }
+  });
   ResourceCharge charge;
   std::vector<Token> scratch;
   if (any && deepest) {
@@ -598,46 +595,45 @@ void PrefixIndex::VisitGenerated(
   // RAM validity and pins can change on other threads between the passes, so
   // a record can turn durable-only here without having been measured: skip
   // any path deeper than the charged buffer rather than grow it.
-  for (const auto& [id, node] : impl_->directory) {
-    const auto& record = impl_->Get(IndexEntryId{id});
+  impl_->ForEach([&](const Impl::Record& record) {
     if (record.tree != &tree->second)
-      continue;
+      return;
     if (resident(record)) {
       visit(record.checkpoint->Tokens(), record.Input());
     } else if (any && record.Boundary() <= deepest && durable_only(record)) {
       scratch.resize(static_cast<std::size_t>(record.Boundary()));
-      Impl::Trie::CopyPath(*node, scratch);
+      if (!gufo_cache_index_tokens(impl_->index, record.id.value,
+                                   scratch.data(), scratch.size()))
+        throw std::logic_error("prefix index tokens of another length");
       visit(scratch, record.Input());
     }
-  }
+  });
 }
 bool PrefixIndex::IsDurable(IndexEntryId id) const {
-  return impl_->directory.contains(id.value) && impl_->Durable(impl_->Get(id));
+  const auto* record = impl_->Find(id);
+  return record && impl_->Durable(*record);
 }
 bool PrefixIndex::HasDurableCopy(const Checkpoint& checkpoint) const {
   const auto it = impl_->trees.find(checkpoint.Compatibility());
   if (it == impl_->trees.end())
     return false;
-  bool found = false;
-  impl_->Path(it->second, checkpoint.Tokens(), [&](const auto& node) {
-    for (const auto& [id, record] : node.records) {
-      (void)id;
-      found = !record.live && record.durable &&
-              record.Boundary() == checkpoint.Boundary() &&
-              record.Input() == checkpoint.Input() &&
-              record.durable->Manifest().purpose == checkpoint.Purpose() &&
-              impl_->Durable(record);
-      if (found)
-        return true;
-    }
-    return false;
-  });
-  return found;
+  const Impl::Matches records(*impl_, it->second, checkpoint.Tokens());
+  for (std::size_t i = 0; i < records.Size(); ++i) {
+    const auto& record = records[i];
+    if (!record.live && record.durable &&
+        record.Boundary() == checkpoint.Boundary() &&
+        record.Input() == checkpoint.Input() &&
+        record.durable->Manifest().purpose == checkpoint.Purpose() &&
+        impl_->Durable(record))
+      return true;
+  }
+  return false;
 }
 void PrefixIndex::DropResident(IndexEntryId id) {
-  if (!impl_->directory.contains(id.value))
+  auto* const found = impl_->Find(id);
+  if (!found)
     return;
-  auto& record = impl_->Get(id);
+  auto& record = *found;
   if (!record.durable || !record.availability) {
     Erase(id);
     return;
@@ -663,22 +659,19 @@ void PrefixIndex::DropResident(IndexEntryId id) {
 void PrefixIndex::RemoveDurable(const DiskDescription& description,
                                 bool corrupt) {
   corrupt = corrupt || description.Quarantined();
-  for (auto it = impl_->directory.begin(); it != impl_->directory.end();) {
-    auto& record = impl_->Get(IndexEntryId{it->first});
-    const auto id = record.id;
-    ++it;
+  impl_->ForEach([&](Impl::Record& record) {
     if (!record.durable || &record.durable->Store() != &description.Store() ||
         record.durable->Epoch() != description.Epoch() ||
         record.durable->Manifest().checkpoint !=
             description.Manifest().checkpoint)
-      continue;
+      return;
     if (corrupt || !record.checkpoint)
-      Erase(id);
+      Erase(record.id);
     else {
       record.durable.reset();
       Impl::ForgetDurable(*record.tree);
     }
-  }
+  });
 }
 void PrefixIndex::SetAvailability(
     IndexEntryId id, std::vector<ComponentAvailability> availability) {
@@ -695,16 +688,14 @@ void PrefixIndex::SetLiveAvailable(IndexEntryId id, bool available) {
   r.live->available = available;
 }
 void PrefixIndex::Erase(IndexEntryId id) {
-  auto it = impl_->directory.find(id.value);
-  if (it == impl_->directory.end())
+  const auto* record = impl_->Find(id);
+  if (!record)
     return;
-  auto* node = it->second;
-  const auto& record = node->records.at(id.value);
-  if (record.durable)
-    Impl::ForgetDurable(*record.tree);
-  node->records.erase(id.value);
-  impl_->directory.erase(it);
-  Impl::Trie::Prune(*impl_->ledger, node);
+  if (record->durable)
+    Impl::ForgetDurable(*record->tree);
+  // What the record releases leaves the ledger room to compact its path.
+  delete record;
+  gufo_cache_index_erase(impl_->index, id.value);
 }
 PrefixLookup PrefixIndex::Lookup(const PrefixQuery& query) const {
   if (query.stable_prefix_tokens > query.tokens.size() ||
@@ -721,11 +712,8 @@ PrefixLookup PrefixIndex::Lookup(const PrefixQuery& query) const {
     return result;
   }
   const auto& tree = it->second;
-  std::size_t count{};
-  impl_->Path(tree, query.tokens, [&](const auto& node) {
-    count = Add(count, node.records.size());
-  });
-  if (count) {
+  const Impl::Matches records(*impl_, tree, query.tokens);
+  if (const auto count = records.Size()) {
     auto reservation = impl_->ledger->Reserve(
         ResourceCategory::kMetadata, Bytes(count, sizeof(PrefixCandidate)));
     std::vector<PrefixCandidate> candidates;
@@ -738,25 +726,22 @@ PrefixLookup PrefixIndex::Lookup(const PrefixQuery& query) const {
   }
   bool fallback = query.stable_prefix_tokens == 0;
   bool input_rejected = false, missing = false, stable_rejected = false;
-  impl_->Path(tree, query.tokens, [&](const auto& node) {
-    for (const auto& [id, r] : node.records) {
-      (void)id;
-      if (!std::ranges::equal(r.Input(), query.input.At(r.Boundary()))) {
-        input_rejected = true;
-        continue;
-      }
-      auto candidate = impl_->Candidate(tree, r);
-      if (!candidate) {
-        missing = true;
-        continue;
-      }
-      if (!r.live &&
-          (r.Boundary() <= query.stable_prefix_tokens ||
-           (r.stable != 0 && r.stable <= query.stable_prefix_tokens)))
-        fallback = true;
-      result.candidates.push_back(std::move(*candidate));
+  for (std::size_t i = 0; i < records.Size(); ++i) {
+    const auto& r = records[i];
+    if (!std::ranges::equal(r.Input(), query.input.At(r.Boundary()))) {
+      input_rejected = true;
+      continue;
     }
-  });
+    auto candidate = impl_->Candidate(tree, r);
+    if (!candidate) {
+      missing = true;
+      continue;
+    }
+    if (!r.live && (r.Boundary() <= query.stable_prefix_tokens ||
+                    (r.stable != 0 && r.stable <= query.stable_prefix_tokens)))
+      fallback = true;
+    result.candidates.push_back(std::move(*candidate));
+  }
   std::erase_if(result.candidates, [&](const auto& c) {
     const bool rejected = !fallback && c.boundary > query.stable_prefix_tokens;
     stable_rejected |= rejected;
@@ -802,22 +787,15 @@ bool PrefixIndex::HasCheckpoint(const PrefixQuery& query,
   if (it == impl_->trees.end())
     return false;
   const auto& tree = it->second;
-  bool found = false;
-  impl_->Path(tree, query.tokens, [&](const auto& node) {
-    if (found)
-      return;
-    for (const auto& [id, record] : node.records) {
-      (void)id;
-      if (!record.live && record.Boundary() >= minimum_boundary &&
-          std::ranges::equal(record.Input(),
-                             query.input.At(record.Boundary())) &&
-          impl_->Candidate(tree, record)) {
-        found = true;
-        break;
-      }
-    }
-  });
-  return found;
+  const Impl::Matches records(*impl_, tree, query.tokens);
+  for (std::size_t i = 0; i < records.Size(); ++i) {
+    const auto& record = records[i];
+    if (!record.live && record.Boundary() >= minimum_boundary &&
+        std::ranges::equal(record.Input(), query.input.At(record.Boundary())) &&
+        impl_->Candidate(tree, record))
+      return true;
+  }
+  return false;
 }
 bool PrefixIndex::IsResidentCoherent(const Checkpoint& checkpoint) const {
   const auto it = impl_->trees.find(checkpoint.Compatibility());
@@ -837,73 +815,42 @@ Rows PrefixIndex::CommonPrefixTokens(const PrefixQuery& query) const {
   auto it = impl_->trees.find(query.compatibility);
   if (it == impl_->trees.end())
     return 0;
-  // Follow token agreement once, then inspect only the matching subtree. A
-  // stored record's complete identity gates learning, even if its state is
+  // A stored record's complete identity gates learning, even if its state is
   // unavailable or its boundary is longer than the incoming prompt.
-  Rows longest = 0;
-  struct Pending {
-    const Impl::Node* node;
-    Rows depth, common;
-    bool diverged;
-  };
-  std::vector<Pending> pending{{it->second.root.get(), 0, 0, false}};
-  while (!pending.empty()) {
-    const auto current = pending.back();
-    pending.pop_back();
-    for (const auto& [id, r] : current.node->records) {
-      (void)id;
-      const auto input = r.Boundary() <= query.tokens.size()
-                             ? query.input.At(r.Boundary())
-                             : query.input.Complete();
-      if (std::ranges::equal(input, r.Input()))
-        longest = std::max(longest, current.common);
-    }
-    for (const auto& [token, child] : current.node->children) {
-      (void)token;
-      Rows common = current.common;
-      bool diverged = current.diverged;
-      if (!diverged) {
-        const auto suffix =
-            query.tokens.subspan(static_cast<std::size_t>(current.depth));
-        const auto matched =
-            static_cast<Rows>(std::ranges::mismatch(child->edge, suffix).in1 -
-                              child->edge.begin());
-        common += matched;
-        diverged = matched != child->edge.size();
-      }
-      // Descendants cannot improve agreement after a branch has diverged.
-      if (common > longest)
-        pending.push_back({child.get(), current.depth + child->edge.size(),
-                           common, diverged});
-    }
-  }
-  return longest;
+  struct Call {
+    const PrefixQuery& query;
+    core::ffi::CallbackFailure failure;
+  } call{query, {}};
+  std::size_t shared{};
+  const auto status = gufo_cache_index_agreement(
+      impl_->index, it->second.root, query.tokens.data(), query.tokens.size(),
+      [](void* context, void* owner) noexcept -> int {
+        auto& [query, failure] = *static_cast<Call*>(context);
+        return failure.Guard(false, [&] {
+          const auto& r = *static_cast<const Impl::Record*>(owner);
+          return std::ranges::equal(r.Boundary() <= query.tokens.size()
+                                        ? query.input.At(r.Boundary())
+                                        : query.input.Complete(),
+                                    r.Input());
+        });
+      },
+      &call, &shared);
+  call.failure.Rethrow();
+  detail::CheckLedger(status);
+  return shared;
 }
 std::size_t PrefixIndex::MetadataBytes() const {
-  std::size_t bytes = sizeof(Impl);
-  std::vector<const Impl::Node*> pending;
+  auto bytes = Add(kIndexBytes, gufo_cache_index_bytes(impl_->index));
   for (const auto& [identity, tree] : impl_->trees) {
     (void)identity;
     bytes = Add(bytes, tree.bytes);
     if (tree.disk_availability)
       bytes = Add(bytes, tree.disk_availability->metadata.Info().bytes);
-    pending.push_back(tree.root.get());
   }
-  while (!pending.empty()) {
-    const auto* node = pending.back();
-    pending.pop_back();
-    bytes = Add(bytes, node->bytes);
-    for (const auto& [id, r] : node->records) {
-      (void)id;
-      bytes = Add(bytes, r.bytes);
-      if (r.availability && r.availability != r.tree->disk_availability)
-        bytes = Add(bytes, r.availability->metadata.Info().bytes);
-    }
-    for (const auto& [token, child] : node->children) {
-      (void)token;
-      pending.push_back(child.get());
-    }
-  }
+  impl_->ForEach([&](const Impl::Record& r) {
+    if (r.availability && r.availability != r.tree->disk_availability)
+      bytes = Add(bytes, r.availability->metadata.Info().bytes);
+  });
   return bytes;
 }
 }  // namespace gufo::cache

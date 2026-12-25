@@ -1,6 +1,7 @@
 // Prompt cache costs by the number of entries. `index N...` times the prefix
-// index over resident checkpoints; `disk N...` times what a serving thread
-// waits for with N checkpoints on disk, in a directory under TMPDIR.
+// index over resident checkpoints; `ram N...` times a capture that evicts one
+// of N resident checkpoints, at most 128; `disk N...` times what a serving
+// thread waits for with N checkpoints on disk, in a directory under TMPDIR.
 #include <algorithm>
 #include <chrono>
 #include <iostream>
@@ -85,6 +86,34 @@ void Index(std::size_t entries) {
     throw std::runtime_error("nothing found");
   std::cout << "index_metadata_bytes," << entries << ",1,"
             << index.MetadataBytes() << ",0\n";
+}
+void Ram(std::size_t entries) {
+  ResourceLedger ledger{kLimits};
+  PrefixIndex index{ledger};
+  index.Register({1}, kIndexComponents);
+  RetentionPolicy policy(ledger, index, nullptr, entries);
+  constexpr std::size_t kSamples = 500;
+  std::vector<std::vector<Token>> prompts;
+  std::vector<std::shared_ptr<const Checkpoint>> checkpoints;
+  for (std::size_t n = 0; n < entries + kSamples; ++n) {
+    auto tokens = Conversation(n / kTurns);
+    tokens.resize(Rows(n));
+    checkpoints.push_back(IndexCheckpoint(ledger, tokens));
+    prompts.push_back(std::move(tokens));
+  }
+  std::size_t admitted{};
+  const auto admit = [&](std::size_t n) {
+    RetentionRequest request;
+    request.tokens = prompts[n];
+    request.compatibility = {1};
+    admitted += policy.Admit(request, [&] { return checkpoints[n]; });
+  };
+  for (std::size_t n = 0; n < entries; ++n)
+    admit(n);
+  Report("ram_admit_evict", entries, kSamples,
+         [&](std::size_t i) { admit(entries + i); });
+  if (admitted != entries + kSamples || policy.Size() != entries)
+    throw std::runtime_error("captures refused");
 }
 DiskFileId File(unsigned tag, std::uint64_t n) {
   DiskFileId file{};
@@ -171,7 +200,9 @@ int main(int argc, char** argv) {
       return 2;
     std::cout << "phase,entries,samples,median_us,max_us\n";
     for (int i = 2; i < argc; ++i)
-      (argv[1][0] == 'i' ? Index : Disk)(std::stoul(argv[i]));
+      (argv[1][0] == 'i'   ? Index
+       : argv[1][0] == 'r' ? Ram
+                           : Disk)(std::stoul(argv[i]));
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

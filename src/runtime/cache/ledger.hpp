@@ -8,7 +8,10 @@
 #include <new>
 #include <span>
 
+struct GufoLedger;
+
 namespace gufo::cache {
+class ResourceLedger;
 
 // Actual capacity exhaustion permits retention to reclaim eligible owners.
 // Allocation and injected failures remain ordinary bad_alloc and must not
@@ -64,6 +67,7 @@ namespace detail {
 struct LedgerState;
 struct ChargeToken;
 struct PinToken;
+const GufoLedger* LedgerHandle(const ResourceLedger&);
 }  // namespace detail
 // Stable allocation capacity and current ownership, read under the ledger lock.
 // An original pool handle cannot stand in for its assigned payload owner.
@@ -205,6 +209,7 @@ public:
   void ClearFaults();
 
 private:
+  friend const GufoLedger* detail::LedgerHandle(const ResourceLedger&);
   [[nodiscard]] ResourceReservation Admit(ResourceCategory, std::size_t);
   std::shared_ptr<detail::LedgerState> state_;
 };
