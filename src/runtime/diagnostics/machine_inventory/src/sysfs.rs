@@ -173,10 +173,13 @@ impl Sysfs {
             .min()
     }
 
-    /// The device directories of the cards, without their connectors.
+    /// The device directories of the cards in the order of their names, without
+    /// their connectors.
     fn card_devices(&self) -> Vec<PathBuf> {
         let drm = self.sys.join("class/drm");
-        names(&drm)
+        let mut cards = names(&drm);
+        cards.sort();
+        cards
             .iter()
             .filter(|name| starts_with(name, "card") && !name.as_encoded_bytes().contains(&b'-'))
             .map(|name| drm.join(name).join("device"))
@@ -243,9 +246,7 @@ impl Sysfs {
     /// GTT of the first card that reports it. Reads only the counters, so a
     /// log line can afford it.
     pub fn gtt(&self) -> Option<Gtt> {
-        let mut devices = self.card_devices();
-        devices.sort();
-        devices.iter().find_map(|device| card_gtt(device))
+        self.card_devices().iter().find_map(|device| card_gtt(device))
     }
 }
 
