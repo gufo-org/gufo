@@ -16,6 +16,7 @@
 #include <deque>
 #include <future>
 #include <gufo/ext/cancellable_gate.hpp>
+#include <gufo/ext/host.hpp>
 #include <gufo/ext/utf8.hpp>
 #include <memory>
 #include <mutex>
@@ -34,7 +35,6 @@
 #include "src/models/qwen3_asr/npu/runtime.hpp"
 #include "src/models/qwen3_asr/prompt.hpp"
 #include "src/models/qwen3_asr/tokenizer.hpp"
-#include "src/runtime/logging/logging.hpp"
 
 namespace gufo::models::qwen3_asr::hip {
 namespace {
@@ -130,23 +130,21 @@ struct WaveSync {
 struct DraftReport {
   std::atomic<std::uint32_t> stops{0U};
   std::atomic<bool> gave_up{false};
+  /// Why it gave up; written once, by the worker.
+  std::string error;
 
   DraftReport() = default;
   DraftReport(const DraftReport&) = delete;
   DraftReport& operator=(const DraftReport&) = delete;
   ~DraftReport() {
-    using gufo::server::Logger;
-    using gufo::server::LogLevel;
     if (gave_up) {
-      Logger::LogFormatted(LogLevel::kWarn, "asr",
-                           "drafting gave up after %u stops, decoded without "
-                           "it: the GPU held back workgroups",
-                           stops.load());
+      ext::Host{}.Log(ext::LogLevel::kWarn, "asr",
+                      "drafting gave up after " + std::to_string(stops) +
+                          " stops, decoded without it: " + error);
     } else if (stops != 0U) {
-      Logger::LogFormatted(LogLevel::kInfo, "asr",
-                           "drafting continued after %u stops: the GPU held "
-                           "back workgroups",
-                           stops.load());
+      ext::Host{}.Log(ext::LogLevel::kInfo, "asr",
+                      "drafting continued after " + std::to_string(stops) +
+                          " stops: the GPU held back workgroups");
     }
   }
 };
@@ -414,12 +412,14 @@ struct TranscriptionHipRuntime::Impl {
 
   /// Records how the last `Draft` for `slot` went. One that gave up is not
   /// tried again for that request.
-  void ReportDraft(const ActiveSlot& slot, bool ok) {
+  /// `error` is why it failed.
+  void ReportDraft(const ActiveSlot& slot, bool ok, const std::string& error) {
     if (slot.job == nullptr || slot.job->drafting == nullptr) {
       return;
     }
     slot.job->drafting->stops += text_decoder->DraftStops();
-    if (!ok) {
+    if (!ok && !slot.job->drafting->gave_up) {
+      slot.job->drafting->error = error;
       slot.job->drafting->gave_up = true;
     }
   }
@@ -432,9 +432,10 @@ struct TranscriptionHipRuntime::Impl {
   /// `TextDecoderHipRuntime::Draft`, counted.
   bool RunDraft(std::span<const std::size_t> slots,
                 std::span<const std::uint32_t> inputs, std::size_t count,
-                std::span<std::uint32_t> drafts,
-                std::span<std::size_t> lengths) {
-    const bool ok = text_decoder->Draft(slots, inputs, count, drafts, lengths);
+                std::span<std::uint32_t> drafts, std::span<std::size_t> lengths,
+                std::string* error) {
+    const bool ok =
+        text_decoder->Draft(slots, inputs, count, drafts, lengths, error);
     draft_stops += text_decoder->DraftStops();
     draft_failures += ok ? 0U : 1U;
     return ok;
@@ -465,12 +466,13 @@ struct TranscriptionHipRuntime::Impl {
     if (drafted == 0U) {
       return;
     }
+    std::string error;
     const bool ok = RunDraft(std::span(slots).first(drafted),
                              std::span(inputs).first(drafted), count,
                              std::span(drafts).first(drafted * count),
-                             std::span(lengths).first(drafted));
+                             std::span(lengths).first(drafted), &error);
     for (std::size_t i = 0U; i < drafted; ++i) {
-      ReportDraft(active[slots[i]], ok);
+      ReportDraft(active[slots[i]], ok, error);
     }
     if (!ok) {
       return;
@@ -500,9 +502,10 @@ struct TranscriptionHipRuntime::Impl {
     if (!text_decoder->ReserveDecodeSlot(slot, more.size())) {
       return;
     }
+    std::string error;
     const bool ok = RunDraft(std::span(&slot, 1U), std::span(&input, 1U),
-                             more.size(), more, std::span(&length, 1U));
-    ReportDraft(entry, ok);
+                             more.size(), more, std::span(&length, 1U), &error);
+    ReportDraft(entry, ok, error);
     if (ok) {
       more.resize(length);
       drafts->insert(drafts->end(), more.begin(),

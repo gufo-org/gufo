@@ -257,6 +257,13 @@ int main() {
       CheckDispatches(*create(unsure, kVocabulary), "doubtful tokens");
   Check(std::ranges::max(doubtful.lengths) < kCount,
         "every sequence ends early");
+  // The doubts of several tokens add up, also over launches.
+  const DeviceArray hesitant(std::vector<float>(kHidden, 16.0F));
+  const Result adding =
+      CheckDispatches(*create(hesitant, kVocabulary), "doubts that add up");
+  Check(std::ranges::max(adding.lengths) > 2 &&
+            std::ranges::max(adding.lengths) < kCount,
+        "a sequence ends after several tokens");
 
   bool thrown = false;
   try {

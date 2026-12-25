@@ -975,7 +975,8 @@ void DraftDecoder::Draft(std::span<const DraftSequence> sequences,
     if (completed <= state.resumed_at)
       throw std::runtime_error("Qwen3-ASR draft decoder made no progress");
     if (launches_ >= dispatch.max_launches)
-      throw std::runtime_error("Qwen3-ASR draft decoder stopped too often");
+      throw std::runtime_error("Qwen3-ASR draft decoder stopped too often: "
+                               "the GPU held back workgroups");
     state.claimed = completed;
     state.resumed_at = completed;
     state.progress = completed;
