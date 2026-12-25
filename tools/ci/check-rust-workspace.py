@@ -8,6 +8,8 @@ ROOT = Path(__file__).resolve().parents[2]
 # Rust components live beside the C++ code of their layer, anywhere under src/
 # except the model and family trees.
 EXCLUDED = ('src/models/', 'src/families/')
+# Shared by the tests of other crates; it must not reach the static library.
+TEST_ONLY = 'tests/support/rust'
 
 
 def check(root):
@@ -15,6 +17,7 @@ def check(root):
     discovered = {path for p in (root / 'src').rglob('Cargo.toml')
                   if not (path := p.parent.relative_to(root).as_posix()).startswith(EXCLUDED)
                   and 'target' not in p.parts}
+    discovered.add(TEST_ONLY)
     errors = []
     if set(workspace) != discovered:
         errors.append(f'workspace members differ from component manifests: {set(workspace) ^ discovered}')
@@ -33,8 +36,11 @@ def check(root):
                 visit(dependency)
 
     visit('gufo-rust')
-    if linked != set(crates):
-        errors.append(f'crates not linked through gufo-rust: {set(crates) - linked}')
+    test_only = {name for name, path in crates.items() if path == TEST_ONLY}
+    if linked & test_only:
+        errors.append(f'crates for tests linked through gufo-rust: {linked & test_only}')
+    if missing := set(crates) - linked - test_only:
+        errors.append(f'crates not linked through gufo-rust: {missing}')
     direct = {name.replace('-', '_') for name in manifests['gufo-rust']['dependencies'] if name in crates}
     externs = set(re.findall(r'^extern crate (\w+);', (root / 'src/platform/ffi/rust_bundle/src/lib.rs').read_text(), re.M))
     if direct != externs:

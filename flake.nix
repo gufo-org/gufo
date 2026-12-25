@@ -363,6 +363,11 @@
                 "tests/fixtures/multipart/go.form"
                 "tests/fixtures/multipart/node.form"
                 "tests/fixtures/multipart/requests.form"
+                # Read by gufo-testing and the gufo-extension-manager tests.
+                "tests/fixtures/tls/ca.pem"
+                "tests/fixtures/tls/server.key"
+                "tests/fixtures/tls/server.pem"
+                "tests/ext/extension_manager/http_client_expected.json"
               ] ++ builtins.concatMap (parent: map (name: "${parent}/${name}/Cargo.toml") (builtins.filter
                 (name: builtins.pathExists (./. + "/${parent}/${name}/Cargo.toml"))
                 (builtins.attrNames (builtins.readDir (./. + "/${parent}")))))

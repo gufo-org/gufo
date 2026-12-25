@@ -21,12 +21,16 @@ set(cargo_profile_dir "$<IF:$<CONFIG:Debug>,debug,$<IF:$<CONFIG:RelWithDebInfo>,
 set(rust_filename "${CMAKE_STATIC_LIBRARY_PREFIX}gufo_rust${CMAKE_STATIC_LIBRARY_SUFFIX}")
 set(rust_library "${cargo_target_dir}/${cargo_profile_dir}/${rust_filename}")
 
+# Cargo as every build and test runs it; gufo_add_cargo_test uses both.
+set(cargo "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${cargo_target_dir}"
+  "RUSTC=${RUSTC_EXECUTABLE}")
+set_property(GLOBAL PROPERTY GUFO_CARGO_ENVIRONMENT "${cargo}")
+set_property(GLOBAL PROPERTY GUFO_CARGO_PROFILE "${cargo_profile}")
+
 # A custom target runs on every build, so Cargo, not CMake, decides what to
 # rebuild from sources, manifests and the toolchain. Unchanged builds stay cheap.
 add_custom_target(gufo_rust_cargo
-  COMMAND "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${cargo_target_dir}"
-    "RUSTC=${RUSTC_EXECUTABLE}"
-    "${CARGO_EXECUTABLE}" build --profile "${cargo_profile}" --locked
+  COMMAND ${cargo} "${CARGO_EXECUTABLE}" build --profile "${cargo_profile}" --locked
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   BYPRODUCTS "${rust_library}"
   COMMENT "Building the Rust components (${cargo_profile})"

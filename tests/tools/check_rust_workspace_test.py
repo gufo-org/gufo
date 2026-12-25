@@ -51,6 +51,11 @@ class RegistrationTest(unittest.TestCase):
         self.replace(path, 'members = [', 'members = ["src/protocol/unlinked", ')
         self.assertEqual(checker.check(self.root), ["crates not linked through gufo-rust: {'unlinked'}"])
 
+    def test_linked_test_crate(self):
+        path = self.root / 'src/formats/png/Cargo.toml'
+        self.replace(path, '[dependencies]\n', '[dependencies]\ngufo-testing = { path = "../../../tests/support/rust" }\n')
+        self.assertEqual(checker.check(self.root), ["crates for tests linked through gufo-rust: {'gufo-testing'}"])
+
     def test_missing_extern(self):
         path = self.root / 'src/platform/ffi/rust_bundle/src/lib.rs'
         self.replace(path, 'extern crate gufo_json;', '')
