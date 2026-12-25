@@ -121,11 +121,13 @@ impl Bus {
             State::Ready => memory.promised_bytes,
             State::Stopping => 0,
         };
-        // More can fall back to managed memory than was planned. It is gone from
-        // the machine already, so the others must not wait for it.
+        // More can fall back to managed memory during a load than was planned. It
+        // is gone from the machine already, so the others must not wait for it.
+        // Once ready, the need has been corrected, and what is taken beside it
+        // comes and goes.
+        let taken = if state == State::Loading { memory.managed_bytes } else { 0 };
         let (need, managed) = memory.need.map_or(((0, None), 0), |need| {
-            let managed = need.managed_bytes.max(memory.managed_bytes);
-            ((need.bytes, need.error_bytes), managed)
+            ((need.bytes, need.error_bytes), need.managed_bytes.max(taken))
         });
         self.own.send_if_modified(|own| {
             let moved = own.held_bytes.abs_diff(memory.held_bytes) >= STEP_BYTES

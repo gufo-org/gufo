@@ -413,6 +413,11 @@ fn what_falls_back_while_loading_counts_once() {
     assert_eq!(shortage("llm", &own(70), &machine, others.clone()), None);
     let found = shortage("llm", &own(80), &machine, others).unwrap();
     assert_eq!(found.missing_bytes, 3 * GIB);
+    // Once ready, the corrected need says it. More is only passing.
+    *member.need.lock().unwrap() = Some(Need { managed_bytes: 9 * GIB, ..need(45) });
+    member.set_state(State::Ready);
+    let list = until(&base, |list| list.peers.values().any(|peer| peer.status.state == "ready"));
+    assert!(list.peers.values().any(|peer| peer.status.managed_bytes == 9 * GIB), "{list:?}");
 }
 
 /// Nothing else happens by itself here, so each part follows from the last.
