@@ -226,6 +226,30 @@ impl Modality {
             Modality::Media(config) => &config.model,
         }
     }
+
+    /// The subcommand and the name other processes learn: the first served
+    /// name, or the last part of `--model`, never a path.
+    pub(crate) fn identity(&self) -> (&'static str, String) {
+        let (kind, names) = match self {
+            Modality::Text(config) => ("llm", &config.served_model_names),
+            Modality::Video(config) => ("video", &config.served_model_names),
+            Modality::Image(config) => ("image", &config.served_model_names),
+            Modality::Speech(config) => {
+                (if config.tts { "tts" } else { "asr" }, &config.served_model_names)
+            }
+            Modality::Embedding(config) => ("embedding", &config.served_model_names),
+            Modality::Decision(config) => ("decision", &config.served_model_names),
+            Modality::Rerank(config) => ("rerank", &config.served_model_names),
+            Modality::Media(config) => ("media", &config.served_model_names),
+        };
+        let path = os_string(self.model());
+        let last = || {
+            let name = std::path::Path::new(&path).file_name().unwrap_or_default();
+            name.to_string_lossy().into_owned()
+        };
+        let name = names.first().map(|name| String::from_utf8_lossy(name).into_owned());
+        (kind, name.unwrap_or_else(last))
+    }
 }
 
 /// The parsed `gufo serve` command line (`GufoCliServeRequest`).

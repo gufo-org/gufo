@@ -172,6 +172,7 @@ impl LaunchHost for HostRef {
     }
 
     fn load_started(&self, kind: &str, artifact: &[u8]) {
+        gufo_peers::start(artifact);
         // SAFETY: as above, with ranges that outlive the call.
         unsafe {
             (self.load_started)(

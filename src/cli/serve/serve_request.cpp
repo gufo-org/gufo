@@ -12,7 +12,9 @@
 
 #include "src/cli/cli_host.hpp"
 #include "src/cli/video/video.hpp"
+#include "src/ext/process_gtt.hpp"
 #include "src/runtime/logging/logging.hpp"
+#include "src/runtime/mem/ledger.hpp"
 
 struct GufoCliServer : gufo::server::LoadedServer {
   using LoadedServer::LoadedServer;
@@ -216,6 +218,30 @@ GufoCliServer* OpenServer(GufoCliRegistry* registry,
 void CloseServer(GufoCliServer* server) noexcept {
   delete server;
   FlushOutput();
+}
+
+const GufoCliPeersHost& PeersHost() noexcept {
+  static constexpr GufoCliPeersHost kHost{
+      .beat_ms = 5000,
+      .log =
+          [](std::uint32_t level, GufoCliBytes component,
+             GufoCliBytes text) noexcept {
+            server::Logger::Log(static_cast<server::LogLevel>(level),
+                                View(component), View(text));
+          },
+      .memory =
+          [](std::uint64_t* held, std::uint64_t* promised) noexcept {
+            *held = ext::ReadProcessGttBytes();
+            const auto& ledger = mem::StateLedger::Process();
+            const auto totals = ledger.Totals();
+            const auto grant = ledger.LenderGrantBytes();
+            *promised =
+                totals.outstanding_bytes + (grant > totals.lendable_bytes
+                                                ? grant - totals.lendable_bytes
+                                                : 0);
+          },
+  };
+  return kHost;
 }
 
 }  // namespace gufo::cli

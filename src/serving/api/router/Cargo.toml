@@ -26,6 +26,7 @@ gufo-image-request = { path = "../../../protocol/image_request" }
 gufo-image-service = { path = "../../vision/image_service" }
 gufo-json = { path = "../../../formats/json" }
 gufo-media-service = { path = "../../media/media_service" }
+gufo-peers = { path = "../../peers" }
 gufo-serve-host = { path = "../../launch/serve_host" }
 gufo-video-jobs = { path = "../../vision/video_jobs" }
 gufo-video-parameters = { path = "../../../ext/video_parameters" }

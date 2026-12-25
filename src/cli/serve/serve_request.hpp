@@ -25,6 +25,9 @@ GufoCliServer* OpenServer(GufoCliRegistry* registry,
                           bool* print_usage) noexcept;
 void CloseServer(GufoCliServer* server) noexcept;
 
+/// `GufoCliHost::peers` of the gufo program.
+const GufoCliPeersHost& PeersHost() noexcept;
+
 }  // namespace gufo::cli
 
 #endif  // GUFO_CLI_SERVE_SERVE_REQUEST_HPP_

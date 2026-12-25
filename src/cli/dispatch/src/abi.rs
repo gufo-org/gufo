@@ -4,6 +4,8 @@
 use std::ffi::c_void;
 use std::io::{self, Write};
 use std::mem::MaybeUninit;
+use std::sync::Arc;
+use std::time::Duration;
 
 use gufo_api::{GufoApiDecisionRunner, GufoServedModel};
 use gufo_extension_manager::{
@@ -168,6 +170,14 @@ pub type GufoCliDiagnoseCollectFn = Option<
     ),
 >;
 
+/// What a server that tells the others about itself needs (`gufo_peers`).
+#[repr(C)]
+pub struct GufoCliPeersHost {
+    pub beat_ms: u32,
+    pub log: Option<unsafe extern "C" fn(level: u32, component: GufoCliBytes, text: GufoCliBytes)>,
+    pub memory: Option<unsafe extern "C" fn(held_bytes: *mut u64, promised_bytes: *mut u64)>,
+}
+
 #[repr(C)]
 pub struct GufoCliHost {
     pub release_version: GufoCliBytes,
@@ -200,6 +210,7 @@ pub struct GufoCliHost {
     pub speak_driver: GufoCliSpeakDriverFn,
     pub diagnose_collect: GufoCliDiagnoseCollectFn,
     pub diagnose_machine: GufoCliMachineFn,
+    pub peers: *const GufoCliPeersHost,
 }
 
 /// The host after its byte ranges and callbacks were checked.
@@ -247,6 +258,31 @@ impl CheckedHost<'_> {
         unsafe { crate::extensions::report(list, json) }
     }
 
+    /// Names the server of `request` to the others on this machine, which it
+    /// joins once its model loads.
+    fn join_peers(&self, request: &serve::Request) -> Option<gufo_peers::Running> {
+        // SAFETY: run_command_line's caller keeps the table valid.
+        let host = unsafe { self.host.peers.as_ref() }?;
+        let (log, memory) = (host.log?, host.memory?);
+        let (kind, model) = request.modality.identity();
+        Some(gufo_peers::prepare(gufo_peers::Config {
+            version: String::from_utf8_lossy(self.release_version).into_owned(),
+            kind,
+            model,
+            beat: Duration::from_millis(host.beat_ms.into()),
+            log: Arc::new(move |level, line| {
+                // SAFETY: valid on any thread; the texts outlive the call.
+                unsafe { log(level, GufoCliBytes::new(b"peers"), GufoCliBytes::new(line)) }
+            }),
+            memory: Arc::new(move || {
+                let mut found = gufo_peers::Memory::default();
+                // SAFETY: valid on any thread; both numbers are writable.
+                unsafe { memory(&mut found.held_bytes, &mut found.promised_bytes) };
+                found
+            }),
+        }))
+    }
+
     /// Runs the server, or only checks the request for a `missing` model.
     fn serve(
         &self,
@@ -256,6 +292,8 @@ impl CheckedHost<'_> {
     ) -> (i32, bool) {
         let open = self.host.open_server.expect("checked by run_command_line");
         let close = self.host.close_server.expect("checked by run_command_line");
+        // Left when the model is unloaded.
+        let _peers = if missing.is_none() { self.join_peers(request) } else { None };
         request.with_ffi(missing, |request| {
             flush();
             let (mut code, mut print_usage) = (0, false);
@@ -1170,6 +1208,7 @@ mod tests {
             open_server: Some(serve),
             close_server: Some(close_server),
             exit_on_signal: Some(exit_on_signal),
+            peers: std::ptr::null(),
         }
     }
 

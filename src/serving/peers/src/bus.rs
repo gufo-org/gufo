@@ -1,0 +1,527 @@
+//! The bus itself. `bus.lock` decides who hosts it: the process that holds
+//! the lock, which the kernel frees when it ends in any way. Only the host
+//! touches `bus.sock`, and it replaces a stale one instead of removing it, so
+//! no process can take away the socket of another. The lock file stays, as a
+//! new one could be locked beside the old.
+//!
+//! Every process runs [`meet`]: it connects to the host, or hosts itself when
+//! nobody does. The host passes everybody's status on ([`Host`]); all it knows
+//! the others know as well, so any of them can take over.
+
+use crate::message::{
+    self, ALIVE, LIST_BYTES, List, MAX_CONNECTIONS, Message, Peer, STATUS_BYTES, Status,
+};
+use crate::{Config, Memory, State};
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::io::{self, Read as _};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::pin::pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream, unix::OwnedReadHalf};
+use tokio::sync::{Notify, watch};
+use tokio::task::JoinSet;
+use tokio::time::{Instant, interval_at, sleep, timeout};
+
+const DEBUG: u32 = 0;
+pub(crate) const INFO: u32 = 1;
+/// The smallest change of a process's memory that it tells.
+const STEP_BYTES: u64 = 256 << 20;
+/// The first wait between two attempts to take part; it doubles up to a beat.
+const WAIT: Duration = Duration::from_millis(20);
+/// After this time a memory reading counts as stuck.
+const STUCK: Duration = Duration::from_secs(1);
+/// Between two messages the host reads from one process.
+const PACE: Duration = Duration::from_millis(50);
+
+fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// This process on the bus.
+pub(crate) struct Bus {
+    config: Config,
+    /// The runtime directory of the user.
+    base: PathBuf,
+    weight_bytes: u64,
+    state: Mutex<State>,
+    own: watch::Sender<Status>,
+    /// The last list, without this process.
+    others: Mutex<List>,
+    /// The memory should be read now.
+    wake: Notify,
+    stop: Notify,
+}
+
+impl Bus {
+    pub(crate) fn new(config: Config, base: PathBuf, weight_bytes: u64) -> io::Result<Self> {
+        let mut random = [0; 16];
+        File::open("/dev/urandom")?.read_exact(&mut random)?;
+        let own = Status {
+            id: random.iter().map(|byte| format!("{byte:02x}")).collect(),
+            pid: std::process::id().into(),
+            version: config.version.clone(),
+            kind: config.kind.to_owned(),
+            model: config.model.chars().take(128).collect(),
+            state: String::new(),
+            held_bytes: 0,
+            expected_bytes: 0,
+        };
+        let bus = Self {
+            config,
+            base,
+            weight_bytes,
+            state: Mutex::new(State::Loading),
+            own: watch::Sender::new(own),
+            others: Mutex::default(),
+            wake: Notify::new(),
+            stop: Notify::new(),
+        };
+        bus.tell(State::Loading, Memory::default());
+        Ok(bus)
+    }
+
+    /// The others hear it with the memory at that time, once that is read.
+    pub(crate) fn set_state(&self, state: State) {
+        *locked(&self.state) = state;
+        self.wake.notify_one();
+    }
+
+    pub(crate) fn stop(&self) {
+        self.stop.notify_one();
+    }
+
+    /// Tells the others what changed, if it is worth telling.
+    fn tell(&self, state: State, memory: Memory) {
+        let expected = match state {
+            State::Loading => self.weight_bytes.saturating_sub(memory.held_bytes),
+            State::Ready => memory.promised_bytes,
+            State::Stopping => 0,
+        };
+        self.own.send_if_modified(|own| {
+            let moved = own.held_bytes.abs_diff(memory.held_bytes) >= STEP_BYTES
+                || own.expected_bytes.abs_diff(expected) >= STEP_BYTES;
+            if own.state == state.name() && !moved {
+                return false;
+            }
+            state.name().clone_into(&mut own.state);
+            (own.held_bytes, own.expected_bytes) = (memory.held_bytes, expected);
+            true
+        });
+    }
+
+    /// How long a connection may be silent.
+    fn silence(&self) -> Duration {
+        self.config.beat * 3
+    }
+
+    fn info(&self, line: &str) {
+        (self.config.log)(INFO, line.as_bytes());
+    }
+
+    /// Takes over a list and logs what is new in it. Whether this process is
+    /// in it.
+    fn learn(&self, mut list: List) -> bool {
+        let taken = list.peers.remove(&self.own.borrow().id).is_some();
+        let mut others = locked(&self.others);
+        let count = list.peers.len();
+        let log = |level: u32, event: &str, peer: &Peer| {
+            let Status { pid, version, kind, model, held_bytes, expected_bytes, .. } = &peer.status;
+            let state = if peer.responding { &peer.status.state } else { "not_responding" };
+            let (held, expected) = (held_bytes >> 20, expected_bytes >> 20);
+            let line = format!(
+                "event=peer_{event} kind={kind} model={model} state={state} held_mib={held} \
+                 expected_mib={expected} version={version} pid={pid} peers={count}"
+            );
+            (self.config.log)(level, line.as_bytes());
+        };
+        for (_, gone) in others.peers.iter().filter(|(id, _)| !list.peers.contains_key(*id)) {
+            log(INFO, "left", gone);
+        }
+        for (id, peer) in &list.peers {
+            match others.peers.get(id) {
+                None => log(INFO, "joined", peer),
+                Some(before) if before == peer => {}
+                Some(before) => {
+                    let same = before.status.state == peer.status.state
+                        && before.responding == peer.responding;
+                    log(if same { DEBUG } else { INFO }, "changed", peer);
+                }
+            }
+        }
+        if others.peers.is_empty() && count != 0 {
+            self.wake.notify_one();
+        }
+        *others = list;
+        taken
+    }
+}
+
+/// Runs until [`Bus::stop`].
+pub(crate) async fn run(bus: &Arc<Bus>) {
+    tokio::select! {
+        () = bus.stop.notified() => {}
+        () = meet(bus) => {}
+        () = measure(bus) => {}
+    }
+}
+
+/// Reads the memory while somebody listens, and at every new state. The driver
+/// can hold up a reading, so another thread does it.
+async fn measure(bus: &Bus) {
+    let mut last = Memory::default();
+    loop {
+        if locked(&bus.others).peers.is_empty() {
+            bus.wake.notified().await;
+        }
+        let state = *locked(&bus.state);
+        let memory = bus.config.memory.clone();
+        let mut reading = tokio::task::spawn_blocking(move || memory());
+        let read = loop {
+            match timeout(STUCK, &mut reading).await {
+                Ok(read) => break read,
+                // A new state goes with the last known memory.
+                Err(_) => bus.tell(*locked(&bus.state), last),
+            }
+        };
+        last = read.unwrap_or(last);
+        // A state set meanwhile woke this task and is told with the next
+        // reading, as this one may be older.
+        if *locked(&bus.state) == state {
+            bus.tell(state, last);
+        }
+        let _ = timeout(bus.config.beat / 2, bus.wake.notified()).await;
+    }
+}
+
+/// Takes part again and again. Says once why it cannot.
+async fn meet(bus: &Arc<Bus>) {
+    let (mut wait, mut last, mut told) = (WAIT, Instant::now(), false);
+    loop {
+        let begin = Instant::now();
+        match attend(bus).await {
+            Ok(()) => {
+                (last, told) = (Instant::now(), false);
+                // Not when a faulty host or member ends it again and again.
+                if begin.elapsed() >= bus.config.beat {
+                    wait = WAIT;
+                }
+            }
+            Err(error) if !told && last.elapsed() > bus.silence() => {
+                told = true;
+                bus.info(&format!("event=peers_unavailable reason=\"{error}\""));
+            }
+            Err(_) => {}
+        }
+        sleep(wait).await;
+        wait = bus.config.beat.min(wait * 2);
+    }
+}
+
+/// Is a member or the host until that ends, or fails to become either.
+async fn attend(bus: &Arc<Bus>) -> io::Result<()> {
+    if let Ok(stream) = connect(&bus.base).await {
+        return member(bus, stream).await;
+    }
+    let directory = open_directory(&bus.base)?;
+    host(bus, &directory, take_lock(&directory)?).await
+}
+
+/// The user of this process.
+pub(crate) fn user() -> io::Result<u32> {
+    fs::metadata("/proc/self").map(|data| data.uid())
+}
+
+fn same_user(stream: &UnixStream) -> io::Result<()> {
+    if stream.peer_cred()?.uid() == user()? {
+        return Ok(());
+    }
+    Err(io::Error::other("the other process has another user"))
+}
+
+async fn connect(base: &Path) -> io::Result<UnixStream> {
+    let stream = UnixStream::connect(base.join("gufo/peers/bus.sock")).await?;
+    same_user(&stream)?;
+    Ok(stream)
+}
+
+/// The directory of the bus, made if need be, but never `base`: that is up to
+/// the system. All from `base` on must be real directories of this user, so that
+/// nobody else can exchange one.
+fn open_directory(base: &Path) -> io::Result<PathBuf> {
+    let directory = base.join("gufo/peers");
+    for path in [base, &base.join("gufo"), &directory] {
+        if path != base {
+            match DirBuilder::new().mode(0o700).create(path) {
+                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+                _ => {}
+            }
+        }
+        let found = fs::symlink_metadata(path)?;
+        if !found.is_dir() || found.uid() != user()? {
+            return Err(io::Error::other("the runtime directory is a link or of another user"));
+        }
+    }
+    fs::set_permissions(&directory, Permissions::from_mode(0o700))?;
+    Ok(directory)
+}
+
+/// The lock of the host; an error when another process has it.
+fn take_lock(directory: &Path) -> io::Result<File> {
+    let path = directory.join("bus.lock");
+    // Opening a pipe would block, and a link leads elsewhere.
+    if fs::symlink_metadata(&path).is_ok_and(|found| !found.is_file()) {
+        return Err(io::Error::other("bus.lock is not a file"));
+    }
+    let file =
+        OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(path)?;
+    file.try_lock()?;
+    Ok(file)
+}
+
+/// Which file is at `path`.
+fn identity(path: &Path) -> io::Result<(u64, u64)> {
+    fs::symlink_metadata(path).map(|data| (data.dev(), data.ino()))
+}
+
+/// Listens at `bus.sock`, for the holder of the lock. The socket takes its
+/// name when it already listens: until then others find none, or a stale one.
+fn bind(directory: &Path) -> io::Result<(UnixListener, (u64, u64))> {
+    let new = directory.join("bus.new");
+    // A process killed right here may have left it.
+    let _ = fs::remove_file(&new);
+    let listener = UnixListener::bind(&new)?;
+    fs::set_permissions(&new, Permissions::from_mode(0o600))?;
+    let socket = identity(&new)?;
+    fs::rename(&new, directory.join("bus.sock"))?;
+    Ok((listener, socket))
+}
+
+/// The next line without its end; `None` when the connection ended, also in
+/// the middle of a line, or the line is too long.
+async fn read_line(reader: &mut BufReader<OwnedReadHalf>, limit: usize) -> Option<Vec<u8>> {
+    let mut line = Vec::new();
+    // The end of the line may come on top.
+    reader.take(limit as u64 + 1).read_until(b'\n', &mut line).await.ok()?;
+    (line.pop() == Some(b'\n')).then_some(line)
+}
+
+/// Writes the newest value whenever there is a new one, and otherwise that
+/// the process is alive. A slow reader misses values in between, never the
+/// last one. Returns when the connection ended.
+async fn speak<T>(
+    mut to: impl AsyncWrite + Unpin,
+    mut values: watch::Receiver<T>,
+    beat: Duration,
+    line: impl Fn(&T) -> String,
+) {
+    loop {
+        let mut next = line(&values.borrow_and_update());
+        loop {
+            if to.write_all(next.as_bytes()).await.is_err() {
+                return;
+            }
+            match timeout(beat, values.changed()).await {
+                Ok(Ok(())) => break,
+                Ok(Err(_)) => return,
+                Err(_) => ALIVE.clone_into(&mut next),
+            }
+        }
+    }
+}
+
+/// Takes part until the host is gone; an error if that never took it. A silent
+/// host keeps its lock, so nobody replaces it: this process is alone until the
+/// host goes on or ends.
+async fn member(bus: &Bus, stream: UnixStream) -> io::Result<()> {
+    let (from, to) = stream.into_split();
+    let taken = Cell::new(false);
+    let hear = async {
+        let mut reader = BufReader::new(from);
+        loop {
+            let mut next = pin!(read_line(&mut reader, LIST_BYTES));
+            let line = match timeout(bus.silence(), &mut next).await {
+                Ok(line) => line,
+                Err(_) => {
+                    bus.info("event=peers_silent reason=host_not_responding");
+                    let line = next.await;
+                    if line.is_some() {
+                        bus.info("event=peers_back");
+                    }
+                    line
+                }
+            };
+            match line.map(|line| message::read(&line, true)) {
+                Some(Ok(Message::Members(list))) => taken.set(bus.learn(list) || taken.get()),
+                Some(Ok(_)) => {}
+                Some(Err(_)) | None => return,
+            }
+        }
+    };
+    tokio::select! {
+        () = hear => {}
+        () = speak(to, bus.own.subscribe(), bus.config.beat, |own| own.json() + "\n") => {}
+    }
+    if taken.get() {
+        return Ok(());
+    }
+    Err(io::Error::other("the host does not take this process"))
+}
+
+/// A process in the host's list.
+struct Seat {
+    peer: Peer,
+    /// The connection it speaks on; `None` for one that the last host knew
+    /// and that has not come back yet.
+    connection: Option<u64>,
+}
+
+/// The host's own connection.
+const SELF: u64 = 0;
+
+/// What the host's connections share.
+struct Host {
+    bus: Arc<Bus>,
+    seats: Mutex<BTreeMap<String, Seat>>,
+    list: watch::Sender<String>,
+}
+
+impl Host {
+    /// Sends the list if `edit` changed it. Changes come one after the other.
+    fn change(&self, edit: impl FnOnce(&mut BTreeMap<String, Seat>) -> bool) {
+        let mut seats = locked(&self.seats);
+        if !edit(&mut seats) {
+            return;
+        }
+        let list = List {
+            host: self.bus.own.borrow().id.clone(),
+            peers: seats.iter().map(|(id, seat)| (id.clone(), seat.peer.clone())).collect(),
+        };
+        self.list.send_replace(list.line());
+        self.bus.learn(list);
+    }
+
+    /// Takes a status; false when another connection has its ID.
+    fn seat(&self, peer: Peer, connection: u64) -> bool {
+        let mut free = true;
+        self.change(|seats| {
+            let id = peer.status.id.clone();
+            let before = seats.get(&id);
+            free = before.and_then(|seat| seat.connection).is_none_or(|other| other == connection);
+            let new = before.is_none_or(|seat| seat.peer != peer);
+            if free {
+                seats.insert(id, Seat { peer, connection: Some(connection) });
+            }
+            free && new
+        });
+        free
+    }
+
+    fn responding(&self, connection: u64, responding: bool) {
+        self.change(|seats| {
+            let seat = seats.values_mut().find(|seat| seat.connection == Some(connection));
+            seat.is_some_and(|seat| {
+                std::mem::replace(&mut seat.peer.responding, responding) != responding
+            })
+        });
+    }
+
+    fn remove(&self, connection: Option<u64>) {
+        self.change(|seats| {
+            let before = seats.len();
+            seats.retain(|_, seat| seat.connection != connection);
+            seats.len() != before
+        });
+    }
+
+    async fn hear(&self, from: OwnedReadHalf, connection: u64) {
+        let mut reader = BufReader::new(from);
+        let mut id = None;
+        loop {
+            let mut next = pin!(read_line(&mut reader, STATUS_BYTES));
+            let line = match timeout(self.bus.silence(), &mut next).await {
+                Ok(line) => line,
+                // Not a process that takes part.
+                Err(_) if id.is_none() => return,
+                Err(_) => {
+                    self.responding(connection, false);
+                    next.await
+                }
+            };
+            match line.map(|line| message::read(&line, false)) {
+                Some(Ok(Message::Status(peer))) => {
+                    let new = peer.status.id.clone();
+                    if *id.get_or_insert_with(|| new.clone()) != new || !self.seat(peer, connection)
+                    {
+                        return;
+                    }
+                }
+                Some(Ok(_)) => self.responding(connection, true),
+                Some(Err(_)) | None => return,
+            }
+            sleep(PACE).await;
+        }
+    }
+
+    async fn serve(self: Arc<Self>, stream: UnixStream, connection: u64) {
+        let (from, to) = stream.into_split();
+        tokio::select! {
+            () = self.hear(from, connection) => {}
+            () = speak(to, self.list.subscribe(), self.bus.config.beat, String::clone) => {}
+        }
+        self.remove(Some(connection));
+    }
+}
+
+/// Hosts the bus until somebody took the socket away, as with the directory.
+/// Starts from the list of the last host without that host; who does not come
+/// back within a beat leaves it. The socket stays at the end: by then it may be
+/// that of another host.
+async fn host(bus: &Arc<Bus>, directory: &Path, _lock: File) -> io::Result<()> {
+    let path = directory.join("bus.sock");
+    let (listener, socket) = bind(directory)?;
+    let mut last = locked(&bus.others).clone();
+    last.peers.remove(&last.host);
+    let seats = last.peers.into_iter().map(|(id, peer)| (id, Seat { peer, connection: None }));
+    let host = Arc::new(Host {
+        bus: bus.clone(),
+        seats: Mutex::new(seats.collect()),
+        list: watch::Sender::default(),
+    });
+    let mut own = bus.own.subscribe();
+    own.mark_changed();
+    let mut connections = JoinSet::new();
+    let mut connection = SELF;
+    let mut check = interval_at(Instant::now() + bus.config.beat, bus.config.beat);
+    loop {
+        tokio::select! {
+            // First of all the host's own status: nobody gets a list without.
+            biased;
+            _ = own.changed() => {
+                let status = own.borrow_and_update().clone();
+                host.seat(status.into(), SELF);
+            }
+            _ = check.tick() => {
+                host.remove(None);
+                if identity(&path).ok() != Some(socket) {
+                    return Ok(());
+                }
+            }
+            Some(_) = connections.join_next() => {}
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    if connections.len() < MAX_CONNECTIONS && same_user(&stream).is_ok() {
+                        connection += 1;
+                        connections.spawn(host.clone().serve(stream, connection));
+                    }
+                }
+                // Too many open files, for example.
+                Err(_) => sleep(PACE).await,
+            },
+        }
+    }
+}

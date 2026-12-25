@@ -140,6 +140,7 @@ pub fn launch(
     if tp.is_worker() {
         let details = [b"model=", &runner_name[..], sizes(" tp_rank=1").as_bytes()].concat();
         host.load_completed(&details, loaded.uses_hip);
+        gufo_peers::set_state(gufo_peers::State::Ready);
         text.run_worker();
         return Err(Exit::RETHROW);
     }

@@ -1,0 +1,71 @@
+//! The bus on which the `gufo serve` processes of one user tell each other
+//! that they run, which model they serve and how much memory they hold and
+//! expect to take. It only informs: no budget and no request depends on it,
+//! and a server runs the same without it.
+//!
+//! The first process hosts the bus ([`bus`]); when it ends, another takes
+//! over. A server calls [`prepare`] before it opens a model, [`start`] when the
+//! load begins and [`set_state`] as it goes on.
+#![forbid(unsafe_code)]
+
+#[cfg(target_os = "linux")]
+mod bus;
+#[cfg(target_os = "linux")]
+mod message;
+#[cfg(target_os = "linux")]
+mod server;
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
+// std and tokio have no Unix sockets on Windows, and nothing there tells the
+// user behind a connection or the GPU memory of a process.
+#[cfg(not(target_os = "linux"))]
+#[path = "unsupported.rs"]
+mod server;
+#[cfg(target_os = "linux")]
+mod weights;
+
+pub use server::{Running, prepare, set_state, start};
+
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Writes a line to the log at a level: 0 is debug, 1 info.
+pub type Log = dyn Fn(u32, &[u8]) + Send + Sync;
+
+/// What the process says about itself, and what the bus needs of it.
+pub struct Config {
+    pub version: String,
+    pub kind: &'static str,
+    pub model: String,
+    /// How often a process is heard when it has nothing to say. It counts as
+    /// silent after three times that.
+    pub beat: Duration,
+    pub log: Arc<Log>,
+    pub memory: Arc<dyn Fn() -> Memory + Send + Sync>,
+}
+
+/// The memory of this process.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Memory {
+    pub held_bytes: u64,
+    /// Promised to sessions and the prompt cache, and not taken yet.
+    pub promised_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Loading,
+    Ready,
+    Stopping,
+}
+
+impl State {
+    #[cfg(target_os = "linux")]
+    fn name(self) -> &'static str {
+        match self {
+            Self::Loading => "loading",
+            Self::Ready => "ready",
+            Self::Stopping => "stopping",
+        }
+    }
+}

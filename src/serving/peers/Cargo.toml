@@ -1,0 +1,14 @@
+[package]
+name = "gufo-peers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+gufo-json = { path = "../../formats/json" }
+tokio = { version = "=1.45.1", default-features = false, features = ["rt", "net", "time", "sync", "io-util", "macros"] }
+
+[dev-dependencies]
+gufo-testing = { path = "../../../tests/support/rust" }

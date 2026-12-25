@@ -103,7 +103,8 @@ class Server:
 
     running = []
 
-    def __init__(self, program, kind, directory, *options, model="model"):
+    def __init__(self, program, kind, directory, *options, model="model",
+                 environment=()):
         # The log tells the port that the system chose; a quiet server gets one.
         self.logs = "--log-level" not in options
         self.port = 0 if self.logs else quiet_port()
@@ -114,7 +115,8 @@ class Server:
         self.process = subprocess.Popen(
             [program, "serve", kind, "--model", f"{directory}/{model}",
              "--host", "127.0.0.1", "--port", str(self.port), *options],
-            env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            env={**ENV, **dict(environment)}, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT)
         Server.running.append(self.process)
         self.reader = threading.Thread(target=self.read)
         self.reader.start()

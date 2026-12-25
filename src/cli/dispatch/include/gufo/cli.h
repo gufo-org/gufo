@@ -788,6 +788,18 @@ typedef void (*GufoCliExtensionListingFn)(
 typedef void (*GufoCliListExtensionsFn)(void* context,
                                         GufoCliExtensionListingFn result);
 
+/* What a server that tells the others on this machine about itself
+   (src/serving/peers) needs; valid on any thread until the process ends. */
+typedef struct GufoCliPeersHost {
+  /* How often a server is heard that has nothing to say. */
+  uint32_t beat_ms;
+  /* A log line at a level of `GufoServerProcess`. */
+  void (*log)(uint32_t level, GufoCliBytes component, GufoCliBytes text);
+  /* The GPU memory of this process, and what is promised to its sessions and
+     prompt cache but not taken yet. */
+  void (*memory)(uint64_t* held_bytes, uint64_t* promised_bytes);
+} GufoCliPeersHost;
+
 typedef struct GufoCliHost {
   GufoCliBytes release_version;
   GufoCliBytes revision;
@@ -829,6 +841,8 @@ typedef struct GufoCliHost {
   GufoCliSpeakDriverFn speak_driver;
   GufoCliDiagnoseCollectFn diagnose_collect;
   GufoCliMachineFn diagnose_machine;
+  /* NULL when `gufo serve` tells the others nothing. */
+  const GufoCliPeersHost* peers;
 } GufoCliHost;
 
 /* Receives what gufo_cli_parse_command read: `status` 0 with the request
