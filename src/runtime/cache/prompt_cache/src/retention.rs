@@ -140,6 +140,7 @@ pub struct Record {
     small: bool,
     /// Retained records extending this one, and each one's next token.
     below: u128,
+    end: End,
     next: Box<[Token; RECORD_LIMIT]>,
     own_bytes: usize,
     components: Vec<Component>,
@@ -174,6 +175,18 @@ pub enum Question {
     DurableCopy = 3,
 }
 pub type Ask<'a> = &'a dyn Fn(Question, usize) -> bool;
+
+/// The last tokens of a sequence. Conversations share long system prompts, so
+/// these tell most of them apart without reading the tokens of every record,
+/// which are rarely in the CPU's caches.
+type End = [Token; 4];
+fn end(tokens: &[Token]) -> End {
+    tokens.last_chunk().copied().unwrap_or_else(|| {
+        let mut end = End::default();
+        end[..tokens.len()].copy_from_slice(tokens);
+        end
+    })
+}
 
 fn bits(mut set: u128) -> impl Iterator<Item = usize> {
     std::iter::from_fn(move || {
@@ -408,17 +421,44 @@ impl Retention {
         [2, durable, order, recency, role, depth]
     }
 
+    /// The records whose tokens start `tokens`. Comparing the longest first
+    /// settles each conversation with one long comparison: what a prefix
+    /// extends is a prefix too.
+    fn prefixes(&self, sequences: &[Sequence], tokens: &[Token]) -> u128 {
+        let mut longest = [(0, 0); RECORD_LIMIT];
+        let mut count = 0;
+        for (slot, _) in
+            self.live().filter(|&(slot, _)| sequences[slot].tokens.len() <= tokens.len())
+        {
+            longest[count] = (sequences[slot].tokens.len(), slot);
+            count += 1;
+        }
+        longest[..count].sort_unstable_by(|a, b| b.cmp(a));
+        let mut prefixes = 0;
+        for &(_, slot) in &longest[..count] {
+            let head = sequences[slot].tokens;
+            let ends = self.record(slot).end == end(&tokens[..head.len()]);
+            if has(prefixes, slot) || !ends || !tokens.starts_with(head) {
+                continue;
+            }
+            prefixes |= 1 << slot;
+            for (above, _) in self.live().filter(|(_, record)| has(record.below, slot)) {
+                prefixes |= 1 << above;
+            }
+        }
+        prefixes
+    }
+
     fn incoming<'a>(
         &self,
         sequences: &'a [Sequence<'a>],
         request: &'a Request<'a>,
     ) -> Incoming<'a> {
-        let (mut prefixes, mut related) = (0, 0);
-        for (slot, _) in self.live() {
-            let own = &sequences[slot];
-            related |= u128::from(own.same_identity(&request.sequence)) << slot;
-            prefixes |= u128::from(request.sequence.tokens.starts_with(own.tokens)) << slot;
-        }
+        let related = self
+            .live()
+            .filter(|&(slot, _)| sequences[slot].same_identity(&request.sequence))
+            .fold(0, |set, (slot, _)| set | 1 << slot);
+        let prefixes = self.prefixes(sequences, request.sequence.tokens);
         let tokens = request.sequence.tokens.len() as u64;
         Incoming { sequences, request, tokens, prefixes, related }
     }
@@ -426,10 +466,11 @@ impl Retention {
     /// The record at exactly the request's boundary, and whether its
     /// replacement stays a branch point.
     pub fn exact(&self, sequences: &[Sequence], sequence: &Sequence) -> Option<(usize, bool)> {
+        let end = end(sequence.tokens);
         let same = |slot: usize| {
             sequences[slot].same_identity(sequence) && sequences[slot].tokens == sequence.tokens
         };
-        let (slot, e) = self.live().find(|&(slot, _)| same(slot))?;
+        let (slot, e) = self.live().find(|&(slot, e)| e.end == end && same(slot))?;
         Some((slot, e.purpose == Purpose::BranchPoint || self.branch(slot)))
     }
 
@@ -530,24 +571,32 @@ impl Retention {
     /// Records `added` below the records it extends and the others below it.
     fn relate(&mut self, added: usize, sequences: &[Sequence]) {
         let own = sequences[added];
+        let prefixes = self.prefixes(sequences, own.tokens);
         let (mut below, mut next) = (0u128, [0; RECORD_LIMIT]);
         let mut parent: Option<usize> = None;
-        for slot in (0..self.records.len()).filter(|&slot| slot != added) {
-            let Some(peer) = &mut self.records[slot] else { continue };
+        for slot in bits(prefixes) {
             let other = &sequences[slot];
-            if !own.same_identity(other) || own.tokens.len() == other.tokens.len() {
+            let Some(peer) = &mut self.records[slot] else { continue };
+            if !own.same_identity(other) || other.tokens.len() == own.tokens.len() {
                 continue;
             }
-            if other.tokens.starts_with(own.tokens) {
-                below |= 1 << slot;
+            peer.below |= 1 << added;
+            peer.next[added] = own.tokens[other.tokens.len()];
+            let depth = peer.boundary;
+            if parent.is_none_or(|at| depth > self.record(at).boundary) {
+                parent = Some(slot);
+            }
+        }
+        // What extends this record extends its deepest prefix as well.
+        let candidates = parent.map_or(u128::MAX, |parent| self.record(parent).below);
+        for (slot, peer) in self.live().filter(|&(slot, _)| has(candidates, slot)) {
+            let other = &sequences[slot];
+            if other.tokens.len() > own.tokens.len()
+                && own.same_identity(other)
+                && (has(below, slot) || other.tokens.starts_with(own.tokens))
+            {
+                below |= 1 << slot | peer.below;
                 next[slot] = other.tokens[own.tokens.len()];
-            } else if own.tokens.starts_with(other.tokens) {
-                peer.below |= 1 << added;
-                peer.next[added] = own.tokens[other.tokens.len()];
-                let depth = peer.boundary;
-                if parent.is_none_or(|at| depth > self.record(at).boundary) {
-                    parent = Some(slot);
-                }
             }
         }
         // The deepest retained prefix forks when another record extends it
@@ -596,6 +645,7 @@ impl Retention {
             forked: false,
             small: new.row_bytes * 8 < new.state_bytes,
             below: 0,
+            end: end(sequences[slot].tokens),
             next: Box::new([0; RECORD_LIMIT]),
             own_bytes: new.own_bytes,
             components: new.components,
