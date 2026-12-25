@@ -5419,9 +5419,7 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
       for (uint32_t j = 0; j < kIters; j++)
         pre[j] = __builtin_nontemporal_load(r + lane + j * warpSize);
     }
-#pragma unroll 4
-    for (uint32_t i = lane; i < dim / 8; i += warpSize) {
-      const u32x4 packed = whole ? pre[(i - lane) / warpSize] : r[i];
+    const auto step = [&](u32x4 packed, uint32_t i) __device__ {
       const uint32_t words[4] = {packed[0], packed[1], packed[2], packed[3]};
       float wv[8];
 #pragma unroll
@@ -5434,6 +5432,16 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
         const float4 a = xt[bt][2 * i], b = xt[bt][2 * i + 1];
         acc[bt] = bf16_dot8_fma(acc[bt], wv, a, b);
       }
+    };
+    /* Constant indices: a computed one puts `pre` into scratch memory. */
+    if (whole) {
+#pragma unroll
+      for (uint32_t j = 0; j < kIters; j++)
+        step(pre[j], lane + j * warpSize);
+    } else {
+#pragma unroll 4
+      for (uint32_t i = lane; i < dim / 8; i += warpSize)
+        step(r[i], i);
     }
 #pragma unroll
     for (uint32_t bt = 0; bt < kBatch; bt++) {
