@@ -296,12 +296,14 @@ fn a_wait_for_a_disk_job_only_gets_shorter() {
     let mut wait = PublicationWait::default();
     assert!(!wait.begin(pending(5000, 0), &PrefillRate::default()));
     assert!(!wait.waiting && wait.start.is_none());
+    assert_eq!(wait.publication.pending_tokens, 5000);
 
     // 1 ms a token. Only what the job adds to the usable cache counts.
     let rate = rate_of(1000, 1000.0);
     assert!(wait.begin(pending(50_000, 10_000), &rate));
     assert!(wait.waiting && wait.start.is_some() && !wait.exhausted);
     assert_eq!(wait.limit_ms, 40_000.0);
+    assert_eq!(wait.publication.pending_tokens, 50_000);
     // More usable cache shortens it, a slower rate does not extend it.
     assert_eq!(wait.update(pending(50_000, 20_000), &rate), None);
     assert_eq!(wait.limit_ms, 30_000.0);
@@ -431,6 +433,12 @@ fn passes_split_by_layers_for_the_decoders_wait() {
     // Also with fewer groups than units: ceil(4 * 2048 / 4096) = 2.
     let coarse = self::policy(profile(4096, 4));
     assert_eq!(groups(&coarse, prompt(2048), &PrefillRate::default()), 2);
+    // A pass of half the width takes half its time: ceil(300 / 250) = 2.
+    assert_eq!(groups(&coarse, prompt(2048), &rate_of(4096, 600.0)), 2);
+    // Uncalibrated, a pass kept short beside decoders is still a part of a
+    // full one.
+    let shared = GufoSchedulerProfile { shared_pass_tokens: 2048, ..profile(4096, 4) };
+    assert_eq!(groups(&self::policy(shared), prompt(9000), &PrefillRate::default()), 2);
     // Without decoders passes run unsplit.
     let fast = rate_of(4096, 600.0);
     assert_eq!(policy.next(&queues(&prompts([9000]), &[]), &fast), Some(alone(0, None)));

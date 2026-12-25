@@ -12,6 +12,10 @@ use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+#[path = "worker_tests.rs"]
+mod tests;
+
 type Jobs = VecDeque<Box<Job>>;
 
 /// What the worker counts across requests.
