@@ -231,3 +231,19 @@ fn a_connection_that_streams_keeps_its_place() {
     server.gate.hold(false);
     assert!(client.read_until("0\r\n\r\n").contains("data: [DONE]\n\n"));
 }
+
+/// A request's record is written after its reply. The connection gives up its
+/// place before that, so a client may connect again as soon as it has the
+/// reply.
+#[test]
+fn a_connection_that_closes_gives_up_its_place_at_once() {
+    let server = server(|config| {
+        config.max_connections = 1;
+        config.keep_alive = 0;
+    });
+    server.gate.hold(true);
+    server.gate.hold_record.store(true, Ordering::SeqCst);
+    assert_eq!(echo_status(&server), 200);
+    server.gate.wait_for(1);
+    assert_eq!(echo_status(&server), 200);
+}
