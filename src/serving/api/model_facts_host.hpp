@@ -13,12 +13,11 @@ class AsrService;
 class TextGenerationBackend;
 class TtsService;
 
-/// What /v1/models lists of the services that are set. The routes add the
-/// models whose Rust service they ask.
-void VisitModels(TextGenerationBackend* backend, const TtsService* tts,
-                 const AsrService* asr,
+/// What /v1/models lists of the services that are set, in listing order. The
+/// routes add the text model and the models whose Rust service they ask.
+void VisitModels(const TtsService* tts, const AsrService* asr,
                  const std::function<void(const GufoApiModel&)>& add);
-/// What /props and /slots say of the text model.
+/// What /props and /slots say of the text model; the routes read its record.
 void VisitProps(const TextGenerationBackend& b,
                 const std::function<void(const GufoApiProps&)>& visit);
 void VisitSlots(const TextGenerationBackend& b,

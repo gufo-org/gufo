@@ -34,6 +34,7 @@ extern crate gufo_logit_sampler;
 extern crate gufo_machine_inventory;
 extern crate gufo_media_service;
 extern crate gufo_metrics;
+extern crate gufo_model_record;
 extern crate gufo_png;
 extern crate gufo_safetensors;
 extern crate gufo_serve_host;

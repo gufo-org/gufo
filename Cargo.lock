@@ -323,6 +323,7 @@ dependencies = [
  "gufo-image-service",
  "gufo-json",
  "gufo-media-service",
+ "gufo-model-record",
  "gufo-peers",
  "gufo-serve-host",
  "gufo-speech-request",
@@ -626,6 +627,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-model-record"
+version = "0.0.0"
+dependencies = [
+ "gufo-chat-request",
+ "gufo-ffi",
+ "gufo-serve-host",
+]
+
+[[package]]
 name = "gufo-peers"
 version = "0.0.0"
 dependencies = [
@@ -683,6 +693,7 @@ dependencies = [
  "gufo-machine-inventory",
  "gufo-media-service",
  "gufo-metrics",
+ "gufo-model-record",
  "gufo-png",
  "gufo-safetensors",
  "gufo-serve-host",

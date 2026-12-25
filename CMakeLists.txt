@@ -717,6 +717,11 @@ target_include_directories(gufo_tp_control PUBLIC ${PROJECT_SOURCE_DIR})
 target_compile_features(gufo_tp_control PUBLIC cxx_std_20)
 target_link_libraries(gufo_tp_control PUBLIC gufo_core gufo_platform
   gufo_logging gufo_rust Threads::Threads)
+# The C++ handle of the served text model's record, which gufo-model-record
+# keeps; the backends make it and the routes read it.
+add_library(gufo_model_record STATIC
+  src/serving/text/model_record/cpp/model_record.cpp)
+target_link_libraries(gufo_model_record PUBLIC gufo_core gufo_rust)
 # The text-serving tier the gufo executable used to compile into
 # itself. Scheduler, runner pool, component text cache and InferenceBackend
 # live here; queueing, retention/admission and API policy stay on this core
@@ -733,7 +738,7 @@ add_library(gufo_serving STATIC
   src/serving/text/inference_backend.cpp
   src/serving/text/speculative_settings.cpp)
 target_link_libraries(gufo_serving PUBLIC gufo_ext_runtime gufo_logging
-  gufo_core gufo_cache gufo_mem)
+  gufo_core gufo_cache gufo_mem gufo_model_record)
 target_link_libraries(gufo_serving PRIVATE gufo_diagnostics)
 # Rank 1's store of rank 0's cache entries, mirrored over the bulk connection,
 # and the executor that replays rank 0's model calls on rank 1's runner.
@@ -794,7 +799,8 @@ add_library(gufo_http STATIC
   src/serving/text/sampling_request.cpp
   src/serving/text/generation_parse/cpp/generation_parse.cpp
 )
-target_link_libraries(gufo_http PUBLIC gufo_logging gufo_ext_runtime gufo_core gufo_qwen_text)
+target_link_libraries(gufo_http PUBLIC gufo_logging gufo_ext_runtime gufo_core gufo_qwen_text
+  gufo_model_record)
 
 # `gufo serve` after parsing: validates a ServeConfig, loads the modality's
 # services and runs the HTTP server (src/serving/launch). Each modality's

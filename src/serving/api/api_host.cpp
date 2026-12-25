@@ -86,8 +86,7 @@ GufoApiHost ApiHost::Table() const {
                    void* out) noexcept -> int {
     const auto& self = *static_cast<const ApiHost*>(context);
     return Ask(error, out, [&] {
-      VisitModels(self.models_.backend.get(), self.models_.tts.get(),
-                  self.models_.asr.get(),
+      VisitModels(self.models_.tts.get(), self.models_.asr.get(),
                   [&](const GufoApiModel& model) { add(out, &model); });
       return true;
     });

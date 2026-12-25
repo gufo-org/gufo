@@ -15,6 +15,7 @@
 #include "gufo/http_server.h"
 #include "gufo/image_service.h"
 #include "gufo/media_service.h"
+#include "gufo/model_record.h"
 #include "gufo/video_jobs.h"
 
 #ifdef __cplusplus
@@ -45,25 +46,11 @@ typedef struct GufoApiModel {
   uint32_t modalities;
 } GufoApiModel;
 
+/* What GET /props says of the text model besides its record. */
 typedef struct GufoApiProps {
-  GufoHttpSliceView model;
-  GufoHttpSliceView model_path; /* empty: left out */
-  GufoHttpSliceView build_info; /* empty: left out */
-  size_t slots;                 /* 0: left out */
+  size_t slots; /* 0: left out */
   bool shared_state;
   size_t max_prompt_tokens; /* with shared_state */
-  size_t context;           /* 0: left out */
-  bool images;
-  double temperature;
-  double top_k;
-  double top_p;
-  double min_p;
-  double seed;
-  double repeat_penalty;
-  double repeat_last_n;
-  double frequency_penalty;
-  double presence_penalty;
-  size_t max_tokens; /* 0: no limit */
 } GufoApiProps;
 
 typedef struct GufoApiSlot {
@@ -289,8 +276,8 @@ typedef void (*GufoApiLoraFn)(void* out, const GufoApiLoraListing* adapter);
 /* A raw prompt to complete. */
 typedef struct GufoApiCompletion {
   GufoHttpSliceView prompt;
-  /* 0: the server's default. */
-  uint32_t max_tokens;
+  /* 0: no limit. */
+  size_t max_tokens;
   const GufoChatSampling* sampling;
   const GufoHttpSliceView* stops;
   size_t stops_len;
@@ -422,8 +409,10 @@ typedef struct GufoApiGenerated {
 typedef struct GufoApiTextRunner {
   /* NULL without a text model: the routes then do not exist. */
   void* context;
-  size_t lora_count;
-  int (*serves_model)(void* context, GufoHttpSliceView name);
+  /* The record of the model as it is now. 1 with a reference in `record`,
+     which the caller gives back, or -1 after passing a message to `error`. */
+  int (*served)(void* context, const GufoModelRecord** record,
+                GufoHttpBytesSink error, void* out);
   /* Checks the options together with the server's defaults. */
   void (*check_sampling)(void* context, const GufoChatSampling* options,
                          GufoApiTextEndedFn ended, void* out);
@@ -542,9 +531,9 @@ typedef struct GufoApiHost {
      service here; the first call that finds it so runs the shutdown hook.
      Called from the listener too, so it must not wait. */
   int (*device_lost)(void* context, bool lost);
-  /* These three leave out the embedding, rerank and decision models, whose
-     services tell the routes. `ready` is whether a model can serve; `model`
-     receives its ID. */
+  /* These two leave out the embedding, rerank and decision models, whose
+     services tell the routes, and `models` the text model, whose record does.
+     `ready` is whether a model can serve; `model` receives its ID. */
   int (*ready)(void* context, GufoHttpBytesSink model, GufoHttpBytesSink error,
                void* out);
   int (*models)(void* context, GufoApiModelFn model, GufoHttpBytesSink error,

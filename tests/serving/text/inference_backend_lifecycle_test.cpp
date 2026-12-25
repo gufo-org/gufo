@@ -313,6 +313,35 @@ TEST_CASE("AdaptersChangeOnlyLaterRequests") {
 }
 
 // For the thread sanitizer: every setter against requests on every route.
+// The record that the routes read follows each setting on its own.
+TEST_CASE("EachSettingReachesTheRoutes") {
+  Serve serve;
+  serve.control->sampling_defaults =
+      gufo::sampling::TextSamplingDefaults{.thinking_unspecified = {.top_k = 1},
+                                           .thinking_enabled = {.top_k = 2},
+                                           .thinking_disabled = {.top_k = 3}};
+  serve.Start();
+  serve.backend->set_sampling_defaults(5, {}, {});
+  const auto props = [&serve](std::string_view text) {
+    const auto body = serve.Get("/props").body;
+    CAPTURE(body);
+    CAPTURE(text);
+    CHECK(body.find(text) != std::string::npos);
+  };
+  props(R"("top_k":1,)");
+  props(R"("max_tokens":5,)");
+  props(R"("vision":false)");
+  serve.backend->set_reasoning_defaults({.enabled = true});
+  props(R"("top_k":2,)");
+  serve.backend->set_reasoning_defaults({.enabled = false});
+  props(R"("top_k":3,)");
+  serve.backend->set_served_artifact("/models/a.gguf", "build-a");
+  props(R"("model_path":"/models/a.gguf","build_info":"build-a")");
+  serve.backend->set_model_ids({"named", "alias"});
+  props(R"("model":"named")");
+  CHECK(serve.Get("/v1/models").body.find("\"alias\"") != std::string::npos);
+}
+
 TEST_CASE("SettingsMayChangeAtAnyTime") {
   Serve serve;
   serve.Start({.sessions = 2, .lora = {{{"a", 1}}, false}});
