@@ -498,6 +498,37 @@ void TestStepsDefault() {
   Require(steps(tuned, given) == 30, "request steps win over the default");
 }
 
+/// Loses the device while its client leaves.
+class LostRunner final : public ext::ImageRunner {
+public:
+  explicit LostRunner(bool& left) : left_(left) {}
+  ext::ImageResult Generate(const ext::ImageRequest&,
+                            const ext::CancellationCheck& cancelled) override {
+    left_ = true;
+    Require(cancelled(), "the model sees the client leave");
+    lost_ = true;
+    throw std::runtime_error("the driver failed");
+  }
+  bool DeviceLost() const override { return lost_; }
+
+private:
+  bool& left_;
+  bool lost_ = false;
+};
+
+/// A client that leaves does not hide a lost device.
+void TestDeviceLostAsClientLeaves() {
+  bool left = false;
+  server::ImageService service(std::make_shared<LostRunner>(left), "image");
+  auto request = Generation(R"({"prompt":"cube","size":"256x256"})");
+  request.is_cancelled = [&] { return left; };
+  const auto response = test::HandleImageRoute(request, service);
+  Require(
+      response.status == 503 &&
+          response.body.find(R"("code":"device_lost")") != std::string::npos,
+      response.body);
+}
+
 /// A client that leaves stops its request, before the model runs and while it
 /// does.
 void TestClientLeaves() {
@@ -542,6 +573,7 @@ int main() {
     TestRequestValidation();
     TestLegacyRequests();
     TestClientLeaves();
+    TestDeviceLostAsClientLeaves();
     TestStepsDefault();
     std::filesystem::remove_all(directory);
   } catch (const std::exception& error) {

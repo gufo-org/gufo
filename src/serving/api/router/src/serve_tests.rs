@@ -162,7 +162,9 @@ impl Application for Panics {
     }
 
     fn device_lost(&self) -> bool {
-        panic!("the listener's own")
+        // Unlike `panic!` without a backtrace: that takes over 100 MiB, and
+        // another test measures the memory of this process.
+        std::panic::resume_unwind(Box::new("the listener's own"))
     }
 
     fn liveness(&self) -> Option<Vec<u8>> {
@@ -173,7 +175,9 @@ impl Application for Panics {
 #[test]
 fn a_server_that_fails_is_no_normal_stop() {
     let _alone = alone();
-    let model = served("127.0.0.1", 0);
+    let mut model = served("127.0.0.1", 0);
+    // Without a signal, or it could stop the server before that fails.
+    model.process.signal = None;
     // SAFETY: the callbacks are static, and so is the address.
     let start = |app| unsafe { GufoHttpServer::with_application(&model.config, app) }.unwrap();
     let ran = start(Arc::new(Panics));
@@ -189,4 +193,32 @@ fn a_server_that_fails_is_no_normal_stop() {
         assert_eq!(seen.last(), Some(&failed), "{seen:?}");
         assert!(!seen.contains(&"stopped".to_owned()), "{seen:?}");
     }
+}
+
+unsafe extern "C" fn lost(_: *mut c_void) -> bool {
+    true
+}
+
+#[test]
+fn a_lost_device_comes_before_a_failed_server() {
+    const SERVE: &str = "GUFO_TEST_SERVE_LOST";
+    let _alone = alone();
+    if std::env::var_os(SERVE).is_none() {
+        // The loss ends the process, so the server runs in one of its own.
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "serve_tests::a_lost_device_comes_before_a_failed_server"])
+            .env(SERVE, "1")
+            .output()
+            .unwrap();
+        assert_eq!(ended.status.code(), Some(75), "{ended:?}");
+        return;
+    }
+    let mut model = served("127.0.0.1", 0);
+    model.process.signal = None;
+    model.device_lost = Some(lost);
+    // SAFETY: the callbacks are static, and so is the address.
+    let server = unsafe { GufoHttpServer::with_application(&model.config, Arc::new(Panics)) };
+    // SAFETY: as above.
+    let ended = limited(|| unsafe { serve_on(server.unwrap(), &model) });
+    unreachable!("the server ended with {ended:?}");
 }
