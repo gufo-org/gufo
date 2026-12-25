@@ -1,6 +1,6 @@
 # NemoChonk-Nano-95B-A7B experiments
 
-As of December 25, 2026. Engine prefill rates are `nemochonk_nano_spec_check`
+As of December 26, 2026. Engine prefill rates are `nemochonk_nano_spec_check`
 on gfx1151; every retained change keeps the chunk-invariance dump identical.
 
 | Change | Outcome |
@@ -261,6 +261,10 @@ on gfx1151; every retained change keeps the chunk-invariance dump identical.
 | Head screen: listed rows in row order, not input by input | **Retained.** Rows that several inputs list are read from memory once: exact stage 14.7 → 12.1 ms over 16 passes of 16 rows, selection +0.3 ms. |
 | Batched accepts (`AcceptBatch`), one draft-head launch for all sessions, draft tokens as launch arguments | **Retained.** Part of the MTP gain above; every session's MTP rows and draws are unchanged. |
 | 16-row GDP and `GemvQ8` shapes: exact 16-token blocks; `<16,2>`, `<16,1>`; k fixed at 3,072; two stripes loaded ahead | Rejected: no gain; +2.0 to +7.4 ms; within 0.3 ms; +9.7 to +32.9 ms a pass. |
+| One selection body for `TopKKernel`, the split decode TopK and the filtered candidates: keys held in registers, indices ordered by their ranks in an LDS bitmap instead of two bitonic sorts | **Retained.** Oracle dump identical (70,000 tokens). Gorgon Halo, base/candidate: selection at 32K 23.2 → 17.4 µs, filtered decode at 131K with scoring 135 → 108 µs; decode 49.5 → 50.0 tok/s at 131K (+1.1%), +0.3% at 32K, +0.2% at 8K; with MTP +0.6%, +0.4%, 0%. Prefill within noise. The shared functions must be `__forceinline__`: a real call takes 136 VGPRs, and one 1,024-thread group fits a WGP instead of two (32 rows at 32K 34.8 vs 26.2 µs). |
+| Dropping the zero ReLU² columns from the routed down GEMM | Rejected offline: 67–88% of the columns are live per 112-token tile; at most about 3% of a pass before the gather's cost. |
+| Pruning indexer keys with a quantized-key bound (Cauchy–Schwarz on the rounding error) | Rejected offline (131K real text, 8 layers, target 1.6% of keys): the F16 high byte keeps 6–19%, int8 about 2%, int6 3–7%, int4 22–62%; int6 needs about 8% more KV memory. |
+| Pruning indexer key tiles by centroid and radius, or by the positive-weight heads first | Rejected offline (same text): centroids keep 80–100% of tiles of 2 keys and about all from 4 keys; positive heads keep 85–100% of 16-key tiles in 7 of 8 layers. |
 
 ## Verify-4 gap
 
