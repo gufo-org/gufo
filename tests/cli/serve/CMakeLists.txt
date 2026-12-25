@@ -16,3 +16,20 @@ add_test(NAME serve_download_test
   WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
 set_tests_properties(serve_download_test PROPERTIES
   LABELS "cpu;server;cli" TIMEOUT 120)
+
+# The embedding, rerank and decision services as processes, with models that
+# need no weights. `main` comes from gufo_rust, as in gufo.
+add_executable(gufo_services_program services_program.cpp
+  ${PROJECT_SOURCE_DIR}/src/cli/serve/serve_request.cpp
+  ${PROJECT_SOURCE_DIR}/src/cli/dispatch/cpp/decision_shim.cpp)
+target_include_directories(gufo_services_program PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(gufo_services_program PRIVATE gufo_llm_cli gufo_cli_host
+  gufo_serve_launch gufo_rust)
+target_compile_definitions(gufo_services_program PRIVATE
+  GUFO_RELEASE_VERSION="test" GUFO_REVISION="test")
+add_test(NAME services_program_test
+  COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/services_program_test.py
+    $<TARGET_FILE:gufo_services_program> $<$<BOOL:${ENGINE_ENABLE_HIP}>:--hip>)
+set_tests_properties(services_program_test PROPERTIES
+  LABELS "cpu;server;cli" PROCESSORS 4 TIMEOUT 120)

@@ -3,7 +3,8 @@
 //! model, and the launch.
 //!
 //! The model runner, the JSON requests and the answers stay in C++.
-//! `include/gufo/decision.h` is the C interface and `cpp/` the C++ side.
+//! `include/gufo/decision.h` is the C interface, for tests, and `cpp/` opens
+//! the runner. The command that runs it owns the service.
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 

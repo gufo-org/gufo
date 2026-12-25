@@ -10,7 +10,7 @@ use crate::reply::Answer;
 use gufo_json::{Limits, Object, Value, ValueError, parse_value};
 use std::fmt::Display;
 
-/// Most documents one request may carry, as `RerankService::kMaxDocuments`.
+/// Most documents one request may carry.
 pub const MAX_DOCUMENTS: usize = crate::ffi::GUFO_API_MAX_DOCUMENTS;
 
 /// Why a request ends before its scores.

@@ -3,7 +3,7 @@
 
 use crate::app::Call;
 use crate::ffi::{
-    GUFO_API_DECIDE_ANSWERED, GUFO_API_DECIDE_INVALID_REQUEST, GufoApiCancel, GufoApiDecision,
+    GUFO_API_DECIDE_ANSWERED, GUFO_API_DECIDE_INVALID_REQUEST, GufoApiDecision,
     GufoApiDecisionRunner,
 };
 use crate::host::{Host, Raised, ask, bytes, view, visit_bytes};
@@ -11,6 +11,8 @@ use crate::memory::copy;
 use crate::reply::Answer;
 use gufo_decision::Service;
 use gufo_http_server::GufoHttpSliceView;
+use gufo_serve_host::ServedNames;
+use std::time::Instant;
 
 /// The decision model of the server.
 #[derive(Clone, Copy)]
@@ -62,6 +64,15 @@ impl<'a> Decider<'a> {
         Some(Self { runner, service })
     }
 
+    pub fn names(self) -> &'a ServedNames {
+        self.service.names()
+    }
+
+    /// Whether requests may hold images and audio besides text.
+    pub fn multimodal(self) -> bool {
+        self.runner.multimodal
+    }
+
     fn parse(self, body: &[u8]) -> Result<Parsed<'a>, Raised> {
         let mut handle = std::ptr::null_mut();
         let parsed = ask(&mut (), |error, out| {
@@ -76,35 +87,83 @@ impl<'a> Decider<'a> {
         Err(Raised(b"no decision parser".to_vec()))
     }
 
-    /// Answers `request` once no other runs: the outcome and its text, or
-    /// `None` when its client has left by then.
+    /// Answers `request` as `model` once no other runs: the outcome and its
+    /// text, or `None` when it is `cancelled` by then. An answer sets
+    /// `milliseconds` to the time the model took.
     fn decide(
         self,
         request: &Parsed<'_>,
-        cancel: &GufoApiCancel,
+        model: &[u8],
+        cancelled: impl FnOnce() -> bool,
+        milliseconds: Option<&mut f64>,
     ) -> Result<Option<(i32, Vec<u8>)>, Raised> {
-        let model = view(&self.service.names().primary);
+        let milliseconds = milliseconds.map_or(std::ptr::null_mut(), std::ptr::from_mut);
         let mut text = Ok(Vec::new());
         let mut outcome = 0;
         let mut visitor = |part: &GufoHttpSliceView| text = copy(bytes(part));
         let sink = visit_bytes(&visitor);
-        let Some(called) = self.service.run_unless(
-            || cancel.is_cancelled(),
-            || {
-                ask(&mut visitor, |error, out| {
-                    // SAFETY: see the impl; `request` is live.
-                    outcome = self.runner.decide.map_or(0, |decide| unsafe {
-                        decide(self.runner.context, request.handle, model, sink, error, out)
-                    });
-                    outcome.min(1)
-                })
-            },
-        ) else {
+        let Some(called) = self.service.run_unless(cancelled, || {
+            ask(&mut visitor, |error, out| {
+                // SAFETY: see the impl; `request` and `milliseconds` are live.
+                outcome = self.runner.decide.map_or(0, |decide| unsafe {
+                    let context = self.runner.context;
+                    decide(context, request.handle, view(model), milliseconds, sink, error, out)
+                });
+                outcome.min(1)
+            })
+        }) else {
             return Ok(None);
         };
         called?;
         Ok(Some((outcome, text?)))
     }
+}
+
+/// Why `gufo decide` has no answer.
+pub struct DecideError {
+    pub message: Vec<u8>,
+    /// The model refused the request, rather than failed.
+    pub invalid_request: bool,
+}
+
+/// What `gufo decide` gets for one request.
+pub struct Decided {
+    pub result: Result<Vec<u8>, DecideError>,
+    /// How long the parsing and the model took; `None` without an answer.
+    pub milliseconds: Option<f64>,
+}
+
+/// Answers `body` outside a server, for `gufo decide`.
+///
+/// # Safety
+/// The callbacks of `runner` must be valid.
+#[allow(unsafe_code)]
+pub unsafe fn decide_body(
+    runner: &GufoApiDecisionRunner,
+    service: &Service,
+    body: &[u8],
+) -> Decided {
+    let decider = Decider { runner, service };
+    let begin = Instant::now();
+    let mut milliseconds = f64::NAN;
+    let outcome = decider.parse(body).and_then(|request| {
+        let parsed = begin.elapsed().as_secs_f64() * 1e3;
+        let answer = decider.decide(&request, b"", || false, Some(&mut milliseconds));
+        milliseconds += parsed;
+        answer
+    });
+    let (outcome, text) = match outcome {
+        Ok(answer) => answer.unwrap_or_default(),
+        Err(Raised(text)) => (0, text),
+    };
+    let result = match outcome {
+        GUFO_API_DECIDE_ANSWERED => Ok(text),
+        _ => Err(DecideError {
+            message: text,
+            invalid_request: outcome == GUFO_API_DECIDE_INVALID_REQUEST,
+        }),
+    };
+    Decided { result, milliseconds: Some(milliseconds).filter(|time| !time.is_nan()) }
 }
 
 pub fn decide(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {
@@ -127,7 +186,9 @@ pub fn decide(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {
     if !request.is_served_by(decider.service) {
         return Ok(Answer::error(404, b"unknown decision model", client, "model_not_found"));
     }
-    let Some((outcome, text)) = decider.decide(&request, &call.cancel)? else {
+    let model = &decider.service.names().primary;
+    let answer = decider.decide(&request, model, || call.cancel.is_cancelled(), None)?;
+    let Some((outcome, text)) = answer else {
         return Ok(Answer::error(499, b"decision request cancelled", client, "cancelled"));
     };
     match outcome {

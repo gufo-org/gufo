@@ -1,6 +1,8 @@
 #ifndef GUFO_SERVING_API_API_HOST_HPP_
 #define GUFO_SERVING_API_API_HOST_HPP_
 
+#include <gufo/api.h>
+
 #include <atomic>
 #include <cstddef>
 #include <functional>
@@ -10,17 +12,12 @@
 
 #include "src/serving/text/text_generation_backend.hpp"
 
-struct GufoApiHost;
-
 namespace gufo::server {
 
 class VideoJobService;
 class TtsService;
 class AsrService;
 class ImageService;
-class EmbeddingService;
-class DecisionService;
-class RerankService;
 class MediaService;
 
 /// The models one server answers for; the ones it does not serve are null.
@@ -30,9 +27,10 @@ struct ServedModels {
   std::shared_ptr<TtsService> tts{};
   std::shared_ptr<AsrService> asr{};
   std::shared_ptr<ImageService> images{};
-  std::shared_ptr<EmbeddingService> embeddings{};
-  std::shared_ptr<DecisionService> decisions{};
-  std::shared_ptr<RerankService> rerank{};
+  /// What these three point to outlives the server.
+  GufoApiModelRunner embeddings{};
+  GufoApiModelRunner rerank{};
+  GufoApiDecisionRunner decisions{};
   std::shared_ptr<MediaService> media{};
 };
 
@@ -66,9 +64,10 @@ public:
   [[nodiscard]] GufoApiHost Table() const;
 
 private:
-  /// The ID of a model that can serve now, if any.
+  /// The ID of a model that can serve now, if any; like `device_lost`, without
+  /// the models whose Rust service the routes ask. `lost` is what those say.
   std::optional<std::string> ready_model() const;
-  bool device_lost();
+  bool device_lost(bool lost);
 
   ServedModels models_;
   std::function<void()> on_device_lost_;

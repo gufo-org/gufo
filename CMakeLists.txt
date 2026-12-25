@@ -779,9 +779,7 @@ add_library(gufo_http STATIC
   src/serving/api/media_runner_host.cpp
   src/serving/api/video_runner_host.cpp
   src/serving/api/model_service_host.cpp
-  src/serving/embed/cpp/embed_service.cpp
-  src/serving/embed/cpp/embedding_service.cpp
-  src/serving/embed/cpp/rerank_service.cpp
+  src/serving/embed/cpp/embed_runner.cpp
   src/serving/api/media_model.cpp
   src/serving/media/media_service/cpp/media_jobs.cpp
   src/serving/media/media_service/cpp/media_service.cpp
@@ -799,7 +797,7 @@ add_library(gufo_http STATIC
   src/serving/api/cache_events_host.cpp
   src/serving/audio/cpp/asr_websocket.cpp
   src/serving/audio/cpp/voice_websocket.cpp
-  src/serving/decision/cpp/decision_service.cpp
+  src/serving/decision/cpp/decision_runner.cpp
   src/serving/api/socket_models_host.cpp
   src/serving/text/chat_request.cpp
   src/serving/text/sampling_request.cpp
@@ -813,15 +811,14 @@ target_link_libraries(gufo_http PUBLIC gufo_logging gufo_ext_runtime gufo_core g
 # gufo_http and gufo_serving.
 add_library(gufo_serve_launch STATIC
   src/serving/launch/serve_launch.cpp
+  src/serving/launch/model_serve_launch.cpp
   src/serving/launch/serve_process.cpp
   src/serving/launch/serve_host/cpp/serve_host.cpp
   src/serving/text/launch/cpp/text_serve_launch.cpp
   src/serving/audio/cpp/speech_serve_launch.cpp
   src/serving/vision/image_service/cpp/image_serve_launch.cpp
   src/serving/vision/video_serve_launch.cpp
-  src/serving/media/media_service/cpp/media_serve_launch.cpp
-  src/serving/embed/cpp/embed_serve_launch.cpp
-  src/serving/decision/cpp/decision_serve_launch.cpp)
+  src/serving/media/media_service/cpp/media_serve_launch.cpp)
 if(NOT WIN32)
   target_sources(gufo_serve_launch PRIVATE
     src/serving/text/launch/cpp/tp_launch.cpp)

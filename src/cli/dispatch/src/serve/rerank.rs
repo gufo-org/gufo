@@ -1,39 +1,13 @@
-//! `gufo serve rerank` (`RerankServeConfig`).
+//! `gufo serve rerank`.
 
-use super::{Command, Outcome, ServedNames, add_served_model_names, parse_modality, texts};
-use crate::abi::GufoCliBytes;
+use super::{Command, Outcome, ServedNames, add_served_model_names, parse_modality};
 use crate::parser::{Kind, Parser};
 use crate::provider::Declared;
-
-#[repr(C)]
-pub struct GufoCliServeRerank {
-    pub model: GufoCliBytes,
-    pub served_model_names: *const GufoCliBytes,
-    pub served_model_name_count: usize,
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Config {
     pub model: Vec<u8>,
     pub served_model_names: Vec<Vec<u8>>,
-}
-
-/// The arrays a `GufoCliServeRerank` points into.
-pub(crate) struct Ffi {
-    _names: Vec<GufoCliBytes>,
-}
-
-impl Config {
-    /// The C mirror, valid while `self` and the returned `Ffi` live.
-    pub(crate) fn ffi(&self) -> (GufoCliServeRerank, Ffi) {
-        let names = texts(&self.served_model_names);
-        let config = GufoCliServeRerank {
-            model: GufoCliBytes::new(&self.model),
-            served_model_names: names.as_ptr(),
-            served_model_name_count: names.len(),
-        };
-        (config, Ffi { _names: names })
-    }
 }
 
 pub(crate) struct Options {

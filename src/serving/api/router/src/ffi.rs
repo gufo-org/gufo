@@ -236,6 +236,7 @@ pub struct GufoApiDecision {
 pub struct GufoApiDecisionRunner {
     pub service: *const GufoDecisionService,
     pub context: *mut c_void,
+    pub multimodal: bool,
     pub parse: Option<
         unsafe extern "C" fn(
             body: GufoHttpSliceView,
@@ -256,6 +257,7 @@ pub struct GufoApiDecisionRunner {
             context: *mut c_void,
             request: *const GufoApiDecision,
             model: GufoHttpSliceView,
+            milliseconds: *mut f64,
             reply: GufoHttpBytesSink,
             error: GufoHttpBytesSink,
             out: *mut c_void,
@@ -1171,7 +1173,7 @@ pub struct GufoApiSocketModels {
 pub struct GufoApiHost {
     pub context: *mut c_void,
     pub device_lost_message: GufoHttpSliceView,
-    pub device_lost: Option<unsafe extern "C" fn(context: *mut c_void) -> c_int>,
+    pub device_lost: Option<unsafe extern "C" fn(context: *mut c_void, lost: bool) -> c_int>,
     pub jobs: Option<unsafe extern "C" fn(context: *mut c_void, jobs: *mut GufoApiJobs)>,
     pub ready: Option<
         unsafe extern "C" fn(

@@ -1,18 +1,14 @@
 //! The C interface, `include/gufo/embed.h`: a service behind an opaque
-//! handle, its launch and its texts.
+//! handle and, for tests, its creation and its texts.
 
 use crate::capability::Capability;
-use crate::launch::{LaunchConfig, launch, rerank_name};
+use crate::launch::rerank_name;
 use crate::prompts::Prompts;
 use crate::service::Service;
 use gufo_ffi::{guard_or, input, try_box};
-use gufo_serve_host::{
-    Exit, GufoServeBytes, GufoServeHost, GufoServeWriteFn, HostRef, served_names,
-};
-use std::borrow::Cow;
+use gufo_serve_host::{GufoServeBytes, GufoServeWriteFn, served_names};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::path::Path;
 
 /// The service handle.
 pub struct GufoEmbedService {
@@ -39,6 +35,7 @@ pub type GufoEmbedText = u32;
 const TEXT_MODEL_ID: u32 = 0;
 const TEXT_ERROR: u32 = 1;
 const TEXT_METRICS: u32 = 2;
+const TEXT_ALIASES: u32 = 3;
 
 fn capability(value: GufoEmbedCapability) -> Option<Capability> {
     match value {
@@ -67,16 +64,6 @@ pub struct GufoEmbedServiceOptions {
     pub prompt_count: usize,
     pub default_prompt_name: GufoServeBytes,
     pub error: GufoServeBytes,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoEmbedLaunch {
-    pub capability: GufoEmbedCapability,
-    pub model: GufoServeBytes,
-    pub served_model_names: *const GufoServeBytes,
-    pub served_model_name_count: usize,
-    pub default_prompt_name: GufoServeBytes,
 }
 
 /// Creates a service; null after an internal failure.
@@ -119,34 +106,22 @@ pub unsafe extern "C" fn gufo_embed_service_new(
 }
 
 gufo_ffi::export_free! {
-    /// Frees a service from `gufo_embed_service_new` or `gufo_embed_launch`.
+    /// Frees a service from `gufo_embed_service_new`.
     /// No request is running.
     gufo_embed_service_free(GufoEmbedService)
 }
 
-/// `call` with the service behind `service`, or `fallback`.
+/// `call` with the service behind `service`, or false.
 ///
 /// # Safety
 /// `service` is null or live.
 #[allow(unsafe_code)]
-unsafe fn with<T: Copy>(
+unsafe fn with(
     service: *const GufoEmbedService,
-    fallback: T,
-    call: impl FnOnce(&Service) -> Option<T>,
-) -> T {
+    call: impl FnOnce(&Service) -> Option<bool>,
+) -> bool {
     // SAFETY: as the caller guarantees.
-    guard_or(fallback, || call(&unsafe { service.as_ref() }?.service))
-}
-
-/// Whether requests can run.
-///
-/// # Safety
-/// `service` is null or live.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_embed_service_ready(service: *const GufoEmbedService) -> bool {
-    // SAFETY: as the caller guarantees.
-    unsafe { with(service, false, |service| Some(service.ready().is_ok())) }
+    guard_or(false, || call(&unsafe { service.as_ref() }?.service))
 }
 
 /// Whether a request reported its device lost.
@@ -157,10 +132,10 @@ pub unsafe extern "C" fn gufo_embed_service_ready(service: *const GufoEmbedServi
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gufo_embed_service_device_lost(service: *const GufoEmbedService) -> bool {
     // SAFETY: as the caller guarantees.
-    unsafe { with(service, false, |service| Some(service.device_lost())) }
+    unsafe { with(service, |service| Some(service.device_lost())) }
 }
 
-/// Writes one of the service's texts in one call.
+/// Writes one of the service's texts in one call, or each alias in one.
 ///
 /// # Safety
 /// `service` is null or live; `write` is null or valid with `write_ctx`.
@@ -173,95 +148,20 @@ pub unsafe extern "C" fn gufo_embed_service_text(
     write_ctx: *mut c_void,
 ) -> bool {
     let call = |service: &Service| {
-        let text: Cow<'_, [u8]> = match text {
-            TEXT_MODEL_ID => Cow::Borrowed(&service.names().primary),
-            TEXT_ERROR => Cow::Borrowed(service.ready().err().unwrap_or_default()),
-            TEXT_METRICS => Cow::Owned(service.render_metrics().into_bytes()),
-            _ => return None,
-        };
-        // SAFETY: the caller's callback and context, with a live range.
-        unsafe { write?(write_ctx, gufo_ffi::pointer(&text), text.len()) };
-        Some(true)
-    };
-    // SAFETY: as the caller guarantees.
-    unsafe { with(service, false, call) }
-}
-
-/// Writes each alias in one call.
-///
-/// # Safety
-/// As `gufo_embed_service_text`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_embed_service_aliases(
-    service: *const GufoEmbedService,
-    write: Option<GufoServeWriteFn>,
-    write_ctx: *mut c_void,
-) -> bool {
-    let call = |service: &Service| {
         let write = write?;
-        for alias in &service.names().aliases {
-            // SAFETY: the caller's callback and context, with a live range.
-            unsafe { write(write_ctx, gufo_ffi::pointer(alias), alias.len()) };
+        // SAFETY: the caller's callback and context, with a live range.
+        let write = |text: &[u8]| unsafe { write(write_ctx, gufo_ffi::pointer(text), text.len()) };
+        match text {
+            TEXT_MODEL_ID => write(&service.names().primary),
+            TEXT_ALIASES => service.names().aliases.iter().for_each(|alias| write(alias)),
+            TEXT_ERROR => write(service.ready().err().unwrap_or_default()),
+            TEXT_METRICS => write(service.render_metrics().as_bytes()),
+            _ => return None,
         }
         Some(true)
     };
     // SAFETY: as the caller guarantees.
-    unsafe { with(service, false, call) }
-}
-
-/// The path C++ names with `bytes`.
-#[cfg(unix)]
-fn path(bytes: &[u8]) -> Cow<'_, Path> {
-    use std::os::unix::ffi::OsStrExt;
-    Cow::Borrowed(Path::new(std::ffi::OsStr::from_bytes(bytes)))
-}
-
-/// The path C++ names with `bytes`.
-#[cfg(not(unix))]
-fn path(bytes: &[u8]) -> Cow<'_, Path> {
-    Cow::Owned(String::from_utf8_lossy(bytes).into_owned().into())
-}
-
-/// Runs a launch; sets `service` when the server should start.
-///
-/// # Safety
-/// `host` and `launch` are null or valid for the call with their ranges and
-/// callbacks; `service` is null or writable.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_embed_launch(
-    host: *const GufoServeHost,
-    launch: *const GufoEmbedLaunch,
-    service: *mut *mut GufoEmbedService,
-) -> i32 {
-    guard_or(Exit::RETHROW.0, || {
-        // SAFETY: as the caller guarantees, here and for the ranges below.
-        let (host, options, service) =
-            unsafe { (HostRef::from_ptr(host)?, launch.as_ref()?, service.as_mut()?) };
-        *service = std::ptr::null_mut();
-        // SAFETY: as above.
-        let (model, names, default_prompt_name) = unsafe {
-            (
-                options.model.get()?,
-                served_names(options.served_model_names, options.served_model_name_count)?,
-                options.default_prompt_name.get()?,
-            )
-        };
-        let config = LaunchConfig {
-            model,
-            model_path: &path(model),
-            served_model_names: names,
-            default_prompt_name,
-        };
-        match self::launch(capability(options.capability)?, &host, config) {
-            Ok(loaded) => {
-                *service = try_box(GufoEmbedService { service: loaded });
-                (!service.is_null()).then_some(0)
-            }
-            Err(exit) => Some(exit.0),
-        }
-    })
+    unsafe { with(service, call) }
 }
 
 #[cfg(test)]
@@ -309,12 +209,14 @@ mod tests {
         assert_eq!(read(service, TEXT_MODEL_ID).as_deref(), Some(&b"m\xff"[..]));
         assert_eq!(read(service, TEXT_ERROR).as_deref(), Some(&b""[..]));
         assert!(read(service, TEXT_METRICS).is_some_and(|text| text.starts_with(b"# HELP ")));
+        assert_eq!(read(service, TEXT_ALIASES).as_deref(), Some(&b"alias"[..]));
         assert_eq!(read(service, 9), None, "an unknown text");
         assert_eq!(read(null(), TEXT_MODEL_ID), None);
         // SAFETY: the handle is live until it is freed here, once.
         unsafe {
-            assert!(gufo_embed_service_ready(service));
-            assert!(!gufo_embed_service_aliases(service, None, null_mut()));
+            assert!(!gufo_embed_service_device_lost(service));
+            assert!(!gufo_embed_service_device_lost(null()));
+            assert!(!gufo_embed_service_text(service, TEXT_MODEL_ID, None, null_mut()));
             gufo_embed_service_free(service);
             gufo_embed_service_free(null_mut());
         }

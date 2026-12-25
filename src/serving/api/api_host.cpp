@@ -18,9 +18,6 @@
 #include "src/serving/audio/cpp/speech_runner.hpp"
 #include "src/serving/audio/cpp/transcription_runner.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
-#include "src/serving/decision/cpp/decision_service.hpp"
-#include "src/serving/embed/cpp/embedding_service.hpp"
-#include "src/serving/embed/cpp/rerank_service.hpp"
 #include "src/serving/media/media_service/cpp/media_service.hpp"
 #include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
@@ -31,8 +28,7 @@ ApiHost::ApiHost(ServedModels models, const ApiLimits& limits,
                  std::function<void()> on_device_lost)
     : models_(std::move(models)),
       on_device_lost_(std::move(on_device_lost)),
-      metrics_(MetricsEndpoint(models_.backend, models_.embeddings, models_.asr,
-                               models_.rerank)) {
+      metrics_(MetricsEndpoint(models_.backend, models_.asr)) {
   if (models_.backend != nullptr)
     text_host_ = std::make_unique<TextHostContext>(
         models_.backend.get(),
@@ -73,9 +69,9 @@ GufoApiHost ApiHost::Table() const {
   GufoApiHost host{};
   host.context = const_cast<ApiHost*>(this);
   host.device_lost_message = Slice(kDeviceLostMessage);
-  host.device_lost = [](void* context) noexcept -> int {
+  host.device_lost = [](void* context, bool lost) noexcept -> int {
     try {
-      return static_cast<ApiHost*>(context)->device_lost() ? 1 : 0;
+      return static_cast<ApiHost*>(context)->device_lost(lost) ? 1 : 0;
     } catch (...) {
       return 0;
     }
@@ -108,9 +104,7 @@ GufoApiHost ApiHost::Table() const {
     return Ask(error, out, [&] {
       VisitModels(self.models_.backend.get(), self.models_.video_jobs.get(),
                   self.models_.tts.get(), self.models_.asr.get(),
-                  self.models_.images.get(), self.models_.embeddings.get(),
-                  self.models_.decisions.get(), self.models_.rerank.get(),
-                  self.models_.media.get(),
+                  self.models_.images.get(), self.models_.media.get(),
                   [&](const GufoApiModel& model) { add(out, &model); });
       return true;
     });
@@ -146,12 +140,9 @@ GufoApiHost ApiHost::Table() const {
     };
   }
   host.embedding_defaults = EmbeddingDefaults();
-  if (models_.embeddings != nullptr)
-    host.embeddings = EmbeddingHost(*models_.embeddings);
-  if (models_.rerank != nullptr)
-    host.rerank = RerankHost(*models_.rerank);
-  if (models_.decisions != nullptr)
-    host.decisions = DecisionHost(*models_.decisions);
+  host.embeddings = models_.embeddings;
+  host.rerank = models_.rerank;
+  host.decisions = models_.decisions;
   if (text_host_)
     host.text = TextHost(*text_host_);
   if (models_.images)
@@ -217,14 +208,8 @@ std::optional<std::string> ApiHost::ready_model() const {
     return models_.asr->model_id();
   if (models_.tts != nullptr && models_.tts->ready())
     return models_.tts->model_id();
-  if (models_.embeddings != nullptr && models_.embeddings->ready())
-    return models_.embeddings->model_id();
-  if (models_.rerank != nullptr && models_.rerank->ready())
-    return models_.rerank->model_id();
   if (models_.media != nullptr && models_.media->ready())
     return models_.media->model_id();
-  if (models_.decisions != nullptr)
-    return models_.decisions->model_id();
   if (models_.images != nullptr)
     return models_.images->model_id();
   if (models_.video_jobs != nullptr && models_.video_jobs->ready())
@@ -232,13 +217,11 @@ std::optional<std::string> ApiHost::ready_model() const {
   return std::nullopt;
 }
 
-bool ApiHost::device_lost() {
-  const bool lost =
-      (models_.backend != nullptr && models_.backend->device_lost()) ||
-      (models_.embeddings != nullptr && models_.embeddings->device_lost()) ||
-      (models_.rerank != nullptr && models_.rerank->device_lost()) ||
-      (models_.media != nullptr && models_.media->device_lost()) ||
-      (models_.images != nullptr && models_.images->device_lost());
+bool ApiHost::device_lost(bool lost) {
+  lost = lost ||
+         (models_.backend != nullptr && models_.backend->device_lost()) ||
+         (models_.media != nullptr && models_.media->device_lost()) ||
+         (models_.images != nullptr && models_.images->device_lost());
   if (!lost)
     return false;
   if (on_device_lost_ &&

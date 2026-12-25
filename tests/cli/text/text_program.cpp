@@ -605,8 +605,8 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
   };
   FillAll(host.disable_extension_modules, host.video_preset,
           host.video_describe, host.video_generate, host.prepare_serve_process,
-          host.serve, host.exit_on_signal, host.probe_hip, host.decide_create,
-          host.decide_stream, host.decide_close, host.probe_speak,
-          host.speak_driver, host.diagnose_collect, host.diagnose_machine);
+          host.serve, host.exit_on_signal, host.probe_hip, host.decide,
+          host.flush_output, host.probe_speak, host.speak_driver,
+          host.diagnose_collect, host.diagnose_machine);
   return run(context, &host);
 }

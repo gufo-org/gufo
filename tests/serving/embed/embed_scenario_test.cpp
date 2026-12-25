@@ -1,11 +1,10 @@
-// Runs fixed scenarios through the embedding and rerank services, their HTTP
-// handlers and their `gufo serve` launchers with injected runners and
-// providers, and compares the transcript with embed_scenarios.golden. The
-// golden was recorded from the C++ services that the gufo-embed crate
-// replaced. `--record` prints a new one.
+// Runs fixed scenarios through the embedding and rerank services and their
+// HTTP handlers with injected runners, and compares the transcript with
+// embed_scenarios.golden. tests/cli/serve has the launches. The golden was
+// recorded from the C++ services that the gufo-embed crate replaced. `--record`
+// prints a new one.
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -19,9 +18,6 @@
 #include <vector>
 
 #include "gufo/ext/registry.hpp"
-#include "src/platform/os/os_info.hpp"
-#include "src/serving/embed/cpp/embed_serve_launch.hpp"
-#include "src/serving/launch/serve_launch_context.hpp"
 #include "tests/serving/api/route_answer.hpp"
 #include "tests/support/serve_scenario.hpp"
 
@@ -579,20 +575,9 @@ void RerankRoutes() {
   transcript << Counts(rank.service.RenderMetrics()) << '\n';
 }
 
-// ---- `gufo serve` ----
-
-/// What the fake providers answer.
-struct Provider {
-  bool probe{true};
-  bool create{true};
-  bool throws{false};
-  std::string resolve;
-  std::string id;
-} provider;
+// ---- Device loss ----
 
 struct FakeEmbedder : gufo::ext::EmbeddingRunner {
-  // In the log, so that a failed launch shows what it unloads and when.
-  ~FakeEmbedder() override { std::clog << "runner unloaded\n"; }
   EmbeddingStatus EmbedInputs(const std::vector<EmbeddingInput>& inputs,
                               const Cancel&, EmbeddingBatch* batch,
                               std::string* error,
@@ -606,7 +591,6 @@ struct FakeEmbedder : gufo::ext::EmbeddingRunner {
 };
 
 struct FakeReranker : gufo::ext::RerankRunner {
-  ~FakeReranker() override { std::clog << "runner unloaded\n"; }
   RerankStatus Rerank(const RerankInput& query,
                       std::span<const RerankInput> documents,
                       const Cancel& cancelled, RerankScores* scores,
@@ -616,18 +600,20 @@ struct FakeReranker : gufo::ext::RerankRunner {
     return Score(query, documents, request, cancelled, scores, error);
   }
   bool device_lost() const noexcept override { return lost; }
-  std::string ModelId() const override { return provider.id; }
   bool lost{false};
 };
 
-/// A runner that answers and reports its device lost at once.
+/// Runners that answer and report their device lost at once.
 void DeviceLossWithAnAnswer() {
+  Section("reranker device lost with an answer");
+  server::RerankService reranker(std::make_unique<FakeReranker>());
+  for (const std::size_t count : {1, 2, 1}) {
+    transcript << "  ";
+    PostRerank(reranker, std::vector<std::string>(count, "a"));
+    transcript << " lost=" << reranker.device_lost() << '\n';
+  }
   Section("device lost with an answer");
-  GufoEmbedServiceOptions options{};
-  options.capability = GUFO_EMBED_EMBEDDING;
-  server::EmbeddingService service(
-      server::EmbedServiceHandle(gufo_embed_service_new(&options)),
-      std::make_unique<FakeEmbedder>());
+  server::EmbeddingService service(std::make_unique<FakeEmbedder>());
   for (const std::size_t count : {1, 2, 1}) {
     PostEmbeddings(service, Input(std::vector<std::string>(count, "a")) + '}');
     transcript << " lost=" << service.device_lost()
@@ -635,220 +621,13 @@ void DeviceLossWithAnAnswer() {
   }
 }
 
-template<typename Runner, typename Base, typename Options>
-std::unique_ptr<Base> Create(const Options& options, std::string* error) {
-  transcript << "  create root="
-             << (options.model_root.empty() ? "none" : "set")
-             << " options=" << options.provider_options.size() << '\n';
-  if (provider.throws)
-    throw std::runtime_error("provider threw");
-  if (!provider.create) {
-    *error = "weights are missing";
-    return nullptr;
-  }
-  return std::make_unique<Runner>();
-}
-
-/// Runs `launch` and records its result and what it logged, in order.
-template<typename Config, typename Launch>
-void Serve(std::string_view name, Config config, Launch launch,
-           const fs::path& base, server::ServeServerConfig shared = {},
-           bool check_only = false, std::vector<std::string> tokens = {}) {
-  const bool rerank = std::is_same_v<Config, server::RerankServeConfig>;
-  transcript << name << ":\n";
-  std::ostringstream captured;
-  auto* cerr = std::cerr.rdbuf(captured.rdbuf());
-  auto* clog = std::clog.rdbuf(captured.rdbuf());
-  std::string result;
-  std::string after;
-  {
-    gufo::ext::Registry registry;
-    registry.BeginExtension({.name = "fake-extension"});
-    registry.AddProvider({.id = "fake"});
-    server::ServeLaunchContext context(
-        registry, std::move(shared),
-        {.command = rerank ? "serve rerank" : "serve embedding",
-         .tokens = std::move(tokens)},
-        check_only);
-    try {
-      const auto returned = launch(context, config);
-      result = returned ? "exit=" + std::to_string(returned->exit_code) +
-                              " usage=" + std::to_string(returned->print_usage)
-                        : "serves";
-    } catch (const std::exception& thrown) {
-      result = "threw " + std::string(thrown.what());
-    }
-    if (result == "serves") {
-      std::ostringstream outer;
-      std::swap(transcript, outer);
-      if (const auto& service = context.services().embeddings) {
-        Describe("  service", *service);
-        for (const std::size_t count : {1, 2, 1}) {
-          transcript << "  ";
-          PostEmbeddings(*service,
-                         Input(std::vector<std::string>(count, "a")) + '}');
-          transcript << " lost=" << service->device_lost() << '\n';
-        }
-      }
-      if (const auto& service = context.services().rerank) {
-        Describe("  service", *service);
-        for (const std::size_t count : {1, 2, 1}) {
-          transcript << "  ";
-          PostRerank(*service, std::vector<std::string>(count, "a"));
-          transcript << " lost=" << service->device_lost() << '\n';
-        }
-      }
-      std::swap(transcript, outer);
-      after = outer.str();
-    }
-  }
-  std::cerr.rdbuf(cerr);
-  std::clog.rdbuf(clog);
-  RecordLog(captured.str(), base);
-  transcript << "  " << result << '\n' << after;
-}
-
-void EmbeddingLaunches(const fs::path& base) {
-  Section(kHip ? "embedding launch (HIP)" : "embedding launch (CPU)");
-  const auto run =
-      [&](std::string_view name, server::EmbeddingServeConfig config,
-          server::ServeServerConfig shared = {}, bool check_only = false,
-          std::vector<std::string> tokens = {}) {
-        Serve(name, std::move(config), server::LaunchEmbeddingServer, base,
-              std::move(shared), check_only, std::move(tokens));
-      };
-  const auto model = [&](const char* directory) {
-    server::EmbeddingServeConfig config;
-    config.model = base / directory;
-    return config;
-  };
-  run("no model", {});
-  run("check without a model", {}, {}, true);
-  run("check", model("plain"), {}, true);
-  run("unknown provider option", model("plain"), {}, false, {"--nope"});
-  run("a provider option", model("plain"), {}, false, {"--provider", "fake"});
-  server::ServeServerConfig shared;
-  shared.log_level = server::LogLevel::kError;
-  run("quiet", model("plain"), shared);
-  shared.port = 70000;
-  run("a bad port", model("plain"), shared);
-  run("plain", model("plain"));
-  const std::pair<const char*, std::string_view> configs[] = {
-      {"malformed", R"({"prompts":)"},
-      {"empty", ""},
-      {"duplicate", R"({"prompts":{"a":"1","a":"2"}})"},
-      {"trailing", R"({"prompts":{}} x)"},
-      {"array", R"({"prompts":["q: "]})"},
-      {"number", R"({"prompts":{"fine":"x","query":3}})"},
-      {"null", R"({"prompts":null})"},
-      {"list", R"([{"prompts":3}])"},
-  };
-  for (const auto& [directory, text] : configs) {
-    Write(base / directory / "config_sentence_transformers.json", text);
-    run(directory, model(directory));
-  }
-  Write(base / "prompts/config_sentence_transformers.json",
-        R"({"prompts":{"query":"q: ","caf\u00e9":"c: "}})");
-  auto prompted = model("prompts");
-  prompted.served_model_names = {"first", "second", "third"};
-  prompted.default_prompt_name = "query";
-  run("names and a prompt", prompted);
-  prompted.served_model_names = {"a-served-name-longer-than-an-inline-buffer",
-                                 "an-alias-longer-than-an-inline-buffer"};
-  run("long names", prompted);
-  prompted.served_model_names = {""};
-  run("an empty served name", prompted);
-  prompted.default_prompt_name = "nope";
-  run("an unknown prompt", prompted);
-  provider.probe = false;
-  run("another model", model("plain"));
-  provider = {};
-  provider.create = false;
-  run("a failed load", model("plain"));
-  provider = {};
-  provider.throws = true;
-  run("a load that throws", model("plain"));
-  provider = {};
-}
-
-void RerankLaunches(const fs::path& base) {
-  Section("rerank launch");
-  const auto run = [&](std::string_view name, server::RerankServeConfig config,
-                       server::ServeServerConfig shared = {},
-                       bool check_only = false,
-                       std::vector<std::string> tokens = {}) {
-    Serve(name, std::move(config), server::LaunchRerankServer, base,
-          std::move(shared), check_only, std::move(tokens));
-  };
-  server::RerankServeConfig model;
-  model.model = base / "plain";
-  run("no model", {});
-  run("check", model, {}, true);
-  run("unknown provider option", model, {}, false, {"--nope"});
-  run("a provider option", model, {}, false, {"--provider", "fake"});
-  server::ServeServerConfig shared;
-  shared.host = "bad";
-  run("a bad host", model, shared);
-  run("directory name", model);
-  provider.id = "runner-name";
-  run("runner name", model);
-  auto named = model;
-  named.served_model_names = {"first", "second"};
-  run("served names", named);
-  named.served_model_names = {"a-served-name-longer-than-an-inline-buffer",
-                              "an-alias-longer-than-an-inline-buffer"};
-  run("long names", named);
-  named.served_model_names = {""};
-  run("an empty served name", named);
-  provider = {};
-  provider.probe = false;
-  run("another model", model);
-  provider = {};
-  provider.resolve = "tokenizer.json is missing";
-  run("incomplete files", model);
-  provider = {};
-  provider.create = false;
-  run("a failed load", model);
-  provider = {};
-  provider.throws = true;
-  run("a load that throws", model);
-  provider = {};
-}
-
-void RegisterProviders() {
-  gufo::ext::RegisterEmbeddingProvider(
-      {.id = "fake-embedder",
-       .probe = [](std::string_view) { return provider.probe; },
-       .create_with_options = Create<FakeEmbedder, gufo::ext::EmbeddingRunner,
-                                     gufo::ext::EmbeddingRunnerOptions>});
-  gufo::ext::RegisterRerankProvider(
-      {.id = "fake-reranker",
-       .probe = [](std::string_view) { return provider.probe; },
-       .resolve =
-           [](std::string_view, std::string* error) {
-             *error = provider.resolve;
-             return provider.resolve.empty();
-           },
-       .create_with_options = Create<FakeReranker, gufo::ext::RerankRunner,
-                                     gufo::ext::RerankRunnerOptions>});
-}
-
 }  // namespace
 
 int main(int argc, char** argv) {
-  const fs::path base =
-      fs::temp_directory_path() /
-      ("gufo-embed-scenario-" + std::to_string(gufo::platform::ProcessId()));
-  fs::create_directories(base / "plain");
   EmbeddingServices();
   RerankServices();
   EmbeddingRoutes();
   RerankRoutes();
   DeviceLossWithAnAnswer();
-  RegisterProviders();
-  EmbeddingLaunches(base);
-  RerankLaunches(base);
-  std::error_code ignored;
-  fs::remove_all(base, ignored);
   return Finish(argc, argv, "embed_scenario_test", GUFO_EMBED_SCENARIOS);
 }

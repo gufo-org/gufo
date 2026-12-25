@@ -18,11 +18,10 @@
 #include "src/serving/audio/cpp/speech_runner.hpp"
 #include "src/serving/audio/cpp/transcription_runner.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
-#include "src/serving/embed/cpp/embedding_service.hpp"
-#include "src/serving/embed/cpp/rerank_service.hpp"
 #include "src/serving/media/media_service/cpp/media_jobs.hpp"
 #include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "tests/support/http_server.hpp"
+#include "tests/support/model_services.hpp"
 
 namespace gufo::test {
 
@@ -115,7 +114,7 @@ inline std::optional<server::HttpResponse> AskRoute(
 
 /// Gives `host` what a server adds to its services.
 inline void CompleteHost(GufoApiHost& host) {
-  host.device_lost = [](void*) { return 0; };
+  host.device_lost = [](void*, bool) { return 0; };
   host.jobs = [](void*, GufoApiJobs*) {};
   host.ready = [](void*, GufoHttpBytesSink, GufoHttpBytesSink, void*) {
     return 0;
@@ -164,7 +163,7 @@ inline bool HasRoute(GufoApiModelRunner GufoApiHost::* member,
                      std::string_view path) {
   const server::EmbeddingService unready({.model_root = "no-model"});
   GufoApiHost host{};
-  (host.*member).service = unready.service();
+  (host.*member).service = unready.host().service;
   server::HttpRequest request;
   request.method = "POST";
   request.path = path;
@@ -182,14 +181,14 @@ inline bool IsRerankApiPath(std::string_view path) {
 inline server::HttpResponse HandleEmbeddingsApiRequest(
     const server::HttpRequest& request, server::EmbeddingService& service) {
   GufoApiHost host{};
-  host.embeddings = server::EmbeddingHost(service);
+  host.embeddings = service.host();
   return RouteAnswer(host, request);
 }
 
 inline server::HttpResponse HandleRerankApiRequest(
     const server::HttpRequest& request, server::RerankService& service) {
   GufoApiHost host{};
-  host.rerank = server::RerankHost(service);
+  host.rerank = service.host();
   return RouteAnswer(host, request);
 }
 

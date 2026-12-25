@@ -43,6 +43,7 @@ mod video;
 mod video_runner;
 mod wire;
 
+pub use decision::{DecideError, Decided, decide_body};
 pub use ffi::*;
 
 #[cfg(test)]

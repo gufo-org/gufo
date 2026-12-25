@@ -117,7 +117,9 @@
       "id": "service-host",
       "priority": 10,
       "paths": [
-        "src/serving/launch/serve_host/**"
+        "src/serving/launch/serve_host/**",
+        "src/serving/launch/model_serve_launch.*",
+        "src/cli/dispatch/src/serve/model.rs"
       ],
       "owners": [
         "qwen3-reranker-0.6b",

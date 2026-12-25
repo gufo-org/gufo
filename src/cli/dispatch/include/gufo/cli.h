@@ -5,7 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "gufo/api.h"
 #include "gufo/extension_manager.h"
+#include "gufo/serve_host.h"
 #include "gufo/video_parameters.h"
 
 #ifdef __cplusplus
@@ -107,26 +109,22 @@ typedef struct GufoCliSampling {
 typedef struct GufoCliDecideRequest {
   GufoCliBytes model;
   GufoCliBytes mmproj;
-  GufoCliBytes request;
   uint64_t context;
-  bool jsonl;
   const GufoCliBytes* provider_options;
   size_t provider_option_count;
 } GufoCliDecideRequest;
 
-typedef struct GufoCliDecisionService GufoCliDecisionService;
-typedef void (*GufoCliDecisionResultFn)(void* context, GufoCliBytes output,
-                                        GufoCliBytes error, int32_t status);
-typedef void (*GufoCliDecisionResultWithTimingFn)(
-    void* context, GufoCliBytes output, GufoCliBytes error, int32_t status,
-    double milliseconds, bool report_timing);
-typedef GufoCliDecisionService* (*GufoCliDecisionCreateFn)(
-    GufoCliRegistry* registry, const GufoCliDecideRequest* request,
-    void* context, GufoCliDecisionResultFn result);
-typedef void (*GufoCliDecisionFn)(GufoCliDecisionService* service,
-                                  GufoCliBytes body, void* context,
-                                  GufoCliDecisionResultWithTimingFn result);
-typedef void (*GufoCliDecisionCloseFn)(GufoCliDecisionService* service);
+/* Answers over the loaded model, once; `runner` has no Rust service. */
+typedef void (*GufoCliDecisionRunFn)(void* context,
+                                     const GufoApiDecisionRunner* runner);
+/* Why the model did not open, with the exit code. */
+typedef void (*GufoCliDecisionErrorFn)(void* context, GufoCliBytes message,
+                                       int32_t status);
+/* Opens the model, calls `run` and unloads the model, or calls `error`. */
+typedef void (*GufoCliDecideFn)(GufoCliRegistry* registry,
+                                const GufoCliDecideRequest* request,
+                                void* context, GufoCliDecisionRunFn run,
+                                GufoCliDecisionErrorFn error);
 
 /* The speech recognition model of one `gufo transcribe`. */
 typedef struct GufoCliTranscriber GufoCliTranscriber;
@@ -425,29 +423,25 @@ typedef struct GufoCliServeSpeech {
   size_t voice_language_count;
 } GufoCliServeSpeech;
 
-typedef struct GufoCliServeEmbedding {
-  GufoCliBytes model;
-  const GufoCliBytes* served_model_names;
-  size_t served_model_name_count;
-  GufoCliBytes default_prompt_name;
-} GufoCliServeEmbedding;
+typedef enum GufoCliModelKind {
+  GUFO_CLI_MODEL_EMBEDDING = 0,
+  GUFO_CLI_MODEL_RERANK = 1,
+  GUFO_CLI_MODEL_DECISION = 2,
+} GufoCliModelKind;
 
-typedef struct GufoCliServeDecision {
+/* An embedding, rerank or decision model. The command owns its service, a
+   GufoDecisionService or else a GufoEmbedService. */
+typedef struct GufoCliServeModel {
+  GufoCliModelKind kind;
+  GufoServeLaunch launch;
   GufoCliBytes model;
+  /* The first --served-model-name; empty without one. */
+  GufoCliBytes served_model_name;
+  /* Of a decision model. */
   GufoCliBytes mmproj;
-  const GufoCliBytes* served_model_names;
-  size_t served_model_name_count;
-  GufoCliUnsigned context;
-} GufoCliServeDecision;
+  size_t context;
+} GufoCliServeModel;
 
-typedef struct GufoCliServeRerank {
-  GufoCliBytes model;
-  const GufoCliBytes* served_model_names;
-  size_t served_model_name_count;
-} GufoCliServeRerank;
-
-/* An experimental media modality: `modality` is the subcommand,
-   "audio-generation", "frame-postprocess" or "object-generation". */
 typedef struct GufoCliServeMedia {
   GufoCliBytes modality;
   GufoCliBytes model;
@@ -469,9 +463,7 @@ typedef struct GufoCliServeRequest {
   const GufoCliServeVideo* video;
   const GufoCliServeImage* image;
   const GufoCliServeSpeech* speech;
-  const GufoCliServeEmbedding* embedding;
-  const GufoCliServeDecision* decision;
-  const GufoCliServeRerank* rerank;
+  const GufoCliServeModel* model;
   const GufoCliServeMedia* media;
   /* Only check the request, before its model is downloaded: every error that
      needs no model file, and whether `model_provider` (or, when that is
@@ -857,9 +849,9 @@ typedef struct GufoCliHost {
   GufoCliExitOnSignalFn exit_on_signal;
   GufoCliStderrIsTerminalFn stderr_is_terminal;
   GufoCliHipProbeFn probe_hip;
-  GufoCliDecisionCreateFn decide_create;
-  GufoCliDecisionFn decide_stream;
-  GufoCliDecisionCloseFn decide_close;
+  GufoCliDecideFn decide;
+  /* Flushes the C and C++ streams, which Rust writes to as well. */
+  GufoCliPrintFn flush_output;
   GufoCliSpeakProbeFn probe_speak;
   GufoCliSpeakDriverFn speak_driver;
   GufoCliDiagnoseCollectFn diagnose_collect;

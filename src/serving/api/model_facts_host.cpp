@@ -11,9 +11,6 @@
 #include "src/serving/api/model_service_host.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
-#include "src/serving/decision/cpp/decision_service.hpp"
-#include "src/serving/embed/cpp/embedding_service.hpp"
-#include "src/serving/embed/cpp/rerank_service.hpp"
 #include "src/serving/media/media_service/cpp/media_service.hpp"
 #include "src/serving/text/generation_metrics.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
@@ -79,23 +76,21 @@ std::string LlamaMetrics(TextGenerationBackend& b) {
 void VisitModels(TextGenerationBackend* backend,
                  const VideoJobService* video_jobs, const TtsService* tts,
                  const AsrService* asr, const ImageService* images,
-                 const EmbeddingService* embeddings,
-                 const DecisionService* decisions, const RerankService* rerank,
                  const MediaService* media,
                  const std::function<void(const GufoApiModel&)>& add) {
-  const auto add_all =
-      [&](const std::string& primary, const std::vector<std::string>& aliases,
-          std::string_view owner, std::string_view capability,
-          std::string_view gufo = {}, std::uint32_t modalities = 0) {
-        for (const auto& id : ServedIds(primary, aliases))
-          add({.id = Slice(id),
-               .owned_by = Slice(owner),
-               .context_length = 0,
-               .root = {},
-               .capability = Slice(capability),
-               .gufo = Slice(gufo),
-               .modalities = modalities});
-      };
+  const auto add_all = [&](const std::string& primary,
+                           const std::vector<std::string>& aliases,
+                           std::string_view owner, std::string_view capability,
+                           std::string_view gufo = {}) {
+    for (const auto& id : ServedIds(primary, aliases))
+      add({.id = Slice(id),
+           .owned_by = Slice(owner),
+           .context_length = 0,
+           .root = {},
+           .capability = Slice(capability),
+           .gufo = Slice(gufo),
+           .modalities = 0});
+  };
   if (backend != nullptr) {
     const std::uint32_t modalities =
         GUFO_API_TEXT |
@@ -137,20 +132,9 @@ void VisitModels(TextGenerationBackend* backend,
   if (images != nullptr)
     add_all(images->model_id(), images->model_aliases(),
             "operator-supplied-qwen", "image");
-  if (embeddings != nullptr && embeddings->ready())
-    add_all(embeddings->model_id(), embeddings->model_aliases(),
-            "operator-supplied-gemma", "embedding");
-  if (rerank != nullptr && rerank->ready())
-    add_all(rerank->model_id(), rerank->model_aliases(), "gufo", "rerank");
   if (media != nullptr && media->ready())
     add_all(media->model_id(), media->model_aliases(), "gufo",
             CapabilityName(media->capability()), MediaModelJson(*media).dump());
-  if (decisions != nullptr)
-    add_all(
-        decisions->model_id(), decisions->model_aliases(), "gufo", "decision",
-        {},
-        GUFO_API_TEXT |
-            (decisions->multimodal() ? GUFO_API_IMAGE | GUFO_API_AUDIO : 0U));
 }
 
 void VisitProps(const TextGenerationBackend& b,
@@ -207,17 +191,11 @@ void VisitSlots(const TextGenerationBackend& b,
 
 std::function<std::string()> MetricsEndpoint(
     const std::shared_ptr<TextGenerationBackend>& text,
-    const std::shared_ptr<EmbeddingService>& embeddings,
-    const std::shared_ptr<AsrService>& asr,
-    const std::shared_ptr<RerankService>& rerank) {
+    const std::shared_ptr<AsrService>& asr) {
   if (text != nullptr)
     return [text] { return LlamaMetrics(*text); };
-  if (embeddings != nullptr)
-    return [embeddings] { return embeddings->RenderMetrics(); };
   if (asr != nullptr)
     return [asr] { return asr->RenderMetrics(); };
-  if (rerank != nullptr)
-    return [rerank] { return rerank->RenderMetrics(); };
   return {};
 }
 
