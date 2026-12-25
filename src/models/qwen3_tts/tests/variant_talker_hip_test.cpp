@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,7 @@
 #include "src/models/qwen3_tts/hip/talker_runtime.hpp"
 #include "src/models/qwen3_tts/tokenizer.hpp"
 #include "tests/support/model_path.hpp"
+#include "tests/support/source_path.hpp"
 
 namespace {
 
@@ -172,6 +174,16 @@ NpyArray<Element> ReadNpy(const std::filesystem::path& path,
   return result;
 }
 
+// The prompt rows are stored as the bits of their bfloat16 values.
+std::vector<float> ReadPrompt(const std::filesystem::path& path) {
+  const auto bits = ReadNpy<std::uint16_t>(path, "<u2");
+  std::vector<float> values(bits.values.size());
+  std::ranges::transform(bits.values, values.begin(), [](std::uint16_t value) {
+    return std::bit_cast<float>(static_cast<std::uint32_t>(value) << 16U);
+  });
+  return values;
+}
+
 double Cosine(std::span<const float> left, std::span<const float> right) {
   Check(left.size() == right.size(), "comparison shape mismatch");
   double dot = 0.0;
@@ -241,8 +253,7 @@ void CheckGreedyCodes(qwen3_tts_hip::TalkerHipRuntime* runtime,
 
 void TestVoiceDesign(const std::filesystem::path& root,
                      const std::filesystem::path& artifacts) {
-  const auto expected_prompt =
-      ReadNpy<float>(artifacts / "greedy_prompt.npy", "<f4");
+  const auto expected_prompt = ReadPrompt(artifacts / "greedy_prompt_bf16.npy");
   const auto expected_codes =
       ReadNpy<std::int32_t>(artifacts / "greedy_codes.npy", "<i4");
   std::string error;
@@ -268,7 +279,7 @@ void TestVoiceDesign(const std::filesystem::path& root,
                                         &prompt, &error),
         error);
   Check(prompt.tokens == 58, "VoiceDesign prompt length");
-  const double cosine = Cosine(prompt.embeddings, expected_prompt.values);
+  const double cosine = Cosine(prompt.embeddings, expected_prompt);
   std::cout << "voice_design_prompt_cosine=" << cosine << '\n';
   Check(cosine > 0.9999, "VoiceDesign prompt parity");
   CheckGreedyCodes(runtime.get(), prompt, expected_codes.values);
@@ -276,8 +287,7 @@ void TestVoiceDesign(const std::filesystem::path& root,
 
 void TestBase(const std::filesystem::path& root,
               const std::filesystem::path& artifacts) {
-  const auto expected_prompt =
-      ReadNpy<float>(artifacts / "greedy_prompt.npy", "<f4");
+  const auto expected_prompt = ReadPrompt(artifacts / "greedy_prompt_bf16.npy");
   const auto expected_codes =
       ReadNpy<std::int32_t>(artifacts / "greedy_codes.npy", "<i4");
   const auto reference_codes =
@@ -303,8 +313,8 @@ void TestBase(const std::filesystem::path& root,
             &input_ids, &error),
         error);
   Check(tokenizer.EncodeReferencePrompt(
-            "Okay. Yeah. I resent you. I love you. I respect you. But you know "
-            "what? You blew it! And thanks to you.",
+            "It is said with truth that every building is constructed stone by "
+            "stone, and the same may be said of knowledge. Extract.",
             &reference_ids, &error),
         error);
   qwen3_tts_hip::TalkerPromptOutput prompt;
@@ -320,8 +330,8 @@ void TestBase(const std::filesystem::path& root,
             },
             &prompt, &error),
         error);
-  Check(prompt.tokens == 110, "Base ICL prompt length");
-  const double cosine = Cosine(prompt.embeddings, expected_prompt.values);
+  Check(prompt.tokens == 134, "Base ICL prompt length");
+  const double cosine = Cosine(prompt.embeddings, expected_prompt);
   std::cout << "base_prompt_cosine=" << cosine << '\n';
   Check(cosine > 0.999, "Base ICL prompt parity");
   CheckGreedyCodes(runtime.get(), prompt, expected_codes.values);
@@ -329,29 +339,33 @@ void TestBase(const std::filesystem::path& root,
 
 }  // namespace
 
-int main() {
-  const auto from_env = [](const char* name) {
-    const char* value = std::getenv(name);
-    return std::filesystem::path(value != nullptr ? value : "");
-  };
-  const std::filesystem::path voice_design_root =
-      from_env("QWEN3_TTS_VOICE_DESIGN_MODEL");
-  const std::filesystem::path base_root =
-      gufo::testing::ModelPath("qwen3-tts", "QWEN3_TTS_BASE_MODEL");
-  const std::filesystem::path artifact_root = from_env("QWEN3_TTS_ARTIFACTS");
-  if (!std::filesystem::is_regular_file(voice_design_root /
-                                        "model.safetensors") ||
-      !std::filesystem::is_regular_file(base_root / "model.safetensors") ||
-      !std::filesystem::is_regular_file(artifact_root / "voice_design" /
-                                        "greedy_prompt.npy") ||
-      !std::filesystem::is_regular_file(artifact_root / "base" /
-                                        "greedy_prompt.npy")) {
-    std::cerr << "SKIP qwen3_tts_variant_talker_hip_test: models or artifacts "
-                 "are unavailable\n";
+// Runs one variant, so that each needs only its own model.
+int main(int argc, char** argv) {
+  const std::string_view variant = argc == 2 ? argv[1] : "";
+  Check(variant == "voice_design" || variant == "base",
+        "usage: variant_talker_hip_test voice_design|base");
+  std::filesystem::path model_root;
+  if (variant == "base") {
+    model_root = gufo::testing::ModelPath("qwen3-tts", "QWEN3_TTS_BASE_MODEL");
+  } else if (const char* value = std::getenv("QWEN3_TTS_VOICE_DESIGN_MODEL")) {
+    model_root = value;
+  }
+  if (model_root.empty()) {
+    std::cerr << "SKIP qwen3_tts_variant_talker_hip_test " << variant
+              << ": no model given\n";
     return 77;
   }
-  TestVoiceDesign(voice_design_root, artifact_root / "voice_design");
-  TestBase(base_root, artifact_root / "base");
-  std::cout << "PASS qwen3_tts_variant_talker_hip_test\n";
+  Check(std::filesystem::is_regular_file(model_root / "model.safetensors"),
+        "no model.safetensors in " + model_root.string());
+  const std::filesystem::path artifacts =
+      std::filesystem::path(
+          gufo::testing::SourcePath(GUFO_QWEN3_TTS_REFERENCE)) /
+      variant;
+  if (variant == "base") {
+    TestBase(model_root, artifacts);
+  } else {
+    TestVoiceDesign(model_root, artifacts);
+  }
+  std::cout << "PASS qwen3_tts_variant_talker_hip_test " << variant << '\n';
   return 0;
 }

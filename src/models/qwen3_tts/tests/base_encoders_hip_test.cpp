@@ -19,6 +19,7 @@
 #include "src/models/qwen3_tts/hip/speech_decoder_runtime.hpp"
 #include "src/models/qwen3_tts/hip/speech_encoder_runtime.hpp"
 #include "tests/support/model_path.hpp"
+#include "tests/support/source_path.hpp"
 
 namespace {
 
@@ -302,13 +303,14 @@ int main(int argc, char** argv) {
       argc == 3 ? std::filesystem::path(argv[1])
                 : gufo::testing::ModelPath("qwen3-tts", "QWEN3_TTS_BASE_MODEL");
   const std::filesystem::path artifacts =
-      argc == 3 ? argv[2] : "artifacts/qwen3_tts/base";
-  if (!std::filesystem::is_regular_file(model_root / "model.safetensors") ||
-      !std::filesystem::is_regular_file(artifacts / "reference.wav")) {
-    std::cerr << "SKIP qwen3_tts_base_encoders_hip_test: model or artifacts "
-                 "are unavailable\n";
+      argc == 3 ? argv[2]
+                : gufo::testing::SourcePath(GUFO_QWEN3_TTS_REFERENCE) + "/base";
+  if (model_root.empty()) {
+    std::cerr << "SKIP qwen3_tts_base_encoders_hip_test: no model given\n";
     return 77;
   }
+  Check(std::filesystem::is_regular_file(model_root / "model.safetensors"),
+        "no model.safetensors in " + model_root.string());
   const qwen3_tts::AudioBuffer audio = ReadWav(artifacts / "reference.wav");
   std::string error;
 
