@@ -14,7 +14,6 @@
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/gguf_reader.hpp>
-#include <gufo/ext/host_budget.hpp>
 #include <gufo/ext/platform/prefault.hpp>
 #include <numeric>
 #include <stdexcept>
@@ -893,7 +892,7 @@ std::unique_ptr<Engine> Engine::Load(
       P.PlanBytes(Bytes(w.output_norm));
       P.PlanBytes(Bytes(w.hc_head_read));
     };
-    bool stream = streaming.stream || streaming.cache_bytes != 0;
+    bool stream = streaming.stream == true || streaming.cache_bytes != 0;
     if (!stream) {
       // Stream when the resident model would not leave the sessions and
       // prompt passes their memory.
@@ -906,12 +905,16 @@ std::unique_ptr<Engine> Engine::Load(
         if (!size_error)
           mtp_bytes = size;
       }
-      const std::uint64_t needed = whole.total() + mtp_bytes +
-                                   streaming.other_resident_bytes +
-                                   kResidentReserveBytes;
-      const std::uint64_t available = ext::HostAvailableBytes();
-      stream = available != 0 && needed > available;
-      e->streaming_decision_ = {stream, needed, available};
+      e->streaming_decision_ = expert_stream::DecideResidency(
+          streaming.stream,
+          whole.total() + mtp_bytes + streaming.other_resident_bytes,
+          kResidentReserveBytes);
+      if (e->streaming_decision_.residency ==
+          expert_stream::Residency::kRefused)
+        throw std::runtime_error(
+            expert_stream::DescribeResidency(e->streaming_decision_));
+      stream = e->streaming_decision_.residency ==
+               expert_stream::Residency::kStreamed;
     }
     WeightLoader L(*e->reader_, e->stream_);
     plan(L, stream);

@@ -35,6 +35,7 @@
 #include "native_internal.h"
 #include "tp.h"
 #include "v41_dspark.h"
+#include <gufo/ext/experimental/expert_stream.hpp>
 #include <gufo/ext/host.hpp>
 #include <gufo/ext/mapped_prefetch.hpp>
 #include <gufo/ext/platform/publish.hpp>
@@ -2072,21 +2073,21 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
 
     /* Stream when asked to, or when the whole model does not fit. A TP2
      * rank keeps its rows of every expert resident. */
-    if (e->tp && (opt->stream_experts || opt->expert_cache_bytes != 0)) {
+    if (e->tp && (opt->stream_experts == true || opt->expert_cache_bytes != 0)) {
       fprintf(stderr, "ds41: a TP2 rank keeps every expert resident: drop --stream-experts "
                       "and --expert-cache-bytes\n");
       ds41_engine_close(e);
       *out = NULL;
       return 1;
     }
-    bool streaming = opt->stream_experts || opt->expert_cache_bytes != 0;
+    bool streaming = opt->stream_experts == true || opt->expert_cache_bytes != 0;
     if (!narrow_f32_routers(e->weights, e->model)) {
       fprintf(stderr, "ds41: failed to upload the BF16 routers\n");
       ds41_engine_close(e);
       *out = NULL;
       return 1;
     }
-    const uint64_t available = ds41_expert_available_memory();
+    uint64_t available = ds41_expert_available_memory();
     const uint64_t router_bytes =
         e->weights->router_bf16
             ? (uint64_t)DS41_N_LAYER * router_elements(e->weights) * sizeof(uint16_t)
@@ -2099,7 +2100,7 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
       *out = NULL;
       return 1;
     }
-    const uint64_t needed = resident + dspark_resident_bytes(e->dspark) +
+    uint64_t needed = resident + dspark_resident_bytes(e->dspark) +
                             (e->tp && e->dspark ? ds41_dspark_head_bytes(e) : 0) +
                             (2ull << 30);
     if (e->tp && available != 0 && needed > available) {
@@ -2114,14 +2115,20 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
       *out = NULL;
       return 1;
     }
-    if (!streaming && available != 0 && needed > available) {
-      gufo::server::Logger::LogFormatted(
-          gufo::server::LogLevel::kInfo, "ds41",
-          "the model needs %.2f GiB (%.2f GiB weights, 2 GiB for sessions) and %.2f GiB "
-          "of memory is available, excluding free CMA: streaming routed experts",
-          (double)needed / 1073741824.0, (double)resident / 1073741824.0,
-          (double)available / 1073741824.0);
-      streaming = true;
+    if (!e->tp && !streaming) {
+      const auto decision = gufo::expert_stream::DecideResidency(
+          opt->stream_experts, needed - (2ull << 30), 2ull << 30);
+      needed = decision.needed_bytes;
+      available = decision.available_bytes;
+      if (decision.residency == gufo::expert_stream::Residency::kRefused)
+        throw std::runtime_error(gufo::expert_stream::DescribeResidency(decision));
+      streaming = decision.residency == gufo::expert_stream::Residency::kStreamed;
+      if (streaming)
+        gufo::server::Logger::LogFormatted(
+            gufo::server::LogLevel::kInfo, "ds41", "%s",
+            gufo::expert_stream::DescribeResidency(decision).c_str());
+    }
+    if (streaming) {
       resident = model_resident_bytes(e->model, e->weights, streaming) + router_bytes +
                  ds41_engine_head_sketch_bytes(e);
     }

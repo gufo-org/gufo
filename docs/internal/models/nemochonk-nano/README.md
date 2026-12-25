@@ -138,8 +138,9 @@ the loader narrows back exactly).
 
 ## Streamed experts
 
-- With `--stream-experts`, `--expert-cache-bytes`, or when the resident
-  model would leave the host less than 4 GiB, `Engine::Load` uploads
+- With `--stream-experts`, `--expert-cache-bytes`, or, without either, when
+  the resident model would leave less than 4 GiB of the memory its weights
+  come from (`expert_stream::DecideResidency`), `Engine::Load` uploads
   everything but the trunk's routed experts (28 MoE blocks, 512 experts of
   3.2 MiB each, 48 GB) and creates a `gufo::expert_stream::Store` over the
   GGUF's `ffn_up_exps` / `ffn_down_exps` tensors (two pieces per expert).

@@ -471,6 +471,7 @@ if (ENGINE_ENABLE_HIP)
   # device cache for extensions (include/gufo/ext/experimental/expert_stream.hpp).
   add_library(gufo_expert_stream_hip STATIC
     src/runtime/hip/expert_stream/file_reads.cpp
+    src/runtime/hip/expert_stream/residency.cpp
     src/runtime/hip/expert_stream/store.cpp
     src/runtime/hip/expert_stream/store_setup.cpp)
   target_compile_definitions(gufo_expert_stream_hip PRIVATE _GNU_SOURCE

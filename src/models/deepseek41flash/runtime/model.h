@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <gufo/ext/text.hpp>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace gufo::distributed {
@@ -54,11 +55,11 @@ struct ds41_engine_options {
    * load probe's replay check measures the replay against it. */
   bool exact_prefill;
   /* Keep only dense weights resident and stream routed experts from the
-   * SSD through a bounded cache. A model that does not fit available memory
-   * streams without it. */
-  bool stream_experts;
+   * SSD through a bounded cache. False keeps every expert resident, and the
+   * open fails when the model does not fit; nullopt streams only then. */
+  std::optional<bool> stream_experts;
   /* Streamed expert cache bytes; 0 sizes it from available memory. Nonzero
-   * implies stream_experts. */
+   * streams. */
   uint64_t expert_cache_bytes;
   /* Runs the engine as rank tp->rank() of a TP2 pair: it loads that rank's
    * rows of the split weights (ds41_tp_split), streams its routed expert
