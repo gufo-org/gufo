@@ -40,6 +40,28 @@ class WorkflowTest(unittest.TestCase):
         for seeder in main_caches.SEEDERS:
             self.assertRegex(self.text[seeder.workflow], r"(?m)^concurrency:\n(  #.*\n)*  group: ", seeder.workflow)
 
+    def test_closed_pull_requests_stop_the_groups_of_their_checks(self):
+        """closed-pr.yml repeats the groups; a changed one would silently stop nothing."""
+        def group_of(text):
+            found = re.search(r"\nconcurrency:\n(?:  #.*\n)*  group: (>-\n(?:    .*\n)+|.*\n)", re.sub(r"\n +#.*", "", text))
+            group = " ".join(found[1].removeprefix(">-").split())
+            name = re.match(r"name: (.*)", text)[1]
+            # What the devlab-functional group adds for events that workflow skips.
+            group = re.sub(r"\$\{\{ \(\(github.event.action == 'synchronize'.*", "", group)
+            return (group.replace("${{ github.workflow }}", name).replace("${{ github.ref }}", "refs/pull/N/merge")
+                    .replace("${{ inputs.pr_number || github.event.pull_request.number }}", "N"))
+
+        closed = self.text["closed-pr.yml"].replace("${{ github.event.pull_request.number }}", "N")
+        self.assertEqual(re.findall(r"\n          - (.*)", closed),
+                         [group_of(self.text[name]) for name in
+                          ("checks.yml", "devlab-windows.yml", "devlab-linux.yml")])
+
+    def test_no_required_check_is_skipped_by_closing(self):
+        """A skipped job passes as a required check, also after the pull request is reopened."""
+        for name in ("checks.yml", "devlab-windows.yml", "devlab-linux.yml", "pr-title.yml", "windows-build.yml"):
+            triggers = self.text[name].split("\njobs:")[0]
+            self.assertNotRegex(triggers, r"types:.*\bclosed\b", name)
+
     def test_every_save_asks_for_room(self):
         saves = 0
         for name, text in self.text.items():

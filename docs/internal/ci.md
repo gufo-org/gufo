@@ -19,7 +19,8 @@ with a verb; a reusable workflow's jobs appear as `caller / called job`.
 | `devlab-linux.yml` | Linux validation | Build | GitHub Ubuntu, via `linux-build.yml` | When the plan selects work. Builds the candidate and `main` packages, and the checked candidate that correctness runs on. |
 | `devlab-linux.yml` | Linux validation | Run Linux model checks | Devlab Linux Strix Halo | Prepares while the hosted build runs, then tests once the packages arrive. |
 | `devlab-linux.yml` | Linux validation | Publish results | GitHub Ubuntu | After testing, failures included. Publishes the report and the `devlab/functional` status. |
-| `devlab-comment.yml` | Functional reporting | Update PR comment | GitHub Ubuntu | When Linux validation starts or ends. Keeps the PR comment current, also for forks, without running PR code. |
+| `devlab-comment.yml` | Functional reporting | Update PR comment | GitHub Ubuntu | When Linux validation starts or ends. Keeps the PR comment current, also for forks, without running PR code. Does nothing after a skipped run, or after a successful run of a branch of this repository, which reports itself. |
+| `closed-pr.yml` | Closed pull request | Stop the checks of a closed PR | GitHub Ubuntu | PR merged or closed. Cancels its running Repository checks, Windows validation and Linux validation by joining their concurrency groups. |
 | `caches.yml` | Actions caches | Prune caches | GitHub Ubuntu | Reusable after each cache-saving workflow, on PR close, nightly and manual. Deletes closed PRs' caches, superseded per-run entries and, over budget, other refs' large idle entries. Then refills caches `main` lost and reports `main`'s caches and the total. |
 | `pr-title.yml` | PR title | Validate PR title | GitHub Ubuntu | PR opened, edited, reopened or updated. |
 | `docs-website.yml` | Website docs | Request website development docs | GitHub Ubuntu | Pushes to main that change public docs, manual. Sends `gufo-docs` so gufo.blog refreshes its `development` docs. |
@@ -42,6 +43,14 @@ name, so renaming a job means updating the ruleset, `release-please.yml`'s check
 names and `devlab-comment.yml`'s `workflow_run` subscription in the same change.
 Toolboxes starts `windows-release.yml` by its dispatch type and downloads its
 `windows-release-<tag>-<attempt>` artifact by name.
+
+Several runs for one push are expected in two workflows. `pr-title.yml` starts
+again for every label and title edit because it checks both; it needs no API
+request, and cancelling the older run would leave a cancelled required check on
+the commit. `devlab-linux.yml` starts for every label too, but skips all except
+`devlab`, in a concurrency group of their own. Adding `devlab` restarts a
+running validation even of the same commit: the group cannot tell which commit
+that run tests, and a newer one must not wait for it.
 
 `devlab/functional` fails on correctness failures and on checked phases that
 are consistently slower than `main`. Missing or incomparable evidence is an

@@ -23,9 +23,15 @@ concurrency:
 jobs:
   publish:
     name: Update PR comment
+    # A skipped run never had a comment, and a successful run of a branch of
+    # this repository has replaced its own. Both would only cost API requests.
     if: >-
       github.repository == 'gufo-org/gufo' &&
-      github.event.workflow_run.event == 'pull_request'
+      github.event.workflow_run.event == 'pull_request' &&
+      (github.event.action != 'completed' ||
+       (github.event.workflow_run.conclusion != 'skipped' &&
+        (github.event.workflow_run.conclusion != 'success' ||
+         github.event.workflow_run.head_repository.full_name != github.repository)))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -77,7 +83,7 @@ jobs:
           # Update one comment per PR instead of adding one per run.
           # Both the placeholder and the report link their run.
           read -r comment_id comment_running comment_this_run < <(gh api --paginate \
-            "repos/$GITHUB_REPOSITORY/issues/$pr_number/comments" \
+            "repos/$GITHUB_REPOSITORY/issues/$pr_number/comments?per_page=100" \
             --jq '.[] | select(.user.login == "github-actions[bot]" and
                                (.body | startswith("<!-- devlab-functional -->"))) |
                   [.id, (.body | contains("<!-- devlab-functional:running -->")),

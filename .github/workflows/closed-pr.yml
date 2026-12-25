@@ -1,0 +1,37 @@
+name: Closed pull request
+
+# Stops the checks that still run when a pull request is merged or closed: each
+# job joins the concurrency group of one workflow, which cancels its run. That
+# takes no API request and no permission.
+#
+# Do not add `closed` to those workflows instead. Their jobs would then be
+# skipped under the names that merging requires, a skipped check counts as
+# passed, and a reopened pull request could merge on it.
+on:
+  pull_request:
+    types: [ closed ]
+
+permissions: {}
+
+jobs:
+  stop:
+    name: Stop the checks of a closed PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        # The groups of checks.yml, devlab-windows.yml and devlab-linux.yml.
+        # Not github.ref, which is the base branch once the PR is merged.
+        group:
+          - ci-Repository checks-refs/pull/${{ github.event.pull_request.number }}/merge
+          - windows-validation-refs/pull/${{ github.event.pull_request.number }}/merge
+          - devlab-functional-${{ github.event.pull_request.number }}
+    concurrency:
+      group: ${{ matrix.group }}
+      cancel-in-progress: true
+    steps:
+      - name: Report the stopped group
+        env:
+          GROUP: ${{ matrix.group }}
+        run: echo "Runs of \"$GROUP\" are stopped."

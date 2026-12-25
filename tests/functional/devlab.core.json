@@ -351,6 +351,7 @@
         ".github/workflows/benchmarks-website.yml",
         ".github/workflows/caches.yml",
         ".github/workflows/checks.yml",
+        ".github/workflows/closed-pr.yml",
         ".github/workflows/devlab-comment.yml",
         ".github/workflows/devlab-windows.yml",
         ".github/workflows/docs-website.yml",

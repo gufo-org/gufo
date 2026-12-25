@@ -59,7 +59,7 @@ jobs:
             echo "::notice::No single open PR has head $HEAD_SHA; a newer run reports instead."
             exit 0
           fi
-          comment_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$pr/comments" \
+          comment_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$pr/comments?per_page=100" \
             --jq '.[] | select(.user.login == "github-actions[bot]" and
                                (.body | startswith("<!-- review-guide -->"))) | .id' |
             head -1) || true
