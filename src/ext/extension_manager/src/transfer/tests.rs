@@ -22,9 +22,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-const RECORDED: &str = include_str!(
-    "../../../../../tests/ext/extension_manager/http_client_expected.json"
-);
+const RECORDED: &str =
+    include_str!("../../../../../tests/ext/extension_manager/http_client_expected.json");
 const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 const TOKEN: &str = "hf_fixture_token";
 const CHUNK: usize = 1 << 20;
@@ -120,9 +119,8 @@ impl Hub {
             return moved(&location);
         }
         if let Some(name) = path.strip_prefix("/cdn/") {
-            return file(name).map_or_else(|| reply(404, &[], ""), |data| {
-                self.cdn(request, name, &data)
-            });
+            return file(name)
+                .map_or_else(|| reply(404, &[], ""), |data| self.cdn(request, name, &data));
         }
         match path {
             "/api/ok" => reply(200, &[], r#"{"ok":true}"#),
@@ -367,9 +365,10 @@ impl Fixture {
             let config = crate::command::tests::config();
             let code = crate::command::run(&mut host, &config, &[b"list"]).unwrap();
             let line = |text: String, word: &str| {
-                let line = text.lines().find(|line| line.contains(word)).map(|line| {
-                    line.split_whitespace().collect::<Vec<_>>().join(" ")
-                });
+                let line = text
+                    .lines()
+                    .find(|line| line.contains(word))
+                    .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "));
                 line.unwrap_or_else(|| "null".into())
             };
             vec![
