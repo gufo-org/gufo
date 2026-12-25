@@ -248,6 +248,9 @@ struct FakeControl {
   std::optional<std::size_t> eos_after;
   // Requests share nothing unless asked; a capture observer implies it.
   bool snapshots{false};
+  // Prefill and restore costs the cache may plan with; none by default.
+  std::optional<gufo::cache::CostEstimate> cost;
+  bool fixed_rows{false};
   std::function<void()> snapshot_callback;
   // Like `snapshot_callback`, with the label of the request that captures.
   std::function<void(TextRunnerToken)> labeled_snapshot_callback;
@@ -312,7 +315,15 @@ struct FakeFrontier {
 class ObservedAdapter final : public gufo::cache::testing::FakeAdapter {
 public:
   explicit ObservedAdapter(std::shared_ptr<FakeControl> control)
-      : FakeAdapter(64), control_(std::move(control)) {}
+      : FakeAdapter(64), control_(std::move(control)) {
+    cost = control_->cost;
+  }
+  // Rows that stay in place while a session appends to them, so a disk write
+  // can read them meanwhile.
+  ObservedAdapter(std::shared_ptr<FakeControl> control, std::size_t max_rows)
+      : FakeAdapter(64, 16, max_rows), control_(std::move(control)) {
+    cost = control_->cost;
+  }
   std::unique_ptr<gufo::cache::Slot> CreateSlot(
       gufo::cache::MutationGuard& guard) override {
     control_->states_created.fetch_add(1, std::memory_order_relaxed);
@@ -550,7 +561,10 @@ public:
   CreateComponentCacheResources(gufo::cache::ResourceLedger& ledger,
                                 std::size_t) const override {
     return gufo::server::testing::MakeFakeCacheResources(
-        ledger, std::make_unique<ObservedAdapter>(control_),
+        ledger,
+        control_->fixed_rows
+            ? std::make_unique<ObservedAdapter>(control_, control_->max_context)
+            : std::make_unique<ObservedAdapter>(control_),
         {.private_blocks = 512,
          .row_backing_bytes = 1024,
          .total_row_bytes = 1U << 24,
