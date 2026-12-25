@@ -156,8 +156,14 @@ impl GufoHttpServer {
         })
     }
 
+    /// Whether a request is being answered, or a connection may bring one.
+    pub fn is_answering(&self) -> bool {
+        self.tracker.is_answering()
+    }
+
     pub fn stop(&self) {
-        // Every connection task watches the shutdown flag and closes at once.
+        // Every connection task watches the shutdown flag and closes at once,
+        // or as soon as an answer finished before is written.
         if !self.stopped.swap(true, Ordering::AcqRel) {
             let _ = self.shutdown_tx.send(true);
         }
@@ -167,5 +173,120 @@ impl GufoHttpServer {
 impl Drop for GufoHttpServer {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::{Application, Exchange, ReplyFuture};
+    use bytes::Bytes;
+    use http::Request;
+    use http_body_util::BodyExt;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::sync::mpsc::{Sender, channel};
+    use std::time::Instant;
+
+    /// More than the sockets of a connection hold.
+    const LARGE: usize = 32 << 20;
+
+    /// Answers `/large` at once and anything else after the stop.
+    struct Answers {
+        large: Bytes,
+        began: Mutex<Sender<()>>,
+    }
+
+    impl Application for Answers {
+        fn call(&self, request: Request<Exchange>) -> ReplyFuture {
+            let (head, exchange) = request.into_parts();
+            let (large, began) = (self.large.clone(), self.began.lock().unwrap().clone());
+            let reply = exchange.run(head, move |request, responder| {
+                began.send(()).unwrap();
+                while request.path() != "/large" && !request.cancel.is_cancelled() {
+                    std::thread::yield_now();
+                }
+                responder.respond_buffered(200, Vec::new(), large);
+            });
+            Box::pin(async move { reply.await.map(|body| body.map_err(Into::into).boxed_unsync()) })
+        }
+
+        fn device_lost(&self) -> bool {
+            false
+        }
+
+        fn liveness(&self) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    /// Stops a server while its clients have one request each, and returns
+    /// what `then` makes of them and how long the server took to end.
+    fn stopped<T>(
+        paths: &[&str],
+        keep: &str,
+        then: impl FnOnce(Vec<TcpStream>) -> T,
+    ) -> (T, Duration) {
+        let (began, begins) = channel();
+        let answers = Answers { large: vec![b'x'; LARGE].into(), began: Mutex::new(began) };
+        let options = ConnectionOptions {
+            max_request_body_bytes: 0,
+            max_connections: paths.len(),
+            sse_heartbeat_interval: Duration::ZERO,
+            keep_alive: true,
+            keep_alive_idle_timeout: Duration::from_secs(20),
+            max_requests_per_connection: 9,
+            write_stall_timeout: Duration::from_secs(20),
+            application: Arc::new(answers),
+        };
+        let server = GufoHttpServer::start("127.0.0.1", 0, options).unwrap();
+        std::thread::scope(|scope| {
+            let run = scope.spawn(|| server.run());
+            let clients = paths.iter().map(|path| {
+                let mut client = TcpStream::connect(("127.0.0.1", server.port())).unwrap();
+                client.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+                write!(client, "GET {path} HTTP/1.1\r\nHost: t\r\nConnection: {keep}\r\n\r\n")
+                    .unwrap();
+                begins.recv().unwrap();
+                if *path == "/large" {
+                    // The answer has begun.
+                    client.peek(&mut [0]).unwrap();
+                }
+                client
+            });
+            let clients = clients.collect();
+            server.stop();
+            let start = Instant::now();
+            let made = then(clients);
+            run.join().unwrap().unwrap();
+            (made, start.elapsed())
+        })
+    }
+
+    fn read(mut client: TcpStream) -> usize {
+        let mut reply = Vec::new();
+        let _ = client.read_to_end(&mut reply);
+        reply.windows(4).position(|end| end == b"\r\n\r\n").map_or(0, |at| reply.len() - at - 4)
+    }
+
+    #[test]
+    fn only_a_finished_answer_is_written_after_the_stop() {
+        for keep in ["close", "keep-alive"] {
+            let (sizes, took) = stopped(&["/large", "/late", "/large"], keep, |clients| {
+                std::thread::sleep(Duration::from_millis(100));
+                clients.into_iter().map(read).collect::<Vec<_>>()
+            });
+            assert_eq!(sizes, [LARGE, 0, LARGE], "{keep}");
+            assert!(took < Duration::from_secs(2), "{keep}: {took:?}");
+        }
+    }
+
+    #[test]
+    fn clients_that_never_read_hold_the_stop_for_two_seconds_together() {
+        for keep in ["close", "keep-alive"] {
+            let (_clients, took) = stopped(&["/large"; 8], keep, |clients| clients);
+            assert!(took >= Duration::from_millis(1900), "{keep}: {took:?}");
+            assert!(took < Duration::from_secs(4), "{keep}: {took:?}");
+        }
     }
 }

@@ -142,7 +142,7 @@ exit=75
   | [ERROR] [http] request=r2 event=completed method=POST path=/v1/rerank status=503 duration_ms=N outcome=completed  error_code=device_lost rss_mib=N host_available_mib=N
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] cancelled wait
-  | [ERROR] [http] request=r1 event=completed method=POST path=/v1/rerank status=503 duration_ms=N outcome=<either>  error_code=device_lost rss_mib=N host_available_mib=N
+  | [ERROR] [http] request=r1 event=completed method=POST path=/v1/rerank status=503 duration_ms=N outcome=disconnected  error_code=device_lost rss_mib=N host_available_mib=N
 === device lost, a request hangs ===
 at the time limit
 exit=75

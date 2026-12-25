@@ -629,8 +629,9 @@ typedef struct GufoServedModel {
    with status 75 instead. */
 int gufo_api_serve(const GufoServedModel* served);
 
-/* The model of the running server lost its device: shuts the server down, and
-   ends the process with status 75 after ten seconds at the latest. */
+/* The model of the running server lost its device: the server shuts down once
+   no request is being answered, after a second at the latest, and the process
+   ends with status 75 after ten seconds at the latest. */
 void gufo_api_device_lost(const GufoServerProcess* process);
 
 /* What `gufo_api_serve` does between the start of the listener and the end of

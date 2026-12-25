@@ -44,12 +44,6 @@ def signalled(server, *numbers):
         server.process.send_signal(number)
 
 
-def settled(text):
-    """Without what depends on which of two threads is first."""
-    return re.sub(r"(request=r1 .*status=503 .*outcome=)(completed|disconnected)",
-                  r"\1<either>", text)
-
-
 def started(program, directory, *options):
     server = Server(program, "rerank", directory, *options)
     server.listening()
@@ -81,7 +75,7 @@ def busy(program, directory, name, tasks, again=()):
             except OSError as error:
                 answer = type(error).__name__
         out += f"the client of '{task}' reads: {answer!r}\n"
-    return out + settled(server.end(stop=False))
+    return out + server.end(stop=False)
 
 
 def refused_after(program, directory):
@@ -99,7 +93,7 @@ def refused_after(program, directory):
                 answer = repr(late.recv(1 << 16))
         except OSError as error:
             answer = type(error).__name__
-        text = settled(server.end(stop=False))
+        text = server.end(stop=False)
     return f"a late client reads: {answer}\n{text}"
 
 
@@ -133,7 +127,7 @@ def lost(program, directory, task, options=()):
             text = server.end(stop=False)
             took = time.monotonic() - begin
     return (f"{'at the time limit' if took > 9 else 'at once'}\n"
-            + settled(text))
+            + text)
 
 
 def failed(program, directory):

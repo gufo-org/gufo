@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -28,13 +28,17 @@ const SSE_PING: &[u8] = b": ping\n\n";
 pub struct GufoHttpCancel {
     cancelled: AtomicBool,
     shutdown: watch::Receiver<bool>,
-    /// The handler was told of the server stop.
-    stop_seen: AtomicBool,
+    /// What came first, the end of the answer or the news of the server stop.
+    first: AtomicU8,
 }
+
+const NEITHER: u8 = 0;
+const STOP_SEEN: u8 = 1;
+const FINISHED: u8 = 2;
 
 impl GufoHttpCancel {
     pub(crate) fn new(shutdown: watch::Receiver<bool>) -> Self {
-        Self { cancelled: AtomicBool::new(false), shutdown, stop_seen: AtomicBool::new(false) }
+        Self { cancelled: AtomicBool::new(false), shutdown, first: AtomicU8::new(NEITHER) }
     }
 
     pub(crate) fn cancel(&self) {
@@ -50,16 +54,30 @@ impl GufoHttpCancel {
         }
         let stopped = *self.shutdown.borrow();
         if stopped {
-            self.stop_seen.store(true, Ordering::Release);
+            self.comes_first(STOP_SEEN);
         }
         stopped
     }
 
     /// The connection is about to close without another byte. What a handler
-    /// that saw the stop still sends must not get ahead of that. An answer
-    /// finished without seeing it is whole, and may still go out.
+    /// that saw the stop still sends must not get ahead of that.
     pub(crate) fn stop_seen(&self) -> bool {
-        self.stop_seen.load(Ordering::Acquire)
+        self.first.load(Ordering::Acquire) == STOP_SEEN
+    }
+
+    /// The answer is whole. False when the handler saw the stop before, which
+    /// may have cut it short. Any other still goes out after a stop.
+    fn finish(&self) -> bool {
+        self.comes_first(FINISHED)
+    }
+
+    pub(crate) fn finished(&self) -> bool {
+        self.first.load(Ordering::Acquire) == FINISHED
+    }
+
+    fn comes_first(&self, this: u8) -> bool {
+        let set = self.first.compare_exchange(NEITHER, this, Ordering::AcqRel, Ordering::Acquire);
+        set.is_ok() || set == Err(this)
     }
 }
 
@@ -328,7 +346,8 @@ impl GufoHttpResponder {
         let Ok(response) = builder.body(resp_body) else {
             return false;
         };
-        tx.send(response).is_ok() && !self.cancel.stop_seen()
+        let finished = self.cancel.finish();
+        tx.send(response).is_ok() && finished
     }
 
     /// Sends a response whose body `write` hands over in pieces, each when the
@@ -610,14 +629,16 @@ impl GufoHttpStream {
         if !self.started && complete {
             self.commit_headers();
         }
+        if complete && !self.cancel.finish() {
+            self.connected = false;
+        }
         if self.connected
             && self.started
             && self.chunk_tx.blocking_send(StreamItem::End(complete)).is_err()
         {
             self.connected = false;
         }
-        // As in `respond_buffered`.
-        self.connected && !self.cancel.stop_seen()
+        self.connected
     }
 
     pub(crate) fn abort_deferred(mut self, responder: &mut GufoHttpResponder) {

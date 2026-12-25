@@ -227,11 +227,8 @@ void CheckShutdown(const std::string& kind, std::string_view path,
   // A shutdown that hangs is cut off ten seconds after the loss, so this one
   // ran to its end.
   CHECK(ended - sent < 10s);
-  // The shutdown closes a connection whose reply is not written yet.
-  if (!reply.empty()) {
-    CHECK(reply.starts_with("HTTP/1.1 503 "));
-    CHECK(reply.find(R"("code":"device_lost")") != std::string::npos);
-  }
+  CHECK(reply.starts_with("HTTP/1.1 503 "));
+  CHECK(reply.find(R"("code":"device_lost")") != std::string::npos);
 }
 
 TEST_CASE("A lost device shuts gufo serve down with status 75") {

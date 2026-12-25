@@ -78,6 +78,8 @@ impl Exchange {
         F: FnOnce(&HandlerRequest, &mut GufoHttpResponder) + Send + 'static,
     {
         let cancel = Arc::new(GufoHttpCancel::new(self.shutdown.clone()));
+        self.slot.set_request(Some(Arc::clone(&cancel)));
+        let running = self.slot.run_handler();
         let mut guard = CancelOnDrop { cancel: Arc::clone(&cancel), armed: true };
         let (resp_tx, resp_rx) = oneshot::channel();
         let runtime = self.runtime.clone();
@@ -93,7 +95,7 @@ impl Exchange {
                 slot,
                 ..
             } = self;
-            let _slot = slot;
+            let (_slot, _running) = (slot, running);
             let client = peer.map_or_else(
                 || "anonymous".to_string(),
                 |ip| crate::forwarded::client_addr(ip, &head.headers).to_string(),
@@ -145,7 +147,7 @@ pub struct HandlerRequest {
     head: Parts,
     body: Bytes,
     client: String,
-    cancel: Arc<GufoHttpCancel>,
+    pub(crate) cancel: Arc<GufoHttpCancel>,
 }
 
 impl HandlerRequest {
