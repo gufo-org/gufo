@@ -282,10 +282,39 @@ class RateLimitTest(unittest.TestCase):
         with patch.object(cdn, 'build_opener', return_value=opener), redirect_stdout(io.StringIO()):
             self.assertEqual(cdn.signed_url(self.github, 7), 'https://example.org/blob')
         self.assertEqual(self.clock.sleeps, [22.0])
-        opener.open.side_effect = [http_error(403, b'{"message": "Must have admin rights"}')]
-        with patch.object(cdn, 'build_opener', return_value=opener), \
-             self.assertRaisesRegex(RuntimeError, 'HTTP 403'):
-            cdn.signed_url(self.github, 7)
+
+    def refused(self, answers, **kwargs):
+        """The result or the exception of signed_url, its log and the waits."""
+        self.clock.sleeps.clear()
+        opener, log = Mock(), io.StringIO()
+        opener.open.side_effect = answers
+        with patch.object(cdn, 'build_opener', return_value=opener), redirect_stdout(log):
+            try:
+                result = cdn.signed_url(self.github, 7, **kwargs)
+            except RuntimeError as error:
+                result = error
+        return result, log.getvalue(), self.clock.sleeps
+
+    def test_unclear_403_for_a_signed_url_is_retried_and_explained(self):
+        refusal = lambda: http_error(403, b'{"message":\n "Forbidden"}', x_github_request_id='AB:12', set_cookie='private')
+        result, log, waits = self.refused([refusal(), http_error(302, location='https://example.org/blob')])
+        self.assertEqual((result, waits), ('https://example.org/blob', [5]))
+        self.assertIn('HTTP 403; x-github-request-id: AB:12;', log)
+        self.assertIn('Forbidden', log)
+        self.assertNotIn('private', log)
+        self.assertEqual(log.count('\n'), 2)
+
+    def test_lasting_refusal_of_a_signed_url_fails(self):
+        denied = [http_error(403, b'{"message": "Must have admin rights"}') for _ in range(9)]
+        result, log, waits = self.refused(denied)
+        self.assertRegex(str(result), 'HTTP 403')
+        self.assertEqual((waits, log.count('Must have admin rights')), ([5, 15, 30], 4))
+        for code in (401, 404, 410):
+            result, _, waits = self.refused([http_error(code)])
+            self.assertRegex(str(result), f'HTTP {code}')
+            self.assertEqual(waits, [])
+        result, _, waits = self.refused(denied[4:], deadline=self.clock.now + 12)
+        self.assertEqual((str(result)[-3:], waits), ('403', [5]))
 
 
 class FakeRun:

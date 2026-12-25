@@ -73,6 +73,25 @@ class GitHub:
         return self.api(f"/actions/runs/{run}/artifacts?name={name}", deadline=deadline)["artifacts"]
 
 
+def message_of(error):
+    """The body of a failed response; it can be read from the connection only once."""
+    if not hasattr(error, 'message_text'):
+        try:
+            error.message_text = error.read().decode(errors='replace')
+        except (OSError, ValueError):
+            error.message_text = ''
+    return error.message_text
+
+
+def describe(error):
+    """What GitHub said, in one log line: status, headers that explain a refusal, and the message."""
+    names = ('retry-after', 'x-ratelimit-limit', 'x-ratelimit-remaining', 'x-ratelimit-reset',
+             'x-ratelimit-resource', 'x-github-request-id', 'server', 'content-type')
+    headers = error.headers or {}
+    found = [f'{name}: {headers[name]}' for name in names if headers.get(name)]
+    return ' '.join(f"HTTP {error.code}; {', '.join(found) or 'no known headers'}; {message_of(error)[:300]!a}".split())
+
+
 def rate_limit_delay(error, retries=0):
     """Seconds to wait before retrying a rate-limited response, or None to fail.
 
@@ -100,13 +119,9 @@ def rate_limit_delay(error, retries=0):
         except (KeyError, TypeError, ValueError, IndexError):
             now = time.time()
         return min(max(int(reset) - now, 5), 3600) + jitter
-    try:
-        message = error.read().decode(errors='replace')
-    except (OSError, ValueError):
-        message = ''
     # Secondary limits may omit both headers; GitHub asks for at least a minute
     # and an increasing wait while the limit persists.
-    if 'rate limit' in message.lower():
+    if 'rate limit' in message_of(error).lower():
         return min(60 * 2 ** retries, 3600) + jitter
     return None
 
@@ -258,6 +273,9 @@ class NoRedirect(HTTPRedirectHandler):
 def signed_url(github, artifact, deadline=None):
     deadline = time.monotonic() + 300 if deadline is None else deadline
     retries = 0
+    # GitHub has refused a link with 403, without a sign of a rate limit,
+    # seconds after it gave one for the same artifact to the same token.
+    unclear = [5, 15, 30]
     while True:
         request = Request(github.root + f"/actions/artifacts/{artifact}/zip", headers={
             'Authorization': 'Bearer ' + os.environ['GH_TOKEN']})
@@ -269,6 +287,11 @@ def signed_url(github, artifact, deadline=None):
                 return error.headers['Location']
             if wait_out_rate_limit(error, retries, deadline):
                 retries += 1
+                continue
+            print(f'Artifact download URL refused: {describe(error)}', flush=True)
+            if error.code == 403 and unclear and time.monotonic() + unclear[0] <= deadline:
+                print(f'Retrying in {unclear[0]}s', flush=True)
+                time.sleep(unclear.pop(0))
                 continue
             raise RuntimeError(f'Cannot obtain artifact download URL: HTTP {error.code}') from None
         raise RuntimeError('Expected an artifact download redirect')
