@@ -346,6 +346,12 @@ fn a_short_pass_costs_what_its_context_does() {
     rate.observe_context(16, 78000, 354.0);
     assert_eq!(rate.estimate_context(200_000), Some(354.0));
 
+    // Exactly 4,096 tokens apart are enough.
+    let mut near = PrefillRate::default();
+    near.observe_context(7, 0, 100.0);
+    near.observe_context(7, 4096, 200.0);
+    assert_eq!(near.estimate_context(8192), Some(300.0));
+
     // A shallow pass gives the line: 130 ms fixed, 220 ms per 76K of depth.
     let mut line = PrefillRate::default();
     line.observe_context(7, 0, 130.0);
@@ -366,6 +372,11 @@ fn a_short_pass_costs_what_its_context_does() {
     // Only the 16 most recent passes count.
     for _ in 0..16 {
         line.observe_context(7, 50000, 90.0);
+    }
+    assert_eq!(line.estimate_context(50000), Some(90.0));
+    // And all of them: nine of 90 ms outweigh the seven after them.
+    for _ in 0..7 {
+        line.observe_context(7, 50000, 200.0);
     }
     assert_eq!(line.estimate_context(50000), Some(90.0));
 }
