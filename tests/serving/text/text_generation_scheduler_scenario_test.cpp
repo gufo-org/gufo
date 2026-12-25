@@ -2,10 +2,11 @@
 // with text_generation_scheduler_scenarios.golden: the order of runner calls,
 // the queue decisions, every result and the metrics.
 //
-// Everything runs on a clock the test owns. The scheduler reads
-// std::chrono::steady_clock, so this executable defines its now(), and
-// pthread_cond_clockwait(), which timed waits use. Time moves only when a
-// fake runner call or the test advances it, so times are exact too.
+// Everything runs on a clock the test owns. C++ code reads
+// std::chrono::steady_clock and Rust code clock_gettime(), so this executable
+// defines both, and what their timed waits use: pthread_cond_clockwait() and
+// the futex system call. Time moves only when a fake runner call or the test
+// advances it, so times are exact too.
 //
 // Requests are scripted from inside runner calls, which run on the
 // scheduler's thread: `At("advance 1 #2", ...)` runs its action when that
@@ -20,10 +21,13 @@
 // cannot replace it.
 
 #include <dlfcn.h>
+#include <linux/futex.h>
 #include <pthread.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdarg>
 #include <ctime>
 
 #include "src/runtime/mem/ledger.hpp"
@@ -124,15 +128,16 @@ extern "C" ssize_t write(int file, const void* data, size_t bytes) {
   return real(file, data, bytes);
 }
 
-extern "C" int pthread_cond_clockwait(pthread_cond_t* condition,
-                                      pthread_mutex_t* mutex, clockid_t clock,
-                                      const timespec* until) {
-  if (clock != CLOCK_MONOTONIC)
-    return pthread_cond_timedwait(condition, mutex, until);
-  const std::int64_t deadline = until->tv_sec * 1'000'000'000 + until->tv_nsec;
+namespace {
+
+/// Waits until `deadline` on the test's clock. `wait` waits for a short real
+/// time and says whether it was woken; `settle` runs a scheduler poll's
+/// settling. False when the deadline has passed.
+template<class Wait, class Settle>
+bool WaitUntil(std::int64_t deadline, const Wait& wait, const Settle& settle) {
   const std::int64_t remaining = deadline - fake_now.load();
   if (remaining <= 0)
-    return ETIMEDOUT;
+    return false;
   // The scheduler polls captures every millisecond. Such a wait ends without
   // moving the clock, so a scenario's times do not count polls.
   // So do the polls of the cache's threads, up to 2 ms apart, which no
@@ -144,33 +149,115 @@ extern "C" int pthread_cond_clockwait(pthread_cond_t* condition,
     const std::lock_guard lock(parked_mutex);
     parked.insert(deadline);
   }
+  const bool woken = wait();
+  if (!poll) {
+    const std::lock_guard lock(parked_mutex);
+    parked.erase(parked.find(deadline));
+  }
+  if (woken)
+    return true;
+  if (poll) {
+    if (!cache_poll) {
+      ++capture_epoch;
+      if (settle_poll)
+        settle();
+    }
+    return false;
+  }
+  return fake_now.load() < deadline;
+}
+
+/// The real time a fifth of a millisecond from now.
+timespec Slice(clockid_t clock) {
   timespec slice{};
-  clock_gettime(CLOCK_REALTIME, &slice);
+  syscall(SYS_clock_gettime, clock, &slice);
   slice.tv_nsec += kMillisecond / 5;
   if (slice.tv_nsec >= 1'000'000'000) {
     slice.tv_nsec -= 1'000'000'000;
     ++slice.tv_sec;
   }
-  const int result = pthread_cond_timedwait(condition, mutex, &slice);
-  if (!poll) {
-    const std::lock_guard lock(parked_mutex);
-    parked.erase(parked.find(deadline));
+  return slice;
+}
+
+std::int64_t Nanoseconds(const timespec& time) {
+  return time.tv_sec * 1'000'000'000 + time.tv_nsec;
+}
+
+}  // namespace
+
+extern "C" int clock_gettime(clockid_t clock, timespec* time) noexcept {
+  if (clock != CLOCK_MONOTONIC)
+    return static_cast<int>(syscall(SYS_clock_gettime, clock, time));
+  const auto now = fake_now.load();
+  *time = {.tv_sec = now / 1'000'000'000, .tv_nsec = now % 1'000'000'000};
+  return 0;
+}
+
+extern "C" long syscall(long number, ...) noexcept {
+  static const auto real =
+      reinterpret_cast<long (*)(long, ...)>(dlsym(RTLD_NEXT, "syscall"));
+  std::array<long, 6> arguments{};
+  va_list list;
+  va_start(list, number);
+  for (auto& argument : arguments)
+    argument = va_arg(list, long);
+  va_end(list);
+  const auto call = [&] {
+    return real(number, arguments[0], arguments[1], arguments[2], arguments[3],
+                arguments[4], arguments[5]);
+  };
+  const auto* until = reinterpret_cast<const timespec*>(arguments[3]);
+  if (number != SYS_futex ||
+      arguments[1] != (FUTEX_WAIT_BITSET | FUTEX_PRIVATE_FLAG) ||
+      until == nullptr)
+    return call();
+  long result = 0;
+  int error = 0;
+  const bool waiting = WaitUntil(
+      Nanoseconds(*until),
+      [&] {
+        const timespec slice = Slice(CLOCK_MONOTONIC);
+        arguments[3] = reinterpret_cast<long>(&slice);
+        result = call();
+        error = errno;
+        return result == 0 || error != ETIMEDOUT;
+      },
+      [] { settle_poll(); });
+  if (!waiting) {
+    errno = ETIMEDOUT;
+    return -1;
   }
-  if (result != ETIMEDOUT)
-    return result;
-  if (poll) {
-    if (!cache_poll)
-      ++capture_epoch;
-    if (!cache_poll && settle_poll) {
-      // A submission holds the scenario's gate before the queue's mutex.
-      pthread_mutex_unlock(mutex);
-      settle_poll();
-      pthread_mutex_lock(mutex);
-    }
+  // A wait whose slice ended goes on, as after a spurious wake-up.
+  if (result != 0 && error == ETIMEDOUT)
+    return 0;
+  errno = error;
+  return result;
+}
+
+extern "C" int pthread_cond_clockwait(pthread_cond_t* condition,
+                                      pthread_mutex_t* mutex, clockid_t clock,
+                                      const timespec* until) {
+  if (clock != CLOCK_MONOTONIC)
+    return pthread_cond_timedwait(condition, mutex, until);
+  const auto deadline = Nanoseconds(*until);
+  if (WaitUntil(
+          deadline,
+          [&] {
+            const timespec slice = Slice(CLOCK_REALTIME);
+            return pthread_cond_timedwait(condition, mutex, &slice) !=
+                   ETIMEDOUT;
+          },
+          [&] {
+            // A submission holds the scenario's gate before the mutex.
+            pthread_mutex_unlock(mutex);
+            settle_poll();
+            pthread_mutex_lock(mutex);
+          }))
+    return 0;
+  // The caller reads the clock again to see that the time is up.
+  if (fake_now.load() < deadline)
     next_reading = deadline;
-    return ETIMEDOUT;
-  }
-  return fake_now.load() >= deadline ? ETIMEDOUT : 0;
+  return ETIMEDOUT;
 }
 
 namespace {

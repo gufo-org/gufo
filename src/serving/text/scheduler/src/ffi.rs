@@ -145,9 +145,8 @@ pub unsafe extern "C" fn gufo_scheduler_sessions(
 ) {
     guard((), || {
         // SAFETY: the caller's contract.
-        if let (Some(scheduler), Some(sessions)) =
-            unsafe { (scheduler.as_ref(), output(sessions, count)) }
-        {
+        let (scheduler, sessions) = unsafe { (scheduler.as_ref(), output(sessions, count)) };
+        if let (Some(scheduler), Some(sessions)) = (scheduler, sessions) {
             scheduler.sessions(sessions);
         }
     });
@@ -203,7 +202,7 @@ unsafe fn shared_request<'a>(request: *const Consumer) -> Option<&'a Request> {
     }
     // SAFETY: the caller's contract. Only the `Arc` is read, which no call
     // changes, so a waiting consumer's exclusive use of the rest is untouched.
-    Some(unsafe { &**(&raw const (*request).request) })
+    Some(unsafe { &(*request).request })
 }
 
 /// Asks for the request to end.

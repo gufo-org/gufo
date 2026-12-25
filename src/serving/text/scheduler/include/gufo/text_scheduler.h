@@ -248,6 +248,8 @@ typedef struct GufoSchedulerRow {
   const void* stop_logprobs;
   uint32_t stop_token;
   bool stop;
+  /* The runner said which token stopped the reply. */
+  bool has_stop_token;
   bool batched;
   /* The lane keeps this row's exception. */
   bool failed;

@@ -235,6 +235,7 @@ pub struct GufoSchedulerRow {
     pub stop_logprobs: *const c_void,
     pub stop_token: u32,
     pub stop: bool,
+    pub has_stop_token: bool,
     pub batched: bool,
     pub failed: bool,
 }

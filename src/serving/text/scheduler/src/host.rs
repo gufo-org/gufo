@@ -474,6 +474,7 @@ impl Row {
             stop_logprobs: std::ptr::null(),
             stop_token: 0,
             stop: false,
+            has_stop_token: false,
             batched: false,
             failed: false,
         })
@@ -486,9 +487,11 @@ impl Row {
         unsafe { gufo_ffi::input(self.0.tokens, self.0.token_count) }.unwrap_or_default()
     }
 
-    /// The token that ended the reply, with its logprobs.
-    pub fn stop(&self) -> Option<(u32, *const c_void)> {
-        self.0.stop.then_some((self.0.stop_token, self.0.stop_logprobs))
+    /// The token that ended the reply, when the runner names it, with its
+    /// logprobs.
+    pub fn stop(&self) -> Option<(Option<u32>, *const c_void)> {
+        let token = self.0.has_stop_token.then_some(self.0.stop_token);
+        self.0.stop.then_some((token, self.0.stop_logprobs))
     }
 
     pub fn step(&self) -> &GufoSchedulerRow {

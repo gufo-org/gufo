@@ -47,10 +47,10 @@ impl Core<'_> {
     fn publish_stop(
         &self,
         job: &mut Job,
-        (token, logprobs): (u32, *const c_void),
+        (token, logprobs): (Option<u32>, *const c_void),
     ) -> Result<(), Failure> {
-        job.numbers.stop_token = token;
-        job.numbers.has_stop_token = true;
+        job.numbers.stop_token = token.unwrap_or(0);
+        job.numbers.has_stop_token = token.is_some();
         let (kept, bytes) = self.keep_logprobs(job, logprobs)?;
         if !kept.is_none() && !job.publish_piece(&[], kept, bytes) {
             return Err(Failure::Reason(REASON_LOGPROBS_BACKPRESSURE));
@@ -186,7 +186,7 @@ impl Core<'_> {
         self.shared.common.host.decode(STEP_SELECT, &mut rows, 1)?;
         let stop = rows[0].stop();
         let token = rows[0].tokens().first();
-        check_preview(job, stop.map(|(token, _)| token).or(token.map(|token| token.token)))?;
+        check_preview(job, stop.and_then(|(token, _)| token).or(token.map(|token| token.token)))?;
         if let Some(stop) = stop {
             self.publish_stop(job, stop)?;
             job.numbers.decode_ms += elapsed_ms(start);
