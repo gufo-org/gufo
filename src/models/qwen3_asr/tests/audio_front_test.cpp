@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <numbers>
 #include <random>
 #include <vector>
 
@@ -85,7 +86,7 @@ Image Convolve(Image in, const Weights& w) {
         }
       }
       for (int o = 0; o < kChannels; ++o)
-        to[o] *= 0.5f * std::erfc(-to[o] * float(M_SQRT1_2));
+        to[o] *= 0.5f * std::erfc(-to[o] / std::numbers::sqrt2_v<float>);
     }
   return out;
 }

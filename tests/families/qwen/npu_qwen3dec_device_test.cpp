@@ -63,18 +63,19 @@ std::vector<Output> Run(Decoder& decoder, std::span<const float> rows,
   return out;
 }
 
-// A row's state and best token against the reference's, whose state is `h`.
+// A row's state against the reference's, `h`, and its best token against the
+// logits of the state itself: a draft's state is far enough from the
+// reference's for another token to be the best.
 void Check(const char* what, const Decoder::Top& top,
-           std::span<const float> state, std::vector<float> h,
+           std::span<const float> state, std::span<const float> h,
            const test::Matrix& head, double limit) {
-  const std::vector<float> logits = head(h);
+  const std::vector<float> logits = head({state.begin(), state.end()});
   const auto best = std::ranges::max_element(logits);
   double power = 0;
   for (const float v : logits)
     power += double(v) * v;
   const double size = std::sqrt(power / double(logits.size()));
   const double state_error = test::RelativeError(state, h);
-  // The best row is within the error of the reference's best.
   const double behind =
       top.id < 0 ? INFINITY : (*best - logits[std::size_t(top.id)]) / size;
   const double off =
@@ -82,8 +83,7 @@ void Check(const char* what, const Decoder::Top& top,
                  : std::abs(top.logit - logits[std::size_t(top.id)]) / size;
   std::printf("%s: state %.1e, best row %.1e behind, its logit %.1e off\n",
               what, state_error, behind, off);
-  // Of 5000 random rows the best is 3.7 above the mean.
-  Expect(state_error < limit && behind < 0.5 && off < 0.5, what);
+  Expect(state_error < limit && behind < 0.01 && off < 0.01, what);
 }
 
 int Test(int argc, char** argv) {
@@ -241,7 +241,7 @@ int Test(int argc, char** argv) {
   test::RmsNorm(h, norm);
   std::vector<float> state = draft.hidden;
   test::RmsNorm(state, norm);
-  Check("a draft on the NPU", draft.top, state, h, head, 0.85);
+  Check("a draft on the NPU", draft.top, state, h, head, 0.95);
   if (npu::Qwen3CpuDraft::Supported()) {
     npu::Qwen3CpuDraft drafter(decoder.DraftView());
     Run(decoder, rows, parts);  // leaves its entries for the drafter
@@ -260,6 +260,9 @@ int Test(int argc, char** argv) {
     });
     drafter.Finish();
     Check("a draft on the CPU", top, drafted, h, head, 0.85);
+    const double apart = test::RelativeError(drafted, state);
+    std::printf("the drafts: %.1e apart\n", apart);
+    Expect(apart < 0.05, "the drafts differ");
     Expect(beside == drafted, "a draft depends on the row beside it");
     Expect(ranked.id == together[0].top.id,
            "the drafter's head chooses another token");
