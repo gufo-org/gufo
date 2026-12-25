@@ -11,6 +11,7 @@
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels_common.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_misc.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_mxfp4_raw.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_waits.hpp"
 
 namespace gufo::models::nemochonk::hipk {
 
@@ -385,7 +386,8 @@ __global__ __launch_bounds__(kWave) void GdpDecodeFusedKernel(
     float* __restrict__ beta, float* __restrict__ g, float* __restrict__ state,
     float* __restrict__ out, int ldo, const float* __restrict__ gate,
     int ld_gate, const float* __restrict__ norm, float eps,
-    unsigned* __restrict__ sync, GdpReplay replay, float* delta) {
+    unsigned* __restrict__ sync, GdpReplay replay, float* delta,
+    WaitBound waits) {
   __shared__ __attribute__((aligned(16))) float red[kRecurThreads];
   __shared__ float parent[kRecurThreads * kRecurKeys];
   const int nconv = (channels + kConvGroup - 1) / kConvGroup;
@@ -416,9 +418,7 @@ __global__ __launch_bounds__(kWave) void GdpDecodeFusedKernel(
   const unsigned producers = static_cast<unsigned>(nconv + rows);
   const auto ready = [&]() {
     if (lane == 0)
-      while (__hip_atomic_load(sync, __ATOMIC_ACQUIRE,
-                               __HIP_MEMORY_SCOPE_AGENT) < producers)
-        __builtin_amdgcn_s_sleep(1);
+      WaitAtLeast<1>(sync, producers, waits);
     __syncthreads();
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
   };
@@ -4039,8 +4039,10 @@ bool GdpDecodeFused(hipStream_t s, const float* proj, int ld_proj, float* hist,
                     const float* dt_bias, float* beta, float* g, float* state,
                     float* out, int ldo, const float* gate, int ld_gate,
                     const float* norm, float eps, unsigned* sync,
-                    const GdpReplay& replay, float* delta) {
-  if (rows <= 0 || rows > kConvRows || sync == nullptr)
+                    const GdpReplay& replay, float* delta,
+                    const WaitBound& waits) {
+  if (rows <= 0 || rows > kConvRows || sync == nullptr ||
+      waits.gave_up == nullptr)
     return false;
   const int nconv = static_cast<int>(Blocks(channels, kConvGroup));
   const unsigned blocks =
@@ -4048,7 +4050,7 @@ bool GdpDecodeFused(hipStream_t s, const float* proj, int ld_proj, float* hist,
   GdpDecodeFusedKernel<<<blocks, kWave, 0, s>>>(
       proj, ld_proj, hist, w, conv, channels, rows, tree_mode, alpha_off,
       beta_off, a, dt_bias, beta, g, state, out, ldo, gate, ld_gate, norm, eps,
-      sync, replay, delta);
+      sync, replay, delta, waits);
   return true;
 }
 
@@ -4256,13 +4258,14 @@ bool IndexerTopKDecodeFiltered(hipStream_t s, const float* q, const float* w,
 void Attention(hipStream_t s, const float* q, int ldq, const __half* k_cache,
                const __half* v_cache, int pos0, int rows,
                const std::int32_t* sel, const std::int32_t* count, int sel_ld,
-               float* out, int ldo, float* scratch, int tree_mode) {
+               float* out, int ldo, float* scratch, int tree_mode,
+               const WaitBound& waits) {
   if (rows <= 0)
     return;
   // One kernel at every decode position: a row's bits must not depend on the
   // rows it runs with, so nothing here may choose by pos0 + rows.
   if (AttentionSplitCombine(s, q, ldq, k_cache, v_cache, pos0, rows, sel, count,
-                            sel_ld, out, ldo, scratch, tree_mode))
+                            sel_ld, out, ldo, scratch, tree_mode, waits))
     return;
   if (tree_mode != 0)
     throw std::logic_error("nemochonk: tree rows outside the split attention");

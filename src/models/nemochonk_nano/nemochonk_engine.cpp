@@ -1,6 +1,7 @@
 #include "src/models/nemochonk_nano/nemochonk_engine.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -14,6 +15,7 @@
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/gguf_reader.hpp>
+#include <gufo/ext/host.hpp>
 #include <gufo/ext/platform/prefault.hpp>
 #include <numeric>
 #include <stdexcept>
@@ -1056,6 +1058,8 @@ std::unique_ptr<Engine> Engine::Load(
     Check(hipHostGetDevicePointer(reinterpret_cast<void**>(&e->host_dev_),
                                   e->host_out_, 0),
           "host results");
+    e->host_out_->wait_gave_up = 0;
+    e->waits_.gave_up = &e->host_dev_->wait_gave_up;
     e->batch_logits_ =
         Alloc<float>(static_cast<std::size_t>(kMaxBatchRows) * Config::kVocab,
                      "batch logits");
@@ -1162,6 +1166,7 @@ std::unique_ptr<Engine> Engine::Load(
     e->gdp_sync_ =
         Alloc<unsigned>(sync_bytes / sizeof(unsigned), "GDP decode counters");
     e->owned_.push_back(e->gdp_sync_);
+    e->gdp_sync_bytes_ = sync_bytes;
     Check(hipMemsetAsync(e->gdp_sync_, 0, sync_bytes, e->stream_),
           "GDP decode counters");
     e->gdp_pairs_ = Alloc<unsigned>(1, "GDP pair count");
@@ -1527,7 +1532,7 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
   else
     hipk::Attention(st, sc.proj, Fused::kMqaRows, m.k, m.v, p0, rows,
                     sparse ? sc.sel : nullptr, sparse ? sc.count : nullptr,
-                    C::kIdxTopK, sc.o, kLdQ, sc.score, sc.tree_mode);
+                    C::kIdxTopK, sc.o, kLdQ, sc.score, sc.tree_mode, waits_);
   Mm(sc, b.mqa_out, sc.o, kLdQ, sc.upd, kLdU, rows, hipk::Epilogue::kStore);
 }
 
@@ -1696,7 +1701,7 @@ void Engine::BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows) {
   // run AttentionSplitCombine; else lane by lane.
   if (!hipk::AttentionSplitCombineLanes(st, sc.proj, Fused::kMqaRows, attn,
                                         sc.sel, sc.count, C::kIdxTopK, sc.o,
-                                        kLdQ, sc.score)) {
+                                        kLdQ, sc.score, waits_)) {
     for (int l = 0; l < sc.nlanes; ++l) {
       const Lane& L = sc.lanes[l];
       Session::Mqa& m = lane_mqa(L);
@@ -1707,7 +1712,7 @@ void Engine::BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows) {
                       Fused::kMqaRows, m.k, m.v, p0, L.rows,
                       sparse ? row(sc.sel, L.row0, C::kIdxTopK) : nullptr,
                       sparse ? sc.count + L.row0 : nullptr, C::kIdxTopK,
-                      row(sc.o, L.row0, kLdQ), kLdQ, sc.score);
+                      row(sc.o, L.row0, kLdQ), kLdQ, sc.score, 0, waits_);
     }
   }
   Mm(sc, b.mqa_out, sc.o, kLdQ, sc.upd, kLdU, rows, hipk::Epilogue::kStore);
@@ -2020,6 +2025,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
     a.norm = b.gdp_norm;
     a.eps = eps;
     a.sync = gdp_sync_;
+    a.waits = waits_;
     if (b.kind.ffn != Ffn::kNone && il + 1 < static_cast<int>(blocks_.size())) {
       a.out_w = b.gdp_out;
       a.y = sc.upd;
@@ -2077,6 +2083,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
     a.norm = b.gdp_norm;
     a.eps = eps;
     a.sync = gdp_sync_;
+    a.waits = waits_;
     return hipk::GdpBatchMega(st, a);
   };
   if (b.kind.mixer == Mixer::kGdp) {
@@ -2134,7 +2141,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
               Fused::kGdpBeta, b.gdp_a, b.gdp_dt_bias, sc.beta, log.g, g.state,
               sc.o, kLdGdp, log.proj + Fused::kGdpGate, Fused::kGdpRows,
               b.gdp_norm, eps, gdp_sync_,
-              ReplayOf(sc.replay[0], gdp_ordinal_[il]), log.delta))
+              ReplayOf(sc.replay[0], gdp_ordinal_[il]), log.delta, waits_))
         throw std::logic_error("nemochonk: decode rows out of range");
       fused = true;
     } else {
@@ -2490,11 +2497,47 @@ void Engine::Pass(Session& s, Scratch& sc, const std::int32_t* tokens_host,
     MtpFollow(s, sc, pos0, rows);
 }
 
+void Engine::Synchronize(const char* what) {
+  Check(hipStreamSynchronize(stream_), what);
+  if (TakeWaitError())
+    throw std::runtime_error(
+        std::string("nemochonk: a wait on the GPU ran out (") + what +
+        "): the results of this step are wrong");
+}
+
+void Engine::Settle() noexcept {
+  (void)hipStreamSynchronize(stream_);
+  try {
+    (void)TakeWaitError();
+  } catch (...) {
+    // The word stays set: the next step fails and tries again.
+    (void)hipGetLastError();
+  }
+}
+
+bool Engine::TakeWaitError() {
+  auto word = std::atomic_ref<unsigned>(host_out_->wait_gave_up);
+  if (word.load(std::memory_order_acquire) == 0)
+    return false;
+  server::Logger::Error(
+      "nemochonk",
+      "event=gpu_wait_gave_up: blocks of a launch did not run in time (the "
+      "GPU queue was probably evicted); the requests of this step fail");
+  // Blocks that came late raised counters that were already zeroed.
+  hipk::ResetAttentionCounters(stream_);
+  if (gdp_sync_ != nullptr)
+    Check(hipMemsetAsync(gdp_sync_, 0, gdp_sync_bytes_, stream_),
+          "wait counters");
+  Check(hipStreamSynchronize(stream_), "wait counters");
+  word.store(0, std::memory_order_release);
+  return true;
+}
+
 void Engine::FinishPrefill(const char* what) {
   Check(hipEventRecord(pass_ev_, stream_), what);
   SleepUntil(pass_ev_, what);
   // Everything queued is done: this only retires the runtime's bookkeeping.
-  Check(hipStreamSynchronize(stream_), what);
+  Synchronize(what);
 }
 
 void Engine::Prefill(Session& s, std::span<const std::int32_t> tokens,
@@ -2510,7 +2553,7 @@ void Engine::Prefill(Session& s, std::span<const std::int32_t> tokens,
     }
     FinishPrefill("prefill");
   } catch (...) {
-    (void)hipStreamSynchronize(stream_);
+    Settle();
     ReleasePrefillScratch();
     throw;
   }
@@ -2659,7 +2702,7 @@ void Engine::PrefillThrough(Session& s, std::span<const std::int32_t> tokens,
          s.logits_, yield, true);
   } catch (...) {
     sc.captures = 0;
-    (void)hipStreamSynchronize(stream_);
+    Settle();
     ReleasePrefillScratch();
     throw;
   }
@@ -3152,7 +3195,7 @@ Engine::DraftPick Engine::MtpDraftGreedy(Session& s, std::int32_t token,
   MtpDraft(s, token, step);
   hipk::ShortlistPick(stream_, sl_logits_, sl_ids_, kShortlist,
                       &host_dev_->pick_token, &host_dev_->pick_prob);
-  Check(hipStreamSynchronize(stream_), "draft pick");
+  Synchronize("draft pick");
   return {host_out_->pick_token, host_out_->pick_prob};
 }
 
@@ -3169,7 +3212,7 @@ void Engine::MtpDraftTop(Session& s, std::int32_t token, int step, int k,
                  host_dev_->top_vals);
     hipk::MapIds(stream_, sl_ids_, host_dev_->top_ids, k);
   }
-  Check(hipStreamSynchronize(stream_), "draft top");
+  Synchronize("draft top");
   std::memcpy(ids, host_out_->top_ids, k * sizeof(std::int32_t));
   std::memcpy(logits, host_out_->top_vals, k * sizeof(float));
 }
@@ -3351,7 +3394,7 @@ void Engine::MtpDraftLanes(std::span<Session* const> sessions,
                          stream_),
           "draft top");
   }
-  Check(hipStreamSynchronize(stream_), "draft pick");
+  Synchronize("draft pick");
   for (int r = 0; r < n; ++r)
     if (top_k[static_cast<std::size_t>(r)] == 0)
       picks[r] = {pick_id[static_cast<std::size_t>(r)],
@@ -3373,7 +3416,7 @@ void Engine::ArgmaxHost(const float* logits, int rows, std::int32_t* ids,
     hipk::PickedValues(stream_, logits, Config::kVocab, Config::kVocab,
                        host_dev_->argmax, rows, host_dev_->argmax_value);
   }
-  Check(hipStreamSynchronize(stream_), "argmax");
+  Synchronize("argmax");
   std::memcpy(ids, host_out_->argmax, rows * sizeof(std::int32_t));
   if (values != nullptr)
     std::memcpy(values, host_out_->argmax_value, rows * sizeof(float));
