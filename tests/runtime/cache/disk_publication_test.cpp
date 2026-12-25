@@ -16,6 +16,7 @@
 #include <thread>
 
 #include "src/runtime/cache/disk.hpp"
+#include "tests/support/temporary_directory.hpp"
 
 using namespace gufo::cache;
 namespace fs = std::filesystem;
@@ -44,12 +45,8 @@ std::string FdPath(int fd) {
 }
 ResourceLedger ledger{{1ULL << 32, 1ULL << 32, 0, 0}};
 struct Directory {
-  fs::path path;
-  Directory() {
-    char name[] = "/tmp/gufo-publication-test-XXXXXX";
-    path = mkdtemp(name);
-  }
-  ~Directory() { fs::remove_all(path); }
+  TemporaryDirectory owner{"gufo-publication-test", MemoryDirectory()};
+  fs::path path{owner.path()};
 };
 DiskFileId Id(unsigned n) {
   DiskFileId id{};

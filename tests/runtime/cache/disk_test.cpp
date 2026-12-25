@@ -18,6 +18,7 @@
 #include <span>
 
 #include "tests/runtime/cache/corrupt_file.hpp"
+#include "tests/support/temporary_directory.hpp"
 
 using namespace gufo::cache;
 using gufo::cache::testing::Corrupt;
@@ -78,12 +79,8 @@ extern "C" ssize_t __wrap_pread(int fd, void* buffer, size_t size,
 namespace {
 ResourceLedger ledger{{1ULL << 32, 1ULL << 32, 0, 0}};
 struct Directory {
-  fs::path path;
-  Directory() {
-    char name[] = "/tmp/gufo-disk-test-XXXXXX";
-    path = mkdtemp(name);
-  }
-  ~Directory() { fs::remove_all(path); }
+  TemporaryDirectory owner{"gufo-disk-test", MemoryDirectory()};
+  fs::path path{owner.path()};
 };
 DiskFileId Id(unsigned n) {
   DiskFileId id{};
