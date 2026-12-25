@@ -96,4 +96,15 @@ std::vector<float> ResampleMono(const AudioBuffer& audio,
                                     output_sample_rate);
 }
 
+std::size_t SpeechFrames(const AudioBuffer& audio) {
+  // 1920 samples at 24 kHz, which is 12.5 frames per second. Rounding up the
+  // resampled length and then the frames gives the same as rounding up once.
+  if (audio.sample_rate == 0 || audio.channels == 0) {
+    return 0;
+  }
+  const std::uint64_t samples = audio.samples.size() / audio.channels;
+  const std::uint64_t scaled = std::uint64_t{2} * audio.sample_rate;
+  return static_cast<std::size_t>(((samples * 25) + scaled - 1) / scaled);
+}
+
 }  // namespace gufo::models::qwen3_tts

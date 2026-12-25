@@ -17,9 +17,11 @@
 #include <utility>
 #include <vector>
 
+#include "src/models/qwen3_tts/audio.hpp"
 #include "src/models/qwen3_tts/hip/speaker_encoder_runtime.hpp"
 #include "src/models/qwen3_tts/hip/synthesis_runtime.hpp"
 #include "src/models/qwen3_tts/hip/talker_runtime.hpp"
+#include "src/models/qwen3_tts/tokenizer.hpp"
 #include "tests/support/model_path.hpp"
 #include "tests/support/source_path.hpp"
 
@@ -885,8 +887,8 @@ int main(int argc, char** argv) {
     assert(timeout_s >= 14.0 && timeout_s < 17.0);
     assert(!timeout_pcm.empty());
 
-    // Voice cloning with a transcript (full ICL) reads the whole text first,
-    // then speaks as if it had been given at once.
+    // Voice cloning with a transcript (full ICL) speaks a text that ends
+    // before it covers the reference as if it had been given at once.
     if (config->variant == tts::ModelVariant::kBase) {
       tts::SynthesisRequest icl = request;
       icl.text = text;
@@ -898,6 +900,146 @@ int main(int argc, char** argv) {
       assert(runtime->Generate(icl, {}, &icl_live, &error));
       assert(icl_live.codes == icl_whole.codes &&
              icl_live.samples == icl_whole.samples);
+
+      // A longer text starts once transcript and text cover every reference
+      // codec row. One token short of that, exactly there and beyond it, the
+      // codes do not depend on how the text arrived.
+      tts::Tokenizer tokenizer;
+      assert(tts::Tokenizer::Load(root, &tokenizer, &error));
+      const auto tokens = [&](const std::string& value) {
+        std::vector<std::uint32_t> ids;
+        assert(tokenizer.Encode(value, &ids, &error));
+        return ids.size();
+      };
+      // `count` words of one token each.
+      const auto words_of = [&](std::size_t count) {
+        constexpr std::array<const char*, 12> kWords{
+            " the",  " old", " man", " and",   " his",   " dog",
+            " walk", " to",  " the", " river", " every", " day"};
+        std::vector<Piece> pieces;
+        std::string joined;
+        for (std::size_t i = 0; i < count; ++i) {
+          const std::string word =
+              i == 0 ? "Today" : kWords[(i - 1) % kWords.size()];
+          pieces.push_back({word, std::chrono::milliseconds(0)});
+          joined += word;
+        }
+        assert(tokens(joined) == count);
+        return std::pair(pieces, joined);
+      };
+      const auto speak = [&](std::vector<Piece> pieces,
+                             tts::SynthesisResult* out, bool end = true) {
+        tts::SynthesisRequest r = icl;
+        r.max_new_tokens = 40;
+        r.next_text = feed(std::move(pieces), end);
+        return runtime->Generate(r, {}, out, &error);
+      };
+      const std::size_t needed = tts::SpeechFrames(icl.reference_audio) + 1 -
+                                 tokens(icl.reference_text);
+      std::cout << "live_icl needs " << needed << " text tokens\n";
+      for (const std::size_t count :
+           {needed - 1, needed, needed + 1, needed + 30}) {
+        const auto [pieces, joined] = words_of(count);
+        tts::SynthesisResult once, one_by_one, split, given;
+        assert(speak({{joined, std::chrono::milliseconds(0)}}, &once));
+        assert(speak(pieces, &one_by_one));
+        std::vector<Piece> parts;
+        for (std::size_t i = 0; i < joined.size(); i += 7)
+          parts.push_back({joined.substr(i, 7), std::chrono::milliseconds(i)});
+        assert(speak(parts, &split));
+        assert(!once.codes.empty());
+        assert(one_by_one.codes == once.codes && split.codes == once.codes);
+        assert(one_by_one.samples == once.samples &&
+               split.samples == once.samples);
+        tts::SynthesisRequest r = icl;
+        r.next_text = {};
+        r.text = joined;
+        r.max_new_tokens = 40;
+        assert(runtime->Generate(r, {}, &given, &error));
+        std::size_t same = 0;
+        const std::size_t size =
+            std::min(given.codes.size(), once.codes.size());
+        for (std::size_t i = 0; i < size; ++i)
+          same += given.codes[i] == once.codes[i] ? 1U : 0U;
+        std::cout << "live_icl tokens=" << count << " same_as_http=" << same
+                  << '/' << given.codes.size() << '\n';
+        assert(count >= needed || given.codes == once.codes);
+      }
+
+      // The last word comes late: speech starts before it once the reference
+      // is covered, and only after it one token earlier.
+      for (const std::size_t count : {needed, needed + 1}) {
+        auto pieces = words_of(count).first;
+        pieces.push_back({" again", std::chrono::milliseconds(2500)});
+        const auto begin_time = Clock::now();
+        Clock::duration first_audio{};
+        tts::SynthesisRequest r = icl;
+        r.max_new_tokens = 40;
+        r.next_text = feed(pieces);
+        r.on_audio = [&](std::span<const float>) {
+          if (first_audio == Clock::duration{})
+            first_audio = Clock::now() - begin_time;
+          return true;
+        };
+        tts::SynthesisResult result;
+        assert(runtime->Generate(r, {}, &result, &error));
+        // The last word so far may still grow, so it is not counted yet.
+        assert((first_audio < std::chrono::milliseconds(2500)) ==
+               (count == needed + 1));
+      }
+
+      // Waiting for the first text holds no slot, but stalls all the same,
+      // also when a transcript longer than its audio needs the whole text.
+      tts::SynthesisResult ignored;
+      const std::string transcript = icl.reference_text;
+      for (const bool long_transcript : {false, true}) {
+        if (long_transcript) {
+          icl.reference_text = words_of(needed + 200).second;
+          tts::SynthesisResult read_whole, given;
+          assert(speak(words_of(20).first, &read_whole));
+          tts::SynthesisRequest r = icl;
+          r.next_text = {};
+          r.text = words_of(20).second;
+          r.max_new_tokens = 40;
+          assert(runtime->Generate(r, {}, &given, &error));
+          assert(read_whole.codes == given.codes);
+        }
+        const auto stall_start = Clock::now();
+        assert(!speak(words_of(5).first, &ignored, /*end=*/false));
+        const auto stall_time = Clock::now() - stall_start;
+        assert(error.find("stalled") != std::string::npos);
+        assert(stall_time >= std::chrono::seconds(10) &&
+               stall_time < std::chrono::seconds(12));
+      }
+      icl.reference_text = transcript;
+      tts::SynthesisRequest gone = icl;
+      gone.next_text = [sent = false](std::string* chunk,
+                                      std::chrono::milliseconds) mutable {
+        if (std::exchange(sent, true))
+          return TtsTextInput::kCancelled;
+        *chunk = "Hello there ";
+        return TtsTextInput::kText;
+      };
+      assert(!runtime->Generate(gone, {}, &ignored, &error));
+      assert(error.find("cancelled") != std::string::npos);
+
+      // The frame count follows from the length of the audio, also for one
+      // sample around a whole frame; a wrong count fails the request.
+      const auto full_reference = icl.reference_audio;
+      const std::size_t frame = full_reference.sample_rate * 2 / 25;
+      for (const std::size_t samples :
+           {(frame * 30) - 1, frame * 30, (frame * 30) + 1, (frame * 41) + 777,
+            std::size_t{49999}}) {
+        icl.reference_audio = full_reference;
+        icl.reference_audio.samples.resize(samples * full_reference.channels);
+        const auto pieces =
+            words_of(tts::SpeechFrames(icl.reference_audio) + 1).first;
+        if (!speak(pieces, &ignored)) {
+          std::cerr << "reference of " << samples << ": " << error << '\n';
+          assert(false);
+        }
+        assert(!ignored.codes.empty());
+      }
     }
     std::cout << "PASS live text frames=" << whole_result.codes.size() / 16
               << " stall_timeout_s=" << timeout_s << '\n';

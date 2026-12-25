@@ -655,9 +655,13 @@ running synthesis (`SynthesisRequest::next_text`) instead of waiting for
 request. Qwen3-TTS then uses the dual-track prompt, cuts the text only where
 no token can span the cut and projects each text token alone, so the codes do
 not depend on how the text arrived (they differ from the HTTP prompt's). A
-slot waiting for text sits out of the batch. Live requests leave one slot for
-the rest and have their own queue bound; `--max-connections` still bounds
-live sessions together with every other connection. The session's
+Base clone with a transcript adds one text token, the transcript's first, to
+every reference codec row (12.5 per second), as upstream does. It holds no
+slot until the text covers those rows, and a text that ends before that runs
+like an HTTP request. A slot waiting for text sits out of the batch. Live
+requests leave one slot for the rest and have their own queue bound;
+`--max-connections` still bounds live sessions together with every other
+connection. The session's
 16384-byte utterance cap bounds the queued text. Qwen3-TTS fails a live
 request that gets no text for 10 seconds (before its first word, while
 queued or while its slot waits), whose slot has waited 10 minutes in total

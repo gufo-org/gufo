@@ -68,7 +68,7 @@ struct PromptTokens {
   std::vector<std::uint32_t> input;
   std::vector<std::uint32_t> instruction;
   /// Live text in the official dual-track layout: `input` holds only the
-  /// first text token, and generation reads the rest, starting with
+  /// text tokens of the prompt, and generation reads the rest, starting with
   /// `live_text`, one token per frame as it arrives.
   bool dual_track{false};
   /// Whether `input` holds the whole text.
@@ -98,6 +98,10 @@ constexpr std::string_view kTextUnspokenError =
 /// five tokens.
 constexpr std::size_t kAssistantPrefixTokens = 3;
 constexpr std::size_t kAssistantSuffixTokens = 5;
+/// The tokens around a reference transcript.
+constexpr std::size_t kReferenceFrame = 5;
+/// More text tokens than any request has.
+constexpr std::size_t kMaximumPromptText = std::size_t{1} << 32U;
 
 /// The caller's live text (`SynthesisRequest::next_text`). Hands it out in
 /// pieces that end where a pre-token must start (`StableTextPrefix`), so the
@@ -250,15 +254,34 @@ struct SynthesisHipRuntime::Impl {
 private:
   /// Tokenizes live text. In the batch worker the dual-track layout starts
   /// from the first word; a waiting slot sits out of the batch. Full ICL
-  /// pairs each text token with a reference codec frame, and a serialized
-  /// runner would hold every other request while it waits, so those read the
-  /// whole text first and run as if it had been given at once.
+  /// adds a text token (the transcript's, then the new text's) to every
+  /// reference codec row of the prompt, so it starts once the text covers
+  /// those rows. A text that ends before that, and every text of a serialized
+  /// runner, which would hold every other request while it waits, is read
+  /// whole and runs as if it had been given at once.
   [[nodiscard]] bool TokenizeLive(const SynthesisRequest& request, bool batched,
                                   TextFeed& feed,
                                   const CancellationCheck& is_cancelled,
                                   PromptTokens* tokens, std::string* error) {
-    tokens->dual_track = batched && (variant_ != ModelVariant::kBase ||
-                                     request.speaker_embedding_only);
+    // The text tokens the prompt takes; live text brings the rest.
+    std::size_t prompt_text = 1;
+    tokens->dual_track = batched;
+    if (batched && variant_ == ModelVariant::kBase &&
+        !request.speaker_embedding_only) {
+      std::vector<std::uint32_t> transcript;
+      if (!tokenizer_.EncodeReferencePrompt(request.reference_text, &transcript,
+                                            error)) {
+        return false;
+      }
+      // The codec rows are codec_bos and the reference frames.
+      const std::size_t rows = SpeechFrames(request.reference_audio) + 1;
+      const std::size_t transcript_text =
+          transcript.size() - std::min(transcript.size(), kReferenceFrame);
+      // A transcript longer than its own audio leaves no row for new text,
+      // so that text is read whole.
+      prompt_text =
+          transcript_text < rows ? rows - transcript_text : kMaximumPromptText;
+    }
     if (!tokens->dual_track) {
       std::string ignored;
       while (!feed.ended()) {
@@ -277,25 +300,31 @@ private:
                                             &tokens->instruction, error)) {
       return false;
     }
-    // The first piece is encoded inside the assistant prompt, as the whole
+    // The first pieces are encoded inside the assistant prompt, as the whole
     // text would be, so a leading line break joins the template's.
     std::string first;
     std::vector<std::uint32_t> framed;
     constexpr std::size_t kFrame =
         kAssistantPrefixTokens + kAssistantSuffixTokens;
     auto last_text = std::chrono::steady_clock::now();
-    while (framed.size() <= kFrame) {
+    while (framed.size() < kFrame + prompt_text) {
       if (feed.ended()) {
+        if (framed.size() > kFrame) {
+          tokens->dual_track = false;
+          tokens->input = std::move(framed);
+          return true;
+        }
         SetError(error, "Qwen3-TTS text input is empty");
         return false;
       }
       bool received = false;
       if (IsCancelled(is_cancelled, error) ||
           !feed.Poll(kTextPollWait, &first, &received, error) ||
-          !tokenizer_.EncodeAssistantPrompt(first, &framed, error)) {
+          (received &&
+           !tokenizer_.EncodeAssistantPrompt(first, &framed, error))) {
         return false;
       }
-      // The same stall bound as a waiting slot, for the first word.
+      // The same stall bound as a waiting slot, though none is held yet.
       const auto now = std::chrono::steady_clock::now();
       if (received) {
         last_text = now;
@@ -305,16 +334,18 @@ private:
       }
     }
     // Every live token is projected alone (see ProjectTextRow), so the
-    // prompt takes just the first and the audio does not depend on which
+    // prompt takes a fixed number and the audio does not depend on which
     // tokens arrived together.
     const auto text_begin =
         framed.begin() + static_cast<std::ptrdiff_t>(kAssistantPrefixTokens);
     const auto text_end =
         framed.end() - static_cast<std::ptrdiff_t>(kAssistantSuffixTokens);
+    const auto live_begin =
+        text_begin + static_cast<std::ptrdiff_t>(prompt_text);
     tokens->end_of_text = false;
-    tokens->input.assign(framed.begin(), text_begin + 1);
+    tokens->input.assign(framed.begin(), live_begin);
     tokens->input.insert(tokens->input.end(), text_end, framed.end());
-    tokens->live_text.assign(text_begin + 1, text_end);
+    tokens->live_text.assign(live_begin, text_end);
     return true;
   }
 
@@ -607,6 +638,12 @@ private:
       return false;
     }
     prompt->prepend_reference_audio = !request.speaker_embedding_only;
+    if (tokens.dual_track && prompt->prepend_reference_audio &&
+        prompt->reference_codes.frames !=
+            SpeechFrames(request.reference_audio)) {
+      SetError(error, "Qwen3-TTS reference codec length is unexpected");
+      return false;
+    }
     return talker_->BuildVoiceClonePrompt(
         {
             .input_ids = tokens.input,
