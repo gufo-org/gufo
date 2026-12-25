@@ -2,11 +2,12 @@
 
 use crate::adapters::listings;
 use crate::generate::Label;
+use crate::launch::{ImageHost, launch};
 use crate::pixels::flatten;
+use crate::pixels::write_mask;
 use crate::{
     Adapter, AdapterInfo, Adapters, Background, Capabilities, Failure, Job, LaunchConfig, Lora,
-    Metrics, Model, Pixels, Raised, Rendered, Request, SelectFailure, Service, check, encode_png,
-    launch, write_mask,
+    Metrics, Model, Pixels, Rendered, Request, Service, check, encode_png,
 };
 use gufo_serve_host::{Exit, LaunchHost, OpenFailure, ServedNames};
 use std::cell::{Cell, RefCell};
@@ -45,18 +46,19 @@ const EVERYTHING: Capabilities = Capabilities {
 };
 
 struct FakeModel {
-    capabilities: Result<Option<Capabilities>, Raised>,
-    fails_at: Option<usize>,
+    capabilities: Option<Capabilities>,
+    /// The adapter it cannot read.
+    refuses: &'static str,
     lines: RefCell<Vec<String>>,
 }
 
 impl Model for FakeModel {
-    fn capabilities(&self) -> Result<Option<Capabilities>, Raised> {
+    fn capabilities(&self) -> Option<Capabilities> {
         self.capabilities
     }
-    fn add_adapter(&self, index: usize) -> Result<AdapterInfo, Raised> {
-        if self.fails_at == Some(index) {
-            return Err(Raised);
+    fn add_adapter(&self, adapter: &Adapter) -> Result<AdapterInfo, Failure> {
+        if adapter.name == self.refuses.as_bytes() {
+            return Err(Failure::Failed(b"no adapter".to_vec()));
         }
         Ok(AdapterInfo { format: b"peft".to_vec(), targets: 3, min_rank: 4, max_rank: 8 })
     }
@@ -66,7 +68,7 @@ impl Model for FakeModel {
 }
 
 fn model(capabilities: Option<Capabilities>) -> FakeModel {
-    FakeModel { capabilities: Ok(capabilities), fails_at: None, lines: RefCell::default() }
+    FakeModel { capabilities, refuses: "none", lines: RefCell::default() }
 }
 
 fn service(capabilities: Option<Capabilities>) -> Service {
@@ -101,15 +103,15 @@ struct FakeJob {
 }
 
 impl Job for FakeJob {
-    fn cancelled(&self) -> Result<bool, Raised> {
+    fn cancelled(&self) -> Result<bool, Failure> {
         let Some(polls) = &self.polls else { return Ok(false) };
         let left = polls.get();
         polls.set(left.saturating_sub(1));
         Ok(left == 0)
     }
-    fn run(&self, seed: u64, prompt: Option<&[u8]>) -> Result<Rendered<'_>, Raised> {
+    fn run(&self, seed: u64, prompt: Option<&[u8]>) -> Result<Rendered<'_>, Failure> {
         if self.raises {
-            return Err(Raised);
+            return Err(Failure::Unknown);
         }
         self.runs.borrow_mut().push((seed, prompt.map(text)));
         // Leaked: the trait borrows the pixels from the job.
@@ -122,7 +124,7 @@ impl Job for FakeJob {
         };
         Ok(Rendered { image: Pixels { width: 2, height: 1, bytes }, metrics })
     }
-    fn image(&self, seed: u64, png: &[u8]) -> Result<(), Raised> {
+    fn image(&self, seed: u64, png: &[u8]) -> Result<(), Failure> {
         self.pngs.borrow_mut().push((seed, png.to_vec()));
         Ok(())
     }
@@ -201,7 +203,7 @@ fn a_runner_without_capabilities_gets_the_framed_prompt() {
 fn a_cancelled_request_does_not_run() {
     let service = service(Some(EVERYTHING));
     let job = FakeJob { polls: Some(Cell::new(0)), pixels: vec![0; 8], ..FakeJob::default() };
-    let cancelled = Err(Failure::Failed("image request cancelled"));
+    let cancelled = Err(Failure::Failed(b"image request cancelled".to_vec()));
     assert_eq!(service.generate(&request(), 1, LABEL, &job), cancelled);
     assert!(job.runs.borrow().is_empty());
     // Between two images of one request.
@@ -215,7 +217,7 @@ fn a_cancelled_request_does_not_run() {
 fn a_raising_runner_leaves_the_model_free() {
     let service = service(Some(EVERYTHING));
     let job = FakeJob { raises: true, ..FakeJob::default() };
-    assert_eq!(service.generate(&request(), 1, LABEL, &job), Err(Failure::Raised));
+    assert_eq!(service.generate(&request(), 1, LABEL, &job), Err(Failure::Unknown));
     assert_eq!(service.pending(), 0);
     let job = FakeJob { pixels: vec![0; 8], ..FakeJob::default() };
     assert_eq!(service.generate(&request(), 1, LABEL, &job), Ok(()));
@@ -226,17 +228,17 @@ fn a_raising_runner_leaves_the_model_free() {
 fn the_model_is_free_while_an_image_is_encoded() {
     struct Encoding<'a>(&'a Service);
     impl Job for Encoding<'_> {
-        fn cancelled(&self) -> Result<bool, Raised> {
+        fn cancelled(&self) -> Result<bool, Failure> {
             Ok(false)
         }
-        fn run(&self, _: u64, _: Option<&[u8]>) -> Result<Rendered<'_>, Raised> {
+        fn run(&self, _: u64, _: Option<&[u8]>) -> Result<Rendered<'_>, Failure> {
             assert_eq!(self.0.pending(), 1);
             Ok(Rendered {
                 image: Pixels { width: 1, height: 1, bytes: vec![0; 4].leak() },
                 metrics: Metrics::default(),
             })
         }
-        fn image(&self, _: u64, _: &[u8]) -> Result<(), Raised> {
+        fn image(&self, _: u64, _: &[u8]) -> Result<(), Failure> {
             assert_eq!(self.0.pending(), 0);
             // Leaves at its second poll unless the model is free.
             let polls = Some(Cell::new(1));
@@ -266,10 +268,10 @@ fn one_request_at_a_time() {
         overlapped: &'a AtomicBool,
     }
     impl Job for Slow<'_> {
-        fn cancelled(&self) -> Result<bool, Raised> {
+        fn cancelled(&self) -> Result<bool, Failure> {
             Ok(false)
         }
-        fn run(&self, _: u64, _: Option<&[u8]>) -> Result<Rendered<'_>, Raised> {
+        fn run(&self, _: u64, _: Option<&[u8]>) -> Result<Rendered<'_>, Failure> {
             if self.inside.fetch_add(1, Ordering::SeqCst) != 0 {
                 self.overlapped.store(true, Ordering::SeqCst);
             }
@@ -280,7 +282,7 @@ fn one_request_at_a_time() {
                 metrics: Metrics::default(),
             })
         }
-        fn image(&self, _: u64, _: &[u8]) -> Result<(), Raised> {
+        fn image(&self, _: u64, _: &[u8]) -> Result<(), Failure> {
             Ok(())
         }
         fn log(&self, _: &[u8]) {}
@@ -370,8 +372,7 @@ fn masks_repaint_transparent_or_white_pixels() {
 }
 
 fn adapter(name: &str, path: &str) -> Adapter {
-    let file = path.rsplit('/').next().unwrap_or(path);
-    Adapter { name: name.into(), file: file.into(), path: path.into() }
+    Adapter::new(name.as_bytes(), path.as_bytes())
 }
 
 #[test]
@@ -389,8 +390,11 @@ fn adapters_are_checked_registered_and_listed() {
         fake.lines.borrow()[0],
         "event=lora_registered name=a file=s.st format=peft targets=3 rank=4-8"
     );
-    fake.fails_at = Some(1);
-    assert_eq!(Service::new(names(), adapters, &fake).err(), Some(Failure::Raised));
+    fake.refuses = "b";
+    assert_eq!(
+        Service::new(names(), adapters, &fake).err(),
+        Some(Failure::Failed(b"no adapter".to_vec()))
+    );
 
     for (files, defaults, answer) in [
         (vec![adapter("a b", "x")], vec![], "LoRA name 'a b' must be 1-64 of [A-Za-z0-9._-]"),
@@ -407,7 +411,6 @@ struct Server {
     server_fails: bool,
     options_fail: bool,
     check_only: bool,
-    load_fails: Option<&'static str>,
     log: RefCell<Vec<String>>,
 }
 
@@ -436,37 +439,54 @@ impl LaunchHost for Server {
         self.say(format!("started {kind} {}", text(artifact)));
     }
     fn open_runner(&self, _: &[u8]) -> Result<Vec<u8>, OpenFailure> {
-        self.say("open");
-        match self.load_fails {
-            None => Ok(b"painter".to_vec()),
-            Some(reason) => Err(OpenFailure::Threw(reason.into())),
-        }
+        panic!("an image launch opens the model itself")
     }
     fn load_completed(&self, details: &[u8], gpu_loaded: bool) {
         self.say(format!("completed {} {gpu_loaded}", text(details)));
     }
 }
 
+struct Opening<'a> {
+    server: &'a Server,
+    provider: Result<&'static str, Failure>,
+    failure: Option<Failure>,
+}
+
+impl ImageHost for Opening<'_> {
+    type Model = FakeModel;
+    fn select_provider(&self) -> Result<Vec<u8>, Failure> {
+        self.server.say("select");
+        self.provider.clone().map(Into::into)
+    }
+    fn open_model(&self) -> Result<FakeModel, Failure> {
+        self.server.say("open");
+        self.failure.clone().map_or_else(|| Ok(model(None)), Err)
+    }
+}
+
+/// How a launch ended and what it said.
 fn start(
     server: &Server,
-    model: &str,
+    (path, name): (&str, &str),
     files: Vec<Adapter>,
-    selected: Result<&str, SelectFailure>,
+    provider: Result<&'static str, Failure>,
+    failure: Option<Failure>,
 ) -> (Result<(), Exit>, Vec<String>) {
-    let adapters = Adapters { files, defaults: Vec::new() };
-    let config = LaunchConfig { model: model.as_bytes(), adapters };
-    let select = || {
-        server.say("select");
-        selected.map(|provider| provider.as_bytes().to_vec())
+    let config = LaunchConfig {
+        model: path.as_bytes(),
+        names: ServedNames { primary: name.into(), aliases: Vec::new() },
+        adapters: Adapters { files, defaults: Vec::new() },
+        steps_default: 0,
     };
-    let result = launch(server, select, &config);
-    (result, server.log.take())
+    let result = launch(server, &Opening { server, provider, failure }, config);
+    (result.map(|_| ()), server.log.take())
 }
 
 #[test]
 fn a_launch_serves() {
+    let files = || vec![adapter("a", "x")];
     let (result, log) =
-        start(&Server::default(), "/m", vec![adapter("a", "x")], Ok("qwen-image-21"));
+        start(&Server::default(), ("/m", "painter"), files(), Ok("qwen-image-21"), None);
     assert_eq!(result, Ok(()));
     assert_eq!(
         log,
@@ -480,62 +500,45 @@ fn a_launch_serves() {
              loras=1 true",
         ]
     );
+    // Without --served-model-name.
+    for (provider, name) in
+        [("qwen-image-21", "Qwen-Image-2.1"), ("qwen-image-2.1", "Qwen-Image-2.1"), ("p-q", "p-q")]
+    {
+        let (_, log) = start(&Server::default(), ("/m", ""), vec![], Ok(provider), None);
+        let completed = format!(
+            "completed model={name} provider={provider} weights=mapped upload=on_demand true"
+        );
+        assert_eq!(log.last(), Some(&completed));
+    }
 }
 
 #[test]
 fn a_launch_stops_at_the_first_error() {
-    let good = || Ok("p");
+    let server = Server::default;
     let bad = || vec![adapter("", "x")];
     let name = "Error: LoRA name '' must be 1-64 of [A-Za-z0-9._-]";
     let no_model = "Error: --model <DIR> is required for image server";
-    let checked = || Server { check_only: true, ..Server::default() };
-    for (server, model, files, selected, exit, last) in [
-        (
-            Server { options_fail: true, ..Server::default() },
-            "",
-            bad(),
-            good(),
-            Exit::USAGE,
-            "options",
-        ),
-        (
-            Server { server_fails: true, ..Server::default() },
-            "",
-            bad(),
-            good(),
-            Exit::USAGE,
-            "prepare image",
-        ),
-        (checked(), "", bad(), good(), Exit::USAGE, no_model),
-        (checked(), "/m", bad(), good(), Exit::USAGE, name),
-        (checked(), "/m", vec![], good(), Exit::CHECKED, "prepare image"),
-        (
-            Server::default(),
-            "/m",
-            vec![],
-            Err(SelectFailure::Invalid(b"no".to_vec())),
-            Exit::USAGE,
-            "Error: no",
-        ),
-        (
-            Server::default(),
-            "/m",
-            vec![],
-            Err(SelectFailure::Failed(b"no".to_vec())),
-            Exit::FAILED,
-            "Error loading image model: no",
-        ),
-        (Server::default(), "/m", vec![], Err(SelectFailure::Raised), Exit::RETHROW, "select"),
-        (
-            Server { load_fails: Some("no"), ..Server::default() },
-            "/m",
-            vec![],
-            good(),
-            Exit::FAILED,
-            "Error loading image model p: no",
-        ),
+    for (server, path, files, exit, last) in [
+        (Server { options_fail: true, ..server() }, "", bad(), Exit::USAGE, "options"),
+        (Server { server_fails: true, ..server() }, "", bad(), Exit::USAGE, "prepare image"),
+        (Server { check_only: true, ..server() }, "", bad(), Exit::USAGE, no_model),
+        (Server { check_only: true, ..server() }, "/m", bad(), Exit::USAGE, name),
+        (Server { check_only: true, ..server() }, "/m", vec![], Exit::CHECKED, "prepare image"),
     ] {
-        let (result, log) = start(&server, model, files, selected);
+        let (result, log) = start(&server, (path, "painter"), files, Ok("p"), None);
+        assert_eq!((result, log.last().map(String::as_str)), (Err(exit), Some(last)));
+    }
+    let no = || b"no".to_vec();
+    for (selected, opened, exit, last) in [
+        (Some(Failure::Invalid(no())), None, Exit::USAGE, "Error: no"),
+        (Some(Failure::Failed(no())), None, Exit::FAILED, "Error loading image model: no"),
+        (Some(Failure::Unknown), None, Exit::FAILED, "Error loading image model: unknown failure"),
+        // Whatever the load says is no usage error.
+        (None, Some(Failure::Invalid(no())), Exit::FAILED, "Error loading image model p: no"),
+        (None, Some(Failure::NoGpuMemory(no())), Exit::FAILED, "Error loading image model p: no"),
+    ] {
+        let provider = selected.map_or(Ok("p"), Err);
+        let (result, log) = start(&server(), ("/m", "painter"), vec![], provider, opened);
         assert_eq!((result, log.last().map(String::as_str)), (Err(exit), Some(last)));
     }
 }

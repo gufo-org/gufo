@@ -156,11 +156,7 @@ impl<H: Host> Shared<H> {
     /// The host's time, or the system's when the host's clock failed where
     /// nothing waits for an answer: the worker finishing a job.
     pub fn now_or_system(&self) -> i64 {
-        self.host.now().unwrap_or_else(|HostFailed| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
-        })
+        self.host.now().unwrap_or_else(|HostFailed| crate::os::unix_now())
     }
 
     /// Removes the finished jobs whose artifacts expired at `now`, with
@@ -308,6 +304,9 @@ pub struct Service<H: Host> {
     worker: Option<JoinHandle<()>>,
 }
 
+/// Options no service can have.
+pub(crate) const INVALID: &str = "invalid MiniMax H3 video job configuration";
+
 impl<H: Host> Service<H> {
     /// Creates the storage directory, recovers the completed jobs in it and
     /// starts the worker.
@@ -316,7 +315,7 @@ impl<H: Host> Service<H> {
             || options.queue_capacity == 0
             || options.artifact_ttl <= 0
         {
-            return Err("invalid MiniMax H3 video job configuration".to_owned());
+            return Err(INVALID.to_owned());
         }
         crate::os::create_directories(&options.storage_root).map_err(|error| {
             format!("cannot create video job storage: {}", storage::message(&error))

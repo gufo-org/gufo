@@ -19,8 +19,10 @@
 #include "src/serving/api/api_host.hpp"
 #include "src/serving/api/api_server.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
+#include "tests/support/image_service.hpp"
 #include "tests/support/media_service.hpp"
 #include "tests/support/model_services.hpp"
+#include "tests/support/video_jobs.hpp"
 
 namespace gufo::server {
 
@@ -115,7 +117,7 @@ class HttpServer {
 public:
   HttpServer(std::string host, int port,
              std::shared_ptr<TextGenerationBackend> backend,
-             std::shared_ptr<VideoJobService> video_jobs = nullptr,
+             std::shared_ptr<VideoJobService> video = nullptr,
              std::shared_ptr<TtsService> tts = nullptr,
              std::shared_ptr<AsrService> asr = nullptr,
              HttpServerOptions options = {},
@@ -128,15 +130,17 @@ public:
         decisions_(std::move(decisions)),
         rerank_(std::move(rerank)),
         media_(std::move(media)),
+        images_(std::move(images)),
+        video_(std::move(video)),
         routes_({.backend = std::move(backend),
-                 .video_jobs = std::move(video_jobs),
                  .tts = std::move(tts),
                  .asr = std::move(asr),
-                 .images = std::move(images),
                  .embeddings = HostOf<GufoApiModelRunner>(embeddings_),
                  .rerank = HostOf<GufoApiModelRunner>(rerank_),
                  .decisions = HostOf<GufoApiDecisionRunner>(decisions_),
-                 .media = media_ ? media_->get() : nullptr},
+                 .media = media_ ? media_->get() : nullptr,
+                 .images = images_ ? images_->get() : nullptr,
+                 .video = video_ ? video_->get() : nullptr},
                 {.max_request_body_bytes = options.max_request_body_bytes,
                  .max_connections = options.max_connections},
                 options.on_device_lost),
@@ -177,6 +181,8 @@ private:
   std::shared_ptr<DecisionService> decisions_;
   std::shared_ptr<RerankService> rerank_;
   std::shared_ptr<MediaService> media_;
+  std::shared_ptr<ImageService> images_;
+  std::shared_ptr<VideoJobService> video_;
   ApiHost routes_;
   ApiServer server_;
 };

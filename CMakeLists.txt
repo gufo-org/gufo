@@ -771,14 +771,11 @@ endif()
 
 add_library(gufo_http STATIC
   src/serving/audio/cpp/audio_buffer.cpp
-  src/serving/vision/image_service/cpp/image_service.cpp
-  src/serving/vision/image_service/cpp/image_service_abi.cpp
+  src/serving/vision/image_service/cpp/image_model.cpp
   src/serving/audio/cpp/audio_service.cpp
   src/serving/audio/cpp/asr_service.cpp
-  src/serving/api/image_runner_host.cpp
   src/serving/api/generation_host.cpp
   src/serving/api/text_runner_host.cpp
-  src/serving/api/video_runner_host.cpp
   src/serving/api/model_service_host.cpp
   src/serving/embed/cpp/embed_runner.cpp
   src/serving/media/media_service/cpp/media_description.cpp
@@ -787,7 +784,8 @@ add_library(gufo_http STATIC
   src/serving/audio/cpp/speech_runner.cpp
   src/serving/audio/cpp/transcription_runner.cpp
   src/serving/audio/cpp/tts_service.cpp
-  src/serving/vision/video_jobs/cpp/video_jobs.cpp
+  src/serving/vision/video_jobs/cpp/video_model.cpp
+  src/serving/vision/video_jobs/cpp/video_provider.cpp
   src/serving/api/api_host.cpp
   src/serving/api/api_server.cpp
   src/serving/api/chat_decode_host.cpp
@@ -816,7 +814,6 @@ add_library(gufo_serve_launch STATIC
   src/serving/text/launch/cpp/text_serve_launch.cpp
   src/serving/audio/cpp/speech_serve_launch.cpp
   src/serving/vision/image_service/cpp/image_serve_launch.cpp
-  src/serving/vision/video_serve_launch.cpp
   src/serving/media/media_service/cpp/media_serve_launch.cpp)
 if(NOT WIN32)
   target_sources(gufo_serve_launch PRIVATE

@@ -11,6 +11,7 @@
 
 #include "src/formats/json/cpp/json.hpp"
 #include "src/serving/embed/cpp/embed_runner.hpp"
+#include "src/serving/launch/serve_host/cpp/held_check.hpp"
 
 /// The inputs of one request, and what the runner made of them.
 struct GufoApiInputs {
@@ -137,14 +138,7 @@ GufoApiModelRunner CommonRunner(void* runner, std::string_view backend) {
 }  // namespace
 
 std::function<bool()> Cancellation(GufoApiCancel cancel) {
-  if (cancel.retain == nullptr)
-    return [cancel] { return cancel.cancelled(cancel.context) != 0; };
-  // A runner may keep a copy of the check after the request ends.
-  const std::shared_ptr<const void> held(cancel.retain(cancel.context),
-                                         cancel.release);
-  return [cancelled = cancel.cancelled, held] {
-    return cancelled(held.get()) != 0;
-  };
+  return HeldCheck(cancel);
 }
 
 GufoEmbeddingOptions EmbeddingDefaults() {

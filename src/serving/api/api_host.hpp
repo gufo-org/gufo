@@ -14,23 +14,21 @@
 
 namespace gufo::server {
 
-class VideoJobService;
 class TtsService;
 class AsrService;
-class ImageService;
 
 /// The models one server answers for; the ones it does not serve are null.
 struct ServedModels {
   std::shared_ptr<TextGenerationBackend> backend{};
-  std::shared_ptr<VideoJobService> video_jobs{};
   std::shared_ptr<TtsService> tts{};
   std::shared_ptr<AsrService> asr{};
-  std::shared_ptr<ImageService> images{};
-  /// What these four point to outlives the server.
+  /// What these six point to outlives the server.
   GufoApiModelRunner embeddings{};
   GufoApiModelRunner rerank{};
   GufoApiDecisionRunner decisions{};
   const GufoMediaService* media{};
+  const GufoImageService* images{};
+  const GufoVideoJobs* video{};
 };
 
 /// The limits of a server that its models depend on.

@@ -16,118 +16,197 @@
 extern "C" {
 #endif
 
+/* The service that `gufo serve image` holds while it runs. */
 typedef struct GufoImageService GufoImageService;
 
-typedef enum GufoImageServiceStatus {
-  GUFO_IMAGE_SERVICE_OK = 0,
-  /* The client's or the command line's mistake; the reason was written. */
-  GUFO_IMAGE_SERVICE_INVALID = 1,
-  /* Any other failure; the reason was written. */
-  GUFO_IMAGE_SERVICE_FAILED = 2,
-  /* A callback failed; the caller rethrows its exception. */
-  GUFO_IMAGE_SERVICE_RAISED = 3,
-  /* A caller error or a bug in the service. */
-  GUFO_IMAGE_SERVICE_INTERNAL = 4,
-} GufoImageServiceStatus;
+/* ---- The model ----
+ * The callbacks are noexcept. One that returns a GufoImageStatus passes the
+ * message of a failure to `write`. */
+
+typedef enum GufoImageStatus {
+  GUFO_IMAGE_OK = 0,
+  /* std::invalid_argument: the mistake of the client or the command line. */
+  GUFO_IMAGE_INVALID = 1,
+  GUFO_IMAGE_NO_GPU_MEMORY = 2,
+  GUFO_IMAGE_FAILED = 3,
+  /* Inline text that is not base64; only from `load`. */
+  GUFO_IMAGE_NOT_BASE64 = 4,
+  /* The device is lost, whatever the runner said; only from `run`. */
+  GUFO_IMAGE_DEVICE_LOST = 5,
+  /* An exception without a message. */
+  GUFO_IMAGE_UNKNOWN = 6,
+} GufoImageStatus;
 
 /* An adapter to apply, by name. */
-typedef struct GufoImageServiceLora {
+typedef struct GufoImageLora {
   GufoServeBytes name;
   float scale;
-} GufoImageServiceLora;
+} GufoImageLora;
 
-/* An adapter to register: its name, the last component of its path, and the
- * path with forward slashes. */
-typedef struct GufoImageServiceAdapter {
-  GufoServeBytes name;
-  GufoServeBytes file;
-  GufoServeBytes path;
-} GufoImageServiceAdapter;
+/* ext::ImageLoraInfo; `format` is valid until the next callback. */
+typedef struct GufoImageAdapterInfo {
+  GufoServeBytes format;
+  size_t targets;
+  int32_t min_rank;
+  int32_t max_rank;
+} GufoImageAdapterInfo;
 
-/* The adapters of a server and the ones a request gets by default. */
-typedef struct GufoImageServiceAdapters {
-  const GufoImageServiceAdapter* files;
-  size_t file_count;
-  const GufoImageServiceLora* defaults;
-  size_t default_count;
-} GufoImageServiceAdapters;
+typedef void (*GufoImageLoraFn)(void* out, const GufoImageLora* lora);
 
-/* ext::ImageCapabilities; `declared` is false for a runner without any. */
-typedef struct GufoImageServiceCapabilities {
+/* An image request: its images, and what the runner made of them. */
+typedef struct GufoImage GufoImage;
+
+/* RGBA pixels, or one byte per pixel for a mask; they belong to the GufoImage
+ * and stay until it is freed or the next image runs. */
+typedef struct GufoImagePixels {
+  int32_t width;
+  int32_t height;
+  uint8_t* data;
+  size_t len;
+} GufoImagePixels;
+
+typedef enum GufoImageSource {
+  GUFO_IMAGE_UPLOAD = 0, /* raw form bytes; appended to the images */
+  GUFO_IMAGE_INLINE = 1, /* base64 or data URL text; the start image */
+  /* The mask of an edit (raw form bytes; transparent repaints) or of img2img
+   * (base64 or data URL text; white repaints). */
+  GUFO_IMAGE_MASK_UPLOAD = 2,
+  GUFO_IMAGE_MASK_INLINE = 3,
+} GufoImageSource;
+
+/* The values of a request besides its images. */
+typedef struct GufoImageOptions {
+  GufoServeBytes prompt;
+  GufoServeBytes negative_prompt;
+  int32_t width;
+  int32_t height;
+  int32_t steps;
+  /* 0 auto, 1 opaque, 2 transparent. */
+  uint32_t background;
+  double strength;
+  bool has_guidance;
+  float guidance_scale;
+  /* The first upload becomes the start image. */
+  bool start_from_upload;
+  const GufoImageLora* loras;
+  size_t loras_len;
+} GufoImageOptions;
+
+typedef struct GufoImageMetrics {
+  double prompt_ms;
+  double denoise_ms;
+  double vae_ms;
+  double total_ms;
+  double lora_ms;
+  size_t resident_weight_bytes;
+  int32_t steps;
+  bool has_guidance;
+  float guidance_scale;
+} GufoImageMetrics;
+
+/* Asks whether the client left, on any thread. The context is valid during
+ * `run`, and beyond it while a reference that `retain` returned is not given
+ * back to `release`. Both are NULL for a context that outlives every use. */
+typedef struct GufoImageCancel {
+  const void* context;
+  int (*cancelled)(const void* context);
+  const void* (*retain)(const void* context);
+  void (*release)(const void* context);
+} GufoImageCancel;
+
+/* A loaded model. Requests call it from threads of their own; `run` never
+ * overlaps itself. */
+typedef struct GufoImageModel {
+  void* context;
+  /* ext::ImageCapabilities; `declared` is false for a runner without any. */
   bool declared;
   bool edits;
   bool transparent_background;
   bool guidance;
   bool image_to_image;
   bool inpainting;
-} GufoImageServiceCapabilities;
+  /* Registers an adapter, before any request. */
+  int (*add_adapter)(void* context, GufoServeBytes name, GufoServeBytes path,
+                     GufoImageAdapterInfo* info, GufoServeWriteFn write,
+                     void* write_ctx);
+  /* Passes the adapters of the last image. */
+  int (*active_loras)(void* context, GufoImageLoraFn lora, void* out,
+                      GufoServeWriteFn write, void* write_ctx);
+  /* Whether the runner lost its device. */
+  bool (*lost)(void* context);
+  /* NULL when out of memory. */
+  GufoImage* (*image_new)(void);
+  void (*image_free)(GufoImage* image);
+  /* Decodes an image of a GufoImageSource kind and keeps it. */
+  int (*load)(GufoImage* image, int32_t source, GufoServeBytes bytes,
+              GufoImagePixels* pixels, GufoServeWriteFn write, void* write_ctx);
+  /* Takes the values of the request, whose images are all loaded, and asks
+   * the runner whether it accepts them. */
+  int (*prepare)(void* context, GufoImage* image,
+                 const GufoImageOptions* options, GufoServeWriteFn write,
+                 void* write_ctx);
+  /* Makes one image, with `prompt` in place of the request's unless empty. */
+  int (*run)(void* context, GufoImage* image, uint64_t seed,
+             GufoServeBytes prompt, GufoImageCancel cancel,
+             GufoImagePixels* pixels, GufoImageMetrics* metrics,
+             GufoServeWriteFn write, void* write_ctx);
+} GufoImageModel;
 
-/* ext::ImageLoraInfo; `format` is valid until the next callback. */
-typedef struct GufoImageServiceAdapterInfo {
-  GufoServeBytes format;
-  size_t targets;
-  int32_t min_rank;
-  int32_t max_rank;
-} GufoImageServiceAdapterInfo;
+/* ---- The host ---- */
 
-/* The runner, while a service starts. The callbacks of this header run on
- * the calling thread, during the call only, and are noexcept; one that
- * returns bool answers false when it failed. */
-typedef struct GufoImageServiceModel {
+/* The modality of the GufoServeHost of an image launch. Its context is valid
+ * during the launch, the model until the service is gone. */
+typedef struct GufoImageHost {
   void* context;
-  bool (*capabilities)(void* context, GufoImageServiceCapabilities* out);
-  /* Registers the adapter at `index`. */
-  bool (*add_adapter)(void* context, size_t index,
-                      GufoImageServiceAdapterInfo* out);
-  void (*log)(void* context, GufoServeBytes line);
-} GufoImageServiceModel;
+  /* Finds the provider of the model by its metadata alone and writes its ID. */
+  int (*select_provider)(void* context, GufoServeWriteFn write,
+                         void* write_ctx);
+  /* Loads the model of the selected provider. */
+  int (*open_model)(void* context, GufoImageModel* model,
+                    GufoServeWriteFn write, void* write_ctx);
+  void (*log)(GufoServeBytes line);
+} GufoImageHost;
 
-/* In every call, `write` receives the reason of INVALID and FAILED. */
+/* ---- For the runner ---- */
 
-/* Checks adapter names and defaults; reads no file. */
-GufoImageServiceStatus gufo_image_service_check_adapters(
-    const GufoImageServiceAdapters* adapters, GufoServeWriteFn write,
-    void* write_ctx);
-
-/* Fills `mask`, one byte per pixel of `rgba`, with the pixels to repaint: the
- * transparent ones when `alpha`, else the white ones. False on a caller
- * error. */
+/* Fills `mask` with one byte per pixel of an RGBA image, 255 to repaint: an
+ * OpenAI mask repaints transparent pixels (`alpha`), an A1111 mask white ones.
+ * False when the lengths do not match. */
 bool gufo_image_service_write_mask(GufoServeBytes rgba, bool alpha,
                                    uint8_t* mask, size_t mask_len);
 
-/* Starts a service into `service`, registering the adapters with the runner.
- * The first name is the primary one. */
-GufoImageServiceStatus gufo_image_service_new(
-    const GufoServeBytes* names, size_t name_count,
-    const GufoImageServiceAdapters* adapters,
-    const GufoImageServiceModel* model, GufoImageService** service,
-    GufoServeWriteFn write, void* write_ctx);
+/* ---- For tests ---- */
 
-/* Frees a service; null is a no-op. No request is running. */
-void gufo_image_service_free(GufoImageService* handle);
+/* An adapter of --lora. */
+typedef struct GufoImageAdapter {
+  GufoServeBytes name;
+  GufoServeBytes path;
+} GufoImageAdapter;
 
-/* Whether a request may ask for the model `name`. */
-bool gufo_image_service_serves(const GufoImageService* service,
-                               GufoServeBytes name);
+typedef struct GufoImageServiceOptions {
+  const GufoServeBytes* names;
+  size_t names_len;
+  const GufoImageAdapter* adapters;
+  size_t adapters_len;
+  const GufoImageLora* defaults;
+  size_t defaults_len;
+  int32_t steps_default;
+} GufoImageServiceOptions;
 
-/* The command line of `gufo serve image`. */
-typedef struct GufoImageServiceLaunch {
-  GufoServeBytes model;
-  GufoImageServiceAdapters adapters;
-  void* select_context;
-  /* Finds the provider of the model by its metadata alone. Returns a
-   * GufoImageServiceStatus: OK with its ID written, INVALID or FAILED with
-   * the reason written, or RAISED. */
-  int (*select_provider)(void* select_context, GufoServeWriteFn write,
-                         void* write_ctx);
-} GufoImageServiceLaunch;
-
-/* Launches the server's service, which the host's open_runner starts and
- * keeps, writing its model ID. True when it serves, else `exit_code` holds
- * the status. */
-bool gufo_image_service_launch(const GufoServeHost* host,
-                               const GufoImageServiceLaunch* launch,
-                               int32_t* exit_code);
+/* Opens the model of `host` and starts the service, as a launch does. Null
+ * after writing why not; `status` receives the GufoImageStatus. */
+GufoImageService* gufo_image_service_new(const GufoImageHost* host,
+                                         const GufoImageServiceOptions* options,
+                                         int32_t* status,
+                                         GufoServeWriteFn write,
+                                         void* write_ctx);
+/* Runs the launch; the exit status, and the service unless it ended. */
+int32_t gufo_image_service_launch(const GufoServeHost* host,
+                                  GufoServeBytes model,
+                                  const GufoImageServiceOptions* options,
+                                  GufoImageService** service);
+/* Null is a no-op. No request is running. */
+void gufo_image_service_free(GufoImageService* service);
 
 #ifdef __cplusplus
 }

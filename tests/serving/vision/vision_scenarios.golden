@@ -1,7 +1,7 @@
 === image service ===
 plain: id='one' aliases= serves=001000 steps=0 lost=0
 aliases: id='one' aliases=[two][] serves=101100 steps=20 lost=0
-adapters: id='one' aliases= serves=001000 steps=0 lost=0 info=peft,12,4,16
+adapters: id='one' aliases= serves=001000 steps=0 lost=0
   | [INFO] [image] event=lora_registered name=style file=x.safetensors format=peft targets=12 rank=4-16
   | [INFO] [image] event=lora_registered name=other file=x.safetensors format=peft targets=12 rank=4-16
   | [INFO] [image] event=lora_registered name=solo file=y z.safetensors format=peft targets=12 rank=4-16
@@ -65,6 +65,9 @@ edit two images: 200 OK {Content-Type: application/json} {"created":,"data":[{"b
 edit with a mask: 200 OK {Content-Type: application/json} {"created":,"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAYAAABbNsX4AAAAAXNSR0IArs4c6QAAADdJREFUeF5tyEEJACAMAEBwaBbLWMYwig1EI2gFscIGSzAWYAV2zwPIpbZ5Hkrs637SNHZgh5sGOn0vGhXPFpYAAAAASUVORK5CYII="}]}
   runner prompt='a dog' negative='' size=64x32 steps=12 seed=3 background=0 strength=1 guidance=none init=64x32:32b772fb46ad2375 mask=64x32:4a7d2976b0b33d68 lora=style:0.8 lora=solo:0
   | [INFO] [image] request=r1 event=generated mode=edit seed=3 size=64x32 references=0 steps=8 init_image=64x32 strength=1 mask=1 loras=style:0.8 lora_ms=0.1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+edit two images with a mask: 200 OK {Content-Type: application/json} {"created":,"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAYAAABbNsX4AAAAAXNSR0IArs4c6QAAADdJREFUeF5tyEEJACAMAEBwaBbLWMYwig1EI2gFscIGSzAWYAV2zwPIpbZ5Hkrs637SNHZgh5sGOn0vGhXPFpYAAAAASUVORK5CYII="}]}
+  runner prompt='a dog' negative='' size=64x32 steps=12 seed=3 background=0 strength=1 guidance=none image=32x64:32b772fb46ad2375 init=64x32:32b772fb46ad2375 mask=64x32:4a7d2976b0b33d68 lora=style:0.8 lora=solo:0
+  | [INFO] [image] request=r1 event=generated mode=edit seed=3 size=64x32 references=1 steps=8 init_image=64x32 strength=1 mask=1 loras=style:0.8 lora_ms=0.1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
 edit without an image: 400 Bad Request {Content-Type: application/json} {"error":{"message":"image edit requires an image","type":"invalid_request_error","code":"invalid_request","param":null}}
 edit with a broken image: 400 Bad Request {Content-Type: application/json} {"error":{"message":"image must be PNG, JPEG or WebP","type":"invalid_request_error","code":"invalid_request","param":null}}
 txt2img: 200 OK {Content-Type: application/json} {"images":["iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAYAAABbNsX4AAAAAXNSR0IArs4c6QAAADdJREFUeF5tyEEJACAMAEBQ1C6WsYxdFBuIRtAKYoWNNRj7r8DueT7kUts8Dzj2dT9KGtuRwUwFP4kvMntswycAAAAASUVORK5CYII="],"parameters":{"prompt":"a cat","seed":5,"width":64,"height":64},"info":"{\"prompt\":\"a cat\",\"negative_prompt\":\"\",\"seed\":5,\"cfg_scale\":null,\"width\":64,\"height\":64,\"steps\":12,\"sampler_name\":\"Euler\",\"version\":\"gufo\",\"infotexts\":[\"a cat\\nSteps: 12, Sampler: Euler, Seed: 5, Size: 64x64, Model: one, Version: gufo\"],\"all_prompts\":[\"a cat\"],\"all_negative_prompts\":[\"\"],\"all_seeds\":[5],\"generation_info\":[{\"seed\":5,\"steps_run\":8,\"loras\":[{\"name\":\"style\",\"multiplier\":0.8},{\"name\":\"solo\",\"multiplier\":0}],\"total_ms\":100000}]}"}
@@ -354,15 +357,6 @@ no factory:
   | [ERROR] [loader] event=load_failed kind=probe_only_image rss_mib=N host_available_mib=N
   | launch returned
   exit=1 usage=0
-an empty served name:
-  | [INFO] [gpu] event=queue_budget ...
-  | [INFO] [loader] event=load_started kind=fake_image artifact=<base>/fake rss_mib=N host_available_mib=N
-  | create fake
-  | runner unloaded
-  | Error loading image model fake-image: image model ID must not be empty
-  | [ERROR] [loader] event=load_failed kind=fake_image rss_mib=N host_available_mib=N
-  | launch returned
-  exit=1 usage=0
 an adapter the runner refuses:
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=fake_image artifact=<base>/fake rss_mib=N host_available_mib=N
@@ -479,48 +473,48 @@ plain:
   | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
   | Error enabling MiniMax H3 video service: MiniMax H3 video serving requires a ROCm HIP-enabled build; no CPU inference fallback is provided
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0
 names:
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
   | Error enabling MiniMax H3 video service: MiniMax H3 video serving requires a ROCm HIP-enabled build; no CPU inference fallback is provided
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0
 an unresolved model:
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
   | Error enabling MiniMax H3 video service: MiniMax H3 video serving requires a ROCm HIP-enabled build; no CPU inference fallback is provided
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0
 a missing shard:
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
   | Error enabling MiniMax H3 video service: MiniMax H3 video serving requires a ROCm HIP-enabled build; no CPU inference fallback is provided
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0
 a provider that throws:
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
   | Error enabling MiniMax H3 video service: MiniMax H3 video serving requires a ROCm HIP-enabled build; no CPU inference fallback is provided
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0
 no manifest:
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
   | Error enabling MiniMax H3 video service: invalid MiniMax H3 video job configuration
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0
 no root:
   | [INFO] [gpu] event=queue_budget ...
@@ -528,15 +522,14 @@ no root:
   | Error enabling MiniMax H3 video service: invalid MiniMax H3 video job configuration
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
   | launch returned
-  | runner unloaded
   exit=1 usage=0
 a root that is a file:
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
   | Error enabling MiniMax H3 video service: MiniMax H3 video serving requires a ROCm HIP-enabled build; no CPU inference fallback is provided
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0
 === video launch (HIP) ===
 no model:
@@ -634,8 +627,8 @@ an unresolved model:
   | resolve h3 manifest.json
   | Error enabling MiniMax H3 video service: MiniMax H3 model not resolved
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0
 a missing shard:
   | [INFO] [gpu] event=queue_budget ...
@@ -643,8 +636,8 @@ a missing shard:
   | resolve h3 manifest.json
   | Error enabling MiniMax H3 video service: shard 3 is missing
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0
 a provider that throws:
   | [INFO] [gpu] event=queue_budget ...
@@ -660,8 +653,8 @@ no manifest:
   | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
   | Error enabling MiniMax H3 video service: invalid MiniMax H3 video job configuration
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0
 no root:
   | [INFO] [gpu] event=queue_budget ...
@@ -669,7 +662,6 @@ no root:
   | Error enabling MiniMax H3 video service: invalid MiniMax H3 video job configuration
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
   | launch returned
-  | runner unloaded
   exit=1 usage=0
 a root that is a file:
   | [INFO] [gpu] event=queue_budget ...
@@ -677,6 +669,6 @@ a root that is a file:
   | resolve h3 manifest.json
   | Error enabling MiniMax H3 video service: cannot create video job storage: Not a directory
   | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
-  | launch returned
   | runner unloaded
+  | launch returned
   exit=1 usage=0

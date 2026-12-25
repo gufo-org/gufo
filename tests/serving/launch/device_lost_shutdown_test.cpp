@@ -19,10 +19,10 @@
 #include "src/platform/os/watched_process.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "src/serving/launch/serve_process.hpp"
-#include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
 #include "tests/support/doctest.hpp"
 #include "tests/support/http_server.hpp"
+#include "tests/support/image_service.hpp"
 #include "tests/support/model_services.hpp"
 #include "tests/support/test_main.hpp"
 
@@ -72,19 +72,19 @@ int Serve(int argc, char** argv) {
   const gufo::ext::Registry registry;
   gufo::server::ServeLaunchContext context(
       registry, server, {.command = "serve image", .tokens = {}});
-  if (std::string_view(argv[3]) == "image") {
-    context.services().images = std::make_shared<gufo::server::ImageService>(
-        std::make_shared<LostRunner>(), "image-test");
-    return context.Serve().exit_code;
-  }
-  // As the serve command owns it; the service must not be released either.
+  // As the serve command owns them; no service must be released either.
+  const gufo::server::ImageService images(std::make_shared<LostRunner>(),
+                                          "image-test");
   gufo::server::RerankService service(std::make_unique<LostReranker>());
   const GufoServeLaunch owner{.context = nullptr,
                               .launch = nullptr,
                               .release = [](void*) noexcept { std::_Exit(4); }};
   auto& model = context.services().model;
   model.service.reset(&owner);
-  model.rerank = service.host();
+  if (std::string_view(argv[3]) == "image")
+    model.images = images.get();
+  else
+    model.rerank = service.host();
   return context.Serve().exit_code;
 }
 const gufo::test::Command kServe("--serve", Serve);

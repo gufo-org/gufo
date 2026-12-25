@@ -35,8 +35,8 @@
 #include <vector>
 
 #include "src/platform/os/os_info.hpp"
-#include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 #include "tests/serving/vision/video_routes.hpp"
+#include "tests/support/video_jobs.hpp"
 
 namespace {
 
@@ -222,7 +222,6 @@ public:
         .queue_capacity = capacity,
         .artifact_ttl = std::chrono::seconds(60),
         .model_aliases = {"h3-alias"},
-        .validate_model_inventory = false,
         .id_factory =
             [this] {
               if (!ids.empty()) {
@@ -688,14 +687,12 @@ void Storage(Run<Api>& run) {
   run.Content(Id(1));
   run.Delete(Id(1));
   run.Stop();
-  for (int variant = 0; variant < 4; ++variant) {
+  for (int variant = 0; variant < 3; ++variant) {
     auto options = run.Options(variant == 0 ? 0 : 1);
     if (variant == 1) {
       options.artifact_ttl = std::chrono::seconds(0);
     } else if (variant == 2) {
       options.storage_root.clear();
-    } else if (variant == 3) {
-      options.source_manifest.clear();
     }
     const typename Api::Service service(std::move(options));
     run.Note("config ready=" + std::to_string(service.ready()) +

@@ -42,7 +42,7 @@ pub fn encode_png(image: &Pixels<&[u8]>) -> Result<Vec<u8>, Failure> {
     image.check_rgba()?;
     let (width, height) = (image.width.unsigned_abs(), image.height.unsigned_abs());
     gufo_png::encode_rgba8(image.bytes, width, height)
-        .map_err(|_| Failure::Failed("cannot encode output PNG"))
+        .map_err(|_| Failure::Failed(b"cannot encode output PNG".to_vec()))
 }
 
 /// Puts the image on white.

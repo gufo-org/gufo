@@ -3,8 +3,8 @@
 use crate::cache_events::Log;
 use crate::decision::Decider;
 use crate::ffi::{
-    GUFO_API_AUDIO, GUFO_API_IMAGE, GUFO_API_TEXT, GufoApiHost, GufoApiJobs, GufoApiModel,
-    GufoApiProps, GufoApiRequestLog, GufoApiSlot, GufoApiTranscriptionRunner,
+    GUFO_API_AUDIO, GUFO_API_IMAGE, GUFO_API_TEXT, GufoApiHost, GufoApiModel, GufoApiProps,
+    GufoApiRequestLog, GufoApiSlot, GufoApiTranscriptionRunner,
 };
 use crate::memory::copy;
 use crate::painter::Painter;
@@ -12,19 +12,32 @@ use crate::reply::Answer;
 use crate::service::Model;
 use crate::socket::Realtime;
 use crate::text_model::TextModel;
-use crate::video_runner::Video;
 use gufo_audio::clip::Transcriber;
 use gufo_audio::speech::Speaker;
 use gufo_embedding_request::GufoEmbeddingOptions;
 use gufo_ffi::guard;
 use gufo_http_server::{GufoHttpBytesSink, GufoHttpSliceView};
+use gufo_image_service::GufoImageService;
 use gufo_media_service::GufoMediaService;
 use gufo_serve_host::ServedNames;
+use gufo_video_jobs::GufoVideoJobs;
 use std::ffi::c_void;
+
+/// Jobs waiting in the queue and the one running, if any.
+pub struct Jobs {
+    pub queued: u64,
+    pub running: u64,
+}
 
 /// The message of an exception a callback caught.
 #[derive(Debug)]
 pub struct Raised(pub Vec<u8>);
+
+impl From<gufo_video_jobs::Raised> for Raised {
+    fn from(raised: gufo_video_jobs::Raised) -> Self {
+        Self(raised.0)
+    }
+}
 
 pub fn view(bytes: &[u8]) -> GufoHttpSliceView {
     GufoHttpSliceView { data: bytes.as_ptr(), len: bytes.len() }
@@ -131,6 +144,8 @@ const _: () = {
     shared::<gufo_embed::GufoEmbedService>();
     shared::<gufo_decision::GufoDecisionService>();
     shared::<gufo_media_service::GufoMediaService>();
+    shared::<GufoVideoJobs>();
+    shared::<gufo_image_service::GufoImageService>();
 };
 
 #[allow(unsafe_code)]
@@ -142,7 +157,6 @@ impl Host {
     /// lifetime, for concurrent calls from any thread.
     pub unsafe fn new(table: &GufoApiHost) -> Option<Self> {
         table.device_lost?;
-        table.jobs?;
         table.ready?;
         table.models?;
         table.log_enabled?;
@@ -170,23 +184,19 @@ impl Host {
     pub fn device_lost(&self) -> bool {
         let models = [self.embeddings(), self.rerank()];
         let lost = models.iter().flatten().any(|model| model.service.device_lost())
-            || self.media().is_some_and(GufoMediaService::device_lost);
+            || self.media().is_some_and(GufoMediaService::device_lost)
+            || self.image_service().is_some_and(GufoImageService::device_lost);
         // SAFETY: `new` requires valid callbacks; so for every call below.
         self.table.device_lost.is_some_and(|call| unsafe { call(self.table.context, lost) } != 0)
     }
 
-    pub fn jobs(&self) -> GufoApiJobs {
-        let mut jobs = GufoApiJobs::default();
-        if let Some(call) = self.table.jobs {
-            // SAFETY: `jobs` is valid for the call.
-            unsafe { call(self.table.context, &mut jobs) };
+    /// The jobs of a server that has a queue of them, for `/health`.
+    pub fn jobs(&self) -> Option<Jobs> {
+        if let Some((queued, running)) = self.video().map(GufoVideoJobs::counts) {
+            return Some(Jobs { queued: queued as u64, running: running as u64 });
         }
-        if let Some((queued, running)) = self.media().map(GufoMediaService::counts) {
-            jobs.counted = true;
-            jobs.queued += queued;
-            jobs.running += running;
-        }
-        jobs
+        let (queued, running) = self.media()?.counts();
+        Some(Jobs { queued, running })
     }
 
     fn ask_bytes<F: FnMut(&GufoHttpSliceView)>(
@@ -214,9 +224,13 @@ impl Host {
         if self.ask_bytes(self.table.ready, |id| model = bytes(id).to_vec())? {
             return Ok(Some(model));
         }
+        if self.video().is_some() {
+            return Ok(Some(gufo_video_jobs::MODELS[0].into()));
+        }
         let models = [self.embeddings(), self.rerank()];
         let ready = models.into_iter().flatten().find(|model| model.service.ready().is_ok());
-        let names = || Some(self.decisions()?.names());
+        let names = || self.image_service().map(|images| images.service().names());
+        let names = || names().or_else(|| Some(self.decisions()?.names()));
         let names = || names().or_else(|| self.media().map(GufoMediaService::names));
         let id = ready.map(Model::id).or_else(|| Some(&names()?.primary[..]));
         Ok(id.map(<[u8]>::to_vec))
@@ -242,6 +256,21 @@ impl Host {
                 unsafe { call(context, Some(value_visitor::<GufoApiModel, F>), error, out) }
             })?;
         }
+        for (index, id) in self.video().iter().flat_map(|video| {
+            let models = gufo_video_jobs::MODELS.iter().map(|model| model.as_bytes());
+            models.chain(video.aliases().iter().map(Vec::as_slice)).enumerate()
+        }) {
+            let root = if index == 0 { "" } else { gufo_video_jobs::MODELS[0] };
+            visitor(&GufoApiModel {
+                id: view(id),
+                owned_by: view(b"operator-supplied-minimax"),
+                context_length: 0,
+                root: view(root.as_bytes()),
+                capability: view(b"video"),
+                gufo: view(b""),
+                modalities: 0,
+            });
+        }
         let mut list =
             |names: &ServedNames, owner: &str, capability: &str, gufo: &[u8], modalities| {
                 for id in std::iter::once(&names.primary).chain(&names.aliases) {
@@ -257,6 +286,9 @@ impl Host {
                 }
             };
         let ready = |model: &Model<'_>| model.service.ready().is_ok();
+        if let Some(images) = self.image_service() {
+            list(images.service().names(), "operator-supplied-qwen", "image", b"", 0);
+        }
         if let Some(model) = self.embeddings().filter(ready) {
             list(model.service.names(), "operator-supplied-gemma", "embedding", b"", 0);
         }
@@ -305,9 +337,13 @@ impl Host {
         unsafe { Decider::new(&self.table.decisions) }
     }
 
-    pub fn images(&self) -> Option<Painter<'_>> {
+    fn image_service(&self) -> Option<&GufoImageService> {
         // SAFETY: as above.
-        unsafe { Painter::new(&self.table.images) }
+        unsafe { self.table.images.as_ref() }
+    }
+
+    pub fn images(&self) -> Option<Painter<'_>> {
+        self.image_service().map(Painter::new)
     }
 
     pub fn media(&self) -> Option<&GufoMediaService> {
@@ -315,9 +351,9 @@ impl Host {
         unsafe { self.table.media.as_ref() }
     }
 
-    pub fn video(&self) -> Option<Video<'_>> {
+    pub fn video(&self) -> Option<&GufoVideoJobs> {
         // SAFETY: as above.
-        unsafe { Video::new(&self.table.video) }
+        unsafe { self.table.video.as_ref() }
     }
 
     pub fn text(&self) -> Option<TextModel<'_>> {

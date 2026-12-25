@@ -1,4 +1,4 @@
-#include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
+#include "tests/support/video_jobs.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -186,7 +186,6 @@ void TestQueueLifecycleAndRecovery(const std::filesystem::path& root) {
       .storage_root = root,
       .queue_capacity = 1,
       .artifact_ttl = std::chrono::seconds(60),
-      .validate_model_inventory = false,
       .id_factory = NextId,
       .now = [&] { return now; },
       .runner =
@@ -306,7 +305,6 @@ void TestPpmAndExpiry(const std::filesystem::path& root) {
       .storage_root = root,
       .queue_capacity = 1,
       .artifact_ttl = std::chrono::seconds(5),
-      .validate_model_inventory = false,
       .id_factory = NextId,
       .now = [&] { return now; },
       .runner =
@@ -342,26 +340,11 @@ void TestPpmAndExpiry(const std::filesystem::path& root) {
 }
 
 void TestValidation(const std::filesystem::path& root) {
-  VideoRoutes unavailable({
-      .model_root = root / "missing-model",
-      .source_manifest = root / "missing-manifest.json",
-      .storage_root = root / "unavailable",
-      .queue_capacity = 1,
-      .artifact_ttl = std::chrono::hours(1),
-      .validate_model_inventory = true,
-      .id_factory = {},
-      .now = {},
-      .runner = {},
-  });
-  Check(!unavailable.ready(),
-        "invalid checkpoint fails before video request admission");
-
   VideoRoutes service({
       .model_root = "/models/h3",
       .source_manifest = "/manifest.json",
       .storage_root = root,
       .queue_capacity = 1,
-      .validate_model_inventory = false,
       .id_factory = NextId,
       .now = {},
       .runner = [](const VideoRequest&, const CancellationCheck&, VideoProgress,
@@ -399,7 +382,6 @@ void TestValidation(const std::filesystem::path& root) {
       .source_manifest = "/manifest.json",
       .storage_root = collision_root,
       .queue_capacity = 1,
-      .validate_model_inventory = false,
       .id_factory = [collision_id] { return collision_id; },
       .now = {},
       .runner = [](const VideoRequest&, const CancellationCheck&, VideoProgress,
@@ -446,7 +428,6 @@ void TestRecoveryHardening(const std::filesystem::path& root) {
       .storage_root = root,
       .queue_capacity = 1,
       .artifact_ttl = std::chrono::hours(1),
-      .validate_model_inventory = false,
       .id_factory = NextId,
       .now = [] { return 3100; },
       .runner = [](const VideoRequest&, const CancellationCheck&, VideoProgress,
@@ -473,7 +454,6 @@ void TestRunnerExceptionRecovery(const std::filesystem::path& root) {
       .storage_root = root,
       .queue_capacity = 1,
       .artifact_ttl = std::chrono::hours(1),
-      .validate_model_inventory = false,
       .id_factory = NextId,
       .now = [] { return 5000; },
       .runner =
@@ -514,7 +494,6 @@ void TestKeptCancellationCheck(const std::filesystem::path& root) {
       .storage_root = root,
       .queue_capacity = 1,
       .artifact_ttl = std::chrono::hours(1),
-      .validate_model_inventory = false,
       .id_factory = NextId,
       .now = [] { return 5000; },
       .runner =
@@ -547,7 +526,6 @@ void TestRunnerOutputBoundary(const std::filesystem::path& root) {
       .storage_root = root,
       .queue_capacity = 1,
       .artifact_ttl = std::chrono::hours(1),
-      .validate_model_inventory = false,
       .id_factory = NextId,
       .now = [] { return 6000; },
       .runner =
@@ -625,7 +603,6 @@ void TestProviderFailures(const std::filesystem::path& root) {
         .storage_root = root,
         .queue_capacity = 1,
         .artifact_ttl = std::chrono::hours(1),
-        .validate_model_inventory = false,
         .id_factory = NextId,
         .now = [] { return 7000; },
         .runner =
@@ -681,14 +658,15 @@ void TestProviderFailures(const std::filesystem::path& root) {
   }
   const std::size_t stored = Entries(root);
   duration_throws = true;
-  bool threw = false;
-  try {
+  {
     const VideoRoutes restarted(options());
-  } catch (const std::runtime_error&) {
-    threw = true;
+    Check(!restarted.ready() &&
+              restarted.initialization_error() ==
+                  "cannot check the stored video jobs: the video provider "
+                  "failed",
+          "a restart stops at the provider's failure");
   }
   duration_throws = false;
-  Check(threw, "a restart rethrows the provider's failure");
   Check(Entries(root) == stored, "a failing provider removes no job directory");
   VideoRoutes restarted(options());
   Check(restarted.ready(), restarted.initialization_error());

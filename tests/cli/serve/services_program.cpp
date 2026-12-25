@@ -172,6 +172,7 @@ const bool kRegistered = [] {
        .create =
            Load<Decider, ext::DecisionRunner, ext::DecisionRunnerOptions>});
   fake::RegisterMediaModels();
+  fake::RegisterVisionModels();
   return true;
 }();
 
@@ -217,12 +218,12 @@ void gufo::ext::RegisterBuiltExtensions(gufo::ext::Registry& registry) {
   add("fake-embedder", Capability::kEmbeddings, {"serve embedding"});
   add("fake-reranker", Capability::kRerank, {"serve rerank"});
   add("fake-decider", Capability::kDecision, {"serve decision", "decide"});
+  add("fake-illustrator", Capability::kImageGeneration, {"serve image"});
   fake::ListMediaModels(registry);
 }
 
-// Only video servers read it.
 std::filesystem::path gufo::cli::DefaultH3SourceManifest() {
-  std::abort();
+  return "pinned.json";
 }
 
 void GufoCliArgument(const char* argument, void* context,

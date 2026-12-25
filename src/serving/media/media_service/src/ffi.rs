@@ -4,9 +4,9 @@
 use crate::model::Capability;
 use crate::service::{GufoMediaService, ServeConfig, ServiceOptions, serve};
 use crate::work::{Limits, Stop};
-use gufo_ffi::{export_free, guard, guard_or, input, try_box};
+use gufo_ffi::{export_free, guard_or, try_box};
 use gufo_serve_host::{
-    Exit, GufoServeBytes, GufoServeHost, GufoServeWriteFn, HostRef, served_names,
+    Exit, GufoServeBytes, GufoServeHost, GufoServeWriteFn, HostRef, served_names, written,
 };
 use std::ffi::{c_int, c_void};
 
@@ -345,37 +345,6 @@ pub struct GufoMediaHost {
     pub unlock_root: unsafe extern "C" fn(lock: *mut c_void),
     pub log: LogFn,
     pub run_program: RunProgramFn,
-}
-
-/// What C++ calls an allocation failure.
-pub const NO_MEMORY: &[u8] = b"std::bad_alloc";
-
-/// A copy of what a callback passed, or [`NO_MEMORY`].
-pub fn copy(bytes: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(bytes.len()).map_err(|_| NO_MEMORY.to_vec())?;
-    out.extend_from_slice(bytes);
-    Ok(out)
-}
-
-/// Keeps what a callback writes at once in the `Vec<u8>` behind `context`.
-#[allow(unsafe_code)]
-unsafe extern "C" fn keep(context: *mut c_void, data: *const u8, len: usize) {
-    guard((), || {
-        // SAFETY: `written` passes this context, and the callback `len`
-        // readable bytes.
-        let (out, bytes) = unsafe { (context.cast::<Vec<u8>>().as_mut(), input(data, len)) };
-        if let (Some(out), Some(bytes)) = (out, bytes) {
-            *out = copy(bytes).unwrap_or_else(|no_memory| no_memory);
-        }
-    });
-}
-
-/// Runs `call` with a writer and returns what was written as well.
-pub fn written<T>(call: impl FnOnce(GufoServeWriteFn, *mut c_void) -> T) -> (T, Vec<u8>) {
-    let mut text = Vec::new();
-    let result = call(keep, (&raw mut text).cast());
-    (result, text)
 }
 
 /// Runs a callback that returns a `GufoMediaStatus`.

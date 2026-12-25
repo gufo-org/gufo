@@ -5,7 +5,7 @@ use crate::audio::{AudioJob, run_audio};
 use crate::check::check;
 use crate::ffi::{
     GufoMediaControl, GufoMediaFacts, GufoMediaHost, GufoMediaModel, GufoMediaProgram, LogFn,
-    RunProgramFn, checked, written,
+    RunProgramFn, checked,
 };
 use crate::ffmpeg::{self, Programs};
 use crate::frames::{FrameBounds, TargetRate, run_interpolate, run_upscale, upscale_image};
@@ -22,7 +22,7 @@ use crate::work::{
 };
 use gufo_ffi::guard;
 use gufo_json::{Number, Object, Value};
-use gufo_serve_host::{Exit, GufoServeBytes, HostRef, ServedNames};
+use gufo_serve_host::{Exit, GufoServeBytes, HostRef, ServedNames, written};
 use std::borrow::Cow;
 use std::ffi::c_void;
 use std::hash::{BuildHasher, Hasher, RandomState};
@@ -383,7 +383,7 @@ fn fields(members: impl IntoIterator<Item = (&'static str, Value)>) -> Result<Ob
     for (name, value) in members {
         object
             .push(name.to_owned(), value)
-            .map_err(|_| Refused::internal(crate::ffi::NO_MEMORY))?;
+            .map_err(|_| Refused::internal(gufo_serve_host::NO_MEMORY))?;
     }
     Ok(object)
 }

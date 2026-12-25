@@ -6,6 +6,7 @@ use crate::json::Json;
 use crate::painter::{Fault, unknown};
 use crate::reply::Answer;
 use gufo_image_request::Api;
+use gufo_image_service::Failure;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn invalid(message: &[u8]) -> Result<Answer, Raised> {
@@ -13,19 +14,23 @@ fn invalid(message: &[u8]) -> Result<Answer, Raised> {
 }
 
 fn refusal(host: &Host, fault: &Fault) -> Result<Answer, Raised> {
-    match fault {
+    let failure = match fault {
         Fault::Rejected(404, message) => {
-            Answer::service_error_from(404, message, "model_not_found")
+            return Answer::service_error_from(404, message, "model_not_found");
         }
-        Fault::Rejected(_, message) | Fault::Invalid(message) => invalid(message),
-        Fault::NoGpuMemory(message) => {
+        Fault::Rejected(_, message) => return invalid(message),
+        Fault::Image(failure) => failure,
+    };
+    match failure {
+        Failure::Invalid(message) => invalid(message),
+        Failure::NoGpuMemory(message) => {
             Answer::service_error_from(503, message, "insufficient_gpu_memory")
         }
-        Fault::DeviceLost => {
+        Failure::DeviceLost => {
             Answer::service_error_from(503, host.device_lost_message(), "device_lost")
         }
-        Fault::Unknown => Err(unknown()),
-        Fault::Failed(message) => {
+        Failure::Unknown => Err(unknown()),
+        Failure::Failed(message) => {
             Answer::service_error_from(500, message, "image_generation_failed")
         }
     }

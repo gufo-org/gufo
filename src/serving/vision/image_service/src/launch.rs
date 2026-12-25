@@ -1,74 +1,113 @@
 //! `gufo serve image` after parsing: the checks, the model load and what
 //! users read when one of them fails.
 
-use crate::Failure;
 use crate::adapters::Adapters;
-use gufo_serve_host::{Exit, LaunchHost, OpenFailure, prepare, require_model};
+use crate::ffi::GufoImageHost;
+use crate::model::GufoImageService;
+use crate::service::{Model, Service};
+use crate::{Failure, invalid};
+use gufo_serve_host::{Exit, HostRef, LaunchHost, ServedNames, prepare, require_model};
 
 /// The command line of a server.
 pub struct LaunchConfig<'a> {
     pub model: &'a [u8],
+    /// The provider names the model when these are empty.
+    pub names: ServedNames,
     pub adapters: Adapters<'a>,
+    /// The steps of a request that names none; 0 leaves them to the model.
+    pub steps_default: i32,
 }
 
-/// Why no provider runs the model.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SelectFailure {
-    /// The provider options do not fit; the reason.
-    Invalid(Vec<u8>),
-    Failed(Vec<u8>),
-    /// The host rethrows what the selection threw.
-    Raised,
+/// What opens the model.
+pub(crate) trait ImageHost {
+    type Model: Model;
+    /// Finds the provider of the model by its metadata alone; its ID.
+    fn select_provider(&self) -> Result<Vec<u8>, Failure>;
+    /// Loads the model of the selected provider.
+    fn open_model(&self) -> Result<Self::Model, Failure>;
 }
 
-/// Starts the server's service, which the host keeps, or returns the exit
-/// status after the error was reported. `select` finds the provider of the
-/// model by its metadata alone and returns its ID.
-pub fn launch(
+/// Loads the model and registers the adapters.
+pub(crate) fn start<I: ImageHost>(
+    image: &I,
+    names: ServedNames,
+    adapters: Adapters<'_>,
+) -> Result<(Service, I::Model), Failure> {
+    if names.primary.is_empty() {
+        return invalid("image model ID must not be empty");
+    }
+    let model = image.open_model()?;
+    Ok((Service::new(names, adapters, &model)?, model))
+}
+
+fn default_name(provider: &[u8]) -> Vec<u8> {
+    match provider {
+        b"qwen-image-21" | b"qwen-image-2.1" => b"Qwen-Image-2.1".to_vec(),
+        provider => provider.to_vec(),
+    }
+}
+
+fn reason(failure: Failure) -> Vec<u8> {
+    match failure {
+        Failure::Invalid(reason) | Failure::NoGpuMemory(reason) | Failure::Failed(reason) => reason,
+        Failure::DeviceLost => b"the GPU device was lost".to_vec(),
+        Failure::Unknown => b"unknown failure".to_vec(),
+    }
+}
+
+/// The server's service and its model, or the exit status after the error was
+/// reported.
+pub(crate) fn launch<I: ImageHost>(
     host: &impl LaunchHost,
-    select: impl FnOnce() -> Result<Vec<u8>, SelectFailure>,
-    config: &LaunchConfig<'_>,
-) -> Result<(), Exit> {
+    image: &I,
+    config: LaunchConfig<'_>,
+) -> Result<(Service, I::Model), Exit> {
     let report = |parts: &[&[u8]], exit| {
         host.print_error(&parts.concat());
-        Err(exit)
+        exit
     };
+    let LaunchConfig { model, mut names, adapters, .. } = config;
     prepare(host, "image")?;
-    require_model(host, "image", config.model)?;
+    require_model(host, "image", model)?;
     // Usage errors stop before the runner loads any weights.
-    match config.adapters.check() {
-        Ok(()) => {}
-        Err(Failure::Invalid(reason)) => return report(&[b"Error: ", &reason], Exit::USAGE),
-        Err(Failure::Failed(_) | Failure::Raised) => return Err(Exit::RETHROW),
-    }
+    adapters.check().map_err(|failure| report(&[b"Error: ", &reason(failure)], Exit::USAGE))?;
     if host.check_only() {
         return Err(Exit::CHECKED);
     }
-    let provider = match select() {
-        Ok(provider) => provider,
-        Err(SelectFailure::Invalid(reason)) => {
-            return report(&[b"Error: ", &reason], Exit::USAGE);
-        }
-        Err(SelectFailure::Failed(reason)) => {
-            return report(&[b"Error loading image model: ", &reason], Exit::FAILED);
-        }
-        Err(SelectFailure::Raised) => return Err(Exit::RETHROW),
-    };
+    let provider = image.select_provider().map_err(|failure| match failure {
+        Failure::Invalid(reason) => report(&[b"Error: ", &reason], Exit::USAGE),
+        other => report(&[b"Error loading image model: ", &reason(other)], Exit::FAILED),
+    })?;
+    if names.primary.is_empty() {
+        names.primary = default_name(&provider);
+    }
     let kind = String::from_utf8_lossy(&provider).replace('-', "_");
-    host.load_started(&kind, config.model);
-    let model_id = match host.open_runner(config.model) {
-        Ok(model_id) => model_id,
-        Err(OpenFailure::Refused(reason) | OpenFailure::Threw(reason)) => {
-            let label: &[u8] = b"Error loading image model ";
-            return report(&[label, &provider, b": ", &reason], Exit::FAILED);
-        }
-    };
+    host.load_started(&kind, model);
+    let count = adapters.files.len();
+    let started = start(image, names, adapters).map_err(|failure| {
+        report(&[b"Error loading image model ", &provider, b": ", &reason(failure)], Exit::FAILED)
+    })?;
+    let id = &started.0.names().primary[..];
     let mut details =
-        [b"model=", &model_id[..], b" provider=", &provider, b" weights=mapped upload=on_demand"]
-            .concat();
-    if !config.adapters.files.is_empty() {
-        details.extend_from_slice(format!(" loras={}", config.adapters.files.len()).as_bytes());
+        [b"model=", id, b" provider=", &provider, b" weights=mapped upload=on_demand"].concat();
+    if count != 0 {
+        details.extend_from_slice(format!(" loras={count}").as_bytes());
     }
     host.load_completed(&details, true);
-    Ok(())
+    Ok(started)
+}
+
+/// Runs the launch of the serve command.
+///
+/// # Safety
+/// The modality of `host` is null or a `GufoImageHost`, whose callbacks are
+/// valid for the call, and those of its model until the service is dropped,
+/// on any thread.
+#[allow(unsafe_code)]
+pub unsafe fn serve(host: &HostRef, config: LaunchConfig<'_>) -> Result<GufoImageService, Exit> {
+    // SAFETY: as the caller guarantees.
+    let image = unsafe { host.modality().cast::<GufoImageHost>().as_ref() }.ok_or(Exit::RETHROW)?;
+    let steps_default = config.steps_default;
+    let (service, model) = launch(host, &image, config)?;
+    Ok(GufoImageService::new(service, model, steps_default))
 }

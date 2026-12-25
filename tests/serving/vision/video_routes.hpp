@@ -1,5 +1,5 @@
 // A client of the video routes for the tests of the job service: the Rust
-// routes and store behind a socket, with the C++ model host behind them.
+// routes and store behind a socket, with the C++ model behind them.
 #ifndef GUFO_TESTS_SERVING_VISION_VIDEO_ROUTES_HPP_
 #define GUFO_TESTS_SERVING_VISION_VIDEO_ROUTES_HPP_
 
@@ -13,8 +13,8 @@
 
 #include "src/formats/base64/cpp/base64.hpp"
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 #include "tests/serving/api/http_replies_server.hpp"
+#include "tests/support/video_jobs.hpp"
 
 namespace gufo::server::testing {
 
@@ -119,12 +119,22 @@ public:
     return Ask("DELETE", '/' + std::string(id));
   }
 
+  /// What /v1/models lists.
+  [[nodiscard]] json::Value::Array Models() const {
+    return Request("GET", "/v1/models").json.find("data")->items();
+  }
+
 private:
   [[nodiscard]] VideoRouteReply Ask(std::string_view method,
                                     const std::string& path,
                                     const std::string& body = {}) const {
+    return Request(method, "/v1/videos" + path, body);
+  }
+  [[nodiscard]] VideoRouteReply Request(std::string_view method,
+                                        const std::string& path,
+                                        const std::string& body = {}) const {
     const std::string raw = served_.Raw(
-        std::string(method) + " /v1/videos" + path +
+        std::string(method) + ' ' + path +
         " HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\n"
         "Content-Length: " +
         std::to_string(body.size()) + "\r\n\r\n" + body);

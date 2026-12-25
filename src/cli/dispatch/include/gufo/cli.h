@@ -378,34 +378,6 @@ typedef struct GufoCliServeLlm {
   bool tp_options_given;
 } GufoCliServeLlm;
 
-/* `gufo serve video`; without `manifest`, the pinned source manifest. */
-typedef struct GufoCliServeVideo {
-  GufoCliBytes model;
-  GufoCliString root;
-  GufoCliString manifest;
-  GufoCliUnsigned ttl_seconds;
-  const GufoCliBytes* served_model_names;
-  size_t served_model_name_count;
-} GufoCliServeVideo;
-
-/* `--lora-default NAME:SCALE`. */
-typedef struct GufoCliServeLoraDefault {
-  GufoCliBytes name;
-  float scale;
-} GufoCliServeLoraDefault;
-
-/* `gufo serve image`; `loras` in command-line order. */
-typedef struct GufoCliServeImage {
-  GufoCliBytes model;
-  const GufoCliBytes* served_model_names;
-  size_t served_model_name_count;
-  const GufoCliServePair* loras;
-  size_t lora_count;
-  const GufoCliServeLoraDefault* lora_defaults;
-  size_t lora_default_count;
-  GufoCliUnsigned steps_default;
-} GufoCliServeImage;
-
 /* `gufo serve tts` (`tts`) or `asr`. `voices` are in command-line order;
    the names of `voice_texts` and `voice_languages` are unique. */
 typedef struct GufoCliServeSpeech {
@@ -430,10 +402,13 @@ typedef enum GufoCliModelKind {
   GUFO_CLI_MODEL_AUDIO_GENERATION = 3,
   GUFO_CLI_MODEL_FRAME_POSTPROCESS = 4,
   GUFO_CLI_MODEL_OBJECT_GENERATION = 5,
+  GUFO_CLI_MODEL_IMAGE = 6,
+  GUFO_CLI_MODEL_VIDEO = 7,
 } GufoCliModelKind;
 
 /* A model whose service the command owns: a GufoEmbedService for the first
-   two kinds, a GufoDecisionService, or a GufoMediaService. */
+   two kinds, a GufoDecisionService, a GufoMediaService, a GufoImageService or
+   a GufoVideoJobs. */
 typedef struct GufoCliServeModel {
   GufoCliModelKind kind;
   GufoServeLaunch launch;
@@ -443,6 +418,8 @@ typedef struct GufoCliServeModel {
   /* Of a decision model. */
   GufoCliBytes mmproj;
   size_t context;
+  /* Of a video model; the pinned source manifest unless set. */
+  GufoCliString manifest;
 } GufoCliServeModel;
 
 /* The parsed `gufo serve` command line: exactly one modality is non-null.
@@ -454,8 +431,6 @@ typedef struct GufoCliServeRequest {
   const GufoCliBytes* provider_options;
   size_t provider_option_count;
   const GufoCliServeLlm* llm;
-  const GufoCliServeVideo* video;
-  const GufoCliServeImage* image;
   const GufoCliServeSpeech* speech;
   const GufoCliServeModel* model;
   /* Only check the request, before its model is downloaded: every error that
