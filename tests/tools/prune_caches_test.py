@@ -224,6 +224,23 @@ class ListingTest(unittest.TestCase):
                         pruner(api(stub)[0], budget=budget, others=cap).evict()
                         self.assertEqual(stub.deleted, [e["id"] for e in expected])
 
+    def test_full_list_is_complete(self):
+        """Pages by size repeat and lack entries of equal size."""
+        rows = self.repository(nix=1500)
+        listing = PRUNE.Listing(api(StubGh(rows))[0])
+        for page in range(2, 17):
+            listing.read(page)
+        self.assertLess(len(listing.known()), len(rows))
+        self.assertEqual({e["id"] for e in listing.everything()}, {e["id"] for e in rows})
+        least, most = ([e["size_in_bytes"] for e in entries] for entries in listing.bounds())
+        self.assertLessEqual(sum(least), sum(e["size_in_bytes"] for e in rows))
+        self.assertGreaterEqual(sum(most), sum(e["size_in_bytes"] for e in rows))
+
+    def test_a_missing_count_is_an_error(self):
+        with unittest.mock.patch.object(cache_simulation, "serve", lambda *_: {"actions_caches": []}):
+            with self.assertRaisesRegex(RuntimeError, "total_count"):
+                PRUNE.Listing(api(StubGh([]))[0])
+
     def test_an_unsorted_answer_is_not_trusted(self):
         rows = self.repository(nix=1500)
         stub = StubGh(rows)

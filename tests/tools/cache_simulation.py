@@ -9,6 +9,7 @@ import contextlib
 from datetime import datetime, timedelta, timezone
 import heapq
 import io
+import random
 
 import main_caches
 import prune_caches
@@ -34,16 +35,18 @@ PR_SAVES = {
     "Windows validation": {"gufo-npu-output-windows-v1-": 3},
     "Linux validation": {"gufo-npu-designs-v2-": 20},
 }
+ORDER = random.Random(0)
 # A run asks for room this long before its saves become visible at its end.
 UPLOAD = timedelta(minutes=3)
 
 
 def serve(entries, query):
-    """What GitHub's cache list answers to `query`."""
+    """What GitHub's cache list answers to `query`. Sorted by size, entries of
+    one size come in another order each time, so pages repeat and lose some."""
     query = dict(part.split("=", 1) for part in query.split("&"))
     rows = [e for e in entries if e["ref"] == query.get("ref", e["ref"])]
     if query.get("sort") == "size_in_bytes" and query["direction"] == "desc":
-        rows = sorted(rows, key=lambda e: -e["size_in_bytes"])
+        rows = sorted(ORDER.sample(rows, len(rows)), key=lambda e: -e["size_in_bytes"])
     start = (int(query["page"]) - 1) * int(query["per_page"])
     return {"total_count": len(rows), "actions_caches": rows[start:start + int(query["per_page"])]}
 

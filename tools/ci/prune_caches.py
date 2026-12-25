@@ -154,7 +154,8 @@ class Api:
             delay = self.wait_for(response, attempt)
             if self.waited + delay > self.retry_seconds:
                 raise RateLimited(f"rate limited for {self.waited:.0f} s ({response.status})")
-            print(f"rate limited ({response.status}); retrying in {delay:.0f} s", flush=True)
+            # Not to standard output, which `main_caches.py room` leaves to $GITHUB_OUTPUT.
+            print(f"rate limited ({response.status}); retrying in {delay:.0f} s", file=sys.stderr, flush=True)
             self.sleep(delay)
             self.waited += delay
             attempt += 1
@@ -200,19 +201,30 @@ class Listing:
     on the first pages of the list by size. An unread entry is no larger than
     the last one read before it and no smaller than the next one read after it,
     which bounds the size of all unread ones together. main's entries are read
-    in full. Nothing is ever chosen for deletion from an incomplete list."""
+    in full.
+
+    GitHub does not keep the order of entries of one size, so the pages by size
+    repeat some and lack others. A repeated row still tells the size of the
+    entry it displaced, which is enough for a bound. The full list, from which
+    alone entries are chosen for deletion, is read in the default order."""
+
+    # Past this many pages by size, the full list is the better choice.
+    PAGES = 15
 
     def __init__(self, api: Api, protected: str = "refs/heads/main"):
         self.api, self.protected = api, protected
         self.main = api.caches(protected)
         self.pages: dict[int, list[dict]] = {}
         self.count = 0
+        self.full: list[dict] = []
         self.read(1)
 
     def read(self, page: int) -> None:
         body = self.api.page(page, "&sort=size_in_bytes&direction=desc")
+        if "total_count" not in body:
+            raise RuntimeError("listing caches failed: the answer lacks total_count")
         self.pages[page] = body.get("actions_caches", [])
-        self.count = max(self.count, body.get("total_count", 0))
+        self.count = max(self.count, body["total_count"])
 
     def gaps(self) -> list[tuple[int, int, int, int]]:
         """Unread ranges: the page before, how many entries, the least and the most bytes they hold."""
@@ -242,34 +254,32 @@ class Listing:
             e["id"] for page in self.pages.values() for e in page})
         # main's unread entries are in the gaps too, and already known.
         least = sum(low * max(0, entries - unread_main) // entries for _, entries, low, _ in gaps)
+        rows = [e for page in self.pages.values() for e in page]
+        repeated = sum(e["size_in_bytes"] for e in rows) - sum({e["id"]: e["size_in_bytes"] for e in rows}.values())
         return tuple([*self.known(), dict(id=0, ref="", key="", size_in_bytes=size, created_at="", last_accessed_at="")]
-                     for size in (least, sum(high for *_, high in gaps)))
+                     for size in (least, repeated + sum(high for *_, high in gaps)))
 
     def enough(self, question: Callable[[list[dict]], object], within: int | None = None) -> list[dict]:
         """Entries for which `question` gives the full list's answer. It may
         look at refs other than main only through their total size, and each
         yes or no in it must turn at most once as that grows. `within`: also
         read until the total is known to this many bytes."""
-        while gaps := self.gaps():
-            if not self.ordered():
-                return self.everything()
+        while self.ordered():
             least, most = self.bounds()
             if question(least) == question(most) and (
                     within is None or most[-1]["size_in_bytes"] - least[-1]["size_in_bytes"] <= within):
+                return most
+            gaps = self.gaps()
+            if not gaps or len(self.pages) >= self.PAGES:
                 break
             page, entries, *_ = max(gaps, key=lambda gap: gap[3] - gap[2])
             # Sizes fall steeply, so split near the large end.
             self.read(page + 1 + (entries - 1) // PAGE // 5)
-        return self.bounds()[1]
+        return self.everything()
 
     def everything(self) -> list[dict]:
-        page = 1
-        while True:
-            if page not in self.pages:
-                self.read(page)
-            if len(self.pages[page]) < PAGE:
-                return self.known()
-            page += 1
+        self.full = self.full or self.api.caches()
+        return self.full
 
 
 @dataclass

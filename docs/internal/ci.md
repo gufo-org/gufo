@@ -133,8 +133,8 @@ All jobs of all workflows share one hourly quota of GitHub API requests. A full
 list of the caches takes one request per 100 entries, and thousands of tiny Nix
 entries made it about 70. The scripts therefore read `main`'s entries in full
 and the others by size, largest first, and only until the unread rest cannot
-change the decision: usually 4 to 11 requests. Close to a limit they read more
-pages, and entries to evict are only ever chosen from the full list, as is
+change the decision: usually 4 to 11 requests. Close to a limit they read the
+full list as well, up to 90 requests, and entries to evict are only ever chosen from the full list, as is
 everything in the nightly sweep. Each script logs how many requests it made and
 the quota's `x-ratelimit-used` and `x-ratelimit-remaining`. Do not decide from
 `actions/cache/usage` instead: GitHub refreshes it only every few minutes.
