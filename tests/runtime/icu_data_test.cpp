@@ -5,7 +5,7 @@
 //
 // Callers: NFC and character properties in the tokenizers (src/families/qwen/
 // text, src/models/*/tokenizer.cpp), UnicodeSet in JSON Schema patterns
-// (src/runtime/constraint/json_schema_regex.cpp, which takes any property a
+// (src/runtime/constraint/json_unicode_sets.cpp, which takes any property a
 // schema names) and RegexPattern with a model's split regex
 // (src/models/qwen_image_21/tokenizer.cpp).
 

@@ -564,14 +564,7 @@ add_library(gufo_core STATIC
   src/formats/gguf/cpp/gguf_reader.cpp
   src/formats/gguf/cpp/gguf_identity.cpp
   src/runtime/constraint/json_constraint.cpp
-  src/runtime/constraint/json_constraint_forced.cpp
-  src/runtime/constraint/json_constraint_reasoning.cpp
-  src/runtime/constraint/json_constraint_state.cpp
-  src/runtime/constraint/json_constraint_tools.cpp
-  src/runtime/constraint/json_tool_syntax.cpp
-  src/runtime/constraint/json_tool_tags.cpp
-  src/runtime/constraint/json_schema_lexeme.cpp
-  src/runtime/constraint/json_schema_regex.cpp
+  src/runtime/constraint/json_unicode_sets.cpp
   src/runtime/lora/text_adapter.cpp
   src/runtime/lora/steering.cpp
   src/runtime/lora/adapter.cpp
@@ -638,6 +631,10 @@ endif()
 if (GUFO_BUILD_TOOLS)
   add_executable(sampling_bench tests/runtime/sampling/sampling_bench.cpp)
   target_link_libraries(sampling_bench PRIVATE gufo_core)
+  # Grammar cost per token, and a record of what grammars admit.
+  add_executable(constraint_bench
+    tests/runtime/constraint/constraint_bench.cpp)
+  target_link_libraries(constraint_bench PRIVATE gufo_core)
 endif()
 
 if (ENGINE_ENABLE_HIP)

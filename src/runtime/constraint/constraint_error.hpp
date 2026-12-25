@@ -14,6 +14,12 @@ public:
   using std::runtime_error::runtime_error;
 };
 
+/// The schema is valid but no value satisfies it.
+class JsonSchemaEmpty : public std::invalid_argument {
+public:
+  using std::invalid_argument::invalid_argument;
+};
+
 }  // namespace gufo::sampling
 
 #endif  // GUFO_RUNTIME_CONSTRAINT_CONSTRAINT_ERROR_HPP_

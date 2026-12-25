@@ -29,7 +29,7 @@ extern crate gufo_http_server;
 extern crate gufo_image_service;
 extern crate gufo_jpeg_decode;
 extern crate gufo_json;
-extern crate gufo_json_schema;
+extern crate gufo_json_grammar;
 extern crate gufo_logit_sampler;
 extern crate gufo_media_service;
 extern crate gufo_metrics;
