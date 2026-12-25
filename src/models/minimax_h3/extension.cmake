@@ -35,6 +35,7 @@ gufo_extension_target(
   SOURCES
     runtime_hip.cpp
     provider.cpp
+    weight_loader.cpp
   LINK_LIBRARIES
     gufo_minimax_h3
     hip::host
@@ -53,6 +54,7 @@ if(TARGET gufo_minimax_h3_hip)
       prompt_encoder.hip
       sampling.hip
       video_vae.hip
+      video_vae_dense.hip
       video_vae_encoder.hip
       vision_tower.hip
       attention.hip

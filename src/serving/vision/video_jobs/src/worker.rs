@@ -44,11 +44,13 @@ fn next<H: Host>(shared: &Shared<H>) -> Option<Started<H::Payload>> {
             return None;
         }
         let Some(id) = state.queue.pop_front() else { continue };
-        shared.publish_counts(&state);
-        let Some(job) = state.jobs.get_mut(&id) else { continue };
-        if job.flags.deleted.load(Ordering::Relaxed) {
+        // The shorter queue is published together with the running job, not
+        // before: a reader without the lock would see the job in neither count.
+        let job = state.jobs.get_mut(&id).filter(|job| !job.flags.deleted.load(Ordering::Relaxed));
+        let Some(job) = job else {
+            shared.publish_counts(&state);
             continue;
-        }
+        };
         job.snapshot.status = Status::InProgress;
         job.snapshot.progress = 1;
         let snapshot = job.snapshot.clone();
@@ -211,9 +213,8 @@ fn process<H: Host>(shared: &Shared<H>, started: Started<H::Payload>) {
 
     let (finished, deleted) = {
         let mut state = shared.lock();
-        state.active = None;
-        shared.publish_counts(&state);
-        let job = state.jobs.get_mut(&id).filter(|_| !flags.deleted.load(Ordering::Relaxed));
+        let ending = shared.ending(&mut state);
+        let job = ending.state.jobs.get_mut(&id).filter(|_| !flags.deleted.load(Ordering::Relaxed));
         match job {
             None => (Snapshot::default(), true),
             Some(job) => {

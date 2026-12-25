@@ -8,6 +8,13 @@
 
 add_custom_target(qwen4exp_tests)
 
+# Every load-time buffer is counted by the announced memory need.
+add_test(NAME qwen4exp_uncounted_allocations_test
+  COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/uncounted_allocations_test.py)
+set_tests_properties(qwen4exp_uncounted_allocations_test PROPERTIES
+  LABELS "cpu;repository;qwen4exp" TIMEOUT 30)
+
 add_executable(qwen4exp_runner_options_test runner_options_test.cpp)
 target_include_directories(qwen4exp_runner_options_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_runner_options_test PRIVATE
@@ -321,6 +328,14 @@ add_test(NAME qwen4exp.invalid_expert_routing
   COMMAND qwen4exp_wide_verification_test --invalid-router-only)
 set_tests_properties(qwen4exp.invalid_expert_routing PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;rdna35;qwen4exp-kernels")
+# Expert rows with a down view (640, 512) and without: a Flash-Next TP=2 rank
+# holds 320; 256 only checks another width.
+foreach(rows 640 512 320 256)
+  add_test(NAME qwen4exp.decode_expert_rows_${rows}
+    COMMAND qwen4exp_wide_verification_test --expert-rows=${rows})
+  set_tests_properties(qwen4exp.decode_expert_rows_${rows} PROPERTIES
+    LABELS "qwen4exp;families;qwen;hip;gpu;rdna35;qwen4exp-kernels")
+endforeach()
 # The rope phase and RMS checks compare against the scalar CPU oracle.
 target_link_libraries(qwen4exp_attention_ops_test PRIVATE
   gufo_qwen_qwen4exp_reference)
@@ -391,6 +406,21 @@ if (TARGET gufo_qwen38_flash_next_hip)
   set_tests_properties(qwen38_flash_next.text_lora PROPERTIES
     LABELS "qwen38-flash-next;qwen4exp;hip;gpu;gfx1151;external-model;qwen38-flash-next-gpu-slow"
     SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 3600)
+  # The announced memory need equals the bytes the load allocates.
+  add_executable(qwen38_flash_next_memory_need_test memory_need_test.cpp)
+  target_compile_definitions(qwen38_flash_next_memory_need_test PRIVATE
+    "QWEN4EXP_TEST_MODEL_OPS=\"src/models/qwen38_flash_next/kernels/rocm/model_ops.hpp\""
+    "QWEN4EXP_TEST_MODEL_TRAITS=\"src/models/qwen38_flash_next/traits.hpp\""
+    "QWEN4EXP_TEST_MODEL_NS=gufo::models::qwen38_flash_next"
+    "QWEN4EXP_TEST_MODEL_ENV=\"QWEN38_FLASH_NEXT\""
+    "QWEN4EXP_TEST_STORE_MODEL=\"flash-next-q4/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf\""
+    "QWEN4EXP_TEST_STORE_MTP=\"flash-next-q4/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf\"")
+  target_link_libraries(qwen38_flash_next_memory_need_test PRIVATE
+    gufo_qwen38_flash_next_hip qwen4exp_test_hip)
+  add_test(NAME qwen38_flash_next.memory_need COMMAND qwen38_flash_next_memory_need_test)
+  set_tests_properties(qwen38_flash_next.memory_need PROPERTIES
+    LABELS "qwen38-flash-next;qwen4exp;hip;gpu;gfx1151;external-model"
+    SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 600)
 endif()
 
 # CTest reads QWEN4_35B_A3B_MODEL and QWEN4_35B_A3B_MTP_MODEL, else the
@@ -413,6 +443,21 @@ if (TARGET gufo_qwen4_35b_a3b_hip)
   set_tests_properties(qwen4_35b_a3b.text_lora PROPERTIES
     LABELS "qwen4-35b-a3b;qwen4exp;hip;gpu;gfx1151;external-model"
     SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 3600)
+  # The announced memory need equals the bytes the load allocates.
+  add_executable(qwen4_35b_a3b_memory_need_test memory_need_test.cpp)
+  target_compile_definitions(qwen4_35b_a3b_memory_need_test PRIVATE
+    "QWEN4EXP_TEST_MODEL_OPS=\"src/models/qwen4_35b_a3b/kernels/rocm/model_ops.hpp\""
+    "QWEN4EXP_TEST_MODEL_TRAITS=\"src/models/qwen4_35b_a3b/traits.hpp\""
+    "QWEN4EXP_TEST_MODEL_NS=gufo::models::qwen4_35b_a3b"
+    "QWEN4EXP_TEST_MODEL_ENV=\"QWEN4_35B_A3B\""
+    "QWEN4EXP_TEST_STORE_MODEL=\"qwen4-35b-a3b-q4/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf\""
+    "QWEN4EXP_TEST_STORE_MTP=\"qwen4-35b-a3b-q4/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf\"")
+  target_link_libraries(qwen4_35b_a3b_memory_need_test PRIVATE
+    gufo_qwen4_35b_a3b_hip qwen4exp_test_hip)
+  add_test(NAME qwen4_35b_a3b.memory_need COMMAND qwen4_35b_a3b_memory_need_test)
+  set_tests_properties(qwen4_35b_a3b.memory_need PROPERTIES
+    LABELS "qwen4-35b-a3b;qwen4exp;hip;gpu;gfx1151;external-model"
+    SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 600)
 endif()
 
 if (TARGET gufo_qwen4_35b_a3b_hip)

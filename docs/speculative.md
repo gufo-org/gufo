@@ -22,7 +22,7 @@ Each step has two parts:
 The model decides every token, so the answer doesn't depend on the drafter's
 quality, only the speed does. With greedy decoding the output is exactly the
 output without a drafter. With sampling it follows the same distribution,
-although the same seed gives different text.
+although on most models the same seed gives different text.
 
 ## Methods
 
@@ -32,17 +32,18 @@ although the same seed gives different text.
 | MTP | The model's own multi-token prediction head, shipped as a separate file, `--mtp-model` | [NemoChonk Nano](models/nemochonk-nano.md), Qwen3.8 Flash-Next, Qwen4 35B-A3B |
 | DSpark | A separate drafter file, `--dspark-model` | [DeepSeek V4.1 Flash](models/deepseek-v4.1-flash.md) |
 
-Where a model offers both, start with DFlash2: it is faster for short answers,
-code and sampled output, and when several users decode at once. Each model
-page gives its numbers and the cases where another method wins, such as MTP
-on Qwen4 35B-A3B when it summarizes a pasted document of 30,000 tokens or
-more.
+Where a model offers both, start with DFlash2, the default. Neither method
+always wins: on Qwen4 35B-A3B, DFlash2 is faster for several users and MTP for
+summaries of a pasted document of 30,000 tokens or more; on Qwen3.8 Flash-Next,
+MTP is slightly faster for most greedy requests that write new text. Each model
+page gives its numbers.
 
 On top of the drafter, Qwen3.8 27B, Qwen3.8 Flash-Next and Inkling 2 Mini also
 propose **copies of earlier text** from the same conversation: when the answer
 repeats code, a file being edited or a quote, the model checks up to 64 copied
 tokens in one step. You don't turn this on. Qwen3.8 27B does it only while a
-request decodes alone.
+request decodes alone. NemoChonk Nano and DeepSeek V4.1 Flash also draft from
+earlier text.
 
 ## Run it
 

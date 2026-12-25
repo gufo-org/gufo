@@ -72,6 +72,12 @@ struct Uploader {
   bool ok{true};
   std::uint32_t shard_base{0};
   std::uint64_t requested{0};
+  /// Of those, the bytes of sources that are freed once they are converted.
+  std::uint64_t released{0};
+  /// The device heap both take (hip::DeviceHeapBytes): what stays held.
+  std::uint64_t held{0};
+  /// The same in managed memory (hip::ManagedMemoryBytes).
+  std::uint64_t managed{0};
   /// Uploads the tensors with format_state; null for a GGUF upload.
   qx::WeightSource* source{nullptr};
   /// Bytes the measuring walk requested: the whole upload.
@@ -206,10 +212,19 @@ struct Uploader {
 
   [[nodiscard]] hipError_t Allocate(void** pointer, std::size_t size) {
     requested += size;
+    held += hip::DeviceHeapBytes(size);
+    managed += hip::ManagedMemoryBytes(size);
     if (Measuring()) {
       return hipSuccess;
     }
     return weights->Allocate(pointer, size);
+  }
+
+  /// Notes that an allocation of `size` bytes is freed before the load ends.
+  void Released(std::size_t size) {
+    released += size;
+    held -= hip::DeviceHeapBytes(size);
+    managed -= hip::ManagedMemoryBytes(size);
   }
 
   /// A projection the executor runs through Dense / Experts, which hand
@@ -290,6 +305,12 @@ struct Uploader {
       FailAllocation(t.name, size + kTailMargin);
       return d;
     }
+    if (t.type == core::GgmlType::kBF16 || t.type == core::GgmlType::kF16) {
+      max_half_cols = std::max<std::size_t>(max_half_cols, t.cols);
+    }
+    if (t.type == core::GgmlType::kQ8_0 && t.experts == 1) {
+      max_q8_cols = std::max<std::size_t>(max_q8_cols, t.cols);
+    }
     if (Measuring()) {
       return d;
     }
@@ -307,12 +328,6 @@ struct Uploader {
     d.cols = static_cast<std::uint32_t>(t.cols);
     d.rows = static_cast<std::uint32_t>(t.rows);
     d.experts = static_cast<std::uint32_t>(t.experts);
-    if (t.type == core::GgmlType::kBF16 || t.type == core::GgmlType::kF16) {
-      max_half_cols = std::max<std::size_t>(max_half_cols, t.cols);
-    }
-    if (t.type == core::GgmlType::kQ8_0 && t.experts == 1) {
-      max_q8_cols = std::max<std::size_t>(max_q8_cols, t.cols);
-    }
     return d;
   }
 
@@ -346,6 +361,7 @@ struct Uploader {
       FailAllocation(t.name, count * sizeof(float) + kTailMargin);
       return {};
     }
+    Released(t.SizeBytes() + kTailMargin);
     if (Measuring()) {
       return {};
     }
@@ -468,6 +484,9 @@ struct Uploader {
       FailAllocation(t.name, size + kTailMargin);
       return d;
     }
+    if (t.experts == 1) {
+      max_q8_cols = std::max<std::size_t>(max_q8_cols, t.cols);
+    }
     if (Measuring()) {
       return d;
     }
@@ -488,9 +507,6 @@ struct Uploader {
     d.cols = static_cast<std::uint32_t>(t.cols);
     d.rows = static_cast<std::uint32_t>(t.rows);
     d.experts = static_cast<std::uint32_t>(t.experts);
-    if (t.experts == 1) {
-      max_q8_cols = std::max<std::size_t>(max_q8_cols, t.cols);
-    }
     return d;
   }
 
@@ -535,6 +551,7 @@ struct Uploader {
       FailAllocation((*parts.begin())->name, c12_total);
       return d;
     }
+    max_half_cols = std::max<std::size_t>(max_half_cols, cols);
     if (Measuring()) {
       return d;
     }
@@ -617,7 +634,6 @@ struct Uploader {
       d.c12 = c12_ptr;
       d.c12_side = side_ptr;
     }
-    max_half_cols = std::max<std::size_t>(max_half_cols, d.cols);
     return d;
   }
 
@@ -706,12 +722,15 @@ struct Uploader {
         return;
       }
     }
+    Released(combined_bytes + kTailMargin);
     if (Measuring()) {
       return;
     }
     std::erase(allocations, combined.data);
     (void)hipFree(combined.data);
     bytes -= combined_bytes + kTailMargin;
+    if (weights->placement() == hip::Placement::kManaged)
+      hip::UncountManaged(combined_bytes + kTailMargin);
   }
 
   /// Uploads matrices of one type stacked along rows; every input shares
@@ -812,6 +831,7 @@ struct Uploader {
                            bool keep_q8, std::size_t cols, std::size_t rows) {
     DeviceTensor d;
     if (keep_q8) {
+      max_q8_cols = std::max<std::size_t>(max_q8_cols, cols);
       if (Measuring()) {
         return d;
       }
@@ -821,7 +841,6 @@ struct Uploader {
       d.type = core::GgmlType::kQ8_0;
       d.cols = static_cast<std::uint32_t>(cols);
       d.rows = static_cast<std::uint32_t>(rows);
-      max_q8_cols = std::max<std::size_t>(max_q8_cols, d.cols);
       return d;
     }
     void* f32 = ptr;
@@ -833,6 +852,7 @@ struct Uploader {
         Fail("stacked tensor allocation failed");
         return d;
       }
+      Released(size + kTailMargin);
       if (!Measuring()) {
         allocations.push_back(f32);
         bytes += f32_bytes + kTailMargin;
@@ -846,6 +866,8 @@ struct Uploader {
       Fail("stacked tensor allocation failed");
       return d;
     }
+    Released(f32_bytes + kTailMargin);
+    max_half_cols = std::max<std::size_t>(max_half_cols, cols);
     if (Measuring()) {
       return d;
     }
@@ -860,7 +882,6 @@ struct Uploader {
     d.type = core::GgmlType::kF16;
     d.cols = static_cast<std::uint32_t>(cols);
     d.rows = static_cast<std::uint32_t>(rows);
-    max_half_cols = std::max<std::size_t>(max_half_cols, d.cols);
     return d;
   }
 
@@ -1088,6 +1109,9 @@ struct Uploader {
       row_bytes += bytes_of_span;
     }
     const std::size_t rows = t.rows * t.experts;
+    if (t.type == core::GgmlType::kQ8_0 && t.experts == 1) {
+      max_q8_cols = std::max<std::size_t>(max_q8_cols, cols);
+    }
     void* ptr = AllocateSplit(t.name, rows * row_bytes);
     if (ptr == nullptr) {
       return {};
@@ -1103,9 +1127,6 @@ struct Uploader {
     d.cols = static_cast<std::uint32_t>(cols);
     d.rows = static_cast<std::uint32_t>(t.rows);
     d.experts = static_cast<std::uint32_t>(t.experts);
-    if (t.type == core::GgmlType::kQ8_0 && t.experts == 1) {
-      max_q8_cols = std::max<std::size_t>(max_q8_cols, d.cols);
-    }
     return d;
   }
 
@@ -1478,6 +1499,65 @@ DeviceModel::~DeviceModel() {
   }
 }
 
+namespace {
+/// What a planned tensor points to, so that it does not read as empty().
+/// Nobody may touch it.
+std::byte planned_storage{};
+}  // namespace
+
+/// Copies the output rows `ids_host` names to `rows` (requantized for a Q8_0
+/// head) and their IDs to `ids`.
+bool DeviceModel::FillDraftExtension(const std::vector<std::int32_t>& ids_host,
+                                     void* rows, void* ids,
+                                     std::string* error_msg) const {
+  const auto fail = [&](const char* message) {
+    if (error_msg != nullptr)
+      *error_msg = message;
+    return false;
+  };
+  const DeviceTensor& head = draft_source();
+  const std::size_t count = ids_host.size();
+  const std::size_t row_bytes = output_row_bytes();
+  const bool q4k = draft_extension_.type != head.type;
+  const std::size_t rows_bytes =
+      count * draft_extension_.row_bytes + kTailMargin;
+  const std::size_t ids_bytes = count * sizeof(std::int32_t);
+  void* gathered = rows;
+  if (q4k && hipMalloc(&gathered, count * row_bytes) != hipSuccess)
+    return fail("device allocation failed for the draft extension");
+  // One copy per run of consecutive IDs.
+  for (std::size_t i = 0; i < count;) {
+    std::size_t run = 1;
+    while (i + run < count &&
+           ids_host[i + run] == ids_host[i] + static_cast<std::int32_t>(run))
+      ++run;
+    if (hipMemcpyAsync(static_cast<std::uint8_t*>(gathered) + i * row_bytes,
+                       static_cast<const std::uint8_t*>(head.data) +
+                           static_cast<std::size_t>(ids_host[i]) * row_bytes,
+                       run * row_bytes, hipMemcpyDeviceToDevice,
+                       nullptr) != hipSuccess) {
+      if (gathered != rows)
+        (void)hipFree(gathered);
+      return fail("draft extension row copy failed");
+    }
+    i += run;
+  }
+  if (q4k)
+    QuantizeQ8_0ToQ4K(gathered, rows, static_cast<std::uint32_t>(count),
+                      head.cols, nullptr);
+  auto* tail = static_cast<std::uint8_t*>(rows) + rows_bytes - kTailMargin;
+  const bool uploaded =
+      hipMemsetAsync(tail, 0, kTailMargin, nullptr) == hipSuccess &&
+      hipMemcpyAsync(ids, ids_host.data(), ids_bytes, hipMemcpyHostToDevice,
+                     nullptr) == hipSuccess &&
+      hipStreamSynchronize(nullptr) == hipSuccess;
+  if (gathered != rows)
+    (void)hipFree(gathered);
+  if (!uploaded)
+    return fail("draft extension upload failed");
+  return true;
+}
+
 bool DeviceModel::SetDraftVocab(
     std::uint32_t prefix_rows, std::vector<std::int32_t> specials,
     std::vector<std::vector<std::int32_t>> extension, std::string* error_msg) {
@@ -1523,51 +1603,15 @@ bool DeviceModel::SetDraftVocab(
     const std::size_t ids_bytes = count * sizeof(std::int32_t);
     void* rows = nullptr;
     void* ids = nullptr;
-    if (hipMalloc(&rows, rows_bytes) != hipSuccess)
+    if (!Keep(&rows, rows_bytes) || !Keep(&ids, ids_bytes))
       return fail("device allocation failed for the draft extension");
-    allocations_.push_back(rows);
-    if (hipMalloc(&ids, ids_bytes) != hipSuccess)
-      return fail("device allocation failed for the draft extension");
-    allocations_.push_back(ids);
-    bytes_ += rows_bytes + ids_bytes;
-    void* gathered = rows;
-    if (q4k && hipMalloc(&gathered, count * row_bytes) != hipSuccess)
-      return fail("device allocation failed for the draft extension");
-    // One copy per run of consecutive IDs.
-    for (std::size_t i = 0; i < count;) {
-      std::size_t run = 1;
-      while (i + run < count &&
-             ids_host[i + run] == ids_host[i] + static_cast<std::int32_t>(run))
-        ++run;
-      if (hipMemcpyAsync(static_cast<std::uint8_t*>(gathered) + i * row_bytes,
-                         static_cast<const std::uint8_t*>(head.data) +
-                             static_cast<std::size_t>(ids_host[i]) * row_bytes,
-                         run * row_bytes, hipMemcpyDeviceToDevice,
-                         nullptr) != hipSuccess) {
-        if (gathered != rows)
-          (void)hipFree(gathered);
-        return fail("draft extension row copy failed");
-      }
-      i += run;
-    }
-    if (q4k)
-      QuantizeQ8_0ToQ4K(gathered, rows, static_cast<std::uint32_t>(count),
-                        head.cols, nullptr);
-    auto* tail = static_cast<std::uint8_t*>(rows) + rows_bytes - kTailMargin;
-    const bool uploaded =
-        hipMemsetAsync(tail, 0, kTailMargin, nullptr) == hipSuccess &&
-        hipMemcpyAsync(ids, ids_host.data(), ids_bytes, hipMemcpyHostToDevice,
-                       nullptr) == hipSuccess &&
-        hipStreamSynchronize(nullptr) == hipSuccess;
-    if (gathered != rows)
-      (void)hipFree(gathered);
-    if (!uploaded)
-      return fail("draft extension upload failed");
-    draft_extension_.rows = static_cast<std::uint8_t*>(rows);
-    draft_extension_.ids = static_cast<const std::int32_t*>(ids);
     draft_extension_.count = static_cast<std::uint32_t>(count);
     draft_extension_.type = q4k ? core::GgmlType::kQ4_K : head.type;
     draft_extension_.row_bytes = stored_row_bytes;
+    if (!planned_ && !FillDraftExtension(ids_host, rows, ids, error_msg))
+      return false;
+    draft_extension_.rows = static_cast<std::uint8_t*>(rows);
+    draft_extension_.ids = static_cast<const std::int32_t*>(ids);
   }
   draft_extension_.offsets = std::move(offsets);
 
@@ -1581,15 +1625,15 @@ bool DeviceModel::SetDraftVocab(
     const std::size_t bytes =
         std::size_t{prefix_rows} * (head.cols / 256) * 144;
     void* q4k = nullptr;
-    if (hipMalloc(&q4k, bytes + kTailMargin) != hipSuccess)
+    if (!Keep(&q4k, bytes + kTailMargin))
       return fail("device allocation failed for the Q4_K draft head");
-    allocations_.push_back(q4k);
-    bytes_ += bytes + kTailMargin;
-    QuantizeQ8_0ToQ4K(head.data, q4k, prefix_rows, head.cols, nullptr);
-    if (hipMemsetAsync(static_cast<std::uint8_t*>(q4k) + bytes, 0, kTailMargin,
-                       nullptr) != hipSuccess ||
-        hipStreamSynchronize(nullptr) != hipSuccess)
-      return fail("Q4_K draft head quantization failed");
+    if (!planned_) {
+      QuantizeQ8_0ToQ4K(head.data, q4k, prefix_rows, head.cols, nullptr);
+      if (hipMemsetAsync(static_cast<std::uint8_t*>(q4k) + bytes, 0,
+                         kTailMargin, nullptr) != hipSuccess ||
+          hipStreamSynchronize(nullptr) != hipSuccess)
+        return fail("Q4_K draft head quantization failed");
+    }
     draft_output_.data = q4k;
     draft_output_.type = core::GgmlType::kQ4_K;
     // Greedy drafts find their argmax candidates in a two-bit sketch of
@@ -1605,10 +1649,12 @@ bool DeviceModel::SetDraftVocab(
           groups * (sizeof(DraftSketchGroup) + 1) +
           std::size_t{prefix_rows} * sizeof(float) +
           counter_words * sizeof(std::uint32_t);
-      if (hipMalloc(&sketch, sketch_bytes) != hipSuccess)
+      if (!Keep(&sketch, sketch_bytes))
         return fail("device allocation failed for the draft head sketch");
-      allocations_.push_back(sketch);
-      bytes_ += sketch_bytes;
+      if (planned_) {
+        draft_specials_ = std::move(specials);
+        return true;
+      }
       auto* codes = static_cast<std::uint8_t*>(sketch);
       auto* row_scales =
           reinterpret_cast<float*>(codes + groups * sizeof(DraftSketchGroup));
@@ -1628,8 +1674,28 @@ bool DeviceModel::SetDraftVocab(
   return true;
 }
 
+bool DeviceModel::Keep(void** pointer, std::size_t bytes) {
+  if (planned_) {
+    *pointer = &planned_storage;
+  } else {
+    if (hipMalloc(pointer, bytes) != hipSuccess)
+      return false;
+    allocations_.push_back(*pointer);
+  }
+  bytes_ += bytes;
+  held_bytes_ += hip::DeviceHeapBytes(bytes);
+  return true;
+}
+
 bool DeviceModel::PlanarHeadEligible(std::string* error_msg) const {
   const DeviceTensor& head = target_head();
+  // Without the rows to look at, the kind of head decides: the published
+  // files of one kind all convert.
+  if (planned_)
+    return !planned_tied_head_ && tp_world_size_ == 1 &&
+           head.format_state == nullptr &&
+           (head.type == core::GgmlType::kQ8_0 ||
+            head.type == core::GgmlType::kQ6_K);
   if (!head_planar_ && !output_q6k_.empty())
     return head.format_state == nullptr && head.experts == 1 &&
            tp_world_size_ == 1 && head.data != token_embd_.data &&
@@ -1654,10 +1720,10 @@ bool DeviceModel::PlanarHeadEligible(std::string* error_msg) const {
 
 bool DeviceModel::MakeHeadPlanar(std::string* error_msg) {
   const DeviceTensor& head = target_head();
-  if ((output_q6k_.empty() ? qwen4exp_mmq_q8_0p_convert
-                           : qwen4exp_mmq_q6_Kp_convert)(
-          head.data, static_cast<int>(head.rows), static_cast<int>(head.cols),
-          nullptr) != 0) {
+  if (!planned_ && (output_q6k_.empty() ? qwen4exp_mmq_q8_0p_convert
+                                        : qwen4exp_mmq_q6_Kp_convert)(
+                       head.data, static_cast<int>(head.rows),
+                       static_cast<int>(head.cols), nullptr) != 0) {
     if (error_msg != nullptr)
       *error_msg = "output head layout conversion failed";
     return false;
@@ -1669,13 +1735,13 @@ bool DeviceModel::MakeHeadPlanar(std::string* error_msg) {
   if (bytes == 0)
     return true;
   void* sketch = nullptr;
-  if (hipMalloc(&sketch, bytes) != hipSuccess) {
+  if (!Keep(&sketch, bytes)) {
     if (error_msg != nullptr)
       *error_msg = "device allocation failed for the output head sketch";
     return false;
   }
-  allocations_.push_back(sketch);
-  bytes_ += bytes;
+  if (planned_)
+    return true;
   const int status = (output_q6k_.empty() ? qwen4exp_mmq_q8_0p_head_sketch
                                           : qwen4exp_mmq_q6_Kp_head_sketch)(
       head.data, rows, cols, sketch, nullptr);
@@ -1715,9 +1781,32 @@ void WidenBF16(const std::uint16_t* src, float* dst,
   }
 }
 
+void DeviceModel::PlanHead(const ModelWeights& w, bool mtp) {
+  // As Uploader::Model leaves them, without the rows.
+  planned_tied_head_ =
+      w.output.format_state == nullptr && w.output.data == w.token_embd.data;
+  output_.data = &planned_storage;
+  output_.format_state = w.output.format_state;
+  output_.rows = static_cast<std::uint32_t>(w.output.rows);
+  output_.cols = static_cast<std::uint32_t>(w.output.cols);
+  output_.experts = 1;
+  const bool q6k = !planned_tied_head_ && w.output.format_state == nullptr &&
+                   w.output.type == core::GgmlType::kQ6_K;
+  if (q6k) {
+    output_q6k_ = output_;
+    output_q6k_.type = core::GgmlType::kQ6_K;
+  }
+  output_.type = q6k && !mtp ? core::GgmlType::kQ6_K : core::GgmlType::kQ8_0;
+  TensorRef stored;
+  stored.type = output_.type;
+  stored.cols = output_.cols;
+  output_bytes_ = stored.RowBytes() * output_.rows;
+}
+
 std::unique_ptr<DeviceModel> DeviceModel::Upload(
     const ModelWeights& w, const MtpWeights* mtp, qx::WeightSource& source,
-    std::string* error_msg, const distributed::TpPartition* partition) {
+    std::string* error_msg, const distributed::TpPartition* partition,
+    const MeasuredFn& measured) {
   const auto trunk = source.Regions(false);
   std::vector<core::GgufMappedRegion> shards(trunk.begin(), trunk.end());
   const auto shard_count = static_cast<std::uint32_t>(shards.size());
@@ -1726,7 +1815,7 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(
     shards.insert(shards.end(), extra.begin(), extra.end());
   }
   return UploadShards(w, mtp, std::move(shards), shard_count, &source,
-                      error_msg, partition);
+                      error_msg, partition, measured);
 }
 
 std::unique_ptr<DeviceModel> DeviceModel::Upload(
@@ -1746,14 +1835,14 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(
     shards.insert(shards.end(), extra.begin(), extra.end());
   }
   return UploadShards(w, mtp, std::move(shards), shard_count, nullptr,
-                      error_msg, partition);
+                      error_msg, partition, {});
 }
 
 std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
     const ModelWeights& w, const MtpWeights* mtp,
     std::vector<core::GgufMappedRegion> shards, std::uint32_t shard_count,
     qx::WeightSource* source, std::string* error_msg,
-    const distributed::TpPartition* partition) {
+    const distributed::TpPartition* partition, const MeasuredFn& on_measured) {
   std::unique_ptr<DeviceModel> m(new DeviceModel());
   m->config_ = w.config;
   m->trunk_heads_ = MixerHeads::All(w.config);
@@ -1781,6 +1870,7 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
   // Measure first: the placement is decided once, from the bytes this walk
   // will request of the device heap.
   std::uint64_t measured = 0;
+  std::optional<hip::WeightAllocator> weights;
   {
     std::vector<Conversion> conversions;
     std::vector<void*> allocations;
@@ -1799,10 +1889,30 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
       return nullptr;
     }
     measured = measure.requested;
+    weights.emplace(measured);
+    if (on_measured) {
+      // What the load is about to make, for whoever counts the memory: a
+      // model of its own without any storage, never the one that loads.
+      DeviceModel planned;
+      planned.planned_ = true;
+      planned.config_ = m->config_;
+      planned.trunk_heads_ = m->trunk_heads_;
+      planned.tp_rank_ = m->tp_rank_;
+      planned.tp_world_size_ = m->tp_world_size_;
+      planned.has_mtp_ = mtp != nullptr;
+      planned.mtp_.heads = MixerHeads::All(w.config);
+      planned.bytes_ = measure.requested - measure.released;
+      const bool managed = weights->placement() == hip::Placement::kManaged;
+      planned.held_bytes_ = managed ? measure.managed : measure.held;
+      planned.planned_managed_bytes_ = managed ? measure.managed : 0;
+      planned.max_half_cols_ = max_half_cols;
+      planned.max_q8_cols_ = max_q8_cols;
+      planned.PlanHead(w, mtp != nullptr);
+      on_measured(planned);
+    }
   }
-  const hip::WeightAllocator weights(measured);
   std::vector<Conversion> conversions;
-  Uploader up{*stager,   &weights,          conversions,     m->allocations_,
+  Uploader up{*stager,   &*weights,         conversions,     m->allocations_,
               m->bytes_, m->max_half_cols_, m->max_q8_cols_, error_msg};
   up.measured = measured;
   up.source = source;
@@ -1823,6 +1933,7 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
     return nullptr;
   }
   assert(up.requested == measured);
+  [[maybe_unused]] const std::size_t kept = up.requested - up.released;
   m->token_embd_ = uploaded.token_embd;
   m->output_ = uploaded.output;
   m->output_q6k_ = uploaded.output_q6k;
@@ -1856,7 +1967,13 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
     std::erase(m->allocations_, c.source);
     (void)hipFree(c.source);
     m->bytes_ -= c.source_bytes + kTailMargin;
+    if (weights->placement() == hip::Placement::kManaged)
+      hip::UncountManaged(c.source_bytes + kTailMargin);
   }
+  // The walk that measures counts every byte this one keeps.
+  assert(kept == m->bytes_);
+  m->held_bytes_ =
+      weights->placement() == hip::Placement::kManaged ? up.managed : up.held;
   for (std::size_t i = 0; i < shards.size(); ++i) {
     bool duplicate = false;
     for (std::size_t j = 0; j < i; ++j) {

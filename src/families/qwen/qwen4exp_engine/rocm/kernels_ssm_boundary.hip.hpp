@@ -6,13 +6,14 @@
 // kernels_common.hip.hpp.
 
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels_common.hip.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/kernels_regw_launch.hip.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
 namespace {
 
-constexpr unsigned kSsmProjectionTileTokens = 32;
+constexpr unsigned kSsmProjectionTileTokens = kRegWTileTokens;
 
-// The fused projection leaves each 32-token tile's first and last three
+// The fused projection leaves each 128-token tile's first and last three
 // raw rows in qkv. Only the first three convolutions need another tile or
 // the previous chunk's history; all other rows are produced in LDS. A
 // thread takes four channels of a tile's three boundary tokens.

@@ -1,13 +1,15 @@
-//! `gufo diagnose`: the command line, parsed with clap; src/cli/diagnose
-//! checks the values and runs the diagnostics.
+//! `gufo diagnose`: the command line, parsed with clap, the check of its
+//! values and the choice between the report (`machine`), the extensions
+//! (`extensions`) and what src/cli/diagnose runs.
 
 use std::ffi::c_void;
 
 use crate::abi::{GufoCliBytes, GufoCliDiagnoseCollectFn};
+use crate::crt::text_output;
 use crate::dispatch::{Host, error, print};
 use crate::parser::{Kind, Parser};
 
-/// The parsed command line (`GufoCliDiagnoseRequest`, `DiagnoseOptions`).
+/// The parsed command line (`GufoCliDiagnoseRequest`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Request {
     pub json: bool,
@@ -27,7 +29,6 @@ pub(crate) struct Request {
 #[repr(C)]
 pub struct GufoCliDiagnoseRequest {
     pub json: bool,
-    pub fingerprint: bool,
     pub validate_artifact: GufoCliBytes,
     pub benchmark: GufoCliBytes,
     pub backends: GufoCliBytes,
@@ -35,7 +36,6 @@ pub struct GufoCliDiagnoseRequest {
     pub repetitions: u32,
     pub duration_ms: u32,
     pub working_set_mib: GufoCliBytes,
-    pub section: GufoCliBytes,
 }
 
 impl Request {
@@ -43,7 +43,6 @@ impl Request {
     pub(crate) fn ffi(&self) -> GufoCliDiagnoseRequest {
         GufoCliDiagnoseRequest {
             json: self.json,
-            fingerprint: self.fingerprint,
             validate_artifact: GufoCliBytes::new(&self.validate_artifact),
             benchmark: GufoCliBytes::new(&self.benchmark),
             backends: GufoCliBytes::new(&self.backends),
@@ -51,7 +50,6 @@ impl Request {
             repetitions: self.repetitions,
             duration_ms: self.duration_ms,
             working_set_mib: GufoCliBytes::new(&self.working_set_mib),
-            section: GufoCliBytes::new(&self.section),
         }
     }
 }
@@ -207,7 +205,7 @@ const SECTIONS: [&[u8]; 7] = [
 const BENCHMARKS: [&[u8]; 3] =
     [b"bandwidth".as_slice(), b"allocation".as_slice(), b"hip-allocation".as_slice()];
 
-/// The modes, in the order the old `RunDiagnose` tried them.
+/// The modes, in the order they are tried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
     /// `--validate-artifact PATH`.
@@ -222,8 +220,8 @@ pub(crate) enum Mode {
     Report,
 }
 
-/// The mode `request` selects, or the usage error the old `RunDiagnose`
-/// printed for it. Validation precedes mode selection, exactly as before.
+/// The mode `request` selects, or its usage error. The section is checked
+/// first, also for modes that do not read it.
 pub(crate) fn validate(request: &Request) -> Result<Mode, Vec<u8>> {
     if !SECTIONS.contains(&request.section.as_slice()) {
         let mut message = b"Error: unknown diagnostic section '".to_vec();
@@ -325,33 +323,10 @@ pub(crate) fn run_collection(
     Ok(Collection { content, status })
 }
 
-#[cfg(any(windows, test))]
-fn crt_text_output_bytes(content: &[u8]) -> Vec<u8> {
-    // Text-mode writes expand LF to CRLF; only reads stop at Ctrl-Z.
-    let mut output = Vec::with_capacity(content.len().saturating_mul(2));
-    for &byte in content {
-        if byte == b'\n' {
-            output.push(b'\r');
-        }
-        output.push(byte);
-    }
-    output
-}
-
-#[cfg(windows)]
-fn text_output_bytes(content: &[u8]) -> Vec<u8> {
-    crt_text_output_bytes(content)
-}
-
-#[cfg(not(windows))]
-fn text_output_bytes(content: &[u8]) -> Vec<u8> {
-    content.to_vec()
-}
-
 /// Writes `content` to the output file when one was asked for, and always to
 /// stdout. A file that cannot be opened warns on stderr, as before.
 pub(crate) fn write_output(content: &[u8], output: &[u8]) {
-    let content = text_output_bytes(content);
+    let content = text_output(content);
     print(&content);
     if output.is_empty() {
         return;
@@ -485,8 +460,6 @@ mod tests {
     fn ffi_copies_all_fields() {
         let mut request = base_request();
         request.json = true;
-        request.fingerprint = true;
-        request.section = b"gpu".to_vec();
         request.validate_artifact = b"art".to_vec();
         request.benchmark = b"bandwidth".to_vec();
         request.backends = b"cpu".to_vec();
@@ -497,9 +470,6 @@ mod tests {
 
         let ffi = request.ffi();
         assert!(ffi.json);
-        assert!(ffi.fingerprint);
-        // SAFETY: `ffi` and its byte ranges are owned by `request` and outlive this assertion.
-        assert_eq!(unsafe { ffi.section.get() }.unwrap(), b"gpu");
         // SAFETY: `ffi` and its byte ranges are owned by `request` and outlive this assertion.
         assert_eq!(unsafe { ffi.validate_artifact.get() }.unwrap(), b"art");
         // SAFETY: `ffi` and its byte ranges are owned by `request` and outlive this assertion.
@@ -551,12 +521,6 @@ mod tests {
 
         // An empty output path writes no file and must not panic.
         write_output(content, b"");
-    }
-
-    #[test]
-    fn crt_text_output_translates_newlines_and_keeps_ctrl_z() {
-        assert_eq!(crt_text_output_bytes(b"one\ntwo\x1akept"), b"one\r\ntwo\x1akept");
-        assert_eq!(crt_text_output_bytes(b"one\r\n"), b"one\r\r\n");
     }
 
     #[allow(unsafe_code)]

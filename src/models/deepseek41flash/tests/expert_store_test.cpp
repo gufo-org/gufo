@@ -115,9 +115,50 @@ bool ReadRows(const int32_t* device, uint32_t rows, std::vector<int32_t>& out) {
                    hipMemcpyDeviceToHost) == hipSuccess;
 }
 
+/* The read wait of a default pass: estimated from what the cache misses until
+ * a pass was measured. It stays between 0.4 and 1.3 of the builds' waits:
+ * low for UD-Q4_K_XL, whose passes read nearly all the encoder's misses. */
+bool PassWait() {
+  constexpr double kGiB = 1024.0 * 1024.0 * 1024.0, kRate = 3.6;  // bytes/ns
+  struct Case {
+    const char* name;
+    double cache_gib, total_gib, seconds;
+  };
+  constexpr Case kCases[] = {
+      {"UD-IQ2_XXS, 92 GiB cached", 92, 146.1, 3.8},
+      {"UD-Q2_K_XL, 169 GiB cached", 169, 178, 0.6},
+      {"UD-Q4_K_XL, 160 GiB cached", 160, 268.9, 13.0},
+      {"every expert cached", 146.1, 146.1, 0},
+  };
+  bool ok = true;
+  for (const Case& c : kCases) {
+    ds41_expert_store_stats stats;
+    stats.cache_bytes = static_cast<uint64_t>(c.cache_gib * kGiB);
+    stats.total_expert_bytes = static_cast<uint64_t>(c.total_gib * kGiB);
+    stats.seed_read_ns = 1000000000;
+    stats.seed_read_bytes = static_cast<uint64_t>(kRate * 1e9);
+    const auto cold = ds41_expert_store_pass_wait(stats);
+    /* Measured passes replace the estimate, whatever their width. */
+    stats.narrow_passes = 3;
+    stats.narrow_tokens = 3 * 2048;
+    stats.narrow_read_wait_ns = 6000000000;
+    const auto measured = ds41_expert_store_pass_wait(stats);
+    if (cold.measured || cold.ns < 0.4e9 * c.seconds ||
+        cold.ns > 1.3e9 * c.seconds || !measured.measured ||
+        measured.ns != 2e9) {
+      std::fprintf(stderr, "pass wait: %s: cold %.2f s, measured %.2f s\n",
+                   c.name, cold.ns / 1e9, c.seconds);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 }  // namespace
 
 int main() {
+  if (!PassWait())
+    return 1;
   int devices = 0;
   if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0)
     return 77;

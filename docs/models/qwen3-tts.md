@@ -93,14 +93,14 @@ When the text comes from an LLM as it is written, open a WebSocket to
 {"type":"input.done"}
 ```
 
-Each segment returns `audio.start`, binary PCM frames and `audio.done`;
-`session.done` ends the utterance and `session.close` the connection. With
-Base, `ref_audio`, `ref_text` and `x_vector_only_mode` pick the voice. With
-`stream_audio` on the GPU, the default `split_granularity`, `none`, speaks from
-the first word (`audio.start` has an empty `sentence_text`); `--npu`, or a Base
-clone with a transcript, waits for `input.done`. `sentence` and `clause` speak
-each piece alone, which can change the intonation. Not reading cancels speech;
-live speech closes with 1011 after 10 s without text or if text is left unspoken.
+Each segment returns `audio.start`, binary PCM frames and `audio.done`; `session.done` ends the utterance and
+`session.close` the connection. `ref_audio`, `ref_text` and `x_vector_only_mode` pick a Base voice. With `stream_audio`
+on the GPU, the default `split_granularity`, `none`, speaks from the first word (`audio.start` has an empty
+`sentence_text`). A Base clone with a transcript first needs about ten text tokens per second of recording or
+`input.done`, which `--npu` always needs. Each second of speech then uses about 12.5 tokens: if text comes slower, speech
+pauses until the text is complete. `sentence` and `clause` speak each complete piece without such pauses, with its own
+intonation. The first audio waits for the first piece to end, so `clause` starts sooner than `sentence` when sentences
+are long. Not reading cancels speech; 1011 ends it after 10 s (10 min in total) without text or if text is unspoken.
 
 ## Serving
 
@@ -110,10 +110,10 @@ asr`; [llama-swap](../server/README.md#llama-swap) can put both behind one URL.
 
 ## Performance
 
-As of September 20, 2026, on Strix Halo, CustomVoice speaks at up to **2.54×
-real time** and starts playing after **201 ms**; `gufo serve tts --npu` runs
-every variant on the XDNA NPU and four CPU threads with the GPU off, at about
-1.5× real time (1.7B Base, December 8, 2026; [benchmarks](https://gufo.blog/benchmarks/qwen3-tts)).
+As of December 24, 2026, on Strix Halo with Windows, every variant speaks at about
+**3.9× real time**. A new text starts playing after about **40 ms**, a repeated one
+after **17 ms**. `gufo serve tts --npu` uses the XDNA NPU and four CPU threads: 1.5×
+real time (1.7B Base, December 8, 2026; [benchmarks](https://gufo.blog/benchmarks/qwen3-tts)).
 
 As of September 21, 2026, the decoder matches the official one within its
 limits, and Qwen3-ASR heard 0 to 2.70% word errors in one seeded English

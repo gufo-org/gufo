@@ -60,6 +60,46 @@ function(gufo_add_test name)
   endif()
 endfunction()
 
+# gufo_add_cargo_test(<name> PACKAGE <crate> MODULE <path>
+#   [LABELS <label>...] [TIMEOUT <seconds>])
+#
+# Registers the CTest <name>, which runs the unit tests of <crate> whose path
+# starts with <path>, such as `transfer::tests::`. The build compiles them
+# with the profile and in the target directory of the Rust library.
+# `cargo test --workspace` runs them too, with every other Rust test: register
+# only tests that a C++ developer looks for in CTest.
+function(gufo_add_cargo_test name)
+  cmake_parse_arguments(PARSE_ARGV 1 arg "" "PACKAGE;MODULE;TIMEOUT" "LABELS")
+  if(arg_UNPARSED_ARGUMENTS OR NOT arg_PACKAGE OR NOT arg_MODULE)
+    message(FATAL_ERROR "gufo_add_cargo_test(${name}): needs PACKAGE and MODULE")
+  endif()
+  get_property(environment GLOBAL PROPERTY GUFO_CARGO_ENVIRONMENT)
+  get_property(profile GLOBAL PROPERTY GUFO_CARGO_PROFILE)
+  if(WIN32)
+    # Cargo links the test itself, some with libopus.
+    foreach(directory IN LISTS OPUS_LIBRARY_DIRS)
+      list(APPEND environment --modify "LIB=path_list_prepend:${directory}")
+    endforeach()
+  endif()
+  set(test ${environment} "${CARGO_EXECUTABLE}" test --profile "${profile}"
+    --locked --package ${arg_PACKAGE} --lib)
+  add_custom_target(${name} ALL
+    COMMAND ${test} --no-run
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    COMMENT "Building the Rust tests of ${arg_PACKAGE}"
+    VERBATIM)
+  # Cargo locks the target directory; without this, both would wait there.
+  add_dependencies(${name} gufo_rust_cargo)
+  add_test(NAME ${name} COMMAND ${test} -- ${arg_MODULE}
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+  # A path that names no test must not pass.
+  set_tests_properties(${name} PROPERTIES
+    LABELS "${arg_LABELS}" FAIL_REGULAR_EXPRESSION "running 0 tests")
+  if(arg_TIMEOUT)
+    set_tests_properties(${name} PROPERTIES TIMEOUT ${arg_TIMEOUT})
+  endif()
+endfunction()
+
 # gufo_discover_tests(<prefix> TARGET <target> [ARGS <argument>...]
 #   [LABELS <label>...] [PROPERTIES <property> <value>...])
 #

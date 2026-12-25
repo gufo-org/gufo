@@ -1,9 +1,8 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::ptr::NonNull;
 use std::rc::Rc;
 
-use super::{Call, Failure, Handle, Host, OnText, Session, VadEvent};
+use super::{Call, Failure, Host, OnText, Session, Turn};
 
 /// What the fake host did and what it does next.
 #[derive(Default)]
@@ -20,31 +19,37 @@ struct Log {
     texts: RefCell<Vec<&'static str>>,
     transcribed: RefCell<Vec<(usize, String, String)>>,
     outcomes: RefCell<VecDeque<Call>>,
-    opens: RefCell<VecDeque<Result<(), String>>>,
-    vad_opens: RefCell<VecDeque<Result<(), String>>>,
+    opens: RefCell<VecDeque<Result<(), Failure>>>,
     pushes: RefCell<VecDeque<Call>>,
     pushed: RefCell<Vec<usize>>,
     finishes: RefCell<VecDeque<Call>>,
-    turns: RefCell<VecDeque<(Vec<VadEvent>, bool)>>,
+    turns: RefCell<VecDeque<(Vec<Turn>, bool)>>,
 }
 
 struct Fake(Rc<Log>);
 
+/// A live stream or a detector: logs its end.
+struct Handle(Rc<Log>, usize, &'static str);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.0.calls.borrow_mut().push((self.1, self.2.to_string()));
+    }
+}
+
 impl Fake {
-    fn handle(&self, what: String) -> Handle {
+    fn handle(&self, what: String, end: &'static str) -> Handle {
         let n = self.0.handles.get() + 1;
         self.0.handles.set(n);
         self.0.calls.borrow_mut().push((n, what));
-        NonNull::new(std::ptr::without_provenance_mut(n)).expect("nonzero")
-    }
-
-    fn free(&self, handle: Handle, what: &str) {
-        let n = handle.as_ptr() as usize;
-        self.0.calls.borrow_mut().push((n, what.to_string()));
+        Handle(self.0.clone(), n, end)
     }
 }
 
 impl Host for Fake {
+    type Live = Handle;
+    type Detector = Handle;
+
     fn send_text(&self, text: &str) -> bool {
         let left = self.0.sends_left.get();
         if left == 0 {
@@ -84,12 +89,12 @@ impl Host for Fake {
         let outcome = self.0.outcomes.borrow_mut().pop_front();
         (outcome.unwrap_or(Ok("Hello world.".into())), 1, pcm16.len() / 3)
     }
-    fn live_open(&self, language: &str) -> Result<Handle, String> {
+    fn live_open(&self, language: &str) -> Result<Handle, Failure> {
         let open = self.0.opens.borrow_mut().pop_front().unwrap_or(Ok(()));
         let what = if language.is_empty() { "live".into() } else { format!("live {language}") };
-        open.map(|()| self.handle(what))
+        open.map(|()| self.handle(what, "free live"))
     }
-    fn live_push(&self, _: Handle, samples: &[f32], on_text: OnText) -> Call {
+    fn live_push(&self, _: &mut Handle, samples: &[f32], on_text: OnText) -> Call {
         self.0.pushed.borrow_mut().push(samples.len());
         on_text(b"Hi");
         self.0.pushes.borrow_mut().pop_front().unwrap_or(Ok(String::new()))
@@ -98,20 +103,11 @@ impl Host for Fake {
         on_text(b"!");
         self.0.finishes.borrow_mut().pop_front().unwrap_or(Ok("Hi!".into()))
     }
-    fn live_free(&self, live: Handle) {
-        self.free(live, "free live");
+    fn detector(&self, threshold: f64, silence_duration_ms: i32) -> Handle {
+        self.handle(format!("vad {threshold} {silence_duration_ms}"), "free vad")
     }
-    fn vad_open(&self, threshold: f64, silence_duration_ms: i32) -> Result<Handle, String> {
-        let open = self.0.vad_opens.borrow_mut().pop_front().unwrap_or(Ok(()));
-        open.map(|()| self.handle(format!("vad {threshold} {silence_duration_ms}")))
-    }
-    fn vad_push(&self, _: Handle, _: &[f32], events: &mut Vec<VadEvent>) -> bool {
-        let (turn, speaking) = self.0.turns.borrow_mut().pop_front().unwrap_or_default();
-        events.extend(turn);
-        speaking
-    }
-    fn vad_free(&self, vad: Handle) {
-        self.free(vad, "free vad");
+    fn detect(&self, _: &mut Handle, _: &[f32]) -> (Vec<Turn>, bool) {
+        self.0.turns.borrow_mut().pop_front().unwrap_or_default()
     }
 }
 
@@ -320,7 +316,7 @@ fn live_streams_open_push_finish_and_free_once() {
     log.finishes.borrow_mut().push_back(Err(Failure::Threw("late".into())));
     assert!(s.handle(COMMIT.as_bytes()));
     assert_eq!(take(&log)[3], error("late", 15));
-    log.opens.borrow_mut().push_back(Err("closed".into()));
+    log.opens.borrow_mut().push_back(Err(Failure::Failed("closed".into())));
     assert!(s.handle(append(4800).as_bytes()));
     assert_eq!(take(&log), [error("closed", 16)]);
     let frees = |log: &Log| log.calls.borrow().iter().filter(|(_, w)| w == "free live").count();
@@ -357,8 +353,8 @@ fn turn_detection_commits_and_drops_noise() {
     // Before speech, the ring keeps the prefix padding plus 60 ms.
     assert!(s.handle(append(9600).as_bytes()));
     assert_eq!(s.ring.len(), 4800);
-    let start = VadEvent { start: true, noise: false, sample: 7200, offset: 1200 };
-    let stop = VadEvent { start: false, noise: false, sample: 14400, offset: 2400 };
+    let start = Turn { start: true, noise: false, sample: 7200, offset: 1200 };
+    let stop = Turn { start: false, noise: false, sample: 14400, offset: 2400 };
     log.turns.borrow_mut().push_back((vec![start, stop], false));
     take(&log);
     assert!(s.handle(append(4800).as_bytes()));
@@ -376,7 +372,7 @@ fn turn_detection_commits_and_drops_noise() {
     assert_eq!(*log.pushed.borrow(), [3600, 1200]);
     assert!(log.logs.borrow()[0].contains("live=true audio_samples=4800"));
     // A noise burst is cleared with its live stream, and no commit follows.
-    let noise = VadEvent { noise: true, ..stop };
+    let noise = Turn { noise: true, ..stop };
     log.turns.borrow_mut().push_back((vec![start], true));
     log.turns.borrow_mut().push_back((vec![noise], false));
     assert!(s.handle(append(4800).as_bytes()) && s.handle(append(4800).as_bytes()));
@@ -391,15 +387,6 @@ fn turn_detection_commits_and_drops_noise() {
         calls.iter().filter(|(_, w)| w == "vad 0.5 300").count()
     };
     assert_eq!(opened(&log), 2);
-    // A detector that fails to open is reported; the session continues
-    // without turn detection, as the C++ catch-all left it.
-    log.vad_opens.borrow_mut().push_back(Err("std::bad_alloc".into()));
-    take(&log);
-    assert!(s.handle(CLEAR.as_bytes()));
-    assert_eq!(take(&log), [error("std::bad_alloc", 21)]);
-    assert!(s.vad.is_none() && s.handle(append(4800).as_bytes()));
-    assert_eq!(opened(&log), 2);
-    assert_eq!(s.audio.len() + s.live_bytes, 4800);
 }
 
 #[test]
@@ -425,4 +412,24 @@ fn closed_or_cancelled_sockets_stop_commits() {
     let out = take(&log);
     assert!(out[2].contains(r#""message":"boom""#) && s.audio.is_empty());
     assert_eq!(s.previous_item, "item_r_3");
+}
+
+#[test]
+fn a_raised_call_ends_the_session_without_an_event() {
+    let (mut s, log) = session(false);
+    log.outcomes.borrow_mut().push_back(Err(Failure::Raised));
+    log.texts.borrow_mut().clear();
+    assert!(s.handle(append(4800).as_bytes()));
+    take(&log);
+    assert!(!s.handle(COMMIT.as_bytes()));
+    assert_eq!(take(&log).len(), 2);
+    let (mut s, log) = session(true);
+    log.opens.borrow_mut().push_back(Err(Failure::Raised));
+    take(&log);
+    assert!(!s.handle(append(4800).as_bytes()));
+    log.pushes.borrow_mut().push_back(Err(Failure::Raised));
+    assert!(!s.handle(append(4800).as_bytes()));
+    log.finishes.borrow_mut().push_back(Err(Failure::Raised));
+    assert!(!s.handle(COMMIT.as_bytes()));
+    assert!(take(&log).iter().all(|event| !event.contains("error")));
 }

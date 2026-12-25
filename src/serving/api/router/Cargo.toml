@@ -1,0 +1,42 @@
+[package]
+name = "gufo-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+# Routing and shared state only: no features, so no listener, extractors for
+# bodies, or macros.
+axum = { version = "=0.8.9", default-features = false }
+bytes = { version = "=1.10.1", default-features = false, features = ["std"] }
+gufo-audio = { path = "../../audio" }
+gufo-base64 = { path = "../../../formats/base64" }
+gufo-chat-request = { path = "../../../protocol/chat_request" }
+gufo-chat-response = { path = "../../../protocol/chat_response" }
+gufo-decision = { path = "../../decision" }
+gufo-embed = { path = "../../embed" }
+gufo-embedding-request = { path = "../../../protocol/embedding_request" }
+gufo-ffi = { path = "../../../platform/ffi" }
+gufo-generation-parse = { path = "../../text/generation_parse" }
+gufo-http = { path = "../../../protocol/http" }
+gufo-http-server = { path = "../../../protocol/http_server" }
+gufo-image-request = { path = "../../../protocol/image_request" }
+gufo-image-service = { path = "../../vision/image_service" }
+gufo-json = { path = "../../../formats/json" }
+gufo-media-service = { path = "../../media/media_service" }
+gufo-peers = { path = "../../peers" }
+gufo-serve-host = { path = "../../launch/serve_host" }
+gufo-video-jobs = { path = "../../vision/video_jobs" }
+gufo-video-parameters = { path = "../../../ext/video_parameters" }
+gufo-video-request = { path = "../../../protocol/video_request" }
+gufo-websocket = { path = "../../../protocol/websocket" }
+http = { version = "=1.3.1", default-features = false, features = ["std"] }
+http-body-util = { version = "=0.1.3", default-features = false }
+tower-service = { version = "=0.3.3", default-features = false }
+
+[dev-dependencies]
+gufo-ffi = { path = "../../../platform/ffi", features = ["testing"] }
+gufo-speech-request = { path = "../../../protocol/speech_request" }
+gufo-testing = { path = "../../../../tests/support/rust" }

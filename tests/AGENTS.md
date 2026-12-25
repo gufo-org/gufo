@@ -6,7 +6,7 @@ enforces the mirror.
 - A component's tests live in `tests/<layer>/<component>/`, matching
   `src/<layer>/<component>/`: `src/formats/gguf/` is tested in
   `tests/formats/gguf/`, `src/serving/api/` in `tests/serving/api/`.
-- Tests of files directly in a layer (`src/cli/main.cpp`) live directly
+- Tests of files directly in a layer (`src/cli/program_host.cpp`) live directly
   in `tests/<layer>/`.
 - Put a test with the component it exercises, not with the code that drives it.
   An HTTP route test belongs to `serving/api`, even when the server runs it.
@@ -83,3 +83,22 @@ These rules keep suites small, independent and checked against contracts.
   name sets and assertion counts before and after. The only names that may
   change are a converted suite's single entry, which becomes one
   `<suite>.<case>` entry per case.
+
+## Writing Rust tests
+
+Test Rust code in its crate, and test a C++ facade in C++. A C++ test of a
+Rust component covers what only C++ can break: the values that cross the
+boundary, sizes and layouts, exceptions, callbacks and ownership. It does not
+repeat the rules the crate's tests check.
+
+- **Use `gufo-testing`** ([support/rust](support/rust/src/lib.rs)) under
+  `[dev-dependencies]` for temporary directories, environment variables, a
+  loopback HTTP or HTTPS server and an HTTP client. It has no fakes of a
+  crate's own types; they stay with that crate. No shipped code may depend on it, which
+  `tools/ci/check-rust-workspace.py` checks.
+- **Run it under CTest when it replaces a C++ or Python test:** add
+  `gufo_add_cargo_test` ([GufoTests.cmake](../cmake/GufoTests.cmake)) with the
+  test's old name and labels. Other Rust tests run with `cargo test` alone.
+- **When a test moves to Rust, show that it still finds bugs.** Plant the same
+  small bugs in the product code under the old and the new test, and list in
+  the pull request what each of them caught.

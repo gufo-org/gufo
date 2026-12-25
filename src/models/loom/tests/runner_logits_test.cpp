@@ -23,6 +23,8 @@ static void CheckImpl(const char* file, int line, const char* text, bool ok,
             << "\n";
 }
 
+#include "tool_scan_tests.hpp"  // uses CHECK and the runner's syntaxes
+
 namespace {
 
 // Top-level llm_config.json members the next Fixture writes beside "chat".
@@ -307,6 +309,10 @@ void TestUnsupportedRequests() {
     CHECK(logits || !reason(request, {}).empty(), "tool_choice required");
     CHECK(reason(request, {}).empty() == f.runner->NativeToolGrammar(),
           "a required call needs a grammar for the package's syntax");
+    // The same grammar decides whether the parsers may refuse a value.
+    CHECK(f.runner->EnforcesToolArguments(request) ==
+              f.runner->NativeToolGrammar(),
+          "a released grammar enforces no argument types");
   }
 
   // The package samples min_p itself, with and without logits.
@@ -347,6 +353,32 @@ void TestUnsupportedRequests() {
         "optional calls stay on the device");
   CHECK(format_beside_tools(kHarmony, Choice::kNone).empty());
   CHECK(format_beside_tools(kHarmony, Choice::kRequired).empty());
+
+  // A reasoning budget needs the marker that ends the model's reasoning.
+  const auto budget = [](const char* chat, std::optional<bool> enabled,
+                         const char* close = "") {
+    fake::reset();
+    fake::state().reasoning_close = close;
+    fake::state().script = PeakScript;
+    Fixture f(false, 1, chat);
+    auto request = Fixture::DefaultRequest();
+    request.reasoning.budget_tokens = 16;
+    request.reasoning.enabled = enabled;
+    return f.runner->UnsupportedReason(request, {});
+  };
+  const auto unknown = budget(R"({"thinking":"toggle"})", std::nullopt);
+  CHECK(unknown.find("reasoning budget") != std::string::npos, unknown);
+  CHECK(budget(R"({"thinking":"toggle"})", false).empty(), "thinking off");
+  constexpr const char* kOffByDefault =
+      R"({"thinking":"toggle","thinking_default":false})";
+  CHECK(budget(kOffByDefault, std::nullopt).empty(), "off by default");
+  CHECK(!budget(kOffByDefault, true).empty(), "turned on");
+  CHECK(!budget(R"({"thinking":"always"})", false).empty(),
+        "reasons whatever the request says");
+  CHECK(budget(R"({"thinking":"never"})", std::nullopt).empty(),
+        "nothing to bound");
+  CHECK(budget(R"({"thinking":"toggle"})", std::nullopt, "</think>").empty(),
+        "a known marker bounds it");
   fake::reset();
 }
 
@@ -934,10 +966,16 @@ void TestDialects() {
     fake::state().script = PeakScript;
     // Formats Gufo parses raw: the package's reader withholds their calls.
     fake::state().withhold_calls = format == "qwen_xml" || format == "hermes" ||
-                                   format == "gemma4" || format == "inkling2";
+                                   format == "gemma4" || format == "inkling2" ||
+                                   format == "glm";
     fake::state().call_marker = c.open;
     Fixture f(true, 2, c.chat);
     const auto syntax = f.runner->ToolGrammarSyntax(ext::ChatRequest{});
+    // A grammar admits any JSON where it cannot compile the schema (oneOf),
+    // and GLM's calls have no types of their own: none may be refused.
+    if (format == "glm")
+      CHECK(!f.runner->EnforcesToolArguments(ext::ChatRequest{}),
+            "glm calls keep every value");
     CHECK(syntax.has_value(),
           std::string(c.format) + ": a native grammar exists");
     if (!syntax)
@@ -1447,6 +1485,134 @@ void TestCopyDrafts() {
   fake::reset();
 }
 
+// Reasoning levels a package does not declare become the nearest one it has;
+// a package that always thinks gets its lowest when thinking is turned off.
+void TestPackageReasoning() {
+  std::cerr << "reasoning: levels in the package's terms\n";
+  const std::string always = R"({"thinking":"always","reasoning_instructions":)"
+                             R"({"low":"l","high":"h","max":"m"}})";
+  const std::string toggle =
+      R"({"thinking":"toggle","thinking_off_efforts":["off","minimal"],)"
+      R"("reasoning_instructions":{"low":"l","high":"h","xhigh":"x"}})";
+  // The effort and the thinking switch the chat program is asked for.
+  const auto asked = [](const std::string& chat, ReasoningOptions reasoning) {
+    fake::reset();
+    Fixture f(false, 1, chat);
+    ext::ChatRequest request;
+    request.messages.emplace_back(ext::ChatRole::kUser, "Hi");
+    request.reasoning = reasoning;
+    CHECK(f.runner->PreparePrompt(request).has_value());
+    const auto body = json::parse(fake::state().chat_body);
+    const auto* kwargs = body.find("chat_template_kwargs");
+    return body.member_str("reasoning_effort", "-") +
+           (kwargs == nullptr ? "" : " " + kwargs->dump());
+  };
+  using Effort = ReasoningEffort;
+  const auto effort = [&](const std::string& chat, Effort level) {
+    return asked(chat, {.effort = level});
+  };
+  CHECK(effort(always, Effort::kMinimal) == "low");
+  CHECK(effort(always, Effort::kLow) == "low");
+  CHECK(effort(always, Effort::kMedium) == "high");
+  CHECK(effort(always, Effort::kXHigh) == "max");
+  CHECK(effort(toggle, Effort::kMinimal) == "minimal",
+        "the package's own way to turn thinking off");
+  CHECK(effort(toggle, Effort::kMedium) == "high");
+  CHECK(effort(toggle, Effort::kMax) == "xhigh");
+  const auto off = asked(always, {.enabled = false});
+  CHECK(off == "low", "it always thinks: " + off);
+  const auto switched = asked(toggle, {.enabled = false});
+  CHECK(switched == R"(- {"enable_thinking":false})", switched);
+  // Chat Completions turns thinking on with every effort it is given.
+  const auto on = asked(toggle, {.enabled = true, .effort = Effort::kMedium});
+  CHECK(on == R"(high {"enable_thinking":true})", on);
+  // The template decides what to do with earlier turns' reasoning.
+  const auto kept = asked(always, {.preserve_thinking = false});
+  CHECK(kept == R"(- {"preserve_thinking":false})", kept);
+  CHECK(asked(always, {}) == "-", "nothing asked, nothing sent");
+  CHECK(effort({}, Effort::kMedium) == "medium", "no declared levels");
+  fake::reset();
+}
+
+// Images are projected on the first prefill that needs them, and not again for
+// a turn whose row already holds them.
+void TestImageProjection() {
+  std::cerr << "images: a row that holds one does not project it again\n";
+  fake::reset();
+  fake::state().script = PeakScript;
+  Fixture f(false, 2);
+  // The byte-level fake has no image rows, and renders the whole body for
+  // this marker: the marker's bytes stand for the rows.
+  const std::string marker = "Q7shared9";
+  std::size_t end = 0;
+  const auto prepare = [&](const std::string& question) {
+    ext::ChatRequest request;
+    ext::ChatMessage user(ext::ChatRole::kUser, marker + question);
+    user.images.push_back(
+        {.bytes = std::make_shared<const std::vector<std::uint8_t>>(
+             std::vector<std::uint8_t>{1, 2, 3})});
+    request.messages = {user};
+    fake::state().media.clear();
+    auto prompt = f.runner->PreparePrompt(request);
+    CHECK(prompt.has_value());
+    const std::string text(prompt->tokens.begin(), prompt->tokens.end());
+    const auto start = text.find(marker);
+    CHECK(start != std::string::npos, text);
+    end = start + marker.size();
+    fake::state().media = {{static_cast<std::uint32_t>(start),
+                            static_cast<std::uint32_t>(marker.size())}};
+    prompt = f.runner->PreparePrompt(request);
+    CHECK(prompt.has_value());
+    return *prompt;
+  };
+  LoomSlot slot(0, f.pool);
+  loom_text_embed_decoder_t* decoder = nullptr;
+  loom_text_embed_decoder_open(f.model->embed(), &decoder);
+  LoomState state(slot, decoder);
+  const auto run = [&](const ext::TextPreparedPrompt& prompt,
+                       std::size_t offset, std::size_t stop) {
+    f.runner->SetPromptContext(state, prompt.context);
+    while (offset < stop)
+      offset += f.runner->Prefill(state, prompt.tokens, offset, stop - offset)
+                    .consumed_tokens;
+  };
+  const auto first = prepare("What is it?");
+  fake::state().projected_from.clear();
+  run(first, 0, end);
+  CHECK(!fake::state().projected_from.empty() &&
+            fake::state().projected_from.front() == 0,
+        "the first prefill projects the image");
+  // Epochs are 64 tokens here: later spans of this prefill continue the row.
+  std::vector<bool> selects(fake::state().request_selects.size(), true);
+  CHECK(!selects.empty());
+  if (!selects.empty())
+    selects.front() = false;
+  CHECK(fake::state().request_selects == selects,
+        "only the span that starts the row runs without a selection");
+  fake::state().projected_from.clear();
+  fake::state().request_selects.clear();
+  const auto next = prepare("How many?");
+  run(next, end, next.tokens.size());
+  CHECK(fake::state().projected_from.empty(), "not for the text after it");
+  selects.assign(fake::state().request_selects.size(), true);
+  CHECK(!selects.empty() && fake::state().request_selects == selects,
+        "a span that continues a row selects, to run whole");
+
+  // An epoch that stops early leaves no token of the prompt out: the row holds
+  // all but the last, which waits for its sampler.
+  fake::state().request_block = 32;
+  const std::string tail = "How many, and which of them is the largest one?";
+  const auto longer = prepare(tail + tail);
+  f.runner->ReconcileComponentState(state, 0);
+  run(longer, 0, end);
+  run(longer, end, longer.tokens.size());
+  CHECK(loom_text_embed_row_position(f.model->embed(), 0) ==
+            longer.tokens.size() - 1,
+        std::to_string(loom_text_embed_row_position(f.model->embed(), 0)) +
+            " of " + std::to_string(longer.tokens.size()));
+  fake::reset();
+}
+
 // The prefix new conversations share: the leading system turns, up to where
 // the first user turn's content starts; none without system turns or tools.
 void TestSharedPrefix() {
@@ -1578,21 +1744,31 @@ void TestToolChoiceNone() {
   fake::reset();
 }
 
-// --speculative off: a package with a drafter decodes undrafted epochs, and
-// no step reports a draft.
+// --speculative off: a package with a drafter opens without it and decodes
+// undrafted epochs, and no step reports a draft.
 void TestSpeculativeOff() {
   std::cerr << "speculative off: the package's drafter stays idle\n";
   fake::reset();
   fake::state().script = PeakScript;
   fake::state().draft_depth = 3;
+  std::string drafted_state;
   {
     Fixture drafted(false, 2);
+    drafted_state = drafted.model->Fingerprint();
     CHECK(drafted.model->draft_depth() == 3,
           "the package's drafter by default");
+    CHECK(!fake::state().opened_undrafted &&
+              drafted.runner->Descriptor().draft_limit == 3,
+          "loaded, and reported to the host");
   }
   fake::state().draft_depth = 3;
   Fixture off(false, 2, {}, true);
   CHECK(off.model->draft_depth() == 0, "off: no drafted step");
+  CHECK(fake::state().opened_undrafted &&
+            off.runner->Descriptor().draft_limit == 0,
+        "off: the drafter is not loaded");
+  CHECK(off.model->Fingerprint() != drafted_state,
+        "off: state saved without the drafter has its own key");
   auto slot = std::make_unique<LoomSlot>(0, off.pool);
   loom_text_embed_decoder_t* decoder = nullptr;
   loom_text_embed_decoder_open(off.model->embed(), &decoder);
@@ -1622,104 +1798,81 @@ void TestSpeculativeOff() {
   fake::reset();
 }
 
-// The calls ScanCalls reads from `text` with the Gemma 4 syntax.
-std::vector<ext::ScannedToolCall> ScanScanned(
-    std::size_t index, std::string_view text, bool partial,
-    std::vector<std::pair<std::size_t, std::size_t>>* spans = nullptr) {
-  const auto& syntax = ScannedSyntax(index);
-  const std::string_view markers[] = {syntax.open};
-  std::vector<ext::ScannedToolCall> calls;
-  ScanCalls(syntax, text, markers, &calls, spans, partial);
-  return calls;
-}
-
-std::vector<ext::ScannedToolCall> ScanGemma4(
-    std::string_view text, bool partial,
-    std::vector<std::pair<std::size_t, std::size_t>>* spans = nullptr) {
-  return ScanScanned(0, text, partial, spans);
-}
-
-std::vector<ext::ScannedToolCall> ScanInkling2(
-    std::string_view text, bool partial,
-    std::vector<std::pair<std::size_t, std::size_t>>* spans = nullptr) {
-  return ScanScanned(1, text, partial, spans);
-}
-
-void TestScannedGemma4() {
-  std::cerr << "gemma4: native calls stream through the registered dialect\n";
-  CHECK(kScannedFormats[0].call_format == "gemma4");
-  const std::string text =
-      "<|tool_call>call:get_weather{city:<|\"|>Paris, \"FR\"<|\"|>,days:3,"
-      "opts:{units:<|\"|>c<|\"|>,hours:[1,2]},ok:true}<tool_call|>"
-      " and <|tool_call>call:noop{}<tool_call|>";
-  std::vector<std::pair<std::size_t, std::size_t>> spans;
-  const auto calls = ScanGemma4(text, false, &spans);
-  CHECK(calls.size() == 2 && spans.size() == 2, "two calls");
-  if (calls.size() == 2) {
-    const auto& first = calls[0];
-    CHECK(first.name == "get_weather" && first.complete && first.valid);
-    CHECK(first.arguments.size() == 4, std::to_string(first.arguments.size()));
-    if (first.arguments.size() == 4) {
-      CHECK(first.arguments[0].name == "city" &&
-            first.arguments[0].value == "Paris, \"FR\"" &&
-            first.arguments[0].is_string);
-      CHECK(first.arguments[1].name == "days" &&
-            first.arguments[1].value == "3" && !first.arguments[1].is_string);
-      CHECK(first.arguments[2].value == R"({"units":"c","hours":[1,2]})",
-            first.arguments[2].value);
-      CHECK(first.arguments[3].value == "true");
-    }
-    CHECK(calls[1].name == "noop" && calls[1].arguments.empty());
-    CHECK(text.substr(spans[0].second, spans[1].first - spans[0].second) ==
-              " and ",
-          "the text between calls is content");
+// A package that needs its drafter to open still serves with --speculative
+// off, undrafted; memory that ran out is not tried again with more.
+void TestUndraftedFallback() {
+  std::cerr << "speculative off: a package that needs its drafter keeps it\n";
+  fake::reset();
+  fake::state().script = PeakScript;
+  fake::state().draft_depth = 3;
+  const std::string drafted_state = Fixture(false, 2).model->Fingerprint();
+  fake::reset();
+  fake::state().script = PeakScript;
+  fake::state().draft_depth = 3;
+  fake::state().undrafted_error = "prepare.loom: INVALID_ARGUMENT; depth";
+  {
+    Fixture off(false, 2, {}, true);
+    CHECK(off.model->Fingerprint() == drafted_state,
+          "its state is the drafter's, and so is its key");
+    CHECK(fake::state().opens == 2 && !fake::state().opened_undrafted,
+          "opened again with the drafter");
+    CHECK(off.model->draft_depth() == 0 &&
+              off.runner->Descriptor().draft_limit == 0,
+          "which stays unused");
   }
-
-  // Every prefix: at most the one unfinished call, its arguments and its
-  // open string only growing, and nothing of the closing delimiter.
-  std::size_t last_arguments = 0;
-  std::string last_open;
-  bool saw_open = false;
-  const auto first_call_end = text.find("<tool_call|>") + 12;
-  for (std::size_t n = 1; n < first_call_end; ++n) {
-    const auto partial = ScanGemma4(std::string_view(text).substr(0, n), true);
-    CHECK(partial.size() <= 1, "prefix " + std::to_string(n));
-    if (partial.empty())
-      continue;
-    const auto& call = partial[0];
-    CHECK(call.name == "get_weather", "prefix name " + call.name);
-    CHECK(call.arguments.size() >= last_arguments, "arguments only grow");
-    if (call.arguments.size() > last_arguments)
-      last_open.clear();
-    last_arguments = call.arguments.size();
-    if (call.unfinished) {
-      saw_open = true;
-      CHECK(call.unfinished->value.starts_with(last_open) &&
-                call.unfinished->value.find("<|") == std::string::npos,
-            "open string grows: '" + call.unfinished->value + "'");
-      last_open = call.unfinished->value;
-    }
+  fake::reset();
+  fake::state().draft_depth = 3;
+  fake::state().undrafted_error = "pool.c: RESOURCE_EXHAUSTED; no memory";
+  bool refused = false;
+  try {
+    Fixture off(false, 2, {}, true);
+  } catch (const std::runtime_error& error) {
+    refused = std::string_view(error.what()).find("RESOURCE_EXHAUSTED") !=
+              std::string_view::npos;
   }
-  CHECK(saw_open, "an open string streams");
+  CHECK(refused && fake::state().opens == 1, "out of memory: refused at once");
+  fake::reset();
+}
 
-  // Malformed calls are content; a lone marker in prose too.
-  CHECK(ScanGemma4("<|tool_call>call:x{a:}<tool_call|>", false).empty());
-  CHECK(ScanGemma4("<|tool_call> is a marker", false).empty());
-  CHECK(ScanGemma4("<|tool_call>call:x{a:1", true).size() == 1,
-        "an unfinished call may still complete");
+// A drafted step counts the tokens the drafter proposed, not its full depth;
+// a package that does not say counts as the full depth.
+void TestDraftCounts() {
+  std::cerr << "draft counts: what the drafter proposed\n";
+  for (const std::uint32_t said : {0u, 2u, 7u, UINT32_MAX}) {
+    fake::reset();
+    fake::state().script = PeakScript;
+    fake::state().draft_depth = 7;
+    fake::state().proposals = said;
+    Fixture f(false, 1);
+    LoomSlot slot(0, f.pool);
+    loom_text_embed_decoder_t* decoder = nullptr;
+    loom_text_embed_decoder_open(f.model->embed(), &decoder);
+    LoomState state(slot, decoder);
+    auto prepared = f.runner->PreparePrompt(Fixture::DefaultRequest());
+    f.runner->SetPromptContext(state, prepared->context);
+    for (std::size_t offset = 0; offset < prepared->tokens.size();)
+      offset += f.runner->Prefill(state, prepared->tokens, offset, 64)
+                    .consumed_tokens;
+    sampling::SamplerState sampler({}, std::span<const sampling::TokenId>());
+    const ext::TextRunnerDecode decode{state, 16, sampler};
+    const auto steps = f.runner->DecodeBatch(std::span(&decode, 1));
+    if (steps.front().failure)
+      std::rethrow_exception(steps.front().failure);
+    CHECK(steps.front().draft_rounds == 1 &&
+              steps.front().draft_tokens == std::min(said, 7u),
+          "proposed " + std::to_string(said) + ", counted " +
+              std::to_string(steps.front().draft_tokens));
+  }
+  fake::reset();
+}
 
-  // The package reader's calls, spelled back natively, scan to the same.
-  const auto markup = WriteCalls(
-      ScannedSyntax(0),
-      R"([{"function":{"name":"get_weather","arguments":)"
-      R"("{\"days\":3,\"city\":\"Paris\",\"opts\":{\"b\":[true,null]}}"}},)"
-      R"({"function":{"name":"bad","arguments":"{\"q\":\"x<|\\\"|>y\"}"}}])");
-  CHECK(markup ==
-            "<|tool_call>call:get_weather{city:<|\"|>Paris<|\"|>,days:3,"
-            "opts:{b:[true,null]}}<tool_call|>",
-        markup);
-  const auto back = ScanGemma4(markup, false);
-  CHECK(back.size() == 1 && back[0].arguments.size() == 3);
+// The cache keys checkpoints by the GPU Loom's driver names, without HIP.
+void TestDeviceArch() {
+  std::cerr << "device: the architecture comes from Loom's driver\n";
+  fake::reset();
+  Fixture f(false, 1);
+  const LoomAdapter adapter(f.model, 1, std::nullopt);
+  CHECK(adapter.DeviceArch() == "gfx1151", "the fake driver's GPU");
 }
 
 void TestScannedInkling2() {
@@ -1884,6 +2037,145 @@ void TestScannedInkling2() {
   fake::reset();
 }
 
+// Mistral calls stream as the model writes them, under marker names the host
+// looks for. Only the control tokens open one; a call's id is left out.
+void TestMistralCalls() {
+  std::cerr << "mistral: native calls stream through the registered dialect\n";
+  CHECK(kScannedFormats[2].call_format == "mistral");
+  const auto scripted = [](int base, std::string plan) {
+    return [base, plan](int last, int position, float* out) {
+      PeakScript(last, position, out);
+      const int index = position - base;
+      if (index < 0)
+        return;
+      for (int v = 0; v < fake::kBytes; ++v)
+        out[v] = -20.0F;
+      out[index < static_cast<int>(plan.size())
+              ? static_cast<unsigned char>(plan[index])
+              : fake::kEos] = 5.0F;
+    };
+  };
+  const auto run = [&](const std::string& plan) {
+    fake::reset();
+    fake::state().withhold_calls = true;
+    fake::state().call_marker = "[TOOL_CALLS]";
+    fake::state().controls = {
+        {1, "[TOOL_CALLS]"}, {2, "[ARGS]"}, {3, "[CALL_ID]"}};
+    Fixture f(false, 2,
+              R"({"call_format":"mistral","call_marker":"[TOOL_CALLS]",)"
+              R"("think_open":"[THINK]","think_end":"[/THINK]"})");
+    CHECK(f.runner->ToolDialectId() == "loom-mistral",
+          "Mistral packages parse their own dialect");
+    ext::ChatRequest request = Fixture::DefaultRequest();
+    request.tools.push_back(
+        {.name = "get_weather", .parameters_json = R"({"type":"object"})"});
+    const auto prompt = f.runner->PreparePrompt(request);
+    CHECK(prompt.has_value());
+    fake::state().script =
+        scripted(static_cast<int>(prompt->tokens.size()), plan);
+    return f.Generate(0, {}, 400, request);
+  };
+  const std::string paris = R"({"city": "Paris", "note": "[ARGS] <b>"})";
+  const std::string rome = R"({"city": "Rome"})";
+  const auto calls = run("ok \1get_weather\2" + paris +
+                         "\1get_weather\3"
+                         "ab12\2" +
+                         rome);
+  CHECK(calls.text == "ok <[TOOL_CALLS]>get_weather<[ARGS]>" + paris +
+                          "<[TOOL_CALLS]>get_weather<[ARGS]>" + rome,
+        calls.text);
+  std::size_t city = 0;
+  for (std::string streamed; city < calls.pieces.size(); ++city) {
+    streamed += calls.pieces[city];
+    if (streamed.find("Paris") != std::string::npos)
+      break;
+  }
+  CHECK(city + 10 < calls.pieces.size(),
+        "arguments stream before the calls end");
+  const Syntax syntax = MistralStreamSyntax();
+  const std::string_view marker = syntax.open;
+  std::vector<ext::ScannedToolCall> parsed;
+  std::vector<std::pair<std::size_t, std::size_t>> spans;
+  ScanCalls(syntax, calls.text, {&marker, 1}, &parsed, &spans, false);
+  CHECK(parsed.size() == 2 && parsed[0].name == "get_weather" &&
+            parsed[0].arguments.size() == 2 &&
+            parsed[0].arguments[1].value == "[ARGS] <b>" &&
+            parsed[1].name == "get_weather" && parsed[1].complete,
+        "the host reads both calls");
+
+  const std::string prose = "It writes [TOOL_CALLS] and [ARGS]. ";
+  const auto spelled = run(prose + "\1get_weather\2" + rome);
+  CHECK(spelled.text == prose + "<[TOOL_CALLS]>get_weather<[ARGS]>" + rome,
+        "a spelled marker stays prose: " + spelled.text);
+
+  // Control tokens that open no call stay as written: in a string argument
+  // (a model that writes about its own format), in prose and in a header that
+  // never completes, whose id must not swallow the next call.
+  const std::string call = "<[TOOL_CALLS]>get_weather<[ARGS]>";
+  const auto quoted = run(
+      "\1get_weather\2{\"city\": \"\1f\3x\2{ \\\" }\"}\1get_weather\2" + rome);
+  CHECK(quoted.text ==
+            call + R"({"city": "[TOOL_CALLS]f[CALL_ID]x[ARGS]{ \" }"})" + call +
+                rome,
+        quoted.text);
+  const auto cut_header = run("\1f\3ab12\1get_weather\2" + rome);
+  CHECK(cut_header.text == "[TOOL_CALLS]f[CALL_ID]ab12" + call + rome,
+        cut_header.text);
+  const auto named = run("\1 opens a call, \2 its arguments, \1f\2.");
+  CHECK(named.text ==
+            "[TOOL_CALLS] opens a call, [ARGS] its arguments, "
+            "[TOOL_CALLS]f[ARGS].",
+        named.text);
+  CHECK(run("Write \1").text == "Write [TOOL_CALLS]",
+        "a header the response ends in is text");
+
+  // Without calls to parse the client never sees the respelled markers.
+  MistralRespell respell;
+  std::string fed;
+  for (const std::string_view token :
+       {"[TOOL_CALLS]", "f", "[ARGS]", "{\"a\"", ":[1,", "{}]}", " [ARGS]"})
+    fed += respell.Feed(token);
+  CHECK(fed == "<[TOOL_CALLS]>f<[ARGS]>{\"a\":[1,{}]} [ARGS]", fed);
+  fake::reset();
+}
+
+// tool_choice "none": a call the model writes anyway is text, spelled as the
+// host's JSON dialect does and never with the parser's own marker names.
+void TestUnaskedMistralCall() {
+  std::cerr << "mistral: an unasked call is plain text\n";
+  fake::reset();
+  fake::state().withhold_calls = true;
+  fake::state().call_marker = "[TOOL_CALLS]";
+  fake::state().tools_json =
+      R"([{"function":{"name":"f","arguments":"{\"a\":1}"}}])";
+  Fixture f(false, 2,
+            R"({"call_format":"mistral","call_marker":"[TOOL_CALLS]"})");
+  ext::ChatRequest request = Fixture::DefaultRequest();
+  request.tools.push_back(
+      {.name = "f", .parameters_json = R"({"type":"object"})"});
+  request.tool_choice = ext::ChatRequest::ToolChoice::kNone;
+  const auto prompt = f.runner->PreparePrompt(request);
+  CHECK(prompt.has_value());
+  const std::string plan = "[TOOL_CALLS]f[ARGS]{\"a\":1}";
+  fake::state().script = [base = static_cast<int>(prompt->tokens.size()), plan](
+                             int last, int position, float* out) {
+    PeakScript(last, position, out);
+    const int index = position - base;
+    if (index < 0)
+      return;
+    for (int v = 0; v < fake::kBytes; ++v)
+      out[v] = -20.0F;
+    out[index < static_cast<int>(plan.size())
+            ? static_cast<unsigned char>(plan[index])
+            : fake::kEos] = 5.0F;
+  };
+  const auto text = f.Generate(0, {}, 100, request).text;
+  CHECK(text.find(R"("arguments":{"a":1})") != std::string::npos &&
+            text.find("<[") == std::string::npos,
+        text);
+  fake::reset();
+}
+
 // Under pool pressure the least recently used checkpoint goes first: a
 // prefix every request restores outlives ones captured after it.
 void TestCheckpointRelease() {
@@ -1971,6 +2263,26 @@ void TestParsedCallsWhole() {
     }
   }
   fake::reset();
+}
+
+// Calls the package's reader returns at the end (Qwen, unknown formats) keep
+// the digits of their numbers in Gufo's markup.
+void TestParsedCallDigits() {
+  std::cerr << "parsed calls: numbers keep their digits\n";
+  const std::string calls =
+      R"([{"function":{"name":"f","arguments":"{\"a\":1.50,)"
+      R"(\"b\":[1234567890123456789012345,{\"c\":-0}],\"d\":1E5}"}}])";
+  const auto json = ToolMarkup(calls);
+  CHECK(json.find(R"("arguments":{"a":1.50,)"
+                  R"("b":[1234567890123456789012345,{"c":-0}],"d":1E5})") !=
+            std::string::npos,
+        json);
+  const auto qwen = ToolMarkup(calls, true);
+  CHECK(qwen.find("<parameter=a>\n1.50\n</parameter>") != std::string::npos &&
+            qwen.find("<parameter=b>\n[1234567890123456789012345,{\"c\":-0}]\n"
+                      "</parameter>") != std::string::npos &&
+            qwen.find("<parameter=d>\n1E5\n</parameter>") != std::string::npos,
+        qwen);
 }
 
 void TestSamplingDefaults() {
@@ -2061,6 +2373,27 @@ void TestSamplingDefaults() {
     CHECK(config.min_p == 0.0F && config.presence_penalty == 0.0F);
   }
   fake::reset();
+}
+
+// The host puts its own call instructions into a system message of their own
+// when the client sent none. The package's template has its own, so nothing of
+// that message reaches it, not even an empty system prompt.
+void TestInstructionMessage() {
+  std::cerr << "chat body: no system message the client did not send\n";
+  ext::ChatRequest request = Fixture::DefaultRequest();
+  const auto plain = ChatBody("m", request);
+  ext::ChatMessage added{ext::ChatRole::kSystem, ""};
+  added.framing_suffix = "If a tool is needed, respond using JSON.";
+  request.messages.insert(request.messages.begin(), added);
+  CHECK(ChatBody("m", request) == plain, ChatBody("m", request));
+  // The client's own empty system message stays: the host appends to it.
+  auto& own = request.messages.front();
+  own.framing_suffix = "\n\n" + own.framing_suffix;
+  const auto empty = ChatBody("m", request);
+  CHECK(empty.find(R"("role":"system")") != std::string::npos, empty);
+  request.messages.front().content = "Be brief.";
+  const auto system = ChatBody("m", request);
+  CHECK(system.find(R"("content":"Be brief.")") != std::string::npos, system);
 }
 
 void TestSamplingBody() {
@@ -2235,11 +2568,9 @@ void TestFailedModelIsLost() {
 
 // Decodes one row back to back, as the scheduler does, while `work` runs on
 // another thread from the first epoch on. Each epoch ends only once `work`
-// waits for the model's lock or is done, and each render of `work` only once
-// the decoding thread waits for it: a lock released between two renders goes to
-// an epoch, however late that thread is scheduled. So no sleep or timeout
-// decides the result. Returns the epochs `work` waited for, or `limit` when it
-// was still waiting after as many.
+// waits for the model's lock or is done, so no sleep or timeout decides the
+// result. Returns the epochs `work` waited for, or `limit` when it was still
+// waiting after as many.
 template<class Work>
 std::size_t EpochsBeside(Fixture& f, std::size_t limit, Work work) {
   LoomSlot slot(0, f.pool);
@@ -2253,7 +2584,6 @@ std::size_t EpochsBeside(Fixture& f, std::size_t limit, Work work) {
         f.runner->Prefill(state, prepared->tokens, offset, 64).consumed_tokens;
 
   std::atomic<bool> done{false};
-  std::atomic<bool> decoding{true};
   std::thread worker;
   std::size_t epochs = 0;
   std::optional<std::size_t> waited;
@@ -2269,23 +2599,14 @@ std::size_t EpochsBeside(Fixture& f, std::size_t limit, Work work) {
       waited = epochs;
     ++epochs;
   };
-  // The decoding thread may render too, in its first step: it cannot wait for
-  // itself.
-  fake::state().on_render = [&, self = std::this_thread::get_id()] {
-    while (std::this_thread::get_id() != self && decoding &&
-           f.model->mutex().waiting() == 0)
-      std::this_thread::yield();
-  };
   sampling::SamplerState sampler({}, std::span<const sampling::TokenId>());
   while (!waited && epochs < limit) {
     const ext::TextRunnerDecode decode{state, 1000, sampler};
     const auto steps = f.runner->DecodeBatch(std::span(&decode, 1));
     CHECK(steps.front().failure == nullptr, "the epoch ran");
   }
-  decoding = false;
   worker.join();
   fake::state().on_decode = nullptr;
-  fake::state().on_render = nullptr;
   return waited.value_or(limit);
 }
 
@@ -2308,28 +2629,69 @@ void TestLockIsFair() {
     });
     CHECK(captured && fake::state().pins == 1, "the row was pinned");
     CHECK(capture == 1, "epochs: " + std::to_string(capture));
-    // A new request renders its prompt, the next turn and the shared prefix
-    // under one hold, then recalls its reasoning state without the lock.
+  }
+  fake::reset();
+}
+
+// Requests are prepared, counted, tokenized and freed while an epoch runs:
+// none of it waits for the epoch in flight.
+void TestPreparesBesideEpochs() {
+  std::cerr << "lock: preparing a request does not wait for an epoch\n";
+  fake::reset();
+  fake::state().script = PeakScript;
+  {
+    Fixture f(false, 2);
     auto request = Fixture::DefaultRequest();
     request.messages.insert(request.messages.begin(),
                             {ext::ChatRole::kSystem, "Be brief."});
-    std::shared_ptr<const ext::TextPromptContext> context;
-    const auto prepare = [&](const LoomSlot&) {
-      auto prepared = f.runner->PreparePrompt(request);
-      (void)f.runner->InitialOutputState(request);
-      // Freeing the request takes the lock again: after the count.
-      context = prepared ? std::move(prepared->context) : nullptr;
+    const auto beside = [&](const char* what, auto work) {
+      bool worked = false;
+      const auto epochs =
+          EpochsBeside(f, 50, [&](const LoomSlot&) { worked = work(); });
+      CHECK(worked, std::string(what) + " returned a result");
+      CHECK(epochs == 0,
+            std::string(what) + " waited: " + std::to_string(epochs));
     };
-    const auto brief = EpochsBeside(f, 50, prepare);
-    CHECK(context != nullptr, "the prompt rendered");
-    CHECK(brief == 1, "epochs: " + std::to_string(brief));
-    context.reset();
-    // A long one takes the lock for each of its three renders, and an epoch
-    // runs before each.
+    const auto prepare = [&] {
+      const auto prepared = f.runner->PreparePrompt(request);
+      (void)f.runner->InitialOutputState(request);
+      return prepared && !prepared->tokens.empty();
+    };
+    beside("a short prompt", prepare);
+    beside("counting", [&] {
+      return f.runner->CountPromptTokens(request).value_or(0) > 0;
+    });
+    beside("a template", [&] {
+      return !f.runner->RenderPrompt(request).value_or("").empty();
+    });
+    beside("tokenizing", [&] {
+      const auto tokens = f.runner->Tokenize("some text");
+      return f.runner->Decode(tokens) == "some text";
+    });
+    beside("the vocabulary", [&] { return f.runner->VocabularySize() > 0; });
     request.messages.back().content = std::string(std::size_t{65} << 10, 'x');
-    const auto extended = EpochsBeside(f, 50, prepare);
-    CHECK(context != nullptr, "the long prompt rendered");
-    CHECK(extended == 3, "epochs: " + std::to_string(extended));
+    beside("a long prompt", prepare);
+    // An image request waits for no epoch either while nothing projected it.
+    request.messages.back().content = "What is this?";
+    request.messages.back().images.push_back(
+        {.bytes = std::make_shared<const std::vector<std::uint8_t>>(4, 1)});
+    const auto with_image = [&](auto work) {
+      return [&, work] {
+        fake::state().media = {{0, 1}};
+        const bool worked = work();
+        fake::state().media.clear();
+        return worked;
+      };
+    };
+    beside("an image prompt", with_image([&] {
+             const auto prepared = f.runner->PreparePrompt(request);
+             return prepared &&
+                    dynamic_cast<const LoomPromptContext&>(*prepared->context)
+                        .has_images();
+           }));
+    beside("counting an image prompt", with_image([&] {
+             return f.runner->CountPromptTokens(request).value_or(0) > 0;
+           }));
   }
   fake::reset();
 }
@@ -2383,20 +2745,31 @@ int main() {
   TestFairMutex();
   TestSharedPassesAreShorter();
   TestLockIsFair();
+  TestPreparesBesideEpochs();
   TestDevicePathUnchanged();
   TestSpeculativeNeedsDrafter();
   TestSpeculativeOff();
+  TestUndraftedFallback();
+  TestDraftCounts();
+  TestDeviceArch();
   TestExtraStops();
   TestExtraStopInsideDraft();
   TestSamplingDefaults();
+  TestInstructionMessage();
   TestSamplingBody();
+  TestMistralCalls();
+  TestUnaskedMistralCall();
   TestCheckpointRelease();
   TestScannedGemma4();
+  TestScannedGlm();
   TestScannedInkling2();
+  TestScannedNumbers();
   TestSpanCapacityRetry();
   TestCopyGate();
   TestCopyDrafts();
   TestSharedPrefix();
+  TestImageProjection();
+  TestPackageReasoning();
   TestRenderAndCount();
   TestFailedModelIsLost();
   TestLogprobs();
@@ -2410,6 +2783,7 @@ int main() {
   TestLazyGrammarStaysOnDevice();
   TestRawCalls();
   TestParsedCallsWhole();
+  TestParsedCallDigits();
   TestDialectGating();
   TestBatchMix();
   TestExecutionPlan();

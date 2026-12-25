@@ -1,0 +1,34 @@
+#ifndef GUFO_SERVING_API_MODEL_FACTS_HOST_HPP_
+#define GUFO_SERVING_API_MODEL_FACTS_HOST_HPP_
+
+#include <gufo/api.h>
+
+#include <functional>
+#include <memory>
+#include <string>
+
+namespace gufo::server {
+
+class AsrService;
+class TextGenerationBackend;
+class TtsService;
+
+/// What /v1/models lists of the services that are set. The routes add the
+/// models whose Rust service they ask.
+void VisitModels(TextGenerationBackend* backend, const TtsService* tts,
+                 const AsrService* asr,
+                 const std::function<void(const GufoApiModel&)>& add);
+/// What /props and /slots say of the text model.
+void VisitProps(const TextGenerationBackend& b,
+                const std::function<void(const GufoApiProps&)>& visit);
+void VisitSlots(const TextGenerationBackend& b,
+                const std::function<void(const GufoApiSlot&)>& visit);
+
+/// Renders /metrics of the first of these that is set; empty without one.
+std::function<std::string()> MetricsEndpoint(
+    const std::shared_ptr<TextGenerationBackend>& text,
+    const std::shared_ptr<AsrService>& asr);
+
+}  // namespace gufo::server
+
+#endif  // GUFO_SERVING_API_MODEL_FACTS_HOST_HPP_

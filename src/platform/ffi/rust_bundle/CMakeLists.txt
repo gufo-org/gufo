@@ -4,7 +4,11 @@ find_program(RUSTC_EXECUTABLE rustc REQUIRED)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${PROJECT_SOURCE_DIR}/rust-toolchain.toml")
 
-set(cargo_target_dir "${CMAKE_CURRENT_BINARY_DIR}/cargo")
+# CI gives every build tree the same path, so that they can share a Rust
+# compiler cache, which keys on it.
+set(GUFO_CARGO_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cargo" CACHE PATH "Cargo's target directory")
+mark_as_advanced(GUFO_CARGO_TARGET_DIR)
+set(cargo_target_dir "${GUFO_CARGO_TARGET_DIR}")
 # Test builds keep debug assertions and overflow checks, like their C++
 # assertions; shipped builds (BUILD_TESTING=OFF) use the unchecked profiles.
 if(BUILD_TESTING)
@@ -17,12 +21,16 @@ set(cargo_profile_dir "$<IF:$<CONFIG:Debug>,debug,$<IF:$<CONFIG:RelWithDebInfo>,
 set(rust_filename "${CMAKE_STATIC_LIBRARY_PREFIX}gufo_rust${CMAKE_STATIC_LIBRARY_SUFFIX}")
 set(rust_library "${cargo_target_dir}/${cargo_profile_dir}/${rust_filename}")
 
+# Cargo as every build and test runs it; gufo_add_cargo_test uses both.
+set(cargo "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${cargo_target_dir}"
+  "RUSTC=${RUSTC_EXECUTABLE}")
+set_property(GLOBAL PROPERTY GUFO_CARGO_ENVIRONMENT "${cargo}")
+set_property(GLOBAL PROPERTY GUFO_CARGO_PROFILE "${cargo_profile}")
+
 # A custom target runs on every build, so Cargo, not CMake, decides what to
 # rebuild from sources, manifests and the toolchain. Unchanged builds stay cheap.
 add_custom_target(gufo_rust_cargo
-  COMMAND "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${cargo_target_dir}"
-    "RUSTC=${RUSTC_EXECUTABLE}"
-    "${CARGO_EXECUTABLE}" build --profile "${cargo_profile}" --locked
+  COMMAND ${cargo} "${CARGO_EXECUTABLE}" build --profile "${cargo_profile}" --locked
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   BYPRODUCTS "${rust_library}"
   COMMENT "Building the Rust components (${cargo_profile})"
@@ -34,7 +42,7 @@ set_target_properties(gufo_rust PROPERTIES
   IMPORTED_LOCATION_DEBUG "${cargo_target_dir}/debug/${rust_filename}"
   IMPORTED_LOCATION_RELWITHDEBINFO "${cargo_target_dir}/${cargo_optimized_profile}/${rust_filename}"
   INTERFACE_INCLUDE_DIRECTORIES
-    "${PROJECT_SOURCE_DIR}/src/formats/audio_decode/include;${PROJECT_SOURCE_DIR}/src/formats/base64/include;${PROJECT_SOURCE_DIR}/src/runtime/cache/cache_manifest/include;${PROJECT_SOURCE_DIR}/src/protocol/chat_request/include;${PROJECT_SOURCE_DIR}/src/protocol/chat_response/include;${PROJECT_SOURCE_DIR}/src/cli/dispatch/include;${PROJECT_SOURCE_DIR}/src/platform/crypto/include;${PROJECT_SOURCE_DIR}/src/serving/decision/include;${PROJECT_SOURCE_DIR}/src/serving/embed/include;${PROJECT_SOURCE_DIR}/src/serving/launch/serve_host/include;${PROJECT_SOURCE_DIR}/src/protocol/embedding_request/include;${PROJECT_SOURCE_DIR}/src/ext/extension_manager/include;${PROJECT_SOURCE_DIR}/src/serving/text/generation_parse/include;${PROJECT_SOURCE_DIR}/src/formats/gguf/include;${PROJECT_SOURCE_DIR}/src/formats/gzip/include;${PROJECT_SOURCE_DIR}/src/protocol/http/include;${PROJECT_SOURCE_DIR}/src/protocol/http_client/include;${PROJECT_SOURCE_DIR}/src/protocol/http_server/include;${PROJECT_SOURCE_DIR}/src/protocol/image_request/include;${PROJECT_SOURCE_DIR}/src/formats/jpeg_decode/include;${PROJECT_SOURCE_DIR}/src/formats/json/include;${PROJECT_SOURCE_DIR}/src/runtime/constraint/json_schema/include;${PROJECT_SOURCE_DIR}/src/runtime/sampling/logit_sampler/include;${PROJECT_SOURCE_DIR}/src/serving/metrics/include;${PROJECT_SOURCE_DIR}/src/formats/png/include;${PROJECT_SOURCE_DIR}/src/protocol/realtime_voice/include;${PROJECT_SOURCE_DIR}/src/formats/safetensors/include;${PROJECT_SOURCE_DIR}/src/protocol/speech_request/include;${PROJECT_SOURCE_DIR}/src/protocol/speech_stream/include;${PROJECT_SOURCE_DIR}/src/formats/tokenizer_json/include;${PROJECT_SOURCE_DIR}/src/protocol/tp_wire/include;${PROJECT_SOURCE_DIR}/src/serving/vision/video_jobs/include;${PROJECT_SOURCE_DIR}/src/protocol/video_request/include;${PROJECT_SOURCE_DIR}/src/protocol/websocket/include")
+    "${PROJECT_SOURCE_DIR}/src/serving/audio/include;${PROJECT_SOURCE_DIR}/src/serving/decision/include;${PROJECT_SOURCE_DIR}/src/serving/api/router/include;${PROJECT_SOURCE_DIR}/src/formats/audio_decode/include;${PROJECT_SOURCE_DIR}/src/formats/base64/include;${PROJECT_SOURCE_DIR}/src/runtime/cache/cache_manifest/include;${PROJECT_SOURCE_DIR}/src/protocol/chat_request/include;${PROJECT_SOURCE_DIR}/src/protocol/chat_response/include;${PROJECT_SOURCE_DIR}/src/cli/dispatch/include;${PROJECT_SOURCE_DIR}/src/platform/crypto/include;${PROJECT_SOURCE_DIR}/src/serving/embed/include;${PROJECT_SOURCE_DIR}/src/serving/launch/serve_host/include;${PROJECT_SOURCE_DIR}/src/protocol/embedding_request/include;${PROJECT_SOURCE_DIR}/src/ext/extension_manager/include;${PROJECT_SOURCE_DIR}/src/serving/text/generation_parse/include;${PROJECT_SOURCE_DIR}/src/serving/text/launch/include;${PROJECT_SOURCE_DIR}/src/serving/text/scheduler/include;${PROJECT_SOURCE_DIR}/src/serving/text/tp_pair/include;${PROJECT_SOURCE_DIR}/src/formats/gguf/include;${PROJECT_SOURCE_DIR}/src/formats/gzip/include;${PROJECT_SOURCE_DIR}/src/protocol/http_client/include;${PROJECT_SOURCE_DIR}/src/protocol/http_server/include;${PROJECT_SOURCE_DIR}/src/serving/vision/image_service/include;${PROJECT_SOURCE_DIR}/src/formats/jpeg_decode/include;${PROJECT_SOURCE_DIR}/src/formats/json/include;${PROJECT_SOURCE_DIR}/src/runtime/constraint/json_schema/include;${PROJECT_SOURCE_DIR}/src/runtime/diagnostics/machine_inventory/include;${PROJECT_SOURCE_DIR}/src/runtime/sampling/logit_sampler/include;${PROJECT_SOURCE_DIR}/src/serving/media/media_service/include;${PROJECT_SOURCE_DIR}/src/serving/metrics/include;${PROJECT_SOURCE_DIR}/src/formats/png/include;${PROJECT_SOURCE_DIR}/src/formats/safetensors/include;${PROJECT_SOURCE_DIR}/src/protocol/speech_request/include;${PROJECT_SOURCE_DIR}/src/formats/tokenizer_json/include;${PROJECT_SOURCE_DIR}/src/protocol/tp_wire/include;${PROJECT_SOURCE_DIR}/src/serving/vision/video_jobs/include;${PROJECT_SOURCE_DIR}/src/ext/video_parameters/include")
 add_dependencies(gufo_rust gufo_rust_cargo)
 # The audio decoder decodes Ogg Opus through libopus.
 find_package(PkgConfig REQUIRED)

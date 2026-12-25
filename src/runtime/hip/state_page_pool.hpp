@@ -48,6 +48,10 @@ public:
 struct PagePoolStats {
   std::size_t free_pages{0};
   std::size_t pages_in_use{0};
+  /// Fewer free pages than the low watermark, and the pool's thread found no
+  /// way to add any when it last tried: the host is below its floor and no
+  /// lender gave a page.
+  bool starved{false};
   /// Pages created on a caller's thread because the pool was empty.
   std::size_t created_on_demand{0};
   /// Pages created by the pool thread.
@@ -465,6 +469,7 @@ private:
   Clock::time_point window_checked_{};
   Clock::time_point reclaim_paused_until_{};
   bool refilling_{false};
+  bool starved_{false};
   bool busy_{false};
   bool stop_{false};
   std::thread thread_;

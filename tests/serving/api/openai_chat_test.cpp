@@ -1,3 +1,5 @@
+#include "src/serving/text/generation_metrics.hpp"
+#include "tests/support/chat_decode_support.hpp"
 #include "tests/support/doctest.hpp"
 #include "tests/support/openai_chat_test_support.hpp"
 
@@ -10,14 +12,14 @@ TEST_CASE("TestStreamingIsLive") {
       gufo::server::TextGenerationBackend::FinishReason::kLength;
   backend.block_after_first_piece = true;
 
-  auto response = gufo::server::HandleOpenAiChat(Request(R"({
+  auto response = gufo::test::HandleOpenAiChat(Request(R"({
         "model":"test-model",
         "messages":[{"role":"user","content":"hello"}],
         "max_tokens":2,
         "stream":true,
         "stream_options":{"include_usage":true}
       })"),
-                                                 backend);
+                                               backend);
   Expect(response.status == 200, "Streaming request is accepted");
   Expect(static_cast<bool>(response.streaming_body),
          "Streaming request returns a streaming body");
@@ -89,12 +91,12 @@ TEST_CASE("TestLessThanProseStreamsBeforeCompletion") {
   FakeBackend backend;
   backend.pieces = {"3 < 5 and x < y", " are comparisons."};
   backend.block_after_first_piece = true;
-  auto response = gufo::server::HandleOpenAiChat(Request(R"({
+  auto response = gufo::test::HandleOpenAiChat(Request(R"({
     "model":"test-model","messages":[{"role":"user","content":"explain"}],
     "tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object"}}}],
     "stream":true,"reasoning_effort":"none"
   })"),
-                                                 backend);
+                                               backend);
   std::mutex mutex;
   std::condition_variable ready;
   std::string content;
@@ -134,7 +136,7 @@ TEST_CASE("TestCachePromptOption") {
   for (bool stream : {false, true}) {
     for (const auto value : {"true", "false", "null", "0", "\"false\""}) {
       FakeBackend backend;
-      auto response = gufo::server::HandleOpenAiChat(
+      auto response = gufo::test::HandleOpenAiChat(
           Request(
               std::string(
                   R"({"model":"test-model","messages":[{"role":"user","content":"hello"}],"stream":)") +
@@ -162,7 +164,7 @@ TEST_CASE("TestCachePersistOption") {
   for (bool stream : {false, true}) {
     for (const auto value : {"true", "false", "null", "0", "\"false\""}) {
       FakeBackend backend;
-      auto response = gufo::server::HandleOpenAiChat(
+      auto response = gufo::test::HandleOpenAiChat(
           Request(
               std::string(
                   R"({"model":"test-model","messages":[{"role":"user","content":"hello"}],"stream":)") +
@@ -194,7 +196,7 @@ TEST_CASE("TestCacheCaptureOption") {
   for (bool stream : {false, true}) {
     for (const auto value : {"true", "false", "null", "0", "\"false\""}) {
       FakeBackend backend;
-      auto response = gufo::server::HandleOpenAiChat(
+      auto response = gufo::test::HandleOpenAiChat(
           Request(
               std::string(
                   R"({"model":"test-model","messages":[{"role":"user","content":"hello"}],"stream":)") +
@@ -229,7 +231,7 @@ TEST_CASE("TestStreamingWithoutUsage") {
        {"", R"(,"stream_options":{"include_usage":false})"}) {
     FakeBackend backend;
     backend.pieces = {"ok"};
-    auto response = gufo::server::HandleOpenAiChat(
+    auto response = gufo::test::HandleOpenAiChat(
         Request(
             std::string(
                 R"({"model":"test-model","messages":[{"role":"user","content":"hello"}],"stream":true)") +
@@ -267,7 +269,7 @@ TEST_CASE("TestUtf8Output") {
     body["chat_template_kwargs"]["enable_thinking"] = reasoning;
     const auto field = reasoning ? "reasoning_content" : "content";
     const auto complete =
-        gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+        gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
     Expect(complete.status == 200, "Unicode completion succeeds");
     const auto parsed = gufo::json::parse(complete.body);
     Expect(
@@ -276,7 +278,7 @@ TEST_CASE("TestUtf8Output") {
         "Non-streaming UTF-8 preserves scalars and replaces malformed bytes");
     body["stream"] = true;
     const auto stream =
-        gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+        gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
     Expect(stream.status == 200 && stream.streaming_body,
            "Unicode stream succeeds");
     std::string text;
@@ -334,7 +336,7 @@ TEST_CASE("TestUtf8Output") {
 TEST_CASE("TestCachedPrefillMetrics") {
   FakeBackend backend;
   backend.pieces = {"ok"};
-  const auto response = gufo::server::HandleOpenAiChat(
+  const auto response = gufo::test::HandleOpenAiChat(
       Request(
           R"({"model":"test-model","messages":[{"role":"user","content":"hello"}]})"),
       backend);
@@ -375,7 +377,7 @@ TEST_CASE("TestCachedPrefillMetrics") {
          "Shared Chat/Responses/Messages timings retain component cache work");
 
   backend.cache_miss_reason = "prefix_changed";
-  const auto miss = gufo::server::HandleOpenAiChat(
+  const auto miss = gufo::test::HandleOpenAiChat(
       Request(
           R"({"model":"test-model","messages":[{"role":"user","content":"changed"}]})"),
       backend);
@@ -396,7 +398,7 @@ TEST_CASE("TestToolCallsAreStructured") {
       "</parameter>\n</function>\n</tool_call>",
   };
 
-  const auto response = gufo::server::HandleOpenAiChat(Request(R"({
+  const auto response = gufo::test::HandleOpenAiChat(Request(R"({
         "model":"test-model",
         "messages":[{"role":"user","content":"weather in Rome"}],
         "tools":[{
@@ -414,7 +416,7 @@ TEST_CASE("TestToolCallsAreStructured") {
         "tool_choice":"required",
         "stream":false
       })"),
-                                                       backend);
+                                                     backend);
 
   Expect(response.status == 200, "Tool request is accepted");
   Expect(response.body.find(R"("finish_reason":"tool_calls")") !=
@@ -467,7 +469,7 @@ TEST_CASE("TestToolParameterCompatibility") {
         body["tools"].push_back(std::move(definition));
         body["stream"] = stream;
         const auto response =
-            gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+            gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
         Expect(response.status == 200, "Compatible tool schema is accepted");
         std::string output = response.body;
         if (stream) {
@@ -532,7 +534,7 @@ TEST_CASE("TestInvalidToolsFailBeforeGeneration") {
         body["tools"].push_back(gufo::json::parse(entry));
         body["stream"] = stream;
         const auto response =
-            gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+            gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
         Expect(response.status == 400 &&
                    response.body.find("invalid_tools") != std::string::npos &&
                    !response.streaming_body && backend.chat_calls == 0,
@@ -568,7 +570,7 @@ TEST_CASE("TestResponsesToolStrictness") {
       }
       gufo::server::ChatRequest chat;
       Expect(
-          !gufo::server::ParseOpenAiResponseControls(body, &chat) &&
+          !gufo::test::DecodeResponseControls(body, &chat) &&
               chat.tools.size() == 1 && chat.constrained_tools,
           "Responses accepts each tool strictness without disabling grammar");
       auto expected = gufo::json::Value::object();
@@ -584,7 +586,7 @@ TEST_CASE("TestResponsesToolStrictness") {
     }
   }
   gufo::server::ChatRequest invalid;
-  Expect(gufo::server::ParseOpenAiResponseControls(
+  Expect(gufo::test::DecodeResponseControls(
              gufo::json::parse(R"({"tools":[{"type":"function","name":"todo",
                "strict":true,"parameters":{"type":"object","properties":{
                  "id":{"type":"integer"}},"required":[],
@@ -608,7 +610,7 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
           "name":"spawn"}]},
         {"type":"code_interpreter"}]})");
     gufo::server::ChatRequest chat;
-    Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
+    Expect(!gufo::test::DecodeResponseControls(body, &chat),
            "Responses skips hosted tool types without failing");
     Expect(chat.tools.size() == 2 && chat.tools[0].name == "exec" &&
                chat.tools[1].name == "spawn",
@@ -618,7 +620,7 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
     // A namespace is a client-side grouping, not a hosted tool: its functions
     // must reach the model with their schema and strictness intact.
     gufo::server::ChatRequest chat;
-    Expect(!gufo::server::ParseOpenAiResponseControls(
+    Expect(!gufo::test::DecodeResponseControls(
                gufo::json::parse(R"({"tools":[{"type":"namespace","name":"crm",
                  "description":"Local customer tools","tools":[{"type":"function",
                  "name":"lookup","parameters":{"type":"object","properties":{},
@@ -631,16 +633,15 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
     // Rejected parses leave the request untouched, so every case parses into
     // fresh state instead of inheriting tools from a previous parse.
     gufo::server::ChatRequest ambiguous;
-    Expect(gufo::server::ParseOpenAiResponseControls(
-               gufo::json::parse(R"({"tools":[
+    Expect(gufo::test::DecodeResponseControls(gufo::json::parse(R"({"tools":[
                  {"type":"function","name":"lookup"},
                  {"type":"namespace","name":"crm","tools":[{"type":"function",
                   "name":"lookup"}]}]})"),
-               &ambiguous)
+                                              &ambiguous)
                .has_value(),
            "Namespace routing is rejected when function names are ambiguous");
     gufo::server::ChatRequest malformed;
-    Expect(gufo::server::ParseOpenAiResponseControls(
+    Expect(gufo::test::DecodeResponseControls(
                gufo::json::parse(R"({"tools":[{"type":"namespace",
                  "name":"crm"}]})"),
                &malformed)
@@ -663,15 +664,15 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
                             ? R"({"tools":[)" + outside + "," + nested + "]}"
                             : R"({"tools":[)" + nested + "," + outside + "]}";
       gufo::server::ChatRequest accepted;
-      Expect(!gufo::server::ParseOpenAiResponseControls(gufo::json::parse(body),
-                                                        &accepted)
+      Expect(!gufo::test::DecodeResponseControls(gufo::json::parse(body),
+                                                 &accepted)
                      .has_value() &&
                  accepted.tools.size() == 129,
              "Both orderings accept a 129th flattened function");
     }
     const std::string duplicate = R"({"type":"function","name":"f127"})";
     gufo::server::ChatRequest repeated;
-    Expect(gufo::server::ParseOpenAiResponseControls(
+    Expect(gufo::test::DecodeResponseControls(
                gufo::json::parse(R"({"tools":[)" + nested + "," + duplicate +
                                  "]}"),
                &repeated)
@@ -690,7 +691,7 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
     }
     tools += "]";
     gufo::server::ChatRequest chat;
-    Expect(!gufo::server::ParseAnthropicToolControls(
+    Expect(!gufo::test::DecodeAnthropicToolControls(
                 gufo::json::parse(R"({"tools":)" + tools + "}"), &chat)
                    .has_value() &&
                chat.tools.size() == 200 &&
@@ -700,7 +701,7 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
   {
     gufo::server::ChatRequest chat;
     Expect(
-        gufo::server::ParseOpenAiResponseControls(
+        gufo::test::DecodeResponseControls(
             gufo::json::parse(
                 R"({"tools":[{"type":"function","function":null,"name":"f"}]})"),
             &chat)
@@ -712,14 +713,14 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
   // genuinely unknown reasoning member still fails.
   {
     gufo::server::ChatRequest chat;
-    Expect(!gufo::server::ParseOpenAiResponseControls(
+    Expect(!gufo::test::DecodeResponseControls(
                gufo::json::parse(
                    R"({"reasoning":{"effort":"low","summary":"auto"}})"),
                &chat) &&
                chat.reasoning.enabled == true &&
                chat.reasoning.effort == gufo::ReasoningEffort::kLow,
            "reasoning.summary is accepted while effort still applies");
-    Expect(gufo::server::ParseOpenAiResponseControls(
+    Expect(gufo::test::DecodeResponseControls(
                gufo::json::parse(R"({"reasoning":{"effort":"low","bogus":1}})"),
                &chat)
                .has_value(),
@@ -730,19 +731,19 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
   // text.format still applies beside it; an unknown text member still fails.
   {
     gufo::server::ChatRequest chat;
-    Expect(!gufo::server::ParseOpenAiResponseControls(
+    Expect(!gufo::test::DecodeResponseControls(
                gufo::json::parse(R"({"text":{"verbosity":"low"}})"), &chat) &&
                !chat.response_format,
            "text.verbosity is accepted without forcing a response format");
     gufo::server::ChatRequest formatted;
-    Expect(!gufo::server::ParseOpenAiResponseControls(
+    Expect(!gufo::test::DecodeResponseControls(
                gufo::json::parse(R"({"text":{"format":{"type":"json_object"},
                  "verbosity":"low"}})"),
                &formatted) &&
                formatted.response_format,
            "text.format still applies alongside verbosity");
     gufo::server::ChatRequest rejected;
-    Expect(gufo::server::ParseOpenAiResponseControls(
+    Expect(gufo::test::DecodeResponseControls(
                gufo::json::parse(R"({"text":{"bogus":1}})"), &rejected)
                .has_value(),
            "Unknown text members are still rejected");
@@ -759,13 +760,13 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
          "parameters":{"type":"object","properties":{}}}]}]})");
     body["stream"] = stream;
     gufo::server::ChatRequest chat;
-    Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
+    Expect(!gufo::test::DecodeResponseControls(body, &chat),
            "Responses accepts a namespace beside a function");
     FakeBackend backend;
     backend.pieces = {
         "<tool_call>{\"name\":\"close_agent\",\"arguments\":{}}</tool_call>"
         "<tool_call>{\"name\":\"exec\",\"arguments\":{}}</tool_call>"};
-    auto response = gufo::server::CreateOpenAiResponse(
+    auto response = gufo::test::CreateOpenAiResponse(
         Request(body.dump()), backend, chat, 256, {}, stream);
     Expect(response.status == 200, "namespaced tool request succeeds");
     std::vector<gufo::json::Value> results;
@@ -807,7 +808,7 @@ TEST_CASE("TestMidConversationSystemMessagesKeepOrder") {
       {"role":"developer","content":"compacted state"},
       {"role":"user","content":"second"}]})");
   const auto response =
-      gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+      gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
   Expect(response.status == 200 && backend.last_request.messages.size() == 4 &&
              backend.last_request.messages[0].content == "first" &&
              backend.last_request.messages[1].content == "noted" &&
@@ -857,16 +858,17 @@ TEST_CASE("TestToolNameCharacters") {
   for (const std::string& name : renderable) {
     FakeBackend declared;
     const auto response =
-        gufo::server::HandleOpenAiChat(Request(declare(name)), declared);
+        gufo::test::HandleOpenAiChat(Request(declare(name)), declared);
     Expect(response.status == 200 && declared.last_request.tools.size() == 1 &&
                declared.last_request.tools.front().name == name,
            "A renderable tool name reaches the backend unchanged");
 
     FakeBackend replayed;
-    Expect(gufo::server::HandleOpenAiChat(Request(replay(name)), replayed)
-                       .status == 200 &&
-               replayed.chat_calls == 1,
-           "The same name is accepted when a message replays a call");
+    Expect(
+        gufo::test::HandleOpenAiChat(Request(replay(name)), replayed).status ==
+                200 &&
+            replayed.chat_calls == 1,
+        "The same name is accepted when a message replays a call");
   }
 
   // New declarations retain their name restrictions. Historical calls are
@@ -887,7 +889,7 @@ TEST_CASE("TestToolNameCharacters") {
   for (const std::string& name : unrenderable) {
     FakeBackend declared;
     const auto response =
-        gufo::server::HandleOpenAiChat(Request(declare(name)), declared);
+        gufo::test::HandleOpenAiChat(Request(declare(name)), declared);
     Expect(response.status == 400 &&
                response.body.find("invalid_tools") != std::string::npos &&
                declared.chat_calls == 0,
@@ -895,7 +897,7 @@ TEST_CASE("TestToolNameCharacters") {
 
     FakeBackend replayed;
     const auto replay_response =
-        gufo::server::HandleOpenAiChat(Request(replay(name)), replayed);
+        gufo::test::HandleOpenAiChat(Request(replay(name)), replayed);
     Expect(replay_response.status == 200 && replayed.chat_calls == 1 &&
                replayed.last_request.messages[1].tool_calls[0].name == name &&
                replayed.last_request.messages[1].tool_calls[0].id == "call_1" &&
@@ -909,8 +911,7 @@ TEST_CASE("TestToolNameCharacters") {
     gufo::tokenization::ChatMessage message;
     gufo::core::ImageReadBudget budget;
     std::string error;
-    Expect(gufo::server::ParseOpenAiResponseMessage(item, &message, budget,
-                                                    &error) &&
+    Expect(gufo::test::DecodeResponseItem(item, &message, budget, &error) &&
                message.tool_calls.size() == 1 &&
                message.tool_calls[0].name == name &&
                message.tool_calls[0].id == "call_1" &&
@@ -929,8 +930,7 @@ TEST_CASE("TestHistoricalTypedArgumentsUseTojson") {
   gufo::tokenization::ChatMessage message;
   gufo::core::ImageReadBudget budget;
   std::string error;
-  Expect(gufo::server::ParseOpenAiResponseMessage(item, &message, budget,
-                                                  &error) &&
+  Expect(gufo::test::DecodeResponseItem(item, &message, budget, &error) &&
              message.tool_calls.size() == 1 &&
              message.tool_calls[0].arguments.size() == 3 &&
              message.tool_calls[0].arguments[0].value == "a.txt" &&
@@ -945,8 +945,7 @@ TEST_CASE("TestHistoricalTypedArgumentsUseTojson") {
       R"({"type":"function_call","call_id":"call_1","name":"read",
           "arguments":"{\"limit\":100000,\"offsets\":[1000000]}"})");
   gufo::tokenization::ChatMessage replayed;
-  Expect(gufo::server::ParseOpenAiResponseMessage(large, &replayed, budget,
-                                                  &error) &&
+  Expect(gufo::test::DecodeResponseItem(large, &replayed, budget, &error) &&
              replayed.tool_calls.size() == 1 &&
              replayed.tool_calls[0].arguments.size() == 2 &&
              replayed.tool_calls[0].arguments[0].value == "100000" &&
@@ -959,8 +958,7 @@ TEST_CASE("TestHistoricalTypedArgumentsUseTojson") {
           "arguments":"{\"id\":9007199254740993,\"ratio\":1.0,\"scale\":1e5,\"zero\":-0.0,\"pair\":[1.0,{\"x\":2.50}]}"})");
   gufo::tokenization::ChatMessage numbers;
   Expect(
-      gufo::server::ParseOpenAiResponseMessage(spelled, &numbers, budget,
-                                               &error) &&
+      gufo::test::DecodeResponseItem(spelled, &numbers, budget, &error) &&
           numbers.tool_calls.size() == 1 &&
           numbers.tool_calls[0].arguments.size() == 5 &&
           numbers.tool_calls[0].arguments[0].value == "9007199254740993" &&
@@ -984,7 +982,7 @@ TEST_CASE("TestSchemaCheckedNumbersKeepSpelling") {
       gufo::server::ChatRequest chat;
       chat.reasoning.enabled = true;
       Expect(
-          !gufo::server::ParseOpenAiResponseControls(
+          !gufo::test::DecodeResponseControls(
               gufo::json::parse(
                   R"({"tools":[{"type":"function","name":"f","parameters":{"type":"object","properties":{"count":{"type":"integer"},"id":{"type":"integer"},"ratio":{"type":"number"}},"required":["count","id","ratio"],"additionalProperties":false}}]})"),
               &chat),
@@ -994,7 +992,7 @@ TEST_CASE("TestSchemaCheckedNumbersKeepSpelling") {
       backend.tool_format = gufo::sampling::JsonConstraint::ToolFormat::kQwen;
       backend.pieces = {std::string(prefix) + (*prefix ? "" : "</think>") +
                         call};
-      const auto response = gufo::server::CreateOpenAiResponse(
+      const auto response = gufo::test::CreateOpenAiResponse(
           Request("{}"), backend, chat, 512, {}, stream);
       gufo::json::Value output;
       if (!stream)
@@ -1044,7 +1042,7 @@ TEST_CASE("TestMalformedHistoricalFunctions") {
     body["messages"].push_back(std::move(assistant));
     FakeBackend backend;
     const auto response =
-        gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+        gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
     Expect(response.status == 400 && backend.chat_calls == 0 &&
                response.body.find("invalid_messages") != std::string::npos,
            "Malformed history is rejected before model work");
@@ -1054,8 +1052,7 @@ TEST_CASE("TestMalformedHistoricalFunctions") {
     gufo::tokenization::ChatMessage message;
     gufo::core::ImageReadBudget budget;
     std::string error;
-    Expect(!gufo::server::ParseOpenAiResponseMessage(item, &message, budget,
-                                                     &error) &&
+    Expect(!gufo::test::DecodeResponseItem(item, &message, budget, &error) &&
                !error.empty(),
            "Responses rejects malformed history with an explanation");
   }
@@ -1197,7 +1194,7 @@ TEST_CASE("TestQwenToolBoundariesAndSchema") {
         for (char c : text)
           backend.pieces.emplace_back(1, c);
         const auto response =
-            gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+            gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
         Expect(response.status == 200, "tool boundary request succeeds");
         std::vector<Value> calls;
         if (!stream) {
@@ -1309,7 +1306,7 @@ TEST_CASE("TestQwenVerbatimValues") {
         for (char c : item.text)
           backend.pieces.emplace_back(1, c);
         const auto response =
-            gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+            gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
         Expect(response.status == 200, "verbatim value request succeeds");
         std::vector<Value> calls;
         if (!stream) {
@@ -1353,6 +1350,155 @@ TEST_CASE("TestQwenVerbatimValues") {
             std::cerr << "  " << arguments << '\n';
         }
         Expect(got == want, "Qwen values keep exactly the model's data bytes");
+      }
+    }
+  }
+}
+
+// A model without a grammar may write a value that fits no declared type. The
+// client still gets the call, whole and streamed; with a grammar such a call
+// is refused as before.
+TEST_CASE("TestToolArgumentsWithoutGrammar") {
+  using gufo::json::Value;
+  const std::string text =
+      "<tool_call>\n<function=order>\n<parameter=count>\n1.50\n</parameter>\n"
+      "</function>\n</tool_call>";
+  for (const bool enforced : {false, true}) {
+    for (const bool stream : {false, true}) {
+      auto body = gufo::json::parse(R"({
+        "model":"test-model", "messages":[{"role":"user","content":"order"}],
+        "tools":[{"type":"function","function":{"name":"order","parameters":{
+          "type":"object","properties":{"count":{"type":"integer"}}}}}]
+      })");
+      body["stream"] = stream;
+      FakeBackend backend;
+      backend.Use(Dialect::kQwen);
+      backend.enforces_tool_arguments = enforced;
+      for (const char c : text)
+        backend.pieces.emplace_back(1, c);
+      const auto response =
+          gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
+      Expect(response.status == 200, "the request succeeds");
+      std::string output = response.body;
+      std::string arguments;
+      if (stream) {
+        response.streaming_body([&](std::string_view part) {
+          output += part;
+          return true;
+        });
+        std::vector<Value> calls;
+        for (std::size_t at = 0;
+             (at = output.find("data: {", at)) != std::string::npos; ++at) {
+          const auto event = gufo::json::parse(
+              output.substr(at + 6, output.find('\n', at) - at - 6));
+          const auto* choices = event.find("choices");
+          if (!choices || choices->empty())
+            continue;
+          const auto* delta = choices->items()[0].find("delta");
+          if (const auto* found = delta ? delta->find("tool_calls") : nullptr)
+            AppendToolDeltas(calls, *found, true);
+        }
+        Expect(calls.size() == 1, "the call is begun");
+        arguments = calls[0].find("function")->member_str("arguments");
+      } else {
+        const auto parsed = gufo::json::parse(response.body);
+        const auto* calls =
+            parsed.find("choices")->items()[0].find("message")->find(
+                "tool_calls");
+        Expect((calls != nullptr) == !enforced, "the call arrives: " + output);
+        if (calls)
+          arguments =
+              calls->items()[0].find("function")->member_str("arguments");
+      }
+      Expect(arguments == (!enforced ? R"({"count":1.50})"
+                           : stream  ? "{"
+                                     : ""),
+             "the arguments are the model's: " + output);
+      Expect((output.find("did not complete safely") != std::string::npos) ==
+                 (enforced && stream),
+             "only a refused streamed call is an error: " + output);
+      Expect((output.find(R"("finish_reason":"tool_calls")") !=
+              std::string::npos) == !enforced,
+             "the reply ends with the call: " + output);
+    }
+  }
+}
+
+// Messages and Responses carry a tool's arguments as the model wrote them: the
+// digits of a number always, a value of the wrong type without a grammar.
+TEST_CASE("TestToolArgumentsAsWrittenOnEveryRoute") {
+  struct Case {
+    std::string type, written, value;
+    bool enforced;
+  };
+  const std::vector<Case> cases{{"number", "1.50", "1.50", true},
+                                {"number", "1.50", "1.50", false},
+                                {"integer", "1.50", "1.50", false},
+                                {"integer", "many", R"("many")", false}};
+  for (const auto& [type, written, value, enforced] : cases) {
+    for (const std::string path : {"/v1/messages", "/v1/responses"}) {
+      for (const bool stream : {false, true}) {
+        const bool messages = path == "/v1/messages";
+        const std::string schema =
+            R"({"type":"object","properties":{"count":{"type":")" + type +
+            R"("}}})";
+        const std::string body =
+            messages ? R"({"model":"test-model","max_tokens":64,"messages":[)"
+                       R"({"role":"user","content":"order"}],"tools":[)"
+                       R"({"name":"order","input_schema":)" +
+                           schema + "}]"
+                     : R"({"model":"test-model","input":"order","tools":[)"
+                       R"({"type":"function","name":"order","parameters":)" +
+                           schema + "}]";
+        auto request = Request(body + (stream ? R"(,"stream":true})" : "}"));
+        request.path = path;
+        FakeBackend backend;
+        backend.Use(Dialect::kQwen);
+        backend.enforces_tool_arguments = enforced;
+        for (const char c :
+             "<tool_call>\n<function=order>\n<parameter=count>\n" + written +
+                 "\n</parameter>\n</function>\n</tool_call>")
+          backend.pieces.emplace_back(1, c);
+        const auto response = std::make_shared<gufo::test::ChatRoute>(
+                                  backend, std::move(request), std::nullopt)
+                                  ->Answer();
+        std::string output = response.body;
+        if (stream) {
+          response.streaming_body([&](std::string_view part) {
+            output += part;
+            return true;
+          });
+        }
+        const std::string at = path + (stream ? " streamed: " : " whole: ");
+        Expect(response.status == 200, at + output);
+        const std::string arguments = R"({"count":)" + value + "}";
+        if (messages && !stream) {
+          Expect(output.find(R"("input":)" + arguments) != std::string::npos,
+                 at + output);
+          continue;
+        }
+        std::string found;
+        if (stream) {
+          const std::string key =
+              messages ? "partial_json" : "response.function_call_arguments";
+          for (std::size_t begin = 0;
+               (begin = output.find("data: {", begin)) != std::string::npos;
+               ++begin) {
+            const auto event = gufo::json::parse(
+                output.substr(begin + 6, output.find('\n', begin) - begin - 6));
+            if (!messages && event.member_str("type") == key + ".delta")
+              found += event.member_str("delta");
+            const auto* delta = messages ? event.find("delta") : nullptr;
+            if (delta && delta->find(key))
+              found += delta->member_str(key);
+          }
+        } else {
+          const auto parsed = gufo::json::parse(output);
+          for (const auto& item : parsed.find("output")->items())
+            if (item.member_str("type") == "function_call")
+              found += item.member_str("arguments");
+        }
+        Expect(found == arguments, at + output);
       }
     }
   }

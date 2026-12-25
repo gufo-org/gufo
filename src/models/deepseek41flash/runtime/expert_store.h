@@ -115,4 +115,18 @@ ds41_expert_store_stats ds41_expert_store_get_stats(
     const ds41_expert_store* store);
 void ds41_expert_store_log(const ds41_expert_store* store);
 
+/* How long one default prompt pass waits for uncached experts. One more pass
+ * reads them again, so this is what each pass a prompt saves is worth beside
+ * its compute (DS41_PREFILL_PASS_NS). */
+struct ds41_expert_pass_wait {
+  /* The mean of the default passes run so far; before the first, an estimate
+   * from the share of the experts the cache misses. */
+  bool measured = false;
+  double ns = 0.0;
+};
+ds41_expert_pass_wait ds41_expert_store_pass_wait(
+    const ds41_expert_store_stats& stats);
+/* What the drive delivered for the cache's seed, or a default rate. */
+double ds41_expert_store_read_rate(const ds41_expert_store_stats& stats);
+
 #endif  // GUFO_MODELS_DEEPSEEK_V41_FLASH_RUNTIME_EXPERT_STORE_H_

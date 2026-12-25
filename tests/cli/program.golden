@@ -1,0 +1,1562 @@
+=== gufo
+exit 0
+--- stdout
+Fast LLM & DiT video inference engine for AMD RDNA 3.5 APUs (gfx1151 Strix Halo, gfx1150 Strix Point).
+
+Usage: gufo [COMMAND]
+
+Commands:
+  serve       Start the OpenAI-compatible HTTP server
+  prompt      Execute one prompt request and exit
+  chat        Start an interactive terminal conversation
+  bench       Benchmark prompt processing and token generation
+  eval        Evaluate an OpenAI-compatible text server
+  video       Generate MiniMax H3 text-to-video
+  transcribe  Transcribe WAV audio with a speech recognition model
+  speak       Synthesize speech or voice-chat with a speech model
+  decide      Answer typed decision questions with a decision model
+  diagnose    Inspect system hardware, memory, and drivers
+  extension   Install, list, rebuild and remove extension modules
+  model       Download, list, update and remove model weights
+  help        Print help for a specific command
+
+Options:
+  -h, --help     Print help
+  -v, --version  Print version
+
+Run 'gufo help <COMMAND>' or 'gufo <COMMAND> --help' for details on a command
+=== gufo --help
+as gufo
+=== gufo -h
+as gufo
+=== gufo --help serve
+as gufo
+=== gufo help
+as gufo
+=== gufo --version
+exit 0
+--- stdout
+gufo version <...>
+=== gufo -v
+as gufo --version
+=== gufo -v ignored
+as gufo --version
+=== gufo nope
+exit 2
+--- stderr
+error: unrecognized subcommand 'nope'
+
+Usage: gufo [COMMAND]
+
+For more information, try '--help'.
+=== gufo --nope
+exit 2
+--- stderr
+error: unexpected argument '--nope' found
+
+Usage: gufo [COMMAND]
+
+For more information, try '--help'.
+=== gufo ''
+exit 2
+--- stderr
+error: unrecognized subcommand ''
+
+Usage: gufo [COMMAND]
+
+For more information, try '--help'.
+=== gufo help nope
+as gufo nope
+=== gufo help ''
+as gufo ''
+=== gufo --port 1
+exit 2
+--- stderr
+error: unexpected argument '--port' found
+
+Usage: gufo [COMMAND]
+
+For more information, try '--help'.
+=== gufo caffè
+exit 2
+--- stderr
+error: unrecognized subcommand 'caffè'
+
+Usage: gufo [COMMAND]
+
+For more information, try '--help'.
+=== gufo help caffè
+as gufo caffè
+=== gufo serve --help
+exit 0
+--- stdout
+Start the OpenAI-compatible HTTP server for a specific model modality.
+
+Usage: gufo serve [OPTIONS] [COMMAND]
+
+Commands:
+  llm                Serve text LLM endpoints (/v1/chat/completions, /v1/completions) [default]
+  video              Serve MiniMax H3 video generation endpoint (/v1/videos)
+  image              Serve Qwen-Image-2.1 (/v1/images/generations, /v1/images/edits)
+  tts                Serve Qwen3-TTS speech synthesis (/v1/audio/speech)
+  asr                Serve Qwen3-ASR transcription (/v1/audio/transcriptions)
+  embedding          Serve EmbeddingGemma 2 text, image, audio and video embeddings (/v1/embeddings)
+  decision           Serve decision models (/v1/systemone)
+  rerank             Serve reranking models (/v1/rerank, /v1/reranking, /rerank, /reranking, /v2/rerank)
+  audio-generation   Serve music and sound effects (experimental: /v1/audio/music)
+  frame-postprocess  Serve upscaling and frame interpolation (experimental)
+  object-generation  Serve 3D object generation (experimental: /v1/3d/generations)
+
+Options:
+  -h, --help  Print help
+
+Server:
+  -i, --host <IP>              Bind address
+  -p, --port <N>               Port to listen on
+  -j, --sessions <N>           Preallocated GPU request sessions
+      --max-connections <N>    Maximum simultaneous HTTP connections
+      --max-request-bytes <N>  Maximum HTTP request body bytes
+      --no-download            Fail when the model is not installed instead of downloading it
+
+Logging:
+      --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
+  -v, --verbose            Shorthand for --log-level=debug
+=== gufo prompt --help
+exit 0
+--- stdout
+Execute one prompt request and exit.
+
+Usage: gufo prompt [OPTIONS] [PROMPT]...
+
+Arguments:
+  [PROMPT]...  Prompt words, joined to --prompt with spaces
+
+Model:
+  -m, --model <PATH>   Model ID, or path to a GGUF model file
+      --mmproj <PATH>  Qwen BF16 vision sidecar (auto-discovered beside model)
+  -c, --context <N>    Context tokens per session (default: 0 = model native context)
+
+Prompt:
+      --add-vision-id      Prefix image inputs with Picture N: in the chat template
+      --image <PATH>       PNG/JPEG attached before text in the first user turn; repeat for multiple images
+  -p, --prompt <TEXT>      Direct input prompt text
+  -f, --file <PATH>        File path to read input prompt text from
+      --system <PROMPT>    Optional system role instructions prepended to the prompt
+      --raw                Disable chat template framing and pass raw tokens
+      --no-display-prompt  Suppress echoing the prompt before generated response
+
+Sampling:
+  -n, --max-tokens <N>         Maximum tokens to generate (default: 128)
+  -t, --temperature <T>        Randomness scale; 0 selects greedy (default: model/thinking preset)
+      --top-k <K>              Highest-logit token limit; 0 disables (default: model preset)
+      --top-p <P>              Cumulative probability cutoff (default: model/thinking preset)
+      --min-p <P>              Keep tokens with probability at least P times the best token (default: model preset, otherwise 0.0 = disabled)
+      --min-keep <N>           Minimum candidates retained by enabled sampling filters (default: model preset, otherwise 0)
+  -s, --seed <N>               RNG seed for reproducible generation (default: -1 = random)
+      --repeat-penalty <N>     Multiplicative penalty for recently used tokens (default: model preset, otherwise 1.0 = disabled)
+      --repeat-last-n <N>      Trailing token window used by repetition penalties (default: model preset, otherwise 64; 0 = disabled)
+      --frequency-penalty <N>  Penalty multiplied by each token's generated occurrence count (default: model preset, otherwise 0.0 = disabled)
+      --presence-penalty <N>   Generated-token presence penalty (default: model/thinking preset)
+
+Reasoning:
+      --think <MODE>
+          Reasoning mode: on, off, or auto (default: model)
+      --reasoning-effort <auto|minimal|low|medium|high|xhigh|max>
+          Reasoning effort budget selector (default: auto)
+      --preserve-thinking <auto|off|on>
+          Preserve thinking trace tokens across turns (default: auto)
+
+Speculative:
+      --speculative <off|none|mtp|dflash2|dspark>
+          Omit to use --dflash-model, --dspark-model or the model default. Use off or none to disable drafting.
+      --mtp-model <PATH>
+          Path to the MTP draft GGUF (Qwen3.8-Flash-Next: mtp-...-shared-*.gguf). Omit it when the --model GGUF carries its own MTP block, as Qwen4-35B-A3B does: the model then drafts from itself.
+      --dflash-model <PATH>
+          Path to the DFlash2 drafter
+      --draft-policy <POLICY>
+          Deprecated and ignored: each model sets its draft length
+      --dspark-model <PATH>
+          Path to GGUF model containing DSpark support weights
+      --draft-tokens <N>
+          Deprecated and ignored: each model sets its draft length
+      --min-draft-tokens <N>
+          Deprecated and ignored: each model sets its draft length
+
+Execution:
+      --cpu  Force CPU execution even when GPU is available
+
+Text adapters:
+      --lora <PATH>                     Register text GGUF adapters at scale 1, in CSV order
+      --lora-scaled <PATH:SCALE>        Register text GGUF adapters at their scales, in CSV order
+      --steering-ablation <PATH:SCALE>  Register control-vector GGUFs that remove each layer's direction from its residual writes, in CSV order
+      --steering-addition <PATH:SCALE>  Register control-vector GGUFs added to each layer's output write, in CSV order
+      --lora-init-without-apply         Register adapters with all default scales zero
+
+General:
+  -v, --verbose  Enable verbose diagnostic output
+  -h, --help     Print help
+=== gufo chat --help
+exit 0
+--- stdout
+Interactive conversation.
+
+Usage: gufo chat [OPTIONS]
+
+Model:
+  -m, --model <PATH>   Model ID, or path to a GGUF model file
+      --mmproj <PATH>  Qwen BF16 vision sidecar (auto-discovered beside model)
+  -c, --context <N>    Context tokens per session (default: 0 = model native context)
+
+Prompt:
+      --add-vision-id    Prefix image inputs with Picture N: in the chat template
+      --image <PATH>     PNG/JPEG attached before text in the first user turn; repeat for multiple images
+      --system <PROMPT>  Optional system role instructions prepended to the prompt
+
+Sampling:
+  -n, --max-tokens <N>         Maximum tokens to generate (default: 128)
+  -t, --temperature <T>        Randomness scale; 0 selects greedy (default: model/thinking preset)
+      --top-k <K>              Highest-logit token limit; 0 disables (default: model preset)
+      --top-p <P>              Cumulative probability cutoff (default: model/thinking preset)
+      --min-p <P>              Keep tokens with probability at least P times the best token (default: model preset, otherwise 0.0 = disabled)
+      --min-keep <N>           Minimum candidates retained by enabled sampling filters (default: model preset, otherwise 0)
+  -s, --seed <N>               RNG seed for reproducible generation (default: -1 = random)
+      --repeat-penalty <N>     Multiplicative penalty for recently used tokens (default: model preset, otherwise 1.0 = disabled)
+      --repeat-last-n <N>      Trailing token window used by repetition penalties (default: model preset, otherwise 64; 0 = disabled)
+      --frequency-penalty <N>  Penalty multiplied by each token's generated occurrence count (default: model preset, otherwise 0.0 = disabled)
+      --presence-penalty <N>   Generated-token presence penalty (default: model/thinking preset)
+
+Reasoning:
+      --think <MODE>
+          Reasoning mode: on, off, or auto (default: model)
+      --reasoning-effort <auto|minimal|low|medium|high|xhigh|max>
+          Reasoning effort budget selector (default: auto)
+      --preserve-thinking <auto|off|on>
+          Preserve thinking trace tokens across turns (default: auto)
+
+Speculative:
+      --speculative <off|none|mtp|dflash2|dspark>
+          Omit to use --dflash-model, --dspark-model or the model default. Use off or none to disable drafting.
+      --mtp-model <PATH>
+          Path to the MTP draft GGUF (Qwen3.8-Flash-Next: mtp-...-shared-*.gguf). Omit it when the --model GGUF carries its own MTP block, as Qwen4-35B-A3B does: the model then drafts from itself.
+      --dflash-model <PATH>
+          Path to the DFlash2 drafter
+      --draft-policy <POLICY>
+          Deprecated and ignored: each model sets its draft length
+      --dspark-model <PATH>
+          Path to GGUF model containing DSpark support weights
+      --draft-tokens <N>
+          Deprecated and ignored: each model sets its draft length
+      --min-draft-tokens <N>
+          Deprecated and ignored: each model sets its draft length
+
+Execution:
+      --cpu  Force CPU execution even when GPU is available
+
+Text adapters:
+      --lora <PATH>                     Register text GGUF adapters at scale 1, in CSV order
+      --lora-scaled <PATH:SCALE>        Register text GGUF adapters at their scales, in CSV order
+      --steering-ablation <PATH:SCALE>  Register control-vector GGUFs that remove each layer's direction from its residual writes, in CSV order
+      --steering-addition <PATH:SCALE>  Register control-vector GGUFs added to each layer's output write, in CSV order
+      --lora-init-without-apply         Register adapters with all default scales zero
+
+General:
+  -v, --verbose  Enable verbose diagnostic output
+  -h, --help     Print help
+=== gufo bench --help
+exit 0
+--- stdout
+Benchmark prompt processing (pp) and token generation (tg) throughput.
+
+Usage: gufo bench [OPTIONS]
+
+Model:
+  -m, --model <PATH>  Model ID, or path to a GGUF model file (required)
+      --enable-yarn   Flash-Next: YaRN, required when depth + prompt or generation exceeds the native 262144
+
+Workload:
+  -p, --n-prompt <n,n,...>     Prompt token lengths to benchmark (default: 2048)
+  -n, --n-gen <n,n,...>        Generation token counts to benchmark (default: 128)
+  -d, --n-depth <n,n,...>      Prefix context lengths to benchmark (default: 0)
+  -c, --concurrency <n,n,...>  Simultaneous requests, 1..8 (default: 1); pp is aggregate, tg per user
+  -r, --repetitions <N>        Number of repetitions per measurement (default: 1)
+      --validate-prefill <N>   Validate prefill logits against reference for N tokens (default: 0 = disabled)
+
+Speculative:
+      --speculative <off|none|mtp|dflash2|dspark>
+          Omit to use --dflash-model, --dspark-model or the model default. Use off or none to disable drafting.
+      --mtp-model <PATH>
+          Path to the MTP draft GGUF (Qwen3.8-Flash-Next: mtp-...-shared-*.gguf). Omit it when the --model GGUF carries its own MTP block, as Qwen4-35B-A3B does: the model then drafts from itself.
+      --dflash-model <PATH>
+          Path to the DFlash2 drafter
+      --draft-policy <POLICY>
+          Deprecated and ignored: each model sets its draft length
+      --dspark-model <PATH>
+          Path to GGUF model containing DSpark support weights
+      --draft-tokens <N>
+          Deprecated and ignored: each model sets its draft length
+      --min-draft-tokens <N>
+          Deprecated and ignored: each model sets its draft length
+
+Sampling:
+      --temperature <T>        Randomness scale; 0.0 selects greedy argmax (default: 0.0)
+      --top-k <K>              Keep only the K highest-logit tokens (default: 0 = disabled)
+      --top-p <P>              Keep the smallest token set whose cumulative probability reaches P (default: 1.0 = disabled)
+      --min-p <P>              Keep tokens with probability at least P times the best token (default: 0.0 = disabled)
+      --min-keep <N>           Minimum candidates retained by enabled sampling filters (default: 0)
+      --seed <N>               RNG seed for reproducible generation (default: -1 = random)
+      --repeat-penalty <N>     Multiplicative penalty for recently used tokens (default: 1.0 = disabled)
+      --repeat-last-n <N>      Trailing token window used by repetition penalties (default: 64; 0 = disabled)
+      --frequency-penalty <N>  Penalty multiplied by each token's generated occurrence count (default: 0.0 = disabled)
+      --presence-penalty <N>   One-time penalty for tokens already generated in this response (default: 0.0 = disabled)
+
+Text adapters:
+      --lora <PATH>                     Register text GGUF adapters at scale 1, in CSV order
+      --lora-scaled <PATH:SCALE>        Register text GGUF adapters at their scales, in CSV order
+      --steering-ablation <PATH:SCALE>  Register control-vector GGUFs that remove each layer's direction from its residual writes, in CSV order
+      --steering-addition <PATH:SCALE>  Register control-vector GGUFs added to each layer's output write, in CSV order
+      --lora-init-without-apply         Register adapters with all default scales zero
+
+General:
+  -v, --verbose  Print detailed timing, latency breakdown, and tok/s metrics
+  -h, --help     Print help
+=== gufo eval --help
+exit 0
+--- stdout
+Run the pinned Antirez DS4 capability questions against an OpenAI-compatible server.
+
+Usage: gufo eval [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Endpoint:
+      --base-url <URL>  OpenAI-compatible API root (default: http://127.0.0.1:8080/v1)
+
+Evaluation:
+      --questions <N>  Run the first N pinned cases (default: 75)
+      --greedy         Send temperature: 0 (otherwise omit temperature)
+
+Output:
+      --output <PATH>  Write the sanitized machine-readable JSON result
+=== gufo video --help
+exit 0
+--- stdout
+Generate MiniMax H3 text-to-video on an AMD RDNA 3.5 GPU.
+Supply a model directory and a positional text prompt. Canvas, frame,
+and denoising defaults come from the selected preset.
+
+Usage: gufo video [OPTIONS] [PROMPT]...
+
+Arguments:
+  [PROMPT]...  Prompt words, joined with spaces
+
+Model & Output:
+  -m, --model <DIR>         MiniMax H3 model directory
+  -o, --output <MP4>        Destination MP4 path
+      --preset <NAME>       exact, exact-1344x768, fast, aggressive, or dev (default: exact)
+      --first-frame <FILE>  FL2VA first-frame anchor (PNG/JPEG/WebP, display orientation)
+      --last-frame <FILE>   FL2VA last-frame anchor; with --first-frame the first stretches to the canvas and the last is cover-cropped
+
+Denoising:
+      --seed <N>           Noise RNG seed (default: 42)
+      --width <N>          Override preset internal canvas width
+      --height <N>         Override preset internal canvas height
+      --output-width <N>   Override preset encoded width
+      --output-height <N>  Override preset encoded height
+      --frames <N>         Override preset frame count (22+17n)
+      --steps <N>          Override preset denoising evaluations
+      --blocks <N>         Override preset active DiT prefix blocks
+      --reuse <N>          Override preset denoiser reuse interval (1 = off)
+
+Diagnostics:
+      --attention-kernel <NAME>  row-parallel or scalar (default: row-parallel)
+      --selected-frames <LIST>   Frames to extract (first,middle,last or frame indices)
+      --frames-dir <DIR>         PPM frame dump directory
+      --latents-dir <DIR>        Final F32 latent dump directory
+      --no-audio                 Skip AudioVAE (requires --no-mux)
+      --no-mux                   Skip MP4 composition (requires --frames-dir)
+      --manifest <PATH>          Pinned source manifest override
+      --parameters <PATH>        Parameter report JSON path
+      --report <PATH>            Timing and memory report JSON path
+
+General:
+      --profile  Print phase progress and hardware metrics
+  -h, --help     Print help
+=== gufo transcribe --help
+exit 0
+--- stdout
+Transcribe a recording with native speech recognition.
+
+Usage: gufo transcribe [OPTIONS] [AUDIO] [OPTIONS] [AUDIO]...
+
+Arguments:
+  [AUDIO]...  The WAV file to transcribe, when --audio is not given
+
+Options:
+  -h, --help  Print help
+
+Model:
+  -m, --model <PATH>   Speech recognition model (Qwen3-ASR-1.7B directory, or an extension model's artifact)
+      --mmproj <GGUF>  Audio projector sidecar of models that take one (default: the model's own lookup)
+
+Input:
+  -f, --audio <PATH>     Input audio: WAV, FLAC, MP3, Ogg, WebM or M4A
+  -l, --language <NAME>  Optional language name or ISO code; auto-detect by default
+      --prompt <TEXT>    Optional transcription context
+      --live             Live transcription, for models that support it: feed the audio in 100 ms pieces and print text as it is decoded
+
+Generation:
+  -n, --max-tokens <N>  Maximum generated tokens per audio chunk (default: the model's, 256 for Qwen3-ASR)
+  -c, --context <N>     Prompt plus generation capacity (default: 1024)
+
+Benchmark:
+      --repeat <N>  Measured transcriptions with one loaded runtime (default: 1)
+      --warmup <N>  Discarded warmup transcriptions (default: 0)
+
+Output:
+      --format <NAME>  Output format: text or json (default: text)
+=== gufo speak --help
+exit 0
+--- stdout
+Synthesize speech, or answer a spoken or written message in interleaved text and speech or in text, with a speech model that supports it.
+
+Usage: gufo speak [OPTIONS] [TEXT] [OPTIONS] [TEXT]...
+
+Arguments:
+  [TEXT]...  The text to speak, when --text is not given
+
+Options:
+  -h, --help  Print help
+
+Model:
+  -m, --model <PATH>   Speech model artifact
+      --mmproj <GGUF>  Audio projector sidecar of models that take one (default: the model's own lookup)
+
+Input:
+  -p, --text <TEXT>    Text to speak, or the chat message
+  -f, --audio <WAV>    Spoken message (chat and text modes)
+      --mode <NAME>    tts (speak the text), chat (answer in interleaved text and speech) or text (answer in text) (default: tts)
+      --system <TEXT>  System instructions for chat and text modes (default: the model's prompt of the mode)
+      --tools <JSON>   File with an array of OpenAI function tools; the model calls them or answers (chat and text modes)
+      --reasoning      Reason before answering (text mode)
+
+Voice:
+  -l, --language <NAME>  Speech language code or name, tts mode (default: en)
+      --voice <NAME>     Voice name (default: the model's first voice)
+
+Output:
+  -o, --output <WAV>   Output WAV path (tts and chat modes)
+      --format <NAME>  Report format: text or json (default: text)
+
+Generation:
+  -n, --max-frames <N>   Maximum generated slots (default: 3000)
+  -c, --context <N>      Prompt plus generation capacity (default: 4096)
+      --temperature <T>  Speech code temperature; 0 is greedy (default: 1.0)
+      --top-k <K>        Speech code top-k (default: 128)
+      --seed <N>         Sampling seed (default: 0)
+=== gufo decide --help
+exit 0
+--- stdout
+Answer typed decision questions about text, images and audio with a decision model.
+
+Usage: gufo decide [OPTIONS] [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Model:
+  -m, --model <PATH>   Decision model artifact
+      --mmproj <GGUF>  Image/audio projector sidecar of models that take one
+  -c, --context <N>    Longest complete decision prompt (default: 8192)
+
+Input:
+  -f, --request <JSON>  Request file (default: standard input)
+      --jsonl           Read and answer one JSON request per line, keeping the model loaded
+=== gufo diagnose --help
+exit 0
+--- stdout
+Run non-interactive system, hardware, and benchmark diagnostics for AMD RDNA 3.5 APUs.
+
+Usage: gufo diagnose [OPTIONS]
+
+Options:
+      --json                      Emit structured JSON output conforming to diagnostics schema v1.0.0
+      --fingerprint               Generate canonical machine fingerprint and SHA-256 ID
+      --validate-artifact <PATH>  Validate a diagnostic/benchmark artifact against schema & fingerprint
+      --benchmark <NAME>          Run benchmark suite: bandwidth, allocation
+      --backends <CSV>            Backends to benchmark (default: cpu,hip)
+      --warmup <N>                Number of warmup iterations (default: 3)
+      --repetitions <N>           Minimum benchmark repetitions (default: 10)
+      --duration-ms <MS>          Minimum duration per bandwidth path in ms (default: 2000)
+      --working-set-mib <CSV>     Allocation diagnostic sizes in MiB (default: 64)
+      --output <PATH>             Write command output to specified file
+      --section <NAME>            Diagnostic section to run: all, inventory, platform, gpu, npu, rdma, extensions
+  -h, --help                      Print help
+=== gufo extension --help
+exit 0
+--- stdout
+Build extensions as modules for this gufo and manage them. Installed
+extensions load in every later gufo command; gufo itself is not rebuilt.
+
+Usage: gufo extension <COMMAND>
+
+Commands:
+  install  Build and install an extension. SOURCE is a reviewed registry release, <name>[@<version>], a local directory or <git-url>@<revision>
+  list     List built-in, installed and registry extensions
+  update   Move registry installs to their newest reviewed release and build what this gufo lacks
+  remove   Remove an installed extension
+
+Options:
+  -h, --help  Print help
+
+Installed extensions live in $GUFO_EXTENSIONS_DIR, else
+$XDG_DATA_HOME/gufo/extensions. The registry index is
+$GUFO_EXTENSION_REGISTRY, else https://github.com/gufo-org/gufo-extension.
+=== gufo model --help
+exit 0
+--- stdout
+Download and manage the model weights that extensions offer. Each
+extension pins its files by revision, size and SHA-256.
+
+Usage: gufo model <COMMAND>
+
+Commands:
+  list     List every model, the extension that offers it and what is installed
+  install  Download a model by its ID, or by its Hugging Face repository <OWNER>/<NAME>, e.g. loom-fun/<NAME> for any Loom package
+  update   Move installed models to the files their extension pins now
+  remove   Remove a model and the files no other model uses
+  verify   Check installed files against their SHA-256
+  clean    List what in the model directory no kept model needs; --delete deletes what gufo model wrote there
+
+Options:
+  -h, --help  Print help
+
+A model installed by repository goes by that repository everywhere.
+Pass an installed model's ID or repository to --model to use it.
+Models live in
+$GUFO_MODELS_DIR, else $XDG_DATA_HOME/gufo/models. HF_TOKEN, or the
+token `hf auth login` saved, is sent to Hugging Face for gated models
+and higher rate limits; HF_ENDPOINT selects a mirror. Files already in
+the Hugging Face cache are reused.
+=== gufo probe --help
+exit 0
+--- stdout
+Probe GPU availability.
+
+Usage: gufo probe
+
+Options:
+  -h, --help  Print help
+=== gufo help serve
+as gufo serve --help
+=== gufo help prompt
+as gufo prompt --help
+=== gufo help chat
+as gufo chat --help
+=== gufo help bench
+as gufo bench --help
+=== gufo help eval
+as gufo eval --help
+=== gufo help video
+as gufo video --help
+=== gufo help transcribe
+as gufo transcribe --help
+=== gufo help speak
+as gufo speak --help
+=== gufo help decide
+as gufo decide --help
+=== gufo help diagnose
+as gufo diagnose --help
+=== gufo help extension
+exit 2
+--- stderr
+error: unrecognized subcommand 'extension'
+
+Usage: gufo [COMMAND]
+
+For more information, try '--help'.
+=== gufo help model
+exit 2
+--- stderr
+error: unrecognized subcommand 'model'
+
+Usage: gufo [COMMAND]
+
+For more information, try '--help'.
+=== gufo help probe
+as gufo probe --help
+=== gufo serve --no-such-option
+exit 2
+--- stderr
+error: unexpected argument '--no-such-option' found
+
+Usage: gufo serve llm [OPTIONS]
+
+For more information, try '--help'.
+=== gufo prompt --no-such-option
+exit 2
+--- stderr
+error: unexpected argument '--no-such-option' found
+
+  tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+
+Usage: gufo prompt [OPTIONS] [PROMPT]...
+
+For more information, try '--help'.
+=== gufo chat --no-such-option
+exit 2
+--- stderr
+error: unexpected argument '--no-such-option' found
+
+Usage: gufo chat [OPTIONS]
+
+For more information, try '--help'.
+=== gufo bench --no-such-option
+exit 2
+--- stderr
+error: unexpected argument '--no-such-option' found
+
+Usage: gufo bench [OPTIONS]
+
+For more information, try '--help'.
+=== gufo eval --no-such-option
+exit 2
+--- stderr
+error: unexpected argument '--no-such-option' found
+
+Usage: gufo eval [OPTIONS]
+
+For more information, try '--help'.
+=== gufo video --no-such-option
+exit 2
+--- stderr
+error: unexpected argument '--no-such-option' found
+
+  tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+
+Usage: gufo video [OPTIONS] [PROMPT]...
+
+For more information, try '--help'.
+=== gufo transcribe --no-such-option
+exit 2
+--- stderr
+error: unexpected argument '--no-such-option' found
+
+  tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+
+Usage: gufo transcribe [OPTIONS] [AUDIO] [OPTIONS] [AUDIO]...
+
+For more information, try '--help'.
+=== gufo speak --no-such-option
+exit 2
+--- stderr
+error: unexpected argument '--no-such-option' found
+
+  tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+
+Usage: gufo speak [OPTIONS] [TEXT] [OPTIONS] [TEXT]...
+
+For more information, try '--help'.
+=== gufo decide --no-such-option
+exit 2
+--- stderr
+error: unexpected argument '--no-such-option' found
+
+Usage: gufo decide [OPTIONS] [OPTIONS]
+
+For more information, try '--help'.
+=== gufo diagnose --no-such-option
+exit 2
+--- stderr
+error: unexpected argument '--no-such-option' found
+
+Usage: gufo diagnose [OPTIONS]
+
+For more information, try '--help'.
+=== gufo extension --no-such-option
+exit 2
+--- stderr
+error: unexpected argument '--no-such-option' found
+
+Usage: gufo extension <COMMAND>
+
+For more information, try '--help'.
+=== gufo model --no-such-option
+exit 2
+--- stderr
+error: unexpected argument '--no-such-option' found
+
+Usage: gufo model <COMMAND>
+
+For more information, try '--help'.
+=== gufo probe --no-such-option
+exit 2
+--- stderr
+error: unexpected argument '--no-such-option' found
+
+Usage: gufo probe
+
+For more information, try '--help'.
+=== gufo serve
+exit 2
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=llm
+Error: --model <PATH> is required
+=== gufo prompt
+as gufo prompt --help
+=== gufo bench
+exit 2
+--- stderr
+Error: --model <PATH> is required
+=== gufo eval
+exit 2
+--- stderr
+eval: --output is required
+=== gufo video
+exit 2
+--- stdout
+Generate MiniMax H3 text-to-video on an AMD RDNA 3.5 GPU.
+Supply a model directory and a positional text prompt. Canvas, frame,
+and denoising defaults come from the selected preset.
+
+Usage: gufo video [OPTIONS] [PROMPT]...
+
+Arguments:
+  [PROMPT]...  Prompt words, joined with spaces
+
+Model & Output:
+  -m, --model <DIR>         MiniMax H3 model directory
+  -o, --output <MP4>        Destination MP4 path
+      --preset <NAME>       exact, exact-1344x768, fast, aggressive, or dev (default: exact)
+      --first-frame <FILE>  FL2VA first-frame anchor (PNG/JPEG/WebP, display orientation)
+      --last-frame <FILE>   FL2VA last-frame anchor; with --first-frame the first stretches to the canvas and the last is cover-cropped
+
+Denoising:
+      --seed <N>           Noise RNG seed (default: 42)
+      --width <N>          Override preset internal canvas width
+      --height <N>         Override preset internal canvas height
+      --output-width <N>   Override preset encoded width
+      --output-height <N>  Override preset encoded height
+      --frames <N>         Override preset frame count (22+17n)
+      --steps <N>          Override preset denoising evaluations
+      --blocks <N>         Override preset active DiT prefix blocks
+      --reuse <N>          Override preset denoiser reuse interval (1 = off)
+
+Diagnostics:
+      --attention-kernel <NAME>  row-parallel or scalar (default: row-parallel)
+      --selected-frames <LIST>   Frames to extract (first,middle,last or frame indices)
+      --frames-dir <DIR>         PPM frame dump directory
+      --latents-dir <DIR>        Final F32 latent dump directory
+      --no-audio                 Skip AudioVAE (requires --no-mux)
+      --no-mux                   Skip MP4 composition (requires --frames-dir)
+      --manifest <PATH>          Pinned source manifest override
+      --parameters <PATH>        Parameter report JSON path
+      --report <PATH>            Timing and memory report JSON path
+
+General:
+      --profile  Print phase progress and hardware metrics
+  -h, --help     Print help
+--- stderr
+Error: MiniMax H3 video requires --model and a prompt
+=== gufo transcribe
+exit 2
+--- stderr
+Error: --model <DIR> is required
+=== gufo speak
+exit 2
+--- stderr
+Error: speak needs --model, a known --mode and --format, text or --audio, --output except in text mode, and --max-frames below --context
+=== gufo decide
+exit 2
+--- stderr
+Error: decide needs --model and a positive --context
+=== gufo serve llm --help
+exit 0
+--- stdout
+Start the OpenAI/Anthropic-compatible text LLM HTTP server.
+
+Usage: gufo serve llm [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Model:
+  -m, --model <PATH>            Model ID, or path to a GGUF model file (required)
+      --mmproj <PATH>           Qwen BF16 vision sidecar (auto-discovered beside model)
+      --served-model-name <ID>  Model identifier exposed by the OpenAI API (repeatable; the first is primary)
+  -c, --context <N>             Context tokens per session (default: 0 = model native context)
+      --enable-yarn             Flash-Next: YaRN for --context above the native 262144; each session stays native until it holds more than 262144 tokens
+
+Sampling Defaults:
+  -n, --max-tokens <N>         Default new-token limit (default: -1 = until EOS or context full)
+  -t, --temperature <T>        Randomness scale; 0 selects greedy (default: model/thinking preset)
+      --top-k <K>              Highest-logit token limit; 0 disables (default: model preset)
+      --top-p <P>              Cumulative probability cutoff (default: model/thinking preset)
+      --min-p <P>              Keep tokens with probability at least P times the best token (default: model preset, otherwise 0.0 = disabled)
+      --min-keep <N>           Minimum candidates retained by enabled sampling filters (default: model preset, otherwise 0)
+  -s, --seed <N>               RNG seed for reproducible generation (default: -1 = random)
+      --repeat-penalty <N>     Multiplicative penalty for recently used tokens (default: model preset, otherwise 1.0 = disabled)
+      --repeat-last-n <N>      Trailing token window used by repetition penalties (default: model preset, otherwise 64; 0 = disabled)
+      --frequency-penalty <N>  Penalty multiplied by each token's generated occurrence count (default: model preset, otherwise 0.0 = disabled)
+      --presence-penalty <N>   Generated-token presence penalty (default: model/thinking preset)
+
+Reasoning Defaults:
+      --think <MODE>              Default reasoning mode: on, off, or auto (default: model)
+      --reasoning-effort <LEVEL>  Default effort: auto, minimal, low, medium, high, xhigh, or max
+      --preserve-thinking <MODE>  Replay prior reasoning: on, off, or auto
+      --reasoning-budget <N>      Reasoning tokens before </think> is forced: -1 unlimited, 0 none (default: -1)
+
+Speculative:
+      --speculative <MODE>     HTTP draft backend: dspark, dflash2, mtp, or off
+      --dflash-model <PATH>    Path to the DFlash2 drafter
+      --draft-policy <POLICY>  Deprecated and ignored: each model sets its draft length
+      --dspark-model <PATH>    Path to DeepSeek V4.1 Flash DSpark draft GGUF file
+      --mtp-model <PATH>       Path to the MTP draft GGUF (Qwen3.8-Flash-Next: mtp-...-shared-*.gguf). Omit it when the --model GGUF carries its own MTP block, as Qwen4-35B-A3B does: the model then drafts from itself.
+  -d, --draft-tokens <N>       Deprecated and ignored: each model sets its draft length
+      --min-draft-tokens <N>   Deprecated and ignored: each model sets its draft length
+
+Scheduling:
+      --prefill-chunk <N>              Deprecated and ignored: prompts beside decoders are split by layers
+      --max-pending <N>                Maximum queued generation requests; 0 rejects when every session is busy (default: 16)
+      --max-pending-per-client <N>     Maximum queued requests per client IP (default: --max-pending)
+      --request-timeout-ms <MS>        Queue plus generation timeout; 0 disables it (default: 0)
+      --stall-timeout-ms <MS>          Exit as device_lost when generation makes no progress for this long; at least 60000, 0 disables it (default: 0)
+      --max-output-bytes <N>           Maximum generated bytes per request (default: 1048576)
+      --max-buffered-output-bytes <N>  Maximum queued stream bytes per request (default: 65536)
+      --max-buffered-output-total <N>  Maximum queued stream bytes across requests (default: 262144)
+
+Cache:
+      --cache-ram-bytes <N|off>        Retained RAM-cache byte budget (default: 0 = auto: half of free RAM, at most 32 GiB; explicit values may use free RAM minus 4 GiB). off keeps no RAM checkpoints and commits no cache memory; sessions still reuse their own live state, and --cache-disk still works (Qwen and Flash-Next then use up to 512 MiB of backing for disk captures)
+      --cache-ram-reserve-bytes <N>    RAM the cache leaves to the OS and other processes (default: 4294967296). When set, the automatic RAM-cache budget uses all free RAM above it instead of half, without the 32 GiB cap; the cache gives memory back when other processes push free RAM below it
+      --cache-disk <DIR>               Opt-in restart-safe continuation cache directory (Flash-Next: owned by one process)
+      --cache-disk-bytes <N>           Retained disk-cache byte budget (default: 8589934592)
+      --cache-disk-staging-bytes <N>   Flash-Next: pinned disk transfer buffer allocated at startup within the RAM ceiling, not a checkpoint size limit (default: 0 = 8 MiB). Other models: RAM limit for queued snapshots and each disk read (default: 0 = auto, at most the disk budget and 1/8 available RAM)
+      --cache-disk-max-age <DURATION>  Retire a disk checkpoint not stored or restored for DURATION: a whole number followed by s, m, h or d, such as 24h (default: no limit)
+      --cache-events                   Serve the experimental GET /cache listing and GET /cache/events stream of retained checkpoints
+
+Logging:
+      --log-progress       Log live prefill and decode progress (needs --log-level=info or debug)
+      --trace <PATH>       Append text request bodies, rendered prompts, generated text and replies to PATH as JSON Lines; the file holds client content
+      --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
+  -v, --verbose            Shorthand for --log-level=debug
+
+Tensor Parallel (TP=2):
+      --tp-world-size <N>      Hosts that split the model's weights: 1, or 2 for a TP=2 pair (Flash-Next; default: 1)
+      --tp-rank <N>            This host's rank: 0 serves HTTP, 1 runs rank 0's model calls and serves nothing (default: 0)
+      --tp-bind <ADDR:PORT>    Rank 0: address to accept rank 1 on, using PORT to PORT+2
+      --tp-peer <HOST:PORT>    Rank 1: rank 0's --tp-bind
+      --tp-token-file <PATH>   File holding the pair's shared secret, 32 to 4096 random bytes; both ranks read the same contents. It must belong to the serving user and be private to it (mode 0600 or 0400)
+      --tp-transport <MODE>    How the pair's control and cache connections carry frames: tcp or rdma (default: rdma when the ranks find an RDMA device pair, otherwise tcp)
+      --tp-rdma-device <NAME>  RDMA device of the tensor exchanges (default: a device on the same cable as the peer's, from node_desc)
+      --tp-rdma-port <N>       RDMA device port (default: 1)
+      --tp-gid-index <N>       RDMA GID index (default: 0 on InfiniBand, the port's RoCE v2 GID on RoCE)
+
+Text adapters:
+      --lora <PATH>                     Register text GGUF adapters at scale 1, in CSV order
+      --lora-scaled <PATH:SCALE>        Register text GGUF adapters at their scales, in CSV order
+      --steering-ablation <PATH:SCALE>  Register control-vector GGUFs that remove each layer's direction from its residual writes, in CSV order
+      --steering-addition <PATH:SCALE>  Register control-vector GGUFs added to each layer's output write, in CSV order
+      --lora-init-without-apply         Register adapters with all default scales zero
+
+Server:
+  -i, --host <IP>              Bind address
+  -p, --port <N>               Port to listen on
+  -j, --sessions <N>           Preallocated GPU request sessions
+      --max-connections <N>    Maximum simultaneous HTTP connections
+      --max-request-bytes <N>  Maximum HTTP request body bytes
+      --no-download            Fail when the model is not installed instead of downloading it
+=== gufo serve tts --help
+exit 0
+--- stdout
+Serve Qwen3-TTS speech synthesis.
+
+Usage: gufo serve tts [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Model:
+  -m, --model <PATH>                 Speech synthesis model (Qwen3-TTS 12Hz 1.7B directory, or an extension model's artifact)
+      --mmproj <GGUF>                Audio projector sidecar of models that take one (default: the model's own lookup)
+  -c, --context <N>                  Context capacity (default: 4096)
+      --served-model-name <NAME>     Public API model ID (repeatable; the first is primary)
+      --voice <NAME=PATH>            Register a named Qwen3-TTS Base voice from a reference WAV (repeatable)
+      --voice-lang <NAME=LANGUAGE>   Language a --voice speaks; used when a request omits 'language' (repeatable)
+      --voice-text <NAME=TEXT|PATH>  Reference transcript for a --voice, given inline or as a file path; defaults to a .txt sidecar beside the WAV (repeatable)
+
+Server:
+  -i, --host <IP>              Bind address
+  -p, --port <N>               Port to listen on
+      --max-connections <N>    Maximum simultaneous HTTP connections
+      --max-request-bytes <N>  Maximum HTTP request body bytes
+      --no-download            Fail when the model is not installed instead of downloading it
+
+Logging:
+      --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
+  -v, --verbose            Shorthand for --log-level=debug
+=== gufo serve asr --help
+exit 0
+--- stdout
+Serve Qwen3-ASR transcription.
+
+Usage: gufo serve asr [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Model:
+  -m, --model <PATH>              Speech recognition model (Qwen3-ASR 1.7B directory, or an extension model's artifact)
+      --mmproj <GGUF>             Audio projector sidecar of models that take one (default: the model's own lookup)
+  -c, --context <N>               Context capacity per audio chunk (default: 1024)
+      --served-model-name <NAME>  Public API model ID (repeatable; the first is primary)
+
+Server:
+  -i, --host <IP>              Bind address
+  -p, --port <N>               Port to listen on
+      --max-connections <N>    Maximum simultaneous HTTP connections
+      --max-request-bytes <N>  Maximum HTTP request body bytes
+      --no-download            Fail when the model is not installed instead of downloading it
+
+Logging:
+      --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
+  -v, --verbose            Shorthand for --log-level=debug
+=== gufo serve video --help
+exit 0
+--- stdout
+Start the MiniMax H3 text-to-video HTTP generation server.
+
+Usage: gufo serve video [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Model:
+  -m, --model <DIR>               Operator-supplied MiniMax H3 directory
+      --served-model-name <NAME>  Public API model ID (repeatable; the first is primary)
+
+Storage:
+      --root <DIR>       Storage root for persistent video jobs (default: video-jobs)
+      --manifest <PATH>  Pinned H3 manifest override
+      --ttl <SEC>        Completed-artifact TTL in seconds (default: 3600)
+
+Server:
+  -i, --host <IP>              Bind address
+  -p, --port <N>               Port to listen on
+  -j, --sessions <N>           Preallocated GPU request sessions
+      --max-connections <N>    Maximum simultaneous HTTP connections
+      --max-request-bytes <N>  Maximum HTTP request body bytes
+      --no-download            Fail when the model is not installed instead of downloading it
+
+Logging:
+      --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
+  -v, --verbose            Shorthand for --log-level=debug
+=== gufo serve image --help
+exit 0
+--- stdout
+Serve image generation and editing (Qwen-Image-2.1 or an image extension provider).
+
+Usage: gufo serve image [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Model:
+  -m, --model <DIR>                Image model directory (Diffusers layout)
+      --served-model-name <NAME>   Public API model ID (repeatable; the first is primary)
+      --lora <NAME=PATH>           Register a LoRA adapter for the Qwen-Image-2.1 transformer; requests select it by name (repeatable)
+      --lora-default <NAME:SCALE>  Apply a registered --lora to requests that omit 'loras' (repeatable)
+      --steps-default <N>          Denoising steps for requests that omit 'steps' (2-100)
+
+Server:
+  -i, --host <IP>              Bind address
+  -p, --port <N>               Port to listen on
+      --max-connections <N>    Maximum simultaneous HTTP connections
+      --max-request-bytes <N>  Maximum HTTP request body bytes
+      --no-download            Fail when the model is not installed instead of downloading it
+
+Logging:
+      --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
+  -v, --verbose            Shorthand for --log-level=debug
+=== gufo serve embedding --help
+exit 0
+--- stdout
+Serve EmbeddingGemma 2 text, image, audio and video embeddings.
+
+Usage: gufo serve embedding [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Model:
+  -m, --model <DIR>                 EmbeddingGemma 2 model directory
+      --served-model-name <NAME>    Public API model ID (repeatable; the first is primary)
+      --default-prompt-name <NAME>  Checkpoint prompt for text inputs without prompt_name (default: none)
+
+Server:
+  -i, --host <IP>              Bind address
+  -p, --port <N>               Port to listen on
+      --max-connections <N>    Maximum simultaneous HTTP connections
+      --max-request-bytes <N>  Maximum HTTP request body bytes
+      --no-download            Fail when the model is not installed instead of downloading it
+
+Logging:
+      --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
+  -v, --verbose            Shorthand for --log-level=debug
+=== gufo serve rerank --help
+exit 0
+--- stdout
+Serve reranking models (/v1/rerank, /v1/reranking, /rerank, /reranking, /v2/rerank).
+
+Usage: gufo serve rerank [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Model:
+  -m, --model <DIR>               Reranking model directory
+      --served-model-name <NAME>  Public API model ID (repeatable; the first is primary)
+
+Server:
+  -i, --host <IP>              Bind address
+  -p, --port <N>               Port to listen on
+      --max-connections <N>    Maximum simultaneous HTTP connections
+      --max-request-bytes <N>  Maximum HTTP request body bytes
+      --no-download            Fail when the model is not installed instead of downloading it
+
+Logging:
+      --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
+  -v, --verbose            Shorthand for --log-level=debug
+=== gufo serve decision --help
+exit 0
+--- stdout
+Serve decision models (/v1/systemone).
+
+Usage: gufo serve decision [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Model:
+  -m, --model <PATH>              Decision model artifact
+      --mmproj <GGUF>             Image/audio projector sidecar of models that take one
+      --served-model-name <NAME>  Public API model ID (repeatable; the first is primary)
+  -c, --context <N>               Longest complete decision prompt (default: 8192)
+
+Server:
+  -i, --host <IP>              Bind address
+  -p, --port <N>               Port to listen on
+      --max-connections <N>    Maximum simultaneous HTTP connections
+      --max-request-bytes <N>  Maximum HTTP request body bytes
+      --no-download            Fail when the model is not installed instead of downloading it
+
+Logging:
+      --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
+  -v, --verbose            Shorthand for --log-level=debug
+=== gufo serve audio-generation --help
+exit 0
+--- stdout
+Serve an audio generation model (experimental: /v1/audio/music, /v1/audio/sound-effects).
+
+Usage: gufo serve audio-generation [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Model:
+  -m, --model <DIR>               Model directory
+      --served-model-name <NAME>  Public API model ID (repeatable; the first is primary)
+
+Storage:
+      --root <DIR>  Storage root for media jobs (default: media-jobs)
+      --ttl <SEC>   Completed-job TTL in seconds (default: 3600)
+
+Server:
+  -i, --host <IP>              Bind address
+  -p, --port <N>               Port to listen on
+      --max-connections <N>    Maximum simultaneous HTTP connections
+      --max-request-bytes <N>  Maximum HTTP request body bytes
+      --no-download            Fail when the model is not installed instead of downloading it
+
+Logging:
+      --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
+  -v, --verbose            Shorthand for --log-level=debug
+=== gufo serve frame-postprocess --help
+exit 0
+--- stdout
+Serve an upscaling or frame interpolation model (experimental: /v1/images/upscale, /v1/videos/upscale, /v1/videos/interpolate).
+
+Usage: gufo serve frame-postprocess [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Model:
+  -m, --model <DIR>               Model directory
+      --served-model-name <NAME>  Public API model ID (repeatable; the first is primary)
+
+Storage:
+      --root <DIR>  Storage root for media jobs (default: media-jobs)
+      --ttl <SEC>   Completed-job TTL in seconds (default: 3600)
+
+Server:
+  -i, --host <IP>              Bind address
+  -p, --port <N>               Port to listen on
+      --max-connections <N>    Maximum simultaneous HTTP connections
+      --max-request-bytes <N>  Maximum HTTP request body bytes
+      --no-download            Fail when the model is not installed instead of downloading it
+
+Logging:
+      --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
+  -v, --verbose            Shorthand for --log-level=debug
+=== gufo serve object-generation --help
+exit 0
+--- stdout
+Serve a 3D object generation model (experimental: /v1/3d/generations).
+
+Usage: gufo serve object-generation [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Model:
+  -m, --model <DIR>               Model directory
+      --served-model-name <NAME>  Public API model ID (repeatable; the first is primary)
+
+Storage:
+      --root <DIR>  Storage root for media jobs (default: media-jobs)
+      --ttl <SEC>   Completed-job TTL in seconds (default: 3600)
+
+Server:
+  -i, --host <IP>              Bind address
+  -p, --port <N>               Port to listen on
+      --max-connections <N>    Maximum simultaneous HTTP connections
+      --max-request-bytes <N>  Maximum HTTP request body bytes
+      --no-download            Fail when the model is not installed instead of downloading it
+
+Logging:
+      --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
+  -v, --verbose            Shorthand for --log-level=debug
+=== gufo serve llm
+as gufo serve
+=== gufo serve tts
+exit 2
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=tts
+Error: --model <DIR> is required for tts server
+=== gufo serve asr
+exit 2
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=asr
+Error: --model <DIR> is required for asr server
+=== gufo serve video
+exit 2
+--- stdout
+Start the MiniMax H3 text-to-video HTTP generation server.
+
+Usage: gufo serve video [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Model:
+  -m, --model <DIR>               Operator-supplied MiniMax H3 directory
+      --served-model-name <NAME>  Public API model ID (repeatable; the first is primary)
+
+Storage:
+      --root <DIR>       Storage root for persistent video jobs (default: video-jobs)
+      --manifest <PATH>  Pinned H3 manifest override
+      --ttl <SEC>        Completed-artifact TTL in seconds (default: 3600)
+
+Server:
+  -i, --host <IP>              Bind address
+  -p, --port <N>               Port to listen on
+  -j, --sessions <N>           Preallocated GPU request sessions
+      --max-connections <N>    Maximum simultaneous HTTP connections
+      --max-request-bytes <N>  Maximum HTTP request body bytes
+      --no-download            Fail when the model is not installed instead of downloading it
+
+Logging:
+      --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
+  -v, --verbose            Shorthand for --log-level=debug
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=video
+Error: --model <DIR> is required for video server
+=== gufo serve image
+exit 2
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=image
+Error: --model <DIR> is required for image server
+=== gufo serve embedding
+exit 2
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=embedding
+Error: --model <DIR> is required for embedding server
+=== gufo serve rerank
+exit 2
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=rerank
+Error: --model <DIR> is required for rerank server
+=== gufo serve decision
+exit 2
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=decision
+Error: --model and a positive --context are required for decision server
+=== gufo serve audio-generation
+exit 2
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=audio
+Error: --model <DIR> is required for the audio-generation server
+=== gufo serve frame-postprocess
+exit 2
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=frame
+Error: --model <DIR> is required for the frame-postprocess server
+=== gufo serve object-generation
+exit 2
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=object
+Error: --model <DIR> is required for the object-generation server
+=== gufo serve llm --model missing.gguf
+exit 1
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=llm
+<time> [INFO] [loader] event=load_started kind=text
+Error loading model 'missing.gguf': <...>
+<time> [ERROR] [loader] event=load_failed kind=text
+=== gufo serve tts --model missing.gguf
+exit 1
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=tts
+<time> [INFO] [loader] event=load_started kind=tts
+Error enabling Qwen3-TTS service: <...>
+<time> [ERROR] [loader] event=load_failed kind=tts
+=== gufo serve asr --model missing.gguf
+exit 1
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=asr
+<time> [INFO] [loader] event=load_started kind=asr
+Error enabling Qwen3-ASR service: <...>
+<time> [ERROR] [loader] event=load_failed kind=asr
+=== gufo serve video --model missing.gguf
+exit 1
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=video
+<time> [INFO] [loader] event=load_started kind=video_inventory
+Error enabling MiniMax H3 video service: <...>
+<time> [ERROR] [loader] event=load_failed kind=video_inventory
+=== gufo serve image --model missing.gguf
+exit 1
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=image
+<time> [INFO] [loader] event=load_started kind=qwen_image_21
+Error loading image model qwen-image-21: <...>
+<time> [ERROR] [loader] event=load_failed kind=qwen_image_21
+=== gufo serve embedding --model missing.gguf
+exit 1
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=embedding
+<time> [INFO] [loader] event=load_started kind=embedding_gemma2
+Error enabling EmbeddingGemma 2 service: <...>
+<time> [ERROR] [loader] event=load_failed kind=embedding_gemma2
+=== gufo serve rerank --model missing.gguf
+exit 1
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=rerank
+<time> [INFO] [loader] event=load_started kind=rerank
+Error enabling rerank service: <...>
+<time> [ERROR] [loader] event=load_failed kind=rerank
+=== gufo serve decision --model missing.gguf
+exit 1
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=decision
+<time> [INFO] [loader] event=load_started kind=decision
+Error loading decision model: <...>
+<time> [ERROR] [loader] event=load_failed kind=decision
+=== gufo serve audio-generation --model missing.gguf
+exit 2
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=audio
+<time> [INFO] [loader] event=load_started kind=audio_generation
+Error: no audio_generation provider claims missing.gguf
+<time> [ERROR] [loader] event=load_failed kind=audio_generation
+=== gufo serve frame-postprocess --model missing.gguf
+exit 2
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=frame
+<time> [INFO] [loader] event=load_started kind=frame_postprocess
+Error: no frame_postprocess provider claims missing.gguf
+<time> [ERROR] [loader] event=load_failed kind=frame_postprocess
+=== gufo serve object-generation --model missing.gguf
+exit 2
+--- stderr
+<time> [INFO] [gpu] event=queue_budget kind=object
+<time> [INFO] [loader] event=load_started kind=object_generation
+Error: no object_generation provider claims missing.gguf
+<time> [ERROR] [loader] event=load_failed kind=object_generation
+=== gufo serve help llm
+as gufo serve llm --help
+=== gufo serve nope
+exit 2
+--- stderr
+error: unexpected argument 'nope' found
+
+Usage: gufo serve llm [OPTIONS]
+
+For more information, try '--help'.
+=== gufo serve --port 65536
+exit 2
+--- stderr
+Error: --port must be between 0 and 65535
+=== gufo serve --log-level
+exit 2
+--- stderr
+error: a value is required for '--log-level <LEVEL>' but none was supplied
+
+For more information, try '--help'.
+=== gufo prompt --model missing.gguf hello
+exit 1
+--- stderr
+Error loading GGUF model 'missing.gguf': <...>
+[Model Load]: <n> s (failed)
+=== gufo prompt --model missing.gguf ''
+as gufo prompt --model missing.gguf hello
+=== gufo prompt --temperature x hello
+exit 2
+--- stderr
+error: invalid value 'x' for '--temperature <T>': not a number
+
+Usage: gufo prompt [OPTIONS] [PROMPT]...
+
+For more information, try '--help'.
+=== gufo prompt --temperature 0x1p-1 --model missing.gguf a
+as gufo prompt --model missing.gguf hello
+=== gufo chat --model missing.gguf
+as gufo prompt --model missing.gguf hello
+=== gufo bench --model missing.gguf
+as gufo prompt --model missing.gguf hello
+=== gufo bench -p x
+exit 2
+--- stderr
+error: Invalid token counts for -p
+
+Usage: gufo bench [OPTIONS]
+
+For more information, try '--help'.
+=== gufo video --model missing a cat
+exit 2
+--- stdout
+Generate MiniMax H3 text-to-video on an AMD RDNA 3.5 GPU.
+Supply a model directory and a positional text prompt. Canvas, frame,
+and denoising defaults come from the selected preset.
+
+Usage: gufo video [OPTIONS] [PROMPT]...
+
+Arguments:
+  [PROMPT]...  Prompt words, joined with spaces
+
+Model & Output:
+  -m, --model <DIR>         MiniMax H3 model directory
+  -o, --output <MP4>        Destination MP4 path
+      --preset <NAME>       exact, exact-1344x768, fast, aggressive, or dev (default: exact)
+      --first-frame <FILE>  FL2VA first-frame anchor (PNG/JPEG/WebP, display orientation)
+      --last-frame <FILE>   FL2VA last-frame anchor; with --first-frame the first stretches to the canvas and the last is cover-cropped
+
+Denoising:
+      --seed <N>           Noise RNG seed (default: 42)
+      --width <N>          Override preset internal canvas width
+      --height <N>         Override preset internal canvas height
+      --output-width <N>   Override preset encoded width
+      --output-height <N>  Override preset encoded height
+      --frames <N>         Override preset frame count (22+17n)
+      --steps <N>          Override preset denoising evaluations
+      --blocks <N>         Override preset active DiT prefix blocks
+      --reuse <N>          Override preset denoiser reuse interval (1 = off)
+
+Diagnostics:
+      --attention-kernel <NAME>  row-parallel or scalar (default: row-parallel)
+      --selected-frames <LIST>   Frames to extract (first,middle,last or frame indices)
+      --frames-dir <DIR>         PPM frame dump directory
+      --latents-dir <DIR>        Final F32 latent dump directory
+      --no-audio                 Skip AudioVAE (requires --no-mux)
+      --no-mux                   Skip MP4 composition (requires --frames-dir)
+      --manifest <PATH>          Pinned source manifest override
+      --parameters <PATH>        Parameter report JSON path
+      --report <PATH>            Timing and memory report JSON path
+
+General:
+      --profile  Print phase progress and hardware metrics
+  -h, --help     Print help
+--- stderr
+Error: the selected H3 preset requires --output
+=== gufo video --frames x
+exit 2
+--- stderr
+error: invalid value 'x' for '--frames <N>': not a 32-bit integer
+
+Usage: gufo video [OPTIONS] [PROMPT]...
+
+For more information, try '--help'.
+=== gufo transcribe missing.wav
+as gufo transcribe
+=== gufo transcribe --model missing missing.wav
+exit 1
+--- stderr
+Error: audio file must be between 1 byte and 256 MiB
+=== gufo transcribe --model missing a.wav b.wav
+exit 2
+--- stderr
+Error: supply exactly one audio path
+=== gufo transcribe --model missing --format xml a.wav
+exit 2
+--- stderr
+Error: invalid audio, token capacity, or output format
+=== gufo speak --model missing --output out.wav hello
+exit 2
+--- stderr
+Error: no speech model claims missing
+=== gufo decide --model missing --request {}
+exit 1
+--- stderr
+Error: no decision provider claims missing
+=== gufo diagnose --section nope
+exit 2
+--- stderr
+Error: unknown diagnostic section 'nope'
+=== gufo diagnose unexpected
+exit 2
+--- stderr
+error: unexpected argument 'unexpected' found
+
+Usage: gufo diagnose [OPTIONS]
+
+For more information, try '--help'.
+=== gufo diagnose --validate-artifact missing.gguf
+exit 1
+--- stdout
+=== Artifact Validation Result: [INVALID] ===
+Schema Version  : 1.0.0
+Fingerprint ID  : 
+
+--- Validation Errors ---
+  [ERROR] Could not open artifact file: missing.gguf
+=== gufo probe unexpected
+exit 2
+--- stderr
+error: unexpected argument 'unexpected' found
+
+Usage: gufo probe
+
+For more information, try '--help'.
+=== gufo extension nope
+exit 2
+--- stderr
+error: unrecognized subcommand 'nope'
+
+Usage: gufo extension <COMMAND>
+
+For more information, try '--help'.
+=== gufo extension install /missing --yes
+exit 1
+--- stderr
+Error: no such directory, git source or registry name: /missing
+=== gufo extension remove nope
+exit 1
+--- stderr
+Error: extension nope is not installed
+=== gufo model nope
+exit 2
+--- stderr
+error: unrecognized subcommand 'nope'
+
+Usage: gufo model <COMMAND>
+
+For more information, try '--help'.
+=== gufo model remove nope
+exit 1
+--- stderr
+Error: model nope is not installed
+=== gufo-server --help
+exit 0
+--- stdout
+Fast LLM & DiT video inference engine for AMD RDNA 3.5 APUs (gfx1151 Strix Halo, gfx1150 Strix Point).
+
+Usage: gufo-server [COMMAND]
+
+Commands:
+  serve       Start the OpenAI-compatible HTTP server
+  prompt      Execute one prompt request and exit
+  chat        Start an interactive terminal conversation
+  bench       Benchmark prompt processing and token generation
+  eval        Evaluate an OpenAI-compatible text server
+  video       Generate MiniMax H3 text-to-video
+  transcribe  Transcribe WAV audio with a speech recognition model
+  speak       Synthesize speech or voice-chat with a speech model
+  decide      Answer typed decision questions with a decision model
+  diagnose    Inspect system hardware, memory, and drivers
+  extension   Install, list, rebuild and remove extension modules
+  model       Download, list, update and remove model weights
+  help        Print help for a specific command
+
+Options:
+  -h, --help     Print help
+  -v, --version  Print version
+
+Run 'gufo-server help <COMMAND>' or 'gufo-server <COMMAND> --help' for details on a command
+=== gufo-server --no-such-option
+as gufo serve --no-such-option
+=== gufo-server --model missing.gguf
+as gufo serve llm --model missing.gguf
+=== /opt/caffè/gufo
+exit 0
+--- stdout
+Fast LLM & DiT video inference engine for AMD RDNA 3.5 APUs (gfx1151 Strix Halo, gfx1150 Strix Point).
+
+Usage: /opt/caffè/gufo [COMMAND]
+
+Commands:
+  serve       Start the OpenAI-compatible HTTP server
+  prompt      Execute one prompt request and exit
+  chat        Start an interactive terminal conversation
+  bench       Benchmark prompt processing and token generation
+  eval        Evaluate an OpenAI-compatible text server
+  video       Generate MiniMax H3 text-to-video
+  transcribe  Transcribe WAV audio with a speech recognition model
+  speak       Synthesize speech or voice-chat with a speech model
+  decide      Answer typed decision questions with a decision model
+  diagnose    Inspect system hardware, memory, and drivers
+  extension   Install, list, rebuild and remove extension modules
+  model       Download, list, update and remove model weights
+  help        Print help for a specific command
+
+Options:
+  -h, --help     Print help
+  -v, --version  Print version
+
+Run '/opt/caffè/gufo help <COMMAND>' or '/opt/caffè/gufo <COMMAND> --help' for details on a command
+=== '' --help
+exit 0
+--- stdout
+Fast LLM & DiT video inference engine for AMD RDNA 3.5 APUs (gfx1151 Strix Halo, gfx1150 Strix Point).
+
+Usage: [COMMAND]
+
+Commands:
+  serve       Start the OpenAI-compatible HTTP server
+  prompt      Execute one prompt request and exit
+  chat        Start an interactive terminal conversation
+  bench       Benchmark prompt processing and token generation
+  eval        Evaluate an OpenAI-compatible text server
+  video       Generate MiniMax H3 text-to-video
+  transcribe  Transcribe WAV audio with a speech recognition model
+  speak       Synthesize speech or voice-chat with a speech model
+  decide      Answer typed decision questions with a decision model
+  diagnose    Inspect system hardware, memory, and drivers
+  extension   Install, list, rebuild and remove extension modules
+  model       Download, list, update and remove model weights
+  help        Print help for a specific command
+
+Options:
+  -h, --help     Print help
+  -v, --version  Print version
+
+Run ' help <COMMAND>' or ' <COMMAND> --help' for details on a command

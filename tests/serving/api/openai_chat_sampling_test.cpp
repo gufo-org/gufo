@@ -1,3 +1,4 @@
+#include "tests/support/chat_decode_support.hpp"
 #include "tests/support/doctest.hpp"
 #include "tests/support/openai_chat_test_support.hpp"
 
@@ -5,7 +6,7 @@ namespace {
 
 TEST_CASE("TestAllSamplingControlsReachBackend") {
   FakeBackend backend;
-  const auto response = gufo::server::HandleOpenAiChat(Request(R"({
+  const auto response = gufo::test::HandleOpenAiChat(Request(R"({
         "model":"test-model",
         "messages":[{"role":"user","content":"hello"}],
         "temperature":0.8,
@@ -19,7 +20,7 @@ TEST_CASE("TestAllSamplingControlsReachBackend") {
         "frequency_penalty":0.25,
         "presence_penalty":0.5
       })"),
-                                                       backend);
+                                                     backend);
 
   Expect(response.status == 200, "Complete sampling request is accepted");
   const auto& sampling = backend.last_sampling;
@@ -54,7 +55,7 @@ TEST_CASE("TestUnsupportedSamplingControlsAreRejected") {
       body[field] = value;
       body["stream"] = stream;
       request.body = body.dump();
-      const auto response = gufo::server::HandleOpenAiChat(request, backend);
+      const auto response = gufo::test::HandleOpenAiChat(request, backend);
       Expect(response.status == 400 &&
                  response.body.find(std::string("invalid_") + field) !=
                      std::string::npos,
@@ -67,7 +68,7 @@ TEST_CASE("TestUnsupportedSamplingControlsAreRejected") {
     auto body = gufo::json::parse(request.body);
     body["n"] = choices;
     request.body = body.dump();
-    Expect(gufo::server::HandleOpenAiChat(request, backend).status == 400,
+    Expect(gufo::test::HandleOpenAiChat(request, backend).status == 400,
            "n must be exactly one, without truncation or overflow");
   }
   for (const auto* field :
@@ -80,7 +81,7 @@ TEST_CASE("TestUnsupportedSamplingControlsAreRejected") {
     auto body = gufo::json::parse(request.body);
     body[field] = 0.8;
     request.body = body.dump();
-    const auto response = gufo::server::HandleOpenAiChat(request, backend);
+    const auto response = gufo::test::HandleOpenAiChat(request, backend);
     Expect(response.status == 400 &&
                response.body.find("unsupported_sampling") != std::string::npos,
            "unsupported sampling must not be silently ignored");
@@ -94,7 +95,7 @@ TEST_CASE("TestNeutralLlamaSamplerFields") {
   FakeBackend baseline;
   const auto plain = Request(
       R"({"model":"test-model","messages":[{"role":"user","content":"hello"}]})");
-  Expect(gufo::server::HandleOpenAiChat(plain, baseline).status == 200,
+  Expect(gufo::test::HandleOpenAiChat(plain, baseline).status == 200,
          "plain sampling request is accepted");
   const auto run = [&](std::string_view fields) {
     FakeBackend backend;
@@ -105,7 +106,7 @@ TEST_CASE("TestNeutralLlamaSamplerFields") {
       body[field] = value;
     }
     request.body = body.dump();
-    auto response = gufo::server::HandleOpenAiChat(request, backend);
+    auto response = gufo::test::HandleOpenAiChat(request, backend);
     if (response.status == 200) {
       Expect(backend.last_sampling.temperature ==
                      baseline.last_sampling.temperature &&
@@ -203,7 +204,7 @@ TEST_CASE("TestSamplingRanges") {
       auto body = gufo::json::parse(request.body);
       body[field] = value;
       request.body = body.dump();
-      const auto response = gufo::server::HandleOpenAiChat(request, backend);
+      const auto response = gufo::test::HandleOpenAiChat(request, backend);
       Expect(
           response.status == (value < minimum || value > maximum ? 400 : 200),
           "sampling range is inclusive and checked before float rounding");
@@ -214,7 +215,7 @@ TEST_CASE("TestSamplingRanges") {
 TEST_CASE("TestAssistantReasoningContentReachesBackend") {
   FakeBackend backend;
   backend.pieces = {"Blue"};
-  const auto response = gufo::server::HandleOpenAiChat(Request(R"({
+  const auto response = gufo::test::HandleOpenAiChat(Request(R"({
         "model":"test-model",
         "messages":[
           {"role":"user","content":"Name one color."},
@@ -227,7 +228,7 @@ TEST_CASE("TestAssistantReasoningContentReachesBackend") {
         ],
         "max_tokens":1
       })"),
-                                                       backend);
+                                                     backend);
 
   Expect(response.status == 200, "Assistant reasoning history is accepted");
   Expect(backend.last_request.messages.size() == 3,
@@ -242,7 +243,7 @@ TEST_CASE("TestAssistantReasoningContentReachesBackend") {
 TEST_CASE("TestPiReasoningControlsAndOutputFraming") {
   FakeBackend backend;
   backend.pieces = {"I should verify this.", "</think>\n\n", "Forty-two."};
-  const auto response = gufo::server::HandleOpenAiChat(Request(R"({
+  const auto response = gufo::test::HandleOpenAiChat(Request(R"({
         "model":"test-model",
         "messages":[{"role":"user","content":"What is six times seven?"}],
         "reasoning_effort":"high",
@@ -252,7 +253,7 @@ TEST_CASE("TestPiReasoningControlsAndOutputFraming") {
           "preserve_thinking":false
         }
       })"),
-                                                       backend);
+                                                     backend);
 
   Expect(response.status == 200, "Pi reasoning request is accepted");
   Expect(backend.last_request.reasoning.enabled == true,
@@ -268,7 +269,7 @@ TEST_CASE("TestPiReasoningControlsAndOutputFraming") {
          "Visible answer excludes reasoning");
 
   for (const auto effort : {"low", "medium", "xhigh"}) {
-    const auto native = gufo::server::HandleOpenAiChat(
+    const auto native = gufo::test::HandleOpenAiChat(
         Request("{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\","
                 "\"content\":\"hello\"}],\"chat_template_kwargs\":{"
                 "\"reasoning_effort\":\"" +
@@ -279,7 +280,7 @@ TEST_CASE("TestPiReasoningControlsAndOutputFraming") {
         "Native effort alone enables thinking");
   }
   backend.pieces = {"Done."};
-  const auto disabled = gufo::server::HandleOpenAiChat(
+  const auto disabled = gufo::test::HandleOpenAiChat(
       Request(
           R"({"model":"test-model","messages":[{"role":"user","content":"hello"}],
                   "chat_template_kwargs":{"enable_thinking":false,"reasoning_effort":"low"}})"),
@@ -289,14 +290,14 @@ TEST_CASE("TestPiReasoningControlsAndOutputFraming") {
       "Template enable_thinking=false suppresses the configured effort");
   Expect(disabled.body.find(R"("content":"Done.")") != std::string::npos,
          "Explicit thinking-off produces visible content");
-  const auto vision_ids = gufo::server::HandleOpenAiChat(
+  const auto vision_ids = gufo::test::HandleOpenAiChat(
       Request(
           R"({"model":"test-model","messages":[{"role":"user","content":"hello"}],
                   "chat_template_kwargs":{"add_vision_id":true}})"),
       backend);
   Expect(vision_ids.status == 200 && backend.last_request.add_vision_id,
          "Official add_vision_id option reaches the model formatter");
-  const auto invalid_ids = gufo::server::HandleOpenAiChat(
+  const auto invalid_ids = gufo::test::HandleOpenAiChat(
       Request(
           R"({"model":"test-model","messages":[{"role":"user","content":"hello"}],
                   "chat_template_kwargs":{"add_vision_id":"true"}})"),
@@ -345,9 +346,9 @@ DialectResult RunExternalDialect(const std::vector<std::string>& pieces,
   if (responses) {
     gufo::server::ChatRequest chat;
     chat.reasoning.enabled = true;
-    Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
+    Expect(!gufo::test::DecodeResponseControls(body, &chat),
            "external dialect fixture has valid Responses controls");
-    const auto response = gufo::server::CreateOpenAiResponse(
+    const auto response = gufo::test::CreateOpenAiResponse(
         Request(body.dump()), backend, chat, 512, {}, stream);
     Expect(response.status == 200, "external dialect Responses request works");
     Value result;
@@ -382,7 +383,7 @@ DialectResult RunExternalDialect(const std::vector<std::string>& pieces,
     return out;
   }
   const auto response =
-      gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+      gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
   Expect(response.status == 200, "external dialect chat request works");
   const auto collect = [&](const Value& message) {
     out.content += message.member_str("content");
@@ -507,13 +508,13 @@ TEST_CASE("TestExternalReasoningDialect") {
 TEST_CASE("TestStreamingPromptOpenedReasoning") {
   FakeBackend backend;
   backend.pieces = {"Check", " carefully", "</thi", "nk>\n\n", "Done"};
-  auto response = gufo::server::HandleOpenAiChat(Request(R"({
+  auto response = gufo::test::HandleOpenAiChat(Request(R"({
         "model":"test-model",
         "messages":[{"role":"user","content":"Check it."}],
         "reasoning_effort":"xhigh",
         "stream":true
       })"),
-                                                 backend);
+                                               backend);
   Expect(response.status == 200, "Streaming reasoning request is accepted");
   std::string output;
   response.streaming_body([&](std::string_view chunk) {
@@ -563,7 +564,7 @@ TEST_CASE("TestInitialOutputPhases") {
       body["messages"].push_back(std::move(message));
       body["stream"] = stream;
       const auto response =
-          gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+          gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
       Expect(response.status == 200, "output-phase request succeeds");
       std::string content, reasoning;
       const auto collect = [&](const Value& message) {
@@ -641,7 +642,7 @@ TEST_CASE("TestReasoningAnswerSeparator") {
               "required":["answer","text"],"additionalProperties":false}}})");
               }
               const auto response =
-                  gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+                  gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
               Expect(response.status == 200,
                      "reasoning separator request succeeds");
               std::string content;
@@ -707,7 +708,7 @@ TEST_CASE("TestToolCallAfterPromptClosedReasoning") {
           backend.pieces = {raw};
         }
         const auto response =
-            gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+            gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
         std::string content;
         std::string arguments;
         std::size_t calls = 0;
@@ -749,13 +750,13 @@ TEST_CASE("TestToolCallAfterPromptClosedReasoning") {
 
 TEST_CASE("TestConflictingReasoningControlsAreRejected") {
   FakeBackend backend;
-  const auto response = gufo::server::HandleOpenAiChat(Request(R"({
+  const auto response = gufo::test::HandleOpenAiChat(Request(R"({
         "model":"test-model",
         "messages":[{"role":"user","content":"hello"}],
         "reasoning_effort":"high",
         "chat_template_kwargs":{"enable_thinking":false}
       })"),
-                                                       backend);
+                                                     backend);
   Expect(response.status == 400, "Conflicting reasoning controls are rejected");
   Expect(response.body.find("invalid_reasoning") != std::string::npos,
          "Reasoning conflict has a stable error code");

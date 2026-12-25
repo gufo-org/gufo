@@ -37,7 +37,7 @@ TEST_CASE("TestBracketDenseContent") {
         R"({"model":"test-model","messages":[{"role":"user","content":"echo it"}],)"
         R"("reasoning_effort":"none"})");
     const auto buffered =
-        gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+        gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
     const auto parsed = gufo::json::parse(buffered.body);
     const auto* message = parsed.find("choices")->items()[0].find("message");
     Expect(message->member_str("content") == dense + tail,
@@ -45,7 +45,7 @@ TEST_CASE("TestBracketDenseContent") {
 
     body["stream"] = true;
     const auto streamed =
-        gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+        gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
     std::string content;
     streamed.streaming_body([&](std::string_view chunk) {
       if (chunk == "data: [DONE]\n\n")
@@ -132,7 +132,7 @@ TEST_CASE("TestParallelCallSeparatorIsNotContent") {
           for (char byte : raw)
             backend.pieces.emplace_back(1, byte);
           const auto response =
-              gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+              gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
           std::string content;
           std::set<std::string> names;
           bool null_content = false;
@@ -194,7 +194,7 @@ TEST_CASE("TestLogprobs") {
       body["stream"] = stream;
       body["top_logprobs"] = static_cast<int>(count);
       const auto response =
-          gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+          gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
       Expect(response.status == 200, "logprobs request accepted");
       std::vector<Value> entries;
       const auto collect = [&](const Value& payload) {
@@ -249,7 +249,7 @@ TEST_CASE("TestLogprobs") {
         body["tools"] = gufo::json::parse(
             R"([{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}])");
       const auto response =
-          gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+          gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
       Expect(response.status == 200, "parsed logprob request accepted");
       std::vector<std::string> tokens;
       std::string wire;
@@ -291,11 +291,10 @@ TEST_CASE("TestLogprobs") {
     const auto parsed_fields = gufo::json::parse(fields);
     for (const auto& [key, value] : parsed_fields.members())
       body[key] = value;
-    Expect(
-        gufo::server::HandleOpenAiChat(Request(body.dump()), backend).status ==
-                400 &&
-            backend.chat_calls == 0,
-        "invalid logprobs rejected before generation");
+    Expect(gufo::test::HandleOpenAiChat(Request(body.dump()), backend).status ==
+                   400 &&
+               backend.chat_calls == 0,
+           "invalid logprobs rejected before generation");
   }
 }
 
@@ -304,7 +303,7 @@ TEST_CASE("TestChatUsageReportsReasoningTokens") {
     FakeBackend backend;
     backend.pieces = {"Answer"};
     backend.reasoning_tokens = reasoning;
-    auto response = gufo::server::HandleOpenAiChat(
+    auto response = gufo::test::HandleOpenAiChat(
         Request(
             R"({"model":"test-model","messages":[{"role":"user","content":"hello"}]})"),
         backend);
@@ -525,7 +524,7 @@ TEST_CASE("TestProviderToolDialect") {
     body["tools"] = gufo::json::parse(tools);
     body["stream"] = stream;
     const auto response =
-        gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+        gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
     std::string events;
     if (stream)
       response.streaming_body([&](std::string_view part) {
@@ -548,7 +547,7 @@ TEST_CASE("TestProviderToolDialect") {
       "messages":[{"role":"user","content":"go"}],"tool_choice":"auto"})");
     body["tools"] = gufo::json::parse(tools);
     const auto response =
-        gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+        gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
     const auto output = gufo::json::parse(response.body);
     const auto* message = output.find("choices")->items()[0].find("message");
     Expect(response.status == 200 && !message->contains("tool_calls") &&

@@ -116,16 +116,22 @@ bool Executor::GatedDense(const DeviceLayer& l, const float* x, float* out,
 }
 
 void Executor::PrepareHalfInput(const float* x, std::uint32_t rows,
-                                std::uint32_t cols) const {
+                                std::uint32_t cols, bool packed) const {
+  const std::size_t stride = packed ? cols : HalfStride(cols);
   if (half_src_ == x && half_rows_ == rows && half_cols_ == cols &&
-      !half_bf16_) {
+      half_stride_ == stride && !half_bf16_) {
     return;
   }
-  NarrowActivations(x, s_.x_half, false, static_cast<std::size_t>(rows) * cols,
-                    stream_);
+  if (stride == cols)
+    NarrowActivations(x, s_.x_half, false,
+                      static_cast<std::size_t>(rows) * cols, stream_);
+  else
+    NarrowActivationRows(x, static_cast<__half*>(s_.x_half), rows, cols, stride,
+                         stream_);
   half_src_ = x;
   half_rows_ = rows;
   half_cols_ = cols;
+  half_stride_ = stride;
   half_bf16_ = false;
 }
 
@@ -142,7 +148,7 @@ bool Executor::HalfRowsGemm(const DeviceTensor& w, const float* x, float* out,
   }
   PrepareHalfInput(x, rows, w.cols);
   return DenseF16Gemm(WeightsOf(w), DenseRowsOf(w), half, out, rows, w.rows,
-                      w.cols, stream_);
+                      w.cols, stream_, HalfStride(w.cols));
 }
 
 bool Executor::DenseF16Route(const DeviceTensor& w,
@@ -307,13 +313,19 @@ bool Executor::Dense(const DeviceTensor& w, const float* x, float* out,
   }
   const bool bf16 = w.type == GgmlType::kBF16;
   const hipDataType type = bf16 ? HIP_R_16BF : HIP_R_16F;
+  if (!bf16 && BlasLt::UsesOwnKernel(type, m, k)) {
+    PrepareHalfInput(x, n_tokens, w.cols);
+    return blaslt_->Gemm(w.data, s_.x_half, out, type, m, n, k, error_msg,
+                         HalfStride(w.cols));
+  }
   if (!(half_src_ == x && half_rows_ == n_tokens && half_cols_ == w.cols &&
-        half_bf16_ == bf16)) {
+        half_stride_ == w.cols && half_bf16_ == bf16)) {
     NarrowActivations(x, s_.x_half, bf16, static_cast<std::size_t>(n) * k,
                       stream_);
     half_src_ = x;
     half_rows_ = n_tokens;
     half_cols_ = w.cols;
+    half_stride_ = w.cols;
     half_bf16_ = bf16;
   }
   return blaslt_->Gemm(w.data, s_.x_half, out, type, m, n, k, error_msg);
@@ -552,7 +564,8 @@ bool Executor::FusedDownInput(const DeviceLayer& l) const {
   return moe_down_q8_state_ != nullptr && g.format_state == nullptr &&
          u.format_state == nullptr && d.format_state == nullptr &&
          g.type == u.type && g.rows == u.rows && g.cols == u.cols &&
-         g.experts == u.experts && g.rows <= c.expert_ff && g.rows % 32 == 0 &&
+         g.experts == u.experts && g.rows <= c.expert_ff &&
+         qwen4exp_mmq_moe_down_view(static_cast<int>(g.rows)) &&
          g.rows <= kMoeDownQ8Rows && c.num_experts_used > 1 &&
          c.num_experts_used <= 32 && d.cols == g.rows &&
          (g.type == GgmlType::kQ4_K || g.type == GgmlType::kQ5_K ||
@@ -617,7 +630,7 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
             gamma, s_.xn_half, s_.xn_q8t, n_tokens, c.hidden_size, c.hc_count,
             c.rms_eps, stream_, deferred ? s_.block_out : nullptr,
             deferred ? s_.hc_defer_w : nullptr, s_.inject, fused_w, res16,
-            res16_live_, steer)) {
+            res16_live_, steer, XnHalfPad(), expert_stride_)) {
       inject_fused_ = fused_w;
       if (res16 != nullptr)
         res16_live_ = true;
@@ -631,7 +644,7 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
     MoeEpilogueVec4F16(down, s_.weights, s_.shexp_out,
                        s_.router + c.num_experts, c.num_experts + 1,
                        s_.block_out, n_tokens, c.num_experts_used,
-                       c.hidden_size, stream_);
+                       c.hidden_size, stream_, expert_stride_);
   }
   const bool defer_now = xn_half_ && defer && c.hc_count == 4;
   // A deferring F16 combine only reads the residual: it may stay BF16.
@@ -648,11 +661,12 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
     // The FFN combine that follows rereads this block output (42 MB at
     // 4,096 tokens) instead of this combine writing the residual and the
     // next reading it back (168 MB each).
-    res_deferred_ = HcCombineF16(
-        res, s_.block_out, s_.inject, inject_parts_, gamma, s_.xn_half,
-        s_.xn_q8t, n_tokens, c.hidden_size, c.hc_count, c.rms_eps, stream_,
-        defer_now ? s_.hc_defer_w : nullptr, s_.inject,
-        defer_now ? fused_inject : nullptr, read16 ? s_.res16 : nullptr, steer);
+    res_deferred_ =
+        HcCombineF16(res, s_.block_out, s_.inject, inject_parts_, gamma,
+                     s_.xn_half, s_.xn_q8t, n_tokens, c.hidden_size, c.hc_count,
+                     c.rms_eps, stream_, defer_now ? s_.hc_defer_w : nullptr,
+                     s_.inject, defer_now ? fused_inject : nullptr,
+                     read16 ? s_.res16 : nullptr, steer, XnHalfPad());
     if (res_deferred_)
       inject_fused_ = fused_inject;
     return;
@@ -848,21 +862,23 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
                         half_only || no_f32 ? nullptr : mixed,
                         static_cast<__half*>(s_.x_half),
                         half_only ? nullptr : s_.x_q8t, inject, n_tokens,
-                        c.hidden_size, c.hc_low_rank, stream_)) {
+                        c.hidden_size, c.hc_low_rank, stream_,
+                        HalfStride(c.hidden_size), XnHalfPad())) {
         AssignError(error_msg, "fused HC projection failed");
         return false;
       }
     } else {
-      HcMixEpilogueVec4F16(s_.xn_half, s_.hc_gate,
-                           fused_inject ? m.inject.f32() : nullptr, mixed,
-                           extras ? static_cast<__half*>(s_.x_half) : nullptr,
-                           extras ? s_.x_q8t : nullptr, inject, n_tokens,
-                           c.hidden_size, stream_);
+      HcMixEpilogueVec4F16(
+          s_.xn_half, s_.hc_gate, fused_inject ? m.inject.f32() : nullptr,
+          mixed, extras ? static_cast<__half*>(s_.x_half) : nullptr,
+          extras ? s_.x_q8t : nullptr, inject, n_tokens, c.hidden_size, stream_,
+          HalfStride(c.hidden_size), XnHalfPad());
     }
     if (extras) {
       half_src_ = mixed;
       half_rows_ = n_tokens;
       half_cols_ = c.hidden_size;
+      half_stride_ = HalfStride(c.hidden_size);
       half_bf16_ = false;
       if (!half_only || !fused_projection) {
         q8t_src_ = mixed;
@@ -1284,7 +1300,7 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
               rows.tokens[i] = checkpoint.tokens[i];
             return rows;
           }(),
-          side_stream_, side_start_);
+          side_stream_, side_start_, HalfStride(l.ssm_in.cols));
       if (convolved) {
         if (!Check(hipEventRecord(side_done_, side_stream_), "side stream join",
                    error_msg)) {
@@ -1297,8 +1313,7 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
     }
     const auto& w = l.ssm_in;
     if (project_output && PrefetchOutputEarly(w, n_tokens))
-      Prefetch(n_tokens, &l.hc_ffn.down, kPrefetchMixerBytes, &l.ssm_out,
-               kPrefetchOutputBytes);
+      Prefetch(n_tokens, &l.ssm_out, kPrefetchOutputBytes);
     qkv_stride = z_stride = w.rows;
     if (!projections_ready && !convolved) {
       // Only the epilogue needs Z. Keep a compact [QKV | Z prefix]
@@ -1356,8 +1371,8 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
   if (!projections_ready && !convolved)
     AddMixerInputs(l, x, n_tokens, LoraRegime(n_tokens));
   if (project_output && !PrefetchOutputEarly(l.ssm_in, n_tokens))
-    Prefetch(n_tokens, &l.hc_ffn.down, kPrefetchMixerBytes, &l.ssm_out,
-             kPrefetchOutputBytes);
+    Prefetch(n_tokens, &l.ssm_out,
+             n_tokens == 1 ? kPrefetchOutputBytes : kPrefetchRowsOutputBytes);
   // GatedDeltaNet runs a decode pass's alpha/beta projection itself, inside
   // its fused launch where it has one.
   GdnAlphaBeta alpha_beta;
@@ -1610,8 +1625,7 @@ bool Executor::DefaultAttention(
   // Projected rows still use fusion, but have no projection to overlap.
   const bool early = !sparse && PrefetchOutputEarly(l.attn_qkv, n_tokens);
   if (project_output && early)
-    Prefetch(n_tokens, &l.hc_ffn.down, kPrefetchMixerBytes, &l.attn_out,
-             kPrefetchOutputBytes);
+    Prefetch(n_tokens, &l.attn_out, kPrefetchOutputBytes);
   const bool overlap =
       fused_indexer && !projections_ready && decode_overlap_ && !side_pending_;
   // Require producer-written Q8_1 rows so neither branch stages x. Honor
@@ -1650,7 +1664,7 @@ bool Executor::DefaultAttention(
           static_cast<const __half*>(s_.x_half), l.attn_q_norm.f32(),
           l.attn_k_norm.f32(), s_.q, s_.attn_gate, s.k_cache, s.v_cache,
           n_tokens, pos, c.rope_theta, c.rms_eps, heads.attn, c.hidden_size,
-          stream_, s.rope, yarn_, heads.attn_kv);
+          stream_, s.rope, yarn_, heads.attn_kv, HalfStride(c.hidden_size));
       if (!prepared) {
         AssignError(error_msg, "fused attention projection failed");
         return false;
@@ -1668,14 +1682,14 @@ bool Executor::DefaultAttention(
           !pass_lora_ && !projections_ready && !prefill_phase &&
           checkpoints.count == 0 && n_tokens <= 8 && !MatrixRows(n_tokens) &&
           key.type == GgmlType::kBF16 && !key.format_state && !key.c12 &&
-          key.rows == 128 && key.cols == 2048 && c.indexer_head_dim == 128 &&
-          heads.attn == 16 && heads.attn_kv == 2 && heads.attn_dim == 256 &&
-          c.rotary_dim == 64 && l.attn_qkv.rows == 9216 &&
+          key.rows == 128 && key.cols % 512 == 0 && c.indexer_head_dim == 128 &&
+          heads.attn_dim == 256 && c.rotary_dim == 64 &&
+          l.attn_qkv.rows == 2 * (heads.attn + heads.attn_kv) * 256 &&
           (reinterpret_cast<std::uintptr_t>(key.data) |
            reinterpret_cast<std::uintptr_t>(x)) %
                   16 ==
               0)
-        raw_keys = {key.data, x, s.index_k, index_capacity};
+        raw_keys = {key.data, x, s.index_k, index_capacity, key.cols};
       prepared = PrepareAttention(
           s_.qg, l.attn_qkv.rows, l.attn_q_norm.f32(), l.attn_k_norm.f32(),
           s_.q, s_.attn_gate, s.k_cache, s.v_cache, n_tokens, heads.attn,
@@ -1713,8 +1727,7 @@ bool Executor::DefaultAttention(
                 nullptr, n_tokens, heads.attn, heads.attn_dim, 0, stream_);
   }
   if (project_output && !sparse && !early)
-    Prefetch(n_tokens, &l.hc_ffn.down, kPrefetchMixerBytes, &l.attn_out,
-             kPrefetchOutputBytes);
+    Prefetch(n_tokens, &l.attn_out, kPrefetchOutputBytes);
   if (!prepared) {
     RmsNormRows(s_.q, l.attn_q_norm.f32(), s_.q, n_tokens * heads.attn,
                 heads.attn_dim, 1, c.rms_eps, stream_);
@@ -1843,6 +1856,10 @@ bool Executor::DefaultAttention(
   }
   if (side_qkv && !JoinSide(error_msg))
     return false;
+  // Sparse attention's loads leave memory bandwidth free: read the output
+  // projection ahead beside it.
+  if (sparse && project_output)
+    Prefetch(n_tokens, &l.attn_out, kPrefetchOutputBytes);
   // Wide batches run the fused WMMA kernel (never inside a graph: the kv
   // extent is a host value), output gate included, skipping the key tiles
   // no query of a block selected; the per-token kernel covers the rest.
@@ -2109,6 +2126,13 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
       up.experts == gate.experts &&
       (gate.type == GgmlType::kQ4_K || gate.type == GgmlType::kQ5_K);
   auto* groups = group ? reinterpret_cast<std::int32_t*>(s_.up_e) : nullptr;
+  // The router's weights are mostly cached by the mixer before it: read the
+  // shared expert's gate and up projections ahead beside it. Passes of several
+  // rows gain nothing from it with BF16 ones (Qwen4 UD-Q8).
+  if (decode_overlap_ && SharedExpertOverlaps(l, n_tokens) &&
+      (n_tokens == 1 || l.shexp_gate.type == GgmlType::kQ8_0))
+    Prefetch(n_tokens, &l.shexp_gate, WeightBytes(l.shexp_gate), &l.shexp_up,
+             WeightBytes(l.shexp_up));
   // Router logits and the shared-expert gate come out of one GEMM.
   // A decode pass projects and selects in one launch (see RouterFusedKernel).
   const bool fused =
@@ -2289,8 +2313,8 @@ bool Executor::SharedExpertRows(const DeviceLayer& l, const float* x,
   if (!Dense(l.shexp_down, s_.shexp_up, s_.shexp_out, n_tokens, error_msg))
     return false;
   if (lora)
-    pass_lora_->Add(*lora, s_.shexp_up, s_.shexp_out, n_tokens,
-                    LoraRegime(n_tokens), stream_);
+    AddLoraRows(*lora, s_.shexp_up, s_.shexp_out, n_tokens,
+                LoraRegime(n_tokens));
   return ClearPeerSharedExpert(l, s_.shexp_out, n_tokens, error_msg);
 }
 
@@ -2445,7 +2469,7 @@ std::size_t DecodeWeightBytes(const DeviceTensor& w) {
 
 bool Executor::PrefetchOutputEarly(const DeviceTensor& input,
                                    std::uint32_t n_tokens) {
-  return n_tokens == 1 && DecodeWeightBytes(input) <= kPrefetchEarlyBytes;
+  return n_tokens == 1 && input.type == GgmlType::kQ8_0;
 }
 
 void Executor::Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
@@ -2468,8 +2492,7 @@ void Executor::Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
   if (hipEventRecord(prefetch_fork_, stream_) != hipSuccess ||
       hipStreamWaitEvent(side_stream_, prefetch_fork_, 0) != hipSuccess)
     return;
-  PrefetchRangesKernelLaunch(
-      ranges, config().hidden_size / kPrefetchBlockHidden, side_stream_);
+  PrefetchRangesKernelLaunch(ranges, kPrefetchBlocks, side_stream_);
   prefetch_pending_ = true;
 }
 
@@ -2494,7 +2517,7 @@ void Executor::PrefetchStep() const {
   if (ranges.count == 0 || hipEventRecord(step_fork_, stream_) != hipSuccess ||
       hipStreamWaitEvent(side_stream_, step_fork_, 0) != hipSuccess)
     return;
-  PrefetchRangesKernelLaunch(ranges, kStepPrefetchBlocks, side_stream_);
+  PrefetchRangesKernelLaunch(ranges, kPrefetchBlocks, side_stream_);
 }
 
 void Executor::JoinPrefetch() const {
@@ -2573,16 +2596,8 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
                   stream_);
     // The GEMMs read F16 token rows: the router's F16 GEMM (or the mix)
     // usually left them in s_.x_half already.
-    if (!(half_src_ == x && half_rows_ == n_tokens &&
-          half_cols_ == c.hidden_size && !half_bf16_)) {
-      NarrowActivations(x, s_.x_half, false,
-                        static_cast<std::size_t>(n_tokens) * c.hidden_size,
-                        stream_);
-      half_src_ = x;
-      half_rows_ = n_tokens;
-      half_cols_ = c.hidden_size;
-      half_bf16_ = false;
-    }
+    PrepareHalfInput(x, n_tokens, c.hidden_size);
+    const std::size_t x_stride = HalfStride(c.hidden_size);
     const auto* x_half = static_cast<const __half*>(s_.x_half);
     // Prefill pairs the gate/up projections and applies SwiGLU without
     // materializing the gate; decode-time batches keep separate projections.
@@ -2591,23 +2606,28 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
         l.ffn_gate_exps.type == GgmlType::kQ8_0   ? WeightType::kQ8_0
         : l.ffn_gate_exps.type == GgmlType::kQ5_K ? WeightType::kQ5_K
                                                   : WeightType::kQ4_K;
+    // The paired rows stay in expert order for the down projection, unless an
+    // adapter reads them by slot or their padded buckets outgrow the scratch.
+    const bool in_place =
+        routed_wide_tiles_ != 0 && !lora && expert_ff % 64 == 0 &&
+        RoutedCompactRows(slots, c.num_experts) <= std::size_t{2} * slots;
     const bool gated_ok =
         routed_wide_tiles_ != 0
-            ? RoutedGatedF16Gemm(l.ffn_gate_exps.data, l.ffn_up_exps.data,
-                                 gate_type, x_half, s_.routed_tiles,
-                                 routed_wide_tiles_, s_.routed_bounds,
-                                 s_.rows_token, s_.rows_slot, up_half,
-                                 expert_ff, c.hidden_size, stream_)
+            ? RoutedGatedF16Gemm(
+                  l.ffn_gate_exps.data, l.ffn_up_exps.data, gate_type, x_half,
+                  s_.routed_tiles, routed_wide_tiles_, s_.routed_bounds,
+                  s_.rows_token, in_place ? nullptr : s_.rows_slot, up_half,
+                  expert_ff, c.hidden_size, stream_, x_stride)
             : (RoutedF16Gemm(l.ffn_gate_exps.data, gate_type, x_half,
                              s_.routed_tiles, routed_n_tiles_,
                              routed_tile_rows_, s_.routed_bounds, s_.rows_token,
                              s_.rows_slot, nullptr, s_.gate_e, nullptr,
-                             expert_ff, c.hidden_size, stream_) &&
+                             expert_ff, c.hidden_size, stream_, x_stride) &&
                RoutedF16Gemm(l.ffn_up_exps.data, gate_type, x_half,
                              s_.routed_tiles, routed_n_tiles_,
                              routed_tile_rows_, s_.routed_bounds, s_.rows_token,
                              s_.rows_slot, s_.gate_e, nullptr, up_half,
-                             expert_ff, c.hidden_size, stream_));
+                             expert_ff, c.hidden_size, stream_, x_stride));
     if (!gated_ok) {
       AssignError(error_msg, "routed F16 gate/up GEMM failed");
       return false;
@@ -2623,7 +2643,9 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
     // Q6_K rows take the 128-row tiles at every width (routed_down_tiles_).
     const bool q6k_down = !wide_down && down_type == WeightType::kQ6_K;
     // The down projection's rows are F16 too: the epilogue reads half the
-    // bytes of the largest routed intermediate.
+    // bytes of the largest routed intermediate. An adapter updates them
+    // packed.
+    expert_stride_ = wide_down && !lora ? PaddedExpertStride() : c.hidden_size;
     if (!RoutedF16Gemm(
             l.ffn_down_exps.data, down_type, up_half,
             q6k_down ? s_.routed_tiles + routed_n_tiles_ : s_.routed_tiles,
@@ -2631,9 +2653,9 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
             : q6k_down ? routed_down_tiles_
                        : routed_n_tiles_,
             wide_down || q6k_down ? 128 : routed_tile_rows_, s_.routed_bounds,
-            s_.rows_slot, s_.rows_slot, nullptr, nullptr,
+            in_place ? nullptr : s_.rows_slot, s_.rows_slot, nullptr, nullptr,
             reinterpret_cast<__half*>(s_.down_e), c.hidden_size, expert_ff,
-            stream_)) {
+            stream_, 0, expert_stride_)) {
       AssignError(error_msg, "routed F16 down GEMM failed");
       return false;
     }
@@ -2663,8 +2685,7 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
       return false;
     }
     if (lora)
-      pass_lora_->AddIndexed(*lora, s_.gate_e, s_.down_e, slots,
-                             {s_.ids, nullptr, nullptr}, stream_);
+      AddLoraSlots(*lora, s_.gate_e, s_.down_e, slots, s_.ids);
   } else {
     if (!gated_ready_ &&
         !GatedExperts(l.ffn_gate_exps, l.ffn_up_exps, x, s_.ids, s_.gate_e,
@@ -2689,8 +2710,7 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
       return false;
     }
     if (lora)
-      pass_lora_->AddIndexed(*lora, s_.gate_e, s_.down_e, slots,
-                             {s_.ids, nullptr, nullptr}, stream_);
+      AddLoraSlots(*lora, s_.gate_e, s_.down_e, slots, s_.ids);
   }
   // The epilogue reads the shared expert's output.
   if (!JoinSide(error_msg))
@@ -2711,7 +2731,7 @@ void Executor::MoeEpilogueRows(float* out, std::uint32_t n_tokens,
       MoeEpilogueVec4F16(reinterpret_cast<const __half*>(s_.down_e), s_.weights,
                          s_.shexp_out, s_.router + c.num_experts,
                          c.num_experts + 1, out, n_tokens, used, c.hidden_size,
-                         stream_);
+                         stream_, expert_stride_);
     }
   } else if (MatrixRows(n_tokens)) {
     MoeEpilogueVec4(s_.down_e, s_.weights, s_.shexp_out,

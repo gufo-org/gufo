@@ -94,20 +94,23 @@ jobs:
           repository: ${{ inputs.release-tag && 'gufo-org/gufo' || github.repository }}
           ref: ${{ inputs.release-tag && format('refs/tags/{0}', inputs.release-tag) || github.ref }}
 
-      # The executable stays at the release tag. Packaging tools may be newer
-      # (for example, repairing a missing runtime in an already released ZIP).
+      # The executable stays at the release tag. The packaging tools are main's,
+      # so a packaging fix needs no new tag.
       - name: Check out release packaging tools
         if: inputs.release-tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: gufo-org/gufo
-          ref: main
+          # main's head, or the branch a trial run was started from.
+          ref: ${{ github.sha }}
           path: build/gufo-packaging
+          # The bundle checks read src/platform/os/runtime_libraries.json.
           sparse-checkout: |
             tools/windows
             tools/ci
             tests/tools
             licenses
+            src/platform/os
           persist-credentials: false
 
       - name: Select release packaging tools
@@ -204,6 +207,66 @@ jobs:
         if: env.SAVE_SHARED == 'true'
         continue-on-error: true
         run: python tools/ci/cache_growth.py snapshot "$env:RUNNER_TEMP\ccache" "$env:RUNNER_TEMP\cache-growth.json"
+
+      # One Rust cache for both parts: they compile the same crates with the same
+      # commands, in one target directory path. sccache keys on that path.
+      - name: Restore Rust compiler cache
+        if: ${{ !inputs.release-tag }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\sccache-store
+          key: gufo-windows-rust-v1-${{ hashFiles('rust-toolchain.toml') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            gufo-windows-rust-v1-${{ hashFiles('rust-toolchain.toml') }}-
+
+      - name: Snapshot restored Rust compiler cache
+        if: env.SAVE_SHARED == 'true' && inputs.part == 'checks'
+        continue-on-error: true
+        run: python tools/ci/cache_growth.py snapshot "$env:RUNNER_TEMP\sccache-store" "$env:RUNNER_TEMP\rust-growth.json"
+
+      # Cargo compiles through sccache once it has compiled two test files: its
+      # server also starts when the cache directory is unusable, and the crates'
+      # C files would fail then. Without sccache Cargo compiles as usual.
+      # Release builds use neither, so nothing cached goes into a release.
+      - name: Set up sccache for Rust
+        if: ${{ !inputs.release-tag }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          SCCACHE_VERSION: v0.22.0
+          SCCACHE_SHA256: 4a66f4175d9492f1b8912113713a4656521f90b9b3cd0189e2ce0f5ccd16ce7d
+        run: |
+          $name = "sccache-$env:SCCACHE_VERSION-x86_64-pc-windows-msvc"
+          $archive = "$env:RUNNER_TEMP\sccache.zip"
+          curl.exe --fail --location --retry 3 --no-progress-meter --output $archive `
+            "https://github.com/mozilla/sccache/releases/download/$env:SCCACHE_VERSION/$name.zip"
+          if ($LASTEXITCODE -ne 0) { throw 'cannot download sccache' }
+          $sha = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+          if ($sha -ne $env:SCCACHE_SHA256) { throw "sccache has sha256 $sha, expected $env:SCCACHE_SHA256" }
+          Expand-Archive $archive "$env:RUNNER_TEMP\sccache"
+          $sccache = "$env:RUNNER_TEMP\sccache\$name\sccache.exe"
+          $settings = @{
+            SCCACHE_DIR = "$env:RUNNER_TEMP\sccache-store"
+            SCCACHE_CACHE_SIZE = '1G'
+            SCCACHE_IDLE_TIMEOUT = '0'
+            SCCACHE_IGNORE_SERVER_IO_ERROR = '1'
+          }
+          foreach ($setting in $settings.GetEnumerator()) {
+            Set-Item "env:$($setting.Key)" $setting.Value
+            "$($setting.Key)=$($setting.Value)" >> $env:GITHUB_ENV
+          }
+          New-Item -ItemType Directory -Force $env:SCCACHE_DIR | Out-Null
+          & $sccache --start-server
+          if ($LASTEXITCODE -ne 0) { throw 'the sccache server did not start' }
+          $trial = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\sccache-trial"
+          'pub fn trial() {}' > "$trial\trial.rs"
+          & $sccache rustc --crate-name trial --crate-type lib --emit=link --out-dir "$trial" "$trial\trial.rs"
+          if ($LASTEXITCODE -ne 0) { throw 'sccache cannot compile Rust' }
+          'int trial;' > "$trial\trial.c"
+          & $sccache cl /nologo /c "$trial\trial.c" "/Fo$trial\trial.obj"
+          if ($LASTEXITCODE -ne 0) { throw 'sccache cannot compile C' }
+          & $sccache --zero-stats | Out-Null
+          "RUSTC_WRAPPER=$sccache" >> $env:GITHUB_ENV
 
       - name: Restore vcpkg binary cache
         id: vcpkg-cache
@@ -374,8 +437,8 @@ jobs:
           restore-keys: |
             gufo-npu-windows-v1-${{ steps.iron.outputs.key }}-
 
-      # Pull requests save the designs and the Loom runtime too: a few MB, under
-      # a cap for all pull requests together.
+      # Pull requests save the designs too: small, under a cap for all pull
+      # requests together.
       - name: Check for room to save compiled designs
         id: npu-room
         if: steps.iron-python.outcome == 'success' && env.SAVE_CACHES == 'true'
@@ -478,23 +541,18 @@ jobs:
           path: external-extension
           persist-credentials: false
 
-      # Building the Loom runtime from hrx-system takes most of the build step,
-      # and HRX's configure downloads pinned sources, one of them from a host
-      # without a mirror. A cached library takes the loom-text-embed
-      # pkg-config path in src/models/loom/runtime.cmake instead.
-      - name: Restore Loom runtime
-        id: loom-runtime
-        if: hashFiles('src/models/loom/runtime.cmake') != ''
+      # Building hrx-system's libraries takes most of the build step, and HRX's
+      # configure downloads pinned sources, one of them from a host without a
+      # mirror. src/models/loom/runtime.cmake builds the embedding shim against
+      # a cached export of them, so the key leaves the shim (embed/) out. The
+      # libraries take in the C++ headers of the runner's Visual Studio.
+      - name: Restore Loom libraries
+        id: loom-upstream
+        if: hashFiles('src/models/loom/upstream/loom_upstream.cmake') != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: C:/gufo-loom-runtime
-          key: gufo-loom-runtime-windows-v1-${{ env.SDK_SHA256 }}-${{ hashFiles('src/models/loom/runtime.cmake', 'src/models/loom/embed/**') }}
-
-      - name: Use cached Loom runtime
-        if: steps.loom-runtime.outputs.cache-hit == 'true'
-        run: |
-          "PKG_CONFIG_PATH=C:/gufo-loom-runtime/lib/pkgconfig" >> $env:GITHUB_ENV
-          "GUFO_LOOM_RUNTIME_CACHED=1" >> $env:GITHUB_ENV
+          path: C:/gufo-loom-upstream
+          key: gufo-loom-upstream-windows-v1-${{ env.SDK_SHA256 }}-${{ env.VCToolsVersion }}-${{ hashFiles('src/models/loom/runtime.cmake', 'src/models/loom/upstream/**', 'src/models/loom/embed/loom_msvc_stl.cmake') }}
 
       # Step limits stay below the job's 120 minutes so the cache saves at the
       # end still run after a slow or cold build.
@@ -523,6 +581,7 @@ jobs:
         timeout-minutes: 40
         env:
           EXTERNAL_EXTENSION_REPO: ${{ inputs.extension-repo }}
+          LOOM_CACHED: ${{ steps.loom-upstream.outputs.cache-hit }}
         run: |
           $identity = @("-DGUFO_EXTENSIONS_FROM_LOCK=OFF")
           if ($env:GUFO_RELEASE_VERSION) {
@@ -548,24 +607,70 @@ jobs:
           # The CPU tests' Python scripts run under the interpreter with their modules.
           $python = @()
           if ($env:TEST_PYTHON) { $python = @("-DPython3_EXECUTABLE=$env:TEST_PYTHON") }
+          $loom = @()
+          if ($env:LOOM_CACHED -eq 'true') { $loom = @('-DGUFO_LOOM_UPSTREAM=C:/gufo-loom-upstream') }
           python "$env:GUFO_PACKAGING_ROOT/tools/windows/check_extension_packages.py" @packageArgs
           if ($LASTEXITCODE -ne 0) { throw 'extension dependencies are missing from the vcpkg manifest' }
           # ccache cannot cache objects that write a shared /Zi PDB: embed
           # the debug info in each object instead (/Z7).
-          cmake --preset $env:PRESET -DBUILD_TESTING=ON "-DCMAKE_HIP_COMPILER_ROCM_ROOT=$env:SDK_ROOT" `
+          # The published ZIP ships no assertions or debug checks; the bundle
+          # for Devlab and the CPU checks keep them.
+          $testing = if ($env:GUFO_RELEASE_VERSION -and $env:PRESET -eq 'windows-release') { 'OFF' } else { 'ON' }
+          cmake --preset $env:PRESET "-DBUILD_TESTING=$testing" "-DCMAKE_HIP_COMPILER_ROCM_ROOT=$env:SDK_ROOT" `
             -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
             -DOpenMP_CXX_LIB_NAMES=libomp "-DOpenMP_libomp_LIBRARY=$PWD/build/openmp/runtime/src/libomp.lib" `
             "-DOpenMP_CXX_INCLUDE_DIR=$PWD/build/openmp/runtime/src" "-DXRT_DIR=$env:XRT_DIR" `
-            @npu @python @identity
+            "-DGUFO_CARGO_TARGET_DIR=$PWD/build/cargo" `
+            @npu @python @loom @identity
           if ($LASTEXITCODE -ne 0) { throw 'configure failed' }
-          if ($env:GUFO_LOOM_RUNTIME_CACHED -and -not (Select-String -Quiet -SimpleMatch 'GUFO_LOOM_PC_FOUND:INTERNAL=1' "build/$env:PRESET/CMakeCache.txt")) {
-            throw 'configure did not take the cached Loom runtime'
-          }
           "$PWD\build\$env:PRESET\vcpkg_installed\x64-windows-release\bin" >> $env:GITHUB_PATH
           "$PWD\build\$env:PRESET" >> $env:GITHUB_PATH
 
-      # A cold Loom runtime build (a new hrx-system revision, before main
-      # caches it) takes about 50 minutes on its own.
+      # gitlab.freedesktop.org refuses hrx-system's libdrm archive to CI at
+      # times (HTTP 429) and serves the same commit to git.
+      - name: Fetch Loom's libdrm sources with git
+        if: steps.loom-upstream.outcome == 'success' && steps.loom-upstream.outputs.cache-hit != 'true'
+        # Without it, hrx-system downloads the archive itself.
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          cmake --build --preset $env:PRESET --target loom/src/gufo_loom_upstream-stamp/gufo_loom_upstream-download
+          if ($LASTEXITCODE -ne 0) { throw 'downloading hrx-system failed' }
+          python "$env:GUFO_PACKAGING_ROOT/tools/ci/loom_libdrm.py" "build/$env:PRESET/loom/s" "build/$env:PRESET/loom/archives"
+          if ($LASTEXITCODE -ne 0) { throw 'loom_libdrm.py failed' }
+
+      # On its own, about 45 minutes, and saved at once: a merge that cancels
+      # the rest of this run on main must not throw the libraries away.
+      - name: Build Loom libraries
+        id: loom-upstream-build
+        if: steps.loom-upstream.outcome == 'success' && steps.loom-upstream.outputs.cache-hit != 'true'
+        timeout-minutes: 75
+        run: |
+          cmake --build --preset $env:PRESET --parallel $env:NUMBER_OF_PROCESSORS --target gufo_loom_upstream
+          if ($LASTEXITCODE -ne 0) { throw 'building the Loom libraries failed' }
+          # Only libraries the shim links and loads with may be saved.
+          cmake --build --preset $env:PRESET --target gufo_loom_runtime
+          if ($LASTEXITCODE -ne 0) { throw 'building the Loom shim failed' }
+          python -c "import ctypes, sys; print(ctypes.CDLL(sys.argv[1]).loom_text_embed_close)" "$PWD/build/$env:PRESET/loom/e/loom_text_embed.dll"
+          if ($LASTEXITCODE -ne 0) { throw 'the Loom runtime does not load' }
+          Copy-Item -Recurse "build/$env:PRESET/loom/u" C:/gufo-loom-upstream
+
+      - name: Check for room to save the Loom libraries
+        id: loom-room
+        if: steps.loom-upstream-build.outcome == 'success' && env.SAVE_SHARED == 'true' && inputs.part == 'bundle'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/ci/main_caches.py room gufo-loom-upstream-windows-v1- >> $env:GITHUB_OUTPUT
+
+      - name: Save Loom libraries
+        if: steps.loom-upstream-build.outcome == 'success' && env.SAVE_SHARED == 'true' && inputs.part == 'bundle' && steps.loom-room.outputs.save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: C:/gufo-loom-upstream
+          key: ${{ steps.loom-upstream.outputs.cache-primary-key }}
+
       - name: Build every CPU test
         id: build-checks
         if: inputs.part == 'checks'
@@ -582,62 +687,32 @@ jobs:
         if: inputs.part == 'bundle'
         timeout-minutes: 75
         run: |
-          $targets = @('gufo', 'gufo-server', 'gpu_queues_test', 'bandwidth_test', 'allocation_benchmark_test')
+          $targets = @('gufo', 'gufo-server')
+          $tests = @('gpu_queues_test', 'bandwidth_test', 'allocation_benchmark_test')
           # Release tags from before the in-tree NPU designs have no such target.
           if (Select-String -Quiet -Pattern 'npu_designs' -Path cmake/GufoNpuDesigns.cmake -ErrorAction SilentlyContinue) {
             # The on-device design checks run in Devlab (devlab-windows.yml).
-            $targets += 'npu_designs', 'npu_device_test', 'npu_bfp_device_test', 'npu_qwen3dec_device_test'
+            $targets += 'npu_designs'
+            $tests += 'npu_device_test', 'npu_bfp_device_test', 'npu_qwen3dec_device_test'
           }
           # The bundle carries the video decoder's CPU test.
           if (Test-Path build/windows-release/gufo-video-libraries.txt) {
-            $targets += 'embedding_gemma2_video_processor_test'
+            $tests += 'embedding_gemma2_video_processor_test'
           }
+          if (-not $env:GUFO_RELEASE_VERSION) { $targets += $tests }
           cmake --build --preset windows-release --parallel $env:NUMBER_OF_PROCESSORS --target @targets
           if ($LASTEXITCODE -ne 0) { throw 'build failed' }
-          ccache --show-stats
-
-      # Lay out the library as the Nix package does (.devops/nix/hrx/loom-runtime.nix).
-      - name: Stage Loom runtime
-        id: loom-runtime-stage
-        if: steps.loom-runtime.outcome == 'success' && steps.loom-runtime.outputs.cache-hit != 'true'
-        run: |
-          $built = "build/$env:PRESET/loom"
-          if (-not (Test-Path "$built/b/loom_text_embed.dll")) {
-            "Release without the Loom runtime build; nothing to cache."
-            exit 0
+          if ($env:GUFO_RELEASE_VERSION) {
+            # The programs that check the ZIP exist only in a test build. They
+            # are not shipped, and gufo.exe must stay the release build.
+            $release = (Get-FileHash build/windows-release/gufo.exe).Hash
+            cmake -DBUILD_TESTING=ON build/windows-release
+            if ($LASTEXITCODE -ne 0) { throw 'test configure failed' }
+            cmake --build --preset windows-release --parallel $env:NUMBER_OF_PROCESSORS --target @tests
+            if ($LASTEXITCODE -ne 0) { throw 'test build failed' }
+            if ((Get-FileHash build/windows-release/gufo.exe).Hash -ne $release) { throw 'the test build replaced gufo.exe' }
           }
-          $version = (Select-String -Path src/models/loom/runtime.cmake -Pattern '^set\(GUFO_LOOM_HRX_VERSION (\S+)\)').Matches[0].Groups[1].Value
-          if (-not $version) { throw 'cannot read GUFO_LOOM_HRX_VERSION' }
-          $root = 'C:/gufo-loom-runtime'
-          New-Item -ItemType Directory -Force -Path "$root/lib/pkgconfig", "$root/share/licenses/loom-runtime" | Out-Null
-          Copy-Item "$built/b/loom_text_embed.dll" "$root/lib"
-          Copy-Item "$built/s/LICENSE" "$root/share/licenses/loom-runtime/LICENSE"
-          @(
-            "prefix=$root"
-            'libdir=${prefix}/lib'
-            ''
-            'Name: loom-text-embed'
-            'Description: Loom text model layer for Gufo, built from hrx-system'
-            "Version: $version"
-            'Libs: -L${libdir} -lloom_text_embed'
-          ) | Set-Content "$root/lib/pkgconfig/loom-text-embed.pc" -Encoding ascii
-          "staged=true" >> $env:GITHUB_OUTPUT
-
-      - name: Check for room to save the Loom runtime
-        id: loom-room
-        if: steps.loom-runtime-stage.outputs.staged == 'true' && env.SAVE_CACHES == 'true' && inputs.part == 'bundle'
-        continue-on-error: true
-        timeout-minutes: 3
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python tools/ci/main_caches.py room gufo-loom-runtime-windows-v1- >> $env:GITHUB_OUTPUT
-
-      - name: Save Loom runtime
-        if: steps.loom-runtime-stage.outputs.staged == 'true' && env.SAVE_CACHES == 'true' && inputs.part == 'bundle' && steps.loom-room.outputs.save == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: C:/gufo-loom-runtime
-          key: ${{ steps.loom-runtime.outputs.cache-primary-key }}
+          ccache --show-stats
 
       # Built with -k 0 above, so a failed build also skips this.
       - name: Run CPU checks
@@ -661,8 +736,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path $temp | Out-Null
           $env:TMP = $temp
           $env:TEMP = $temp
+          # The extension tests compile through ccache too; count those alone.
+          ccache --zero-stats | Out-Null
           ctest --preset windows-cpu-ci
           $checkExit = $LASTEXITCODE
+          ccache --show-stats
           if (Test-Path build/windows-cpu-test/Testing/Temporary/LastTest.log) {
             Get-Content build/windows-cpu-test/Testing/Temporary/LastTest.log |
               Select-String 'discovery timing:'
@@ -676,7 +754,7 @@ jobs:
         if: ${{ !cancelled() && inputs.part == 'checks' && steps.build-checks.outcome == 'success' }}
         timeout-minutes: 15
         run: |
-          $env:CARGO_TARGET_DIR = "$PWD\build\windows-cpu-test\src\platform\ffi\rust_bundle\cargo"
+          $env:CARGO_TARGET_DIR = "$PWD\build\cargo"
           # libopus for audio_decode's tests, from vcpkg.
           $env:LIB = "$PWD\build\windows-cpu-test\vcpkg_installed\x64-windows-release\lib;$env:LIB"
           cargo test --workspace --locked --profile checked --no-fail-fast
@@ -694,7 +772,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'gufo --version failed' }
           & $gufo diagnose --section platform
           if ($LASTEXITCODE -ne 0) { throw 'gufo diagnose --section platform failed' }
-          ctest --test-dir build/windows-release --output-on-failure --no-tests=error --timeout 60 -R '^(gpu_queues_test|bandwidth_test|allocation_benchmark_test)$'
+          ctest --test-dir build/windows-release --output-on-failure --no-tests=error --timeout 60 -R '^(gpu_queues_test|bandwidth_test|allocation_benchmark_test)(\.|$)'
           if ($LASTEXITCODE -ne 0) { throw 'diagnostics tests failed' }
 
       # Everything gufo.exe loads, so the Devlab runner downloads one artifact
@@ -765,7 +843,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'cannot stage the bundle runtime' }
           # bandwidth_test reads its schema fixture relative to the working directory.
           Copy-Item tests\fixtures\diagnostics, tests\fixtures\embedding_gemma2 "$dist\tests\fixtures" -Recurse
-          Copy-Item tests\functional\family_smoke.py, tests\functional\devlab.json "$dist\tests\functional"
+          Copy-Item tests\functional\family_smoke.py, tests\functional\own_runtime.py, tests\functional\devlab.json "$dist\tests\functional"
           Copy-Item tests\functional\fixtures\audio "$dist\tests\functional\fixtures" -Recurse
           $files = Get-ChildItem $dist -Recurse -File
           # The Devlab job checks the download against this list.
@@ -845,9 +923,10 @@ jobs:
           Copy-Item src\models\deepseek41flash\LICENSE.ds4 "$dist\third-party"
           if (Test-Path "$bundle\npu") { Copy-Item "$bundle\npu" $dist -Recurse }
           # gufo.exe's closure within the validated bundle: the GPU tests'
-          # extra DLLs stay out of the release.
+          # extra DLLs stay out of the release. The SDK comes last, only so
+          # that the check knows the libraries the bundle left out.
           python "$env:GUFO_PACKAGING_ROOT/tools/windows/stage_bundle.py" --output $dist --source . `
-            --gufo "$bundle\gufo.exe" --root "$dist\gufo.exe" --search $dist --search $bundle
+            --gufo "$bundle\gufo.exe" --root "$dist\gufo.exe" --search $dist --search $bundle --search "$env:SDK_ROOT\bin"
           if ($LASTEXITCODE -ne 0) { throw 'cannot stage the release runtime' }
           $archive = "$env:RUNNER_TEMP\gufo-$env:RELEASE_TAG-windows-x86_64.zip"
           # Windows' libarchive tar supports ZIP64 for the HIP runtime. Pack
@@ -868,6 +947,8 @@ jobs:
           }
           python "$env:GUFO_PACKAGING_ROOT/tools/windows/check_bundle.py" $extracted
           if ($LASTEXITCODE -ne 0) { throw 'release ZIP has unshipped DLL dependencies' }
+          python "$env:GUFO_PACKAGING_ROOT/tools/ci/check-release-build.py" "$extracted/gufo.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'release ZIP ships a test build' }
           # Use an external CPU harness beside the extracted release DLLs.
           # Tests and fixtures stay out of the published ZIP.
           if (Test-Path "$bundle/embedding_gemma2_video_processor_test.exe") {
@@ -921,6 +1002,13 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+      - name: Report Rust compiler cache
+        if: always() && env.RUSTC_WRAPPER != ''
+        continue-on-error: true
+        run: |
+          & $env:RUSTC_WRAPPER --show-stats
+          & $env:RUSTC_WRAPPER --stop-server | Out-Null
+
       # main saves when its build added at least 32 MiB; otherwise the entry it
       # restored stays.
       - name: Measure compiler cache growth
@@ -931,6 +1019,15 @@ jobs:
           python tools/ci/cache_growth.py check "$env:RUNNER_TEMP\ccache" "$env:RUNNER_TEMP\cache-growth.json"
           --cap-for gufo-windows-ccache-v2-${{ inputs.part }}- >> $env:GITHUB_OUTPUT
 
+      # The checks part compiles every crate the bundle does, and the tests'.
+      - name: Measure Rust compiler cache growth
+        id: rust-growth
+        if: always() && env.SAVE_SHARED == 'true' && inputs.part == 'checks' && env.RUSTC_WRAPPER != ''
+        continue-on-error: true
+        run: >-
+          python tools/ci/cache_growth.py check "$env:RUNNER_TEMP\sccache-store" "$env:RUNNER_TEMP\rust-growth.json"
+          --cap-for gufo-windows-rust-v1- >> $env:GITHUB_OUTPUT
+
       - name: Check for room in the Actions cache
         id: room
         if: always() && env.SAVE_SHARED == 'true'
@@ -938,7 +1035,7 @@ jobs:
         timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python tools/ci/main_caches.py room gufo-windows-ccache-v2-${{ inputs.part }}- ${{ inputs.part == 'checks' && 'gufo-vcpkg-v4-' || 'gufo-npu-windows-v1-' }} >> $env:GITHUB_OUTPUT
+        run: python tools/ci/main_caches.py room gufo-windows-ccache-v2-${{ inputs.part }}- ${{ inputs.part == 'checks' && 'gufo-vcpkg-v4- gufo-windows-rust-v1-' || 'gufo-npu-windows-v1-' }} >> $env:GITHUB_OUTPUT
 
       # Save both OpenMP and Gufo objects, even if a later stage fails. A fresh
       # key preserves this run's new entries alongside the restored set.
@@ -951,6 +1048,15 @@ jobs:
         with:
           path: ${{ runner.temp }}\ccache
           key: gufo-windows-ccache-v2-${{ inputs.part }}-${{ env.SDK_TARBALL }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save Rust compiler cache
+        if: >-
+          always() && env.SAVE_SHARED == 'true' && inputs.part == 'checks' &&
+          steps.rust-growth.outputs.save == 'true' && steps.room.outputs.save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\sccache-store
+          key: gufo-windows-rust-v1-${{ hashFiles('rust-toolchain.toml') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       # Saved even when the build fails or times out, so a rerun keeps every
       # design that finished; IRON drops failed compilations itself. A pull

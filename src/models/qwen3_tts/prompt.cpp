@@ -42,10 +42,13 @@ void AppendAddedRow(std::vector<float>* destination,
   if (left.size() != right.size()) {
     throw std::invalid_argument("Qwen3-TTS prompt row shape mismatch");
   }
-  destination->reserve(destination->size() + left.size());
-  for (std::size_t index = 0; index < left.size(); ++index) {
-    destination->push_back(RoundBfloat16(left[index] + right[index]));
-  }
+  // Growing with resize() keeps the capacity geometric; reserving row by row
+  // would copy the prompt once per row.
+  const std::size_t size = destination->size();
+  destination->resize(size + left.size());
+  std::ranges::transform(
+      left, right, destination->begin() + static_cast<std::ptrdiff_t>(size),
+      [](float a, float b) { return RoundBfloat16(a + b); });
 }
 
 std::span<const float> Row(std::span<const float> values, std::size_t row,

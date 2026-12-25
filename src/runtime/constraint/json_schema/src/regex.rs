@@ -18,6 +18,20 @@ const MAX_EXPRESSIONS: usize = 32768;
 const MAX_STATES: usize = 4096;
 const MAX_TRANSITIONS: usize = 262144;
 const MAX_DERIVATIVES: usize = 1048576;
+/// Work units of adding an expression or taking a derivative, next to one for
+/// each child copied or visited: about the time ratio of the two.
+const STEP_WORK: usize = 32;
+/// Work units of a child kept in an expression, which holds eight bytes of
+/// memory until the compile ends.
+const KEPT_WORK: usize = 16;
+/// Work units of sorting a part.
+const SORT_WORK: usize = 4;
+/// Work units of one transition of the DFA, whose derivative may be known.
+const TRANSITION_WORK: usize = 16;
+/// Work units of asking ICU for a set, and of a range of a set merged into
+/// another or into the alphabet.
+const RESOLVE_WORK: usize = 16384;
+const RANGE_WORK: usize = 64;
 const MAX_PATTERN_BYTES: usize = 16384;
 const MAX_NESTING: u32 = 32;
 const MAX_PROPERTY_NAME: usize = 128;
@@ -75,14 +89,47 @@ impl Expression {
     }
 }
 
+/// The bit of one place an empty match can be asked at: at the start or not,
+/// and between a word and a non-word character or not.
+fn position(at_start: bool, word_changes: bool) -> u8 {
+    1 << (u8::from(at_start) | u8::from(word_changes) << 1)
+}
+const ANYWHERE: u8 = 0b1111;
+
+/// Where `node` matches the empty string: a set of `position`s, from the
+/// sets of its children.
+fn nullable_positions(node: &Expression, nullables: &[u8]) -> u8 {
+    let children = node.children.iter().map(|&c| nullables[c as usize]);
+    match node.kind {
+        Kind::Empty | Kind::Chars => 0,
+        Kind::Epsilon => ANYWHERE,
+        Kind::Start => position(true, false) | position(true, true),
+        Kind::Boundary => {
+            let changes = node.low != 0;
+            position(false, changes) | position(true, changes)
+        }
+        Kind::Not => ANYWHERE & !nullables[node.children[0] as usize],
+        Kind::Or => children.fold(0, |all, child| all | child),
+        Kind::And | Kind::Concat => children.fold(ANYWHERE, |all, child| all & child),
+        Kind::Repeat if node.low == 0 => ANYWHERE,
+        Kind::Repeat => 0,
+    }
+}
+
 /// Regex derivatives preserve intersections and lookaheads, unlike testing
 /// predicates separately against the already-generated prefix.
 struct Expressions {
     maximum: Id,
     nodes: Vec<Expression>,
     minimums: Vec<u64>,
+    /// Per expression, the `position`s where it matches the empty string.
+    nullables: Vec<u8>,
     ids: HashMap<Expression, Id>,
     derivatives: HashMap<(Id, u32, bool, bool), Id>,
+    /// Work units left. The budgets above count expressions; this bounds what
+    /// is in them, and so the time and, as every stored child was first
+    /// copied, the memory.
+    work: u64,
     classes: Vec<Chars>,
     class_ids: HashMap<Chars, Id>,
     word_boundaries: bool,
@@ -93,13 +140,15 @@ struct Expressions {
 }
 
 impl Expressions {
-    fn new(maximum: Id) -> Result<Self> {
-        let mut e = Self {
+    fn new(maximum: Id, work: u64) -> Self {
+        Self {
             maximum,
             nodes: Vec::new(),
             minimums: Vec::new(),
+            nullables: Vec::new(),
             ids: HashMap::new(),
             derivatives: HashMap::new(),
+            work,
             classes: Vec::new(),
             class_ids: HashMap::new(),
             word_boundaries: false,
@@ -107,13 +156,27 @@ impl Expressions {
             epsilon: 0,
             start: 0,
             all: DEAD,
-        };
-        e.empty = e.add(Expression::leaf(Kind::Empty))?;
-        e.epsilon = e.add(Expression::leaf(Kind::Epsilon))?;
-        e.start = e.add(Expression::leaf(Kind::Start))?;
-        let any = e.chars(Chars::scalars())?;
-        e.all = e.repeat(any, 0, INFINITE)?;
-        Ok(e)
+        }
+    }
+
+    /// Adds the nodes that every pattern can use.
+    fn add_common(&mut self) -> Result<()> {
+        self.empty = self.add(Expression::leaf(Kind::Empty))?;
+        self.epsilon = self.add(Expression::leaf(Kind::Epsilon))?;
+        self.start = self.add(Expression::leaf(Kind::Start))?;
+        let any = self.chars(Chars::scalars())?;
+        self.all = self.repeat(any, 0, INFINITE)?;
+        Ok(())
+    }
+
+    /// Takes `units` of the work budget, before the caller does the work.
+    fn charge(&mut self, units: usize) -> Result<()> {
+        let left = self.work.checked_sub(units as u64);
+        self.work = left.unwrap_or(0);
+        match left {
+            Some(_) => Ok(()),
+            None => invalid("regex work budget exceeded"),
+        }
     }
 
     fn add(&mut self, node: Expression) -> Result<Id> {
@@ -146,9 +209,11 @@ impl Expressions {
             return Ok(self.empty);
         }
         let id = self.nodes.len() as Id;
+        let nullable = nullable_positions(node, &self.nullables);
         self.nodes.push(node.clone());
         entry.insert(id);
         self.minimums.push(minimum);
+        self.nullables.push(nullable);
         Ok(id)
     }
 
@@ -160,6 +225,7 @@ impl Expressions {
     }
 
     fn chars(&mut self, mut set: Chars) -> Result<Id> {
+        self.charge(STEP_WORK + RANGE_WORK * set.ranges().len())?;
         set.remove(SURROGATES.0, SURROGATES.1);
         if set.is_empty() {
             return Ok(self.empty);
@@ -194,6 +260,7 @@ impl Expressions {
         if let [part] = parts.as_slice() {
             return Ok(*part);
         }
+        self.charge(STEP_WORK + parts.len())?;
         let mut flat: Vec<Id> = Vec::new();
         for part in parts {
             if kind == Kind::Concat {
@@ -215,7 +282,10 @@ impl Expressions {
             }
             let node = &self.nodes[part as usize];
             if node.kind == kind {
-                flat.extend_from_slice(&node.children);
+                // The parts of a union or intersection are sorted below.
+                let part_work = if kind == Kind::Concat { 1 } else { SORT_WORK };
+                self.charge(part_work * node.children.len())?;
+                flat.extend_from_slice(&self.nodes[part as usize].children);
             } else if kind != Kind::Concat || part != self.all || flat.last() != Some(&self.all) {
                 flat.push(part);
             }
@@ -223,6 +293,8 @@ impl Expressions {
         if kind != Kind::Concat {
             flat.sort_unstable();
             flat.dedup();
+            // The expression may be kept: give back the room of duplicates.
+            flat.shrink_to_fit();
             for &part in &flat {
                 let node = &self.nodes[part as usize];
                 if node.kind == Kind::Not && flat.binary_search(&node.children[0]).is_ok() {
@@ -237,7 +309,13 @@ impl Expressions {
                 _ => self.epsilon,
             }),
             1 => Ok(flat[0]),
-            _ => self.add(Expression::new(kind, flat, 0, 0)),
+            _ => {
+                let expression = Expression::new(kind, flat, 0, 0);
+                if !self.ids.contains_key(&expression) {
+                    self.charge(KEPT_WORK * expression.children.len())?;
+                }
+                self.add(expression)
+            }
         }
     }
 
@@ -272,18 +350,7 @@ impl Expressions {
     }
 
     fn nullable(&self, id: Id, at_start: bool, previous_word: bool, next_word: bool) -> bool {
-        let node = &self.nodes[id as usize];
-        let child = |c: &Id| self.nullable(*c, at_start, previous_word, next_word);
-        match node.kind {
-            Kind::Empty | Kind::Chars => false,
-            Kind::Epsilon => true,
-            Kind::Start => at_start,
-            Kind::Boundary => (previous_word != next_word) == (node.low != 0),
-            Kind::Not => !child(&node.children[0]),
-            Kind::Or => node.children.iter().any(child),
-            Kind::And | Kind::Concat => node.children.iter().all(child),
-            Kind::Repeat => node.low == 0,
-        }
+        self.nullables[id as usize] & position(at_start, previous_word != next_word) != 0
     }
 
     fn derive(&mut self, id: Id, cp: u32, at_start: bool, previous_word: bool) -> Result<Id> {
@@ -291,6 +358,7 @@ impl Expressions {
         if let Some(&found) = self.derivatives.get(&key) {
             return Ok(found);
         }
+        self.charge(STEP_WORK + self.nodes[id as usize].children.len())?;
         let node = self.nodes[id as usize].clone();
         let result = match node.kind {
             Kind::Empty | Kind::Epsilon | Kind::Start | Kind::Boundary => self.empty,
@@ -315,6 +383,7 @@ impl Expressions {
             Kind::Concat => {
                 let mut choices = Vec::new();
                 for (i, &child) in node.children.iter().enumerate() {
+                    self.charge(node.children.len() - i)?;
                     let mut suffix = vec![self.derive(child, cp, at_start, previous_word)?];
                     suffix.extend_from_slice(&node.children[i + 1..]);
                     choices.push(self.combine(Kind::Concat, suffix)?);
@@ -370,6 +439,8 @@ impl Syntax {
 struct Parser<'a> {
     e: &'a mut Expressions,
     sets: &'a mut dyn UnicodeSets,
+    /// The sets this pattern named so far.
+    resolved: HashMap<String, Chars>,
     text: Vec<u32>,
     position: usize,
 }
@@ -386,7 +457,7 @@ impl<'a> Parser<'a> {
             return Err(crate::error::Failure::NoMemory);
         }
         text.extend(decoded.chars().map(u32::from));
-        Ok(Self { e, sets, text, position: 0 })
+        Ok(Self { e, sets, resolved: HashMap::new(), text, position: 0 })
     }
 
     fn parse(&mut self) -> Result<Id> {
@@ -455,10 +526,16 @@ impl<'a> Parser<'a> {
     }
 
     fn resolve(&mut self, pattern: &str) -> Result<Chars> {
-        match self.sets.resolve(pattern)? {
-            Some(chars) => Ok(chars),
-            None => invalid("invalid regex Unicode property"),
+        if let Some(chars) = self.resolved.get(pattern) {
+            return Ok(chars.clone());
         }
+        self.e.charge(RESOLVE_WORK)?;
+        let Some(chars) = self.sets.resolve(pattern)? else {
+            return invalid("invalid regex Unicode property");
+        };
+        self.e.charge(RANGE_WORK * chars.ranges().len())?;
+        self.resolved.insert(pattern.to_owned(), chars.clone());
+        Ok(chars)
     }
 
     fn escape(&mut self, in_class: bool) -> Result<Chars> {
@@ -605,6 +682,9 @@ impl<'a> Parser<'a> {
                     _ => return invalid("invalid regex character range"),
                 }
             }
+            // A range out of order moves the ranges after it.
+            let moved = RANGE_WORK + result.ranges().len() / 4;
+            self.e.charge(moved * chars.ranges().len())?;
             result.add_all(&chars);
         }
         self.position += 1;
@@ -807,11 +887,33 @@ impl Dfa {
     }
 }
 
-pub fn compile(patterns: &[&[u8]], maximum: Id, sets: &mut dyn UnicodeSets) -> Result<Dfa> {
-    let mut e = Expressions::new(maximum)?;
+/// Compiles the intersection of `patterns` for values of at most `maximum`
+/// codepoints.
+///
+/// Takes what the compile costs from `work`, also when it fails, so that one
+/// budget can cover all patterns of a schema.
+pub fn compile(
+    patterns: &[&[u8]],
+    maximum: Id,
+    sets: &mut dyn UnicodeSets,
+    work: &mut u64,
+) -> Result<Dfa> {
+    let mut e = Expressions::new(maximum, *work);
+    let dfa = build(&mut e, patterns, maximum, sets);
+    *work = e.work;
+    dfa
+}
+
+fn build(
+    e: &mut Expressions,
+    patterns: &[&[u8]],
+    maximum: Id,
+    sets: &mut dyn UnicodeSets,
+) -> Result<Dfa> {
+    e.add_common()?;
     let mut conditions = Vec::with_capacity(patterns.len());
     for pattern in patterns {
-        conditions.push(Parser::new(&mut e, sets, pattern)?.parse()?);
+        conditions.push(Parser::new(e, sets, pattern)?.parse()?);
     }
     let root = e.combine(Kind::And, conditions)?;
 
@@ -831,6 +933,7 @@ pub fn compile(patterns: &[&[u8]], maximum: Id, sets: &mut dyn UnicodeSets) -> R
     let mut lookup_starts: Vec<u32> = Vec::new();
     let mut lookup_classes: Vec<Id> = Vec::new();
     for pair in endpoints.windows(2) {
+        e.charge(RANGE_WORK + e.classes.len())?;
         let (first, last) = (pair[0], pair[1] - 1);
         let class = if (SURROGATES.0..=SURROGATES.1).contains(&first) {
             DEAD
@@ -876,6 +979,7 @@ pub fn compile(patterns: &[&[u8]], maximum: Id, sets: &mut dyn UnicodeSets) -> R
             next.extend(std::iter::repeat_n(DEAD, representatives.len()));
             continue;
         }
+        e.charge(TRANSITION_WORK * representatives.len())?;
         for &cp in &representatives {
             let derivative = e.derive(expression, cp, at_start, previous_word)?;
             next.push(if derivative == e.empty {

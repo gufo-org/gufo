@@ -1,37 +1,113 @@
 //! Shared JSON formatting, SSE framing, and one-shot error/utility response encoders.
 
+use std::collections::TryReserveError;
 use std::fmt::Write;
 
 use gufo_json::{
-    Limits, Number, Numbers, Object, Spacing, Style, Value, dump, parse_value, write as json_write,
+    Limits, Number, Numbers, Object, Spacing, Style, Value, ValueError, dump, parse_value,
+    write as json_write,
 };
 
 pub const SSE_DONE: &str = "data: [DONE]\n\n";
 const COMPACT_STYLE: Style = Style { numbers: Numbers::Canonical, spacing: Spacing::Compact };
 
-pub fn dump_json(value: &Value) -> String {
-    dump(value, Numbers::Canonical).expect("JSON serialization out of memory")
+/// A result that fails when memory is refused: its size depends on the request
+/// and on what the model writes.
+pub type Made<T> = Result<T, NoMemory>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoMemory;
+
+impl From<TryReserveError> for NoMemory {
+    fn from(_: TryReserveError) -> Self {
+        Self
+    }
+}
+
+struct Checked<'a>(&'a mut String);
+
+impl Write for Checked<'_> {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        push(self.0, text).map_err(|_| std::fmt::Error)
+    }
+}
+
+pub fn append(out: &mut String, text: std::fmt::Arguments<'_>) -> Made<()> {
+    Checked(out).write_fmt(text).map_err(|_| NoMemory)
+}
+
+pub fn dump_json(value: &Value) -> Made<String> {
+    Ok(dump(value, Numbers::Canonical)?)
 }
 
 const JSON_LIMITS: Limits = Limits { bytes: 64 << 20, values: 1_000_000 };
 
-pub fn parse_json(raw: &str) -> Option<Value> {
+/// `None` when `raw` is no JSON.
+pub fn parse_json(raw: &str) -> Made<Option<Value>> {
     if raw.is_empty() {
-        return None;
+        return Ok(None);
     }
-    parse_value(raw.as_bytes(), JSON_LIMITS).ok()
+    match parse_value(raw.as_bytes(), JSON_LIMITS) {
+        Ok(value) => Ok(Some(value)),
+        Err(ValueError::NoMemory) => Err(NoMemory),
+        Err(_) => Ok(None),
+    }
 }
 
-pub fn push_member(obj: &mut Object, key: &str, value: Value) {
-    let _ = obj.push(key.to_string(), value);
+pub fn push(out: &mut String, text: &str) -> Made<()> {
+    out.try_reserve(text.len())?;
+    out.push_str(text);
+    Ok(())
 }
 
-pub fn set_member(obj: &mut Object, key: &str, value: Value) {
-    if let Some(slot) = obj.get_mut(key) {
-        *slot = value;
-    } else {
-        let _ = obj.push(key.to_string(), value);
+pub fn copy_text(text: &str) -> Made<String> {
+    let mut out = String::new();
+    out.try_reserve_exact(text.len())?;
+    out.push_str(text);
+    Ok(out)
+}
+
+pub fn string(text: &str) -> Made<Value> {
+    copy_text(text).map(Value::String)
+}
+
+/// A deep copy. The parser bounds the depth.
+pub fn copy_value(value: &Value) -> Made<Value> {
+    Ok(match value {
+        Value::String(text) => string(text)?,
+        Value::Array(items) => Value::Array(copy_values(items)?),
+        Value::Object(object) => Value::Object(copy_object(object)?),
+        other => other.clone(),
+    })
+}
+
+pub fn copy_values(values: &[Value]) -> Made<Vec<Value>> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(values.len())?;
+    for value in values {
+        out.push(copy_value(value)?);
     }
+    Ok(out)
+}
+
+pub fn copy_object(object: &Object) -> Made<Object> {
+    let mut out = Object::new();
+    for (key, value) in object.members() {
+        push_member(&mut out, key, copy_value(value)?)?;
+    }
+    Ok(out)
+}
+
+pub fn push_member(obj: &mut Object, key: &str, value: Value) -> Made<()> {
+    Ok(obj.push(copy_text(key)?, value)?)
+}
+
+pub fn set_member(obj: &mut Object, key: &str, value: Value) -> Made<()> {
+    match obj.get_mut(key) {
+        Some(slot) => *slot = value,
+        None => push_member(obj, key, value)?,
+    }
+    Ok(())
 }
 
 pub fn num_usize(v: usize) -> Value {
@@ -46,26 +122,34 @@ pub fn num_f64(v: f64) -> Value {
     Value::Number(Number::new(if v.is_finite() { v } else { 0.0 }).expect("finite"))
 }
 
-pub fn sse_frame(value: &Value) -> String {
-    let mut out = String::with_capacity(256);
-    out.push_str("data: ");
-    json_write(value, COMPACT_STYLE, &mut out).expect("JSON serialization out of memory");
-    out.push_str("\n\n");
-    out
+pub fn write_json(value: &Value, out: &mut String) -> Made<()> {
+    Ok(json_write(value, COMPACT_STYLE, out)?)
 }
 
-pub fn named_sse_frame(event_type: &str, value: &Value) -> String {
-    let mut out = String::with_capacity(event_type.len() + 256);
+pub fn sse_frame(value: &Value) -> Made<String> {
+    let mut out = String::with_capacity(256);
+    out.push_str("data: ");
+    json_write(value, COMPACT_STYLE, &mut out)?;
+    push(&mut out, "\n\n")?;
+    Ok(out)
+}
+
+pub fn named_sse_frame(event_type: &str, value: &Value) -> Made<String> {
+    let mut out = String::with_capacity(256);
     out.push_str("event: ");
     out.push_str(event_type);
     out.push_str("\ndata: ");
-    json_write(value, COMPACT_STYLE, &mut out).expect("JSON serialization out of memory");
-    out.push_str("\n\n");
-    out
+    json_write(value, COMPACT_STYLE, &mut out)?;
+    push(&mut out, "\n\n")?;
+    Ok(out)
 }
 
-pub fn push_json_escaped(out: &mut String, text: &str) {
+pub fn push_json_escaped(out: &mut String, text: &str) -> Made<()> {
+    // Room for the text and its quotes; escapes grow it further.
+    out.try_reserve(text.len() + 2)?;
     for ch in text.chars() {
+        // The longest escape has six bytes.
+        out.try_reserve(6)?;
         match ch {
             '"' => out.push_str(r#"\""#),
             '\\' => out.push_str(r#"\\"#),
@@ -80,84 +164,5 @@ pub fn push_json_escaped(out: &mut String, text: &str) {
             c => out.push(c),
         }
     }
-}
-
-pub fn error_response_json(message: &str, error_type: &str, code: &str) -> String {
-    let mut detail = Object::new();
-    push_member(&mut detail, "message", Value::String(message.to_string()));
-    push_member(&mut detail, "type", Value::String(error_type.to_string()));
-    push_member(&mut detail, "code", Value::String(code.to_string()));
-    let mut root = Object::new();
-    push_member(&mut root, "error", Value::Object(detail));
-    dump_json(&Value::Object(root))
-}
-
-pub fn text_generation_error_json(
-    message: &str,
-    code: &str,
-    required_bytes: Option<usize>,
-    remaining_bytes: Option<usize>,
-) -> String {
-    let mut detail = Object::new();
-    push_member(&mut detail, "message", Value::String(message.to_string()));
-    push_member(&mut detail, "type", Value::String("server_error".to_string()));
-    push_member(&mut detail, "code", Value::String(code.to_string()));
-    if let Some(req) = required_bytes {
-        push_member(&mut detail, "required_bytes", num_usize(req));
-    }
-    if let Some(rem) = remaining_bytes {
-        push_member(&mut detail, "remaining_bytes", num_usize(rem));
-    }
-    let mut root = Object::new();
-    push_member(&mut root, "error", Value::Object(detail));
-    if required_bytes.is_some() || remaining_bytes.is_some() {
-        let mut gufo = Object::new();
-        push_member(&mut gufo, "code", Value::String(code.to_string()));
-        if let Some(req) = required_bytes {
-            push_member(&mut gufo, "required_bytes", num_usize(req));
-        }
-        if let Some(rem) = remaining_bytes {
-            push_member(&mut gufo, "remaining_bytes", num_usize(rem));
-        }
-        let mut usage = Object::new();
-        push_member(&mut usage, "gufo", Value::Object(gufo));
-        push_member(&mut root, "usage", Value::Object(usage));
-    }
-    dump_json(&Value::Object(root))
-}
-
-pub fn input_tokens_json(input_tokens: usize) -> String {
-    let mut root = Object::new();
-    push_member(&mut root, "object", Value::String("response.input_tokens".to_string()));
-    push_member(&mut root, "input_tokens", num_usize(input_tokens));
-    dump_json(&Value::Object(root))
-}
-
-pub fn rendered_prompt_json(prompt: &str) -> String {
-    let mut root = Object::new();
-    push_member(&mut root, "prompt", Value::String(prompt.to_string()));
-    dump_json(&Value::Object(root))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn error_and_utility_encoders() {
-        let err = error_response_json("bad input", "invalid_request_error", "invalid_prompt");
-        assert!(err.contains(r#""code":"invalid_prompt""#));
-        assert!(err.contains(r#""type":"invalid_request_error""#));
-
-        let tg = text_generation_error_json("oom", "out_of_memory", Some(1024), Some(512));
-        assert!(tg.contains(r#""required_bytes":1024"#));
-        assert!(tg.contains(r#""remaining_bytes":512"#));
-        assert!(tg.contains(r#""gufo":{"code":"out_of_memory""#));
-
-        assert_eq!(
-            input_tokens_json(42),
-            r#"{"object":"response.input_tokens","input_tokens":42}"#
-        );
-        assert_eq!(rendered_prompt_json("hi\n"), r#"{"prompt":"hi\n"}"#);
-    }
+    Ok(())
 }

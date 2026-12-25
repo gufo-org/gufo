@@ -1,0 +1,1048 @@
+=== embedding loads (CPU) ===
+serve embedding
+exit=2
+  err| Error: --model <DIR> is required for embedding server
+serve embedding --model <dir>/refused
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/unknown
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/unknown rss_mib=N host_available_mib=N
+  err| Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/model --host bad
+exit=2
+  err| Error: --host must be an IPv4 or IPv6 address
+serve embedding --model <dir>/model --port 70000
+exit=2
+  err| Error: --port must be between 0 and 65535
+serve embedding --model <dir>/refused --fake-size x
+exit=2
+  err| Error: invalid value for --fake-size: x
+serve embedding --model <dir>/refused --fake-size 3
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/model --host 192.0.2.1
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/model rss_mib=N host_available_mib=N
+  err| Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/broken
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/broken rss_mib=N host_available_mib=N
+  err| Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/malformed
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/malformed rss_mib=N host_available_mib=N
+  err| Error: <dir>/malformed/config_sentence_transformers.json: JSON parse error: unexpected end of input
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/empty
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/empty rss_mib=N host_available_mib=N
+  err| Error: <dir>/empty/config_sentence_transformers.json: JSON parse error: unexpected end of input
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/duplicate
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/duplicate rss_mib=N host_available_mib=N
+  err| Error: <dir>/duplicate/config_sentence_transformers.json: JSON parse error: duplicate object key
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/trailing
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/trailing rss_mib=N host_available_mib=N
+  err| Error: <dir>/trailing/config_sentence_transformers.json: JSON parse error: trailing input
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/array
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/array rss_mib=N host_available_mib=N
+  err| Error: <dir>/array/config_sentence_transformers.json: 'prompts' must be an object
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/number
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/number rss_mib=N host_available_mib=N
+  err| Error: <dir>/number/config_sentence_transformers.json: prompt 'query' must be a string
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/model --default-prompt-name nope
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/model rss_mib=N host_available_mib=N
+  err| Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/prompts --default-prompt-name nope
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/prompts rss_mib=N host_available_mib=N
+  err| Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+=== embedding loads (HIP) ===
+serve embedding
+exit=2
+  err| Error: --model <DIR> is required for embedding server
+serve embedding --model <dir>/refused
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error enabling EmbeddingGemma 2 service: embedding encoder failed to load: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/unknown
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/unknown rss_mib=N host_available_mib=N
+  err| Error enabling EmbeddingGemma 2 service: embedding provider not available for model: <dir>/unknown
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/model --host bad
+exit=2
+  err| Error: --host must be an IPv4 or IPv6 address
+serve embedding --model <dir>/model --port 70000
+exit=2
+  err| Error: --port must be between 0 and 65535
+serve embedding --model <dir>/refused --fake-size x
+exit=2
+  err| Error: invalid value for --fake-size: x
+serve embedding --model <dir>/refused --fake-size 3
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error enabling EmbeddingGemma 2 service: embedding encoder failed to load: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/model --host 192.0.2.1
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/model rss_mib=N host_available_mib=N
+  err| [ERROR] [model] loaded model options=0
+  err| [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  err| Error starting HTTP server: bind() failed on 192.0.2.1:8080 (Cannot assign requested address (os error 99))
+  err| [ERROR] [model] unloaded
+serve embedding --model <dir>/broken
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/broken rss_mib=N host_available_mib=N
+  err| Error loading EmbeddingGemma 2: the load threw
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/malformed
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/malformed rss_mib=N host_available_mib=N
+  err| Error: <dir>/malformed/config_sentence_transformers.json: JSON parse error: unexpected end of input
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/empty
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/empty rss_mib=N host_available_mib=N
+  err| Error: <dir>/empty/config_sentence_transformers.json: JSON parse error: unexpected end of input
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/duplicate
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/duplicate rss_mib=N host_available_mib=N
+  err| Error: <dir>/duplicate/config_sentence_transformers.json: JSON parse error: duplicate object key
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/trailing
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/trailing rss_mib=N host_available_mib=N
+  err| Error: <dir>/trailing/config_sentence_transformers.json: JSON parse error: trailing input
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/array
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/array rss_mib=N host_available_mib=N
+  err| Error: <dir>/array/config_sentence_transformers.json: 'prompts' must be an object
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/number
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/number rss_mib=N host_available_mib=N
+  err| Error: <dir>/number/config_sentence_transformers.json: prompt 'query' must be a string
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+serve embedding --model <dir>/model --default-prompt-name nope
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/model rss_mib=N host_available_mib=N
+  err| [ERROR] [model] loaded model options=0
+  err| Error enabling EmbeddingGemma 2 service: --default-prompt-name 'nope' is not a prompt of this model
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  err| [ERROR] [model] unloaded
+serve embedding --model <dir>/prompts --default-prompt-name nope
+exit=1
+  err| [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/prompts rss_mib=N host_available_mib=N
+  err| [ERROR] [model] loaded prompts options=0
+  err| Error enabling EmbeddingGemma 2 service: --default-prompt-name 'nope' is not a prompt of this model
+  err| [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  err| [ERROR] [model] unloaded
+=== embedding starts ===
+model: 200 {"object":"list","data":[{"id":"embeddinggemma-2","object":"model","created":N,"owned_by":"operator-supplied-gemma","capability":"embedding"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+unnamed: 200 {"object":"list","data":[{"id":"embeddinggemma-2","object":"model","created":N,"owned_by":"operator-supplied-gemma","capability":"embedding"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/unnamed rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded unnamed options=0
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+unnamed --log-level error: 200 {"object":"list","data":[{"id":"embeddinggemma-2","object":"model","created":N,"owned_by":"operator-supplied-gemma","capability":"embedding"}]}
+exit=0
+  | [ERROR] [model] loaded unnamed options=0
+  | [ERROR] [model] unloaded
+unnamed --served-model-name first --served-model-name second --served-model-name third: 200 {"object":"list","data":[{"id":"first","object":"model","created":N,"owned_by":"operator-supplied-gemma","capability":"embedding"},{"id":"second","object":"model","created":N,"owned_by":"operator-supplied-gemma","capability":"embedding"},{"id":"third","object":"model","created":N,"owned_by":"operator-supplied-gemma","capability":"embedding"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/unnamed rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded unnamed options=0
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=first context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+model --served-model-name  --served-model-name second: 200 {"object":"list","data":[{"id":"second","object":"model","created":N,"owned_by":"operator-supplied-gemma","capability":"embedding"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=second context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+model --served-model-name a-served-name-longer-than-an-inline-buffer --served-model-name an-alias-longer-than-an-inline-buffer: 200 {"object":"list","data":[{"id":"a-served-name-longer-than-an-inline-buffer","object":"model","created":N,"owned_by":"operator-supplied-gemma","capability":"embedding"},{"id":"an-alias-longer-than-an-inline-buffer","object":"model","created":N,"owned_by":"operator-supplied-gemma","capability":"embedding"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=a-served-name-longer-than-an-inline-buffer context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+model --fake-size 3: 200 {"object":"list","data":[{"id":"embeddinggemma-2","object":"model","created":N,"owned_by":"operator-supplied-gemma","capability":"embedding"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=1
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+null: 200 {"object":"list","data":[{"id":"embeddinggemma-2","object":"model","created":N,"owned_by":"operator-supplied-gemma","capability":"embedding"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/null rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded null options=0
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+list: 200 {"object":"list","data":[{"id":"embeddinggemma-2","object":"model","created":N,"owned_by":"operator-supplied-gemma","capability":"embedding"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/list rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded list options=0
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+prompts --default-prompt-name query: 200 {"object":"list","data":[{"id":"embeddinggemma-2","object":"model","created":N,"owned_by":"operator-supplied-gemma","capability":"embedding"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/prompts rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded prompts options=0
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== embedding lifecycle ===
+GET /health: 200 {"status":"ok"}
+GET /ready: 200 {"status":"ready","model":"embeddinggemma-2"}
+GET /v1/models: 200 {"object":"list","data":[{"id":"embeddinggemma-2","object":"model","created":N,"owned_by":"operator-supplied-gemma","capability":"embedding"}]}
+GET /v1/embeddings: 405 {"error":{"message":"HTTP method is not supported for this embeddings endpoint","type":"invalid_request_error","code":"method_not_allowed","param":null}}
+GET /v1/nothing: 404 {"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}
+POST /v1/completions: 404 {"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}
+answer: 200 {"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.6,0.8]}],"model":"embeddinggemma-2","usage":{"prompt_tokens":6,"total_tokens":6}}
+fail: 500 {"error":{"message":"the graph failed","type":"server_error","code":"embedding_failed","param":null}}
+throw: 500 {"error":{"message":"the runner threw","type":"internal_error","code":"server_exception"}}
+refuse: 200 {"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.6,0.8]}],"model":"embeddinggemma-2","usage":{"prompt_tokens":6,"total_tokens":6}}
+not JSON: 400 {"error":{"message":"JSON parse error: expected object key string","type":"invalid_request_error","code":"parse_error","param":null}}
+metrics: 200
+  gufo_embedding_requests_total{status="ok"} 2
+  gufo_embedding_requests_total{status="error"} 2
+  gufo_embedding_inputs_total{modality="text"} 4
+  gufo_embedding_input_tokens_total 12
+  gufo_embedding_request_seconds_count 4
+exit=0
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r3 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r3 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r4 event=completed method=GET path=/v1/embeddings status=405 duration_ms=N outcome=completed  error_code=method_not_allowed rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r5 event=completed method=GET path=/v1/nothing status=404 duration_ms=N outcome=completed  error_code=not_found rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r6 event=received method=POST path=/v1/completions body_bytes=0
+  | [WARN] [http] request=r6 event=completed method=POST path=/v1/completions status=404 duration_ms=N outcome=completed  error_code=not_found rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r7 event=received method=POST path=/v1/embeddings body_bytes=19
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [http] request=r7 event=completed method=POST path=/v1/embeddings status=200 duration_ms=N outcome=completed model=embeddinggemma-2 inputs=1 prompt_tokens=6 dimensions=2 encoding_format=float rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r8 event=received method=POST path=/v1/embeddings body_bytes=17
+  | [ERROR] [model] began fail
+  | [ERROR] [model] finished fail
+  | [ERROR] [http] request=r8 event=completed method=POST path=/v1/embeddings status=500 duration_ms=N outcome=completed  error_code=embedding_failed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r9 event=received method=POST path=/v1/embeddings body_bytes=18
+  | [ERROR] [model] began throw
+  | [ERROR] [http] request=r9 event=server_exception reason=the runner threw
+  | [ERROR] [http] request=r9 event=completed method=POST path=/v1/embeddings status=500 duration_ms=N outcome=failed error_code=server_exception rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r10 event=received method=POST path=/v1/embeddings body_bytes=19
+  | [ERROR] [model] began refuse
+  | [ERROR] [model] finished refuse
+  | [INFO] [http] request=r10 event=completed method=POST path=/v1/embeddings status=200 duration_ms=N outcome=completed model=embeddinggemma-2 inputs=1 prompt_tokens=6 dimensions=2 encoding_format=float rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r11 event=received method=POST path=/v1/embeddings body_bytes=1
+  | [WARN] [http] request=r11 event=completed method=POST path=/v1/embeddings status=400 duration_ms=N outcome=completed  error_code=parse_error rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== embedding names ===
+models: 200 {"object":"list","data":[{"id":"first","object":"model","created":N,"owned_by":"operator-supplied-gemma","capability":"embedding"},{"id":"second","object":"model","created":N,"owned_by":"operator-supplied-gemma","capability":"embedding"}]}
+first: 200 {"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.6,0.8]}],"model":"first","usage":{"prompt_tokens":6,"total_tokens":6}}
+second: 200 {"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.6,0.8]}],"model":"first","usage":{"prompt_tokens":6,"total_tokens":6}}
+third: 404 {"error":{"message":"requested embedding model is not loaded","type":"invalid_request_error","code":"model_not_found","param":null}}
+exit=0
+  | [ERROR] [model] loaded model options=1
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] unloaded
+=== embedding requests at once ===
+same answers=64 began=65
+metrics: 200
+  gufo_embedding_requests_total{status="ok"} 65
+  gufo_embedding_inputs_total{modality="text"} 65
+  gufo_embedding_input_tokens_total 390
+  gufo_embedding_request_seconds_count 65
+exit=0
+=== embedding client leaves ===
+after: 200 {"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.6,0.8]}],"model":"embeddinggemma-2","usage":{"prompt_tokens":6,"total_tokens":6}}
+metrics: 200
+  gufo_embedding_requests_total{status="ok"} 1
+  gufo_embedding_requests_total{status="cancelled"} 1
+  gufo_embedding_inputs_total{modality="text"} 2
+  gufo_embedding_input_tokens_total 6
+  gufo_embedding_request_seconds_count 2
+exit=0
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/embeddings body_bytes=17
+  | [ERROR] [model] began wait
+  | [ERROR] [model] cancelled wait
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/embeddings status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r2 event=received method=POST path=/v1/embeddings body_bytes=19
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [http] request=r2 event=completed method=POST path=/v1/embeddings status=200 duration_ms=N outcome=completed model=embeddinggemma-2 inputs=1 prompt_tokens=6 dimensions=2 encoding_format=float rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== embedding stop during 'wait' ===
+the client reads: ''
+exit=0
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/embeddings body_bytes=17
+  | [ERROR] [model] began wait
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] cancelled wait
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/embeddings status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
+  | [ERROR] [model] unloaded
+=== embedding stop during 'hold' ===
+the client reads: ''
+exit=0
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/embeddings body_bytes=17
+  | [ERROR] [model] began hold
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] finished hold
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/embeddings status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
+  | [ERROR] [model] unloaded
+=== embedding restart ===
+answer: 200 {"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.6,0.8]}],"model":"embeddinggemma-2","usage":{"prompt_tokens":6,"total_tokens":6}}
+exit=0
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/embeddings body_bytes=19
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [http] request=r1 event=completed method=POST path=/v1/embeddings status=200 duration_ms=N outcome=completed model=embeddinggemma-2 inputs=1 prompt_tokens=6 dimensions=2 encoding_format=float rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+answer: 200 {"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.6,0.8]}],"model":"embeddinggemma-2","usage":{"prompt_tokens":6,"total_tokens":6}}
+exit=0
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/embeddings body_bytes=19
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [http] request=r1 event=completed method=POST path=/v1/embeddings status=200 duration_ms=N outcome=completed model=embeddinggemma-2 inputs=1 prompt_tokens=6 dimensions=2 encoding_format=float rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== embedding device lost ===
+lose: 503 {"status":"device_lost","error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost"}}
+exit=75
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/embeddings body_bytes=17
+  | [ERROR] [model] began lose
+  | [ERROR] [model] finished lose
+  | [ERROR] [server] event=device_lost_shutdown exit_status=75 timeout_s=10
+  | [ERROR] [http] request=r1 event=completed method=POST path=/v1/embeddings status=503 duration_ms=N outcome=completed  error_code=device_lost rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+=== rerank loads ===
+serve rerank
+exit=2
+  err| Error: --model <DIR> is required for rerank server
+serve rerank --model <dir>/refused
+exit=1
+  err| [INFO] [loader] event=load_started kind=rerank artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error enabling rerank service: rerank model failed to load: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=rerank rss_mib=N host_available_mib=N
+serve rerank --model <dir>/unknown
+exit=1
+  err| [INFO] [loader] event=load_started kind=rerank artifact=<dir>/unknown rss_mib=N host_available_mib=N
+  err| Error enabling rerank service: rerank provider not available for model: <dir>/unknown
+  err| [ERROR] [loader] event=load_failed kind=rerank rss_mib=N host_available_mib=N
+serve rerank --model <dir>/model --host bad
+exit=2
+  err| Error: --host must be an IPv4 or IPv6 address
+serve rerank --model <dir>/model --port 70000
+exit=2
+  err| Error: --port must be between 0 and 65535
+serve rerank --model <dir>/refused --fake-size x
+exit=2
+  err| Error: invalid value for --fake-size: x
+serve rerank --model <dir>/refused --fake-size 3
+exit=1
+  err| [INFO] [loader] event=load_started kind=rerank artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error enabling rerank service: rerank model failed to load: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=rerank rss_mib=N host_available_mib=N
+serve rerank --model <dir>/model --host 192.0.2.1
+exit=1
+  err| [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  err| [ERROR] [model] loaded model options=0
+  err| [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  err| Error starting HTTP server: bind() failed on 192.0.2.1:8080 (Cannot assign requested address (os error 99))
+  err| [ERROR] [model] unloaded
+serve rerank --model <dir>/broken
+exit=1
+  err| [INFO] [loader] event=load_started kind=rerank artifact=<dir>/broken rss_mib=N host_available_mib=N
+  err| Error loading rerank model: the load threw
+  err| [ERROR] [loader] event=load_failed kind=rerank rss_mib=N host_available_mib=N
+serve rerank --model <dir>/incomplete
+exit=1
+  err| [INFO] [loader] event=load_started kind=rerank artifact=<dir>/incomplete rss_mib=N host_available_mib=N
+  err| Error enabling rerank service: rerank model artifacts are incomplete: tokenizer.json is missing
+  err| [ERROR] [loader] event=load_failed kind=rerank rss_mib=N host_available_mib=N
+=== rerank starts ===
+model: 200 {"object":"list","data":[{"id":"fake-reranker-model","object":"model","created":N,"owned_by":"gufo","capability":"rerank"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+unnamed: 200 {"object":"list","data":[{"id":"unnamed","object":"model","created":N,"owned_by":"gufo","capability":"rerank"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/unnamed rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded unnamed options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=unnamed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+unnamed --log-level error: 200 {"object":"list","data":[{"id":"unnamed","object":"model","created":N,"owned_by":"gufo","capability":"rerank"}]}
+exit=0
+  | [ERROR] [model] loaded unnamed options=0
+  | [ERROR] [model] unloaded
+unnamed --served-model-name first --served-model-name second --served-model-name third: 200 {"object":"list","data":[{"id":"first","object":"model","created":N,"owned_by":"gufo","capability":"rerank"},{"id":"second","object":"model","created":N,"owned_by":"gufo","capability":"rerank"},{"id":"third","object":"model","created":N,"owned_by":"gufo","capability":"rerank"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/unnamed rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded unnamed options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=first rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+model --served-model-name  --served-model-name second: 200 {"object":"list","data":[{"id":"second","object":"model","created":N,"owned_by":"gufo","capability":"rerank"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=second rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+model --served-model-name a-served-name-longer-than-an-inline-buffer --served-model-name an-alias-longer-than-an-inline-buffer: 200 {"object":"list","data":[{"id":"a-served-name-longer-than-an-inline-buffer","object":"model","created":N,"owned_by":"gufo","capability":"rerank"},{"id":"an-alias-longer-than-an-inline-buffer","object":"model","created":N,"owned_by":"gufo","capability":"rerank"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=a-served-name-longer-than-an-inline-buffer rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+model --fake-size 3: 200 {"object":"list","data":[{"id":"fake-reranker-model","object":"model","created":N,"owned_by":"gufo","capability":"rerank"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=1
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== rerank lifecycle ===
+GET /health: 200 {"status":"ok"}
+GET /ready: 200 {"status":"ready","model":"fake-reranker-model"}
+GET /v1/models: 200 {"object":"list","data":[{"id":"fake-reranker-model","object":"model","created":N,"owned_by":"gufo","capability":"rerank"}]}
+GET /v1/rerank: 405 {"error":{"message":"HTTP method is not supported for this rerank endpoint","type":"invalid_request_error","code":"method_not_allowed","param":null}}
+GET /v1/nothing: 404 {"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}
+POST /v1/completions: 404 {"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}
+answer: 200 {"model":"fake-reranker-model","object":"list","usage":{"prompt_tokens":4,"total_tokens":4},"results":[{"index":1,"relevance_score":0.75},{"index":0,"relevance_score":0.25}]}
+fail: 500 {"error":{"message":"the graph failed","type":"server_error","code":"rerank_failed","param":null}}
+throw: 500 {"error":{"message":"the runner threw","type":"internal_error","code":"server_exception"}}
+refuse: 200 {"model":"fake-reranker-model","object":"list","usage":{"prompt_tokens":4,"total_tokens":4},"results":[{"index":1,"relevance_score":0.75},{"index":0,"relevance_score":0.25}]}
+not JSON: 400 {"error":{"message":"JSON parse error: expected object key string","type":"invalid_request_error","code":"parse_error","param":null}}
+metrics: 200
+  gufo_rerank_requests_total{status="ok"} 2
+  gufo_rerank_requests_total{status="error"} 2
+  gufo_rerank_documents_total 8
+  gufo_rerank_input_tokens_total 8
+  gufo_rerank_request_seconds_count 4
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r3 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r3 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r4 event=completed method=GET path=/v1/rerank status=405 duration_ms=N outcome=completed  error_code=method_not_allowed rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r5 event=completed method=GET path=/v1/nothing status=404 duration_ms=N outcome=completed  error_code=not_found rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r6 event=received method=POST path=/v1/completions body_bytes=0
+  | [WARN] [http] request=r6 event=completed method=POST path=/v1/completions status=404 duration_ms=N outcome=completed  error_code=not_found rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r7 event=received method=POST path=/v1/rerank body_bytes=46
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [http] request=r7 event=completed method=POST path=/v1/rerank status=200 duration_ms=N outcome=completed model=fake-reranker-model documents=2 results=2 prompt_tokens=4 shape=jina rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r8 event=received method=POST path=/v1/rerank body_bytes=44
+  | [ERROR] [model] began fail
+  | [ERROR] [model] finished fail
+  | [ERROR] [http] request=r8 event=completed method=POST path=/v1/rerank status=500 duration_ms=N outcome=completed  error_code=rerank_failed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r9 event=received method=POST path=/v1/rerank body_bytes=45
+  | [ERROR] [model] began throw
+  | [ERROR] [http] request=r9 event=server_exception reason=the runner threw
+  | [ERROR] [http] request=r9 event=completed method=POST path=/v1/rerank status=500 duration_ms=N outcome=failed error_code=server_exception rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r10 event=received method=POST path=/v1/rerank body_bytes=46
+  | [ERROR] [model] began refuse
+  | [ERROR] [model] finished refuse
+  | [INFO] [http] request=r10 event=completed method=POST path=/v1/rerank status=200 duration_ms=N outcome=completed model=fake-reranker-model documents=2 results=2 prompt_tokens=4 shape=jina rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r11 event=received method=POST path=/v1/rerank body_bytes=1
+  | [WARN] [http] request=r11 event=completed method=POST path=/v1/rerank status=400 duration_ms=N outcome=completed  error_code=parse_error rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== rerank names ===
+models: 200 {"object":"list","data":[{"id":"first","object":"model","created":N,"owned_by":"gufo","capability":"rerank"},{"id":"second","object":"model","created":N,"owned_by":"gufo","capability":"rerank"}]}
+first: 200 {"model":"first","object":"list","usage":{"prompt_tokens":4,"total_tokens":4},"results":[{"index":1,"relevance_score":0.75},{"index":0,"relevance_score":0.25}]}
+second: 200 {"model":"first","object":"list","usage":{"prompt_tokens":4,"total_tokens":4},"results":[{"index":1,"relevance_score":0.75},{"index":0,"relevance_score":0.25}]}
+third: 404 {"error":{"message":"requested rerank model is not loaded","type":"invalid_request_error","code":"model_not_found","param":null}}
+exit=0
+  | [ERROR] [model] loaded model options=1
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] unloaded
+=== rerank requests at once ===
+same answers=64 began=65
+metrics: 200
+  gufo_rerank_requests_total{status="ok"} 65
+  gufo_rerank_documents_total 130
+  gufo_rerank_input_tokens_total 260
+  gufo_rerank_request_seconds_count 65
+exit=0
+=== rerank client leaves ===
+after: 200 {"model":"fake-reranker-model","object":"list","usage":{"prompt_tokens":4,"total_tokens":4},"results":[{"index":1,"relevance_score":0.75},{"index":0,"relevance_score":0.25}]}
+metrics: 200
+  gufo_rerank_requests_total{status="ok"} 1
+  gufo_rerank_requests_total{status="cancelled"} 1
+  gufo_rerank_documents_total 4
+  gufo_rerank_input_tokens_total 4
+  gufo_rerank_request_seconds_count 2
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/rerank body_bytes=44
+  | [ERROR] [model] began wait
+  | [ERROR] [model] cancelled wait
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r2 event=received method=POST path=/v1/rerank body_bytes=46
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [http] request=r2 event=completed method=POST path=/v1/rerank status=200 duration_ms=N outcome=completed model=fake-reranker-model documents=2 results=2 prompt_tokens=4 shape=jina rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== rerank stop during 'wait' ===
+the client reads: ''
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/rerank body_bytes=44
+  | [ERROR] [model] began wait
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] cancelled wait
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
+  | [ERROR] [model] unloaded
+=== rerank stop during 'hold' ===
+the client reads: ''
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/rerank body_bytes=44
+  | [ERROR] [model] began hold
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] finished hold
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
+  | [ERROR] [model] unloaded
+=== rerank restart ===
+answer: 200 {"model":"fake-reranker-model","object":"list","usage":{"prompt_tokens":4,"total_tokens":4},"results":[{"index":1,"relevance_score":0.75},{"index":0,"relevance_score":0.25}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/rerank body_bytes=46
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [http] request=r1 event=completed method=POST path=/v1/rerank status=200 duration_ms=N outcome=completed model=fake-reranker-model documents=2 results=2 prompt_tokens=4 shape=jina rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+answer: 200 {"model":"fake-reranker-model","object":"list","usage":{"prompt_tokens":4,"total_tokens":4},"results":[{"index":1,"relevance_score":0.75},{"index":0,"relevance_score":0.25}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/rerank body_bytes=46
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [http] request=r1 event=completed method=POST path=/v1/rerank status=200 duration_ms=N outcome=completed model=fake-reranker-model documents=2 results=2 prompt_tokens=4 shape=jina rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== rerank device lost ===
+lose: 503 {"status":"device_lost","error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost"}}
+exit=75
+  | [INFO] [loader] event=load_started kind=rerank artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=fake-reranker-model rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/rerank body_bytes=44
+  | [ERROR] [model] began lose
+  | [ERROR] [model] finished lose
+  | [ERROR] [server] event=device_lost_shutdown exit_status=75 timeout_s=10
+  | [ERROR] [http] request=r1 event=completed method=POST path=/v1/rerank status=503 duration_ms=N outcome=completed  error_code=device_lost rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+=== decision loads ===
+serve decision
+exit=2
+  err| Error: --model and a positive --context are required for decision server
+serve decision --model <dir>/refused
+exit=1
+  err| [INFO] [loader] event=load_started kind=decision artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error loading decision model: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=decision rss_mib=N host_available_mib=N
+serve decision --model <dir>/unknown
+exit=1
+  err| [INFO] [loader] event=load_started kind=decision artifact=<dir>/unknown rss_mib=N host_available_mib=N
+  err| Error loading decision model: no decision provider claims <dir>/unknown
+  err| [ERROR] [loader] event=load_failed kind=decision rss_mib=N host_available_mib=N
+serve decision --model <dir>/model --host bad
+exit=2
+  err| Error: --host must be an IPv4 or IPv6 address
+serve decision --model <dir>/model --port 70000
+exit=2
+  err| Error: --port must be between 0 and 65535
+serve decision --model <dir>/refused --fake-size x
+exit=2
+  err| Error: invalid value for --fake-size: x
+serve decision --model <dir>/refused --fake-size 3
+exit=1
+  err| [INFO] [loader] event=load_started kind=decision artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error loading decision model: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=decision rss_mib=N host_available_mib=N
+serve decision --model <dir>/model --host 192.0.2.1
+exit=1
+  err| [INFO] [loader] event=load_started kind=decision artifact=<dir>/model rss_mib=N host_available_mib=N
+  err| [ERROR] [model] loaded model options=0 projector= context=8192
+  err| [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=fake-decision-model context_tokens=8192 rss_mib=N host_available_mib=N
+  err| Error starting HTTP server: bind() failed on 192.0.2.1:8080 (Cannot assign requested address (os error 99))
+  err| [ERROR] [model] unloaded
+serve decision --model <dir>/broken
+exit=1
+  err| [INFO] [loader] event=load_started kind=decision artifact=<dir>/broken rss_mib=N host_available_mib=N
+  err| Error loading decision model: the load threw
+  err| [ERROR] [loader] event=load_failed kind=decision rss_mib=N host_available_mib=N
+serve decision --model <dir>/incomplete
+exit=1
+  err| [INFO] [loader] event=load_started kind=decision artifact=<dir>/incomplete rss_mib=N host_available_mib=N
+  err| Error loading decision model: tokenizer.json is missing
+  err| [ERROR] [loader] event=load_failed kind=decision rss_mib=N host_available_mib=N
+serve decision --model <dir>/model --context 0
+exit=2
+  err| Error: --model and a positive --context are required for decision server
+=== decision starts ===
+model: 200 {"object":"list","data":[{"id":"fake-decision-model","object":"model","created":N,"owned_by":"gufo","capability":"decision","architecture":{"input_modalities":["text","image","audio"]}}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=decision artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0 projector= context=8192
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=fake-decision-model context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+unnamed: 200 {"object":"list","data":[{"id":"fake-decider","object":"model","created":N,"owned_by":"gufo","capability":"decision","architecture":{"input_modalities":["text"]}}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=decision artifact=<dir>/unnamed rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded unnamed options=0 projector= context=8192
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=fake-decider context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+unnamed --log-level error: 200 {"object":"list","data":[{"id":"fake-decider","object":"model","created":N,"owned_by":"gufo","capability":"decision","architecture":{"input_modalities":["text"]}}]}
+exit=0
+  | [ERROR] [model] loaded unnamed options=0 projector= context=8192
+  | [ERROR] [model] unloaded
+unnamed --served-model-name first --served-model-name second --served-model-name third: 200 {"object":"list","data":[{"id":"first","object":"model","created":N,"owned_by":"gufo","capability":"decision","architecture":{"input_modalities":["text"]}},{"id":"second","object":"model","created":N,"owned_by":"gufo","capability":"decision","architecture":{"input_modalities":["text"]}},{"id":"third","object":"model","created":N,"owned_by":"gufo","capability":"decision","architecture":{"input_modalities":["text"]}}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=decision artifact=<dir>/unnamed rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded unnamed options=0 projector= context=8192
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=first context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+model --served-model-name  --served-model-name second: 200 {"object":"list","data":[{"id":"second","object":"model","created":N,"owned_by":"gufo","capability":"decision","architecture":{"input_modalities":["text","image","audio"]}}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=decision artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0 projector= context=8192
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=second context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+model --served-model-name a-served-name-longer-than-an-inline-buffer --served-model-name an-alias-longer-than-an-inline-buffer: 200 {"object":"list","data":[{"id":"a-served-name-longer-than-an-inline-buffer","object":"model","created":N,"owned_by":"gufo","capability":"decision","architecture":{"input_modalities":["text","image","audio"]}},{"id":"an-alias-longer-than-an-inline-buffer","object":"model","created":N,"owned_by":"gufo","capability":"decision","architecture":{"input_modalities":["text","image","audio"]}}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=decision artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0 projector= context=8192
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=a-served-name-longer-than-an-inline-buffer context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+model --fake-size 3: 200 {"object":"list","data":[{"id":"fake-decision-model","object":"model","created":N,"owned_by":"gufo","capability":"decision","architecture":{"input_modalities":["text","image","audio"]}}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=decision artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=1 projector= context=8192
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=fake-decision-model context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+model --mmproj side.gguf --context 4096: 200 {"object":"list","data":[{"id":"fake-decision-model","object":"model","created":N,"owned_by":"gufo","capability":"decision","architecture":{"input_modalities":["text","image","audio"]}}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=decision artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0 projector=side.gguf context=4096
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=fake-decision-model context_tokens=4096 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== decision lifecycle ===
+GET /health: 200 {"status":"ok"}
+GET /ready: 200 {"status":"ready","model":"fake-decision-model"}
+GET /v1/models: 200 {"object":"list","data":[{"id":"fake-decision-model","object":"model","created":N,"owned_by":"gufo","capability":"decision","architecture":{"input_modalities":["text","image","audio"]}}]}
+GET /v1/systemone: 405 {"error":{"message":"use POST","type":"invalid_request_error","code":"method_not_allowed"}}
+GET /v1/nothing: 404 {"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}
+POST /v1/completions: 404 {"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}
+answer: 200 {"model":"fake-decision-model","request":{"do":"answer"}}
+fail: 200 {"model":"fake-decision-model","request":{"do":"fail"}}
+throw: 500 {"error":{"message":"the runner threw","type":"server_error","code":"decision_failed"}}
+refuse: 400 {"error":{"message":"questions: is required","type":"invalid_request_error","code":"invalid_request"}}
+not JSON: 400 {"error":{"message":"JSON parse error: expected object key string","type":"invalid_request_error","code":"invalid_json"}}
+metrics: 404
+  {"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}
+exit=0
+  | [INFO] [loader] event=load_started kind=decision artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0 projector= context=8192
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=fake-decision-model context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r3 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r3 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r4 event=completed method=GET path=/v1/systemone status=405 duration_ms=N outcome=completed  error_code=method_not_allowed rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r5 event=completed method=GET path=/v1/nothing status=404 duration_ms=N outcome=completed  error_code=not_found rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r6 event=received method=POST path=/v1/completions body_bytes=0
+  | [WARN] [http] request=r6 event=completed method=POST path=/v1/completions status=404 duration_ms=N outcome=completed  error_code=not_found rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r7 event=received method=POST path=/v1/systemone body_bytes=16
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [http] request=r7 event=completed method=POST path=/v1/systemone status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r8 event=received method=POST path=/v1/systemone body_bytes=14
+  | [ERROR] [model] began fail
+  | [ERROR] [model] finished fail
+  | [INFO] [http] request=r8 event=completed method=POST path=/v1/systemone status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r9 event=received method=POST path=/v1/systemone body_bytes=15
+  | [ERROR] [model] began throw
+  | [ERROR] [http] request=r9 event=completed method=POST path=/v1/systemone status=500 duration_ms=N outcome=completed  error_code=decision_failed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r10 event=received method=POST path=/v1/systemone body_bytes=16
+  | [ERROR] [model] began refuse
+  | [ERROR] [model] finished refuse
+  | [WARN] [http] request=r10 event=completed method=POST path=/v1/systemone status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r11 event=received method=POST path=/v1/systemone body_bytes=1
+  | [WARN] [http] request=r11 event=completed method=POST path=/v1/systemone status=400 duration_ms=N outcome=completed  error_code=invalid_json rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r12 event=completed method=GET path=/metrics status=404 duration_ms=N outcome=completed  error_code=not_found rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== decision names ===
+models: 200 {"object":"list","data":[{"id":"first","object":"model","created":N,"owned_by":"gufo","capability":"decision","architecture":{"input_modalities":["text","image","audio"]}},{"id":"second","object":"model","created":N,"owned_by":"gufo","capability":"decision","architecture":{"input_modalities":["text","image","audio"]}}]}
+first: 200 {"model":"first","request":{"do":"answer","model":"first"}}
+second: 200 {"model":"first","request":{"do":"answer","model":"second"}}
+third: 404 {"error":{"message":"unknown decision model","type":"invalid_request_error","code":"model_not_found"}}
+exit=0
+  | [ERROR] [model] loaded model options=1 projector= context=8192
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] unloaded
+=== decision requests at once ===
+same answers=64 began=65
+metrics: 404
+  {"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}
+exit=0
+=== decision client leaves ===
+after: 200 {"model":"fake-decision-model","request":{"do":"answer"}}
+metrics: 404
+  {"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}
+exit=0
+  | [INFO] [loader] event=load_started kind=decision artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0 projector= context=8192
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=fake-decision-model context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/systemone body_bytes=14
+  | [ERROR] [model] began hold
+  | [ERROR] [model] finished hold
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/systemone status=200 duration_ms=N outcome=disconnected rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r2 event=received method=POST path=/v1/systemone body_bytes=16
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [http] request=r2 event=completed method=POST path=/v1/systemone status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r3 event=completed method=GET path=/metrics status=404 duration_ms=N outcome=completed  error_code=not_found rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== decision stop during 'hold' ===
+the client reads: ''
+exit=0
+  | [INFO] [loader] event=load_started kind=decision artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0 projector= context=8192
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=fake-decision-model context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/systemone body_bytes=14
+  | [ERROR] [model] began hold
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] finished hold
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/systemone status=200 duration_ms=N outcome=disconnected rss_mib=N host_available_mib=N
+  | [ERROR] [model] unloaded
+=== decision restart ===
+answer: 200 {"model":"fake-decision-model","request":{"do":"answer"}}
+exit=0
+  | [INFO] [loader] event=load_started kind=decision artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0 projector= context=8192
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=fake-decision-model context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/systemone body_bytes=16
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [http] request=r1 event=completed method=POST path=/v1/systemone status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+answer: 200 {"model":"fake-decision-model","request":{"do":"answer"}}
+exit=0
+  | [INFO] [loader] event=load_started kind=decision artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0 projector= context=8192
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=fake-decision-model context_tokens=8192 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/systemone body_bytes=16
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [http] request=r1 event=completed method=POST path=/v1/systemone status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== decide ===
+decide
+exit=2
+  err| Error: decide needs --model and a positive --context
+decide --model <dir>/model --context 0
+exit=2
+  err| Error: decide needs --model and a positive --context
+decide --model <dir>/model
+exit=0
+  out| {"model":"the runner's own","request":{"q":1,"model":"mine"}}
+  err| [ERROR] [model] loaded model options=0 projector= context=8192
+  err| [ERROR] [model] began answer
+  err| [ERROR] [model] finished answer
+  err| Decision: N ms
+  err| [ERROR] [model] unloaded
+decide --model <dir>/model --jsonl
+exit=2
+  out| {"model":"the runner's own","request":{"q":1}}
+  out| {"model":"the runner's own","request":{"q":"café"}}
+  err| [ERROR] [model] loaded model options=0 projector= context=8192
+  err| [ERROR] [model] began answer
+  err| [ERROR] [model] finished answer
+  err| Decision: N ms
+  err| [ERROR] [model] began answer
+  err| [ERROR] [model] finished answer
+  err| Decision: N ms
+  err| [ERROR] [model] began refuse
+  err| [ERROR] [model] finished refuse
+  err| Error: questions: is required
+  err| [ERROR] [model] unloaded
+decide --model <dir>/model --fake-size 3
+exit=0
+  out| {"model":"the runner's own","request":{"q":1}}
+  err| [ERROR] [model] loaded model options=1 projector= context=8192
+  err| [ERROR] [model] began answer
+  err| [ERROR] [model] finished answer
+  err| Decision: N ms
+  err| [ERROR] [model] unloaded
+decide --model <dir>/model --fake-size x
+exit=2
+  err| Error: invalid value for --fake-size: x
+decide --model <dir>/model
+exit=1
+  err| [ERROR] [model] loaded model options=0 projector= context=8192
+  err| Error: JSON parse error: expected object key string
+  err| [ERROR] [model] unloaded
+decide --model <dir>/model
+exit=1
+  err| [ERROR] [model] loaded model options=0 projector= context=8192
+  err| Error: JSON parse error: unexpected end of input
+  err| [ERROR] [model] unloaded
+decide --model <dir>/model
+exit=2
+  err| [ERROR] [model] loaded model options=0 projector= context=8192
+  err| [ERROR] [model] began refuse
+  err| [ERROR] [model] finished refuse
+  err| Error: questions: is required
+  err| [ERROR] [model] unloaded
+decide --model <dir>/model
+exit=1
+  err| [ERROR] [model] loaded model options=0 projector= context=8192
+  err| [ERROR] [model] began throw
+  err| Error: the runner threw
+  err| [ERROR] [model] unloaded
+decide --model <dir>/model
+exit=1
+  err| [ERROR] [model] loaded model options=0 projector= context=8192
+  err| [ERROR] [model] began silent
+  err| [ERROR] [model] finished silent
+  err| Error: 
+  err| [ERROR] [model] unloaded
+decide --model <dir>/model --jsonl
+exit=0
+  out| printed by the model
+  out| {"model":"the runner's own","request":{"do":"print"}}
+  out| [1,2]
+  out| printed by the model
+  out| {"model":"the runner's own","request":{"do":"print"}}
+  out| null
+  err| [ERROR] [model] loaded model options=0 projector= context=8192
+  err| [ERROR] [model] began print
+  err| [ERROR] [model] finished print
+  err| Decision: N ms
+  err| [ERROR] [model] began list
+  err| [ERROR] [model] finished list
+  err| Decision: N ms
+  err| [ERROR] [model] began print
+  err| [ERROR] [model] finished print
+  err| Decision: N ms
+  err| [ERROR] [model] began null
+  err| [ERROR] [model] finished null
+  err| Decision: N ms
+  err| [ERROR] [model] unloaded
+decide --model <dir>/model --request <dir>/missing.json
+exit=2
+  err| [ERROR] [model] loaded model options=0 projector= context=8192
+  err| Error: cannot open request file
+  err| [ERROR] [model] unloaded
+decide --model <dir>/refused
+exit=1
+  err| Error: weights are missing
+decide --model <dir>/unknown
+exit=1
+  err| Error: no decision provider claims <dir>/unknown
+decide --model <dir>/incomplete
+exit=1
+  err| Error: tokenizer.json is missing
+decide --model <dir>/model --mmproj side.gguf --context 77
+exit=0
+  out| {"model":"the runner's own","request":{}}
+  err| [ERROR] [model] loaded model options=0 projector=side.gguf context=77
+  err| [ERROR] [model] began answer
+  err| [ERROR] [model] finished answer
+  err| Decision: N ms
+  err| [ERROR] [model] unloaded
+decide --model <dir>/model
+exit=0
+  out| {"model":"the runner's own","request":{"text":"café","n":[1,2.5,-0,1e+300],"o":{"a":null}}}
+  err| [ERROR] [model] loaded model options=0 projector= context=8192
+  err| [ERROR] [model] began answer
+  err| [ERROR] [model] finished answer
+  err| Decision: N ms
+  err| [ERROR] [model] unloaded
+decide --model <dir>/broken
+exit=1
+  err| Error: the load threw

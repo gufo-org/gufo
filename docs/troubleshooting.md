@@ -115,8 +115,8 @@ cache miss, `cache_miss_reason`.
 | --- | --- |
 | `error` | Server errors only. |
 | `warn` | Refused requests (4xx), cache and capacity warnings. |
-| `info` (default) | Startup, loading, and one line per request. |
-| `debug` (`-v`) | Resolved options, queue decisions, and why each cache checkpoint was skipped. |
+| `info` (default) | Startup, loading, and when each request arrives and completes. |
+| `debug` (`-v`) | Resolved options, queue decisions and more cache events. |
 
 At `warn` and `error` the startup line is hidden too, so check `/ready` to
 confirm the server started. No level logs prompts or replies, but `debug` logs
@@ -126,7 +126,7 @@ client IP addresses, including those a local proxy forwards.
 
 When the problem is in the text itself, such as tool-call markup leaking into
 the answer, start the server with `--trace trace.jsonl`. Every text request
-writes three JSON lines: the request as received, the prompt as the model saw
+that generates writes three JSON lines: the request as received, the prompt as the model saw
 it with the raw output, and the response as sent. To read one request:
 
 ```sh

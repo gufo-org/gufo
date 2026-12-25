@@ -15,6 +15,7 @@
 #include "src/serving/text/text_generation_backend.hpp"
 
 struct GufoGeneration;
+struct GufoGenerationConfig;
 
 namespace gufo::server {
 
@@ -33,6 +34,10 @@ struct GenerationMarkup {
   /// The model writes Qwen values without framing newlines, so every byte of
   /// a value is data (ScanQwenToolCall's `verbatim_values`).
   bool qwen_verbatim_values{false};
+  /// No grammar held the arguments to their schemas
+  /// (TextModelRunner::EnforcesToolArguments), so a value that fits none of
+  /// its declared types is kept as written instead of rejecting the call.
+  bool unenforced_values{false};
   /// A native grammar frames arguments before a value completes, so partial
   /// calls stream.
   bool native{false};
@@ -40,8 +45,8 @@ struct GenerationMarkup {
   std::string_view reasoning_separator{"\r\n"};
 };
 
-/// The markup of the dialect the request admitted; the endpoints
-/// (openai_chat.cpp) define it.
+/// The markup of the dialect the request admitted, from
+/// `serving/api/generation_host.cpp`.
 GenerationMarkup SelectGenerationMarkup(const std::optional<std::string>& id);
 
 /// What one response is parsed with. `tools` must outlive the parser.
@@ -60,73 +65,23 @@ struct GenerationSetup {
   bool buffered{false};
 };
 
-/// One event of the Rust parser (include/gufo/generation_parse.h); the views
-/// are valid during the callback.
-struct GenerationEvent {
-  enum class Kind : std::uint8_t {
-    kReasoningDelta,
-    kContentDelta,
-    kToolDelta,
-    kFinalReasoning,
-    kFinalContent,
-    kFinalCall,
-    kFinalEnd,
-  };
-  Kind kind{Kind::kFinalEnd};
-  std::size_t index{0};
-  std::string_view text;
-  std::string_view name;
-  std::string_view arguments;
-  std::span<const TextSourceSpan> spans;
-  bool begin{false};
-  bool complete{false};
-  bool hide_tool_markup{false};
-};
-
-/// Returns false to stop.
-using GenerationEventFn = std::function<bool(const GenerationEvent&)>;
-
-/// A streamed response. Feed and Finish return false when `on_event` asked
-/// to stop, and throw TextGenerationError for an unmet tool_choice required,
-/// std::runtime_error for a streamed call the final parse did not accept,
-/// and std::bad_alloc or std::logic_error for internal failures; the stream
-/// then takes no more input.
-class GenerationStream {
+/// The parser's config for a caller in Rust, with what its callbacks need.
+/// `setup.tools` and the markup's spans must outlive it.
+class GenerationParse {
 public:
-  explicit GenerationStream(const GenerationSetup& setup);
-  ~GenerationStream();
-  GenerationStream(const GenerationStream&) = delete;
-  GenerationStream& operator=(const GenerationStream&) = delete;
+  explicit GenerationParse(const GenerationSetup& setup);
+  ~GenerationParse();
+  GenerationParse(const GenerationParse&) = delete;
+  GenerationParse& operator=(const GenerationParse&) = delete;
 
-  bool Feed(std::string_view bytes, const GenerationEventFn& on_event);
-  bool Finish(bool enforce_required, bool interrupted,
-              const GenerationEventFn& on_event);
-
-  struct Host;
+  [[nodiscard]] const GufoGenerationConfig& config() const;
+  /// Throws what stopped a callback, if anything did.
+  void Rethrow() const;
 
 private:
+  struct Host;
   std::unique_ptr<Host> host_;
-  GufoGeneration* handle_{nullptr};
 };
-
-struct GeneratedCall {
-  std::string name;
-  /// The arguments object as JSON, numbers as the model spelled them.
-  std::string arguments;
-};
-
-struct GeneratedText {
-  std::string text;
-  std::string reasoning;
-  std::vector<GeneratedCall> calls;
-  bool hide_tool_markup{false};
-  std::vector<TextSourceSpan> spans;
-};
-
-/// Parses a whole response, which may hold malformed UTF-8; throws as
-/// GenerationStream does.
-GeneratedText ParseGeneratedText(const GenerationSetup& setup,
-                                 std::string_view bytes, bool enforce_required);
 
 }  // namespace gufo::server
 

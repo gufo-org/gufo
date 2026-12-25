@@ -149,7 +149,7 @@ JsonSchemaRegex::JsonSchemaRegex(std::shared_ptr<Impl> impl)
     : impl_(std::move(impl)) {}
 
 std::shared_ptr<const JsonSchemaRegex> JsonSchemaRegex::Compile(
-    std::span<const std::string> patterns, Id maximum) {
+    std::span<const std::string> patterns, Id maximum, std::uint64_t* work) {
   std::vector<GufoJsonSchemaBytes> entries;
   entries.reserve(patterns.size());
   for (const auto& pattern : patterns)
@@ -160,7 +160,7 @@ std::shared_ptr<const JsonSchemaRegex> JsonSchemaRegex::Compile(
   detail::JsonSchemaCall call;
   GufoJsonSchemaRegex* handle = nullptr;
   const auto status = gufo_json_schema_regex_compile(
-      entries.data(), entries.size(), maximum, ResolveSet,
+      entries.data(), entries.size(), maximum, work, ResolveSet,
       detail::JsonSchemaCall::Reason, &call, &handle);
   impl->handle.reset(handle);
   call.Check(status);

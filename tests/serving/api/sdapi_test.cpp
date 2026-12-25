@@ -1,7 +1,6 @@
 // The A1111 (sdapi) image API in stable-diffusion.cpp's dialect, and its
 // separation from the OpenAI image API. Host-only: a callback runner records
 // the requests, so no weights load and no sockets open.
-#include "src/serving/api/sdapi.hpp"
 
 #include <cmath>
 #include <iostream>
@@ -14,8 +13,8 @@
 
 #include "src/formats/base64/cpp/base64.hpp"
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/api/api_routes.hpp"
-#include "src/serving/api/image_api.hpp"
+#include "tests/serving/api/route_answer.hpp"
+#include "tests/support/http_server.hpp"
 
 namespace {
 using namespace gufo;
@@ -75,7 +74,7 @@ server::HttpRequest Request(std::string method, std::string path,
 
 server::HttpResponse Post(server::ImageService& service, std::string_view route,
                           std::string body) {
-  return server::HandleSdapiRequest(
+  return test::HandleImageRoute(
       Request("POST", "/sdapi/v1/" + std::string(route), std::move(body)),
       service);
 }
@@ -97,7 +96,7 @@ void RequireError(const server::HttpResponse& response, int status,
 std::string PngBase64(int width, int height) {
   ext::ImageBuffer image{width, height, {}};
   image.rgba.assign(static_cast<std::size_t>(width) * height * 4, 128);
-  return core::EncodeBase64(server::EncodePng(image));
+  return core::EncodeBase64(gufo::test::EncodePng(image));
 }
 
 /// Black on the left, white from column `white` (default `width / 2`).
@@ -110,7 +109,7 @@ std::string MaskBase64(int width, int height, int white = -1) {
     for (int x = 0; x < white; ++x)
       for (int c = 0; c < 3; ++c)
         image.rgba[(static_cast<std::size_t>(y) * width + x) * 4 + c] = 0;
-  return core::EncodeBase64(server::EncodePng(image));
+  return core::EncodeBase64(gufo::test::EncodePng(image));
 }
 
 void TestTxt2Img() {
@@ -376,7 +375,7 @@ void TestLoras() {
                                     {"fix", "/x/fix.safetensors"}},
                           .defaults = {{"fix", 0.5F}}});
   const auto listed =
-      server::HandleSdapiRequest(Request("GET", "/sdapi/v1/loras"), service);
+      test::HandleImageRoute(Request("GET", "/sdapi/v1/loras"), service);
   Require(listed.status == 200, listed.body);
   const auto list = Body(listed);
   Require(list.size() == 3 && list.items()[0].member_str("name") == "style" &&
@@ -437,7 +436,7 @@ void TestLoras() {
   auto openai = Request("POST", "/v1/images/generations",
                         R"({"prompt":"p","size":"256x256","cfg_scale":7,
                         "lora":[],"batch_size":3,"denoising_strength":0.5})");
-  const auto response = server::HandleImageApiRequest(openai, service);
+  const auto response = test::HandleImageRoute(openai, service);
   Require(response.status == 200 && recorder.seen.size() == count + 1 &&
               recorder.seen.back().loras == Loras{{"fix", 0.5F}} &&
               !recorder.seen.back().guidance_scale &&
@@ -449,7 +448,7 @@ void TestDiscovery() {
   Recorder recorder;
   auto service = Service(recorder);
   const auto get = [&](std::string_view route) {
-    const auto response = server::HandleSdapiRequest(
+    const auto response = test::HandleImageRoute(
         Request("GET", "/sdapi/v1/" + std::string(route)), service);
     Require(response.status == 200, std::string(route) + response.body);
     return Body(response);
@@ -489,19 +488,20 @@ void TestDiscovery() {
       "other options accepted");
 
   RequireError(
-      server::HandleSdapiRequest(Request("GET", "/sdapi/v1/txt2img"), service),
-      405, "POST");
-  RequireError(server::HandleSdapiRequest(
-                   Request("POST", "/sdapi/v1/sd-models"), service),
-               405, "GET");
+      test::HandleImageRoute(Request("GET", "/sdapi/v1/txt2img"), service), 405,
+      "POST");
   RequireError(
-      server::HandleSdapiRequest(Request("POST", "/sdapi/v1/loras"), service),
+      test::HandleImageRoute(Request("POST", "/sdapi/v1/sd-models"), service),
       405, "GET");
-  RequireError(server::HandleSdapiRequest(
-                   Request("POST", "/sdapi/v1/interrupt"), service),
-               404, "no sdapi route");
-  Require(server::IsSdapiPath("/sdapi/v1/txt2img") &&
-              !server::IsSdapiPath("/v1/images/generations"),
+  RequireError(
+      test::HandleImageRoute(Request("POST", "/sdapi/v1/loras"), service), 405,
+      "GET");
+  RequireError(
+      test::HandleImageRoute(Request("POST", "/sdapi/v1/interrupt"), service),
+      404, "no sdapi route");
+  Require(test::IsImagePath("/sdapi/v1/txt2img", service) &&
+              test::IsImagePath("/sdapi/v1/", service) &&
+              !test::IsImagePath("/sdapi/v1", service),
           "path prefix");
 }
 

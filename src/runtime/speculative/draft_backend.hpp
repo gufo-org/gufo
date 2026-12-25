@@ -23,6 +23,9 @@ struct DraftProposal {
   std::size_t candidates_per_token{0};
   std::uint32_t start_pos{0};
   bool from_lookup{false};
+  /// ProposeBatch planned the batch's rows as one target pass: they are
+  /// verified together whatever the request's acceptance so far.
+  bool single_pass{false};
 };
 
 struct DraftTargetContext {

@@ -28,12 +28,18 @@ public:
       std::span<const std::byte> view) = 0;
   /// Whether `address` is one Share() returned.
   [[nodiscard]] virtual bool Contains(const void* address) const = 0;
+  /// Whether the page Share() returned `address` in goes back to the state
+  /// pool with its last owner: false while a session maps it.
+  [[nodiscard]] virtual bool ReturnsPage(const void* address) const = 0;
   /// Releases the addresses of owners that are gone. It waits for the
   /// device: call it on the thread that runs the model, between its
   /// launches, or while idle.
   virtual void Sweep() = 0;
   /// Free pages in the state pool, where the pages of dropped owners return.
   [[nodiscard]] virtual std::size_t FreePages() const = 0;
+  /// Whether that pool is short of free pages with no way to get more: the
+  /// host is at its floor and the cache has none to lend.
+  [[nodiscard]] virtual bool Starved() const = 0;
   /// Gives up to `bytes` of the state pool's free pages to the host and
   /// returns the bytes released. Same thread rule as Sweep().
   virtual std::size_t ReleaseFree(std::size_t bytes) = 0;

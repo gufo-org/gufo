@@ -5,8 +5,8 @@
 use crate::Defaults;
 use crate::chat::{field, parse_body, thinking_argument};
 use crate::content::responses_parts;
-use crate::draft::{Draft, Message, Part, Role, ToolChoice, Tools};
-use crate::error::{Failure, Outcome, bad_request, compatibility, invalid};
+use crate::draft::{Draft, Message, Part, Role, Tools};
+use crate::error::{Failure, Outcome, Rejection, bad_request, compatibility, invalid, until_nul};
 use crate::fields::{
     append, body_view, concat, copy, member_str_or, push, take_text, write_key, write_value,
 };
@@ -290,7 +290,7 @@ fn input_messages(
 /// `ReadOpenAiResponseChat`, from the server's reasoning defaults.
 pub fn decode(text: &[u8], defaults: &Defaults, host: &mut impl Host) -> Outcome<Draft> {
     let mut body = parse_body(text).map_err(compatible)?;
-    let mut draft = Draft::new(defaults.reasoning, Tools::new(Vec::new(), ToolChoice::Auto));
+    let mut draft = Draft::new(defaults.reasoning, Tools::default());
     if let Some(value) = non_null(&body, "lora") {
         draft.read_lora(value, defaults.lora_count)?;
     }
@@ -335,26 +335,7 @@ pub fn decode(text: &[u8], defaults: &Defaults, host: &mut impl Host) -> Outcome
 /// A parse error as `Err` spells it: its message ends at a NUL.
 pub fn compatible(failure: Failure) -> Failure {
     match failure {
-        Failure::Rejected(rejection) if rejection.code == "parse_error" => {
-            let mut rejection = rejection;
-            if let Some(end) = rejection.message.find('\0') {
-                rejection.message.truncate(end);
-            }
-            Failure::Rejected(rejection)
-        }
+        Failure::Rejected(Rejection { code: "parse_error", .. }) => until_nul(failure),
         other => other,
     }
-}
-
-/// `GUFO_CHAT_FRAGMENT_RESPONSE_CONTROLS`.
-pub fn decode_controls(text: &[u8], draft: &mut Draft, host: &mut impl Host) -> Outcome<()> {
-    let body = parse_body(text)?;
-    controls(&body, draft, host)
-}
-
-/// `GUFO_CHAT_FRAGMENT_RESPONSE_ITEM`.
-pub fn decode_item(text: &[u8], draft: &mut Draft, host: &mut impl Host) -> Outcome<()> {
-    let mut value = parse_body(text)?;
-    let message = item(&mut value, host).map_err(|f| f.with(400, "invalid_messages"))?;
-    push(&mut draft.messages, message)
 }

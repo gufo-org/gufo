@@ -15,19 +15,22 @@ Each top-level command has its own dedicated subdirectory:
 
 ```
 src/cli/
-├── main.cpp              # C++ entry point and extension host for the dispatcher
-├── cli_host.cpp          # Registry, provider option and float callbacks, and typed request conversions for remaining C++ commands
+├── program_host.cpp      # Extension host and callback table for the Rust `main` and dispatcher
+├── cli_host.cpp          # Registry, provider option and float callbacks, and typed request conversions
 ├── dispatch/             # Rust dispatcher, parsers and Rust command implementations; C translation shims live in dispatch/cpp
 │   ├── src/banner.rs     # startup banner rendering and locale handling
 │   ├── src/decide.rs     # decide input, validation and request execution
 │   ├── src/diagnose.rs   # diagnose validation, output and exit codes
+│   ├── src/extensions.rs # the extensions `gufo --version` and `gufo diagnose` list
+│   ├── src/machine.rs    # diagnose checks and report
 │   ├── src/probe.rs      # probe report and GUFO_REQUIRE_* policy
-│   └── src/speak.rs      # speak validation and provider selection
-├── bench/                # remaining C++ `gufo bench` implementation
-├── diagnose/             # C++ diagnostic collection behind `gufo diagnose`
-├── prompt/               # remaining C++ `gufo prompt` & `gufo chat` implementation
+│   ├── src/speak.rs      # speak validation and provider selection
+│   ├── src/text_run.rs   # prompt and chat: checks, choice of driver or runner, conversation
+│   └── src/bench_run.rs  # bench on the shared runner: prompts, runs and table
+├── diagnose/             # C++ measurements and benchmarks behind `gufo diagnose`
 ├── serve/                # serve request to `ServeConfig` translation shim; src/serving/launch runs the server
-├── transcribe/           # remaining C++ `gufo transcribe` implementation
+├── text/                 # model side of `gufo prompt`, `gufo chat` and `gufo bench`
+├── transcribe/           # model side of `gufo transcribe`
 └── video/                # remaining C++ `gufo video` implementation
 ```
 
@@ -42,5 +45,5 @@ src/cli/
 - **Adding a Command**:
   1. Add a Rust module under `dispatch/src/`; keep engine-specific work behind an opaque C ABI in `dispatch/cpp/`.
   2. Implement parsing, validation, output and exit policy in Rust, calling only the engine operations through the C ABI.
-  3. Add the C ABI declarations to `GufoCliHost`, fill them in `src/cli/main.cpp` or a shim, and route the command in `dispatch/src/dispatch.rs`.
+  3. Add the C ABI declarations to `GufoCliHost`, fill them in `src/cli/program_host.cpp` or a shim, and route the command in `dispatch/src/dispatch.rs`.
   4. Register any shim in `CMakeLists.txt` and write unit/parity tests in `tests/cli/<command>/`.

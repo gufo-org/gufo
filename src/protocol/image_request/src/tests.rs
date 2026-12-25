@@ -1,5 +1,4 @@
-//! Decoder tests through a fake host, and the C ABI.
-#![allow(unsafe_code)]
+//! Decoder tests through a fake host.
 
 use super::*;
 
@@ -7,7 +6,7 @@ use super::*;
 #[derive(Default)]
 struct Fake {
     loads: Vec<(Source, Vec<u8>)>,
-    accepted: Option<(Vec<u8>, Vec<u8>, Vec<GufoImageLora>)>,
+    accepted: Option<(Vec<u8>, Vec<u8>, Vec<ImageLora>)>,
     fail_accept: bool,
 }
 
@@ -28,7 +27,7 @@ impl Host for Fake {
         Ok(Some((w.parse().unwrap_or(64), h.parse().unwrap_or(48))))
     }
 
-    fn accept(&mut self, prompt: &[u8], negative: &[u8], loras: &[GufoImageLora]) -> Outcome<()> {
+    fn accept(&mut self, prompt: &[u8], negative: &[u8], loras: &[ImageLora]) -> Outcome<()> {
         if self.fail_accept {
             return Err(Failure::Stopped);
         }
@@ -41,22 +40,22 @@ const NAMES: [&[u8]; 3] = [b"clay", b"ink", b"ink2"];
 const PATHS: [&[u8]; 3] =
     [b"clay.safetensors", b"ink/style.safetensors", b"ink2/style.safetensors"];
 
-fn defaults() -> GufoImageOptions {
-    GufoImageOptions { width: 1024, height: 1024, strength: 1.0, ..GufoImageOptions::default() }
+fn defaults() -> ImageOptions {
+    ImageOptions { width: 1024, height: 1024, strength: 1.0, ..ImageOptions::default() }
 }
 
-fn run(api: Api, content_type: &[u8], body: &[u8], fake: &mut Fake) -> Outcome<GufoImageOptions> {
+fn run(api: Api, content_type: &[u8], body: &[u8], fake: &mut Fake) -> Outcome<ImageOptions> {
     let loras = Loras { names: &NAMES, paths: &PATHS };
     let mut options = defaults();
     decode(api, content_type, body, &loras, &mut options, fake).map(|()| options)
 }
 
-fn json(api: Api, body: &str) -> Outcome<GufoImageOptions> {
+fn json(api: Api, body: &str) -> Outcome<ImageOptions> {
     run(api, b"", body.as_bytes(), &mut Fake::default())
 }
 
 /// The rejection message, or "ok".
-fn message(result: Outcome<GufoImageOptions>) -> String {
+fn message(result: Outcome<ImageOptions>) -> String {
     match result {
         Ok(_) => "ok".into(),
         Err(Failure::Rejected(status, message)) => {
@@ -77,11 +76,7 @@ fn txt2img(members: &str) -> String {
 #[test]
 fn sizes_parse_as_from_chars() {
     let size = |text: &[u8]| {
-        message(size::parse(text).map(|(w, h)| GufoImageOptions {
-            width: w,
-            height: h,
-            ..defaults()
-        }))
+        message(size::parse(text).map(|(w, h)| ImageOptions { width: w, height: h, ..defaults() }))
     };
     for bad in [
         &b"+32x32"[..],
@@ -240,7 +235,7 @@ fn loras_per_dialect() {
     let high = r#","lora":[{"path":"clay.safetensors","is_high_noise":1}]"#;
     assert_eq!(lora(high).0, "400 lora.is_high_noise must be a boolean");
     let shared = r#","lora":[{"path":"ink2/style.safetensors","multiplier":0.5},3,{"path":"ink2/style.safetensors"}]"#;
-    assert_eq!(lora(shared), ("ok".into(), Some(vec![GufoImageLora { index: 2, scale: 1.5 }])));
+    assert_eq!(lora(shared), ("ok".into(), Some(vec![ImageLora { index: 2, scale: 1.5 }])));
     assert_eq!(lora(r#","lora":{}"#).0, "ok");
     assert_eq!(
         generation(r#","loras":[{"name":"ink","x":1}]"#),
@@ -391,87 +386,4 @@ fn form_failures() {
     assert_eq!(form(&fields, &mut Fake::default()), "400 too many multipart fields");
     let mut fake = Fake { fail_accept: true, ..Fake::default() };
     assert_eq!(form(&many[..2], &mut fake), "Stopped");
-}
-
-unsafe extern "C" fn serves(_: *mut c_void, _: *const u8, _: usize) -> c_int {
-    1
-}
-unsafe extern "C" fn load(
-    _: *mut c_void,
-    _: i32,
-    _: *const u8,
-    _: usize,
-    w: *mut i32,
-    h: *mut i32,
-) -> c_int {
-    // SAFETY: the decoder passes valid out pointers.
-    unsafe { (*w, *h) = (8, 8) };
-    0
-}
-unsafe extern "C" fn accept(_: *mut c_void, _: *const GufoImageAccepted) -> c_int {
-    0
-}
-unsafe extern "C" fn reject(context: *mut c_void, status: i32, message: *const u8, len: usize) {
-    // SAFETY: the context is the test's `String`; the message is readable.
-    unsafe {
-        let out = &mut *context.cast::<String>();
-        let message = std::slice::from_raw_parts(message, len);
-        *out = format!("{status} {}", String::from_utf8_lossy(message));
-    }
-}
-
-#[test]
-#[allow(unsafe_code)]
-fn c_abi() {
-    let host = GufoImageHost {
-        serves_model: Some(serves),
-        load_image: Some(load),
-        accept: Some(accept),
-        reject: Some(reject),
-    };
-    let name = b"clay";
-    let names = [GufoImageText { data: name.as_ptr(), len: 4 }];
-    let request = |api: i32, body: &[u8], loras: GufoImageLoras| GufoImageRequest {
-        api,
-        content_type: GufoImageText::new(b""),
-        body: GufoImageText::new(body),
-        loras,
-    };
-    let call = |api: i32, body: &[u8], loras: &GufoImageLoras, host: &GufoImageHost| {
-        let (mut options, mut out) = (defaults(), String::new());
-        // SAFETY: every pointer is valid for the call.
-        let status = unsafe {
-            gufo_image_decode(
-                &request(api, body, *loras),
-                &mut options,
-                host,
-                (&raw mut out).cast(),
-            )
-        };
-        (status, out, options)
-    };
-    let openai = GufoImageLoras { names: names.as_ptr(), paths: std::ptr::null(), count: 1 };
-    let body = br#"{"prompt":"p","loras":[{"name":"clay","scale":2}],"n":3}"#;
-    let (status, _, options) = call(0, body, &openai, &host);
-    assert_eq!((status, options.count, options.default_loras), (GufoImageDecode::Accepted, 3, 0));
-    let (status, out, options) = call(2, br#"{"prompt":""}"#, &openai, &host);
-    assert_eq!((status, out.as_str(), options), (GufoImageDecode::Internal, "", defaults()));
-    let sdapi = GufoImageLoras { names: names.as_ptr(), paths: names.as_ptr(), count: 1 };
-    let (status, out, options) = call(2, br#"{"prompt":""}"#, &sdapi, &host);
-    assert_eq!(
-        (status, out.as_str(), options),
-        (GufoImageDecode::Rejected, "400 prompt required", defaults())
-    );
-    assert_eq!(call(4, b"{}", &sdapi, &host).0, GufoImageDecode::Internal);
-    assert_eq!(call(-1, b"{}", &sdapi, &host).0, GufoImageDecode::Internal);
-    let missing = GufoImageHost { accept: None, ..host };
-    assert_eq!(call(2, b"{}", &sdapi, &missing).0, GufoImageDecode::Internal);
-    let null = GufoImageLoras { names: std::ptr::null(), paths: std::ptr::null(), count: 1 };
-    assert_eq!(call(0, b"{}", &null, &host).0, GufoImageDecode::Internal);
-    let (mut options, mut out) = (defaults(), String::new());
-    let mut body = request(0, b"", openai);
-    body.body.len = 1;
-    // SAFETY: null body with a length, which the decoder must refuse.
-    let status = unsafe { gufo_image_decode(&body, &mut options, &host, (&raw mut out).cast()) };
-    assert_eq!(status, GufoImageDecode::Internal);
 }

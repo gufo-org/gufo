@@ -18,5 +18,5 @@ block sizes and encoded byte counts. Dequantization stays in
 
 ```sh
 cargo test -p gufo-json -p gufo-png
-ctest --preset cpu-test -R '^(json_test|json_parse_test|png_test|base64_test|safetensors_header_test)$' --output-on-failure
+ctest --preset cpu-test -R '^(json_test|json_parse_test|png_test|base64_test|safetensors_header_test)(\.|$)' --output-on-failure
 ```

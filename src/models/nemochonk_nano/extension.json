@@ -104,7 +104,7 @@
       "providers": [
         "nemochonk-nano"
       ],
-      "help": "Keep dense weights resident and stream routed experts from the SSD through a bounded cache; automatic when the model does not fit memory"
+      "help": "Keep dense weights resident and stream routed experts from the SSD through a bounded cache; automatic when the model does not fit memory; false keeps every expert in memory or fails to load"
     },
     {
       "name": "--expert-cache-bytes",
@@ -203,7 +203,28 @@
       ],
       "role": "test"
     },
+    "nemochonk_nano_activations_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
     "nemochonk_nano_indexer_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "nemochonk_nano_recurrence_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "nemochonk_nano_waits_test": {
       "requires": [
         "hip",
         "testing"

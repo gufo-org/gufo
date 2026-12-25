@@ -21,9 +21,13 @@ reply = client.chat.completions.create(
 print(reply.choices[0].message.content)
 ```
 
-Gufo ignores API keys. Text routes refuse fields they can't honor with 400
-instead of dropping them; the other routes ignore fields they don't know, as
-llama.cpp and vLLM do. [Two machines](../two-machines/README.md) can serve one model.
+Gufo ignores API keys. Text routes refuse generation options they can't honor
+with 400 instead of dropping them, except that Chat Completions ignores options
+of the other text routes, such as [`reasoning`, `include`](text.md#chat-completions),
+`store` and `previous_response_id`. The other routes ignore fields they don't
+know, as llama.cpp and vLLM do, except the [media jobs](media.md#media-jobs),
+which refuse them.
+[Two machines](../two-machines/README.md) can serve one model.
 
 ## Reference
 
@@ -75,26 +79,27 @@ embedding, ASR and rerank servers also answer `GET /metrics`. See
 loaded projector, not the model name. Repeat `--served-model-name` to add
 aliases; the first is the primary name. A missing or empty `model` selects it
 on text, embedding and rerank routes. A request for any other model returns
-404, or 400 `invalid_model` on audio and video routes.
+404, or 400 `invalid_model` on transcription, speech and `/v1/videos`.
 
 ## Errors
 
 Errors use the OpenAI error object:
 
 ```json
-{"error": {"message": "Unsupported field: logit_bias", "type": "invalid_request_error",
-           "param": "logit_bias", "code": "unsupported_parameter"}}
+{"error": {"message": "request field 'logit_bias' is not supported",
+           "type": "invalid_request_error", "code": "unsupported_sampling"}}
 ```
 
 | Status | Meaning |
 | --- | --- |
-| 400 | Invalid request or unsupported field |
+| 400 | Invalid request, unsupported field, or a prompt longer than the context |
 | 404 | Unknown model or object |
 | 409 | Incompatible state, such as a job not finished yet |
-| 413 | Request or prompt too large |
+| 413 | Request body too large |
 | 429 | Queue full; retry later |
 | 499 | The client disconnected |
 | 503 | Model loading, not enough memory (`insufficient_memory`), or the GPU was lost (`device_lost`) |
+| 507 | The prompt can never fit in memory (`insufficient_memory_permanent`) |
 
 A stream that fails after it started ends with an error event instead.
 Generation that reaches its token limit or the context ends normally, with a
@@ -145,7 +150,7 @@ generated code. Only the opt-in [`--trace`](../troubleshooting.md#content-trace)
 file records content.
 
 Gufo keeps HTTP/1.1 connections open for sequential requests, so a reverse proxy
-can reuse upstream connections. An HTTP/1.0 request or `Connection: close` closes
-the connection after its response. An idle connection closes after 5 seconds,
+can reuse upstream connections. `Connection: close`, or an HTTP/1.0 request without
+`Connection: keep-alive`, closes the connection after its response. An idle connection closes after 5 seconds,
 after 100 requests, or earlier when a new client needs its slot, so a pooled client
 should retry a request that fails on a reused connection before any response arrives.

@@ -752,7 +752,7 @@ impl Filter {
                 // not prefix its reasoning; then stream the thoughts after
                 // the first call, when the final reasoning ends with them.
                 let tail = if reasoning.starts_with(&self.emitted.reasoning) {
-                    reasoning[self.emitted.reasoning.len()..].to_vec()
+                    crate::parse::copy(&reasoning[self.emitted.reasoning.len()..])?
                 } else {
                     let later = thoughts(&self.hidden, config)?;
                     if reasoning.ends_with(&later) { later } else { Vec::new() }

@@ -65,7 +65,7 @@ its own `AGENTS.md`.
 
 - Choose the layer from what the code must include. If a rule fails, move
   the code to the layer whose types it needs; do not add an exception.
-- Name a file after its component and concept (`embedding_service.cpp`, not
+- Name a file after its component and concept (`image_service.cpp`, not
   `service.cpp`).
 - Keep code that changes together in one directory: a facade beside its
   crate, model kernels beside the model.

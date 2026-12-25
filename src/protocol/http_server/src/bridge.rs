@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -16,7 +16,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, Sleep};
 
-use crate::websocket::{IDLE_TIMEOUT, WsHandlerCallback, run_websocket_session};
+use crate::websocket::{GufoWsSession, IDLE_TIMEOUT, WsHandler, run_websocket_session};
 
 /// Bounded channel capacity for streaming responses. Keeps memory bounded while
 /// letting the producer run ahead of socket flushes by a few chunks.
@@ -25,45 +25,87 @@ const STREAM_CHANNEL_CAPACITY: usize = 4;
 const SSE_PING: &[u8] = b": ping\n\n";
 
 /// Shared cancellation flag. The transport and its observers own Arc refs.
-#[derive(Default)]
 pub struct GufoHttpCancel {
     cancelled: AtomicBool,
+    shutdown: watch::Receiver<bool>,
+    /// What came first, the end of the answer or the news of the server stop.
+    first: AtomicU8,
 }
 
+const NEITHER: u8 = 0;
+const STOP_SEEN: u8 = 1;
+const FINISHED: u8 = 2;
+
 impl GufoHttpCancel {
+    pub(crate) fn new(shutdown: watch::Receiver<bool>) -> Self {
+        Self { cancelled: AtomicBool::new(false), shutdown, first: AtomicU8::new(NEITHER) }
+    }
+
     pub(crate) fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
     }
 
+    /// A server stop cancels every request at once. Each connection drops its
+    /// own request a little later, and one that ends first must not let
+    /// another start work.
     pub(crate) fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
+        if self.cancelled.load(Ordering::Acquire) {
+            return true;
+        }
+        let stopped = *self.shutdown.borrow();
+        if stopped {
+            self.comes_first(STOP_SEEN);
+        }
+        stopped
+    }
+
+    /// The connection is about to close without another byte. What a handler
+    /// that saw the stop still sends must not get ahead of that.
+    pub(crate) fn stop_seen(&self) -> bool {
+        self.first.load(Ordering::Acquire) == STOP_SEEN
+    }
+
+    /// The answer is whole. False when the handler saw the stop before, which
+    /// may have cut it short. Any other still goes out after a stop.
+    fn finish(&self) -> bool {
+        self.comes_first(FINISHED)
+    }
+
+    pub(crate) fn finished(&self) -> bool {
+        self.first.load(Ordering::Acquire) == FINISHED
+    }
+
+    fn comes_first(&self, this: u8) -> bool {
+        let set = self.first.compare_exchange(NEITHER, this, Ordering::AcqRel, Ordering::Acquire);
+        set.is_ok() || set == Err(this)
     }
 }
 
-/// Optional callback invoked when the Rust stream emits an SSE heartbeat ping
-/// (used by `--trace` to record the ping bytes).
-pub(crate) struct HeartbeatCallback {
-    func: extern "C" fn(*mut std::ffi::c_void, *const u8, usize),
-    ctx: usize,
-}
+/// Called with each piece and ping of a stream, in the order the client gets
+/// them (used by `--trace` to record a response).
+pub struct SentCallback(Box<OnSent>);
+type OnSent = dyn Fn(&[u8]) + Send;
 
-impl HeartbeatCallback {
-    pub(crate) fn new(
-        func: Option<extern "C" fn(*mut std::ffi::c_void, *const u8, usize)>,
-        ctx: *mut std::ffi::c_void,
-    ) -> Option<Self> {
-        func.map(|f| Self { func: f, ctx: ctx as usize })
+/// Two threads add to a stream: the handler queues pieces, the connection sends
+/// pings. Each reports what it adds under this lock, so that no other piece or
+/// ping gets between the report and its place in the stream. Empty once the
+/// handler is done.
+type SharedSent = Arc<Mutex<Option<SentCallback>>>;
+
+impl SentCallback {
+    pub fn from_fn(call: impl Fn(&[u8]) + Send + 'static) -> Self {
+        Self(Box::new(call))
     }
 
     fn notify(&self, bytes: &[u8]) {
-        (self.func)(self.ctx as *mut std::ffi::c_void, bytes.as_ptr(), bytes.len());
+        (self.0)(bytes);
     }
 }
 
 /// Error returned from `ResponseBody::poll_frame` when a streaming response
 /// fails mid-stream and must remain unterminated (e.g. raw PCM audio).
 #[derive(Debug)]
-pub(crate) struct StreamAbortError;
+pub struct StreamAbortError;
 
 impl fmt::Display for StreamAbortError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -73,21 +115,21 @@ impl fmt::Display for StreamAbortError {
 
 impl std::error::Error for StreamAbortError {}
 
-pub(crate) enum StreamItem {
+pub enum StreamItem {
     Chunk(Bytes),
     /// `true` = normal EOF (send terminating chunk); `false` = abort without
     /// terminating chunk.
     End(bool),
 }
 
-pub(crate) enum ResponseBody {
+pub enum ResponseBody {
     Empty,
     Full(Option<Bytes>),
     Stream {
         rx: mpsc::Receiver<StreamItem>,
         heartbeat: Option<Pin<Box<Sleep>>>,
         heartbeat_interval: Duration,
-        on_heartbeat: Arc<Mutex<Option<HeartbeatCallback>>>,
+        on_sent: Option<SharedSent>,
         cancel: Arc<GufoHttpCancel>,
         done: bool,
         yielded_chunk: bool,
@@ -124,11 +166,11 @@ impl Body for ResponseBody {
                 rx,
                 heartbeat,
                 heartbeat_interval,
-                on_heartbeat,
+                on_sent,
+                cancel,
                 done,
                 yielded_chunk,
                 pending_abort,
-                ..
             } => {
                 if *done {
                     return Poll::Ready(None);
@@ -137,7 +179,11 @@ impl Body for ResponseBody {
                     *done = true;
                     return Poll::Ready(Some(Err(StreamAbortError)));
                 }
-                match rx.poll_recv(cx) {
+                let item = rx.poll_recv(cx);
+                if cancel.stop_seen() {
+                    return Poll::Pending;
+                }
+                match item {
                     Poll::Ready(Some(StreamItem::Chunk(bytes))) => {
                         if let Some(sleep) = heartbeat.as_mut() {
                             sleep.as_mut().reset(Instant::now() + *heartbeat_interval);
@@ -173,11 +219,16 @@ impl Body for ResponseBody {
                                 Box::pin(tokio::time::sleep(*heartbeat_interval))
                             });
                             if sleep.as_mut().poll(cx).is_ready() {
+                                let sent = on_sent.as_ref().and_then(|sent| sent.lock().ok());
+                                // A piece reported since `rx` was polled goes
+                                // out first.
+                                if sent.is_some() && !rx.is_empty() {
+                                    cx.waker().wake_by_ref();
+                                    return Poll::Pending;
+                                }
                                 sleep.as_mut().reset(Instant::now() + *heartbeat_interval);
-                                if let Ok(guard) = on_heartbeat.lock()
-                                    && let Some(cb) = guard.as_ref()
-                                {
-                                    cb.notify(SSE_PING);
+                                if let Some(callback) = sent.as_ref().and_then(|s| s.as_ref()) {
+                                    callback.notify(SSE_PING);
                                 }
                                 return Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(
                                     SSE_PING,
@@ -249,7 +300,9 @@ impl GufoHttpResponder {
         self.tx.is_none()
     }
 
-    pub(crate) fn respond_buffered(
+    /// Sends the whole response; false when the client has left, or does not
+    /// get it because the handler saw the server stop.
+    pub fn respond_buffered(
         &mut self,
         status: u16,
         headers: Vec<(HeaderName, HeaderValue)>,
@@ -293,7 +346,59 @@ impl GufoHttpResponder {
         let Ok(response) = builder.body(resp_body) else {
             return false;
         };
-        tx.send(response).is_ok()
+        let finished = self.cancel.finish();
+        tx.send(response).is_ok() && finished
+    }
+
+    /// Sends a response whose body `write` hands over in pieces, each when the
+    /// client has room for it; its writer returns false once the client has
+    /// left. `write` returns whether the body is whole; the client sees any
+    /// other as cut. An event stream gets pings while it is silent. False as
+    /// for `respond_buffered`.
+    pub fn respond_stream(
+        &mut self,
+        status: u16,
+        headers: Vec<(HeaderName, HeaderValue)>,
+        events: bool,
+        write: impl FnOnce(&mut (dyn FnMut(&[u8]) -> bool + Send)) -> bool,
+    ) -> bool {
+        let Some(mut stream) = self.respond_stream_begin(status, headers, events, false, None)
+        else {
+            return false;
+        };
+        let whole = write(&mut |data| stream.write(data));
+        stream.finish(whole)
+    }
+
+    /// As `respond_stream`, for a body that can fail before its first piece:
+    /// with `defer_headers` nothing is sent until then, and after such a
+    /// failure the request can still get another response. The error comes
+    /// back with whether the response had begun.
+    pub fn try_respond_stream<E>(
+        &mut self,
+        status: u16,
+        headers: Vec<(HeaderName, HeaderValue)>,
+        events: bool,
+        defer_headers: bool,
+        on_sent: Option<SentCallback>,
+        write: impl FnOnce(&mut (dyn FnMut(&[u8]) -> bool + Send)) -> Result<bool, E>,
+    ) -> Result<bool, (E, bool)> {
+        let Some(mut stream) =
+            self.respond_stream_begin(status, headers, events, defer_headers, on_sent)
+        else {
+            return Ok(false);
+        };
+        match write(&mut |data| stream.write(data)) {
+            Ok(whole) => Ok(stream.finish(whole)),
+            Err(error) if stream.started => {
+                stream.finish(false);
+                Err((error, true))
+            }
+            Err(error) => {
+                stream.abort_deferred(self);
+                Err((error, false))
+            }
+        }
     }
 
     pub(crate) fn respond_stream_begin(
@@ -302,7 +407,7 @@ impl GufoHttpResponder {
         headers: Vec<(HeaderName, HeaderValue)>,
         is_sse: bool,
         defer_headers: bool,
-        on_heartbeat: Option<HeartbeatCallback>,
+        on_sent: Option<SentCallback>,
     ) -> Option<GufoHttpStream> {
         let tx = self.tx.take()?;
         let (chunk_tx, chunk_rx) = mpsc::channel(STREAM_CHANNEL_CAPACITY);
@@ -312,14 +417,14 @@ impl GufoHttpResponder {
             Duration::ZERO
         };
 
-        let on_heartbeat = Arc::new(Mutex::new(on_heartbeat));
+        let on_sent = on_sent.map(|callback| Arc::new(Mutex::new(Some(callback))));
         let pending_head = PendingStreamHead {
             status,
             headers,
             force_close: self.force_close || self.is_head,
             chunk_rx: Some(chunk_rx),
             heartbeat_interval,
-            on_heartbeat: Arc::clone(&on_heartbeat),
+            on_sent: on_sent.clone(),
             cancel: Arc::clone(&self.cancel),
         };
 
@@ -327,7 +432,9 @@ impl GufoHttpResponder {
             responder_tx: Some(tx),
             pending_head: Some(pending_head),
             chunk_tx,
-            on_heartbeat,
+            runtime: self.runtime.clone(),
+            cancel: Arc::clone(&self.cancel),
+            on_sent,
             started: false,
             connected: true,
         };
@@ -346,11 +453,22 @@ impl GufoHttpResponder {
     /// thread once hyper hands over the connection. Returns after the session
     /// ends, so the request is logged, traced and counted for its whole
     /// duration.
+    /// Upgrades the connection with status 101 and runs `serve` on this thread
+    /// until the session ends. False when the connection was not upgraded;
+    /// `serve` then did not run.
+    pub fn respond_socket<'a>(
+        &mut self,
+        headers: Vec<(HeaderName, HeaderValue)>,
+        serve: impl FnOnce(&GufoWsSession) + 'a,
+    ) -> bool {
+        self.respond_websocket(101, headers, Box::new(move |session| serve(session)))
+    }
+
     pub(crate) fn respond_websocket(
         &mut self,
         status: u16,
         headers: Vec<(HeaderName, HeaderValue)>,
-        ws_handler: WsHandlerCallback,
+        ws_handler: WsHandler<'_>,
     ) -> bool {
         let Some(tx) = self.tx.take() else {
             return false;
@@ -389,7 +507,7 @@ struct PendingStreamHead {
     force_close: bool,
     chunk_rx: Option<mpsc::Receiver<StreamItem>>,
     heartbeat_interval: Duration,
-    on_heartbeat: Arc<Mutex<Option<HeartbeatCallback>>>,
+    on_sent: Option<SharedSent>,
     cancel: Arc<GufoHttpCancel>,
 }
 
@@ -399,15 +517,17 @@ pub struct GufoHttpStream {
     responder_tx: Option<oneshot::Sender<Response<ResponseBody>>>,
     pending_head: Option<PendingStreamHead>,
     chunk_tx: mpsc::Sender<StreamItem>,
-    on_heartbeat: Arc<Mutex<Option<HeartbeatCallback>>>,
+    runtime: Handle,
+    cancel: Arc<GufoHttpCancel>,
+    on_sent: Option<SharedSent>,
     started: bool,
     connected: bool,
 }
 
 impl Drop for GufoHttpStream {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.on_heartbeat.lock() {
-            *guard = None;
+        if let Some(Ok(mut sent)) = self.on_sent.as_ref().map(|sent| sent.lock()) {
+            *sent = None;
         }
     }
 }
@@ -447,7 +567,7 @@ impl GufoHttpStream {
             rx: chunk_rx,
             heartbeat: None,
             heartbeat_interval: head.heartbeat_interval,
-            on_heartbeat: head.on_heartbeat,
+            on_sent: head.on_sent,
             cancel: head.cancel,
             done: false,
             yielded_chunk: false,
@@ -477,11 +597,7 @@ impl GufoHttpStream {
         }
         const MAX_CHUNK_BYTES: usize = 64 * 1024;
         for piece in data.chunks(MAX_CHUNK_BYTES) {
-            if self
-                .chunk_tx
-                .blocking_send(StreamItem::Chunk(Bytes::copy_from_slice(piece)))
-                .is_err()
-            {
+            if !self.queue(piece) {
                 self.connected = false;
                 return false;
             }
@@ -489,9 +605,32 @@ impl GufoHttpStream {
         true
     }
 
+    /// Queues a piece once there is room, or returns false when the client has
+    /// left. Only a piece that has its place in the queue is reported.
+    fn queue(&self, piece: &[u8]) -> bool {
+        let item = StreamItem::Chunk(Bytes::copy_from_slice(piece));
+        let Some(sent) = &self.on_sent else {
+            return self.chunk_tx.blocking_send(item).is_ok();
+        };
+        // The wait for room is over before the lock is taken: the connection
+        // makes room, and may need the lock for a ping.
+        let Ok(place) = self.runtime.block_on(self.chunk_tx.reserve()) else {
+            return false;
+        };
+        let sent = sent.lock();
+        if let Ok(Some(callback)) = sent.as_deref() {
+            callback.notify(piece);
+        }
+        place.send(item);
+        true
+    }
+
     pub(crate) fn finish(mut self, complete: bool) -> bool {
         if !self.started && complete {
             self.commit_headers();
+        }
+        if complete && !self.cancel.finish() {
+            self.connected = false;
         }
         if self.connected
             && self.started
@@ -514,5 +653,68 @@ impl GufoHttpStream {
 fn apply_headers(map: &mut HeaderMap, headers: Vec<(HeaderName, HeaderValue)>) {
     for (name, value) in headers {
         map.append(name, value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    /// The ping is due while the piece is reported but not queued yet.
+    #[tokio::test]
+    async fn a_ping_due_while_a_piece_is_queued_is_reported_in_the_order_sent() {
+        const PIECE: &[u8] = b"data: text\n\n";
+        const INTERVAL: Duration = Duration::from_millis(1);
+        let (answer, answered) = oneshot::channel();
+        let (_stop, shutdown) = watch::channel(false);
+        let cancel = Arc::new(GufoHttpCancel::new(shutdown.clone()));
+        let runtime = Handle::current();
+        let mut responder =
+            GufoHttpResponder::new(answer, None, runtime, shutdown, cancel, false, false, INTERVAL);
+        let reported = Arc::new(Mutex::new(Vec::new()));
+        let report = Arc::clone(&reported);
+        let on_sent = SentCallback::from_fn(move |bytes| {
+            report.lock().unwrap().extend_from_slice(bytes);
+            if bytes == PIECE {
+                std::thread::sleep(50 * INTERVAL);
+            }
+        });
+        let handler = std::thread::spawn(move || {
+            responder.try_respond_stream(200, Vec::new(), true, false, Some(on_sent), |write| {
+                Ok::<_, ()>(write(PIECE) && write(PIECE))
+            })
+        });
+        let sent = answered.await.unwrap().into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(handler.join().unwrap(), Ok(true));
+        assert_eq!(sent, reported.lock().unwrap().as_slice());
+    }
+
+    /// The connection still holds the stream, so only the stop tells.
+    #[test]
+    fn a_stream_of_a_handler_that_saw_the_stop_does_not_count_as_sent() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        for (stops, asks) in [(false, true), (true, false), (true, true)] {
+            let (answer, mut answered) = oneshot::channel();
+            let (stop, shutdown) = watch::channel(false);
+            let cancel = Arc::new(GufoHttpCancel::new(shutdown.clone()));
+            let mut responder = GufoHttpResponder::new(
+                answer,
+                None,
+                runtime.handle().clone(),
+                shutdown,
+                Arc::clone(&cancel),
+                false,
+                false,
+                Duration::ZERO,
+            );
+            let sent = responder.respond_stream(200, Vec::new(), false, |write| {
+                stop.send_replace(stops);
+                assert!(!asks || cancel.is_cancelled() == stops);
+                write(b"text")
+            });
+            assert_eq!(sent, !(stops && asks));
+            assert!(answered.try_recv().is_ok());
+        }
     }
 }

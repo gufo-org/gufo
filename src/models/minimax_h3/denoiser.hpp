@@ -14,6 +14,9 @@
 
 namespace gufo::minimax_h3 {
 
+class DitWeights;
+struct DenoiserModulations;
+
 inline constexpr std::size_t kH3TextConditionWidth = 5120;
 inline constexpr std::size_t kH3VideoLatentChannels = 24;
 inline constexpr std::size_t kH3VideoPatchWidth = 96;
@@ -40,6 +43,20 @@ struct DenoiserConditioning {
   std::span<const float> condition_rows;
   // fp64 rotary time per anchor, same packed order; empty for text-only.
   std::span<const double> anchor_temporal;
+};
+
+// What a session leaves for the next one of the same model. Each part is used
+// only with the inputs it was computed from, so results do not depend on it;
+// clearing it frees the memory once no session is left.
+struct DenoiserReuse {
+  std::shared_ptr<const DitWeights> weights;
+  // AdaLN projections of one schedule. Their weights are half of what a
+  // session reads, and prompts, sizes and seeds do not change them.
+  std::shared_ptr<DenoiserModulations> modulations;
+  bool row_parallel_attention{true};
+  // One prompt's condition and its refined rows.
+  std::vector<std::uint16_t> layer50;
+  std::vector<std::uint16_t> refined_text;
 };
 
 struct DenoiserVelocity {
@@ -92,7 +109,7 @@ public:
       const ModelInventory& inventory, const DenoiserOptions& options,
       const DenoiserConditioning& conditioning,
       const CancellationToken* cancellation, DenoiserTelemetry* telemetry,
-      std::string* error = nullptr);
+      std::string* error = nullptr, DenoiserReuse* reuse = nullptr);
 
   [[nodiscard]] bool Forward(int step, std::span<const float> video_latent,
                              std::span<const float> audio_latent,

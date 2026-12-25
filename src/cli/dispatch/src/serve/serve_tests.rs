@@ -204,6 +204,18 @@ fn modality_defaults_set_by_the_command_line() {
 }
 
 #[test]
+fn the_identity_has_no_path() {
+    let identity = |kind: &[u8], given: &[&str]| {
+        speech::parse(kind, &args(given), &[], &float).unwrap().unwrap().2
+    };
+    let model = ["--model", "/home/me/models/voice/"];
+    let named =
+        Modality::Speech(identity(b"tts", &[&model[..], &["--served-model-name", "x"]].concat()));
+    assert_eq!(named.identity(), ("tts", "x".to_owned()));
+    assert_eq!(Modality::Speech(identity(b"asr", &model)).identity(), ("asr", "voice".to_owned()));
+}
+
+#[test]
 fn overview_lists_every_modality() {
     let text = String::from_utf8(overview()).unwrap();
     assert!(text.contains("Usage: gufo serve [OPTIONS] [COMMAND]\n"), "{text}");
@@ -211,4 +223,36 @@ fn overview_lists_every_modality() {
     assert!(text.contains("\n  embedding          Serve EmbeddingGemma 2"), "{text}");
     assert!(text.contains("\n  frame-postprocess  Serve upscaling"), "{text}");
     assert!(text.contains("-h, --help"), "{text}");
+}
+
+#[test]
+fn the_environment_gives_the_host_and_port_the_command_line_leaves_out() {
+    let resolved = |server: &Server, host: Option<&str>, port: Option<&str>| {
+        let server = server.resolved(|name| {
+            let value = if name == "HOST" { host } else { port };
+            value.map(|value| value.as_bytes().to_vec())
+        });
+        (server.host, server.port)
+    };
+    let unset = Server::default();
+    assert_eq!(resolved(&unset, None, None), (None, None));
+    assert_eq!(resolved(&unset, Some(""), Some("")), (None, None));
+    assert_eq!(resolved(&unset, Some("::1"), Some("81")), (Some(b"::1".to_vec()), Some(81)));
+    let given = Server { host: Some(b"h".to_vec()), port: Some(7), ..Server::default() };
+    assert_eq!(resolved(&given, Some("::1"), Some("81")), (Some(b"h".to_vec()), Some(7)));
+    for (text, port) in [
+        ("0", Some(0)),
+        ("-5", Some(-5)),
+        ("0080", Some(80)),
+        ("2147483648", Some(i32::MAX)),
+        ("99999999999999999999", Some(i32::MAX)),
+        ("-3000000000", Some(i32::MIN)),
+        ("8080abc", None),
+        ("+80", None),
+        (" 80", None),
+        ("-", None),
+        ("--5", None),
+    ] {
+        assert_eq!(resolved(&unset, None, Some(text)).1, port, "{text}");
+    }
 }

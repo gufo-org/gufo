@@ -37,6 +37,17 @@ std::optional<std::uint32_t> Session::PlanDecode(
                                        model_->options_.max_draft_tokens);
 }
 
+MtpBatchController& Session::CohortPolicy(
+    std::span<const DecodeRequest> requests) {
+  auto& first = *requests.front().session;
+  auto& mixed = first.model_->mixed_policy_;
+  for (const auto& r : requests)
+    if (!hip::DeviceLoraPlan::Compatible(first.session_->lora_.get(),
+                                         r.session->session_->lora_.get()))
+      return mixed;
+  return first.BatchPolicy();
+}
+
 std::optional<std::uint32_t> Session::PlanBatch(
     std::span<const DecodeRequest> requests) {
   if (requests.size() < 2 || requests.size() > 8 ||
@@ -63,8 +74,8 @@ std::optional<std::uint32_t> Session::PlanBatch(
                    (cap != 0)};
     batch_context = std::max(batch_context, r.session->Position());
   }
-  return requests.front().session->BatchPolicy().Choose(
-      std::span(rows).first(requests.size()), batch_context);
+  return CohortPolicy(requests).Choose(std::span(rows).first(requests.size()),
+                                       batch_context);
 }
 
 }  // namespace gufo::models::qwen4exp

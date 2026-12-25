@@ -10,7 +10,7 @@ use crate::parse::{emit_final, parse};
 use crate::quote::QuoteTracker;
 use crate::stream::Stream;
 use crate::stream::utf8::Decoder;
-use gufo_ffi::{guard, guard_or, try_box};
+use gufo_ffi::guard_or;
 use std::ffi::{c_int, c_void};
 
 pub use gufo_ffi::Text as GufoGenerationBytes;
@@ -131,6 +131,7 @@ pub const GUFO_GENERATION_TRACK_SPANS: u32 = 8;
 pub const GUFO_GENERATION_BUFFERED: u32 = 16;
 pub const GUFO_GENERATION_REASONING_REPEATS: u32 = 32;
 pub const GUFO_GENERATION_UNTYPED_VALUES: u32 = 64;
+pub const GUFO_GENERATION_UNENFORCED_VALUES: u32 = 128;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -250,7 +251,8 @@ unsafe fn decode(raw: &GufoGenerationConfig) -> Result<Config, Error> {
         | GUFO_GENERATION_TRACK_SPANS
         | GUFO_GENERATION_BUFFERED
         | GUFO_GENERATION_REASONING_REPEATS
-        | GUFO_GENERATION_UNTYPED_VALUES;
+        | GUFO_GENERATION_UNTYPED_VALUES
+        | GUFO_GENERATION_UNENFORCED_VALUES;
     if raw.flags & !known != 0 {
         return Err(Error::Internal);
     }
@@ -265,6 +267,7 @@ unsafe fn decode(raw: &GufoGenerationConfig) -> Result<Config, Error> {
                 native: raw.flags & GUFO_GENERATION_NATIVE != 0,
                 dialect: raw.flags & GUFO_GENERATION_DIALECT != 0,
                 untyped_values: raw.flags & GUFO_GENERATION_UNTYPED_VALUES != 0,
+                unenforced_values: raw.flags & GUFO_GENERATION_UNENFORCED_VALUES != 0,
                 reasoning_separator: copy_bytes(raw.reasoning_separator)?,
                 qwen_open: copy_bytes(raw.qwen_open)?,
                 envelope: Envelope {
@@ -603,121 +606,78 @@ pub struct GufoGeneration {
     host: CHost,
 }
 
-/// Makes a streaming handle for `config` in `*handle`, or stores null and
-/// fails.
+impl GufoGeneration {
+    /// The parser of one reply.
+    ///
+    /// # Safety
+    /// `raw` is valid as the header documents, during this call; its
+    /// callbacks and context stay callable until the value is dropped.
+    #[allow(unsafe_code)]
+    pub unsafe fn from_config(raw: &GufoGenerationConfig) -> Result<Self, Error> {
+        // SAFETY: the caller's config is valid during this call.
+        let config = unsafe { decode(raw) }?;
+        Ok(Self { stream: Stream::new(config), host: CHost::new(raw) })
+    }
+
+    pub fn feed(&mut self, bytes: &[u8], sink: &mut dyn Sink) -> Result<(), Error> {
+        self.stream.feed(bytes, &mut self.host, sink)
+    }
+
+    pub fn finish(
+        &mut self,
+        enforce_required: bool,
+        interrupted: bool,
+        sink: &mut dyn Sink,
+    ) -> Result<(), Error> {
+        self.stream.finish(enforce_required, interrupted, &mut self.host, sink)
+    }
+}
+
+/// Parses a whole reply and reports only the final events.
 ///
 /// # Safety
-/// `config` is valid as the header documents, during this call; its
-/// callbacks and context stay callable until the handle is freed. `handle`
-/// is writable.
+/// As for `GufoGeneration::from_config`, during this call.
 #[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_generation_new(
-    config: *const GufoGenerationConfig,
-    handle: *mut *mut GufoGeneration,
-) -> GufoGenerationStatus {
-    // SAFETY: the caller passes a writable pointer; `as_mut` rejects null.
-    let Some(handle) = (unsafe { handle.as_mut() }) else {
-        return GufoGenerationStatus::Internal;
-    };
-    *handle = std::ptr::null_mut();
-    guard_or(GufoGenerationStatus::Internal, || {
-        // SAFETY: the caller passes a valid config; `as_ref` rejects null.
-        let raw = unsafe { config.as_ref() }?;
-        // SAFETY: the config's pointers are valid during this call.
-        let config = match unsafe { decode(raw) } {
-            Ok(config) => config,
-            Err(Error::NoMemory) => return Some(GufoGenerationStatus::NoMemory),
-            Err(_) => return None,
-        };
-        let boxed = try_box(GufoGeneration { stream: Stream::new(config), host: CHost::new(raw) });
-        if boxed.is_null() {
-            return Some(GufoGenerationStatus::NoMemory);
-        }
-        *handle = boxed;
-        Some(GufoGenerationStatus::Complete)
-    })
+pub unsafe fn parse_whole(
+    raw: &GufoGenerationConfig,
+    bytes: &[u8],
+    enforce_required: bool,
+    sink: &mut dyn Sink,
+) -> Result<(), Error> {
+    // SAFETY: the caller's config is valid during this call.
+    let config = unsafe { decode(raw) }?;
+    let mut decoded = Vec::new();
+    Decoder::default().push(bytes, true, &mut decoded)?;
+    let parsed = parse(
+        &decoded,
+        &config,
+        enforce_required,
+        false,
+        config.track_spans,
+        &mut QuoteTracker::default(),
+        &mut CHost::new(raw),
+    )?;
+    emit_final(&parsed, sink)
 }
 
-gufo_ffi::export_free! {
-    /// Frees a handle; null is a no-op.
-    /// `handle` comes from `gufo_generation_new`.
-    gufo_generation_free(GufoGeneration)
-}
-
-/// Reads `len` generated bytes and reports streamed deltas through `event`.
-/// After any status but `Complete`, the handle accepts no more input.
+/// Runs the parser of one reply over its `pieces`; for tests of the C++
+/// scanners behind `config`. `streamed` reports the deltas of each piece as a
+/// stream does; without it, the whole reply is parsed at once.
+/// `enforce_required` fails an unmet `tool_choice: required`; `interrupted` (a
+/// stop before the model's own end) lets unfinished streamed calls lapse.
 ///
 /// # Safety
-/// `handle` comes from `gufo_generation_new`; `bytes` points to `len`
-/// readable bytes or `len` is 0; `event` may be called with `context` until
-/// this returns.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_generation_feed(
-    handle: *mut GufoGeneration,
-    bytes: *const u8,
-    len: usize,
-    event: Option<GufoGenerationEventFn>,
-    context: *mut c_void,
-) -> GufoGenerationStatus {
-    // SAFETY: the caller passes a live handle; `as_mut` rejects null.
-    let (Some(generation), Some(event)) = (unsafe { handle.as_mut() }, event) else {
-        return GufoGenerationStatus::Internal;
-    };
-    guard_or(GufoGenerationStatus::Internal, || {
-        // SAFETY: the caller guarantees `len` readable bytes.
-        let bytes = unsafe { gufo_ffi::input(bytes, len) }?;
-        let mut sink = CSink { event, context };
-        let result = generation.stream.feed(bytes, &mut generation.host, &mut sink);
-        Some(status(result, &mut sink))
-    })
-}
-
-/// Ends the response: streams the last tool and text deltas, then the final
-/// events. `enforce_required` fails an unmet `tool_choice: required`;
-/// `interrupted` (a stop before the model's own end) lets unfinished
-/// streamed calls lapse.
-///
-/// # Safety
-/// As for `gufo_generation_feed`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_generation_finish(
-    handle: *mut GufoGeneration,
-    enforce_required: c_int,
-    interrupted: c_int,
-    event: Option<GufoGenerationEventFn>,
-    context: *mut c_void,
-) -> GufoGenerationStatus {
-    // SAFETY: the caller passes a live handle; `as_mut` rejects null.
-    let (Some(generation), Some(event)) = (unsafe { handle.as_mut() }, event) else {
-        return GufoGenerationStatus::Internal;
-    };
-    guard(GufoGenerationStatus::Internal, || {
-        let mut sink = CSink { event, context };
-        let result = generation.stream.finish(
-            enforce_required != 0,
-            interrupted != 0,
-            &mut generation.host,
-            &mut sink,
-        );
-        status(result, &mut sink)
-    })
-}
-
-/// Parses a whole response of `len` bytes and reports the final events.
-///
-/// # Safety
-/// `config` is valid as for `gufo_generation_new`, and `bytes` and `event`
-/// as for `gufo_generation_feed`, during this call.
+/// `config` and the `count` pieces are valid as the header documents, and
+/// `event` accepts `context`, during this call.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gufo_generation_parse(
     config: *const GufoGenerationConfig,
-    bytes: *const u8,
-    len: usize,
+    pieces: *const GufoGenerationBytes,
+    count: usize,
+    streamed: c_int,
     enforce_required: c_int,
+    interrupted: c_int,
     event: Option<GufoGenerationEventFn>,
     context: *mut c_void,
 ) -> GufoGenerationStatus {
@@ -727,26 +687,24 @@ pub unsafe extern "C" fn gufo_generation_parse(
     guard_or(GufoGenerationStatus::Internal, || {
         // SAFETY: the caller passes a valid config; `as_ref` rejects null.
         let raw = unsafe { config.as_ref() }?;
-        // SAFETY: the caller guarantees `len` readable bytes.
-        let bytes = unsafe { gufo_ffi::input(bytes, len) }?;
+        // SAFETY: the caller guarantees `count` pieces and their bytes.
+        let pieces = unsafe { gufo_ffi::input(pieces, count) }?
+            .iter()
+            // SAFETY: as above.
+            .map(|piece| unsafe { gufo_ffi::input(piece.data, piece.len) })
+            .collect::<Option<Vec<&[u8]>>>()?;
+        let (enforce_required, interrupted) = (enforce_required != 0, interrupted != 0);
         let mut sink = CSink { event, context };
-        let result = (|| {
-            // SAFETY: the config's pointers are valid during this call.
-            let config = unsafe { decode(raw) }?;
-            let mut host = CHost::new(raw);
-            let mut decoded = Vec::new();
-            Decoder::default().push(bytes, true, &mut decoded)?;
-            let parsed = parse(
-                &decoded,
-                &config,
-                enforce_required != 0,
-                false,
-                config.track_spans,
-                &mut QuoteTracker::default(),
-                &mut host,
-            )?;
-            emit_final(&parsed, &mut sink)
-        })();
+        let result = if streamed == 0 {
+            // SAFETY: the config is valid during this call.
+            unsafe { parse_whole(raw, &pieces.concat(), enforce_required, &mut sink) }
+        } else {
+            // SAFETY: as above.
+            unsafe { GufoGeneration::from_config(raw) }.and_then(|mut parser| {
+                pieces.iter().try_for_each(|piece| parser.feed(piece, &mut sink))?;
+                parser.finish(enforce_required, interrupted, &mut sink)
+            })
+        };
         Some(status(result, &mut sink))
     })
 }

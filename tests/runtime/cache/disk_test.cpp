@@ -8,7 +8,6 @@
 #include <atomic>
 #include <cassert>
 #include <cerrno>
-#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -18,7 +17,11 @@
 #include <numeric>
 #include <span>
 
+#include "tests/runtime/cache/corrupt_file.hpp"
+#include "tests/support/temporary_directory.hpp"
+
 using namespace gufo::cache;
+using gufo::cache::testing::Corrupt;
 namespace fs = std::filesystem;
 namespace {
 std::atomic<std::uint64_t> actual_manifest_bytes{}, actual_payload_bytes{};
@@ -76,27 +79,9 @@ extern "C" ssize_t __wrap_pread(int fd, void* buffer, size_t size,
 namespace {
 ResourceLedger ledger{{1ULL << 32, 1ULL << 32, 0, 0}};
 struct Directory {
-  fs::path path;
-  Directory() {
-    char name[] = "/tmp/gufo-disk-test-XXXXXX";
-    path = mkdtemp(name);
-  }
-  ~Directory() { fs::remove_all(path); }
+  TemporaryDirectory owner{"gufo-disk-test", MemoryDirectory()};
+  fs::path path{owner.path()};
 };
-// Overwrites one byte of a payload file in place. The store skips the
-// checksum of a file it verified while its inode, size, mtime and ctime are
-// unchanged, and Linux stamps those times from a coarse clock, so a write in
-// the same tick as the file's last change can leave them all equal. Moving
-// mtime forward makes the store check the file again.
-void Corrupt(const fs::path& path, std::streamoff offset) {
-  {
-    std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
-    file.seekp(offset);
-    file.put('\xff');
-  }
-  fs::last_write_time(path,
-                      fs::last_write_time(path) + std::chrono::seconds(1));
-}
 DiskFileId Id(unsigned n) {
   DiskFileId id{};
   id[0] = n & 255;

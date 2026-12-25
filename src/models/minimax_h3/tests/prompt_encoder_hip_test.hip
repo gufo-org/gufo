@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <random>
 #include <span>
 #include <string>
 #include <vector>
@@ -28,7 +29,6 @@ using gufo::minimax_h3::CancellationToken;
 using gufo::minimax_h3::EncodePromptLayer50;
 using gufo::minimax_h3::ModelInventory;
 using gufo::minimax_h3::PromptEmbedding;
-using gufo::minimax_h3::PromptEncoderLiveRegisteredHostBytes;
 using gufo::minimax_h3::PromptEncoderOptions;
 using gufo::minimax_h3::PromptEncoderTelemetry;
 using gufo::minimax_h3::Tokenizer;
@@ -267,6 +267,94 @@ void CheckAttentionKernel() {
   }
 }
 
+// Every row of a prompt-sized attention against the host, many times: a missing
+// barrier in the kernels spoils a few rows in some of the runs.
+void CheckAttentionRows(std::uint32_t key_value_heads) {
+  constexpr std::uint32_t kSequence = 200;
+  constexpr std::uint32_t kQueryHeads = 64;
+  constexpr std::uint32_t kHeadDimension = 128;
+  constexpr int kRounds = 100;
+  const float scale = 1.0F / std::sqrt(static_cast<float>(kHeadDimension));
+  std::mt19937 random(1);
+  std::normal_distribution<float> normal;
+  const auto fill = [&](std::uint32_t heads) {
+    std::vector<std::uint16_t> values(static_cast<std::size_t>(kSequence) *
+                                      heads * kHeadDimension);
+    std::ranges::generate(values, [&] { return ToBf16(normal(random)); });
+    return values;
+  };
+  const auto query = fill(kQueryHeads);
+  const auto key = fill(key_value_heads);
+  const auto value = fill(key_value_heads);
+
+  std::vector<float> expected(query.size());
+  std::vector<float> weights(kSequence);
+  for (std::size_t row = 0; row < kSequence; ++row) {
+    for (std::size_t head = 0; head < kQueryHeads; ++head) {
+      const std::size_t at = (row * kQueryHeads + head) * kHeadDimension;
+      const std::size_t shared = head / (kQueryHeads / key_value_heads);
+      const auto pair = [&](std::size_t key_row) {
+        return (key_row * key_value_heads + shared) * kHeadDimension;
+      };
+      float maximum = -INFINITY;
+      for (std::size_t key_row = 0; key_row <= row; ++key_row) {
+        float dot = 0.0F;
+        for (std::size_t column = 0; column < kHeadDimension; ++column) {
+          dot += ToFloat(ToBf16(ToFloat(query[at + column]) * scale)) *
+                 ToFloat(key[pair(key_row) + column]);
+        }
+        weights[key_row] = dot;
+        maximum = std::max(maximum, dot);
+      }
+      float sum = 0.0F;
+      for (std::size_t key_row = 0; key_row <= row; ++key_row) {
+        weights[key_row] = std::exp(weights[key_row] - maximum);
+        sum += weights[key_row];
+      }
+      for (std::size_t key_row = 0; key_row <= row; ++key_row) {
+        for (std::size_t column = 0; column < kHeadDimension; ++column) {
+          expected[at + column] += weights[key_row] / sum *
+                                   ToFloat(value[pair(key_row) + column]);
+        }
+      }
+    }
+  }
+
+  DeviceArray<std::uint16_t> d_query(query.size());
+  DeviceArray<std::uint16_t> d_key(key.size());
+  DeviceArray<std::uint16_t> d_value(value.size());
+  DeviceArray<std::uint16_t> d_output(query.size());
+  CHECK(d_query.CopyFrom(query));
+  CHECK(d_key.CopyFrom(key));
+  CHECK(d_value.CopyFrom(value));
+  std::vector<std::uint16_t> got(query.size());
+  std::size_t wrong = 0;
+  float largest = 0.0F;
+  for (int round = 0; round < kRounds; ++round) {
+    h3ops::LaunchCausalGqa(d_query.get(), d_key.get(), d_value.get(),
+                           d_output.get(), kSequence, kQueryHeads,
+                           key_value_heads, kHeadDimension, scale, nullptr);
+    CHECK(hipDeviceSynchronize() == hipSuccess);
+    CHECK(d_output.CopyTo(got));
+    for (std::size_t at = 0; at < got.size(); at += kHeadDimension) {
+      float error = 0.0F;
+      for (std::size_t column = 0; column < kHeadDimension; ++column) {
+        const float difference =
+            std::abs(ToFloat(got[at + column]) - expected[at + column]);
+        if (!(difference <= error)) {
+          error = std::isfinite(difference) ? difference : INFINITY;
+        }
+      }
+      largest = std::max(largest, error);
+      wrong += error > 0.02F ? 1 : 0;
+    }
+  }
+  std::cout << "attention key_value_heads=" << key_value_heads
+            << " rounds=" << kRounds << " wrong_rows=" << wrong
+            << " maximum_error=" << largest << '\n';
+  CHECK(wrong == 0);
+}
+
 bool CheckAnalytic() {
   int device = 0;
   hipDeviceProp_t properties{};
@@ -280,7 +368,10 @@ bool CheckAnalytic() {
   CheckRmsNormKernel();
   CheckHeadNormRopeKernels();
   CheckAttentionKernel();
-  CHECK(PromptEncoderLiveRegisteredHostBytes() == 0);
+  // The model's 8 key and value heads share a workgroup; with 4 every query
+  // head has its own, as the model has for long prompts.
+  CheckAttentionRows(8);
+  CheckAttentionRows(4);
   return true;
 }
 
@@ -355,8 +446,6 @@ int CheckReal() {
   CHECK(output.width == 5120);
   CHECK(telemetry.layers.size() == options.layer_count);
   CHECK(telemetry.total_dispatches == options.layer_count * 17);
-  CHECK(telemetry.live_registered_host_bytes_after == 0);
-  CHECK(PromptEncoderLiveRegisteredHostBytes() == 0);
   double layer_load_ms = 0.0;
   double layer_gpu_ms = 0.0;
   double layer_prefetch_wait_ms = 0.0;

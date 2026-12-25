@@ -1,6 +1,42 @@
 # YuE2 benchmarks
 
-Windows gfx1151 (Strix Halo, 96 GB carve-out), TheRock 10.0.0, `build/rock10`
+Gufo measured on Strix Halo (gfx1151) under Linux on December 24, 2026 (`c8e9575c`, Nix release build). There is no reference engine yet.
+
+## One fixed song
+
+Upstream `examples/song.json` with `examples/score.abc` (227 score tokens, 357-token prefix, 1091 codec tokens), seed 831001: a 43.6 s song. Median of five requests to `gufo serve audio-generation` after one warm-up; the total is the client's time.
+
+<!-- bench:single-request -->
+| Workload | Semantic (s) | Acoustic (s) | Audio decode (s) | Total (s) |
+| --- | ---: | ---: | ---: | ---: |
+| examples/song.json with examples/score.abc | 12.25 ± 0.01 | 10.53 ± 0.01 | 0.81 ± 0.01 | 23.75 ± 0.01 |
+<!-- /bench -->
+
+That is 0.54x real time. The five totals lie within 0.04 s, and all seven songs, warm-up and memory run included, have the same audio bytes. Against [December 12](#2026-12-12-merge-with-main), with the same request and token counts, the semantic stage is 0.3 s faster (12.58 to 12.25 s), the acoustic stage 0.1 to 0.2 s slower (10.36-10.39 to 10.53 s, about 1.5%), and the server's own total goes from 23.99-24.03 to 23.71 s.
+
+## Loading time
+
+Cold start until the server answers `/ready`, median of three starts, with the model files dropped from the page cache before each.
+
+<!-- bench:loading -->
+| Variant | Ready (s) |
+| --- | ---: |
+| BF16 | 2.33 ± 0.23 |
+<!-- /bench -->
+
+## Peak resident memory
+
+Host memory (anonymous and shared) plus device memory of the server, over the memory in use before it started, during one song.
+
+<!-- bench:memory -->
+| Workload | Peak memory (GiB) |
+| --- | ---: |
+| examples/song.json with examples/score.abc | 12.50 |
+<!-- /bench -->
+
+## Earlier measurements
+
+The first runs: Windows gfx1151 (Strix Halo, 96 GB carve-out), TheRock 10.0.0, `build/rock10`
 release binary. One `gufo music` request, model load excluded:
 `examples/song.json` (style and lyrics, seed 831001).
 

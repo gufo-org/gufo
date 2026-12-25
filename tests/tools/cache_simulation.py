@@ -9,6 +9,7 @@ import contextlib
 from datetime import datetime, timedelta, timezone
 import heapq
 import io
+import random
 
 import main_caches
 import prune_caches
@@ -20,22 +21,34 @@ MAIN_SAVES = {
     "Repository checks": {"gufo-package-ccache-v1-": 268, "gufo-checked-ccache-v1-": 585},
     "Compiler cache warming": {"gufo-ccache-v1-": 415, "gufo-rust-v1-": 439},
     "Windows validation": {"gufo-windows-ccache-v2-bundle-": 120, "gufo-windows-ccache-v2-checks-": 160,
-                           "gufo-vcpkg-v4-": 152, "gufo-npu-windows-v1-": 16},
+                           "gufo-windows-rust-v1-": 225, "gufo-vcpkg-v4-": 152, "gufo-npu-windows-v1-": 16},
     "Arch Linux package": {"gufo-aur-ccache-v1-": 349},
 }
 MAIN_ONCE = {
     "Repository checks": {"gufo-npu-designs-v2-": 20},
-    "Windows validation": {"gufo-iron-windows-v1-": 602, "gufo-loom-runtime-windows-v1-": 9},
+    "Windows validation": {"gufo-iron-windows-v1-": 602, "gufo-loom-upstream-windows-v1-": 30},
 }
 # The Nix installer and Magic Nix Cache actions' own entries.
 NIX_ACTIONS = 138
 RUST_RESET = 585  # warm-caches.yml starts the Rust cache over past this.
 PR_SAVES = {
-    "Windows validation": {"gufo-npu-output-windows-v1-": 3, "gufo-loom-runtime-windows-v1-": 9},
+    "Windows validation": {"gufo-npu-output-windows-v1-": 3},
     "Linux validation": {"gufo-npu-designs-v2-": 20},
 }
+ORDER = random.Random(0)
 # A run asks for room this long before its saves become visible at its end.
 UPLOAD = timedelta(minutes=3)
+
+
+def serve(entries, query):
+    """What GitHub's cache list answers to `query`. Sorted by size, entries of
+    one size come in another order each time, so pages repeat and lose some."""
+    query = dict(part.split("=", 1) for part in query.split("&"))
+    rows = [e for e in entries if e["ref"] == query.get("ref", e["ref"])]
+    if query.get("sort") == "size_in_bytes" and query["direction"] == "desc":
+        rows = sorted(ORDER.sample(rows, len(rows)), key=lambda e: -e["size_in_bytes"])
+    start = (int(query["page"]) - 1) * int(query["per_page"])
+    return {"total_count": len(rows), "actions_caches": rows[start:start + int(query["per_page"])]}
 
 
 def text(when):
@@ -73,6 +86,9 @@ class Store:
 
     def caches(self, ref=None):
         return [e for e in self.entries if ref is None or e["ref"] == ref]
+
+    def page(self, page, extra=""):
+        return serve(self.entries, f"per_page={prune_caches.PAGE}&page={page}{extra}")
 
     def pr_state(self, _):
         return "open"

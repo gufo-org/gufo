@@ -34,13 +34,10 @@
 #include "src/platform/os/os_info.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/logging/trace.hpp"
-#include "src/serving/api/api_routes.hpp"
-#include "src/serving/decision/cpp/decision_service.hpp"
-#include "src/serving/embed/cpp/embedding_service.hpp"
-#include "src/serving/embed/cpp/rerank_service.hpp"
-#include "src/serving/media/media_service.hpp"
 #include "tests/serving/api/http_server_test_support.hpp"
 #include "tests/serving/metrics/metrics_values.hpp"
+#include "tests/support/http_server.hpp"
+#include "tests/support/model_services.hpp"
 namespace {
 
 using gufo::server::Logger;
@@ -77,10 +74,8 @@ inline CapturedLogs CaptureTraffic(LogLevel level) {
     captured.request_id =
         response.substr(begin, response.find("\r\n", begin) - begin);
 
-    const auto failed = server.Post("/stream-error", "");
-    ExpectStatus(failed, 200);
-    assert(failed.find("first chunk") != std::string::npos);
-    assert(failed.find("HTTP/1.1", 1) == std::string::npos);
+    server.backend->failure = 4;
+    ExpectStatus(server.Post("/completion", R"({"prompt":"fails"})"), 500);
 
     ExpectStatus(server.Send("GET /not-a-route HTTP/1.1\r\n\r\n"), 404);
   }
@@ -138,31 +133,6 @@ inline bool HasIpv6Loopback() {
                             sizeof(address)) == 0;
   net::CloseSocket(fd);
   return bound;
-}
-
-inline net::Socket ConnectTo(const std::string& host, int port) {
-  sockaddr_storage address{};
-  net::SocklenT length = 0;
-  auto* ipv4 = reinterpret_cast<sockaddr_in*>(&address);
-  auto* ipv6 = reinterpret_cast<sockaddr_in6*>(&address);
-  if (::inet_pton(AF_INET, host.c_str(), &ipv4->sin_addr) == 1) {
-    ipv4->sin_family = AF_INET;
-    ipv4->sin_port = htons(static_cast<std::uint16_t>(port));
-    length = sizeof(*ipv4);
-  } else {
-    assert(::inet_pton(AF_INET6, host.c_str(), &ipv6->sin6_addr) == 1);
-    ipv6->sin6_family = AF_INET6;
-    ipv6->sin6_port = htons(static_cast<std::uint16_t>(port));
-    length = sizeof(*ipv6);
-  }
-  const net::Socket fd = net::CreateStreamSocket(address.ss_family);
-  assert(fd != net::kInvalidSocket);
-  assert(net::SetSocketTimeouts(fd, 3'000));
-  if (::connect(fd, reinterpret_cast<const sockaddr*>(&address), length) != 0) {
-    net::CloseSocket(fd);
-    return net::kInvalidSocket;
-  }
-  return fd;
 }
 
 // Sends every byte of `bytes` on `fd`, outside assert so the send is not a

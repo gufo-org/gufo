@@ -177,15 +177,15 @@ struct CatalogTries {
 bool Ancestor(const TrieNode& a, const TrieNode& b) {
   return a.records.enter <= b.records.enter && b.records.exit <= a.records.exit;
 }
-// The first token below `record` on the path to its descendant `peer`: the
-// key of the child whose interval contains `peer`. Children are in key
-// order, which is numbering order.
-Token NextToken(const TrieNode& record, const TrieNode& peer) {
+// The child of `record` on the path to its descendant `peer`: the one whose
+// interval contains it. Children are in key order, which is numbering order.
+const TrieNode& ChildToward(const TrieNode& record, const TrieNode& peer) {
   for (const auto& [token, child] : record.children) {
+    (void)token;
     if (child->records.enter > peer.records.enter)
       break;
     if (peer.records.enter <= child->records.exit)
-      return token;
+      return *child;
   }
   throw std::logic_error("disk catalog peer is not a descendant");
 }
@@ -590,62 +590,35 @@ struct DiskCatalog::Impl {
       return;
     }
   }
-  std::array<std::uint64_t, 5> Order(const Record& record) const {
-    const auto& manifest = record.description->Manifest();
-    auto recency = record.used;
-    bool reused =
-        record.reused_at && admitted_bytes - *record.reused_at < turnover_bytes;
-    bool covered = false, rooted = false,
-         fork = manifest.purpose == CheckpointPurpose::kLearned;
-    std::optional<Token> next;
-    std::size_t newer = 0;
-    for (const auto& [id, peer] : records) {
-      (void)id;
-      if (peer.invalid)
-        continue;
-      const auto& peer_manifest = peer.description->Manifest();
-      if (Below(peer, record)) {
-        rooted = true;
-        // Every checkpoint on this record's branch is also on its prefix's
-        // branch. Equal counts mean no other branch shares the prefix, so it
-        // belongs to this conversation, and the record takes its admission:
-        // a prefix published after its leaf (spacing and write order decide
-        // that) then cannot outlive the leaf, and the role order below
-        // retires the covered prefix first. A restore lends nothing: a
-        // client that resumed at the prefix did not match the leaf. Shared
-        // prefixes and learned branch points lend nothing either, so one
-        // conversation never keeps another's leaves.
-        if (peer_manifest.purpose != CheckpointPurpose::kLearned &&
-            peer.branch == record.branch)
-          recency = std::max(recency, peer.published);
-      }
-      if (!Below(record, peer))
-        continue;
-      covered = true;
-      recency = std::max(recency, peer.used);
-      reused |=
-          peer.reused_at && admitted_bytes - *peer.reused_at < turnover_bytes;
-      const auto token = NextToken(*record.node, *peer.node);
-      fork |= next && *next != token;
-      next = token;
-      newer += peer_manifest.lineage == manifest.lineage &&
-               peer_manifest.purpose == CheckpointPurpose::kGenerated;
-    }
+  // What the other records say about one record's place in the eviction order.
+  struct Standing {
+    Record* record{};
+    // Recency including descendants and, for an unshared branch, prefixes.
+    std::uint64_t recency{};
+    std::size_t newer{};
+    // The numbering interval of the child its first descendant is in; a
+    // descendant outside it continues with another token.
+    std::uint64_t child_enter{}, child_exit{};
+    bool reused{}, covered{}, rooted{}, fork{};
+  };
+  static std::array<std::uint64_t, 5> Order(const Standing& standing) {
+    const auto& manifest = standing.record->description->Manifest();
     const bool superseded = manifest.purpose == CheckpointPurpose::kGenerated &&
-                            !fork && newer >= 3;
-    const bool shared = fork || (covered && !rooted);
+                            !standing.fork && standing.newer >= 3;
+    const bool shared = standing.fork || (standing.covered && !standing.rooted);
     // Superseded intermediates leave before any conversation's last frontier.
     // Within each conversation keep its leaves, then learned/shared forks.
     // Prefer a retirement that actually releases more unique payload when
     // recency and role tie; shared chunks are never credited twice.
-    return {superseded ? 0U
-            : reused   ? 2U
-                       : 1U,
-            superseded ? 0 : recency,
-            shared    ? 2U
-            : covered ? 0U
-                      : 1U,
-            std::numeric_limits<std::uint64_t>::max() - record.unique_bytes,
+    return {superseded        ? 0U
+            : standing.reused ? 2U
+                              : 1U,
+            superseded ? 0 : standing.recency,
+            shared             ? 2U
+            : standing.covered ? 0U
+                               : 1U,
+            std::numeric_limits<std::uint64_t>::max() -
+                standing.record->unique_bytes,
             manifest.checkpoint.value};
   }
   void Erase(decltype(records)::iterator it) {
@@ -692,36 +665,98 @@ struct DiskCatalog::Impl {
       }
     }
   }
-  // Rank every record into its prepaid eviction_order.
+  // Visits every pair of records of which one's tokens extend, or equal, the
+  // other's: `visit(prefix, record)`, the prefix's place in `standings`
+  // first. `standings` is in numbering order, so the records of a node's
+  // subtree follow it directly, and the open prefixes of each record form a
+  // stack. The cost is the pairs on common paths, not all pairs.
+  template<class Visit>
+  static void ForEachNested(std::vector<Standing>& standings,
+                            std::vector<std::size_t>& open, Visit visit) {
+    open.clear();
+    for (std::size_t i = 0; i < standings.size(); ++i) {
+      const auto& node = *standings[i].record->node;
+      while (!open.empty() &&
+             !Ancestor(*standings[open.back()].record->node, node))
+        open.pop_back();
+      for (const auto prefix : open)
+        visit(standings[prefix], standings[i]);
+      open.push_back(i);
+    }
+  }
+  [[nodiscard]] bool Fresh(const Record& record) const {
+    return record.reused_at &&
+           admitted_bytes - *record.reused_at < turnover_bytes;
+  }
+  // Rank every record into its prepaid eviction_order. The working vectors
+  // are transient and outside the ledger, which may be full here.
   void Rank() {
     Reconcile();
     tries.Number();
+    std::vector<Standing> standings;
+    std::vector<std::size_t> open;
+    standings.reserve(records.size());
     for (auto& [id, record] : records) {
       (void)id;
       record.branch = 0;
+      standings.push_back({.record = &record,
+                           .recency = record.used,
+                           .reused = Fresh(record),
+                           .fork = record.description->Manifest().purpose ==
+                                   CheckpointPurpose::kLearned});
     }
+    std::ranges::sort(standings, {}, [](const Standing& standing) {
+      return std::pair{
+          standing.record->node->records.enter,
+          standing.record->description->Manifest().checkpoint.value};
+    });
     // Count each valid pair once: prefix and descendant, or the same tokens
     // in the same digest, which end at the same node.
-    for (auto it = records.begin(); it != records.end(); ++it) {
-      if (it->second.invalid)
-        continue;
-      const auto& record = it->second;
-      for (auto peer = records.begin(); peer != it; ++peer) {
-        if (peer->second.invalid)
-          continue;
-        const auto size = record.tokens, peer_size = peer->second.tokens;
-        if (size == peer_size  ? peer->second.node == record.node
-            : size < peer_size ? Below(record, peer->second)
-                               : Below(peer->second, record)) {
-          ++it->second.branch;
-          ++peer->second.branch;
-        }
+    ForEachNested(standings, open, [](Standing& a, Standing& b) {
+      if (a.record->invalid || b.record->invalid ||
+          (a.record->node != b.record->node && !Below(*a.record, *b.record)))
+        return;
+      ++a.record->branch;
+      ++b.record->branch;
+    });
+    ForEachNested(standings, open, [&](Standing& a, Standing& b) {
+      const auto &prefix = *a.record, &record = *b.record;
+      if (!Below(prefix, record))
+        return;
+      const auto& prefix_manifest = prefix.description->Manifest();
+      if (!prefix.invalid) {
+        b.rooted = true;
+        // Every checkpoint on this record's branch is also on its prefix's
+        // branch. Equal counts mean no other branch shares the prefix, so it
+        // belongs to this conversation, and the record takes its admission:
+        // a prefix published after its leaf (spacing and write order decide
+        // that) then cannot outlive the leaf, and the role order retires the
+        // covered prefix first. A restore lends nothing: a client that
+        // resumed at the prefix did not match the leaf. Shared prefixes and
+        // learned branch points lend nothing either, so one conversation
+        // never keeps another's leaves.
+        if (prefix_manifest.purpose != CheckpointPurpose::kLearned &&
+            prefix.branch == record.branch)
+          b.recency = std::max(b.recency, prefix.published);
       }
-    }
-    for (auto& [id, record] : records) {
-      (void)id;
-      record.eviction_order = Order(record);
-    }
+      if (record.invalid)
+        return;
+      const auto& manifest = record.description->Manifest();
+      const auto enter = record.node->records.enter;
+      if (!a.covered) {
+        const auto& child = ChildToward(*prefix.node, *record.node);
+        a.child_enter = child.records.enter;
+        a.child_exit = child.records.exit;
+      }
+      a.covered = true;
+      a.fork |= enter < a.child_enter || a.child_exit < enter;
+      a.recency = std::max(a.recency, record.used);
+      a.reused |= Fresh(record);
+      a.newer += manifest.lineage == prefix_manifest.lineage &&
+                 manifest.purpose == CheckpointPurpose::kGenerated;
+    });
+    for (const auto& standing : standings)
+      standing.record->eviction_order = Order(standing);
   }
   // Retire the best ranked untried record. Later calls continue along the
   // same ranking, which retirements leave slightly stale.

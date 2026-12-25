@@ -6,75 +6,45 @@
 
 use gufo_ffi::testing::{OneBigBlock, armed};
 use gufo_speech_request::{
-    GufoSpeechConditioning, GufoSpeechDecode, GufoSpeechHost, GufoSpeechOptions, GufoSpeechStrings,
-    GufoSpeechText, gufo_speech_decode,
+    Conditioning, Failure, GufoSpeechOptions, GufoSpeechStrings, GufoSpeechText, Host, Outcome,
+    Voices, decode,
 };
-use std::ffi::{c_int, c_void};
 
 #[global_allocator]
 static ALLOCATOR: OneBigBlock = OneBigBlock;
 
-unsafe extern "C" fn serves(_: *mut c_void, _: *const u8, _: usize) -> c_int {
-    1
-}
-unsafe extern "C" fn no_preset(_: *mut c_void, _: *const u8, _: usize) -> c_int {
-    0
-}
-unsafe extern "C" fn audio(
-    _: *mut c_void,
-    _: *const u8,
-    _: usize,
-    _: *mut *const u8,
-    _: *mut usize,
-) -> c_int {
-    0
-}
-unsafe extern "C" fn accept(_: *mut c_void, _: *const GufoSpeechStrings) -> c_int {
-    0
-}
-unsafe extern "C" fn reject(
-    context: *mut c_void,
-    status: i32,
-    code: *const u8,
-    code_len: usize,
-    message: *const u8,
-    message_len: usize,
-) {
-    // SAFETY: the context is the test's `String`, and the decoder passes
-    // readable byte ranges.
-    unsafe {
-        let out = &mut *context.cast::<String>();
-        let code = std::slice::from_raw_parts(code, code_len);
-        let message = std::slice::from_raw_parts(message, message_len);
-        *out = format!(
-            "{status} {} {}",
-            String::from_utf8_lossy(code),
-            String::from_utf8_lossy(message)
-        );
+/// Serves every model and has no presets.
+struct Anyone;
+
+impl<'h> Host<'h> for Anyone {
+    fn serves_model(&mut self, _: &str) -> Outcome<'h, bool> {
+        Ok(true)
+    }
+    fn preset(&mut self, _: &[u8]) -> Outcome<'h, bool> {
+        Ok(false)
+    }
+    fn reference_audio(&mut self, _: &str) -> Outcome<'h, Result<(), &'h [u8]>> {
+        Ok(Ok(()))
+    }
+    fn accept(&mut self, _: &GufoSpeechStrings) -> Outcome<'h, ()> {
+        Ok(())
     }
 }
 
-fn decode(body: &[u8]) -> (GufoSpeechDecode, String) {
-    let host = GufoSpeechHost {
-        serves_model: Some(serves),
-        preset: Some(no_preset),
-        reference_audio: Some(audio),
-        accept: Some(accept),
-        reject: Some(reject),
-    };
-    let voice = b"v";
-    let voices = [GufoSpeechText { data: voice.as_ptr(), len: voice.len() }];
-    let conditioning = GufoSpeechConditioning {
-        voices: voices.as_ptr(),
-        voice_count: voices.len(),
-        default_voice: voices[0],
-        unconditioned: 1,
-        require_voice: 0,
-        reference_presets: 0,
+/// The code of the rejection, if there is one.
+fn refusal(body: &str) -> Option<&'static str> {
+    let names = [GufoSpeechText::new(b"v")];
+    let conditioning = Conditioning {
+        // SAFETY: the name is a static string.
+        voices: unsafe { Voices::new(&names) }.unwrap(),
+        default_voice: b"v",
+        unconditioned: true,
+        require_voice: false,
+        reference_presets: false,
         reference_audio: 0,
         instructions: 1,
     };
-    let mut options = GufoSpeechOptions {
+    let options = GufoSpeechOptions {
         max_new_tokens: 3000,
         temperature: 1.0,
         top_p: 1.0,
@@ -83,19 +53,11 @@ fn decode(body: &[u8]) -> (GufoSpeechDecode, String) {
         repetition_penalty: 1.0,
         ..GufoSpeechOptions::default()
     };
-    let mut rejection = String::new();
-    // SAFETY: every pointer is valid for the call.
-    let status = armed(|| unsafe {
-        gufo_speech_decode(
-            body.as_ptr(),
-            body.len(),
-            &conditioning,
-            &mut options,
-            &host,
-            (&raw mut rejection).cast(),
-        )
-    });
-    (status, rejection)
+    match armed(|| decode(body.as_bytes(), &conditioning, options, &mut Anyone)) {
+        Ok(_) => None,
+        Err(Failure::Rejected(rejection)) => Some(rejection.code),
+        Err(failure) => panic!("{failure:?}"),
+    }
 }
 
 // One test, so no other test arms the allocator meanwhile.
@@ -105,11 +67,8 @@ fn large_bodies_fail_without_aborting() {
     // answered as the exception `json::parse` threw.
     let big = "x".repeat(9 << 20);
     let body = format!(r#"{{"input":"{big}","instructions":"{big}"}}"#);
-    assert_eq!(
-        decode(body.as_bytes()),
-        (GufoSpeechDecode::Rejected, "400 parse_error request body must be valid JSON".into())
-    );
+    assert_eq!(refusal(&body), Some("parse_error"));
     // One large string parses; everything after the parse borrows it.
     let body = format!(r#"{{"model":"m","input":"hi","instructions":"{big}"}}"#);
-    assert_eq!(decode(body.as_bytes()), (GufoSpeechDecode::Accepted, String::new()));
+    assert_eq!(refusal(&body), None);
 }

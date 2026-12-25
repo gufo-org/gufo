@@ -145,11 +145,6 @@ inline bool UnpaddedQ8(std::uint32_t k) {
 
 /// Key-tile splits per row of a narrow attention batch (decode at depth).
 inline constexpr std::uint32_t kAttnSplits = 8;
-/// The dense F16 WMMA routes' weight rows: Q8_0 codes, or a BF16 projection
-/// uploaded as F16 (DeviceTensor::f16_projection).
-[[nodiscard]] inline bool DenseQ8OrHalf(const DeviceTensor& w) noexcept {
-  return w.type == GgmlType::kQ8_0 || w.f16_projection;
-}
 /// A BF16 projection with a 12.25-bit copy (DeviceTensor::c12) is read from
 /// the copy: fewer bytes per tile, the same F16 values and results.
 [[nodiscard]] inline DenseWeights WeightsOf(const DeviceTensor& w) noexcept {
@@ -202,25 +197,24 @@ inline constexpr std::size_t kArenaRowBytesBound = std::size_t{1} << 20;
 inline constexpr std::uint32_t kWideSetStep = 1024;
 
 // Decode weight prefetch (Executor::Prefetch), ROCm 10.1: 12 MiB of each
-// attention output projection during the recurrence or attention, with the
-// FFN mixer's down projection; the next attention mixer's down projection
-// after the MoE; and in one-token steps 4 MiB of the input projection during
-// its mixer. 6 MiB or more of it, the mixers' up projections and the shared
-// expert's measured no better.
+// attention output projection beside the input projection
+// (PrefetchOutputEarly) or the recurrence or attention that follows it; the
+// next attention mixer's down projection after the MoE; and 4 MiB of the input
+// projection during its mixer. 6 MiB or more of it, the FFN mixer's projections
+// and the shared expert's down projection measured no better; its gate and up
+// projections are read beside the router (Moe). Passes of two to eight rows
+// take 8 MiB of the input and, beside the recurrence, 4 MiB of the output
+// projection.
 inline constexpr std::size_t kPrefetchOutputBytes = std::size_t{12} << 20;
 inline constexpr std::size_t kPrefetchMixerBytes = std::size_t{4} << 20;
 inline constexpr std::size_t kPrefetchInputBytes = std::size_t{4} << 20;
-/// A one-token step whose input projection reads at most this much starts
-/// the output projection's prefetch with it instead of after it: both then
-/// fit the 32 MiB last-level cache long enough (Qwen4 UD-Q4: 25.5 MiB). A
-/// larger one evicts the prefetched rows (Qwen4 UD-Q8: 36.8 MiB, slower).
-inline constexpr std::size_t kPrefetchEarlyBytes = std::size_t{26} << 20;
-/// Hidden units per prefetch block: 5 blocks for Flash-Next, 4 for
-/// Qwen4-35B-A3B; one more or one fewer is slower on either.
-inline constexpr std::uint32_t kPrefetchBlockHidden = 512;
+inline constexpr std::size_t kPrefetchRowsInputBytes = std::size_t{8} << 20;
+inline constexpr std::size_t kPrefetchRowsOutputBytes = std::size_t{4} << 20;
+/// Blocks per prefetch launch: five or seven are slower for Flash-Next and
+/// both Qwen4-35B-A3B formats.
+inline constexpr std::uint32_t kPrefetchBlocks = 6;
 inline constexpr std::size_t kStepPrefetchMixerBytes = std::size_t{8} << 20;
 inline constexpr std::size_t kStepPrefetchInputBytes = std::size_t{16} << 20;
-inline constexpr std::uint32_t kStepPrefetchBlocks = 16;
 /// Head of the next projection that a fused decode mixer's idle blocks load
 /// into the cache once its down tiles are done (HcFusedMix::next).
 /// 512 KiB and 2 MiB measured the same, 3 MiB slower.

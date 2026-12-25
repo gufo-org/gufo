@@ -9,6 +9,7 @@ struct ResolvedLora {
   std::vector<ext::TextLoraScale> scales;
   std::shared_ptr<const ext::TextLoraSelection> terms;
   std::vector<std::uint8_t> identity;
+  std::shared_ptr<const ext::TextLoraHandle> decode_group;
 };
 using LoraSnapshot = std::shared_ptr<const ResolvedLora>;
 
@@ -66,6 +67,12 @@ public:
   void Install(ext::TextModelRunner&, ext::TextRunnerState&) const;
   bool active() const { return bool(inputs_); }
   bool Compatible(const RequestLora& other) const;
+  bool DecodeCompatible(const RequestLora& other) const {
+    if (selection_ && other.selection_ &&
+        (selection_->decode_group || other.selection_->decode_group))
+      return selection_->decode_group == other.selection_->decode_group;
+    return Compatible(other);
+  }
   // The cache input identity of the selection alone, empty without one: a
   // prompt's without other inputs, and every boundary's before the first
   // input with its own identity.

@@ -1,0 +1,13 @@
+[package]
+name = "gufo-video-parameters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+gufo-ffi = { path = "../../platform/ffi" }
+
+[dev-dependencies]
+gufo-ffi = { path = "../../platform/ffi", features = ["testing"] }

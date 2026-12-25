@@ -71,45 +71,12 @@ std::uint32_t Choice(ChatRequest::ToolChoice choice) {
   throw std::logic_error("unknown tool choice");
 }
 
-// Receives the parser's events for one call into Rust.
-struct Events {
-  const GenerationEventFn& on_event;
-  core::ffi::CallbackFailure failure{};
-  std::vector<TextSourceSpan> spans{};
-  bool not_completed{false};
-
-  static int Receive(void* context, const GufoGenerationEvent* raw) noexcept {
-    auto& events = *static_cast<Events*>(context);
-    return events.failure.Guard(1, [&] {
-      if (raw->kind == GUFO_GENERATION_UNSATISFIED) {
-        events.not_completed = raw->complete != 0;
-        return 0;
-      }
-      events.spans.clear();
-      for (std::size_t i = 0; i < raw->span_count; ++i)
-        events.spans.push_back({raw->spans[i].begin, raw->spans[i].size});
-      GenerationEvent event{
-          .kind = static_cast<GenerationEvent::Kind>(raw->kind),
-          .index = raw->index,
-          .text = View(raw->text),
-          .name = View(raw->name),
-          .arguments = View(raw->arguments),
-          .spans = events.spans,
-          .begin = raw->begin != 0,
-          .complete = raw->complete != 0,
-          .hide_tool_markup = raw->hide_tool_markup != 0,
-      };
-      return events.on_event(event) ? 0 : 1;
-    });
-  }
-};
-
 }  // namespace
 
 // The config and the C++ side of the callbacks: the Qwen scanner, the
 // dialect's scanner and the tool grammar, with storage for their last
 // results.
-struct GenerationStream::Host {
+struct GenerationParse::Host {
   explicit Host(const GenerationSetup& setup)
       : dialect(setup.markup.dialect),
         qwen_verbatim_values(setup.markup.qwen_verbatim_values),
@@ -136,6 +103,8 @@ struct GenerationStream::Host {
         dialect->syntax->tagged->raw_value_open ==
             dialect->syntax->tagged->typed_value_open)
       flags |= GUFO_GENERATION_UNTYPED_VALUES;
+    if (setup.markup.unenforced_values)
+      flags |= GUFO_GENERATION_UNENFORCED_VALUES;
     if (setup.track_spans)
       flags |= GUFO_GENERATION_TRACK_SPANS;
     if (setup.buffered)
@@ -292,32 +261,6 @@ struct GenerationStream::Host {
     });
   }
 
-  // Rethrows a callback's exception, then reports the status: false when
-  // the event callback stopped the parse.
-  bool Check(GufoGenerationStatus status, const Events& events) const {
-    failure.Rethrow();
-    events.failure.Rethrow();
-    switch (status) {
-      case GUFO_GENERATION_COMPLETE:
-        return true;
-      case GUFO_GENERATION_STOPPED:
-        return false;
-      case GUFO_GENERATION_TOOL_CHOICE_UNSATISFIED:
-        throw TextGenerationError(
-            TextGenerationErrorCode::kToolChoiceUnsatisfied,
-            events.not_completed
-                ? "model did not complete a declared tool call"
-                : "model did not produce a declared tool call");
-      case GUFO_GENERATION_UNSAFE_STREAM:
-        throw std::runtime_error("streamed tool call did not complete safely");
-      case GUFO_GENERATION_NO_MEMORY:
-        throw std::bad_alloc();
-      case GUFO_GENERATION_INTERNAL:
-        break;
-    }
-    throw std::logic_error("generation parser failed");
-  }
-
   const ext::ToolDialect* dialect;
   bool qwen_verbatim_values;
   std::span<const tokenization::ChatTool> tools;
@@ -342,69 +285,17 @@ struct GenerationStream::Host {
   std::vector<GufoGenerationRange> ranges;
 };
 
-GenerationStream::GenerationStream(const GenerationSetup& setup)
-    : host_(std::make_unique<Host>(setup)) {
-  const auto status = gufo_generation_new(&host_->config, &handle_);
-  if (status == GUFO_GENERATION_NO_MEMORY)
-    throw std::bad_alloc();
-  if (status != GUFO_GENERATION_COMPLETE)
-    throw std::logic_error("generation parser rejected its config");
+GenerationParse::GenerationParse(const GenerationSetup& setup)
+    : host_(std::make_unique<Host>(setup)) {}
+
+GenerationParse::~GenerationParse() = default;
+
+const GufoGenerationConfig& GenerationParse::config() const {
+  return host_->config;
 }
 
-GenerationStream::~GenerationStream() {
-  gufo_generation_free(handle_);
-}
-
-bool GenerationStream::Feed(std::string_view bytes,
-                            const GenerationEventFn& on_event) {
-  Events events{.on_event = on_event};
-  const auto status = gufo_generation_feed(
-      handle_, reinterpret_cast<const std::uint8_t*>(bytes.data()),
-      bytes.size(), &Events::Receive, &events);
-  return host_->Check(status, events);
-}
-
-bool GenerationStream::Finish(bool enforce_required, bool interrupted,
-                              const GenerationEventFn& on_event) {
-  Events events{.on_event = on_event};
-  const auto status = gufo_generation_finish(
-      handle_, enforce_required, interrupted, &Events::Receive, &events);
-  return host_->Check(status, events);
-}
-
-GeneratedText ParseGeneratedText(const GenerationSetup& setup,
-                                 std::string_view bytes,
-                                 bool enforce_required) {
-  GenerationStream::Host host(setup);
-  GeneratedText generated;
-  const GenerationEventFn collect = [&](const GenerationEvent& event) {
-    switch (event.kind) {
-      case GenerationEvent::Kind::kFinalReasoning:
-        generated.reasoning = event.text;
-        break;
-      case GenerationEvent::Kind::kFinalContent:
-        generated.text = event.text;
-        generated.spans.assign(event.spans.begin(), event.spans.end());
-        break;
-      case GenerationEvent::Kind::kFinalCall:
-        generated.calls.push_back(
-            {std::string(event.name), std::string(event.arguments)});
-        break;
-      case GenerationEvent::Kind::kFinalEnd:
-        generated.hide_tool_markup = event.hide_tool_markup;
-        break;
-      default:
-        break;
-    }
-    return true;
-  };
-  Events events{.on_event = collect};
-  const auto status = gufo_generation_parse(
-      &host.config, reinterpret_cast<const std::uint8_t*>(bytes.data()),
-      bytes.size(), enforce_required, &Events::Receive, &events);
-  if (!host.Check(status, events))
-    throw std::logic_error("generation parser stopped");
-  return generated;
+void GenerationParse::Rethrow() const {
+  host_->failure.Rethrow();
 }
 
 }  // namespace gufo::server

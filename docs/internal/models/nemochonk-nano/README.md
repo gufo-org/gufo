@@ -52,8 +52,7 @@ stay F32. Checkpoints inside a pass are captured in place.
   for its cost. The acceptance chances and pass costs are constants fitted
   on gfx1151 at Q4 (`nemochonk_nano_spec_check --trace` records the data);
   they change speed, never tokens. Other steps draft up to three tokens, a
-  further one only after one the head gives at least 0.7. Drafting reads a 4-bit copy of the first 131,072 output rows; the Q8 head
-  verifies.
+  further one only after one the head gives at least 0.7. Drafting shortlists the head's rows by their signs; the Q8 head verifies.
   Coupled sampling (`nemochonk_coupled.*`, `hip/nemochonk_coupled.*`):
   with temperature alone or with min-p, every token is the argmax over the
   min-p set of (logit - max) / T plus a Gumbel variate hashed from (the
@@ -77,7 +76,17 @@ stay F32. Checkpoints inside a pass are captured in place.
   Other sampled requests draft from the head's tempered top-32 and verify by
   rejection sampling.
 - Several sessions decode in one pass (`AdvanceBatch`, `DecodeBatch`; up to
-  8). With MTP every step drafts, its sessions sharing 16 verify rows.
+  16). With MTP a pass has 16 verify rows: one for each session, the others
+  for the drafts most likely to be accepted (`BatchVerifyPlanner`).
+- Picks that need only the largest logits read a screened head
+  (`hip/nemochonk_head_screen.*`): a one-bit and then a two-bit sketch rule
+  out rows, and the Q8 head computes the rest. A row that reaches the maximum
+  is missed with a probability of at most 2^-50.
+- Up to 4 rows, idle DRAM time reads the next launch's weights into the
+  last-level cache (`hip/nemochonk_prefetch.*`). This needs a hardware queue
+  of its own for the side stream. The engine checks that once at load, logs
+  `event=side_stream concurrent=true` or `false`, and with `false` decodes
+  without the read-ahead (`nemochonk_nano.stream_queues_*`).
 - Every per-session kernel sees the rows of its own session only, so batched
   results equal serial ones byte for byte (`nemochonk_nano_batch_check`).
 - A verification leaves the recurrent state as before its rows and logs each
@@ -132,8 +141,9 @@ the loader narrows back exactly).
 
 ## Streamed experts
 
-- With `--stream-experts`, `--expert-cache-bytes`, or when the resident
-  model would leave the host less than 4 GiB, `Engine::Load` uploads
+- With `--stream-experts`, `--expert-cache-bytes`, or, without either, when
+  the resident model would leave less than 4 GiB of the memory its weights
+  come from (`expert_stream::DecideResidency`), `Engine::Load` uploads
   everything but the trunk's routed experts (28 MoE blocks, 512 experts of
   3.2 MiB each, 48 GB) and creates a `gufo::expert_stream::Store` over the
   GGUF's `ffn_up_exps` / `ffn_down_exps` tensors (two pieces per expert).

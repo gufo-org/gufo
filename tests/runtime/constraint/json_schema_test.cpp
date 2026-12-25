@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "src/formats/json/cpp/json.hpp"
+#include "src/runtime/constraint/json_constraint_limits.hpp"
 #include "src/runtime/constraint/json_schema_lexeme.hpp"
 #include "src/runtime/constraint/json_schema_regex.hpp"
 
@@ -117,8 +118,9 @@ std::shared_ptr<const JsonSchemaRegex> Regex(
     name += " /" + Show(pattern) + "/";
   name += " max " + std::to_string(maximum);
   std::shared_ptr<const JsonSchemaRegex> regex;
+  std::uint64_t work = gufo::sampling::detail::kMaxSchemaWork;
   const auto got =
-      Run([&] { regex = JsonSchemaRegex::Compile(patterns, maximum); });
+      Run([&] { regex = JsonSchemaRegex::Compile(patterns, maximum, &work); });
   if (got != expected) {
     Fail(name + ": " + got + ", expected " + std::string(expected));
     return nullptr;

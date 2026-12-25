@@ -88,7 +88,17 @@ impl Compiled {
     }
 }
 
+const WORK: u64 = 1 << 24;
+
 fn compile(patterns: &[&str], maximum: u32) -> Result<Compiled, (GufoJsonSchemaStatus, String)> {
+    compile_within(patterns, maximum, &mut WORK.clone())
+}
+
+fn compile_within(
+    patterns: &[&str],
+    maximum: u32,
+    work: &mut u64,
+) -> Result<Compiled, (GufoJsonSchemaStatus, String)> {
     let entries: Vec<GufoJsonSchemaBytes> =
         patterns.iter().map(|p| GufoJsonSchemaBytes { data: p.as_ptr(), len: p.len() }).collect();
     let mut errors: Vec<Vec<u8>> = Vec::new();
@@ -99,6 +109,7 @@ fn compile(patterns: &[&str], maximum: u32) -> Result<Compiled, (GufoJsonSchemaS
             entries.as_ptr(),
             entries.len(),
             maximum,
+            work,
             Some(sets),
             Some(record),
             std::ptr::from_mut(&mut errors).cast(),
@@ -224,7 +235,41 @@ fn rejections() {
     assert_eq!(rejected(&"(".repeat(40)), "regex nesting exceeds 32 levels");
     assert_eq!(rejected(&"a".repeat(16385)), "regex exceeds 16384 bytes");
     assert_eq!(rejected("^[ab]*a[ab]{12}$"), "compiled regex exceeds the state budget");
+    for pattern in [
+        // Each derivative of these holds one suffix per atom.
+        format!("^{}$", "a?".repeat(3000)),
+        format!("^{}$", "a*".repeat(3000)),
+        format!("^{}$", "a".repeat(16000)),
+    ] {
+        assert_eq!(rejected(&pattern), "regex work budget exceeded");
+    }
     assert!(matches!(compile(&["\\p{Fail}"], u32::MAX), Err((GufoJsonSchemaStatus::Stopped, _))));
+}
+
+/// Work that runs out leaves nothing, wherever it does: what is left tells a
+/// refusal for the budget from one for the pattern.
+#[test]
+fn a_regex_that_exceeds_its_work_takes_all_of_it() {
+    let pattern = ["^x_[a-c]{2}$"];
+    let mut left = WORK;
+    assert!(compile_within(&pattern, u32::MAX, &mut left).is_ok());
+    let cost = WORK - left;
+    for budget in 0..cost {
+        let mut left = budget;
+        let refused = compile_within(&pattern, u32::MAX, &mut left).err().unwrap();
+        assert_eq!(refused.1, "regex work budget exceeded");
+        assert_eq!(left, 0, "{budget} of {cost}");
+    }
+}
+
+/// Every choice leads to the same rest, so there are 2^64 paths through it.
+#[test]
+fn shared_rests_are_visited_once() {
+    let regex = compile(&[&format!("^{}c$", "(a?|b?)".repeat(64))], u32::MAX).unwrap();
+    assert!(regex.matches("abbac"));
+    assert!(regex.matches("c"));
+    assert!(!regex.matches("abba"));
+    assert!(!regex.matches(&format!("{}c", "a".repeat(65))));
 }
 
 #[test]
@@ -409,6 +454,7 @@ fn number_lexeme() {
 
 #[test]
 fn caller_errors_are_internal() {
+    let mut work = WORK;
     let mut handle = std::ptr::null_mut();
     // SAFETY: the null inputs are rejected before any read.
     unsafe {
@@ -417,6 +463,7 @@ fn caller_errors_are_internal() {
                 std::ptr::null(),
                 1,
                 0,
+                &mut work,
                 None,
                 None,
                 std::ptr::null_mut(),
@@ -429,6 +476,7 @@ fn caller_errors_are_internal() {
                 std::ptr::null(),
                 0,
                 0,
+                &mut work,
                 None,
                 None,
                 std::ptr::null_mut(),
@@ -471,7 +519,16 @@ fn caller_errors_are_internal() {
     let entry = GufoJsonSchemaBytes { data: pattern.as_ptr(), len: pattern.len() };
     // SAFETY: the buffers outlive the call.
     let status = unsafe {
-        gufo_json_schema_regex_compile(&entry, 1, 0, None, None, std::ptr::null_mut(), &mut handle)
+        gufo_json_schema_regex_compile(
+            &entry,
+            1,
+            0,
+            &mut work,
+            None,
+            None,
+            std::ptr::null_mut(),
+            &mut handle,
+        )
     };
     assert_eq!(status, GufoJsonSchemaStatus::Stopped);
 }

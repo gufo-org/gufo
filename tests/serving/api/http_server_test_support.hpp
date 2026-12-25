@@ -24,7 +24,7 @@
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/logging/trace.hpp"
 #include "src/runtime/model/prompt_too_long.hpp"
-#include "src/serving/api/api_routes.hpp"
+#include "tests/support/http_server.hpp"
 
 namespace {
 namespace net = gufo::net;
@@ -286,6 +286,8 @@ public:
       (void)token(gufo::server::TokenPiece(
           result.text,
           result.logprobs.empty() ? nullptr : &result.logprobs.front()));
+      if (hold_stream)
+        held_stream.acquire();
     }
     if (failure == 6)
       throw std::runtime_error("context exceeded");
@@ -323,6 +325,9 @@ public:
   std::string forced_stop_sequence;
   gufo::ReasoningOptions reasoning;
   std::optional<InitialOutputState> initial_output_state_override;
+  // Holds a generation after its first token until `held_stream` is released.
+  std::atomic<bool> hold_stream{false};
+  std::binary_semaphore held_stream{0};
   bool wait_for_disconnect{false};
   std::atomic<bool> disconnected{false};
   std::binary_semaphore entered{0};
@@ -334,6 +339,32 @@ private:
   std::string output_{"ok"};
 };
 
+inline net::Socket ConnectTo(const std::string& host, int port) {
+  sockaddr_storage address{};
+  net::SocklenT length = 0;
+  auto* ipv4 = reinterpret_cast<sockaddr_in*>(&address);
+  auto* ipv6 = reinterpret_cast<sockaddr_in6*>(&address);
+  if (::inet_pton(AF_INET, host.c_str(), &ipv4->sin_addr) == 1) {
+    ipv4->sin_family = AF_INET;
+    ipv4->sin_port = htons(static_cast<std::uint16_t>(port));
+    length = sizeof(*ipv4);
+  } else {
+    assert(::inet_pton(AF_INET6, host.c_str(), &ipv6->sin6_addr) == 1);
+    ipv6->sin6_family = AF_INET6;
+    ipv6->sin6_port = htons(static_cast<std::uint16_t>(port));
+    length = sizeof(*ipv6);
+  }
+  const net::Socket fd = net::CreateStreamSocket(address.ss_family);
+  assert(fd != net::kInvalidSocket);
+  // Only stops a hung test; a sanitizer build takes seconds for a 30 MB body.
+  assert(net::SetSocketTimeouts(fd, 60'000));
+  if (::connect(fd, reinterpret_cast<const sockaddr*>(&address), length) != 0) {
+    net::CloseSocket(fd);
+    return net::kInvalidSocket;
+  }
+  return fd;
+}
+
 class RunningServer {
 public:
   explicit RunningServer(gufo::server::HttpServerOptions options = {},
@@ -343,70 +374,6 @@ public:
       : backend(std::make_shared<FakeBackend>()),
         server(std::move(host), 0, selected ? selected : backend, nullptr,
                nullptr, nullptr, std::move(options)) {
-    server.add("GET", "/peer", [](const auto& request, auto&) {
-      return gufo::server::HttpResponse{.body = request.client_id};
-    });
-    server.add("POST", "/echo", [](const auto& request, auto&) {
-      return gufo::server::HttpResponse{.body = request.body};
-    });
-    server.add("POST", "/stream-error", [](const auto&, auto&) {
-      return gufo::server::HttpResponse{
-          .streaming_body = [](const auto& write) {
-            (void)write("first chunk");
-            throw std::runtime_error("injected stream failure");
-          }};
-    });
-    server.add("POST", "/stream", [](const auto& request, auto&) {
-      auto log = std::make_shared<gufo::server::HttpResponse::StreamLog>();
-      return gufo::server::HttpResponse{
-          .streaming_body =
-              [log, fail = !request.body.empty(),
-               reported = request.body == "reported"](const auto& write) {
-                (void)write(std::string_view("a\0b", 3));
-                (void)write("");
-                (void)write("end");
-                if (fail)
-                  log->error_code = "injected";
-                log->error_event_sent = reported;
-              },
-          .stream_log = log,
-      };
-    });
-    server.add("POST", "/sse-idle", [](const auto&, auto&) {
-      return gufo::server::HttpResponse{
-          .headers = {{"Content-Type", "text/event-stream"}},
-          .streaming_body =
-              [](const auto& write) {
-                (void)write("data: first\n\n");
-                std::this_thread::sleep_for(std::chrono::milliseconds(90));
-                (void)write("data: last\n\n");
-                (void)write("data: [DONE]\n\n");
-              },
-      };
-    });
-    // Streams one event, then holds the response open until the test
-    // releases `held_stream`.
-    server.add("POST", "/sse-held", [this](const auto&, auto&) {
-      return gufo::server::HttpResponse{
-          .headers = {{"Content-Type", "text/event-stream"}},
-          .streaming_body =
-              [this](const auto& write) {
-                (void)write("data: first\n\n");
-                held_stream.acquire();
-                (void)write("data: [DONE]\n\n");
-              },
-      };
-    });
-    server.add("POST", "/sse-finish", [](const auto& request, auto&) {
-      return gufo::server::HttpResponse{
-          .headers = {{"Content-Type", "text/event-stream"}},
-          .streaming_body = [fail = !request.body.empty()](const auto& write) {
-            (void)write("data: first\n\n");
-            if (fail)
-              throw std::runtime_error("injected SSE failure");
-            (void)write("data: [DONE]\n\n");
-          }};
-    });
     std::string error;
     assert(server.start(&error));
     worker = std::jthread([this, handle_signals] {
@@ -419,26 +386,9 @@ public:
     worker.join();
   }
 
-  net::Socket Connect(const std::string& peer = "127.0.0.1") {
-    sockaddr_storage address{};
-    net::SocklenT length = 0;
-    auto* ipv4 = reinterpret_cast<sockaddr_in*>(&address);
-    auto* ipv6 = reinterpret_cast<sockaddr_in6*>(&address);
-    if (::inet_pton(AF_INET, peer.c_str(), &ipv4->sin_addr) == 1) {
-      ipv4->sin_family = AF_INET;
-      ipv4->sin_port = htons(server.port());
-      length = sizeof(*ipv4);
-    } else {
-      assert(::inet_pton(AF_INET6, peer.c_str(), &ipv6->sin6_addr) == 1);
-      ipv6->sin6_family = AF_INET6;
-      ipv6->sin6_port = htons(server.port());
-      length = sizeof(*ipv6);
-    }
-    const net::Socket fd = net::CreateStreamSocket(address.ss_family);
+  net::Socket Connect(const std::string& peer = "127.0.0.1") const {
+    const net::Socket fd = ConnectTo(peer, server.port());
     assert(fd != net::kInvalidSocket);
-    assert(net::SetSocketTimeouts(fd, 3'000));
-    assert(::connect(fd, reinterpret_cast<const sockaddr*>(&address), length) ==
-           0);
     return fd;
   }
   std::string Send(std::string_view request, bool half_close = false,
@@ -473,11 +423,36 @@ public:
   }
 
   std::shared_ptr<FakeBackend> backend;
-  std::binary_semaphore held_stream{0};
   HttpServer server;
   std::binary_semaphore run_finished{0};
   std::jthread worker;
 };
+
+/// A request to /tokenize with the header lines `headers`; the backend keeps
+/// the text it got in `tokenized_text`.
+inline std::string TokenizeRequest(const std::string& text,
+                                   const std::string& headers = "") {
+  const std::string body = R"({"content":")" + text + "\"}";
+  return "POST /tokenize HTTP/1.1\r\n" + headers +
+         "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+}
+
+/// A completion stream; `kFirstPiece` is in its first event.
+inline std::string StreamRequest() {
+  const std::string body = R"({"prompt":"hi","stream":true})";
+  return "POST /v1/completions HTTP/1.1\r\nHost: test\r\nContent-Length: " +
+         std::to_string(body.size()) + "\r\n\r\n" + body;
+}
+inline constexpr std::string_view kFirstPiece = R"("text":"ok")";
+
+/// A chat request with the header lines `headers`. The backend then names the
+/// client it was served for: `LastCall().client_id`.
+inline std::string HelloRequest(const std::string& headers) {
+  const std::string body =
+      R"({"model":"test","messages":[{"role":"user","content":"hi"}]})";
+  return "POST /v1/chat/completions HTTP/1.1\r\n" + headers +
+         "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+}
 
 inline void ExpectStatus(const std::string& response, int status) {
   if (!response.starts_with("HTTP/1.1 " + std::to_string(status) + " ")) {

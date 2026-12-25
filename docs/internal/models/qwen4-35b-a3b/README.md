@@ -59,9 +59,9 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
   codes (`DenseWeights::kF16`; `qwen4exp.f16_projection_ops` checks the two
   give the same bytes), decode on the F16 GEMV with a lane's whole row in
   flight. The indexer and PLE stay BF16, as on Q4.
-- The Q8_0 routed experts of UD-Q8_K_XL have no paired gate/up kernel: wide
-  prefill runs gate and up as two 128-token-tile `RoutedDownF16Kernel<Q8_0>`
-  launches and an F16 SwiGLU.
+- The Q8_0 routed experts of UD-Q8_K_XL have their own paired gate/up kernel in
+  wide prefill, `RoutedPairQ8F16Kernel`: 128 output rows of both projections
+  and the SwiGLU in one launch.
 - The model file's MTP block of UD-Q8_K_XL is BF16, routed experts and HC
   mixers too; those are re-encoded as Q8_0 at upload.
 - The Q6_K output head keeps its codes, stored with the upper four bits apart.

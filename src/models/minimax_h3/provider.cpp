@@ -1,10 +1,14 @@
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
+#include <gufo/ext/device_probe.hpp>
 #include <gufo/ext/generated/minimax_h3_constants.hpp>
 #include <gufo/ext/registry.hpp>
 #include <gufo/ext/video.hpp>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -56,6 +60,12 @@ public:
         .first_frame_path = request.first_frame_path,
         .last_frame_path = request.last_frame_path,
     };
+    if (lost_) {
+      if (error != nullptr)
+        *error = "MiniMax H3 GPU context lost; restart the server";
+      return false;
+    }
+    PrepareProbe();
     gufo::minimax_h3::CancellationToken token;
     std::jthread watcher;
     if (is_cancelled) {
@@ -71,16 +81,21 @@ public:
           });
     }
     gufo::minimax_h3::GenerationTelemetry internal_telem;
+    // A concurrent call runs without the cache.
+    const std::unique_lock cache_lock(cache_mutex_, std::try_to_lock);
     const bool ok = gufo::minimax_h3::GenerateTextVideo(
         req, &token,
         reinterpret_cast<gufo::minimax_h3::GenerationProgress>(progress),
-        progress_opaque, &internal_telem, error);
+        progress_opaque, &internal_telem, error,
+        cache_lock.owns_lock() ? &cache_ : nullptr);
     if (is_cancelled) {
       watcher.request_stop();
       if (watcher.joinable()) {
         watcher.join();
       }
     }
+    if (!ok)
+      CheckDevice();
     if (telemetry != nullptr) {
       telemetry->inventory_ms = internal_telem.inventory_ms;
       telemetry->tokenizer_ms = internal_telem.tokenizer_ms;
@@ -109,8 +124,40 @@ public:
 #endif
   }
 
+#if defined(ENGINE_ENABLE_HIP)
+  bool DeviceLost() const override { return lost_; }
+#endif
+
 private:
+#if defined(ENGINE_ENABLE_HIP)
+  /// Before the first generation, as a lost device takes no allocation. A
+  /// device without room for the probe fails the generation by itself.
+  void PrepareProbe() {
+    const std::scoped_lock lock(probe_mutex_);
+    if (probe_)
+      return;
+    try {
+      probe_ = std::make_unique<gufo::ext::DeviceProbe>();
+    } catch (const std::exception&) {
+    }
+  }
+
+  /// Any failure may come from a lost device; its message does not say.
+  void CheckDevice() {
+    const std::scoped_lock lock(probe_mutex_);
+    if (probe_ && !probe_->WaitUsable(std::chrono::seconds(5), "video"))
+      lost_ = true;
+  }
+#endif
+
   std::filesystem::path model_root_;
+#if defined(ENGINE_ENABLE_HIP)
+  std::mutex probe_mutex_;
+  std::unique_ptr<gufo::ext::DeviceProbe> probe_;
+  std::atomic<bool> lost_{false};
+  std::mutex cache_mutex_;
+  gufo::minimax_h3::GenerationCache cache_;
+#endif
 };
 
 #if defined(ENGINE_ENABLE_HIP)

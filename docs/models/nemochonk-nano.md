@@ -32,19 +32,31 @@ faster: at temperature 0, and with the default sampling (temperature with or
 without min-p) for the same seed, tool calls and JSON output included. With
 top-k, top-p, penalties or logprobs (or tool calls and JSON output with min-p
 set to 0), sampled answers follow the same distribution, but the same seed
-gives different text with and without MTP. When more than two
-requests decode at once, Gufo checks no guesses and runs their tokens
-together, which is faster for that many users. Pass `--speculative off`
-to generate one token at a time.
+gives different text with and without MTP. Requests that decode at once draft
+too, and one step checks their guesses together. Pass `--speculative off` to
+generate one token at a time.
 
 ## Systems with 64 GB of memory
 
 The 28 MoE layers' routed experts are 48 GB of the model. When the whole
 model does not fit the free memory, Gufo keeps the other weights resident
 (about 6 GB) and reads routed experts from the SSD into a cache that fills
-the free memory. Put the files on a fast NVMe drive. `--stream-experts`
-streams them on any system, and `--expert-cache-bytes N` caps the cache to
-leave memory for other work.
+the free memory. Put the files on a fast NVMe drive.
+
+| Option | Experts |
+| --- | --- |
+| none | In memory if the model fits, else streamed; the log says why |
+| `--stream-experts` | Streamed on any system |
+| `--stream-experts=false` | In memory; if the model does not fit, loading fails |
+
+`--expert-cache-bytes N` streams with a cache of at most N bytes, to leave memory
+for other work. It cannot be combined with `--stream-experts=false`.
+
+Free memory is the GPU's own when the BIOS reserves enough of it for the model, else
+the system's. Under a memory limit (a container, or systemd's `MemoryMax`) Gufo
+streams when the model exceeds the limit, because some kernels count GPU memory
+towards it. If yours does not, `--stream-experts=false` loads the whole model. If
+yours does, the kernel may stop Gufo: raise the limit instead.
 
 While experts stream, prompts are processed at most 4,096 tokens at a time, and the
 first requests run slower until the cache holds the experts they use.
@@ -71,17 +83,3 @@ The model decides on its own whether to think before it answers. Requests
 choose how much with `reasoning_effort`: `low`, `high` (the default) or `max`.
 Gufo maps `minimal` to `low`, `medium` to `high` and `xhigh` to `max`;
 turning thinking off asks for `low`.
-
-## Speed
-
-As of December 19, 2026, on Strix Halo, one user:
-
-| Work | Tokens per second |
-| --- | ---: |
-| Reading a 9,000-token prompt | 2,260 |
-| Reading a 28,000-token prompt | 2,270 |
-| Writing code, with MTP | 62 |
-| Writing code, without MTP | 36 |
-
-For how these numbers were measured, and comparisons with llama.cpp, see the
-[benchmarks](../internal/models/nemochonk-nano/BENCHMARKS.md).

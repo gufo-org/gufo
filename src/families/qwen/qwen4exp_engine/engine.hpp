@@ -83,6 +83,11 @@ struct ModelOptions {
   /// Fixed serving capacity used by the calibrated MTP cost model. Keeping
   /// it independent of scheduler timing preserves seeded request replay.
   std::uint32_t decode_concurrency = 1;
+  /// Sessions the server will create, for the announced memory need only.
+  std::uint32_t sessions = 1;
+  /// Whether the server registers adapters once the model is loaded, which
+  /// the announced memory need does not count.
+  bool adapters = false;
   /// Static YaRN scaling, derived by the caller (serve, bench) from the
   /// requested context via `RopeScalingForContext`. Empty leaves the
   /// artifact's own setting, which is always off: no GGUF metadata key sets
@@ -226,6 +231,15 @@ public:
   /// Worst-case private device state, including the configured rollback cap.
   [[nodiscard]] std::size_t SessionBytes(core::SessionMode mode,
                                          std::uint32_t context) const;
+  /// What the load allocated, in the terms of ext::MemoryNeed: the trunk's
+  /// and the MTP block's weights, and the executor's buffers with the share
+  /// of the GPU runtime. `host` leaves out the sessions' pinned memory.
+  struct AllocatedBytes {
+    std::uint64_t weights{0};
+    std::uint64_t buffers{0};
+    std::uint64_t host{0};
+  };
+  [[nodiscard]] AllocatedBytes Allocated() const noexcept;
   /// The part of SessionBytes() a session maps only as it writes it (K/V
   /// regions); zero without demand mapping.
   [[nodiscard]] std::size_t DemandMappedBytes(core::SessionMode mode,
@@ -254,6 +268,8 @@ private:
   std::unique_ptr<ext::qwen::qwen4exp::WeightSource> source_;
   /// Outlives executor_, which calls it.
   std::unique_ptr<ext::qwen::qwen4exp::Stages> stages_;
+  /// Stages::Hooks(), read once.
+  std::uint32_t stage_hooks_{0};
   /// Rows of a narrow prompt pass (WeightSource::PreferredPrefillChunk).
   std::uint32_t prefill_chunk_{0};
   std::unique_ptr<ModelWeights> weights_;
@@ -266,6 +282,24 @@ private:
   /// `planar_head`: output() becomes planar (MakeHeadPlanar) after it.
   [[nodiscard]] bool OpenDflash2(const std::string& path, bool planar_head,
                                  std::string* error_msg);
+  /// The small draft vocabulary, chosen from the tokenizer before the upload:
+  /// what DeviceModel::SetDraftVocab takes, `used` when MTP drafts over it.
+  struct DraftVocabulary {
+    bool used{false};
+    std::vector<std::int32_t> specials;
+    std::vector<std::vector<std::int32_t>> groups;
+  };
+  [[nodiscard]] bool SelectDraftVocabulary(DraftVocabulary* vocabulary,
+                                           std::string* error_msg);
+  /// The options of this model's executor, but for the TP exchange.
+  struct ExecutorSetup;
+  [[nodiscard]] ExecutorSetup SetUpExecutor() const;
+  /// Bytes the images of one session may take; zero without an encoder.
+  [[nodiscard]] std::size_t VisionStateBytes(
+      std::uint32_t context) const noexcept;
+  /// Reports the memory this load will hold (ext::AnnounceNeed), counted on
+  /// `planned` before the upload makes its first allocation.
+  void Announce(rocm::DeviceModel& planned, const DraftVocabulary& vocab) const;
   std::unique_ptr<tokenization::QwenTokenizer> tokenizer_;
   std::int32_t think_end_token_{-1};
   // Per token: bit 0 line break, bit 1 blank (filled on first use).
@@ -277,6 +311,10 @@ private:
   std::unique_ptr<rocm::Executor> executor_;
   std::shared_ptr<qwen::vision::Encoder> vision_;
   MtpBatchController batch_policy_;
+  // A mixed pass must never train its first lane's timing history.
+  MtpBatchController mixed_policy_;
+  /// Set by the first mixed pass; a restored chain can then be a mixed one.
+  bool mixed_decoded_{false};
   MaskBuilder mask_builder_;
   /// MTP drafts may use the small head (draft_vocab.hpp).
   bool draft_subset_{false};
@@ -617,6 +655,7 @@ private:
   /// Shared by the model's sessions, so decode calls on one model are
   /// serialized, as for the stock policy.
   [[nodiscard]] MtpBatchController& BatchPolicy() const;
+  static MtpBatchController& CohortPolicy(std::span<const DecodeRequest>);
   /// The greedy DFlash2 calibration and long-run rate of this session's
   /// target.
   [[nodiscard]] Dflash2Calibration& D2Calibration();
@@ -679,6 +718,13 @@ private:
   float draft_confidence_{1.0F};  ///< the head's probability of draft_token_
   std::vector<float> verify_logits_;
   std::uint32_t hidden_base_{0};  ///< first position whose hidden row is kept
+  // A deferred chain can outlive the controller's last observation.
+  struct CatchUp {
+    enum Origin { kHomogeneous, kMixed, kUnknown } origin{kHomogeneous};
+    std::uint32_t drafts{0};  // Shared plan for kMixed, including zero.
+  };
+  CatchUp catch_up_;
+  void RestoreCatchUp() noexcept;
   MtpLengthController draft_length_;
   /// Index of tokens_ for prompt lookup (single-session MTP drafts).
   speculative::PromptLookup<> lookup_;

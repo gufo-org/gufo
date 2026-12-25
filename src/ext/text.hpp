@@ -274,6 +274,11 @@ struct TextRunnerDescriptor {
   /// rejects a runner that leaves `pass_tokens`, `max_layer_groups` or
   /// `max_yield_decode_width` zero.
   TextSchedulingProfile scheduling{};
+  /// Tokens a step drafts at most, from a runner that chooses its drafter
+  /// itself (a model package that brings one drafts without --speculative);
+  /// zero when that runner does not draft. Missing: the speculative options
+  /// the runner was created with say it.
+  std::optional<std::uint32_t> draft_limit;
 };
 
 /// Experimental: a runner that streams mixture-of-experts weights through
@@ -619,6 +624,10 @@ struct TextLoraRegistration {
   /// Nonfatal registration findings for the host log, such as a steering
   /// vector's mismatched model hint.
   std::vector<std::string> warnings;
+  /// With this LoRA as the sole registration, ready text-only requests
+  /// may decode together at different scales, including stock. Cache
+  /// identity and installation still follow the exact selection.
+  bool mixed_decode{false};
 };
 
 struct TextLoraTerm {
@@ -723,6 +732,18 @@ public:
   /// overrides this need not override ToolFormat(). The host rejects a runner
   /// whose identity is neither built in nor registered at load.
   [[nodiscard]] virtual std::string ToolDialectId() const;
+  /// Whether the grammar the host binds to `request` holds the model to the
+  /// declared types of its tools' arguments. The response parsers then reject
+  /// a call with a value that fits none of them. A runner that releases the
+  /// grammar (BuildConstraintVocabulary), such as one whose model returns no
+  /// logits, returns false: the parsers keep such a value as the model wrote
+  /// it, buffered and streamed alike, a JSON value as JSON and other text as a
+  /// string.
+  [[nodiscard]] virtual bool EnforcesToolArguments(
+      const ChatRequest& request) const {
+    static_cast<void>(request);
+    return true;
+  }
   /// Why this model cannot honor what `request` asks for, or empty. The server
   /// asks before generating, counting a chat's tokens or rendering its prompt,
   /// and answers 400 with it, so a client never mistakes ignored options for

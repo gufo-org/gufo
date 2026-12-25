@@ -1,11 +1,10 @@
-// Runs fixed scenarios through the embedding and rerank services, their HTTP
-// handlers and their `gufo serve` launchers with injected runners and
-// providers, and compares the transcript with embed_scenarios.golden. The
-// golden was recorded from the C++ services that the gufo-embed crate
-// replaced. `--record` prints a new one.
+// Runs fixed scenarios through the embedding and rerank services and their
+// HTTP handlers with injected runners, and compares the transcript with
+// embed_scenarios.golden. tests/cli/serve has the launches. The golden was
+// recorded from the C++ services that the gufo-embed crate replaced. `--record`
+// prints a new one.
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -19,11 +18,7 @@
 #include <vector>
 
 #include "gufo/ext/registry.hpp"
-#include "src/platform/os/os_info.hpp"
-#include "src/serving/api/embeddings_api.hpp"
-#include "src/serving/api/rerank_api.hpp"
-#include "src/serving/embed/cpp/embed_serve_launch.hpp"
-#include "src/serving/launch/serve_launch_context.hpp"
+#include "tests/serving/api/route_answer.hpp"
 #include "tests/support/serve_scenario.hpp"
 
 namespace {
@@ -128,6 +123,56 @@ EmbedRunner Gives(std::vector<std::vector<float>> vectors,
   };
 }
 
+/// A request body of `texts`.
+std::string Input(const std::vector<std::string>& texts) {
+  gufo::json::Value list = gufo::json::Value::array();
+  for (const auto& text : texts)
+    list.push_back(text);
+  return R"({"input":)" + list.dump();
+}
+
+/// Posts `body` and records the answer, or what the handler threw.
+template<class Handle>
+void Post(const Handle& handle, std::string path, std::string body,
+          Cancel cancelled) {
+  server::HttpRequest request;
+  request.method = "POST";
+  request.path = std::move(path);
+  request.body = std::move(body);
+  request.is_cancelled = std::move(cancelled);
+  try {
+    const server::HttpResponse response = handle(request);
+    transcript << response.status << ' ' << response.body;
+  } catch (const std::exception& thrown) {
+    transcript << "threw=" << thrown.what();
+  } catch (...) {
+    // What the server answers then.
+    transcript << "threw=unknown server error";
+  }
+}
+
+void PostEmbeddings(server::EmbeddingService& service, std::string body,
+                    Cancel cancelled = {}) {
+  Post(
+      [&](const server::HttpRequest& request) {
+        return gufo::test::HandleEmbeddingsApiRequest(request, service);
+      },
+      "/v1/embeddings", std::move(body), std::move(cancelled));
+}
+
+void PostRerank(server::RerankService& service,
+                const std::vector<std::string>& texts, Cancel cancelled = {}) {
+  gufo::json::Value documents = gufo::json::Value::array();
+  for (const auto& text : texts)
+    documents.push_back(text);
+  Post(
+      [&](const server::HttpRequest& request) {
+        return gufo::test::HandleRerankApiRequest(request, service);
+      },
+      "/v1/rerank", R"({"query":"q","documents":)" + documents.dump() + '}',
+      std::move(cancelled));
+}
+
 struct Embeddings {
   EmbedRunner runner{Embed};
   int calls{0};
@@ -158,25 +203,19 @@ struct Embeddings {
     return options;
   }
 
-  void Call(std::string_view name, std::vector<EmbeddingInput> inputs,
-            const Cancel& cancelled = {}, std::size_t truncate_to = 0) {
-    EmbeddingBatch batch;
-    std::string error;
+  void Call(std::string_view name, const std::vector<std::string>& texts,
+            Cancel cancelled = {}, std::size_t dimensions = 0) {
+    std::string body = Input(texts);
+    if (dimensions != 0)
+      body += R"(,"dimensions":)" + std::to_string(dimensions);
+    Send(name, body + '}', std::move(cancelled));
+  }
+
+  void Send(std::string_view name, std::string body, Cancel cancelled = {}) {
     transcript << name << ": ";
-    try {
-      const auto status = service.EmbedInputs(inputs, cancelled, &batch, &error,
-                                              {}, truncate_to);
-      transcript << "status=" << static_cast<int>(status);
-    } catch (const std::exception& thrown) {
-      transcript << "threw=" << thrown.what();
-    } catch (...) {
-      transcript << "threw something else";
-    }
+    PostEmbeddings(service, std::move(body), std::move(cancelled));
     transcript << " calls=" << std::exchange(calls, 0)
-               << " vectors=" << batch.embeddings.size()
-               << " failed_index=" << batch.failed_index
-               << " queue_ms=" << batch.queue_ms << " error='" << error
-               << "' lost=" << service.device_lost()
+               << " lost=" << service.device_lost()
                << Counts(service.RenderMetrics()) << '\n';
   }
 };
@@ -188,12 +227,7 @@ void Describe(std::string_view name, const Service& service) {
   for (const auto& alias : service.model_aliases())
     transcript << '[' << alias << ']';
   transcript << " backend=" << service.backend_name() << " error='"
-             << service.initialization_error() << "' serves=";
-  for (const std::string_view asked :
-       {"", "embed-test", "embed-alias", "Embed-alias", "embeddinggemma-2",
-        "rerank-test", "rerank-alias", "rerank"})
-    transcript << service.serves_model(asked);
-  transcript << '\n';
+             << service.initialization_error() << "'\n";
 }
 
 void EmbeddingServices() {
@@ -201,25 +235,17 @@ void EmbeddingServices() {
   Embeddings embed;
   Describe("service", embed.service);
   transcript << Stable(embed.service.RenderMetrics());
-  embed.Call("two texts", {Text("a"), Text("bcd")});
-  embed.Call("every modality", {{.content = {{Type::kText, "caption"},
-                                             {Type::kImage, "i"},
-                                             {Type::kAudio, "a"},
-                                             {Type::kVideo, "v"},
-                                             {Type::kImage, "i"}}}});
-  embed.Call("no inputs", {});
-  embed.Call("cancelled before", {Text("a")}, After(0));
-  embed.Call("cancelled after", {Text("a")}, After(1));
-  embed.Call("polls that never cancel", {Text("a")}, After(2));
-  embed.Call("cancelled without inputs", {}, After(0));
-  embed.Call("cancellation throws", {Text("a")},
-             []() -> bool { throw std::runtime_error("cancel threw"); });
-  embed.Call("cancellation throws after the run", {Text("a")},
-             [polls = 0]() mutable -> bool {
-               if (polls++ == 0)
-                 return false;
-               throw std::runtime_error("late cancel threw");
-             });
+  embed.Call("two texts", {"a", "bcd"});
+  embed.Send("every modality", R"({"input":[{"content":[
+      {"type":"text","text":"caption"},
+      {"type":"image_url","image_url":{"url":"data:image/png;base64,aQ=="}},
+      {"type":"input_audio","input_audio":{"data":"YQ==","format":"wav"}},
+      {"type":"input_video","input_video":{"data":"dg=="}},
+      {"type":"image_url","image_url":{"url":"data:image/png;base64,aQ=="}}
+      ]}]})");
+  embed.Call("cancelled before", {"a"}, After(0));
+  embed.Call("cancelled after", {"a"}, After(1));
+  embed.Call("polls that never cancel", {"a"}, After(2));
   const std::pair<EmbeddingStatus, std::string_view> statuses[] = {
       {EmbeddingStatus::kCancelled, "runner cancelled"},
       {EmbeddingStatus::kInputTooLong, "runner too long"},
@@ -230,48 +256,55 @@ void EmbeddingServices() {
   };
   for (const auto& [status, message] : statuses) {
     embed.runner = Returns(status, std::string(message), 300.0);
-    embed.Call(message, {Text("a"), Text("b")});
+    embed.Call(message, {"a", "b"});
   }
   embed.runner = Returns(EmbeddingStatus::kFailed, "", 0.0);
-  embed.Call("runner failed silently, no wait", {Text("a")});
+  embed.Call("runner failed silently, no wait", {"a"});
   embed.runner = [](const auto&, const auto&, EmbeddingBatch* batch,
                     std::string*) -> EmbeddingStatus {
     batch->queue_ms = 5.0;
     throw std::runtime_error("runner threw");
   };
-  embed.Call("runner throws", {Text("a")});
+  embed.Call("runner throws", {"a"});
   embed.runner = [](const auto&, const auto&, EmbeddingBatch*,
                     std::string*) -> EmbeddingStatus { throw 7; };
-  embed.Call("runner throws a number", {Text("a")});
+  embed.Call("runner throws a number", {"a"});
 
   embed.runner = Gives({{1.0F}}, {3, 4});
-  embed.Call("a vector missing", {Text("a"), Text("b")});
+  embed.Call("a vector missing", {"a", "b"});
   embed.runner = Gives({{1.0F}, {1.0F}}, {3});
-  embed.Call("a token count missing", {Text("a"), Text("b")});
+  embed.Call("a token count missing", {"a", "b"});
   embed.runner = Gives({{1.0F}, {1.0F}, {1.0F}}, {1, 1, 1});
-  embed.Call("a vector too many", {Text("a"), Text("b")});
+  embed.Call("a vector too many", {"a", "b"});
   embed.runner = Gives({{1.0F}, {}}, {1, 1});
-  embed.Call("an empty vector", {Text("a"), Text("b")});
+  embed.Call("an empty vector", {"a", "b"});
   for (const float value : {kNan, kInf, -kInf}) {
     embed.runner = Gives({{1.0F, 2.0F, 3.0F, value}}, {1});
-    embed.Call("a non-finite value", {Text("a")});
+    embed.Call("a non-finite value", {"a"});
   }
   embed.runner = Gives({{}, {kNan}}, {1, 1});
-  embed.Call("empty before non-finite", {Text("a"), Text("b")});
+  embed.Call("empty before non-finite", {"a", "b"});
+  // Vectors as wide as the model's, of which a request keeps the first 128.
+  const auto wide = [](float first, float later) {
+    std::vector<float> values(768, 0.0F);
+    values[0] = first;
+    values[200] = later;
+    return Gives({std::move(values)}, {1});
+  };
+  embed.runner = wide(0.0F, 1.0F);
+  embed.Call("a prefix without a norm", {"a"}, {}, 128);
+  embed.Call("a prefix with a norm", {"a"}, {}, 256);
+  embed.runner = wide(1e-30F, 1.0F);
+  embed.Call("a tiny prefix", {"a"}, {}, 128);
+  embed.runner = wide(std::numeric_limits<float>::max(), 1.0F);
+  embed.Call("a huge prefix", {"a"}, {}, 128);
   embed.runner = Gives({{0.0F, 0.0F, 1.0F}}, {1});
-  embed.Call("a prefix without a norm", {Text("a")}, {}, 2);
-  embed.Call("a prefix with a norm", {Text("a")}, {}, 3);
-  embed.Call("a prefix past the end", {Text("a")}, {}, 9);
-  embed.runner = Gives({{1e-30F, 1.0F}}, {1});
-  embed.Call("a tiny prefix", {Text("a")}, {}, 1);
-  embed.runner = Gives({{std::numeric_limits<float>::max(), 1.0F}}, {1});
-  embed.Call("a huge prefix", {Text("a")}, {}, 1);
+  embed.Call("a prefix past the end", {"a"}, {}, 128);
 
   embed.runner = Returns(EmbeddingStatus::kDeviceLost, "lost", 1500.0);
-  embed.Call("device lost", {Text("a")});
+  embed.Call("device lost", {"a"});
   embed.runner = Embed;
-  embed.Call("after the loss", {Text("a")});
-  embed.Call("after the loss, no inputs", {});
+  embed.Call("after the loss", {"a"});
   transcript << Stable(embed.service.RenderMetrics());
 
   auto options = Embeddings::Options();
@@ -280,24 +313,14 @@ void EmbeddingServices() {
   Describe("default id", Embeddings(options).service);
   options.default_prompt_name = "query";
   Embeddings prompted(options);
-  const auto named = [&](const std::string& name) {
-    const auto prefix = prompted.service.prompt(name);
-    return prefix ? "'" + std::string(*prefix) + "'" : "none";
-  };
-  transcript << "default prompt '" << prompted.service.default_prompt_name()
-             << "' query=" << named("query")
-             << " document=" << named("document") << " Query=" << named("Query")
-             << " empty=" << named("") << '\n';
+  prompted.Call("default prompt", {"a"});
   options.default_prompt_name = "missing";
   Embeddings unknown(options);
   Describe("unknown default prompt", unknown.service);
-  unknown.Call("call when not ready", {Text("a")});
-  unknown.Call("no inputs when not ready", {}, After(0));
   options.validate_model = true;
   options.model_root = "no-such-model";
   Embeddings invalid(options);
   Describe("invalid model", invalid.service);
-  invalid.Call("call on an invalid model", {Text("a")});
 }
 
 using RankRunner = server::RerankServiceOptions::Runner;
@@ -352,26 +375,10 @@ struct Reranker {
 
   void Call(std::string_view name, const std::vector<std::string>& texts,
             const Cancel& cancelled = {}) {
-    std::vector<RerankInput> documents;
-    for (const auto& text : texts)
-      documents.push_back({Text(text).content});
-    // The service clears what a caller left in the result.
-    RerankScores scores{.scores = {9.0F}, .token_counts = {9}};
-    std::string error;
     transcript << name << ": ";
-    try {
-      const auto status = service.Rerank({Text("q").content}, documents,
-                                         cancelled, &scores, &error);
-      transcript << "status=" << static_cast<int>(status);
-    } catch (const std::exception& thrown) {
-      transcript << "threw=" << thrown.what();
-    } catch (...) {
-      transcript << "threw something else";
-    }
+    PostRerank(service, texts, cancelled);
     transcript << " calls=" << std::exchange(calls, 0)
-               << " scores=" << scores.scores.size()
-               << " failed_index=" << scores.failed_index << " error='" << error
-               << "' lost=" << service.device_lost()
+               << " lost=" << service.device_lost()
                << Counts(service.RenderMetrics()) << '\n';
   }
 };
@@ -382,12 +389,9 @@ void RerankServices() {
   Describe("service", rank.service);
   transcript << Stable(rank.service.RenderMetrics());
   rank.Call("two documents", {"a", "bcd"});
-  rank.Call("no documents", {});
   rank.Call("cancelled before", {"a"}, After(0));
   rank.Call("cancelled after", {"a"}, After(1));
   rank.Call("polls that never cancel", {"a"}, After(2));
-  rank.Call("cancellation throws", {"a"},
-            []() -> bool { throw std::runtime_error("cancel threw"); });
   const std::pair<RerankStatus, std::string_view> statuses[] = {
       {RerankStatus::kCancelled, "runner cancelled"},
       {RerankStatus::kInputTooLong, "runner too long"},
@@ -425,7 +429,6 @@ void RerankServices() {
   rank.Call("device lost", {"a"});
   rank.runner = Score;
   rank.Call("after the loss", {"a"});
-  rank.Call("after the loss, no documents", {});
   transcript << Stable(rank.service.RenderMetrics());
 
   auto options = Reranker::Options();
@@ -440,7 +443,6 @@ void RerankServices() {
   options.validate_model = true;
   Reranker invalid(options);
   Describe("invalid model", invalid.service);
-  invalid.Call("call on an invalid model", {"a"});
 }
 
 // ---- HTTP handlers ----
@@ -467,7 +469,8 @@ void EmbeddingRoutes() {
     request.body = std::move(body);
     request.is_cancelled = std::move(cancelled);
     try {
-      Answer(name, server::HandleEmbeddingsApiRequest(request, embed.service));
+      Answer(name,
+             gufo::test::HandleEmbeddingsApiRequest(request, embed.service));
     } catch (const std::exception& thrown) {
       transcript << name << ": threw " << thrown.what() << '\n';
     }
@@ -505,7 +508,7 @@ void EmbeddingRoutes() {
   server::HttpRequest get;
   get.method = "GET";
   get.path = "/v1/embeddings";
-  Answer("GET", server::HandleEmbeddingsApiRequest(get, embed.service));
+  Answer("GET", gufo::test::HandleEmbeddingsApiRequest(get, embed.service));
   embed.runner = Returns(EmbeddingStatus::kInputTooLong, "");
   post("too long", R"({"input":["a","b"]})");
   for (const auto status :
@@ -540,7 +543,7 @@ void RerankRoutes() {
     request.body = std::move(body);
     request.is_cancelled = std::move(cancelled);
     try {
-      Answer(name, server::HandleRerankApiRequest(request, rank.service));
+      Answer(name, gufo::test::HandleRerankApiRequest(request, rank.service));
     } catch (const std::exception& thrown) {
       transcript << name << ": threw " << thrown.what() << '\n';
     }
@@ -572,20 +575,9 @@ void RerankRoutes() {
   transcript << Counts(rank.service.RenderMetrics()) << '\n';
 }
 
-// ---- `gufo serve` ----
-
-/// What the fake providers answer.
-struct Provider {
-  bool probe{true};
-  bool create{true};
-  bool throws{false};
-  std::string resolve;
-  std::string id;
-} provider;
+// ---- Device loss ----
 
 struct FakeEmbedder : gufo::ext::EmbeddingRunner {
-  // In the log, so that a failed launch shows what it unloads and when.
-  ~FakeEmbedder() override { std::clog << "runner unloaded\n"; }
   EmbeddingStatus EmbedInputs(const std::vector<EmbeddingInput>& inputs,
                               const Cancel&, EmbeddingBatch* batch,
                               std::string* error,
@@ -599,7 +591,6 @@ struct FakeEmbedder : gufo::ext::EmbeddingRunner {
 };
 
 struct FakeReranker : gufo::ext::RerankRunner {
-  ~FakeReranker() override { std::clog << "runner unloaded\n"; }
   RerankStatus Rerank(const RerankInput& query,
                       std::span<const RerankInput> documents,
                       const Cancel& cancelled, RerankScores* scores,
@@ -609,224 +600,34 @@ struct FakeReranker : gufo::ext::RerankRunner {
     return Score(query, documents, request, cancelled, scores, error);
   }
   bool device_lost() const noexcept override { return lost; }
-  std::string ModelId() const override { return provider.id; }
   bool lost{false};
 };
 
-template<typename Runner, typename Base, typename Options>
-std::unique_ptr<Base> Create(const Options& options, std::string* error) {
-  transcript << "  create root="
-             << (options.model_root.empty() ? "none" : "set")
-             << " options=" << options.provider_options.size() << '\n';
-  if (provider.throws)
-    throw std::runtime_error("provider threw");
-  if (!provider.create) {
-    *error = "weights are missing";
-    return nullptr;
+/// Runners that answer and report their device lost at once.
+void DeviceLossWithAnAnswer() {
+  Section("reranker device lost with an answer");
+  server::RerankService reranker(std::make_unique<FakeReranker>());
+  for (const std::size_t count : {1, 2, 1}) {
+    transcript << "  ";
+    PostRerank(reranker, std::vector<std::string>(count, "a"));
+    transcript << " lost=" << reranker.device_lost() << '\n';
   }
-  return std::make_unique<Runner>();
-}
-
-/// Runs `launch` and records its result and what it logged, in order.
-template<typename Config, typename Launch>
-void Serve(std::string_view name, Config config, Launch launch,
-           const fs::path& base, server::ServeServerConfig shared = {},
-           bool check_only = false, std::vector<std::string> tokens = {}) {
-  const bool rerank = std::is_same_v<Config, server::RerankServeConfig>;
-  transcript << name << ":\n";
-  std::ostringstream captured;
-  auto* cerr = std::cerr.rdbuf(captured.rdbuf());
-  auto* clog = std::clog.rdbuf(captured.rdbuf());
-  std::string result;
-  std::string after;
-  {
-    gufo::ext::Registry registry;
-    registry.BeginExtension({.name = "fake-extension"});
-    registry.AddProvider({.id = "fake"});
-    server::ServeLaunchContext context(
-        registry, std::move(shared),
-        {.command = rerank ? "serve rerank" : "serve embedding",
-         .tokens = std::move(tokens)},
-        check_only);
-    try {
-      const auto returned = launch(context, config);
-      result = returned ? "exit=" + std::to_string(returned->exit_code) +
-                              " usage=" + std::to_string(returned->print_usage)
-                        : "serves";
-    } catch (const std::exception& thrown) {
-      result = "threw " + std::string(thrown.what());
-    }
-    if (result == "serves") {
-      std::ostringstream outer;
-      std::swap(transcript, outer);
-      if (const auto& service = context.services().embeddings) {
-        Describe("  service", *service);
-        for (const std::size_t count : {1, 2, 1}) {
-          EmbeddingBatch batch;
-          std::string error;
-          const auto status = service->EmbedInputs(
-              std::vector<EmbeddingInput>(count, Text("a")), {}, &batch,
-              &error);
-          transcript << "  status=" << static_cast<int>(status) << " error='"
-                     << error << "' lost=" << service->device_lost() << '\n';
-        }
-      }
-      if (const auto& service = context.services().rerank) {
-        Describe("  service", *service);
-        for (const std::size_t count : {1, 2, 1}) {
-          RerankScores scores;
-          std::string error;
-          const std::vector<RerankInput> documents(count, {Text("a").content});
-          const auto status = service->Rerank({Text("q").content}, documents,
-                                              {}, &scores, &error);
-          transcript << "  status=" << static_cast<int>(status) << " error='"
-                     << error << "' lost=" << service->device_lost() << '\n';
-        }
-      }
-      std::swap(transcript, outer);
-      after = outer.str();
-    }
+  Section("device lost with an answer");
+  server::EmbeddingService service(std::make_unique<FakeEmbedder>());
+  for (const std::size_t count : {1, 2, 1}) {
+    PostEmbeddings(service, Input(std::vector<std::string>(count, "a")) + '}');
+    transcript << " lost=" << service.device_lost()
+               << Counts(service.RenderMetrics()) << '\n';
   }
-  std::cerr.rdbuf(cerr);
-  std::clog.rdbuf(clog);
-  RecordLog(captured.str(), base);
-  transcript << "  " << result << '\n' << after;
-}
-
-void EmbeddingLaunches(const fs::path& base) {
-  Section(kHip ? "embedding launch (HIP)" : "embedding launch (CPU)");
-  const auto run =
-      [&](std::string_view name, server::EmbeddingServeConfig config,
-          server::ServeServerConfig shared = {}, bool check_only = false,
-          std::vector<std::string> tokens = {}) {
-        Serve(name, std::move(config), server::LaunchEmbeddingServer, base,
-              std::move(shared), check_only, std::move(tokens));
-      };
-  const auto model = [&](const char* directory) {
-    server::EmbeddingServeConfig config;
-    config.model = base / directory;
-    return config;
-  };
-  run("no model", {});
-  run("check without a model", {}, {}, true);
-  run("check", model("plain"), {}, true);
-  run("unknown provider option", model("plain"), {}, false, {"--nope"});
-  run("a provider option", model("plain"), {}, false, {"--provider", "fake"});
-  server::ServeServerConfig shared;
-  shared.log_level = server::LogLevel::kError;
-  run("quiet", model("plain"), shared);
-  shared.port = 70000;
-  run("a bad port", model("plain"), shared);
-  run("plain", model("plain"));
-  const std::pair<const char*, std::string_view> configs[] = {
-      {"malformed", R"({"prompts":)"},
-      {"empty", ""},
-      {"duplicate", R"({"prompts":{"a":"1","a":"2"}})"},
-      {"trailing", R"({"prompts":{}} x)"},
-      {"array", R"({"prompts":["q: "]})"},
-      {"number", R"({"prompts":{"fine":"x","query":3}})"},
-      {"null", R"({"prompts":null})"},
-      {"list", R"([{"prompts":3}])"},
-  };
-  for (const auto& [directory, text] : configs) {
-    Write(base / directory / "config_sentence_transformers.json", text);
-    run(directory, model(directory));
-  }
-  Write(base / "prompts/config_sentence_transformers.json",
-        R"({"prompts":{"query":"q: ","caf\u00e9":"c: "}})");
-  auto prompted = model("prompts");
-  prompted.served_model_names = {"first", "second", "third"};
-  prompted.default_prompt_name = "query";
-  run("names and a prompt", prompted);
-  prompted.served_model_names = {""};
-  run("an empty served name", prompted);
-  prompted.default_prompt_name = "nope";
-  run("an unknown prompt", prompted);
-  provider.probe = false;
-  run("another model", model("plain"));
-  provider = {};
-  provider.create = false;
-  run("a failed load", model("plain"));
-  provider = {};
-  provider.throws = true;
-  run("a load that throws", model("plain"));
-  provider = {};
-}
-
-void RerankLaunches(const fs::path& base) {
-  Section("rerank launch");
-  const auto run = [&](std::string_view name, server::RerankServeConfig config,
-                       server::ServeServerConfig shared = {},
-                       bool check_only = false,
-                       std::vector<std::string> tokens = {}) {
-    Serve(name, std::move(config), server::LaunchRerankServer, base,
-          std::move(shared), check_only, std::move(tokens));
-  };
-  server::RerankServeConfig model;
-  model.model = base / "plain";
-  run("no model", {});
-  run("check", model, {}, true);
-  run("unknown provider option", model, {}, false, {"--nope"});
-  run("a provider option", model, {}, false, {"--provider", "fake"});
-  server::ServeServerConfig shared;
-  shared.host = "bad";
-  run("a bad host", model, shared);
-  run("directory name", model);
-  provider.id = "runner-name";
-  run("runner name", model);
-  auto named = model;
-  named.served_model_names = {"first", "second"};
-  run("served names", named);
-  named.served_model_names = {""};
-  run("an empty served name", named);
-  provider = {};
-  provider.probe = false;
-  run("another model", model);
-  provider = {};
-  provider.resolve = "tokenizer.json is missing";
-  run("incomplete files", model);
-  provider = {};
-  provider.create = false;
-  run("a failed load", model);
-  provider = {};
-  provider.throws = true;
-  run("a load that throws", model);
-  provider = {};
-}
-
-void RegisterProviders() {
-  gufo::ext::RegisterEmbeddingProvider(
-      {.id = "fake-embedder",
-       .probe = [](std::string_view) { return provider.probe; },
-       .create_with_options = Create<FakeEmbedder, gufo::ext::EmbeddingRunner,
-                                     gufo::ext::EmbeddingRunnerOptions>});
-  gufo::ext::RegisterRerankProvider(
-      {.id = "fake-reranker",
-       .probe = [](std::string_view) { return provider.probe; },
-       .resolve =
-           [](std::string_view, std::string* error) {
-             *error = provider.resolve;
-             return provider.resolve.empty();
-           },
-       .create_with_options = Create<FakeReranker, gufo::ext::RerankRunner,
-                                     gufo::ext::RerankRunnerOptions>});
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-  const fs::path base =
-      fs::temp_directory_path() /
-      ("gufo-embed-scenario-" + std::to_string(gufo::platform::ProcessId()));
-  fs::create_directories(base / "plain");
   EmbeddingServices();
   RerankServices();
   EmbeddingRoutes();
   RerankRoutes();
-  RegisterProviders();
-  EmbeddingLaunches(base);
-  RerankLaunches(base);
-  std::error_code ignored;
-  fs::remove_all(base, ignored);
+  DeviceLossWithAnAnswer();
   return Finish(argc, argv, "embed_scenario_test", GUFO_EMBED_SCENARIOS);
 }

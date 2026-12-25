@@ -1,37 +1,63 @@
 # Qwen3-TTS benchmarks
 
-CustomVoice and VoiceDesign rows: 2026-09-20, Linux gfx1151, BF16, Nix
-production build `8e4ba46f9dd0` (binary SHA-256 prefix). Base ICL rows of the
-loading, single-request, streaming, concurrent-streaming and memory tables:
-2026-12-19, Linux gfx1151 (Strix Halo), the Nix `release` build of main
-`ad4b485e`, over HTTP with
-`nix develop -c tools/bench/bench-model.py qwen3-tts`
+All tables but the [NPU](#npu)'s are from 2026-12-24, Windows 11 on gfx1151
+(Strix Halo), ROCm 10.1, 128 GiB of which 96 for the GPU, BF16, the
+`windows-release` build of this version, measured over HTTP with
+`tools/bench/model-bench.py --model qwen3-tts`
 (see [benchmark methodology](../../benchmarks.md#model-benchmark-driver)),
-which also wrote the [speech sample](samples/samples.json).
+which also wrote the [speech samples](samples/samples.json). The transport,
+buffered concurrency and memory tables were added with its `record` command.
 The same [37-word paragraph](QUALITY.md) is used for all three variants:
 seed 42, automatic language, talker T 0.7 / top-k 20 / top-p 0.85,
 predictor T 0.8 / top-k 30 / top-p 0.9. Base clones the 10-second
 `tests/functional/fixtures/audio/clear-english-voice.wav` with its transcript
 (`--voice narrator=... --voice-text narrator=...`).
 
+On the same machine, CustomVoice unless noted, medians of repeated seeded
+requests before and after the
+[decode, predictor and prompt programs](EXPERIMENTS.md).
+First audio is the first PCM bytes of a streamed request; every waveform is the
+same as before:
+
+| Request | First audio before | First audio after | Total before | Total after |
+| --- | ---: | ---: | ---: | ---: |
+| 3.5 s of audio | 53 ms | 17 ms | 1.30 s | 0.91 s |
+| 39.7 s of audio | 58 ms | 18 ms | 15.3 s | 10.3 s |
+| New text of a sentence or two | 132 ms | 40 ms | 0.56 s | 0.36 s |
+| 4 new texts at once | 416 ms | 160 ms | 1.05 s | 0.58 s |
+| 8 new texts at once | 782 ms | 275 ms | 1.74 s | 0.87 s |
+| 8 long texts at once, 102 s of audio | 490 ms | 110 ms | 20.2 s | 11.8 s |
+| Short text while 3 others are spoken | 128 ms | 34 ms | 1.25 s | 0.75 s |
+| Base, new text with a cloned voice | 195 ms | 44 ms | 0.63 s | 0.36 s |
+| Base, first use of a 26 s reference | 1,715 ms | 337 ms | | |
+
+A listener who plays from the first bytes on never waits for the next ones,
+whatever else arrives. Longest wait of a stream before and after:
+
+| Meanwhile | Before | After |
+| --- | ---: | ---: |
+| A request with a 2,300-token prompt | 2.43 s | 0 |
+| 8 new texts at once | 0.14 s | 0 |
+| 8 new texts, one every 120 ms | 0.60 s | 0 |
+
+The lossless 12-bit copies of the talker and the predictor take memory that
+smaller buffers give back in part: at its peak the server holds 7.1 instead of
+7.7 GiB with CustomVoice and 7.9 instead of 7.4 GiB with Base. With its files out
+of the page cache it is ready after 1.9 instead of 1.8 s, and 2.3 instead of 2.1 s
+with Base (three launches of each build, alternated).
+
 ## Loading
 
-One cold-file-cache launch to HTTP readiness at context 4096 (CustomVoice and
-VoiceDesign 2026-09-21):
+HTTP readiness of `gufo serve tts` at its defaults (`--context 4096`) with the
+model's files dropped from the page cache, median of three launches:
 
 <!-- bench:loading -->
 | Variant | Ready (s) |
 | --- | ---: |
-| CustomVoice | 1.59 |
-| VoiceDesign | 1.48 |
-| Base ICL | 2.03 |
+| CustomVoice | 1.80 |
+| VoiceDesign | 1.79 |
+| Base ICL | 2.24 |
 <!-- /bench -->
-
-Short seed-42 control, “Hello from Gufo.”: warm complete WAV latency is
-**0.57 / 0.51 / 0.74 s** respectively. Base uses that same 1.36-second speech
-as its reference; fresh-process and resident replay produce identical WAVs.
-Base's first request takes **0.86 s** including lazy reference encoders,
-versus **0.60 / 0.54 s** for CustomVoice/VoiceDesign.
 
 Component-only uploads exclude **215 MiB** of unused speech-encoder weights
 from CustomVoice/VoiceDesign and **238 MiB** including Base's separately
@@ -40,15 +66,15 @@ loaded speaker encoder.
 ## Single request
 
 64 codec frames = 5.12 seconds of audio. Buffered latency is the median of three
-requests after one warmup; PCM streaming is one separate check.
+requests after one warmup.
 RTF = request time / generated audio duration, lower is better.
 
 <!-- bench:single-request -->
 | Variant | Total (s) | Real-time factor (x) |
 | --- | ---: | ---: |
-| CustomVoice | 2.018 | 0.394 |
-| VoiceDesign | 2.024 | 0.395 |
-| Base ICL | 1.974 | 0.386 |
+| CustomVoice | 1.304 | 0.255 |
+| VoiceDesign | 1.303 | 0.254 |
+| Base ICL | 1.311 | 0.256 |
 <!-- /bench -->
 
 Streamed PCM, first audio and the complete request:
@@ -56,67 +82,56 @@ Streamed PCM, first audio and the complete request:
 <!-- bench:streaming -->
 | Variant | First audio (s) | Total (s) |
 | --- | ---: | ---: |
-| CustomVoice | 0.201 | 2.059 |
-| VoiceDesign | 0.201 | 2.065 |
-| Base ICL | 0.088 | 1.991 |
+| CustomVoice | 0.016 | 1.329 |
+| VoiceDesign | 0.016 | 1.313 |
+| Base ICL | 0.018 | 1.319 |
 <!-- /bench -->
 
 All three variants return identical buffered/streamed PCM and repeat their
-seeded waveforms exactly. Base's reference clip and transcript are cached. Encoder features and waveform-reference state are
-cached; reference-code talker prefill remains part of each request.
-Its latency is not directly comparable to text-only CustomVoice/VoiceDesign.
+seeded waveforms exactly. The repeated requests of these tables find their prompt
+in the cache of the talker, and Base the features and the waveform state of its
+reference; a new text starts after about 40 ms (first table).
 
-The first streamed chunk contains four codec frames (320 ms of audio);
-subsequent chunks contain 16. This changes delivery latency, not generated audio.
+Streamed chunks contain 1, 1, 2, 3, 4, 6, 9 and 14 codec frames of 80 ms, then
+16. This changes delivery latency, not generated audio.
 Natural-EOS duration and intelligibility are reported in
 [quality](QUALITY.md), separately from fixed-work speed checks.
 
 ## Transports and concurrency
 
-One warmed loopback check per transport; WebSocket uses TCP_NODELAY:
+CustomVoice, 64 frames, medians of repeated loopback requests per transport after
+a warmup; WebSocket uses TCP_NODELAY:
 
 <!-- bench:transports -->
 | Transport | First audio (s) | Total (s) |
 | --- | ---: | ---: |
-| PCM HTTP | 0.199 | 2.053 |
-| SSE | 0.201 | 2.051 |
-| WebSocket | 0.199 | 2.048 |
+| PCM HTTP | 0.016 | 1.295 |
+| SSE | 0.016 | 1.296 |
+| WebSocket | 0.016 | 1.310 |
 <!-- /bench -->
 
-WAV, PCM, SSE and WebSocket return identical PCM bytes.
+WAV, PCM and SSE return identical PCM bytes. Those of WebSocket differ at its
+default `split_granularity`, `none`, where the talker gets the text as it arrives.
 
 <!-- bench:multi-request -->
 | Concurrent requests | CustomVoice Total (s) | CustomVoice Real-time speed (x) | Base ICL Total (s) | Base ICL Real-time speed (x) |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 1.968 | 2.60 | 2.069 | 2.48 |
-| 2 | 2.337 | 4.38 | 2.570 | 3.99 |
-| 4 | 2.978 | 6.88 | 3.372 | 6.07 |
-| 8 | 4.553 | 9.00 | 5.274 | 7.77 |
+| 1 | 1.298 | 3.94 | 1.299 | 3.94 |
+| 2 | 1.428 | 7.15 | 1.358 | 7.41 |
+| 4 | 1.456 | 13.30 | 1.452 | 13.30 |
+| 8 | 1.782 | 20.99 | 1.837 | 20.39 |
 <!-- /bench -->
 
-Wall time is per 64-frame request; speed is the group's summed real-time speed.
-With `--context 4096`, Base ICL takes 2.138 s at C = 1, 3.467 s at C = 4 and
-5.379 s at C = 8. Extra GTT at `--context 4096`:
-
-<!-- bench:gtt -->
-| Concurrent requests | Extra GTT peak (MiB) | Extra GTT idle (MiB) |
-| ---: | ---: | ---: |
-| 1 | 0 | 0 |
-| 2 | 56 | 0 |
-| 4 | 168 | 0 |
-| 8 | 392 | 0 |
-<!-- /bench -->
+Buffered WAV. Wall time is per 64-frame request; speed is the group's summed
+real-time speed.
 
 GPU execution uses frame-level continuous batching across up to 8 concurrent
 slots (talker + code predictor share one BF16 weight pass per step while keeping
 per-slot KV, sampling, RNG, and streaming decoder history strictly isolated and
 byte-identical to `C = 1`). Extra slots (`1..7`) start compact from prompt
 length, grow on demand via device-to-device copy during decode, and are freed
-when the worker returns to idle. At the HTTP default `max_new_tokens = 3000`
-(`--context 4096`, Base ICL natural EOS ~19.7 s / 246 frames per request), a
-`C = 8` burst peaks at **+840 MiB** GTT above `C = 1` idle and returns to
-**+0 MiB** once idle. Queued requests beyond the 8 active slots remain capped
-at 16 and cancellable immediately while queued. NPU execution remains
+when the worker returns to idle. Queued requests beyond the 8 active slots remain
+capped at 16 and cancellable immediately while queued. NPU execution remains
 serialized.
 
 Streamed concurrently over PCM HTTP, C identical 64-frame requests per burst
@@ -128,36 +143,24 @@ time:
 <!-- bench:concurrent-streaming -->
 | Variant | Concurrent requests | First audio (s) | Total (s) | Real-time speed per request (x) | Real-time speed (x) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Base ICL | 1 | 0.088 | 1.994 | 2.57 | 2.57 |
-| Base ICL | 2 | 0.114 | 2.307 | 2.22 | 4.41 |
-| Base ICL | 4 | 0.180 | 2.885 | 1.77 | 6.96 |
-| Base ICL | 8 | 0.306 | 4.293 | 1.19 | 9.34 |
+| Base ICL | 1 | 0.018 | 1.319 | 3.88 | 3.88 |
+| Base ICL | 2 | 0.023 | 1.416 | 3.62 | 7.21 |
+| Base ICL | 4 | 0.030 | 1.606 | 3.19 | 12.51 |
+| Base ICL | 8 | 0.083 | 2.158 | 2.37 | 18.83 |
 <!-- /bench -->
 
 ## Memory
 
-Peak device-global HIP memory in use (`hipMemGetInfo` total minus free, every
-100 ms) over three 64-frame requests, minus the use before the server started:
+Peak of the server's dedicated and shared usage in Windows' GPU Process Memory
+counters, every 100 ms over three 64-frame Base ICL requests:
 
 <!-- bench:memory -->
 | Workload | Peak device memory (GiB) |
 | --- | ---: |
-| 64 frames | 6.52 |
+| 64 frames | 7.90 |
 <!-- /bench -->
 
-## Profile and reproduction
-
-Isolated warm 64-frame profiles exclude loading, warmup and idle server time:
-
-| Variant | Dispatches | GPU work | GPU busy / kernel span | Projection share |
-| --- | ---: | ---: | ---: | ---: |
-| CustomVoice | 68,241 | 1.899 s | 90.5% | 76.6% |
-| VoiceDesign | 68,054 | 1.915 s | 90.5% | 76.1% |
-| Base ICL | 69,737 | 2.107 s | 90.9% | 69.3% |
-
-Projection traffic remains the main bottleneck. Base additionally spends 16.7%
-in library prefill/waveform operations and 5.7% in talker/predictor attention.
-Profile overhead is excluded from the timing tables.
+## Reproduction
 
 Use the [server examples](../../../models/qwen3-tts.md) with the settings above. Record model and
 binary identities, exact text/reference, output duration, wall time and RTF.
@@ -169,7 +172,8 @@ Git. Retained and rejected optimizations are listed in
 ## NPU
 
 Measured on November 13, 2026 with `gufo serve tts --npu`
-(`HIP_VISIBLE_DEVICES=-1`), buffered WAV, against the GPU on the same build.
+(`HIP_VISIBLE_DEVICES=-1`), buffered WAV, against the GPU on the same build, on
+Linux. The GPU has become faster since; the NPU path is unchanged.
 Qwen3-ASR transcribes the NPU audio for CustomVoice and VoiceDesign word for
 word as it does the GPU audio; `tests/functional/model_services.py tts --npu`
 passes for every variant.

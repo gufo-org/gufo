@@ -796,6 +796,12 @@ int main(int argc, char** argv) {
   throw std::bad_alloc();
 }
 
+// std::stable_sort allocates with this one; the pair below must free it.
+[[gnu::noinline]] void* operator new(std::size_t size,
+                                     const std::nothrow_t&) noexcept {
+  return std::malloc(size == 0 ? 1 : size);
+}
+
 [[gnu::noinline]] void operator delete(void* memory) noexcept {
   std::free(memory);
 }

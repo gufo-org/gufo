@@ -19,7 +19,7 @@ import prune_caches  # noqa: E402
 NOW = datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
 MB = 10**6
 PR = "refs/pull/7/merge"
-ONCE = ("gufo-iron-windows-v1-", "gufo-npu-designs-v2-", "gufo-loom-runtime-windows-v1-")
+ONCE = ("gufo-iron-windows-v1-", "gufo-npu-designs-v2-", "gufo-loom-upstream-windows-v1-")
 
 
 def stamp(hours):
@@ -27,7 +27,7 @@ def stamp(hours):
 
 
 def entry(ref, key, mb, hours=5):
-    return dict(ref=ref, key=key, size_in_bytes=mb * MB, created_at=stamp(hours), last_accessed_at=stamp(hours))
+    return dict(id=f"{ref} {key}", ref=ref, key=key, size_in_bytes=mb * MB, created_at=stamp(hours), last_accessed_at=stamp(hours))
 
 
 def main_set(mb=10, without=""):
@@ -42,7 +42,7 @@ def run(event="push", status="completed", minutes=600):
 class StubGh:
     def __init__(self, entries, runs=(), post=204, listing=200):
         self.entries, self.runs, self.post, self.listing = entries, list(runs), post, listing
-        self.started = []
+        self.started, self.listed = [], 0
 
     def __call__(self, args):
         if args[1] == "POST":
@@ -50,7 +50,9 @@ class StubGh:
             return prune_caches.Response(self.post, {}, "")
         if "/runs?" in args[2]:
             return prune_caches.Response(200, {}, json.dumps({"workflow_runs": self.runs}))
-        return prune_caches.Response(self.listing, {}, json.dumps({"actions_caches": self.entries}))
+        self.listed += 1
+        return prune_caches.Response(self.listing, {}, json.dumps(
+            cache_simulation.serve(self.entries, args[2].partition("?")[2])))
 
 
 def call(command, stub, **env):
@@ -85,7 +87,7 @@ class RoomTest(unittest.TestCase):
                    for _ in range(1 if f == iron else 2)]
         entries += [entry(PR, "gufo-x", main_caches.OTHERS_CAP // MB), entry(main_caches.MAIN, "nix", 200)]
         self.assertTrue(main_caches.room(entries, main_caches.MAIN, (iron,)))
-        entries.append(entry(main_caches.MAIN, "gufo-unknown", 400))
+        entries.append(entry(main_caches.MAIN, "gufo-unknown", 450))
         self.assertTrue(main_caches.room(entries, main_caches.MAIN))
         self.assertFalse(main_caches.room(entries, main_caches.MAIN, (iron,)))
 
@@ -220,7 +222,7 @@ class BurstTest(unittest.TestCase):
                 ("gufo-windows-ccache-v2-checks-h-51212191947-1", 628), ("gufo-iron-windows-v1-h", 602),
                 ("gufo-rust-v1-h-51291247290-1", 434), ("gufo-ccache-v1-h-51291247290-1", 408),
                 ("gufo-windows-ccache-v2-bundle-h-51212191947-1", 353), ("gufo-vcpkg-v4-h-51212191947-1", 152),
-                ("gufo-npu-designs-v2-h", 20), ("gufo-loom-runtime-windows-v1-h", 9),
+                ("gufo-npu-designs-v2-h", 20), ("gufo-loom-upstream-windows-v1-h", 9),
                 ("determinatesystem-nix", cache_simulation.NIX_ACTIONS))]
             + [entry(f"refs/pull/{n}/merge", "gufo-therock-v2-x", 1626, 2) for n in range(4)]
             + [entry(f"refs/pull/{n}/merge", "gufo-windows-ccache-v2-checks-h-51293878755-1", 705, 2)
@@ -232,6 +234,25 @@ class BurstTest(unittest.TestCase):
                 for n, workflow in enumerate(cache_simulation.MAIN_SAVES)]
         store = cache_simulation.simulate(runs, store=store, merged=merge + timedelta(minutes=1))
         self.check(store)
+
+
+class RequestTest(unittest.TestCase):
+    def test_no_command_reads_the_full_list(self):
+        rows = main_set(without="gufo-aur") + [{**entry(PR, f"{i}.nar", 0), "size_in_bytes": 300} for i in range(3000)]
+        for command, env in (("seed", {}), ("report", {}), ("room", {"GITHUB_REF": PR})):
+            stub = StubGh(rows)
+            self.assertEqual(call(command, stub, **env)[0], 0)
+            self.assertLessEqual(stub.listed, 4, command)  # The full list takes 31.
+            self.assertEqual([name for name, _ in stub.started], ["arch-package.yml"] if command == "seed" else [])
+
+    def test_a_retry_leaves_only_the_answer_on_standard_output(self):
+        """The room steps append standard output to $GITHUB_OUTPUT."""
+        stub, limits = StubGh(main_set()), [prune_caches.Response(429, {"retry-after": "1"}, "")]
+        out = io.StringIO()
+        api = prune_caches.Api("o/r", run=lambda args: limits.pop() if limits else stub(args), sleep=lambda _: None)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            main_caches.main(["room"], {"GITHUB_REF": PR}, api, NOW)
+        self.assertEqual((limits, out.getvalue()), ([], "save=true\n"))
 
 
 if __name__ == "__main__":

@@ -8,13 +8,13 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <future>
 #include <numeric>
 #include <optional>
 #include <thread>
 
 #include "src/runtime/cache/prefetch_cursor.hpp"
+#include "tests/runtime/cache/corrupt_file.hpp"
 #include "tests/runtime/cache/fake_adapter.hpp"
 #include "tests/support/temporary_directory.hpp"
 
@@ -23,24 +23,9 @@ using namespace gufo::cache::testing;
 namespace fs = std::filesystem;
 namespace {
 struct Directory {
-  TemporaryDirectory owner{"gufo-streaming-test"};
+  TemporaryDirectory owner{"gufo-streaming-test", MemoryDirectory()};
   fs::path path{owner.path()};
 };
-// Overwrites one byte of a payload file in place. The store skips the
-// checksum of a file it verified while its inode, size, mtime and ctime are
-// unchanged, and Linux stamps those times from a coarse clock, so a write in
-// the same tick as the file's last change can leave them all equal. Moving
-// mtime forward makes the store check the file again.
-void Corrupt(const fs::path& path, std::streamoff offset = 0,
-             char byte = '\xff') {
-  {
-    std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
-    file.seekp(offset);
-    file.put(byte);
-  }
-  fs::last_write_time(path,
-                      fs::last_write_time(path) + std::chrono::seconds(1));
-}
 struct Guard final : MutationGuard {
   void BeforeOverwrite(ComponentId, Rows, Rows) override {}
   void BeforeRelease(ComponentId, Rows, Rows) noexcept override {}
@@ -341,6 +326,41 @@ void RestoreReadsLargeFilesInPieces() {
                             reported.emplace(private_file, id);
                           }));
   assert(reported && !reported->first && reported->second == file);
+  for (auto position : fixture.adapter.Positions(*destination))
+    assert(position.valid_rows == 0);
+}
+// The last file of a checkpoint, read in several pieces: its checksum is
+// compared after its last piece was handed over. With staging for two pieces,
+// that piece is read only once every other file was copied, so no later read
+// can notice the failure. The restore must still wait for the result.
+void RestoreRejectsDamageInTheLastFile() {
+  constexpr std::size_t kPiece = 8;
+  constexpr std::size_t kStaging = 2 * kPiece;
+  Directory dir;
+  ResourceLedger ledger{{1 << 22, 1 << 21, kStaging, 4096}};
+  DiskStore disk(ledger, dir.path, 1 << 20);
+  StreamedStore streams(ledger, disk, kStaging, Allocate, Lease, kPiece);
+  Fixture fixture(ledger, 1, 0, 43);
+  auto sources = fixture.Sources();
+  TransferTiming written;
+  streams.Write(Id(100), fixture.manifest, sources, written);
+  const auto last = fixture.manifest.components.back().private_state;
+  assert(last && last->bytes == 4 * kPiece);
+  // A byte of the state itself; the first half holds the row counts, which
+  // the adapter checks.
+  Corrupt(dir.path / "v2/private" / DiskFileName(last->file), 31);
+  auto destination = fixture.adapter.CreateSlot(fixture.guard);
+  TransferTiming failed;
+  std::optional<std::pair<bool, DiskFileId>> reported;
+  bool fallback{};
+  const bool restored = streams.Restore(
+      {1}, fixture.manifest.compatibility, fixture.adapter, *destination,
+      failed, {}, [&] { fallback = true; },
+      [&](bool private_file, DiskFileId id) {
+        reported.emplace(private_file, id);
+      });
+  assert(!restored && fallback);
+  assert(reported && reported->first && reported->second == last->file);
   for (auto position : fixture.adapter.Positions(*destination))
     assert(position.valid_rows == 0);
 }
@@ -1836,6 +1856,7 @@ int main() {
   RestoreGroupsAdjacentFilesWithinStaging();
   RestoreReadsGroupsInParallel();
   RestoreReadsLargeFilesInPieces();
+  RestoreRejectsDamageInTheLastFile();
   LiveRowsStreamWithoutWholeHistoryBacking();
   BorrowedSourcesWaitWithoutBlockingForeground();
   LiveBorrowedSourcesPublishFromSlot();

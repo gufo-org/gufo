@@ -11,8 +11,12 @@
 // The bytes are simulated. Payload files are created with ftruncate: their
 // length is the tier's apparent size and the filesystem allocates no blocks for
 // them, so a 96 GiB tier costs only its directory entries. Each measurement is
-// process CPU time, which leaves out the fsyncs a real store also pays; the
-// wall time beside it shows how much those add.
+// process CPU time.
+//
+// fsync and syncfs only count their calls here (--wrap). They cost CPU as well
+// as time: a filesystem commit runs partly in the caller, and syncfs flushes
+// what every other process left dirty, so on a busy machine they cost many
+// times what the store does and hide it.
 //
 // Each measured path must also cost something: an assertion that a pass stays
 // under a budget passes vacuously when the pass never runs, so every phase
@@ -27,6 +31,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
@@ -47,6 +52,18 @@ using namespace gufo::cache;
 namespace fs = std::filesystem;
 
 namespace {
+std::atomic<unsigned> sync_calls{};
+}
+extern "C" int __wrap_fsync(int) {
+  ++sync_calls;
+  return 0;
+}
+extern "C" int __wrap_syncfs(int) {
+  ++sync_calls;
+  return 0;
+}
+
+namespace {
 
 // 1024 chunks of 64 MiB per checkpoint: the shared pool is 64 GiB, and a tier
 // holds that pool plus the victim's own 512 chunks, 96 GiB of apparent size.
@@ -56,11 +73,7 @@ constexpr std::uint64_t kRowBytes = 4;
 constexpr std::uint64_t kRowsPerChunk = kChunkBytes / kRowBytes;
 constexpr unsigned kOrphans = 2000;
 constexpr std::uint64_t kBudget = 512ULL << 30;
-// The tracking test carries a tier a tenth of the size because a catalog
-// flushes two fsyncs and a rename per dirty record at shutdown, which dwarfs
-// the measurement.
-// Publications, retirements and rankings to repeat; the median of the repeats
-// is the reported cost, so one fsync spike cannot set it.
+// Operations to repeat on each tier.
 constexpr unsigned kRepeats = 7;
 constexpr unsigned kEvictions = 4;
 
@@ -75,6 +88,12 @@ constexpr double kReclaimBudgetMs = 600;
 constexpr double kPublishBudgetMs = 1000;
 constexpr double kEvictBudgetMs = 250;
 
+// An operation costs more on the tier of twice the size only when it exceeds
+// the ratio and the difference: the ratio alone would fail on noise, because
+// these operations take well under a millisecond.
+constexpr double kGrowthRatio = 1.5;
+constexpr double kGrowthMs = 0.25;
+
 // cpu_ms is the process's CPU time; user_ms is the part spent in user space,
 // which is the algorithm itself, and sys_ms the syscalls it makes.
 struct Cost {
@@ -82,6 +101,7 @@ struct Cost {
   double wall_ms{};
   double user_ms{};
   double sys_ms{};
+  unsigned syncs{};
 };
 
 double Seconds(const timespec& begin, const timespec& end) {
@@ -97,6 +117,7 @@ template<class F>
 Cost Measure(F&& call) {
   timespec cpu_begin{}, cpu_end{}, wall_begin{}, wall_end{};
   rusage before{}, after{};
+  const unsigned syncs = sync_calls;
   clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &cpu_begin);
   clock_gettime(CLOCK_MONOTONIC, &wall_begin);
   getrusage(RUSAGE_SELF, &before);
@@ -107,15 +128,20 @@ Cost Measure(F&& call) {
   return {Seconds(cpu_begin, cpu_end) * 1e3,
           Seconds(wall_begin, wall_end) * 1e3,
           Milliseconds(after.ru_utime) - Milliseconds(before.ru_utime),
-          Milliseconds(after.ru_stime) - Milliseconds(before.ru_stime)};
+          Milliseconds(after.ru_stime) - Milliseconds(before.ru_stime),
+          sync_calls - syncs};
 }
 
-// The middle cost of a repeat set: fsync timing and a loaded host move single
-// samples, not the median.
+// The middle cost of a repeat set whose passes do different work.
 Cost Median(std::vector<Cost> costs) {
   std::ranges::sort(
       costs, [](const Cost& a, const Cost& b) { return a.cpu_ms < b.cpu_ms; });
   return costs[costs.size() / 2];
+}
+
+// The cheapest of repeats that do the same work: other load only adds cost.
+Cost Cheapest(const std::vector<Cost>& costs) {
+  return *std::ranges::min_element(costs, {}, &Cost::cpu_ms);
 }
 
 DiskFileId Id(std::uint64_t n) {
@@ -194,7 +220,6 @@ struct Tier {
   fs::path root;
   unsigned checkpoints{};
   unsigned refs{};
-  Cost publish, retire, reclaim, track, evict;
   std::uint64_t payload_bytes() const {
     return std::uint64_t{refs} * kChunkBytes;
   }
@@ -244,12 +269,6 @@ Tiers* g_running{};
     g_running->Cleanup();
   std::abort();
 }
-[[noreturn]] void Fail(const std::string& message) {
-  if (g_running)
-    g_running->Cleanup();
-  std::cerr << message << '\n';
-  std::abort();
-}
 
 // Builds one tier into the holder. The root is registered the moment mkdtemp
 // returns, so a fixture write that throws leaves the holder a root to remove.
@@ -259,7 +278,7 @@ void BuildTier(Tiers& holder, const fs::path& parent, unsigned checkpoints,
   const char* created = mkdtemp(pattern.data());
   if (!created)
     throw std::runtime_error("cannot create tier directory");
-  holder.tiers.push_back(Tier{created, checkpoints, refs, {}, {}, {}, {}, {}});
+  holder.tiers.push_back(Tier{created, checkpoints, refs});
   Tier& tier = holder.tiers.back();
   {
     // A store over the empty directory writes the versioned layout.
@@ -329,6 +348,32 @@ void AssertOver(const char* what, Tier& tier, double measured,
                    " ms, so the work it claims to measure is missing");
 }
 
+// Runs `once(open tier, n)`, which returns the Cost of one operation, on both
+// tiers in turns, so load that comes and goes meets both, and fails when the
+// operation costs more on the larger one.
+template<class Open, class F>
+void AssertFlat(const char* what, Open& small, Open& large, F&& once) {
+  std::vector<Cost> small_costs, large_costs;
+  for (unsigned n = 0; n < kRepeats; ++n) {
+    small_costs.push_back(once(small, n));
+    large_costs.push_back(once(large, n));
+  }
+  const auto low = Cheapest(small_costs), high = Cheapest(large_costs);
+  Report(what, small.tier, low);
+  Report(what, large.tier, high);
+  if (high.cpu_ms > low.cpu_ms * kGrowthRatio &&
+      high.cpu_ms > low.cpu_ms + kGrowthMs)
+    Fail(large.tier, std::string(what) + ": doubling the tier raised " +
+                         std::to_string(low.cpu_ms) + " ms of CPU to " +
+                         std::to_string(high.cpu_ms) + " ms");
+}
+
+struct OpenStore {
+  Tier& tier;
+  ResourceLedger ledger = NewLedger();
+  DiskStore store{ledger, tier.root, kBudget};
+};
+
 // The point of the sparse payloads: the store charges what the files claim
 // while the filesystem holds only their directory entries, so a tier of 96 GiB
 // needs a few megabytes of blocks, not 96 GiB.
@@ -346,39 +391,50 @@ void SparseTierIsChargedWithoutUsingDisk(Tier& tier) {
   assert(allocated * 100 < charged);
 }
 
-// Every publication validates its references against every manifest in the
-// store, so the cost grows with the manifest set. It must stay linear in it:
-// a publication's latency is what a served request waits on. The median of
-// kRepeats publications, each on its own manifest, is the reported cost.
-void PublishingDoublesWithTheTier(Tier& tier) {
-  auto ledger = NewLedger();
-  DiskStore store(ledger, tier.root, kBudget);
-  const auto entries_before = store.Entries().size();
-  std::vector<Cost> costs;
-  for (unsigned n = 0; n < kRepeats; ++n) {
-    const std::array<std::uint8_t, 8> payload{};
-    DiskManifest m;
-    m.checkpoint = {100'000 + n};
-    m.lineage = {2};
-    m.compatibility.fill(0x42);
-    m.tokens = {7};
-    m.components.push_back(
-        {{{2}, 1, ComponentKind::kAppendRows, payload.size(), 1, 0},
-         {{2}, 1},
-         {{Id(4'000'000 + n), payload.size(), DiskChecksum(payload)}},
-         {},
-         {}});
-    const std::array<DiskWriteBuffer, 1> buffers{
-        {{false, Id(4'000'000 + n), payload}}};
-    costs.push_back(
-        Measure([&] { store.Publish(Id(5'000'000 + n), m, buffers); }));
-  }
-  assert(store.Entries().size() == entries_before + kRepeats);
-  tier.publish = Median(costs);
-  Report("publish", tier, tier.publish);
-  // Every publication writes and fsyncs a manifest: it cannot be free.
-  AssertOver("publish", tier, tier.publish.cpu_ms, 0.1);
-  AssertUnder("publish", tier, tier.publish.cpu_ms, kPublishBudgetMs);
+// A checkpoint with one payload of its own, published into `store`.
+Cost PublishSmall(DiskStore& store, unsigned n, std::uint32_t component,
+                  std::uint64_t base) {
+  const std::array<std::uint8_t, 8> payload{};
+  DiskManifest m;
+  m.checkpoint = {base + n};
+  m.lineage = {component};
+  m.compatibility.fill(0x42);
+  m.tokens = {7};
+  m.components.push_back(
+      {{{component}, 1, ComponentKind::kAppendRows, payload.size(), 1, 0},
+       {{component}, 1},
+       {{Id(base * 40 + n), payload.size(), DiskChecksum(payload)}},
+       {},
+       {}});
+  const std::array<DiskWriteBuffer, 1> buffers{
+      {{false, Id(base * 40 + n), payload}}};
+  return Measure([&] { store.Publish(Id(base * 50 + n), m, buffers); });
+}
+
+// The claim index answers what a publication asks about its references and
+// what a retirement asks about the files it leaves, so neither may depend on
+// the size of the tier: a publication's latency is what a served request waits
+// on. The checkpoints published here are the ones retired.
+void PublishingAndRetiringIgnoreTheTier(Tier& small_tier, Tier& large_tier) {
+  constexpr std::uint64_t kBase = 100'000;
+  OpenStore small{small_tier}, large{large_tier};
+  AssertFlat("publish", small, large, [&](OpenStore& open, unsigned n) {
+    const auto before = open.store.Entries().size();
+    const auto cost = PublishSmall(open.store, n, 2, kBase);
+    assert(open.store.Entries().size() == before + 1);
+    if (!cost.syncs)
+      Fail(open.tier, "publish: nothing was made durable");
+    AssertUnder("publish", open.tier, cost.cpu_ms, kPublishBudgetMs);
+    return cost;
+  });
+  AssertFlat("retire small", small, large, [&](OpenStore& open, unsigned n) {
+    bool retired = false;
+    const auto cost =
+        Measure([&] { retired = open.store.Retire(CheckpointId{kBase + n}); });
+    if (!retired)
+      Fail(open.tier, "retire: a published checkpoint's retirement failed");
+    return cost;
+  });
 }
 
 // Retiring a checkpoint unlinks the files only it owns and keeps the shared
@@ -392,7 +448,8 @@ void RetiringStaysCheap(Tier& tier) {
     assert(fs::exists(tier.root / "v2/chunks" / DiskFileName(file)));
   const auto victim = Victim(tier);
   bool retired = false;
-  tier.retire = Measure([&] { retired = store.Retire(CheckpointId{victim}); });
+  const auto cost =
+      Measure([&] { retired = store.Retire(CheckpointId{victim}); });
   if (!retired)
     Fail(tier, "retire: the victim's retirement failed");
   // The pool half stays: the other checkpoints still reference it.
@@ -402,8 +459,8 @@ void RetiringStaysCheap(Tier& tier) {
                      DiskFileName(UniqueChunk(tier.refs / 2 - 1))));
   for (const auto& entry : store.Entries())
     assert(entry.Manifest().checkpoint != CheckpointId{victim});
-  Report("retire", tier, tier.retire);
-  AssertUnder("retire", tier, tier.retire.cpu_ms, kRetireBudgetMs);
+  Report("retire", tier, cost);
+  AssertUnder("retire", tier, cost.cpu_ms, kRetireBudgetMs);
 }
 
 // Orphan reclamation sweeps every cached file. The live ids are indexed once,
@@ -429,12 +486,12 @@ void ReclaimingStaysCheap(Tier& tier) {
     if (n + 1 < kRepeats)
       AddOrphans(tier);
   }
-  tier.reclaim = Median(costs);
-  Report("reclaim", tier, tier.reclaim);
+  const auto cost = Cheapest(costs);
+  Report("reclaim", tier, cost);
   // The sweep enumerates the directories, indexes every live id, and unlinks
   // kOrphans files: at a microsecond per file it cannot cost less.
-  AssertOver("reclaim", tier, tier.reclaim.cpu_ms, double{kOrphans} / 1000);
-  AssertUnder("reclaim", tier, tier.reclaim.cpu_ms, kReclaimBudgetMs);
+  AssertOver("reclaim", tier, cost.cpu_ms, double{kOrphans} / 1000);
+  AssertUnder("reclaim", tier, cost.cpu_ms, kReclaimBudgetMs);
 }
 
 // EvictOne ranks the catalog and retires the best-ranked record, the one
@@ -483,61 +540,50 @@ void EvictingRanksTheCatalog(Tier& tier) {
   if (fs::exists(tier.root / "v2/chunks" /
                  DiskFileName(UniqueChunk(tier.refs / 2 - 1))))
     Fail(tier, "evict: the victim's own file survived its retirement");
-  tier.evict = Median(costs);
-  Report("evict", tier, tier.evict);
-  // A ranking of the catalog plus a durable retirement, and the median pass
-  // retires a checkpoint with no unique files: it cannot cost nothing.
-  AssertOver("evict", tier, tier.evict.cpu_ms, 1.0);
-  AssertUnder("evict", tier, tier.evict.cpu_ms, kEvictBudgetMs);
+  const auto cost = Median(costs);
+  Report("evict", tier, cost);
+  if (!cost.syncs)
+    Fail(tier, "evict: the retirement was not made durable");
+  AssertUnder("evict", tier, cost.cpu_ms, kEvictBudgetMs);
 }
+
+struct OpenCatalog {
+  Tier& tier;
+  ResourceLedger ledger = NewLedger();
+  DiskStore store{ledger, tier.root, kBudget};
+  PrefixIndex index{ledger};
+  // Registers the geometries before the catalog recovers the tier.
+  bool registered = Register(index);
+  DiskCatalog catalog{ledger, store, index};
+
+  static bool Register(PrefixIndex& index) {
+    // The pool's own geometry, and the one chunk a tracked publication adds.
+    constexpr std::array<ComponentDescriptor, 2> inventory{{
+        {{1}, 1, ComponentKind::kAppendRows, kRowBytes, kRowsPerChunk, 0},
+        {{5}, 1, ComponentKind::kAppendRows, 8, 1, 0},
+    }};
+    CompatibilityDigest digest{};
+    digest[0] = 0x42;
+    index.Register({1}, inventory, digest);
+    return true;
+  }
+};
 
 // A publication that fits its metadata allowance never ranks the catalog.
 // Track records the checkpoint and marks every other record dirty so the
-// newest byte clock reaches every file at the next flush: one linear sweep
-// per tracking, which must not grow into a ranking or a reverse-index pass.
-// The tier is a tenth the size because those dirty records each take two
-// fsyncs and a rename when the catalog is destroyed.
-void TrackingStaysCheap(Tier& tier) {
-  auto ledger = NewLedger();
-  DiskStore store(ledger, tier.root, kBudget);
-  PrefixIndex index(ledger);
-  // The pool's own geometry, and the one chunk the tracked publication adds.
-  constexpr std::array<ComponentDescriptor, 2> inventory{{
-      {{1}, 1, ComponentKind::kAppendRows, kRowBytes, kRowsPerChunk, 0},
-      {{5}, 1, ComponentKind::kAppendRows, 8, 1, 0},
-  }};
-  CompatibilityDigest digest{};
-  digest[0] = 0x42;
-  index.Register({1}, inventory, digest);
-  DiskCatalog catalog(ledger, store, index);
-  const auto tracked = catalog.Size();
-  assert(tracked == store.Entries().size());
-
-  const auto track = [&](unsigned n) {
-    const std::array<std::uint8_t, 8> payload{};
-    DiskManifest m;
-    m.checkpoint = {200'000 + n};
-    m.lineage = {3};
-    m.compatibility.fill(0x42);
-    m.tokens = {7};
-    m.components.push_back(
-        {{{5}, 1, ComponentKind::kAppendRows, payload.size(), 1, 0},
-         {{5}, 1},
-         {{Id(6'000'000 + n), payload.size(), DiskChecksum(payload)}},
-         {},
-         {}});
-    const std::array<DiskWriteBuffer, 1> buffers{
-        {{false, Id(6'000'000 + n), payload}}};
-    store.Publish(Id(7'000'000 + n), m, buffers);
-    return Measure([&] { catalog.Track({200'000 + n}); });
-  };
-  // The first Track pays for the trie's growth; the median is the steady cost.
-  std::vector<Cost> costs;
-  for (unsigned n = 0; n < 5; ++n)
-    costs.push_back(track(n));
-  tier.track = Median(costs);
-  assert(catalog.Size() == tracked + 5);
-  Report("track", tier, tier.track);
+// newest byte clock reaches every file at the next flush. That sweep is linear
+// but takes microseconds, far below kGrowthMs; a ranking or a pass over the
+// references takes milliseconds.
+void TrackingStaysCheap(Tier& small_tier, Tier& large_tier) {
+  OpenCatalog small{small_tier}, large{large_tier};
+  AssertFlat("track", small, large, [](OpenCatalog& open, unsigned n) {
+    constexpr std::uint64_t kBase = 200'000;
+    const auto tracked = open.catalog.Size();
+    PublishSmall(open.store, n, 5, kBase);
+    const auto cost = Measure([&] { open.catalog.Track({kBase + n}); });
+    assert(open.catalog.Size() == tracked + 1);
+    return cost;
+  });
 }
 
 }  // namespace
@@ -568,8 +614,7 @@ int main() {
     Tier& large = holder.tiers[1];
     SparseTierIsChargedWithoutUsingDisk(small);
     SparseTierIsChargedWithoutUsingDisk(large);
-    PublishingDoublesWithTheTier(small);
-    PublishingDoublesWithTheTier(large);
+    PublishingAndRetiringIgnoreTheTier(small, large);
     RetiringStaysCheap(small);
     RetiringStaysCheap(large);
     // The victims of the measured tiers are gone; eviction ranks a tier
@@ -579,32 +624,15 @@ int main() {
     build(1000, kRefs);
     Tier& evict_small = holder.tiers[2];
     Tier& evict_large = holder.tiers[3];
-    build(100, kRefs);
-    build(200, kRefs);
-    Tier& track_small = holder.tiers[4];
-    Tier& track_large = holder.tiers[5];
     std::cout << "fixture cpu_ms=" << fixture_cpu << " wall_ms=" << fixture_wall
               << std::endl;
     ReclaimingStaysCheap(small);
     ReclaimingStaysCheap(large);
     EvictingRanksTheCatalog(evict_small);
     EvictingRanksTheCatalog(evict_large);
-    TrackingStaysCheap(track_small);
-    TrackingStaysCheap(track_large);
-    // Publication validation is linear in the manifest set; a scan of the
-    // manifest set per reference doubles twice. Ranking is pairwise by
-    // design, so eviction is guarded by its budget, not by a ratio.
-    const auto publish_ratio = large.publish.cpu_ms / small.publish.cpu_ms;
-    std::cout << "publish ratio=" << publish_ratio << std::endl;
-    if (large.publish.cpu_ms > small.publish.cpu_ms * 3)
-      Fail("publish: doubling the tier cost " + std::to_string(publish_ratio) +
-           "x");
-    const auto track_ratio =
-        track_large.track.cpu_ms / track_small.track.cpu_ms;
-    std::cout << "track ratio=" << track_ratio << std::endl;
-    if (track_large.track.cpu_ms > track_small.track.cpu_ms * 2 + 1)
-      Fail("track: growing the catalog cost " + std::to_string(track_ratio) +
-           "x");
+    TrackingStaysCheap(evict_small, evict_large);
+    // Ranking is pairwise by design, so eviction is guarded by its budget, not
+    // by its growth.
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

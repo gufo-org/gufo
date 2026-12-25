@@ -25,7 +25,7 @@ jobs:
       statuses: read
       pull-requests: read
       issues: write
-      # Starts arch-package.yml on main after a release (see its last step).
+      # Starts arch-package.yml and release-summary.yml after a release (see the last steps).
       actions: write
     steps:
       - name: Create release token
@@ -46,7 +46,7 @@ jobs:
 
       - name: Update release PR or publish merged release
         id: release-please
-        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
         with:
           token: ${{ steps.app-token.outputs.token }}
           config-file: release-please-config.json
@@ -197,7 +197,7 @@ jobs:
           ${{ steps.release-please.outputs.prs_created == 'true' &&
               steps.release-please.outputs.release_created != 'true' }}
         id: publish-release
-        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
         with:
           token: ${{ steps.release-token.outputs.token }}
           config-file: release-please-config.json
@@ -239,3 +239,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run arch-package.yml --repo "$GITHUB_REPOSITORY" --ref main
+
+      # The release is still a draft: its text can be edited until Toolboxes
+      # has attached the packages and publishes it (release-summary.yml).
+      - name: Write the draft's summary and benchmark charts
+        if: >-
+          ${{ steps.release-please.outputs.release_created == 'true' ||
+              steps.publish-release.outputs.release_created == 'true' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release-please.outputs.tag_name || steps.publish-release.outputs.tag_name }}
+        run: >-
+          gh workflow run release-summary.yml --repo "$GITHUB_REPOSITORY" --ref main
+          -f tag="$RELEASE_TAG" -f dry_run=false

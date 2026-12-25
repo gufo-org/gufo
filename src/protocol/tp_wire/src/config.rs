@@ -5,7 +5,7 @@ use crate::abi::GufoTpConfig;
 use crate::error::{Error, Result};
 use crate::wire::{Reader, Writer};
 
-const BYTES: usize = 40 + IDENTITY_BYTES + 8;
+pub const BYTES: usize = 40 + IDENTITY_BYTES + 8;
 const IDENTITY_BYTES: usize = 32;
 
 pub fn encode(config: &GufoTpConfig, out: &mut Writer) -> Result<()> {

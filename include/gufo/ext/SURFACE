@@ -15,6 +15,7 @@ include/gufo/ext/embeddings.hpp
 include/gufo/ext/experimental/admission_query.hpp
 include/gufo/ext/experimental/arch.hpp
 include/gufo/ext/experimental/audio_generation.hpp
+include/gufo/ext/experimental/audio_resample.hpp
 include/gufo/ext/experimental/cpu_topology.hpp
 include/gufo/ext/experimental/device_error.hpp
 include/gufo/ext/experimental/device_lora.hpp
@@ -78,6 +79,7 @@ include/gufo/ext/image.hpp
 include/gufo/ext/json.hpp
 include/gufo/ext/ledger.hpp
 include/gufo/ext/mapped_prefetch.hpp
+include/gufo/ext/memory_need.hpp
 include/gufo/ext/model_config.hpp
 include/gufo/ext/model_source.hpp
 include/gufo/ext/options.hpp
@@ -119,6 +121,7 @@ src/ext/frame_postprocess.hpp
 src/ext/host_budget.hpp
 src/ext/image.hpp
 src/ext/media_support.hpp
+src/ext/memory_need.hpp
 src/ext/model_source.hpp
 src/ext/object_generation.hpp
 src/ext/rerank.hpp
@@ -169,6 +172,7 @@ src/families/qwen/vision/encoder.hpp
 src/families/qwen/vision/image_cache.hpp
 src/families/qwen/vision/prompt.hpp
 src/formats/audio_decode/cpp/audio.hpp
+src/formats/audio_decode/cpp/resample.hpp
 src/formats/gguf/cpp/gguf_identity.hpp
 src/formats/gguf/cpp/gguf_reader.hpp
 src/formats/image/image.hpp
@@ -226,6 +230,7 @@ src/runtime/hip/detail/gemv_dispatcher.hpp
 src/runtime/hip/detail/hip_graph_decode_executor.hpp
 src/runtime/hip/detail/hipblaslt_plan_database.hpp
 src/runtime/hip/device_error.hpp
+src/runtime/hip/expert_stream/residency.hpp
 src/runtime/hip/expert_stream/store.hpp
 src/runtime/hip/expert_stream/store_setup.hpp
 src/runtime/hip/heap_placement.hpp

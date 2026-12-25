@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "dspark_sampler.hpp"
 #include "runtime/model_data_internal.h"
 #include "runtime/native_internal.h"
 
@@ -77,6 +78,7 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
   engine_options.stream_experts = options.stream_experts;
   engine_options.expert_cache_bytes = options.expert_cache_bytes;
   engine_options.tp = options.tp;
+  engine_options.sessions = options.sessions;
   engine_options.dspark_model_path = options.dspark_model_path.empty()
                                          ? nullptr
                                          : options.dspark_model_path.c_str();
@@ -309,11 +311,7 @@ bool Model::HasDspark() const {
 }
 
 std::uint32_t Model::PrefillBatch() const noexcept {
-  // A TP2 rank runs the widest passes (its decoder's capacity).
-  if (options_.tp != nullptr)
-    return DS41_TP_PREFILL_BATCH;
-  return options_.prefill_batch != 0 ? options_.prefill_batch
-                                     : DS41_DEFAULT_PREFILL_BATCH;
+  return ds41_engine_prefill_batch(engine_);
 }
 
 bool Model::StreamsExperts() const noexcept {
@@ -454,23 +452,16 @@ int Session::SelectNext(float temperature, std::uint64_t* rng_state, int top_k,
 }
 
 int Session::DeviceSample(sampling::SamplerState& sampler) const {
-  const auto& config = sampler.config();
-  if (!(config.temperature > 0.F) || config.top_k != 0 || config.top_p != 1.F ||
-      config.min_p > 0.F || config.logprobs || config.penalties_enabled() ||
-      sampler.SaveDrawState().pending || sampler.NeedsConstraintMask())
+  if (!DsparkSamplerBridge::DrawsFromSoftmax(sampler))
     return -1;
-  const std::uint64_t start = sampler.rng_state();
-  const double u = sampler.Uniform();
-  const std::uint64_t one = sampler.rng_state();
-  const double u2 = sampler.Uniform();
-  int token = -1, uniforms = 0;
-  if (ds41_session_device_sample(session_, config.temperature, u, u2, &token,
-                                 &uniforms) != 0) {
-    sampler.SetRngState(start);
+  const std::uint64_t key = sampler.rng_state();
+  (void)sampler.Uniform();
+  int token = -1;
+  if (ds41_session_draw(session_, sampler.config().temperature, key,
+                        sampler.rng_state(), &token) != 0) {
+    sampler.SetRngState(key);
     return -1;
   }
-  if (uniforms == 1)
-    sampler.SetRngState(one);
   return token;
 }
 

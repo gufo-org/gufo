@@ -10,3 +10,5 @@ license.workspace = true
 gufo-crypto = { path = "../../../platform/crypto" }
 gufo-ffi = { path = "../../../platform/ffi" }
 gufo-json = { path = "../../../formats/json" }
+gufo-serve-host = { path = "../../launch/serve_host" }
+gufo-video-parameters = { path = "../../../ext/video_parameters" }

@@ -1,7 +1,6 @@
 #include <array>
 #include <chrono>
 #include <cstdlib>
-#include <fstream>
 #include <future>
 #include <map>
 #include <new>
@@ -14,6 +13,7 @@
 #include <tuple>
 
 #include "src/runtime/cache/retention.hpp"
+#include "tests/runtime/cache/corrupt_file.hpp"
 #include "tests/runtime/cache/tiered_fixture.hpp"
 
 namespace {
@@ -43,19 +43,6 @@ using namespace gufo::cache;
 using namespace gufo::cache::testing;
 namespace fs = std::filesystem;
 namespace {
-// Overwrites the first byte of a payload file in place. The store skips the
-// checksum of a file it verified while its inode, size, mtime and ctime are
-// unchanged, and Linux stamps those times from a coarse clock, so a write in
-// the same tick as the file's last change can leave them all equal. Moving
-// mtime forward makes the store check the file again.
-void Corrupt(const fs::path& path) {
-  {
-    std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
-    file.put('\xff');
-  }
-  fs::last_write_time(path,
-                      fs::last_write_time(path) + std::chrono::seconds(1));
-}
 void DeeperDiskAndRAMEviction() {
   TieredFixture f;
   f.Append(3, 0);

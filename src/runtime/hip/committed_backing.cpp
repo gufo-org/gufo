@@ -17,6 +17,7 @@
 #include "src/platform/os/pages.hpp"
 #include "src/runtime/hip/host_allocations.hpp"
 #include "src/runtime/hip/state_memory.hpp"
+#include "src/runtime/mem/releasable.hpp"
 
 namespace gufo::hip {
 namespace detail {
@@ -39,6 +40,7 @@ CommittedPages CommitPages(std::size_t bytes) {
     platform::ReleaseCommittedPages(data, bytes);
     return {};
   }
+  mem::ReleasableMemory::Process().Add(bytes);
   return {data, pin};
 }
 bool HeapFree(std::size_t& free_bytes) {
@@ -49,6 +51,7 @@ void ReleasePages(CommittedPages pages, std::size_t bytes) {
   (void)hipHostUnregister(pages.data);
   platform::UnpinHostPages(pages.pin);
   platform::ReleaseCommittedPages(pages.data, bytes);
+  mem::ReleasableMemory::Process().Remove(bytes);
 }
 }  // namespace
 struct BackingState : std::enable_shared_from_this<BackingState> {
@@ -82,6 +85,7 @@ struct BackingState : std::enable_shared_from_this<BackingState> {
   std::function<bool()> shed;
   std::function<bool()> may_lend;
   std::function<std::size_t()> state_pool_free_pages;
+  std::function<void(std::size_t, std::size_t)> host_pages_used;
   std::size_t page_blocks{};
   std::mutex lend_mutex;
   std::unique_ptr<cache::ResourceReservation[]> lent;
@@ -212,6 +216,9 @@ struct BackingState : std::enable_shared_from_this<BackingState> {
     if (data.pin >= 0)
       pinned_bytes.fetch_add(count * block_bytes, std::memory_order_relaxed);
     committed.store(first + count, std::memory_order_release);
+    if (lendable && host_pages_used)
+      std::exchange(host_pages_used, nullptr)(count * block_bytes,
+                                              (first + count) * block_bytes);
     return true;
   }
   // Commits one surrendered unit again. Nullopt when none can come back
@@ -551,6 +558,7 @@ CommittedBackingPool::CommittedBackingPool(cache::ResourceLedger& ledger,
     state->shed = std::move(config.shed);
     state->may_lend = std::move(config.may_lend);
     state->state_pool_free_pages = std::move(config.state_pool_free_pages);
+    state->host_pages_used = std::move(config.host_pages_used);
     state->lent = std::make_unique<cache::ResourceReservation[]>(
         (count + page_blocks - 1) / page_blocks);
     const std::weak_ptr<detail::BackingState> weak = state;
@@ -786,6 +794,13 @@ std::size_t CommittedBackingPool::LentPages() const noexcept {
 }
 std::size_t CommittedBackingPool::LentPagesTotal() const noexcept {
   return state_->lent_total.load(std::memory_order_relaxed);
+}
+bool CommittedBackingPool::OnStatePage(const void* payload) const noexcept {
+  if (!state_->lendable)
+    return false;
+  const auto begin = reinterpret_cast<std::uintptr_t>(state_->lendable->data());
+  const auto address = reinterpret_cast<std::uintptr_t>(payload);
+  return address >= begin && address - begin < state_->lendable->bytes();
 }
 std::size_t CommittedBackingPool::Surrender(std::size_t bytes) {
   return bytes ? state_->Surrender(bytes) : 0;

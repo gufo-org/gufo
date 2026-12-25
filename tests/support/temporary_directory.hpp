@@ -1,9 +1,10 @@
 #ifndef GUFO_TESTS_SUPPORT_TEMPORARY_DIRECTORY_HPP_
 #define GUFO_TESTS_SUPPORT_TEMPORARY_DIRECTORY_HPP_
 
-// A unique directory under the temporary path, owner-only where the OS
-// supports it, removed when the test ends.
+// A unique directory under the temporary path, or under `base`, owner-only
+// where the OS supports it, removed when the test ends.
 
+#include <cstdint>
 #include <filesystem>
 #include <random>
 #include <stdexcept>
@@ -17,8 +18,9 @@ namespace {
 
 class TemporaryDirectory {
 public:
-  explicit TemporaryDirectory(std::string name) {
-    const auto base = std::filesystem::temp_directory_path();
+  explicit TemporaryDirectory(std::string name,
+                              const std::filesystem::path& base =
+                                  std::filesystem::temp_directory_path()) {
     // A random suffix keeps the name unpredictable in a shared temporary
     // root, as mkdtemp's was.
     std::random_device random;
@@ -54,6 +56,26 @@ public:
 private:
   std::filesystem::path path_;
 };
+
+// The base for a store whose test does not need its flushes to reach a disk:
+// there they take nearly all of the test's time, longer beside other writers.
+// /dev/shm where it is writable and has room (such a test uses up to 2 MiB,
+// and several run at once), else the temporary path.
+[[maybe_unused]] std::filesystem::path MemoryDirectory() {
+  constexpr std::uintmax_t kRoom = 32ULL << 20;
+  const std::filesystem::path memory = "/dev/shm";
+  std::error_code error;
+  const auto space = std::filesystem::space(memory, error);
+  if (!error && space.available >= kRoom) {
+    try {
+      const TemporaryDirectory probe("gufo-memory-probe", memory);
+      return memory;
+    } catch (const std::runtime_error&) {
+      // Not writable.
+    }
+  }
+  return std::filesystem::temp_directory_path();
+}
 
 }  // namespace
 

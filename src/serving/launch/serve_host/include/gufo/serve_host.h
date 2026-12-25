@@ -4,8 +4,7 @@
 /* What a `gufo serve` launcher written in Rust needs from the C++ server
  * around it (ServeLaunchContext): the provider options, the checks and
  * process setup every modality shares, the model runner, stderr and the model
- * load log. The
- * launchers' own functions, such as gufo_embed_launch, take it. */
+ * load log. A GufoServeLaunch or a launcher's own function takes it. */
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -31,9 +30,13 @@ typedef enum GufoServeOpen {
   GUFO_SERVE_THREW = 2,
 } GufoServeOpen;
 
-/* The exit status of a launcher that ends with the exception of a callback,
- * which the host rethrows, or with a bug of its own. */
+/* A launcher's exit statuses below zero are instructions to the host, never
+ * the exit code of a process.
+ * RETHROW: it ends with the exception of a callback, which the host rethrows,
+ * or with a bug of its own. */
 #define GUFO_SERVE_EXIT_RETHROW (-1)
+/* A usage error, status 2, after which the front end prints the usage. */
+#define GUFO_SERVE_EXIT_USAGE_HELP (-2)
 
 /* The callbacks run on the launching thread, during the launch only, and are
  * noexcept. The host keeps an exception, returns the failure value, and
@@ -58,9 +61,44 @@ typedef struct GufoServeHost {
    * name when it opened, else the reason. */
   GufoServeOpen (*open_runner)(void* context, GufoServeBytes model,
                                GufoServeWriteFn write, void* write_ctx);
-  /* Logs event=load_completed with `details`. */
-  void (*load_completed)(void* context, GufoServeBytes details);
+  /* Logs event=load_completed with `details`; `gpu_loaded` is false when the
+   * weights load later. */
+  void (*load_completed)(void* context, GufoServeBytes details,
+                         bool gpu_loaded);
+  /* What only this modality's launch needs, as its header says, or null. */
+  const void* modality;
 } GufoServeHost;
+
+/* A launch whose Rust caller owns the service it starts. */
+typedef struct GufoServeLaunch {
+  void* context;
+  /* Runs the launch, once. Sets `service` when the server should start, to
+   * the type its modality has; otherwise returns the exit status after the
+   * error was reported. */
+  int32_t (*launch)(void* context, const GufoServeHost* host,
+                    const void** service);
+  /* Drops the service: no request runs any more, and the runner is still
+   * loaded. */
+  void (*release)(void* context);
+} GufoServeLaunch;
+
+/* The server options every modality shares. */
+typedef struct GufoServeServerOptions {
+  GufoServeBytes host;
+  int32_t port;
+  /* gufo::server::LogLevel, or -1 without --log-level. */
+  int32_t log_level;
+  uint64_t session_count;
+  uint64_t max_connections;
+  uint64_t max_request_bytes;
+  bool verbose;
+} GufoServeServerOptions;
+
+/* Checks the options. Returns the gufo::server::LogLevel to log at and writes
+ * the log line of the options, or returns -1 and writes what is wrong with
+ * them. -2 on a bug, without a call of `write`. */
+int32_t gufo_serve_check_options(const GufoServeServerOptions* options,
+                                 GufoServeWriteFn write, void* write_ctx);
 
 #ifdef __cplusplus
 }

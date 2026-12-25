@@ -8,7 +8,9 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fake {
@@ -38,6 +40,13 @@ struct State {
   std::uint32_t draft_depth{0};
   // Tokens the package's own drafter gets right in each step without copies.
   std::uint32_t own_accepts{0};
+  // What the drafter reports it proposed per drafted step.
+  std::uint32_t proposals{UINT32_MAX};
+  // The package cannot open without its drafter, failing with this error.
+  std::string undrafted_error;
+  // How the last open that succeeded was asked for, and how many were tried.
+  bool opened_undrafted{false};
+  std::uint32_t opens{0};
   // What the fake chat program renders for the placeholder tool call.
   std::string tool_call_text{
       "<tool_call>\n{\"name\": \"qprobe\", \"arguments\": {\"zz\": "
@@ -45,12 +54,16 @@ struct State {
   std::string reasoning_close{"</think>"};
   // The body of the last request bound to a row: its sampling.
   std::string bound_body;
+  // The body of the last chat render.
+  std::string chat_body;
   // The document a request naming Q7copy9 renders in its prompt.
   std::string copy_text;
   // The output reader withholds tool calls from this marker on, as
   // packages' readers do.
   bool withhold_calls{false};
   std::string call_marker{"<tool_call>"};
+  // Byte tokens that stand for a control token, and its text.
+  std::map<std::int32_t, std::string> controls;
   // What the package's parser returns for the withheld calls: their JSON
   // array, or, when tools_error is nonempty, a failure with that error.
   std::string tools_json;
@@ -63,8 +76,15 @@ struct State {
   std::uint32_t opened_spans{0};
   // Runs as each decode epoch starts, under the runner's model lock.
   std::function<void()> on_decode;
-  // Runs as each chat render starts, under the runner's model lock.
-  std::function<void()> on_render;
+  // Input ranges {offset, count} a prepared request reports as images.
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> media;
+  // The consumed positions images were projected from, per request to do so.
+  std::vector<std::size_t> projected_from;
+  // Nonzero: request input that continues a row stops at the last multiple of
+  // this many tokens it reaches, as Qwen4 35B-A3B's epochs do.
+  std::size_t request_block{0};
+  // Whether each span of request input asked for a selection.
+  std::vector<bool> request_selects;
   // Pinning a row succeeds (no capacity otherwise); the pins made.
   bool pinnable{false};
   std::uint32_t pins{0};

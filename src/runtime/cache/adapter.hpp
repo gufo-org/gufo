@@ -6,6 +6,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "src/runtime/cache/cost.hpp"
@@ -106,6 +107,12 @@ public:
   [[nodiscard]] virtual std::span<const ComponentDescriptor> Components()
       const = 0;
   [[nodiscard]] virtual Identity CompatibilityIdentity() const = 0;
+  // The GPU architecture the state was computed on, such as "gfx1151", from an
+  // adapter whose runner drives the GPU through a runtime other than HIP; empty
+  // when that runtime does not say. Missing (the default): the cache asks HIP.
+  [[nodiscard]] virtual std::optional<std::string> DeviceArch() const {
+    return std::nullopt;
+  }
   [[nodiscard]] virtual std::unique_ptr<Slot> CreateSlot(MutationGuard&) = 0;
   [[nodiscard]] virtual std::vector<ComponentPosition> Positions(
       const Slot&) const = 0;

@@ -1,10 +1,14 @@
 #ifndef GUFO_SERVING_LAUNCH_SERVE_LAUNCH_CONTEXT_HPP_
 #define GUFO_SERVING_LAUNCH_SERVE_LAUNCH_CONTEXT_HPP_
 
-// What a modality launcher (src/serving/<context>/*_serve_launch.cpp)
-// receives from `RunServer`: the registry, the shared server options, the
+// What a modality launcher (src/serving/**/*_serve_launch.cpp)
+// receives from `LoadedServer`: the registry, the shared server options, the
 // provider options from the command line and the services it loads.
+#include <gufo/api.h>
+#include <gufo/serve_host.h>
+
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -18,29 +22,40 @@
 
 namespace gufo::server {
 
+class ApiHost;
 class AsrService;
-class DecisionService;
-class EmbeddingService;
-class ImageService;
 class InferenceBackend;
-class MediaService;
-class RerankService;
 class TtsService;
-class VideoJobService;
 
-/// The services one modality loads; HttpServer serves whichever are set.
+/// A model whose Rust service belongs to the serve command; its kind has the
+/// service.
+struct OwnedModel {
+  struct Release {
+    void operator()(const GufoServeLaunch* launch) const noexcept {
+      launch->release(launch->context);
+    }
+  };
+
+  std::shared_ptr<void> runner;
+  /// Drops the service, before `runner` goes.
+  std::unique_ptr<const GufoServeLaunch, Release> service;
+  GufoApiModelRunner embeddings{};
+  GufoApiModelRunner rerank{};
+  GufoApiDecisionRunner decisions{};
+  const GufoMediaService* media{};
+  const GufoImageService* images{};
+  const GufoVideoJobs* video{};
+};
+
+/// The services one modality loads; the server answers for whichever are set.
 struct ServeServices {
   std::shared_ptr<InferenceBackend> backend;
-  std::shared_ptr<VideoJobService> video_jobs;
   std::shared_ptr<TtsService> tts;
   std::shared_ptr<AsrService> asr;
-  std::shared_ptr<ImageService> images;
-  std::shared_ptr<EmbeddingService> embeddings;
-  std::shared_ptr<DecisionService> decisions;
-  std::shared_ptr<RerankService> rerank;
-  std::shared_ptr<MediaService> media;
+  OwnedModel model;
   /// TP=2 rank 0: the watch that exits once the pair broke. It holds the
-  /// backend only while it checks it; Serve stops and joins it first.
+  /// backend only while it checks it; it ends first, after a normal stop in
+  /// `Served().stopped`, otherwise as the services go.
   std::jthread tp_watch;
 };
 
@@ -48,11 +63,12 @@ class ServeLaunchContext {
 public:
   ServeLaunchContext(const ext::Registry& registry, ServeServerConfig server,
                      ServeProviderOptions provider_options,
-                     bool check_only = false)
-      : registry_(registry),
-        server_(std::move(server)),
-        provider_options_(std::move(provider_options)),
-        check_only_(check_only) {}
+                     bool check_only = false);
+  ~ServeLaunchContext();
+  ServeLaunchContext(const ServeLaunchContext&) = delete;
+  ServeLaunchContext& operator=(const ServeLaunchContext&) = delete;
+  ServeLaunchContext(ServeLaunchContext&&) = delete;
+  ServeLaunchContext& operator=(ServeLaunchContext&&) = delete;
 
   /// The launcher returns status 0 once every check that needs no model file
   /// passed.
@@ -65,6 +81,10 @@ public:
   }
   ServeServices& services() { return services_; }
 
+  /// Where the queue plan counts the GPU queues in use. A test sets it, as
+  /// other processes change the machine's count at any time.
+  void set_sys_root(std::filesystem::path root) { sys_root_ = std::move(root); }
+
   /// The provider options given on the command line, parsed against the
   /// registry; nullopt after reporting a usage error.
   std::optional<ext::ParsedOptions> ParseProviderOptions() const;
@@ -74,15 +94,18 @@ public:
   bool PrepareServerOptions(std::string_view subcommand,
                             std::uint32_t provider_hardware_queues = 0);
 
-  /// Serves the loaded services until shutdown.
-  ServeResult Serve();
+  /// The loaded services for the Rust server; valid while this lives.
+  GufoServedModel Served();
 
 private:
   const ext::Registry& registry_;
   ServeServerConfig server_;
   ServeProviderOptions provider_options_;
   bool check_only_;
+  std::filesystem::path sys_root_{"/sys"};
   ServeServices services_;
+  /// The routes of `Served`, which use the services.
+  std::unique_ptr<ApiHost> routes_;
 };
 
 // The primary served ID, or empty when the caller supplies none and the

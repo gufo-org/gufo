@@ -184,7 +184,7 @@ int CheckReal() {
         3 * 3 * h3::kDitModulationSlots * h3::kDitHiddenSize);
   CHECK(session->refined_text().size() == kTextRows * h3::kDitHiddenSize);
   CHECK(creation.core_weight_bytes > 0);
-  CHECK(creation.core_gemm_plan_validations == 4);
+  CHECK(creation.core_gemm_plan_validations == 0);
   CHECK(creation.core_weight_bytes < 4ULL * 1024ULL * 1024ULL * 1024ULL);
   CHECK(creation.peak_live_bytes < 8ULL * 1024ULL * 1024ULL * 1024ULL);
   CHECK(creation.scratch_address != 0);
@@ -223,6 +223,35 @@ int CheckReal() {
                           &error));
   CHECK(error.find("cancelled") != std::string::npos);
   error.clear();
+
+  // Sessions that share weights, AdaLN projections and refined text through a
+  // DenoiserReuse match the session that shares nothing.
+  h3::DenoiserReuse reuse;
+  const void* reused_weights = nullptr;
+  for (int round = 0; round < 2; ++round) {
+    h3::DenoiserTelemetry reuse_telemetry;
+    auto reusing =
+        h3::DenoiserSession::Create(*inventory,
+                                    {.geometry = *geometry,
+                                     .evaluations = 2,
+                                     .text_rows = kTextRows,
+                                     .active_blocks = 3},
+                                    {.layer50 = conditioning, .tags = {}},
+                                    nullptr, &reuse_telemetry, &error, &reuse);
+    CHECK(reusing != nullptr);
+    if (reusing == nullptr) {
+      std::cerr << error << '\n';
+      return 1;
+    }
+    CHECK(reuse.weights != nullptr);
+    CHECK(round == 0 || reuse.weights.get() == reused_weights);
+    reused_weights = reuse.weights.get();
+    h3::DenoiserVelocity same;
+    CHECK(reusing->Forward(0, video, audio, nullptr, &same, &reuse_telemetry,
+                           &error));
+    CHECK(same.video == velocity.video);
+    CHECK(same.audio == velocity.audio);
+  }
 
   std::cout << "H3 denoiser smoke rows=" << session->layout().rows()
             << " active_blocks=3"
@@ -313,7 +342,7 @@ int CheckOracle() {
     return 1;
   }
   CHECK(session->layout().rows() == 528);
-  CHECK(creation.core_gemm_plan_validations == 4);
+  CHECK(creation.core_gemm_plan_validations == 0);
   CheckBf16Boundary("refined_text", session->refined_text(), expected_refined,
                     0.02);
   CheckBf16Boundary("block0_modulation", session->block0_modulation(),
@@ -548,7 +577,7 @@ int CheckReuseSmoke() {
   CHECK(Finite(first_video));
   CHECK(Finite(first_audio));
   CHECK(first.forward_ms.size() == 3);
-  CHECK(first.dispatches == 142);
+  CHECK(first.dispatches == 112);
   CHECK(first.swap_bytes == 0);
 
   std::cout << "H3 denoiser reuse smoke active_blocks=3 steps=5 "

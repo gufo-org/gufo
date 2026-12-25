@@ -185,23 +185,32 @@ class GateTest(unittest.TestCase):
         self.assertIn("is not JSON", result["errors"][0])
         self.assertIn("FAIL", GATE.markdown(result))
 
-    def test_run_with_patch_id_is_fresh_across_rebase(self):
-        self.code(2)
-        # model-bench measures the working copy, the gate the head commit.
-        patch_id = GATE.bench.code_patch_id(self.repo.path, base="main")
-        self.assertEqual(GATE.bench.code_patch_id(self.repo.path, "HEAD", "main"), patch_id)
-        self.add_run("gufo-a", version="0" * 40, patch_id=patch_id)
+    def test_a_run_stays_fresh_when_code_changes_afterwards(self):
+        self.add_run("gufo-a", version=self.code(2))
         self.assertEqual(self.direct(self.run_gate()), {"foo": True})
-        # main moves on; rebasing the pull request keeps the patch-id.
-        self.repo.git("checkout", "-q", "main")
-        self.repo.commit({"src/runtime/core/other.cpp": "int other();\n"}, "main moves")
-        self.repo.git("checkout", "-q", "pr")
-        self.repo.git("rebase", "-q", "main")
-        self.assertTrue(self.run_gate()["ok"])
         self.code(3)
-        result = self.run_gate()
-        self.assertFalse(result["ok"])
-        self.assertIn("stale", result["direct"][0]["detail"])
+        self.repo.commit({"src/models/bar/bar.cpp": "int bar();\n"})
+        self.assertEqual(self.direct(self.run_gate()), {"foo": True, "bar": False})
+
+    def test_a_run_measured_on_a_squashed_branch_counts(self):
+        self.code(2)
+        self.add_run("gufo-a", version="f" * 40, dirty=True)
+        self.assertTrue(self.run_gate()["ok"])
+
+    def test_a_release_needs_runs_since_the_last_one(self):
+        with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": "2026-12-20T12:00:00Z"}):
+            self.repo.commit({"notes.txt": "released\n"}, "release")
+        self.repo.git("tag", "v1.0.0")
+        self.code(2)
+        gate = lambda: GATE.evaluate("v1.0.0", "HEAD", "chore(main): release 1.1.0", [], self.repo.path, release=True)
+        self.assertIn("unchanged", gate()["direct"][0]["detail"])
+        self.add_run("gufo-early", date="2026-12-19")
+        self.assertIn("before the last release (2026-12-20)", gate()["direct"][0]["detail"])
+        self.add_run("gufo-undated", date="")
+        self.assertFalse(gate()["ok"])
+        self.add_run("gufo-same-day", date="2026-12-20")
+        self.code(3)
+        self.assertTrue(gate()["ok"])
 
     def test_fresh_runs_must_cover_the_highlights(self):
         depth0, c8 = ("single-ar", {"depth": 0}), ("multi-ar", {"concurrency": 8})
@@ -221,10 +230,6 @@ class GateTest(unittest.TestCase):
         result = self.run_gate()
         self.assertTrue(result["ok"])
         self.assertIn("re-measures `single-ar[depth=0]`, `multi-ar[concurrency=8]`", result["direct"][0]["detail"])
-        # A result left from main's run does not count.
-        self.code(3)
-        self.add_run("gufo-new", points=[depth0], patch_id=GATE.bench.code_patch_id(self.repo.path, "HEAD", "main"))
-        self.assertFalse(self.run_gate()["ok"])
 
     def test_deep_highlight_points_are_left_to_campaigns(self):
         path = self.repo.path / "docs/internal/models/foo/benchmarks.json"
@@ -285,43 +290,24 @@ class GateTest(unittest.TestCase):
         self.add_run("gufo-old", version=code)
         self.assertTrue(self.run_gate()["ok"])
 
-    def test_run_at_last_code_commit_is_fresh(self):
-        code = self.code(2)
-        self.add_run("gufo-b", version=code)
-        self.repo.commit({"docs/internal/models/foo/README.md": "notes\n",
-                          ".github/workflows/x.yml": "on: push\n",
-                          "tools/ci/x.py": "pass\n"}, "not measured")
-        self.assertTrue(self.run_gate()["ok"])
-        self.add_run("gufo-c", version=code, dirty=True)
-        self.code(3)
-        result = self.run_gate()
-        self.assertFalse(result["ok"])
-        self.assertIn("1 later code commit", result["direct"][0]["detail"])
-        self.assertIn("dirty working copy", result["direct"][0]["detail"])
-        # A run copied from main is not a measurement of this pull request.
-        self.repo.git("reset", "-q", "--hard", "main")
-        self.code(2)
-        self.add_run("gufo-d", version=self.base)
-        self.assertFalse(self.run_gate()["ok"])
+    def test_loom_packages_replace_the_general_loom_file(self):
+        def package(name, runs=None):
+            doc = json.loads(bench(name, runs))
+            doc["model"]["sources"] = ["src/models/loom/**"]
+            doc["suites"] = [{"id": "loading", "results": [result(rid) for rid in runs or {}]}]
+            return {f"docs/internal/loom/{name}/benchmarks.json": json.dumps(doc)}
 
-    def test_merging_main_keeps_a_version_run_fresh(self):
-        code = self.code(2)
-        self.add_run("gufo-e", version=code)
-        self.repo.git("checkout", "-q", "main")
-        self.repo.commit({"src/runtime/core/core.cpp": "int core() { return 9; }\n"}, "main code")
-        self.repo.git("checkout", "-q", "pr")
-        self.repo.git("merge", "-q", "--no-edit", "main")
-        self.assertTrue(self.run_gate()["ok"])
-        # An edit made inside a merge changes code against both parents.
-        self.repo.git("checkout", "-q", "main")
-        self.repo.commit({"src/runtime/core/more.cpp": "int more();\n"}, "main again")
-        self.repo.git("checkout", "-q", "pr")
-        self.repo.git("merge", "-q", "--no-commit", "main")
-        self.repo.write({"src/runtime/core/more.cpp": "int more(int);\n"})
-        self.repo.git("commit", "-q", "-am", "evil merge")
-        self.assertFalse(self.run_gate()["ok"])
-        # A run measured at that merge counts.
-        self.add_run("gufo-f", version=self.repo.git("rev-parse", "HEAD"))
+        run = {"gufo-new": {"engine": "gufo", "version": "1" * 40, "date": "2026-12-24"}}
+        general = "docs/internal/models/loom/benchmarks.json"
+        self.repo.commit({general: bench("loom"), **package("one"), **package("two")})
+        self.repo.git("branch", "-f", "main")
+        self.repo.commit({"src/models/loom/loom.cpp": "int loom();\n", general: bench("loom", run)})
+        gate = self.run_gate()
+        self.assertEqual(self.direct(gate), {"loom/one": False, "loom/two": False})
+        self.assertIn("update docs/internal/loom/one/benchmarks.json", GATE.markdown(gate))
+        self.repo.commit(package("one", run))
+        self.assertEqual(self.direct(self.run_gate()), {"loom/one": True, "loom/two": False})
+        self.repo.commit(package("two", run))
         self.assertTrue(self.run_gate()["ok"])
 
     def test_nearby_and_including_models_are_advisory(self):
@@ -351,7 +337,6 @@ class GateTest(unittest.TestCase):
         result = self.run_gate()
         self.assertTrue(result["ok"])
         self.assertEqual(result["direct"], [])
-        self.assertIsNone(result["patch_id"])
 
     def test_cli_writes_the_step_summary(self):
         self.code(2)
@@ -389,6 +374,72 @@ class GateTest(unittest.TestCase):
         self.assertIn("Advisory: only the release pull request", out.getvalue())
         self.assertIn("NOT FRESH (advisory", out.getvalue())
         self.assertIn("model-bench.py --model foo", out.getvalue())
+
+
+    def test_changes_without_effect_are_listed_but_not_counted(self):
+        self.repo.commit({"src/models/foo/kernels/k.hip": "// a better comment\n"})
+        result = self.run_gate()
+        self.assertEqual(self.direct(result), {})
+        self.assertEqual(result["unchanged"], ["src/models/foo/kernels/k.hip"])
+        self.assertTrue(result["ok"])
+        self.assertIn("Not counted", GATE.markdown(result))
+        self.code(2)
+        result = self.run_gate()
+        self.assertEqual(self.direct(result), {"foo": False})
+        self.assertEqual(result["direct"][0]["files"], ["src/models/foo/foo.cpp"])
+
+    def test_added_and_deleted_files_count(self):
+        self.repo.commit({"src/models/foo/new.hpp": "// only a comment\n"})
+        self.assertEqual(self.direct(self.run_gate()), {"foo": False})
+        (self.repo.path / "src/models/bar/bar.cpp").unlink()
+        self.repo.commit({})
+        self.assertEqual(self.direct(self.run_gate()), {"foo": False, "bar": False})
+
+
+class ContentTest(unittest.TestCase):
+    """Both directions matter, but a missed change is the worse mistake."""
+
+    def check(self, path, before, after, same):
+        with self.subTest(path=path, before=before, after=after):
+            self.assertIs(GATE.CONTENT.same_content(path, before.encode(), after.encode()), same)
+
+    def test_cpp(self):
+        for before, after in [("int a; // x\n", "int a;\n"), ("/* x\n y */ f();\n", "f();\n"),
+                              ("  f( a );\n\n", "f( a );\n"), ("f();\r\n", "f();\n"),
+                              ("int a = 1'000; // it's\n", "int a = 1'000; // its\n")]:
+            self.check("a.cpp", before, after, True)
+        for before, after in [("a + ++b;", "a++ + b;"), ('s = "a  b";', 's = "a b";'),
+                              ('s = "http://a";', 's = "http://b";'), ('s = R"(// a)";', 's = R"(// b)";'),
+                              ("#define A\nf();", "#define A f();"), ("c = '\"'; // \"\n g();", "c = '\"'; h();"),
+                              ("// x \\\n f();\n", "// x\n f();\n"), ("x = 1'0; f('a');", "x = 1'0; f('b');"),
+                              ("a /* x */ b", "ab")]:
+            self.check("a.hip", before, after, False)
+
+    def test_cmake(self):
+        for before, after in [
+                ("add_library(a b.cpp) # x\n", "add_library(a b.cpp)\n"),
+                ("f(a)\nset_tests_properties(t PROPERTIES LABELS cpu)\ng(b)", "f(a)\ng(b)"),
+                ("add_test(NAME a COMMAND a)\n", "add_test(NAME a COMMAND $<IF:$<CONFIG:Debug>,(b),c>)\n")]:
+            self.check("extension.cmake", before, after, True)
+        for before, after in [
+                ("target_compile_options(a PRIVATE -O3)", "target_compile_options(a PRIVATE -O2)"),
+                ("f(-a -b)", "f(-a-b)"), ('f("a  b")', 'f("a b")'), ("f([[# a]])", "f([[# b]])"),
+                ("set(x add_test a)", "set(x add_test b)"), ("add_test(a) f(b)", "add_test(a) f(c)"),
+                ("f(a", "f(a #x\n")]:
+            self.check("CMakeLists.txt", before, after, False)
+
+    def test_manifests(self):
+        base = {"name": "a", "tests": [1], "targets": {"a": 1}}
+        for change, same in [({"tests": []}, True), ({"docs": {}}, True), ({"targets": {"a": True}}, False),
+                             ({"unknown": 1}, False)]:
+            self.check("extension.json", json.dumps(base), json.dumps(base | change), same)
+        self.check("other.json", "{}", "{ }", False)
+        self.check("extension.json", '{"a": 1, "a": 2}', '{"a": 2, "a": 2}', False)
+        self.check("extension.json", "{", "{ ", False)
+
+    def test_unknown_types_and_encodings_count(self):
+        self.check("a.py", "a = 1  # x\n", "a = 1\n", False)
+        self.assertFalse(GATE.CONTENT.same_content("a.cpp", b"\xff//a", b"\xff//b"))
 
 
 class GlobTest(unittest.TestCase):

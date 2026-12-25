@@ -488,6 +488,7 @@ public:
     if (stopping_.exchange(true)) {
       return;
     }
+    (void)socket_->Drain(kTpDrainTimeout);
     socket_->Shutdown();
     if (reader_.joinable()) {
       reader_.join();
@@ -901,6 +902,9 @@ public:
   }
   [[nodiscard]] cache::Identity CompatibilityIdentity() const override {
     return identity_;
+  }
+  [[nodiscard]] std::optional<std::string> DeviceArch() const override {
+    return inner_->DeviceArch();
   }
   [[nodiscard]] std::unique_ptr<cache::Slot> CreateSlot(
       cache::MutationGuard& guard) override {
@@ -1345,10 +1349,10 @@ bool TpMirroredRunner::AwaitDependencies(std::uint64_t sequence) const {
   // A verdict follows within one round trip once rank 1 reaches a producer's
   // end, so only a producer that has ended can be overdue. One still open may
   // legitimately run for much longer than this request.
-  const auto grace = dependency_grace_;
   std::unique_lock<std::mutex> lock(mutex_);
   std::optional<std::chrono::steady_clock::time_point> deadline;
   for (;;) {
+    const auto grace = dependency_grace_;
     const auto found = dependencies_.find(sequence);
     if (found == dependencies_.end()) {
       return true;
@@ -1566,6 +1570,10 @@ sampling::JsonConstraint::ToolFormat TpMirroredRunner::ToolFormat() const {
 
 std::string TpMirroredRunner::ToolDialectId() const {
   return inner_->ToolDialectId();
+}
+
+bool TpMirroredRunner::EnforcesToolArguments(const ChatRequest& request) const {
+  return inner_->EnforcesToolArguments(request);
 }
 
 TextModelRunner::ReasoningTags TpMirroredRunner::ReasoningBudgetTags() const {
@@ -2103,6 +2111,11 @@ TextDecodeStep TpMirroredRunner::DecodeStep(
     return TextModelRunner::DecodeStep(state, max_tokens, sampler);
   }
   const auto draw = sampler.SaveDrawState();
+  // Asked before the send, as in DecodeBatch: it takes mutex_, which a cache
+  // capture holds while it waits for a channel slot. Once rank 1 has the
+  // decode it frees no slot until this rank joins the forward, so taking the
+  // lock in between can deadlock the pair.
+  const bool constraint_shared = ConstraintShared(state, sampler);
   const auto sent = Send(
       mirrored.id(), {.op = TpInstructionOp::kDecode,
                       .state = mirrored.id(),
@@ -2112,7 +2125,7 @@ TextDecodeStep TpMirroredRunner::DecodeStep(
                       .drafts = ToWire(std::size_t{*plan} + 1, "draft count")});
   TextDecodeStep step;
   try {
-    CallScope scope(*this, sent.index, ConstraintShared(state, sampler));
+    CallScope scope(*this, sent.index, constraint_shared);
     step = scope.Run([&] {
       return tp_->DecodeStepPlanned(mirrored.inner(), count, sampler, *plan);
     });

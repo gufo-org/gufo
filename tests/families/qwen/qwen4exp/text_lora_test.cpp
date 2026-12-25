@@ -662,7 +662,7 @@ struct ExecutorTestAccess {
   static void CheckRoutedRoutes(
       Executor& exec, const hip::DeviceLoraPlan& full,
       std::span<const test::dense_lora::Adapter> adapters) {
-    using test::dense_lora::Require;
+    using test::dense_lora::DownloadRows, test::dense_lora::Require;
     const auto& c = exec.config();
     const std::uint32_t used = c.num_experts_used, ff = c.expert_ff,
                         hidden = c.hidden_size;
@@ -688,20 +688,6 @@ struct ExecutorTestAccess {
     struct Run {
       std::vector<std::int32_t> ids;
       std::vector<float> weights, x, down, out;
-    };
-    const auto widen = [](const void* device, std::size_t n, bool half) {
-      std::vector<float> v(n);
-      if (half) {
-        std::vector<__half> h(n);
-        HIP_CHECK(hipMemcpy(h.data(), device, n * sizeof(__half),
-                            hipMemcpyDeviceToHost));
-        std::transform(h.begin(), h.end(), v.begin(),
-                       [](__half e) { return __half2float(e); });
-      } else {
-        HIP_CHECK(hipMemcpy(v.data(), device, n * sizeof(float),
-                            hipMemcpyDeviceToHost));
-      }
-      return v;
     };
     std::string error;
     const auto run = [&](const DeviceLayer& l, Route route,
@@ -736,12 +722,14 @@ struct ExecutorTestAccess {
       Run result{std::vector<std::int32_t>(slots), {}, {}, {}, {}};
       HIP_CHECK(hipMemcpy(result.ids.data(), base.ids,
                           slots * sizeof(std::int32_t), hipMemcpyDeviceToHost));
-      result.weights = widen(base.weights, slots, false);
-      result.x = widen(*half ? static_cast<const void*>(base.up_e)
-                             : static_cast<const void*>(base.gate_e),
-                       slots * ff, *half);
-      result.down = widen(base.down_e, slots * hidden, *half);
-      result.out = widen(output.data(), std::size_t{n} * hidden, false);
+      result.weights = DownloadRows(base.weights, {slots, 1}, false);
+      result.x = DownloadRows(*half ? static_cast<const void*>(base.up_e)
+                                    : static_cast<const void*>(base.gate_e),
+                              {slots, ff}, *half);
+      // Prefill without an adapter leaves gaps between its F16 expert rows.
+      result.down = DownloadRows(
+          base.down_e, {slots, hidden, *half ? exec.expert_stride_ : 0}, *half);
+      result.out = DownloadRows(output.data(), {n, hidden}, false);
       return result;
     };
     struct Term {

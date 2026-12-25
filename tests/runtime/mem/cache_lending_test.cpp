@@ -59,6 +59,7 @@ int main() {
   int state_segments = 1;
   int sheds = 0;
   bool may_lend = false;
+  std::vector<std::pair<std::size_t, std::size_t>> host_pages;
   std::vector<std::optional<gufo::hip::BackingBlock>> held;
   auto backing = std::make_unique<gufo::hip::CommittedBackingPool>(
       ledger, gufo::hip::BackingPoolConfig{
@@ -73,7 +74,10 @@ int main() {
                     ++sheds;
                     return true;
                   },
-                  [&] { return may_lend; }});
+                  [&] { return may_lend; }, nullptr,
+                  [&](std::size_t segment, std::size_t committed) {
+                    host_pages.emplace_back(segment, committed);
+                  }});
   assert(backing->Lends());
   // Fill both segments with one 2 MiB payload per page, so no page is free
   // and each eviction frees exactly one: the host-page segment's first (they
@@ -86,6 +90,16 @@ int main() {
     held.emplace_back(std::move(block));
   }
   assert(backing->CommittedBytes() == capacity);
+  // Reported for the segment on host pages, not for the one on state pages.
+  assert(host_pages.size() == 1);
+  assert(host_pages.front() == std::pair(kSegment, capacity));
+  // Evicting a payload of the first segment gives sessions its page, one of
+  // the second nothing.
+  assert(backing->OnStatePage(held.front()->Bytes().data()));
+  assert(backing->OnStatePage(held[kSegment / kPageBytes - 1]->Bytes().data()));
+  assert(!backing->OnStatePage(held[kSegment / kPageBytes]->Bytes().data()));
+  assert(!backing->OnStatePage(held.back()->Bytes().data()));
+  assert(!backing->OnStatePage(nullptr));
   // The state segment's pages are one pointer for the CPU and the GPU.
   const auto first = held.front()->Bytes();
   std::byte* device = nullptr;

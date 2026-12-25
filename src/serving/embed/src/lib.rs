@@ -6,7 +6,8 @@
 //! the service asks a [`Request`] to run and reads the [`Report`] in place.
 //! Queueing and batching across requests happen inside the runner, so the
 //! service has no thread, queue or lock of its own. `include/gufo/embed.h`
-//! is the C interface and `cpp/` the C++ side.
+//! is the C interface, for tests, and `cpp/` opens the runners. The serve
+//! command owns the service it starts.
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
@@ -20,6 +21,7 @@ mod request;
 mod service;
 
 pub use capability::Capability;
+pub use ffi::GufoEmbedService;
 pub use launch::{LaunchConfig, launch};
 pub use prompts::Prompts;
 pub use request::{Outcome, Parts, Raised, Report, Request, RunnerOutcome};

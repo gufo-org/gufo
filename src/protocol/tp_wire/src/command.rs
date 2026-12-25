@@ -11,6 +11,9 @@ pub const KIND_INSTRUCTION: u8 = 2;
 /// the last command, outside any request, and carries nothing.
 pub const KIND_GOODBYE: u8 = 3;
 
+/// The payload of a goodbye, the smallest command.
+pub const SMALLEST_BYTES: usize = 12;
+
 const MAX_PROMPT_TOKENS: usize = 1 << 20;
 const MAX_BATCH_MEMBERS: usize = 8;
 const MAX_CLIENT_ID_BYTES: usize = 4096;

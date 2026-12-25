@@ -10,9 +10,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <gufo/ext/experimental/expert_stream.hpp>
 #include <gufo/ext/experimental/host_allocations.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/state.hpp>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -25,6 +27,7 @@
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_sparse_gemv.hpp"
 #include "src/models/nemochonk_nano/nemochonk_config.hpp"
+#include "src/models/nemochonk_nano/nemochonk_pass_plan.hpp"
 
 namespace gufo::core {
 class GgufReader;
@@ -234,9 +237,11 @@ private:
 /// How the trunk's routed experts are held.
 struct ExpertStreaming {
   /// Keep the other weights resident and stream the routed experts from the
-  /// model files through a bounded device cache (gufo::expert_stream).
-  bool stream{false};
-  /// Most bytes the expert cache may take; nonzero implies `stream`. Zero:
+  /// model files through a bounded device cache (gufo::expert_stream). False
+  /// keeps every expert resident, and Load fails when the model does not
+  /// fit; nullopt streams only then.
+  std::optional<bool> stream;
+  /// Most bytes the expert cache may take; nonzero streams. Zero:
   /// what serving grants (TextRunnerExpertCacheClaim).
   std::uint64_t cache_bytes{0};
   /// Memory the host keeps resident beside the engine (the vision
@@ -244,33 +249,24 @@ struct ExpertStreaming {
   std::uint64_t other_resident_bytes{0};
 };
 
-/// How Load chose to stream: `needed` is what the resident model would take
-/// (weights, MTP, other_resident_bytes, a 4 GiB reserve) and `available`
-/// the host's available memory then; both are zero when streaming was asked
-/// for.
-struct ExpertStreamingDecision {
-  bool automatic{false};
-  std::uint64_t needed_bytes{0};
-  std::uint64_t available_bytes{0};
-};
-
 class Engine {
 public:
   /// Most rows one prefill pass runs; longer prompts take several passes.
   static constexpr int kPassRows = 32768;
-  /// Rows of serving's shared prompt passes, while another request could
-  /// join or decodes (the runner's scheduling profile).
-  static constexpr int kSharedPassRows = 2048;
-  /// Prompt passes up to this many rows use resident scratch; wider ones a
-  /// transient ScratchArena set (PrefillPassRows).
-  static constexpr int kNarrowPassRows = 4096;
+  /// Rows of serving's shared prompt passes while the experts stream (another
+  /// request could join or decodes); also their cache's narrow_rows.
+  static constexpr int kStreamedSharedPassRows = 2048;
+  /// Pass widths of the prompt plan (nemochonk_pass_plan.hpp). kLastPassRows is
+  /// also the resident scratch's rows (kNarrowPassRows while the experts
+  /// stream); wider passes use a transient ScratchArena set (PrefillPassRows).
+  static constexpr int kNarrowPassRows = nemochonk::kNarrowPassRows;
+  static constexpr int kLastPassRows = nemochonk::kLastPassRows;
   /// Most rows one Verify runs (the token plus its drafts).
   static constexpr int kMaxVerifyRows = 8;
-  /// Greedy MTP policy: up to kDraftDepth drafts, a further draft only after
-  /// one the MTP head gives at least kDraftGate probability. Measured (600
-  /// prompt tokens, 256 generated, wikitext / code): depth 2 54.0 / 51.2
-  /// tok/s, depth 3 ungated 51.8 / -, gated 0.5 54.3 / 51.6, 0.7 55.6 /
-  /// 52.8, 0.85 55.4 / 52.2.
+  /// Most MTP drafts a step (the layer was trained for three); how many of
+  /// them a pass verifies is up to VerifyPlanner and BatchVerifyPlanner. The
+  /// checks' fixed policy drafts on only after a draft of probability
+  /// kDraftGate.
   static constexpr int kDraftDepth = 3;
   /// Most drafts a long context match proposes (NemoChonkMtpDraftBackend).
   static constexpr int kLookupDepth = kMaxVerifyRows - 1;
@@ -298,8 +294,8 @@ public:
   /// token_embd and output are byte-identical to the trunk's and are not
   /// loaded twice). `reader`: the trunk GGUF already open (the host's),
   /// else it is opened here.
-  /// Streams the routed experts as `streaming` asks, and also when the
-  /// whole model would not fit the host's available memory.
+  /// Streams the routed experts as `streaming` asks; left open, when the
+  /// whole model would not fit (expert_stream::DecideResidency).
   [[nodiscard]] static std::unique_ptr<Engine> Load(
       const std::string& model, std::size_t max_context, std::string* error,
       const std::string& mtp_model = {},
@@ -310,8 +306,19 @@ public:
   [[nodiscard]] std::size_t max_context() const { return max_context_; }
   [[nodiscard]] std::size_t weight_bytes() const { return weight_bytes_; }
   [[nodiscard]] hipStream_t stream() const { return stream_; }
+  /// Waits for everything on stream(), then throws when a wait inside a
+  /// launch gave up since the last check (hipk::WaitBound): the results are
+  /// wrong and the sessions that ran must be invalidated, not run again (their
+  /// recurrent state has moved). Every step ends with it before its tokens or
+  /// state are used. The engine itself is ready for the next step.
+  void Synchronize(const char* what);
+  /// After a step that failed otherwise: waits for the stream and drops a
+  /// wait's error, which belongs to that step.
+  void Settle() noexcept;
   [[nodiscard]] const core::GgufReader& reader() const { return *reader_; }
   [[nodiscard]] bool has_mtp() const { return mtp_loaded_; }
+  /// Whether the main and the side stream ran concurrently at load.
+  [[nodiscard]] bool side_concurrent() const { return side_concurrent_; }
   [[nodiscard]] const core::GgufReader* mtp_reader() const {
     return mtp_reader_.get();
   }
@@ -320,7 +327,9 @@ public:
   [[nodiscard]] expert_stream::Store* expert_store() const {
     return expert_store_.get();
   }
-  [[nodiscard]] const ExpertStreamingDecision& streaming_decision() const {
+  /// Why the experts stream; needed_bytes is zero when that was asked for.
+  [[nodiscard]] const expert_stream::ResidencyDecision& streaming_decision()
+      const {
     return streaming_decision_;
   }
 
@@ -351,6 +360,16 @@ public:
   /// Most rows one prompt pass runs: kPassRows, or kNarrowPassRows while
   /// the experts stream.
   [[nodiscard]] std::size_t PassLimit() const;
+  /// Rows of the next pass of a prompt with `remaining` tokens left, at most
+  /// `limit` and with the `cover` rows its captures need (PlanPassRows with
+  /// this engine's scratch).
+  [[nodiscard]] std::size_t PromptPassRows(
+      std::size_t remaining,
+      std::size_t limit = std::numeric_limits<std::size_t>::max(),
+      std::size_t cover = 0) const;
+  /// Most rows of a shared prompt pass: kNarrowPassRows, or
+  /// kStreamedSharedPassRows while the experts stream.
+  [[nodiscard]] std::size_t SharedPassRows() const;
   /// Whether a pass of `rows` rows could run now. With demand mapping it maps
   /// nothing; without, it allocates the wide scratch (then kept) if it fits.
   [[nodiscard]] bool PreparePassRows(std::size_t rows);
@@ -377,7 +396,7 @@ public:
   void Decode(Session& s, std::span<const std::int32_t> tokens,
               float* logits_out, std::optional<float> screen = std::nullopt);
   /// Most sessions one DecodeBatch runs.
-  static constexpr int kMaxDecodeBatch = 8;
+  static constexpr int kMaxDecodeBatch = 16;
   /// One token for each of `sessions` (distinct, at most kMaxDecodeBatch) in
   /// one pass: row r is token r of session r, and its logits go to that
   /// session's logits(). The weights are read once for all rows; each row's
@@ -387,8 +406,9 @@ public:
   void DecodeBatch(std::span<Session* const> sessions,
                    std::span<const std::int32_t> tokens,
                    std::optional<float> screen = std::nullopt);
-  /// Most sessions one VerifyBatch runs, and most rows of any batch.
-  static constexpr int kMaxVerifyBatch = 8;
+  /// Most sessions one VerifyBatch runs, and most rows of any batch: rows
+  /// that the sessions' tokens leave free verify drafts.
+  static constexpr int kMaxVerifyBatch = 16;
   static constexpr int kMaxBatchRows = 16;
   /// Verify of several sessions in one pass: session l runs `tokens[l]`
   /// (1..kMaxVerifyRows), its rows after those of the sessions before it;
@@ -496,6 +516,14 @@ private:
   };
   [[nodiscard]] StateLayout DeclareState() const;
   [[nodiscard]] Scratch& PrefillScratch(int rows);
+  /// Sets the rows of the pass whose final streams are read: without the MTP
+  /// head, the logit rows and the in-pass checkpoints'.
+  void FinalRows(Scratch& sc, int rows, int logit_rows) const;
+  /// The last block after its mixer (whose normed output is `mixed`) for
+  /// sc.final_rows only.
+  void FinishRows(const DeviceBlock& b, Scratch& sc, const _Float16* mixed);
+  /// Waits, asleep, for everything a prompt pass queued on stream_.
+  void FinishPrefill(const char* what);
   [[nodiscard]] bool WideFits() const;
   /// Without demand mapping: allocates and carves wide_block_ (false when
   /// the device refuses it).
@@ -568,16 +596,26 @@ private:
             std::optional<float> screen = {});
   void MmRead(Scratch& sc, const hipk::Q8Matrix& w, const float* x, bool x_f16,
               int ldx, float* y, int ldy, int rows, hipk::Epilogue ep);
-  /// Attention mixer of an MQA block on `xa` into sc.upd.
+  /// Attention mixer of an MQA block on `xa` into sc.upd. Runs held experts
+  /// (Scratch::experts_held, with `add_later`) once the keys are selected.
   void MqaMixer(const DeviceBlock& b, Session::Mqa& kv, Scratch& sc, int rows,
-                std::size_t pos0, const float* xa);
+                std::size_t pos0, const float* xa, bool add_later = false);
   /// Queues the block's routed experts, from the router to the normed latent
   /// (sc.latn), on side_ (joined by lat_ev_), beside the block's mixer and
   /// shared expert; false, queueing nothing, when not supported. With
   /// `add_later` also their latent_up, to sc.lup: the caller's next residual
   /// write adds sc.upd_add to the update. With `mx`, first makes xs, its norm.
+  /// With `routes_only` just the routes and the latent: RunExperts follows.
   bool QueueExperts(const DeviceBlock& b, Scratch& sc, int rows,
-                    const float* xs, bool add_later, const float* mx = nullptr);
+                    const float* xs, bool add_later, const float* mx = nullptr,
+                    bool routes_only = false);
+  void RunExperts(const DeviceBlock& b, Scratch& sc, int rows, bool add_later);
+  /// Weight prefetches of narrow passes (hipk::Prefetch) on side_: the block
+  /// after `b`'s input projection once `b`'s last Down is done, and what
+  /// follows `b`'s GDP mixer once its projection is.
+  void PrefetchInput(const DeviceBlock& b, int rows);
+  void PrefetchAfterGdp(const DeviceBlock& b);
+  [[nodiscard]] const hipk::Q8Matrix* NextInput(const DeviceBlock& b) const;
   /// Routed + shared experts into sc.upd (shared on `xf`, F16 values when
   /// `xf_f16`; routed on `xs`).
   void MoeFfn(const DeviceBlock& b, Scratch& sc, int rows, const float* xf,
@@ -616,7 +654,7 @@ private:
   std::unique_ptr<expert_stream::Store> expert_store_;
   int moe_layers_{0};
   int last_moe_layer_{-1};  // the store's last prepared layer
-  ExpertStreamingDecision streaming_decision_;
+  expert_stream::ResidencyDecision streaming_decision_;
   hipEvent_t route_ev_{};  // a streamed block's routes are written
   hipk::Q8Matrix token_embd_{}, output_{};
   const float* output_norm_{};
@@ -633,6 +671,15 @@ private:
   hipStream_t idx_side_{};
   hipEvent_t idx_ev_{};
   unsigned* gdp_sync_{nullptr};  // hipk::GdpDecodeFused counters (stream_)
+  std::size_t gdp_sync_bytes_{0};
+  unsigned* gdp_pairs_{nullptr};  // hipk::GdpMegaArgs::pairs_done
+  unsigned gdp_launches_{0};      // that count into it
+  unsigned* down_done_{nullptr};  // hipk::ColGemvQ8's blocks done, and queued
+  unsigned down_queued_{0};
+  // True when stream_ and side_ executed concurrently at load (distinct
+  // hardware queues); false disables cross-stream spin-waits (prefetch, expert
+  // hold).
+  bool side_concurrent_{false};
   std::unique_ptr<Scratch> prefill_scratch_;  // kNarrowPassRows, resident
   std::unique_ptr<mem::ScratchArena> prefill_arena_;  // wide_scratch_'s rows
   std::unique_ptr<Scratch> wide_scratch_;             // kPassRows
@@ -641,6 +688,7 @@ private:
   void* wide_block_{nullptr};
   std::size_t wide_bytes_{0};  // its size (0: no wide passes)
   hipEvent_t cancel_ev_[2]{};  // pacing of the cancellation points
+  hipEvent_t pass_ev_{};       // the end of a prompt pass (FinishPrefill)
   std::unique_ptr<Scratch> decode_scratch_;
 
   // MTP head (sidecar).
@@ -692,10 +740,15 @@ private:
     float argmax_value[kMaxBatchRows];
     std::int32_t top_ids[kMaxDraftTop];
     float top_vals[kMaxDraftTop];
+    unsigned wait_gave_up;  // hipk::WaitBound, until Synchronize or Settle
   };
   hip::HostAllocations host_storage_;  // host_out_, kept out of compaction
   HostOut* host_out_{};
   HostOut* host_dev_{};
+  hipk::WaitBound waits_;  // of every launch with waits
+  /// Whether a wait gave up (stream_ idle); then logs it and zeroes the
+  /// counters and the word.
+  bool TakeWaitError();
   float* batch_logits_{};  // [kMaxBatchRows][vocab]
   float* lane_h_{};        // [kMaxVerifyRows][3072]: a lane's xh_all
   std::vector<Lane> verify_lanes_;

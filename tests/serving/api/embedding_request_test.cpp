@@ -18,8 +18,8 @@
 #include <vector>
 
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/api/embeddings_api.hpp"
 #include "tests/serving/api/pinned_outcomes.hpp"
+#include "tests/serving/api/route_answer.hpp"
 
 namespace {
 
@@ -108,7 +108,7 @@ std::string Outcome(Side& side, const HttpRequest& request) {
   side.received.clear();
   HttpResponse response;
   try {
-    response = gufo::server::HandleEmbeddingsApiRequest(request, *side.service);
+    response = gufo::test::HandleEmbeddingsApiRequest(request, *side.service);
   } catch (const std::exception& error) {
     return std::string("exception: ") + error.what();
   }

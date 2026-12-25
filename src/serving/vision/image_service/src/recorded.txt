@@ -1,0 +1,434 @@
+=== image request bounds ===
+defaults: ok
+  full: ok
+  bare: ok
+  legacy: ok
+prompt bytes: ok
+  full: ok
+  bare: ok
+  legacy: ok
+negative bytes: ok
+  full: ok
+  bare: invalid_argument: model bare does not support negative_prompt or guidance_scale
+  legacy: invalid_argument: model legacy does not support negative_prompt or guidance_scale
+prompt bytes: invalid_argument: image prompt exceeds 64 KiB
+  full: ok
+  bare: ok
+  legacy: ok
+negative bytes: invalid_argument: negative_prompt exceeds 64 KiB
+  full: ok
+  bare: invalid_argument: model bare does not support negative_prompt or guidance_scale
+  legacy: invalid_argument: model legacy does not support negative_prompt or guidance_scale
+size 32x32: ok
+  full: ok
+  bare: ok
+  legacy: ok
+size 31x32: invalid_argument: image size must be multiples of 32, at most 4096 per side and 4.5 megapixels
+  full: ok
+  bare: ok
+  legacy: ok
+size 0x32: invalid_argument: image size must be multiples of 32, at most 4096 per side and 4.5 megapixels
+  full: ok
+  bare: ok
+  legacy: ok
+size -32x32: invalid_argument: image size must be multiples of 32, at most 4096 per side and 4.5 megapixels
+  full: ok
+  bare: ok
+  legacy: ok
+size 32x48: invalid_argument: image size must be multiples of 32, at most 4096 per side and 4.5 megapixels
+  full: ok
+  bare: ok
+  legacy: ok
+size 4096x1152: ok
+  full: ok
+  bare: ok
+  legacy: ok
+size 4096x1184: invalid_argument: image size must be multiples of 32, at most 4096 per side and 4.5 megapixels
+  full: ok
+  bare: ok
+  legacy: ok
+size 4128x32: invalid_argument: image size must be multiples of 32, at most 4096 per side and 4.5 megapixels
+  full: ok
+  bare: ok
+  legacy: ok
+size 32x4128: invalid_argument: image size must be multiples of 32, at most 4096 per side and 4.5 megapixels
+  full: ok
+  bare: ok
+  legacy: ok
+size 2400x1792: ok
+  full: ok
+  bare: ok
+  legacy: ok
+size -2147483648x32: invalid_argument: image size must be multiples of 32, at most 4096 per side and 4.5 megapixels
+  full: ok
+  bare: ok
+  legacy: ok
+steps -1: invalid_argument: image steps must be between 2 and 100
+  full: ok
+  bare: ok
+  legacy: ok
+steps 0: ok
+  full: ok
+  bare: ok
+  legacy: ok
+steps 1: invalid_argument: image steps must be between 2 and 100
+  full: ok
+  bare: ok
+  legacy: ok
+steps 2: ok
+  full: ok
+  bare: ok
+  legacy: ok
+steps 100: ok
+  full: ok
+  bare: ok
+  legacy: ok
+steps 101: invalid_argument: image steps must be between 2 and 100
+  full: ok
+  bare: ok
+  legacy: ok
+references: ok
+  full: ok
+  bare: invalid_argument: model bare does not support image edits
+  legacy: ok
+references: ok
+  full: ok
+  bare: invalid_argument: model bare does not support image edits
+  legacy: ok
+references: invalid_argument: image edits accept at most 10 reference images
+  full: ok
+  bare: invalid_argument: model bare does not support image edits
+  legacy: ok
+reference without pixels: invalid_argument: invalid RGBA image dimensions
+  full: ok
+  bare: invalid_argument: model bare does not support image edits
+  legacy: ok
+reference with missing bytes: invalid_argument: invalid RGBA image dimensions
+  full: ok
+  bare: invalid_argument: model bare does not support image edits
+  legacy: ok
+reference with a negative size: invalid_argument: invalid RGBA image dimensions
+  full: ok
+  bare: invalid_argument: model bare does not support image edits
+  legacy: ok
+reference past the limit: invalid_argument: invalid RGBA image dimensions
+  full: ok
+  bare: invalid_argument: model bare does not support image edits
+  legacy: ok
+references past the limit together: invalid_argument: reference images exceed 32 megapixels combined
+  full: ok
+  bare: invalid_argument: model bare does not support image edits
+  legacy: ok
+guidance: ok
+  full: ok
+  bare: ok
+  legacy: ok
+guidance: ok
+  full: ok
+  bare: ok
+  legacy: ok
+guidance: ok
+  full: ok
+  bare: invalid_argument: model bare does not support negative_prompt or guidance_scale
+  legacy: invalid_argument: model legacy does not support negative_prompt or guidance_scale
+guidance: ok
+  full: ok
+  bare: invalid_argument: model bare does not support negative_prompt or guidance_scale
+  legacy: invalid_argument: model legacy does not support negative_prompt or guidance_scale
+guidance: invalid_argument: guidance_scale must be from 0 to 100
+  full: ok
+  bare: invalid_argument: model bare does not support negative_prompt or guidance_scale
+  legacy: invalid_argument: model legacy does not support negative_prompt or guidance_scale
+guidance: invalid_argument: guidance_scale must be from 0 to 100
+  full: ok
+  bare: ok
+  legacy: ok
+guidance: invalid_argument: guidance_scale must be from 0 to 100
+  full: ok
+  bare: ok
+  legacy: ok
+strength alone: invalid_argument: strength below 1 requires an input image
+  full: ok
+  bare: invalid_argument: model bare does not support image to image (strength)
+  legacy: invalid_argument: model legacy does not support image to image (strength)
+strength: ok
+  full: ok
+  bare: invalid_argument: model bare does not support image to image (strength)
+  legacy: invalid_argument: model legacy does not support image to image (strength)
+strength alone: invalid_argument: strength must be from 0.01 to 1
+  full: ok
+  bare: invalid_argument: model bare does not support image to image (strength)
+  legacy: invalid_argument: model legacy does not support image to image (strength)
+strength: invalid_argument: strength must be from 0.01 to 1
+  full: ok
+  bare: invalid_argument: model bare does not support image to image (strength)
+  legacy: invalid_argument: model legacy does not support image to image (strength)
+strength alone: invalid_argument: strength below 1 requires an input image
+  full: ok
+  bare: invalid_argument: model bare does not support image to image (strength)
+  legacy: invalid_argument: model legacy does not support image to image (strength)
+strength: ok
+  full: ok
+  bare: invalid_argument: model bare does not support image to image (strength)
+  legacy: invalid_argument: model legacy does not support image to image (strength)
+strength alone: ok
+  full: ok
+  bare: ok
+  legacy: ok
+strength: ok
+  full: ok
+  bare: ok
+  legacy: ok
+strength alone: invalid_argument: strength must be from 0.01 to 1
+  full: ok
+  bare: ok
+  legacy: ok
+strength: invalid_argument: strength must be from 0.01 to 1
+  full: ok
+  bare: ok
+  legacy: ok
+strength alone: invalid_argument: strength must be from 0.01 to 1
+  full: ok
+  bare: ok
+  legacy: ok
+strength: invalid_argument: strength must be from 0.01 to 1
+  full: ok
+  bare: ok
+  legacy: ok
+a bad start image: invalid_argument: invalid RGBA image dimensions
+  full: ok
+  bare: ok
+  legacy: ok
+mask alone: invalid_argument: mask requires a start image
+  full: ok
+  bare: invalid_argument: model bare does not support inpainting (mask)
+  legacy: invalid_argument: model legacy does not support inpainting (mask)
+mask: ok
+  full: ok
+  bare: invalid_argument: model bare does not support inpainting (mask)
+  legacy: invalid_argument: model legacy does not support inpainting (mask)
+mask of another width: invalid_argument: mask must have the start image's size (4x3)
+  full: ok
+  bare: invalid_argument: model bare does not support inpainting (mask)
+  legacy: invalid_argument: model legacy does not support inpainting (mask)
+mask of another height: invalid_argument: mask must have the start image's size (4x3)
+  full: ok
+  bare: invalid_argument: model bare does not support inpainting (mask)
+  legacy: invalid_argument: model legacy does not support inpainting (mask)
+mask with missing bytes: invalid_argument: mask must have the start image's size (4x3)
+  full: ok
+  bare: invalid_argument: model bare does not support inpainting (mask)
+  legacy: invalid_argument: model legacy does not support inpainting (mask)
+empty mask: invalid_argument: mask selects no pixels to repaint (transparent pixels on /v1/images/edits; white pixels on img2img, black with inpainting_mask_invert)
+  full: ok
+  bare: invalid_argument: model bare does not support inpainting (mask)
+  legacy: invalid_argument: model legacy does not support inpainting (mask)
+one pixel: ok
+  full: ok
+  bare: invalid_argument: model bare does not support inpainting (mask)
+  legacy: invalid_argument: model legacy does not support inpainting (mask)
+transparent: ok
+  full: ok
+  bare: invalid_argument: model bare does not support transparent backgrounds; use background auto or opaque
+  legacy: ok
+opaque: ok
+  full: ok
+  bare: ok
+  legacy: ok
+adapter without a name: invalid_argument: LoRA name must not be empty
+  full: ok
+  bare: ok
+  legacy: ok
+adapter twice: invalid_argument: duplicate LoRA a
+  full: ok
+  bare: ok
+  legacy: ok
+adapter scale: invalid_argument: LoRA scale must be finite and at most 10 in magnitude
+  full: ok
+  bare: ok
+  legacy: ok
+adapter scale order: invalid_argument: LoRA scale must be finite and at most 10 in magnitude
+  full: ok
+  bare: ok
+  legacy: ok
+adapters: ok
+  full: ok
+  bare: ok
+  legacy: ok
+adapters: invalid_argument: image requests apply at most 16 LoRAs
+  full: ok
+  bare: ok
+  legacy: ok
+several problems: invalid_argument: image size must be multiples of 32, at most 4096 per side and 4.5 megapixels
+  full: ok
+  bare: invalid_argument: model bare does not support image edits
+  legacy: ok
+=== image generation ===
+one: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+three: 3 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000] [seed=8 png=125:c9e5c3d222112f39 steps=8 total=100000] [seed=9 png=124:46a3727d9ef49ff7 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=8 background=0 strength=1 guidance=none
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=9 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+  | [INFO] [image] request=r9 event=generated mode=generate seed=8 size=64x96 references=0 steps=8 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+  | [INFO] [image] request=r9 event=generated mode=generate seed=9 size=64x96 references=0 steps=8 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+none: 0 images
+the last seed: 2 images [seed=9007199254740991 png=125:6f3ad2eb24346393 steps=8 total=100000] [seed=0 png=125:8f70fe656e76d56f steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=9007199254740991 background=0 strength=1 guidance=none
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=0 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=9007199254740991 size=64x96 references=0 steps=8 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+  | [INFO] [image] request=r9 event=generated mode=generate seed=0 size=64x96 references=0 steps=8 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+opaque: 2 images [seed=7 png=144:73d7e7dcb59d2a81 steps=8 total=100000] [seed=8 png=144:1b89c5201ecd8e65 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=1 strength=1 guidance=none
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=8 background=1 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+  | [INFO] [image] request=r9 event=generated mode=generate seed=8 size=64x96 references=0 steps=8 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+every alpha, opaque: 1 images [seed=7 png=24236:1d36be5336bcaabd steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=1 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+every alpha: 1 images [seed=7 png=873:95ae41b7e9f75d0c steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+everything: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=2 strength=0.6 guidance=none image=2x2:49b016fc083d60ec image=3x1:15ad915a0c86bf5b init=4x3:2dc2dec8b5202946 mask=4x3:8688d249e9d047b4
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=2 steps=8 init_image=4x3 strength=0.6 mask=1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+everything: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=2 strength=1 guidance=none image=2x2:49b016fc083d60ec image=3x1:15ad915a0c86bf5b init=4x3:2dc2dec8b5202946 mask=4x3:8688d249e9d047b4
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=2 steps=8 init_image=4x3 strength=1 mask=1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+everything: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=2 strength=0.333333 guidance=none image=2x2:49b016fc083d60ec image=3x1:15ad915a0c86bf5b init=4x3:2dc2dec8b5202946 mask=4x3:8688d249e9d047b4
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=2 steps=8 init_image=4x3 strength=0.333333 mask=1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+everything: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=2 strength=0.01 guidance=none image=2x2:49b016fc083d60ec image=3x1:15ad915a0c86bf5b init=4x3:2dc2dec8b5202946 mask=4x3:8688d249e9d047b4
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=2 steps=8 init_image=4x3 strength=0.01 mask=1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+adapters: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=2 strength=0.01 guidance=none image=2x2:49b016fc083d60ec image=3x1:15ad915a0c86bf5b init=4x3:2dc2dec8b5202946 mask=4x3:8688d249e9d047b4 lora=style:0.8 lora=solo:0 lora=other:-0.333333
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=2 steps=8 init_image=4x3 strength=0.01 mask=1 loras=style:0.8,other:-0.333333 lora_ms=0.1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+adapters off: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=2 strength=0.01 guidance=none image=2x2:49b016fc083d60ec image=3x1:15ad915a0c86bf5b init=4x3:2dc2dec8b5202946 mask=4x3:8688d249e9d047b4 lora=solo:0
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=2 steps=8 init_image=4x3 strength=0.01 mask=1 loras=none lora_ms=0.1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+no adapters: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=2 strength=0.01 guidance=none image=2x2:49b016fc083d60ec image=3x1:15ad915a0c86bf5b init=4x3:2dc2dec8b5202946 mask=4x3:8688d249e9d047b4
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=2 steps=8 init_image=4x3 strength=0.01 mask=1 loras=none lora_ms=0.1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+guidance: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=0
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 guidance_scale=0 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+guidance: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=1
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 guidance_scale=1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+guidance: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=4.5
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 guidance_scale=4.5 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+guidance: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=0.1
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 guidance_scale=0.1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+guidance: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=0.333333
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 guidance_scale=0.33333334 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+guidance: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=100
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 guidance_scale=100 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+guidance: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=0.001
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 guidance_scale=0.001 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+guidance: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=0.0001
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 guidance_scale=1e-04 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+guidance: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=0.00012
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 guidance_scale=0.00012 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+guidance: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=1e-10
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 guidance_scale=1e-10 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+the runner's guidance: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 guidance_scale=2.5 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+a metric: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 loras=none lora_ms=0 prompt_ms=0 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+a metric: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 loras=none lora_ms=-0 prompt_ms=-0 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+a metric: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 loras=none lora_ms=1e-05 prompt_ms=1e-05 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+a metric: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 loras=none lora_ms=0.0001 prompt_ms=0.0001 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+a metric: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 loras=none lora_ms=0.000123457 prompt_ms=0.000123457 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+a metric: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 loras=none lora_ms=123456 prompt_ms=123456 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+a metric: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 loras=none lora_ms=1.23457e+06 prompt_ms=1.23457e+06 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+a metric: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 loras=none lora_ms=1e+06 prompt_ms=1e+06 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+a metric: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 loras=none lora_ms=999999 prompt_ms=999999 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+a metric: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 loras=none lora_ms=1e+21 prompt_ms=1e+21 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+a metric: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 loras=none lora_ms=1e+100 prompt_ms=1e+100 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+a metric: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 loras=none lora_ms=12.5 prompt_ms=12.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+a metric: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 loras=none lora_ms=0.3 prompt_ms=0.3 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+a metric: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 loras=none lora_ms=100 prompt_ms=100 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+a metric: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 loras=none lora_ms=-3.25 prompt_ms=-3.25 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+a metric: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 loras=none lora_ms=inf prompt_ms=inf denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+an empty image: invalid_argument: invalid RGBA image dimensions
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+missing bytes: invalid_argument: invalid RGBA image dimensions
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+a negative size: invalid_argument: invalid RGBA image dimensions
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+the second one does not fit: ImageResourceError: too big now
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=8 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=0 prompt_ms=0 denoise_ms=0 vae_ms=0 total_ms=0 resident_weight_mib=0
+a runner that throws: runtime_error: runner threw
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+a runner that refuses: invalid_argument: runner refused
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+a runner that throws a number: something else
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+after the failures: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+cancelled before: runtime_error: image request cancelled
+cancelled before the second: runtime_error: image request cancelled
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+polls that never cancel: 1 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=8 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+a poll that throws: invalid_argument: poll threw
+transparent without capabilities: 2 images [seed=7 png=125:6f3ad2eb24346393 steps=8 total=100000] [seed=8 png=125:c9e5c3d222112f39 steps=8 total=100000]
+  runner prompt='This is an RGBA image with transparency. a cat The image has alpha channel and the background is transparent.' negative='' size=64x96 steps=0 seed=7 background=2 strength=0.01 guidance=none image=2x2:49b016fc083d60ec image=3x1:15ad915a0c86bf5b init=4x3:2dc2dec8b5202946 mask=4x3:8688d249e9d047b4
+  runner prompt='This is an RGBA image with transparency. a cat The image has alpha channel and the background is transparent.' negative='' size=64x96 steps=0 seed=8 background=2 strength=0.01 guidance=none image=2x2:49b016fc083d60ec image=3x1:15ad915a0c86bf5b init=4x3:2dc2dec8b5202946 mask=4x3:8688d249e9d047b4
+  | [INFO] [image] request=r9 event=generated mode=edit seed=7 size=64x96 references=2 steps=8 init_image=4x3 strength=0.01 mask=1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+  | [INFO] [image] request=r9 event=generated mode=edit seed=8 size=64x96 references=2 steps=8 init_image=4x3 strength=0.01 mask=1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+opaque without capabilities: 1 images [seed=7 png=144:73d7e7dcb59d2a81 steps=8 total=100000]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=1 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=edit seed=7 size=64x96 references=0 steps=8 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+a failure with a framed prompt: runtime_error: runner threw
+  runner prompt='This is an RGBA image with transparency. a cat The image has alpha channel and the background is transparent.' negative='' size=64x96 steps=0 seed=7 background=2 strength=0.01 guidance=none image=2x2:49b016fc083d60ec image=3x1:15ad915a0c86bf5b init=4x3:2dc2dec8b5202946 mask=4x3:8688d249e9d047b4
+  runner prompt='This is an RGBA image with transparency. a cat The image has alpha channel and the background is transparent.' negative='' size=64x96 steps=0 seed=8 background=2 strength=0.01 guidance=none image=2x2:49b016fc083d60ec image=3x1:15ad915a0c86bf5b init=4x3:2dc2dec8b5202946 mask=4x3:8688d249e9d047b4
+  | [INFO] [image] request=r9 event=generated mode=edit seed=7 size=64x96 references=2 steps=0 init_image=4x3 strength=0.01 mask=1 prompt_ms=0 denoise_ms=0 vae_ms=0 total_ms=0 resident_weight_mib=0

@@ -9,13 +9,13 @@
 
 #include "gufo/cli.h"
 #include "gufo/ext/registry.hpp"
-#include "src/cli/bench/bench.hpp"
-#include "src/cli/prompt/prompt.hpp"
+#include "gufo/ext/text.hpp"
 #include "src/runtime/sampling/sampling.hpp"
 
 // What the C++ side gives the Rust dispatcher (include/gufo/cli.h) beyond
-// main.cpp: the registry, the provider options and float reading callbacks,
-// and the conversions of its typed requests into the commands' options.
+// program_host.cpp: the registry, the provider options and float reading
+// callbacks, and the conversions of its typed requests into the commands'
+// options.
 
 // The registry a command opens before reading its command line.
 struct GufoCliRegistry {
@@ -67,9 +67,10 @@ void SetSampling(const GufoCliSampling& options,
                  sampling::SamplingConfig* config,
                  sampling::SamplingOverrides* supplied);
 
-[[nodiscard]] TextCommandLine TextCommandLineOf(
+// What the command line set, over the defaults.
+[[nodiscard]] ext::TextPromptOptions PromptOptionsOf(
     const GufoCliTextRequest& request);
-[[nodiscard]] BenchCommandLine BenchCommandLineOf(
+[[nodiscard]] ext::TextBenchOptions BenchOptionsOf(
     const GufoCliBenchRequest& request);
 
 }  // namespace gufo::cli

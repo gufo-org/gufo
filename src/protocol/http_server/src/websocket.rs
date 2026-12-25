@@ -34,25 +34,36 @@ const OPCODE_BINARY: u8 = 0x02;
 const OPCODE_CLOSE: u8 = 0x08;
 const OPCODE_PONG: u8 = 0x0A;
 
-type Writer = Arc<AsyncMutex<WriteHalf<TokioIo<Upgraded>>>>;
+type Writer = Arc<AsyncMutex<FrameWriter>>;
 
-pub(crate) struct WsHandlerCallback {
-    func: extern "C" fn(*mut std::ffi::c_void, *mut GufoWsSession),
-    ctx: usize,
+/// Writes unmasked final frames, one at a time and none after a close frame.
+struct FrameWriter {
+    stream: WriteHalf<TokioIo<Upgraded>>,
+    close_sent: bool,
 }
 
-impl WsHandlerCallback {
-    pub(crate) fn new(
-        func: extern "C" fn(*mut std::ffi::c_void, *mut GufoWsSession),
-        ctx: *mut std::ffi::c_void,
-    ) -> Self {
-        Self { func, ctx: ctx as usize }
-    }
-
-    fn call(self, session: *mut GufoWsSession) {
-        (self.func)(self.ctx as *mut std::ffi::c_void, session);
+impl FrameWriter {
+    /// False when the frame did not go out. A client that stops reading fails
+    /// the write after `SEND_TIMEOUT`.
+    async fn write(&mut self, opcode: u8, payload: &[u8]) -> bool {
+        if self.close_sent {
+            return false;
+        }
+        self.close_sent = opcode == OPCODE_CLOSE;
+        let header = encode_frame_header(opcode, payload.len());
+        let write = async {
+            self.stream.write_all(&header).await?;
+            if !payload.is_empty() {
+                self.stream.write_all(payload).await?;
+            }
+            self.stream.flush().await
+        };
+        matches!(tokio::time::timeout(SEND_TIMEOUT, write).await, Ok(Ok(())))
     }
 }
+
+/// Serves one session on the thread that upgraded the connection.
+pub(crate) type WsHandler<'a> = Box<dyn FnOnce(&mut GufoWsSession) + 'a>;
 
 struct MessageQueue {
     messages: VecDeque<Vec<u8>>,
@@ -113,7 +124,7 @@ pub struct GufoWsSession {
 impl GufoWsSession {
     /// Waits for the next client message. Returns `None` once the session has
     /// closed, even with messages still queued, as the C++ transport did.
-    pub(crate) fn receive(&self) -> Option<Vec<u8>> {
+    pub fn receive(&self) -> Option<Vec<u8>> {
         let mut guard = self.shared.queue.lock().ok()?;
         while guard.messages.is_empty() && !guard.closed {
             guard = self.shared.ready.wait(guard).ok()?;
@@ -126,21 +137,39 @@ impl GufoWsSession {
         Some(msg)
     }
 
-    pub(crate) fn send_text(&self, data: &[u8]) -> bool {
+    pub fn send_text(&self, data: &[u8]) -> bool {
         self.send_frame(OPCODE_TEXT, data)
     }
 
-    pub(crate) fn send_binary(&self, data: &[u8]) -> bool {
+    pub fn send_binary(&self, data: &[u8]) -> bool {
         self.send_frame(OPCODE_BINARY, data)
     }
 
-    pub(crate) fn close(&self, code: u16) {
+    pub fn close(&self, code: u16) {
         if self.shared.mark_closed() {
             let _ = write_frame(&self.runtime, &self.writer, OPCODE_CLOSE, &code.to_be_bytes());
         }
     }
 
-    pub(crate) fn is_closed(&self) -> bool {
+    /// Sends `text` and closes the session with `code`; no frame of another
+    /// thread goes out in between or after. False when the text did not go out.
+    pub fn send_text_and_close(&self, text: &[u8], code: u16) -> bool {
+        if self.shared.is_closed() {
+            return false;
+        }
+        self.runtime.block_on(async {
+            let mut writer = self.writer.lock().await;
+            let sent = writer.write(OPCODE_TEXT, text).await;
+            // As after a failed `send_text`, a client that does not read gets
+            // no close frame.
+            if self.shared.mark_closed() && sent {
+                writer.write(OPCODE_CLOSE, &code.to_be_bytes()).await;
+            }
+            sent
+        })
+    }
+
+    pub fn is_closed(&self) -> bool {
         self.shared.is_closed()
     }
 
@@ -173,21 +202,9 @@ fn encode_frame_header(opcode: u8, len: usize) -> Vec<u8> {
     header
 }
 
-/// Writes one unmasked final frame from a blocking thread. A client that
-/// stops reading fails the write after `SEND_TIMEOUT`.
+/// Writes one frame from a blocking thread, as `FrameWriter::write`.
 fn write_frame(runtime: &Handle, writer: &Writer, opcode: u8, payload: &[u8]) -> bool {
-    let header = encode_frame_header(opcode, payload.len());
-    runtime.block_on(async {
-        let mut guard = writer.lock().await;
-        let write = async {
-            guard.write_all(&header).await?;
-            if !payload.is_empty() {
-                guard.write_all(payload).await?;
-            }
-            guard.flush().await
-        };
-        matches!(tokio::time::timeout(SEND_TIMEOUT, write).await, Ok(Ok(())))
-    })
+    runtime.block_on(async { writer.lock().await.write(opcode, payload).await })
 }
 
 /// Sends a close frame with `code` if this call closes the session.
@@ -205,11 +222,12 @@ pub(crate) fn run_websocket_session(
     upgraded: Upgraded,
     runtime: &Handle,
     shutdown: watch::Receiver<bool>,
-    handler: WsHandlerCallback,
+    handler: WsHandler<'_>,
     idle_timeout: Duration,
 ) {
     let (mut read_half, write_half) = tokio::io::split(TokioIo::new(upgraded));
-    let writer: Writer = Arc::new(AsyncMutex::new(write_half));
+    let writer: Writer =
+        Arc::new(AsyncMutex::new(FrameWriter { stream: write_half, close_sent: false }));
     let shared = Arc::new(Shared {
         queue: Mutex::new(MessageQueue {
             messages: VecDeque::new(),
@@ -335,7 +353,7 @@ pub(crate) fn run_websocket_session(
 
     let mut session =
         GufoWsSession { runtime: runtime.clone(), writer: Arc::clone(&writer), shared };
-    handler.call(&mut session);
+    handler(&mut session);
     session.close(1000);
     watcher.abort();
     let read_half = runtime.block_on(reader_task).ok();
@@ -347,7 +365,7 @@ pub(crate) fn run_websocket_session(
             };
             let _ = tokio::time::timeout(CLOSE_DRAIN, drain).await;
         }
-        let _ = writer.lock().await.shutdown().await;
+        let _ = writer.lock().await.stream.shutdown().await;
     });
 }
 
@@ -381,25 +399,32 @@ mod tests {
         }
     }
 
-    // A session where neither side speaks closes with 1001 after the idle
-    // limit, then drains and closes the socket.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn silent_session_closes_after_idle_limit() {
-        const IDLE: Duration = Duration::from_millis(300);
+    /// Runs `handler` on an upgraded connection. Gives the client's end, what
+    /// it already read past the response head, and the server task.
+    async fn open(
+        handler: extern "C" fn(*mut std::ffi::c_void, *mut GufoWsSession),
+        idle: Duration,
+    ) -> (TcpStream, Vec<u8>, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("address");
-        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
         let server = tokio::spawn(async move {
+            // Kept until the connection ends: dropping it stops the session.
+            let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+            let (session_done, session_ended) = tokio::sync::oneshot::channel::<()>();
+            let session_done = Arc::new(Mutex::new(Some(session_done)));
             let (stream, _) = listener.accept().await.expect("accept");
             let service = service_fn(move |mut req: Request<Incoming>| {
                 let on_upgrade = hyper::upgrade::on(&mut req);
                 let shutdown = shutdown_rx.clone();
                 let runtime = Handle::current();
+                let done = session_done.lock().expect("lock").take();
                 tokio::task::spawn_blocking(move || {
                     let upgraded = runtime.block_on(on_upgrade).expect("upgrade");
-                    let handler =
-                        WsHandlerCallback::new(receive_until_closed, std::ptr::null_mut());
-                    run_websocket_session(upgraded, &runtime, shutdown, handler, IDLE);
+                    let handler = Box::new(move |session: &mut GufoWsSession| {
+                        handler(std::ptr::null_mut(), session);
+                    });
+                    run_websocket_session(upgraded, &runtime, shutdown, handler, idle);
+                    drop(done);
                 });
                 async {
                     Response::builder()
@@ -413,6 +438,7 @@ mod tests {
                 .serve_connection(TokioIo::new(stream), service)
                 .with_upgrades()
                 .await;
+            let _ = session_ended.await;
         });
 
         let mut client = TcpStream::connect(address).await.expect("connect");
@@ -422,7 +448,6 @@ mod tests {
             )
             .await
             .expect("write");
-        let started = Instant::now();
         let mut buffer = Vec::new();
         while !buffer.windows(4).any(|w| w == b"\r\n\r\n") {
             let len = buffer.len() + 1;
@@ -430,7 +455,17 @@ mod tests {
         }
         let head_end = buffer.windows(4).position(|w| w == b"\r\n\r\n").expect("head") + 4;
         assert!(buffer.starts_with(b"HTTP/1.1 101"));
-        let mut frame = buffer.split_off(head_end);
+        let rest = buffer.split_off(head_end);
+        (client, rest, server)
+    }
+
+    // A session where neither side speaks closes with 1001 after the idle
+    // limit, then drains and closes the socket.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn silent_session_closes_after_idle_limit() {
+        const IDLE: Duration = Duration::from_millis(300);
+        let started = Instant::now();
+        let (mut client, mut frame, server) = open(receive_until_closed, IDLE).await;
         read_until(&mut client, &mut frame, 4).await;
         assert_eq!(&frame[..4], b"\x88\x02\x03\xE9");
         assert!(started.elapsed() >= IDLE);
@@ -442,5 +477,51 @@ mod tests {
             .expect("read");
         assert_eq!(n, 0);
         server.await.expect("server task");
+    }
+
+    extern "C" fn report_while_others_send(
+        _context: *mut std::ffi::c_void,
+        session: *mut GufoWsSession,
+    ) {
+        // SAFETY: `run_websocket_session` passes a live session for the call.
+        #[allow(unsafe_code)]
+        let session = unsafe { &*session };
+        let (sent, frames) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                let sent = sent.clone();
+                scope.spawn(move || {
+                    while session.send_binary(&[7; 300]) {
+                        let _ = sent.send(());
+                    }
+                });
+            }
+            drop(sent);
+            // The others are at it: some frames are out, more follow.
+            assert_eq!(frames.iter().take(8).count(), 8);
+            assert!(session.send_text_and_close(b"failed", 1011));
+        });
+        assert!(session.is_closed());
+        assert!(!session.send_text_and_close(b"again", 1011));
+    }
+
+    // Nothing lands between a last text and its close, nor after the close.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_text_and_its_close_end_the_stream() {
+        for _ in 0..20 {
+            let (mut client, mut stream, server) =
+                open(report_while_others_send, IDLE_TIMEOUT).await;
+            client.read_to_end(&mut stream).await.expect("read");
+            let mut audio = 0;
+            let mut rest = &stream[..];
+            while let Some(next) = rest.strip_prefix(b"\x82\x7E\x01\x2C") {
+                assert!(next[..300].iter().all(|&byte| byte == 7));
+                rest = &next[300..];
+                audio += 1;
+            }
+            assert!(audio > 0);
+            assert_eq!(rest, b"\x81\x06failed\x88\x02\x03\xF3");
+            server.await.expect("server task");
+        }
     }
 }

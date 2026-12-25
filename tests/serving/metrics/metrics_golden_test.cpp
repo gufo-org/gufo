@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "src/serving/text/generation_metrics.hpp"
 #include "tests/serving/api/http_server_test_support.hpp"
 
 namespace {

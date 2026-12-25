@@ -18,6 +18,7 @@
 
 struct ds41_v41_proposal;
 struct ds41_v41_sample_result;
+struct ds41_v41_draws;
 
 struct ds41_decoder;
 struct ds41_engine;
@@ -132,7 +133,12 @@ struct ds41_dspark_draft_request {
   ds41_dspark_state* state = nullptr;
   int32_t* drafts = nullptr;
   const ds41_dspark_sampler* sampler = nullptr;
+  /* Draft i proposes the token that row i of the verification is most likely
+   * to draw under its key; `top` then receives the drafter's softmax of the
+   * largest candidate and `margin` the score that the proposal leads by. */
+  const ds41_v41_draws* draws = nullptr;
   float* top = nullptr;
+  float* margin = nullptr;
   float* confidence = nullptr;
   int anchor = -1;
   uint32_t count = 0;
@@ -176,12 +182,26 @@ bool ds41_decoder_softmax_totals(ds41_decoder* d, uint32_t row,
                                  float temperature, double* maximum,
                                  double* sum);
 /* Copy resident logit row `row` to `out` (DS41_N_VOCAB floats). */
+/* The first finite maximum of row `row` of the last evaluation's resident
+ * logits (as ds41_sample_argmax finds it, -1 when none), found on the device
+ * without downloading the row. */
+bool ds41_decoder_argmax(ds41_decoder* d, uint32_t row, int32_t* token);
 bool ds41_decoder_copy_logits(ds41_decoder* d, uint32_t row, float* out);
 /* ds41_decoder_eval of `n` tokens with optional device argmax and optional
  * host logits download (logits may be NULL when logit_rows <= 64). */
 int ds41_decoder_eval_argmax(ds41_decoder* d, const int* tokens, uint32_t n,
                              float* logits, uint32_t logit_rows,
-                             int32_t* argmax);
+                             int32_t* argmax,
+                             const ds41_v41_draws* draws = nullptr);
+/* The selection of `draws`' first row from row `row` of the last evaluation,
+ * or from `host_row` when that is no longer on the device. */
+bool ds41_decoder_draw(ds41_decoder* d, uint32_t row, const float* host_row,
+                       const ds41_v41_draws& draws, int32_t* token);
+/* The output head's two-bit sketch (ds41_v41_head_sketch), with which an
+ * evaluation given draws selects its tokens without the logits. 0 bytes and
+ * false where there is none: a TP2 rank, or a head format without one. */
+uint64_t ds41_engine_head_sketch_bytes(const ds41_engine* engine);
+bool ds41_engine_prepare_head_sketch(ds41_engine* engine);
 /* Device features [rows][3 * dim] of positions [*pos0, *pos0 + *rows). */
 const float* ds41_decoder_features(const ds41_decoder* d, uint32_t* pos0,
                                    uint32_t* rows);

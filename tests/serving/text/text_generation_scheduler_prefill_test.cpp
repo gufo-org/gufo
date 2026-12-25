@@ -110,6 +110,34 @@ TEST_CASE("TestLongPrefillAgesPastShorterArrivals") {
          "a long prompt ages past a stream of shorter ones");
 }
 
+// A prompt ages from its admission: what the server prefilled before does not
+// let a long prompt pass a shorter one.
+TEST_CASE("TestPromptsAgeFromTheirAdmission") {
+  auto control = std::make_shared<FakeControl>();
+  control->prefill_capacity = 8;
+  control->block_prefill_label = 2;
+  auto scheduler =
+      MakeScheduler(control, 3, 2, {.max_pending_requests_per_client = 16});
+  const auto prompt = [](TextRunnerToken label, std::size_t tokens) {
+    std::vector<TextRunnerToken> tokens_of(tokens, 7);
+    tokens_of.front() = label;
+    return tokens_of;
+  };
+  Expect(scheduler->Submit(prompt(1, 100), 1, 0.0F).Wait().tokens.size() == 1,
+         "an earlier prompt completes");
+  auto running = scheduler->Submit(prompt(2, 10), 1, 0.0F);
+  control->WaitForPrefill(2);
+  auto long_request = scheduler->Submit(prompt(3, 20), 1, 0.0F);
+  auto short_request = scheduler->Submit(prompt(4, 5), 1, 0.0F);
+  control->ReleasePrefill();
+  for (auto* request : {&running, &long_request, &short_request})
+    Expect(request->Wait().tokens.size() == 1, "every prompt completes");
+  const auto events = control->Events();
+  Expect(EventIndex(events, EventKind::kPrefill, 4) <
+             EventIndex(events, EventKind::kPrefill, 3),
+         "the shorter prompt goes first");
+}
+
 TEST_CASE("TestShortArrivalBehindWaitingPrefill") {
   auto control = std::make_shared<FakeControl>();
   control->prefill_capacity = 4;

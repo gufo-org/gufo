@@ -28,7 +28,8 @@ std::string CurrentDeviceArch() {
 }  // namespace
 
 cache::Identity OnThisDevice(const cache::Adapter& adapter) {
-  const std::string arch = CurrentDeviceArch();
+  const auto own = adapter.DeviceArch();
+  const std::string arch = own ? *own : CurrentDeviceArch();
   Logger::Info("cache",
                "schema=component-cache-v1 event=device_identity device_arch=" +
                    std::string(cache::DeviceArchLabel(arch)));

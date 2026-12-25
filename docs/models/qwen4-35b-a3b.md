@@ -15,14 +15,14 @@ projector and the DFlash2 drafter, and every start loads all three. Q4 needs
 about 37 GB of disk; Q8 needs about 63 GB and generates text at about half
 Q4's speed.
 
-**DFlash2** is the fastest way to run this model. The drafter guesses several
-tokens ahead and the model checks every guess, so the answers are exactly the
-ones the model would give on its own, only faster.
+**DFlash2** is the default and the fastest way to serve several users. The
+drafter guesses several tokens ahead and the model checks every guess, so the
+answers are exactly the ones the model would give on its own, only faster.
 
 `--speculative mtp` uses the model's own multi-token prediction head instead,
-also faster than plain generation. It is an optional file: a first start with
-that option downloads it, and `gufo model install qwen4-35b-a3b-q4 --component
-mtp` adds it later. `--speculative off` generates one token per step. See
+also faster than plain generation and about level with DFlash2 for one user. It
+is an optional file: a first start with that option downloads it, and
+`gufo model install qwen4-35b-a3b-q4 --component mtp` adds it later. `--speculative off` generates one token per step. See
 [speculative decoding](../speculative.md).
 
 ## Files
@@ -62,7 +62,8 @@ math, SQL and prose), tokens per second for all users together:
 | 4 | 189 | 207 |
 | 8 | 220 | 242 |
 
-DFlash2 is fastest for short and code-heavy answers. When you paste a long
+In those runs DFlash2 was fastest for short and code-heavy answers. As of
+December 22, 2026, MTP is 3% faster for one greedy user. When you paste a long
 document (30,000 tokens or more) and ask for a summary, MTP is about 15%
 faster. Gufo reads prompts at about 3,300 tokens per second (Q4).
 

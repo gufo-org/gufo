@@ -20,6 +20,26 @@ inline void Require(bool ok, const std::string& message) {
     throw std::runtime_error(message);
 }
 
+struct RowLayout {
+  std::size_t rows, width, stride{0};  // values; stride 0: width
+};
+
+// Device rows of F16 (`half`) or F32 values, packed and as F32.
+inline std::vector<float> DownloadRows(const void* device, RowLayout layout,
+                                       bool half) {
+  const auto [rows, width, stride] = layout;
+  const std::size_t bytes = half ? sizeof(__half) : sizeof(float);
+  std::vector<__half> halves(half ? rows * width : 0);
+  std::vector<float> values(rows * width);
+  void* host = half ? static_cast<void*>(halves.data()) : values.data();
+  HIP_CHECK(hipMemcpy2D(host, width * bytes, device,
+                        (stride ? stride : width) * bytes, width * bytes, rows,
+                        hipMemcpyDeviceToHost));
+  std::ranges::transform(halves, values.begin(),
+                         [](__half v) { return __half2float(v); });
+  return values;
+}
+
 // Same asymmetric input generator as the original fixed-order row oracle.
 class Generator {
 public:

@@ -165,12 +165,8 @@
   },
   "tests": [
     {
-      "target": "video_api_test",
-      "ctest": "video_api_test"
-    },
-    {
-      "target": "video_request_test",
-      "ctest": "video_request_test"
+      "target": "http_video_replies_test",
+      "ctest": "http_video_replies_test"
     },
     {
       "target": "video_jobs_scenario_test",

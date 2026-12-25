@@ -192,6 +192,25 @@ class WindowsBundleTest(unittest.TestCase):
             self.assertTrue((out / "rocblas/library/TensileLibrary_gfx1151.dat").is_file())
             self.assertFalse((out / "MIOpen.dll").exists())
 
+    def test_a_release_is_staged_from_the_bundle_with_the_sdk_as_last_search(self):
+        """The bundle lacks the SDK libraries declared unused, so searching only it fails."""
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk, bundle_dir = self.sdk(Path(tmp))
+            registry = stage.runtime_bundle.load_registry()
+            vendor = self.vendor({"hsa-amd-aqlprofile64.dll": "profiler only"})
+            stage.stage(bundle_dir, [bundle_dir / "gufo.exe"], [bundle_dir, sdk], registry, vendor, {"loom"})
+            portable_executable(bundle_dir / "gpu_test_only.dll", imports=["kernel32.dll"])
+            for search, expected in (
+                    ([bundle_dir], ["hsa-amd-aqlprofile64.dll is declared unused but no search directory has it"]),
+                    ([bundle_dir, sdk], [])):
+                release = Path(tmp) / f"release{len(search)}"
+                release.mkdir()
+                (release / "gufo.exe").write_bytes((bundle_dir / "gufo.exe").read_bytes())
+                copied, _, problems = stage.stage(release, [release / "gufo.exe"], [release, *search],
+                                                  registry, vendor, {"loom"})
+                self.assertEqual(problems, expected)
+                self.assertNotIn("gpu_test_only.dll", copied)
+
     def test_staging_fails_on_undeclared_sdk_names_and_missing_libraries(self):
         with tempfile.TemporaryDirectory() as tmp:
             sdk, out = self.sdk(Path(tmp))

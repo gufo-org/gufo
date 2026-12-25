@@ -409,7 +409,7 @@
       "label": "Text generation",
       "required": ["single-ar", "multi-ar", "loading", "memory"],
       "drafter": ["single-drafter", "multi-drafter"],
-      "description": "Tracks single-user prefill and decode (pp2048/tg128) over the canonical depth grid, 0 to 1,048,576 tokens: every grid depth whose turn fits the model's `max_context` with its 0.5% depth tolerance free, plus the deepest 4,096-aligned depth that still fits. Also summed decode of 1 to 8 concurrent users, cold loading time and peak device memory, for AR and, when the model serves a drafter (`model.drafter`), the same with that drafter (`single-drafter`, `multi-drafter`; another drafter the model supports goes in `single-drafter-<drafter>`, outside the comparison), against llama.cpp. The headline is the prefill and decode curves over depth, decode at 8 users and the drafter decode curve. Re-measure when the model's kernels, scheduling or serving path change, and on a new reference build. Measured over HTTP on release binaries with tools/bench/model-bench.py. Memory is peak device-global HIP memory in use (`peak_device_memory_bytes`): one resident server process owns the model, and on unified memory device-global use is the footprint that competes with other processes.",
+      "description": "Tracks single-user prefill and decode (pp2048/tg128) over the canonical depth grid, 0 to 1,048,576 tokens: every grid depth whose turn fits the model's `max_context` with its 0.5% depth tolerance free, plus the deepest 4,096-aligned depth that still fits. Also summed decode of 1 to 8 concurrent users, cold loading time and peak device memory, for AR and, when the model serves a drafter (`model.drafter`), the same with that drafter (`single-drafter`, `multi-drafter`; another drafter the model supports goes in `single-drafter-<drafter>`, outside the comparison), against llama.cpp. The headline is the prefill and decode curves over depth and decode at 8 users, with the drafter when the model serves one, as users run it. Re-measure when the model's kernels, scheduling or serving path change, and on a new reference build. Measured over HTTP on release binaries with tools/bench/model-bench.py. Memory is peak device-global HIP memory in use (`peak_device_memory_bytes`): one resident server process owns the model, and on unified memory device-global use is the footprint that competes with other processes.",
       "suites": {
         "single-ar": {"axes": ["depth"], "metrics": ["prefill_tok_s", "decode_tok_s"], "fixed": {"prompt_tokens": 2048, "output_tokens": 128, "concurrency": 1, "mode": "ar"}, "grid": {"depth": [0, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1000000]}, "context_fit": {"axis": "depth", "limit": "max_context", "align": 4096}},
         "single-drafter": {"axes": ["depth", "workload"], "metrics": ["prefill_tok_s", "decode_tok_s"], "fixed": {"prompt_tokens": 2048, "output_tokens": 128, "concurrency": 1, "mode": "drafter"}, "grid": {"depth": [0, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1000000], "workload": ["mixed", "repetitive"]}, "context_fit": {"axis": "depth", "limit": "max_context", "align": 4096}},
@@ -419,10 +419,12 @@
         "memory": {"axes": ["workload"], "metrics": ["peak_device_memory_bytes"], "fixed": {"mode": "ar", "concurrency": 1}, "grid": {"workload": ["pp2048 + tg128", "16K prefix, pp4096 + tg128"]}}
       },
       "highlights": [
-        {"suite": "single-ar", "metric": "prefill_tok_s", "over": "depth", "label": "Prefill"},
-        {"suite": "single-ar", "metric": "decode_tok_s", "over": "depth", "label": "Decode"},
-        {"suite": "multi-ar", "metric": "aggregate_decode_tok_s", "params": {"concurrency": 8}, "label": "Decode, 8 users"},
-        {"suite": "single-drafter", "metric": "decode_tok_s", "over": "depth", "params": {"workload": "mixed"}, "label": "Drafter decode"}
+        {"suite": "single-ar", "metric": "prefill_tok_s", "over": "depth", "label": "Prefill",
+         "drafted": {"suite": "single-drafter", "params": {"workload": "mixed"}}},
+        {"suite": "single-ar", "metric": "decode_tok_s", "over": "depth", "label": "Decode",
+         "drafted": {"suite": "single-drafter", "params": {"workload": "mixed"}}},
+        {"suite": "multi-ar", "metric": "aggregate_decode_tok_s", "params": {"concurrency": 8}, "label": "Decode, 8 users",
+         "drafted": {"suite": "multi-drafter", "params": {"concurrency": 8, "workload": "mixed", "mode": "drafter"}}}
       ]
     },
     "embedding": {
@@ -534,11 +536,11 @@
     "video": {
       "label": "Video generation",
       "required": ["single-request", "loading", "memory"],
-      "description": "Tracks single-request wall time and per-stage times per preset and output size, loading time and peak resident memory. Re-measure when the DiT, encoders, VAEs or scheduling change. Measured on release binaries with a fixed seed. Memory is the server's peak resident memory, host and device (`peak_resident_bytes`): a generator loads and releases components per phase and maps weights from files, so device-global use alone misses its footprint.",
+      "description": "Tracks wall time and per-stage times of one five-second clip per preset, loading time and peak resident memory. Each clip has a new prompt on a server that already holds the weights. Re-measure when the DiT, encoders, VAEs or scheduling change. Measured on release binaries with a fixed seed. Memory is the server's peak resident memory, host and device (`peak_resident_bytes`): a generator loads and releases components per phase and maps weights from files, so device-global use alone misses its footprint.",
       "suites": {
-        "single-request": {"axes": ["preset"], "metrics": ["wall_s"], "grid": {"preset": ["exact, 512x512", "exact-1344x768", "fast", "aggressive", "dev, selected frames"]}},
+        "single-request": {"axes": ["preset"], "metrics": ["prompt_encode_s", "denoise_s", "denoise_step_s", "vae_s", "audio_decode_s", "wall_s"], "fixed": {"frames": 124}, "grid": {"preset": ["exact, 512x512", "exact-1344x768", "fast"]}},
         "loading": {"axes": ["model_variant"], "metrics": ["load_ready_s"], "grid": {"model_variant": "$variants"}},
-        "memory": {"axes": ["preset"], "metrics": ["peak_resident_bytes"], "grid": {"preset": ["exact, 512x512", "exact-1344x768", "fast", "aggressive", "dev, selected frames"]}}
+        "memory": {"axes": ["preset"], "metrics": ["peak_resident_bytes"], "fixed": {"frames": 124}, "grid": {"preset": ["exact, 512x512", "exact-1344x768", "fast"]}}
       },
       "highlights": [
         {"suite": "single-request", "metric": "wall_s", "params": {"preset": "exact-1344x768"}, "label": "1344×768 video"}

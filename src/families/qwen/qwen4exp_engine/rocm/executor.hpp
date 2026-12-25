@@ -46,6 +46,8 @@ namespace gufo::models::qwen4exp {
 class Session;
 }  // namespace gufo::models::qwen4exp
 namespace gufo::models::qwen4exp::rocm {
+class BufferSink;
+
 class Executor;
 }  // namespace gufo::models::qwen4exp::rocm
 
@@ -413,6 +415,7 @@ public:
     bool bf16_prefill_residual{false};
     /// Reserve a rank vector per verification row in adapter-capable slots.
     bool text_lora{false};
+    bool mixed_lora{false};
     /// TP=2: exchanges `bytes` of this rank's partial sum at `data` with the
     /// peer and adds the peer's partial in place, queued on `stream` without
     /// waiting (see gufo::distributed::MakeTpAllReduce). Required, with
@@ -486,6 +489,29 @@ public:
   Executor(const Executor&) = delete;
   Executor& operator=(const Executor&) = delete;
 
+  /// What Create() and then CreateSession() allocate, in bytes.
+  struct Need {
+    /// GPU memory, and pinned host memory beside it.
+    std::size_t buffer_bytes{0};
+    std::size_t host_bytes{0};
+    /// Per session: allocated with it, and only as it is used (its K/V and
+    /// the rollback rows of its first verification).
+    std::size_t session_bytes{0};
+    std::size_t session_host_bytes{0};
+    std::size_t session_growth_bytes{0};
+  };
+  /// Counts them for the model `planned` describes (DeviceModel::MeasuredFn)
+  /// by the walk Create() allocates with. Asks the device for its name,
+  /// allocates nothing on it and touches no executor that runs.
+  [[nodiscard]] static Need Count(const DeviceModel& planned,
+                                  const Options& options,
+                                  core::SessionMode mode);
+  /// Bytes Create() allocated: Count()'s buffer_bytes and host_bytes for this
+  /// model.
+  [[nodiscard]] std::size_t buffer_bytes() const noexcept {
+    return buffer_bytes_;
+  }
+  [[nodiscard]] std::size_t host_bytes() const noexcept { return host_bytes_; }
   [[nodiscard]] static std::unique_ptr<Executor> Create(
       const DeviceModel& model, NgramTable* ngram, Options options,
       std::string* error_msg = nullptr);
@@ -652,6 +678,19 @@ public:
     return 2 * layer + (moe ? 1 : 0);
   }
 
+  [[nodiscard]] bool SupportsMixedLora(const ext::TextLoraHandle&) const;
+  // Check the whole cohort before changing session state. Equivalent plans
+  // may use different registrations, but a mixed pass needs one handle.
+  struct LoraBatch {
+    bool Include(const Session&);
+    const hip::DeviceLoraPlan* plan{};
+    bool mixed{false};
+
+  private:
+    bool empty_{true};
+    bool can_mix_{true};
+  };
+
   struct BatchItem {
     Session* session;
     std::span<const std::int32_t> tokens;
@@ -767,6 +806,9 @@ public:
     /// Draft through the small head (the output() prefix plus the
     /// session's draft table) when the model has one.
     bool draft_subset{false};
+    /// A singleton predictor pass still belongs to a batch. Cancellation
+    /// drops that member without failing the batch's other chains.
+    bool batch_member{false};
   };
   struct MtpHeadItem {
     Session* session;
@@ -901,11 +943,6 @@ public:
                ? wide_set_rows_[scratch_arena_->mapped_set()]
                : narrow_batch_;
   }
-  /// Bytes the wide scratch maps beyond the narrow rows; zero when wide
-  /// passes are unavailable.
-  [[nodiscard]] std::size_t WidePassBytes() const noexcept {
-    return scratch_arena_ ? scratch_arena_->transient_bytes() : 0;
-  }
   /// Maps the wide pass scratch when the host can spare it: free 2 MiB
   /// blocks above the host floor and room in the device heap after the
   /// state promised to sessions. It never evicts the RAM cache or waits.
@@ -941,6 +978,18 @@ private:
   friend struct ExecutorTestAccess;  // capture failure injection in GPU tests
   friend class ext::qwen::qwen4exp::DefaultStages;
   Executor() = default;
+  /// Resolves the pass widths and the context the buffers are sized for.
+  void SetWidths(const Options& options, std::string* error_msg);
+  /// Decides which routes this device and these stages allow; some of them
+  /// have session state of their own. Call it after SetWidths().
+  void SetRoutes(const Options& options);
+  /// Takes every buffer that exists from the load on. A new one belongs here,
+  /// where the announced need counts it as well.
+  [[nodiscard]] bool TakeBuffers(BufferSink& sink);
+  /// Set on the throwaway executor of Count(), which owns nothing.
+  bool counting_{false};
+  std::size_t buffer_bytes_{0};
+  std::size_t host_bytes_{0};
 
   /// One session's state as the core allocates it (mem::SessionState), and
   /// the buffer each of the session's pointers takes. Linear layers use
@@ -1040,7 +1089,7 @@ private:
   struct ScreenList;
   ScreenList* screen_list_host_{nullptr};
   ScreenList* screen_list_{nullptr};
-  bool AllocateScreen(std::vector<void*>& buffers, std::string* error);
+  bool AllocateScreen(BufferSink& sink);
   bool UploadScreenMask(std::size_t slot, std::string* error) const;
   /// A session of a screened pass: its rows follow the previous one's.
   struct ScreenItem {
@@ -1096,14 +1145,45 @@ private:
   bool GatedDense(const DeviceLayer& l, const float* x, float* out,
                   std::uint32_t n_tokens, const DeviceTensor* down,
                   std::string* error_msg, bool defer_swiglu = false) const;
-  /// Reuse or populate the F16 activation staging buffer.
-  void PrepareHalfInput(const float* x, std::uint32_t rows,
-                        std::uint32_t cols) const;
-  /// Halves s_.x_half holds beyond max_half_cols per row (HalfRowsGemm).
-  static constexpr std::size_t kHalfRowPad = 32;
-  /// DenseF16Gemm of `rows` F32 rows of x through s_.x_half: padded rows
-  /// where the GEMM reads them faster (DenseF16PaddedStride) and the staging
-  /// buffer holds them, else PrepareHalfInput's rows.
+  /// Halves s_.x_half holds beyond max_half_cols per row.
+  static constexpr std::size_t kHalfRowPad = 64;
+  /// Halves between the rows of s_.x_half. Hidden rows are 4 or 5 KiB, a
+  /// pitch that puts a K stage of a whole token tile in the same few cache
+  /// channels: they lie a cache line further apart (the 12288 x 2048 SSM
+  /// projection takes 9.9 instead of 11.3 ms at 8,192 tokens). An adapter's
+  /// update reads them packed (AddMixerInputs).
+  [[nodiscard]] std::size_t HalfStride(std::size_t cols) const {
+    return cols == config().hidden_size && pass_lora_ == nullptr
+               ? cols + kHalfRowPad
+               : cols;
+  }
+  /// Halves between the token rows of s_.xn_half: a token's four 4 KiB
+  /// streams would otherwise meet every other token's in the same cache
+  /// channels as the mixer gathers 64 columns of 128 tokens (Qwen4-35B-A3B,
+  /// 8,192 tokens: 1.55 to 1.21 ms).
+  [[nodiscard]] std::size_t XnHalfPad() const {
+    const Config& c = config();
+    return c.hc_count == 4 && c.hidden_size % 128 == 0 &&
+                   c.hidden_size <= kMaxKnownHidden
+               ? 128
+               : 0;
+  }
+  [[nodiscard]] std::size_t XnHalfStride() const {
+    return config().HcDim() + XnHalfPad();
+  }
+  /// Halves between the routed down projection's F16 rows. The combine
+  /// gathers every expert row of a token at once; 4 KiB apart they share
+  /// their cache channels (Qwen4-35B-A3B, 8,192 tokens: 4.85 to 4.46 ms).
+  [[nodiscard]] std::size_t PaddedExpertStride() const {
+    const std::size_t hidden = config().hidden_size;
+    return hidden % 2048 == 0 ? hidden + 128 : hidden;
+  }
+  /// Reuse or populate the F16 activation staging buffer, its rows
+  /// HalfStride(cols) halves apart, or `cols` with `packed`.
+  void PrepareHalfInput(const float* x, std::uint32_t rows, std::uint32_t cols,
+                        bool packed = false) const;
+  /// DenseF16Gemm of `rows` F32 rows of x through s_.x_half, in the rows
+  /// DenseF16PaddedStride asks for or PrepareHalfInput's.
   bool HalfRowsGemm(const DeviceTensor& w, const float* x, float* out,
                     std::uint32_t rows) const;
   /// Whether a wide dense Q8_0 projection takes the F16 WMMA GEMM.
@@ -1204,7 +1284,9 @@ private:
                 std::size_t a_bytes, const DeviceTensor* b = nullptr,
                 std::size_t b_bytes = 0) const;
   /// Whether a pass prefetches a layer's output projection beside its
-  /// `input` projection (kPrefetchEarlyBytes).
+  /// `input` projection instead of after it: one-token steps with Q8_0
+  /// inputs. Beside BF16 ones (Qwen4 UD-Q8) steps were 3-8% slower, and
+  /// passes with verification rows 3%.
   [[nodiscard]] static bool PrefetchOutputEarly(const DeviceTensor& input,
                                                 std::uint32_t n_tokens);
   /// Orders the main stream after the queued prefetches.
@@ -1327,9 +1409,9 @@ private:
   bool FinishLaneSum(PairLane& lane, std::string* error_msg) const;
   void EnterLane(const PairLane& lane) const;
   void LeaveLane(PairLane& lane) const;
-  bool MtpBody(Session& session, std::uint32_t n, std::uint32_t pos, bool token,
-               bool candidates, std::string* error_msg, std::uint32_t pool_grid,
-               const float* hidden_source, MtpTrace* trace, bool kv_only,
+  bool MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
+               const MtpOutput& output, std::string* error_msg,
+               std::uint32_t pool_grid, const float* hidden_source,
                bool draft_subset, float* embedding, bool reuse_embedding) const;
   /// Runs `body` eagerly, or as the session's captured graph for `key`
   /// when `graph` is set. A prefix may leave its work queued so the host
@@ -1342,11 +1424,11 @@ private:
   /// The host-side dispatch state a pass advances. A pass that is executed
   /// and then recorded again must restore it first (Run).
   [[nodiscard]] auto DispatchState() const {
-    return std::tie(moe_pending_, defer_residual_, res_deferred_,
-                    shexp_half_ready_, q8t_src_, q8t_rows_, q8t_cols_,
-                    half_src_, half_rows_, half_cols_, half_bf16_, xn_half_,
-                    inject_parts_, inject_fused_, q8_slot_, xn_q8_ready_,
-                    mixed_q8_ready_, pending_combine_);
+    return std::tie(moe_pending_, expert_stride_, defer_residual_,
+                    res_deferred_, shexp_half_ready_, q8t_src_, q8t_rows_,
+                    q8t_cols_, half_src_, half_rows_, half_cols_, half_stride_,
+                    half_bf16_, xn_half_, inject_parts_, inject_fused_,
+                    q8_slot_, xn_q8_ready_, mixed_q8_ready_, pending_combine_);
   }
   /// A copy of the DispatchState values, to assign back to it.
   [[nodiscard]] auto SavedDispatch() const {
@@ -1411,6 +1493,16 @@ private:
   /// scalar pass's MTP catch-up and draft passes inside a layer yield;
   /// LoraAt never applies it to the draft block (Layer::kMtp).
   mutable const hip::DeviceLoraPlan* pass_lora_{nullptr};
+  // Nonempty only for mixed target passes. Offsets count tokens, not sessions.
+  struct LoraRun {
+    const hip::DeviceLoraPlan* plan;
+    std::uint32_t first, rows;
+  };
+  mutable std::span<const LoraRun> lora_runs_;
+  void AddLoraRows(std::uint32_t site, const float* x, float* y,
+                   std::uint32_t rows, hip::LowRankRegime regime) const;
+  void AddLoraSlots(std::uint32_t site, const float* x, float* y,
+                    std::uint32_t slots, const int* ids) const;
   static hip::LowRankRegime LoraRegime(std::uint32_t rows);
   static constexpr std::uint32_t kSharedLoraMask =
       (1U << kLoraSharedGate) | (1U << kLoraSharedUp) | (1U << kLoraSharedDown);
@@ -1432,14 +1524,17 @@ private:
              bool fuse = false)
         : executor(executor),
           saved(executor.pass_lora_),
+          saved_lora_runs(executor.lora_runs_),
           saved_fuse(executor.fuse_steer_),
           saved_steer(executor.steer_) {
       executor.pass_lora_ = plan;
+      executor.lora_runs_ = {};
       executor.fuse_steer_ = fuse && executor.FusesSteering(plan);
       executor.steer_ = {};
     }
     ~PassLora() {
       executor.pass_lora_ = saved;
+      executor.lora_runs_ = saved_lora_runs;
       executor.fuse_steer_ = saved_fuse;
       executor.steer_ = saved_steer;
     }
@@ -1447,6 +1542,7 @@ private:
     PassLora& operator=(const PassLora&) = delete;
     const Executor& executor;
     const hip::DeviceLoraPlan* saved;
+    std::span<const LoraRun> saved_lora_runs;
     bool saved_fuse;
     hip::SteeringTerm saved_steer;
   };
@@ -1963,7 +2059,10 @@ private:
   mutable const float* half_src_{nullptr};
   mutable std::uint32_t half_rows_{0};
   mutable std::size_t half_cols_{0};
+  mutable std::size_t half_stride_{0};
   mutable bool half_bf16_{false};
+  /// Halves between the F16 expert rows the last MoeExperts left in s_.down_e.
+  mutable std::size_t expert_stride_{0};
   /// Set by a combine that wrote s_.xn_half / s_.xn_q8t instead of s_.xn.
   mutable bool xn_half_{false};
   /// Partial sums per inject logit the last HcMix left in s_.inject.

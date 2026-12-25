@@ -1,0 +1,854 @@
+//! The protocol and the bus within one process. What real processes do to
+//! each other, killed and stopped, is in tests/cli/serve/peers_program_test.py.
+
+use crate::bus;
+use crate::fit::shortage;
+use crate::message::{
+    self, LIST_BYTES, List, MAX_CONNECTIONS, Malformed, Message, Peer, STATUS_BYTES, Status,
+};
+use crate::server::{END_WAIT, Started, launch};
+use crate::weights::weight_bytes;
+use crate::{Config, Machine, Memory, Need, State};
+use gufo_testing::TempDir;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Barrier, Mutex};
+use std::time::{Duration, Instant};
+
+const GIB: u64 = 1 << 30;
+
+fn status(id: &str) -> Status {
+    Status {
+        id: id.to_owned(),
+        pid: 7,
+        version: "1.2".to_owned(),
+        kind: "llm".to_owned(),
+        model: "m".to_owned(),
+        state: "ready".to_owned(),
+        held_bytes: 84 * GIB + 1,
+        expected_bytes: 3,
+        need_bytes: 80 * GIB,
+        managed_bytes: 30 * GIB,
+        need_error_bytes: Some(GIB / 2),
+        releasable_bytes: Some(2 * GIB),
+    }
+}
+
+fn read_status(line: &str) -> Result<Message, Malformed> {
+    message::read(line.as_bytes(), false)
+}
+
+fn list(peers: impl IntoIterator<Item = Peer>) -> List {
+    let peers = peers.into_iter().map(|peer| (peer.status.id.clone(), peer)).collect();
+    List { host: "a1".to_owned(), peers }
+}
+
+fn read_list(line: &str) -> List {
+    match message::read(line.trim_end().as_bytes(), true) {
+        Ok(Message::Members(list)) => list,
+        other => panic!("{line}: {other:?}"),
+    }
+}
+
+fn peer(line: &str) -> Peer {
+    match read_status(line) {
+        Ok(Message::Status(peer)) => peer,
+        other => panic!("{line}: {other:?}"),
+    }
+}
+
+#[test]
+fn a_status_and_a_list_come_back_as_sent() {
+    let sent = Peer::from(status("a1"));
+    assert_eq!(peer(&sent.raw), sent);
+    let silent = Peer { responding: false, ..Peer::from(status("b2")) };
+    let sent = list([sent, silent]);
+    assert_eq!(read_list(&sent.line()), sent);
+}
+
+#[test]
+fn other_versions_are_understood() {
+    // An older or odd one: what is missing or has another type is empty.
+    let old = peer(r#"{"type":"status","id":"a","pid":"x","held_bytes":-5}"#).status;
+    assert_eq!((old.pid, old.held_bytes, old.model.as_str()), (0, 0, ""));
+    // That its caches give nothing back is another answer than none.
+    assert_eq!(old.releasable_bytes, None);
+    let odd = peer(r#"{"type":"status","id":"a","releasable_bytes":"x"}"#).status;
+    assert_eq!(odd.releasable_bytes, None);
+    let none = peer(r#"{"type":"status","id":"a","releasable_bytes":0}"#).status;
+    assert_eq!(none.releasable_bytes, Some(0));
+    // A newer one: unknown fields stay for those who know them.
+    let new = peer(r#"{"type":"status","id":"a","state":"draining","claim":{"bytes":5}}"#);
+    assert_eq!(new.status.state, "draining");
+    let line = list([new]).line();
+    assert!(line.contains(r#""claim":{"bytes":5}"#), "{line}");
+    for unknown in [r#"{"type":"claim","id":"a"}"#, r#"{"a":1}"#, r#"{"type":3}"#] {
+        assert_eq!(read_status(unknown), Ok(Message::Other), "{unknown}");
+        assert_eq!(message::read(unknown.as_bytes(), true), Ok(Message::Other), "{unknown}");
+    }
+    // Neither side takes the messages of the other.
+    assert_eq!(read_status(&list([]).line()), Ok(Message::Other));
+}
+
+#[test]
+fn garbage_is_refused_and_texts_are_cleaned() {
+    for line in [
+        "",
+        "\u{1}\u{2}",
+        "[]",
+        "3",
+        r#"{"type":"status","id":"a""#,
+        r#"{"type":"status"}"#,
+        r#"{"type":"status","id":""}"#,
+        r#"{"type":"status","id":"a\"b"}"#,
+        r#"{"type":"status","id":"../x"}"#,
+    ] {
+        assert_eq!(read_status(line), Err(Malformed), "{line}");
+    }
+    assert_eq!(message::read(b"\xff\xfe", false), Err(Malformed));
+    for line in [r#"{"type":"members"}"#, r#"{"type":"members","members":[{}]}"#] {
+        assert_eq!(message::read(line.as_bytes(), true), Err(Malformed), "{line}");
+    }
+    let model = format!(r#"{{"type":"status","id":"a","model":"a b\n\u202e{}"}}"#, "é".repeat(500));
+    let model = peer(&model).status.model;
+    assert!(model.starts_with("a_b__é") && model.chars().count() == 128, "{model}");
+}
+
+/// The longest statuses of all connections fit a list.
+#[test]
+fn a_full_list_fits() {
+    let id = |at: usize| format!("{at:032}");
+    let peers = (0..2 * message::MAX_CONNECTIONS + 1).map(|at| {
+        let mut peer = Peer::from(status(&id(at)));
+        let end = peer.raw.pop().unwrap();
+        peer.raw += r#","x":""#;
+        peer.raw += &"x".repeat(STATUS_BYTES - peer.raw.len() - 2);
+        peer.raw.push('"');
+        peer.raw.push(end);
+        assert_eq!(peer.raw.len(), STATUS_BYTES);
+        peer
+    });
+    let list = list(peers);
+    let line = list.line();
+    assert!(line.len() <= LIST_BYTES, "{}", line.len());
+    assert_eq!(read_list(&line), list);
+}
+
+#[test]
+fn weights_are_the_files_of_the_model() {
+    let directory = TempDir::new("peers-weights");
+    let file = |name: &str, size: usize| directory.write(name, vec![0; size]);
+    let first = file("a-00001-of-00002.gguf", 1);
+    file("a-00002-of-00002.gguf", 2);
+    let other = file("b-00001-of-00002.gguf", 4);
+    let single = file("vae/c.safetensors", 8);
+    file("tokenizer.json", 16);
+    assert_eq!(weight_bytes(&first), 3);
+    assert_eq!(weight_bytes(&other), 4);
+    assert_eq!(weight_bytes(&single), 8);
+    assert_eq!(weight_bytes(&directory), 15);
+    assert_eq!(weight_bytes(Path::new("/no/such/model")), 0);
+}
+
+fn need(gib: u64) -> Need {
+    let bytes = gib * GIB;
+    Need { bytes, error_bytes: Some(0), weight_bytes: bytes, state_bytes: 0, managed_bytes: 0 }
+}
+
+/// A process on the bus, as a thread.
+struct Process {
+    started: Started,
+    log: Receiver<String>,
+    held: Arc<AtomicU64>,
+    managed: Arc<AtomicU64>,
+    promised: Arc<AtomicU64>,
+    releasable: Arc<AtomicU64>,
+    need: Arc<Mutex<Option<Need>>>,
+    /// Holds up every reading of the memory while it is locked; a reading
+    /// that began counts itself in `readings`.
+    driver: Arc<Mutex<()>>,
+    readings: Arc<AtomicU64>,
+}
+
+impl Process {
+    fn new(base: &Path, model: &str, beat: Duration) -> Self {
+        let (line, log) = channel();
+        let (held, promised) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(GIB)));
+        let (driver, readings) = (Arc::new(Mutex::new(())), Arc::new(AtomicU64::new(0)));
+        let memory = (held.clone(), promised.clone(), driver.clone(), readings.clone());
+        let releasable = Arc::new(AtomicU64::new(0));
+        let caches = releasable.clone();
+        let need = Arc::new(Mutex::new(None));
+        let announced = need.clone();
+        let managed = Arc::new(AtomicU64::new(0));
+        let taken = managed.clone();
+        let config = Config {
+            version: "test".to_owned(),
+            kind: "llm",
+            model: model.to_owned(),
+            beat,
+            log: Arc::new(move |level, text| {
+                let text = std::str::from_utf8(text).unwrap();
+                let _ = line.send(format!("level={level} {text} "));
+            }),
+            memory: Arc::new(move || {
+                let found = Memory {
+                    held_bytes: memory.0.load(Ordering::Relaxed),
+                    managed_bytes: taken.load(Ordering::Relaxed),
+                    promised_bytes: memory.1.load(Ordering::Relaxed),
+                    need: *announced.lock().unwrap(),
+                    releasable_bytes: caches.load(Ordering::Relaxed),
+                };
+                memory.3.fetch_add(1, Ordering::SeqCst);
+                drop(memory.2.lock());
+                found
+            }),
+            machine: Arc::new(|| {
+                Some(Machine {
+                    total_bytes: 128 * GIB,
+                    available_bytes: 120 * GIB,
+                    gpu_used_bytes: 0,
+                    gpu_free_bytes: 20 * GIB,
+                    hidden_cache: false,
+                })
+            }),
+        };
+        let started = launch(config, base.to_owned(), 10 * GIB).unwrap();
+        Self { started, log, held, managed, promised, releasable, need, driver, readings }
+    }
+
+    fn announce(&self, need: Need) {
+        *self.need.lock().unwrap() = Some(need);
+        self.started.bus.need_announced();
+    }
+
+    fn set_state(&self, state: State) {
+        self.started.bus.set_state(state);
+    }
+
+    /// The next line of the log, which must have all `parts`.
+    fn logs(&self, parts: &[&str]) {
+        let line = self.log.recv_timeout(SOON).unwrap_or_else(|_| panic!("no line for {parts:?}"));
+        assert!(parts.iter().all(|part| line.contains(part)), "{line} without {parts:?}");
+    }
+}
+
+/// Nothing happens by itself between two such beats.
+const LONG: Duration = Duration::from_secs(60);
+const BEAT: Duration = Duration::from_millis(100);
+/// Longer than anything takes that happens at all.
+const SOON: Duration = Duration::from_secs(10);
+
+/// The directory of the bus, for what is there before any process.
+fn directory(base: &Path) -> PathBuf {
+    let directory = base.join("gufo/peers");
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+fn dial(base: &Path) -> std::io::Result<BufReader<UnixStream>> {
+    let stream = UnixStream::connect(base.join("gufo/peers/bus.sock"))?;
+    stream.set_read_timeout(Some(SOON))?;
+    Ok(BufReader::new(stream))
+}
+
+/// The list, as a process hears it that only connects.
+fn heard(base: &Path) -> Option<List> {
+    let mut line = String::new();
+    dial(base).ok()?.read_line(&mut line).ok()?;
+    (!line.is_empty()).then(|| read_list(&line))
+}
+
+/// The list once it is as wanted.
+fn until(base: &Path, wanted: impl Fn(&List) -> bool) -> List {
+    let deadline = Instant::now() + SOON;
+    loop {
+        let list = heard(base).unwrap_or_default();
+        if wanted(&list) {
+            return list;
+        }
+        assert!(Instant::now() < deadline, "{list:?}");
+        std::thread::sleep(Duration::from_micros(200));
+    }
+}
+
+/// The names on the bus once there are `count`.
+fn models(base: &Path, count: usize) -> Vec<String> {
+    let list = until(base, |list| list.peers.len() == count);
+    let mut names: Vec<_> = list.peers.into_values().map(|peer| peer.status.model).collect();
+    names.sort();
+    names
+}
+
+/// Whether the host ends the connection; a reset ends it too.
+fn ended(mut stream: BufReader<UnixStream>) -> bool {
+    let deadline = Instant::now() + SOON;
+    while Instant::now() < deadline {
+        match stream.read_until(b'\n', &mut Vec::new()) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            Err(error) => return error.kind() == std::io::ErrorKind::ConnectionReset,
+        }
+    }
+    false
+}
+
+#[test]
+fn a_member_hears_states_and_memory() {
+    let base = TempDir::new("peers");
+    let first = Process::new(&base, "first", LONG);
+    assert_eq!(models(&base, 1), ["first"]);
+    // Read when somebody listens.
+    first.held.store(4 * GIB, Ordering::Relaxed);
+    let second = Process::new(&base, &format!("second{}", "x".repeat(STATUS_BYTES)), LONG);
+    second.logs(&["peer_joined", "model=first", "state=loading", "expected_mib=10240"]);
+    second.logs(&["level=0", "peer_changed", "held_mib=4096", "expected_mib=6144"]);
+    first.logs(&["level=1", "peer_joined", "model=second"]);
+    second.held.store(4 * GIB, Ordering::Relaxed);
+    second.set_state(State::Ready);
+    first.logs(&["level=1", "peer_changed", "state=ready", "held_mib=4096", "expected_mib=1024"]);
+    // Too little to tell alone, but the new state brings it along.
+    second.held.store(4 * GIB + (100 << 20), Ordering::Relaxed);
+    second.set_state(State::Stopping);
+    first.logs(&["peer_changed", "state=stopping", "held_mib=4196", "expected_mib=0"]);
+    drop(second);
+    first.logs(&["level=1", "peer_left", "model=second", "peers=0"]);
+    let mode = |name| {
+        let data = std::fs::metadata(directory(&base).join(name)).unwrap();
+        data.permissions().mode() & 0o777
+    };
+    assert_eq!((mode(""), mode("bus.sock"), mode("bus.lock")), (0o700, 0o600, 0o600));
+    // The next host does not wait for the last one to come back.
+    let _third = Process::new(&base, "third", LONG);
+    models(&base, 2);
+    drop(first);
+    assert_eq!(models(&base, 1), ["third"]);
+}
+
+#[test]
+fn memory_is_told_when_it_moves() {
+    let base = TempDir::new("peers");
+    let host = Process::new(&base, "host", BEAT);
+    models(&base, 1);
+    let member = Process::new(&base, "member", BEAT);
+    member.set_state(State::Ready);
+    until(&base, |list| list.peers.values().any(|peer| peer.status.state == "ready"));
+    member.held.store(2 * GIB, Ordering::Relaxed);
+    until(&base, |list| list.peers.values().any(|peer| peer.status.held_bytes == 2 * GIB));
+    member.promised.store(3 * GIB, Ordering::Relaxed);
+    until(&base, |list| list.peers.values().any(|peer| peer.status.expected_bytes == 3 * GIB));
+    member.releasable.store(GIB, Ordering::Relaxed);
+    until(&base, |list| list.peers.values().any(|peer| peer.status.releasable_bytes == Some(GIB)));
+    drop(member);
+    let lines: Vec<_> = host.log.try_iter().collect();
+    assert_eq!(lines.iter().filter(|line| line.starts_with("level=0 ")).count(), 3, "{lines:?}");
+}
+
+/// The size of the files (10 GiB here) counts only until the model tells more.
+#[test]
+fn an_announced_need_replaces_the_size_of_the_files() {
+    let base = TempDir::new("peers");
+    let _host = Process::new(&base, "host", BEAT);
+    models(&base, 1);
+    let member = Process::new(&base, "member", BEAT);
+    let told = |expected: u64, need: u64, error: Option<u64>| {
+        until(&base, |list| {
+            list.peers.values().map(|peer| &peer.status).any(|status| {
+                status.model == "member"
+                    && status.expected_bytes == expected
+                    && (status.need_bytes, status.need_error_bytes) == (need, error)
+            })
+        });
+    };
+    member.held.store(2 * GIB, Ordering::Relaxed);
+    told(8 * GIB, 0, None);
+    *member.need.lock().unwrap() = Some(Need { error_bytes: None, ..need(14) });
+    told(12 * GIB, 14 * GIB, None);
+    *member.need.lock().unwrap() = Some(Need { error_bytes: Some(GIB), ..need(14) });
+    told(12 * GIB, 14 * GIB, Some(GIB));
+    // Managed weights are part of the need, but held_bytes never shows them.
+    *member.need.lock().unwrap() =
+        Some(Need { error_bytes: Some(GIB), managed_bytes: 9 * GIB, ..need(14) });
+    until(&base, |list| list.peers.values().any(|peer| peer.status.managed_bytes == 9 * GIB));
+    told(12 * GIB, 14 * GIB, Some(GIB));
+    member.managed.store(9 * GIB, Ordering::Relaxed);
+    told(3 * GIB, 14 * GIB, Some(GIB));
+    // Ready, it is expected to take what it promised, and the need stays.
+    member.set_state(State::Ready);
+    told(GIB, 14 * GIB, Some(GIB));
+}
+
+/// State or buffers can go to managed memory that nobody planned. The available
+/// memory lacks that part already, so another server must not count it again.
+#[test]
+fn what_falls_back_while_loading_counts_once() {
+    let base = TempDir::new("peers");
+    let _host = Process::new(&base, "host", BEAT);
+    models(&base, 1);
+    let member = Process::new(&base, "member", BEAT);
+    member.managed.store(10 * GIB, Ordering::Relaxed);
+    member.held.store(30 * GIB, Ordering::Relaxed);
+    member.announce(need(45));
+    let list = until(&base, |list| {
+        list.peers
+            .values()
+            .any(|peer| (peer.status.need_bytes, peer.status.held_bytes) == (45 * GIB, 30 * GIB))
+    });
+    // Of 128, 40 are the member's and 6 the system's. It takes 5 more, and 70
+    // of the other 77 are needed.
+    let machine = Machine {
+        total_bytes: 128 * GIB,
+        available_bytes: 82 * GIB,
+        gpu_used_bytes: 30 * GIB,
+        gpu_free_bytes: 90 * GIB,
+        hidden_cache: false,
+    };
+    let own = |bytes| Memory { need: Some(need(bytes)), ..Memory::default() };
+    let others = list.peers.values().filter(|peer| peer.status.model == "member");
+    assert_eq!(shortage("llm", &own(70), &machine, others.clone()), None);
+    let found = shortage("llm", &own(80), &machine, others).unwrap();
+    assert_eq!(found.missing_bytes, 3 * GIB);
+    // Once ready, the corrected need says it. More is only passing.
+    *member.need.lock().unwrap() = Some(Need { managed_bytes: 9 * GIB, ..need(45) });
+    member.set_state(State::Ready);
+    let list = until(&base, |list| list.peers.values().any(|peer| peer.status.state == "ready"));
+    assert!(list.peers.values().any(|peer| peer.status.managed_bytes == 9 * GIB), "{list:?}");
+}
+
+/// Nothing else happens by itself here, so each part follows from the last.
+#[test]
+fn a_load_that_does_not_fit_is_warned_about_once() {
+    let base = TempDir::new("peers");
+    let first = Process::new(&base, "first", LONG);
+    models(&base, 1);
+    // Alone, nothing but the need itself starts the check.
+    let alone = TempDir::new("peers");
+    let huge = Process::new(&alone, "huge", LONG);
+    models(&alone, 1);
+    huge.announce(need(130));
+    huge.logs(&["level=2", "about 10.0 GiB more"]);
+    // Managed weights count like all others, once the need was measured.
+    let alone = TempDir::new("peers");
+    let placed = Process::new(&alone, "placed", LONG);
+    models(&alone, 1);
+    let managed = Need { managed_bytes: 125 * GIB, ..need(125) };
+    placed.announce(Need { error_bytes: None, ..managed });
+    placed.announce(managed);
+    placed.logs(&["level=2", "about 5.0 GiB more than can be made free"]);
+    // It fits, alone and hosting.
+    first.announce(need(70));
+    until(&base, |list| list.peers.values().any(|peer| peer.status.need_bytes == 70 * GIB));
+    let second = Process::new(&base, "second", LONG);
+    second.logs(&["peer_joined", "model=first"]);
+    second.announce(need(60));
+    second.logs(&["level=2", "needs 60.0 GiB, about 10.0 GiB more", "first (PID"]);
+    second.announce(need(61));
+    let shows = |bytes: u64, state: &str| {
+        until(&base, |list| {
+            list.peers
+                .values()
+                .map(|peer| &peer.status)
+                .any(|status| (status.need_bytes, status.state.as_str()) == (bytes * GIB, state))
+        });
+    };
+    shows(61, "loading");
+    second.set_state(State::Ready);
+    shows(61, "ready");
+    // Nothing is left to warn about once the model is loaded.
+    let late = Process::new(&base, "late", LONG);
+    late.set_state(State::Ready);
+    late.announce(need(129));
+    shows(129, "ready");
+    late.set_state(State::Stopping);
+    shows(129, "stopping");
+    // A third one, too large for the machine whatever the others do.
+    let third = Process::new(&base, "third", LONG);
+    models(&base, 4);
+    third.announce(need(130));
+    let warned = |process: &Process, wait| loop {
+        match process.log.recv_timeout(wait) {
+            Ok(line) if line.starts_with("level=2 ") => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    };
+    assert!(warned(&third, SOON));
+    // By now the others would have.
+    assert!(!warned(&first, Duration::ZERO));
+    assert!(!warned(&second, Duration::ZERO));
+    assert!(!warned(&late, Duration::ZERO));
+}
+
+/// Of two that load together at least one counts the other.
+#[test]
+fn two_loads_at_once_do_not_miss_each_other() {
+    for _ in 0..20 {
+        let base = TempDir::new("peers");
+        let pair = ["a", "b"].map(|name| Process::new(&base, name, LONG));
+        for process in &pair {
+            process.announce(need(70));
+        }
+        let deadline = Instant::now() + SOON;
+        let warned = |process: &Process| process.log.try_iter().any(|l| l.starts_with("level=2 "));
+        while !pair.iter().any(warned) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// A state set while a reading runs does not go with its older numbers.
+#[test]
+fn a_new_state_comes_with_newer_memory() {
+    let base = TempDir::new("peers");
+    let host = Process::new(&base, "host", LONG);
+    models(&base, 1);
+    let member = Process::new(&base, "member", LONG);
+    host.logs(&["peer_joined", "model=member"]);
+    // Wrong numbers can be replaced before the host hears them, hence often.
+    for round in 1..=20 {
+        let before = member.readings.load(Ordering::SeqCst);
+        let driver = member.driver.lock().unwrap();
+        member.set_state(State::Stopping);
+        let deadline = Instant::now() + SOON;
+        // One that runs already may end first.
+        while member.readings.load(Ordering::SeqCst) == before {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        member.held.store(round * GIB, Ordering::Relaxed);
+        let state = if round % 2 == 0 { State::Loading } else { State::Ready };
+        member.set_state(state);
+        drop(driver);
+        let wanted = format!("state={} ", state.name());
+        let line = loop {
+            let line = host.log.recv_timeout(SOON).unwrap();
+            if line.contains(&wanted) {
+                break line;
+            }
+        };
+        assert!(line.contains(&format!("held_mib={} ", round * 1024)), "{line}");
+    }
+}
+
+/// The driver can hold up a reading for good.
+#[test]
+fn a_stuck_reading_holds_up_neither_the_state_nor_the_end() {
+    let base = TempDir::new("peers");
+    let host = Process::new(&base, "host", LONG);
+    models(&base, 1);
+    let member = Process::new(&base, "member", LONG);
+    let driver = member.driver.clone();
+    let stuck = driver.lock().unwrap();
+    member.set_state(State::Ready);
+    host.logs(&["peer_joined", "model=member"]);
+    host.logs(&["peer_changed", "state=ready"]);
+    let begin = Instant::now();
+    drop(member);
+    assert!(begin.elapsed() < END_WAIT, "{:?}", begin.elapsed());
+    host.logs(&["peer_left", "model=member"]);
+    drop(stuck);
+}
+
+#[test]
+fn the_end_waits_only_a_moment_for_a_stuck_thread() {
+    let (release, held_up) = channel::<()>();
+    let (reached, stuck) = channel();
+    let held_up = Mutex::new(held_up);
+    let config = Config {
+        version: String::new(),
+        kind: "llm",
+        model: String::new(),
+        beat: BEAT,
+        log: Arc::new(move |_, _| {
+            reached.send(()).unwrap();
+            let _ = held_up.lock().unwrap().recv_timeout(SOON);
+        }),
+        memory: Arc::new(Memory::default),
+        machine: Arc::new(|| None),
+    };
+    let started = launch(config, "/no/such/directory".into(), 0).unwrap();
+    stuck.recv_timeout(SOON).unwrap();
+    let begin = Instant::now();
+    drop(started);
+    assert!(begin.elapsed() < SOON / 2, "{:?}", begin.elapsed());
+    drop(release);
+}
+
+#[test]
+fn processes_that_start_at_once_meet() {
+    for round in 0..20 {
+        let base = TempDir::new("peers");
+        if round % 2 == 0 {
+            // What a killed host leaves.
+            drop(UnixListener::bind(directory(&base).join("bus.sock")).unwrap());
+            drop(UnixListener::bind(directory(&base).join("bus.new")).unwrap());
+        }
+        let barrier = Barrier::new(5);
+        let processes: Vec<_> = std::thread::scope(|scope| {
+            let start = |name: usize| {
+                let (barrier, base) = (&barrier, &base);
+                scope.spawn(move || {
+                    barrier.wait();
+                    Process::new(base, &name.to_string(), LONG)
+                })
+            };
+            let threads: Vec<_> = (0..5).map(start).collect();
+            threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+        });
+        assert_eq!(models(&base, 5), ["0", "1", "2", "3", "4"]);
+        drop(processes);
+    }
+}
+
+#[test]
+fn the_host_ends_only_the_connection_of_who_sends_garbage() {
+    let base = TempDir::new("peers");
+    let host = Process::new(&base, "host", LONG);
+    models(&base, 1);
+    let _member = Process::new(&base, "member", LONG);
+    host.logs(&["peer_joined", "model=member"]);
+    let taken = status(&heard(&base).unwrap().host).json() + "\n";
+    let huge = "x".repeat(STATUS_BYTES + 2);
+    let two = format!("{}\n{}\n", status("abc").json(), status("abd").json());
+    // One connection cannot speak for two, which it does last.
+    for garbage in ["\n", "\u{0}\u{1}\n", "{\"type\":\n", &huge, &taken, &two] {
+        let mut stream = dial(&base).unwrap();
+        // The host may end the connection before it took everything.
+        let _ = stream.get_mut().write_all(garbage.as_bytes());
+        assert!(ended(stream), "{garbage}");
+    }
+    host.logs(&["peer_joined", "model=m "]);
+    host.logs(&["peer_left", "model=m "]);
+    // Cut in the middle.
+    let mut cut = dial(&base).unwrap();
+    cut.get_mut().write_all(&taken.as_bytes()[..20]).unwrap();
+    cut.get_mut().shutdown(std::net::Shutdown::Write).unwrap();
+    assert!(ended(cut));
+    // Many messages take their time.
+    let mut hasty = dial(&base).unwrap();
+    let begin = Instant::now();
+    for at in 1..=11 {
+        let line = Status { pid: at, ..status("abc") }.json() + "\n";
+        hasty.get_mut().write_all(line.as_bytes()).unwrap();
+    }
+    until(&base, |list| list.peers.get("abc").is_some_and(|peer| peer.status.pid == 11));
+    assert!(begin.elapsed() >= Duration::from_millis(500), "{:?}", begin.elapsed());
+    drop(hasty);
+    assert_eq!(models(&base, 2), ["host", "member"]);
+}
+
+/// One who never reads and never speaks holds up nobody.
+#[test]
+fn a_mute_connection_ends_and_a_slow_reader_gets_the_newest_list() {
+    let base = TempDir::new("peers");
+    let host = Process::new(&base, "host", BEAT);
+    models(&base, 1);
+    assert!(ended(dial(&base).unwrap()));
+    let mut slow = dial(&base).unwrap();
+    slow.get_mut().write_all((status("abc").json() + "\n").as_bytes()).unwrap();
+    host.logs(&["peer_joined", "model=m "]);
+    // Silent, so it does not respond, but it stays.
+    host.logs(&["level=1", "peer_changed", "state=not_responding", "held_mib=86016"]);
+    let set = |state: State| {
+        host.set_state(state);
+        until(&base, |list| list.peers[&list.host].status.state == state.name());
+    };
+    // More lists than the connection holds unread.
+    let count = 1500;
+    for _ in 0..count / 2 {
+        set(State::Stopping);
+        set(State::Loading);
+    }
+    set(State::Ready);
+    let mut line = String::new();
+    let mut lists = 0;
+    loop {
+        line.clear();
+        slow.read_line(&mut line).unwrap();
+        if line == message::ALIVE {
+            continue;
+        }
+        lists += 1;
+        let list = read_list(&line);
+        if list.peers[&list.host].status.state == "ready" {
+            break;
+        }
+    }
+    assert!(lists < count, "it got every list");
+    // It speaks again.
+    slow.get_mut().write_all(b"{\"type\":\"alive\"}\n").unwrap();
+    host.logs(&["peer_changed", "state=ready", "held_mib=86016"]);
+}
+
+#[test]
+fn a_full_bus_takes_nobody_until_a_place_is_free() {
+    let base = TempDir::new("peers");
+    let _host = Process::new(&base, "host", BEAT);
+    models(&base, 1);
+    let deadline = Instant::now() + SOON;
+    let mut guests = Vec::new();
+    while guests.len() < MAX_CONNECTIONS {
+        assert!(Instant::now() < deadline, "{}", guests.len());
+        let mut guest = dial(&base).unwrap();
+        // They must speak to stay.
+        let line = status(&format!("a{}", guests.len())).json() + "\n";
+        // The place of a connection that just ended may not be free yet.
+        if guest.get_mut().write_all(line.as_bytes()).is_ok()
+            && guest.read_line(&mut String::new()).is_ok_and(|count| count != 0)
+        {
+            guests.push(guest);
+        }
+    }
+    assert!(ended(dial(&base).unwrap()));
+    let late = Process::new(&base, "late", BEAT);
+    late.logs(&["level=1", "event=peers_unavailable"]);
+    drop(guests);
+    assert_eq!(models(&base, 2), ["host", "late"]);
+}
+
+/// A host that has the lock, first closes every connection and then answers
+/// nothing.
+#[test]
+fn a_faulty_host_leaves_the_others_alone_until_it_ends() {
+    let base = TempDir::new("peers");
+    let lock = File::create(directory(&base).join("bus.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let listener = UnixListener::bind(directory(&base).join("bus.sock")).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let accept = || {
+        let deadline = Instant::now() + SOON;
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => return stream,
+                Err(error) => assert!(Instant::now() < deadline, "{error}"),
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let member = Process::new(&base, "member", BEAT);
+    let mut attempts = 0;
+    while member.log.try_recv().is_err() {
+        drop(accept());
+        attempts += 1;
+        // Later and later, and then it says so.
+        assert!(attempts < 9);
+    }
+    let held = accept();
+    member.logs(&["event=peers_silent"]);
+    // It ends: the member takes over.
+    drop((listener, held, lock));
+    assert_eq!(models(&base, 1), ["member"]);
+    assert!(member.log.try_iter().next().is_none());
+    let data = std::fs::metadata(directory(&base)).unwrap();
+    assert_eq!(data.permissions().mode() & 0o777, 0o700);
+}
+
+/// A host that takes this process and ends the connection, first at once and
+/// then after a while.
+#[test]
+fn a_lost_host_is_tried_again_without_haste_or_noise() {
+    let beat = Duration::from_millis(500);
+    let base = TempDir::new("peers");
+    let lock = File::create(directory(&base).join("bus.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let listener = UnixListener::bind(directory(&base).join("bus.sock")).unwrap();
+    let member = Process::new(&base, "member", beat);
+    let take = || {
+        let mut stream = BufReader::new(listener.accept().unwrap().0);
+        let mut line = String::new();
+        stream.read_line(&mut line).unwrap();
+        stream.get_mut().write_all(list([peer(line.trim_end())]).line().as_bytes()).unwrap();
+        stream
+    };
+    let begin = Instant::now();
+    for _ in 0..6 {
+        drop(take());
+    }
+    // 20, 40, 80, 160 and 320 ms.
+    assert!(begin.elapsed() >= Duration::from_millis(500), "{:?}", begin.elapsed());
+    let mut stream = take();
+    // Longer than a process may be away without a word.
+    for _ in 0..17 {
+        std::thread::sleep(beat / 5);
+        stream.get_mut().write_all(message::ALIVE.as_bytes()).unwrap();
+    }
+    drop((stream, listener));
+    // Nobody hosts for a moment, as in a takeover.
+    assert!(member.log.recv_timeout(beat / 4).is_err());
+    drop(lock);
+    assert_eq!(models(&base, 1), ["member"]);
+    assert!(member.log.try_iter().next().is_none());
+}
+
+#[test]
+fn a_host_whose_directory_went_away_starts_again() {
+    let base = TempDir::new("peers");
+    let first = Process::new(&base, "first", LONG);
+    models(&base, 1);
+    std::fs::remove_dir_all(base.join("gufo")).unwrap();
+    let _second = Process::new(&base, "second", BEAT);
+    models(&base, 1);
+    // Its end leaves the socket of the other host alone.
+    drop(first);
+    assert_eq!(models(&base, 1), ["second"]);
+    std::fs::remove_dir_all(base.join("gufo")).unwrap();
+    assert_eq!(models(&base, 1), ["second"]);
+}
+
+#[test]
+fn an_unusable_directory_is_told_once_and_tried_again() {
+    let root = TempDir::new("peers");
+    root.write("file/gufo", "");
+    directory(&root.join("lock/target"));
+    std::os::unix::fs::symlink(root.join("made"), directory(&root.join("lock")).join("bus.lock"))
+        .unwrap();
+    std::fs::create_dir(root.join("inner")).unwrap();
+    std::os::unix::fs::symlink(root.join("lock/target/gufo"), root.join("inner/gufo")).unwrap();
+    std::os::unix::fs::symlink(root.join("lock/target"), root.join("outer")).unwrap();
+    let long = root.join("x".repeat(120));
+    std::fs::create_dir(&long).unwrap();
+    // A file, one of the system, links, and a socket name that is too long.
+    let bases = [root.join("file"), "/proc".into(), root.join("outer"), root.join("inner"), long];
+    let mut processes: Vec<_> = bases.iter().map(|base| Process::new(base, "m", BEAT)).collect();
+    processes.push(Process::new(&root.join("lock"), "m", BEAT));
+    let healed = Process::new(&root.join("later"), "m", BEAT);
+    for process in processes.iter().chain([&healed]) {
+        process.logs(&["level=1", "event=peers_unavailable"]);
+    }
+    assert!(!root.join("made").exists());
+    std::fs::create_dir(root.join("later")).unwrap();
+    assert_eq!(models(&root.join("later"), 1), ["m"]);
+    for process in processes {
+        assert!(process.log.try_iter().next().is_none());
+    }
+}
+
+#[test]
+fn who_does_not_take_part_can_read_the_list() {
+    let base = TempDir::new("peers");
+    let list = || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(bus::list(&base))
+    };
+    assert_eq!(list().unwrap(), []);
+    let host = Process::new(&base, "host", LONG);
+    models(&base, 1);
+    let member = Process::new(&base, "member", LONG);
+    host.logs(&["peer_joined", "model=member"]);
+    let mut names: Vec<_> = list().unwrap().into_iter().map(|peer| peer.status.model).collect();
+    names.sort();
+    assert_eq!(names, ["host", "member"]);
+    // Reading it left no trace.
+    assert!(host.log.try_iter().next().is_none());
+    drop((member, host));
+    std::fs::remove_file(directory(&base).join("bus.sock")).unwrap();
+    assert_eq!(list().unwrap(), []);
+    drop(UnixListener::bind(directory(&base).join("bus.sock")).unwrap());
+    assert_eq!(list().unwrap(), []);
+}

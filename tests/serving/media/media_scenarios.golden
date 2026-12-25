@@ -1,0 +1,1144 @@
+=== job root ===
+check: 0 media job root <base>/shutdown is in use by process N; give each server its own --root
+a second service: media job root <base>/shutdown is in use by process N; give each server its own --root
+check a free root: 1
+check creates the root: 1 .lock
+a root below a file: 0 cannot create media job root <base>/plain-file/root
+=== construction ===
+audio: audio_generation model=fake-audio serves=01100 rate=1000x2
+a chosen model: audio_generation model=chosen serves=11000 rate=1000x2
+the default model: audio_generation model=default serves=01010 rate=1000x2
+no rate: invalid_argument: audio generation runner declares an invalid sample rate or channel count
+the highest rate: audio_generation model=fake-audio serves=01100 rate=192000x2
+a rate too high: invalid_argument: audio generation runner declares an invalid sample rate or channel count
+no channels: invalid_argument: audio generation runner declares an invalid sample rate or channel count
+nine channels: invalid_argument: audio generation runner declares an invalid sample rate or channel count
+plan only without a score: invalid_argument: audio generation runner declares plan_only without score_output
+a nameless option: invalid_argument: a request option has no name
+a path option: invalid_argument: request option file cannot be a path
+an option twice: invalid_argument: request option a is declared twice
+factor 1: invalid_argument: frame postprocess runner declares an upscale factor outside [2, 16]
+factor 2: frame_postprocess model=fake-frames serves=01000
+factor 16: frame_postprocess model=fake-frames serves=01000
+factor 17: invalid_argument: frame postprocess runner declares an upscale factor outside [2, 16]
+no format: invalid_argument: object generation runner declares no output format
+=== audio runner ===
+a check that is kept:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  progress=1 cancelled=0
+  job: completed {"response_format":"wav","duration":1.5,"finish":"truncated","seed":18446744073709551616,"score_format":"abc","sample_rate":1000,"channels":2,"seconds":1.5,"telemetry":{"b":1},"phase":"completed","completed":3,"total":4,"files":["content","score"]}
+  content: 6044 f9ff4cae44081e9b
+it says after the job: 1
+progress after the job: 0
+video:
+  generate kind=0 prompt='a song' duration=0.75 plan=0 video=4fps 2x1:79488488398f5f5a 2x1:8f20243961ba021b 2x1:9fb5227c1e0d65f9
+  progress=1 cancelled=0
+  job: completed {"response_format":"wav","finish":"truncated","seed":18446744073709551616,"score_format":"abc","sample_rate":1000,"channels":2,"seconds":1.5,"telemetry":{"b":1},"phase":"completed","completed":3,"total":4,"files":["content","score"]}
+  content: 6044 f9ff4cae44081e9b
+a video that ends early:
+  generate kind=0 prompt='a song' duration=0.5 plan=0 video=4fps 2x1:79488488398f5f5a 2x1:8f20243961ba021b
+  progress=1 cancelled=0
+  job: completed {"response_format":"wav","finish":"truncated","seed":18446744073709551616,"score_format":"abc","sample_rate":1000,"channels":2,"seconds":1.5,"telemetry":{"b":1},"phase":"completed","completed":3,"total":4,"files":["content","score"]}
+  content: 6044 f9ff4cae44081e9b
+a video too long:
+  job: failed invalid_input 'the video is 30.250000 seconds long: duration must be at most 30.000000 seconds' {"response_format":"wav","phase":"decode","completed":0,"total":0,"files":[]}
+a video the runner refuses:
+  validate duration=0.75 frames=3
+  job: failed invalid_input 'the video is 0.750000 seconds long: not this one' {"response_format":"wav","phase":"decode","completed":0,"total":0,"files":[]}
+a failed generation:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  job: failed generation_failed 'out of memory' {"response_format":"wav","duration":1.5,"phase":"queued","completed":0,"total":0,"files":[]}
+a failure without a reason:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  job: failed generation_failed 'the job failed' {"response_format":"wav","duration":1.5,"phase":"queued","completed":0,"total":0,"files":[]}
+a runner that throws:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  job: failed generation_failed 'the runner threw' {"response_format":"wav","duration":1.5,"phase":"queued","completed":0,"total":0,"files":[]}
+a runner that throws nothing known:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  job: failed generation_failed 'unknown failure' {"response_format":"wav","duration":1.5,"phase":"queued","completed":0,"total":0,"files":[]}
+lost: {"status":"device_lost","error":{"message":"","type":"server_error","code":"device_lost"}}
+=== frame runner ===
+upscale: a check that is kept:
+  prepare 2x1 denoise=3
+  upscale 10 x2 cancelled=0 output=0:0
+  upscale 20 x2 cancelled=0 output=0:0
+  upscale 30 x2 cancelled=0 output=0:0
+  job: completed {"scale":2,"size":"4x2","frames":3,"fps":10,"phase":"completed","completed":3,"total":3,"files":["content"]}
+  content: 20 e2dc6883c5100d24
+it says afterwards: 1
+interpolate: a check that is kept:
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.25 0.5 output=0
+  interpolate 10..20 at 0.75 output=0
+  interpolate 20..30 at 0.25 0.5 output=0
+  interpolate 20..30 at 0.75 output=0
+  job: completed {"multiplier":4,"size":"2x1","frames":9,"source_frames":3,"fps":40,"source_fps":10,"phase":"completed","completed":9,"total":9,"files":["content"]}
+  content: 20 ec5a1e7543213101
+it says afterwards: 1
+  prepare 2x1 denoise=3
+  upscale 9 x4 cancelled=0 output=0:0
+image: a check that is kept: 200 f096a6f9bd59bfef
+it says afterwards: 1
+upscale: prepare:
+  prepare 2x1 denoise=3
+  job: failed generation_failed 'cannot plan' {"scale":2,"phase":"decode","completed":0,"total":0,"files":[]}
+interpolate: prepare:
+  prepare 2x1 denoise=3
+  job: failed generation_failed 'cannot plan' {"multiplier":4,"phase":"decode","completed":0,"total":0,"files":[]}
+  prepare 2x1 denoise=3
+image: prepare: 500 {"error":{"message":"cannot plan","type":"server_error","code":"media_failed","param":null}}
+upscale: prepare without a reason:
+  prepare 2x1 denoise=3
+  job: failed generation_failed 'the job failed' {"scale":2,"phase":"decode","completed":0,"total":0,"files":[]}
+interpolate: prepare without a reason:
+  prepare 2x1 denoise=3
+  job: failed generation_failed 'the job failed' {"multiplier":4,"phase":"decode","completed":0,"total":0,"files":[]}
+  prepare 2x1 denoise=3
+image: prepare without a reason: 500 {"error":{"message":"upscaling failed","type":"server_error","code":"media_failed","param":null}}
+upscale: upscale:
+  prepare 2x1 denoise=3
+  upscale 10 x2 cancelled=0 output=0:0
+  job: failed generation_failed 'no memory' {"scale":2,"phase":"upscale","completed":0,"total":3,"files":[]}
+interpolate: upscale:
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.25 0.5 output=0
+  interpolate 10..20 at 0.75 output=0
+  interpolate 20..30 at 0.25 0.5 output=0
+  interpolate 20..30 at 0.75 output=0
+  job: completed {"multiplier":4,"size":"2x1","frames":9,"source_frames":3,"fps":40,"source_fps":10,"phase":"completed","completed":9,"total":9,"files":["content"]}
+  content: 20 ec5a1e7543213101
+  prepare 2x1 denoise=3
+  upscale 9 x4 cancelled=0 output=0:0
+image: upscale: 500 {"error":{"message":"no memory","type":"server_error","code":"media_failed","param":null}}
+upscale: upscale without a reason:
+  prepare 2x1 denoise=3
+  upscale 10 x2 cancelled=0 output=0:0
+  job: failed generation_failed 'the job failed' {"scale":2,"phase":"upscale","completed":0,"total":3,"files":[]}
+interpolate: upscale without a reason:
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.25 0.5 output=0
+  interpolate 10..20 at 0.75 output=0
+  interpolate 20..30 at 0.25 0.5 output=0
+  interpolate 20..30 at 0.75 output=0
+  job: completed {"multiplier":4,"size":"2x1","frames":9,"source_frames":3,"fps":40,"source_fps":10,"phase":"completed","completed":9,"total":9,"files":["content"]}
+  content: 20 ec5a1e7543213101
+  prepare 2x1 denoise=3
+  upscale 9 x4 cancelled=0 output=0:0
+image: upscale without a reason: 500 {"error":{"message":"upscaling failed","type":"server_error","code":"media_failed","param":null}}
+upscale: interpolate:
+  prepare 2x1 denoise=3
+  upscale 10 x2 cancelled=0 output=0:0
+  upscale 20 x2 cancelled=0 output=0:0
+  upscale 30 x2 cancelled=0 output=0:0
+  job: completed {"scale":2,"size":"4x2","frames":3,"fps":10,"phase":"completed","completed":3,"total":3,"files":["content"]}
+  content: 20 e2dc6883c5100d24
+interpolate: interpolate:
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.25 0.5 output=0
+  job: failed generation_failed 'no memory' {"multiplier":4,"phase":"interpolate","completed":1,"total":9,"files":[]}
+  prepare 2x1 denoise=3
+  upscale 9 x4 cancelled=0 output=0:0
+image: interpolate: 200 f096a6f9bd59bfef
+upscale: throw:
+  prepare 2x1 denoise=3
+  upscale 10 x2 cancelled=0 output=0:0
+  job: failed generation_failed 'the runner threw' {"scale":2,"phase":"upscale","completed":0,"total":3,"files":[]}
+interpolate: throw:
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.25 0.5 output=0
+  interpolate 10..20 at 0.75 output=0
+  interpolate 20..30 at 0.25 0.5 output=0
+  interpolate 20..30 at 0.75 output=0
+  job: completed {"multiplier":4,"size":"2x1","frames":9,"source_frames":3,"fps":40,"source_fps":10,"phase":"completed","completed":9,"total":9,"files":["content"]}
+  content: 20 ec5a1e7543213101
+  prepare 2x1 denoise=3
+  upscale 9 x4 cancelled=0 output=0:0
+image: throw: 500 {"error":{"message":"the runner threw","type":"server_error","code":"media_failed","param":null}}
+  prepare 2x1 denoise=3
+  upscale 9 x4 cancelled=0 output=0:0
+image: refuse by throwing: 400 {"error":{"message":"not this picture","type":"invalid_request_error","code":"invalid_request","param":null}}
+lost: {"status":"device_lost","error":{"message":"","type":"server_error","code":"device_lost"}}
+=== object runner ===
+a check that is kept:
+  generate prompt='chair' format=stl steps=4 faces=9
+  progress=1 cancelled=0
+  job: completed {"format":"stl","seed":11,"telemetry":{"faces":12},"phase":"completed","completed":1,"total":1,"files":["content"]}
+  content: 100000 2c4b101169bf328c
+it says after the job: 1
+progress after the job: 0
+no data:
+  generate prompt='chair' format=stl steps=4 faces=9
+  job: failed generation_failed 'the model returned no object' {"format":"stl","phase":"queued","completed":0,"total":0,"files":[]}
+a failure:
+  generate prompt='chair' format=stl steps=4 faces=9
+  job: failed generation_failed 'no mesh' {"format":"stl","phase":"queued","completed":0,"total":0,"files":[]}
+lost: {"status":"device_lost","error":{"message":"","type":"server_error","code":"device_lost"}}
+=== programs ===
+ffprobe: ok status=0 '{"streams":[]}'
+ffprobe [-show_entries] [] [a "b" $c] [<base>/out put]
+ffmpeg: ok status=0 ''
+ffmpeg [-i] [] [a "b" $c] [<base>/out put]
+it wrote: made
+a long answer: ok status=0 '1048576'
+ffprobe [-show_entries] [] [a "b" $c] [<base>/out put]
+too long an answer: failed 'media inspection output exceeded 1 MiB'
+ffprobe [-show_entries] [] [a "b" $c] [<base>/out put]
+a failed probe: failed '<self> exited with status 3'
+ffprobe [-show_entries] [] [a "b" $c] [<base>/out put]
+a failed decode: ok status=4 ''
+ffmpeg [-i] [] [a "b" $c] [<base>/out put]
+no ffmpeg: failed '
+no ffprobe: failed '
+=== stuck ffmpeg ===
+probe-hangs:
+  job: failed generation_failed 'ffprobe made no progress for 2 s' {"scale":2,"phase":"decode","completed":0,"total":0,"files":[]}
+hangs:
+  job: failed generation_failed 'ffmpeg made no progress for 2 s' {"scale":2,"phase":"decode","completed":0,"total":0,"files":[]}
+the next job:
+  prepare 4x2
+  upscale 120 x2 cancelled=0 output=0:0
+  job: completed {"scale":2,"size":"8x4","frames":1,"fps":25,"phase":"completed","completed":1,"total":1,"files":["content"]}
+  content: 32 c62e4615bd39e222
+deleted: 1
+after a deleted job:
+  prepare 4x2
+  upscale 120 x2 cancelled=0 output=0:0
+  job: completed {"scale":2,"size":"8x4","frames":1,"fps":25,"phase":"completed","completed":1,"total":1,"files":["content"]}
+  content: 32 c62e4615bd39e222
+  soon=1 its files: (gone)
+a cancelled program: raised 'the job was cancelled' soon=1
+shutdown: soon=1 its files: .gufo-media-job
+=== HTTP ===
+idle /health: HTTP/1.1 200 OK {"status":"ok","jobs_queued":0,"jobs_running":0}
+idle /ready: HTTP/1.1 200 OK {"status":"ready","model":"default","jobs_queued":0,"jobs_running":0}
+models: HTTP/1.1 200 OK {"object":"list","data":[{"id":"default","object":"model","created":N,"owned_by":"gufo","capability":"object_generation","gufo":{"experimental":true,"formats":["glb","stl"],"options":[],"routes":["/v1/3d/generations"],"fields":{"prompt":"required","image":"optional","seed":"optional","steps":"optional","guidance":"optional","response_format":"optional"}}},{"id":"alias","object":"model","created":N,"owned_by":"gufo","capability":"object_generation","gufo":{"experimental":true,"formats":["glb","stl"],"options":[],"routes":["/v1/3d/generations"],"fields":{"prompt":"required","image":"optional","seed":"optional","steps":"optional","guidance":"optional","response_format":"optional"}}}]}
+a: HTTP/1.1 202 Accepted {"id":"object_aaaaaaaaaaaaaaaaaaaaaaaa","object":"3d.generation","created_at":N,"status":"queued","model":"default","progress":0,"completed_at":null,"expires_at":null,"error":null,"gufo":{"format":"glb","phase":"queued","completed":0,"total":0,"files":[]}}
+one running /health: HTTP/1.1 200 OK {"status":"ok","jobs_queued":0,"jobs_running":1}
+one running /ready: HTTP/1.1 200 OK {"status":"ready","model":"default","jobs_queued":0,"jobs_running":1}
+the running job: HTTP/1.1 200 OK {"id":"object_aaaaaaaaaaaaaaaaaaaaaaaa","object":"3d.generation","created_at":N,"status":"in_progress","model":"default","progress":33,"completed_at":null,"expires_at":null,"error":null,"gufo":{"format":"glb","phase":"mesh","completed":1,"total":3,"files":[]}}
+its content: HTTP/1.1 409 Conflict {"error":{"message":"the job has not completed","type":"invalid_request_error","code":"job_not_ready","param":null}}
+b: HTTP/1.1 202 Accepted {"id":"object_bbbbbbbbbbbbbbbbbbbbbbbb","object":"3d.generation","created_at":N,"status":"queued","model":"default","progress":0,"completed_at":null,"expires_at":null,"error":null,"gufo":{"format":"glb","phase":"queued","completed":0,"total":0,"files":[]}}
+one running, one queued /health: HTTP/1.1 200 OK {"status":"ok","jobs_queued":1,"jobs_running":1}
+one running, one queued /ready: HTTP/1.1 200 OK {"status":"ready","model":"default","jobs_queued":1,"jobs_running":1}
+c with a full queue: HTTP/1.1 429 Too Many Requests {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+cancel b: HTTP/1.1 200 OK {"id":"object_bbbbbbbbbbbbbbbbbbbbbbbb","object":"3d.generation.deleted","deleted":true}
+a taken ID: HTTP/1.1 409 Conflict {"error":{"message":"job object_aaaaaaaaaaaaaaaaaaaaaaaa already exists","type":"invalid_request_error","code":"job_exists","param":null}}
+a bad ID: HTTP/1.1 400 Bad Request {"error":{"message":"X-Gufo-Job-ID must be 24 lowercase hex digits","type":"invalid_request_error","code":"invalid_value","param":"X-Gufo-Job-ID"}}
+cancel d: HTTP/1.1 200 OK {"id":"object_dddddddddddddddddddddddd","object":"3d.generation.deleted","deleted":true}
+d, whose POST waited: HTTP/1.1 404 Not Found {"error":{"message":"the job was deleted","type":"invalid_request_error","code":"job_not_found","param":null}}
+cancel a: HTTP/1.1 200 OK {"id":"object_aaaaaaaaaaaaaaaaaaaaaaaa","object":"3d.generation.deleted","deleted":true}
+a cancelled job that still runs /health: HTTP/1.1 200 OK {"status":"ok","jobs_queued":0,"jobs_running":1}
+a cancelled job that still runs /ready: HTTP/1.1 200 OK {"status":"ready","model":"default","jobs_queued":0,"jobs_running":1}
+after it /health: HTTP/1.1 200 OK {"status":"ok","jobs_queued":0,"jobs_running":0}
+after it /ready: HTTP/1.1 200 OK {"status":"ready","model":"default","jobs_queued":0,"jobs_running":0}
+a deleted job: HTTP/1.1 404 Not Found {"error":{"message":"job not found","type":"invalid_request_error","code":"job_not_found","param":null}}
+e, waited for: HTTP/1.1 200 OK 4
+mesh
+0
+
+
+e: HTTP/1.1 200 OK {"id":"object_eeeeeeeeeeeeeeeeeeeeeeee","object":"3d.generation","created_at":N,"status":"completed","model":"default","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"format":"glb","phase":"completed","completed":1,"total":3,"files":["content"]}}
+e's content: HTTP/1.1 200 OK 4
+mesh
+0
+
+
+e's score: HTTP/1.1 404 Not Found {"error":{"message":"the job has no score","type":"invalid_request_error","code":"content_not_found","param":null}}
+hook calls=0
+the loss: HTTP/1.1 503 Service Unavailable {"status":"device_lost","error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost"}}
+lost /health: HTTP/1.1 503 Service Unavailable {"status":"device_lost","error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost"}}
+lost /ready: HTTP/1.1 503 Service Unavailable {"status":"device_lost","error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost"}}
+hook calls=1
+stopped with a job running: .gufo-media-job
+=== launch audio-generation ===
+no model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for the audio-generation server
+  | launch returned
+  exit=2 usage=0 media=0
+check without a model:
+  | Error: --model <DIR> is required for the audio-generation server
+  | launch returned
+  exit=2 usage=0 media=0
+check:
+  | launch returned
+  exit=0 usage=0 media=0
+an unknown option:
+  | Error: unknown option: --nope
+  | launch returned
+  exit=2 usage=0 media=0
+an unknown option without a model:
+  | Error: unknown option: --nope
+  | launch returned
+  exit=2 usage=0 media=0
+a bad port:
+  | Error: --port must be between 0 and 65535
+  | launch returned
+  exit=2 usage=0 media=0
+ttl 0:
+  | Error: --ttl must be between 1 and 31536000 seconds
+  | launch returned
+  exit=2 usage=0 media=0
+ttl and no model 0:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for the audio-generation server
+  | launch returned
+  exit=2 usage=0 media=0
+ttl 31536000:
+  | launch returned
+  exit=0 usage=0 media=0
+ttl and no model 31536000:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for the audio-generation server
+  | launch returned
+  exit=2 usage=0 media=0
+ttl 31536001:
+  | Error: --ttl must be between 1 and 31536000 seconds
+  | launch returned
+  exit=2 usage=0 media=0
+ttl and no model 31536001:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for the audio-generation server
+  | launch returned
+  exit=2 usage=0 media=0
+ttl 18446744073709551615:
+  | Error: --ttl must be between 1 and 31536000 seconds
+  | launch returned
+  exit=2 usage=0 media=0
+ttl and no model 18446744073709551615:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for the audio-generation server
+  | launch returned
+  exit=2 usage=0 media=0
+a root in use:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error enabling the audio-generation service: media job root <base>/launch-audio-generation is in use by process N; give each server its own --root
+  | launch returned
+  exit=1 usage=0 media=0
+check a root in use:
+  | Error enabling the audio-generation service: media job root <base>/launch-audio-generation is in use by process N; give each server its own --root
+  | launch returned
+  exit=1 usage=0 media=0
+a root in use and no model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for the audio-generation server
+  | launch returned
+  exit=2 usage=0 media=0
+a root that is a file:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error enabling the audio-generation service: cannot create media job root <base>/plain-file: ...
+  | launch returned
+  exit=1 usage=0 media=0
+quiet:
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | launch returned
+  | runner unloaded
+  serves audio_generation model='runner-model' aliases= root: .lock
+plain:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<base>/plain rss_mib=N host_available_mib=N
+  | probe plain
+  | create plain
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=runner-model provider=plain experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves audio_generation model='runner-model' aliases= root: .lock
+fake:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=runner-model provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves audio_generation model='runner-model' aliases= root: .lock
+names:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=first provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves audio_generation model='first' aliases=[second][third] root: .lock
+an empty name:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=runner-model provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves audio_generation model='runner-model' aliases= root: .lock
+no model ID:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=fake provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves audio_generation model='fake' aliases= root: .lock
+options:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake --threads=4 --vae=vae.gguf
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=runner-model provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves audio_generation model='runner-model' aliases= root: .lock
+another provider's option:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | Error: provider fake does not support --other for serve audio-generation
+  | [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=2 usage=0 media=0
+check another provider's option:
+  | launch returned
+  exit=0 usage=0 media=0
+a missing path:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake --vae=missing.gguf
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=runner-model provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves audio_generation model='runner-model' aliases= root: .lock
+the provider option:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake --provider=fake
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=runner-model provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves audio_generation model='runner-model' aliases= root: .lock
+no provider claims it:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<base>/unclaimed rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | Error: no audio_generation provider claims <base>/unclaimed
+  | [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=2 usage=0 media=0
+an unlisted provider:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<base>/unl rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | Error: no audio_generation provider claims <base>/unl
+  | [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=2 usage=0 media=0
+an unavailable provider:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<base>/unav rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | Error: no audio_generation provider claims <base>/unav
+  | [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=2 usage=0 media=0
+no factory:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<base>/bare rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | Error loading audio-generation model: provider bare cannot run in this build
+  | [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0 media=0
+incomplete artifacts:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | Error loading audio-generation model: model artifacts are incomplete
+  | [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0 media=0
+a missing shard:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | Error loading audio-generation model: shard 3 is missing
+  | [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0 media=0
+a failed load:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | Error loading audio-generation model: the runner failed to load
+  | [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0 media=0
+a failed load with a reason:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | Error loading audio-generation model: no memory
+  | [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0 media=0
+a load that throws:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | Error loading audio-generation model: provider threw
+  | [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0 media=0
+a load that refuses its options:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | Error: invalid options
+  | [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=2 usage=0 media=0
+a runner that declares nonsense:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | Error: audio generation runner declares an invalid sample rate or channel count
+  | [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+  | runner unloaded
+  | launch returned
+  exit=2 usage=0 media=0
+=== launch frame-postprocess ===
+no model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for the frame-postprocess server
+  | launch returned
+  exit=2 usage=0 media=0
+check without a model:
+  | Error: --model <DIR> is required for the frame-postprocess server
+  | launch returned
+  exit=2 usage=0 media=0
+check:
+  | launch returned
+  exit=0 usage=0 media=0
+an unknown option:
+  | Error: unknown option: --nope
+  | launch returned
+  exit=2 usage=0 media=0
+an unknown option without a model:
+  | Error: unknown option: --nope
+  | launch returned
+  exit=2 usage=0 media=0
+a bad port:
+  | Error: --port must be between 0 and 65535
+  | launch returned
+  exit=2 usage=0 media=0
+ttl 0:
+  | Error: --ttl must be between 1 and 31536000 seconds
+  | launch returned
+  exit=2 usage=0 media=0
+ttl and no model 0:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for the frame-postprocess server
+  | launch returned
+  exit=2 usage=0 media=0
+ttl 31536000:
+  | launch returned
+  exit=0 usage=0 media=0
+ttl and no model 31536000:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for the frame-postprocess server
+  | launch returned
+  exit=2 usage=0 media=0
+ttl 31536001:
+  | Error: --ttl must be between 1 and 31536000 seconds
+  | launch returned
+  exit=2 usage=0 media=0
+ttl and no model 31536001:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for the frame-postprocess server
+  | launch returned
+  exit=2 usage=0 media=0
+ttl 18446744073709551615:
+  | Error: --ttl must be between 1 and 31536000 seconds
+  | launch returned
+  exit=2 usage=0 media=0
+ttl and no model 18446744073709551615:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for the frame-postprocess server
+  | launch returned
+  exit=2 usage=0 media=0
+a root in use:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error enabling the frame-postprocess service: media job root <base>/launch-frame-postprocess is in use by process N; give each server its own --root
+  | launch returned
+  exit=1 usage=0 media=0
+check a root in use:
+  | Error enabling the frame-postprocess service: media job root <base>/launch-frame-postprocess is in use by process N; give each server its own --root
+  | launch returned
+  exit=1 usage=0 media=0
+a root in use and no model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for the frame-postprocess server
+  | launch returned
+  exit=2 usage=0 media=0
+a root that is a file:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error enabling the frame-postprocess service: cannot create media job root <base>/plain-file: ...
+  | launch returned
+  exit=1 usage=0 media=0
+quiet:
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | launch returned
+  | runner unloaded
+  serves frame_postprocess model='runner-model' aliases= root: .lock
+plain:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<base>/plain rss_mib=N host_available_mib=N
+  | probe plain
+  | create plain
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=runner-model provider=plain experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves frame_postprocess model='runner-model' aliases= root: .lock
+fake:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=runner-model provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves frame_postprocess model='runner-model' aliases= root: .lock
+names:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=first provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves frame_postprocess model='first' aliases=[second][third] root: .lock
+an empty name:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=runner-model provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves frame_postprocess model='runner-model' aliases= root: .lock
+no model ID:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves frame_postprocess model='fake' aliases= root: .lock
+options:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake --threads=4 --vae=vae.gguf
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=runner-model provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves frame_postprocess model='runner-model' aliases= root: .lock
+another provider's option:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | Error: provider fake does not support --other for serve frame-postprocess
+  | [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+  | launch returned
+  exit=2 usage=0 media=0
+check another provider's option:
+  | launch returned
+  exit=0 usage=0 media=0
+a missing path:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake --vae=missing.gguf
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=runner-model provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves frame_postprocess model='runner-model' aliases= root: .lock
+the provider option:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake --provider=fake
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=runner-model provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves frame_postprocess model='runner-model' aliases= root: .lock
+no provider claims it:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<base>/unclaimed rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | Error: no frame_postprocess provider claims <base>/unclaimed
+  | [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+  | launch returned
+  exit=2 usage=0 media=0
+an unlisted provider:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<base>/unl rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | Error: no frame_postprocess provider claims <base>/unl
+  | [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+  | launch returned
+  exit=2 usage=0 media=0
+an unavailable provider:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<base>/unav rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | Error: no frame_postprocess provider claims <base>/unav
+  | [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+  | launch returned
+  exit=2 usage=0 media=0
+no factory:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<base>/bare rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | Error loading frame-postprocess model: provider bare cannot run in this build
+  | [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0 media=0
+incomplete artifacts:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | Error loading frame-postprocess model: model artifacts are incomplete
+  | [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0 media=0
+a missing shard:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | Error loading frame-postprocess model: shard 3 is missing
+  | [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0 media=0
+a failed load:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | Error loading frame-postprocess model: the runner failed to load
+  | [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0 media=0
+a failed load with a reason:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | Error loading frame-postprocess model: no memory
+  | [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0 media=0
+a load that throws:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | Error loading frame-postprocess model: provider threw
+  | [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0 media=0
+a load that refuses its options:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | Error: invalid options
+  | [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+  | launch returned
+  exit=2 usage=0 media=0
+a runner that declares nonsense:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | Error: frame postprocess runner declares an upscale factor outside [2, 16]
+  | [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+  | runner unloaded
+  | launch returned
+  exit=2 usage=0 media=0
+=== launch object-generation ===
+no model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for the object-generation server
+  | launch returned
+  exit=2 usage=0 media=0
+check without a model:
+  | Error: --model <DIR> is required for the object-generation server
+  | launch returned
+  exit=2 usage=0 media=0
+check:
+  | launch returned
+  exit=0 usage=0 media=0
+an unknown option:
+  | Error: unknown option: --nope
+  | launch returned
+  exit=2 usage=0 media=0
+an unknown option without a model:
+  | Error: unknown option: --nope
+  | launch returned
+  exit=2 usage=0 media=0
+a bad port:
+  | Error: --port must be between 0 and 65535
+  | launch returned
+  exit=2 usage=0 media=0
+ttl 0:
+  | Error: --ttl must be between 1 and 31536000 seconds
+  | launch returned
+  exit=2 usage=0 media=0
+ttl and no model 0:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for the object-generation server
+  | launch returned
+  exit=2 usage=0 media=0
+ttl 31536000:
+  | launch returned
+  exit=0 usage=0 media=0
+ttl and no model 31536000:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for the object-generation server
+  | launch returned
+  exit=2 usage=0 media=0
+ttl 31536001:
+  | Error: --ttl must be between 1 and 31536000 seconds
+  | launch returned
+  exit=2 usage=0 media=0
+ttl and no model 31536001:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for the object-generation server
+  | launch returned
+  exit=2 usage=0 media=0
+ttl 18446744073709551615:
+  | Error: --ttl must be between 1 and 31536000 seconds
+  | launch returned
+  exit=2 usage=0 media=0
+ttl and no model 18446744073709551615:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for the object-generation server
+  | launch returned
+  exit=2 usage=0 media=0
+a root in use:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error enabling the object-generation service: media job root <base>/launch-object-generation is in use by process N; give each server its own --root
+  | launch returned
+  exit=1 usage=0 media=0
+check a root in use:
+  | Error enabling the object-generation service: media job root <base>/launch-object-generation is in use by process N; give each server its own --root
+  | launch returned
+  exit=1 usage=0 media=0
+a root in use and no model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for the object-generation server
+  | launch returned
+  exit=2 usage=0 media=0
+a root that is a file:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error enabling the object-generation service: cannot create media job root <base>/plain-file: ...
+  | launch returned
+  exit=1 usage=0 media=0
+quiet:
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | launch returned
+  | runner unloaded
+  serves object_generation model='runner-model' aliases= root: .lock
+plain:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<base>/plain rss_mib=N host_available_mib=N
+  | probe plain
+  | create plain
+  | [INFO] [loader] event=load_completed kind=object_generation elapsed_ms=N monotonic_us=N model=runner-model provider=plain experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves object_generation model='runner-model' aliases= root: .lock
+fake:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | [INFO] [loader] event=load_completed kind=object_generation elapsed_ms=N monotonic_us=N model=runner-model provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves object_generation model='runner-model' aliases= root: .lock
+names:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | [INFO] [loader] event=load_completed kind=object_generation elapsed_ms=N monotonic_us=N model=first provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves object_generation model='first' aliases=[second][third] root: .lock
+an empty name:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | [INFO] [loader] event=load_completed kind=object_generation elapsed_ms=N monotonic_us=N model=runner-model provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves object_generation model='runner-model' aliases= root: .lock
+no model ID:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | [INFO] [loader] event=load_completed kind=object_generation elapsed_ms=N monotonic_us=N model=fake provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves object_generation model='fake' aliases= root: .lock
+options:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake --threads=4 --vae=vae.gguf
+  | [INFO] [loader] event=load_completed kind=object_generation elapsed_ms=N monotonic_us=N model=runner-model provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves object_generation model='runner-model' aliases= root: .lock
+another provider's option:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | Error: provider fake does not support --other for serve object-generation
+  | [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=2 usage=0 media=0
+check another provider's option:
+  | launch returned
+  exit=0 usage=0 media=0
+a missing path:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake --vae=missing.gguf
+  | [INFO] [loader] event=load_completed kind=object_generation elapsed_ms=N monotonic_us=N model=runner-model provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves object_generation model='runner-model' aliases= root: .lock
+the provider option:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake --provider=fake
+  | [INFO] [loader] event=load_completed kind=object_generation elapsed_ms=N monotonic_us=N model=runner-model provider=fake experimental=true rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves object_generation model='runner-model' aliases= root: .lock
+no provider claims it:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<base>/unclaimed rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | Error: no object_generation provider claims <base>/unclaimed
+  | [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=2 usage=0 media=0
+an unlisted provider:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<base>/unl rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | Error: no object_generation provider claims <base>/unl
+  | [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=2 usage=0 media=0
+an unavailable provider:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<base>/unav rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | Error: no object_generation provider claims <base>/unav
+  | [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=2 usage=0 media=0
+no factory:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<base>/bare rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | Error loading object-generation model: provider bare cannot run in this build
+  | [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0 media=0
+incomplete artifacts:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | Error loading object-generation model: model artifacts are incomplete
+  | [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0 media=0
+a missing shard:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | Error loading object-generation model: shard 3 is missing
+  | [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0 media=0
+a failed load:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | Error loading object-generation model: the runner failed to load
+  | [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0 media=0
+a failed load with a reason:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | Error loading object-generation model: no memory
+  | [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0 media=0
+a load that throws:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | Error loading object-generation model: provider threw
+  | [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0 media=0
+a load that refuses its options:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | Error: invalid options
+  | [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+  | launch returned
+  exit=2 usage=0 media=0
+a runner that declares nonsense:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe plain
+  | probe fake
+  | resolve fake
+  | create fake
+  | Error: object generation runner declares no output format
+  | [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+  | runner unloaded
+  | launch returned
+  exit=2 usage=0 media=0

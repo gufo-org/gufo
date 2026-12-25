@@ -41,6 +41,9 @@
   releaseVersion ? null,
   extensionsFromLock ? false,
   extensions ? [ ],
+  # Compare scratch memory with tools/ci/kernel-resources.json. The limits hold
+  # for the pinned ROCm: turn it off when building with another one.
+  kernelResourceCheck ? true,
   # Devlab correctness binary: the gpu-test configuration (BUILD_TESTING=ON),
   # which keeps the serving, memory and cache assertions and the checked Rust
   # profile that the production configuration compiles out.
@@ -117,12 +120,25 @@ let
   hasExtensionSdk = builtins.pathExists (sourceRoot + "/cmake/GufoExtensionSdk.cmake");
   # Revisions before compressed, DWARF-free device code have no check for it.
   hasDeviceCodeCheck = builtins.pathExists (sourceRoot + "/tools/ci/check-device-code.py");
+  # Older revisions build with this definition too, but nothing kept their
+  # scratch allowances up to date. Kernels of added extensions are not in the
+  # list, so a package with such extensions is not checked.
+  hasKernelResourceCheck =
+    kernelResourceCheck
+    && extensions == [ ]
+    && builtins.elem "gfx1151" gpuTargets
+    && lib.hasInfix "kernel-resources.json" (builtins.readFile (sourceRoot + "/.devops/nix/package.nix"));
+  hasReleaseBuildCheck = builtins.pathExists (sourceRoot + "/tools/ci/check-release-build.py");
   # The check and the bundle reader it imports; the production source has no tools.
   deviceCodeCheck = lib.cleanSourceWith {
     src = sourceRoot + "/tools/ci";
     name = "device-code-check";
     filter = path: _type:
-      builtins.elem (baseNameOf path) [ "check-device-code.py" "check-kernel-resources.py" ];
+      builtins.elem (baseNameOf path) [
+        "check-device-code.py"
+        "check-kernel-resources.py"
+        "kernel-resources.json"
+      ];
   };
   # The NPU designs build as a derivation of their own from this sourceRoot
   # (the CI timing baseline overrides it), so the package build does not
@@ -176,6 +192,10 @@ let
       # `gufo eval` reads its default dataset at run time and that dataset is
       # core-owned, so exactly one test-tree file is admitted: the core eval
       # fixture. No model test file enters the production derivation.
+      # Cargo reads the manifest of every workspace member, so the crate that
+      # Rust tests share comes along; nothing builds it.
+      || lib.hasPrefix "tests/support/rust" relativePath
+      || lib.hasPrefix "${relativePath}/" "tests/support/rust"
       || relativePath == evalFixture
       || lib.hasPrefix "${relativePath}/" evalFixture;
   };
@@ -338,6 +358,14 @@ stdenv.mkDerivation ({
     # Shipped GPU code: compressed offload bundles, no DWARF.
     python3 ${deviceCodeCheck}/check-device-code.py $out \
       --bundler ${rocmPackages.llvm.clang}/bin/clang-offload-bundler
+  '' + lib.optionalString (!checked && hasKernelResourceCheck) ''
+    # Shipped GPU code: no kernel uses more scratch memory than it is allowed.
+    python3 ${deviceCodeCheck}/check-kernel-resources.py $out/bin/.gufo-wrapped \
+      --baseline ${deviceCodeCheck}/kernel-resources.json \
+      --bundler ${rocmPackages.llvm.clang}/bin/clang-offload-bundler
+  '' + lib.optionalString (releaseVersion != null && !checked && hasReleaseBuildCheck) ''
+    # Shipped programs: no assertions or debug checks.
+    python3 ${sourceRoot + "/tools/ci/check-release-build.py"} $out/bin
   '' + lib.optionalString (loomRuntime != null) ''
     # The package carries its own libloom_text_embed (see postFixup); the
     # extension SDK, which pins the build inputs, may name the Loom runtime.

@@ -118,6 +118,8 @@ struct ToyOptions {
   bool fail_restore_once{false};
   /// Row bytes the cache can retain; small values force eviction.
   std::size_t cache_row_bytes{std::size_t{1} << 24};
+  /// The architecture the runner's adapter names; missing: the cache asks HIP.
+  std::optional<std::string> device_arch;
   std::function<void()> capture_hook;
   /// Runs before every prefill chunk.
   std::function<void()> prefill_hook;
@@ -167,6 +169,12 @@ struct ToyOptions {
   /// The retained snapshot capacity this rank reports, which is also its
   /// cache ceiling: ranks on hosts with different free memory differ.
   std::size_t retained_bytes{std::size_t{1} << 25};
+  /// Each byte of a text or of a chat's messages is a token. Otherwise a text
+  /// is one token and chats are not rendered.
+  bool byte_tokens{false};
+  /// Chats begin in reasoning, which kThinkClose ends, and take a reasoning
+  /// budget.
+  bool reasons{false};
 };
 
 /// A toy "image": it shifts every logit of the sequence that sees it, and its
@@ -187,6 +195,9 @@ public:
       : FakeAdapter(64),
         options_(options),
         on_invalidate_(std::move(on_invalidate)) {}
+  [[nodiscard]] std::optional<std::string> DeviceArch() const override {
+    return options_.device_arch;
+  }
   /// Resets come from the cache or a state; both are the same model call.
   bool Invalidate(gufo::cache::Slot& slot) noexcept override {
     try {
@@ -276,6 +287,12 @@ public:
                                         logits.begin());
   }
   std::size_t cancellation_checks() const { return cancellation_checks_; }
+  [[nodiscard]] std::string TpModelIdentity() const override { return "toy"; }
+  /// Unlike the base runner, so that a wrapper that forgets it shows.
+  bool EnforcesToolArguments(
+      const gufo::ext::ChatRequest& request) const override {
+    return request.tools.empty();
+  }
   void CountCancellationCheck() const { ++cancellation_checks_; }
 
   [[nodiscard]] TextRunnerDescriptor Descriptor() const override {
@@ -332,11 +349,22 @@ public:
   }
   [[nodiscard]] std::vector<TextRunnerToken> Tokenize(
       std::string_view text) const override {
+    if (options_.byte_tokens) {
+      std::vector<TextRunnerToken> tokens;
+      for (const unsigned char byte : text)
+        tokens.push_back(byte % kVocab);
+      return tokens;
+    }
     return {static_cast<TextRunnerToken>(text.size())};
   }
   [[nodiscard]] std::optional<std::vector<TextRunnerToken>> RenderAndTokenize(
-      const ChatRequest&) const override {
-    return std::nullopt;
+      const ChatRequest& request) const override {
+    if (!options_.byte_tokens)
+      return std::nullopt;
+    std::string text;
+    for (const auto& message : request.messages)
+      text += message.content;
+    return Tokenize(text);
   }
   [[nodiscard]] std::optional<std::string> RenderPrompt(
       const ChatRequest&) const override {
@@ -349,6 +377,22 @@ public:
       text += Piece(token);
     }
     return text;
+  }
+  [[nodiscard]] gufo::ext::InitialOutputState InitialOutputState(
+      const ChatRequest& request) const override {
+    return options_.reasons ? gufo::ext::InitialOutputState::kReasoning
+                            : TextModelRunner::InitialOutputState(request);
+  }
+  [[nodiscard]] gufo::ext::ReasoningTags ReasoningBudgetTags() const override {
+    if (!options_.reasons)
+      return TextModelRunner::ReasoningBudgetTags();
+    return {"<think>", "</think>", {"</think>"}};
+  }
+  [[nodiscard]] std::vector<TextRunnerToken> TokenizeControl(
+      std::string_view text) const override {
+    if (!options_.reasons)
+      return TextModelRunner::TokenizeControl(text);
+    return {text == "<think>" ? kThinkOpen : kThinkClose};
   }
   static std::string Piece(TextRunnerToken token) {
     return " t" + std::to_string(token) + ";";
@@ -488,7 +532,10 @@ public:
     if (token == kEos) {
       return {.stop = true, .token = token};
     }
-    return {.stop = false, .token = token, .piece = Piece(token)};
+    return {.stop = false,
+            .token = token,
+            .piece = options_.reasons && token == kThinkClose ? "</think>"
+                                                              : Piece(token)};
   }
   void Advance(TextRunnerState& state, TextRunnerToken token) const override {
     if (options_.advance_hook)

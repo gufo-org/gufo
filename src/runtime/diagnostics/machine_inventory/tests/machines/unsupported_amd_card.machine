@@ -1,0 +1,60 @@
+# Made: only a discrete AMD card.
+os Linux
+release 7.3.7
+hip 0000:03:00.0|AMD Radeon RX 7900 XTX|gfx1100|25753026560|48
+== proc/cpuinfo
+processor	: 0
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI 9 HX 370 w/ Radeon 890M
+physical id	: 0
+siblings	: 24
+cpu cores	: 12
+
+processor	: 1
+vendor_id	: AuthenticAMD
+model name	: AMD Ryzen AI 9 HX 370 w/ Radeon 890M
+physical id	: 0
+siblings	: 24
+cpu cores	: 12
+== proc/meminfo
+MemTotal:       129459796 kB
+MemFree:        26369232 kB
+MemAvailable:   79726796 kB
+Buffers:              56 kB
+Cached:         53389208 kB
+== sys/devices/system/node/node0/meminfo
+Node 0 MemTotal:       129459796 kB
+Node 0 MemFree:        26369232 kB
+Node 0 MemUsed:        103090564 kB
+== sys/class/kfd/kfd/topology/nodes/0/properties
+cpu_cores_count 32
+simd_count 0
+simd_per_cu 0
+gfx_target_version 0
+vendor_id 0
+device_id 0
+location_id 0
+domain 0
+== sys/class/kfd/kfd/topology/nodes/1/properties
+cpu_cores_count 0
+simd_count 32
+simd_per_cu 2
+location_id 50176
+domain 0
+== sys/class/drm/card0/device/uevent
+DRIVER=amdgpu
+PCI_ID=1002:744C
+PCI_SLOT_NAME=0000:03:00.0
+== sys/class/drm/card0/device/mem_info_gtt_total
+16000000000
+== sys/class/drm/card0/device/mem_info_gtt_used
+1
+== sys/class/drm/card0/device/mem_info_vram_total
+25753026560
+== sys/class/drm/card0/device/power_dpm_force_performance_level
+high
+== sys/class/kfd/kfd/topology/nodes/2/properties
+simd_count 192
+simd_per_cu 2
+location_id 768
+domain 0

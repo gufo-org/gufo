@@ -1,6 +1,7 @@
 #ifndef GUFO_SERVER_TP_LINK_HPP_
 #define GUFO_SERVER_TP_LINK_HPP_
 
+#include <gufo/tp_pair.h>
 #include <gufo/tp_wire.h>
 
 #include <chrono>
@@ -13,6 +14,7 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "src/platform/os/net.hpp"
@@ -30,9 +32,6 @@ enum class TpTransport : std::uint8_t {
   /// to report a peer that went away.
   kRdma,
 };
-
-class TpLink;
-class TpSession;
 
 /// Where and how one connection of a TP=2 pair is made.
 struct TpLinkOptions {
@@ -73,112 +72,47 @@ struct TpLinkOptions {
   /// traffic has its own communicator.
   std::uint32_t rdma_slots{16};
   std::uint32_t rdma_slot_bytes{64U << 10};
-  /// Runs once on the connection when the ranks proved the token, over that
-  /// TCP connection and under its frame keys, before the connection moves to
-  /// its transport: it may set `transport` and the `rdma_*` fields of the
-  /// options it gets, which the connection then uses. The pairing fails with
-  /// `error` when it returns false. Unset: the options as given.
-  std::function<bool(TpLink& proven, TpSession& session, TpLinkOptions& options,
-                     std::string* error)>
-      settle;
 };
 
-/// A paired connection's byte stream. One thread may send while another
-/// receives; Shutdown may come from any thread and fails both directions.
-class TpLink {
-public:
-  virtual ~TpLink() = default;
-  /// Sends all of `bytes`, waiting at most the link's send timeout.
-  [[nodiscard]] virtual bool Send(std::span<const std::uint8_t> bytes,
-                                  std::string* error) = 0;
-  /// Receives exactly `bytes.size()` bytes.
-  [[nodiscard]] virtual bool Receive(std::span<std::uint8_t> bytes,
-                                     std::string* error) = 0;
-  /// Bounds each later Receive; zero waits without a limit.
-  virtual void SetReceiveTimeout(std::chrono::milliseconds timeout) = 0;
-  virtual void Shutdown() noexcept = 0;
-  /// The TCP connection that reports a lost peer.
-  [[nodiscard]] virtual net::Socket watch_socket() const noexcept = 0;
-  /// Every Send so far completed; false once one failed part way, which
-  /// leaves the peer reading a cut frame.
-  [[nodiscard]] virtual bool intact() const noexcept = 0;
+/// Frees a handle of the Rust tp_pair component.
+template<auto Free>
+struct TpFree {
+  template<class Handle>
+  void operator()(Handle* handle) const noexcept {
+    Free(handle);
+  }
 };
 
-/// The frame keys of a paired channel.
-class TpSession {
-public:
-  TpSession() = default;
-  TpSession(GufoTpSealer* sealer, GufoTpOpener* opener) noexcept;
-  ~TpSession();
-  TpSession(TpSession&& other) noexcept;
-  TpSession& operator=(TpSession&& other) noexcept;
-  TpSession(const TpSession&) = delete;
-  TpSession& operator=(const TpSession&) = delete;
+/// A paired connection, which TpControlChannel or TpBulkSocket takes over.
+using TpPairing = std::unique_ptr<GufoTpPairing, TpFree<gufo_tp_pairing_free>>;
 
-  [[nodiscard]] GufoTpSealer* sealer() const noexcept { return sealer_; }
-  [[nodiscard]] GufoTpOpener* opener() const noexcept { return opener_; }
-
-private:
-  GufoTpSealer* sealer_{nullptr};
-  GufoTpOpener* opener_{nullptr};
-};
-
-struct TpPairing {
-  std::unique_ptr<TpLink> link;
-  TpSession session;
-  /// The port rank 0 listened on (useful with port 0).
-  std::uint16_t port{0};
-};
+/// How long an orderly end waits for the last frames to leave.
+inline constexpr std::chrono::milliseconds kTpDrainTimeout{1000};
 
 /// `GUFO_TP_CHANNEL_CONTROL` or `GUFO_TP_CHANNEL_BULK`.
 using TpChannelId = std::uint8_t;
 
 /// Rank 0: listens on `options.bind_address`:`options.port` and accepts
-/// connections until one proves the token, closing every other one.
-[[nodiscard]] bool TpListen(TpChannelId channel, const TpLinkOptions& options,
-                            TpPairing* pairing, std::string* error);
+/// connections until one proves the token, closing every other one. Null with
+/// `error` set on failure, as the two below.
+[[nodiscard]] TpPairing TpListen(TpChannelId channel,
+                                 const TpLinkOptions& options,
+                                 std::string* error);
 /// Rank 0 with a port chosen before the pair is made: `listener` is from
 /// TpBind and is closed on return.
-[[nodiscard]] bool TpAccept(TpChannelId channel, net::Socket listener,
-                            const TpLinkOptions& options, TpPairing* pairing,
-                            std::string* error);
+[[nodiscard]] TpPairing TpAccept(TpChannelId channel, net::Socket listener,
+                                 const TpLinkOptions& options,
+                                 std::string* error);
 [[nodiscard]] net::Socket TpBind(const TpLinkOptions& options,
                                  std::string* error);
 /// Rank 1: connects to `options.host`:`options.port` and proves the token.
-[[nodiscard]] bool TpConnect(TpChannelId channel, const TpLinkOptions& options,
-                             TpPairing* pairing, std::string* error);
-
-/// Sends and receives the frames of a paired channel.
-class TpFramer {
-public:
-  TpFramer(TpLink& link, TpSession& session) : link_(link), session_(session) {}
-
-  /// `seal` calls a gufo_tp_seal_* function with the frame sink it is given;
-  /// the frame goes out as it is sealed.
-  template<typename Seal>
-  [[nodiscard]] bool Send(Seal seal, std::string* error) {
-    Sink sink{this, {}};
-    return Finish(seal(FrameSink(&sink), ErrorSink(&sink)), sink, error);
-  }
-  /// Reads the next frame, which must be of `kind`, into `body`; open it
-  /// with the gufo_tp_open_* of that kind.
-  [[nodiscard]] bool Receive(std::uint16_t kind, std::uint64_t* sequence,
-                             std::vector<std::uint8_t>* body,
-                             std::string* error);
-
-  struct Sink {
-    TpFramer* framer;
-    std::string error;
-  };
-
-private:
-  static GufoTpSink FrameSink(Sink* sink) noexcept;
-  static GufoTpSink ErrorSink(Sink* sink) noexcept;
-  [[nodiscard]] bool Finish(int status, Sink& sink, std::string* error);
-
-  TpLink& link_;
-  TpSession& session_;
-};
+[[nodiscard]] TpPairing TpConnect(TpChannelId channel,
+                                  const TpLinkOptions& options,
+                                  std::string* error);
+/// This rank's RDMA half of each connection, with the timeouts and `rdma_*`
+/// fields of `options` but for the device, which the call names. `options`
+/// outlives the hooks.
+[[nodiscard]] GufoTpHooks TpRdmaHooks(TpLinkOptions* options) noexcept;
 
 /// Bounds a blocking wait on a connection: unless `Finish` comes first,
 /// `expire` runs once `timeout` passed (it shuts the connection down, which
@@ -219,10 +153,25 @@ private:
   std::thread thread_;
 };
 
-/// The error sink for a gufo_tp_* call outside TpFramer::Send.
+/// The sink for the error of a gufo_tp_* call.
 GufoTpSink TpErrorSink(std::string* error) noexcept;
 /// A status other than GUFO_TP_OK as text, preferring the sink's message.
 [[nodiscard]] std::string TpStatusText(int status, const std::string& message);
+/// Runs a gufo_tp_* call that returns 0 after reporting its error.
+template<typename Call>
+[[nodiscard]] bool TpSucceeds(std::string* error, Call&& call) {
+  std::string message;
+  if (call(TpErrorSink(&message)) != 0) {
+    return true;
+  }
+  if (error != nullptr) {
+    *error = message.empty() ? std::string("TP connection failed")
+                             : std::move(message);
+  }
+  return false;
+}
+/// The sockets of the Rust side, from src/platform/os/net.hpp.
+[[nodiscard]] const GufoTpNet* TpNet() noexcept;
 
 }  // namespace gufo::server
 

@@ -1,0 +1,1500 @@
+=== lengths and stops ===
+submit 1
+  refused: text scheduler prompt must not be empty
+submit 1
+  refused: prompt has 8192 tokens but the context is 8192; increase --context or shorten the conversation
+submit 1
+prefill 1 at=0 n=2
+advance 1 #0
+result 1: length tokens=[100] text='a' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=2 prefill=2 decode=10 itl=0/0
+submit 2
+prefill 2 at=0 n=8190
+advance 2 #0
+advance 2 #1
+result 2: length tokens=[200 201] text='ab' queue=1/1 residents=1 prefill=8190/8190 in 1 (max=8190 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=8190 prefill=8190 decode=20 itl=10/10
+submit 3
+prefill 3 at=0 n=2
+advance 3 #0
+advance 3 #1
+advance 3 #2
+advance 3 #3
+advance 3 #4
+advance 3 #5
+advance 3 #6
+advance 3 #7
+result 3: stop tokens=[300 301 302 303 304 305 306 307] text='abcdefgh' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=2 prefill=2 decode=80 itl=10/10
+submit 4
+prefill 4 at=0 n=2
+advance 4 #0
+advance 4 #1
+advance 4 #2
+result 4: stop_sequence('cd') tokens=[400 401 402 403] text='ab' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=2 prefill=2 decode=30 itl=10/10
+submit 5
+prefill 5 at=0 n=2
+advance 5 #0
+advance 5 #1
+advance 5 #2
+advance 5 #3
+advance 5 #4
+result 5: stop_sequence('f') tokens=[500 501 502 503 504 505] text='abcde' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=2 prefill=2 decode=50 itl=10/10 buffered=5 pieces=['a' 'b' 'cd' 'e']
+submit 6
+prefill 6 at=0 n=2
+advance 6 #0
+advance 6 #1
+advance 6 #2
+advance 6 #3
+result 6: length tokens=[600 601 602 603] text='abcd' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=2 prefill=2 decode=40 itl=10/10 buffered=4 pieces=['a' 'b' 'c' 'd']
+submit 7
+  refused: stop sequences must contain 1 to 4096 UTF-8 bytes
+=== end of sequence ===
+submit 1
+prefill 1 at=0 n=2
+advance 1 #0
+advance 1 #1
+result 1: stop tokens=[100 101] text='100101!' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=20 itl=10/10 buffered=7 pieces=['100' '101' '!']
+submit 2
+prefill 2 at=0 n=2
+advance 2 #0
+advance 2 #1
+advance 2 #2
+advance 2 #3
+advance 2 #4
+result 2: length tokens=[200 201 202 203 204] text='200201202203204!' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=50 itl=10/10 buffered=16 pieces=['200' '201' '202' '203' '204' '!']
+submit 3
+prefill 3 at=0 n=2
+advance 3 #0
+advance 3 #1
+result 3: stop_sequence('!') tokens=[300 301] text='300301' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=20 itl=10/10 buffered=6 pieces=['300' '301']
+=== the last token is not advanced when nothing is kept ===
+submit 1
+prefill 1 at=0 n=2
+advance 1 #0
+advance 1 #1
+result 1: length tokens=[100 101 102] text='100101102' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=2 prefill=2 decode=20 itl=10/10
+=== text decoded at the end ===
+submit 1
+prefill 1 at=0 n=2
+advance 1 #0
+advance 1 #1
+advance 1 #2
+result 1: length tokens=[100 101 102] text='100,101,102' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=2 prefill=2 decode=30 itl=10/10 buffered=9 pieces=['100' '101' '102']
+submit 2
+  refused: stop sequences require exact incremental token decoding
+=== queue limits ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+submit 3
+submit 4
+  refused: client_queue_full 429: text generation client pending queue is full
+submit 5
+submit 6
+  refused: queue_full 429: text generation pending queue is full
+  slot 0: request=1 prompt=0/2 cached=0 generated=0 remaining=3 prefill_ms=0 decode_ms=0 drafts=0/0/0
+  processing=1 deferred=3
+  phases 1=prefilling 2=queued 3=queued 5=queued
+advance 1 #0
+advance 1 #1
+advance 1 #2
+prefill 2 at=0 n=2
+advance 2 #0
+advance 2 #1
+advance 2 #2
+prefill 5 at=0 n=2
+submit 7
+submit 8
+  refused: client_queue_full 429: text generation client pending queue is full
+advance 5 #0
+advance 5 #1
+advance 5 #2
+prefill 3 at=0 n=2
+advance 3 #0
+advance 3 #1
+advance 3 #2
+prefill 7 at=0 n=2
+advance 7 #0
+advance 7 #1
+advance 7 #2
+result 1: length tokens=[100 101 102] text='100101102' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=2 prefill=2 decode=30 itl=10/10
+result 2: length tokens=[200 201 202] text='200201202' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=32 ttft=34 prefill=2 decode=30 itl=10/10
+result 3: length tokens=[300 301 302] text='300301302' queue=2/2 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=96 ttft=98 prefill=2 decode=30 itl=10/10
+result 5: length tokens=[500 501 502] text='500501502' queue=3/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=64 ttft=66 prefill=2 decode=30 itl=10/10
+result 7: length tokens=[700 701 702] text='700701702' queue=2/2 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=64 ttft=66 prefill=2 decode=30 itl=10/10
+=== no queue ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+submit 3
+  refused: queue_full 429: text generation pending queue is full
+advance 1 #0
+prefill 2 at=0 n=2
+advance 1 #1
+submit 4
+  refused: queue_full 429: text generation pending queue is full
+  slot 0: request=1 prompt=2/2 cached=0 generated=2 remaining=1 prefill_ms=2 decode_ms=10 drafts=0/0/0
+  slot 1: request=2 prompt=2/2 cached=0 generated=0 remaining=3 prefill_ms=2 decode_ms=0 drafts=0/0/0
+  processing=2 deferred=0
+advance 2 #0
+advance 1 #2
+advance 2 #1
+advance 2 #2
+result 1: length tokens=[100 101 102] text='100101102' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=30 itl=16/20
+result 2: length tokens=[200 201 202] text='200201202' queue=1/1 residents=2 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=serial-fallback/1 ms: queue=2 ttft=24 prefill=2 decode=30 itl=15/20
+=== clients take turns ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+submit 3
+submit 4
+submit 5
+submit 6
+submit 7
+advance 1 #0
+prefill 2 at=0 n=2
+advance 2 #0
+prefill 5 at=0 n=2
+advance 5 #0
+prefill 7 at=0 n=2
+advance 7 #0
+prefill 3 at=0 n=2
+advance 3 #0
+prefill 6 at=0 n=2
+advance 6 #0
+prefill 4 at=0 n=2
+advance 4 #0
+result 1: length tokens=[100] text='100' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=2 prefill=2 decode=10 itl=0/0
+result 2: length tokens=[200] text='200' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=12 ttft=14 prefill=2 decode=10 itl=0/0
+result 3: length tokens=[300] text='300' queue=2/2 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=48 ttft=50 prefill=2 decode=10 itl=0/0
+result 4: length tokens=[400] text='400' queue=3/3 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=72 ttft=74 prefill=2 decode=10 itl=0/0
+result 5: length tokens=[500] text='500' queue=4/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=24 ttft=26 prefill=2 decode=10 itl=0/0
+result 6: length tokens=[600] text='600' queue=5/2 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=60 ttft=62 prefill=2 decode=10 itl=0/0
+result 7: length tokens=[700] text='700' queue=6/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=36 ttft=38 prefill=2 decode=10 itl=0/0
+=== host memory ===
+submit 1
+prefill 1 at=0 n=4
+submit 2
+  refused: insufficient_memory 503: prompt state requires 70 host bytes but only 60 remain
+submit 3
+submit 4
+  refused: insufficient_memory 503: the host is 3221225472 bytes short of its memory reserve; retry once other processes free memory
+advance 1 #0
+prefill 3 at=0 n=4
+advance 1 #1
+prefill 3 at=4 n=2
+advance 1 #2
+advance 3 #0
+advance 3 #1
+advance 3 #2
+result 1: length tokens=[100 101 102] text='100101102' queue=1/1 residents=1 prefill=4/4 in 1 (max=4 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=4 prefill=4 decode=30 itl=13/14
+result 3: length tokens=[300 301 302] text='300301302' queue=1/1 residents=2 prefill=6/6 in 2 (max=4 beside=2 run=1 groups=1 yields=0) plan=serial-fallback/1 ms: queue=4 ttft=40 prefill=6 decode=30 itl=10/10
+submit 5
+prefill 5 at=0 n=4
+prefill 5 at=4 n=4
+prefill 5 at=8 n=2
+advance 5 #0
+advance 5 #1
+advance 5 #2
+result 5: length tokens=[500 501 502] text='500501502' queue=1/1 residents=1 prefill=10/10 in 3 (max=4 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=10 prefill=10 decode=30 itl=10/10
+=== a stream's start ===
+submit 1
+prefill 1 at=0 n=2
+advance 1 #0
+submit 2
+start 2 after 5 s in the queue
+prefill 2 at=0 n=2
+advance 2 #0
+first and last of 2: start, piece 200
+result 1: length tokens=[100] text='100' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=2 prefill=2 decode=5010 itl=0/0
+=== prefill in pieces beside decoders ===
+submit 1
+prefill 1 at=0 n=2
+advance 1 #0
+submit 2
+prefill 2 at=0 n=4
+advance 1 #1
+prefill 2 at=4 n=4
+advance 1 #2
+prefill 2 at=8 n=3
+advance 1 #3
+advance 2 #0
+advance 1 #4
+advance 2 #1
+advance 1 #5
+advance 1 #6
+advance 1 #7
+result 1: length tokens=[100 101 102 103 104 105 106 107] text='100101102103104105106107' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=80 itl=14.4286/20
+result 2: length tokens=[200 201] text='200201' queue=1/1 residents=2 prefill=11/11 in 3 (max=4 beside=3 run=1 groups=1 yields=0) plan=serial-fallback/1 ms: queue=10 ttft=51 prefill=11 decode=20 itl=20/20
+=== a pass alone and with a free session ===
+submit 1
+prefill 1 at=0 n=8
+prefill 1 at=8 n=8
+prefill 1 at=16 n=8
+prefill 1 at=24 n=6
+advance 1 #0
+result 1: length tokens=[100] text='100' queue=1/1 residents=1 prefill=30/30 in 4 (max=8 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=30 prefill=30 decode=10 itl=0/0 buffered=3 progress=0+30/30@30 pieces=['100']
+submit 2
+prefill 2 at=0 n=8
+submit 3
+prefill 2 at=8 n=22
+advance 2 #0
+prefill 3 at=0 n=8
+prefill 3 at=8 n=8
+prefill 3 at=16 n=8
+prefill 3 at=24 n=6
+advance 3 #0
+result 2: length tokens=[200] text='200' queue=1/1 residents=1 prefill=30/30 in 2 (max=22 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=30 prefill=30 decode=10 itl=0/0
+result 3: length tokens=[300] text='300' queue=1/1 residents=2 prefill=30/30 in 4 (max=8 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=8 ttft=70 prefill=30 decode=10 itl=0/0
+=== layer groups follow the measured pass time ===
+submit 1
+prefill 1 at=0 n=2048
+advance 1 #0
+submit 2
+submit 3
+submit 4
+prefill 3 at=0 n=2
+batch [1 3]
+prefill 4 at=0 n=2
+batch [1 3 4]
+prefill 2 at=0 n=2048 groups=4
+  yield
+batch [1 3]
+advance 4 #1
+  yield
+batch [1 3]
+advance 4 #2
+  yield
+batch [1 3]
+advance 4 #3
+batch [1 3 4]
+prefill 2 at=2048 n=2048 groups=4
+  yield
+batch [1 3]
+advance 4 #5
+  yield
+batch [1 3]
+advance 4 #6
+  yield
+batch [1 3]
+advance 4 #7
+batch [1 3 4]
+prefill 2 at=4096 n=904 groups=2
+  yield
+batch [1 3]
+advance 4 #9
+batch [1 3 4 2]
+batch [1 4]
+advance 1 #14
+advance 1 #15
+result 1: length tokens=[100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115] text='100101102103104105106107108109110111112113114115' queue=1/1 residents=1 prefill=2048/2048 in 1 (max=2048 beside=0 run=0 groups=1 yields=0) plan=batched-w2/4 ms: queue=0 ttft=1024 prefill=1024 decode=160 itl=181.467/276
+result 2: length tokens=[200] text='200' queue=1/1 residents=2 prefill=5000/5000 in 3 (max=2048 beside=3 run=1 groups=4 yields=7) plan=batched-w4/4 ms: queue=10 ttft=2692 prefill=2500 decode=10 itl=0/0
+result 3: length tokens=[300 301 302 303 304 305 306 307 308 309 310 311] text='300301302303304305306307308309310311' queue=2/2 residents=3 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=batched-w4/4 ms: queue=10 ttft=11 prefill=1 decode=120 itl=243.727/276
+result 4: length tokens=[400 401 402 403 404 405 406 407 408 409 410 411] text='400401402403404405406407408409410411' queue=3/3 residents=4 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=batched-w2/4 ms: queue=10 ttft=22 prefill=1 decode=120 itl=243.636/276
+submit 5
+prefill 5 at=0 n=2
+advance 5 #0
+submit 6
+prefill 6 at=0 n=2048 groups=4
+  yield
+advance 5 #1
+  yield
+advance 5 #2
+  yield
+advance 5 #3
+advance 5 #4
+prefill 6 at=2048 n=2
+batch [5 6]
+result 5: length tokens=[500 501 502 503 504 505] text='500501502503504505' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=batched-w2/2 ms: queue=0 ttft=1 prefill=1 decode=60 itl=215/266
+result 6: length tokens=[600] text='600' queue=1/1 residents=2 prefill=2050/2050 in 2 (max=2048 beside=2 run=1 groups=4 yields=3) plan=batched-w2/2 ms: queue=10 ttft=1075 prefill=1025 decode=10 itl=0/0
+=== a short pass beside a decoder counts for the next one ===
+submit 1
+prefill 1 at=0 n=2
+advance 1 #0
+submit 2
+submit 3
+prefill 2 at=0 n=2048 groups=4
+  yield
+advance 1 #1
+  yield
+advance 1 #2
+  yield
+advance 1 #3
+advance 1 #4
+prefill 2 at=2048 n=2
+batch [1 2]
+prefill 3 at=0 n=2048 groups=4
+  yield
+advance 1 #6
+  yield
+advance 1 #7
+  yield
+advance 1 #8
+advance 1 #9
+prefill 3 at=2048 n=2 groups=5
+  yield
+advance 1 #10
+  yield
+advance 1 #11
+  yield
+advance 1 #12
+  yield
+advance 1 #13
+batch [1 3]
+advance 1 #15
+advance 1 #16
+advance 1 #17
+advance 1 #18
+advance 1 #19
+advance 1 #20
+advance 1 #21
+advance 1 #22
+advance 1 #23
+advance 1 #24
+advance 1 #25
+advance 1 #26
+advance 1 #27
+advance 1 #28
+advance 1 #29
+advance 1 #30
+advance 1 #31
+advance 1 #32
+advance 1 #33
+advance 1 #34
+advance 1 #35
+advance 1 #36
+advance 1 #37
+advance 1 #38
+advance 1 #39
+result 1: length tokens=40 to 139 queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=batched-w2/2 ms: queue=0 ttft=1 prefill=1 decode=400 itl=115.077/1035
+result 2: length tokens=[200] text='200' queue=1/1 residents=2 prefill=2050/2050 in 2 (max=2048 beside=2 run=1 groups=4 yields=3) plan=batched-w2/2 ms: queue=10 ttft=2099 prefill=2049 decode=10 itl=0/0
+result 3: length tokens=[300] text='300' queue=2/2 residents=2 prefill=2050/2050 in 2 (max=2048 beside=2 run=1 groups=5 yields=7) plan=batched-w2/2 ms: queue=2109 ttft=4238 prefill=2049 decode=10 itl=0/0
+=== a runner without incremental prefill ===
+submit 1
+prefill 1 at=0 n=2
+advance 1 #0
+submit 2
+prefill 2 at=0 n=11
+advance 1 #1
+advance 2 #0
+advance 1 #2
+advance 1 #3
+result 1: length tokens=[100 101 102 103] text='100101102103' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=40 itl=17/21 fallback=incremental_prefill_unavailable
+result 2: length tokens=[200] text='200' queue=1/1 residents=2 prefill=11/11 in 1 (max=11 beside=1 run=1 groups=1 yields=0) plan=serial-fallback/1 ms: queue=10 ttft=31 prefill=11 decode=10 itl=0/0 fallback=incremental_prefill_unavailable
+=== shortest prompt first ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+submit 3
+submit 4
+submit 5
+advance 1 #0
+prefill 5 at=0 n=3
+advance 5 #0
+prefill 3 at=0 n=4
+prefill 3 at=4 n=4
+prefill 3 at=8 n=1
+advance 3 #0
+prefill 4 at=0 n=4
+prefill 4 at=4 n=4
+prefill 4 at=8 n=1
+advance 4 #0
+prefill 2 at=0 n=4
+prefill 2 at=4 n=4
+prefill 2 at=8 n=4
+prefill 2 at=12 n=4
+prefill 2 at=16 n=4
+advance 2 #0
+result 1: length tokens=[100] text='100' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=10 itl=0/0
+result 2: length tokens=[200] text='200' queue=1/1 residents=2 prefill=20/20 in 5 (max=4 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=2 ttft=83 prefill=20 decode=10 itl=0/0
+result 3: length tokens=[300] text='300' queue=2/2 residents=3 prefill=9/9 in 3 (max=4 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=2 ttft=34 prefill=9 decode=10 itl=0/0
+result 4: length tokens=[400] text='400' queue=3/3 residents=4 prefill=9/9 in 3 (max=4 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=2 ttft=53 prefill=9 decode=10 itl=0/0
+result 5: length tokens=[500] text='500' queue=4/4 residents=5 prefill=3/3 in 1 (max=3 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=2 ttft=15 prefill=3 decode=10 itl=0/0
+=== a long prompt ages past shorter ones ===
+submit 1
+prefill 1 at=0 n=4
+submit 2
+submit 3
+submit 4
+submit 5
+submit 6
+submit 7
+prefill 2 at=0 n=8
+advance 2 #0
+prefill 3 at=0 n=8
+advance 3 #0
+prefill 4 at=0 n=8
+advance 4 #0
+prefill 1 at=4 n=12
+advance 1 #0
+prefill 5 at=0 n=8
+advance 5 #0
+prefill 6 at=0 n=8
+advance 6 #0
+prefill 7 at=0 n=4
+prefill 7 at=4 n=4
+advance 7 #0
+result 1: length tokens=[100] text='100' queue=1/1 residents=1 prefill=16/16 in 2 (max=12 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=70 prefill=16 decode=10 itl=0/0
+result 2: length tokens=[200] text='200' queue=1/1 residents=2 prefill=8/8 in 1 (max=8 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=4 ttft=12 prefill=8 decode=10 itl=0/0
+result 3: length tokens=[300] text='300' queue=2/2 residents=2 prefill=8/8 in 1 (max=8 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=22 ttft=30 prefill=8 decode=10 itl=0/0
+result 4: length tokens=[400] text='400' queue=3/3 residents=2 prefill=8/8 in 1 (max=8 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=40 ttft=48 prefill=8 decode=10 itl=0/0
+result 5: length tokens=[500] text='500' queue=4/4 residents=2 prefill=8/8 in 1 (max=8 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=58 ttft=88 prefill=8 decode=10 itl=0/0
+result 6: length tokens=[600] text='600' queue=5/5 residents=2 prefill=8/8 in 1 (max=8 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=80 ttft=106 prefill=8 decode=10 itl=0/0
+result 7: length tokens=[700] text='700' queue=6/6 residents=2 prefill=8/8 in 2 (max=4 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=98 ttft=124 prefill=8 decode=10 itl=0/0
+=== batches of plain decoders ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+submit 3
+submit 4
+submit 5
+advance 1 #0
+prefill 2 at=0 n=2
+batch [1 2]
+prefill 3 at=0 n=2
+batch [1 2 3]
+prefill 4 at=0 n=2
+batch [1 2 3 4]
+prefill 5 at=0 n=2
+batch [1 2 4 5]
+batch [1 4 5]
+advance 5 #2
+advance 5 #3
+result 1: length tokens=[100 101 102 103 104 105] text='100101102103104105' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=batched-w4/4 ms: queue=0 ttft=2 prefill=2 decode=60 itl=11.6/12
+result 2: length tokens=[200 201 202 203] text='200201202203' queue=1/1 residents=2 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=batched-w4/4 ms: queue=2 ttft=14 prefill=2 decode=40 itl=12/12
+result 3: length tokens=[300 301] text='300301' queue=2/2 residents=3 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=batched-w4/4 ms: queue=2 ttft=26 prefill=2 decode=20 itl=12/12
+result 4: length tokens=[400 401 402] text='400401402' queue=3/3 residents=4 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=batched-w4/4 ms: queue=2 ttft=38 prefill=2 decode=30 itl=11/12
+result 5: length tokens=[500 501 502 503] text='500501502503' queue=4/4 residents=5 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=batched-w4/4 ms: queue=2 ttft=50 prefill=2 decode=40 itl=10/10
+  gufo_decode_submission_rows_count +8
+  gufo_decode_submission_rows_sum +19
+  gufo_e2e_request_latency_seconds_count +5
+  gufo_e2e_request_latency_seconds_sum +0.338
+  gufo_inter_token_latency_seconds_count +14
+  gufo_inter_token_latency_seconds_sum +0.158
+  gufo_prefix_cache_queries_total +10
+  gufo_prompt_tokens_total +10
+  gufo_request_decode_time_seconds_count +5
+  gufo_request_decode_time_seconds_sum +0.19
+  gufo_request_generation_tokens_count +5
+  gufo_request_generation_tokens_sum +19
+  gufo_request_params_max_tokens_count +5
+  gufo_request_params_max_tokens_sum +19
+  gufo_request_params_n_count +5
+  gufo_request_params_n_sum +5
+  gufo_request_prefill_time_seconds_count +5
+  gufo_request_prefill_time_seconds_sum +0.01
+  gufo_request_prompt_tokens_count +5
+  gufo_request_prompt_tokens_sum +10
+  gufo_request_queue_seconds_count +5
+  gufo_request_queue_seconds_sum +0.008
+  gufo_request_success_total{finished_reason="length"} +5
+  gufo_slot_decode_seconds_total{slot="0"} +0.06
+  gufo_slot_decode_seconds_total{slot="1"} +0.04
+  gufo_slot_decode_seconds_total{slot="2"} +0.02
+  gufo_slot_decode_seconds_total{slot="3"} +0.03
+  gufo_slot_decode_seconds_total{slot="4"} +0.04
+  gufo_slot_generated_tokens_total{slot="0"} +6
+  gufo_slot_generated_tokens_total{slot="1"} +4
+  gufo_slot_generated_tokens_total{slot="2"} +2
+  gufo_slot_generated_tokens_total{slot="3"} +3
+  gufo_slot_generated_tokens_total{slot="4"} +4
+  gufo_slot_prefill_seconds_total{slot="0"} +0.002
+  gufo_slot_prefill_seconds_total{slot="1"} +0.002
+  gufo_slot_prefill_seconds_total{slot="2"} +0.002
+  gufo_slot_prefill_seconds_total{slot="3"} +0.002
+  gufo_slot_prefill_seconds_total{slot="4"} +0.002
+  gufo_slot_prompt_tokens_total{slot="0"} +2
+  gufo_slot_prompt_tokens_total{slot="1"} +2
+  gufo_slot_prompt_tokens_total{slot="2"} +2
+  gufo_slot_prompt_tokens_total{slot="3"} +2
+  gufo_slot_prompt_tokens_total{slot="4"} +2
+  gufo_time_per_output_token_seconds_count +5
+  gufo_time_per_output_token_seconds_sum +0.0566
+  gufo_time_to_first_token_seconds_count +5
+  gufo_time_to_first_token_seconds_sum +0.13
+  llamacpp:prompt_seconds_total +0.01
+  llamacpp:prompt_tokens_total +10
+  llamacpp:tokens_predicted_seconds_total +0.19
+  llamacpp:tokens_predicted_total +19
+=== decoders one at a time ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+submit 3
+submit 4
+submit 5
+advance 1 #0
+prefill 2 at=0 n=2
+advance 1 #1
+advance 2 #0
+prefill 3 at=0 n=2
+advance 1 #2
+advance 2 #1
+advance 3 #0
+prefill 4 at=0 n=2
+advance 1 #3
+advance 2 #2
+advance 3 #1
+advance 4 #0
+prefill 5 at=0 n=2
+advance 1 #4
+advance 2 #3
+advance 4 #1
+advance 5 #0
+advance 1 #5
+advance 4 #2
+advance 5 #1
+advance 5 #2
+advance 5 #3
+result 1: length tokens=[100 101 102 103 104 105] text='100101102103104105' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=60 itl=29.6/42
+result 2: length tokens=[200 201 202 203] text='200201202203' queue=1/1 residents=2 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=serial-fallback/1 ms: queue=2 ttft=24 prefill=2 decode=40 itl=32/42
+result 3: length tokens=[300 301] text='300301' queue=2/2 residents=3 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=serial-fallback/1 ms: queue=2 ttft=56 prefill=2 decode=20 itl=32/32
+result 4: length tokens=[400 401 402] text='400401402' queue=3/3 residents=4 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=serial-fallback/1 ms: queue=2 ttft=98 prefill=2 decode=30 itl=31/32
+result 5: length tokens=[500 501 502 503] text='500501502503' queue=4/4 residents=5 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=serial-fallback/1 ms: queue=2 ttft=140 prefill=2 decode=40 itl=16.6667/30
+=== batches of multi-token steps ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+submit 3
+submit 4
+submit 5
+prefill 2 at=0 n=2
+steps [1:6 2:4]
+prefill 3 at=0 n=2
+steps [1:3 2:1 3:2]
+prefill 4 at=0 n=2
+prefill 5 at=0 n=2
+steps [4:3 5:4]
+step 5 max=1
+result 1: length tokens=[100 101 102 103 104 105] text='100101102103104105' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=batched-w3/3 ms: queue=0 ttft=14 prefill=2 decode=20 itl=2.4/12 drafts=2/8/6
+result 2: length tokens=[200 201 202 203] text='200201202203' queue=1/1 residents=2 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=batched-w3/3 ms: queue=2 ttft=14 prefill=2 decode=20 itl=4/12 drafts=2/6/4
+result 3: length tokens=[300 301] text='300301' queue=2/2 residents=3 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=batched-w3/3 ms: queue=2 ttft=26 prefill=2 decode=10 itl=0/0 drafts=1/3/2
+result 4: length tokens=[400 401 402] text='400401402' queue=3/3 residents=4 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=batched-w2/2 ms: queue=2 ttft=40 prefill=2 decode=10 itl=0/0 drafts=1/4/3
+result 5: length tokens=[500 501 502 503] text='500501502503' queue=4/4 residents=5 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=batched-w2/2 ms: queue=2 ttft=40 prefill=2 decode=20 itl=3.33333/10 drafts=2/6/4
+  sessions prepared for batches=5
+  gufo_decode_submission_rows_count +4
+  gufo_decode_submission_rows_sum +8
+  gufo_e2e_request_latency_seconds_count +5
+  gufo_e2e_request_latency_seconds_sum +0.168
+  gufo_inter_token_latency_seconds_count +14
+  gufo_inter_token_latency_seconds_sum +0.034
+  gufo_prefix_cache_queries_total +10
+  gufo_prompt_tokens_total +10
+  gufo_request_decode_time_seconds_count +5
+  gufo_request_decode_time_seconds_sum +0.08
+  gufo_request_generation_tokens_count +5
+  gufo_request_generation_tokens_sum +19
+  gufo_request_params_max_tokens_count +5
+  gufo_request_params_max_tokens_sum +19
+  gufo_request_params_n_count +5
+  gufo_request_params_n_sum +5
+  gufo_request_prefill_time_seconds_count +5
+  gufo_request_prefill_time_seconds_sum +0.01
+  gufo_request_prompt_tokens_count +5
+  gufo_request_prompt_tokens_sum +10
+  gufo_request_queue_seconds_count +5
+  gufo_request_queue_seconds_sum +0.008
+  gufo_request_success_total{finished_reason="length"} +5
+  gufo_slot_decode_seconds_total{slot="0"} +0.02
+  gufo_slot_decode_seconds_total{slot="1"} +0.02
+  gufo_slot_decode_seconds_total{slot="2"} +0.01
+  gufo_slot_decode_seconds_total{slot="3"} +0.01
+  gufo_slot_decode_seconds_total{slot="4"} +0.02
+  gufo_slot_draft_accepted_tokens_total{slot="0"} +6
+  gufo_slot_draft_accepted_tokens_total{slot="1"} +4
+  gufo_slot_draft_accepted_tokens_total{slot="2"} +2
+  gufo_slot_draft_accepted_tokens_total{slot="3"} +3
+  gufo_slot_draft_accepted_tokens_total{slot="4"} +4
+  gufo_slot_draft_tokens_total{slot="0"} +8
+  gufo_slot_draft_tokens_total{slot="1"} +6
+  gufo_slot_draft_tokens_total{slot="2"} +3
+  gufo_slot_draft_tokens_total{slot="3"} +4
+  gufo_slot_draft_tokens_total{slot="4"} +6
+  gufo_slot_generated_tokens_total{slot="0"} +6
+  gufo_slot_generated_tokens_total{slot="1"} +4
+  gufo_slot_generated_tokens_total{slot="2"} +2
+  gufo_slot_generated_tokens_total{slot="3"} +3
+  gufo_slot_generated_tokens_total{slot="4"} +4
+  gufo_slot_prefill_seconds_total{slot="0"} +0.002
+  gufo_slot_prefill_seconds_total{slot="1"} +0.002
+  gufo_slot_prefill_seconds_total{slot="2"} +0.002
+  gufo_slot_prefill_seconds_total{slot="3"} +0.002
+  gufo_slot_prefill_seconds_total{slot="4"} +0.002
+  gufo_slot_prompt_tokens_total{slot="0"} +2
+  gufo_slot_prompt_tokens_total{slot="1"} +2
+  gufo_slot_prompt_tokens_total{slot="2"} +2
+  gufo_slot_prompt_tokens_total{slot="3"} +2
+  gufo_slot_prompt_tokens_total{slot="4"} +2
+  gufo_time_per_output_token_seconds_count +5
+  gufo_time_per_output_token_seconds_sum +0.00973333
+  gufo_time_to_first_token_seconds_count +5
+  gufo_time_to_first_token_seconds_sum +0.134
+  llamacpp:prompt_seconds_total +0.01
+  llamacpp:prompt_tokens_total +10
+  llamacpp:spec_decode_num_accepted_tokens_total +19
+  llamacpp:spec_decode_num_draft_tokens_total +27
+  llamacpp:spec_decode_num_drafts_total +8
+  llamacpp:tokens_predicted_seconds_total +0.08
+  llamacpp:tokens_predicted_total +19
+=== the end of sequence in a batch of multi-token steps ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+prefill 2 at=0 n=2
+steps [1:9 2:9]
+step 2 max=6
+step 2 max=3
+result 1: stop tokens=[100 101] text='100101' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=batched-w2/2 ms: queue=0 ttft=14 prefill=2 decode=10 itl=0/0 drafts=1/4/3
+result 2: length tokens=[200 201 202 203 204 205 206 207 208] text='200201202203204205206207208' queue=1/1 residents=2 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=batched-w2/2 ms: queue=2 ttft=14 prefill=2 decode=30 itl=2.5/10 drafts=3/12/9
+=== multi-token steps one at a time ===
+submit 1
+prefill 1 at=0 n=2
+step 1 max=7
+submit 2
+  slot 0: request=1 prompt=2/2 cached=0 generated=0 remaining=7 prefill_ms=2 decode_ms=0 drafts=0/0/0
+  slot 1: free
+  processing=1 deferred=1
+prefill 2 at=0 n=2
+step 1 max=4
+  slot 0: request=1 prompt=2/2 cached=0 generated=3 remaining=4 prefill_ms=2 decode_ms=10 drafts=1/4/3
+  slot 1: request=2 prompt=2/2 cached=0 generated=0 remaining=5 prefill_ms=2 decode_ms=0 drafts=0/0/0
+  processing=2 deferred=0
+step 2 max=5
+step 1 max=1
+step 2 max=2
+result 1: length tokens=[100 101 102 103 104 105 106] text='100101102103104105106' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=12 prefill=2 decode=30 itl=5.33333/20 drafts=3/10/7
+result 2: length tokens=[200 201 202 203 204] text='200201202203204' queue=1/1 residents=2 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=serial-fallback/1 ms: queue=10 ttft=32 prefill=2 decode=20 itl=5/20 drafts=2/7/5
+=== a stop inside a multi-token step ===
+submit 1
+prefill 1 at=0 n=2
+step 1 max=9
+result 1: stop_sequence('b') tokens=[100 101] text='a' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=12 prefill=2 decode=10 itl=0/0 drafts=1/4/3 buffered=1 pieces=['a']
+submit 2
+prefill 2 at=0 n=2
+step 2 max=9
+step 2 max=6
+result 2: stop tokens=[200 201 202 203 204] text='abcde' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=12 prefill=2 decode=20 itl=2.5/10 drafts=2/8/6 buffered=5 pieces=['a' 'b' 'c' 'd' 'e']
+=== a previewed first token ===
+submit 1
+prefill 1 at=0 n=2
+step 1 max=4
+step 1 max=1
+result 1: length tokens=[100 101 102 103] text='100101102103' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=2 prefill=2 decode=20 itl=6.66667/10 drafts=2/6/4 logprobs=4 pieces=['100'+p '101'+p '102'+p '103'+p]
+=== cancelled while queued ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+submit 3
+submit 4
+submit 5
+submit 6
+cancel 2
+disconnect 3
+drop 4
+advance 1 #0
+  slot 0: request=1 prompt=2/2 cached=0 generated=1 remaining=2 prefill_ms=2 decode_ms=0 drafts=0/0/0
+  processing=1 deferred=2
+advance 1 #1
+advance 1 #2
+prefill 6 at=0 n=2
+advance 6 #0
+result 1: length tokens=[100 101 102] text='100101102' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=2 prefill=2 decode=30 itl=10/10
+result 2: cancelled tokens=[] text='' queue=1/1 residents=0 prefill=0/2 in 0 (max=0 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=0 prefill=0 decode=0 itl=0/0
+result 3: cancelled tokens=[] text='' queue=2/2 residents=0 prefill=0/2 in 0 (max=0 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=0 prefill=0 decode=0 itl=0/0
+result 5: error deadline_exceeded: text generation request deadline exceeded
+result 6: length tokens=[600] text='600' queue=5/5 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=32 ttft=34 prefill=2 decode=10 itl=0/0
+  invalidated=2
+=== cancelled in prefill ===
+submit 3
+prefill 3 at=0 n=4
+submit 1
+submit 2
+prefill 3 at=4 n=8
+advance 3 #0
+prefill 1 at=0 n=4
+prefill 1 at=4 n=4
+cancel 1
+prefill 2 at=0 n=4
+prefill 2 at=4 n=4
+disconnect 2
+result 1: cancelled tokens=[] text='' queue=1/1 residents=2 prefill=8/12 in 2 (max=4 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=4 ttft=0 prefill=8 decode=0 itl=0/0
+result 2: cancelled tokens=[] text='' queue=2/2 residents=3 prefill=8/12 in 2 (max=4 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=4 ttft=0 prefill=8 decode=0 itl=0/0
+result 3: error deadline_exceeded: text generation request deadline exceeded
+  invalidated=3
+=== cancelled in the last pass of a prompt ===
+submit 1
+prefill 1 at=0 n=4
+submit 2
+submit 3
+submit 4
+prefill 1 at=4 n=2
+cancel 1
+prefill 2 at=0 n=6
+disconnect 2
+prefill 3 at=0 n=6
+prefill 4 at=0 n=4
+  slot 0: free
+  slot 1: request=4 prompt=0/6 cached=0 generated=0 remaining=1 prefill_ms=0 decode_ms=0 drafts=0/0/0
+  processing=1 deferred=0
+  phases 1=terminal 2=terminal 3=terminal 4=prefilling
+prefill 4 at=4 n=2
+advance 4 #0
+result 1: cancelled tokens=[] text='' queue=1/1 residents=1 prefill=6/6 in 2 (max=4 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=0 prefill=6 decode=0 itl=0/0
+result 2: cancelled tokens=[] text='' queue=1/1 residents=2 prefill=6/6 in 1 (max=6 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=4 ttft=0 prefill=6 decode=0 itl=0/0
+result 3: error deadline_exceeded: text generation request deadline exceeded
+result 4: length tokens=[400] text='400' queue=3/3 residents=2 prefill=6/6 in 2 (max=4 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=12 ttft=1024 prefill=6 decode=10 itl=0/0
+  invalidated=3
+=== cancelled in decode ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+submit 3
+advance 1 #0
+prefill 2 at=0 n=2
+advance 1 #1
+cancel 1
+advance 2 #0
+prefill 3 at=0 n=2
+advance 2 #1
+disconnect 2
+advance 3 #0
+advance 3 #1
+advance 3 #2
+result 1: cancelled tokens=[100 101] text='100101' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=20 itl=12/12 buffered=6
+result 2: cancelled tokens=[200 201] text='200201' queue=1/1 residents=2 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=serial-fallback/1 ms: queue=2 ttft=24 prefill=2 decode=20 itl=12/12 buffered=6
+result 3: error deadline_exceeded: text generation request deadline exceeded
+  invalidated=3
+=== cancelled past its deadline ===
+submit 1
+prefill 1 at=0 n=2
+advance 1 #0
+advance 1 #1
+cancel 1
+result 1: error deadline_exceeded: text generation request deadline exceeded
+=== cancelled in a batch ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+submit 3
+advance 1 #0
+prefill 2 at=0 n=2
+batch [1 2]
+prefill 3 at=0 n=2
+batch [1 2 3]
+cancel 2
+submit 4
+prefill 4 at=0 n=2
+batch [1 3 4]
+batch [1 3 4]
+advance 3 #3
+advance 3 #4
+result 1: length tokens=[100 101 102 103 104] text='100101102103104' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=batched-w4/4 ms: queue=0 ttft=2 prefill=2 decode=50 itl=11.5/12
+result 2: cancelled tokens=[200 201] text='200201' queue=1/1 residents=2 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=batched-w4/4 ms: queue=2 ttft=14 prefill=2 decode=20 itl=12/12
+result 3: length tokens=[300 301 302 303 304] text='300301302303304' queue=2/2 residents=3 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=batched-w4/4 ms: queue=2 ttft=26 prefill=2 decode=50 itl=10.5/12
+result 4: length tokens=[400 401] text='400401' queue=1/1 residents=3 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=batched-w4/4 ms: queue=10 ttft=12 prefill=2 decode=20 itl=10/10
+=== cancelled in a batch of steps ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+prefill 2 at=0 n=2
+steps [1:9 2:9]
+cancel 1
+step 2 max=6
+step 2 max=3
+result 1: cancelled tokens=[] text='' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=0 prefill=2 decode=0 itl=0/0
+result 2: length tokens=[200 201 202 203 204 205 206 207 208] text='200201202203204205206207208' queue=1/1 residents=2 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=batched-w2/2 ms: queue=2 ttft=14 prefill=2 decode=30 itl=2.5/10 drafts=3/12/9
+=== cancelled inside a layered pass ===
+submit 1
+prefill 1 at=0 n=2
+advance 1 #0
+submit 3
+submit 2
+prefill 3 at=0 n=2
+advance 1 #1
+advance 3 #0
+prefill 2 at=0 n=16 groups=4
+  yield
+cancel 1
+advance 3 #1
+  yield
+cancel 2
+advance 3 #2
+  yield
+advance 3 #3
+advance 3 #4
+advance 3 #5
+advance 3 #6
+advance 3 #7
+advance 3 #8
+result 1: cancelled tokens=[100 101] text='100101' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=20 itl=12/12
+result 2: cancelled tokens=[] text='' queue=2/2 residents=3 prefill=16/40 in 1 (max=16 beside=1 run=1 groups=4 yields=3) plan=serial-fallback/1 ms: queue=10 ttft=0 prefill=16 decode=0 itl=0/0
+result 3: length tokens=[300 301 302 303 304 305 306 307 308] text='300301302303304305306307308' queue=1/1 residents=2 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=serial-fallback/1 ms: queue=10 ttft=22 prefill=2 decode=90 itl=12/14
+=== the client stops reading ===
+submit 1
+prefill 1 at=0 n=2
+advance 1 #0
+advance 1 #1
+result 1: cancelled tokens=[100 101] text='100101' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=2 prefill=2 decode=20 itl=10/10 buffered=3 heard=[100 101]
+=== a runner that throws ===
+submit 1
+prefill 1 at=0 n=2
+  device usable
+result 1: error: broken prefill 1 at=0 n=2
+submit 2
+prefill 2 at=0 n=2
+submit 3
+advance 2 #0
+prefill 3 at=0 n=2
+advance 2 #1
+  device usable
+advance 3 #0
+advance 3 #1
+advance 3 #2
+result 2: error: broken advance 2 #1
+result 3: length tokens=[300 301 302] text='300301302' queue=1/1 residents=2 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=serial-fallback/1 ms: queue=2 ttft=14 prefill=2 decode=30 itl=10/10
+submit 4
+prefill 4 at=0 n=2
+advance 4 #0
+  device usable
+result 4: unknown error
+submit 5
+prefill 5 at=0 n=2
+advance 5 #0
+cancel 5
+result 5: cancelled tokens=[500] text='500' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=0 itl=0/0
+submit 6
+prefill 6 at=0 n=2
+advance 6 #0
+advance 6 #1
+advance 6 #2
+  device usable
+result 6: error: injected held text failure
+submit 7
+prefill 7 at=0 n=2
+advance 7 #0
+advance 7 #1
+advance 7 #2
+result 7: length tokens=[700 701 702] text='700701702' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=30 itl=10/10
+  invalidated=6
+=== one row of a batch throws ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+submit 3
+advance 1 #0
+prefill 2 at=0 n=2
+batch [1 2]
+prefill 3 at=0 n=2
+batch [1 2 3]
+  device usable
+advance 3 #1
+advance 3 #2
+result 1: length tokens=[100 101 102] text='100101102' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=batched-w4/4 ms: queue=0 ttft=2 prefill=2 decode=30 itl=12/12
+result 2: error: broken advance 2 #1
+result 3: length tokens=[300 301 302] text='300301302' queue=2/2 residents=3 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=batched-w4/4 ms: queue=2 ttft=26 prefill=2 decode=30 itl=10/10
+=== a whole batch throws ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+submit 3
+advance 1 #0
+prefill 2 at=0 n=2
+batch [1 2]
+prefill 3 at=0 n=2
+batch [1 2 3]
+cancel 1
+  device usable
+  device usable
+result 1: cancelled tokens=[100 101 102] text='100101102' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=batched-w2/2 ms: queue=0 ttft=2 prefill=2 decode=20 itl=12/12
+result 2: error: broken batch
+result 3: error: broken batch
+=== one row of a batch of steps throws ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+submit 3
+prefill 2 at=0 n=2
+steps [1:5 2:5]
+  device usable
+prefill 3 at=0 n=2
+steps [1:2 3:5]
+step 3 max=2
+result 1: length tokens=[100 101 102 103 104] text='100101102103104' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=batched-w2/2 ms: queue=0 ttft=14 prefill=2 decode=20 itl=3/12 drafts=2/7/5
+result 2: error: broken advance 2 #1
+result 3: length tokens=[300 301 302 303 304] text='300301302303304' queue=2/2 residents=3 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=batched-w2/2 ms: queue=2 ttft=26 prefill=2 decode=20 itl=2.5/10 drafts=2/7/5
+=== one row of a batch of steps cannot be published ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+submit 3
+prefill 2 at=0 n=2
+steps [1:5 2:5]
+  device usable
+prefill 3 at=0 n=2
+steps [1:2 3:5]
+step 3 max=2
+result 1: length tokens=[100 101 102 103 104] text='100101102103104' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=batched-w2/2 ms: queue=0 ttft=14 prefill=2 decode=20 itl=3/12 drafts=2/7/5
+result 2: error: broken decode [200]
+result 3: length tokens=[300 301 302 303 304] text='300301302303304' queue=2/2 residents=3 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=batched-w2/2 ms: queue=2 ttft=26 prefill=2 decode=20 itl=2.5/10 drafts=2/7/5
+=== the device is lost in a batch ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+submit 3
+submit 4
+submit 5
+advance 1 #0
+prefill 2 at=0 n=2
+batch [1 2]
+prefill 3 at=0 n=2
+batch [1 2 3]
+  device unusable
+result 1: error device_lost: GPU context lost; restart required
+result 2: error device_lost: GPU context lost; restart required
+result 3: error device_lost: GPU context lost; restart required
+result 4: error device_lost: GPU context lost; restart required
+result 5: error device_lost: GPU context lost; restart required
+  lost=1
+submit 6
+  refused: device_lost 503: GPU context lost; restart required
+  slot 0: free
+  slot 1: free
+  slot 2: free
+  processing=0 deferred=0
+  invalidated=0
+  gufo_decode_submission_rows_count +3
+  gufo_decode_submission_rows_sum +6
+  gufo_device_lost_total +1
+  gufo_inter_token_latency_seconds_count +3
+  gufo_inter_token_latency_seconds_sum +0.036
+  gufo_prefix_cache_queries_total +6
+  gufo_prompt_tokens_total +6
+  gufo_request_queue_seconds_count +3
+  gufo_request_queue_seconds_sum +0.004
+  gufo_slot_decode_seconds_total{slot="0"} +0.02
+  gufo_slot_decode_seconds_total{slot="1"} +0.01
+  gufo_slot_generated_tokens_total{slot="0"} +3
+  gufo_slot_generated_tokens_total{slot="1"} +2
+  gufo_slot_generated_tokens_total{slot="2"} +1
+  gufo_slot_prefill_seconds_total{slot="0"} +0.002
+  gufo_slot_prefill_seconds_total{slot="1"} +0.002
+  gufo_slot_prefill_seconds_total{slot="2"} +0.002
+  gufo_slot_prompt_tokens_total{slot="0"} +2
+  gufo_slot_prompt_tokens_total{slot="1"} +2
+  gufo_slot_prompt_tokens_total{slot="2"} +2
+  gufo_time_to_first_token_seconds_count +3
+  gufo_time_to_first_token_seconds_sum +0.042
+  llamacpp:prompt_tokens_total +6
+  llamacpp:tokens_predicted_total +6
+=== the device is lost in prefill ===
+submit 1
+prefill 1 at=0 n=2
+advance 1 #0
+submit 2
+prefill 2 at=0 n=2
+  device unusable
+result 1: error device_lost: GPU context lost; restart required
+result 2: error device_lost: GPU context lost; restart required
+=== the idle scheduler probes the device ===
+idle
+a second passes
+idle
+a second passes
+idle
+a second passes
+probe
+idle
+a second passes
+idle
+submit 1
+prefill 1 at=0 n=2
+advance 1 #0
+idle
+result 1: length tokens=[100] text='100' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=2 prefill=2 decode=10 itl=0/0
+a second passes
+idle
+a second passes
+idle
+a second passes
+probe
+submit 2
+  refused: device_lost 503: GPU context lost; restart required
+=== a call that never returns ===
+submit 1
+prefill 1 at=0 n=2
+advance 1 #0
+submit 2
+lost=0
+lost=0
+lost=0
+lost=0
+lost=0
+stalled
+submit 3
+  refused: device_lost 503: GPU context lost; restart required
+  phases 1=decoding 2=queued
+result 1: error device_lost: GPU context lost; restart required
+result 2: error device_lost: GPU context lost; restart required
+=== a client that does not read ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+advance 1 #0
+prefill 2 at=0 n=2
+advance 1 #1
+advance 2 #0
+advance 2 #1
+  buffered=0 most=6
+result 1: error output_backpressure: text generation buffered output limit exceeded
+result 2: error output_backpressure: text generation buffered output limit exceeded
+=== clients share the output buffer ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+advance 1 #0
+prefill 2 at=0 n=2
+advance 1 #1
+advance 2 #0
+advance 1 #2
+  buffered=6
+result 1: length tokens=[100 101 102] text='aabbcc' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=30 itl=16/20 buffered=6 pieces=['aa' 'bb' 'cc']
+result 2: error output_backpressure: text generation buffered output limit exceeded
+  buffered=0
+=== too much output ===
+submit 1
+prefill 1 at=0 n=2
+advance 1 #0
+advance 1 #1
+advance 1 #2
+result 1: length tokens=[100 101 102] text='aaabbb' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=2 prefill=2 decode=30 itl=10/10 buffered=7 pieces=['aaa' 'bbb' '']
+submit 2
+prefill 2 at=0 n=2
+advance 2 #0
+advance 2 #1
+advance 2 #2
+result 2: error output_limit: text generation output byte limit exceeded
+=== exactly as much output as allowed ===
+submit 1
+prefill 1 at=0 n=2
+advance 1 #0
+advance 1 #1
+advance 1 #2
+result 1: length tokens=[100 101 102] text='aaabbbcc' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=2 prefill=2 decode=30 itl=10/10 buffered=8 pieces=['aaa' 'bbb' 'cc']
+submit 2
+prefill 2 at=0 n=2
+advance 2 #0
+advance 2 #1
+advance 2 #2
+result 2: length tokens=[200 201 202] text='aaabbbc!' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=2 prefill=2 decode=30 itl=10/10 buffered=8 pieces=['aaa' 'bbb' 'c' '!']
+=== metrics and sessions of a plain and a failed request ===
+submit 1
+prefill 1 at=0 n=4
+prefill 1 at=4 n=2
+  slot 0: request=1 prompt=4/6 cached=0 generated=0 remaining=4 prefill_ms=4 decode_ms=0 drafts=0/0/0
+  slot 1: free
+  processing=1 deferred=0
+advance 1 #0
+advance 1 #1
+  slot 0: request=1 prompt=6/6 cached=0 generated=2 remaining=2 prefill_ms=6 decode_ms=10 drafts=0/0/0
+  slot 1: free
+  processing=1 deferred=0
+submit 2
+prefill 2 at=0 n=4
+advance 1 #2
+prefill 2 at=4 n=1
+advance 1 #3
+advance 2 #0
+advance 2 #1
+  device usable
+result 1: length tokens=[100 101 102 103] text='100101102103' queue=1/1 residents=1 prefill=6/6 in 2 (max=4 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=6 prefill=6 decode=40 itl=11.6667/14
+result 2: error: broken advance 2 #1
+  slot 0: free
+  slot 1: free
+  processing=0 deferred=0
+  gufo_decode_submission_rows_count +6
+  gufo_decode_submission_rows_sum +6
+  gufo_e2e_request_latency_seconds_count +1
+  gufo_e2e_request_latency_seconds_sum +0.051
+  gufo_inter_token_latency_seconds_count +4
+  gufo_inter_token_latency_seconds_sum +0.045
+  gufo_prefix_cache_queries_total +11
+  gufo_prompt_tokens_total +11
+  gufo_request_decode_time_seconds_count +1
+  gufo_request_decode_time_seconds_sum +0.04
+  gufo_request_generation_tokens_count +1
+  gufo_request_generation_tokens_sum +4
+  gufo_request_params_max_tokens_count +1
+  gufo_request_params_max_tokens_sum +4
+  gufo_request_params_n_count +1
+  gufo_request_params_n_sum +1
+  gufo_request_prefill_time_seconds_count +1
+  gufo_request_prefill_time_seconds_sum +0.006
+  gufo_request_prompt_tokens_count +1
+  gufo_request_prompt_tokens_sum +6
+  gufo_request_queue_seconds_count +2
+  gufo_request_queue_seconds_sum +0.01
+  gufo_request_success_total{finished_reason="length"} +1
+  gufo_slot_decode_seconds_total{slot="0"} +0.04
+  gufo_slot_decode_seconds_total{slot="1"} +0.01
+  gufo_slot_generated_tokens_total{slot="0"} +4
+  gufo_slot_generated_tokens_total{slot="1"} +2
+  gufo_slot_prefill_seconds_total{slot="0"} +0.006
+  gufo_slot_prefill_seconds_total{slot="1"} +0.005
+  gufo_slot_prompt_tokens_total{slot="0"} +6
+  gufo_slot_prompt_tokens_total{slot="1"} +5
+  gufo_time_per_output_token_seconds_count +1
+  gufo_time_per_output_token_seconds_sum +0.0116667
+  gufo_time_to_first_token_seconds_count +2
+  gufo_time_to_first_token_seconds_sum +0.041
+  llamacpp:prompt_seconds_total +0.006
+  llamacpp:prompt_tokens_total +11
+  llamacpp:tokens_predicted_seconds_total +0.04
+  llamacpp:tokens_predicted_total +6
+=== shutdown with work in every phase ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+submit 3
+submit 4
+submit 5
+advance 1 #0
+prefill 2 at=0 n=2
+advance 1 #1
+advance 2 #0
+prefill 3 at=0 n=4
+advance 1 #2
+advance 2 #1
+  phases 1=decoding 2=decoding 3=prefilling 4=queued 5=queued
+stopping
+result 1: cancelled tokens=[100 101 102] text='100101102' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=30 itl=18/24
+result 2: cancelled tokens=[200 201] text='200201' queue=1/1 residents=2 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=serial-fallback/1 ms: queue=2 ttft=24 prefill=2 decode=20 itl=24/24 buffered=6
+result 3: cancelled tokens=[] text='' queue=2/2 residents=3 prefill=4/40 in 1 (max=4 beside=1 run=1 groups=1 yields=0) plan=serial-fallback/1 ms: queue=2 ttft=0 prefill=4 decode=0 itl=0/0
+result 4: cancelled tokens=[] text='' queue=3/3 residents=0 prefill=0/2 in 0 (max=0 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=0 prefill=0 decode=0 itl=0/0
+result 5: cancelled tokens=[] text='' queue=4/4 residents=0 prefill=0/2 in 0 (max=0 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=0 prefill=0 decode=0 itl=0/0
+  gufo_decode_submission_rows_count +5
+  gufo_decode_submission_rows_sum +5
+  gufo_inter_token_latency_seconds_count +3
+  gufo_inter_token_latency_seconds_sum +0.06
+  gufo_prefix_cache_queries_total +44
+  gufo_prompt_tokens_total +44
+  gufo_request_queue_seconds_count +3
+  gufo_request_queue_seconds_sum +0.004
+  gufo_slot_decode_seconds_total{slot="0"} +0.03
+  gufo_slot_decode_seconds_total{slot="1"} +0.02
+  gufo_slot_generated_tokens_total{slot="0"} +3
+  gufo_slot_generated_tokens_total{slot="1"} +2
+  gufo_slot_prefill_seconds_total{slot="0"} +0.002
+  gufo_slot_prefill_seconds_total{slot="1"} +0.002
+  gufo_slot_prefill_seconds_total{slot="2"} +0.004
+  gufo_slot_prompt_tokens_total{slot="0"} +2
+  gufo_slot_prompt_tokens_total{slot="1"} +2
+  gufo_slot_prompt_tokens_total{slot="2"} +4
+  gufo_time_to_first_token_seconds_count +2
+  gufo_time_to_first_token_seconds_sum +0.026
+  llamacpp:prompt_seconds_total +0.008
+  llamacpp:prompt_tokens_total +8
+  llamacpp:tokens_predicted_seconds_total +0.05
+  llamacpp:tokens_predicted_total +5
+=== shutdown with a request waiting for a shared prefix ===
+submit 1
+prefill 1 at=0 n=512
+submit 2
+prefill 1 at=512 n=688
+  phases 1=prefilling 2=queued
+result 1: cancelled tokens=[] text='' queue=1/1 residents=1 prefill=1200/1240 in 2 (max=688 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=0 prefill=1200 decode=0 itl=0/0
+result 2: cancelled tokens=[] text='' queue=1/1 residents=0 prefill=0/1240 in 0 (max=0 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=0 prefill=0 decode=0 itl=0/0
+=== the next turn continues the last one ===
+submit 1
+prefill 1 at=0 n=6
+advance 1 #0
+advance 1 #1
+advance 1 #2
+result 1: length tokens=[100 101 102] text='100101102' queue=1/1 residents=1 prefill=6/6 in 1 (max=6 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=6 prefill=6 decode=30 itl=10/10
+submit 1
+prefill 1 at=9 n=1
+advance 1 #3
+advance 1 #4
+advance 1 #5
+result 1: length tokens=[100 101 102] text='100101102' queue=1/1 residents=1 prefill=1/10 in 1 (max=1 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=1 prefill=1 decode=30 itl=10/10 cached=9
+submit 1
+prefill 1 at=0 n=6
+advance 1 #0
+advance 1 #1
+advance 1 #2
+result 1: length tokens=[100 101 102] text='100101102' queue=1/1 residents=1 prefill=6/6 in 1 (max=6 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=6 prefill=6 decode=30 itl=10/10
+=== a replayed answer continues the tokens that made it ===
+submit 1
+prefill 1 at=0 n=2
+advance 1 #0
+result 1: length tokens=[100] text='100' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=2 prefill=2 decode=10 itl=0/0
+submit 1
+prefill 1 at=3 n=1
+advance 1 #1
+result 1: length tokens=[100] text='100' queue=1/1 residents=1 prefill=1/4 in 1 (max=1 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=1 prefill=1 decode=10 itl=0/0 cached=3
+=== followers wait for a shared prefix ===
+submit 1
+prefill 1 at=0 n=512
+submit 2
+submit 3
+prefill 1 at=512 n=688
+  slot 0: request=1 prompt=512/1240 cached=0 generated=0 remaining=1 prefill_ms=512 decode_ms=0 drafts=0/0/0
+  slot 1: request=2 prompt=0/1240 cached=0 generated=0 remaining=1 prefill_ms=0 decode_ms=0 drafts=0/0/0
+  slot 2: request=3 prompt=0/1240 cached=0 generated=0 remaining=1 prefill_ms=0 decode_ms=0 drafts=0/0/0
+  processing=3 deferred=0
+  phases 1=prefilling 2=queued 3=queued
+cancel 3
+prefill 1 at=1200 n=40
+prefill 1 at=1200 n=40
+advance 1 #0
+  capture of 1 by the scheduler
+advance 1 #0
+result 1: length tokens=[100] text='100' queue=1/1 residents=1 prefill=1240/1240 in 3 (max=688 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=1240 prefill=1240 decode=10 itl=0/0
+result 2: length tokens=[100] text='100' queue=1/1 residents=2 prefill=40/1240 in 1 (max=40 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=1200 ttft=1280 prefill=40 decode=10 itl=0/0 cached=1200
+result 3: cancelled tokens=[] text='' queue=2/2 residents=0 prefill=0/1240 in 0 (max=0 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=0 prefill=0 decode=0 itl=0/0
+=== the request others wait for is cancelled ===
+submit 1
+prefill 1 at=0 n=512
+submit 2
+submit 3
+prefill 1 at=512 n=688
+cancel 1
+prefill 1 at=1200 n=40
+advance 1 #0
+result 1: cancelled tokens=[] text='' queue=1/1 residents=1 prefill=1200/1240 in 2 (max=688 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=0 prefill=1200 decode=0 itl=0/0
+result 2: length tokens=[100] text='100' queue=1/1 residents=1 prefill=40/1240 in 1 (max=40 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=1200 ttft=1240 prefill=40 decode=10 itl=0/0 cached=1200
+result 3: error deadline_exceeded: text generation request deadline exceeded
+=== others run while a prompt is captured ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+prefill 2 at=0 n=2
+advance 1 #0
+advance 2 #0
+advance 1 #1
+advance 2 #1
+submit 3
+advance 1 #2
+advance 2 #2
+advance 1 #3
+advance 2 #3
+  capture of 2 by the scheduler
+prefill 3 at=0 n=4
+advance 1 #4
+  capture of 1 by the scheduler
+prefill 3 at=4 n=2
+advance 3 #0
+advance 3 #1
+advance 3 #2
+result 1: length tokens=[100 101 102 103 104] text='100101102103104' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=50 itl=21.5/24
+result 2: length tokens=[200 201 202 203] text='200201202203' queue=1/1 residents=2 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=2 ttft=4 prefill=2 decode=40 itl=23.3333/30
+result 3: length tokens=[300 301 302] text='300301302' queue=1/1 residents=2 prefill=6/6 in 2 (max=4 beside=1 run=1 groups=1 yields=0) plan=serial-fallback/1 ms: queue=50 ttft=66 prefill=6 decode=30 itl=10/10
+=== a prompt waits while its checkpoint is read from disk ===
+submit 1
+prefill 1 at=0 n=512
+prefill 1 at=512 n=512
+prefill 1 at=1024 n=512
+prefill 1 at=1536 n=512
+prefill 1 at=2048 n=512
+prefill 1 at=2560 n=512
+prefill 1 at=3072 n=512
+prefill 1 at=3584 n=512
+prefill 1 at=4096 n=512
+prefill 1 at=4608 n=392
+advance 1 #0
+result 1: length tokens=[100] text='100' queue=1/1 residents=1 prefill=5000/5000 in 10 (max=512 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=5000 prefill=5000 decode=10 itl=0/0
+submit 2
+prefill 2 at=0 n=2
+advance 2 #0
+result 2: length tokens=[200] text='200' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=10 itl=0/0
+submit 3
+prefill 3 at=0 n=2
+advance 3 #0
+result 3: length tokens=[300] text='300' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=10 itl=0/0
+submit 4
+prefill 4 at=0 n=2
+advance 4 #0
+submit 1
+advance 4 #1
+  phases 1=queued 4=decoding
+advance 4 #2
+advance 4 #3
+read
+advance 1 #0
+advance 4 #4
+advance 4 #5
+result 1: length tokens=[100] text='100' queue=1/1 residents=2 prefill=0/5000 in 0 (max=0 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=40 ttft=40 prefill=0 decode=10 itl=0/0 cached=5000
+result 4: length tokens=[400 401 402 403 404 405] text='400401402403404405' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=60 itl=12/20
+=== stopped while a checkpoint is read from disk ===
+submit 1
+prefill 1 at=0 n=512
+prefill 1 at=512 n=512
+prefill 1 at=1024 n=512
+prefill 1 at=1536 n=512
+prefill 1 at=2048 n=512
+prefill 1 at=2560 n=512
+prefill 1 at=3072 n=512
+prefill 1 at=3584 n=512
+prefill 1 at=4096 n=512
+prefill 1 at=4608 n=392
+advance 1 #0
+result 1: length tokens=[100] text='100' queue=1/1 residents=1 prefill=5000/5000 in 10 (max=512 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=5000 prefill=5000 decode=10 itl=0/0
+submit 2
+prefill 2 at=0 n=2
+advance 2 #0
+result 2: length tokens=[200] text='200' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=10 itl=0/0
+submit 3
+prefill 3 at=0 n=2
+advance 3 #0
+result 3: length tokens=[300] text='300' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=10 itl=0/0
+submit 8
+prefill 8 at=0 n=2
+advance 8 #0
+result 8: length tokens=[800] text='800' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=10 itl=0/0
+submit 9
+prefill 9 at=0 n=2
+advance 9 #0
+result 9: length tokens=[900] text='900' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=10 itl=0/0
+submit 4
+prefill 4 at=0 n=2
+advance 4 #0
+submit 5
+submit 6
+submit 7
+advance 4 #1
+  phases 4=decoding 5=queued 6=queued 7=queued
+cancel 5
+advance 4 #2
+  phases 4=decoding 5=terminal 6=queued 7=queued
+disconnect 6
+advance 4 #3
+  phases 4=decoding 5=terminal 6=terminal 7=queued
+advance 4 #4
+  phases 4=decoding 5=terminal 6=terminal 7=terminal
+advance 4 #5
+result 4: length tokens=[400 401 402 403 404 405] text='400401402403404405' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=1060 itl=210/1010
+result 5: cancelled tokens=[] text='' queue=1/1 residents=0 prefill=0/5000 in 0 (max=0 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=0 prefill=0 decode=0 itl=0/0
+result 6: cancelled tokens=[] text='' queue=2/2 residents=0 prefill=0/5000 in 0 (max=0 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=0 prefill=0 decode=0 itl=0/0
+result 7: error deadline_exceeded: text generation request deadline exceeded
+=== a prompt waits while its prefix is written to disk ===
+submit 1
+prefill 1 at=0 n=512
+prefill 1 at=512 n=512
+prefill 1 at=1024 n=512
+prefill 1 at=1536 n=512
+prefill 1 at=2048 n=512
+prefill 1 at=2560 n=512
+prefill 1 at=3072 n=512
+prefill 1 at=3584 n=512
+prefill 1 at=4096 n=512
+prefill 1 at=4608 n=392
+advance 1 #0
+result 1: length tokens=[100] text='100' queue=1/1 residents=1 prefill=5000/5000 in 10 (max=512 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=5000 prefill=5000 decode=10 itl=0/0
+submit 5
+  phases 5=queued
+prefill 1 at=5000 n=1
+advance 1 #0
+result 5: length tokens=[100] text='100' queue=1/1 residents=1 prefill=1/5001 in 1 (max=1 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=1 prefill=1 decode=10 itl=0/0 cached=5000
+=== stopped while a prefix is written to disk ===
+submit 1
+prefill 1 at=0 n=512
+prefill 1 at=512 n=512
+prefill 1 at=1024 n=512
+prefill 1 at=1536 n=512
+prefill 1 at=2048 n=512
+prefill 1 at=2560 n=512
+prefill 1 at=3072 n=512
+prefill 1 at=3584 n=512
+prefill 1 at=4096 n=512
+prefill 1 at=4608 n=392
+advance 1 #0
+result 1: length tokens=[100] text='100' queue=1/1 residents=1 prefill=5000/5000 in 10 (max=512 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=5000 prefill=5000 decode=10 itl=0/0
+submit 5
+submit 6
+submit 7
+  phases 5=queued 6=queued 7=queued
+cancel 5
+  phases 5=terminal 6=queued 7=queued
+disconnect 6
+  phases 5=terminal 6=terminal 7=queued
+result 5: cancelled tokens=[] text='' queue=1/1 residents=0 prefill=0/5001 in 0 (max=0 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=0 prefill=0 decode=0 itl=0/0
+result 6: cancelled tokens=[] text='' queue=1/1 residents=0 prefill=0/5001 in 0 (max=0 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=0 prefill=0 decode=0 itl=0/0
+result 7: error deadline_exceeded: text generation request deadline exceeded
+=== a prompt waits for a write no longer than its prefill ===
+submit 1
+prefill 1 at=0 n=512
+prefill 1 at=512 n=512
+prefill 1 at=1024 n=512
+prefill 1 at=1536 n=512
+prefill 1 at=2048 n=512
+prefill 1 at=2560 n=512
+prefill 1 at=3072 n=512
+prefill 1 at=3584 n=512
+prefill 1 at=4096 n=512
+prefill 1 at=4608 n=392
+advance 1 #0
+result 1: length tokens=[100] text='100' queue=1/1 residents=1 prefill=5000/5000 in 10 (max=512 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=5000 prefill=5000 decode=10 itl=0/0
+submit 4
+prefill 4 at=0 n=2
+advance 4 #0
+advance 4 #1
+submit 5
+advance 4 #2
+advance 4 #3
+  phases 4=decoding 5=queued
+prefill 1 at=0 n=512
+advance 4 #4
+prefill 1 at=512 n=512
+advance 4 #5
+prefill 1 at=1024 n=512
+prefill 1 at=1536 n=512
+prefill 1 at=2048 n=512
+prefill 1 at=2560 n=512
+prefill 1 at=3072 n=512
+prefill 1 at=3584 n=512
+prefill 1 at=4096 n=512
+prefill 1 at=4608 n=393
+advance 1 #0
+result 4: length tokens=[400 401 402 403 404 405] text='400401402403404405' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=6060 itl=1414.8/6522
+result 5: length tokens=[100] text='100' queue=1/1 residents=2 prefill=5001/5001 in 10 (max=512 beside=2 run=1 groups=1 yields=0) plan=serial-fallback/1 ms: queue=6030 ttft=11051 prefill=5001 decode=10 itl=0/0
+=== requests wait for shared state ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+submit 3
+submit 4
+submit 5
+advance 1 #0
+prefill 2 at=0 n=13000
+advance 2 #0
+prefill 5 at=0 n=100
+advance 5 #0
+prefill 3 at=0 n=13000
+advance 3 #0
+prefill 4 at=0 n=13000
+advance 4 #0
+result 1: length tokens=[100] text='100' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=10 itl=0/0
+result 2: length tokens=[200] text='200' queue=1/1 residents=2 prefill=13000/13000 in 1 (max=13000 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=2 ttft=13012 prefill=13000 decode=10 itl=0/0
+result 3: length tokens=[300] text='300' queue=2/2 residents=3 prefill=13000/13000 in 1 (max=13000 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=2 ttft=26132 prefill=13000 decode=10 itl=0/0
+result 4: length tokens=[400] text='400' queue=3/3 residents=2 prefill=13000/13000 in 1 (max=13000 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=13022 ttft=39142 prefill=13000 decode=10 itl=0/0
+result 5: length tokens=[500] text='500' queue=4/4 residents=3 prefill=100/100 in 1 (max=100 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=13022 ttft=13122 prefill=100 decode=10 itl=0/0
+  waits=2 pauses=0 preemptions=0
+=== decoders pause for shared state, then the youngest stops ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+prefill 2 at=0 n=2
+  slot 0: request=1 prompt=2/2 cached=0 generated=12001 remaining=8477 prefill_ms=2 decode_ms=12000 drafts=0/0/0
+  slot 1: free
+  processing=1 deferred=0
+result 1: length tokens=20478 to 20577 queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=20478 itl=1.3502/3
+result 2: error memory_pressure: stopped to free shared session state for older requests
+  waits=0 pauses=2 preemptions=1
+=== shutdown with a decoder paused for shared state ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+prefill 2 at=0 n=2
+  slot 0: request=1 prompt=2/2 cached=0 generated=7169 remaining=13309 prefill_ms=2 decode_ms=7169 drafts=0/0/0
+  slot 1: request=2 prompt=2/2 cached=0 generated=6901 remaining=13577 prefill_ms=2 decode_ms=6900 drafts=0/0/0
+  processing=2 deferred=0
+  waits=0 pauses=1 preemptions=0
+result 1: cancelled tokens=7169 to 7268 queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=7169 itl=1.93039/3
+result 2: cancelled tokens=6901 to 7100 queue=1/1 residents=2 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=serial-fallback/1 ms: queue=1 ttft=4 prefill=2 decode=6901 itl=1.96623/2

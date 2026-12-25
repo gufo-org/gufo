@@ -142,6 +142,7 @@ pub fn confirm(host: &mut impl Host, request: &Request) -> Result<bool> {
 mod tests {
     use super::*;
     use crate::host::test::Script;
+    use gufo_testing::TempDir;
 
     fn message(result: Result<Request>) -> String {
         match result {
@@ -185,7 +186,7 @@ mod tests {
     #[test]
     fn parses_every_source_kind() {
         let mut host = Script::default();
-        let root = fs::scratch("source-parse");
+        let root = TempDir::new("source-parse");
         let request = parse(&mut host, fs::bytes(&root)).unwrap();
         assert_eq!(request.source.kind, "path");
         let canonical = std::fs::canonicalize(&root).unwrap();
@@ -227,7 +228,7 @@ mod tests {
 
     #[test]
     fn a_directory_named_like_a_command_is_a_path() {
-        let root = fs::scratch("source-command-dir");
+        let root = TempDir::new("source-command-dir");
         let mut host = Script::default();
         std::fs::create_dir_all(root.join("list")).unwrap();
         let request = parse(&mut host, fs::bytes(&root.join("list"))).unwrap();

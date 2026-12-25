@@ -27,14 +27,14 @@ pub fn launch(host: &impl LaunchHost, config: LaunchConfig<'_>) -> Result<Servic
     }
     host.load_started("decision", config.model);
     let runner_name = host.open_runner(config.model).map_err(|failure| match failure {
-        OpenFailure::Refused(reason) => {
+        OpenFailure::Refused(reason) | OpenFailure::Threw(reason) => {
             host.print_error(&[b"Error loading decision model: ", &reason[..]].concat());
             Exit::FAILED
         }
-        OpenFailure::Threw(_) => Exit::RETHROW,
     })?;
     let service = Service::new(config.served_model_names, runner_name);
     let context = format!(" context_tokens={}", config.context_tokens);
-    host.load_completed(&[b"model=", &service.names().primary[..], context.as_bytes()].concat());
+    let details = [b"model=", &service.names().primary[..], context.as_bytes()].concat();
+    host.load_completed(&details, true);
     Ok(service)
 }

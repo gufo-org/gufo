@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "src/formats/json/cpp/json.hpp"
+#include "tests/serving/api/route_answer.hpp"
 #include "tests/support/model_api_test_support.hpp"
 
 namespace {
@@ -32,10 +33,10 @@ using gufo::server::EmbeddingRequestOptions;
 using gufo::server::EmbeddingService;
 using gufo::server::EmbeddingServiceOptions;
 using gufo::server::EmbeddingStatus;
-using gufo::server::HandleEmbeddingsApiRequest;
 using gufo::server::HttpRequest;
 using gufo::server::HttpResponse;
-using gufo::server::IsEmbeddingsApiPath;
+using gufo::test::HandleEmbeddingsApiRequest;
+using gufo::test::IsEmbeddingsApiPath;
 
 constexpr std::size_t kWidth = 768;
 
@@ -466,6 +467,14 @@ void TestModelAndJson() {
             !IsEmbeddingsApiPath("/v1/embeddings/") &&
             !IsEmbeddingsApiPath("/v1/chat/completions"),
         "path predicate is exact");
+  // A request without `model`, or with an empty one, is answered by the served
+  // model and the reply names it.
+  for (const char* body : {R"({"input":"x"})", R"({"model":"","input":"x"})"}) {
+    const HttpResponse response = Send(*service, body);
+    Check(response.status == 200 &&
+              Parse(response).member_str("model") == "embeddinggemma-2",
+          std::string("the served model answers: ") + body);
+  }
 }
 
 void TestLimitsAndFailures() {
@@ -1170,12 +1179,13 @@ void TestServiceLifecycle() {
   });
   Check(!invalid.ready() && !invalid.initialization_error().empty(),
         "an invalid model directory is refused");
-  EmbeddingBatch batch;
-  std::string error;
-  Check(invalid.Embed({"x"}, {}, &batch, &error) == EmbeddingStatus::kFailed &&
-            !error.empty(),
-        "a service that is not ready refuses work");
-
+  const auto post = [](EmbeddingService& service) {
+    HttpRequest request;
+    request.method = "POST";
+    request.path = "/v1/embeddings";
+    request.body = R"({"input":"x"})";
+    return HandleEmbeddingsApiRequest(request, service).status;
+  };
 #if !defined(ENGINE_ENABLE_HIP)
   EmbeddingService cpu_only(
       EmbeddingServiceOptions{.model_root = "/nonexistent",
@@ -1214,11 +1224,8 @@ void TestServiceLifecycle() {
   });
   std::vector<std::jthread> threads;
   for (int i = 0; i < 6; ++i) {
-    threads.emplace_back([&] {
-      EmbeddingBatch result;
-      Check(serial.Embed({"x"}, {}, &result) == EmbeddingStatus::kOk,
-            "concurrent embed succeeds");
-    });
+    threads.emplace_back(
+        [&] { Check(post(serial) == 200, "concurrent embed succeeds"); });
   }
   threads.clear();
   Check(overlapped.load() == 0, "the encoder never runs concurrently");

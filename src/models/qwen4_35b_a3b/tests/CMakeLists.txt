@@ -12,7 +12,26 @@ set_tests_properties(qwen4_35b_a3b.mtp_sampling PROPERTIES
   LABELS "qwen4-35b-a3b;cpu")
 add_dependencies(qwen4_35b_a3b_tests qwen4_35b_a3b_mtp_sampling_test)
 
+# The setups in which the announced memory need has a measured error.
+add_executable(qwen4_35b_a3b_memory_need_error_test memory_need_error_test.cpp)
+target_link_libraries(qwen4_35b_a3b_memory_need_error_test PRIVATE
+  gufo_qwen4_35b_a3b)
+add_test(NAME qwen4_35b_a3b.memory_need_error
+  COMMAND qwen4_35b_a3b_memory_need_error_test)
+set_tests_properties(qwen4_35b_a3b.memory_need_error PROPERTIES
+  LABELS "qwen4-35b-a3b;cpu")
+add_dependencies(qwen4_35b_a3b_tests qwen4_35b_a3b_memory_need_error_test)
+
 if(TARGET gufo_qwen4_35b_a3b_hip)
+  # Use SC117 P3 rank-2 F16 with UD-Q4_K_XL and the external Q8_0 MTP
+  # head. QWEN4_35B_A3B_MIXED_LORA must change the poem logits and let
+  # the counting prompt reach the second predictor body.
+  gufo_add_test(qwen4_35b_a3b_mixed_lora_test DISCOVER
+    SOURCES mixed_lora_test.cpp
+    LIBS gufo_qwen4_35b_a3b_hip gufo_qwen_qwen4exp_engine hip::host
+    LABELS qwen4-35b-a3b hip gpu gfx1151 external-model
+    SKIP_RETURN_CODE 77 TIMEOUT 600 PROPERTIES RUN_SERIAL TRUE)
+
   # A prompt prefilled in two passes, split at every row, against one pass
   # (#1843). QWEN4_35B_A3B_MODEL names the first GGUF shard, else the store's
   # qwen4-35b-a3b-q4 under GUFO_MODELS_DIR; without either the test is skipped.

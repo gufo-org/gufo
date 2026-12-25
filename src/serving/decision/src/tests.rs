@@ -4,7 +4,7 @@ use crate::{LaunchConfig, Service, launch};
 use gufo_serve_host::{Exit, LaunchHost, OpenFailure, ServedNames};
 use std::cell::RefCell;
 use std::sync::Barrier;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 fn names(names: &[&str]) -> ServedNames {
     ServedNames::new(names.iter().map(|name| name.as_bytes().to_vec()))
@@ -41,6 +41,29 @@ fn a_panicking_request_gives_its_turn_back() {
     }));
     assert!(caught.is_err());
     assert_eq!(service.run(|| 7), 7);
+}
+
+#[test]
+fn a_request_cancelled_while_it_waits_gives_its_turn_away() {
+    let service = Service::new(names(&["m"]), Vec::new());
+    let (running, left) = (AtomicBool::new(false), AtomicBool::new(false));
+    let cancelled = || {
+        assert!(!running.load(Ordering::SeqCst), "asked before its turn");
+        left.load(Ordering::SeqCst)
+    };
+    std::thread::scope(|scope| {
+        let waiting = service.run(|| {
+            running.store(true, Ordering::SeqCst);
+            let waiting = scope.spawn(|| service.run_unless(cancelled, || 7));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            left.store(true, Ordering::SeqCst);
+            running.store(false, Ordering::SeqCst);
+            waiting
+        });
+        assert_eq!(waiting.join().unwrap(), None);
+    });
+    left.store(false, Ordering::SeqCst);
+    assert_eq!(service.run_unless(cancelled, || 7), Some(7));
 }
 
 /// Records what a launch does.
@@ -85,7 +108,8 @@ impl LaunchHost for Server {
         self.say("open".to_owned());
         self.runner.clone().map_or(Ok(b"runner".to_vec()), Err)
     }
-    fn load_completed(&self, details: &[u8]) {
+    fn load_completed(&self, details: &[u8], gpu_loaded: bool) {
+        assert!(gpu_loaded);
         self.say(format!("completed {}", text(details)));
     }
 }
@@ -132,7 +156,7 @@ fn a_launch_names_the_model() {
 }
 
 #[test]
-fn a_launch_reports_a_refusal_and_leaves_an_exception_to_the_host() {
+fn a_launch_reports_a_refusal_and_an_exception() {
     let refused =
         Server { runner: Some(OpenFailure::Refused(b"no weights".to_vec())), ..Server::default() };
     let (started, log) = start(refused, "m", 1, &[]);
@@ -140,5 +164,6 @@ fn a_launch_reports_a_refusal_and_leaves_an_exception_to_the_host() {
     assert_eq!(log[2..], ["Error loading decision model: no weights"]);
     let threw = Server { runner: Some(OpenFailure::Threw(b"hip".to_vec())), ..Server::default() };
     let (started, log) = start(threw, "m", 1, &[]);
-    assert_eq!((started, log.len()), (Err(Exit::RETHROW), 2));
+    assert_eq!(started, Err(Exit::FAILED));
+    assert_eq!(log[2..], ["Error loading decision model: hip"]);
 }

@@ -1,3 +1,4 @@
+#include "tests/support/chat_decode_support.hpp"
 #include "tests/support/doctest.hpp"
 #include "tests/support/openai_chat_test_support.hpp"
 
@@ -54,7 +55,7 @@ TEST_CASE("TestQwenCompactCallHeaderEndsReasoning") {
       for (const char byte : "<think>" + thought + call)
         backend.pieces.emplace_back(1, byte);
       const auto response =
-          gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+          gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
       Expect(response.status == 200, "compact header request succeeds");
       std::string reasoning, arguments, finish;
       if (!stream) {
@@ -170,13 +171,13 @@ TEST_CASE("TestToolMarkersInsideConstrainedReasoning") {
               body["tools"].push_back(std::move(flat));
               gufo::server::ChatRequest chat;
               chat.reasoning.enabled = true;
-              Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
+              Expect(!gufo::test::DecodeResponseControls(body, &chat),
                      "reasoning marker fixture has valid Responses controls");
-              response = gufo::server::CreateOpenAiResponse(
+              response = gufo::test::CreateOpenAiResponse(
                   Request(body.dump()), backend, chat, 4096, {}, stream);
             } else {
               response =
-                  gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+                  gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
             }
             Expect(response.status == 200, "reasoning marker fixture succeeds");
             std::vector<Value> events;
@@ -303,13 +304,13 @@ TEST_CASE("TestToolMarkersWhenToolsDisabled") {
             }
             gufo::server::ChatRequest chat;
             chat.reasoning.enabled = phase != 0;
-            Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
+            Expect(!gufo::test::DecodeResponseControls(body, &chat),
                    "disabled tools have valid Responses controls");
-            response = gufo::server::CreateOpenAiResponse(
+            response = gufo::test::CreateOpenAiResponse(
                 Request(body.dump()), backend, chat, 4096, {}, stream);
           } else
             response =
-                gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+                gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
           std::string text, reasoning;
           const auto inspect = [&](const Value& event) {
             if (responses) {
@@ -426,7 +427,7 @@ TEST_CASE("TestJsonToolStringOwnership") {
           for (const char byte : raw)
             backend.pieces.emplace_back(1, byte);
           const auto response =
-              gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+              gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
           Expect(response.status == 200,
                  "JSON tool ownership request succeeds");
           std::vector<Value> calls;
@@ -480,7 +481,7 @@ TEST_CASE("TestJsonToolStringOwnership") {
       backend.pieces = {"<tool_call>" + rejected.dump() + "</tool_call>" +
                         complete};
       const auto response =
-          gufo::server::HandleOpenAiChat(Request(request.dump()), backend);
+          gufo::test::HandleOpenAiChat(Request(request.dump()), backend);
       Expect(response.status == 200,
              "rejected JSON calls permit later recovery");
       const auto output = gufo::json::parse(response.body);
@@ -581,13 +582,12 @@ TEST_CASE("TestNativeReferencedArgumentTypes") {
       gufo::server::HttpResponse response;
       if (responses) {
         gufo::server::ChatRequest chat;
-        Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
+        Expect(!gufo::test::DecodeResponseControls(body, &chat),
                "referenced Responses tool schema is accepted");
-        response = gufo::server::CreateOpenAiResponse(
+        response = gufo::test::CreateOpenAiResponse(
             Request(body.dump()), backend, chat, 256, {}, false);
       } else {
-        response =
-            gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+        response = gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
       }
       Expect(response.status == 200, "referenced native tool succeeds");
       const auto output = gufo::json::parse(response.body);
@@ -691,7 +691,7 @@ TEST_CASE("TestNativeArgumentTypingMatrix") {
         else
           backend.pieces = {raw};
         const auto response =
-            gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+            gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
         if (response.status != 200)
           std::cerr << "native schema=" << item.schema << " raw=" << item.raw
                     << " status=" << response.status
@@ -756,7 +756,7 @@ TEST_CASE("TestNativeArgumentTypingMatrix") {
     backend.pieces = {"<tool_call>\n<function=record>\n<parameter=v>\n" + raw +
                       "\n</parameter>\n</function>\n</tool_call>"};
     const auto response =
-        gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+        gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
     Expect(response.status == 200, "invalid native output is handled safely");
     const auto output = gufo::json::parse(response.body);
     const auto& message = *output.find("choices")->items()[0].find("message");
@@ -779,7 +779,7 @@ TEST_CASE("TestNativeArgumentTypingMatrix") {
         "<tool_call>\n<function=record>\n<parameter= value >\nx\n</parameter>\n"
         "</function>\n</tool_call>"};
     const auto response =
-        gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+        gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
     Expect(response.status == 200, "spaced parameter call succeeds");
     std::string arguments;
     if (stream) {
@@ -838,7 +838,7 @@ TEST_CASE("TestNativeUnionToolTypes") {
       "<parameter=limit>\n3\n</parameter>\n"
       "</function>\n</tool_call>"};
   const auto response =
-      gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+      gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
   Expect(response.status == 200, "native union call succeeds");
   const auto output = gufo::json::parse(response.body);
   const auto arguments = gufo::json::parse(output.find("choices")
@@ -891,7 +891,7 @@ TEST_CASE("TestToolMetadataAndFraming") {
     "parallel_tool_calls":null})");
   for (const bool stream : {false, true}) {
     gufo::server::ChatRequest chat;
-    Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
+    Expect(!gufo::test::DecodeResponseControls(body, &chat),
            "Responses accepts nullable parallel_tool_calls");
     Expect(chat.forced_tool_name == "f" && !chat.parallel_tool_calls,
            "named tools retain their identity and single-call semantics");
@@ -899,7 +899,7 @@ TEST_CASE("TestToolMetadataAndFraming") {
     backend.pieces = {
         "<tool_call>\n<function=f>\n<parameter=text>\r\nliteral\r\r\n"
         "</parameter>\n</function>\n</tool_call>"};
-    const auto response = gufo::server::CreateOpenAiResponse(
+    const auto response = gufo::test::CreateOpenAiResponse(
         Request(body.dump()), backend, chat, 256, {}, stream);
     const auto inspect = [&](const Value& result) {
       const auto* choice = result.find("tool_choice");
@@ -927,19 +927,19 @@ TEST_CASE("TestToolMetadataAndFraming") {
   }
   body["tool_choice"] = "auto";
   gufo::server::ChatRequest chat;
-  Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat) &&
+  Expect(!gufo::test::DecodeResponseControls(body, &chat) &&
              chat.parallel_tool_calls && chat.forced_tool_name.empty(),
          "null Responses parallel control retains default");
   chat.forced_tool_name = "f";
-  Expect(!gufo::server::ParseOpenAiResponseControls(
+  Expect(!gufo::test::DecodeResponseControls(
              gufo::json::parse(R"({"tool_choice":"none"})"), &chat) &&
              chat.forced_tool_name.empty() &&
              chat.tool_choice == gufo::server::ChatRequest::ToolChoice::kNone,
          "an explicit choice clears inherited named-tool metadata");
   FakeBackend backend;
-  Expect(gufo::server::HandleOpenAiChat(Request(body.dump()), backend).status ==
-             400,
-         "Chat Completions parallel control still requires a boolean");
+  Expect(
+      gufo::test::HandleOpenAiChat(Request(body.dump()), backend).status == 400,
+      "Chat Completions parallel control still requires a boolean");
 }
 
 }  // namespace

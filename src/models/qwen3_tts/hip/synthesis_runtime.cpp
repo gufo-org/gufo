@@ -8,6 +8,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -30,6 +32,7 @@
 #include "src/models/qwen3_tts/npu/talker_npu.hpp"
 #include "src/models/qwen3_tts/prefix_cache.hpp"
 #include "src/models/qwen3_tts/sampling.hpp"
+#include "src/models/qwen3_tts/text_wait.hpp"
 #include "src/models/qwen3_tts/tokenizer.hpp"
 
 namespace gufo::models::qwen3_tts::hip {
@@ -46,35 +49,26 @@ bool SameAudio(const AudioBuffer& left, const AudioBuffer& right) {
          left.channels == right.channels && left.samples == right.samples;
 }
 
-/// Progressive streaming chunk schedule (2 -> 2 -> 4 -> 6 -> 10 -> 16 frames).
+/// Frames of the next streamed chunk: 1, 1, 2, 3, 4, 6, 9, 14, then 16.
 ///
-/// Emitting the first chunk at 2 frames (160 ms of 24 kHz audio) cuts first-
-/// audio latency sharply compared to waiting for 4 frames, while ramping the
-/// chunk size gradually keeps every chunk's talker + waveform-decoder time
-/// inside the accumulated real-time playout buffer (eliminating the ~245 ms
-/// chunk-1 -> chunk-2 stall of jumping straight from 4 to 16 frames) before
-/// settling at 16-frame steady-state decoder efficiency.
+/// The first frame plays as soon as it exists. Every later chunk adds one frame
+/// to half of the audio already sent, so it arrives before that audio ends when
+/// speech is generated at 1.5x real time or faster. Longer chunks cost the
+/// waveform decoder less per frame.
 std::size_t NextStreamChunkFrames(std::size_t emitted_frames) noexcept {
-  if (emitted_frames < 4) {
-    return 2;
-  }
-  if (emitted_frames < 8) {
-    return 4;
-  }
-  if (emitted_frames < 14) {
-    return 6;
-  }
-  if (emitted_frames < 24) {
-    return 10;
-  }
-  return 16;
+  return std::min<std::size_t>((emitted_frames / 2) + 1, 16);
 }
+
+constexpr std::chrono::milliseconds kFrameAudio{80};
+
+/// What a pass over prompts costs besides their tokens, in tokens.
+constexpr std::size_t kPromptPassRows = 32;
 
 struct PromptTokens {
   std::vector<std::uint32_t> input;
   std::vector<std::uint32_t> instruction;
   /// Live text in the official dual-track layout: `input` holds only the
-  /// first text token, and generation reads the rest, starting with
+  /// text tokens of the prompt, and generation reads the rest, starting with
   /// `live_text`, one token per frame as it arrives.
   bool dual_track{false};
   /// Whether `input` holds the whole text.
@@ -98,17 +92,16 @@ struct BaseAudioFeatures {
 /// how late a generation that needs text notices it, a cancellation or a
 /// stall.
 constexpr auto kTextPollWait = std::chrono::milliseconds(10);
-/// A batch slot that waits for text and receives none (other than
-/// whitespace) for this long fails, so a stalled client frees its slot.
-constexpr auto kTextStallTimeout = std::chrono::seconds(10);
 constexpr std::string_view kTextUnspokenError =
     "Qwen3-TTS speech ended before its text input";
-constexpr std::string_view kTextStalledError =
-    "Qwen3-TTS text input stalled for 10 seconds";
 /// The empty assistant prompt: text goes between its first three and last
 /// five tokens.
 constexpr std::size_t kAssistantPrefixTokens = 3;
 constexpr std::size_t kAssistantSuffixTokens = 5;
+/// The tokens around a reference transcript.
+constexpr std::size_t kReferenceFrame = 5;
+/// More text tokens than any request has.
+constexpr std::size_t kMaximumPromptText = std::size_t{1} << 32U;
 
 /// The caller's live text (`SynthesisRequest::next_text`). Hands it out in
 /// pieces that end where a pre-token must start (`StableTextPrefix`), so the
@@ -261,15 +254,34 @@ struct SynthesisHipRuntime::Impl {
 private:
   /// Tokenizes live text. In the batch worker the dual-track layout starts
   /// from the first word; a waiting slot sits out of the batch. Full ICL
-  /// pairs each text token with a reference codec frame, and a serialized
-  /// runner would hold every other request while it waits, so those read the
-  /// whole text first and run as if it had been given at once.
+  /// adds a text token (the transcript's, then the new text's) to every
+  /// reference codec row of the prompt, so it starts once the text covers
+  /// those rows. A text that ends before that, and every text of a serialized
+  /// runner, which would hold every other request while it waits, is read
+  /// whole and runs as if it had been given at once.
   [[nodiscard]] bool TokenizeLive(const SynthesisRequest& request, bool batched,
                                   TextFeed& feed,
                                   const CancellationCheck& is_cancelled,
                                   PromptTokens* tokens, std::string* error) {
-    tokens->dual_track = batched && (variant_ != ModelVariant::kBase ||
-                                     request.speaker_embedding_only);
+    // The text tokens the prompt takes; live text brings the rest.
+    std::size_t prompt_text = 1;
+    tokens->dual_track = batched;
+    if (batched && variant_ == ModelVariant::kBase &&
+        !request.speaker_embedding_only) {
+      std::vector<std::uint32_t> transcript;
+      if (!tokenizer_.EncodeReferencePrompt(request.reference_text, &transcript,
+                                            error)) {
+        return false;
+      }
+      // The codec rows are codec_bos and the reference frames.
+      const std::size_t rows = SpeechFrames(request.reference_audio) + 1;
+      const std::size_t transcript_text =
+          transcript.size() - std::min(transcript.size(), kReferenceFrame);
+      // A transcript longer than its own audio leaves no row for new text,
+      // so that text is read whole.
+      prompt_text =
+          transcript_text < rows ? rows - transcript_text : kMaximumPromptText;
+    }
     if (!tokens->dual_track) {
       std::string ignored;
       while (!feed.ended()) {
@@ -288,44 +300,52 @@ private:
                                             &tokens->instruction, error)) {
       return false;
     }
-    // The first piece is encoded inside the assistant prompt, as the whole
+    // The first pieces are encoded inside the assistant prompt, as the whole
     // text would be, so a leading line break joins the template's.
     std::string first;
     std::vector<std::uint32_t> framed;
     constexpr std::size_t kFrame =
         kAssistantPrefixTokens + kAssistantSuffixTokens;
     auto last_text = std::chrono::steady_clock::now();
-    while (framed.size() <= kFrame) {
+    while (framed.size() < kFrame + prompt_text) {
       if (feed.ended()) {
+        if (framed.size() > kFrame) {
+          tokens->dual_track = false;
+          tokens->input = std::move(framed);
+          return true;
+        }
         SetError(error, "Qwen3-TTS text input is empty");
         return false;
       }
       bool received = false;
       if (IsCancelled(is_cancelled, error) ||
           !feed.Poll(kTextPollWait, &first, &received, error) ||
-          !tokenizer_.EncodeAssistantPrompt(first, &framed, error)) {
+          (received &&
+           !tokenizer_.EncodeAssistantPrompt(first, &framed, error))) {
         return false;
       }
-      // The same stall bound as a waiting slot, for the first word.
+      // The same stall bound as a waiting slot, though none is held yet.
       const auto now = std::chrono::steady_clock::now();
       if (received) {
         last_text = now;
-      } else if (now - last_text >= kTextStallTimeout) {
-        SetError(error, kTextStalledError);
+      } else if (now - last_text >= TextWait::kStallTimeout) {
+        SetError(error, TextWait::kStalledError);
         return false;
       }
     }
     // Every live token is projected alone (see ProjectTextRow), so the
-    // prompt takes just the first and the audio does not depend on which
+    // prompt takes a fixed number and the audio does not depend on which
     // tokens arrived together.
     const auto text_begin =
         framed.begin() + static_cast<std::ptrdiff_t>(kAssistantPrefixTokens);
     const auto text_end =
         framed.end() - static_cast<std::ptrdiff_t>(kAssistantSuffixTokens);
+    const auto live_begin =
+        text_begin + static_cast<std::ptrdiff_t>(prompt_text);
     tokens->end_of_text = false;
-    tokens->input.assign(framed.begin(), text_begin + 1);
+    tokens->input.assign(framed.begin(), live_begin);
     tokens->input.insert(tokens->input.end(), text_end, framed.end());
-    tokens->live_text.assign(text_begin + 1, text_end);
+    tokens->live_text.assign(live_begin, text_end);
     return true;
   }
 
@@ -618,6 +638,12 @@ private:
       return false;
     }
     prompt->prepend_reference_audio = !request.speaker_embedding_only;
+    if (tokens.dual_track && prompt->prepend_reference_audio &&
+        prompt->reference_codes.frames !=
+            SpeechFrames(request.reference_audio)) {
+      SetError(error, "Qwen3-TTS reference codec length is unexpected");
+      return false;
+    }
     return talker_->BuildVoiceClonePrompt(
         {
             .input_ids = tokens.input,
@@ -844,6 +870,9 @@ private:
     std::size_t reference_frames{0};
     std::size_t decoded_frames{0};
     std::size_t emitted_frames{0};
+    // When a listener who has played since the first chunk runs out of audio.
+    std::chrono::steady_clock::time_point audio_end;
+    std::size_t prefilled_tokens{0};
     // Live text: projected rows not yet fed, whether the text ended (tts_eos
     // follows the rows) and whether tts_eos was fed.
     bool dual_track{false};
@@ -853,7 +882,7 @@ private:
     std::vector<float> text_row;
     // A slot waiting for text keeps the frame it has yet to decode.
     std::vector<std::uint32_t> pending_frame;
-    std::chrono::steady_clock::time_point waiting_since;
+    TextWait text_wait;
   };
 
   enum class TextRow : std::uint8_t { kReady, kWaiting, kFailed };
@@ -990,7 +1019,7 @@ private:
           last_text = now;
           job->text_seen.store(now.time_since_epoch().count(),
                                std::memory_order_release);
-        } else if (now - last_text >= kTextStallTimeout) {
+        } else if (now - last_text >= TextWait::kStallTimeout) {
           // A queued live job has no slot to time it out.
           bool dequeued = false;
           {
@@ -1003,7 +1032,7 @@ private:
             }
           }
           if (dequeued) {
-            job->FinishError(std::string(kTextStalledError));
+            job->FinishError(std::string(TextWait::kStalledError));
           }
         }
       }
@@ -1118,6 +1147,9 @@ private:
     }
     slot.decoded_frames = total_frames;
     slot.emitted_frames = slot.generated.frames;
+    slot.audio_end =
+        std::max(slot.audio_end, std::chrono::steady_clock::now()) +
+        (pending * kFrameAudio);
     slot.job->PushChunk(std::move(audio.samples));
     return true;
   }
@@ -1244,6 +1276,8 @@ private:
     // Slots whose live text has not caught up. They keep their slot and K/V
     // but sit out of every batch, so they never hold back the others.
     std::vector<ActiveSlot> waiting;
+    // Slots with a part of their prompt to run.
+    std::vector<ActiveSlot> prefilling;
     std::uint64_t seen_text_events = 0;
     // Live jobs can hold a slot for as long as their text keeps coming, so
     // they leave one for the rest (when there is more than one): a slow
@@ -1254,10 +1288,11 @@ private:
     const auto admit = [&](std::deque<std::shared_ptr<BatchJob>>* admitted,
                            bool dry_run) {
       std::size_t live = waiting.size();
-      for (const ActiveSlot& slot : active) {
-        live += slot.dual_track ? 1 : 0;
+      for (const std::vector<ActiveSlot>* const held : {&active, &prefilling}) {
+        live += static_cast<std::size_t>(
+            std::ranges::count_if(*held, &ActiveSlot::dual_track));
       }
-      std::size_t used = active.size() + waiting.size();
+      std::size_t used = active.size() + waiting.size() + prefilling.size();
       bool any = false;
       for (auto it = pending_jobs_.begin();
            it != pending_jobs_.end() && used < max_slots;) {
@@ -1299,6 +1334,55 @@ private:
       slot_streaming[slot.slot_idx] = false;
     };
 
+    using Clock = std::chrono::steady_clock;
+    // The time of a frame without its chunks, of its part before them and of a
+    // chunk.
+    Clock::duration step_time{};
+    Clock::duration predictor_time{};
+    Clock::duration chunk_time{};
+    Clock::duration prompt_row_time = std::chrono::microseconds(400);
+    const auto frame_time = [&]() -> Clock::duration {
+      return step_time + (chunk_time * static_cast<Clock::rep>(
+                                           active.size() + prefilling.size()));
+    };
+    // Whether every listener gets a chunk in time after a pass over `rows`
+    // prompt tokens. A frame makes more audio than it takes, so prompts that
+    // have to wait do so for a few frames only.
+    const std::function<bool(std::size_t)> may_run_prompts =
+        [&](std::size_t rows) {
+          if (frame_time() >= kFrameAudio) {
+            return true;
+          }
+          auto chunk_end =
+              Clock::now() + predictor_time +
+              (prompt_row_time *
+               static_cast<Clock::rep>(rows + kPromptPassRows) * 9 / 8);
+          for (const ActiveSlot& slot : active) {
+            if (slot.generated.frames != slot.emitted_frames) {
+              chunk_end += chunk_time;
+            }
+          }
+          std::vector<ActiveSlot*> early;
+          for (ActiveSlot& slot : active) {
+            chunk_end += chunk_time;
+            if (slot.emitted_frames == 0 || slot.audio_end >= chunk_end) {
+              continue;
+            }
+            const std::size_t pending =
+                slot.generated.frames - slot.emitted_frames;
+            if (slot.audio_end + (pending * kFrameAudio) < chunk_end) {
+              return false;
+            }
+            early.push_back(&slot);
+          }
+          for (ActiveSlot* const slot : early) {
+            // The slot's next chunk reports a failure.
+            (void)EmitStreamChunk(*slot, /*flush=*/true, nullptr);
+          }
+          return true;
+        };
+
+    std::vector<TalkerPrefillRequest> prefill_requests;
     std::vector<std::size_t> step_slots;
     std::vector<std::span<const float>> step_hiddens;
     std::vector<std::uint32_t> step_first_codes;
@@ -1310,7 +1394,7 @@ private:
     std::vector<TalkerPrefillOutput> next_outputs;
 
     for (;;) {
-      if (active.empty() && waiting.empty()) {
+      if (active.empty() && waiting.empty() && prefilling.empty()) {
         bool idle = false;
         {
           std::lock_guard<std::mutex> lock(queue_mutex_);
@@ -1325,13 +1409,13 @@ private:
       bool stopping = false;
       {
         std::unique_lock<std::mutex> lock(queue_mutex_);
-        if (active.empty() && waiting.empty()) {
+        if (active.empty() && waiting.empty() && prefilling.empty()) {
           queue_cv_.wait(lock,
                          [&] { return stopping_ || !pending_jobs_.empty(); });
           if (stopping_ && pending_jobs_.empty()) {
             return;
           }
-        } else if (active.empty()) {
+        } else if (active.empty() && prefilling.empty()) {
           // Every slot waits for text: sleep until some arrives, a job is
           // queued or cancelled, or the next stall check is due.
           queue_cv_.wait_for(lock, kTextPollWait * 10, [&] {
@@ -1375,12 +1459,6 @@ private:
           continue;
         }
         const std::size_t slot_idx = pick_free_slot();
-        if (!talker_hip_->PrefillSlot(slot_idx, slot.prompt.talker.embeddings,
-                                      slot.prompt.talker.tokens, &slot.current,
-                                      &err)) {
-          job->FinishError(std::move(err));
-          continue;
-        }
         slot_in_use[slot_idx] = true;
         slot_streaming[slot_idx] = static_cast<bool>(req.on_audio);
         slot.slot_idx = slot_idx;
@@ -1398,8 +1476,42 @@ private:
         if (slot.reference_frames != 0) {
           slot.stream_codes = slot.prompt.reference_codes.codes;
         }
-        active.push_back(std::move(slot));
+        prefilling.push_back(std::move(slot));
       }
+      prefill_requests.clear();
+      for (ActiveSlot& slot : prefilling) {
+        prefill_requests.push_back(
+            {.slot = slot.slot_idx,
+             .input_embeddings = slot.prompt.talker.embeddings,
+             .tokens = slot.prompt.talker.tokens,
+             .output = &slot.current,
+             .prefilled = slot.prefilled_tokens});
+      }
+      const auto prompts_begin = Clock::now();
+      const std::size_t rows =
+          talker_hip_->PrefillSlots(prefill_requests, may_run_prompts);
+      const auto prompts_end = Clock::now();
+      if (rows != 0) {
+        prompt_row_time =
+            (prompts_end - prompts_begin) / (rows + kPromptPassRows);
+      }
+      std::vector<ActiveSlot> unfinished;
+      for (std::size_t i = 0; i < prefilling.size(); ++i) {
+        ActiveSlot& slot = prefilling[i];
+        TalkerPrefillRequest& request = prefill_requests[i];
+        slot.prefilled_tokens = request.prefilled;
+        if (request.ok) {
+          active.push_back(std::move(slot));
+        } else if (!request.error.empty() || slot.job->Cancelled()) {
+          release_slot(slot);
+          slot.job->FinishError(!request.error.empty()
+                                    ? std::move(request.error)
+                                    : "Qwen3-TTS native generation cancelled");
+        } else {
+          unfinished.push_back(std::move(slot));
+        }
+      }
+      prefilling = std::move(unfinished);
 
       // 0. Resume the waiting slots whose text arrived.
       std::vector<ActiveSlot> resumed;
@@ -1408,6 +1520,10 @@ private:
         const auto now = std::chrono::steady_clock::now();
         for (auto& slot : waiting) {
           std::string err;
+          const auto text_seen = std::chrono::steady_clock::time_point(
+              std::chrono::steady_clock::duration(
+                  slot.job->text_seen.load(std::memory_order_acquire)));
+          std::string wait_error = slot.text_wait.Count(now, text_seen);
           const TextRow row = slot.job->Cancelled() || stopping
                                   ? TextRow::kFailed
                                   : NextTextRow(slot, hidden_size, &err);
@@ -1416,12 +1532,7 @@ private:
             resumed.push_back(std::move(slot));
             continue;
           }
-          const auto text_seen = std::chrono::steady_clock::time_point(
-              std::chrono::steady_clock::duration(
-                  slot.job->text_seen.load(std::memory_order_acquire)));
-          if (row == TextRow::kWaiting &&
-              now - std::max(slot.waiting_since, text_seen) <
-                  kTextStallTimeout) {
+          if (row == TextRow::kWaiting && wait_error.empty()) {
             still_waiting.push_back(std::move(slot));
             continue;
           }
@@ -1432,7 +1543,7 @@ private:
           } else if (stopping) {
             err = "Qwen3-TTS runtime stopped";
           } else if (row == TextRow::kWaiting) {
-            err = kTextStalledError;
+            err = std::move(wait_error);
           }
           decoder_hip_->ReleaseSlot(slot.slot_idx);
           release_slot(slot);
@@ -1513,6 +1624,9 @@ private:
       continuing.reserve(active.size());
       std::vector<std::vector<std::uint32_t>> continuing_frames;
       continuing_frames.reserve(active.size());
+      std::size_t chunks = 0;
+      Clock::duration chunks_time{};
+      predictor_time = Clock::now() - prompts_end;
 
       for (std::size_t i = 0; i < active.size(); ++i) {
         auto& slot = active[i];
@@ -1523,11 +1637,21 @@ private:
 
         if (slot.job->request->on_audio) {
           std::string stream_err;
-          if (!EmitStreamChunk(slot, /*flush=*/false, &stream_err)) {
+          const std::size_t emitted_frames = slot.emitted_frames;
+          const auto chunk_begin = Clock::now();
+          // The next frame may be too late for one that has little audio left.
+          const bool flush =
+              emitted_frames != 0 &&
+              slot.audio_end - chunk_begin < frame_time() * 5 / 4;
+          if (!EmitStreamChunk(slot, flush, &stream_err)) {
             decoder_hip_->ReleaseSlot(slot.slot_idx);
             release_slot(slot);
             slot.job->FinishError(std::move(stream_err));
             continue;
+          }
+          if (slot.emitted_frames != emitted_frames) {
+            ++chunks;
+            chunks_time += Clock::now() - chunk_begin;
           }
         }
         if (slot.step + 1 == slot.job->request->max_new_tokens) {
@@ -1558,7 +1682,7 @@ private:
           }
           if (row == TextRow::kWaiting) {
             slot.pending_frame = std::move(frame);
-            slot.waiting_since = std::chrono::steady_clock::now();
+            slot.text_wait.Begin(std::chrono::steady_clock::now());
             {
               // Under the mutex, so the caller cannot miss the wakeup.
               std::lock_guard<std::mutex> lock(slot.job->mutex);
@@ -1613,6 +1737,10 @@ private:
         active[i].current = std::move(next_outputs[i]);
         ++active[i].step;
       }
+      if (chunks != 0) {
+        chunk_time = chunks_time / chunks;
+      }
+      step_time = Clock::now() - prompts_end - chunks_time;
     }
   }
 

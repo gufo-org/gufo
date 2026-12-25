@@ -302,6 +302,10 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
               const auto owner = weak.lock();
               if (!owner)
                 return false;
+              // Sessions map every page the checkpoints hold, or the rest of
+              // the cache is pinned host pages: evicting returns nothing.
+              if (mem::StateLedger::Process().Totals().lendable_bytes == 0)
+                return false;
               const std::lock_guard lock(owner->shed_mutex);
               return owner->shed && owner->shed();
             },
@@ -319,6 +323,14 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
             [weak = std::weak_ptr<Backing>(backing)]() -> std::size_t {
               const auto owner = weak.lock();
               return owner && owner->shared ? owner->shared->FreePages() : 0;
+            },
+            [hooks](std::size_t segment_bytes, std::size_t committed_bytes) {
+              if (hooks.info)
+                hooks.info(
+                    "schema=component-cache-v1 event=backing_host_pages "
+                    "segment_bytes=" +
+                    std::to_string(segment_bytes) +
+                    " committed_bytes=" + std::to_string(committed_bytes));
             }});
     // Prepare a bounded reserve before readiness. The first shared-prefix
     // capture needs more than one segment; preparing 2 GiB avoids moving
@@ -439,6 +451,9 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
         return true;
       };
     result->settle = [shared = backing->shared] { shared->Sweep(); };
+    result->state_starved = [shared = backing->shared] {
+      return shared->Starved();
+    };
   }
   result->release_host = [backing](std::size_t bytes) -> std::size_t {
     // Evicted checkpoints' shared pages are back in the state pool; their
@@ -458,6 +473,9 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
   result->surrendered_backing_bytes = [backing]() -> std::size_t {
     return backing->pool ? backing->pool->SurrenderedBytes() : 0;
   };
+  result->lent_backing_bytes = [backing]() -> std::size_t {
+    return backing->pool ? backing->pool->LentPages() * mem::kPageBytes : 0;
+  };
   result->backing_capacity_bytes = [backing]() -> std::size_t {
     return backing->pool ? backing->payload_capacity : 0;
   };
@@ -470,6 +488,10 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
   result->set_shed = [backing](std::function<bool()> shed) {
     const std::lock_guard lock(backing->shed_mutex);
     backing->shed = std::move(shed);
+  };
+  result->returns_page = [backing](const void* payload) {
+    return (backing->pool && backing->pool->OnStatePage(payload)) ||
+           (backing->shared && backing->shared->ReturnsPage(payload));
   };
   result->prepare_prefill = [backing](std::size_t tokens) {
     // Prepare after any fallback capture, alongside actual prefill work.

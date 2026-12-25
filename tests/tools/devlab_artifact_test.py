@@ -6,7 +6,9 @@ from contextlib import redirect_stdout
 import hashlib
 import importlib.util
 import io
+import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, Mock, patch
@@ -159,6 +161,8 @@ def http_error(code, body=b'', **headers):
 
 
 class Response(io.BytesIO):
+    headers = Message()
+
     def __enter__(self):
         return self
 
@@ -278,12 +282,83 @@ class RateLimitTest(unittest.TestCase):
         opener.open.side_effect = [http_error(403, retry_after='20'),
                                    http_error(302, location='https://example.org/blob')]
         with patch.object(cdn, 'build_opener', return_value=opener), redirect_stdout(io.StringIO()):
-            self.assertEqual(cdn.signed_url(self.github, 7), 'https://example.org/blob')
+            self.assertEqual(cdn.signed_url(self.github, 7, self.clock.now + 300), 'https://example.org/blob')
         self.assertEqual(self.clock.sleeps, [22.0])
-        opener.open.side_effect = [http_error(403, b'{"message": "Must have admin rights"}')]
-        with patch.object(cdn, 'build_opener', return_value=opener), \
-             self.assertRaisesRegex(RuntimeError, 'HTTP 403'):
-            cdn.signed_url(self.github, 7)
+
+    def refused(self, answers, deadline):
+        """The result or the exception of signed_url, its log and the waits."""
+        self.clock.sleeps.clear()
+        opener, log = Mock(), io.StringIO()
+        opener.open.side_effect = answers
+        with patch.object(cdn, 'build_opener', return_value=opener), redirect_stdout(log):
+            try:
+                result = cdn.signed_url(self.github, 7, deadline)
+            except RuntimeError as error:
+                result = error
+        return result, log.getvalue(), self.clock.sleeps
+
+    def spent(self, minutes):
+        return http_error(403, b'{"message":\n "API rate limit exceeded for installation."}', set_cookie='private',
+                          x_ratelimit_remaining='0', x_ratelimit_reset=str(int(self.clock.now) + minutes * 60))
+
+    def test_a_limit_past_the_deadline_is_explained(self):
+        result, log, waits = self.refused([self.spent(40)], deadline=self.clock.now + 300)
+        self.assertRegex(str(result), 'HTTP 403')
+        self.assertEqual((waits, log.count('\n')), ([], 1))
+        self.assertIn('HTTP 403; x-ratelimit-remaining: 0, x-ratelimit-reset: ', log)
+        self.assertIn('rate limit exceeded', log)
+        self.assertNotIn('private', log)
+
+    def test_a_refused_redirect_does_not_log_its_link(self):
+        link = 'http://example.org/blob?sig=secret'
+        result, log, waits = self.refused([http_error(302, link.encode(), location=link)], self.clock.now + 300)
+        self.assertRegex(str(result), 'HTTP 302')
+        self.assertIn('HTTP 302; ', log)
+        self.assertNotIn('example.org', log + str(result))
+        self.assertEqual(waits, [])
+
+    def test_downloads_of_one_job_share_the_wait(self):
+        link = lambda: http_error(302, location='https://example.org/blob')
+        hour = lambda: self.clock.now + 3900
+        with tempfile.TemporaryDirectory() as directory:
+            shared = Path(directory) / 'deadline'
+            with patch.object(cdn, 'JOB_DEADLINE', shared):
+                # An outage does not start the shared time; the first limit does.
+                self.assertEqual(self.refused([http_error(503), link()], hour())[0], 'https://example.org/blob')
+                self.assertFalse(shared.exists())
+                self.assertEqual(self.refused([self.spent(40), link()], hour())[0], 'https://example.org/blob')
+                # A later command, also when it only polls for the build, gets what is left.
+                self.assertEqual(self.refused([self.spent(10), link()], hour())[0], 'https://example.org/blob')
+                self.assertRegex(str(self.refused([self.spent(30)], hour())[0]), 'HTTP 403')
+                with patch.object(cdn, 'urlopen', side_effect=self.spent(30)), self.assertRaises(HTTPError):
+                    self.github.api('/actions/runs/1', deadline=self.clock.now + 7200)
+            self.assertEqual(self.refused([self.spent(30), link()], hour())[0], 'https://example.org/blob')
+
+    def test_only_the_linux_commands_share_a_deadline(self):
+        for operation, shared in (('linux', Path('/runner/devlab-artifact-deadline')), ('fetch', None)):
+            seen = []
+            arguments = ['x', operation, '--run', '1', '--attempt', '1', '--artifact', '1', '--output', 'x']
+            with patch.object(cdn, 'JOB_DEADLINE', None), patch.object(sys, 'argv', arguments), \
+                    patch.dict(os.environ, {'RUNNER_TEMP': '/runner', 'GITHUB_REPOSITORY': 'o/r'}), \
+                    patch.object(cdn, 'GitHub', side_effect=lambda *_: seen.append(cdn.JOB_DEADLINE) or Mock()), \
+                    patch.object(cdn, 'wait_artifact'), patch.object(cdn, 'fetch'), patch.object(cdn, 'extract_member'):
+                cdn.main()
+            self.assertEqual(seen, [shared])
+
+    def test_only_the_windows_bundle_gives_up_before_the_hourly_reset(self):
+        for options, expected in (({}, 'https://example.org/blob'), ({'wait': 300}, None)):
+            links = []
+            opener = Mock()
+            opener.open.side_effect = [self.spent(59), http_error(302, location='https://example.org/blob')]
+            artifact = {'id': 1, 'digest': 'sha256:' + 'a' * 64}
+            with patch.object(cdn, 'build_opener', return_value=opener), patch.object(cdn, 'verify'), \
+                    patch.object(cdn, 'transfer', lambda url, _: links.append(url())), redirect_stdout(io.StringIO()):
+                if expected:
+                    cdn.fetch(self.github, artifact, 'x', **options)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'HTTP 403'):
+                        cdn.fetch(self.github, artifact, 'x', **options)
+            self.assertEqual(links, [expected] if expected else [])
 
 
 class FakeRun:

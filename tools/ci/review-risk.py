@@ -457,6 +457,11 @@ def review(base, head, root=ROOT, repo=None, history_rev=None):
     }
 
 
+def test_filter(names):
+    """A ctest -R pattern for whole tests; a doctest suite registers <name>.<case>."""
+    return rf"^({'|'.join(names)})(\.|$)"
+
+
 def markdown(result):
     pct = round(100 * result["percentile"])
     auc_text = (f"backtest AUC {result['backtest_auc']:.2f} on the newest third"
@@ -483,10 +488,9 @@ def markdown(result):
     out += ["### Verify", ""]
     cpu = sorted({t for ts in result["tests"].values() for t in ts} - set(result["gpu_tests"]))
     if cpu:
-        out.append(f"- [ ] Component tests: `ctest --preset cpu-test -R '^({'|'.join(cpu)})$'`")
+        out.append(f"- [ ] Component tests: `ctest --preset cpu-test -R '{test_filter(cpu)}'`")
     if result["gpu_tests"]:
-        out.append(f"- [ ] GPU component tests: `ctest --preset gpu-full -R "
-                   f"'^({'|'.join(result['gpu_tests'])})$'`")
+        out.append(f"- [ ] GPU component tests: `ctest --preset gpu-full -R '{test_filter(result['gpu_tests'])}'`")
     if result["crates"]:
         out.append(f"- [ ] Rust tests: `cargo test {' '.join('-p ' + c for c in result['crates'])}`")
     for name in result["untested"]:

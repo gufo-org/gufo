@@ -1,0 +1,204 @@
+=== gtt
+none
+=== inventory text
+=== Hardware and Software Inventory ===
+
+CPU Model           : unavailable (processor name not reported) (4 threads, x86_64)
+System Memory       : 0 GiB (Unified)
+GPU Model           :  [, 0 CUs] (unavailable (hipErrorNoDevice))
+OS Release          : Windows unknown
+ROCm Version        : 10.1.0
+=== inventory json
+{
+  "cpu": {
+    "modelName": "unavailable (processor name not reported)",
+    "vendor": "",
+    "architecture": "x86_64",
+    "logicalCores": 4,
+    "physicalCores": 2,
+    "numaNodes": 1,
+    "source": "OS processor query"
+  },
+  "memory": {
+    "totalBytes": 0,
+    "availableBytes": 0,
+    "freeBytes": 0,
+    "memoryType": "Unified",
+    "isUnified": true,
+    "source": "/proc/meminfo"
+  },
+  "gpu": {
+    "name": "",
+    "architecture": "",
+    "rawArchName": "",
+    "computeUnits": 0,
+    "totalMemoryBytes": 0,
+    "driverName": "AMD display driver",
+    "pciId": "unavailable",
+    "pciSlot": "",
+    "powerMode": "unavailable",
+    "clockState": "unavailable (sysfs unreadable or power-managed)",
+    "availability": "unavailable (hipErrorNoDevice)",
+    "temperatures": {},
+    "source": "HIP"
+  },
+  "toolchain": {
+    "kernelRelease": "unknown",
+    "amdgpuStatus": "unavailable",
+    "rocmVersion": "10.1.0",
+    "cxxCompiler": "GCC 16.2.0",
+    "cppStandard": "C++20",
+    "source": "HIP runtime"
+  }
+}
+=== fingerprint text
+=== Machine Fingerprint ===
+Fingerprint ID      : 52747fcb0d5519f90bbdba85c294bc246f5d3f5d241c7b8b7c427c09db19a68c
+Target Platform     : x86_64-windows (Windows unknown)
+CPU Model           : unavailable (processor name not reported) (4 threads)
+GPU Architecture    :  [, 0 CUs]
+Pinned Toolchain    : ROCm 10.1.0
+=== fingerprint json
+{
+  "schemaVersion": "1.0.0",
+  "fingerprintId": "52747fcb0d5519f90bbdba85c294bc246f5d3f5d241c7b8b7c427c09db19a68c",
+  "canonical": {
+  "cppStandard": "C++20",
+  "cpuArchitecture": "x86_64",
+  "cpuLogicalCores": 4,
+  "cpuModel": "unavailable (processor name not reported)",
+  "cpuPhysicalCores": 2,
+  "cxxCompiler": "GCC 16.2.0",
+  "gpuArchitecture": "",
+  "gpuComputeUnits": 0,
+  "gpuDriver": "AMD display driver",
+  "gpuName": "",
+  "gpuPciId": "unavailable",
+  "kernelRelease": "unknown",
+  "memoryTotalBytes": 0,
+  "memoryType": "Unified",
+  "rocmVersion": "10.1.0",
+  "schemaVersion": "1.0.0"
+}
+}
+=== facts
+fingerprint_id 52747fcb0d5519f90bbdba85c294bc246f5d3f5d241c7b8b7c427c09db19a68c
+os_name Windows
+target_platform x86_64-windows
+kernel_release unknown
+amdgpu_status unavailable
+rocm_version 10.1.0
+engine_revision abc1234
+cpu_model unavailable (processor name not reported)
+logical_cores 4
+physical_cores 2
+memory_total_bytes 0
+memory_available_bytes 0
+cgroup_limit_bytes 0
+memory_type Unified
+gpu_name 
+gpu_architecture 
+compute_units 0
+gpu_driver AMD display driver
+gpu_pci_id unavailable
+gpu_power_mode unavailable
+gpu_availability unavailable (hipErrorNoDevice)
+hip_device_index -1
+gpu_supported 0
+gpu_product 
+=== gtt advice
+none
+=== compatibility all supported=false text
+=== Compatibility Verdict: [unsupported] ===
+
+  - platform [supported]
+      Detected   : x86_64-windows
+      Required   : x86_64-linux or x86_64-windows
+  - gpu [unsupported]
+      Detected   : 
+      Required   : gfx1151 or gfx1150
+      Remediation: gufo requires an AMD RDNA 3.5 integrated GPU: gfx1151 (Strix Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S) or gfx1150 (Strix Point or Gorgon Point, Radeon 890M/880M). Detected: 
+  - kernel_driver [unsupported]
+      Detected   : AMD display driver: unavailable
+      Required   : AMD display driver: loaded
+      Remediation: Install an AMD graphics driver with HIP support
+=== compatibility all supported=false json
+{
+  "overallVerdict": "unsupported",
+  "items": [
+    {
+      "component": "platform",
+      "verdict": "supported",
+      "detectedValue": "x86_64-windows",
+      "requiredValue": "x86_64-linux or x86_64-windows",
+      "evidence": "CPU architecture / host OS",
+      "remediationHint": "None"
+    },
+    {
+      "component": "gpu",
+      "verdict": "unsupported",
+      "detectedValue": "",
+      "requiredValue": "gfx1151 or gfx1150",
+      "evidence": "HIP",
+      "remediationHint": "gufo requires an AMD RDNA 3.5 integrated GPU: gfx1151 (Strix Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S) or gfx1150 (Strix Point or Gorgon Point, Radeon 890M/880M). Detected: "
+    },
+    {
+      "component": "kernel_driver",
+      "verdict": "unsupported",
+      "detectedValue": "AMD display driver: unavailable",
+      "requiredValue": "AMD display driver: loaded",
+      "evidence": "HIP device enumeration",
+      "remediationHint": "Install an AMD graphics driver with HIP support"
+    }
+  ]
+}
+=== compatibility platform supported=true text
+=== Compatibility Verdict: [supported] ===
+
+  - platform [supported]
+      Detected   : x86_64-windows
+      Required   : x86_64-linux or x86_64-windows
+=== compatibility platform supported=true json
+{
+  "overallVerdict": "supported",
+  "items": [
+    {
+      "component": "platform",
+      "verdict": "supported",
+      "detectedValue": "x86_64-windows",
+      "requiredValue": "x86_64-linux or x86_64-windows",
+      "evidence": "CPU architecture / host OS",
+      "remediationHint": "None"
+    }
+  ]
+}
+=== compatibility gpu supported=false text
+=== Compatibility Verdict: [unsupported] ===
+
+  - gpu [unsupported]
+      Detected   : 
+      Required   : gfx1151 or gfx1150
+      Remediation: gufo requires an AMD RDNA 3.5 integrated GPU: gfx1151 (Strix Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S) or gfx1150 (Strix Point or Gorgon Point, Radeon 890M/880M). Detected: 
+=== compatibility gpu supported=false json
+{
+  "overallVerdict": "unsupported",
+  "items": [
+    {
+      "component": "gpu",
+      "verdict": "unsupported",
+      "detectedValue": "",
+      "requiredValue": "gfx1151 or gfx1150",
+      "evidence": "HIP",
+      "remediationHint": "gufo requires an AMD RDNA 3.5 integrated GPU: gfx1151 (Strix Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S) or gfx1150 (Strix Point or Gorgon Point, Radeon 890M/880M). Detected: "
+    }
+  ]
+}
+=== compatibility npu supported=true text
+=== Compatibility Verdict: [supported] ===
+
+=== compatibility npu supported=true json
+{
+  "overallVerdict": "supported",
+  "items": [
+  ]
+}

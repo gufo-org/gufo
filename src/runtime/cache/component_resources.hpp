@@ -91,6 +91,10 @@ struct ComponentCacheResources {
   // Optional: the part of the committed backing given back to the host under
   // memory pressure and not committed again yet; it holds no payload.
   std::function<std::size_t()> surrendered_backing_bytes;
+  // Optional: the part of the committed backing that sessions borrowed (see
+  // set_shed) and still hold; no capture can use it. While it is not zero,
+  // serving returns what idle sessions map well beyond their rows.
+  std::function<std::size_t()> lent_backing_bytes;
   // Optional: the payload capacity the backing can grow to, below the budget
   // by the share kept for index and metadata.
   std::function<std::size_t()> backing_capacity_bytes;
@@ -110,6 +114,13 @@ struct ComponentCacheResources {
   // finishes first). The function returns false when nothing could go. Only
   // a provider whose backing sessions can borrow sets this.
   std::function<void(std::function<bool()>)> set_shed;
+  // Optional, beside set_shed: whether the pages of the payload with this
+  // owner address can reach sessions once it is dropped. False for storage
+  // they cannot borrow, or pages a session still maps. Any thread may call it.
+  std::function<bool(const void*)> returns_page;
+  // Optional: whether sessions' storage is short of free pages and cannot get
+  // more. Serving then returns what idle sessions map beyond their rows.
+  std::function<bool()> state_starved;
   PersistenceSource::CopyRows copy_observed_rows;
   // At most this many transfers of one capture/restore are in flight before
   // waiting (16 at most). When the shared pool is momentarily exhausted, the

@@ -1,0 +1,71 @@
+# Made: LXCFS reports the limit as MemTotal, an ancestor cgroup holds the smaller limit.
+os Linux
+release 7.3.7
+hip 0000:c5:00.0|AMD Radeon 8060S Graphics|gfx1151|133143986176|20
+== proc/cpuinfo
+processor	: 0
+vendor_id	: AuthenticAMD
+model name	: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+
+processor	: 1
+vendor_id	: AuthenticAMD
+model name	: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S
+physical id	: 0
+siblings	: 32
+cpu cores	: 16
+== proc/meminfo
+MemTotal:       33554432 kB
+MemFree:        1000 kB
+MemAvailable:   20000000 kB
+== sys/devices/system/node/node0/meminfo
+Node 0 MemTotal:       129459796 kB
+Node 0 MemFree:        26369232 kB
+Node 0 MemUsed:        103090564 kB
+== sys/class/drm/card0/device/vendor
+0x1002
+== sys/class/drm/card0/device/device
+0x1586
+== sys/class/drm/card0/device/mem_info_gtt_total
+132566831104
+== sys/class/drm/card0/device/mem_info_gtt_used
+45223235584
+== sys/class/drm/card0/device/mem_info_vram_total
+2147483648
+== sys/class/drm/card0/device/power_dpm_force_performance_level
+auto
+== sys/class/drm/card0/device/uevent
+DRIVER=amdgpu
+PCI_CLASS=38000
+PCI_ID=1002:1586
+PCI_SLOT_NAME=0000:c5:00.0
+== sys/class/drm/card0/device/hwmon/hwmon1/temp1_input
+57000
+== sys/class/kfd/kfd/topology/nodes/0/properties
+cpu_cores_count 32
+simd_count 0
+simd_per_cu 0
+gfx_target_version 0
+vendor_id 0
+device_id 0
+location_id 0
+domain 0
+== sys/class/kfd/kfd/topology/nodes/1/properties
+cpu_cores_count 0
+simd_count 80
+simd_per_cu 2
+gfx_target_version 110501
+vendor_id 4098
+device_id 5510
+location_id 50432
+domain 0
+== proc/self/cgroup
+0::/machine.slice/box.scope/init
+== sys/fs/cgroup/machine.slice/memory.max
+34359738368
+== sys/fs/cgroup/machine.slice/box.scope/memory.max
+68719476736
+== sys/fs/cgroup/machine.slice/box.scope/init/memory.max
+max

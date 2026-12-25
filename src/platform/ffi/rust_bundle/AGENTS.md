@@ -7,8 +7,10 @@ and `src/families/`). Read them before adding or changing a crate.
 
 - Use Rust for components with bytes in and values out (parsers, decoders,
   encoders, compilers of user input), for state behind an opaque handle, and
-  for the network edge: transport and protocol decoding and encoding. `tokio`
-  and `hyper` are accepted for the HTTP server.
+  for the network edge: transport and protocol decoding and encoding. `tokio`,
+  `hyper` and `axum` are accepted for the HTTP server. `axum` only routes:
+  connections, body reading, limits and timeouts stay in `gufo-http-server`,
+  and no `axum` rejection text reaches a client.
 - Exception to "the engine stays C++" below: a CPU-only hot path that
   shares no GPU or cache state may move to Rust, with its per-request state
   (including grammar callbacks into C++) staying C++, when
@@ -29,13 +31,18 @@ and `src/families/`). Read them before adding or changing a crate.
   than adding a second route to `ServeLaunchContext`. Record the behavior of
   the replaced service and launch on `main` before porting, and compare
   against it.
+- Every HTTP route is in Rust, behind one router (`src/serving/api/router`).
+  Before moving more of what a route calls to Rust, record its replies on
+  `main` first (`http_replies_test`) and keep status codes, headers and their order, bodies,
+  event framing, logs, traces and metrics. A handler never blocks an async
+  worker: C++ that waits, computes or uses the GPU runs on a blocking thread or
+  reports through a callback.
 - The engine stays C++: HIP and kernels, model runtimes, the cache (including
-  durability), the scheduler and the extension API types. HTTP handlers keep
-  running in C++ behind the Rust transport. When an extension API type such as
+  durability) and the extension API types. When an extension API type such as
   `ChatRequest` is the output, Rust builds the C++ value through callbacks and
   the C++ interface stays as it is.
 - Refactor tangled engine code that shares GPU or cache state in C++, such as
-  `component_text_cache.cpp`, `text_generation_scheduler.cpp`, `src/runtime/cache/`,
+  `component_text_cache.cpp`, `src/runtime/cache/`,
   the model drivers and `json_constraint.cpp`. A C ABI in the middle adds a
   seam without untangling anything.
 - Candidates are GitHub issues; comment on one to be assigned. Propose a
@@ -110,7 +117,7 @@ and `src/families/`). Read them before adding or changing a crate.
   input. Avoid unsafe-heavy dependencies on untrusted input.
 - Use released crate versions. Pin a Git revision or an unreleased upstream
   pull request only when there is no alternative.
-- For a large dependency tree, such as `tokio` or `hyper`, also measure the
+- For a large dependency tree, such as `tokio`, `hyper` or `axum`, also measure the
   cold Nix build time it adds.
 
 ## Ports and verification

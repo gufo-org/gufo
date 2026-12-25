@@ -2,29 +2,25 @@
 #define GUFO_SERVING_LAUNCH_SERVE_LAUNCH_HPP_
 
 // `gufo serve` after its command line is parsed: one plain configuration in,
-// one exit status out. The CLI (src/cli/dispatch/src/serve, through
-// src/cli/serve/serve_request.cpp) parses options and prints help;
-// everything from validating the parsed values to the HTTP server's last
-// request runs here. The configuration holds only strings, numbers, enums
-// and lists, so a front end in another language can fill it.
+// a loaded model out. The CLI (src/cli/dispatch/src/serve, through
+// src/cli/serve/serve_request.cpp) parses options, prints help and runs the
+// HTTP server; validating the parsed values and loading the model happen here.
+// The configuration holds only strings, numbers, enums and lists, so a front
+// end in another language can fill it.
+#include <optional>
 #include <variant>
 
 #include "gufo/ext/registry.hpp"
-#include "src/serving/audio/speech_serve_launch.hpp"
-#include "src/serving/decision/cpp/decision_serve_launch.hpp"
-#include "src/serving/embed/cpp/embed_serve_launch.hpp"
+#include "src/serving/audio/cpp/speech_serve_launch.hpp"
+#include "src/serving/launch/model_serve_launch.hpp"
 #include "src/serving/launch/serve_config.hpp"
-#include "src/serving/media/media_serve_launch.hpp"
-#include "src/serving/text/text_serve_launch.hpp"
-#include "src/serving/vision/image_serve_launch.hpp"
-#include "src/serving/vision/video_serve_launch.hpp"
+#include "src/serving/launch/serve_launch_context.hpp"
+#include "src/serving/text/launch/cpp/text_serve_launch.hpp"
 
 namespace gufo::server {
 
 using ServeModalityConfig =
-    std::variant<TextServeConfig, VideoServeConfig, ImageServeConfig,
-                 SpeechServeConfig, EmbeddingServeConfig, DecisionServeConfig,
-                 RerankServeConfig, MediaServeConfig>;
+    std::variant<TextServeConfig, SpeechServeConfig, ModelServeConfig>;
 
 struct ServeConfig {
   ServeServerConfig server;
@@ -39,14 +35,25 @@ struct ServeConfig {
 /// command line is parsed.
 void PrepareServeProcess();
 
-/// Validates `config`, loads the model and serves until shutdown. Errors are
+/// A server from its configuration to the unloading of its model. Errors are
 /// written to stderr as `Error: ...`; exit status 2 is a usage error, 1 a load
-/// or start failure, and 75 a lost GPU device. `registry` holds the built-in
-/// and installed extensions.
-///
-/// With `check_only`, returns status 0 or the first error that needs no model
-/// file, without touching the GPU or opening a listener.
-ServeResult RunServer(const ext::Registry& registry, ServeConfig config);
+/// failure. `registry` holds the built-in and installed extensions.
+class LoadedServer {
+public:
+  LoadedServer(const ext::Registry& registry, ServeConfig config);
+
+  /// Validates the configuration and loads the model. A result when there is
+  /// nothing to serve: after an error, or with `check_only`, which finds the
+  /// first error that needs no model file without touching the GPU.
+  std::optional<ServeResult> Load();
+
+  /// What the Rust server (gufo/api.h) serves; valid while this lives.
+  GufoServedModel Served() { return context_.Served(); }
+
+private:
+  ServeConfig config_;
+  ServeLaunchContext context_;
+};
 
 }  // namespace gufo::server
 

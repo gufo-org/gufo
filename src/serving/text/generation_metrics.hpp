@@ -471,15 +471,24 @@ inline json::Value GenerationTimings(
   return timings;
 }
 
-/// llama-server `prompt_progress` object for streamed `return_progress`.
-inline json::Value PromptProgressJson(
-    const TextGenerationBackend::PromptProgress& progress) {
-  json::Value value = json::Value::object();
-  value["total"] = progress.total;
-  value["cache"] = progress.cache;
-  value["processed"] = progress.processed;
-  value["time_ms"] = progress.time_ms;
-  return value;
+/// Scheduled requests are recorded by the scheduler when they finish. Other
+/// backends contribute here, at completion.
+inline void RecordServerMetrics(const TextGenerationBackend::Result& result) {
+  if (result.token_metrics_recorded)
+    return;
+  // Older backends may only report prompt/cache totals. Infer their completed
+  // uncached prompt, but never infer work for a partially cancelled request.
+  const auto prompt_tokens =
+      result.prefill_tokens > 0 || result.cancelled
+          ? result.prefill_tokens
+          : result.prompt_tokens -
+                std::min(result.prompt_tokens, result.cached_prompt_tokens);
+  Metrics().prompt_tokens.Add(prompt_tokens);
+  Metrics().gen_tokens.Add(result.completion_tokens);
+  RecordDraftMetrics(result.draft_rounds, result.draft_tokens,
+                     result.draft_accepted_tokens, result.lookup_tokens,
+                     result.lookup_accepted_tokens);
+  RecordRequestMetrics(result);
 }
 
 }  // namespace gufo::server

@@ -6,16 +6,19 @@ from datetime import datetime, timedelta, timezone
 import importlib.util
 import io
 import json
-import re
+import random
 from pathlib import Path
 import sys
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("prune_caches", ROOT / "tools/ci/prune_caches.py")
 PRUNE = importlib.util.module_from_spec(SPEC)
 sys.modules["prune_caches"] = PRUNE
 SPEC.loader.exec_module(PRUNE)
+sys.path[:0] = [str(ROOT / "tools/ci"), str(ROOT / "tests/tools")]
+import cache_simulation  # noqa: E402
 
 NOW = datetime(2026, 11, 24, 12, tzinfo=timezone.utc)
 MIB = 2**20
@@ -43,10 +46,7 @@ class StubGh:
         self.calls += 1
         method, path = args[1], args[2]
         if method == "GET":
-            ref = path.partition("&ref=")[2] or None
-            page = int(re.search(r"[?&]page=([0-9]+)", path).group(1))
-            rows = [e for e in self.entries if ref is None or e["ref"] == ref]
-            body = json.dumps({"actions_caches": rows[(page - 1) * 100: page * 100]})
+            body = json.dumps(cache_simulation.serve(self.entries, path.partition("?")[2]))
             return PRUNE.Response(200, {}, body)
         response = self.deletes.pop(0) if self.deletes else PRUNE.Response(204, {}, "")
         if response.status == 204:
@@ -181,6 +181,74 @@ class SelectionTest(unittest.TestCase):
         code, out = run_main(a, MODE="pull_request_target", CLOSED_PR="9", MAX_DELETES="10")
         self.assertEqual((code, len(stub.deleted)), (0, 10))
         self.assertIn("stopped after 10 deletes", out)
+
+
+class ListingTest(unittest.TestCase):
+    MAIN = "refs/heads/main"
+
+    def repository(self, nix=5000, seed=0):
+        """Sizes as in the repository: a few large caches and thousands of Nix files, half below 300 bytes."""
+        random_ = random.Random(seed)
+        rows = [entry(i, self.MAIN, f"gufo-main-{i}", 300, random_.uniform(1, 40)) for i in range(1, 12)]
+        rows += [entry(100 + i, f"refs/pull/{i % 40}/merge", f"gufo-npu-{i}", 2.5, random_.uniform(0, 40))
+                 for i in range(80)]
+        for i in range(nix):
+            size = 280 if i % 2 else int(random_.paretovariate(0.6) * 300) % 700_000
+            rows.append({**entry(1000 + i, f"refs/pull/{i % 40}/merge", f"{i:032d}.nar", 0, random_.uniform(0, 40)),
+                         "size_in_bytes": size})
+        random_.shuffle(rows)
+        return rows
+
+    def others(self, rows):
+        return sum(e["size_in_bytes"] for e in rows if e["ref"] != self.MAIN)
+
+    def test_ordinary_prune_reads_a_few_pages(self):
+        rows = self.repository()
+        stub = StubGh(rows)
+        code, out = run_main(api(stub)[0], MODE="pull_request_target", CLOSED_PR="99", BUDGET_BYTES=str(7 * 2**30),
+                             OTHERS_BYTES=str(self.others(rows) * 3 // 2))
+        self.assertEqual((code, stub.deleted), (0, []))
+        self.assertLessEqual(stub.calls, 12)  # The full list alone takes 51.
+        self.assertIn(f"GitHub API: {stub.calls} requests here", out)
+
+    def test_decides_like_the_full_list_at_every_cap(self):
+        for seed in range(3):
+            rows = self.repository(nix=1500, seed=seed)
+            total, others = sum(e["size_in_bytes"] for e in rows), self.others(rows)
+            for off in (-10**8, -10**6, -300, -1, 0, 1, 300, 10**6, 10**8):
+                for budget, cap in ((10**11, others + off), (total + off, 10**11)):
+                    with self.subTest(seed=seed, off=off, budget=budget):
+                        a, _ = api(StubGh([]))
+                        expected = pruner(a, budget=budget, others=cap).over_budget(rows)[:100]
+                        stub = StubGh(rows)
+                        pruner(api(stub)[0], budget=budget, others=cap).evict()
+                        self.assertEqual(stub.deleted, [e["id"] for e in expected])
+
+    def test_full_list_is_complete(self):
+        """Pages by size repeat and lack entries of equal size."""
+        rows = self.repository(nix=1500)
+        listing = PRUNE.Listing(api(StubGh(rows))[0])
+        for page in range(2, 17):
+            listing.read(page)
+        self.assertLess(len(listing.known()), len(rows))
+        self.assertEqual({e["id"] for e in listing.everything()}, {e["id"] for e in rows})
+        least, most = ([e["size_in_bytes"] for e in entries] for entries in listing.bounds())
+        self.assertLessEqual(sum(least), sum(e["size_in_bytes"] for e in rows))
+        self.assertGreaterEqual(sum(most), sum(e["size_in_bytes"] for e in rows))
+
+    def test_a_missing_count_is_an_error(self):
+        with unittest.mock.patch.object(cache_simulation, "serve", lambda *_: {"actions_caches": []}):
+            with self.assertRaisesRegex(RuntimeError, "total_count"):
+                PRUNE.Listing(api(StubGh([]))[0])
+
+    def test_an_unsorted_answer_is_not_trusted(self):
+        rows = self.repository(nix=1500)
+        stub = StubGh(rows)
+        serve = cache_simulation.serve
+        with unittest.mock.patch.object(cache_simulation, "serve",
+                                        lambda e, query: serve(e, query.replace("size_in_bytes", "created_at"))):
+            entries = PRUNE.Listing(api(stub)[0]).enough(lambda e: self.others(e) > 10**12)
+        self.assertEqual(sorted(e["id"] for e in entries), sorted(e["id"] for e in rows))
 
 
 if __name__ == "__main__":

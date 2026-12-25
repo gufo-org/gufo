@@ -1,21 +1,8 @@
-//! `gufo serve decision` (`DecisionServeConfig`).
+//! `gufo serve decision`.
 
-use super::{
-    Command, GufoCliUnsigned, Outcome, ServedNames, add_served_model_names, parse_modality, texts,
-    unsigned,
-};
-use crate::abi::GufoCliBytes;
+use super::{Command, Outcome, ServedNames, add_served_model_names, parse_modality};
 use crate::parser::{Kind, Parser};
 use crate::provider::Declared;
-
-#[repr(C)]
-pub struct GufoCliServeDecision {
-    pub model: GufoCliBytes,
-    pub mmproj: GufoCliBytes,
-    pub served_model_names: *const GufoCliBytes,
-    pub served_model_name_count: usize,
-    pub context: GufoCliUnsigned,
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Config {
@@ -23,26 +10,6 @@ pub(crate) struct Config {
     pub mmproj: Vec<u8>,
     pub served_model_names: Vec<Vec<u8>>,
     pub context: Option<u64>,
-}
-
-/// The arrays a `GufoCliServeDecision` points into.
-pub(crate) struct Ffi {
-    _names: Vec<GufoCliBytes>,
-}
-
-impl Config {
-    /// The C mirror, valid while `self` and the returned `Ffi` live.
-    pub(crate) fn ffi(&self) -> (GufoCliServeDecision, Ffi) {
-        let names = texts(&self.served_model_names);
-        let config = GufoCliServeDecision {
-            model: GufoCliBytes::new(&self.model),
-            mmproj: GufoCliBytes::new(&self.mmproj),
-            served_model_names: names.as_ptr(),
-            served_model_name_count: names.len(),
-            context: unsigned(self.context),
-        };
-        (config, Ffi { _names: names })
-    }
 }
 
 pub(crate) struct Options {

@@ -22,7 +22,8 @@
 namespace gufo::sampling {
 using namespace detail;
 
-JsonConstraint::State JsonConstraint::Expand(State pending) const {
+JsonConstraint::State JsonConstraint::Expand(State pending,
+                                             std::size_t* steps) const {
   State output;
   std::size_t work = 0;
   while (!pending.empty()) {
@@ -75,15 +76,17 @@ JsonConstraint::State JsonConstraint::Expand(State pending) const {
       pending.push_back(std::move(next));
     }
   }
+  if (steps)
+    *steps = work;
   std::ranges::sort(output);
   output.erase(std::unique(output.begin(), output.end()), output.end());
   return output;
 }
 
-JsonConstraint::State JsonConstraint::Start() const {
+JsonConstraint::State JsonConstraint::Start(std::size_t* steps) const {
   State pending(1);
   pending.front().symbols.push_back(root_);
-  return Expand(std::move(pending));
+  return Expand(std::move(pending), steps);
 }
 
 JsonConstraint::State JsonConstraint::Advance(const State& state,

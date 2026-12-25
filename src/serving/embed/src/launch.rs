@@ -64,7 +64,7 @@ pub fn launch(
         details
             .extend_from_slice(format!(" context_tokens={GUFO_EMBED_MAX_INPUT_TOKENS}").as_bytes());
     }
-    host.load_completed(&details);
+    host.load_completed(&details, true);
     Ok(service)
 }
 

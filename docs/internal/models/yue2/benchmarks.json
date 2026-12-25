@@ -6,7 +6,7 @@
     "short": "YuE2",
     "category": "music",
     "class": "studio",
-    "summary": "YuE2 song generation (semantic codec tokens, acoustic flow, audio decode) from style, lyrics and a score; the measurements so far are before/after pairs kept in BENCHMARKS.md.",
+    "summary": "YuE2 song generation (semantic codec tokens, acoustic flow, audio decode) from style, lyrics and a score: stage times of one fixed song, loading and peak memory. Before/after pairs of kernel changes are in BENCHMARKS.md.",
     "format": "BF16 safetensors",
     "sources": [
       "src/models/yue2/**",
@@ -21,14 +21,58 @@
       }
     }
   },
-  "hosts": {},
+  "hosts": {
+    "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6": {
+      "cppStandard": "C++20",
+      "cpuArchitecture": "x86_64",
+      "cpuLogicalCores": 32,
+      "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+      "cpuPhysicalCores": 16,
+      "cxxCompiler": "GCC 16.2.0",
+      "gpuArchitecture": "gfx1151",
+      "gpuComputeUnits": 40,
+      "gpuDriver": "amdgpu",
+      "gpuName": "AMD Radeon 8060S Graphics",
+      "gpuPciId": "1002:1586",
+      "kernelRelease": "7.3.7",
+      "memoryTotalBytes": 134304509952,
+      "memoryType": "LPDDR5X (Unified)",
+      "rocmVersion": "10.1.0",
+      "schemaVersion": "1.0.0",
+      "platform": "Strix Halo"
+    }
+  },
   "engines": {
     "gufo": {
       "name": "Gufo",
       "role": "subject"
     }
   },
-  "runs": {},
+  "runs": {
+    "gufo-2026-12-24-c8e9575c-song": {
+      "engine": "gufo",
+      "version": "c8e9575c59f9ddd7c7225a2c84e25c54d401ad51",
+      "dirty": false,
+      "date": "2026-12-24",
+      "build": "nix-release",
+      "command": [
+        "gufo",
+        "serve",
+        "audio-generation",
+        "--model",
+        "YuE2-3B"
+      ],
+      "notes": [
+        "one song: median of 5 requests on one server after 1 discarded warm-up; seed 831001, 227 score tokens, 357-token prefix, 1091 codec tokens, 43.64 s of audio",
+        "one song: stage times are the job's telemetry; total is the client's time from the request to the finished job, polled every 50 ms",
+        "one song: every request returned the same audio bytes",
+        "loading: median of 3 cold starts; the model files are dropped from the page cache before each",
+        "loading: readiness = HTTP 200 on /ready",
+        "memory: one song on a fresh server; anonymous and shared resident memory plus device memory over the 2.38 GiB in use before the server started, sampled every 100 ms"
+      ],
+      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6"
+    }
+  },
   "suites": [
     {
       "id": "single-request",
@@ -49,8 +93,34 @@
           "params": {
             "workload": "examples/song.json with examples/score.abc"
           },
-          "status": "todo",
-          "reason": "Measured only as the 2026-12-12 before/after merge pair, whose cells are ranges over two runs; see BENCHMARKS.md."
+          "status": "measured",
+          "metrics": {
+            "semantic_s": {
+              "value": 12.25,
+              "sd": 0.008,
+              "n": 5,
+              "digits": 2
+            },
+            "acoustic_s": {
+              "value": 10.53,
+              "sd": 0.012,
+              "n": 5,
+              "digits": 2
+            },
+            "audio_decode_s": {
+              "value": 0.81,
+              "sd": 0.005,
+              "n": 5,
+              "digits": 2
+            },
+            "wall_s": {
+              "value": 23.75,
+              "sd": 0.013,
+              "n": 5,
+              "digits": 2
+            }
+          },
+          "run": "gufo-2026-12-24-c8e9575c-song"
         }
       ]
     },
@@ -70,8 +140,16 @@
           "params": {
             "model_variant": "default"
           },
-          "status": "todo",
-          "reason": "Not measured yet."
+          "status": "measured",
+          "metrics": {
+            "load_ready_s": {
+              "value": 2.33,
+              "sd": 0.228,
+              "n": 3,
+              "digits": 2
+            }
+          },
+          "run": "gufo-2026-12-24-c8e9575c-song"
         }
       ]
     },
@@ -91,8 +169,13 @@
           "params": {
             "workload": "examples/song.json with examples/score.abc"
           },
-          "status": "todo",
-          "reason": "Not measured yet."
+          "status": "measured",
+          "metrics": {
+            "peak_resident_bytes": {
+              "value": 13424549888
+            }
+          },
+          "run": "gufo-2026-12-24-c8e9575c-song"
         }
       ]
     }

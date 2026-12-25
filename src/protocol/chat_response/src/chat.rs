@@ -1,12 +1,8 @@
 //! OpenAI Chat Completions (`/v1/chat/completions`) response and SSE encoding.
 
-use std::fmt::Write;
-
 use gufo_json::{Object, Value};
 
-use crate::format::{
-    SSE_DONE, dump_json, num_i64, num_usize, parse_json, push_json_escaped, push_member, sse_frame,
-};
+use crate::format::*;
 use crate::metrics::{Metrics, usage_json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,28 +58,29 @@ pub struct NonStreamingInput<'a> {
     pub metrics: &'a Metrics,
 }
 
-pub fn tool_calls_json(calls: &[ToolCall]) -> Value {
-    let mut output = Vec::with_capacity(calls.len());
+pub fn tool_calls_json(calls: &[ToolCall]) -> Made<Value> {
+    let mut output = Vec::new();
     for call in calls {
         let mut function = Object::new();
-        push_member(&mut function, "name", Value::String(call.name.clone()));
-        push_member(&mut function, "arguments", Value::String(call.arguments.clone()));
+        push_member(&mut function, "name", string(&call.name)?)?;
+        push_member(&mut function, "arguments", string(&call.arguments)?)?;
         let mut item = Object::new();
-        push_member(&mut item, "id", Value::String(call.id.clone()));
-        push_member(&mut item, "type", Value::String("function".to_string()));
-        push_member(&mut item, "function", Value::Object(function));
+        push_member(&mut item, "id", string(&call.id)?)?;
+        push_member(&mut item, "type", string("function")?)?;
+        push_member(&mut item, "function", Value::Object(function))?;
+        output.try_reserve(1)?;
         output.push(Value::Object(item));
     }
-    Value::Array(output)
+    Ok(Value::Array(output))
 }
 
-pub fn base_chunk(id: &str, created: i64, model: &str) -> Object {
+pub fn base_chunk(id: &str, created: i64, model: &str) -> Made<Object> {
     let mut chunk = Object::new();
-    push_member(&mut chunk, "id", Value::String(id.to_string()));
-    push_member(&mut chunk, "object", Value::String("chat.completion.chunk".to_string()));
-    push_member(&mut chunk, "created", num_i64(created));
-    push_member(&mut chunk, "model", Value::String(model.to_string()));
-    chunk
+    push_member(&mut chunk, "id", string(id)?)?;
+    push_member(&mut chunk, "object", string("chat.completion.chunk")?)?;
+    push_member(&mut chunk, "created", num_i64(created))?;
+    push_member(&mut chunk, "model", string(model)?)?;
+    Ok(chunk)
 }
 
 pub fn choice_chunk(
@@ -93,62 +90,62 @@ pub fn choice_chunk(
     delta: Value,
     finish_reason: Option<&str>,
     logprobs: Option<Value>,
-) -> Object {
-    let mut chunk = base_chunk(id, created, model);
+) -> Made<Object> {
+    let mut chunk = base_chunk(id, created, model)?;
     let mut choice = Object::new();
-    push_member(&mut choice, "index", num_usize(0));
-    push_member(&mut choice, "delta", delta);
+    push_member(&mut choice, "index", num_usize(0))?;
+    push_member(&mut choice, "delta", delta)?;
     if let Some(lp) = logprobs {
-        push_member(&mut choice, "logprobs", lp);
+        push_member(&mut choice, "logprobs", lp)?;
     }
     push_member(
         &mut choice,
         "finish_reason",
         match finish_reason {
-            Some(reason) => Value::String(reason.to_string()),
+            Some(reason) => string(reason)?,
             None => Value::Null,
         },
-    );
-    push_member(&mut chunk, "choices", Value::Array(vec![Value::Object(choice)]));
-    chunk
+    )?;
+    push_member(&mut chunk, "choices", Value::Array(vec![Value::Object(choice)]))?;
+    Ok(chunk)
 }
 
-pub fn non_streaming_response(input: &NonStreamingInput<'_>) -> String {
+pub fn non_streaming_response(input: &NonStreamingInput<'_>) -> Made<String> {
     let mut message = Object::new();
-    push_member(&mut message, "role", Value::String("assistant".to_string()));
+    push_member(&mut message, "role", string("assistant")?)?;
     if !input.reasoning.is_empty() {
-        push_member(&mut message, "reasoning_content", Value::String(input.reasoning.to_string()));
+        push_member(&mut message, "reasoning_content", string(input.reasoning)?)?;
     }
     if input.text.is_empty() && !input.calls.is_empty() {
-        push_member(&mut message, "content", Value::Null);
+        push_member(&mut message, "content", Value::Null)?;
     } else {
-        push_member(&mut message, "content", Value::String(input.text.to_string()));
+        push_member(&mut message, "content", string(input.text)?)?;
     }
     if !input.calls.is_empty() {
-        push_member(&mut message, "tool_calls", tool_calls_json(input.calls));
+        push_member(&mut message, "tool_calls", tool_calls_json(input.calls)?)?;
     }
 
     let mut choice = Object::new();
-    push_member(&mut choice, "index", num_usize(0));
-    if let Some(logprobs) = parse_json(input.logprobs_json) {
-        push_member(&mut choice, "logprobs", logprobs);
+    push_member(&mut choice, "index", num_usize(0))?;
+    if let Some(logprobs) = parse_json(input.logprobs_json)? {
+        push_member(&mut choice, "logprobs", logprobs)?;
     }
-    push_member(&mut choice, "message", Value::Object(message));
+    push_member(&mut choice, "message", Value::Object(message))?;
     push_member(
         &mut choice,
         "finish_reason",
-        Value::String(input.finish_reason.as_chat_str(!input.calls.is_empty()).to_string()),
-    );
+        string(input.finish_reason.as_chat_str(!input.calls.is_empty()))?,
+    )?;
 
     let mut response = Object::new();
-    push_member(&mut response, "id", Value::String(input.id.to_string()));
-    push_member(&mut response, "object", Value::String("chat.completion".to_string()));
-    push_member(&mut response, "created", num_i64(input.created));
-    push_member(&mut response, "model", Value::String(input.model.to_string()));
-    push_member(&mut response, "choices", Value::Array(vec![Value::Object(choice)]));
-    push_member(&mut response, "usage", usage_json(input.metrics));
-    push_member(&mut response, "timings", input.metrics.timings_value());
-    push_member(&mut response, "cache_persist", Value::Bool(input.cache_persist));
+    push_member(&mut response, "id", string(input.id)?)?;
+    push_member(&mut response, "object", string("chat.completion")?)?;
+    push_member(&mut response, "created", num_i64(input.created))?;
+    push_member(&mut response, "model", string(input.model)?)?;
+    push_member(&mut response, "choices", Value::Array(vec![Value::Object(choice)]))?;
+    push_member(&mut response, "usage", usage_json(input.metrics)?)?;
+    push_member(&mut response, "timings", input.metrics.timings_value()?)?;
+    push_member(&mut response, "cache_persist", Value::Bool(input.cache_persist))?;
     dump_json(&Value::Object(response))
 }
 
@@ -163,19 +160,20 @@ pub struct ChatStream {
 const CHUNK_SUFFIX: &str = ",\"finish_reason\":null}]}\n\n";
 
 impl ChatStream {
-    pub fn new(id: String, created: i64, model: String) -> Self {
-        let mut prefix = String::with_capacity(id.len() + model.len() + 96);
-        prefix.push_str("data: {\"id\":\"");
-        push_json_escaped(&mut prefix, &id);
-        prefix.push_str("\",\"object\":\"chat.completion.chunk\",\"created\":");
-        let _ = write!(prefix, "{created}");
-        prefix.push_str(",\"model\":\"");
-        push_json_escaped(&mut prefix, &model);
-        prefix.push_str("\",\"choices\":[{\"index\":0,\"delta\":");
-        Self { id, created, model, prefix, scratch: String::with_capacity(256) }
+    pub fn new(id: String, created: i64, model: String) -> Made<Self> {
+        let mut prefix = String::new();
+        prefix.try_reserve(id.len() + model.len() + 96)?;
+        push(&mut prefix, "data: {\"id\":\"")?;
+        push_json_escaped(&mut prefix, &id)?;
+        push(&mut prefix, "\",\"object\":\"chat.completion.chunk\",\"created\":")?;
+        append(&mut prefix, format_args!("{created}"))?;
+        push(&mut prefix, ",\"model\":\"")?;
+        push_json_escaped(&mut prefix, &model)?;
+        push(&mut prefix, "\",\"choices\":[{\"index\":0,\"delta\":")?;
+        Ok(Self { id, created, model, prefix, scratch: String::with_capacity(256) })
     }
 
-    pub fn emit_role(&mut self, write: &mut dyn FnMut(&str) -> bool) -> bool {
+    pub fn emit_role(&mut self, write: &mut dyn FnMut(&str) -> bool) -> Made<bool> {
         self.emit_raw_delta(r#"{"role":"assistant"}"#, "", write)
     }
 
@@ -185,31 +183,31 @@ impl ChatStream {
         text: &str,
         logprobs_json: &str,
         write: &mut dyn FnMut(&str) -> bool,
-    ) -> bool {
+    ) -> Made<bool> {
         if text.is_empty() {
-            return true;
+            return Ok(true);
         }
         let field = if reasoning { "reasoning_content" } else { "content" };
         self.scratch.clear();
-        self.scratch.push_str(&self.prefix);
-        self.scratch.push_str("{\"");
-        self.scratch.push_str(field);
-        self.scratch.push_str("\":\"");
-        push_json_escaped(&mut self.scratch, text);
-        self.scratch.push_str("\"}");
+        push(&mut self.scratch, &self.prefix)?;
+        push(&mut self.scratch, "{\"")?;
+        push(&mut self.scratch, field)?;
+        push(&mut self.scratch, "\":\"")?;
+        push_json_escaped(&mut self.scratch, text)?;
+        push(&mut self.scratch, "\"}")?;
         if !logprobs_json.is_empty() {
-            self.scratch.push_str(",\"logprobs\":");
-            self.scratch.push_str(logprobs_json);
+            push(&mut self.scratch, ",\"logprobs\":")?;
+            push(&mut self.scratch, logprobs_json)?;
         }
-        self.scratch.push_str(CHUNK_SUFFIX);
-        write(&self.scratch)
+        push(&mut self.scratch, CHUNK_SUFFIX)?;
+        Ok(write(&self.scratch))
     }
 
     pub fn emit_empty_delta(
         &mut self,
         logprobs_json: &str,
         write: &mut dyn FnMut(&str) -> bool,
-    ) -> bool {
+    ) -> Made<bool> {
         self.emit_raw_delta("{}", logprobs_json, write)
     }
 
@@ -218,37 +216,37 @@ impl ChatStream {
         delta: &ToolDelta<'_>,
         logprobs_json: &str,
         write: &mut dyn FnMut(&str) -> bool,
-    ) -> bool {
+    ) -> Made<bool> {
         if !delta.begin && delta.arguments.is_empty() {
-            return true;
+            return Ok(true);
         }
         self.scratch.clear();
-        self.scratch.push_str(&self.prefix);
-        let _ = write!(self.scratch, "{{\"tool_calls\":[{{\"index\":{}", delta.index);
+        push(&mut self.scratch, &self.prefix)?;
+        append(&mut self.scratch, format_args!("{{\"tool_calls\":[{{\"index\":{}", delta.index))?;
         if delta.begin {
-            self.scratch.push_str(",\"id\":\"");
-            push_json_escaped(&mut self.scratch, delta.id);
-            self.scratch.push_str("\",\"type\":\"function\",\"function\":{\"name\":\"");
-            push_json_escaped(&mut self.scratch, delta.name);
-            self.scratch.push_str("\",\"arguments\":\"");
+            push(&mut self.scratch, ",\"id\":\"")?;
+            push_json_escaped(&mut self.scratch, delta.id)?;
+            push(&mut self.scratch, "\",\"type\":\"function\",\"function\":{\"name\":\"")?;
+            push_json_escaped(&mut self.scratch, delta.name)?;
+            push(&mut self.scratch, "\",\"arguments\":\"")?;
         } else {
-            self.scratch.push_str(",\"function\":{\"arguments\":\"");
+            push(&mut self.scratch, ",\"function\":{\"arguments\":\"")?;
         }
-        push_json_escaped(&mut self.scratch, delta.arguments);
-        self.scratch.push_str("\"}}]}");
+        push_json_escaped(&mut self.scratch, delta.arguments)?;
+        push(&mut self.scratch, "\"}}]}")?;
         if !logprobs_json.is_empty() {
-            self.scratch.push_str(",\"logprobs\":");
-            self.scratch.push_str(logprobs_json);
+            push(&mut self.scratch, ",\"logprobs\":")?;
+            push(&mut self.scratch, logprobs_json)?;
         }
-        self.scratch.push_str(CHUNK_SUFFIX);
-        write(&self.scratch)
+        push(&mut self.scratch, CHUNK_SUFFIX)?;
+        Ok(write(&self.scratch))
     }
 
     pub fn emit_progress(
         &mut self,
         prompt_progress_json: &str,
         write: &mut dyn FnMut(&str) -> bool,
-    ) -> bool {
+    ) -> Made<bool> {
         let mut chunk = choice_chunk(
             &self.id,
             self.created,
@@ -256,11 +254,11 @@ impl ChatStream {
             Value::Object(Object::new()),
             None,
             None,
-        );
-        if let Some(progress) = parse_json(prompt_progress_json) {
-            push_member(&mut chunk, "prompt_progress", progress);
+        )?;
+        if let Some(progress) = parse_json(prompt_progress_json)? {
+            push_member(&mut chunk, "prompt_progress", progress)?;
         }
-        write(&sse_frame(&Value::Object(chunk)))
+        Ok(write(&sse_frame(&Value::Object(chunk))?))
     }
 
     pub fn finish(
@@ -271,8 +269,8 @@ impl ChatStream {
         cache_persist: bool,
         metrics: &Metrics,
         write: &mut dyn FnMut(&str) -> bool,
-    ) -> bool {
-        let timings = metrics.timings_value();
+    ) -> Made<bool> {
+        let timings = metrics.timings_value()?;
         let mut terminal = choice_chunk(
             &self.id,
             self.created,
@@ -280,23 +278,23 @@ impl ChatStream {
             Value::Object(Object::new()),
             Some(finish_reason.as_chat_str(has_tool_calls)),
             None,
-        );
-        push_member(&mut terminal, "timings", timings.clone());
-        push_member(&mut terminal, "cache_persist", Value::Bool(cache_persist));
-        if !write(&sse_frame(&Value::Object(terminal))) {
-            return false;
+        )?;
+        push_member(&mut terminal, "timings", copy_value(&timings)?)?;
+        push_member(&mut terminal, "cache_persist", Value::Bool(cache_persist))?;
+        if !write(&sse_frame(&Value::Object(terminal))?) {
+            return Ok(false);
         }
         if include_usage {
-            let mut usage_chunk = base_chunk(&self.id, self.created, &self.model);
-            push_member(&mut usage_chunk, "choices", Value::Array(Vec::new()));
-            push_member(&mut usage_chunk, "usage", usage_json(metrics));
-            push_member(&mut usage_chunk, "timings", timings);
-            push_member(&mut usage_chunk, "cache_persist", Value::Bool(cache_persist));
-            if !write(&sse_frame(&Value::Object(usage_chunk))) {
-                return false;
+            let mut usage_chunk = base_chunk(&self.id, self.created, &self.model)?;
+            push_member(&mut usage_chunk, "choices", Value::Array(Vec::new()))?;
+            push_member(&mut usage_chunk, "usage", usage_json(metrics)?)?;
+            push_member(&mut usage_chunk, "timings", timings)?;
+            push_member(&mut usage_chunk, "cache_persist", Value::Bool(cache_persist))?;
+            if !write(&sse_frame(&Value::Object(usage_chunk))?) {
+                return Ok(false);
             }
         }
-        write(SSE_DONE)
+        Ok(write(SSE_DONE))
     }
 
     fn emit_raw_delta(
@@ -304,29 +302,33 @@ impl ChatStream {
         delta: &str,
         logprobs_json: &str,
         write: &mut dyn FnMut(&str) -> bool,
-    ) -> bool {
+    ) -> Made<bool> {
         self.scratch.clear();
-        self.scratch.push_str(&self.prefix);
-        self.scratch.push_str(delta);
+        push(&mut self.scratch, &self.prefix)?;
+        push(&mut self.scratch, delta)?;
         if !logprobs_json.is_empty() {
-            self.scratch.push_str(",\"logprobs\":");
-            self.scratch.push_str(logprobs_json);
+            push(&mut self.scratch, ",\"logprobs\":")?;
+            push(&mut self.scratch, logprobs_json)?;
         }
-        self.scratch.push_str(CHUNK_SUFFIX);
-        write(&self.scratch)
+        push(&mut self.scratch, CHUNK_SUFFIX)?;
+        Ok(write(&self.scratch))
     }
 }
 
-pub fn stream_error_sse(message: &str, code: &str, write: &mut dyn FnMut(&str) -> bool) -> bool {
+pub fn stream_error_sse(
+    message: &str,
+    code: &str,
+    write: &mut dyn FnMut(&str) -> bool,
+) -> Made<bool> {
     let mut detail = Object::new();
-    push_member(&mut detail, "message", Value::String(message.to_string()));
-    push_member(&mut detail, "type", Value::String("server_error".to_string()));
-    push_member(&mut detail, "code", Value::String(code.to_string()));
+    push_member(&mut detail, "message", string(message)?)?;
+    push_member(&mut detail, "type", string("server_error")?)?;
+    push_member(&mut detail, "code", string(code)?)?;
     let mut err = Object::new();
-    push_member(&mut err, "error", Value::Object(detail));
-    let sent = write(&sse_frame(&Value::Object(err)));
+    push_member(&mut err, "error", Value::Object(detail))?;
+    let sent = write(&sse_frame(&Value::Object(err))?);
     let _ = write(SSE_DONE);
-    sent
+    Ok(sent)
 }
 
 #[cfg(test)]
@@ -335,22 +337,19 @@ mod tests {
 
     #[test]
     fn chat_stream_emits_expected_sse_sequence() {
-        let mut stream = ChatStream::new("chatcmpl-1".into(), 100, "qwen".into());
+        let mut stream = ChatStream::new("chatcmpl-1".into(), 100, "qwen".into()).unwrap();
         let mut frames = Vec::new();
         let mut collect = |s: &str| {
             frames.push(s.to_string());
             true
         };
-        assert!(stream.emit_role(&mut collect));
-        assert!(stream.emit_text_delta(false, "Hi", "", &mut collect));
-        assert!(stream.finish(
-            FinishReason::Stop,
-            false,
-            true,
-            false,
-            &Metrics::default(),
-            &mut collect
-        ));
+        assert!(stream.emit_role(&mut collect).unwrap());
+        assert!(stream.emit_text_delta(false, "Hi", "", &mut collect).unwrap());
+        assert!(
+            stream
+                .finish(FinishReason::Stop, false, true, false, &Metrics::default(), &mut collect)
+                .unwrap()
+        );
         assert_eq!(frames.len(), 5);
         assert!(frames[0].contains(r#""delta":{"role":"assistant"}"#));
         assert!(frames[1].contains(r#""delta":{"content":"Hi"}"#));

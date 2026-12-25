@@ -25,11 +25,10 @@
 
 #include "src/formats/base64/cpp/base64.hpp"
 #include "src/runtime/logging/logging.hpp"
-#include "src/serving/api/api_routes.hpp"
-#include "src/serving/api/image_api.hpp"
-#include "src/serving/api/sdapi.hpp"
-#include "src/serving/vision/image_service.hpp"
 #include "tests/serving/api/pinned_outcomes.hpp"
+#include "tests/serving/api/route_answer.hpp"
+#include "tests/support/http_server.hpp"
+#include "tests/support/image_service.hpp"
 
 namespace {
 
@@ -216,7 +215,8 @@ void Replace(std::string& text, const std::string& from,
 /// A drawn seed as S0, S1, ... in the response and requests.
 void Normalize(Result& result) {
   for (std::size_t i = result.requests.size(); i-- > 0;) {
-    const auto seed = std::to_string((result.seed + i) & server::kMaxImageSeed);
+    const auto seed =
+        std::to_string((result.seed + i) & ((std::uint64_t{1} << 53) - 1));
     const auto name = 'S' + std::to_string(i);
     Replace(result.response, seed, name);
     for (auto& request : result.requests)
@@ -240,9 +240,9 @@ struct Harness {
 
   void Check(int endpoint, HttpRequest request, const std::string& label) {
     request.request_id = "r1";
-    const Handle handle = endpoint >= kTxt2img
-                              ? Handle(server::HandleSdapiRequest)
-                              : Handle(server::HandleImageApiRequest);
+    const Handle handle = [](const HttpRequest& asked, ImageService& service) {
+      return gufo::test::HandleImageRoute(asked, service);
+    };
     auto result = Run(handle, side, request);
     if (result.status == 200 && !result.requests.empty())
       Reseed(handle, side, request, result);
@@ -274,7 +274,7 @@ std::string Png(int width, int height) {
   image.rgba.resize(static_cast<std::size_t>(width) * height * 4);
   for (std::size_t i = 0; i < image.rgba.size(); ++i)
     image.rgba[i] = static_cast<std::uint8_t>(i * 37 + width);
-  const auto png = server::EncodePng(image);
+  const auto png = gufo::test::EncodePng(image);
   return {png.begin(), png.end()};
 }
 

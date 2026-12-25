@@ -4,6 +4,7 @@
 import fnmatch
 import importlib.util
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -74,6 +75,20 @@ class ReviewRiskTest(unittest.TestCase):
         self.assertIn("minimax_h3_runtime_test", found["src/models/minimax_h3"])
         self.assertIn("inkling2.text_lora", found["src/models/inkling2"])
         self.assertIn("inkling2.probe", found["src/models/inkling2"])
+
+    def test_the_guide_selects_whole_suites(self):
+        pattern = re.compile(RISK.test_filter(["http_server_test", "json_test"]))
+        for name in ("json_test", "http_server_test.keeps a connection"):
+            self.assertTrue(pattern.search(name), name)
+        for name in ("json_test_more", "old_json_test"):
+            self.assertFalse(pattern.search(name), name)
+        guide = RISK.markdown({
+            "level": "low", "percentile": 0, "backtest_auc": None, "history_prs": 0, "lines": 1, "median_lines": 1,
+            "prior_fixes": 0, "median_prior_fixes": 0, "components": [], "tests": {"c": ["a_test", "b_test"]},
+            "gpu_tests": ["b_test"], "crates": [], "untested": [], "checks": [], "obligations": [],
+            "functional": [], "hot_files": []})
+        self.assertIn(r"--preset cpu-test -R '^(a_test)(\.|$)'`", guide)
+        self.assertIn(r"--preset gpu-full -R '^(b_test)(\.|$)'`", guide)
 
     def test_crates_of_changed_paths(self):
         crates = RISK.touched_crates(["src/protocol/chat_request/src/lib.rs",

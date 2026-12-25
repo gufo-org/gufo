@@ -85,7 +85,7 @@ impl<H: Host> Session<H> {
         self.language = language;
         self.prompt = prompt;
         if let Some(settings) = vad {
-            self.reset_vad(settings)?;
+            self.reset_vad(settings);
         }
         self.send_session("session.updated")
     }

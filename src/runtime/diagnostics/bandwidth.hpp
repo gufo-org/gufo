@@ -7,7 +7,7 @@
 #include <string_view>
 #include <vector>
 
-#include "src/runtime/diagnostics/fingerprint.hpp"
+#include "src/runtime/diagnostics/machine_inventory.hpp"
 
 namespace gufo::diagnostics {
 
@@ -56,7 +56,7 @@ struct BandwidthReport {
     const BandwidthOptions& options);
 
 [[nodiscard]] BandwidthReport RunBandwidthBenchmark(
-    const BandwidthOptions& options, const MachineFingerprint& fingerprint);
+    const BandwidthOptions& options, const std::string& fingerprint_id);
 
 }  // namespace gufo::diagnostics
 

@@ -7,9 +7,12 @@
 // the package's kernels. The caller owns scheduling, admission and caching;
 // no Loom service, session cache or HTTP is involved.
 //
-// Calls on one handle must be serialized by the caller. Functions return 0 on
-// success; on failure they return nonzero and loom_text_embed_error() names
-// the cause.
+// The caller serializes the calls on one handle, with these exceptions, which
+// may run on any thread beside each other and beside an epoch: chat_prepare,
+// request_free of a request without projected images, tokenize, detokenize,
+// vocabulary_size and is_stop_token. Functions return 0 on success; on failure
+// they return nonzero and loom_text_embed_error() names the cause of the
+// calling thread's last failure.
 
 #ifndef LOOM_TEXT_EMBED_H_
 #define LOOM_TEXT_EMBED_H_
@@ -73,6 +76,8 @@ void loom_text_embed_info(const loom_text_embed_t* embed,
 // Renders an OpenAI chat request body with the package's chat program and
 // returns its prompt tokens (tokens may be NULL to count only), plus the
 // request's source-validated options (sampling, thinking) for row binding.
+// Beside epochs, a call with tokens waits for its moment; one without is taken
+// for part of a step (binding a row's sampling) and goes first.
 int loom_text_embed_chat_prepare(loom_text_embed_t* embed, const char* body,
                                  size_t body_size, int32_t* tokens,
                                  size_t capacity, size_t* out_count,
@@ -81,14 +86,18 @@ void loom_text_embed_request_free(loom_text_embed_request_t* request);
 
 // Images of a prepared request (image_url parts in the body). media returns
 // the input ranges [offset, offset + count) that each image's projected
-// features replace, in order, and their number. project runs the package's
-// image component on them; prefill_request then consumes request input
+// features replace, in order, and their number. project_from runs the
+// package's image component on those that end after the first `consumed`
+// tokens, which the row already holds; it does nothing while their features
+// are at hand. prefill_request then consumes request input
 // [offset, offset + count) on a row, features included, selecting the next
-// token when select is nonzero.
+// token when select is nonzero. The package may consume fewer tokens: the
+// row's position tells how many, and the caller submits the rest again.
 size_t loom_text_embed_request_media(const loom_text_embed_request_t* request,
                                      uint32_t* offsets, uint32_t* counts,
                                      size_t capacity);
-int loom_text_embed_request_project(loom_text_embed_request_t* request);
+int loom_text_embed_project_from(loom_text_embed_request_t* request,
+                                 size_t consumed);
 int loom_text_embed_row_prefill_request(loom_text_embed_t* embed, uint32_t row,
                                         loom_text_embed_request_t* request,
                                         size_t offset, size_t count,
@@ -194,6 +203,11 @@ int loom_text_embed_verify_batch_drafts(
     loom_text_embed_t* embed, const uint32_t* rows, size_t count,
     const uint32_t* limits, const int32_t* drafts, const uint32_t* draft_counts,
     int32_t* tokens, uint32_t* counts, uint32_t* consumed);
+// Tokens the package's drafter proposed for the row in its last verified
+// epoch: it may stop short of draft_depth. UINT32_MAX when the package does not
+// report them, zero when the row did not draft.
+uint32_t loom_text_embed_row_proposals(const loom_text_embed_t* embed,
+                                       uint32_t row);
 
 // Row checkpoints: the exact consumed state of a row, sharing its device
 // pages (copy-on-write) until released. Restoring replaces a row's state.
@@ -279,6 +293,9 @@ typedef struct loom_text_embed_options_ex_t {
   // Nonzero: the spans one epoch holds (at least rows, at most the package's
   // prefill capacity). Zero: one span per row.
   uint32_t span_capacity;
+  // Nonzero opens the package without its drafter (draft_depth 0): neither the
+  // drafter's weights nor its state are loaded.
+  uint32_t undrafted;
 } loom_text_embed_options_ex_t;
 
 int loom_text_embed_open_ex(const loom_text_embed_options_ex_t* options,

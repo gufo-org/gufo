@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -9,22 +10,17 @@
 #include <memory>
 #include <optional>
 #include <span>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-#include "src/cli/bench/bench.hpp"
-#include "src/cli/prompt/prompt.hpp"
-#include "src/cli/provider_options.hpp"
-#include "src/cli/runner_cli.hpp"
 #include "src/platform/os/os_info.hpp"
+#include "src/runtime/logging/logging.hpp"
 #include "src/serving/text/speculative_settings.hpp"
 #include "tests/fixtures/gguf_builder.hpp"
 #include "tests/support/cli_command_line.hpp"
-#include "tests/support/temporary_directory.hpp"
 
 namespace {
 
@@ -451,12 +447,7 @@ bool CheckSpeculativeDefaults(std::string_view command,
 }
 
 bool CheckHelp(std::string_view command) {
-  std::ostringstream captured;
-  auto* const previous = std::cout.rdbuf(captured.rdbuf());
-  const std::array<const char*, 1> args = {"--help"};
-  Run(command, args);
-  std::cout.rdbuf(previous);
-  const auto help = captured.str();
+  const auto help = gufo::test::TextCommandHelp(command);
   const bool listed =
       help.find("Provider options:") != std::string::npos &&
       help.find("--fixture-flag") != std::string::npos &&
@@ -501,48 +492,15 @@ bool CheckSamplingDefaults(std::string_view command, const char* model) {
   const std::array<const char*, 2> args = {"--model", model};
   const int status = Run(command, args);
   const bool rejected = status == 1 && dispatched.empty();
-  // The omitted temperature must pick the invalid model preset; an explicit
-  // zero overrides it and reaches the shared runner in both build presets.
-  bool shared_ok = true;
-  for (bool override : {false, true}) {
-    std::vector<const char*> shared_args{"--model", model, "--lora", "a.gguf"};
-    if (override)
-      shared_args.insert(shared_args.end(), {"--temperature", "0"});
-    std::ostringstream errors;
-    auto* previous = std::cerr.rdbuf(errors.rdbuf());
-    const auto shared_status = Run(command, shared_args);
-    std::cerr.rdbuf(previous);
-    const bool invalid = errors.str().find("invalid model sampling defaults") !=
-                         std::string::npos;
-    shared_ok &=
-        shared_status == 1 && dispatched.empty() && invalid == !override;
-  }
   invalid_defaults = false;
-  return rejected && shared_ok;
-}
-
-// The runner options `flags` give a provider without a driver, as the command
-// parses them and prepares its runner; false when either rejects them.
-bool PrepareRunner(std::string_view command, std::string_view provider_id,
-                   std::vector<const char*> flags,
-                   gufo::ext::TextRunnerOptions* options) {
-  const auto* provider = gufo::ext::FindTextProvider(provider_id);
-  std::string error;
-  if (command == "bench") {
-    const auto parsed = gufo::test::ParseBenchOptions(flags, &error);
-    return parsed &&
-           gufo::cli::PrepareRunnerOptions(*parsed, *provider, options, &error);
-  }
-  const auto parsed = gufo::test::ParsePromptOptions(flags, &error);
-  return parsed &&
-         gufo::cli::PrepareRunnerOptions(*parsed, *provider, options, &error);
+  return rejected;
 }
 
 // A provider without a driver loads its runner with the speculative
 // configuration `gufo serve` would give it: the backend, the draft model of
 // that backend's option and the provider's draft settings. The factory then
 // accepts or rejects the backend, so speculation is never dropped silently.
-// The preparation is checked in every build; the load needs the GPU engine.
+// The load needs the GPU engine; tests/cli/text checks the settings without.
 bool CheckRunnerSpeculative(std::string_view command,
                             const std::string& model) {
   runner_error.clear();
@@ -607,13 +565,6 @@ bool CheckRunnerSpeculative(std::string_view command,
            received.draft_policy == entry.policy;
   };
   for (const auto& entry : cases) {
-    gufo::ext::TextRunnerOptions prepared;
-    if (!PrepareRunner(command, "runner-text", entry.flags, &prepared) ||
-        !matches(prepared.speculative, entry)) {
-      return Fail(command,
-                  "the runner options must carry the speculative "
-                  "settings");
-    }
     runner_created = 0;
     runner_speculative = {};
     const int status = Run(command, model, entry.flags);
@@ -652,16 +603,6 @@ bool CheckMissingDraftModel(std::string_view command,
                   {"dspark", Backend::kDSpark}};
   for (const auto& [backend, expected] : backends) {
     const std::vector<const char*> flags = {"--speculative", backend};
-    for (const auto* provider : {"runner-text", "self-draft-text"}) {
-      gufo::ext::TextRunnerOptions prepared;
-      if (!PrepareRunner(command, provider, flags, &prepared) ||
-          prepared.speculative.backend != expected ||
-          !prepared.speculative.draft_model_path.empty()) {
-        return Fail(command,
-                    "a runner must receive a backend without its "
-                    "draft model");
-      }
-    }
     for (const auto& [model, self_draft] : runner_models) {
       runner_created = 0;
       runner_speculative = {};
@@ -877,295 +818,6 @@ bool CheckUnsizedTensors(std::string_view command) {
                    "them");
 }
 
-namespace {
-
-// A server backend that, like the scheduler, hands Wait the answer's pieces
-// only for a streamed request; every request's history is kept.
-class ChatBackend final : public gufo::server::TextGenerationBackend {
-public:
-  std::vector<gufo::server::ChatRequest> requests;
-  std::vector<std::string> raw_prompts;
-  std::vector<std::size_t> raw_limits;
-  std::size_t max_tokens = 0;
-  gufo::sampling::SamplingConfig sampling;
-
-  std::string model_id() const override { return "chat-fixture"; }
-  bool ready() const override { return true; }
-  mutable std::size_t token_counts = 0;
-  std::size_t count_tokens(std::string_view text) const override {
-    ++token_counts;
-    return text.size();
-  }
-  std::shared_ptr<GenerationRequest> start_complete(
-      std::string_view prompt, std::size_t limit,
-      const gufo::sampling::SamplingConfig& config,
-      const CancellationCheck& cancelled, bool stream, bool /*ignore_eos*/,
-      std::string_view client, const std::vector<std::string>& stops,
-      bool progress, bool cache_prompt, bool cache_persist, bool cache_capture,
-      std::span<const gufo::ext::TextLoraScale> lora) override {
-    // The fixture's raw completion has no end-of-sequence token.
-    return TextGenerationBackend::start_complete(
-        prompt, limit, config, cancelled, stream, false, client, stops,
-        progress, cache_prompt, cache_persist, cache_capture, lora);
-  }
-  Result complete(std::string_view prompt, std::size_t limit,
-                  const gufo::sampling::SamplingConfig& config,
-                  const CancellationCheck&, const TokenCallback& on_token,
-                  std::string_view, const std::vector<std::string>&, bool, bool,
-                  bool) override {
-    raw_prompts.emplace_back(prompt);
-    raw_limits.push_back(limit);
-    max_tokens = limit;
-    sampling = config;
-    Result result;
-    result.text = "raw answer";
-    if (on_token)
-      on_token(gufo::server::TokenPiece(result.text));
-    return result;
-  }
-  Result chat(const gufo::server::ChatRequest& request, std::size_t limit,
-              const gufo::sampling::SamplingConfig& config,
-              const CancellationCheck&,
-              const TokenCallback& on_token) override {
-    requests.push_back(request);
-    max_tokens = limit;
-    sampling = config;
-    return Pending(requests.size(), true).Wait(on_token, {}, {});
-  }
-  std::shared_ptr<GenerationRequest> start_chat(
-      const gufo::server::ChatRequest& request, std::size_t,
-      const gufo::sampling::SamplingConfig&, const CancellationCheck&,
-      bool stream_output) override {
-    requests.push_back(request);
-    return std::make_shared<Pending>(requests.size(), stream_output);
-  }
-
-private:
-  class Pending final : public GenerationRequest {
-  public:
-    Pending(std::size_t turn, bool stream) : turn_(turn), stream_(stream) {}
-    Result Wait(const TokenCallback& on_token, const ProgressCallback&,
-                const StartCallback&) override {
-      const std::vector<std::string> pieces = {
-          "<think>why ", std::to_string(turn_), "</think>", "Answer ",
-          std::to_string(turn_)};
-      Result result;
-      for (const auto& piece : pieces) {
-        result.text += piece;
-        if (stream_ && on_token)
-          on_token(gufo::server::TokenPiece(piece));
-      }
-      result.completion_tokens = pieces.size();
-      return result;
-    }
-    void Cancel() noexcept override {}
-
-  private:
-    std::size_t turn_;
-    bool stream_;
-  };
-};
-
-class ImageFiles {
-public:
-  ImageFiles() {
-    for (std::size_t i = 0; i < bytes.size(); ++i) {
-      const auto path = directory.path() / (std::to_string(i) + ".png");
-      std::ofstream(path, std::ios::binary)
-          .write(reinterpret_cast<const char*>(bytes[i].data()),
-                 static_cast<std::streamsize>(bytes[i].size()));
-      paths.push_back(path.string());
-    }
-  }
-
-  bool Matches(const gufo::ext::ChatMessage& message) const {
-    if (message.images.size() != bytes.size())
-      return false;
-    for (std::size_t i = 0; i < bytes.size(); ++i) {
-      const auto& image = message.images[i];
-      if (image.offset != 0 || !image.bytes || *image.bytes != bytes[i] ||
-          image.detail != gufo::ext::ChatMessage::ImageDetail::kAuto)
-        return false;
-    }
-    return true;
-  }
-
-  TemporaryDirectory directory{"gufo-cli-images"};
-  const std::array<std::vector<std::uint8_t>, 2> bytes{
-      {{'a', 0, 'b'}, {0xff, 'c'}}};
-  std::vector<std::string> paths;
-};
-
-}  // namespace
-
-// The runner-only prompt boundary carries ordered images and request options,
-// while raw text still uses complete(). File failures must not reach a backend.
-bool CheckPromptSession() {
-  ChatBackend backend;
-  ImageFiles images;
-  gufo::ext::TextPromptOptions options;
-  options.prompt_text = "Compare";
-  options.system_prompt = "Be brief.";
-  options.image_paths = images.paths;
-  options.add_vision_id = true;
-  options.reasoning_mode = "off";
-  options.max_tokens = 23;
-  options.sampling.temperature = 0.25F;
-  options.sampling.seed = 7;
-  std::ostringstream out;
-  const auto result = gufo::cli::RunPromptSession(backend, options, out);
-  const bool images_ok =
-      backend.requests.size() == 1 && backend.raw_prompts.empty() &&
-      backend.requests[0].messages.size() == 2 &&
-      backend.requests[0].messages[0].role == gufo::ext::ChatRole::kSystem &&
-      backend.requests[0].messages[0].content == "Be brief." &&
-      backend.requests[0].messages[0].images.empty() &&
-      backend.requests[0].messages[1].role == gufo::ext::ChatRole::kUser &&
-      backend.requests[0].messages[1].content == "Compare" &&
-      images.Matches(backend.requests[0].messages[1]) &&
-      backend.requests[0].add_vision_id &&
-      backend.requests[0].reasoning.enabled == false &&
-      backend.max_tokens == 23 && backend.sampling.temperature == 0.25F &&
-      backend.sampling.seed == 7 && out.str() == result.text &&
-      result.text == "<think>why 1</think>Answer 1";
-  if (!images_ok)
-    return Fail("prompt", "images and prompt options must reach chat()");
-
-  options.image_paths = {(images.directory.path() / "missing.png").string()};
-  try {
-    gufo::cli::RunPromptSession(backend, options, out);
-    return Fail("prompt", "a missing image must fail before dispatch");
-  } catch (const std::runtime_error& error) {
-    if (std::string(error.what()).find(options.image_paths[0]) ==
-        std::string::npos)
-      return Fail("prompt", "an image read error must identify its path");
-  }
-  options.use_chat_template = false;
-  try {
-    gufo::cli::RunPromptSession(backend, options, out);
-    return Fail("prompt", "raw images must fail before dispatch");
-  } catch (const std::invalid_argument& error) {
-    if (std::string(error.what()) != "--raw cannot be used with --image")
-      return Fail("prompt", "raw images must have an explicit error");
-  }
-  if (backend.requests.size() != 1 || !backend.raw_prompts.empty())
-    return Fail("prompt", "invalid image requests must not reach a backend");
-
-  options.image_paths.clear();
-  options.add_vision_id = false;
-  out.str("");
-  gufo::cli::RunPromptSession(backend, options, out);
-  if (backend.raw_prompts != std::vector<std::string>{"Compare"} ||
-      backend.requests.size() != 1 || out.str() != "raw answer")
-    return Fail("prompt", "raw text must keep the complete() path");
-  options.use_chat_template = true;
-  options.system_prompt.clear();
-  options.reasoning_mode = "auto";
-  options.reasoning_effort = "low";
-  options.preserve_thinking = "off";
-  gufo::cli::RunPromptSession(backend, options, out);
-  const auto& reasoning = backend.requests.back().reasoning;
-  if (reasoning.enabled != true ||
-      reasoning.effort != gufo::ReasoningEffort::kLow ||
-      reasoning.preserve_thinking != false)
-    return Fail("prompt",
-                "runner must receive reasoning effort and preservation");
-  options.reasoning_effort = "auto";
-  options.preserve_thinking = "auto";
-  gufo::cli::RunPromptSession(backend, options, out);
-  const auto& text_request = backend.requests.back();
-  return text_request.messages.size() == 1 &&
-                 text_request.messages[0].content == "Compare" &&
-                 text_request.messages[0].images.empty() &&
-                 !text_request.add_vision_id &&
-                 !text_request.reasoning.enabled &&
-                 !text_request.reasoning.effort &&
-                 !text_request.reasoning.preserve_thinking
-             ? true
-             : Fail("prompt", "text-only chat defaults must be retained");
-}
-
-// `gufo chat` on a runner-only provider prints each streamed answer and keeps
-// the conversation, reasoning apart, for the next turn.
-bool CheckChatSession() {
-  ChatBackend backend;
-  gufo::ext::TextPromptOptions options;
-  options.system_prompt = "Be brief.";
-  options.reasoning_effort = "xhigh";
-  options.preserve_thinking = "on";
-  ImageFiles images;
-  options.image_paths = images.paths;
-  options.add_vision_id = true;
-  std::istringstream in("\nfirst\n\nsecond\n/exit\nnever\n");
-  std::ostringstream out;
-  std::size_t answers = 0;
-  const int status = gufo::cli::RunChatSession(
-      backend, options, in, out,
-      [&](const gufo::server::TextGenerationBackend::Result&) {
-        ++answers;
-        if (answers == 1) {
-          for (const auto& path : images.paths)
-            std::filesystem::remove(path);
-        }
-      });
-  using Role = gufo::ext::ChatRole;
-  const auto& requests = backend.requests;
-  for (const auto& request : requests) {
-    if (request.reasoning.enabled != true ||
-        request.reasoning.effort != gufo::ReasoningEffort::kXHigh ||
-        request.reasoning.preserve_thinking != true)
-      return Fail("chat", "every turn must receive the reasoning options");
-  }
-  const auto is = [](const gufo::ext::ChatMessage& message, Role role,
-                     std::string_view content, std::string_view thought = {}) {
-    return message.role == role && message.content == content &&
-           message.thought == thought;
-  };
-  const bool ok =
-      status == 0 && answers == 2 &&
-      out.str() ==
-          "\n> \n> <think>why 1</think>Answer 1\n\n> \n> <think>why "
-          "2</think>Answer 2\n\n> " &&
-      requests.size() == 2 && requests[0].messages.size() == 2 &&
-      is(requests[0].messages[0], Role::kSystem, "Be brief.") &&
-      is(requests[0].messages[1], Role::kUser, "first") &&
-      requests[0].add_vision_id && images.Matches(requests[0].messages[1]) &&
-      requests[1].messages.size() == 4 && requests[1].add_vision_id &&
-      images.Matches(requests[1].messages[1]) &&
-      is(requests[1].messages[2], Role::kAssistant, "Answer 1", "why 1") &&
-      is(requests[1].messages[3], Role::kUser, "second") &&
-      requests[1].messages[3].images.empty() &&
-      requests[0].messages[1].images[0].bytes ==
-          requests[1].messages[1].images[0].bytes;
-  if (!ok)
-    std::cerr << "chat output: " << out.str() << "\n";
-  return ok ? true
-            : Fail("chat", "streamed history must retain first-turn images");
-}
-
-bool CheckChatImageErrors() {
-  ChatBackend backend;
-  ImageFiles images;
-  gufo::ext::TextPromptOptions options;
-  options.image_paths = {(images.directory.path() / "missing.png").string()};
-  std::istringstream in("first\n");
-  std::ostringstream out;
-  try {
-    gufo::cli::RunChatSession(backend, options, in, out);
-    return Fail("chat", "a missing first-turn image must fail before dispatch");
-  } catch (const std::runtime_error& error) {
-    if (std::string(error.what()).find(options.image_paths[0]) ==
-        std::string::npos)
-      return Fail("chat", "an image read error must identify its path");
-  }
-  std::istringstream exit("/exit\n");
-  return gufo::cli::RunChatSession(backend, options, exit, out) == 0 &&
-                 backend.requests.empty()
-             ? true
-             : Fail("chat",
-                    "exiting before the first turn must not read images");
-}
-
 // `--concurrency` above 1 reaches only a driver whose provider declares
 // `bench_concurrency`; other drivers and the shared runner refuse it before
 // loading weights, and a list of ones runs as before.
@@ -1190,62 +842,28 @@ bool CheckBenchConcurrency(const std::string& model, const std::string& other,
   return true;
 }
 
-bool CheckBenchSession() {
-  const struct {
-    std::vector<std::size_t> prompts, generations, lengths, limits;
-  } cases[] = {
-      {{4, 8}, {}, {4, 8}, {1, 1}},
-      {{}, {5, 9}, {1, 1}, {5, 9}},
-      {{4, 8}, {5, 9}, {4, 4, 8, 8}, {5, 9, 5, 9}},
+// The in-process server backend logs as a command, warnings and errors only,
+// unless --verbose asks for the server's lines.
+bool CheckRunnerLogLevel(std::string_view command, const std::string& runner) {
+  using gufo::server::Logger;
+  using gufo::server::LogLevel;
+  const auto level_after = [&](std::vector<const char*> flags) {
+    Logger::SetLevel(LogLevel::kInfo);
+    Run(command, runner, std::move(flags));
+    const auto level = Logger::Level();
+    Logger::SetLevel(LogLevel::kInfo);
+    return level;
   };
-  for (const auto& [prompts, generations, expected_lengths, expected_limits] :
-       cases) {
-    ChatBackend backend;
-    std::ostringstream out;
-    gufo::ext::Registry registry;
-    gufo::cli::ProviderOptions provider(registry, "bench");
-    gufo::cli::BenchCommandLine line;
-    line.n_prompt_given = !prompts.empty();
-    line.n_gen_given = !generations.empty();
-    if (line.n_prompt_given)
-      line.options.n_prompts = prompts;
-    if (line.n_gen_given)
-      line.options.n_gens = generations;
-    const auto opt =
-        gufo::cli::CheckBenchCommandLine(std::move(line), provider);
-    if (!opt)
-      return Fail("bench", "one-sided workloads must pass CLI validation");
-    gufo::cli::RunBenchSession(backend, *opt, out);
-    std::vector<std::size_t> lengths;
-    for (const auto& prompt : backend.raw_prompts)
-      lengths.push_back(prompt.size());
-    if (lengths != expected_lengths || backend.raw_limits != expected_limits)
-      return Fail("bench", "runner must execute each requested workload");
-    const auto rows = out.str();
-    if ((rows.find("| pp") != std::string::npos) != !prompts.empty() ||
-        (rows.find("| tg") != std::string::npos) != !generations.empty())
-      return Fail("bench", "runner must print only requested timing rows");
-  }
-
-  // The byte-count backend makes the reference prefix unambiguous. Bound
-  // tokenizer calls instead of measuring wall time on the test machine.
-  ChatBackend backend;
-  gufo::ext::TextBenchOptions options;
-  options.n_prompts = {32768};
-  options.n_gens = {1};
-  options.repetitions = 1;
-  std::ostringstream out;
-  gufo::cli::RunBenchSession(backend, options, out);
-  std::string expected;
-  while (expected.size() < 32768)
-    expected += " the quick brown fox jumps over the lazy dog";
-  expected.resize(32768);
-  if (backend.raw_prompts.size() != 1 || backend.raw_prompts[0] != expected ||
-      backend.token_counts > 80)
-    return Fail(
-        "bench",
-        "long prompts need the same prefix with bounded tokenizer calls");
-  return true;
+#if defined(ENGINE_ENABLE_HIP)
+  constexpr auto quiet = LogLevel::kWarn;
+#else
+  // Without the GPU engine no runner loads.
+  constexpr auto quiet = LogLevel::kInfo;
+#endif
+  return level_after({}) == quiet &&
+                 level_after({"--verbose"}) == LogLevel::kInfo
+             ? true
+             : Fail(command, "only --verbose shows the server's log lines");
 }
 
 int main(int argc, char** argv) {
@@ -1302,6 +920,8 @@ int main(int argc, char** argv) {
       CheckHelp(command) && CheckSpeculativeConfig() &&
       CheckBuiltInMtpHead(command) && CheckServeMtpDefault() &&
       CheckRunnerSpeculative(command, runner_path.string()) &&
+      CheckRunnerLogLevel(command, runner_path.string()) &&
+      CheckRunnerLogLevel(command, runner_path.string()) &&
       CheckMissingDraftModel(command, model,
                              {{runner_path.string(), false},
                               {self_draft_path.string(), true},
@@ -1309,12 +929,9 @@ int main(int argc, char** argv) {
                               {self_draft_dir.string(), true}});
   const bool unsized_ok =
       CheckUnsizedTensors(command) &&
-      (command != "prompt" || CheckPromptSession()) &&
-      (command != "chat" || (CheckChatSession() && CheckChatImageErrors())) &&
       (command != "bench" ||
-       (CheckBenchSession() &&
-        CheckBenchConcurrency(model, other_path.string(),
-                              {runner_path.string(), runner_dir.string()})));
+       CheckBenchConcurrency(model, other_path.string(),
+                             {runner_path.string(), runner_dir.string()}));
   std::filesystem::remove(path);
   std::filesystem::remove(other_path);
   std::filesystem::remove(runner_path);

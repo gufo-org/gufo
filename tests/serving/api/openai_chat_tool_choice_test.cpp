@@ -10,9 +10,9 @@ TEST_CASE("TestToolChoiceEnforcement") {
   backend.pieces = {"ordinary text"};
   auto body = gufo::json::parse(
       R"({"model":"test-model","messages":[{"role":"user","content":"call f"}],"tool_choice":"required","tools":[{"type":"function","function":{"name":"f","parameters":{}}}]})");
-  Expect(gufo::server::HandleOpenAiChat(Request(body.dump()), backend).status ==
-             502,
-         "ordinary text cannot fulfill required tool choice");
+  Expect(
+      gufo::test::HandleOpenAiChat(Request(body.dump()), backend).status == 502,
+      "ordinary text cannot fulfill required tool choice");
 }
 
 // A Qwen pair of newlines is content, not a held call opener.
@@ -27,24 +27,24 @@ TEST_CASE("TestBackendSamplingDefaults") {
       .sampling = {.temperature = 0.25F},
   };
 
-  const auto default_response = gufo::server::HandleOpenAiChat(Request(R"({
+  const auto default_response = gufo::test::HandleOpenAiChat(Request(R"({
         "model":"test-model",
         "messages":[{"role":"user","content":"hello"}]
       })"),
-                                                               backend);
+                                                             backend);
   Expect(default_response.status == 200, "Defaulted request is accepted");
   Expect(backend.last_max_tokens == 37,
          "Backend max-token default reaches generation");
   Expect(backend.last_temperature > 0.24F && backend.last_temperature < 0.26F,
          "Backend temperature default reaches generation");
 
-  const auto override_response = gufo::server::HandleOpenAiChat(Request(R"({
+  const auto override_response = gufo::test::HandleOpenAiChat(Request(R"({
         "model":"test-model",
         "messages":[{"role":"user","content":"hello"}],
         "max_tokens":11,
         "temperature":0
       })"),
-                                                                backend);
+                                                              backend);
   Expect(override_response.status == 200, "Sampling override is accepted");
   Expect(backend.last_max_tokens == 11,
          "Explicit max tokens override the backend default");
@@ -125,7 +125,7 @@ TEST_CASE("TestProviderSamplingDefaults") {
           });
   backend.defaults.sampling.constraint = constraint;
   auto send = [&](const std::string& fields) {
-    const auto response = gufo::server::HandleOpenAiChat(
+    const auto response = gufo::test::HandleOpenAiChat(
         Request("{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\","
                 "\"content\":\"hello\"}]" +
                 fields + "}"),
@@ -177,7 +177,7 @@ TEST_CASE("TestProviderSamplingDefaults") {
 
 TEST_CASE("TestCompleteToolDefinitionsReachTemplate") {
   FakeBackend backend;
-  const auto response = gufo::server::HandleOpenAiChat(Request(R"({
+  const auto response = gufo::test::HandleOpenAiChat(Request(R"({
     "model":"test-model",
     "messages":[{"role":"user","content":"Emit a value."}],
     "tools":[{"type":"function","function":{"parameters":{
@@ -185,7 +185,7 @@ TEST_CASE("TestCompleteToolDefinitionsReachTemplate") {
       "description":"","name":"emit"},
       "vendor":{"version":2}}]
   })"),
-                                                       backend);
+                                                     backend);
   Expect(response.status == 200 && backend.last_request.tools.size() == 1,
          "complete function definition reaches the backend");
   const auto& tool = backend.last_request.tools.front();
@@ -221,7 +221,7 @@ TEST_CASE("TestFlatToolFieldsReachTemplate") {
     flat["type"] = "function";
     body["tools"].push_back(flat);
     const auto response =
-        gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+        gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
     Expect(response.status == 200 && backend.last_request.tools.size() == 1,
            "Flat function with additional fields is accepted");
     const auto flat_tools = backend.last_request.tools;
@@ -240,7 +240,7 @@ TEST_CASE("TestFlatToolFieldsReachTemplate") {
     body["tools"] = gufo::json::Value::array();
     body["tools"].push_back(canonical);
     const auto nested_response =
-        gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+        gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
     Expect(nested_response.status == 200, "Nested equivalent is accepted");
     const auto nested_prompt = gufo::tokenization::QwenChatTemplate::Render(
         backend.last_request.messages, backend.last_request.tools, options);

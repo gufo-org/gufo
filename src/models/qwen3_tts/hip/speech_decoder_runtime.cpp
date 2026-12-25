@@ -1,24 +1,21 @@
 #include "src/models/qwen3_tts/hip/speech_decoder_runtime.hpp"
 
-#include <unordered_map>
 #include <utility>
 
 #if defined(ENGINE_ENABLE_HIP)
 
 #include <hip/hip_runtime.h>
-#include <rocblas/rocblas.h>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
+#include <functional>
 #include <gufo/ext/experimental/arch.hpp>
-#include <gufo/ext/experimental/rocblas_gemm.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
-#include <gufo/ext/mapped_prefetch.hpp>
 #include <initializer_list>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <ranges>
@@ -29,7 +26,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/models/qwen3_tts/hip/speech_decoder_ops.hpp"
+#include "src/models/qwen3_tts/hip/speech_decoder_stages.hpp"
 #include "src/models/qwen3_tts/loader.hpp"
 
 namespace gufo::models::qwen3_tts::hip {
@@ -38,10 +35,21 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr std::size_t kCodeGroups = 16;
-constexpr std::size_t kCodebookDimension = 256;
+constexpr std::size_t kCodebookSize = 2048;
+constexpr int kCodebookDimension = 256;
+constexpr std::size_t kTransformerLayers = 8;
+constexpr std::size_t kHeadWidth = 64;
+constexpr std::size_t kAttentionWidth = 1024;
+constexpr std::size_t kAttentionParts = 2 * kTransformerLayers;
 constexpr std::size_t kSamplesPerCode = 1920;
 constexpr std::size_t kChunkFrames = 300;
 constexpr std::size_t kLeftContextFrames = 25;
+constexpr std::size_t kBlockPositions = kLeftContextFrames + kChunkFrames;
+constexpr std::size_t kPassFrames = 16;
+/// Of a pass through the transformer alone.
+constexpr std::size_t kTransformerPassFrames = 64;
+/// Frames before a sample that the stages after the transformer need for it.
+constexpr std::size_t kSampleContextFrames = 11;
 
 void SetError(std::string* error, std::string message) {
   if (error != nullptr) {
@@ -53,13 +61,6 @@ void RequireHip(hipError_t status, std::string_view operation) {
   if (status != hipSuccess) {
     throw std::runtime_error(std::string(operation) + ": " +
                              hipGetErrorString(status));
-  }
-}
-
-void RequireRocblas(rocblas_status status, std::string_view operation) {
-  if (status != rocblas_status_success) {
-    throw std::runtime_error(std::string(operation) + ": status " +
-                             std::to_string(static_cast<int>(status)));
   }
 }
 
@@ -112,107 +113,6 @@ private:
   std::size_t count_{0};
 };
 
-class DeviceRegion {
-public:
-  DeviceRegion() = default;
-  ~DeviceRegion() {
-    if (owns_device_ && allocation_ != nullptr) {
-      (void)hipFree(allocation_);
-    }
-    if (registered_ && host_ != nullptr) {
-      (void)hipHostUnregister(const_cast<std::byte*>(host_));
-    }
-  }
-
-  DeviceRegion(const DeviceRegion&) = delete;
-  DeviceRegion& operator=(const DeviceRegion&) = delete;
-
-  /// True when the GPU reads the file mapping itself (hipHostRegister
-  /// fallback): its host pages must then stay resident.
-  [[nodiscard]] bool host_mapped() const noexcept { return registered_; }
-
-  bool Initialize(MappedRegion region, const LoadResult& model,
-                  std::string* error) {
-    host_ = region.data;
-    size_ = region.size;
-    payload_offset_ = region.payload_offset;
-    // The supported gfx1151 APU shares physical memory with the CPU, but
-    // hipMalloc uses coarse-grained pages that the GPU caches and streams
-    // faster than host-registered safetensors pages.
-    if (TryCopy(model) || TryMap())
-      return true;
-    SetError(error,
-             "cannot make Qwen3-TTS speech-tokenizer weights GPU-visible");
-    return false;
-  }
-
-  [[nodiscard]] const void* Resolve(const std::byte* pointer) const {
-    const auto address = reinterpret_cast<std::uintptr_t>(pointer);
-    const auto base = reinterpret_cast<std::uintptr_t>(host_);
-    if (address < base || address - base >= size_) {
-      return nullptr;
-    }
-    return static_cast<const std::byte*>(device_) + (address - base);
-  }
-
-private:
-  bool TryMap() {
-    core::PrefaultMappedRange(host_, size_);
-    if (hipHostRegister(const_cast<std::byte*>(host_), size_,
-                        hipHostRegisterMapped | hipHostRegisterReadOnly) !=
-        hipSuccess) {
-      return false;
-    }
-    registered_ = true;
-    if (hipHostGetDevicePointer(&device_, const_cast<std::byte*>(host_), 0) ==
-        hipSuccess) {
-      return true;
-    }
-    (void)hipHostUnregister(const_cast<std::byte*>(host_));
-    registered_ = false;
-    device_ = nullptr;
-    return false;
-  }
-
-  bool TryCopy(const LoadResult& model) {
-    constexpr std::size_t kLoadAlignment = 16;
-    const std::size_t shift =
-        (kLoadAlignment - (payload_offset_ % kLoadAlignment)) % kLoadAlignment;
-    void* allocation = nullptr;
-    if (hipMalloc(&allocation, size_ + shift) != hipSuccess) {
-      return false;
-    }
-    allocation_ = allocation;
-    owns_device_ = true;
-    device_ = static_cast<std::byte*>(allocation) + shift;
-    // Never expose the file mapping to HIP's pageable-copy registration cache:
-    // its HMM restore work can repopulate pages after MADV_DONTNEED.
-    const bool copied = [&] {
-      std::string error;
-      auto upload =
-          gufo::hip::WeightUpload::Create(model.WeightUploadRegions(), &error);
-      return upload && upload->CopyMapped(host_, size_, device_, &error) &&
-             upload->Finish(&error);
-    }();
-    if (copied) {
-      return true;
-    }
-    (void)hipFree(allocation_);
-    allocation_ = nullptr;
-    device_ = nullptr;
-    owns_device_ = false;
-    return false;
-  }
-
-  const std::byte* host_{nullptr};
-  void* device_{nullptr};
-  void* allocation_{nullptr};
-  std::size_t size_{0};
-  std::size_t payload_offset_{0};
-  bool owns_device_{false};
-  bool registered_{false};
-};
-
 const Tensor& RequireF32Tensor(const TensorStore& store, std::string_view name,
                                std::span<const std::uint64_t> shape) {
   const Tensor* tensor = store.Find(name);
@@ -228,250 +128,233 @@ const Tensor& RequireF32Tensor(const TensorStore& store, std::string_view name,
   return *tensor;
 }
 
-const float* ResolveF32(const TensorStore& store, const DeviceRegion& region,
-                        std::string_view name,
-                        std::span<const std::uint64_t> shape) {
-  const Tensor& tensor = RequireF32Tensor(store, name, shape);
-  const void* pointer = region.Resolve(tensor.data);
-  if (pointer == nullptr) {
-    throw std::runtime_error(
-        "Qwen3-TTS speech tensor is outside mapped file: " + std::string(name));
-  }
-  return static_cast<const float*>(pointer);
+constexpr std::size_t AlignUp(std::size_t value, std::size_t alignment) {
+  return (value + alignment - 1) / alignment * alignment;
 }
 
-class F32Gemm {
+/// Loads the weights a window at a time: the runtime keeps them in the order of
+/// its kernels only.
+class WindowedLoad {
 public:
-  F32Gemm() {
-    RequireRocblas(rocblas_create_handle(&handle_), "rocblas_create_handle");
-    RequireRocblas(
-        rocblas_set_atomics_mode(handle_, rocblas_atomics_not_allowed),
-        "rocblas_set_atomics_mode");
+  /// Queues work on tensors that are in the window until it has run.
+  using Use = std::function<void(std::span<const float* const> tensors)>;
+
+  void Add(std::vector<const Tensor*> tensors, Use use) {
+    pieces_.push_back({std::move(tensors), std::move(use)});
   }
 
-  ~F32Gemm() {
-    if (handle_ != nullptr) {
-      (void)rocblas_destroy_handle(handle_);
+  void Run(const LoadResult& model, std::span<float> window,
+           hipStream_t stream) const {
+    std::string error;
+    const auto upload = gufo::hip::WeightUpload::Create(
+        model.WeightUploadRegions(), &error,
+        gufo::hip::WeightUpload::Staging::kSmall);
+    const auto require = [&](bool done) {
+      if (!done) {
+        throw std::runtime_error("cannot load Qwen3-TTS speech weights: " +
+                                 error);
+      }
+    };
+    require(upload != nullptr);
+    std::vector<const float*> places;
+    for (auto piece = pieces_.begin(); piece != pieces_.end();) {
+      places.clear();
+      std::size_t used = 0;
+      auto end = piece;
+      for (; end != pieces_.end() && used + end->Floats() <= window.size();
+           ++end) {
+        for (const Tensor* const tensor : end->tensors) {
+          float* const place = window.data() + used;
+          require(upload->CopyMapped(tensor->data, tensor->byte_count, place,
+                                     &error));
+          places.push_back(place);
+          used += Floats(*tensor);
+        }
+      }
+      if (end == piece) {
+        throw std::length_error("Qwen3-TTS speech weight exceeds the window");
+      }
+      require(upload->Finish(&error));
+      for (auto place = places.data(); piece != end; ++piece) {
+        piece->use({place, piece->tensors.size()});
+        place += piece->tensors.size();
+      }
+      RequireHip(hipStreamSynchronize(stream),
+                 "synchronize Qwen3-TTS speech weights");
     }
-  }
-
-  F32Gemm(const F32Gemm&) = delete;
-  F32Gemm& operator=(const F32Gemm&) = delete;
-
-  void PrepareColumns(std::size_t columns) {
-    if (zero_beta_input_.size() < columns)
-      zero_beta_input_.Reset(columns);
-  }
-
-  void Run(const float* weight, const float* input, float* output,
-           std::size_t rows, std::size_t output_columns, std::size_t reduction,
-           hipStream_t stream) {
-    constexpr std::size_t max_int =
-        static_cast<std::size_t>(std::numeric_limits<rocblas_int>::max());
-    if (rows == 0 || output_columns == 0 || reduction == 0 || rows > max_int ||
-        output_columns > max_int || reduction > max_int ||
-        (rows == 1 && output_columns > zero_beta_input_.size())) {
-      throw std::length_error("invalid Qwen3-TTS speech decoder GEMM shape");
-    }
-    RequireRocblas(rocblas_set_stream(handle_, stream), "rocblas_set_stream");
-    constexpr float alpha = 1.0F;
-    constexpr float beta = 0.0F;
-    // Keep single-frame tails on the same GEMM reduction as longer chunks.
-    // ROCm 10.1 redirects an in-place one-row GEMM to a GEMV with a different
-    // sum tree, changing audio when a stream or cached reference splits here.
-    // A separate C disables that shortcut; beta=0 leaves C unread. Reserve it
-    // with the weights so a streamed tail never allocates or synchronizes.
-    const float* accumulation =
-        rows == 1 ? zero_beta_input_.get()
-                  : gufo::hip::BetaZeroGemmC(output, output_columns, rows);
-    RequireRocblas(
-        rocblas_gemm_ex(
-            handle_, rocblas_operation_transpose, rocblas_operation_none,
-            static_cast<rocblas_int>(output_columns),
-            static_cast<rocblas_int>(rows), static_cast<rocblas_int>(reduction),
-            &alpha, weight, rocblas_datatype_f32_r,
-            static_cast<rocblas_int>(reduction), input, rocblas_datatype_f32_r,
-            static_cast<rocblas_int>(reduction), &beta, accumulation,
-            rocblas_datatype_f32_r, static_cast<rocblas_int>(output_columns),
-            output, rocblas_datatype_f32_r,
-            static_cast<rocblas_int>(output_columns), rocblas_datatype_f32_r,
-            rocblas_gemm_algo_standard, 0, 0),
-        "Qwen3-TTS speech decoder GEMM");
   }
 
 private:
-  rocblas_handle handle_{nullptr};
-  DeviceBuffer<float> zero_beta_input_;
-};
-
-struct LinearWeights {
-  const float* weight{nullptr};
-  const float* bias{nullptr};
-  std::size_t input_columns{0};
-  std::size_t output_columns{0};
-};
-
-struct ConvWeights {
-  const float* weight{nullptr};
-  const float* bias{nullptr};
-  std::size_t input_channels{0};
-  std::size_t output_channels{0};
-  std::size_t kernel{0};
-  std::size_t dilation{1};
-  std::size_t stride{1};
-  bool depthwise{false};
-  bool transpose{false};
-  DeviceBuffer<float> transformed_weight;
-};
-
-struct SnakeBetaWeights {
-  const float* alpha{nullptr};
-  const float* beta{nullptr};
-};
-
-struct CodebookWeights {
-  const float* embedding_sum{nullptr};
-  const float* cluster_usage{nullptr};
-};
-
-struct TransformerLayerWeights {
-  const float* input_norm{nullptr};
-  const float* post_norm{nullptr};
-  const float* attention_scale{nullptr};
-  const float* mlp_scale{nullptr};
-  LinearWeights query;
-  LinearWeights key;
-  LinearWeights value;
-  LinearWeights attention_output;
-  LinearWeights gate;
-  LinearWeights up;
-  LinearWeights down;
-};
-
-struct ConvNeXtWeights {
-  ConvWeights depthwise;
-  const float* norm_weight{nullptr};
-  const float* norm_bias{nullptr};
-  LinearWeights pointwise1;
-  LinearWeights pointwise2;
-  const float* gamma{nullptr};
-};
-
-struct UpsampleStageWeights {
-  ConvWeights upsample;
-  ConvNeXtWeights convnext;
-};
-
-struct ResidualUnitWeights {
-  SnakeBetaWeights activation1;
-  ConvWeights conv1;
-  SnakeBetaWeights activation2;
-  ConvWeights conv2;
-};
-
-struct DecoderBlockWeights {
-  SnakeBetaWeights activation;
-  ConvWeights upsample;
-  std::array<ResidualUnitWeights, 3> residuals;
-};
-
-struct Workspace {
-  std::size_t capacity_frames{0};
-  DeviceBuffer<std::uint32_t> codes;
-  std::array<DeviceBuffer<float>, 6> scratch;
-  DeviceBuffer<float> columns;
-  DeviceBuffer<float> history_input;
-  DeviceBuffer<float> history_output;
-
-  void Ensure(std::size_t frames) {
-    if (frames <= capacity_frames) {
-      return;
-    }
-    if (frames >
-        std::numeric_limits<std::size_t>::max() / (kSamplesPerCode * 96U)) {
-      throw std::overflow_error("Qwen3-TTS speech decoder frame overflow");
-    }
-    const std::size_t scratch_elements = frames * kSamplesPerCode * 96U;
-    const std::size_t column_elements = frames * kSamplesPerCode * 96U * 7U;
-    codes.Reset(frames * kCodeGroups);
-    for (auto& buffer : scratch) {
-      buffer.Reset(scratch_elements);
-    }
-    columns.Reset(column_elements);
-    capacity_frames = frames;
+  static std::size_t Floats(const Tensor& tensor) {
+    return AlignUp(tensor.byte_count / sizeof(float), 16);
   }
+
+  struct Piece {
+    std::vector<const Tensor*> tensors;
+    Use use;
+
+    [[nodiscard]] std::size_t Floats() const {
+      std::size_t floats = 0;
+      for (const Tensor* const tensor : tensors) {
+        floats += WindowedLoad::Floats(*tensor);
+      }
+      return floats;
+    }
+  };
+
+  std::vector<Piece> pieces_;
 };
 
-struct ConvHistory {
-  DeviceBuffer<float> input;
-  std::size_t rows{0};
+/// The samples of all channels at one point of the decoder, in the workspace.
+struct PlaneShape {
+  int channels{0};
+  int rate{1};      // samples per codec frame
+  int dilation{1};  // of the convolution that reads the plane
+  int history{0};   // samples per phase that it needs from before the pass
+  std::size_t begin{0};
+  int kept{0};  // where DecoderHistory::samples has them
 };
 
-struct AttentionHistory {
-  DeviceBuffer<float> key;
-  DeviceBuffer<float> value;
+struct ProductWeights {
+  std::size_t tiled{0};
+  const float* bias{nullptr};
+  int taps{1};
+  int channels{0};
+  int columns{0};
 };
 
+struct TransformerLayer {
+  ProductWeights attention_inputs;  // queries, keys, values
+  ProductWeights attention_output;
+  ProductWeights feed_forward_inputs;  // gate, up
+  ProductWeights feed_forward_output;
+  const float* attention_norm{nullptr};
+  const float* feed_forward_norm{nullptr};
+  const float* attention_scale{nullptr};
+  const float* feed_forward_scale{nullptr};
+};
+
+struct UpsampleStage {
+  ProductWeights upsample;
+  ProductWeights expand;
+  ProductWeights project;
+  const float* depthwise{nullptr};
+  const float* depthwise_bias{nullptr};
+  const float* norm{nullptr};
+  const float* norm_bias{nullptr};
+  const float* scale{nullptr};
+  PlaneShape upsampled;
+};
+
+struct ResidualUnit {
+  ProductWeights dilated;
+  ProductWeights project;
+  const float* input_activation{nullptr};
+  const float* activation{nullptr};
+  PlaneShape input;  // activated
+};
+
+struct DecoderBlock {
+  ProductWeights upsample;  // a column per output channel and tap
+  const float* upsample_bias{nullptr};
+  const float* input_activation{nullptr};
+  int rate{0};          // of the upsampling
+  PlaneShape input;     // activated
+  PlaneShape products;  // of `upsample`
+  PlaneShape residual;
+  PlaneShape branch;
+  std::array<ResidualUnit, 3> units;
+};
+
+/// What a stream keeps of the frames before.
 struct DecoderHistory {
-  std::unordered_map<const ConvWeights*, ConvHistory> convolutions;
-  std::vector<AttentionHistory> attention;
+  DeviceBuffer<float> samples;
+  /// Keys, then values of every layer: `[2 * layer][positions][1024]`.
+  DeviceBuffer<float> attention;
+  std::size_t attention_positions{0};
   std::vector<std::uint32_t> codes;
   std::size_t position{0};
 
-  void ResetBlock() {
-    position = 0;
-    for (auto& [weight, history] : convolutions)
-      history.rows = 0;
+  void ResetBlock() { position = 0; }
+
+  void Reserve(std::size_t sample_count, std::size_t positions) {
+    if (samples.size() < sample_count) {
+      samples.Reset(sample_count);
+    }
+    if (attention_positions < positions) {
+      attention_positions = 0;
+      attention.Reset(kAttentionParts * positions * kAttentionWidth);
+      attention_positions = positions;
+    }
   }
 
-  void CopyFrom(const DecoderHistory& source, std::size_t attention_width,
-                std::size_t attention_capacity, hipStream_t stream) {
-    const auto copy = [stream](DeviceBuffer<float>& destination,
-                               const DeviceBuffer<float>& input,
-                               std::size_t count, std::size_t capacity) {
-      if (destination.size() < capacity)
-        destination.Reset(capacity);
-      if (count != 0)
-        RequireHip(hipMemcpyAsync(destination.get(), input.get(),
-                                  count * sizeof(float),
-                                  hipMemcpyDeviceToDevice, stream),
-                   "copy decoder reference state");
-    };
+  static void Copy(float* target, const float* from, std::size_t count,
+                   hipStream_t stream) {
+    RequireHip(hipMemcpyAsync(target, from, count * sizeof(float),
+                              hipMemcpyDeviceToDevice, stream),
+               "copy decoder reference state");
+  }
+
+  /// Copies the first `end` positions, which have to be reserved.
+  void CopyAttention(const DecoderHistory& source, std::size_t end,
+                     hipStream_t stream) {
+    for (std::size_t part = 0; part < kAttentionParts; ++part) {
+      Copy(attention.get() + (part * attention_positions * kAttentionWidth),
+           source.attention.get() +
+               (part * source.attention_positions * kAttentionWidth),
+           end * kAttentionWidth, stream);
+    }
+    position = end;
+  }
+
+  void CopyFrom(const DecoderHistory& source, std::size_t positions,
+                hipStream_t stream) {
     ResetBlock();
-    for (const auto& [weights, previous] : source.convolutions) {
-      auto& next = convolutions[weights];
-      const auto count = previous.rows * weights->input_channels;
-      copy(next.input, previous.input, count, count);
-      next.rows = previous.rows;
-    }
-    attention.resize(source.attention.size());
-    for (std::size_t layer = 0; layer < attention.size(); ++layer) {
-      copy(attention[layer].key, source.attention[layer].key,
-           source.position * attention_width,
-           attention_capacity * attention_width);
-      copy(attention[layer].value, source.attention[layer].value,
-           source.position * attention_width,
-           attention_capacity * attention_width);
-    }
+    Reserve(source.samples.size(), positions);
+    Copy(samples.get(), source.samples.get(), source.samples.size(), stream);
+    CopyAttention(source, source.position, stream);
     codes = source.codes;
-    position = source.position;
   }
 };
 
-std::string TransformerName(std::size_t layer, std::string_view suffix) {
-  return "decoder.pre_transformer.layers." + std::to_string(layer) + "." +
-         std::string(suffix);
-}
+/// Collects the weights of the products, to allocate their tiles together.
+class TiledLayout {
+public:
+  void Add(const Tensor& weights, int taps, int channels, int columns,
+           bool channels_first = false) {
+    products_.push_back(
+        {&weights, size_, taps, channels, columns, channels_first});
+    size_ += TiledWeightsSize(taps, channels, columns);
+  }
 
-float* FindScratch(Workspace& workspace,
-                   std::initializer_list<const float*> excluded) {
-  for (auto& buffer : workspace.scratch) {
-    if (std::ranges::find(excluded, buffer.get()) == excluded.end()) {
-      return buffer.get();
+  void Tile(WindowedLoad& load, DeviceBuffer<float>& tiled,
+            hipStream_t stream) const {
+    tiled.Reset(size_ + kTiledWeightsMargin);
+    for (const Product& product : products_) {
+      float* const target = tiled.get() + product.begin;
+      load.Add({product.weights}, [=](std::span<const float* const> weights) {
+        LaunchTileWeights(weights.front(), target, product.taps,
+                          product.channels, product.columns,
+                          product.channels_first, stream);
+      });
     }
   }
-  throw std::runtime_error("Qwen3-TTS speech decoder scratch exhaustion");
-}
+
+  [[nodiscard]] std::size_t size() const noexcept { return size_; }
+
+private:
+  struct Product {
+    const Tensor* weights;
+    std::size_t begin;
+    int taps;
+    int channels;
+    int columns;
+    bool channels_first;
+  };
+
+  std::vector<Product> products_;
+  std::size_t size_{0};
+};
 
 }  // namespace
 
@@ -488,22 +371,13 @@ struct SpeechDecoderHipRuntime::Impl {
           "Qwen3-TTS speech decoder supports integrated RDNA 3.5 APUs "
           "(gfx1151 Strix Halo, gfx1150 Strix Point)");
     }
-    const auto decoder_regions = model.RegionsFor("decoder.");
-    if (decoder_regions.size() != 1) {
-      throw std::runtime_error(
-          "Qwen3-TTS speech-tokenizer safetensors mapping is missing");
-    }
     RequireHip(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking),
                "hipStreamCreateWithFlags");
-    if (!speech_weights.Initialize(decoder_regions.front(), model, nullptr)) {
-      throw std::runtime_error(
-          "cannot initialize Qwen3-TTS speech weight mapping");
-    }
-    LoadWeights();
-    RequireHip(hipStreamSynchronize(stream),
-               "synchronize Qwen3-TTS speech weights");
-    if (!speech_weights.host_mapped())
-      model.ReleaseHostPages();
+    WindowedLoad load;
+    AddWeights(load);
+    PlacePlanes();
+    load.Run(model, {workspace.get(), workspace.size()}, stream);
+    model.ReleaseHostPages();
   }
 
   ~Impl() {
@@ -512,589 +386,732 @@ struct SpeechDecoderHipRuntime::Impl {
     }
   }
 
-  LinearWeights LoadLinear(std::string_view prefix, std::size_t input_columns,
-                           std::size_t output_columns, bool bias = true) {
-    gemm.PrepareColumns(output_columns);
-    const TensorStore& store = *model.store;
-    const std::array<std::uint64_t, 2> weight_shape{
-        static_cast<std::uint64_t>(output_columns),
-        static_cast<std::uint64_t>(input_columns)};
-    LinearWeights result{
-        .weight = ResolveF32(store, speech_weights,
-                             std::string(prefix) + ".weight", weight_shape),
-        .bias = nullptr,
-        .input_columns = input_columns,
-        .output_columns = output_columns,
-    };
-    if (bias) {
-      const std::array<std::uint64_t, 1> bias_shape{
-          static_cast<std::uint64_t>(output_columns)};
-      result.bias = ResolveF32(store, speech_weights,
-                               std::string(prefix) + ".bias", bias_shape);
-    }
-    return result;
-  }
-
-  ConvWeights LoadConv(std::string_view prefix, std::size_t input_channels,
-                       std::size_t output_channels, std::size_t kernel,
-                       std::size_t dilation = 1, bool depthwise = false) {
-    if (!depthwise)
-      gemm.PrepareColumns(output_channels);
-    const TensorStore& store = *model.store;
-    const std::array<std::uint64_t, 3> weight_shape{
-        static_cast<std::uint64_t>(output_channels),
-        static_cast<std::uint64_t>(depthwise ? 1 : input_channels),
-        static_cast<std::uint64_t>(kernel)};
-    const std::array<std::uint64_t, 1> bias_shape{
-        static_cast<std::uint64_t>(output_channels)};
-    return {
-        .weight = ResolveF32(store, speech_weights,
-                             std::string(prefix) + ".weight", weight_shape),
-        .bias = ResolveF32(store, speech_weights, std::string(prefix) + ".bias",
-                           bias_shape),
-        .input_channels = input_channels,
-        .output_channels = output_channels,
-        .kernel = kernel,
-        .dilation = dilation,
-        .stride = 1,
-        .depthwise = depthwise,
-        .transpose = false,
-    };
-  }
-
-  ConvWeights LoadTransposeConv(std::string_view prefix,
-                                std::size_t input_channels,
-                                std::size_t output_channels, std::size_t kernel,
-                                std::size_t stride) {
-    gemm.PrepareColumns(output_channels * kernel);
-    const TensorStore& store = *model.store;
-    const std::array<std::uint64_t, 3> weight_shape{
-        static_cast<std::uint64_t>(input_channels),
-        static_cast<std::uint64_t>(output_channels),
-        static_cast<std::uint64_t>(kernel)};
-    const std::array<std::uint64_t, 1> bias_shape{
-        static_cast<std::uint64_t>(output_channels)};
-    ConvWeights result{
-        .weight = nullptr,
-        .bias = ResolveF32(store, speech_weights, std::string(prefix) + ".bias",
-                           bias_shape),
-        .input_channels = input_channels,
-        .output_channels = output_channels,
-        .kernel = kernel,
-        .dilation = 1,
-        .stride = stride,
-        .depthwise = false,
-        .transpose = true,
-    };
-    const float* source = ResolveF32(
-        store, speech_weights, std::string(prefix) + ".weight", weight_shape);
-    result.transformed_weight.Reset(input_channels * output_channels * kernel);
-    LaunchTransposeConvWeight(source, result.transformed_weight.get(),
-                              input_channels, output_channels, kernel, stream);
-    result.weight = result.transformed_weight.get();
-    return result;
-  }
-
-  const float* LoadVector(std::string_view name, std::size_t size) {
-    const std::array<std::uint64_t, 1> shape{static_cast<std::uint64_t>(size)};
-    return ResolveF32(*model.store, speech_weights, name, shape);
-  }
-
-  SnakeBetaWeights LoadSnakeBeta(std::string_view alpha_name,
-                                 std::string_view beta_name,
-                                 std::size_t channels) {
-    SnakeBetaWeights result{
-        .alpha = LoadVector(alpha_name, channels),
-        .beta = LoadVector(beta_name, channels),
-    };
-    return result;
-  }
-
-  void LoadWeights() {
+  void AddWeights(WindowedLoad& load) {
     const auto& config = model.config.speech_tokenizer;
     if (config.num_quantizers != kCodeGroups ||
         config.codebook_dim != 2 * kCodebookDimension ||
+        config.codebook_size != kCodebookSize ||
+        config.num_hidden_layers != kTransformerLayers ||
+        config.num_attention_heads * config.head_dim != kAttentionWidth ||
+        config.head_dim != kHeadWidth || config.sliding_window > 128 ||
         config.upsample_rates != std::vector<std::uint32_t>({8, 5, 4, 3}) ||
         config.upsampling_ratios != std::vector<std::uint32_t>({2, 2})) {
       throw std::runtime_error(
           "unsupported Qwen3-TTS speech decoder configuration");
     }
-    const TensorStore& store = *model.store;
-    const auto load_codebook = [&](const std::string& prefix) {
-      const std::array<std::uint64_t, 2> embedding_shape{config.codebook_size,
-                                                         kCodebookDimension};
-      const std::array<std::uint64_t, 1> usage_shape{config.codebook_size};
-      return CodebookWeights{
-          .embedding_sum = ResolveF32(
-              store, speech_weights, prefix + "embedding_sum", embedding_shape),
-          .cluster_usage = ResolveF32(store, speech_weights,
-                                      prefix + "cluster_usage", usage_shape),
-      };
-    };
-    semantic_codebook =
-        load_codebook("decoder.quantizer.rvq_first.vq.layers.0._codebook.");
-    acoustic_codebooks.reserve(kCodeGroups - 1);
-    for (std::size_t group = 0; group + 1 < kCodeGroups; ++group) {
-      acoustic_codebooks.push_back(
-          load_codebook("decoder.quantizer.rvq_rest.vq.layers." +
-                        std::to_string(group) + "._codebook."));
-    }
-    semantic_projection =
-        LoadConvProjection("decoder.quantizer.rvq_first.output_proj");
-    acoustic_projection =
-        LoadConvProjection("decoder.quantizer.rvq_rest.output_proj");
-    pre_conv = LoadConv("decoder.pre_conv.conv", 512, 1024, 3);
 
-    transformer_input =
-        LoadLinear("decoder.pre_transformer.input_proj", 1024, 512);
-    transformer_layers.reserve(config.num_hidden_layers);
-    for (std::size_t layer = 0; layer < config.num_hidden_layers; ++layer) {
-      const std::string prefix =
-          "decoder.pre_transformer.layers." + std::to_string(layer);
-      transformer_layers.push_back({
-          .input_norm = LoadVector(prefix + ".input_layernorm.weight", 512),
-          .post_norm =
-              LoadVector(prefix + ".post_attention_layernorm.weight", 512),
-          .attention_scale =
-              LoadVector(prefix + ".self_attn_layer_scale.scale", 512),
-          .mlp_scale = LoadVector(prefix + ".mlp_layer_scale.scale", 512),
-          .query = LoadLinear(prefix + ".self_attn.q_proj", 512, 1024, false),
-          .key = LoadLinear(prefix + ".self_attn.k_proj", 512, 1024, false),
-          .value = LoadLinear(prefix + ".self_attn.v_proj", 512, 1024, false),
-          .attention_output =
-              LoadLinear(prefix + ".self_attn.o_proj", 1024, 512, false),
-          .gate = LoadLinear(prefix + ".mlp.gate_proj", 512, 1024, false),
-          .up = LoadLinear(prefix + ".mlp.up_proj", 512, 1024, false),
-          .down = LoadLinear(prefix + ".mlp.down_proj", 1024, 512, false),
+    using Shape = std::initializer_list<std::uint64_t>;
+    const auto resolve = [&](const std::string& name,
+                             Shape shape) -> const Tensor& {
+      return RequireF32Tensor(*model.store, name, std::span(shape));
+    };
+
+    constexpr std::size_t kVectorFloats = std::size_t{1} << 17U;
+    vectors.Reset(kVectorFloats);
+    std::size_t used = 0;
+    const auto reserve = [&](std::size_t count) {
+      float* const target = vectors.get() + used;
+      used += AlignUp(count, 16);
+      if (used > kVectorFloats) {
+        throw std::length_error("Qwen3-TTS speech decoder vectors overflow");
+      }
+      return target;
+    };
+    const auto vector = [&](const std::string& name,
+                            Shape shape) -> const float* {
+      const Tensor& tensor = resolve(name, shape);
+      float* const target = reserve(tensor.byte_count / sizeof(float));
+      load.Add({&tensor}, [=, this, size = tensor.byte_count](
+                              std::span<const float* const> from) {
+        RequireHip(hipMemcpyAsync(target, from.front(), size,
+                                  hipMemcpyDeviceToDevice, stream),
+                   "copy Qwen3-TTS speech decoder vector");
       });
-    }
-    transformer_norm = LoadVector("decoder.pre_transformer.norm.weight", 512);
-    transformer_output =
-        LoadLinear("decoder.pre_transformer.output_proj", 512, 1024);
-
-    upsample_stages.reserve(2);
-    for (std::size_t stage = 0; stage < 2; ++stage) {
-      const std::string prefix = "decoder.upsample." + std::to_string(stage);
-      UpsampleStageWeights weights;
-      weights.upsample =
-          LoadTransposeConv(prefix + ".0.conv", 1024, 1024, 2, 2);
-      weights.convnext.depthwise =
-          LoadConv(prefix + ".1.dwconv.conv", 1024, 1024, 7, 1, true);
-      weights.convnext.norm_weight =
-          LoadVector(prefix + ".1.norm.weight", 1024);
-      weights.convnext.norm_bias = LoadVector(prefix + ".1.norm.bias", 1024);
-      weights.convnext.pointwise1 =
-          LoadLinear(prefix + ".1.pwconv1", 1024, 4096);
-      weights.convnext.pointwise2 =
-          LoadLinear(prefix + ".1.pwconv2", 4096, 1024);
-      weights.convnext.gamma = LoadVector(prefix + ".1.gamma", 1024);
-      upsample_stages.push_back(std::move(weights));
-    }
-
-    decoder_input = LoadConv("decoder.decoder.0.conv", 1024, 1536, 7);
-    const std::array<std::size_t, 4> rates{8, 5, 4, 3};
-    std::size_t input_channels = 1536;
-    for (std::size_t block = 0; block < rates.size(); ++block) {
-      const std::size_t output_channels = input_channels / 2;
-      const std::string prefix =
-          "decoder.decoder." + std::to_string(block + 1) + ".block";
-      DecoderBlockWeights weights;
-      weights.activation = LoadSnakeBeta(prefix + ".0.alpha",
-                                         prefix + ".0.beta", input_channels);
-      weights.upsample =
-          LoadTransposeConv(prefix + ".1.conv", input_channels, output_channels,
-                            rates[block] * 2, rates[block]);
-      const std::array<std::size_t, 3> dilations{1, 3, 9};
-      for (std::size_t unit = 0; unit < weights.residuals.size(); ++unit) {
-        const std::string unit_prefix = prefix + "." + std::to_string(unit + 2);
-        auto& residual = weights.residuals[unit];
-        residual.activation1 =
-            LoadSnakeBeta(unit_prefix + ".act1.alpha",
-                          unit_prefix + ".act1.beta", output_channels);
-        residual.conv1 = LoadConv(unit_prefix + ".conv1.conv", output_channels,
-                                  output_channels, 7, dilations[unit]);
-        residual.activation2 =
-            LoadSnakeBeta(unit_prefix + ".act2.alpha",
-                          unit_prefix + ".act2.beta", output_channels);
-        residual.conv2 = LoadConv(unit_prefix + ".conv2.conv", output_channels,
-                                  output_channels, 1);
-      }
-      decoder_blocks.push_back(std::move(weights));
-      input_channels = output_channels;
-    }
-    output_activation =
-        LoadSnakeBeta("decoder.decoder.5.alpha", "decoder.decoder.5.beta", 96);
-    output_conv = LoadConv("decoder.decoder.6.conv", 96, 1, 7);
-  }
-
-  LinearWeights LoadConvProjection(std::string_view prefix) {
-    gemm.PrepareColumns(512);
-    const std::array<std::uint64_t, 3> shape{512, 256, 1};
-    return {
-        .weight = ResolveF32(*model.store, speech_weights,
-                             std::string(prefix) + ".weight", shape),
-        .bias = nullptr,
-        .input_columns = 256,
-        .output_columns = 512,
+      return target;
     };
-  }
+    const auto snake = [&](const std::string& prefix,
+                           std::uint64_t channels) -> const float* {
+      float* const factors = reserve(channels * 2);
+      load.Add({&resolve(prefix + "alpha", {channels}),
+                &resolve(prefix + "beta", {channels})},
+               [=, this](std::span<const float* const> from) {
+                 LaunchSnakeFactors(from[0], from[1], factors,
+                                    static_cast<int>(channels), stream);
+               });
+      return factors;
+    };
 
-  void RunLinear(const LinearWeights& weights, const float* input,
-                 float* output, std::size_t rows) {
-    gemm.Run(weights.weight, input, output, rows, weights.output_columns,
-             weights.input_columns, stream);
-    if (weights.bias != nullptr) {
-      LaunchAddBias(output, weights.bias, rows, weights.output_columns, stream);
-    }
-  }
-
-  void RunSnakeBeta(const SnakeBetaWeights& weights, const float* input,
-                    float* output, std::size_t rows,
-                    std::size_t columns) const {
-    LaunchSnakeBeta(input, weights.alpha, weights.beta, output, rows, columns,
-                    stream);
-  }
-
-  void RunConv(const ConvWeights& weights, const float* input, float* output,
-               std::size_t input_length, std::size_t output_length) {
-    const std::size_t keep = weights.transpose
-                                 ? (weights.kernel - 1) / weights.stride
-                                 : (weights.kernel - 1) * weights.dilation;
-    if (active_history == nullptr || keep == 0) {
-      RunConvRaw(weights, input, output, input_length, output_length);
-      return;
-    }
-    auto& history = active_history->convolutions[&weights];
-    if (history.input.size() < keep * weights.input_channels) {
-      history.input.Reset(keep * weights.input_channels);
-    }
-    const std::size_t previous = history.rows;
-    const std::size_t rows = previous + input_length;
-    const std::size_t stride = weights.transpose ? weights.stride : 1;
-    const std::size_t input_elements = rows * weights.input_channels;
-    if (workspace.history_input.size() < input_elements)
-      workspace.history_input.Reset(input_elements);
-    float* joined = workspace.history_input.get();
-    if (previous != 0) {
-      RequireHip(
-          hipMemcpyAsync(joined, history.input.get(),
-                         previous * weights.input_channels * sizeof(float),
-                         hipMemcpyDeviceToDevice, stream),
-          "copy convolution history");
-    }
-    RequireHip(
-        hipMemcpyAsync(joined + previous * weights.input_channels, input,
-                       input_length * weights.input_channels * sizeof(float),
-                       hipMemcpyDeviceToDevice, stream),
-        "append convolution input");
-    history.rows = std::min(keep, rows);
-    RequireHip(
-        hipMemcpyAsync(history.input.get(),
-                       joined + (rows - history.rows) * weights.input_channels,
-                       history.rows * weights.input_channels * sizeof(float),
-                       hipMemcpyDeviceToDevice, stream),
-        "retain convolution history");
-    if (!weights.transpose && !weights.depthwise) {
-      if (input_length != output_length) {
-        throw std::length_error("invalid Qwen3-TTS causal convolution length");
+    TiledLayout layout;
+    // The columns of several matrices with the same input follow each other.
+    const auto linear = [&](std::initializer_list<std::string> names,
+                            std::uint64_t channels, std::uint64_t columns) {
+      ProductWeights product{
+          .tiled = layout.size(),
+          .channels = static_cast<int>(channels),
+          .columns = static_cast<int>(columns * names.size())};
+      for (const std::string& name : names) {
+        layout.Add(resolve(name + ".weight", {columns, channels}), 1,
+                   product.channels, static_cast<int>(columns));
       }
-      const std::size_t reduction = weights.input_channels * weights.kernel;
-      LaunchCausalConv1dIm2Col(
-          joined, workspace.columns.get(), rows, weights.input_channels,
-          output_length, weights.kernel, weights.dilation, stream, previous);
-      gemm.Run(weights.weight, workspace.columns.get(), output, output_length,
-               weights.output_channels, reduction, stream);
-      LaunchAddBias(output, weights.bias, output_length,
-                    weights.output_channels, stream);
-      return;
+      return product;
+    };
+    const auto affine = [&](const std::string& name, std::uint64_t channels,
+                            std::uint64_t columns) {
+      ProductWeights product = linear({name}, channels, columns);
+      product.bias = vector(name + ".bias", {columns});
+      return product;
+    };
+    const auto convolution = [&](const std::string& name,
+                                 std::uint64_t channels, std::uint64_t columns,
+                                 std::uint64_t taps) {
+      const ProductWeights product{.tiled = layout.size(),
+                                   .bias = vector(name + ".bias", {columns}),
+                                   .taps = static_cast<int>(taps),
+                                   .channels = static_cast<int>(channels),
+                                   .columns = static_cast<int>(columns)};
+      layout.Add(resolve(name + ".weight", {columns, channels, taps}),
+                 product.taps, product.channels, product.columns);
+      return product;
+    };
+    const auto transposed = [&](const std::string& name, std::uint64_t channels,
+                                std::uint64_t outputs, std::uint64_t taps) {
+      const ProductWeights product{.tiled = layout.size(),
+                                   .channels = static_cast<int>(channels),
+                                   .columns = static_cast<int>(outputs * taps)};
+      layout.Add(resolve(name + ".weight", {channels, outputs, taps}), 1,
+                 product.channels, product.columns, true);
+      return product;
+    };
+
+    constexpr std::size_t kCodebookFloats = kCodebookSize * kCodebookDimension;
+    codebooks.Reset(kCodeGroups * kCodebookFloats);
+    for (std::size_t group = 0; group < kCodeGroups; ++group) {
+      const std::string prefix =
+          group == 0 ? "decoder.quantizer.rvq_first.vq.layers.0._codebook."
+                     : "decoder.quantizer.rvq_rest.vq.layers." +
+                           std::to_string(group - 1) + "._codebook.";
+      load.Add({&resolve(prefix + "embedding_sum",
+                         {kCodebookSize, kCodebookDimension}),
+                &resolve(prefix + "cluster_usage", {kCodebookSize})},
+               [=, this](std::span<const float* const> from) {
+                 LaunchDecodeCodebook(
+                     from[0], from[1],
+                     codebooks.get() + (group * kCodebookFloats), stream);
+               });
     }
-    const std::size_t output_elements = rows * stride * weights.output_channels;
-    if (workspace.history_output.size() < output_elements)
-      workspace.history_output.Reset(output_elements);
-    RunConvRaw(weights, joined, workspace.history_output.get(), rows,
-               rows * stride);
-    RequireHip(
-        hipMemcpyAsync(output,
-                       workspace.history_output.get() +
-                           previous * stride * weights.output_channels,
-                       output_length * weights.output_channels * sizeof(float),
-                       hipMemcpyDeviceToDevice, stream),
-        "copy incremental convolution output");
+    code_projections = {.tiled = layout.size(),
+                        .channels = kCodebookDimension,
+                        .columns = 1024};
+    for (const char* const group : {"rvq_first", "rvq_rest"}) {
+      layout.Add(resolve("decoder.quantizer." + std::string(group) +
+                             ".output_proj.weight",
+                         {512, kCodebookDimension, 1}),
+                 1, kCodebookDimension, 512);
+    }
+    pre_conv = convolution("decoder.pre_conv.conv", 512, 1024, 3);
+
+    const std::string transformer = "decoder.pre_transformer.";
+    transformer_input = affine(transformer + "input_proj", 1024, 512);
+    for (std::size_t index = 0; index < layers.size(); ++index) {
+      const std::string prefix =
+          transformer + "layers." + std::to_string(index) + ".";
+      const std::string attention = prefix + "self_attn.";
+      const std::string feed_forward = prefix + "mlp.";
+      layers[index] = {
+          .attention_inputs =
+              linear({attention + "q_proj", attention + "k_proj",
+                      attention + "v_proj"},
+                     512, 1024),
+          .attention_output = linear({attention + "o_proj"}, 1024, 512),
+          .feed_forward_inputs =
+              linear({feed_forward + "gate_proj", feed_forward + "up_proj"},
+                     512, 1024),
+          .feed_forward_output =
+              linear({feed_forward + "down_proj"}, 1024, 512),
+          .attention_norm = vector(prefix + "input_layernorm.weight", {512}),
+          .feed_forward_norm =
+              vector(prefix + "post_attention_layernorm.weight", {512}),
+          .attention_scale =
+              vector(prefix + "self_attn_layer_scale.scale", {512}),
+          .feed_forward_scale = vector(prefix + "mlp_layer_scale.scale", {512}),
+      };
+    }
+    transformer_norm = vector(transformer + "norm.weight", {512});
+    transformer_output = affine(transformer + "output_proj", 512, 1024);
+    float* const rotary = reserve(kBlockPositions * kHeadWidth);
+    LaunchRotaryAngles(rotary, kBlockPositions, config.rope_theta, stream);
+    angles = rotary;
+
+    for (std::size_t index = 0; index < upsample_stages.size(); ++index) {
+      const std::string prefix =
+          "decoder.upsample." + std::to_string(index) + ".";
+      UpsampleStage& stage = upsample_stages[index];
+      stage.upsample = transposed(prefix + "0.conv", 1024, 1024, 2);
+      stage.upsample.bias = vector(prefix + "0.conv.bias", {1024});
+      stage.expand = affine(prefix + "1.pwconv1", 1024, 4096);
+      stage.project = affine(prefix + "1.pwconv2", 4096, 1024);
+      stage.depthwise = vector(prefix + "1.dwconv.conv.weight", {1024, 1, 7});
+      stage.depthwise_bias = vector(prefix + "1.dwconv.conv.bias", {1024});
+      stage.norm = vector(prefix + "1.norm.weight", {1024});
+      stage.norm_bias = vector(prefix + "1.norm.bias", {1024});
+      stage.scale = vector(prefix + "1.gamma", {1024});
+    }
+
+    std::uint64_t channels = 1536;
+    decoder_input = convolution("decoder.decoder.0.conv", 1024, channels, 7);
+    for (std::size_t index = 0; index < blocks.size(); ++index) {
+      const std::string prefix =
+          "decoder.decoder." + std::to_string(index + 1) + ".block.";
+      DecoderBlock& block = blocks[index];
+      const std::uint64_t rate = config.upsample_rates[index];
+      block.rate = static_cast<int>(rate);
+      block.input_activation = snake(prefix + "0.", channels);
+      block.upsample =
+          transposed(prefix + "1.conv", channels, channels / 2, 2 * rate);
+      channels /= 2;
+      block.upsample_bias = vector(prefix + "1.conv.bias", {channels});
+      for (std::size_t part = 0; part < block.units.size(); ++part) {
+        const std::string name = prefix + std::to_string(part + 2) + ".";
+        block.units[part] = {
+            .dilated = convolution(name + "conv1.conv", channels, channels, 7),
+            .project = convolution(name + "conv2.conv", channels, channels, 1),
+            .input_activation = snake(name + "act1.", channels),
+            .activation = snake(name + "act2.", channels),
+            .input = {},
+        };
+      }
+    }
+    output_activation = snake("decoder.decoder.5.", channels);
+    output_weights = vector("decoder.decoder.6.conv.weight", {1, channels, 7});
+    output_bias = vector("decoder.decoder.6.conv.bias", {1});
+    layout.Tile(load, tiled, stream);
   }
 
-  void RunConvRaw(const ConvWeights& weights, const float* input, float* output,
-                  std::size_t input_length, std::size_t output_length) {
-    if (weights.depthwise) {
-      if (input_length != output_length ||
-          weights.input_channels != weights.output_channels) {
-        throw std::length_error(
-            "invalid Qwen3-TTS depthwise convolution shape");
+  /// Assigns the workspace of the longest pass and the places of the kept
+  /// samples.
+  void PlacePlanes() {
+    std::size_t size = 0;
+    const auto place = [&](PlaneShape shape, std::size_t frames = kPassFrames) {
+      // Convolutions read whole groups of rows, also after the last channel.
+      constexpr std::size_t kGroup = 64;
+      const std::size_t stride = LayoutOf(shape, frames).stride;
+      shape.begin = size;
+      size += AlignUp((shape.channels * stride) + kGroup, kGroup);
+      if (shape.history != 0) {
+        shape.kept = static_cast<int>(kept_samples);
+        kept_samples += AlignUp(static_cast<std::size_t>(shape.channels) *
+                                    shape.history * shape.dilation,
+                                1024);
+        kept_planes.push_back(shape);
       }
-      LaunchCausalDepthwiseConv1d(input, weights.weight, weights.bias, output,
-                                  input_length, weights.input_channels,
-                                  weights.kernel, weights.dilation, stream);
-      return;
+      return shape;
+    };
+    code_vectors = place({.channels = 512}, kTransformerPassFrames);
+    quantized = place({.channels = 512, .history = 2}, kTransformerPassFrames);
+    conditioned = place({.channels = 1024}, kTransformerPassFrames);
+    hidden = place({.channels = 512}, kTransformerPassFrames);
+    normalized = place({.channels = 512}, kTransformerPassFrames);
+    queries = place({.channels = 1024}, kTransformerPassFrames);
+    mixed = place({.channels = 1024}, kTransformerPassFrames);
+    transformed = place({.channels = 1024});
+    int rate = 1;
+    for (UpsampleStage& stage : upsample_stages) {
+      rate *= 2;
+      stage.upsampled = place({.channels = 1024, .rate = rate, .history = 6});
     }
-    if (weights.transpose) {
-      if (output_length != input_length * weights.stride) {
-        throw std::length_error(
-            "invalid Qwen3-TTS transposed convolution length");
+    stage_normalized = place({.channels = 1024, .rate = rate});
+    stage_expanded = place({.channels = 4096, .rate = rate});
+    stage_output = place({.channels = 1024, .rate = rate / 2});
+    upsampled = place({.channels = 1024, .rate = rate, .history = 6});
+    for (DecoderBlock& block : blocks) {
+      const int channels = block.upsample.channels;
+      block.input = {.channels = channels, .rate = rate};
+      block.products = place(
+          {.channels = block.upsample.columns, .rate = rate, .history = 1});
+      rate *= block.rate;
+      block.residual = {.channels = channels / 2, .rate = rate};
+      block.branch = block.residual;
+      int dilation = 1;
+      for (ResidualUnit& unit : block.units) {
+        unit.input = place({.channels = channels / 2,
+                            .rate = rate,
+                            .dilation = dilation,
+                            .history = 6});
+        dilation *= 3;
       }
-      const std::size_t expanded_columns =
-          weights.output_channels * weights.kernel;
-      gemm.Run(weights.weight, input, workspace.columns.get(), input_length,
-               expanded_columns, weights.input_channels, stream);
-      LaunchAssembleCausalConvTranspose1d(
-          workspace.columns.get(), weights.bias, output, input_length,
-          output_length, weights.output_channels, weights.kernel,
-          weights.stride, stream);
-      return;
     }
-    if (input_length != output_length) {
-      throw std::length_error("invalid Qwen3-TTS causal convolution length");
+    activated = place({.channels = blocks.back().residual.channels,
+                       .rate = rate,
+                       .history = 6});
+    // The other planes of the blocks share the space of the largest ones.
+    const std::size_t inputs = place(blocks.back().input).begin;
+    const std::size_t residuals = place(blocks.back().residual).begin;
+    const std::size_t branches = place(blocks.back().branch).begin;
+    for (DecoderBlock& block : blocks) {
+      block.input.begin = inputs;
+      block.residual.begin = residuals;
+      block.branch.begin = branches;
     }
-    const std::size_t reduction = weights.input_channels * weights.kernel;
-    const float* gemm_input = input;
-    if (weights.kernel != 1) {
-      LaunchCausalConv1dIm2Col(input, workspace.columns.get(), input_length,
-                               weights.input_channels, output_length,
-                               weights.kernel, weights.dilation, stream);
-      gemm_input = workspace.columns.get();
-    }
-    gemm.Run(weights.weight, gemm_input, output, output_length,
-             weights.output_channels, reduction, stream);
-    LaunchAddBias(output, weights.bias, output_length, weights.output_channels,
-                  stream);
+    workspace.Reset(size);
+
+    RequireHip(hipHostMalloc(&codes.data, kBlockPositions * kCodeGroups *
+                                              sizeof(std::uint32_t)),
+               "allocate Qwen3-TTS codec frames");
+    RequireHip(hipHostMalloc(&waveform.data,
+                             kPassFrames * kSamplesPerCode * sizeof(float)),
+               "allocate Qwen3-TTS waveform");
   }
 
-  void Capture(const float* device, std::size_t elements,
-               std::vector<float>* output) {
-    output->resize(elements);
-    RequireHip(hipMemcpyAsync(output->data(), device, elements * sizeof(float),
-                              hipMemcpyDeviceToHost, stream),
-               "copy Qwen3-TTS speech decoder trace");
+  /// Dense for the frames of a pass, with aligned channels.
+  static PlaneLayout LayoutOf(const PlaneShape& shape, std::size_t frames) {
+    const std::size_t samples = shape.rate * frames;
+    const int phase = static_cast<int>(AlignUp(
+        shape.history + ((samples + shape.dilation - 1) / shape.dilation), 16));
+    return {.stride = phase * shape.dilation,
+            .phase = phase,
+            .dilation = shape.dilation,
+            .offset = shape.history};
+  }
+
+  [[nodiscard]] Plane PlaneOf(const PlaneShape& shape,
+                              std::size_t frames) const {
+    return {.data = workspace.get() + shape.begin,
+            .layout = LayoutOf(shape, frames)};
+  }
+
+  /// Appends the samples of an undilated plane as `[time][channel]`.
+  void Capture(const PlaneShape& shape, std::size_t frames,
+               std::vector<float>* output) const {
+    const Plane plane = PlaneOf(shape, frames);
+    const std::size_t channels = shape.channels;
+    const std::size_t stride = plane.layout.stride;
+    std::vector<float> samples(channels * stride);
     RequireHip(hipStreamSynchronize(stream),
                "synchronize Qwen3-TTS speech decoder trace");
+    RequireHip(hipMemcpy(samples.data(), plane.data,
+                         samples.size() * sizeof(float), hipMemcpyDeviceToHost),
+               "copy Qwen3-TTS speech decoder trace");
+    for (std::size_t time = 0; time < shape.rate * frames; ++time) {
+      for (std::size_t channel = 0; channel < channels; ++channel) {
+        output->push_back(samples[(channel * stride) + shape.history + time]);
+      }
+    }
   }
 
-  std::vector<float> DecodeChunk(std::span<const std::uint32_t> codes,
-                                 std::size_t frames,
-                                 SpeechDecoderTrace* trace) {
-    workspace.Ensure(frames +
-                     (active_history == nullptr ? 0 : kLeftContextFrames));
-    RequireHip(
-        hipMemcpyAsync(workspace.codes.get(), codes.data(), codes.size_bytes(),
-                       hipMemcpyHostToDevice, stream),
-        "copy Qwen3-TTS codec frames");
+  /// The samples from `row` on, a multiple of the plane's dilation.
+  static Plane From(Plane plane, int row) {
+    plane.data += row / plane.layout.dilation;
+    return plane;
+  }
 
-    float* semantic = workspace.scratch[0].get();
-    float* acoustic = workspace.scratch[1].get();
-    LaunchDecodeCodebook(workspace.codes.get(), kCodeGroups, 0,
-                         semantic_codebook.embedding_sum,
-                         semantic_codebook.cluster_usage, semantic, frames,
-                         kCodebookDimension, true, stream);
-    for (std::size_t group = 1; group < kCodeGroups; ++group) {
-      const CodebookWeights& codebook = acoustic_codebooks[group - 1];
-      LaunchDecodeCodebook(workspace.codes.get(), kCodeGroups, group,
-                           codebook.embedding_sum, codebook.cluster_usage,
-                           acoustic, frames, kCodebookDimension, group == 1,
-                           stream);
-    }
-    float* semantic_projected = workspace.scratch[2].get();
-    float* acoustic_projected = workspace.scratch[3].get();
-    RunLinear(semantic_projection, semantic, semantic_projected, frames);
-    RunLinear(acoustic_projection, acoustic, acoustic_projected, frames);
-    float* hidden = workspace.scratch[0].get();
-    LaunchAdd(semantic_projected, acoustic_projected, hidden, frames * 512,
-              stream);
-    if (trace != nullptr) {
-      Capture(hidden, frames * 512, &trace->quantizer_output);
-    }
+  /// A product over the rows of `input` from `row` on, including the history
+  /// before them.
+  [[nodiscard]] ProductStage StageOf(const ProductWeights& weights,
+                                     const PlaneShape& input,
+                                     const PlaneShape& output, Finish finish,
+                                     std::size_t frames, int row = 0) const {
+    const Plane from = From(PlaneOf(input, frames), row);
+    const Plane to = From(PlaneOf(output, frames),
+                          finish == Finish::kUpsample ? 2 * row : row);
+    return {.weights = tiled.get() + weights.tiled,
+            .bias = weights.bias,
+            .input = from.data,
+            .output = to.data,
+            .columns = weights.columns,
+            .channels = weights.channels,
+            .rows = static_cast<int>(input.rate * frames) - row,
+            .input_stride = from.layout.stride,
+            .input_phase = from.layout.phase,
+            .input_dilation = from.layout.dilation,
+            .finish = finish,
+            .layout = to.layout};
+  }
 
-    float* pre_conv_output = workspace.scratch[1].get();
-    RunConv(pre_conv, hidden, pre_conv_output, frames, frames);
-    if (trace != nullptr) {
-      Capture(pre_conv_output, frames * 1024, &trace->pre_conv_output);
-    }
+  static void SetResidual(ProductStage& stage, const Plane& plane) {
+    stage.residual = plane.data + plane.layout.offset;
+    stage.residual_stride = plane.layout.stride;
+  }
 
-    hidden = workspace.scratch[0].get();
-    RunLinear(transformer_input, pre_conv_output, hidden, frames);
-    std::size_t layer_index = 0;
-    for (const TransformerLayerWeights& layer : transformer_layers) {
-      float* normalized = FindScratch(workspace, {hidden});
-      LaunchRmsNorm(hidden, layer.input_norm, normalized, frames, 512,
-                    model.config.speech_tokenizer.rms_norm_eps, stream);
-      float* query = FindScratch(workspace, {hidden, normalized});
-      float* key = FindScratch(workspace, {hidden, normalized, query});
-      float* value = FindScratch(workspace, {hidden, normalized, query, key});
-      RunLinear(layer.query, normalized, query, frames);
-      RunLinear(layer.key, normalized, key, frames);
-      RunLinear(layer.value, normalized, value, frames);
-      LaunchRope(query, key, frames,
-                 model.config.speech_tokenizer.num_attention_heads,
-                 model.config.speech_tokenizer.head_dim,
-                 model.config.speech_tokenizer.rope_theta, stream,
-                 active_history == nullptr ? 0 : active_history->position);
-      float* attention =
-          FindScratch(workspace, {hidden, normalized, query, key, value});
-      const float* keys = key;
-      const float* values = value;
-      const std::size_t position =
-          active_history == nullptr ? 0 : active_history->position;
-      if (active_history != nullptr) {
-        active_history->attention.resize(transformer_layers.size());
-        auto& cache = active_history->attention[layer_index];
-        const std::size_t attention_width =
-            model.config.speech_tokenizer.num_attention_heads *
-            model.config.speech_tokenizer.head_dim;
-        const std::size_t cache_elements =
-            (kChunkFrames + kLeftContextFrames) * attention_width;
-        if (cache.key.size() == 0) {
-          cache.key.Reset(cache_elements);
-          cache.value.Reset(cache_elements);
+  /// The first row that each stage after the transformer computes.
+  struct PassRows {
+    struct Upsampling {
+      int input{0};
+      int output{0};
+    };
+    struct Block {
+      int products{0};
+      int overlap{0};
+      std::array<int, 3> units{};
+    };
+    int transformed{0};
+    std::array<Upsampling, 2> upsampling;
+    std::array<Block, 4> blocks;
+    int audio{0};
+  };
+
+  /// Leaves out the rows that neither the audio after `silent` frames nor the
+  /// history before it depends on.
+  [[nodiscard]] PassRows RowsAfter(std::size_t silent) const {
+    // Planes of a block share the first row, whatever their dilation.
+    constexpr int kDilationCycle = 9;
+    PassRows rows;
+    rows.audio = static_cast<int>(silent * kSamplesPerCode);
+    int row = std::max(0, rows.audio - activated.history);
+    for (std::size_t index = blocks.size(); index-- != 0;) {
+      const DecoderBlock& block = blocks[index];
+      PassRows::Block& first = rows.blocks[index];
+      for (std::size_t part = block.units.size(); part-- != 0;) {
+        const PlaneShape& input = block.units[part].input;
+        first.units[part] = row - (row % kDilationCycle);
+        row = std::max(0, first.units[part] - (input.history * input.dilation));
+      }
+      first.overlap = row / block.rate;
+      first.products = std::max(0, first.overlap - block.products.history);
+      row = first.products;
+    }
+    row = std::max(0, row - upsampled.history);
+    for (std::size_t index = upsample_stages.size(); index-- != 0;) {
+      const PlaneShape& input = upsample_stages[index].upsampled;
+      rows.upsampling[index].output = row;
+      row = std::max(0, row - input.history) / 2;
+      rows.upsampling[index].input = row;
+    }
+    rows.transformed = row;
+    return rows;
+  }
+
+  /// Decodes the frames after those in `history` and appends the audio of all
+  /// but the first `silent` ones to `samples`. A pass without any audio stops
+  /// after the transformer, so that `kSampleContextFrames` silent frames have
+  /// to follow before the next audio. `snapshot` receives the state after the
+  /// silent frames.
+  void DecodePass(DecoderHistory& history,
+                  std::span<const std::uint32_t> pass_codes, std::size_t silent,
+                  DecoderHistory* snapshot, SpeechDecoderTrace* trace,
+                  std::vector<float>* samples) {
+    const std::size_t frames = pass_codes.size() / kCodeGroups;
+    const std::size_t audible = frames - silent;
+    // The frames that go through all stages.
+    const std::size_t tail = std::min(frames, kPassFrames);
+    if (frames > kTransformerPassFrames ||
+        history.position + frames > kBlockPositions ||
+        (audible != 0 && tail < frames &&
+         tail < audible + kSampleContextFrames)) {
+      throw std::length_error(
+          "incremental decoder attention exceeds its window");
+    }
+    history.Reserve(kept_samples, kBlockPositions);
+    // Passes without audio may still wait for their codes.
+    auto* const frame_codes = static_cast<std::uint32_t*>(codes.data) +
+                              (history.position * kCodeGroups);
+    std::ranges::copy(pass_codes, frame_codes);
+
+    const auto history_after = [&](std::size_t dropped) {
+      HistoryParts parts;
+      for (const PlaneShape& shape : kept_planes) {
+        // Only the first plane is an input of the transformer.
+        const std::size_t length = parts.count == 0 ? frames : tail;
+        parts.parts[parts.count++] = {
+            .plane = PlaneOf(shape, length),
+            .kept = shape.kept,
+            .channels = shape.channels,
+            .length = static_cast<int>(shape.rate * (length - dropped))};
+        if (audible == 0) {
+          break;
         }
-        if (position + frames > kChunkFrames + kLeftContextFrames)
-          throw std::length_error(
-              "incremental decoder attention exceeds its window");
-        RequireHip(hipMemcpyAsync(cache.key.get() + position * attention_width,
-                                  key, frames * attention_width * sizeof(float),
-                                  hipMemcpyDeviceToDevice, stream),
-                   "append decoder attention keys");
-        RequireHip(
-            hipMemcpyAsync(cache.value.get() + position * attention_width,
-                           value, frames * attention_width * sizeof(float),
-                           hipMemcpyDeviceToDevice, stream),
-            "append decoder attention values");
-        keys = cache.key.get();
-        values = cache.value.get();
       }
-      LaunchSlidingCausalAttention(
-          query, keys, values, attention, frames,
-          model.config.speech_tokenizer.num_attention_heads,
-          model.config.speech_tokenizer.head_dim,
-          model.config.speech_tokenizer.sliding_window, stream, position,
-          position + frames);
-      RunLinear(layer.attention_output, attention, normalized, frames);
-      LaunchAddScaledChannels(hidden, normalized, layer.attention_scale, frames,
-                              512, stream);
+      return parts;
+    };
+    const HistoryParts parts = history_after(0);
+    LaunchRestoreHistory(
+        parts, history.position == 0 ? nullptr : history.samples.get(), stream);
 
-      LaunchRmsNorm(hidden, layer.post_norm, normalized, frames, 512,
-                    model.config.speech_tokenizer.rms_norm_eps, stream);
-      float* gate = query;
-      float* up = key;
-      float* activation = value;
-      RunLinear(layer.gate, normalized, gate, frames);
-      RunLinear(layer.up, normalized, up, frames);
-      LaunchSwiGlu(gate, up, activation, frames * 1024, stream);
-      RunLinear(layer.down, activation, normalized, frames);
-      LaunchAddScaledChannels(hidden, normalized, layer.mlp_scale, frames, 512,
-                              stream);
-      ++layer_index;
-    }
-    float* normalized = FindScratch(workspace, {hidden});
-    LaunchRmsNorm(hidden, transformer_norm, normalized, frames, 512,
-                  model.config.speech_tokenizer.rms_norm_eps, stream);
-    float* transformer = FindScratch(workspace, {hidden, normalized});
-    RunLinear(transformer_output, normalized, transformer, frames);
+    const Plane code_plane = PlaneOf(code_vectors, frames);
+    LaunchLookUpCodes(frame_codes, codebooks.get(), code_plane,
+                      static_cast<int>(frames), stream);
+    ProductStage projections = StageOf(code_projections, code_vectors,
+                                       quantized, Finish::kAddHalves, frames);
+    projections.half_input = kCodebookDimension * code_plane.layout.stride;
+    LaunchProduct(projections, 1, stream);
+    LaunchProduct(
+        StageOf(pre_conv, quantized, conditioned, Finish::kStore, frames),
+        pre_conv.taps, stream);
     if (trace != nullptr) {
-      Capture(transformer, frames * 1024, &trace->transformer_output);
-      trace->upsample_outputs.clear();
-      trace->decoder_outputs.clear();
+      Capture(quantized, frames, &trace->quantizer_output);
+      Capture(conditioned, frames, &trace->pre_conv_output);
     }
+    RunTransformer(history, frames, /*keys_only=*/audible == 0);
+    if (audible == 0) {
+      LaunchKeepHistory(parts, history.samples.get(), stream);
+      history.position += frames;
+      return;
+    }
+    const PassRows rows = RowsAfter(tail - audible);
+    FinishTransformer(frames, tail, rows.transformed);
+    if (trace != nullptr) {
+      Capture(transformed, frames, &trace->transformer_output);
+    }
+    RunUpsampling(tail, rows, trace);
+    RunBlocks(tail, rows, trace);
 
-    std::size_t length = frames;
-    hidden = transformer;
-    for (const UpsampleStageWeights& stage : upsample_stages) {
-      const std::size_t output_length = length * stage.upsample.stride;
-      float* upsampled = FindScratch(workspace, {hidden});
-      RunConv(stage.upsample, hidden, upsampled, length, output_length);
-      if (trace != nullptr) {
-        trace->upsample_outputs.emplace_back();
-        Capture(upsampled, output_length * 1024,
-                &trace->upsample_outputs.back());
-      }
-      float* depthwise = FindScratch(workspace, {hidden, upsampled});
-      RunConv(stage.convnext.depthwise, upsampled, depthwise, output_length,
-              output_length);
-      float* normed = FindScratch(workspace, {hidden, upsampled, depthwise});
-      LaunchLayerNorm(depthwise, stage.convnext.norm_weight,
-                      stage.convnext.norm_bias, normed, output_length, 1024,
-                      1.0e-6F, stream);
-      float* wide =
-          FindScratch(workspace, {hidden, upsampled, depthwise, normed});
-      RunLinear(stage.convnext.pointwise1, normed, wide, output_length);
-      LaunchGelu(wide, output_length * 4096, stream);
-      RunLinear(stage.convnext.pointwise2, wide, depthwise, output_length);
-      LaunchAddScaledChannels(upsampled, depthwise, stage.convnext.gamma,
-                              output_length, 1024, stream);
-      if (trace != nullptr) {
-        trace->upsample_outputs.emplace_back();
-        Capture(upsampled, output_length * 1024,
-                &trace->upsample_outputs.back());
-      }
-      hidden = upsampled;
-      length = output_length;
+    auto* const output = static_cast<float*>(waveform.data);
+    const std::size_t length = audible * kSamplesPerCode;
+    LaunchMixdown(From(PlaneOf(activated, tail), rows.audio), output_weights,
+                  output_bias, output, activated.channels,
+                  static_cast<int>(length), stream);
+    if (snapshot != nullptr) {
+      const std::size_t end = history.position + silent;
+      snapshot->Reserve(kept_samples, end);
+      LaunchKeepHistory(history_after(audible), snapshot->samples.get(),
+                        stream);
+      snapshot->CopyAttention(history, end, stream);
     }
-
-    float* decoder_hidden = FindScratch(workspace, {hidden});
-    RunConv(decoder_input, hidden, decoder_hidden, length, length);
+    LaunchKeepHistory(parts, history.samples.get(), stream);
     if (trace != nullptr) {
-      trace->decoder_outputs.emplace_back();
-      Capture(decoder_hidden, length * 1536, &trace->decoder_outputs.back());
+      Capture(activated, frames, &trace->decoder_outputs[blocks.size() + 1]);
     }
-    hidden = decoder_hidden;
-    std::size_t channels = 1536;
-    for (const DecoderBlockWeights& block : decoder_blocks) {
-      float* activated = FindScratch(workspace, {hidden});
-      RunSnakeBeta(block.activation, hidden, activated, length, channels);
-      const std::size_t output_length = length * block.upsample.stride;
-      float* upsampled = FindScratch(workspace, {hidden, activated});
-      RunConv(block.upsample, activated, upsampled, length, output_length);
-      channels /= 2;
-      for (const ResidualUnitWeights& residual : block.residuals) {
-        float* branch = FindScratch(workspace, {hidden, activated, upsampled});
-        RunSnakeBeta(residual.activation1, upsampled, branch, output_length,
-                     channels);
-        float* work =
-            FindScratch(workspace, {hidden, activated, upsampled, branch});
-        RunConv(residual.conv1, branch, work, output_length, output_length);
-        RunSnakeBeta(residual.activation2, work, branch, output_length,
-                     channels);
-        RunConv(residual.conv2, branch, work, output_length, output_length);
-        LaunchAdd(upsampled, work, upsampled, output_length * channels, stream);
-      }
-      hidden = upsampled;
-      length = output_length;
-      if (trace != nullptr) {
-        trace->decoder_outputs.emplace_back();
-        Capture(hidden, length * channels, &trace->decoder_outputs.back());
-      }
-    }
-
-    float* activated = FindScratch(workspace, {hidden});
-    RunSnakeBeta(output_activation, hidden, activated, length, 96);
-    if (trace != nullptr) {
-      trace->decoder_outputs.emplace_back();
-      Capture(activated, length * 96, &trace->decoder_outputs.back());
-    }
-    float* waveform = FindScratch(workspace, {hidden, activated});
-    RunConv(output_conv, activated, waveform, length, length);
-    if (trace != nullptr) {
-      trace->decoder_outputs.emplace_back();
-      Capture(waveform, length, &trace->decoder_outputs.back());
-    }
-    LaunchClamp(waveform, length, -1.0F, 1.0F, stream);
-    std::vector<float> samples(length);
-    RequireHip(
-        hipMemcpyAsync(samples.data(), waveform, samples.size() * sizeof(float),
-                       hipMemcpyDeviceToHost, stream),
-        "copy Qwen3-TTS waveform");
     RequireHip(hipStreamSynchronize(stream),
                "synchronize Qwen3-TTS speech decoder");
-    RequireHip(hipGetLastError(), "Qwen3-TTS speech decoder");
-    if (active_history != nullptr)
-      active_history->position += frames;
-    return samples;
+    history.position += frames;
+    const std::span<const float> sums(output, length);
+    if (trace != nullptr) {
+      auto& waveforms = trace->decoder_outputs[blocks.size() + 2];
+      waveforms.insert(waveforms.end(), sums.begin(), sums.end());
+    }
+    std::ranges::transform(sums, std::back_inserter(*samples), [](float value) {
+      return std::min(1.0F, std::max(-1.0F, value));
+    });
+  }
+
+  /// With `keys_only`, stops at the last keys and values.
+  void RunTransformer(const DecoderHistory& history, std::size_t frames,
+                      bool keys_only) {
+    const auto& config = model.config.speech_tokenizer;
+    const auto rows = static_cast<int>(frames);
+    const Plane hidden_plane = PlaneOf(hidden, frames);
+    const Plane normalized_plane = PlaneOf(normalized, frames);
+    const Plane mixed_plane = PlaneOf(mixed, frames);
+    const auto normalize = [&](const float* weight) {
+      LaunchPlanarRmsNorm(hidden_plane, weight, normalized_plane, rows,
+                          config.rms_norm_eps, stream);
+    };
+    const auto add = [&](const ProductWeights& weights, const float* scale) {
+      ProductStage stage =
+          StageOf(weights, mixed, hidden, Finish::kResidual, frames);
+      stage.factors = scale;
+      SetResidual(stage, hidden_plane);
+      LaunchProduct(stage, 1, stream);
+    };
+    LaunchProduct(
+        StageOf(transformer_input, conditioned, hidden, Finish::kStore, frames),
+        1, stream);
+    const std::size_t part = history.attention_positions * kAttentionWidth;
+    const std::size_t past = history.position * kAttentionWidth;
+    float* keys = history.attention.get();
+    for (const TransformerLayer& layer : layers) {
+      float* const values = keys + part;
+      normalize(layer.attention_norm);
+      ProductStage inputs = StageOf(layer.attention_inputs, normalized, queries,
+                                    Finish::kRotary, frames);
+      inputs.angles = angles + (history.position * kHeadWidth);
+      inputs.keys = keys + past;
+      inputs.values = values + past;
+      LaunchProduct(inputs, 1, stream);
+      if (keys_only && &layer == &layers.back()) {
+        return;
+      }
+      LaunchWindowAttention(inputs.output, keys, values, mixed_plane, rows,
+                            static_cast<int>(history.position),
+                            static_cast<int>(config.sliding_window), stream);
+      add(layer.attention_output, layer.attention_scale);
+      normalize(layer.feed_forward_norm);
+      LaunchProduct(StageOf(layer.feed_forward_inputs, normalized, mixed,
+                            Finish::kSwiGlu, frames),
+                    1, stream);
+      add(layer.feed_forward_output, layer.feed_forward_scale);
+      keys = values + part;
+    }
+  }
+
+  /// Hands over the last `tail` frames, from `first` of them on.
+  void FinishTransformer(std::size_t frames, std::size_t tail, int first) {
+    const int row = static_cast<int>(frames - tail) + first;
+    ProductStage stage = StageOf(transformer_output, normalized, transformed,
+                                 Finish::kStore, frames, row);
+    const Plane output = From(PlaneOf(transformed, tail), first);
+    stage.output = output.data;
+    stage.layout = output.layout;
+    LaunchPlanarRmsNorm(From(PlaneOf(hidden, frames), row), transformer_norm,
+                        From(PlaneOf(normalized, frames), row), stage.rows,
+                        model.config.speech_tokenizer.rms_norm_eps, stream);
+    LaunchProduct(stage, 1, stream);
+  }
+
+  void RunUpsampling(std::size_t frames, const PassRows& rows,
+                     SpeechDecoderTrace* trace) {
+    if (trace != nullptr) {
+      trace->upsample_outputs.resize(2 * upsample_stages.size());
+    }
+    PlaneShape input = transformed;
+    for (std::size_t index = 0; index < upsample_stages.size(); ++index) {
+      const UpsampleStage& stage = upsample_stages[index];
+      const int row = rows.upsampling[index].output;
+      const bool last = index + 1 == upsample_stages.size();
+      const PlaneShape& output = last ? upsampled : stage_output;
+      PlaneShape normed = stage_normalized;
+      PlaneShape expanded = stage_expanded;
+      normed.rate = expanded.rate = stage.upsampled.rate;
+      LaunchProduct(
+          StageOf(stage.upsample, input, stage.upsampled, Finish::kUpsample,
+                  frames, rows.upsampling[index].input),
+          1, stream);
+      const Plane residual = From(PlaneOf(stage.upsampled, frames), row);
+      const ProductStage expand =
+          StageOf(stage.expand, normed, expanded, Finish::kGelu, frames, row);
+      LaunchDepthwiseNorm(residual, stage.depthwise, stage.depthwise_bias,
+                          stage.norm, stage.norm_bias,
+                          From(PlaneOf(normed, frames), row), expand.rows,
+                          1.0e-6F, stream);
+      LaunchProduct(expand, 1, stream);
+      ProductStage project = StageOf(stage.project, expanded, output,
+                                     Finish::kResidual, frames, row);
+      project.factors = stage.scale;
+      SetResidual(project, residual);
+      LaunchProduct(project, 1, stream);
+      if (trace != nullptr) {
+        Capture(stage.upsampled, frames, &trace->upsample_outputs[2 * index]);
+        Capture(output, frames, &trace->upsample_outputs[(2 * index) + 1]);
+      }
+      input = output;
+    }
+  }
+
+  void RunBlocks(std::size_t frames, const PassRows& rows,
+                 SpeechDecoderTrace* trace) {
+    ProductStage entry =
+        StageOf(decoder_input, upsampled, blocks.front().input, Finish::kSnake,
+                frames, rows.blocks.front().products);
+    entry.factors = blocks.front().input_activation;
+    if (trace != nullptr) {
+      trace->decoder_outputs.resize(blocks.size() + 3);
+      PlaneShape sums = blocks.front().input;
+      sums.begin = blocks.front().branch.begin;
+      SetResidual(entry, PlaneOf(sums, frames));
+      LaunchProduct(entry, decoder_input.taps, stream);
+      Capture(sums, frames, &trace->decoder_outputs[0]);
+    } else {
+      LaunchProduct(entry, decoder_input.taps, stream);
+    }
+    for (std::size_t index = 0; index < blocks.size(); ++index) {
+      const DecoderBlock& block = blocks[index];
+      const PassRows::Block& first = rows.blocks[index];
+      const bool last = index + 1 == blocks.size();
+      const PlaneShape& output = last ? activated : blocks[index + 1].input;
+      const float* const output_factors =
+          last ? output_activation : blocks[index + 1].input_activation;
+      const Plane residual = PlaneOf(block.residual, frames);
+      LaunchProduct(StageOf(block.upsample, block.input, block.products,
+                            Finish::kStore, frames, first.products),
+                    1, stream);
+      const int overlapped = first.overlap * block.rate;
+      LaunchOverlapSnake(
+          From(PlaneOf(block.products, frames), first.overlap),
+          block.upsample_bias, block.units.front().input_activation,
+          From(residual, overlapped),
+          From(PlaneOf(block.units.front().input, frames), overlapped),
+          block.residual.channels,
+          static_cast<int>(block.input.rate * frames) - first.overlap,
+          block.rate, stream);
+      for (std::size_t part = 0; part < block.units.size(); ++part) {
+        const ResidualUnit& unit = block.units[part];
+        const ResidualUnit* const next =
+            part + 1 < block.units.size() ? &block.units[part + 1] : nullptr;
+        const int row = first.units[part];
+        ProductStage dilated = StageOf(unit.dilated, unit.input, block.branch,
+                                       Finish::kSnake, frames, row);
+        dilated.factors = unit.activation;
+        LaunchProduct(dilated, unit.dilated.taps, stream);
+        ProductStage project = StageOf(unit.project, block.branch,
+                                       next != nullptr ? next->input : output,
+                                       Finish::kResidualSnake, frames, row);
+        project.factors =
+            next != nullptr ? next->input_activation : output_factors;
+        SetResidual(project, From(residual, row));
+        LaunchProduct(project, 1, stream);
+      }
+      if (trace != nullptr) {
+        Capture(block.residual, frames, &trace->decoder_outputs[index + 1]);
+      }
+    }
+  }
+
+  /// Decodes the frames from `begin` on, after those before it that `history`
+  /// lacks. Every 300 frames the decoder starts again, 25 frames earlier.
+  /// `snapshot` receives the state at `begin`.
+  void DecodeFrom(DecoderHistory& history,
+                  std::span<const std::uint32_t> all_codes, std::size_t begin,
+                  DecoderHistory* snapshot, SpeechDecoderTrace* trace,
+                  std::vector<float>* samples) {
+    // What fits into a pass after its context.
+    constexpr std::size_t kLeast = kPassFrames - kSampleContextFrames;
+    const std::size_t frames = all_codes.size() / kCodeGroups;
+    samples->reserve(samples->size() + ((frames - begin) * kSamplesPerCode));
+    for (std::size_t cursor = begin; cursor < frames;) {
+      const std::size_t block = cursor / kChunkFrames * kChunkFrames;
+      if (cursor == block && history.position >= kChunkFrames) {
+        history.ResetBlock();
+      }
+      const std::size_t start = block - std::min(block, kLeftContextFrames);
+      std::size_t silent = cursor - start - history.position;
+      const auto pass = [&](std::size_t skipped, std::size_t audible) {
+        DecodePass(history,
+                   all_codes.subspan((cursor - silent) * kCodeGroups,
+                                     (skipped + audible) * kCodeGroups),
+                   skipped, cursor == begin ? snapshot : nullptr, trace,
+                   samples);
+      };
+      while (silent > kTransformerPassFrames - kLeast) {
+        const std::size_t skipped =
+            std::min(kTransformerPassFrames, silent - kSampleContextFrames);
+        pass(skipped, 0);
+        silent -= skipped;
+      }
+      const std::size_t audible =
+          std::min({kPassFrames - std::min(silent, kSampleContextFrames),
+                    frames - cursor, block + kChunkFrames - cursor});
+      pass(silent, audible);
+      cursor += audible;
+    }
+  }
+
+  /// Decodes the frames from `begin` on for a stream and keeps their codes.
+  bool Continue(DecoderHistory& history, std::span<const std::uint32_t> codes,
+                std::size_t begin, DecoderHistory* snapshot,
+                SpeechDecoderOutput* output, std::string* error) {
+    if (std::ranges::any_of(codes, [&](std::uint32_t code) {
+          return code >= model.config.speech_tokenizer.codebook_size;
+        })) {
+      SetError(error, "incremental speech decoder code is out of range");
+      return false;
+    }
+    const auto started = Clock::now();
+    try {
+      DecodeFrom(history, codes, begin, snapshot, nullptr, &output->samples);
+      history.codes.assign(codes.begin(), codes.end());
+      output->sample_rate = model.config.speech_tokenizer.output_sample_rate;
+      output->code_frames = (codes.size() / kCodeGroups) - begin;
+      output->decode_milliseconds =
+          std::chrono::duration<double, std::milli>(Clock::now() - started)
+              .count();
+      return true;
+    } catch (const std::exception& exception) {
+      (void)hipStreamSynchronize(stream);
+      history.codes.clear();
+      history.ResetBlock();
+      *output = {};
+      SetError(error, exception.what());
+      return false;
+    }
   }
 
   DecoderHistory& HistoryForSlot(std::size_t slot) {
@@ -1111,31 +1128,62 @@ struct SpeechDecoderHipRuntime::Impl {
     return *extra_histories[index];
   }
 
+  struct HostBuffer {
+    HostBuffer() = default;
+    ~HostBuffer() {
+      if (data != nullptr) {
+        (void)hipHostFree(data);
+      }
+    }
+    HostBuffer(const HostBuffer&) = delete;
+    HostBuffer& operator=(const HostBuffer&) = delete;
+
+    void* data{nullptr};
+  };
+
   LoadResult model;
-  DeviceRegion speech_weights;
   hipStream_t stream{nullptr};
-  F32Gemm gemm;
-  Workspace workspace;
   static constexpr std::size_t kMaxCachedReferenceHistories = 4;
   DecoderHistory history;
   std::vector<std::unique_ptr<DecoderHistory>> extra_histories;
   std::vector<std::unique_ptr<DecoderHistory>> reference_histories;
-  DecoderHistory* active_history{nullptr};
+  DecoderHistory offline_history;
 
-  CodebookWeights semantic_codebook;
-  std::vector<CodebookWeights> acoustic_codebooks;
-  LinearWeights semantic_projection;
-  LinearWeights acoustic_projection;
-  ConvWeights pre_conv;
-  LinearWeights transformer_input;
-  std::vector<TransformerLayerWeights> transformer_layers;
+  DeviceBuffer<float> tiled;
+  DeviceBuffer<float> vectors;
+  DeviceBuffer<float> codebooks;
+  const float* angles{nullptr};
+  ProductWeights code_projections;  // semantic, acoustic
+  ProductWeights pre_conv;
+  ProductWeights transformer_input;
+  std::array<TransformerLayer, kTransformerLayers> layers;
   const float* transformer_norm{nullptr};
-  LinearWeights transformer_output;
-  std::vector<UpsampleStageWeights> upsample_stages;
-  ConvWeights decoder_input;
-  std::vector<DecoderBlockWeights> decoder_blocks;
-  SnakeBetaWeights output_activation;
-  ConvWeights output_conv;
+  ProductWeights transformer_output;
+  std::array<UpsampleStage, 2> upsample_stages;
+  ProductWeights decoder_input;
+  std::array<DecoderBlock, 4> blocks;
+  const float* output_activation{nullptr};
+  const float* output_weights{nullptr};
+  const float* output_bias{nullptr};
+
+  DeviceBuffer<float> workspace;
+  HostBuffer codes;     // of a block
+  HostBuffer waveform;  // of a pass
+  std::vector<PlaneShape> kept_planes;
+  std::size_t kept_samples{0};
+  PlaneShape code_vectors;
+  PlaneShape quantized;
+  PlaneShape conditioned;
+  PlaneShape hidden;
+  PlaneShape normalized;
+  PlaneShape queries;
+  PlaneShape mixed;
+  PlaneShape transformed;
+  PlaneShape stage_normalized;
+  PlaneShape stage_expanded;
+  PlaneShape stage_output;
+  PlaneShape upsampled;
+  PlaneShape activated;
 };
 
 SpeechDecoderHipRuntime::SpeechDecoderHipRuntime(std::unique_ptr<Impl> impl)
@@ -1185,58 +1233,7 @@ bool SpeechDecoderHipRuntime::DecodeIncrementalSlot(
     SetError(error, "incremental speech decoder prefix does not match");
     return false;
   }
-  for (const auto code : codes) {
-    if (code >= impl_->model.config.speech_tokenizer.codebook_size) {
-      SetError(error, "incremental speech decoder code is out of range");
-      return false;
-    }
-  }
-  const auto started = Clock::now();
-  impl_->active_history = &history;
-  struct ResetActive {
-    Impl* impl;
-    ~ResetActive() { impl->active_history = nullptr; }
-  } reset{impl_.get()};
-  try {
-    for (std::size_t cursor = begin_frame; cursor < frames;) {
-      if (cursor % kChunkFrames == 0) {
-        history.ResetBlock();
-        // The offline decoder restarts every 300 frames with 25 prior frames.
-        // Reconstruct exactly that context, without emitting its audio twice.
-        for (std::size_t warm = cursor - std::min(cursor, kLeftContextFrames);
-             warm < cursor;) {
-          const auto count = std::min<std::size_t>(16, cursor - warm);
-          (void)impl_->DecodeChunk(
-              codes.subspan(warm * kCodeGroups, count * kCodeGroups), count,
-              nullptr);
-          warm += count;
-        }
-      }
-      const auto count = std::min({std::size_t{16}, frames - cursor,
-                                   kChunkFrames - cursor % kChunkFrames});
-      const auto chunk =
-          codes.subspan(cursor * kCodeGroups, count * kCodeGroups);
-      auto samples = impl_->DecodeChunk(chunk, count, nullptr);
-      output->samples.insert(output->samples.end(), samples.begin(),
-                             samples.end());
-      history.codes.insert(history.codes.end(), chunk.begin(), chunk.end());
-      cursor += count;
-    }
-    output->sample_rate =
-        impl_->model.config.speech_tokenizer.output_sample_rate;
-    output->code_frames = frames - begin_frame;
-    output->decode_milliseconds =
-        std::chrono::duration<double, std::milli>(Clock::now() - started)
-            .count();
-    return true;
-  } catch (const std::exception& exception) {
-    (void)hipStreamSynchronize(impl_->stream);
-    history.codes.clear();
-    history.ResetBlock();
-    *output = {};
-    SetError(error, exception.what());
-    return false;
-  }
+  return impl_->Continue(history, codes, begin_frame, nullptr, output, error);
 }
 
 bool SpeechDecoderHipRuntime::Decode(std::span<const std::uint32_t> codes,
@@ -1268,27 +1265,9 @@ bool SpeechDecoderHipRuntime::Decode(std::span<const std::uint32_t> codes,
   try {
     const auto begin = Clock::now();
     output->samples.clear();
-    output->samples.reserve(frames * kSamplesPerCode);
-    for (std::size_t start = 0; start < frames; start += kChunkFrames) {
-      const std::size_t end = std::min(start + kChunkFrames, frames);
-      const std::size_t context = std::min(start, kLeftContextFrames);
-      const std::size_t chunk_start = start - context;
-      const std::size_t chunk_frames = end - chunk_start;
-      const auto chunk_codes =
-          codes.subspan(chunk_start * kCodeGroups, chunk_frames * kCodeGroups);
-      std::vector<float> decoded =
-          impl_->DecodeChunk(chunk_codes, chunk_frames, trace);
-      const std::size_t drop = context * kSamplesPerCode;
-      const std::size_t keep = (end - start) * kSamplesPerCode;
-      if (drop > decoded.size() || keep > decoded.size() - drop) {
-        throw std::runtime_error(
-            "Qwen3-TTS speech decoder chunk output is truncated");
-      }
-      output->samples.insert(
-          output->samples.end(),
-          decoded.begin() + static_cast<std::ptrdiff_t>(drop),
-          decoded.begin() + static_cast<std::ptrdiff_t>(drop + keep));
-    }
+    impl_->offline_history.ResetBlock();
+    impl_->DecodeFrom(impl_->offline_history, codes, 0, nullptr, trace,
+                      &output->samples);
     output->sample_rate =
         impl_->model.config.speech_tokenizer.output_sample_rate;
     output->code_frames = frames;
@@ -1296,6 +1275,7 @@ bool SpeechDecoderHipRuntime::Decode(std::span<const std::uint32_t> codes,
         std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
     return true;
   } catch (const std::exception& exception) {
+    (void)hipStreamSynchronize(impl_->stream);
     SetError(error, exception.what());
     return false;
   }
@@ -1320,57 +1300,35 @@ bool SpeechDecoderHipRuntime::DecodeAfterReferenceSlot(
     return false;
   }
   *output = {};
-  const auto started = Clock::now();
-  // End at an existing incremental work boundary. A partial reference tail
-  // continues with generated codes in the same chunks as a cold request.
-  const std::size_t prefix_frames =
-      reference_frames - (reference_frames % kChunkFrames) % 16;
   auto& slot_history = impl_->HistoryForSlot(slot);
+  slot_history.codes.clear();
+  slot_history.ResetBlock();
+  if (reference_frames == 0) {
+    return impl_->Continue(slot_history, codes, 0, nullptr, output, error);
+  }
   try {
-    if (prefix_frames != 0) {
-      const auto prefix = codes.first(prefix_frames * kCodeGroups);
-      auto& saved_list = impl_->reference_histories;
-      const std::size_t width =
-          impl_->model.config.speech_tokenizer.num_attention_heads *
-          impl_->model.config.speech_tokenizer.head_dim;
-      auto found = std::ranges::find_if(saved_list, [&](const auto& entry) {
-        return entry->codes.size() == prefix.size() &&
-               std::equal(prefix.begin(), prefix.end(), entry->codes.begin());
-      });
-      if (found == saved_list.end()) {
-        SpeechDecoderOutput discarded;
-        if (!DecodeIncrementalSlot(slot, prefix, prefix_frames, 0, &discarded,
-                                   error))
-          return false;
-        auto replacement = std::make_unique<DecoderHistory>();
-        replacement->CopyFrom(slot_history, width, slot_history.position,
-                              impl_->stream);
-        RequireHip(hipStreamSynchronize(impl_->stream),
-                   "capture decoder reference state");
-        saved_list.insert(saved_list.begin(), std::move(replacement));
-        if (saved_list.size() > Impl::kMaxCachedReferenceHistories) {
-          saved_list.pop_back();
-        }
-      } else {
-        if (found != saved_list.begin()) {
-          std::rotate(saved_list.begin(), found, found + 1);
-        }
-        slot_history.CopyFrom(*saved_list.front(), width,
-                              kChunkFrames + kLeftContextFrames, impl_->stream);
-      }
+    const auto reference = codes.first(reference_frames * kCodeGroups);
+    auto& saved_list = impl_->reference_histories;
+    const auto found = std::ranges::find_if(saved_list, [&](const auto& entry) {
+      return std::ranges::equal(entry->codes, reference);
+    });
+    if (found != saved_list.end()) {
+      std::rotate(saved_list.begin(), found, found + 1);
+      slot_history.CopyFrom(*saved_list.front(), kBlockPositions,
+                            impl_->stream);
+      return impl_->Continue(slot_history, codes, reference_frames, nullptr,
+                             output, error);
     }
-    if (!DecodeIncrementalSlot(slot, codes, frames, prefix_frames, output,
-                               error))
+    auto snapshot = std::make_unique<DecoderHistory>();
+    if (!impl_->Continue(slot_history, codes, reference_frames, snapshot.get(),
+                         output, error)) {
       return false;
-    const std::size_t drop =
-        (reference_frames - prefix_frames) * kSamplesPerCode;
-    output->samples.erase(
-        output->samples.begin(),
-        output->samples.begin() + static_cast<std::ptrdiff_t>(drop));
-    output->code_frames = frames - reference_frames;
-    output->decode_milliseconds =
-        std::chrono::duration<double, std::milli>(Clock::now() - started)
-            .count();
+    }
+    snapshot->codes.assign(reference.begin(), reference.end());
+    saved_list.insert(saved_list.begin(), std::move(snapshot));
+    if (saved_list.size() > Impl::kMaxCachedReferenceHistories) {
+      saved_list.pop_back();
+    }
     return true;
   } catch (const std::exception& exception) {
     (void)hipStreamSynchronize(impl_->stream);

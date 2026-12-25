@@ -1,4 +1,4 @@
-#include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
+#include "tests/support/video_jobs.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "src/platform/os/os_info.hpp"
+#include "tests/serving/vision/video_routes.hpp"
 
 namespace {
 
@@ -26,22 +27,10 @@ using gufo::ext::CancellationCheck;
 using gufo::ext::VideoProgress;
 using gufo::ext::VideoRequest;
 using gufo::ext::VideoTelemetry;
-using gufo::server::VideoJobRequest;
-using gufo::server::VideoJobResult;
-using gufo::server::VideoJobService;
 using gufo::server::VideoJobServiceOptions;
-using gufo::server::VideoJobStatus;
-
-gufo::ext::VideoParameters ResolveGenerationPreset(std::string_view preset) {
-  const auto* provider = gufo::ext::FindVideoProvider("minimax-h3");
-  if (provider && provider->resolve_preset) {
-    auto res = provider->resolve_preset(preset, nullptr);
-    if (res) {
-      return std::move(*res);
-    }
-  }
-  return {};
-}
+using gufo::server::testing::VideoRouteReply;
+using gufo::server::testing::VideoRouteRequest;
+using gufo::server::testing::VideoRoutes;
 
 [[noreturn]] void Fail(const std::string& message) {
   std::cerr << "FAIL video_jobs_test: " << message << '\n';
@@ -143,17 +132,16 @@ std::string NextId() {
   return output.str();
 }
 
-VideoJobRequest Mp4Request(std::string prompt = "A red fox") {
-  auto parameters = ResolveGenerationPreset("fast");
-  return {
-      .model = "minimax-h3",
-      .prompt = std::move(prompt),
-      .size = "512x512",
-      .seconds = "1",
-      .output_format = "mp4",
-      .parameters = std::move(parameters),
-      .seed = 42,
-  };
+VideoRouteRequest Mp4Request(std::string prompt = "A red fox") {
+  VideoRouteRequest request;
+  request.prompt = std::move(prompt);
+  request.preset = "fast";
+  return request;
+}
+
+// The status of a job, or "" when there is none.
+std::string StatusOf(const VideoRoutes& service, const std::string& id) {
+  return service.Get(id).Text("status");
 }
 
 template<typename Predicate>
@@ -198,7 +186,6 @@ void TestQueueLifecycleAndRecovery(const std::filesystem::path& root) {
       .storage_root = root,
       .queue_capacity = 1,
       .artifact_ttl = std::chrono::seconds(60),
-      .validate_model_inventory = false,
       .id_factory = NextId,
       .now = [&] { return now; },
       .runner =
@@ -213,68 +200,54 @@ void TestQueueLifecycleAndRecovery(const std::filesystem::path& root) {
 
   std::string completed_id;
   {
-    VideoJobService service(options);
+    VideoRoutes service(options);
     Check(service.ready(), service.initialization_error());
     const auto first = service.Create(Mp4Request("private prompt one"));
-    Check(first.result == VideoJobResult::kOk && first.job.has_value(),
-          "first video job is admitted");
-    const std::string first_id = first.job->id;
+    Check(first.ok(), "first video job is admitted");
+    const std::string first_id = first.Text("id");
     runner.WaitForCalls(1);
     WaitUntil(
         [&] {
           const auto lookup = service.Get(first_id);
-          return lookup.job.has_value() &&
-                 lookup.job->status == VideoJobStatus::kInProgress &&
-                 lookup.job->progress >= 80;
+          return lookup.Text("status") == "in_progress" &&
+                 lookup.Number("progress") >= 80;
         },
         "first job did not publish expected progress");
     const auto running = service.Get(first_id);
-    Check(running.job.has_value() &&
-              running.job->status == VideoJobStatus::kInProgress,
+    Check(running.Text("status") == "in_progress",
           "first job enters in_progress");
-    Check(running.job->progress >= 80 && running.job->progress < 100,
+    Check(running.Number("progress") >= 80 && running.Number("progress") < 100,
           "progress is monotonic and bounded before completion");
     Check(service.counts().queued == 0 && service.counts().running == 1,
           "counts report the running job");
 
     auto longer_request = Mp4Request("private prompt two");
     longer_request.seconds = "14.375";
-    longer_request.parameters.frames = 345;
     const auto second = service.Create(longer_request);
-    Check(second.result == VideoJobResult::kOk && second.job.has_value(),
-          "one queued video job is admitted");
-    completed_id = second.job->id;
+    Check(second.ok(), "one queued video job is admitted");
+    completed_id = second.Text("id");
     Check(service.counts().queued == 1 && service.counts().running == 1,
           "counts report the queued job");
     const auto saturated = service.Create(Mp4Request("third prompt"));
-    Check(saturated.result == VideoJobResult::kQueueFull,
-          "bounded queue rejects saturation");
+    Check(saturated.status == 429, "bounded queue rejects saturation");
 
     const auto deleted = service.Delete(first_id);
-    Check(deleted.result == VideoJobResult::kOk,
-          "active job deletion requests cancellation");
-    Check(service.Get(first_id).result == VideoJobResult::kNotFound,
+    Check(deleted.ok(), "active job deletion requests cancellation");
+    Check(service.Get(first_id).status == 404,
           "deleted active job disappears immediately");
     runner.WaitForCalls(2);
     runner.Release();
 
-    WaitUntil(
-        [&] {
-          const auto lookup = service.Get(completed_id);
-          return lookup.job.has_value() &&
-                 lookup.job->status == VideoJobStatus::kCompleted;
-        },
-        "queued job did not complete");
+    WaitUntil([&] { return StatusOf(service, completed_id) == "completed"; },
+              "queued job did not complete");
     const auto completed = service.Get(completed_id);
-    Check(completed.job->progress == 100, "completed progress reaches 100");
+    Check(completed.Number("progress") == 100,
+          "completed progress reaches 100");
     Check(service.counts().queued == 0 && service.counts().running == 0,
           "counts are zero once the queue is done");
     const auto content = service.Content(completed_id);
-    Check(content.result == VideoJobResult::kOk &&
-              content.content.has_value() &&
-              content.content->media_type == "video/mp4" &&
-              content.content->bytes ==
-                  std::string_view("fake-mp4-content").size(),
+    Check(content.ok() && content.media_type == "video/mp4" &&
+              content.body == "fake-mp4-content",
           "completed MP4 content is retrievable");
 
     {
@@ -306,19 +279,17 @@ void TestQueueLifecycleAndRecovery(const std::filesystem::path& root) {
   }
 
   {
-    VideoJobService recovered(options);
+    VideoRoutes recovered(options);
     Check(recovered.ready(), recovered.initialization_error());
     Check(!std::filesystem::exists(root / completed_id /
                                    "job.json.gufo-partial-injected"),
           "restart removes partial metadata files");
     const auto lookup = recovered.Get(completed_id);
-    Check(lookup.job.has_value() &&
-              lookup.job->status == VideoJobStatus::kCompleted,
+    Check(lookup.Text("status") == "completed",
           "completed job survives service restart");
-    Check(recovered.Content(completed_id).result == VideoJobResult::kOk,
+    Check(recovered.Content(completed_id).ok(),
           "recovered content remains retrievable");
-    Check(recovered.Delete(completed_id).result == VideoJobResult::kOk,
-          "recovered job can be deleted");
+    Check(recovered.Delete(completed_id).ok(), "recovered job can be deleted");
     Check(!std::filesystem::exists(root / completed_id),
           "delete reclaims completed artifacts");
   }
@@ -328,13 +299,12 @@ void TestPpmAndExpiry(const std::filesystem::path& root) {
   FakeRunner runner;
   runner.release = true;
   std::int64_t now = 2000;
-  VideoJobService service({
+  VideoRoutes service({
       .model_root = "/models/h3",
       .source_manifest = "/manifest.json",
       .storage_root = root,
       .queue_capacity = 1,
       .artifact_ttl = std::chrono::seconds(5),
-      .validate_model_inventory = false,
       .id_factory = NextId,
       .now = [&] { return now; },
       .runner =
@@ -346,106 +316,72 @@ void TestPpmAndExpiry(const std::filesystem::path& root) {
                               telemetry, error);
           },
   });
-  auto parameters = ResolveGenerationPreset("dev");
-  parameters.selected_frames = {11};
   const auto created = service.Create({
       .model = "minimax-h3",
       .prompt = "diagnostic",
+      .preset = "dev",
       .size = "256x256",
-      .seconds = "1",
       .output_format = "ppm",
-      .parameters = parameters,
       .seed = 7,
+      .selected_frame = 11,
+      .first_frame = {},
+      .last_frame = {},
   });
-  Check(created.job.has_value(), "single-frame PPM job admitted");
-  const std::string id = created.job->id;
-  WaitUntil(
-      [&] {
-        const auto lookup = service.Get(id);
-        return lookup.job.has_value() &&
-               lookup.job->status == VideoJobStatus::kCompleted;
-      },
-      "PPM job did not complete");
+  Check(created.ok(), "single-frame PPM job admitted");
+  const std::string id = created.Text("id");
+  WaitUntil([&] { return StatusOf(service, id) == "completed"; },
+            "PPM job did not complete");
   const auto content = service.Content(id);
-  Check(content.content.has_value() &&
-            content.content->media_type == "image/x-portable-pixmap",
+  Check(content.ok() && content.media_type == "image/x-portable-pixmap",
         "diagnostic PPM content type");
   now += 6;
-  Check(service.Get(id).result == VideoJobResult::kNotFound,
-        "expired job is no longer visible");
+  Check(service.Get(id).status == 404, "expired job is no longer visible");
   Check(!std::filesystem::exists(root / id), "expired artifacts are reclaimed");
 }
 
 void TestValidation(const std::filesystem::path& root) {
-  VideoJobService unavailable({
-      .model_root = root / "missing-model",
-      .source_manifest = root / "missing-manifest.json",
-      .storage_root = root / "unavailable",
-      .queue_capacity = 1,
-      .artifact_ttl = std::chrono::hours(1),
-      .validate_model_inventory = true,
-      .id_factory = {},
-      .now = {},
-      .runner = {},
-  });
-  Check(!unavailable.ready(),
-        "invalid checkpoint fails before video request admission");
-
-  VideoJobService service({
+  VideoRoutes service({
       .model_root = "/models/h3",
       .source_manifest = "/manifest.json",
       .storage_root = root,
       .queue_capacity = 1,
-      .validate_model_inventory = false,
       .id_factory = NextId,
       .now = {},
       .runner = [](const VideoRequest&, const CancellationCheck&, VideoProgress,
                    void*, VideoTelemetry*, std::string*) { return false; },
   });
-  Check(service.Create(Mp4Request("")).result == VideoJobResult::kInvalid,
+  Check(service.Create(Mp4Request("")).status == 400,
         "empty prompt is rejected");
-  Check(service.Create(Mp4Request(std::string("A\0B", 3))).result ==
-            VideoJobResult::kInvalid,
+  Check(service.Create(Mp4Request(std::string("A\0B", 3))).status == 400,
         "embedded NUL in prompt is rejected");
   auto invalid = Mp4Request();
-  invalid.seconds = "10";
-  Check(service.Create(invalid).result == VideoJobResult::kInvalid,
-        "job admission rejects seconds/frame mismatch independently of HTTP");
-  invalid.parameters.frames = 362;
-  invalid.seconds = "15";
-  Check(service.Create(invalid).result == VideoJobResult::kInvalid,
-        "job admission rejects alignment beyond the released limit");
-  invalid = Mp4Request();
   invalid.model = "../escape";
-  Check(service.Create(invalid).result == VideoJobResult::kInvalid,
+  Check(service.Create(invalid).status == 400,
         "invalid model and traversal-like value rejected");
   invalid = Mp4Request();
   invalid.model = "minimax-h3-exact";
-  Check(service.Create(invalid).result == VideoJobResult::kInvalid,
+  Check(service.Create(invalid).status == 400,
         "model alias cannot disagree with the frozen preset");
 
-  auto development = ResolveGenerationPreset("dev");
-  development.selected_frames = {11};
-  const VideoJobRequest wrong_ppm_size{
+  const VideoRouteRequest wrong_ppm_size{
       .model = "minimax-h3-dev",
       .prompt = "diagnostic",
-      .size = "512x512",
-      .seconds = "1",
+      .preset = "dev",
       .output_format = "ppm",
-      .parameters = development,
-      .seed = 42,
+      .selected_frame = 11,
+      .first_frame = {},
+      .last_frame = {},
   };
-  Check(service.Create(wrong_ppm_size).result == VideoJobResult::kInvalid,
+  Check(service.Create(wrong_ppm_size).status == 400,
         "direct PPM jobs enforce development output geometry");
 
   const std::string collision_id = "video_0000000000000000000000d1";
   const std::filesystem::path collision_root = root / "collision";
-  VideoJobService collision_service({
+  VideoRoutes collision_service({
       .model_root = "/models/h3",
       .source_manifest = "/manifest.json",
       .storage_root = collision_root,
       .queue_capacity = 1,
-      .validate_model_inventory = false,
       .id_factory = [collision_id] { return collision_id; },
       .now = {},
       .runner = [](const VideoRequest&, const CancellationCheck&, VideoProgress,
@@ -454,9 +390,8 @@ void TestValidation(const std::filesystem::path& root) {
   Check(collision_service.ready(), collision_service.initialization_error());
   std::filesystem::create_directories(collision_root / collision_id);
   std::ofstream(collision_root / collision_id / "sentinel") << "preserve";
-  Check(
-      collision_service.Create(Mp4Request()).result == VideoJobResult::kInvalid,
-      "pre-existing job destinations are never reused");
+  Check(collision_service.Create(Mp4Request()).status == 400,
+        "pre-existing job destinations are never reused");
   Check(std::filesystem::is_regular_file(collision_root / collision_id /
                                          "sentinel"),
         "destination collision preserves existing data");
@@ -487,24 +422,23 @@ void TestRecoveryHardening(const std::filesystem::path& root) {
       external, root / linked_directory_id, link_error);
   Check(!link_error, "directory symlink fixture created");
 
-  VideoJobService service({
+  VideoRoutes service({
       .model_root = "/models/h3",
       .source_manifest = "/manifest.json",
       .storage_root = root,
       .queue_capacity = 1,
       .artifact_ttl = std::chrono::hours(1),
-      .validate_model_inventory = false,
       .id_factory = NextId,
       .now = [] { return 3100; },
       .runner = [](const VideoRequest&, const CancellationCheck&, VideoProgress,
                    void*, VideoTelemetry*, std::string*) { return false; },
   });
   Check(service.ready(), service.initialization_error());
-  Check(service.Get(claimed_id).result == VideoJobResult::kNotFound,
+  Check(service.Get(claimed_id).status == 404,
         "recovery rejects metadata/directory ID mismatch");
-  Check(service.Get(linked_content_id).result == VideoJobResult::kNotFound,
+  Check(service.Get(linked_content_id).status == 404,
         "recovery rejects symlinked content");
-  Check(service.Get(linked_directory_id).result == VideoJobResult::kNotFound,
+  Check(service.Get(linked_directory_id).status == 404,
         "recovery rejects symlinked job directory");
   Check(std::filesystem::is_regular_file(secret),
         "recovery preserves the symlink target");
@@ -514,13 +448,12 @@ void TestRecoveryHardening(const std::filesystem::path& root) {
 
 void TestRunnerExceptionRecovery(const std::filesystem::path& root) {
   int calls = 0;
-  VideoJobService service({
+  VideoRoutes service({
       .model_root = "/models/h3",
       .source_manifest = "/manifest.json",
       .storage_root = root,
       .queue_capacity = 1,
       .artifact_ttl = std::chrono::hours(1),
-      .validate_model_inventory = false,
       .id_factory = NextId,
       .now = [] { return 5000; },
       .runner =
@@ -539,39 +472,60 @@ void TestRunnerExceptionRecovery(const std::filesystem::path& root) {
   });
   Check(service.ready(), service.initialization_error());
   const auto first = service.Create(Mp4Request("throwing request"));
-  Check(first.job.has_value(), "throwing backend request admitted");
-  WaitUntil(
-      [&] {
-        const auto lookup = service.Get(first.job->id);
-        return lookup.job.has_value() &&
-               lookup.job->status == VideoJobStatus::kFailed;
-      },
-      "throwing backend did not become a failed job");
+  Check(first.ok(), "throwing backend request admitted");
+  WaitUntil([&] { return StatusOf(service, first.Text("id")) == "failed"; },
+            "throwing backend did not become a failed job");
 
   const auto second = service.Create(Mp4Request("recovery request"));
-  Check(second.job.has_value(), "post-exception request admitted");
-  WaitUntil(
-      [&] {
-        const auto lookup = service.Get(second.job->id);
-        return lookup.job.has_value() &&
-               lookup.job->status == VideoJobStatus::kCompleted;
-      },
-      "worker did not recover after backend exception");
-  Check(service.Content(second.job->id).result == VideoJobResult::kOk,
+  Check(second.ok(), "post-exception request admitted");
+  WaitUntil([&] { return StatusOf(service, second.Text("id")) == "completed"; },
+            "worker did not recover after backend exception");
+  Check(service.Content(second.Text("id")).ok(),
         "post-exception worker publishes content");
+}
+
+/// A runner may keep a copy of the check; after the job it says "cancelled".
+void TestKeptCancellationCheck(const std::filesystem::path& root) {
+  CancellationCheck kept;
+  bool cancelled_during = true;
+  VideoRoutes service({
+      .model_root = "/models/h3",
+      .source_manifest = "/manifest.json",
+      .storage_root = root,
+      .queue_capacity = 1,
+      .artifact_ttl = std::chrono::hours(1),
+      .id_factory = NextId,
+      .now = [] { return 5000; },
+      .runner =
+          [&](const VideoRequest& request, const CancellationCheck& check,
+              VideoProgress, void*, VideoTelemetry*, std::string*) {
+            kept = check;
+            cancelled_during = check();
+            std::filesystem::create_directories(
+                request.output_path.parent_path());
+            std::ofstream(request.output_path, std::ios::binary) << "video";
+            return true;
+          },
+  });
+  Check(service.ready(), service.initialization_error());
+  const auto made = service.Create(Mp4Request("kept check"));
+  Check(made.ok(), "request admitted");
+  WaitUntil([&] { return StatusOf(service, made.Text("id")) == "completed"; },
+            "the job did not complete");
+  Check(!cancelled_during, "the running job is not cancelled");
+  Check(kept(), "a kept check says cancelled after the job");
 }
 
 void TestRunnerOutputBoundary(const std::filesystem::path& root) {
   const std::filesystem::path external =
       root.parent_path() / "runner-output-secret.mp4";
   std::ofstream(external, std::ios::binary) << "must-not-be-published";
-  VideoJobService service({
+  VideoRoutes service({
       .model_root = "/models/h3",
       .source_manifest = "/manifest.json",
       .storage_root = root,
       .queue_capacity = 1,
       .artifact_ttl = std::chrono::hours(1),
-      .validate_model_inventory = false,
       .id_factory = NextId,
       .now = [] { return 6000; },
       .runner =
@@ -587,15 +541,10 @@ void TestRunnerOutputBoundary(const std::filesystem::path& root) {
   });
   Check(service.ready(), service.initialization_error());
   const auto created = service.Create(Mp4Request("boundary request"));
-  Check(created.job.has_value(), "output-boundary request admitted");
-  WaitUntil(
-      [&] {
-        const auto lookup = service.Get(created.job->id);
-        return lookup.job.has_value() &&
-               lookup.job->status == VideoJobStatus::kFailed;
-      },
-      "symlinked runner output did not fail");
-  Check(service.Content(created.job->id).result == VideoJobResult::kNotReady,
+  Check(created.ok(), "output-boundary request admitted");
+  WaitUntil([&] { return StatusOf(service, created.Text("id")) == "failed"; },
+            "symlinked runner output did not fail");
+  Check(service.Content(created.Text("id")).status == 409,
         "symlinked runner output is not published");
   Check(ReadAll(external) == "must-not-be-published",
         "runner output rejection preserves the external target");
@@ -654,7 +603,6 @@ void TestProviderFailures(const std::filesystem::path& root) {
         .storage_root = root,
         .queue_capacity = 1,
         .artifact_ttl = std::chrono::hours(1),
-        .validate_model_inventory = false,
         .id_factory = NextId,
         .now = [] { return 7000; },
         .runner =
@@ -666,68 +614,64 @@ void TestProviderFailures(const std::filesystem::path& root) {
             },
     };
   };
-  const auto finished = [](VideoJobService& service, const std::string& id) {
+  const auto finished = [](VideoRoutes& service, const std::string& id) {
     WaitUntil(
         [&] {
-          const auto job = service.Get(id).job;
-          return job && job->status != VideoJobStatus::kQueued &&
-                 job->status != VideoJobStatus::kInProgress;
+          const auto status = StatusOf(service, id);
+          return status != "queued" && status != "in_progress";
         },
         "job did not finish");
-    return *service.Get(id).job;
+    return service.Get(id);
   };
   std::string kept;
   {
-    VideoJobService service(options());
+    VideoRoutes service(options());
     Check(service.ready(), service.initialization_error());
     report_throws = true;
     auto created = service.Create(Mp4Request("report"));
-    Check(created.job.has_value(), "job with a failing report admitted");
-    auto job = finished(service, created.job->id);
+    Check(created.ok(), "job with a failing report admitted");
+    auto job = finished(service, created.Text("id"));
     report_throws = false;
-    Check(job.status == VideoJobStatus::kFailed &&
-              job.error_message == "cannot persist video job parameters",
+    Check(job.Text("status") == "failed" &&
+              job.Error("message") == "cannot persist video job parameters",
           "a report the provider cannot make fails the job");
     Check(runner.calls == 0, "a job without a report does not run");
     telemetry_throws = true;
     created = service.Create(Mp4Request("telemetry"));
     runner.WaitForCalls(1);
     runner.Release();
-    job = finished(service, created.job->id);
+    job = finished(service, created.Text("id"));
     telemetry_throws = false;
-    Check(job.status == VideoJobStatus::kFailed &&
-              job.error_message == "cannot persist video job telemetry",
+    Check(job.Text("status") == "failed" &&
+              job.Error("message") == "cannot persist video job telemetry",
           "telemetry the provider cannot make fails the job");
     duration_throws = true;
-    bool threw = false;
-    try {
-      (void)service.Create(Mp4Request("duration"));
-    } catch (const std::runtime_error&) {
-      threw = true;
-    }
+    const auto refused = service.Create(Mp4Request("duration"));
     duration_throws = false;
-    Check(threw, "Create rethrows the provider's failure");
+    Check(refused.status == 500 && refused.Error("code") == "server_exception",
+          "a provider that throws fails the request");
     created = service.Create(Mp4Request("kept"));
-    Check(created.job.has_value(), "job after the failures admitted");
-    kept = created.job->id;
-    Check(finished(service, kept).status == VideoJobStatus::kCompleted,
+    Check(created.ok(), "job after the failures admitted");
+    kept = created.Text("id");
+    Check(finished(service, kept).Text("status") == "completed",
           "job after the failures completes");
   }
   const std::size_t stored = Entries(root);
   duration_throws = true;
-  bool threw = false;
-  try {
-    const VideoJobService restarted(options());
-  } catch (const std::runtime_error&) {
-    threw = true;
+  {
+    const VideoRoutes restarted(options());
+    Check(!restarted.ready() &&
+              restarted.initialization_error() ==
+                  "cannot check the stored video jobs: the video provider "
+                  "failed",
+          "a restart stops at the provider's failure");
   }
   duration_throws = false;
-  Check(threw, "a restart rethrows the provider's failure");
   Check(Entries(root) == stored, "a failing provider removes no job directory");
-  VideoJobService restarted(options());
+  VideoRoutes restarted(options());
   Check(restarted.ready(), restarted.initialization_error());
   const auto lookup = restarted.Get(kept);
-  Check(lookup.job && lookup.job->status == VideoJobStatus::kCompleted,
+  Check(lookup.Text("status") == "completed",
         "the completed job is recovered once the provider works");
   gufo::ext::RegisterVideoProvider(real_provider);
 }
@@ -750,6 +694,7 @@ int main() {
   TestValidation(base / "validation");
   TestRecoveryHardening(base / "recovery-hardening");
   TestRunnerExceptionRecovery(base / "runner-exception");
+  TestKeptCancellationCheck(base / "kept-check");
   TestRunnerOutputBoundary(base / "runner-output-boundary");
   TestProviderFailures(base / "provider-failures");
   std::filesystem::remove_all(base, ignored);

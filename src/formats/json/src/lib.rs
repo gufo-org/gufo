@@ -13,7 +13,7 @@ mod write_abi;
 
 pub use parse::{Event, Failure, MAX_DEPTH, Sink, Stopped, parse};
 pub use value::{Limits, Number, Object, Value, ValueError, parse_value};
-pub use write::{Numbers, Spacing, Style, dump, tojson, write};
+pub use write::{Numbers, Spacing, Style, dump, single, tojson, write};
 pub use write_abi::{GUFO_JSON_DUMP_AS_PARSED, GUFO_JSON_DUMP_SPACED, gufo_json_dump};
 
 use gufo_ffi::guard_or;

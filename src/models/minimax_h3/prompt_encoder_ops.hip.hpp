@@ -23,36 +23,6 @@ __device__ __forceinline__ std::uint16_t FloatToBf16(float value) {
   return static_cast<std::uint16_t>(bits >> 16U);
 }
 
-static __global__ void EmbeddingKernel(const std::uint16_t* weight,
-                                       const std::uint32_t* token_ids,
-                                       std::uint16_t* output,
-                                       std::uint32_t tokens,
-                                       std::uint32_t vocabulary,
-                                       std::uint32_t width) {
-  const std::uint32_t column = blockIdx.x * blockDim.x + threadIdx.x;
-  const std::uint32_t token = blockIdx.y;
-  if (token >= tokens || column >= width) {
-    return;
-  }
-  const std::uint32_t identifier = token_ids[token];
-  output[static_cast<std::size_t>(token) * width + column] =
-      identifier < vocabulary
-          ? weight[static_cast<std::size_t>(identifier) * width + column]
-          : 0;
-}
-
-inline void LaunchEmbedding(const std::uint16_t* weight,
-                            const std::uint32_t* token_ids,
-                            std::uint16_t* output, std::uint32_t tokens,
-                            std::uint32_t vocabulary, std::uint32_t width,
-                            hipStream_t stream) {
-  constexpr std::uint32_t kThreads = 256;
-  hipLaunchKernelGGL(EmbeddingKernel,
-                     dim3((width + kThreads - 1U) / kThreads, tokens),
-                     dim3(kThreads), 0, stream, weight, token_ids, output,
-                     tokens, vocabulary, width);
-}
-
 static __global__ void RmsNormKernel(const std::uint16_t* input,
                                      const std::uint16_t* weight,
                                      std::uint16_t* output, std::uint32_t rows,
@@ -271,6 +241,9 @@ static __global__ void CausalGqaKernel(
     __syncthreads();
   }
   const float maximum = reductions[0];
+  // Every wave must read the maximum before the first one stores its sum in
+  // the same slot.
+  __syncthreads();
   float local_sum = 0.0F;
   for (std::uint32_t key_row = lane; key_row < key_count;
        key_row += blockDim.x) {
@@ -389,6 +362,9 @@ static __global__ void GroupedCausalGqaKernel(
       __syncthreads();
     }
     const float maximum = reductions[0];
+    // Every wave must read the maximum before the first one stores its sum in
+    // the same slot.
+    __syncthreads();
     for (std::uint32_t logical_lane = lane; logical_lane < kLogicalLanes;
          logical_lane += blockDim.x) {
       float local_sum = 0.0F;

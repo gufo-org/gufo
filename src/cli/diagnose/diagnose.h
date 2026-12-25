@@ -5,30 +5,30 @@
 #include <string>
 #include <string_view>
 
-#include "src/runtime/diagnostics/linux_sysfs.hpp"
-#include "src/runtime/diagnostics/report.hpp"
+#include "gufo/cli.h"
 
 namespace gufo::cli {
 
-[[nodiscard]] diagnostics::DiagnosticReport CollectDiagnostics(
-    const diagnostics::LinuxSysfs& sysfs = diagnostics::LinuxSysfs(),
-    std::string_view section = "all");
+// Asks HIP, the OS, and for the sections that report them the NPU and RDMA,
+// and calls `result` with the answers; the Rust command reads the kernel's
+// files and builds the report.
+void CollectMachine(std::string_view section, void* context,
+                    GufoCliMachineResultFn result);
 
-// `gufo diagnose`, whose command line the Rust dispatcher reads.
+// `gufo diagnose --validate-artifact` and `--benchmark`, whose command line the
+// Rust dispatcher read and checked. Exactly the first one set runs.
 struct DiagnoseOptions {
   bool json = false;
-  bool fingerprint = false;
   std::string validate_artifact;
   std::string benchmark;
-  std::string backends = "cpu,hip";
-  std::uint32_t warmup = 3;
-  std::uint32_t repetitions = 10;
-  std::uint32_t duration_ms = 2000;
-  std::string working_set_mib = "64";
-  std::string section = "all";
+  std::string backends;
+  std::uint32_t warmup = 0;
+  std::uint32_t repetitions = 0;
+  std::uint32_t duration_ms = 0;
+  std::string working_set_mib;
 };
 
-// Renders the report into `output`; the Rust command prints it and writes
+// Renders the result into `output`; the Rust command prints it and writes
 // `--output`.
 int RunDiagnose(const DiagnoseOptions& options, std::string* output);
 

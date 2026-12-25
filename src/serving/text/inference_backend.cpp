@@ -116,6 +116,7 @@ struct TextSubmission {
   std::string tool_dialect;
   bool qwen_verbatim_values{false};
   bool qwen_compact_call_header{false};
+  bool enforces_tool_arguments{true};
 #if defined(GUFO_HAS_TP2)
   std::optional<TpConstraintSource> constraint_source;
 #endif
@@ -178,8 +179,8 @@ struct InferenceBackend::Impl {
       return {};
     }
     /// Refuses a request the runner cannot honor, before any of its work. The
-    /// server's own sampling defaults, which depend on the thinking mode,
-    /// never refuse one.
+    /// server's own defaults never refuse one: its reasoning budget, and its
+    /// sampling, which depends on the thinking mode.
     void RequireSupported(const ChatRequest& request,
                           sampling::SamplingConfig sampling,
                           std::optional<bool> thinking) const {
@@ -193,8 +194,14 @@ struct InferenceBackend::Impl {
       keep_own(&sampling::SamplingConfig::repeat_penalty);
       keep_own(&sampling::SamplingConfig::frequency_penalty);
       keep_own(&sampling::SamplingConfig::presence_penalty);
-      if (const auto reason =
-              scheduler->runner().UnsupportedReason(request, sampling);
+      std::optional<ChatRequest> own;
+      if (request.reasoning.budget_tokens &&
+          request.reasoning.budget_tokens == reasoning_defaults.budget_tokens) {
+        own = request;
+        own->reasoning.budget_tokens.reset();
+      }
+      if (const auto reason = scheduler->runner().UnsupportedReason(
+              own ? *own : request, sampling);
           !reason.empty())
         throw std::invalid_argument(reason);
     }
@@ -202,6 +209,7 @@ struct InferenceBackend::Impl {
     std::vector<std::string> extra_model_ids;
     SamplingDefaults sampling_defaults;
     std::uint32_t max_context{0};
+    std::optional<std::uint32_t> draft_limit;
     bool supports_images{false};
     ReasoningOptions reasoning_defaults;
     std::string model_path;
@@ -320,13 +328,15 @@ struct InferenceBackend::Impl {
         InitialOutputState initial = InitialOutputState::kContent,
         std::optional<sampling::JsonConstraint::ToolFormat> tool_format = {},
         std::string tool_dialect = {}, bool qwen_verbatim_values = false,
-        bool qwen_compact_call_header = false)
+        bool qwen_compact_call_header = false,
+        bool enforces_tool_arguments = true)
         : state_(std::move(model_state)),
           request_(std::move(scheduled_request)),
           tool_format_(tool_format),
           tool_dialect_(std::move(tool_dialect)),
           qwen_verbatim_values_(qwen_verbatim_values),
           qwen_compact_call_header_(qwen_compact_call_header),
+          enforces_tool_arguments_(enforces_tool_arguments),
           initial_(initial),
           reasoning_(state_->scheduler->runner().ReasoningDelimiters()) {}
 
@@ -408,6 +418,10 @@ struct InferenceBackend::Impl {
       return qwen_compact_call_header_;
     }
 
+    bool EnforcesToolArguments() const override {
+      return enforces_tool_arguments_;
+    }
+
   private:
     std::shared_ptr<const State> state_;
     TextGenerationScheduler::Request request_;
@@ -415,6 +429,7 @@ struct InferenceBackend::Impl {
     const std::string tool_dialect_;
     const bool qwen_verbatim_values_;
     const bool qwen_compact_call_header_;
+    const bool enforces_tool_arguments_;
     const InitialOutputState initial_;
     const ext::ReasoningMarkup reasoning_;
     std::unique_ptr<TpRequest> tp_;
@@ -446,7 +461,8 @@ struct InferenceBackend::Impl {
     return std::make_shared<ScheduledGenerationRequest>(
         state, std::move(scheduled), submission.initial, submission.tool_format,
         std::move(submission.tool_dialect), submission.qwen_verbatim_values,
-        submission.qwen_compact_call_header);
+        submission.qwen_compact_call_header,
+        submission.enforces_tool_arguments);
   }
 
 #if defined(GUFO_HAS_TP2)
@@ -568,7 +584,8 @@ struct InferenceBackend::Impl {
       auto request = std::make_shared<ScheduledGenerationRequest>(
           state, std::move(scheduled), submission.initial,
           submission.tool_format, std::move(submission.tool_dialect),
-          submission.qwen_verbatim_values, submission.qwen_compact_call_header);
+          submission.qwen_verbatim_values, submission.qwen_compact_call_header,
+          submission.enforces_tool_arguments);
       // Only once nothing else can throw, so the catch below still owns it.
       request->AttachTp(std::move(tp));
       return request;
@@ -722,6 +739,7 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
     new_state->supports_images = desc.capabilities.supports_vision;
     new_state->model_id = desc.model_id;
     new_state->max_context = desc.max_context;
+    new_state->draft_limit = desc.draft_limit;
 #if defined(GUFO_HAS_TP2)
     std::shared_ptr<TpMirroredRunner> tp_runner;
     if (const auto pair = impl_->tp_pair) {
@@ -1192,6 +1210,11 @@ std::uint32_t InferenceBackend::max_context() const {
   return state != nullptr ? state->max_context : 0;
 }
 
+std::optional<std::uint32_t> InferenceBackend::draft_limit() const {
+  const auto state = impl_->Snapshot();
+  return state != nullptr ? state->draft_limit : std::nullopt;
+}
+
 std::vector<InferenceBackend::SessionState> InferenceBackend::session_states()
     const {
   const auto state = impl_->Snapshot();
@@ -1470,6 +1493,8 @@ InferenceBackend::start_chat(const ChatRequest& request, std::size_t max_tokens,
           QwenVerbatimValues(state->scheduler->runner(), effective_request),
       .qwen_compact_call_header =
           QwenCompactCallHeader(state->scheduler->runner(), effective_request),
+      .enforces_tool_arguments =
+          state->scheduler->runner().EnforcesToolArguments(effective_request),
   };
 #if defined(GUFO_HAS_TP2)
   if (state->control != nullptr) {

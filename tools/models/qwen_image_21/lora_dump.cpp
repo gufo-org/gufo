@@ -12,10 +12,10 @@
 #include <utility>
 #include <vector>
 
-#include "src/platform/crypto/sha256.hpp"
 #include "src/models/qwen_image_21/hip/runtime.hpp"
 #include "src/models/qwen_image_21/lora.hpp"
 #include "src/models/qwen_image_21/weights.hpp"
+#include "src/platform/crypto/sha256.hpp"
 
 namespace {
 
@@ -67,20 +67,21 @@ std::pair<double, std::size_t> Switch(hip::Runtime& rt, Terms terms) {
           names.size()};
 }
 
-// Row-major values of a weight; PackDense16 stores 16-column panels, each
-// row-major: packed[(c / 16) * rows * 16 + r * 16 + c % 16] = w[r][c].
+// Row-major values of a weight; PackDense16 stores 16-column panels of 16x16
+// fragments, each with the first eight values of its rows ahead of the others.
 std::vector<float> Unpacked(const hip::Matrix& matrix,
                             const std::vector<float>& values) {
   if (!matrix.packed)
     return values;
   const auto rows = static_cast<std::size_t>(matrix.rows);
   const auto cols = static_cast<std::size_t>(matrix.cols);
-  if (cols % 16 != 0 || values.size() != rows * cols)
+  if (rows % 16 != 0 || cols % 16 != 0 || values.size() != rows * cols)
     throw std::logic_error("unexpected packed weight layout");
   std::vector<float> result(values.size());
   for (std::size_t r = 0; r < rows; ++r)
     for (std::size_t c = 0; c < cols; ++c)
-      result[r * cols + c] = values[c / 16 * rows * 16 + r * 16 + c % 16];
+      result[r * cols + c] = values[(c / 16 * rows + r / 16 * 16) * 16 +
+                                    c % 16 / 8 * 128 + r % 16 * 8 + c % 8];
   return result;
 }
 
@@ -142,8 +143,8 @@ int SwitchCheck(const Weights& weights, std::string_view first,
   hip::Runtime rt(weights);
   // A cold runtime builds every adapter target during the switch.
   const auto none_to_a = Switch(rt, Select(&a, strength));
-  bool pass = count("cold_switch_builds_targets", none_to_a.second,
-                    targets_a.size());
+  bool pass =
+      count("cold_switch_builds_targets", none_to_a.second, targets_a.size());
   const auto with_a = Hash(rt, names);
   const auto a_to_b = Switch(rt, Select(&b, strength));
   const auto with_b = Hash(rt, names);
@@ -158,9 +159,9 @@ int SwitchCheck(const Weights& weights, std::string_view first,
     both[target].insert(both[target].end(), terms.begin(), terms.end());
   const auto a_to_ab = Switch(rt, std::move(both));
   const auto with_ab = Hash(rt, names);
-  pass = count("a_to_ab_rebuilds_b_targets", a_to_ab.second,
-               targets_b.size()) &&
-         pass;
+  pass =
+      count("a_to_ab_rebuilds_b_targets", a_to_ab.second, targets_b.size()) &&
+      pass;
   const auto ab_to_none = Switch(rt, {});
   const auto none = Hash(rt, names);
   pass = Report("b_restores_a_only_targets", with_b, base, only_a) && pass;

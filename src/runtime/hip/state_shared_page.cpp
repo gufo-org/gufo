@@ -54,6 +54,11 @@ void SharedPage::RemoveHolder() noexcept {
     StateLedger::Process().RemoveLendable(kPageBytes);
 }
 
+bool SharedPage::Mapped() const noexcept {
+  const std::lock_guard lock(mutex_);
+  return regions_ != 0;
+}
+
 ParkedPage::~ParkedPage() {
   park_->Release(slot_, page_.get());
   page_->RemoveHolder();
@@ -267,10 +272,15 @@ public:
   bool Contains(const void* address) const override {
     return park_->Contains(address);
   }
+  bool ReturnsPage(const void* address) const override {
+    const auto parked = park_->Find(address);
+    return parked && !parked->page()->Mapped();
+  }
   void Sweep() override { (void)park_->Sweep(); }
   std::size_t FreePages() const override {
     return park_->pool().Stats().free_pages;
   }
+  bool Starved() const override { return park_->pool().Stats().starved; }
   std::size_t ReleaseFree(std::size_t bytes) override {
     return park_->pool().ReleaseFree(bytes);
   }

@@ -8,6 +8,7 @@
 #include <gufo/ext/session_mode.hpp>
 #include <gufo/ext/text.hpp>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -27,17 +28,20 @@ struct ModelOptions {
   /// Most prompt tokens per prefill batch (16 to 4096; 0 is the default,
   /// 2048). 4096 prefills about 5% faster for 1.2 GiB more activations.
   std::uint32_t prefill_batch = 0;
-  /// Keep dense weights resident and stream routed experts from the SSD. A
-  /// model that does not fit available memory streams without it.
-  bool stream_experts = false;
+  /// Keep dense weights resident and stream routed experts from the SSD.
+  /// False keeps every expert in memory, and loading fails when the model does
+  /// not fit; nullopt streams only then.
+  std::optional<bool> stream_experts;
   /// Streamed expert cache bytes (0 sizes it from available memory); nonzero
-  /// implies stream_experts.
+  /// streams.
   std::uint64_t expert_cache_bytes = 0;
 
   /// Optional DSpark support model. Empty leaves speculative decoding off.
   std::string dspark_model_path;
   /// Runs the model as one rank of a TP2 pair (ds41_engine_options::tp).
   std::shared_ptr<gufo::distributed::TpCommunicator> tp;
+  /// Sessions the caller will create (ds41_engine_options::sessions).
+  std::uint32_t sessions = 1;
 };
 
 class ContinuationAdapter;

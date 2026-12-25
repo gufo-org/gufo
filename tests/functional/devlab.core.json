@@ -31,13 +31,19 @@
         "tools/h3/**",
         "tools/gufo/h3*",
         "tests/cli/video/**",
-        "tests/serving/api/video_*",
         "tests/serving/vision/video_*",
         "src/protocol/video_request/**",
         "src/serving/*/video*",
+        "src/serving/api/router/src/video*",
+        "tests/serving/api/http_video_replies*",
         "src/ext/video.hpp",
+        "src/ext/video_parameters/**",
+        "tests/ext/video_parameters/**",
         "src/serving/decision/**",
-        "src/ext/decision.hpp"
+        "src/ext/decision.hpp",
+        "src/cli/dispatch/cpp/decision_shim.cpp",
+        "src/cli/dispatch/src/serve/decision.rs",
+        "src/cli/dispatch/src/serve/video.rs"
       ],
       "owners": []
     },
@@ -45,11 +51,12 @@
       "id": "shared-audio",
       "priority": 20,
       "paths": [
-        "src/serving/*/audio_stream*",
-        "src/serving/*/audio_websocket*",
+        "src/serving/api/router/src/socket.rs",
+        "src/serving/api/socket_models_host.cpp",
+        "src/serving/audio/cpp/socket_models.hpp",
         "tests/serving/audio/audio_websocket*",
         "tests/functional/fixtures/audio/**",
-        "src/serving/api/websocket_upgrade.*"
+        "src/cli/dispatch/src/serve/speech.rs"
       ],
       "owners": [
         "asr",
@@ -105,6 +112,29 @@
         "qwen3-asr-npu",
         "qwen3-tts-custom-npu"
       ]
+    },
+    {
+      "id": "service-host",
+      "priority": 10,
+      "paths": [
+        "src/serving/launch/serve_host/**",
+        "src/serving/launch/model_serve_launch.*",
+        "src/cli/dispatch/src/serve/model.rs"
+      ],
+      "owners": [
+        "qwen3-reranker-0.6b",
+        "yue2-3b"
+      ]
+    },
+    {
+      "id": "planner-tests",
+      "priority": 20,
+      "paths": [
+        "tests/functional/test_devlab.py",
+        "tests/functional/test_impact.py",
+        "tests/functional/test_report.py"
+      ],
+      "owners": []
     },
     {
       "id": "shared-qwen",
@@ -171,13 +201,16 @@
         "src/serving/*/text*",
         "src/serving/*/component_text*",
         "src/serving/*/continuation*",
-        "src/serving/*/openai*",
+        "src/serving/api/generation_host.*",
+        "src/serving/api/router/src/completions.rs",
+        "src/serving/api/router/src/generation.rs",
+        "src/serving/api/router/src/logprobs.rs",
         "src/serving/*/response*",
         "src/serving/*/stop_sequences*",
         "src/serving/*/generation_parse*",
         "src/serving/text/generation_parse/**",
         "src/cli/dispatch/src/sampling.rs",
-        "src/serving/text/sampling_request.hpp",
+        "src/serving/text/sampling_request.*",
         "src/serving/*/chat*",
         "src/serving/*/tool*",
         "src/serving/*/json*"
@@ -202,20 +235,22 @@
       "id": "hosted-checks",
       "priority": 20,
       "paths": [
-        "tests/cli/bench/bench_test.cpp",
+        "tests/cli/text/bench_test.cpp",
         "tests/serving/text/component_text_cache_*",
         "tests/protocol/http_server/http_server_signals_test.cpp",
+        "tests/serving/api/http_replies*",
         "tests/serving/api/http_server_*",
         "tests/runtime/sampling/logit_sampler_test.cpp",
         "tests/serving/text/generation_parse_*",
         "tests/serving/api/openai_chat_*",
-        "tests/cli/prompt/prompt_test.cpp",
+        "tests/cli/text/prompt_test.cpp",
         "tests/cli/serve/serve_test.py",
         "tests/serving/text/text_generation_scheduler_*",
         "tests/serving/text/text_model_runner_test.cpp",
         "tests/runtime/logging/trace_test.cpp",
         "tests/support/*.py",
-        "tests/support/cli_command_line.*"
+        "tests/support/cli_command_line.*",
+        "tests/support/serve_scenario.hpp"
       ],
       "owners": []
     },
@@ -234,7 +269,8 @@
         "flake.nix",
         "flake.lock",
         ".devops/**",
-        ".github/**",
+        ".github/workflows/devlab-linux.yml",
+        ".github/workflows/linux-build.yml",
         "version.txt",
         "tests/functional/devlab*",
         "tests/functional/service_phases.py",
@@ -270,6 +306,7 @@
         "tests/functional/requirements.txt",
         "tools/ci/linux_artifact.py",
         "tools/ci/devlab_artifact.py",
+        "tools/ci/devlab_status.py",
         "tools/ci/linux-checked.nix",
         "tools/ci/ctest_bundle.py",
         "tools/ci/runtime_bundle.py",
@@ -295,6 +332,7 @@
         "tools/**",
         "schemas/**",
         "examples/**",
+        "src/serving/peers/**",
         "src/tooling/**",
         "include/gufo/ext/**",
         "assets/**",
@@ -308,7 +346,28 @@
         ".release-please-manifest.json",
         "release-please-config.json",
         "rustfmt.toml",
-        "vcpkg.json"
+        "vcpkg.json",
+        ".github/ISSUE_TEMPLATE/**",
+        ".github/actionlint.yaml",
+        ".github/dependabot.yml",
+        ".github/pull_request_template.md",
+        ".github/workflows/arch-package.yml",
+        ".github/workflows/benchmarks-website.yml",
+        ".github/workflows/caches.yml",
+        ".github/workflows/checks.yml",
+        ".github/workflows/closed-pr.yml",
+        ".github/workflows/devlab-comment.yml",
+        ".github/workflows/devlab-windows.yml",
+        ".github/workflows/docs-website.yml",
+        ".github/workflows/pr-title.yml",
+        ".github/workflows/release-please.yml",
+        ".github/workflows/release-summary.yml",
+        ".github/workflows/review-guide.yml",
+        ".github/workflows/review-guide-comment.yml",
+        ".github/workflows/sanitizer.yml",
+        ".github/workflows/warm-caches.yml",
+        ".github/workflows/windows-build.yml",
+        ".github/workflows/windows-release.yml"
       ],
       "owners": []
     },
@@ -330,7 +389,8 @@
       "paths": [
         "src/serving/text/tp_*",
         "src/ext/text_tp.*",
-        "src/serving/api/cache_events*"
+        "src/serving/api/cache_events*",
+        "src/serving/api/router/src/cache_events.rs"
       ],
       "owners": [
         "flash-next-q4"

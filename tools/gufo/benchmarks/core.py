@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 SCHEMA = "gufo-benchmarks/2"
@@ -351,6 +351,11 @@ def code_patch_id(root: Path, head: str | None = None, base: str = "origin/main"
 PRIVATE_OPTIONS = frozenset({"--tp-bind", "--tp-peer", "--tp-token-file"})
 
 
+def _basename(value: str) -> str:
+    """The name of a file path of either system; any other value unchanged."""
+    return PureWindowsPath(value).name if "/" in value or "\\" in value else value
+
+
 def public_command(command: list[str]) -> list[str]:
     """A run's command as published: file paths reduced to their basenames, private values hidden."""
     public: list[str] = []
@@ -362,9 +367,9 @@ def public_command(command: list[str]) -> list[str]:
             public.append(f"{option}=<private>")
         elif "=" in part and part.startswith("-"):
             value = part.split("=", 1)[1]
-            public.append(f"{option}={Path(value).name}" if "/" in value else part)
+            public.append(f"{option}={_basename(value)}")
         else:
-            public.append(Path(part).name if "/" in part else part)
+            public.append(_basename(part))
     return public
 
 
@@ -447,6 +452,18 @@ def result_platform(document: dict[str, Any], result: dict[str, Any]) -> str:
     return host_platform(host) or default_platform(document)
 
 
+def table_platform(document: dict[str, Any], result: dict[str, Any]) -> str:
+    """The platform whose tables show a result: its own, except that references measured on
+    `model.reference_platform` stand beside the default platform's results."""
+    platform = result_platform(document, result)
+    model = document.get("model") if isinstance(document.get("model"), dict) else {}
+    engines = document.get("engines") if isinstance(document.get("engines"), dict) else {}
+    engine = engines.get(result.get("engine")) if isinstance(result.get("engine"), str) else None
+    if isinstance(engine, dict) and engine.get("role") == "reference" and platform == model.get("reference_platform"):
+        return default_platform(document)
+    return platform
+
+
 MEMORY_METRICS = ("peak_device_memory_bytes", "peak_resident_bytes")
 
 
@@ -475,12 +492,12 @@ def peak_memory_range(document: dict[str, Any], variant: str | None = None) -> t
 
 def platform_results(document: dict[str, Any], suite: dict[str, Any], platform: str) -> list[dict[str, Any]]:
     return [r for r in suite.get("results", []) if isinstance(r, dict)
-            and result_platform(document, r) == platform]
+            and table_platform(document, r) == platform]
 
 
 def suite_platforms(document: dict[str, Any], suite: dict[str, Any]) -> list[str]:
     """Platforms a suite has results on, the default first."""
-    found = {result_platform(document, r) for r in suite.get("results", []) if isinstance(r, dict)}
+    found = {table_platform(document, r) for r in suite.get("results", []) if isinstance(r, dict)}
     default = default_platform(document)
     return [default] * (default in found) + sorted(found - {default})
 
@@ -576,8 +593,16 @@ def validate_registry(registry: Any) -> list[str]:
         drafter = profile.get("drafter", [])
         if not isinstance(drafter, list) or not all(_in(d, suites) for d in drafter):
             problems.append(f"{where}.drafter: must list suites of the profile")
+        shown = []
         for index, item in enumerate(profile.get("highlights", [])):
-            at = f"{where}.highlights[{index}]"
+            shown.append((f"{where}.highlights[{index}]", item))
+            if isinstance(item, dict) and "drafted" in item:
+                at = f"{where}.highlights[{index}].drafted"
+                if not isinstance(item["drafted"], dict) or not _in(item["drafted"].get("suite"), drafter):
+                    problems.append(f"{at}: needs a drafter suite of the profile")
+                else:
+                    shown.append((at, {**item, **item["drafted"]}))
+        for at, item in shown:
             hint = suites.get(item.get("suite")) if isinstance(item, dict) and _in(item.get("suite"), suites) else None
             if hint is None or not _text(item.get("label")):
                 problems.append(f"{at}: needs a label and a suite of the profile")
@@ -742,6 +767,8 @@ def validate(document: Any, registry: dict[str, Any], *, model_dir: str | None =
         problems.append("model.notes: must be a list of Markdown strings")
     if "platform" in model and not _text(model["platform"]):
         problems.append("model.platform: must be a non-empty platform name")
+    if "reference_platform" in model and model["reference_platform"] not in PLATFORMS:
+        problems.append(f"model.reference_platform: must be one of {', '.join(PLATFORMS)}")
     if "highlights" in model:
         problems.append("model.highlights: removed in gufo-benchmarks/2; highlights derive from the category "
                         "profile (`highlights` in benchmark-metrics.json)")
@@ -873,7 +900,7 @@ def validate(document: Any, registry: dict[str, Any], *, model_dir: str | None =
         else:
             seen_suites.add(suite_id)
         problems.extend(_validate_suite(suite, where, metrics_registry, parameters, engines, runs, variants,
-                                        lambda r: result_platform(document, r)))
+                                        lambda r: table_platform(document, r)))
 
     referenced = {r.get("run") for s in suites if isinstance(s, dict) and isinstance(s.get("results"), list)
                   for r in s["results"] if isinstance(r, dict) and isinstance(r.get("run"), str)}
@@ -1389,7 +1416,7 @@ def _cell_result(document: dict[str, Any], suite: dict[str, Any], cell: dict[str
         if (isinstance(result, dict) and result.get("engine") in subjects and result.get("status") in status
                 and isinstance(result.get("params"), dict)
                 and all(result["params"].get(k) == v for k, v in cell.items())
-                and result_platform(document, result) == platform):
+                and table_platform(document, result) == platform):
             return result
     return None
 
@@ -1490,9 +1517,10 @@ def highlights(document: dict[str, Any], registry: dict[str, Any]) -> list[dict[
     None (not measured yet). All highlights show the default variant
     (`default_variant`), whose id "$variant" in a profile's params stands for. A
     highlight of a suite the model neither has nor requires is left out; a
-    required one, or one it has for other variants only, shows no results. The drafter
-    highlight shows the served drafter (`model.drafter`) only, never another
-    drafter's numbers. Without `model.max_context` (an extension's /1 file), a
+    required one, or one it has for other variants only, shows no results. When
+    the model serves a drafter (`model.drafter`), a highlight's `drafted` suite
+    and params replace its own: the served drafter's numbers, never another
+    drafter's and never those without one. Without `model.max_context` (an extension's /1 file), a
     curve runs over the grid values the suite measured.
     """
     spec = profile(document, registry)
@@ -1502,6 +1530,8 @@ def highlights(document: dict[str, Any], registry: dict[str, Any]) -> list[dict[
     served = model_drafter(document)
     shown = []
     for item in spec.get("highlights", []):
+        if served and isinstance(item.get("drafted"), dict):
+            item = {**item, **item["drafted"]}
         suite_id, suite = _highlight_suite(document, item["suite"], variant)
         if not matching_suites(document, item["suite"]) and item["suite"] not in required:
             continue

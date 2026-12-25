@@ -206,14 +206,14 @@ def _pair(args: argparse.Namespace) -> Any:
 
 
 def _patch_id(root: Path, base: str) -> str | None:
-    """The code patch-id of the working copy, as the PR gate checks it; None with a warning on failure."""
+    """The code patch-id of the working copy, recorded with a run; None with a warning on failure."""
     from gufo.benchmarks import PatchIdError, code_patch_id
 
     try:
         return code_patch_id(root, base=base)
     except PatchIdError as error:
-        print(f"warning: {error}; the run records no patch_id, so the PR gate can only match its "
-              "version (fetch the base or pass --base)", file=sys.stderr)
+        print(f"warning: {error}; the run records no patch_id "
+              "(fetch the base or pass --base)", file=sys.stderr)
         return None
 
 

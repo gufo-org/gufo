@@ -1,18 +1,30 @@
-// server::RunServer's usage errors: every one is reported before a model
+// server::LoadedServer's usage errors: every one is reported before a model
 // loads, with the exit status and message `gufo serve` has always used.
 // Host-only: the registry is empty and no path names a real model.
 #include "src/serving/launch/serve_launch.hpp"
 
+#include <gufo/serve_host.h>
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <iostream>
+#include <memory>
+#include <span>
 #include <sstream>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "gufo/ext/registry.hpp"
 #include "src/serving/launch/provider_option_selection.hpp"
+#include "src/serving/launch/serve_host/cpp/serve_bytes.hpp"
+#include "src/serving/launch/serve_launch_context.hpp"
 
 namespace {
 using namespace gufo;
@@ -32,7 +44,8 @@ Outcome Run(server::ServeConfig config, const ext::Registry& registry = {}) {
   auto* previous = std::cerr.rdbuf(captured.rdbuf());
   server::ServeResult result;
   try {
-    result = server::RunServer(registry, std::move(config));
+    // Every case ends before there is a model to serve.
+    result = server::LoadedServer(registry, std::move(config)).Load().value();
   } catch (...) {
     std::cerr.rdbuf(previous);
     throw;
@@ -56,18 +69,96 @@ server::ServeConfig Config(Edit edit) {
 }
 
 void RequireError(server::ServeConfig config, int exit_code,
-                  std::string_view message, bool print_usage = false) {
+                  std::string_view message) {
   const auto outcome = Run(std::move(config));
   Require(outcome.result.exit_code == exit_code,
           "exit status for " + std::string(message));
-  Require(outcome.result.print_usage == print_usage,
+  Require(!outcome.result.print_usage,
           "usage flag for " + std::string(message));
   Require(outcome.error.find(message) != std::string::npos,
           "message '" + std::string(message) + "' in: " + outcome.error);
 }
 
+/// What happened to a model and its service, in order.
+std::string events;
+
+struct FakeReranker : ext::RerankRunner {
+  ~FakeReranker() override { events += " unloaded"; }
+  ext::RerankStatus Rerank(const ext::RerankInput&,
+                           std::span<const ext::RerankInput>,
+                           const std::function<bool()>&, ext::RerankScores*,
+                           std::string*,
+                           const ext::RerankRequestOptions&) override {
+    return ext::RerankStatus::kFailed;
+  }
+  std::string ModelId() const override { return "fake"; }
+};
+
+/// The launch of a command that owns its service. The context is the exit
+/// status after the model opened, 0 to start a server.
+std::int32_t LaunchModel(void* context, const GufoServeHost* host,
+                         const void** service) noexcept {
+  if (!host->parse_provider_options(host->context) ||
+      !host->prepare_server(host->context, server::ServeBytes("rerank")))
+    return 2;
+  if (host->check_only(host->context))
+    return 0;
+  host->open_runner(
+      host->context, server::ServeBytes("model"),
+      [](void*, const std::uint8_t* name, std::size_t size) noexcept {
+        events += " opened ";
+        events += server::ServeText({name, size});
+      },
+      nullptr);
+  const int status = *static_cast<int*>(context);
+  if (status == 0)
+    *service = &events;
+  return status;
+}
+
+GufoServeLaunch LaunchOf(int* status) {
+  return {.context = status,
+          .launch = LaunchModel,
+          .release = [](void*) noexcept { events += " released"; }};
+}
+
+// The command drops its service while the model is still loaded, and a launch
+// that fails has none to drop.
+void TestModelOwnership() {
+  ext::RegisterRerankProvider(
+      {.id = "fake",
+       .probe = [](std::string_view root) { return root == "model"; },
+       .create_with_options = [](const ext::RerankRunnerOptions&, std::string*)
+           -> std::unique_ptr<ext::RerankRunner> {
+         return std::make_unique<FakeReranker>();
+       }});
+  const ext::Registry registry;
+  for (int status : {0, 1}) {
+    events.clear();
+    const auto launch = LaunchOf(&status);
+    server::ModelServeConfig config{.capability = ext::Capability::kRerank,
+                                    .model = "model",
+                                    .launch = &launch,
+                                    .served_model_name = {},
+                                    .projector = {}};
+    {
+      server::ServeLaunchContext context(registry, {}, {});
+      const auto result = server::LaunchModelServer(context, config);
+      Require(result.has_value() == (status != 0), "whether a server starts");
+      Require(!result || result->exit_code == status, "the launch's status");
+      const auto& host = context.services().model.rerank;
+      Require((host.service != nullptr) == (status == 0), "the service");
+      if (status == 0)
+        Require(events == " opened fake", "loaded:" + events);
+    }
+    Require(events == (status == 0 ? " opened fake released unloaded"
+                                   : " opened fake unloaded"),
+            "order:" + events);
+  }
+}
+
 void TestServerOptions() {
-  auto config = Config(server::RerankServeConfig{});
+  auto config = Config(server::SpeechServeConfig{});
   config.server.host = "bad";
   RequireError(config, 2, "Error: --host must be an IPv4 or IPv6 address\n");
   config.server.host = "::1";
@@ -83,17 +174,6 @@ void TestServerOptions() {
 }
 
 void TestModalityErrors() {
-  RequireError(Config(server::RerankServeConfig{}), 2,
-               "Error: --model <DIR> is required for rerank server\n");
-  RequireError(Config(server::EmbeddingServeConfig{}), 2,
-               "Error: --model <DIR> is required for embedding server\n");
-  RequireError(Config<server::DecisionServeConfig>([](auto& c) {
-                 c.model = "m";
-                 c.context = 0;
-               }),
-               2, "a positive --context are required for decision server\n");
-  RequireError(Config(server::ImageServeConfig{}), 2,
-               "Error: --model <DIR> is required for image server\n");
   RequireError(Config<server::SpeechServeConfig>([](auto& c) { c.tts = true; }),
                2, "Error: --model <DIR> is required for tts server\n");
   RequireError(Config<server::SpeechServeConfig>([](auto& c) {
@@ -101,12 +181,6 @@ void TestModalityErrors() {
                  c.context = 31;
                }),
                2, "Error: --context must be at least 32\n");
-  // Video prints its usage after a missing model, as it always has.
-  RequireError(Config(server::VideoServeConfig{}), 2,
-               "Error: --model <DIR> is required for video server\n", true);
-  RequireError(
-      Config<server::VideoServeConfig>([](auto& c) { c.ttl_seconds = 0; }), 2,
-      "Error: --ttl must be a positive duration\n");
 }
 
 void TestTextErrors() {
@@ -143,8 +217,8 @@ void TestProviderOptions() {
       server::SelectProviderOptions(registry, "serve", {}, "unknown").empty(),
       "empty selection");
   // Options no provider declares are a usage error.
-  auto config = Config(server::RerankServeConfig{});
-  config.provider_options.command = "serve rerank";
+  auto config = Config(server::SpeechServeConfig{});
+  config.provider_options.command = "serve asr";
   config.provider_options.tokens = {"--bogus=1"};
   const auto outcome = Run(std::move(config));
   Require(outcome.result.exit_code == 2, "unknown provider option status");
@@ -195,19 +269,31 @@ void TestCheckOnly() {
   tts.tts = true;
   check(Config(server::TextServeConfig{}), "text", "");
   check(Config(asr), "asr", "");
-  check(Config(server::ImageServeConfig{}), "image", "");
-  check(Config(server::VideoServeConfig{}), "video", "");
-  check(Config(server::EmbeddingServeConfig{}), "embed", "");
-  check(Config(server::RerankServeConfig{}), "rerank", "");
-  check(Config(server::DecisionServeConfig{}), "decide", "");
+  // These stop in the launch, which the command owns.
+  int status = 1;
+  const auto launch = LaunchOf(&status);
+  const auto owned = [&](Capability capability) {
+    return Config(server::ModelServeConfig{.capability = capability,
+                                           .model = {},
+                                           .launch = &launch,
+                                           .served_model_name = {},
+                                           .projector = {}});
+  };
+  for (const auto& [capability, provider] :
+       {std::pair{Capability::kEmbeddings, "embed"},
+        {Capability::kRerank, "rerank"},
+        {Capability::kDecision, "decide"},
+        {Capability::kImageGeneration, "image"},
+        {Capability::kVideoGeneration, "video"}})
+    check(owned(capability), provider, "");
   // Another provider of the extension that lists the model serves it too.
   check(Config(tts), "asr", "");
   check(Config(tts), "text", "");
-  check(Config(server::ImageServeConfig{}), "asr", "serves another kind");
+  check(owned(Capability::kImageGeneration), "asr", "serves another kind");
   check(Config(server::TextServeConfig{}), "gone",
         "is not built or not loaded");
   // A repository's provider is not known yet.
-  check(Config(server::ImageServeConfig{}), "", "");
+  check(owned(Capability::kImageGeneration), "", "");
   const auto draft = [](std::string mode) {
     return Config<server::TextServeConfig>(
         [&](auto& c) { c.speculative_backend = std::move(mode); });
@@ -219,12 +305,31 @@ void TestCheckOnly() {
 
 }  // namespace
 
+/// The end of a served pair is in text_scenario_test, which needs HIP.
+void TestStopEndsPairWatch() {
+  const ext::Registry registry;
+  server::ServeLaunchContext context(registry, {},
+                                     {.command = "serve llm", .tokens = {}});
+  std::atomic<bool> ended{false};
+  context.services().tp_watch = std::jthread([&](std::stop_token stop) {
+    while (!stop.stop_requested())
+      std::this_thread::yield();
+    ended = true;
+  });
+  const auto served = context.Served();
+  served.stopped(served.context);
+  Require(ended && !context.services().tp_watch.joinable(),
+          "a normal stop ends the pair watch");
+}
+
 int main() {
   TestCheckOnly();
+  TestModelOwnership();
   TestServerOptions();
   TestModalityErrors();
   TestTextErrors();
   TestProviderOptions();
+  TestStopEndsPairWatch();
   std::cout << "serve_launch_test passed\n";
   return 0;
 }

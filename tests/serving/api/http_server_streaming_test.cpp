@@ -215,69 +215,9 @@ TEST_CASE("TestResponseSamplingDefaults") {
   }
 }
 
-TEST_CASE("TestStreamingFraming") {
-  RunningServer server;
-  const std::string chunks = std::string("3\r\na\0b\r\n", 8) + "3\r\nend\r\n";
-  for (const std::string body : {"", "fail", "reported"}) {
-    const auto response = server.Post("/stream", body);
-    ExpectStatus(response, 200);
-    assert(response.find("Transfer-Encoding: chunked\r\n") !=
-           std::string::npos);
-    assert(response.substr(response.find("\r\n\r\n") + 4) ==
-           chunks + (body == "fail" ? "" : "0\r\n\r\n"));
-  }
-  const auto thrown = server.Post("/stream-error", "");
-  const auto thrown_body = thrown.substr(thrown.find("\r\n\r\n") + 4);
-  assert(thrown_body == "b\r\nfirst chunk\r\n" ||
-         thrown_body == "B\r\nfirst chunk\r\n");
-  // Existing HTTP/1.0 clients retain close-delimited framing.
-  const auto legacy = server.Send("POST /stream HTTP/1.0\r\n\r\n");
-  assert(legacy.find("Transfer-Encoding:") == std::string::npos);
-  assert(legacy.substr(legacy.find("\r\n\r\n") + 4) ==
-         std::string("a\0bend", 6));
-}
-
-TEST_CASE("TestSseHeartbeat") {
-  RunningServer server(
-      {.sse_heartbeat_interval = std::chrono::milliseconds(20)});
-  const auto response = server.Post("/sse-idle", "");
-  ExpectStatus(response, 200);
-  const auto first = response.find("data: first\n\n");
-  const auto ping = response.find(": ping\n\n", first);
-  const auto second_ping = response.find(": ping\n\n", ping + 1);
-  const auto last = response.find("data: last\n\n", second_ping);
-  assert(first != std::string::npos);
-  assert(ping != std::string::npos);
-  assert(second_ping != std::string::npos);
-  assert(last != std::string::npos);
-  assert(response.find("data: [DONE]\n\n", last) != std::string::npos);
-  assert(response.ends_with("0\r\n\r\n"));
-
-  const auto legacy = server.Send("POST /sse-idle HTTP/1.0\r\n\r\n");
-  assert(legacy.find("Transfer-Encoding:") == std::string::npos);
-  assert(legacy.find(": ping\n\n") != std::string::npos);
-  assert(legacy.ends_with("data: [DONE]\n\n"));
-
-  RunningServer disabled({.sse_heartbeat_interval = {}});
-  assert(disabled.Post("/sse-idle", "").find(": ping") == std::string::npos);
-}
-
 TEST_CASE("TestDeferredStreamHeaders") {
   RunningServer server(
       {.sse_heartbeat_interval = std::chrono::milliseconds(5)});
-  server.server.add("POST", "/early-failure", [](const auto&, auto&) {
-    return gufo::server::HttpResponse{
-        .headers = {{"Content-Type", "text/event-stream"}},
-        .streaming_body =
-            [](const auto&) {
-              std::this_thread::sleep_for(std::chrono::milliseconds(30));
-              throw std::runtime_error("early generation failure");
-            },
-        .defer_stream_headers = true};
-  });
-  const auto failed = server.Post("/early-failure", "");
-  ExpectStatus(failed, 500);
-  assert(failed.find(": ping") == std::string::npos);
   for (
       const auto& [path, body] :
       {std::pair{"/v1/completions", R"({"prompt":"hello","stream":true})"},
@@ -356,27 +296,6 @@ TEST_CASE("TestAdmittedStreamHeaders") {
   }
 }
 
-TEST_CASE("TestSseHeartbeatShutdown") {
-  // Quick completion and exceptions can request stop while the heartbeat
-  // thread is entering its wait. Cleanup must not wait for this deadline:
-  // Send() has a three-second socket timeout.
-  RunningServer server({.sse_heartbeat_interval = std::chrono::seconds(30)});
-  std::vector<std::jthread> clients;
-  for (int client = 0; client < 8; ++client) {
-    clients.emplace_back([&] {
-      for (int request = 0; request < 16; ++request) {
-        const bool fail = request % 2 != 0;
-        const auto response = server.Post("/sse-finish", fail ? "fail" : "");
-        ExpectStatus(response, 200);
-        assert(response.find("data: first\n\n") != std::string::npos);
-        assert(response.find(": ping") == std::string::npos);
-        assert(response.ends_with("0\r\n\r\n") == !fail);
-        assert((response.find("data: [DONE]\n\n") != std::string::npos) ==
-               !fail);
-      }
-    });
-  }
-}
 }  // namespace
 
 TEST_CASE("TestRawCompletionCachePrompt") {

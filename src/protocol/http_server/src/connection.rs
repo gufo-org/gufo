@@ -1,8 +1,7 @@
-//! Per-connection hyper HTTP/1.1 driver, request framing checks, keep-alive
-//! parking, and C++ handler dispatch.
+//! Per-connection hyper HTTP/1.1 driver, request framing checks and keep-alive
+//! parking.
 
 use std::collections::HashMap;
-use std::ffi::c_void;
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -11,7 +10,8 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http::{HeaderValue, Method, Request, Response, StatusCode, Version};
+use http::{HeaderValue, Request, Response, StatusCode, Version};
+use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Limited};
 use hyper::body::{Body, Frame, Incoming, SizeHint};
 use hyper::server::conn::http1;
@@ -20,34 +20,17 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::runtime::Handle;
-use tokio::sync::{Notify, oneshot, watch};
+use tokio::sync::{Notify, watch};
 use tokio::time::Sleep;
 
-use crate::bridge::{GufoHttpCancel, GufoHttpResponder, ResponseBody, StreamAbortError};
-use crate::forwarded::client_addr;
-use crate::listener::LivenessCallback;
-use crate::{GufoHttpHeaderView, GufoHttpRequestView, GufoHttpSliceView};
+use crate::application::{Application, BoxError, Exchange, Reply};
+use crate::bridge::{GufoHttpCancel, ResponseBody};
 
 /// A request body that stops arriving, or a client that stops reading its
 /// response, fails after this long without progress, like the socket timeouts
 /// the C++ transport set. `ConnectionOptions::write_stall_timeout` replaces it
 /// for responses.
 pub(crate) const STALL_TIMEOUT: Duration = Duration::from_secs(120);
-
-pub(crate) struct HandlerCallback {
-    pub(crate) func: extern "C" fn(*mut c_void, *const GufoHttpRequestView, *mut GufoHttpResponder),
-    pub(crate) ctx: usize,
-}
-
-impl HandlerCallback {
-    fn call(&self, req: &GufoHttpRequestView, responder: &mut GufoHttpResponder) {
-        (self.func)(
-            self.ctx as *mut c_void,
-            req as *const GufoHttpRequestView,
-            responder as *mut GufoHttpResponder,
-        );
-    }
-}
 
 pub(crate) struct ConnectionOptions {
     pub(crate) max_request_body_bytes: usize,
@@ -57,7 +40,7 @@ pub(crate) struct ConnectionOptions {
     pub(crate) keep_alive_idle_timeout: Duration,
     pub(crate) max_requests_per_connection: usize,
     pub(crate) write_stall_timeout: Duration,
-    pub(crate) handler: Arc<HandlerCallback>,
+    pub(crate) application: Arc<dyn Application>,
 }
 
 struct TrackedConnection {
@@ -75,11 +58,26 @@ struct TrackedConnection {
 pub(crate) struct ConnectionTracker {
     next_id: AtomicUsize,
     conns: Mutex<HashMap<usize, TrackedConnection>>,
+    /// Running handlers. One still logs its answer after the last byte.
+    handlers: AtomicUsize,
+}
+
+/// Counts a handler while it lives.
+pub(crate) struct RunningHandler(Arc<ConnectionTracker>);
+
+impl Drop for RunningHandler {
+    fn drop(&mut self) {
+        self.0.handlers.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl ConnectionTracker {
     pub(crate) fn new() -> Self {
-        Self { next_id: AtomicUsize::new(1), conns: Mutex::new(HashMap::new()) }
+        Self {
+            next_id: AtomicUsize::new(1),
+            conns: Mutex::new(HashMap::new()),
+            handlers: AtomicUsize::new(0),
+        }
     }
 
     /// Tries to admit a new connection. Returns `Some((id, evict_notify))` if
@@ -154,6 +152,12 @@ impl ConnectionTracker {
         }
     }
 
+    /// Whether a request is being answered, or a connection may bring one.
+    pub(crate) fn is_answering(&self) -> bool {
+        self.handlers.load(Ordering::Acquire) > 0
+            || self.conns.lock().is_ok_and(|guard| guard.values().any(|c| c.serving))
+    }
+
     /// True once every admitted connection and the handlers it started have
     /// finished.
     pub(crate) fn is_empty(&self) -> bool {
@@ -171,16 +175,36 @@ pub(crate) struct ConnSlot {
     /// Signalled each time the connection parks or starts waiting for the
     /// rest of a next request head, for its idle timer.
     wait: Notify,
+    /// The last request that reached its handler, until the next one arrives.
+    request: Mutex<Option<Arc<GufoHttpCancel>>>,
 }
 
 impl ConnSlot {
     pub(crate) fn new(tracker: Arc<ConnectionTracker>, id: usize) -> Self {
-        Self { tracker, id, wait: Notify::new() }
+        Self { tracker, id, wait: Notify::new(), request: Mutex::new(None) }
     }
 
     /// A request is in progress: it counts toward the limit.
     fn mark_serving(&self) {
+        self.set_request(None);
         self.tracker.set_state(self.id, true, false);
+    }
+
+    pub(crate) fn run_handler(&self) -> RunningHandler {
+        self.tracker.handlers.fetch_add(1, Ordering::AcqRel);
+        RunningHandler(Arc::clone(&self.tracker))
+    }
+
+    pub(crate) fn set_request(&self, request: Option<Arc<GufoHttpCancel>>) {
+        if let Ok(mut current) = self.request.lock() {
+            *current = request;
+        }
+    }
+
+    /// Whether the last request has its whole answer, which may not be written
+    /// yet.
+    fn answer_finished(&self) -> bool {
+        self.request.lock().is_ok_and(|request| request.as_ref().is_some_and(|r| r.finished()))
     }
 
     /// The connection waits idle for its next request and may be evicted.
@@ -219,6 +243,12 @@ impl ConnSlot {
     fn mark_released(&self) {
         self.tracker.set_state(self.id, false, false);
     }
+
+    fn is_released(&self) -> bool {
+        self.tracker.conns.lock().is_ok_and(|conns| {
+            conns.get(&self.id).is_some_and(|c| !c.serving && c.parked_since.is_none())
+        })
+    }
 }
 
 impl Drop for ConnSlot {
@@ -246,7 +276,7 @@ enum AfterResponse {
 /// A response body that updates the connection slot once hyper has finished
 /// with it, so a streamed response counts as serving until its last chunk.
 pub(crate) struct ConnectionBody {
-    inner: ResponseBody,
+    inner: UnsyncBoxBody<Bytes, BoxError>,
     slot: Arc<ConnSlot>,
     after: AfterResponse,
 }
@@ -264,7 +294,7 @@ impl Drop for ConnectionBody {
 
 impl Body for ConnectionBody {
     type Data = Bytes;
-    type Error = StreamAbortError;
+    type Error = BoxError;
 
     fn poll_frame(
         self: Pin<&mut Self>,
@@ -284,8 +314,7 @@ impl Body for ConnectionBody {
 
 /// Writes an immediate 503 overloaded response and closes the socket when
 /// `max_connections` is reached. The only answer this file still composes: a
-/// health poll is answered by the application, through `LivenessCallback`, so
-/// its headers cannot drift from the dispatched route's.
+/// health poll is answered by `Application::liveness`, so its headers cannot drift from the dispatched route's.
 pub(crate) async fn reject_overloaded(mut stream: TcpStream) {
     let body = r#"{"error":{"message":"connection limit reached","type":"server_error","code":"overloaded"}}"#;
     let resp = format!(
@@ -305,22 +334,14 @@ const LIVENESS_PATHS: [&str; 4] = ["/", "/health", "/v1/health", "/healthz"];
 /// A request line that has not begun within this long marks a connection that
 /// is not going to ask anything, so it is refused and closed like any other
 /// overflow. The bound covers only the wait for that line. Writing the answer
-/// cannot hang the way a long response could: it is at most
-/// `LIVENESS_REPLY_MAX` bytes, so it lands in the socket buffer even for a
-/// client that never reads, and `write_all` returns.
+/// cannot hang the way a long response could: a health reply is a few hundred
+/// bytes, so it lands in the socket buffer even for a client that never reads,
+/// and `write_all` returns.
 const LIVENESS_HEAD_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Bytes read while looking for the request line. A health poll's is far
 /// shorter; a connection that needs more is not one we answer here.
 const LIVENESS_HEAD_LIMIT: usize = 1024;
-
-/// Bytes offered to the application for one health answer, mirroring
-/// `GUFO_HTTP_LIVENESS_REPLY_MAX` in `include/gufo/http_server.h` - the two
-/// numbers move together. Today's largest reply, the device-lost 503 with its
-/// CORS headers, is near 390 bytes, so "it did not fit" is unreachable in
-/// practice; were it ever to happen the poll is closed unanswered rather than
-/// sent a truncated answer.
-const LIVENESS_REPLY_MAX: usize = 1024;
 
 /// How many connections the accept loop may hold outside the tracker while it
 /// decides which of them are health polls. Bounded so that connections which
@@ -376,19 +397,11 @@ impl Drop for LivenessProbeSlot {
 /// answers pollers during a model load. Anything that is not a health poll
 /// keeps the refusal it gets today. `_slot` is held for the whole exchange,
 /// which is what bounds how many connections are answered here at once.
-#[allow(unsafe_code)]
 pub(crate) async fn serve_liveness_probe(
     mut stream: TcpStream,
-    liveness: Option<Arc<LivenessCallback>>,
+    application: Arc<dyn Application>,
     _slot: LivenessProbeSlot,
 ) {
-    // With no callback there is no answer to ask for, so this is an ordinary
-    // overflow: refuse without reading anything, exactly as before liveness
-    // had a path of its own, and never invent an answer here.
-    let Some(liveness) = liveness else {
-        reject_overloaded(stream).await;
-        return;
-    };
     // A head that never arrives is a refusal, not a silence: falling through
     // keeps the byte-identical 503 a client that connects and says nothing
     // gets today.
@@ -403,17 +416,11 @@ pub(crate) async fn serve_liveness_probe(
     // dispatched `/health` route uses, headers included, and these bytes are
     // what reaches the poller: a saturated server cannot then answer a poller
     // differently from an idle one. Loss is still consulted, inside that
-    // function, by the call that fires the shutdown hook. An answer of none -
-    // or a length that cannot fit the buffer - closes the poll unanswered,
-    // because the overloaded refusal on `/health` is the failure this path
-    // exists to prevent.
-    let mut reply = [0u8; LIVENESS_REPLY_MAX];
-    // SAFETY: the callee is `gufo::server`'s health answer, which writes at
-    // most the `buf_len` it is handed and retains no pointer to it - the
-    // buffer is stack-local here and lives for the whole call, which ends
-    // before the bytes are written out below.
-    if let Some(answer) = unsafe { liveness.answer(&mut reply) } {
-        let _ = stream.write_all(answer).await;
+    // function, by the call that fires the shutdown hook. No answer closes the
+    // poll unanswered, because the overloaded refusal on `/health` is the
+    // failure this path exists to prevent.
+    if let Some(answer) = application.liveness() {
+        let _ = stream.write_all(&answer).await;
     }
     let _ = stream.shutdown().await;
 }
@@ -524,7 +531,7 @@ impl AsyncRead for TrackedStream {
         let res = Pin::new(&mut self.inner).poll_read(cx, buf);
         if let Poll::Ready(Ok(())) = &res {
             let newly_read = &buf.filled()[before..];
-            if let Some(pos) = newly_read.windows(4).position(|w| w == b"\r\n\r\n")
+            if let Some(pos) = memchr::memmem::find(newly_read, b"\r\n\r\n")
                 && pos + 4 < newly_read.len()
             {
                 self.pipelined.store(true, Ordering::Release);
@@ -613,6 +620,7 @@ pub(crate) async fn serve_connection(
             slot.mark_serving();
             let n = served.fetch_add(1, Ordering::AcqRel) + 1;
             let client_wants_keep = client_requests_keep_alive(&req);
+            let old_client = req.version() == Version::HTTP_10;
             let force_close = !options.keep_alive
                 || !client_wants_keep
                 || n >= options.max_requests_per_connection;
@@ -629,10 +637,15 @@ pub(crate) async fn serve_connection(
             )
             .await;
             let saw_trailing = pipelined.swap(false, Ordering::AcqRel);
+            // Only the end of the connection ends a body without a length for a
+            // client of HTTP/1.0, whatever the header says.
             let closing = resp
                 .headers()
                 .get(http::header::CONNECTION)
-                .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"close"));
+                .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"close"))
+                || (old_client
+                    && resp.body().size_hint().exact().is_none()
+                    && !resp.headers().contains_key(http::header::CONTENT_LENGTH));
             let after = if resp.status() == StatusCode::SWITCHING_PROTOCOLS {
                 AfterResponse::Keep
             } else if closing {
@@ -668,21 +681,19 @@ pub(crate) async fn serve_connection(
         }
         // Shutdown closes the connection at once, like the C++ transport's
         // socket shutdown: dropping it cancels a request in progress, so
-        // `run` returns as soon as handlers observe the cancellation.
+        // `run` returns as soon as handlers observe the cancellation. Only an
+        // answer that was finished before is still written, for a short time
+        // that starts for all connections with the shutdown.
         // `wait_for` also sees a shutdown sent before this task first ran.
-        _ = async { drop(shutdown.wait_for(|stopped| *stopped).await) } => {}
-    }
-}
-
-struct CancelOnDrop {
-    cancel: Arc<GufoHttpCancel>,
-    armed: bool,
-}
-
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        if self.armed {
-            self.cancel.cancel();
+        _ = async { drop(shutdown.wait_for(|stopped| *stopped).await) } => {
+            if slot.answer_finished() {
+                // After the last answer of a connection hyper closes by itself,
+                // and would now close before it has written its buffer.
+                if !slot.is_released() {
+                    Pin::as_mut(&mut conn).graceful_shutdown();
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(2), &mut conn).await;
+            }
         }
     }
 }
@@ -727,11 +738,25 @@ fn reject_head(req: &Request<Incoming>, options: &ConnectionOptions) -> Option<u
     None
 }
 
+/// Memory a declared body length claims before the body arrives; a longer body
+/// grows from there as it is read.
+const MAX_BODY_RESERVE: usize = 4 << 20;
+
+/// What to reserve for a body whose length the client may have declared.
+fn body_reserve(declared: Option<u64>) -> usize {
+    let declared = declared.and_then(|len| usize::try_from(len).ok()).unwrap_or(0);
+    declared.min(MAX_BODY_RESERVE)
+}
+
 /// Reads a whole request body. Each frame must arrive within the stall
 /// timeout. Errors carry the status the request is refused with.
 async fn read_body(body: Incoming, limit: usize) -> Result<Bytes, u16> {
-    let mut body = Limited::new(body, limit);
+    // Growing in steps would copy a large body several times into fresh pages.
     let mut out: Vec<u8> = Vec::new();
+    if out.try_reserve(body_reserve(body.size_hint().exact())).is_err() {
+        return Err(500);
+    }
+    let mut body = Limited::new(body, limit);
     loop {
         let frame = match tokio::time::timeout(STALL_TIMEOUT, body.frame()).await {
             Err(_) => return Err(400),
@@ -757,40 +782,28 @@ async fn read_body(body: Incoming, limit: usize) -> Result<Bytes, u16> {
 
 async fn handle_hyper_request(
     mut req: Request<Incoming>,
-    peer_ip: Option<std::net::IpAddr>,
+    peer: Option<std::net::IpAddr>,
     force_close: bool,
     options: &ConnectionOptions,
     runtime: &Handle,
     shutdown: watch::Receiver<bool>,
     slot: Arc<ConnSlot>,
-) -> Response<ResponseBody> {
-    // A refused request still reaches the handler, which answers it with the
-    // same headers, request ID and log line as any other response.
+) -> Reply {
+    // A refused request still reaches the application, which answers it with
+    // the same headers, request ID and log line as any other response.
     let mut rejection = reject_head(&req, options);
 
     let is_upgrade = rejection.is_none()
         && req.headers().get(http::header::UPGRADE).and_then(|v| v.to_str().ok()).is_some_and(
             |v| v.split(',').any(|token| token.trim().eq_ignore_ascii_case("websocket")),
         );
-    let on_upgrade = if is_upgrade { Some(hyper::upgrade::on(&mut req)) } else { None };
+    let upgrade = if is_upgrade { Some(hyper::upgrade::on(&mut req)) } else { None };
 
-    let method = req.method().as_str().to_string();
-    let is_head = *req.method() == Method::HEAD;
-    let path = req.uri().path().to_string();
-    let query = req.uri().query().unwrap_or("").to_string();
-    let http11 = req.version() == Version::HTTP_11;
-    let headers: Vec<(String, Vec<u8>)> = req
-        .headers()
-        .iter()
-        .map(|(k, v)| (k.as_str().to_string(), v.as_bytes().to_vec()))
-        .collect();
-    let client = peer_ip
-        .map_or_else(|| "anonymous".to_string(), |ip| client_addr(ip, req.headers()).to_string());
-
-    let body_bytes = if rejection.is_some() || is_upgrade {
+    let (head, incoming) = req.into_parts();
+    let body = if rejection.is_some() || is_upgrade {
         Bytes::new()
     } else {
-        match read_body(req.into_body(), options.max_request_body_bytes).await {
+        match read_body(incoming, options.max_request_body_bytes).await {
             Ok(bytes) => bytes,
             Err(status) => {
                 rejection = Some(status);
@@ -798,102 +811,22 @@ async fn handle_hyper_request(
             }
         }
     };
-    // Unread or partial body bytes cannot be followed by another request.
-    let force_close = force_close || rejection.is_some();
-
-    let cancel = Arc::new(GufoHttpCancel::default());
-    let mut cancel_guard = CancelOnDrop { cancel: Arc::clone(&cancel), armed: true };
-    let (resp_tx, resp_rx) = oneshot::channel();
-    let handler = Arc::clone(&options.handler);
-    let rt_handle = runtime.clone();
-    let sse_interval = options.sse_heartbeat_interval;
-    let cancel_for_handler = Arc::clone(&cancel);
-
-    runtime.spawn_blocking(move || {
-        // The connection stays counted until its handler returns.
-        let _slot = slot;
-        let header_views: Vec<GufoHttpHeaderView> = headers
-            .iter()
-            .map(|(k, v)| GufoHttpHeaderView {
-                name: GufoHttpSliceView {
-                    data: k.as_ptr(),
-                    len: k.len(),
-                },
-                value: GufoHttpSliceView {
-                    data: v.as_ptr(),
-                    len: v.len(),
-                },
-            })
-            .collect();
-        let req_view = GufoHttpRequestView {
-            method: GufoHttpSliceView {
-                data: method.as_ptr(),
-                len: method.len(),
-            },
-            path: GufoHttpSliceView {
-                data: path.as_ptr(),
-                len: path.len(),
-            },
-            query: GufoHttpSliceView {
-                data: query.as_ptr(),
-                len: query.len(),
-            },
-            body: GufoHttpSliceView {
-                data: body_bytes.as_ptr(),
-                len: body_bytes.len(),
-            },
-            headers: if header_views.is_empty() {
-                std::ptr::null()
-            } else {
-                header_views.as_ptr()
-            },
-            headers_len: header_views.len(),
-            client_addr: GufoHttpSliceView {
-                data: client.as_ptr(),
-                len: client.len(),
-            },
-            http11: i32::from(http11),
-            cancel: Arc::as_ptr(&cancel_for_handler),
-            rejection: rejection.map_or(0, i32::from),
-        };
-        let mut responder = GufoHttpResponder::new(
-            resp_tx,
-            on_upgrade,
-            rt_handle,
-            shutdown,
-            cancel_for_handler,
-            is_head,
-            force_close || is_upgrade,
-            sse_interval,
-        );
-        handler.call(&req_view, &mut responder);
-        if !responder.has_responded() {
-            let _ = responder.respond_buffered(
-                500,
-                Vec::new(),
-                Bytes::from_static(
-                    br#"{"error":{"message":"handler did not send a response","type":"internal_error","code":"server_exception"}}"#,
-                ),
-            );
-        }
-    });
-
-    match resp_rx.await {
-        Ok(resp) => {
-            cancel_guard.armed = false;
-            resp
-        }
-        Err(_) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal server error",
-            "internal_error",
-            "server_exception",
-            true,
-        ),
-    }
+    let exchange = Exchange {
+        body,
+        rejection,
+        peer,
+        upgrade,
+        // Unread or partial body bytes cannot be followed by another request.
+        force_close: force_close || rejection.is_some() || is_upgrade,
+        sse_heartbeat_interval: options.sse_heartbeat_interval,
+        runtime: runtime.clone(),
+        shutdown,
+        slot,
+    };
+    options.application.call(Request::from_parts(head, exchange)).await
 }
 
-fn json_error(
+pub(crate) fn json_error(
     status: StatusCode,
     message: &str,
     err_type: &str,
@@ -918,6 +851,13 @@ fn json_error(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_declared_length_claims_little_memory() {
+        assert_eq!(body_reserve(None), 0);
+        assert_eq!(body_reserve(Some(100)), 100);
+        assert_eq!(body_reserve(Some(128 << 20)), 4 << 20);
+    }
+
     #[tokio::test]
     async fn stalled_client_fails_the_write() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -941,26 +881,26 @@ mod tests {
         drop(client);
     }
 
-    /// Stands in for the application: `context` selects whether it composes an
-    /// answer or reports none.
-    #[allow(unsafe_code)]
-    extern "C" fn compose(context: *mut c_void, buf: *mut u8, buf_len: usize) -> usize {
-        if context as usize != 0 {
-            return 0;
+    /// Answers health polls with `0`, or not at all.
+    struct Health(Option<&'static [u8]>);
+
+    impl Application for Health {
+        fn call(&self, _request: Request<Exchange>) -> crate::application::ReplyFuture {
+            unreachable!("no request is dispatched")
         }
-        let answer: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
-        if answer.len() > buf_len {
-            return 0;
+        fn device_lost(&self) -> bool {
+            false
         }
-        // SAFETY: the caller guarantees `buf` addresses `buf_len` writable
-        // bytes, and `answer.len()` was just checked against `buf_len`.
-        unsafe { std::ptr::copy_nonoverlapping(answer.as_ptr(), buf, answer.len()) };
-        answer.len()
+        fn liveness(&self) -> Option<Vec<u8>> {
+            self.0.map(<[u8]>::to_vec)
+        }
     }
 
-    /// Polls a probe connection that sent `request`, with the given callback,
-    /// and returns every byte the transport wrote before it closed.
-    async fn probe_sent(request: &[u8], liveness: Option<LivenessCallback>) -> Vec<u8> {
+    const ANSWER: Health = Health(Some(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"));
+
+    /// Polls a probe connection that sent `request`, and returns every byte
+    /// the transport wrote before it closed.
+    async fn probe_sent(request: &[u8], application: Health) -> Vec<u8> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let mut client =
             TcpStream::connect(listener.local_addr().expect("address")).await.expect("connect");
@@ -968,7 +908,7 @@ mod tests {
         let (server, _) = listener.accept().await.expect("accept");
         let probes = Arc::new(LivenessProbes::default());
         let slot = probes.try_acquire().expect("a probe slot");
-        serve_liveness_probe(server, liveness.map(Arc::new), slot).await;
+        serve_liveness_probe(server, Arc::new(application), slot).await;
         let mut written = Vec::new();
         client.read_to_end(&mut written).await.expect("read the answer");
         written
@@ -987,7 +927,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_probe_writes_the_answer_it_was_given_and_nothing_else() {
-        let written = probe_sent(HEALTH, Some(LivenessCallback { func: compose, ctx: 0 })).await;
+        let written = probe_sent(HEALTH, ANSWER).await;
         assert_eq!(written, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".as_slice());
     }
 
@@ -995,14 +935,8 @@ mod tests {
     async fn a_probe_with_no_answer_is_closed_unanswered() {
         // Not the overloaded refusal: that is the very reading of "down" this
         // path exists to remove.
-        let written = probe_sent(HEALTH, Some(LivenessCallback { func: compose, ctx: 1 })).await;
+        let written = probe_sent(HEALTH, Health(None)).await;
         assert!(written.is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_probe_with_no_callback_keeps_the_overloaded_refusal() {
-        let written = probe_sent(HEALTH, None).await;
-        assert_refusal(&written);
     }
 
     #[tokio::test]
@@ -1011,20 +945,16 @@ mod tests {
         // overflow connection, so its expiry is pinned: same bytes, up to 500
         // ms later, and the call returns rather than hanging.
         let started = std::time::Instant::now();
-        let written = probe_sent(b"", Some(LivenessCallback { func: compose, ctx: 0 })).await;
+        let written = probe_sent(b"", ANSWER).await;
         assert_refusal(&written);
         assert!(started.elapsed() >= LIVENESS_HEAD_TIMEOUT);
     }
 
     #[tokio::test]
-    async fn a_request_that_is_not_a_health_poll_is_refused_even_with_a_callback() {
+    async fn a_request_that_is_not_a_health_poll_is_refused() {
         // The assertion that nothing but a health poll is answerable off this
-        // lane: a callback configured is not permission to answer anything else.
-        let written = probe_sent(
-            b"GET /v1/models HTTP/1.1\r\n\r\n",
-            Some(LivenessCallback { func: compose, ctx: 0 }),
-        )
-        .await;
+        // lane.
+        let written = probe_sent(b"GET /v1/models HTTP/1.1\r\n\r\n", ANSWER).await;
         assert_refusal(&written);
     }
 
@@ -1033,24 +963,12 @@ mod tests {
         // Two empty lines ahead of the request line, and an absolute-form
         // target: `src/protocol/http/src/request.rs` declares both malformed,
         // so a saturated server must not answer either one 200.
-        let blanks = probe_sent(
-            b"\r\n\r\nGET /health HTTP/1.1\r\n\r\n",
-            Some(LivenessCallback { func: compose, ctx: 0 }),
-        )
-        .await;
+        let blanks = probe_sent(b"\r\n\r\nGET /health HTTP/1.1\r\n\r\n", ANSWER).await;
         assert_refusal(&blanks);
-        let absolute = probe_sent(
-            b"GET http://h/health HTTP/1.1\r\n\r\n",
-            Some(LivenessCallback { func: compose, ctx: 0 }),
-        )
-        .await;
+        let absolute = probe_sent(b"GET http://h/health HTTP/1.1\r\n\r\n", ANSWER).await;
         assert_refusal(&absolute);
         // One empty line stays acceptable, because the pipeline accepts it.
-        let one_blank = probe_sent(
-            b"\r\nGET /health HTTP/1.1\r\n\r\n",
-            Some(LivenessCallback { func: compose, ctx: 0 }),
-        )
-        .await;
+        let one_blank = probe_sent(b"\r\nGET /health HTTP/1.1\r\n\r\n", ANSWER).await;
         assert!(one_blank.starts_with(b"HTTP/1.1 200 OK\r\n"));
     }
 }

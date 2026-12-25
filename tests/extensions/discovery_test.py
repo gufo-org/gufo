@@ -3,10 +3,12 @@
 import copy
 import json
 import os
+import re
 import shutil
 import stat
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -18,8 +20,35 @@ PKG_CONFIG = (os.environ.get("GUFO_PKG_CONFIG_EXECUTABLE")
               or shutil.which("pkg-config") or shutil.which("pkgconf"))
 
 
+# What `discovery_test.py --compiler-check <directory>` saved: CMake's compiler
+# and thread library checks, which every new fixture tree would repeat. CTest
+# runs that once before the cases; without it each case does its own.
+COMPILER_CHECK = os.environ.get("GUFO_DISCOVERY_COMPILER_CHECK")
+
+
+def save_compiler_check(directory):
+    shutil.rmtree(directory, ignore_errors=True)
+    with tempfile.TemporaryDirectory(prefix="gufo-discovery-") as temporary:
+        source, build = Path(temporary).resolve(), Path(temporary).resolve() / "build"
+        (source / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.21)\nproject(compiler_check LANGUAGES CXX)\n"
+            "find_package(Threads REQUIRED)\n")
+        subprocess.run(["cmake", "-S", str(source), "-B", str(build), "-GNinja"], check=True)
+        (compiler,) = (path.parent for path in build.glob("CMakeFiles/*/CMakeCXXCompiler.cmake"))
+        shutil.copytree(compiler, directory / "CMakeFiles" / compiler.name)
+        # CMake reads the copied files only with this marker, as in a tree it
+        # configured before. A CMake that ignores it repeats the checks. Some
+        # results, such as CMAKE_NM, are only in the cache.
+        cache = [("CMAKE_PLATFORM_INFO_INITIALIZED", "INTERNAL", "1"), *re.findall(
+            r"^(CMAKE_\w+(?=:FILEPATH)|CMAKE_HAVE_\w+|CMAKE_EXECUTABLE_FORMAT):(FILEPATH|INTERNAL)=(.*)$",
+            (build / "CMakeCache.txt").read_text(), re.M)]
+    (directory / "cache.cmake").write_text(
+        "".join(f'set({name} [==[{value}]==] CACHE {kind} "")\n' for name, kind, value in cache))
+
+
 class DiscoveryTests(unittest.TestCase):
     def setUp(self):
+        self.compiler_checks = 0
         self.timings = {"configure": 0.0, "build": 0.0}
         self.calls = {"configure": 0, "build": 0}
         self.temporary = tempfile.TemporaryDirectory(prefix="gufo-discovery-")
@@ -37,11 +66,44 @@ class DiscoveryTests(unittest.TestCase):
         (self.source / "extensions.lock").write_text('{"schema":1,"extensions":[]}')
         (self.source / "main.cpp").write_text('''#include <iostream>
 #include "gufo/ext/registry.hpp"
-#include "src/cli/extension_diagnostics.hpp"
+#include "src/formats/json/cpp/json.hpp"
+using gufo::json::Value;
+Value Entry(const gufo::ext::ExtensionInfo& extension) {
+  auto entry = Value::object();
+  entry["name"] = extension.name;
+  entry["source"] = extension.source;
+  if (!extension.revision.empty()) {
+    entry["revision"] = extension.revision;
+    entry["dirty"] = extension.dirty;
+  }
+  return entry;
+}
 int main(int argc, char**) {
   gufo::ext::Registry registry; gufo::ext::RegisterBuiltExtensions(registry);
-  if (argc > 1) std::cout << registry.ExcludedKeyDiagnostic("gguf:beta");
-  else std::cout << gufo::cli::ExtensionDiagnostics(true);
+  if (argc > 1) {
+    std::cout << registry.ExcludedKeyDiagnostic("gguf:beta");
+    return 0;
+  }
+  auto built = Value::array(), excluded = Value::array(), providers = Value::array();
+  for (const auto& extension : registry.Extensions()) built.push_back(Entry(extension));
+  for (const auto& extension : registry.Excluded()) {
+    auto entry = Entry(extension.extension);
+    entry["reason"] = extension.reason;
+    excluded.push_back(std::move(entry));
+  }
+  for (const auto& provider : registry.Providers()) {
+    auto entry = Value::object();
+    entry["id"] = provider.id;
+    entry["available"] = provider.available;
+    entry["reason"] = provider.unavailable_reason;
+    providers.push_back(std::move(entry));
+  }
+  auto report = Value::object();
+  report["selectionMode"] = std::string(gufo::ext::ExtensionSelectionMode());
+  report["builtExtensions"] = std::move(built);
+  report["excludedExtensions"] = std::move(excluded);
+  report["providers"] = std::move(providers);
+  std::cout << report.dump() << "\\n";
 }
 ''')
         (self.source / "CMakeLists.txt").write_text(f'''cmake_minimum_required(VERSION 3.21)
@@ -57,7 +119,7 @@ find_package(Threads REQUIRED)
 add_subdirectory("{ROOT.as_posix()}/src/platform/os" platform)
 add_subdirectory("{ROOT.as_posix()}/src/ext" runtime)
 set(PROJECT_SOURCE_DIR "${{discovery_root}}")
-add_executable(fixture main.cpp "{ROOT.as_posix()}/src/cli/extension_diagnostics.cpp")
+add_executable(fixture main.cpp)
 target_include_directories(fixture PRIVATE "{ROOT.as_posix()}")
 gufo_build_discovered_extensions()
 get_property(selected GLOBAL PROPERTY GUFO_SELECTED_EXTENSIONS)
@@ -71,7 +133,8 @@ gufo_target_extensions(fixture EXTENSIONS ${{selected}})
         # CTest retains this in LastTest.log even for successful cases.
         print(f"discovery timing: {self._testMethodName}: "
               f"configure={self.timings['configure']:.2f}s/{self.calls['configure']} calls, "
-              f"build={self.timings['build']:.2f}s/{self.calls['build']} calls", flush=True)
+              f"build={self.timings['build']:.2f}s/{self.calls['build']} calls, "
+              f"compiler checks={self.compiler_checks}", flush=True)
 
     def timed_run(self, phase, command):
         start = time.monotonic()
@@ -111,7 +174,13 @@ void {name}_provide(gufo::ext::Registry& r) {{ r.AddProvider(gufo::ext::generate
         return directory
 
     def configure(self, *flags, error=None):
+        # The first case keeps CMake's own checks, as in a user's build.
+        if (COMPILER_CHECK and self._testMethodName != "test_default_lock_excluded_runtime"
+                and not (self.build / "CMakeCache.txt").exists()):
+            shutil.copytree(Path(COMPILER_CHECK) / "CMakeFiles", self.build / "CMakeFiles", dirs_exist_ok=True)
+            flags = ("-C", str(Path(COMPILER_CHECK) / "cache.cmake"), *flags)
         result = self.timed_run("configure", ["cmake", "-S", str(self.source), "-B", str(self.build), "-GNinja", *flags])
+        self.compiler_checks += result.stdout.count("The CXX compiler identification is")
         if error:
             self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertIn(error, " ".join(result.stdout.split()))
@@ -469,9 +538,9 @@ void {name}_register(gufo::ext::Registry&) {{}}
 
     def fresh(self):
         """A new fixture tree within one case, keeping the case's timings."""
-        timings, calls = self.timings, self.calls
+        timings, calls, compiler_checks = self.timings, self.calls, self.compiler_checks
         self.setUp()
-        self.timings, self.calls = timings, calls
+        self.timings, self.calls, self.compiler_checks = timings, calls, compiler_checks
 
     EXPORT_BASE = "gufo_extension_export(TARGET base_registration NAME base)\n"
 
@@ -942,6 +1011,9 @@ gufo_build_discovered_extensions()"""))
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--compiler-check"]:
+        save_compiler_check(Path(sys.argv[2]))
+        raise SystemExit(0)
     # CTest runs one case per test; a case that only skips reports 77, which
     # CTest shows as skipped rather than passed.
     result = unittest.main(exit=False).result

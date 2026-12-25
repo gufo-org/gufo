@@ -1,11 +1,9 @@
-//! `/sdapi/v1/txt2img` and `img2img`, in the check order of `Generate` and
-//! `Parse` in sdapi.cpp (stable-diffusion.cpp's
-//! `build_sdapi_img_gen_request`). A1111 clients send null for "default", so
+//! `/sdapi/v1/txt2img` and `img2img`, in the check order of the C++ handler
+//! of Gufo 0.37 (stable-diffusion.cpp's `build_sdapi_img_gen_request`). A1111 clients send null for "default", so
 //! null counts as absent.
 
 use crate::{
-    GufoImageOptions, Host, Loras, Outcome, Source, bad_request, form, loras, named, parse_json,
-    size,
+    Host, ImageOptions, Loras, Outcome, Source, bad_request, form, loras, named, parse_json, size,
 };
 use gufo_json::Value;
 use gufo_json::access::{non_null, number};
@@ -47,7 +45,7 @@ pub fn decode(
     body: &[u8],
     img2img: bool,
     loras: &Loras<'_>,
-    options: &mut GufoImageOptions,
+    options: &mut ImageOptions,
     host: &mut impl Host,
 ) -> Outcome<()> {
     if body.is_empty() {

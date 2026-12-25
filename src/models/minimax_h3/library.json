@@ -6,10 +6,10 @@
   "purpose": "MiniMax H3 generation adapter: prompt encoding, DiT and denoiser, audio and video VAEs, tokenizer, sampling and the ffmpeg media plumbing. The ROCm sources join this target when ENGINE_ENABLE_HIP is ON.",
   "consumers": [],
   "checks": [
-    "video_api_test",
+    "http_replies_test",
+    "http_video_replies_test",
     "video_cli_test",
     "video_jobs_test",
-    "video_jobs_scenario_test",
-    "video_request_test"
+    "video_jobs_scenario_test"
   ]
 }

@@ -37,6 +37,7 @@ set(QWEN4EXP_ENGINE_HIP_SOURCES
   rocm/kernels_select.hip.cpp
   rocm/kernels_gdn.hip.cpp
   rocm/kernels_gemm.hip.cpp
+  rocm/kernels_regw_gemm.hip.cpp
   rocm/kernels_routed_gemm.hip.cpp
   rocm/kernels_small_gemm.hip.cpp
   rocm/kernels_moe.hip.cpp
@@ -49,6 +50,7 @@ add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   drivers.cpp
   engine.cpp
   engine_batch.cpp
+  engine_draft_vocabulary.cpp
   engine_lora.cpp
   engine_plan.cpp
   engine_screen.cpp

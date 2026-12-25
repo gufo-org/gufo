@@ -1,12 +1,14 @@
 //! A Chat Completions body (`ParseRequest`), in its check order.
 
 use crate::Defaults;
-use crate::draft::{Draft, Reasoning, ToolChoice, Tools};
+use crate::draft::{Draft, Reasoning, Tools};
 use crate::error::{Failure, Outcome, Rejection, bad_request};
-use crate::fields::{body_view, concat, copy, dump_as_parsed, push};
+use crate::fields::{concat, copy, dump_as_parsed, push};
 use crate::host::{Host, HostField};
 use crate::message::{Content, message};
 use crate::reasoning;
+use crate::sampling::Members;
+use crate::stops;
 use crate::tool_choice::parse_tool_controls;
 use gufo_json::access::{member_str, non_null, number};
 use gufo_json::{Limits, Value, ValueError, parse_value};
@@ -23,7 +25,7 @@ pub fn parse_body(text: &[u8]) -> Outcome<Value> {
     }
 }
 
-/// The thinking mode a sampling helper resolves its defaults by.
+/// The thinking mode C++ resolves the sampling defaults by.
 pub fn thinking_argument(reasoning: &Reasoning) -> i32 {
     reasoning.enabled.map_or(-1, i32::from)
 }
@@ -55,7 +57,7 @@ pub fn decode(text: &[u8], defaults: &Defaults, host: &mut impl Host) -> Outcome
     if !matches!(body, Value::Object(_)) {
         return Err(bad_request("invalid_body", "request body must be a JSON object"));
     }
-    let mut draft = Draft::new(Reasoning::default(), Tools::new(Vec::new(), ToolChoice::Auto));
+    let mut draft = Draft::new(Reasoning::default(), Tools::default());
     if non_null(&body, "model").is_some_and(|model| !matches!(model, Value::String(_))) {
         return Err(bad_request("invalid_model", "'model' must be a string"));
     }
@@ -81,7 +83,8 @@ pub fn decode(text: &[u8], defaults: &Defaults, host: &mut impl Host) -> Outcome
     draft.cache_prompt = flag(&body, "cache_prompt", "invalid_cache_prompt")?;
     draft.cache_persist = flag(&body, "cache_persist", "invalid_cache_persist")?;
     draft.cache_capture = flag(&body, "cache_capture", "invalid_cache_capture")?;
-    field(host, HostField::Stop, 0, body.get("stop"))?;
+    draft.stops = stops::take(stops::Format::OpenAi, body.get_mut("stop"))
+        .map_err(|f| f.with(400, "invalid_stop"))?;
 
     let items = match body.get_mut("messages") {
         Some(Value::Array(items)) if !items.is_empty() => items,
@@ -155,9 +158,8 @@ pub fn decode(text: &[u8], defaults: &Defaults, host: &mut impl Host) -> Outcome
         draft.max_tokens = Some(value as u64);
     }
 
-    let view = body_view(&body)?;
-    let thinking = thinking_argument(&draft.reasoning);
-    host.field(HostField::Sampling, thinking, Some(view.as_bytes()))?;
+    let options = Members::of(&body);
+    host.sampling(thinking_argument(&draft.reasoning), &options.sampling()?)?;
     if non_null(&body, "n").is_some_and(|n| number(n) != Some(1.0)) {
         return Err(bad_request("unsupported_n", "only n=1 is supported"));
     }
@@ -168,7 +170,7 @@ pub fn decode(text: &[u8], defaults: &Defaults, host: &mut impl Host) -> Outcome
             "request field 'ignore_eos' is not supported on this endpoint",
         ));
     }
-    host.field(HostField::Logprobs, 0, Some(view.as_bytes()))?;
+    draft.logprobs = Some(options.chat_logprobs()?);
     for unsupported in ["modalities", "audio"] {
         let Some(value) = non_null(&body, unsupported) else {
             continue;

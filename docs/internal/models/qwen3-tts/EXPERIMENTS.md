@@ -10,7 +10,7 @@
 | Windowed-sinc input resampling | Retained with identity/passband/stopband controls. |
 | Speaker residual buffer isolation | Retained; independent embedding cosine 0.999997. |
 | Mapped prompt embeddings | Rejected: no credible end-to-end gain; route removed. |
-| HIP graph replay | Rejected: no end-to-end improvement at this dispatch floor. |
+| HIP graph replay | Removed: a decode step and a predictor frame are one dispatch each, so nothing is left to replay. |
 | GPU masked top-k | Screened: only 0.7% gain in bounded greedy request; no production replacement. |
 | Precomputed SnakeBeta exponents | Rejected: about 1% slower. |
 | Decoder GEMM layouts / hipBLASLt | Rejected: neutral/slower or failed exactness; F32 library ceiling remains. |
@@ -21,11 +21,11 @@
 | Four-wave short GEMV | Rejected: exact output but no complete-request speed improvement. |
 | 128-thread short attention | Retained: about 3% faster kernel at 2–32 keys, with exact output; 64 threads were slower. |
 | Remove redundant KV clearing and FP32 attention scratch | Retained: visible rows are overwritten before use; exact cancellation/shorter-prompt replay, 32 MiB less scratch at context 4096. |
-| First streamed audio at four codec frames | Retained: exact buffered/streamed waveforms for all three variants; subsequent chunks remain 16 frames. |
+| Growing streamed chunks | Retained: 1, 1, 2, 3, 4, 6, 9 and 14 frames, then 16, instead of four first. Buffered and streamed waveforms are equal and playback never waits. |
 | Reusable Base waveform-reference state | Retained: exact convolution/KV snapshot, one bounded prefix per runtime; skips reference decoding on repeated voice-clone requests. |
-| Lossless BF16 exponent packing | Rejected: exact audio, but only about 2% faster CustomVoice requests for 2.15 GiB additional device memory. |
+| Lossless 12-bit decode copies | Retained: a weight is its sign, a 4-bit exponent relative to its row and its mantissa; the few below that range are escapes. Three quarters of the bytes per token. Every copy is decoded and compared at load. |
 | Row regrouping / LDS activation staging | Rejected: exact output but slower projection controls. |
-| Non-temporal weight loads | Rejected: microbenchmark gains became about a 2% complete-request regression. |
+| Non-temporal weight loads | Retained in the kernels that load weights ahead of their use; in the earlier kernels they cost 2% of a request. |
 | Generic talker hipBLASLt prefill | Rejected: failed the five-main-code oracle gate. |
 | Finish normalization within one wave | Retained: fewer barriers with the same sum tree; independent operator and exact waveform replay checks. |
 | Parallel mmap population before upload | Retained: cold startup includes weight reads; no additional persistent weight copy. |
@@ -38,6 +38,23 @@
 | Wave-shuffle softmax maximum in talker attention (single and batched) | Retained: `fmaxf` is order-independent, so output is bit-exact; attention kernels 2–3% faster. |
 | Register cache for post-residual RMSNorm rows | Rejected: the runtime-indexed array spilled to 48 B of scratch and made the kernel about 5% slower. |
 | Incremental causal convolution over new rows only | Retained: im2col starts at the history offset across `Decode*Slot` incremental paths and kernel-1 convolutions skip im2col; exact streamed waveform. |
+| Prompt GEMMs over tiled weights | Retained: the BF16 weights are rearranged in place into tiles of 16×16 that the waves read front to back. The products are summed in the order of the hipBLAS kernels they replace (three partial sums up to 64 tokens, one above), so the bits are the same. |
+| One launch for query, key and value | Retained: one end where workgroups run out instead of three. |
+| Decode program: all talker layers in one dispatch | Retained: the workgroups stay for the whole step, take items from one counter and load the weights of an item before they wait for the stage before it, so the memory does not go idle between stages. Bit-exact for 1–8 sequences. |
+| Predictor frame in one dispatch | Retained: 15 codes through five layers with sampling on the GPU, bit-exact. |
+| Prompt program for up to 24 rows | Retained: the decode program with the prompt order of sums. From about 28 rows the products take over and separate GEMMs are faster. |
+| More than 120 workgroups in a program (80 for prompts) | Rejected: slower. |
+| Attention that serves both query heads of a key head and several tokens with one read | Retained: every sum keeps its order, bit for bit. Used by the prefill, the batched decode and Qwen3-ASR. |
+| Prefill all admitted requests in one pass | Retained: a prompt keeps the sum order of its own length, so its codes do not depend on its peers. |
+| Prompts only when every listener has audio for them | Retained: the passes and chunks are timed, and prompts that would let a stream run dry wait a few frames. Prompts beyond the short ones run in parts of 256 tokens. The last of 8 simultaneous requests starts 60 ms later for it. |
+| Fixed small prompt parts between frames | Rejected: streams still waited up to 217 ms, and the last of 8 requests started after 0.7 s, as every pass costs 32 tokens more than its own. |
+| K/V slots at the size of their request | Retained: the first slot starts at 1,024 tokens and the others at 128, and they grow with the speech. |
+| Speech-decoder weights loaded through its workspace | Retained: only the kernels' own order stays in memory. |
+| Free the BF16 layers and prefill from the 12-bit copies | Rejected: the prompt GEMMs are 10–40% slower. |
+| Voice-clone references | Retained: the quantizer is one kernel, and the waveform decoder reads only the end of the reference that its state depends on. Same waveforms. |
+| Speculative predictor codes | Rejected: the best coupling with a cheap draft matched the sampled code in 64% of the frames for the first code group and 14% for the last. |
+| `v_dot2_f32_bf16` in decode kernels | Rejected: it rounds differently from the fused multiply-adds of the reference. |
+| Prompt prefill in the GEMV order | Rejected: other bits than the order the model was validated with. |
 
 Next: broaden long-request replay coverage and qualify long reference clips
 before wider optimization. See [quality](QUALITY.md); no lower-precision

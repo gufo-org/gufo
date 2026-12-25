@@ -13,3 +13,6 @@ gufo-ffi = { path = "../../platform/ffi" }
 gufo-http-client = { path = "../../protocol/http_client" }
 gufo-json = { path = "../../formats/json" }
 gufo-sha1 = { path = "../../platform/sha1" }
+
+[dev-dependencies]
+gufo-testing = { path = "../../../tests/support/rust" }

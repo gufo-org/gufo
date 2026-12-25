@@ -1,55 +1,21 @@
 use super::*;
+use gufo_testing::{LONG, Server, reply};
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::mpsc;
-use std::thread;
-
-/// Serves one connection: reads the request head (and `body_bytes` of
-/// body), sends `response` and then, when `stalls`, holds the connection
-/// until the client is done. Returns the request text.
-fn serve_once(
-    response: &'static [u8],
-    stalls: bool,
-    body_bytes: usize,
-) -> (String, thread::JoinHandle<String>, mpsc::Sender<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let (release, released) = mpsc::channel::<()>();
-    let server = thread::spawn(move || {
-        let (mut peer, _) = listener.accept().unwrap();
-        let mut request = Vec::new();
-        let mut buffer = [0u8; 4096];
-        loop {
-            let read = peer.read(&mut buffer).unwrap();
-            request.extend_from_slice(&buffer[..read]);
-            let text = String::from_utf8_lossy(&request);
-            if let Some(end) = text.find("\r\n\r\n")
-                && (request.len() >= end + 4 + body_bytes || read == 0)
-            {
-                break;
-            }
-            if read == 0 {
-                break;
-            }
-        }
-        if !response.is_empty() {
-            peer.write_all(response).unwrap();
-        }
-        if stalls {
-            // Also bounds the test if the deadline regresses.
-            let _ = released.recv_timeout(Duration::from_secs(2));
-        }
-        String::from_utf8_lossy(&request).into_owned()
-    });
-    (base, server, release)
-}
 
 fn check_transfer(post: bool, response: &'static [u8], stalls: bool) {
-    let (base, server, release) = serve_once(response, stalls, if post { 2 } else { 0 });
-    let client = HttpClient::new(&base, "", Duration::from_millis(100));
+    let server = if stalls {
+        Server::raw(move |mut peer| {
+            let _ = peer.read(&mut [0; 4096])?;
+            peer.write_all(response)?;
+            std::thread::sleep(LONG);
+            Ok(())
+        })
+    } else {
+        Server::new(|_| response.to_vec())
+    };
+    let client = HttpClient::new(&server.url(), "", Duration::from_millis(100));
     let result = if post { client.post_json("/completion", b"{}") } else { client.get("/models") };
-    let _ = release.send(());
-    server.join().unwrap();
     if stalls {
         assert!(!result.transport_ok);
         assert_eq!(result.transport_code, "request_timeout");
@@ -77,22 +43,22 @@ fn request_deadlines() {
 
 #[test]
 fn sends_the_eval_headers() {
-    let response = b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}";
-    let (base, server, _release) = serve_once(response, false, 2);
-    let client = HttpClient::new(&format!("{base}/v1//"), "token", REQUEST_TIMEOUT);
-    assert_eq!(client.base_url(), format!("{base}/v1"));
+    let server = Server::new(|_| reply(404, &[], "{}"));
+    let client = HttpClient::new(&format!("{}/v1//", server.url()), "token", REQUEST_TIMEOUT);
+    assert_eq!(client.base_url(), format!("{}/v1", server.url()));
     let result = client.post_json("chat", b"{}");
-    let request = server.join().unwrap().to_ascii_lowercase();
     assert!(result.transport_ok);
     assert_eq!(result.status_code, 404);
-    assert!(request.starts_with("post /v1/chat http/1.1\r\n"), "{request}");
-    for header in [
-        "user-agent: gufo-eval/1\r\n",
-        "accept: application/json\r\n",
-        "content-type: application/json\r\n",
-        "authorization: bearer token\r\n",
+    let request = &server.take_requests()[0];
+    assert_eq!((&*request.method, &*request.target), ("POST", "/v1/chat"));
+    assert_eq!(request.body, b"{}");
+    for (name, value) in [
+        ("User-Agent", "gufo-eval/1"),
+        ("Accept", "application/json"),
+        ("Content-Type", "application/json"),
+        ("Authorization", "Bearer token"),
     ] {
-        assert!(request.contains(header), "{header} in {request}");
+        assert_eq!(request.header(name), Some(value), "{name}");
     }
 }
 

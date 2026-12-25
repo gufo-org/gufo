@@ -56,6 +56,10 @@
       "ctest": "loom_package_test"
     },
     {
+      "target": "loom_image_wait_test",
+      "ctest": "loom_image_wait_test"
+    },
+    {
       "target": "loom_runner_logits_test",
       "ctest": "loom_runner_logits_test"
     }

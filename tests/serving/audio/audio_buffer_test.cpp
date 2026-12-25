@@ -1,4 +1,4 @@
-#include "src/serving/audio/audio_buffer.hpp"
+#include "src/serving/audio/cpp/audio_buffer.hpp"
 
 #include <bit>
 #include <cassert>

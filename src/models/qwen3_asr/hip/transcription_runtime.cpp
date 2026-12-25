@@ -16,6 +16,7 @@
 #include <deque>
 #include <future>
 #include <gufo/ext/cancellable_gate.hpp>
+#include <gufo/ext/host.hpp>
 #include <gufo/ext/utf8.hpp>
 #include <memory>
 #include <mutex>
@@ -42,6 +43,8 @@ using Clock = std::chrono::steady_clock;
 
 constexpr std::uint32_t kEndOfTextToken = 151643;
 constexpr std::uint32_t kImEndToken = 151645;
+/// Passes that round differently move the logits much less than this.
+constexpr float kSureLead = 2.0F;
 constexpr std::size_t kLiveMinInitialSamples16k = 8000U;
 constexpr std::size_t kLiveStepSamples16k = 9600U;
 // Waveform bytes that concurrent requests may hold while they wait for and use
@@ -122,20 +125,49 @@ struct WaveSync {
   std::condition_variable cv;
 };
 
+/// How drafting went for one request or live session: one log line at its end,
+/// however often the GPU held back workgroups.
+struct DraftReport {
+  std::atomic<std::uint32_t> stops{0U};
+  std::atomic<bool> gave_up{false};
+  /// Why it gave up; written once, by the worker.
+  std::string error;
+
+  DraftReport() = default;
+  DraftReport(const DraftReport&) = delete;
+  DraftReport& operator=(const DraftReport&) = delete;
+  ~DraftReport() {
+    if (gave_up) {
+      ext::Host{}.Log(ext::LogLevel::kWarn, "asr",
+                      "drafting gave up after " + std::to_string(stops) +
+                          " stops, decoded without it: " + error);
+    } else if (stops != 0U) {
+      ext::Host{}.Log(ext::LogLevel::kInfo, "asr",
+                      "drafting continued after " + std::to_string(stops) +
+                          " stops: the GPU held back workgroups");
+    }
+  }
+};
+
 struct ChunkJob {
   LogMelFeatures features;
   std::vector<std::uint32_t> prompt;
   std::size_t expected_audio_tokens{0U};
   std::size_t max_new_tokens{0U};
   std::vector<std::uint32_t> draft_ids;
+  /// Whether the transcript opens with the language the model hears.
+  bool names_language{false};
 
   Clock::time_point submitted_at;
   bool notify_on_token{false};
   std::atomic<bool> cancel_requested{false};
   std::shared_ptr<WaveSync> sync;
+  std::shared_ptr<DraftReport> drafting;
 
   // Guarded by sync->mutex.
   std::vector<std::uint32_t> generated_ids;
+  /// What `generated_ids` is sure to start with, for a client that streams.
+  std::vector<std::uint32_t> expected_ids;
   std::size_t audio_tokens{0U};
   double encoder_ms{0.0};
   bool started{false};
@@ -201,6 +233,7 @@ struct TranscriptionHipRuntime::Impl {
     }
     audio_encoder = std::move(loaded_audio);
     text_decoder = std::move(loaded_text);
+    transcript_header = tokenizer.Encode("language English<asr_text>");
     worker_thread = std::thread([this] { WorkerLoop(); });
   }
 
@@ -315,12 +348,11 @@ struct TranscriptionHipRuntime::Impl {
     return tokenizer.Decode(ids, true);
   }
 
-  void EnqueueWave(const std::vector<std::shared_ptr<ChunkJob>>& jobs) {
+  void Enqueue(const std::shared_ptr<ChunkJob>& job) {
+    job->submitted_at = Clock::now();
     {
       const std::lock_guard lock(worker_mutex);
-      for (const auto& job : jobs) {
-        pending_jobs.push_back(job);
-      }
+      pending_jobs.push_back(job);
     }
     worker_cv.notify_one();
   }
@@ -361,10 +393,125 @@ struct TranscriptionHipRuntime::Impl {
     job->sync->cv.notify_one();
   }
 
+  /// Remembers how a transcript with speech opened, once its text begins.
+  void LearnTranscriptHeader(std::span<const std::uint32_t> ids) {
+    if (ids.size() >= 2U &&
+        ids.size() <= TextDecoderHipRuntime::kMaxBatchSlots &&
+        ids[ids.size() - 2U] == transcript_header.back() &&
+        !IsStopToken(ids.back())) {
+      transcript_header.assign(ids.begin(), ids.end() - 1);
+    }
+  }
+
   struct ActiveSlot {
     std::shared_ptr<ChunkJob> job;
     std::uint32_t last_token{0U};
+    /// The tokens expected after `last_token`.
+    std::vector<std::uint32_t> drafts;
   };
+
+  /// Records how the last `Draft` for `slot` went. One that gave up is not
+  /// tried again for that request.
+  /// `error` is why it failed.
+  void ReportDraft(const ActiveSlot& slot, bool ok, const std::string& error) {
+    if (slot.job == nullptr || slot.job->drafting == nullptr) {
+      return;
+    }
+    slot.job->drafting->stops += text_decoder->DraftStops();
+    if (!ok && !slot.job->drafting->gave_up) {
+      slot.job->drafting->error = error;
+      slot.job->drafting->gave_up = true;
+    }
+  }
+
+  static bool MayDraft(const ActiveSlot& slot) {
+    return slot.job != nullptr &&
+           (slot.job->drafting == nullptr || !slot.job->drafting->gave_up);
+  }
+
+  /// `TextDecoderHipRuntime::Draft`, counted.
+  bool RunDraft(std::span<const std::size_t> slots,
+                std::span<const std::uint32_t> inputs, std::size_t count,
+                std::span<std::uint32_t> drafts, std::span<std::size_t> lengths,
+                std::string* error) {
+    const bool ok =
+        text_decoder->Draft(slots, inputs, count, drafts, lengths, error);
+    draft_stops += text_decoder->DraftStops();
+    draft_failures += ok ? 0U : 1U;
+    return ok;
+  }
+
+  /// Guesses tokens for the slots that have none to check, sharing the rows a
+  /// decode step has left. Without them the step just decodes one token.
+  void DraftTokens(std::span<ActiveSlot> active, std::size_t active_count) {
+    constexpr std::size_t kRows = TextDecoderHipRuntime::kMaxBatchSlots;
+    const std::size_t count = kRows / active_count - 1U;
+    if (count == 0U || !text_decoder->CanDraft()) {
+      return;
+    }
+    std::array<std::size_t, kRows> slots{};
+    std::array<std::uint32_t, kRows> inputs{};
+    std::array<std::uint32_t, kRows> drafts{};
+    std::array<std::size_t, kRows> lengths{};
+    std::size_t drafted = 0U;
+    for (std::size_t slot = 0U; slot < active.size(); ++slot) {
+      const ActiveSlot& entry = active[slot];
+      if (MayDraft(entry) && entry.drafts.empty() &&
+          text_decoder->ReserveDecodeSlot(slot, count + 1U)) {
+        slots[drafted] = slot;
+        inputs[drafted] = entry.last_token;
+        ++drafted;
+      }
+    }
+    if (drafted == 0U) {
+      return;
+    }
+    std::string error;
+    const bool ok = RunDraft(std::span(slots).first(drafted),
+                             std::span(inputs).first(drafted), count,
+                             std::span(drafts).first(drafted * count),
+                             std::span(lengths).first(drafted), &error);
+    for (std::size_t i = 0U; i < drafted; ++i) {
+      ReportDraft(active[slots[i]], ok, error);
+    }
+    if (!ok) {
+      return;
+    }
+    for (std::size_t i = 0U; i < drafted; ++i) {
+      const auto tokens = std::span(drafts).subspan(i * count, lengths[i]);
+      // What follows a stop token is never output.
+      active[slots[i]].drafts.assign(tokens.begin(),
+                                     std::ranges::find_if(tokens, IsStopToken));
+    }
+  }
+
+  /// Adds drafts for the tokens after `drafts` of an admitted `slot`, whose KV
+  /// cache already has the rows of all of these but the last.
+  void ExtendDrafts(std::size_t slot, const ActiveSlot& entry,
+                    std::size_t active_count,
+                    std::vector<std::uint32_t>* drafts) {
+    const std::size_t rows =
+        TextDecoderHipRuntime::kMaxBatchSlots / active_count - 1U;
+    if (drafts->empty() || drafts->size() >= rows ||
+        !text_decoder->CanDraft() || !MayDraft(entry)) {
+      return;
+    }
+    const std::uint32_t input = drafts->back();
+    std::vector<std::uint32_t> more(rows - drafts->size());
+    std::size_t length = 0U;
+    if (!text_decoder->ReserveDecodeSlot(slot, more.size())) {
+      return;
+    }
+    std::string error;
+    const bool ok = RunDraft(std::span(&slot, 1U), std::span(&input, 1U),
+                             more.size(), more, std::span(&length, 1U), &error);
+    ReportDraft(entry, ok, error);
+    if (ok) {
+      more.resize(length);
+      drafts->insert(drafts->end(), more.begin(),
+                     std::ranges::find_if(more, IsStopToken));
+    }
+  }
 
   /// Runs the batch loop. Any exception that escapes (for example an allocation
   /// failure) fails all currently held jobs, releases extra GPU buffers, and
@@ -405,28 +552,42 @@ struct TranscriptionHipRuntime::Impl {
     auto& active_count = *active_count_ptr;
     const std::size_t vocab_size = text_decoder->VocabSize();
 
-    auto admit_pending = [&]() {
-      std::vector<std::pair<std::size_t, std::shared_ptr<ChunkJob>>> admitted;
+    // Enough for most of the short requests to finish.
+    constexpr std::size_t kStepsBetweenPieces = 8U;
+    std::size_t steps_since_admission = 0U;
+    auto admit_next = [&]() {
+      std::shared_ptr<ChunkJob> admitted;
       {
         const std::lock_guard lock(worker_mutex);
-        while (active_count < TextDecoderHipRuntime::kMaxBatchSlots &&
-               !pending_jobs.empty()) {
-          auto job = std::move(pending_jobs.front());
-          pending_jobs.pop_front();
-          if (job->cancel_requested.load(std::memory_order_acquire)) {
-            FinishJob(job, false, "Qwen3-ASR transcription cancelled");
-            continue;
-          }
-          std::size_t slot = 0U;
-          while (slot < TextDecoderHipRuntime::kMaxBatchSlots &&
-                 active[slot].job != nullptr) {
-            ++slot;
-          }
-          active[slot].job = job;
-          ++active_count;
-          admitted.emplace_back(slot, std::move(job));
+        if (active_count == TextDecoderHipRuntime::kMaxBatchSlots ||
+            pending_jobs.empty()) {
+          return false;
         }
+        const auto pieces = [&](const std::shared_ptr<ChunkJob>& job) {
+          return static_cast<std::size_t>(
+              std::ranges::count_if(active, [&](const ActiveSlot& entry) {
+                return entry.job != nullptr && entry.job->sync == job->sync;
+              }));
+        };
+        // A request without a piece in a slot goes before the further pieces of
+        // a recording, whose prompts take long: they come one at a time while
+        // another request decodes.
+        auto next = std::ranges::find(pending_jobs, 0U, pieces);
+        if (next == pending_jobs.end()) {
+          next = pending_jobs.begin();
+          if (pieces(*next) != active_count &&
+              steps_since_admission < kStepsBetweenPieces) {
+            return false;
+          }
+        }
+        admitted = std::move(*next);
+        pending_jobs.erase(next);
+        steps_since_admission = 0U;
       }
+      const auto free_slot =
+          std::ranges::find(active, nullptr, &ActiveSlot::job);
+      free_slot->job = admitted;
+      ++active_count;
       // Each admitted job prefills its own slot. Prefilling several prompts in
       // one pass changes the GEMM shapes and with them the rounding, so a
       // chunk's text would depend on its batch peers.
@@ -472,37 +633,34 @@ struct TranscriptionHipRuntime::Impl {
           return;
         }
         const Clock::time_point dec_begin = Clock::now();
-        std::vector<std::uint32_t> initial_tokens;
-        if (!job->draft_ids.empty()) {
-          TextDecoderHipRuntime::PrefixVerifyResult verified;
-          if (!text_decoder->PrefillAndVerifyPrefixDevice(
-                  slot, job->prompt, encoded.values, encoded.tokens,
-                  job->draft_ids, &verified, &phase_error, cancel_fn)) {
-            FinishJob(job, false, std::move(phase_error));
-            active[slot] = {};
-            --active_count;
-            return;
-          }
-          const std::size_t take_verified =
-              std::min(verified.accepted, job->max_new_tokens);
-          initial_tokens.reserve(take_verified + 1U);
-          initial_tokens.insert(initial_tokens.end(), job->draft_ids.begin(),
-                                job->draft_ids.begin() + take_verified);
-          if (initial_tokens.size() < job->max_new_tokens) {
-            initial_tokens.push_back(verified.next_token);
-          }
-        } else {
-          std::uint32_t first_token = 0U;
-          if (!text_decoder->PrefillSlotDevice(
-                  slot, job->prompt, encoded.values, encoded.tokens,
-                  &first_token, &phase_error, cancel_fn)) {
-            FinishJob(job, false, std::move(phase_error));
-            active[slot] = {};
-            --active_count;
-            return;
-          }
-          initial_tokens.push_back(first_token);
+        // The pass over the prompt also takes the header the transcript likely
+        // opens with. That guesses the first of the text; the rows of a decode
+        // step, which round differently, then check all of it.
+        const bool guess = job->draft_ids.empty() && job->names_language;
+        const std::span<const std::uint32_t> prefix =
+            guess ? transcript_header : job->draft_ids;
+        TextDecoderHipRuntime::PrefixVerifyResult verified;
+        if (!text_decoder->PrefillAndVerifyPrefixDevice(
+                slot, job->prompt, encoded.values, encoded.tokens, prefix,
+                &verified, &phase_error, cancel_fn)) {
+          FinishJob(job, false, std::move(phase_error));
+          active[slot] = {};
+          --active_count;
+          return;
         }
+        std::vector<std::uint32_t> initial_tokens(
+            prefix.begin(), prefix.begin() + verified.accepted);
+        initial_tokens.push_back(verified.next_token);
+        std::vector<std::uint32_t> guessed;
+        if (guess) {
+          guessed.assign(initial_tokens.begin() + 1, initial_tokens.end());
+          initial_tokens.resize(1U);
+          if (!guessed.empty() && IsStopToken(guessed.back())) {
+            guessed.pop_back();
+          }
+        }
+        initial_tokens.resize(
+            std::min(initial_tokens.size(), job->max_new_tokens));
         const std::uint32_t last_token = initial_tokens.back();
         const bool done = IsStopToken(last_token) ||
                           initial_tokens.size() >= job->max_new_tokens;
@@ -514,6 +672,13 @@ struct TranscriptionHipRuntime::Impl {
           job->generated_ids.insert(job->generated_ids.end(),
                                     initial_tokens.begin(),
                                     initial_tokens.end());
+          if (!guessed.empty() && verified.lead >= kSureLead) {
+            job->expected_ids = job->generated_ids;
+            job->expected_ids.insert(
+                job->expected_ids.end(), guessed.begin(),
+                guessed.begin() +
+                    std::min(guessed.size(), job->max_new_tokens - 1U));
+          }
           if (done) {
             job->finished = true;
             job->ok = true;
@@ -528,13 +693,19 @@ struct TranscriptionHipRuntime::Impl {
           --active_count;
         } else {
           active[slot].last_token = last_token;
+          if (guess) {
+            if (guessed.size() == verified.accepted) {
+              ExtendDrafts(slot, active[slot], active_count, &guessed);
+            }
+            text_decoder->RewindSlot(slot, verified.accepted);
+          }
+          active[slot].drafts = std::move(guessed);
         }
       };
 
-      for (auto& [slot, job] : admitted) {
-        run_direct(slot, job);
-      }
-      return !admitted.empty();
+      run_direct(static_cast<std::size_t>(free_slot - active.begin()),
+                 admitted);
+      return true;
     };
 
     for (;;) {
@@ -559,10 +730,13 @@ struct TranscriptionHipRuntime::Impl {
         }
       }
 
-      // Admit any pending jobs into free slots; re-check once after prefill so
-      // peers that arrived during encode/prefill join the same decode batch.
-      while (active_count < TextDecoderHipRuntime::kMaxBatchSlots &&
-             admit_pending()) {
+      // Admit pending jobs into free slots, so that they decode together. While
+      // a client streams, a decode step follows every prompt: its text does not
+      // wait for those of the others.
+      while (admit_next() &&
+             std::ranges::none_of(active, [](const ActiveSlot& entry) {
+               return entry.job != nullptr && entry.job->notify_on_token;
+             })) {
       }
 
       if (active_count == 0U) {
@@ -576,6 +750,10 @@ struct TranscriptionHipRuntime::Impl {
       std::array<std::uint32_t, TextDecoderHipRuntime::kMaxBatchSlots>
           step_outputs{};
       std::size_t step_count = 0U;
+      DraftTokens(active, active_count);
+      // The rows that remain for drafts once every slot has one.
+      std::size_t draft_rows =
+          TextDecoderHipRuntime::kMaxBatchSlots - active_count;
 
       for (std::size_t slot = 0U; slot < TextDecoderHipRuntime::kMaxBatchSlots;
            ++slot) {
@@ -589,8 +767,14 @@ struct TranscriptionHipRuntime::Impl {
           --active_count;
           continue;
         }
+        // The worker alone appends tokens, so it reads them without the lock.
+        entry.drafts.resize(
+            std::min({entry.drafts.size(), draft_rows,
+                      entry.job->max_new_tokens -
+                          entry.job->generated_ids.size() - 1U}));
         std::string reserve_error;
-        if (!text_decoder->ReserveDecodeSlot(slot, &reserve_error)) {
+        if (!text_decoder->ReserveDecodeSlot(slot, entry.drafts.size() + 1U,
+                                             &reserve_error)) {
           FinishJob(entry.job, false, reserve_error);
           entry = {};
           --active_count;
@@ -599,12 +783,19 @@ struct TranscriptionHipRuntime::Impl {
         step_slots[step_count] = slot;
         step_inputs[step_count] = entry.last_token;
         ++step_count;
+        for (const std::uint32_t draft : entry.drafts) {
+          step_slots[step_count] = slot;
+          step_inputs[step_count] = draft;
+          ++step_count;
+        }
+        draft_rows -= entry.drafts.size();
       }
       if (step_count == 0U) {
         continue;
       }
 
-      RecordDecodeBatchSize(step_count);
+      ++steps_since_admission;
+      RecordDecodeBatchSize(active_count);
       std::string step_error;
       const bool stepped = text_decoder->DecodeStepBatch(
           std::span<const std::size_t>(step_slots.data(), step_count),
@@ -612,19 +803,30 @@ struct TranscriptionHipRuntime::Impl {
           std::span<std::uint32_t>(step_outputs.data(), step_count),
           &step_error);
       if (!stepped) {
-        for (std::size_t i = 0U; i < step_count; ++i) {
-          const std::size_t slot = step_slots[i];
-          FinishJob(active[slot].job, false, step_error);
-          active[slot] = {};
-          --active_count;
+        for (auto& entry : active) {
+          if (entry.job != nullptr) {
+            FinishJob(entry.job, false, step_error);
+            entry = {};
+          }
         }
+        active_count = 0U;
         continue;
       }
 
-      for (std::size_t i = 0U; i < step_count; ++i) {
-        const std::size_t slot = step_slots[i];
+      for (std::size_t row = 0U; row < step_count;) {
+        const std::size_t slot = step_slots[row];
         auto& entry = active[slot];
-        const std::uint32_t token = step_outputs[i];
+        // A draft holds when the row before it chose the same token.
+        const auto outputs =
+            std::span(step_outputs).subspan(row, entry.drafts.size() + 1U);
+        row += outputs.size();
+        const auto held = static_cast<std::size_t>(
+            std::ranges::mismatch(entry.drafts, outputs).in1 -
+            entry.drafts.begin());
+        text_decoder->RewindSlot(slot, entry.drafts.size() - held);
+        entry.drafts.clear();
+        const auto tokens = outputs.first(held + 1U);
+        const std::uint32_t token = tokens.back();
         if (token >= vocab_size) {
           FinishJob(entry.job, false,
                     "Qwen3-ASR decoder produced non-finite logits");
@@ -635,9 +837,9 @@ struct TranscriptionHipRuntime::Impl {
         bool done = false;
         {
           const std::lock_guard lock(entry.job->sync->mutex);
-          entry.job->generated_ids.push_back(token);
-          done = IsStopToken(token) ||
-                 entry.job->generated_ids.size() >= entry.job->max_new_tokens;
+          std::vector<std::uint32_t>& ids = entry.job->generated_ids;
+          ids.insert(ids.end(), tokens.begin(), tokens.end());
+          done = IsStopToken(token) || ids.size() >= entry.job->max_new_tokens;
           if (done) {
             entry.job->finished = true;
             entry.job->ok = true;
@@ -647,6 +849,7 @@ struct TranscriptionHipRuntime::Impl {
         if (done || entry.job->notify_on_token) {
           entry.job->sync->cv.notify_one();
         }
+        LearnTranscriptHeader(entry.job->generated_ids);
         if (done) {
           entry = {};
           --active_count;
@@ -911,6 +1114,7 @@ struct TranscriptionHipRuntime::Impl {
       // Submit chunks in waves of up to `kMaxBatchSlots` so long single-user
       // recordings self-batch across GPU slots while keeping strict in-order
       // streaming and fair admission for concurrent peers.
+      const auto drafting = std::make_shared<DraftReport>();
       for (std::size_t wave_begin = 0U; wave_begin < chunks.size();
            wave_begin += TextDecoderHipRuntime::kMaxBatchSlots) {
         CheckCancellation(is_cancelled);
@@ -920,7 +1124,25 @@ struct TranscriptionHipRuntime::Impl {
         auto sync = std::make_shared<WaveSync>();
         std::vector<std::shared_ptr<ChunkJob>> wave_jobs;
         wave_jobs.reserve(wave_size);
+        // Any exit before the wave completes (a chunk that does not fit, a
+        // throwing on_text or decode) stops its jobs so they do not hold decode
+        // slots.
+        struct WaveGuard {
+          Impl* impl;
+          const std::vector<std::shared_ptr<ChunkJob>>* jobs;
+          bool completed{false};
+          ~WaveGuard() {
+            if (!completed) {
+              try {
+                impl->CancelWave(*jobs);
+              } catch (...) {
+              }
+            }
+          }
+        } wave_guard{this, &wave_jobs};
 
+        // The worker starts on each chunk while the next one's features are
+        // computed.
         {
           const auto admission_begin = Clock::now();
           auto admission = frontend_gate.Acquire(is_cancelled, error);
@@ -960,32 +1182,16 @@ struct TranscriptionHipRuntime::Impl {
             job->prompt = std::move(prompt);
             job->expected_audio_tokens = expected;
             job->max_new_tokens = request.max_new_tokens;
+            job->names_language = !language;
             job->notify_on_token = static_cast<bool>(request.on_text);
             job->sync = sync;
-            wave_jobs.push_back(std::move(job));
+            job->drafting = drafting;
+            wave_jobs.push_back(job);
+            Enqueue(job);
           }
         }
-
-        const Clock::time_point wave_submitted = Clock::now();
-        for (const auto& job : wave_jobs) {
-          job->submitted_at = wave_submitted;
-        }
-        EnqueueWave(wave_jobs);
-        // Any exit before the wave completes (a throwing on_text or decode)
-        // stops its jobs so they do not hold decode slots.
-        struct WaveGuard {
-          Impl* impl;
-          const std::vector<std::shared_ptr<ChunkJob>>* jobs;
-          bool completed{false};
-          ~WaveGuard() {
-            if (!completed) {
-              try {
-                impl->CancelWave(*jobs);
-              } catch (...) {
-              }
-            }
-          }
-        } wave_guard{this, &wave_jobs};
+        const Clock::time_point wave_submitted =
+            wave_jobs.front()->submitted_at;
 
         bool recorded_wave_queue = false;
         bool has_decode_window = false;
@@ -1015,7 +1221,8 @@ struct TranscriptionHipRuntime::Impl {
               }
               return current_job->finished ||
                      (request.on_text &&
-                      current_job->generated_ids.size() > seen_tokens);
+                      std::max(current_job->generated_ids.size(),
+                               current_job->expected_ids.size()) > seen_tokens);
             };
             while (!ready()) {
               if (is_cancelled && is_cancelled()) {
@@ -1033,15 +1240,20 @@ struct TranscriptionHipRuntime::Impl {
                 sync->cv.wait(lock, ready);
               }
             }
-            if (request.on_text &&
-                current_job->generated_ids.size() > seen_tokens) {
-              snapshot = current_job->generated_ids;
+            if (request.on_text) {
+              const auto& ids = current_job->expected_ids.size() >
+                                        current_job->generated_ids.size()
+                                    ? current_job->expected_ids
+                                    : current_job->generated_ids;
+              if (ids.size() > seen_tokens) {
+                snapshot = ids;
+              }
             }
             is_finished = current_job->finished;
             if (is_finished) {
               is_ok = current_job->ok;
               job_error = current_job->error;
-              if (is_ok && snapshot.empty()) {
+              if (is_ok) {
                 snapshot = current_job->generated_ids;
               }
               job_audio_tokens = current_job->audio_tokens;
@@ -1134,6 +1346,7 @@ struct TranscriptionHipRuntime::Impl {
                         const std::optional<std::string>& language,
                         std::span<const std::uint32_t> draft_ids,
                         std::size_t max_new_tokens,
+                        const std::shared_ptr<DraftReport>& drafting,
                         const CancellationCheck& is_cancelled,
                         std::vector<std::uint32_t>* generated_out,
                         std::string* error) {
@@ -1166,11 +1379,12 @@ struct TranscriptionHipRuntime::Impl {
       job->prompt = std::move(prompt);
       job->expected_audio_tokens = expected;
       job->max_new_tokens = allowed_new;
+      job->names_language = !language;
       job->draft_ids.assign(draft_ids.begin(), draft_ids.end());
       job->sync = sync;
-      job->submitted_at = Clock::now();
+      job->drafting = drafting;
       std::vector<std::shared_ptr<ChunkJob>> single{job};
-      EnqueueWave(single);
+      Enqueue(job);
       struct LiveJobGuard {
         Impl* impl;
         const std::vector<std::shared_ptr<ChunkJob>>* jobs;
@@ -1224,6 +1438,9 @@ struct TranscriptionHipRuntime::Impl {
   core::CancellableGate gpu_gate;
   std::unique_ptr<AudioEncoderHipRuntime> audio_encoder;
   std::unique_ptr<TextDecoderHipRuntime> text_decoder;
+  /// The tokens that name the language of a transcript, through `<asr_text>`.
+  /// Consecutive requests rarely change it, so the worker drafts the last one.
+  std::vector<std::uint32_t> transcript_header;
   std::unique_ptr<npu::Runtime> npu_runtime;
 
   std::mutex worker_mutex;
@@ -1233,6 +1450,8 @@ struct TranscriptionHipRuntime::Impl {
   std::atomic<std::size_t> queued_audio_bytes{0U};
   std::atomic<std::size_t> active_live_sessions{0U};
   std::atomic<std::size_t> peak_decode_batch{0U};
+  std::atomic<std::size_t> draft_stops{0U};
+  std::atomic<std::size_t> draft_failures{0U};
   std::thread worker_thread;
 
   class LiveSessionLease {
@@ -1429,9 +1648,9 @@ struct TranscriptionHipRuntime::Impl {
                (ext_cancel && ext_cancel());
       };
       std::vector<std::uint32_t> generated;
-      if (!runtime_->RunLiveChunkPass(pcm16k, context_, language_,
-                                      prev_draft_ids_, max_new_tokens_,
-                                      cancel_check, &generated, error)) {
+      if (!runtime_->RunLiveChunkPass(
+              pcm16k, context_, language_, prev_draft_ids_, max_new_tokens_,
+              drafting_, cancel_check, &generated, error)) {
         return false;
       }
 
@@ -1485,6 +1704,7 @@ struct TranscriptionHipRuntime::Impl {
     std::uint32_t input_rate_{kAudioSampleRate};
     std::string context_;
     std::optional<std::string> language_;
+    std::shared_ptr<DraftReport> drafting_{std::make_shared<DraftReport>()};
     CancellationCheck is_cancelled_;
     std::shared_ptr<std::atomic<bool>> closed_{
         std::make_shared<std::atomic<bool>>(false)};
@@ -1557,6 +1777,21 @@ TranscriptionHipRuntime::CreateLiveTranscription(
   }
 }
 
+std::size_t TranscriptionHipRuntime::DraftStops() const noexcept {
+  return impl_ != nullptr ? impl_->draft_stops.load() : 0U;
+}
+
+std::size_t TranscriptionHipRuntime::DraftFailures() const noexcept {
+  return impl_ != nullptr ? impl_->draft_failures.load() : 0U;
+}
+
+void TranscriptionHipRuntime::SetDraftDispatch(
+    const DraftDispatch& dispatch) noexcept {
+  if (impl_ != nullptr && impl_->text_decoder != nullptr) {
+    impl_->text_decoder->SetDraftDispatch(dispatch);
+  }
+}
+
 std::size_t TranscriptionHipRuntime::PeakDecodeBatchSize() const noexcept {
   return impl_ != nullptr
              ? impl_->peak_decode_batch.load(std::memory_order_relaxed)
@@ -1609,6 +1844,16 @@ TranscriptionHipRuntime::CreateLiveTranscription(
   }
   return nullptr;
 }
+
+std::size_t TranscriptionHipRuntime::DraftStops() const noexcept {
+  return 0U;
+}
+
+std::size_t TranscriptionHipRuntime::DraftFailures() const noexcept {
+  return 0U;
+}
+
+void TranscriptionHipRuntime::SetDraftDispatch(const DraftDispatch&) noexcept {}
 
 std::size_t TranscriptionHipRuntime::PeakDecodeBatchSize() const noexcept {
   return 0U;

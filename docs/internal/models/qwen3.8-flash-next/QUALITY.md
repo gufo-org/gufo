@@ -1508,7 +1508,16 @@ next-token NLL over a long prompt file in 2,048-token passes.
 
 ## Benchmark method
 
-All Gufo tables were refreshed on October 18, 2026, with the clean production
+The published one-host Gufo tables are from December 24, 2026: Nix build
+`f1e62536` (binary SHA-256 prefix `5249b24f6f3b827f`) on Gorgon Halo, measured with
+`tools/bench/bench-model.py qwen3.8-flash-next --all-drafters`. The GPU edge
+stayed at or below 87 °C, and every multi-user DFlash2 and MTP completion
+matched its one-user AR control. The Strix Halo tables copy these values. The
+rest of this section describes the
+October 18 refresh, whose Gufo rows they replace, and the retained llama.cpp
+runs.
+
+The October 18, 2026 refresh used the clean production
 Nix build `fec4759d` (ELF SHA-256 prefix `1d822fb97b4639c61`).
 The pinned compiler and dependencies are unchanged; the package includes the
 qualified ROCr host-memory patch. Every single-user row reproduces the

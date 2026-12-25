@@ -54,7 +54,11 @@ else()
   include(ExternalProject)
   # Short paths: HRX's deepest build outputs need about 170 characters.
   set(_gufo_loom_root "${CMAKE_BINARY_DIR}/loom")
-  set(GUFO_LOOM_LIBRARY "${_gufo_loom_root}/b/${_gufo_loom_name}")
+  set(GUFO_LOOM_LIBRARY "${_gufo_loom_root}/e/${_gufo_loom_name}")
+  set(_gufo_loom_upstream_dir "${CMAKE_CURRENT_LIST_DIR}/upstream")
+  # The upstream libraries as exported by an earlier build of the same
+  # hrx-system revision, toolchain and upstream/ files; CI caches them.
+  set(GUFO_LOOM_UPSTREAM "" CACHE PATH "Exported hrx-system libraries (empty: build them)")
   set(_gufo_loom_args
     -DCMAKE_BUILD_TYPE=Release
     -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
@@ -70,7 +74,7 @@ else()
     -DLOOM_TARGET_ALL_AMD_GPU=ON
     # Packages may ship C++ program sources (input format 'cxx').
     -DLOOM_IMPORT_CXX=ON
-    -DIREE_CMAKE_TRY_FILE=${CMAKE_CURRENT_LIST_DIR}/embed/loom_text_embed.cmake)
+    -DIREE_CMAKE_TRY_FILE=${_gufo_loom_upstream_dir}/loom_upstream.cmake)
   if(WIN32)
     list(APPEND _gufo_loom_args
       -DCMAKE_PROJECT_INCLUDE=${CMAKE_CURRENT_LIST_DIR}/embed/loom_msvc_stl.cmake)
@@ -80,35 +84,63 @@ else()
       -DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}
       -DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER})
   endif()
+  if(GUFO_LOOM_UPSTREAM)
+    if(NOT EXISTS "${GUFO_LOOM_UPSTREAM}/loom_upstream.cmake")
+      message(FATAL_ERROR "loom: no exported hrx-system libraries in GUFO_LOOM_UPSTREAM=${GUFO_LOOM_UPSTREAM}")
+    endif()
+    file(STRINGS "${GUFO_LOOM_UPSTREAM}/loom_upstream.cmake" _gufo_loom_exported REGEX "^set\\(LOOM_UPSTREAM_REVISION ")
+    if(NOT _gufo_loom_exported STREQUAL "set(LOOM_UPSTREAM_REVISION \"${GUFO_LOOM_HRX_REVISION}\")")
+      message(FATAL_ERROR "loom: GUFO_LOOM_UPSTREAM=${GUFO_LOOM_UPSTREAM} was not exported from hrx-system ${GUFO_LOOM_HRX_REVISION}: ${_gufo_loom_exported}")
+    endif()
+    set(_gufo_loom_prefix "${GUFO_LOOM_UPSTREAM}")
+    add_custom_target(gufo_loom_upstream)
+  else()
+    set(_gufo_loom_prefix "${_gufo_loom_root}/u")
+    ExternalProject_Add(gufo_loom_upstream
+      URL https://github.com/ROCm/hrx-system/archive/${GUFO_LOOM_HRX_REVISION}.tar.gz
+      URL_HASH SHA256=${GUFO_LOOM_HRX_SHA256}
+      DOWNLOAD_EXTRACT_TIMESTAMP OFF
+      PREFIX "${_gufo_loom_root}"
+      SOURCE_DIR "${_gufo_loom_root}/s"
+      BINARY_DIR "${_gufo_loom_root}/b"
+      CMAKE_GENERATOR Ninja
+      CMAKE_ARGS ${_gufo_loom_args}
+      # The export reads the link command's response file.
+      BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target loom_upstream -- -d keeprsp
+      INSTALL_COMMAND ${Python3_EXECUTABLE} ${_gufo_loom_upstream_dir}/export_upstream.py
+        <SOURCE_DIR> <BINARY_DIR> ${_gufo_loom_prefix} ${GUFO_LOOM_HRX_REVISION}
+      USES_TERMINAL_CONFIGURE ON
+      USES_TERMINAL_BUILD ON)
+    # Another hrx-system revision starts from an empty build tree: outputs of
+    # the previous one would otherwise pass as up to date, or stay behind.
+    ExternalProject_Add_Step(gufo_loom_upstream fresh-build-tree
+      COMMAND ${CMAKE_COMMAND} -E rm -rf <BINARY_DIR>
+      COMMAND ${CMAKE_COMMAND} -E make_directory <BINARY_DIR>
+      COMMENT "Emptying the build tree of 'gufo_loom_upstream'"
+      DEPENDEES download
+      DEPENDERS configure)
+    ExternalProject_Add_StepDependencies(gufo_loom_upstream configure
+      ${_gufo_loom_upstream_dir}/loom_upstream.cmake
+      ${CMAKE_CURRENT_LIST_DIR}/embed/loom_msvc_stl.cmake)
+    ExternalProject_Add_StepDependencies(gufo_loom_upstream install
+      ${_gufo_loom_upstream_dir}/export_upstream.py)
+  endif()
+  # The embedding library's sources are this extension's: it builds in its own
+  # tree on every change, against the exported libraries.
   ExternalProject_Add(gufo_loom_runtime
-    URL https://github.com/ROCm/hrx-system/archive/${GUFO_LOOM_HRX_REVISION}.tar.gz
-    URL_HASH SHA256=${GUFO_LOOM_HRX_SHA256}
-    DOWNLOAD_EXTRACT_TIMESTAMP OFF
-    PREFIX "${_gufo_loom_root}"
-    SOURCE_DIR "${_gufo_loom_root}/s"
-    BINARY_DIR "${_gufo_loom_root}/b"
+    DEPENDS gufo_loom_upstream
+    PREFIX "${_gufo_loom_root}/p"
+    SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/embed"
+    BINARY_DIR "${_gufo_loom_root}/e"
     CMAKE_GENERATOR Ninja
-    CMAKE_ARGS ${_gufo_loom_args}
-    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target loom_text_embed
+    CMAKE_ARGS
+      -DCMAKE_BUILD_TYPE=Release
+      -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
+      -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+      -DLOOM_UPSTREAM=${_gufo_loom_prefix}
+    BUILD_ALWAYS ON
     BUILD_BYPRODUCTS "${GUFO_LOOM_LIBRARY}"
-    INSTALL_COMMAND ""
-    USES_TERMINAL_CONFIGURE ON
-    USES_TERMINAL_BUILD ON)
-  # Another hrx-system revision starts from an empty build tree: outputs of
-  # the previous one would otherwise pass as up to date, or stay behind.
-  ExternalProject_Add_Step(gufo_loom_runtime fresh-build-tree
-    COMMAND ${CMAKE_COMMAND} -E rm -rf <BINARY_DIR>
-    COMMAND ${CMAKE_COMMAND} -E make_directory <BINARY_DIR>
-    COMMENT "Emptying the build tree of 'gufo_loom_runtime'"
-    DEPENDEES download
-    DEPENDERS configure)
-  # The embedding library's sources are this extension's: rebuild on change.
-  ExternalProject_Add_StepDependencies(gufo_loom_runtime build
-    ${CMAKE_CURRENT_LIST_DIR}/embed/loom_text_embed.c
-    ${CMAKE_CURRENT_LIST_DIR}/embed/loom_text_embed.h)
-  ExternalProject_Add_StepDependencies(gufo_loom_runtime configure
-    ${CMAKE_CURRENT_LIST_DIR}/embed/loom_text_embed.cmake
-    ${CMAKE_CURRENT_LIST_DIR}/embed/loom_msvc_stl.cmake)
+    INSTALL_COMMAND "")
   message(STATUS "loom: building the Loom runtime from hrx-system ${GUFO_LOOM_HRX_REVISION}")
 endif()
 
@@ -135,7 +167,7 @@ endif()
 if(GUFO_LOOM_PC_FOUND)
   set(_gufo_loom_license "${GUFO_LOOM_PC_PREFIX}/share/licenses/loom-runtime/LICENSE")
 else()
-  set(_gufo_loom_license "${_gufo_loom_root}/s/LICENSE")
+  set(_gufo_loom_license "${_gufo_loom_prefix}/LICENSE")
 endif()
 install(FILES "${_gufo_loom_license}" OPTIONAL
   DESTINATION share/licenses/gufo/third-party RENAME LICENSE.hrx-system)

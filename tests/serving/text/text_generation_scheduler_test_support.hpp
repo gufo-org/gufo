@@ -34,7 +34,6 @@
 #include <utility>
 #include <vector>
 
-#include "src/cli/runner_cli.hpp"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/platform/crypto/sha256.hpp"
 #include "src/platform/os/env.hpp"
@@ -46,8 +45,6 @@
 #include "src/runtime/mem/account.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/runtime/model/prompt_too_long.hpp"
-#include "src/serving/api/api_routes.hpp"
-#include "src/serving/text/decode_round.hpp"
 #include "src/serving/text/generation_metrics.hpp"
 #include "src/serving/text/inference_backend.hpp"
 #include "src/serving/text/stop_sequences.hpp"
@@ -56,6 +53,7 @@
 #include "tests/serving/api/http_server_test_support.hpp"
 #include "tests/serving/metrics/metrics_values.hpp"
 #include "tests/serving/text/fake_cache_resources.hpp"
+#include "tests/support/http_server.hpp"
 namespace {
 
 using gufo::server::ChatRequest;
@@ -103,7 +101,8 @@ struct Event {
 };
 
 struct FakeControl {
-  /// UnsupportedReason refuses a response_format, min_p and penalties.
+  /// UnsupportedReason refuses a response_format, a reasoning budget, min_p
+  /// and penalties.
   bool refuses_controls{false};
   gufo::sampling::TextModelPreset sampling_preset{
       gufo::sampling::TextModelPreset::kUnspecified};
@@ -236,6 +235,8 @@ struct FakeControl {
   // Runs where a restore copies its first rows in; set before the scheduler
   // starts.
   std::function<void()> restore_callback;
+  // Runs once a restore has copied a piece in.
+  std::function<void()> restored_piece_callback;
   // Whether restores may copy beside decode (a restore queue of its own).
   bool restore_beside_decode{true};
   std::atomic<bool> yielding{false};
@@ -248,6 +249,9 @@ struct FakeControl {
   std::optional<std::size_t> eos_after;
   // Requests share nothing unless asked; a capture observer implies it.
   bool snapshots{false};
+  // Prefill and restore costs the cache may plan with; none by default.
+  std::optional<gufo::cache::CostEstimate> cost;
+  bool fixed_rows{false};
   std::function<void()> snapshot_callback;
   // Like `snapshot_callback`, with the label of the request that captures.
   std::function<void(TextRunnerToken)> labeled_snapshot_callback;
@@ -312,7 +316,15 @@ struct FakeFrontier {
 class ObservedAdapter final : public gufo::cache::testing::FakeAdapter {
 public:
   explicit ObservedAdapter(std::shared_ptr<FakeControl> control)
-      : FakeAdapter(64), control_(std::move(control)) {}
+      : FakeAdapter(64), control_(std::move(control)) {
+    cost = control_->cost;
+  }
+  // Rows that stay in place while a session appends to them, so a disk write
+  // can read them meanwhile.
+  ObservedAdapter(std::shared_ptr<FakeControl> control, std::size_t max_rows)
+      : FakeAdapter(64, 16, max_rows), control_(std::move(control)) {
+    cost = control_->cost;
+  }
   std::unique_ptr<gufo::cache::Slot> CreateSlot(
       gufo::cache::MutationGuard& guard) override {
     control_->states_created.fetch_add(1, std::memory_order_relaxed);
@@ -337,7 +349,13 @@ public:
                                      gufo::cache::Stream& stream) override {
     if (first == 0 && control_->restore_callback)
       control_->restore_callback();
-    return FakeAdapter::CopyRowsIn(slot, id, first, end, bytes, stream);
+    return Copied(FakeAdapter::CopyRowsIn(slot, id, first, end, bytes, stream));
+  }
+  gufo::cache::Completion LoadPrivatePiece(
+      gufo::cache::Slot& slot, gufo::cache::ComponentId id, std::size_t offset,
+      std::span<const std::byte> bytes, gufo::cache::Stream& stream) override {
+    return Copied(
+        FakeAdapter::LoadPrivatePiece(slot, id, offset, bytes, stream));
   }
   gufo::cache::Completion CapturePrivatePiece(
       const gufo::cache::Slot& slot, gufo::cache::ComponentId id,
@@ -351,6 +369,12 @@ public:
   }
 
 private:
+  gufo::cache::Completion Copied(gufo::cache::Completion piece) const {
+    if (control_->restored_piece_callback)
+      control_->restored_piece_callback();
+    return piece;
+  }
+
   std::shared_ptr<FakeControl> control_;
 };
 
@@ -416,7 +440,8 @@ public:
       const gufo::sampling::SamplingConfig& sampling) const override {
     return control_->refuses_controls &&
                    (request.response_format != nullptr ||
-                    sampling.min_p > 0.0F || sampling.penalties_enabled())
+                    request.reasoning.budget_tokens || sampling.min_p > 0.0F ||
+                    sampling.penalties_enabled())
                ? "no such control"
                : "";
   }
@@ -549,7 +574,10 @@ public:
   CreateComponentCacheResources(gufo::cache::ResourceLedger& ledger,
                                 std::size_t) const override {
     return gufo::server::testing::MakeFakeCacheResources(
-        ledger, std::make_unique<ObservedAdapter>(control_),
+        ledger,
+        control_->fixed_rows
+            ? std::make_unique<ObservedAdapter>(control_, control_->max_context)
+            : std::make_unique<ObservedAdapter>(control_),
         {.private_blocks = 512,
          .row_backing_bytes = 1024,
          .total_row_bytes = 1U << 24,
@@ -845,8 +873,7 @@ private:
   mutable std::unordered_map<std::uint64_t, FakeFrontier> frontiers_;
 };
 
-class AdapterRunner final : public FakeRunner,
-                            public gufo::ext::TextLoraCapability {
+class AdapterRunner : public FakeRunner, public gufo::ext::TextLoraCapability {
 public:
   using FakeRunner::FakeRunner;
   gufo::ext::TextLoraCapability* TextLora() override { return this; }

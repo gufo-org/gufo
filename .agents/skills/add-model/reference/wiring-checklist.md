@@ -18,7 +18,7 @@ src/models/<model>/
 └── tests/                  # CPU probe/text tests (check_pr: true) + GPU oracle/spec/batch/cache tests
 ```
 
-For an **external extension**, start from `examples/extension_template/` (`extension.json`, `extension.cmake`, `flake.nix`, `docs/BENCHMARKS.md`, `docs/benchmarks.json`), build against the Gufo extension SDK (`gufo extension install`), and link only public targets (`gufo_ext_runtime`, `gufo_ext_core`, `gufo_ext_cache`, `gufo_ext_hip`, and optionally `gufo::qwen_family`).
+For an **external extension**, start from `examples/extension_template/` (`extension.json`, `extension.cmake`, `flake.nix`, `docs/BENCHMARKS.md`, `docs/QUALITY.md`), build against the Gufo extension SDK (`gufo extension install`), and link only public targets (`gufo_ext_runtime`, `gufo_ext_core`, `gufo_ext_cache`, `gufo_ext_hip`, and optionally `gufo::qwen_family`).
 
 Always check `origin/main` for the latest `schemas/extension.schema.json`, `schemas/benchmarks.schema.json`, `schemas/benchmark-metrics.json`, and `docs/internal/models/*/benchmarks.json` examples (plus `gufo-org/gufo-extension`'s `schema/extension.schema.json` for registry entries) so newly added optional fields are not missed.
 
@@ -61,7 +61,7 @@ Ship a complete `gufo-benchmarks/2` file (plus rendered `BENCHMARKS.md`) for **e
 | `docs/internal/models/<model>/BENCHMARKS.md` + `benchmarks.json` + `artifacts/bench.json` | Canonical benchmark definition and rendered tables (no raw evidence JSONs!) |
 | `tools/ci/review-checks.json` | Reviewer verification checklist entry for `src/models/<model>/` |
 | `tests/functional/` fragments | Devlab/functional suite registration (keep heavy weight-backed GPU tests out of fast PR jobs) |
-| **Auto-generated** via `python3 tools/ci/generate-infrastructure.py --write` | `cmake/Checks.cmake`, `tools/ci/check-format.py`, `tools/ci/check-docs.py`, `docs/models/README.md`, `tests/functional/devlab.json`, `tests/functional/impact.json` |
+| **Auto-generated** via `python3 tools/ci/generate-infrastructure.py --write` | `tools/ci/check-format.py`, `tools/ci/check-docs.py`, `docs/models/README.md`, `tests/functional/devlab.json`, `tests/functional/impact.json` |
 | **If core `SURFACE` changed:** `include/gufo/ext/changes/<major>.<minor>/<name>.md` + `python3 tools/ci/check-extension-api.py --write` | Permanent additive/breaking API record + `ext-api` PR label |
 
 ## 6. Capability conformance matrix

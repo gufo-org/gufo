@@ -111,6 +111,27 @@ pub(crate) struct Shared<H: Host> {
     /// change, so `/health` and `/ready` read them without the lock (#2291).
     pub queued: AtomicUsize,
     pub running: AtomicUsize,
+    /// What a reader can see: both counts after each store.
+    #[cfg(test)]
+    pub seen_counts: Mutex<Vec<(usize, usize)>>,
+    /// What a reader can see while a job is saved, with the status saved.
+    #[cfg(test)]
+    pub saving_counts: Mutex<Vec<(crate::snapshot::Status, (usize, usize))>>,
+}
+
+/// The end of the running job. The job counts as running until this is
+/// dropped, so a reader without the lock sees it end only once it is saved,
+/// and also when saving it fails or panics.
+pub(crate) struct Ending<'a, H: Host> {
+    shared: &'a Shared<H>,
+    pub state: &'a mut State<H::Payload>,
+}
+
+impl<H: Host> Drop for Ending<'_, H> {
+    fn drop(&mut self) {
+        self.state.active = None;
+        self.shared.publish_counts(self.state);
+    }
 }
 
 impl<H: Host> Shared<H> {
@@ -121,13 +142,34 @@ impl<H: Host> Shared<H> {
     }
 
     /// Publishes the queue length and whether a job runs. Callers hold the
-    /// lock and call it after changing either.
+    /// lock and call it after changing either. A starting job is running
+    /// before it leaves the queue, so a reader never sees it in neither count.
     pub fn publish_counts(&self, state: &State<H::Payload>) {
-        self.queued.store(state.queue.len(), Ordering::Release);
         self.running.store(usize::from(state.active.is_some()), Ordering::Release);
+        #[cfg(test)]
+        self.record_counts();
+        self.queued.store(state.queue.len(), Ordering::Release);
+        #[cfg(test)]
+        self.record_counts();
+    }
+
+    /// Ends the running job: the caller saves it while it holds the result.
+    pub fn ending<'a>(&'a self, state: &'a mut State<H::Payload>) -> Ending<'a, H> {
+        Ending { shared: self, state }
+    }
+
+    #[cfg(test)]
+    fn record_counts(&self) {
+        let counts = (self.queued.load(Ordering::Acquire), self.running.load(Ordering::Acquire));
+        self.seen_counts.lock().unwrap().push(counts);
     }
 
     pub fn persist(&self, snapshot: &Snapshot) -> Result<(), String> {
+        #[cfg(test)]
+        self.saving_counts.lock().unwrap().push((
+            snapshot.status,
+            (self.queued.load(Ordering::Acquire), self.running.load(Ordering::Acquire)),
+        ));
         let text = snapshot.to_json().map_err(|_| "cannot write video job metadata".to_owned())?;
         storage::write_atomic(
             &self.storage_root.join(&snapshot.id).join("job.json"),
@@ -142,11 +184,7 @@ impl<H: Host> Shared<H> {
     /// The host's time, or the system's when the host's clock failed where
     /// nothing waits for an answer: the worker finishing a job.
     pub fn now_or_system(&self) -> i64 {
-        self.host.now().unwrap_or_else(|HostFailed| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
-        })
+        self.host.now().unwrap_or_else(|HostFailed| crate::os::unix_now())
     }
 
     /// Removes the finished jobs whose artifacts expired at `now`, with
@@ -183,9 +221,8 @@ impl<H: Host> Shared<H> {
         code: &str,
         message: &str,
     ) -> bool {
-        state.active = None;
-        self.publish_counts(state);
-        let Some(job) = state.jobs.get_mut(id) else { return false };
+        let ending = self.ending(state);
+        let Some(job) = ending.state.jobs.get_mut(id) else { return false };
         snapshot.status = Status::Failed;
         snapshot.completed_at = self.now_or_system();
         snapshot.expires_at = snapshot.completed_at.saturating_add(self.artifact_ttl);
@@ -290,9 +327,12 @@ pub(crate) fn content_of(directory: &Path, output_format: &str) -> (PathBuf, &'s
 }
 
 pub struct Service<H: Host> {
-    shared: Arc<Shared<H>>,
+    pub(crate) shared: Arc<Shared<H>>,
     worker: Option<JoinHandle<()>>,
 }
+
+/// Options no service can have.
+pub(crate) const INVALID: &str = "invalid MiniMax H3 video job configuration";
 
 impl<H: Host> Service<H> {
     /// Creates the storage directory, recovers the completed jobs in it and
@@ -302,7 +342,7 @@ impl<H: Host> Service<H> {
             || options.queue_capacity == 0
             || options.artifact_ttl <= 0
         {
-            return Err("invalid MiniMax H3 video job configuration".to_owned());
+            return Err(INVALID.to_owned());
         }
         crate::os::create_directories(&options.storage_root).map_err(|error| {
             format!("cannot create video job storage: {}", storage::message(&error))
@@ -324,6 +364,10 @@ impl<H: Host> Service<H> {
             wake: Condvar::new(),
             queued: AtomicUsize::new(0),
             running: AtomicUsize::new(0),
+            #[cfg(test)]
+            seen_counts: Mutex::default(),
+            #[cfg(test)]
+            saving_counts: Mutex::default(),
         });
         shared.recover(&mut shared.lock())?;
         let runner = Arc::clone(&shared);
@@ -347,7 +391,11 @@ impl<H: Host> Service<H> {
     /// health poll never waits on a sweep or a persist (#2291). A deleted
     /// job still counts as running until the worker is done with it.
     pub fn counts(&self) -> (usize, usize) {
-        (self.shared.queued.load(Ordering::Acquire), self.shared.running.load(Ordering::Acquire))
+        // The queue first, the reverse of `publish_counts`: a queue the job has
+        // left was published after the job was running. Read the other way
+        // round, a job that starts in between is in neither count.
+        let queued = self.shared.queued.load(Ordering::Acquire);
+        (queued, self.shared.running.load(Ordering::Acquire))
     }
 
     /// Admits a job: checks it, stages its keyframes in a new job

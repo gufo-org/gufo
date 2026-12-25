@@ -13,6 +13,7 @@
 #include <system_error>
 #include <vector>
 
+#include "src/ext/process_gtt.hpp"
 #include "src/platform/os/os_info.hpp"
 #include "src/runtime/mem/ledger.hpp"
 
@@ -355,7 +356,8 @@ std::optional<GttFigures> ReadGttFigures() {
                     ReadNumber(*device / "mem_info_vram_total").value_or(0)};
 }
 
-// GTT held by this process's amdgpu DRM clients, KFD allocations included.
+}  // namespace
+
 // Duplicated descriptors share a client and count once, as the DRM usage
 // stats contract asks.
 std::uint64_t ReadProcessGttBytes() {
@@ -381,6 +383,8 @@ std::uint64_t ReadProcessGttBytes() {
   }
   return total;
 }
+
+namespace {
 
 // Whether this kernel charges the process's GTT to its memory cgroup, from
 // the growth since the first reading. Readings are taken only when GTT use

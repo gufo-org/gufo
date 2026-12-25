@@ -116,10 +116,6 @@ bool EncodePromptMultimodal(const ModelInventory&, const Tokenizer&,
   }
   return false;
 }
-
-std::uint64_t PromptEncoderLiveRegisteredHostBytes() noexcept {
-  return 0;
-}
 #endif
 
 }  // namespace gufo::minimax_h3

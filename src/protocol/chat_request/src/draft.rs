@@ -106,22 +106,12 @@ pub struct Tool {
 }
 
 #[repr(i32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ToolChoice {
+    #[default]
     Auto = host::TOOL_CHOICE_AUTO,
     None = host::TOOL_CHOICE_NONE,
     Required = host::TOOL_CHOICE_REQUIRED,
-}
-
-impl ToolChoice {
-    pub fn from_raw(raw: i32) -> Option<Self> {
-        match raw {
-            host::TOOL_CHOICE_AUTO => Some(Self::Auto),
-            host::TOOL_CHOICE_NONE => Some(Self::None),
-            host::TOOL_CHOICE_REQUIRED => Some(Self::Required),
-            _ => None,
-        }
-    }
 }
 
 /// `ReasoningOptions`; `effort` holds a `ReasoningEffort` value.
@@ -133,11 +123,9 @@ pub struct Reasoning {
     pub budget_tokens: Option<u64>,
 }
 
-/// The request's tools: the ones it had (the fragments' callers pass them)
-/// and the ones decoded, until a forced choice keeps one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The request's tools, until a forced choice keeps one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tools {
-    pub current: Vec<Vec<u8>>,
     pub added: Vec<Tool>,
     pub selected: Option<usize>,
     pub choice: ToolChoice,
@@ -149,24 +137,10 @@ pub struct Tools {
 }
 
 impl Tools {
-    pub fn new(current: Vec<Vec<u8>>, choice: ToolChoice) -> Self {
-        Self {
-            current,
-            added: Vec::new(),
-            selected: None,
-            choice,
-            choice_changed: false,
-            forced_name: None,
-            parallel: None,
-            constrained: None,
-            namespaces: Vec::new(),
-        }
-    }
-
     pub fn len(&self) -> usize {
         match self.selected {
             Some(_) => 1,
-            None => self.current.len() + self.added.len(),
+            None => self.added.len(),
         }
     }
 
@@ -174,13 +148,9 @@ impl Tools {
         self.len() == 0
     }
 
-    /// The names of every tool, the request's own first.
+    /// The names of every tool.
     pub fn names(&self) -> impl Iterator<Item = &[u8]> {
-        let all = self
-            .current
-            .iter()
-            .map(Vec::as_slice)
-            .chain(self.added.iter().map(|tool| tool.name.as_bytes()));
+        let all = self.added.iter().map(|tool| tool.name.as_bytes());
         all.enumerate()
             .filter(|(index, _)| self.selected.is_none_or(|selected| selected == *index))
             .map(|(_, name)| name)
@@ -205,12 +175,15 @@ impl Tools {
 }
 
 /// Everything a decode may set; `None` leaves the C++ field as it was.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Draft {
     pub model: Option<String>,
     pub max_tokens: Option<u64>,
     pub stream: Option<bool>,
     pub include_usage: Option<bool>,
+    /// Chat: the alternatives per token, or none for no logprobs.
+    pub logprobs: Option<Option<u32>>,
+    pub stops: Vec<String>,
     pub cache_prompt: Option<bool>,
     pub cache_persist: Option<bool>,
     pub cache_capture: Option<bool>,
@@ -219,7 +192,7 @@ pub struct Draft {
     pub reasoning: Reasoning,
     pub tools: Tools,
     pub messages: Vec<Message>,
-    pub lora: Vec<(u32, u32)>,
+    pub lora: Vec<(u32, f32)>,
 }
 
 impl Draft {
@@ -229,6 +202,8 @@ impl Draft {
             max_tokens: None,
             stream: None,
             include_usage: None,
+            logprobs: None,
+            stops: Vec::new(),
             cache_prompt: None,
             cache_persist: None,
             cache_capture: None,
@@ -242,42 +217,13 @@ impl Draft {
     }
 
     pub fn read_lora(&mut self, value: &gufo_json::Value, count: usize) -> Outcome<()> {
-        use crate::error::bad_request;
-        let items =
-            value.as_array().ok_or_else(|| bad_request("invalid_lora", "lora must be an array"))?;
-        if items.len() > count {
-            return Err(bad_request(
-                "invalid_lora",
-                format!("lora entry {count}: list exceeds registered adapter count"),
-            ));
-        }
-        self.lora.try_reserve_exact(items.len())?;
-        for (index, item) in items.iter().enumerate() {
-            let reject = |why| bad_request("invalid_lora", format!("lora entry {index}: {why}"));
-            let id = item
-                .get("id")
-                .and_then(|n| n.as_number()?.token()?.parse::<u32>().ok())
-                .ok_or_else(|| reject("id must be a nonnegative integer"))?;
-            let number = item
-                .get("scale")
-                .and_then(|n| n.as_number())
-                .and_then(|n| n.token())
-                .ok_or_else(|| reject("scale must be numeric"))?;
-            let scale = number.parse::<f32>().map_err(|_| reject("invalid scale"))?;
-            let significand = number.split(['e', 'E']).next().unwrap_or(number);
-            if !scale.is_finite()
-                || (scale == 0.0 && significand.bytes().any(|b| matches!(b, b'1'..=b'9')))
-            {
-                return Err(reject("scale outside float32 range"));
-            }
-            self.lora.push((id, scale.to_bits()));
-        }
+        self.lora = crate::lora::read(value, count)?;
         Ok(())
     }
 
     pub fn emit(&self, host: &mut impl Host) -> Outcome<()> {
         for &(id, scale) in &self.lora {
-            host.emit(Op::Lora, id, i64::from(scale), &[])?;
+            host.emit(Op::Lora, id, i64::from(scale.to_bits()), &[])?;
         }
         if let Some(model) = &self.model {
             host.emit(Op::Model, 0, 0, model.as_bytes())?;
@@ -285,6 +231,12 @@ impl Draft {
         if let Some(value) = self.max_tokens {
             let value = i64::try_from(value).map_err(|_| crate::error::Failure::Internal)?;
             host.emit(Op::MaxTokens, 0, value, &[])?;
+        }
+        if let Some(count) = self.logprobs {
+            host.emit(Op::Logprobs, 0, count.map_or(-1, i64::from), &[])?;
+        }
+        for stop in &self.stops {
+            host.emit(Op::Stop, 0, 0, stop.as_bytes())?;
         }
         let flags = [
             (Op::Stream, self.stream),
@@ -405,18 +357,19 @@ mod tests {
     }
 
     #[test]
-    fn selection_finds_the_first_tool_across_current_and_added() {
-        let mut tools = Tools::new(vec![b"a".to_vec(), b"b".to_vec()], ToolChoice::Auto);
-        tools.added.push(tool("b"));
-        tools.added.push(tool("c"));
+    fn selection_finds_the_first_tool_of_a_name() {
+        let named = |names: &[&str]| Tools {
+            added: names.iter().map(|name| tool(name)).collect(),
+            ..Tools::default()
+        };
+        let mut tools = named(&["a", "b", "b", "c"]);
         assert_eq!(tools.len(), 4);
         assert!(tools.select("c"));
         assert_eq!(tools.selected, Some(3));
         assert_eq!(tools.len(), 1);
         assert_eq!(tools.names().collect::<Vec<_>>(), [b"c".as_slice()]);
         assert!(!tools.select("a"));
-        let mut again = Tools::new(vec![b"b".to_vec()], ToolChoice::Auto);
-        again.added.push(tool("b"));
+        let mut again = named(&["b", "b"]);
         assert!(again.select("b"));
         assert_eq!(again.selected, Some(0));
     }

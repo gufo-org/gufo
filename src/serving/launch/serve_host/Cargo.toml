@@ -8,3 +8,5 @@ license.workspace = true
 
 [dependencies]
 gufo-ffi = { path = "../../../platform/ffi" }
+gufo-http-server = { path = "../../../protocol/http_server" }
+gufo-peers = { path = "../../peers" }

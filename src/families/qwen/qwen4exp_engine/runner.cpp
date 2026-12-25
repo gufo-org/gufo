@@ -397,7 +397,9 @@ public:
     return model_->SupportsTextLora() ? this : nullptr;
   }
   TextLoraRegistration Register(const std::string& path) override {
-    return factors_.Track([&] { return model_->RegisterLora(path); });
+    auto reg = factors_.Track([&] { return model_->RegisterLora(path); });
+    reg.mixed_decode &= use_mtp_;
+    return reg;
   }
   TextLoraRegistration RegisterSteering(const std::string& path,
                                         TextAdapterKind kind) override {
@@ -1161,6 +1163,9 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
           .vision_model_path = options.vision_model_path,
           .decode_concurrency =
               DecodeConcurrencyForSessions(options.session_count),
+          .sessions = static_cast<std::uint32_t>(
+              std::max<std::size_t>(1, options.session_count)),
+          .adapters = options.lora.Requested(),
           .rope_scaling = rope_scaling,
           .traits = &traits,
           .ops = &ops,

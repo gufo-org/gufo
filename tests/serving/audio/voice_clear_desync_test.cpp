@@ -4,7 +4,7 @@
 // Oracle contract (the fixed text hashed into contract_sha256): the session
 // driver keeps turn_pcm_/committed_pcm_ as the recorded mirror of the
 // provider turn, and the transcript of a committed user item reads
-// committed_pcm_ (src/serving/audio/voice_websocket.cpp, comment 757-759).
+// committed_pcm_ (src/serving/audio/cpp/voice_websocket.cpp, comment 757-759).
 // Per src/ext/asr.hpp every VoiceConversation transition is bool with a
 // std::string* error channel; false with an error means the transition did
 // not happen: a failed commit keeps the turn open with its audio
@@ -53,9 +53,9 @@
 
 #include "src/formats/json/cpp/json.hpp"
 #include "src/platform/os/net.hpp"
-#include "src/serving/api/api_routes.hpp"
-#include "src/serving/audio/asr_service.hpp"
-#include "src/serving/audio/audio_stream.hpp"
+#include "src/serving/audio/cpp/asr_service.hpp"
+#include "tests/support/audio_stream.hpp"
+#include "tests/support/http_server.hpp"
 
 namespace {
 namespace net = gufo::net;

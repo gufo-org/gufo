@@ -1,42 +1,14 @@
-//! `gufo serve embedding` (`EmbeddingServeConfig`).
+//! `gufo serve embedding`.
 
-use super::{Command, Outcome, ServedNames, add_served_model_names, parse_modality, texts};
-use crate::abi::GufoCliBytes;
+use super::{Command, Outcome, ServedNames, add_served_model_names, parse_modality};
 use crate::parser::{Kind, Parser};
 use crate::provider::Declared;
-
-#[repr(C)]
-pub struct GufoCliServeEmbedding {
-    pub model: GufoCliBytes,
-    pub served_model_names: *const GufoCliBytes,
-    pub served_model_name_count: usize,
-    pub default_prompt_name: GufoCliBytes,
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Config {
     pub model: Vec<u8>,
     pub served_model_names: Vec<Vec<u8>>,
     pub default_prompt_name: Vec<u8>,
-}
-
-/// The arrays a `GufoCliServeEmbedding` points into.
-pub(crate) struct Ffi {
-    _names: Vec<GufoCliBytes>,
-}
-
-impl Config {
-    /// The C mirror, valid while `self` and the returned `Ffi` live.
-    pub(crate) fn ffi(&self) -> (GufoCliServeEmbedding, Ffi) {
-        let names = texts(&self.served_model_names);
-        let config = GufoCliServeEmbedding {
-            model: GufoCliBytes::new(&self.model),
-            served_model_names: names.as_ptr(),
-            served_model_name_count: names.len(),
-            default_prompt_name: GufoCliBytes::new(&self.default_prompt_name),
-        };
-        (config, Ffi { _names: names })
-    }
 }
 
 pub(crate) struct Options {
@@ -50,7 +22,7 @@ impl Command for Options {
     fn new(_: &[u8]) -> Self {
         let mut parser = Parser::new(
             b"gufo serve embedding",
-            b"Serve EmbeddingGemma 2 text, image and audio embeddings.",
+            b"Serve EmbeddingGemma 2 text, image, audio and video embeddings.",
         );
         let model = parser.add(
             b"-m",

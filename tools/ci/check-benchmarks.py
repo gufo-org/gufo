@@ -10,7 +10,8 @@ repository (inline in benchmarks.json or under artifacts/evidence/), that
 every `<!-- bench:<id> -->` table of a model with results names a suite and
 matches its rendering, and that `model.drafter` is the drafter the model's
 extension installs by default (the published serving command; sources that
-match no extension.json are an error) and that bench.json never stores another
+match no extension.json are an error; a package brings its own drafter, which
+the extension cannot name) and that bench.json never stores another
 drafter in the canonical drafter suites. It reports, as notices, a bench.json
 that measures a drafter other than `model.drafter` (an error after the DFlash2
 re-measurement campaign), required suites that hold only TODO results and the
@@ -58,7 +59,8 @@ def published_drafters(root: Path, document: dict) -> set[str] | None:
 def drafter_problems(root: Path, model_dir: Path, document: dict) -> tuple[list[str], list[str]]:
     """(errors, notices): `model.drafter` against the extension's default drafter and bench.json's."""
     problems, notices = [], []
-    drafter = (document.get("model") or {}).get("drafter")
+    info = document.get("model") or {}
+    drafter = info.get("drafter")
     published = published_drafters(root, document)
     if published is None:
         problems.append("model.sources match no src/models/*/extension.json, so model.drafter cannot be checked "
@@ -66,7 +68,7 @@ def drafter_problems(root: Path, model_dir: Path, document: dict) -> tuple[list[
     elif published and drafter not in published:
         problems.append(f"model.drafter is {drafter!r}, but the published serving command installs "
                         f"{' or '.join(sorted(published))}; set model.drafter and measure its drafter suites")
-    elif not published and drafter:
+    elif not published and drafter and not info.get("package"):  # a package brings its own drafter
         problems.append(f"model.drafter is {drafter!r}, but the model's extension installs no drafter")
     config = model_dir / "artifacts" / "bench.json"
     if config.exists():

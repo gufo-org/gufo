@@ -4,6 +4,7 @@
 #include <array>
 #include <bitset>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <stop_token>
 
@@ -28,13 +29,16 @@ struct CapturePlanRequest {
   Rows prompt{}, reused{}, stable{}, common{};
   bool grid{true}, learn{true};
   std::span<const Rows> already_retained;
-  // Keeps the shallowest eligible grid points, including retained ones.
+  // Keeps this many eligible grid points, including retained ones: spread up
+  // to the deepest from two on when `grid_reach` holds it, else the shallowest.
   std::size_t grid_limit{4};
   // Boundaries other prompts are expected to share, such as the end of a
   // leading system message, planned like learned points. Unlike `common`,
   // one may lie close to the prompt's end: a short question still diverges
   // there.
   std::span<const Rows> branch_points;
+  // The deepest boundary whose checkpoint fits the RAM budget.
+  Rows grid_reach{std::numeric_limits<Rows>::max()};
 };
 // One optional grid point per twelve private states the RAM budget holds,
 // up to four. Speculative edit boundaries then cannot crowd out the
@@ -129,6 +133,10 @@ struct RetentionRequest {
   // it, so byte pressure reclaims those before any other conversation's
   // (see RetentionPolicy::Victim).
   bool supersedes_prefixes{false};
+  // Byte pressure only: evict no record this refuses, because removing it
+  // would not return the memory the caller needs. Null accepts every record.
+  // Asked at most once per record and selection, under caller serialization.
+  std::function<bool(const Checkpoint&)> returns_memory{};
 };
 // Caller serializes policy, index and history operations. Ledger and index
 // outlive this object; sink, if present, does too. Callbacks/sinks cannot

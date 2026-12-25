@@ -9,7 +9,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <gufo/ext/experimental/arch.hpp>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -18,22 +20,19 @@
 #include <utility>
 #include <vector>
 
-#include <gufo/ext/platform/mapped_file.hpp>
-#include <gufo/ext/experimental/arch.hpp>
 #include "src/models/minimax_h3/attention.hip.hpp"
 #include "src/models/minimax_h3/dense.hip.hpp"
 #include "src/models/minimax_h3/dit.hpp"
 #include "src/models/minimax_h3/dit_ops.hip.hpp"
+#include "src/models/minimax_h3/weight_loader.hpp"
 
 namespace gufo::minimax_h3 {
 namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr std::size_t kWeightStagingBytes = 16ULL << 20U;
 constexpr std::size_t kMaximumAttentionRows = 131'072;
 constexpr std::size_t kMaximumScalarAttentionRows = 16'384;
-constexpr std::size_t kShortAttentionRows = 4'096;
 // Pinned by byte-repeat validation on gfx1151 with ROCm 7.2.3. If a newer
 // rocBLAS database removes an index, validate its default before using it.
 constexpr rocblas_int kGfx1151RocblasBf16Solution = -1162085109;
@@ -166,6 +165,7 @@ public:
   [[nodiscard]] void* data() noexcept { return data_; }
   [[nodiscard]] const void* data() const noexcept { return data_; }
   [[nodiscard]] std::size_t bytes() const noexcept { return bytes_; }
+  [[nodiscard]] bool owned() const noexcept { return owned_; }
 
 private:
   void* data_{nullptr};
@@ -189,6 +189,7 @@ struct SharedWorkspaceLayout {
 };
 
 SharedWorkspaceLayout MakeSharedWorkspaceLayout(std::size_t rows,
+                                                bool native_projections,
                                                 std::string* error) {
   constexpr unsigned __int128 kAlignment = 256;
   unsigned __int128 total = 0;
@@ -207,16 +208,18 @@ SharedWorkspaceLayout MakeSharedWorkspaceLayout(std::size_t rows,
                            .bytes = static_cast<std::size_t>(bytes)};
   };
   const unsigned __int128 row_count = rows;
+  const unsigned __int128 padded_rows =
+      native_projections ? dit_ops::PaddedRows(rows) : rows;
   const unsigned __int128 bf16 = sizeof(std::uint16_t);
   const unsigned __int128 f32 = sizeof(float);
-  const unsigned __int128 attention = row_count * kDitAttentionWidth;
-  const unsigned __int128 activated = row_count * kDitFeedForwardSize;
+  const unsigned __int128 attention = padded_rows * kDitAttentionWidth;
+  const unsigned __int128 activated = padded_rows * kDitFeedForwardSize;
 
   SharedWorkspaceLayout layout;
   layout.row_map = add(row_count * sizeof(std::uint32_t));
   layout.qkv_fc1 =
-      add((rows >= 32'768 ? attention + row_count * kDitHiddenSize
-                          : std::max(attention * 3U, activated * 2U)) *
+      add((native_projections ? attention
+                              : std::max(attention * 3U, activated * 2U)) *
           bf16);
   layout.activated = add(activated * bf16);
   layout.query_modulation_mlp = add(attention * bf16);
@@ -251,82 +254,6 @@ const TensorDescriptor* RequireTensor(
     return nullptr;
   }
   return descriptor;
-}
-
-struct LoadedWeight {
-  const TensorDescriptor* descriptor{nullptr};
-  DeviceBuffer storage;
-};
-
-bool LoadWeight(const ModelInventory& inventory,
-                const TensorDescriptor& descriptor, int device,
-                hipStream_t stream, void* staging, std::size_t staging_bytes,
-                const CancellationToken* cancellation, LoadedWeight* output,
-                std::string* error) {
-  if (descriptor.payload_bytes > std::numeric_limits<std::size_t>::max()) {
-    SetError(error, "MiniMax H3 DiT weight exceeds addressable memory");
-    return false;
-  }
-  const auto bytes = static_cast<std::size_t>(descriptor.payload_bytes);
-  if (!output->storage.Allocate(bytes, error)) {
-    return false;
-  }
-  const std::filesystem::path path = inventory.model_root() / descriptor.shard;
-  std::string open_error;
-  const platform::PlatformFile file = platform::OpenReadFile(path, &open_error);
-  if (!platform::FileValid(file)) {
-    SetError(error, "cannot open MiniMax H3 DiT shard " + path.string() + ": " +
-                        open_error);
-    return false;
-  }
-  std::size_t copied = 0;
-  bool success = true;
-  while (copied < bytes) {
-    if (IsCancelled(cancellation)) {
-      SetError(error, "MiniMax H3 DiT weight load cancelled");
-      success = false;
-      break;
-    }
-    const std::size_t chunk = std::min(staging_bytes, bytes - copied);
-    std::size_t read_bytes = 0;
-    while (read_bytes < chunk) {
-      const std::size_t result = platform::ReadFileAt(
-          file, static_cast<std::byte*>(staging) + read_bytes,
-          chunk - read_bytes, descriptor.file_offset + copied + read_bytes);
-      if (result == 0) {
-        SetError(error,
-                 "short read loading MiniMax H3 DiT tensor " + descriptor.name);
-        success = false;
-        break;
-      }
-      read_bytes += result;
-    }
-    if (!success) {
-      break;
-    }
-    hipError_t status = hipSetDevice(device);
-    if (status == hipSuccess) {
-      status = hipMemcpyAsync(
-          static_cast<std::byte*>(output->storage.data()) + copied, staging,
-          chunk, hipMemcpyHostToDevice, stream);
-    }
-    if (status == hipSuccess) {
-      status = hipStreamSynchronize(stream);
-    }
-    if (status != hipSuccess) {
-      SetError(error, HipError("copy MiniMax H3 DiT weight", status));
-      success = false;
-      break;
-    }
-    copied += chunk;
-  }
-  platform::CloseFile(file);
-  if (!success) {
-    output->storage.Reset();
-    return false;
-  }
-  output->descriptor = &descriptor;
-  return true;
 }
 
 class Bf16Gemm {
@@ -557,6 +484,10 @@ struct DitBlockWorkspace::Impl {
   DeviceBuffer rope_cos;
   DeviceBuffer rope_sin;
   DeviceBuffer silu_lookup;
+  // For runs from host memory; device runs pass their own stream.
+  hipStream_t stream{nullptr};
+  hipEvent_t start_event{nullptr};
+  hipEvent_t stop_event{nullptr};
   std::unique_ptr<Bf16Gemm> gemm;
   std::mutex gemm_setup_mutex;
   std::mutex rope_mutex;
@@ -564,6 +495,18 @@ struct DitBlockWorkspace::Impl {
   std::vector<std::uint16_t> rope_sin_host;
   bool rope_prepared{false};
   std::atomic_bool accounting_claimed{false};
+
+  ~Impl() {
+    if (start_event != nullptr) {
+      (void)hipEventDestroy(start_event);
+    }
+    if (stop_event != nullptr) {
+      (void)hipEventDestroy(stop_event);
+    }
+    if (stream != nullptr) {
+      (void)hipStreamDestroy(stream);
+    }
+  }
 };
 
 DitBlockWorkspace::DitBlockWorkspace(std::unique_ptr<Impl> impl)
@@ -579,9 +522,9 @@ std::shared_ptr<DitBlockWorkspace> DitBlockWorkspace::Create(
   }
   auto impl = std::make_unique<Impl>();
   impl->rows = options.rows;
-  if (options.rows < 32'768)
-    impl->gemm = std::make_unique<Bf16Gemm>();
   impl->row_parallel_attention = options.row_parallel_attention;
+  if (!options.row_parallel_attention)
+    impl->gemm = std::make_unique<Bf16Gemm>();
   int device = 0;
   if (!ValidateTarget(&device, error)) {
     return nullptr;
@@ -591,7 +534,8 @@ std::shared_ptr<DitBlockWorkspace> DitBlockWorkspace::Create(
     SetError(error, "MiniMax H3 scalar attention row limit exceeded");
     return nullptr;
   }
-  impl->layout = MakeSharedWorkspaceLayout(options.rows, error);
+  impl->layout = MakeSharedWorkspaceLayout(
+      options.rows, options.row_parallel_attention, error);
   const std::size_t rope_bytes =
       options.rows * kDitRopeHalf * sizeof(std::uint16_t);
   constexpr std::size_t kBf16SiluLookupBytes = (1ULL << 16U) * sizeof(float);
@@ -599,27 +543,27 @@ std::shared_ptr<DitBlockWorkspace> DitBlockWorkspace::Create(
       !impl->storage.Allocate(impl->layout.bytes, error) ||
       !impl->rope_cos.Allocate(rope_bytes, error) ||
       !impl->rope_sin.Allocate(rope_bytes, error) ||
-      (options.rows >= 32'768 &&
+      (options.row_parallel_attention &&
        !impl->silu_lookup.Allocate(kBf16SiluLookupBytes, error))) {
     return nullptr;
   }
+  hipError_t status =
+      hipStreamCreateWithFlags(&impl->stream, hipStreamNonBlocking);
+  if (status == hipSuccess) {
+    status = hipEventCreate(&impl->start_event);
+  }
+  if (status == hipSuccess) {
+    status = hipEventCreate(&impl->stop_event);
+  }
+  if (status != hipSuccess) {
+    SetError(error, HipError("create MiniMax H3 DiT resources", status));
+    return nullptr;
+  }
   if (impl->silu_lookup.data() != nullptr) {
-    hipStream_t lookup_stream = nullptr;
-    hipError_t status =
-        hipStreamCreateWithFlags(&lookup_stream, hipStreamNonBlocking);
+    dit_ops::LaunchBf16SiluLookup(impl->silu_lookup.As<float>(), impl->stream);
+    status = hipPeekAtLastError();
     if (status == hipSuccess) {
-      dit_ops::LaunchBf16SiluLookup(impl->silu_lookup.As<float>(),
-                                    lookup_stream);
-      status = hipPeekAtLastError();
-    }
-    if (status == hipSuccess) {
-      status = hipStreamSynchronize(lookup_stream);
-    }
-    if (lookup_stream != nullptr) {
-      const hipError_t destroy_status = hipStreamDestroy(lookup_stream);
-      if (status == hipSuccess) {
-        status = destroy_status;
-      }
+      status = hipStreamSynchronize(impl->stream);
     }
     if (status != hipSuccess) {
       SetError(error, HipError("initialize H3 BF16 SiLU lookup", status));
@@ -642,28 +586,248 @@ std::uint64_t DitBlockWorkspace::bytes() const noexcept {
                    (impl_->gemm ? impl_->gemm->workspace_bytes() : 0);
 }
 
+bool DitBlockWorkspace::PrepareRope(std::span<const std::uint16_t> rope_cos,
+                                    std::span<const std::uint16_t> rope_sin,
+                                    std::string* error) {
+  if (impl_ == nullptr || rope_cos.size() != impl_->rows * kDitRopeHalf ||
+      rope_sin.size() != rope_cos.size()) {
+    SetError(error, "MiniMax H3 shared RoPE size differs from workspace");
+    return false;
+  }
+  std::scoped_lock rope_lock(impl_->rope_mutex);
+  if (impl_->rope_prepared) {
+    if (!std::ranges::equal(impl_->rope_cos_host, rope_cos) ||
+        !std::ranges::equal(impl_->rope_sin_host, rope_sin)) {
+      SetError(error, "MiniMax H3 shared RoPE constants differ");
+      return false;
+    }
+    return true;
+  }
+  impl_->rope_cos_host.assign(rope_cos.begin(), rope_cos.end());
+  impl_->rope_sin_host.assign(rope_sin.begin(), rope_sin.end());
+  hipError_t status = hipMemcpyAsync(impl_->rope_cos.data(), rope_cos.data(),
+                                     rope_cos.size_bytes(),
+                                     hipMemcpyHostToDevice, impl_->stream);
+  if (status == hipSuccess) {
+    status = hipMemcpyAsync(impl_->rope_sin.data(), rope_sin.data(),
+                            rope_sin.size_bytes(), hipMemcpyHostToDevice,
+                            impl_->stream);
+  }
+  const hipError_t synchronize = hipStreamSynchronize(impl_->stream);
+  if (status == hipSuccess) {
+    status = synchronize;
+  }
+  if (status != hipSuccess) {
+    SetError(error, HipError("copy H3 DiT RoPE constants", status));
+    return false;
+  }
+  impl_->rope_prepared = true;
+  return true;
+}
+
+struct DitWeights::Impl {
+  struct Block {
+    std::size_t index{0};
+    std::uint64_t bytes{0};
+    DeviceBuffer norm1;
+    DeviceBuffer norm2;
+    DeviceBuffer qkv;
+    DeviceBuffer query_norm;
+    DeviceBuffer key_norm;
+    DeviceBuffer output;
+    DeviceBuffer fc1;
+    DeviceBuffer fc2;
+  };
+
+  bool packed{true};
+  std::vector<Block> blocks;
+  std::uint64_t bytes{0};
+
+  const Block* Find(std::size_t index) const {
+    const auto found = std::ranges::find(blocks, index, &Block::index);
+    return found == blocks.end() ? nullptr : &*found;
+  }
+
+  bool Load(const ModelInventory& inventory, WeightLoader& loader, Block* block,
+            const CancellationToken* cancellation, std::string* error) {
+    const std::string prefix = "blocks." + std::to_string(block->index) + ".";
+    const auto load = [&](std::string_view name,
+                          std::initializer_list<std::uint64_t> shape,
+                          DeviceBuffer* buffer) {
+      const TensorDescriptor* descriptor =
+          RequireTensor(inventory, prefix + std::string(name), shape, error);
+      if (descriptor == nullptr ||
+          !buffer->Allocate(static_cast<std::size_t>(descriptor->payload_bytes),
+                            error) ||
+          !loader.Load(*descriptor, buffer->data(), cancellation, error)) {
+        return false;
+      }
+      block->bytes += descriptor->payload_bytes;
+      return true;
+    };
+    return load("norm1.weight", {kDitHiddenSize}, &block->norm1) &&
+           load("norm2.weight", {kDitHiddenSize}, &block->norm2) &&
+           load("attn.qkv_proj.weight",
+                {kDitAttentionWidth * 3U, kDitHiddenSize}, &block->qkv) &&
+           load("attn.q_norm.weight", {kDitHeadDimension},
+                &block->query_norm) &&
+           load("attn.k_norm.weight", {kDitHeadDimension}, &block->key_norm) &&
+           load("attn.out_proj.weight", {kDitHiddenSize, kDitAttentionWidth},
+                &block->output) &&
+           load("mlp.fc1.weight", {kDitFeedForwardSize * 2U, kDitHiddenSize},
+                &block->fc1) &&
+           load("mlp.fc2.weight", {kDitHiddenSize, kDitFeedForwardSize},
+                &block->fc2);
+  }
+
+  // Packs the projections of one block after another. Every weight goes into
+  // the previous allocation of its size, so one spare per size suffices.
+  class Packer {
+  public:
+    ~Packer() {
+      if (stream_ != nullptr) {
+        (void)hipStreamSynchronize(stream_);
+        (void)hipStreamDestroy(stream_);
+      }
+    }
+
+    bool Pack(Block* block, std::string* error) {
+      if (stream_ == nullptr) {
+        const hipError_t status =
+            hipStreamCreateWithFlags(&stream_, hipStreamNonBlocking);
+        if (status != hipSuccess) {
+          SetError(error, HipError("create H3 weight packing stream", status));
+          return false;
+        }
+      }
+      return Launch(
+                 &block->qkv,
+                 [&](const std::uint16_t* source, std::uint16_t* target) {
+                   dit_ops::LaunchPackQkvWeights(source, target, stream_);
+                 },
+                 error) &&
+             LaunchDense(&block->output, kDitHiddenSize, kDitAttentionWidth,
+                         error) &&
+             Launch(
+                 &block->fc1,
+                 [&](const std::uint16_t* source, std::uint16_t* target) {
+                   dit_ops::LaunchPackFfnUpWeights(source, target, stream_);
+                 },
+                 error) &&
+             LaunchDense(&block->fc2, kDitHiddenSize, kDitFeedForwardSize,
+                         error);
+    }
+
+    bool Finish(std::string* error) {
+      const hipError_t status =
+          stream_ == nullptr ? hipSuccess : hipStreamSynchronize(stream_);
+      if (status != hipSuccess) {
+        SetError(error, HipError("pack H3 projection weights", status));
+        return false;
+      }
+      return true;
+    }
+
+  private:
+    template<typename Launcher>
+    bool Launch(DeviceBuffer* weight, const Launcher& launch,
+                std::string* error) {
+      DeviceBuffer& spare = spares_[weight->bytes()];
+      if (spare.bytes() == 0 && !spare.Allocate(weight->bytes(), error)) {
+        return false;
+      }
+      launch(weight->As<std::uint16_t>(), spare.As<std::uint16_t>());
+      std::swap(*weight, spare);
+      const hipError_t status = hipPeekAtLastError();
+      if (status != hipSuccess) {
+        SetError(error, HipError("pack H3 projection weights", status));
+        return false;
+      }
+      return true;
+    }
+
+    bool LaunchDense(DeviceBuffer* weight, std::size_t columns,
+                     std::size_t channels, std::string* error) {
+      return Launch(
+          weight,
+          [&](const std::uint16_t* source, std::uint16_t* target) {
+            dit_ops::LaunchPackDense(source, target, columns, channels,
+                                     stream_);
+          },
+          error);
+    }
+
+    std::map<std::size_t, DeviceBuffer> spares_;
+    hipStream_t stream_{nullptr};
+  };
+};
+
+DitWeights::DitWeights(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+DitWeights::~DitWeights() = default;
+
+bool DitWeights::Holds(std::span<const std::size_t> blocks,
+                       bool row_parallel_attention) const noexcept {
+  return impl_->packed == row_parallel_attention &&
+         std::ranges::all_of(blocks, [this](std::size_t block) {
+           return impl_->Find(block) != nullptr;
+         });
+}
+
+std::uint64_t DitWeights::bytes() const noexcept {
+  return impl_->bytes;
+}
+
+std::shared_ptr<const DitWeights> DitWeights::Load(
+    const ModelInventory& inventory, WeightLoader& loader,
+    std::span<const std::size_t> blocks, bool row_parallel_attention,
+    const CancellationToken* cancellation, std::string* error) {
+  auto impl = std::make_unique<Impl>();
+  impl->packed = row_parallel_attention;
+  impl->blocks.resize(blocks.size());
+  Impl::Packer packer;
+  const WeightLoader::Drain drain(loader);
+  // Packs every block but the newest, which the disk is still reading.
+  std::uint64_t loaded = loader.Position();
+  for (std::size_t index = 0; index < blocks.size(); ++index) {
+    Impl::Block& block = impl->blocks[index];
+    block.index = blocks[index];
+    if (!impl->Load(inventory, loader, &block, cancellation, error)) {
+      return nullptr;
+    }
+    impl->bytes += block.bytes;
+    const std::uint64_t queued = loader.Position();
+    if (index != 0 &&
+        (!loader.Wait(loaded, error) ||
+         (impl->packed && !packer.Pack(&impl->blocks[index - 1U], error)))) {
+      return nullptr;
+    }
+    loaded = queued;
+  }
+  if (!loader.Finish(error) ||
+      (impl->packed && !blocks.empty() &&
+       !packer.Pack(&impl->blocks.back(), error)) ||
+      !packer.Finish(error)) {
+    return nullptr;
+  }
+  return std::shared_ptr<const DitWeights>(new DitWeights(std::move(impl)));
+}
+
 struct DitBlockSession::Impl {
   std::size_t block_index{0};
   std::size_t rows{0};
   std::size_t modulation_rows{0};
-  bool row_parallel_attention{true};
-  bool native_projections{false};
+  // Fused WMMA projections. The scalar reference attention keeps rocBLAS.
+  bool native_projections{true};
   int device{0};
+  // The workspace's.
   hipStream_t stream{nullptr};
   hipEvent_t start_event{nullptr};
   hipEvent_t stop_event{nullptr};
-  void* staging{nullptr};
   Bf16Gemm* gemm{nullptr};
   std::shared_ptr<DitBlockWorkspace> workspace;
 
-  LoadedWeight norm1;
-  LoadedWeight norm2;
-  LoadedWeight qkv_weight;
-  LoadedWeight query_norm;
-  LoadedWeight key_norm;
-  LoadedWeight output_weight;
-  LoadedWeight fc1_weight;
-  LoadedWeight fc2_weight;
+  std::shared_ptr<const DitWeights> weights_owner;
+  const DitWeights::Impl::Block* weights{nullptr};
 
   DeviceBuffer hidden;
   DeviceBuffer modulation;
@@ -688,26 +852,10 @@ struct DitBlockSession::Impl {
   DeviceBuffer gemm_first_mismatch;
   const float* silu_lookup{nullptr};
 
-  std::uint64_t weight_bytes{0};
   std::uint64_t activation_bytes{0};
   std::uint64_t gemm_plan_validations{0};
   double load_ms{0.0};
-  bool constants_prepared{false};
-
-  ~Impl() {
-    if (staging != nullptr) {
-      (void)hipHostFree(staging);
-    }
-    if (start_event != nullptr) {
-      (void)hipEventDestroy(start_event);
-    }
-    if (stop_event != nullptr) {
-      (void)hipEventDestroy(stop_event);
-    }
-    if (stream != nullptr) {
-      (void)hipStreamDestroy(stream);
-    }
-  }
+  bool modulation_prepared{false};
 };
 
 DitBlockSession::DitBlockSession(std::unique_ptr<Impl> impl)
@@ -720,13 +868,33 @@ DitBlockSession& DitBlockSession::operator=(DitBlockSession&&) noexcept =
 std::unique_ptr<DitBlockSession> DitBlockSession::Create(
     const ModelInventory& inventory, const DitBlockOptions& options,
     const CancellationToken* cancellation, std::string* error) {
-  return Create(inventory, options, nullptr, cancellation, error);
+  const auto load_begin = Clock::now();
+  if (IsCancelled(cancellation)) {
+    SetError(error, "MiniMax H3 DiT session creation cancelled");
+    return nullptr;
+  }
+  const auto loader = WeightLoader::Create(inventory, error);
+  if (loader == nullptr) {
+    return nullptr;
+  }
+  auto weights =
+      DitWeights::Load(inventory, *loader, {&options.block_index, 1},
+                       options.row_parallel_attention, cancellation, error);
+  if (weights == nullptr) {
+    return nullptr;
+  }
+  const double load_ms = Milliseconds(load_begin, Clock::now());
+  auto session = Create(options, nullptr, std::move(weights), error);
+  if (session != nullptr) {
+    session->impl_->load_ms = load_ms;
+  }
+  return session;
 }
 
 std::unique_ptr<DitBlockSession> DitBlockSession::Create(
-    const ModelInventory& inventory, const DitBlockOptions& options,
+    const DitBlockOptions& options,
     std::shared_ptr<DitBlockWorkspace> workspace,
-    const CancellationToken* cancellation, std::string* error) {
+    std::shared_ptr<const DitWeights> weights, std::string* error) {
   if (options.block_index >= kDitBlocks || options.rows == 0 ||
       options.rows > kMaximumAttentionRows ||
       options.rows > std::numeric_limits<std::uint32_t>::max() ||
@@ -735,17 +903,21 @@ std::unique_ptr<DitBlockSession> DitBlockSession::Create(
     SetError(error, "invalid MiniMax H3 DiT block options");
     return nullptr;
   }
-  if (IsCancelled(cancellation)) {
-    SetError(error, "MiniMax H3 DiT session creation cancelled");
-    return nullptr;
-  }
 
   auto impl = std::make_unique<Impl>();
   impl->block_index = options.block_index;
   impl->rows = options.rows;
-  impl->native_projections = options.rows >= 32768;
   impl->modulation_rows = options.modulation_rows;
-  impl->row_parallel_attention = options.row_parallel_attention;
+  impl->native_projections = options.row_parallel_attention;
+  impl->weights =
+      weights == nullptr || weights->impl_->packed != impl->native_projections
+          ? nullptr
+          : weights->impl_->Find(options.block_index);
+  if (impl->weights == nullptr) {
+    SetError(error, "MiniMax H3 DiT block weights are not loaded");
+    return nullptr;
+  }
+  impl->weights_owner = std::move(weights);
   if (!ValidateTarget(&impl->device, error)) {
     return nullptr;
   }
@@ -772,124 +944,24 @@ std::unique_ptr<DitBlockSession> DitBlockSession::Create(
       return nullptr;
     }
   }
-  hipError_t status =
-      hipStreamCreateWithFlags(&impl->stream, hipStreamNonBlocking);
-  if (status == hipSuccess) {
-    status = hipEventCreate(&impl->start_event);
-  }
-  if (status == hipSuccess) {
-    status = hipEventCreate(&impl->stop_event);
-  }
-  if (status == hipSuccess) {
-    status = hipHostMalloc(&impl->staging, kWeightStagingBytes,
-                           hipHostMallocDefault);
-  }
-  if (status != hipSuccess) {
-    SetError(error, HipError("create MiniMax H3 DiT resources", status));
-    return nullptr;
-  }
-
-  const std::string prefix =
-      "blocks." + std::to_string(options.block_index) + ".";
-  const TensorDescriptor* norm1 = RequireTensor(
-      inventory, prefix + "norm1.weight", {kDitHiddenSize}, error);
-  const TensorDescriptor* norm2 = RequireTensor(
-      inventory, prefix + "norm2.weight", {kDitHiddenSize}, error);
-  const TensorDescriptor* qkv_weight =
-      RequireTensor(inventory, prefix + "attn.qkv_proj.weight",
-                    {kDitAttentionWidth * 3U, kDitHiddenSize}, error);
-  const TensorDescriptor* query_norm = RequireTensor(
-      inventory, prefix + "attn.q_norm.weight", {kDitHeadDimension}, error);
-  const TensorDescriptor* key_norm = RequireTensor(
-      inventory, prefix + "attn.k_norm.weight", {kDitHeadDimension}, error);
-  const TensorDescriptor* output_weight =
-      RequireTensor(inventory, prefix + "attn.out_proj.weight",
-                    {kDitHiddenSize, kDitAttentionWidth}, error);
-  const TensorDescriptor* fc1_weight =
-      RequireTensor(inventory, prefix + "mlp.fc1.weight",
-                    {kDitFeedForwardSize * 2U, kDitHiddenSize}, error);
-  const TensorDescriptor* fc2_weight =
-      RequireTensor(inventory, prefix + "mlp.fc2.weight",
-                    {kDitHiddenSize, kDitFeedForwardSize}, error);
-  if (norm1 == nullptr || norm2 == nullptr || qkv_weight == nullptr ||
-      query_norm == nullptr || key_norm == nullptr ||
-      output_weight == nullptr || fc1_weight == nullptr ||
-      fc2_weight == nullptr) {
-    return nullptr;
-  }
-
-  const auto load_begin = Clock::now();
-  const std::array<std::pair<const TensorDescriptor*, LoadedWeight*>, 8>
-      weights = {{
-          {norm1, &impl->norm1},
-          {norm2, &impl->norm2},
-          {qkv_weight, &impl->qkv_weight},
-          {query_norm, &impl->query_norm},
-          {key_norm, &impl->key_norm},
-          {output_weight, &impl->output_weight},
-          {fc1_weight, &impl->fc1_weight},
-          {fc2_weight, &impl->fc2_weight},
-      }};
-  for (const auto& [descriptor, weight] : weights) {
-    if (!LoadWeight(inventory, *descriptor, impl->device, impl->stream,
-                    impl->staging, kWeightStagingBytes, cancellation, weight,
-                    error)) {
-      return nullptr;
-    }
-    impl->weight_bytes += descriptor->payload_bytes;
-  }
-  (void)hipHostFree(impl->staging);
-  impl->staging = nullptr;
-  if (impl->native_projections) {
-    for (LoadedWeight* weight : {&impl->qkv_weight, &impl->output_weight,
-                                 &impl->fc1_weight, &impl->fc2_weight}) {
-      DeviceBuffer packed;
-      if (!packed.Allocate(weight->storage.bytes(), error))
-        return nullptr;
-      if (weight == &impl->fc1_weight)
-        dit_ops::LaunchPackFfnUpWeights(weight->storage.As<std::uint16_t>(),
-                                        packed.As<std::uint16_t>(),
-                                        impl->stream);
-      else if (weight == &impl->qkv_weight)
-        dit_ops::LaunchPackDense(
-            weight->storage.As<std::uint16_t>(), packed.As<std::uint16_t>(),
-            kDitAttentionWidth * 3U, kDitHiddenSize, impl->stream);
-      else
-        dit_ops::LaunchPackDense(weight->storage.As<std::uint16_t>(),
-                                 packed.As<std::uint16_t>(), kDitHiddenSize,
-                                 weight == &impl->output_weight
-                                     ? kDitAttentionWidth
-                                     : kDitFeedForwardSize,
-                                 impl->stream);
-      status = hipGetLastError();
-      if (status == hipSuccess)
-        status = hipStreamSynchronize(impl->stream);
-      if (status != hipSuccess) {
-        SetError(error, HipError("pack H3 projection weights", status));
-        return nullptr;
-      }
-      weight->storage = std::move(packed);
-    }
-  }
-  impl->load_ms = Milliseconds(load_begin, Clock::now());
 
   const auto bf16_bytes = [](std::size_t elements) {
     return elements * sizeof(std::uint16_t);
   };
+  // Projection operands are padded to whole tiles.
+  const std::size_t padded_rows = impl->native_projections
+                                      ? dit_ops::PaddedRows(options.rows)
+                                      : options.rows;
   const std::size_t hidden_elements = options.rows * kDitHiddenSize;
-  const std::size_t attention_elements = options.rows * kDitAttentionWidth;
-  const std::size_t qkv_elements = impl->native_projections
-                                       ? attention_elements + hidden_elements
-                                       : attention_elements * 3U;
-  const std::size_t value_elements =
-      impl->native_projections
-          ? ((options.rows + 31U) & ~std::size_t(31U)) * kDitAttentionWidth
-          : attention_elements;
+  const std::size_t modulated_elements = padded_rows * kDitHiddenSize;
+  const std::size_t attention_elements = padded_rows * kDitAttentionWidth;
+  const std::size_t qkv_elements =
+      impl->native_projections ? attention_elements : attention_elements * 3U;
   const std::size_t normalization_factor_elements = options.rows;
   const std::size_t fc1_elements =
       impl->native_projections ? hidden_elements
                                : options.rows * kDitFeedForwardSize * 2U;
-  const std::size_t activated_elements = options.rows * kDitFeedForwardSize;
+  const std::size_t activated_elements = padded_rows * kDitFeedForwardSize;
   const std::size_t modulation_elements =
       options.modulation_rows * kDitModulationSlots * kDitHiddenSize;
   const std::size_t rope_elements = options.rows * kDitRopeHalf;
@@ -901,6 +973,9 @@ std::unique_ptr<DitBlockSession> DitBlockSession::Create(
     return true;
   };
   DitBlockWorkspace::Impl* workspace_impl = impl->workspace->impl_.get();
+  impl->stream = workspace_impl->stream;
+  impl->start_event = workspace_impl->start_event;
+  impl->stop_event = workspace_impl->stop_event;
   impl->gemm = workspace_impl->gemm.get();
   impl->silu_lookup = workspace_impl->silu_lookup.As<float>();
   const auto alias_region = [&](DeviceBuffer* buffer,
@@ -921,36 +996,43 @@ std::unique_ptr<DitBlockSession> DitBlockSession::Create(
   const SharedWorkspaceLayout& layout = workspace_impl->layout;
   // Before the MLP, its activation allocation holds the input residual and V
   // in disjoint regions (H + attention_width <= feed_forward_width). After
-  // attention, K becomes the gated residual; dead QKV storage holds branch
-  // outputs. No extra full-sequence state or value/output allocation is needed.
+  // attention, K becomes the gated residual. Native projections add their
+  // output to the residual; only a diagnostic copy of the attention output
+  // takes the place of Q. Dead QKV storage holds the branch outputs otherwise.
+  // No extra full-sequence state or value/output allocation is needed.
   static_assert(kDitHiddenSize + kDitAttentionWidth <= kDitFeedForwardSize);
   if (!alias_region(&impl->hidden, layout.activated,
                     bf16_bytes(hidden_elements)) ||
-      !allocate_private(&impl->modulation, bf16_bytes(modulation_elements)) ||
+      (options.modulation == nullptr &&
+       !allocate_private(&impl->modulation, bf16_bytes(modulation_elements))) ||
       !alias_region(&impl->row_map, layout.row_map,
                     options.rows * sizeof(std::uint32_t)) ||
       !alias_region(&impl->modulation_attention,
                     impl->native_projections ? layout.qkv_fc1
                                              : layout.key_modulation_attention,
-                    bf16_bytes(hidden_elements)) ||
+                    bf16_bytes(modulated_elements)) ||
       !alias_region(&impl->qkv, layout.qkv_fc1, bf16_bytes(qkv_elements)) ||
       !alias_region(&impl->query, layout.query_modulation_mlp,
                     bf16_bytes(attention_elements)) ||
       !alias_region(&impl->key, layout.key_modulation_attention,
                     bf16_bytes(attention_elements)) ||
-      !alias_region(&impl->value, layout.activated, bf16_bytes(value_elements),
+      !alias_region(&impl->value, layout.activated,
+                    bf16_bytes(attention_elements),
                     bf16_bytes(hidden_elements)) ||
       !alias_region(&impl->normalization_factors, layout.normalization,
                     normalization_factor_elements * sizeof(float)) ||
       !alias_region(&impl->attention_heads, layout.qkv_fc1,
                     bf16_bytes(attention_elements)) ||
-      !alias_region(&impl->attention_output, layout.qkv_fc1,
-                    bf16_bytes(hidden_elements),
-                    bf16_bytes(attention_elements)) ||
+      !alias_region(
+          &impl->attention_output,
+          impl->native_projections ? layout.query_modulation_mlp
+                                   : layout.qkv_fc1,
+          bf16_bytes(hidden_elements),
+          impl->native_projections ? 0 : bf16_bytes(attention_elements)) ||
       !alias_region(&impl->gated_attention, layout.key_modulation_attention,
                     bf16_bytes(hidden_elements)) ||
       !alias_region(&impl->modulation_mlp, layout.query_modulation_mlp,
-                    bf16_bytes(hidden_elements)) ||
+                    bf16_bytes(modulated_elements)) ||
       !alias_region(&impl->fc1, layout.qkv_fc1, bf16_bytes(fc1_elements)) ||
       !alias_region(&impl->activated, layout.activated,
                     bf16_bytes(activated_elements)) ||
@@ -959,6 +1041,11 @@ std::unique_ptr<DitBlockSession> DitBlockSession::Create(
       !alias_region(&impl->block_output, layout.key_modulation_attention,
                     bf16_bytes(hidden_elements))) {
     return nullptr;
+  }
+  if (options.modulation != nullptr) {
+    impl->modulation.Alias(const_cast<std::uint16_t*>(options.modulation),
+                           bf16_bytes(modulation_elements));
+    impl->modulation_prepared = true;
   }
   impl->rope_cos.Alias(workspace_impl->rope_cos.data(),
                        bf16_bytes(rope_elements));
@@ -1005,27 +1092,27 @@ std::unique_ptr<DitBlockSession> DitBlockSession::Create(
         !fill(&impl->modulation_mlp, 0x169003U) ||
         !fill(&impl->activated, 0x169004U) ||
         !impl->gemm->SelectDeterministic(
-            impl->qkv_weight.storage.As<std::uint16_t>(),
+            impl->weights->qkv.As<std::uint16_t>(),
             impl->hidden.As<std::uint16_t>(), impl->qkv.As<std::uint16_t>(),
             impl->gemm_reference.As<std::uint16_t>(),
             impl->gemm_first_mismatch.As<unsigned long long>(), options.rows,
             kDitAttentionWidth * 3U, kDitHiddenSize, impl->stream, error) ||
         !impl->gemm->SelectDeterministic(
-            impl->output_weight.storage.As<std::uint16_t>(),
+            impl->weights->output.As<std::uint16_t>(),
             impl->attention_heads.As<std::uint16_t>(),
             impl->attention_output.As<std::uint16_t>(),
             impl->gemm_reference.As<std::uint16_t>(),
             impl->gemm_first_mismatch.As<unsigned long long>(), options.rows,
             kDitHiddenSize, kDitAttentionWidth, impl->stream, error) ||
         !impl->gemm->SelectDeterministic(
-            impl->fc1_weight.storage.As<std::uint16_t>(),
+            impl->weights->fc1.As<std::uint16_t>(),
             impl->modulation_mlp.As<std::uint16_t>(),
             impl->fc1.As<std::uint16_t>(),
             impl->gemm_reference.As<std::uint16_t>(),
             impl->gemm_first_mismatch.As<unsigned long long>(), options.rows,
             kDitFeedForwardSize * 2U, kDitHiddenSize, impl->stream, error) ||
         !impl->gemm->SelectDeterministic(
-            impl->fc2_weight.storage.As<std::uint16_t>(),
+            impl->weights->fc2.As<std::uint16_t>(),
             impl->activated.As<std::uint16_t>(),
             impl->mlp_output.As<std::uint16_t>(),
             impl->gemm_reference.As<std::uint16_t>(),
@@ -1033,7 +1120,7 @@ std::unique_ptr<DitBlockSession> DitBlockSession::Create(
             kDitHiddenSize, kDitFeedForwardSize, impl->stream, error)) {
       return nullptr;
     }
-    status = hipStreamSynchronize(impl->stream);
+    const hipError_t status = hipStreamSynchronize(impl->stream);
     if (status != hipSuccess) {
       SetError(error, HipError("validate MiniMax H3 DiT GEMMs", status));
       return nullptr;
@@ -1063,7 +1150,7 @@ bool DitBlockSession::PrepareConstants(
     std::span<const std::uint16_t> rope_cos,
     std::span<const std::uint16_t> rope_sin,
     const CancellationToken* cancellation, std::string* error) {
-  if (impl_ == nullptr) {
+  if (impl_ == nullptr || !impl_->modulation.owned()) {
     SetError(error, "invalid MiniMax H3 DiT constant preparation");
     return false;
   }
@@ -1079,50 +1166,19 @@ bool DitBlockSession::PrepareConstants(
     SetError(error, "MiniMax H3 DiT constant preparation cancelled");
     return false;
   }
-  const auto copy = [&](void* target, const void* source, std::size_t bytes,
-                        std::string_view label) {
-    const hipError_t status = hipMemcpyAsync(
-        target, source, bytes, hipMemcpyHostToDevice, impl_->stream);
-    if (status != hipSuccess) {
-      SetError(error, HipError(label, status));
-      return false;
-    }
-    return true;
-  };
-  if (!copy(impl_->modulation.data(), modulation.data(),
-            modulation.size_bytes(), "copy H3 DiT modulation constant")) {
-    return false;
+  hipError_t status = hipMemcpyAsync(impl_->modulation.data(),
+                                     modulation.data(), modulation.size_bytes(),
+                                     hipMemcpyHostToDevice, impl_->stream);
+  const hipError_t synchronize = hipStreamSynchronize(impl_->stream);
+  if (status == hipSuccess) {
+    status = synchronize;
   }
-  DitBlockWorkspace::Impl* workspace = impl_->workspace->impl_.get();
-  if (workspace == nullptr) {
-    SetError(error, "invalid MiniMax H3 shared RoPE workspace");
-    return false;
-  }
-  std::scoped_lock rope_lock(workspace->rope_mutex);
-  if (workspace->rope_prepared) {
-    if (!std::ranges::equal(workspace->rope_cos_host, rope_cos) ||
-        !std::ranges::equal(workspace->rope_sin_host, rope_sin)) {
-      SetError(error, "MiniMax H3 shared RoPE constants differ");
-      return false;
-    }
-  } else {
-    workspace->rope_cos_host.assign(rope_cos.begin(), rope_cos.end());
-    workspace->rope_sin_host.assign(rope_sin.begin(), rope_sin.end());
-    if (!copy(workspace->rope_cos.data(), rope_cos.data(),
-              rope_cos.size_bytes(), "copy H3 DiT RoPE cosine constant") ||
-        !copy(workspace->rope_sin.data(), rope_sin.data(),
-              rope_sin.size_bytes(), "copy H3 DiT RoPE sine constant")) {
-      return false;
-    }
-  }
-  const hipError_t status = hipStreamSynchronize(impl_->stream);
   if (status != hipSuccess) {
-    SetError(error, HipError("synchronize H3 DiT constants", status));
+    SetError(error, HipError("copy H3 DiT modulation constant", status));
     return false;
   }
-  workspace->rope_prepared = true;
-  impl_->constants_prepared = true;
-  return true;
+  impl_->modulation_prepared = true;
+  return impl_->workspace->PrepareRope(rope_cos, rope_sin, error);
 }
 
 bool DitBlockSession::RunPrepared(const DitPreparedInput& input,
@@ -1187,7 +1243,8 @@ bool DitBlockSession::RunInternal(
     std::string* error, const std::uint16_t* hidden_device,
     const std::uint32_t* row_map_device, std::uint16_t* output_device,
     void* external_stream, bool input_rms_prepared, bool output_rms_required) {
-  if (impl_ == nullptr || telemetry == nullptr || !impl_->constants_prepared) {
+  if (impl_ == nullptr || telemetry == nullptr || !impl_->modulation_prepared ||
+      !impl_->workspace->impl_->rope_prepared) {
     SetError(error, "MiniMax H3 DiT constants are not prepared");
     return false;
   }
@@ -1223,7 +1280,7 @@ bool DitBlockSession::RunInternal(
   }
 
   *telemetry = {};
-  telemetry->weight_bytes = impl_->weight_bytes;
+  telemetry->weight_bytes = impl_->weights->bytes;
   telemetry->activation_bytes = impl_->activation_bytes;
   telemetry->gemm_workspace_bytes =
       impl_->gemm ? impl_->gemm->workspace_bytes() : 0;
@@ -1282,14 +1339,9 @@ bool DitBlockSession::RunInternal(
     return false;
   }
   if (impl_->native_projections) {
-    if (!input_rms_prepared)
-      dit_ops::LaunchAttentionRmsInverse(
-          hidden, impl_->normalization_factors.As<float>(), rows,
-          kDitHiddenSize, kDitNormEpsilon, run_stream);
     dit_ops::LaunchPackedAttentionAdaLn(
-        hidden, impl_->norm1.storage.As<std::uint16_t>(),
+        hidden, impl_->weights->norm1.As<std::uint16_t>(),
         impl_->modulation.As<std::uint16_t>(), row_map,
-        impl_->normalization_factors.As<float>(),
         impl_->modulation_attention.As<std::uint16_t>(), rows, run_stream);
     if (!modulation_attention.empty()) {
       dit_ops::LaunchUnpackDense(
@@ -1299,10 +1351,10 @@ bool DitBlockSession::RunInternal(
                     "snapshot H3 packed attention modulation"))
         return false;
     }
-    dit_ops::LaunchQkv(impl_->qkv_weight.storage.As<std::uint16_t>(),
+    dit_ops::LaunchQkv(impl_->weights->qkv.As<std::uint16_t>(),
                        impl_->modulation_attention.As<std::uint16_t>(),
-                       impl_->query_norm.storage.As<std::uint16_t>(),
-                       impl_->key_norm.storage.As<std::uint16_t>(),
+                       impl_->weights->query_norm.As<std::uint16_t>(),
+                       impl_->weights->key_norm.As<std::uint16_t>(),
                        impl_->rope_cos.As<std::uint16_t>(),
                        impl_->rope_sin.As<std::uint16_t>(),
                        impl_->query.As<std::uint16_t>(),
@@ -1313,14 +1365,14 @@ bool DitBlockSession::RunInternal(
   } else {
     if (input_rms_prepared) {
       dit_ops::LaunchAdaLnApplyPrepared(
-          hidden, impl_->norm1.storage.As<std::uint16_t>(),
+          hidden, impl_->weights->norm1.As<std::uint16_t>(),
           impl_->modulation.As<std::uint16_t>(), row_map,
           impl_->normalization_factors.As<float>(),
           impl_->modulation_attention.As<std::uint16_t>(), rows, kDitHiddenSize,
           kDitModulationSlots, 0, 1, run_stream);
     } else {
       dit_ops::LaunchAdaLnSplit(
-          hidden, impl_->norm1.storage.As<std::uint16_t>(),
+          hidden, impl_->weights->norm1.As<std::uint16_t>(),
           impl_->modulation.As<std::uint16_t>(), row_map,
           impl_->normalization_factors.As<float>(),
           impl_->modulation_attention.As<std::uint16_t>(), rows, kDitHiddenSize,
@@ -1329,7 +1381,7 @@ bool DitBlockSession::RunInternal(
     if (!CheckLaunch("H3 DiT attention AdaLN", error) ||
         !snapshot(modulation_attention, impl_->modulation_attention,
                   "snapshot H3 DiT attention modulation") ||
-        !impl_->gemm->Run(impl_->qkv_weight.storage.As<std::uint16_t>(),
+        !impl_->gemm->Run(impl_->weights->qkv.As<std::uint16_t>(),
                           impl_->modulation_attention.As<std::uint16_t>(),
                           impl_->qkv.As<std::uint16_t>(), impl_->rows,
                           kDitAttentionWidth * 3U, kDitHiddenSize, run_stream,
@@ -1338,35 +1390,23 @@ bool DitBlockSession::RunInternal(
     }
     dit_ops::LaunchGroupedQkvNormRope(
         impl_->qkv.As<std::uint16_t>(),
-        impl_->query_norm.storage.As<std::uint16_t>(),
-        impl_->key_norm.storage.As<std::uint16_t>(),
+        impl_->weights->query_norm.As<std::uint16_t>(),
+        impl_->weights->key_norm.As<std::uint16_t>(),
         impl_->rope_cos.As<std::uint16_t>(),
         impl_->rope_sin.As<std::uint16_t>(), impl_->query.As<std::uint16_t>(),
         impl_->key.As<std::uint16_t>(), impl_->value.As<std::uint16_t>(), rows,
         kDitAttentionHeads, kDitHeadDimension, kDitRopeHalf, kDitNormEpsilon,
-        run_stream,
-        impl_->row_parallel_attention || impl_->rows > kShortAttentionRows);
+        run_stream);
     if (!CheckLaunch("H3 DiT grouped QKV norm/RoPE", error)) {
       return false;
     }
   }
   if (impl_->native_projections) {
-    dit_ops::LaunchProjectionAttention(
-        impl_->query.As<std::uint16_t>(), impl_->key.As<std::uint16_t>(),
-        impl_->value.As<std::uint16_t>(),
-        impl_->attention_heads.As<std::uint16_t>(), rows, kDitAttentionHeads,
-        run_stream);
-  } else if (impl_->row_parallel_attention) {
-    // QKV is dead after normalization. The attention result occupies its first
-    // plane; pack V after that plane, leaving source values and output
-    // disjoint.
-    auto* packed_values =
-        impl_->qkv.As<std::uint16_t>() + impl_->rows * kDitAttentionWidth;
-    dit_ops::LaunchWmmaAttention(
-        impl_->query.As<std::uint16_t>(), impl_->key.As<std::uint16_t>(),
-        impl_->value.As<std::uint16_t>(),
-        impl_->attention_heads.As<std::uint16_t>(), packed_values, rows,
-        kDitAttentionHeads, run_stream);
+    dit_ops::LaunchWmmaAttention(impl_->query.As<std::uint16_t>(),
+                                 impl_->key.As<std::uint16_t>(),
+                                 impl_->value.As<std::uint16_t>(),
+                                 impl_->attention_heads.As<std::uint16_t>(),
+                                 rows, kDitAttentionHeads, run_stream);
   } else {
     dit_ops::LaunchFullAttention(
         impl_->query.As<std::uint16_t>(), impl_->key.As<std::uint16_t>(),
@@ -1379,59 +1419,60 @@ bool DitBlockSession::RunInternal(
   if (!CheckLaunch("H3 DiT full SDPA", error))
     return false;
   if (impl_->native_projections) {
+    if (!attention_output.empty()) {
+      dit_ops::LaunchAttentionBranch(
+          impl_->weights->output.As<std::uint16_t>(),
+          impl_->attention_heads.As<std::uint16_t>(),
+          impl_->attention_output.As<std::uint16_t>(), rows, run_stream);
+      if (!CheckLaunch("H3 DiT attention output diagnostic", error) ||
+          !snapshot(attention_output, impl_->attention_output,
+                    "snapshot H3 DiT attention output"))
+        return false;
+    }
     dit_ops::LaunchAttentionOutput(
-        impl_->output_weight.storage.As<std::uint16_t>(),
-        impl_->attention_heads.As<std::uint16_t>(),
-        impl_->attention_output.As<std::uint16_t>(), rows, run_stream);
-    if (!CheckLaunch("H3 DiT attention output projection", error))
-      return false;
-  } else if (!impl_->gemm->Run(impl_->output_weight.storage.As<std::uint16_t>(),
-                               impl_->attention_heads.As<std::uint16_t>(),
-                               impl_->attention_output.As<std::uint16_t>(),
-                               impl_->rows, kDitHiddenSize, kDitAttentionWidth,
-                               run_stream, error)) {
-    return false;
-  }
-  if (!snapshot(attention_output, impl_->attention_output,
-                "snapshot H3 DiT attention output")) {
-    return false;
-  }
-  dit_ops::LaunchGateRmsInverse(
-      hidden, impl_->attention_output.As<std::uint16_t>(),
-      impl_->modulation.As<std::uint16_t>(), row_map,
-      impl_->gated_attention.As<std::uint16_t>(),
-      impl_->normalization_factors.As<float>(), rows, kDitHiddenSize,
-      kDitModulationSlots, 2, kDitNormEpsilon, run_stream);
-  if (!CheckLaunch("H3 DiT attention gated residual", error)) {
-    return false;
-  }
-  if (impl_->native_projections) {
+        impl_->weights->output.As<std::uint16_t>(),
+        impl_->attention_heads.As<std::uint16_t>(), hidden,
+        impl_->modulation.As<std::uint16_t>(), row_map,
+        impl_->gated_attention.As<std::uint16_t>(), rows, run_stream);
     dit_ops::LaunchPackedMlpAdaLn(
         impl_->gated_attention.As<std::uint16_t>(),
-        impl_->norm2.storage.As<std::uint16_t>(),
+        impl_->weights->norm2.As<std::uint16_t>(),
         impl_->modulation.As<std::uint16_t>(), row_map,
-        impl_->normalization_factors.As<float>(),
         impl_->modulation_mlp.As<std::uint16_t>(), rows, run_stream);
-  } else {
-    dit_ops::LaunchAdaLnApplyPrepared(
-        impl_->gated_attention.As<std::uint16_t>(),
-        impl_->norm2.storage.As<std::uint16_t>(),
-        impl_->modulation.As<std::uint16_t>(), row_map,
-        impl_->normalization_factors.As<float>(),
-        impl_->modulation_mlp.As<std::uint16_t>(), rows, kDitHiddenSize,
-        kDitModulationSlots, 3, 4, run_stream);
-  }
-  if (!CheckLaunch("H3 DiT MLP AdaLN", error))
-    return false;
-  if (impl_->native_projections) {
+    if (!CheckLaunch("H3 DiT attention residual and MLP AdaLN", error))
+      return false;
     // AdaLN and SwiGLU write directly in the native projection layout.
     // No full gate/up activation tensor or packing copy is retained.
-    dit_ops::LaunchFfnUp(impl_->fc1_weight.storage.As<std::uint16_t>(),
+    dit_ops::LaunchFfnUp(impl_->weights->fc1.As<std::uint16_t>(),
                          impl_->modulation_mlp.As<std::uint16_t>(),
                          impl_->activated.As<std::uint16_t>(),
                          impl_->silu_lookup, rows, run_stream);
   } else {
-    if (!impl_->gemm->Run(impl_->fc1_weight.storage.As<std::uint16_t>(),
+    if (!impl_->gemm->Run(impl_->weights->output.As<std::uint16_t>(),
+                          impl_->attention_heads.As<std::uint16_t>(),
+                          impl_->attention_output.As<std::uint16_t>(),
+                          impl_->rows, kDitHiddenSize, kDitAttentionWidth,
+                          run_stream, error) ||
+        !snapshot(attention_output, impl_->attention_output,
+                  "snapshot H3 DiT attention output"))
+      return false;
+    dit_ops::LaunchGateRmsInverse(
+        hidden, impl_->attention_output.As<std::uint16_t>(),
+        impl_->modulation.As<std::uint16_t>(), row_map,
+        impl_->gated_attention.As<std::uint16_t>(),
+        impl_->normalization_factors.As<float>(), rows, kDitHiddenSize,
+        kDitModulationSlots, 2, kDitNormEpsilon, run_stream);
+    if (!CheckLaunch("H3 DiT attention gated residual", error))
+      return false;
+    dit_ops::LaunchAdaLnApplyPrepared(
+        impl_->gated_attention.As<std::uint16_t>(),
+        impl_->weights->norm2.As<std::uint16_t>(),
+        impl_->modulation.As<std::uint16_t>(), row_map,
+        impl_->normalization_factors.As<float>(),
+        impl_->modulation_mlp.As<std::uint16_t>(), rows, kDitHiddenSize,
+        kDitModulationSlots, 3, 4, run_stream);
+    if (!CheckLaunch("H3 DiT MLP AdaLN", error) ||
+        !impl_->gemm->Run(impl_->weights->fc1.As<std::uint16_t>(),
                           impl_->modulation_mlp.As<std::uint16_t>(),
                           impl_->fc1.As<std::uint16_t>(), impl_->rows,
                           kDitFeedForwardSize * 2U, kDitHiddenSize, run_stream,
@@ -1444,46 +1485,41 @@ bool DitBlockSession::RunInternal(
   if (!CheckLaunch("H3 DiT SwiGLU", error))
     return false;
   if (impl_->native_projections) {
-    dit_ops::LaunchFfnDown(impl_->fc2_weight.storage.As<std::uint16_t>(),
+    dit_ops::LaunchFfnDown(impl_->weights->fc2.As<std::uint16_t>(),
                            impl_->activated.As<std::uint16_t>(),
-                           impl_->mlp_output.As<std::uint16_t>(), rows,
-                           run_stream);
-    if (!CheckLaunch("H3 DiT feed-forward output", error))
-      return false;
-  } else if (!impl_->gemm->Run(impl_->fc2_weight.storage.As<std::uint16_t>(),
-                               impl_->activated.As<std::uint16_t>(),
-                               impl_->mlp_output.As<std::uint16_t>(),
-                               impl_->rows, kDitHiddenSize, kDitFeedForwardSize,
-                               run_stream, error)) {
-    return false;
-  }
-  if (output_rms_required) {
-    dit_ops::LaunchGateRmsInverse(
-        impl_->gated_attention.As<std::uint16_t>(),
-        impl_->mlp_output.As<std::uint16_t>(),
-        impl_->modulation.As<std::uint16_t>(), row_map, block_target,
-        impl_->normalization_factors.As<float>(), rows, kDitHiddenSize,
-        kDitModulationSlots, 5, kDitNormEpsilon, run_stream);
+                           impl_->gated_attention.As<std::uint16_t>(),
+                           impl_->modulation.As<std::uint16_t>(), row_map,
+                           block_target, rows, run_stream);
   } else {
-    dit_ops::LaunchGate(impl_->gated_attention.As<std::uint16_t>(),
-                        impl_->mlp_output.As<std::uint16_t>(),
-                        impl_->modulation.As<std::uint16_t>(), row_map,
-                        block_target, rows, kDitHiddenSize, kDitModulationSlots,
-                        5, run_stream);
+    if (!impl_->gemm->Run(impl_->weights->fc2.As<std::uint16_t>(),
+                          impl_->activated.As<std::uint16_t>(),
+                          impl_->mlp_output.As<std::uint16_t>(), impl_->rows,
+                          kDitHiddenSize, kDitFeedForwardSize, run_stream,
+                          error))
+      return false;
+    if (output_rms_required) {
+      dit_ops::LaunchGateRmsInverse(
+          impl_->gated_attention.As<std::uint16_t>(),
+          impl_->mlp_output.As<std::uint16_t>(),
+          impl_->modulation.As<std::uint16_t>(), row_map, block_target,
+          impl_->normalization_factors.As<float>(), rows, kDitHiddenSize,
+          kDitModulationSlots, 5, kDitNormEpsilon, run_stream);
+    } else {
+      dit_ops::LaunchGate(impl_->gated_attention.As<std::uint16_t>(),
+                          impl_->mlp_output.As<std::uint16_t>(),
+                          impl_->modulation.As<std::uint16_t>(), row_map,
+                          block_target, rows, kDitHiddenSize,
+                          kDitModulationSlots, 5, run_stream);
+    }
   }
-  if (!CheckLaunch("H3 DiT MLP gated residual", error)) {
+  if (!CheckLaunch("H3 DiT feed-forward residual", error))
     return false;
-  }
-  const std::uint32_t attention_dispatches =
-      impl_->row_parallel_attention ? (rows > kShortAttentionRows ? 2U : 1U)
-                                    : 1U;
-  telemetry->dispatches = (input_rms_prepared ? 10U : 11U) +
-                          attention_dispatches -
-                          (impl_->native_projections ? 3U : 0U);
-  if (impl_->native_projections && rows % 128 != 0)
-    telemetry->dispatches += 3;  // Attention output, FFN up/down tail tiles.
+  // Native: two AdaLNs, attention and five projections.
+  telemetry->dispatches = impl_->native_projections ? 8U
+                          : input_rms_prepared      ? 11U
+                                                    : 12U;
   telemetry->attention_backend =
-      impl_->row_parallel_attention ? "hip_bf16_wmma_flash" : "scalar";
+      impl_->native_projections ? "hip_bf16_wmma_flash" : "scalar";
   if (device_run) {
     return true;
   }
@@ -1570,7 +1606,7 @@ std::uintptr_t DitBlockSession::scratch_address() const noexcept {
 }
 
 std::uint64_t DitBlockSession::weight_bytes() const noexcept {
-  return impl_ == nullptr ? 0 : impl_->weight_bytes;
+  return impl_ == nullptr ? 0 : impl_->weights->bytes;
 }
 
 std::uint64_t DitBlockSession::activation_bytes() const noexcept {

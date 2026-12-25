@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <gufo/ext/experimental/rocblas_gemm.hpp>
 #include <limits>
 #include <memory>
 #include <string>
@@ -24,9 +25,9 @@
 #include <utility>
 #include <vector>
 
-#include <gufo/ext/experimental/rocblas_gemm.hpp>
 #include "src/models/minimax_h3/runtime.hpp"
 #include "src/models/minimax_h3/vision_tower.hpp"
+#include "src/models/minimax_h3/weight_loader.hpp"
 
 #if defined(ENGINE_ENABLE_HIP)
 
@@ -398,67 +399,6 @@ std::uint16_t HostFloatToBf16(float value) {
   return static_cast<std::uint16_t>((bits + rounding) >> 16U);
 }
 
-// --- inventory weight loading ----------------------------------------------
-
-bool LoadRaw(const ModelInventory& inventory, std::string_view name,
-             std::vector<std::uint16_t>& out, std::string* error) {
-  const TensorDescriptor* descriptor = inventory.FindTensor(name);
-  if (descriptor == nullptr) {
-    Fail(error,
-         "MiniMax H3 vision tower tensor is missing: " + std::string(name));
-    return false;
-  }
-  if (descriptor->dtype != DType::kBFloat16) {
-    Fail(error,
-         "MiniMax H3 vision tower tensor dtype differs: " + std::string(name));
-    return false;
-  }
-  if (descriptor->payload_bytes % 2U != 0U ||
-      descriptor->payload_bytes > std::numeric_limits<std::size_t>::max()) {
-    Fail(error, "MiniMax H3 vision tower tensor payload invalid: " +
-                    std::string(name));
-    return false;
-  }
-  out.resize(static_cast<std::size_t>(descriptor->payload_bytes) / 2U);
-  const std::filesystem::path path = inventory.model_root() / descriptor->shard;
-  std::string open_error;
-  const platform::PlatformFile file = platform::OpenReadFile(path, &open_error);
-  if (!platform::FileValid(file)) {
-    Fail(error, "cannot open MiniMax H3 vision tower shard " + path.string() +
-                    ": " + open_error);
-    return false;
-  }
-  std::size_t read_bytes = 0;
-  while (read_bytes < descriptor->payload_bytes) {
-    const std::size_t result = platform::ReadFileAt(
-        file, reinterpret_cast<std::byte*>(out.data()) + read_bytes,
-        descriptor->payload_bytes - read_bytes,
-        descriptor->file_offset + read_bytes);
-    if (result == 0) {
-      platform::CloseFile(file);
-      Fail(error, "short read loading MiniMax H3 vision tower tensor " +
-                      std::string(name));
-      return false;
-    }
-    read_bytes += result;
-  }
-  platform::CloseFile(file);
-  return true;
-}
-
-bool Upload(hipStream_t stream, Buffer& buffer, const void* source,
-            std::size_t bytes, std::string* error) {
-  if (bytes == 0) {
-    return true;
-  }
-  if (hipMemcpyAsync(buffer.data(), source, bytes, hipMemcpyHostToDevice,
-                     stream) != hipSuccess) {
-    Fail(error, "MiniMax H3 vision tower weight upload failed");
-    return false;
-  }
-  return true;
-}
-
 bool IsCancelled(const CancellationToken* cancellation) {
   return cancellation != nullptr && cancellation->IsCancelled();
 }
@@ -467,8 +407,6 @@ bool IsCancelled(const CancellationToken* cancellation) {
 
 }  // namespace
 
-// Per-call device session; weights load fresh (single-shot keyframe encode;
-// caching is a later optimization, not a correctness concern).
 struct VisionTowerWeights {
   vt::Buffer patch_weight;
   vt::Buffer patch_bias;
@@ -483,41 +421,84 @@ struct VisionTowerWeights {
   };
   Merger merger;
   std::array<Merger, 3> deepstack{};
-  std::uint64_t bytes{0};
 };
 
-namespace {
-
-bool LoadMerger(const ModelInventory& inventory, const std::string& base,
-                VisionTowerWeights::Merger* merger, hipStream_t stream,
-                std::uint64_t* bytes, std::string* error) {
-  const std::string prefix = "model.visual." + base;
-  struct Item {
-    const char* suffix;
-    vt::Buffer VisionTowerWeights::Merger::* slot;
-  };
-  const Item items[] = {
-      {".norm.weight", &VisionTowerWeights::Merger::norm_w},
-      {".norm.bias", &VisionTowerWeights::Merger::norm_b},
-      {".linear_fc1.weight", &VisionTowerWeights::Merger::fc1_w},
-      {".linear_fc1.bias", &VisionTowerWeights::Merger::fc1_b},
-      {".linear_fc2.weight", &VisionTowerWeights::Merger::fc2_w},
-      {".linear_fc2.bias", &VisionTowerWeights::Merger::fc2_b},
-  };
-  for (const Item& item : items) {
-    std::vector<std::uint16_t> raw;
-    if (!vt::LoadRaw(inventory, prefix + item.suffix, raw, error)) {
-      return false;
-    }
-    vt::Buffer& slot = (merger->*(item.slot));
-    if (!slot.Allocate(raw.size() * 2U, error) ||
-        !vt::Upload(stream, slot, raw.data(), raw.size() * 2U, error)) {
-      return false;
-    }
-    *bytes += slot.bytes();
+std::shared_ptr<const VisionTowerWeights> LoadVisionTower(
+    const ModelInventory& inventory, const CancellationToken* cancellation,
+    std::string* error) {
+  using namespace vt;  // NOLINT
+  auto weights = std::make_shared<VisionTowerWeights>();
+  // Declared after the buffers, which it writes until it is gone.
+  const std::unique_ptr<WeightLoader> loader =
+      WeightLoader::Create(inventory, error);
+  if (loader == nullptr) {
+    return nullptr;
   }
-  return true;
+  const auto load = [&](const std::string& name, std::size_t elements,
+                        Buffer* slot) -> bool {
+    const TensorDescriptor* descriptor =
+        inventory.FindTensor("model.visual." + name);
+    if (descriptor == nullptr || descriptor->dtype != DType::kBFloat16 ||
+        descriptor->payload_bytes != elements * sizeof(std::uint16_t)) {
+      Fail(error,
+           "MiniMax H3 vision tower tensor is missing or differs: " + name);
+      return false;
+    }
+    return slot->Allocate(elements * sizeof(std::uint16_t), error) &&
+           loader->Load(*descriptor, slot->data(), cancellation, error);
+  };
+  const auto load_merger = [&](const std::string& base, std::size_t norm,
+                               VisionTowerWeights::Merger* merger) -> bool {
+    return load(base + ".norm.weight", norm, &merger->norm_w) &&
+           load(base + ".norm.bias", norm, &merger->norm_b) &&
+           load(base + ".linear_fc1.weight", kMergeIn * kMergeIn,
+                &merger->fc1_w) &&
+           load(base + ".linear_fc1.bias", kMergeIn, &merger->fc1_b) &&
+           load(base + ".linear_fc2.weight", kOut * kMergeIn, &merger->fc2_w) &&
+           load(base + ".linear_fc2.bias", kOut, &merger->fc2_b);
+  };
+  if (!load("patch_embed.proj.weight", kHidden * kPatchDim,
+            &weights->patch_weight) ||
+      !load("patch_embed.proj.bias", kHidden, &weights->patch_bias) ||
+      !load("pos_embed.weight", 2304U * kHidden, &weights->pos_table)) {
+    return nullptr;
+  }
+  for (std::uint32_t block = 0; block < kDepth; ++block) {
+    const std::string base = "blocks." + std::to_string(block);
+    auto& b = weights->blocks[block];
+    if (!load(base + ".norm1.weight", kHidden, &b.norm1_w) ||
+        !load(base + ".norm1.bias", kHidden, &b.norm1_b) ||
+        !load(base + ".attn.qkv.weight", kQkv * kHidden, &b.qkv_w) ||
+        !load(base + ".attn.qkv.bias", kQkv, &b.qkv_b) ||
+        !load(base + ".attn.proj.weight", kHidden * kHidden, &b.proj_w) ||
+        !load(base + ".attn.proj.bias", kHidden, &b.proj_b) ||
+        !load(base + ".norm2.weight", kHidden, &b.norm2_w) ||
+        !load(base + ".norm2.bias", kHidden, &b.norm2_b) ||
+        !load(base + ".mlp.linear_fc1.weight", kIntermediate * kHidden,
+              &b.fc1_w) ||
+        !load(base + ".mlp.linear_fc1.bias", kIntermediate, &b.fc1_b) ||
+        !load(base + ".mlp.linear_fc2.weight", kHidden * kIntermediate,
+              &b.fc2_w) ||
+        !load(base + ".mlp.linear_fc2.bias", kHidden, &b.fc2_b)) {
+      return nullptr;
+    }
+  }
+  if (!load_merger("merger", kHidden, &weights->merger)) {
+    return nullptr;
+  }
+  for (std::size_t tap = 0; tap < weights->deepstack.size(); ++tap) {
+    if (!load_merger("deepstack_merger_list." + std::to_string(tap), kMergeIn,
+                     &weights->deepstack[tap])) {
+      return nullptr;
+    }
+  }
+  if (!loader->Finish(error)) {
+    return nullptr;
+  }
+  return weights;
 }
+
+namespace {
 
 class Roc {
 public:
@@ -641,7 +622,7 @@ private:
   rocblas_handle handle_{nullptr};
 };
 
-bool EncodeOneVision(const ModelInventory& inventory,
+bool EncodeOneVision(const VisionTowerWeights& weights,
                      const KeyframeVision& vision,
                      const CancellationToken* cancellation,
                      std::vector<std::uint16_t>* output,
@@ -680,68 +661,6 @@ bool EncodeOneVision(const ModelInventory& inventory,
   Roc roc;
   if (!roc.ok()) {
     Fail(error, "MiniMax H3 vision tower rocBLAS init failed");
-    cleanup();
-    return false;
-  }
-
-  // --- weights --------------------------------------------------------------
-  VisionTowerWeights weights;
-  std::uint64_t loaded_bytes = 0;
-  const auto load = [&](const std::string& name, std::size_t elements,
-                        vt::Buffer* slot) -> bool {
-    std::vector<std::uint16_t> raw;
-    if (!LoadRaw(inventory, name, raw, error)) {
-      return false;
-    }
-    if (raw.size() != elements) {
-      Fail(error, "MiniMax H3 vision tower tensor shape differs: " + name);
-      return false;
-    }
-    if (!slot->Allocate(raw.size() * 2U, error) ||
-        !Upload(stream, *slot, raw.data(), raw.size() * 2U, error)) {
-      return false;
-    }
-    loaded_bytes += slot->bytes();
-    return true;
-  };
-  if (!load("model.visual.patch_embed.proj.weight", kHidden * kPatchDim,
-            &weights.patch_weight) ||
-      !load("model.visual.patch_embed.proj.bias", kHidden,
-            &weights.patch_bias) ||
-      !load("model.visual.pos_embed.weight", 2304U * kHidden,
-            &weights.pos_table)) {
-    cleanup();
-    return false;
-  }
-  for (std::uint32_t block = 0; block < kDepth; ++block) {
-    const std::string base = "model.visual.blocks." + std::to_string(block);
-    auto& b = weights.blocks[block];
-    if (!load(base + ".norm1.weight", kHidden, &b.norm1_w) ||
-        !load(base + ".norm1.bias", kHidden, &b.norm1_b) ||
-        !load(base + ".attn.qkv.weight", kQkv * kHidden, &b.qkv_w) ||
-        !load(base + ".attn.qkv.bias", kQkv, &b.qkv_b) ||
-        !load(base + ".attn.proj.weight", kHidden * kHidden, &b.proj_w) ||
-        !load(base + ".attn.proj.bias", kHidden, &b.proj_b) ||
-        !load(base + ".norm2.weight", kHidden, &b.norm2_w) ||
-        !load(base + ".norm2.bias", kHidden, &b.norm2_b) ||
-        !load(base + ".mlp.linear_fc1.weight", kIntermediate * kHidden,
-              &b.fc1_w) ||
-        !load(base + ".mlp.linear_fc1.bias", kIntermediate, &b.fc1_b) ||
-        !load(base + ".mlp.linear_fc2.weight", kHidden * kIntermediate,
-              &b.fc2_w) ||
-        !load(base + ".mlp.linear_fc2.bias", kHidden, &b.fc2_b)) {
-      cleanup();
-      return false;
-    }
-  }
-  if (!LoadMerger(inventory, "merger", &weights.merger, stream, &loaded_bytes,
-                  error) ||
-      !LoadMerger(inventory, "deepstack_merger_list.0", &weights.deepstack[0],
-                  stream, &loaded_bytes, error) ||
-      !LoadMerger(inventory, "deepstack_merger_list.1", &weights.deepstack[1],
-                  stream, &loaded_bytes, error) ||
-      !LoadMerger(inventory, "deepstack_merger_list.2", &weights.deepstack[2],
-                  stream, &loaded_bytes, error)) {
     cleanup();
     return false;
   }
@@ -1070,14 +989,15 @@ bool EncodeOneVision(const ModelInventory& inventory,
 
 }  // namespace
 
-bool EncodeVision(const ModelInventory& inventory, const KeyframeVision& vision,
+bool EncodeVision(const VisionTowerWeights& weights,
+                  const KeyframeVision& vision,
                   const CancellationToken* cancellation,
                   std::vector<std::uint16_t>* output,
                   std::vector<std::uint16_t>* deepstack, std::string* error) {
   if (deepstack != nullptr) {
     deepstack->clear();
   }
-  return EncodeOneVision(inventory, vision, cancellation, output, deepstack,
+  return EncodeOneVision(weights, vision, cancellation, output, deepstack,
                          error);
 }
 

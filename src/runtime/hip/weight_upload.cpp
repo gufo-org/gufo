@@ -21,8 +21,10 @@ namespace gufo::hip {
 namespace {
 
 constexpr std::size_t kAlignment = 4096;
-constexpr std::size_t kChunkBytes = 16ULL << 20;
-constexpr std::size_t kReaders = 16;
+constexpr std::size_t kLargeChunkBytes = 16ULL << 20;
+constexpr std::size_t kLargeReaders = 16;
+constexpr std::size_t kSmallChunkBytes = 4ULL << 20;
+constexpr std::size_t kSmallReaders = 8;
 constexpr std::size_t kMaxColumnRanges = 16;
 
 void PackColumnRanges(const void* payload, void* pack_buffer, std::size_t rows,
@@ -87,8 +89,11 @@ struct WeightUpload::State {
     // one synchronous handle.
     platform::PlatformFile direct{platform::kInvalidFile};
     std::uint32_t direct_shard{0xffffffffu};
+    // Position of the task being transferred.
+    std::uint64_t running{UINT64_MAX};
   };
   struct Task {
+    std::uint64_t position{0};
     std::uint32_t shard{0};
     std::uint64_t offset{0};
     std::size_t size{0};
@@ -104,14 +109,17 @@ struct WeightUpload::State {
     std::uint32_t peer_range_count{0};
   };
 
+  std::size_t chunk_bytes{kLargeChunkBytes};
   std::vector<Shard> shards;
   HostAllocations host_allocations;
-  std::array<Slot, kReaders> slots{};
+  std::vector<hipStream_t> streams;
+  std::vector<Slot> slots;
   std::vector<std::jthread> readers;
   std::mutex mutex;
   std::condition_variable changed;
+  std::condition_variable completed;
   std::deque<Task> queue;
-  std::size_t pending{0};
+  std::uint64_t queued{0};
   bool stopping{false};
   std::string failure;
 
@@ -126,9 +134,9 @@ struct WeightUpload::State {
     readers.clear();
     for (auto& slot : slots) {
       platform::CloseFile(slot.direct);
-      if (slot.stream != nullptr) {
-        (void)hipStreamDestroy(slot.stream);
-      }
+    }
+    for (hipStream_t stream : streams) {
+      (void)hipStreamDestroy(stream);
     }
     for (const auto& shard : shards) {
       platform::CloseFile(shard.fd);
@@ -147,9 +155,25 @@ struct WeightUpload::State {
     if (failure.empty()) {
       failure = std::move(message);
     }
-    pending -= queue.size();
     queue.clear();
     changed.notify_all();
+    completed.notify_all();
+  }
+
+  void Push(Task task) {
+    // Caller holds mutex.
+    task.position = queued++;
+    queue.push_back(task);
+    changed.notify_one();
+  }
+
+  // Every task before this position is done or was dropped by a failure.
+  std::uint64_t Completed() const {
+    auto position = queue.empty() ? queued : queue.front().position;
+    for (const auto& slot : slots) {
+      position = std::min(position, slot.running);
+    }
+    return position;
   }
 
   bool EnsurePackBuffer(Slot& slot) {
@@ -160,7 +184,7 @@ struct WeightUpload::State {
     if (slot.pack_buffer != nullptr) {
       return true;
     }
-    return host_allocations.Allocate(&slot.pack_buffer, kChunkBytes) ==
+    return host_allocations.Allocate(&slot.pack_buffer, chunk_bytes) ==
            hipSuccess;
   }
 
@@ -273,22 +297,19 @@ struct WeightUpload::State {
         }
         task = queue.front();
         queue.pop_front();
+        slot.running = task.position;
         changed.notify_one();
       }
       auto error = Transfer(task, slot);
-      bool done = false;
       {
         std::lock_guard lock(mutex);
-        --pending;
+        slot.running = UINT64_MAX;
         if (!error.empty()) {
           Fail(std::move(error));
           continue;
         }
-        done = (pending == 0);
       }
-      if (done) {
-        changed.notify_all();
-      }
+      completed.notify_all();
     }
   }
 };
@@ -297,9 +318,13 @@ WeightUpload::WeightUpload() : state_(std::make_unique<State>()) {}
 WeightUpload::~WeightUpload() = default;
 
 std::unique_ptr<WeightUpload> WeightUpload::Create(
-    std::span<const core::GgufMappedRegion> regions, std::string* error) {
+    std::span<const core::GgufMappedRegion> regions, std::string* error,
+    Staging staging) {
   std::unique_ptr<WeightUpload> uploader(new WeightUpload());
   auto& s = *uploader->state_;
+  const bool small = staging == Staging::kSmall;
+  s.chunk_bytes = small ? kSmallChunkBytes : kLargeChunkBytes;
+  s.slots.resize(small ? kSmallReaders : kLargeReaders);
   for (const auto& region : regions) {
     auto& shard = s.shards.emplace_back();
     shard.fd = platform::DuplicateFile(region.file_descriptor);
@@ -318,13 +343,17 @@ std::unique_ptr<WeightUpload> WeightUpload::Create(
   for (std::size_t i = 0; i < s.slots.size(); ++i) {
     auto& slot = s.slots[i];
     // An unaligned read starts up to kAlignment - 1 bytes early and rounds
-    // its end up, so a full kChunkBytes read needs at most one more kAlignment.
-    constexpr std::size_t bytes = kChunkBytes + kAlignment;
+    // its end up, so a read of a full chunk needs at most one more kAlignment.
+    const std::size_t bytes = s.chunk_bytes + kAlignment;
     std::string what = "host buffer of " + std::to_string(bytes) + " bytes";
     auto status = s.host_allocations.Allocate(&slot.buffer, bytes);
-    if (status == hipSuccess) {
+    if (status == hipSuccess && (!small || s.streams.empty())) {
       what = "stream";
-      status = hipStreamCreateWithFlags(&slot.stream, hipStreamNonBlocking);
+      hipStream_t stream = nullptr;
+      status = hipStreamCreateWithFlags(&stream, hipStreamNonBlocking);
+      if (status == hipSuccess) {
+        s.streams.push_back(stream);
+      }
     }
     if (status != hipSuccess) {
       s.Fail("weight upload staging allocation failed: slot " +
@@ -334,6 +363,7 @@ std::unique_ptr<WeightUpload> WeightUpload::Create(
       s.Status(error);
       return nullptr;
     }
+    slot.stream = s.streams.back();
   }
   try {
     for (auto& slot : s.slots) {
@@ -366,12 +396,12 @@ bool WeightUpload::CopyDual(std::uint32_t shard, std::uint64_t offset,
   std::size_t done = 0;
   while (s.Status(error) && done < size) {
     s.changed.wait(lock, [&] {
-      return !s.failure.empty() || s.queue.size() < 2 * kReaders;
+      return !s.failure.empty() || s.queue.size() < 2 * s.slots.size();
     });
     if (!s.Status(error)) {
       break;
     }
-    const auto count = std::min(size - done, kChunkBytes);
+    const auto count = std::min(size - done, s.chunk_bytes);
     State::Task task;
     task.shard = shard;
     task.offset = offset + done;
@@ -379,10 +409,8 @@ bool WeightUpload::CopyDual(std::uint32_t shard, std::uint64_t offset,
     task.destination = device ? static_cast<char*>(device) + done : nullptr;
     task.peer_destination =
         peer_device ? static_cast<char*>(peer_device) + done : nullptr;
-    s.queue.push_back(task);
-    ++s.pending;
+    s.Push(task);
     done += count;
-    s.changed.notify_one();
   }
   return s.Status(error);
 }
@@ -398,7 +426,8 @@ bool WeightUpload::CopyColumns(std::uint32_t shard, std::uint64_t offset,
   std::size_t dst_row_bytes = 0;
   std::size_t peer_row_bytes = 0;
   bool valid = shard < s.shards.size() && offset <= s.shards[shard].size &&
-               rows > 0 && src_row_bytes > 0 && src_row_bytes <= kChunkBytes &&
+               rows > 0 && src_row_bytes > 0 &&
+               src_row_bytes <= s.chunk_bytes &&
                rows <= (s.shards[shard].size - offset) / src_row_bytes &&
                ranges.size() <= kMaxColumnRanges &&
                peer_ranges.size() <= kMaxColumnRanges &&
@@ -422,7 +451,7 @@ bool WeightUpload::CopyColumns(std::uint32_t shard, std::uint64_t offset,
     }
     const std::size_t max_row =
         std::max({src_row_bytes, dst_row_bytes, peer_row_bytes});
-    if (max_row > kChunkBytes || (dst_row_bytes > 0 && !device) ||
+    if (max_row > s.chunk_bytes || (dst_row_bytes > 0 && !device) ||
         (peer_row_bytes > 0 && !peer_device)) {
       valid = false;
     }
@@ -434,11 +463,11 @@ bool WeightUpload::CopyColumns(std::uint32_t shard, std::uint64_t offset,
   const std::size_t max_row =
       std::max({src_row_bytes, dst_row_bytes, peer_row_bytes});
   const std::size_t rows_per_chunk =
-      std::max<std::size_t>(1, kChunkBytes / max_row);
+      std::max<std::size_t>(1, s.chunk_bytes / max_row);
   std::size_t done_rows = 0;
   while (s.Status(error) && done_rows < rows) {
     s.changed.wait(lock, [&] {
-      return !s.failure.empty() || s.queue.size() < 2 * kReaders;
+      return !s.failure.empty() || s.queue.size() < 2 * s.slots.size();
     });
     if (!s.Status(error)) {
       break;
@@ -464,10 +493,8 @@ bool WeightUpload::CopyColumns(std::uint32_t shard, std::uint64_t offset,
     std::copy(ranges.begin(), ranges.end(), task.ranges.begin());
     task.peer_range_count = static_cast<std::uint32_t>(peer_ranges.size());
     std::copy(peer_ranges.begin(), peer_ranges.end(), task.peer_ranges.begin());
-    s.queue.push_back(task);
-    ++s.pending;
+    s.Push(task);
     done_rows += batch_rows;
-    s.changed.notify_one();
   }
   return s.Status(error);
 }
@@ -489,11 +516,20 @@ bool WeightUpload::CopyMapped(const void* source, std::size_t size,
   return false;
 }
 
-bool WeightUpload::Finish(std::string* error) {
+std::uint64_t WeightUpload::Position() const {
+  std::lock_guard lock(state_->mutex);
+  return state_->queued;
+}
+
+bool WeightUpload::Wait(std::uint64_t position, std::string* error) {
   auto& s = *state_;
   std::unique_lock lock(s.mutex);
-  s.changed.wait(lock, [&] { return s.pending == 0; });
+  s.completed.wait(lock, [&] { return s.Completed() >= position; });
   return s.Status(error);
+}
+
+bool WeightUpload::Finish(std::string* error) {
+  return Wait(Position(), error);
 }
 
 }  // namespace gufo::hip

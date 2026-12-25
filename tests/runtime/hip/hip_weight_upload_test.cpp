@@ -153,12 +153,42 @@ int main() {
           "reject a pointer outside the source mappings");
   Require(upload->Copy(1, source[1].size(), 0, nullptr, &error),
           "empty range at EOF");
-  Require(upload->Finish(&error), error);
+  // Wait returns once the copies up to its position are on the device, with
+  // later ones still queued.
+  const auto first_copies = upload->Position();
+  Device repeated(expected.size());
+  for (int i = 0; i < 4; ++i) {
+    Require(
+        upload->Copy(0, 0, expected_source[0].size(), repeated.data, &error),
+        error);
+  }
+  Require(upload->Position() > first_copies, "later copies move the position");
+  Require(upload->Wait(0, &error) && upload->Wait(first_copies, &error), error);
   std::vector<std::uint8_t> actual(expected.size());
   Require(hipMemcpy(actual.data(), device.data, actual.size(),
                     hipMemcpyDeviceToHost) == hipSuccess,
           "download uploaded bytes");
   Require(actual == expected, "all shard bytes and destination guards match");
+  Require(upload->Finish(&error), error);
+  Require(upload->Wait(upload->Position(), &error), error);
+
+  // The small staging splits the same ranges into more chunks.
+  Require(hipMemset(device.data, 0xa5, expected.size()) == hipSuccess &&
+              hipDeviceSynchronize() == hipSuccess,
+          "restore guards");
+  upload = WeightUpload::Create(regions, &error, WeightUpload::Staging::kSmall);
+  Require(upload != nullptr, error);
+  for (const auto& s : slices) {
+    Require(upload->CopyMapped(source[s.shard].data() + s.offset, s.size,
+                               static_cast<char*>(device.data) + s.destination,
+                               &error),
+            error);
+  }
+  Require(upload->Finish(&error), error);
+  Require(hipMemcpy(actual.data(), device.data, actual.size(),
+                    hipMemcpyDeviceToHost) == hipSuccess,
+          "download bytes of the small staging");
+  Require(actual == expected, "the small staging uploads the same bytes");
 
   // A rejected range cancels queued reads and still drains active transfers.
   for (int i = 0; i < 32; ++i) {
@@ -169,6 +199,7 @@ int main() {
   Require(!upload->Copy(1, std::numeric_limits<std::uint64_t>::max(), 1,
                         device.data, &error),
           "reject overflowing file offset");
+  Require(!upload->Wait(0, &error), "waiting reports an earlier failure");
   Require(!upload->Finish(&error), "failed upload reports failure after drain");
   upload.reset();
 

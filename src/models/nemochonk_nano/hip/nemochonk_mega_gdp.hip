@@ -5,6 +5,7 @@
 
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels_common.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_gdp.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_waits.hpp"
 
 namespace gufo::models::nemochonk::hipk {
 
@@ -49,7 +50,6 @@ enum : int {
   kSyncPrep,    // GdpPrep rows done
   kSyncOut,     // gdp_out blocks done
   kSyncExit,    // waves finished
-  kSyncErr,     // a wait gave up (sticky; never expected)
   kSyncPair = 8,
   kSyncConv = kSyncPair + kGdpPairs,
   kSyncHead = kSyncConv + kGdpPairs,
@@ -58,24 +58,12 @@ enum : int {
   kMegaSyncWords = kSyncNorm + kStripes,
 };
 
-/// Waits (the whole wave, uniformly) until *w >= target. Bounded: after
-/// about a second it sets the error word and returns instead of hanging.
-__device__ inline void MegaWait(unsigned* w, unsigned target, unsigned* err) {
-  for (unsigned i = 0; i < (1u << 24); ++i) {
-    if (__hip_atomic_load(w, __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_AGENT) >=
-        target)
-      return;
-    __builtin_amdgcn_s_sleep(2);
-  }
-  __hip_atomic_store(err, 1u, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
-}
-
-/// MegaWait for a whole block: wave 0 polls (fewer requests on the
+/// WaitAtLeast for a whole block: wave 0 polls (fewer requests on the
 /// counter's cache line), the others acquire after the barrier.
 __device__ inline void MegaBlockWait(unsigned* w, unsigned target,
-                                     unsigned* err) {
+                                     const WaitBound& waits) {
   if (threadIdx.x < kWave)
-    MegaWait(w, target, err);
+    WaitAtLeast<2>(w, target, waits);
   __syncthreads();
   __atomic_thread_fence(__ATOMIC_ACQUIRE);
 }
@@ -164,16 +152,17 @@ __device__ __forceinline__ void OutGemvStriped(
   }
 }
 
-/// The projection's k (kEmbd) as a compile-time constant at one row: its
-/// stripe loop unrolls, every stripe's weight loads in flight before the
-/// first FMA (the same products and sums). Four rows: slower (173 VGPRs).
+/// Stripes of the projection whose weight loads issue together
+/// (GemvQ8Rows): all at one row, which has the registers.
 template<int R>
-constexpr int kProjK = R == 1 ? kEmbd : 0;
+constexpr int kProjAhead = R == 1 ? 6 : 1;
 
 /// Waves per SIMD the kernel is compiled for (at least): 12 (120 VGPRs)
 /// where that spills nothing.
 template<int R>
-constexpr unsigned kMegaMinWaves = R == 1 ? 1 : R == 3 ? 10 : 12;
+constexpr unsigned kMegaMinWaves = R == 1   ? 1
+                                   : R == 3 ? 10
+                                            : 12;
 
 /// Blocks run in index order, so a wave only waits for lower-indexed blocks
 /// (or its own block's waves), which are resident or done:
@@ -194,9 +183,8 @@ constexpr unsigned kMegaMinWaves = R == 1 ? 1 : R == 3 ? 10 : 12;
 /// last one's kept rows, which the conv and recurrence waves do before they
 /// wait for this launch's rows.
 template<int R, bool kLog, bool kTail>
-__global__ __launch_bounds__(kMegaThreads)
-    __attribute__((amdgpu_waves_per_eu(kMegaMinWaves<R>))) void GdpMegaKernel(
-        GdpMegaArgs A) {
+__global__ __launch_bounds__(kMegaThreads) __attribute__((
+    amdgpu_waves_per_eu(kMegaMinWaves<R>))) void GdpMegaKernel(GdpMegaArgs A) {
   // GemvQ8's shapes: rows 3 runs the 4-token block, inexact.
   constexpr int kPT = R == 3 ? 4 : R;
   // One row: the recurrence of a known row count unrolls into few
@@ -216,7 +204,7 @@ __global__ __launch_bounds__(kMegaThreads)
   __shared__ __attribute__((aligned(16))) float4 lds[kLds];
   auto* sx = reinterpret_cast<float4(*)[4][kWave]>(lds);
   unsigned* sync = A.sync;
-  unsigned* err = sync + kSyncErr;
+  const WaitBound waits = A.waits;
   const int tid = static_cast<int>(threadIdx.x);
   const int lane = tid % kWave;
   // Uniform, so that a wave's rows and head address from scalar registers.
@@ -229,16 +217,20 @@ __global__ __launch_bounds__(kMegaThreads)
         sync + kSyncExit, waves, __ATOMIC_ACQ_REL, __HIP_MEMORY_SCOPE_AGENT);
     if (old + waves == total_waves)
       for (int i = 0; i < kMegaSyncWords; ++i)
-        if (i != kSyncErr)
-          sync[i] = 0;
+        sync[i] = 0;
   };
   const auto block_done = [&](unsigned* word) {
     __threadfence();
     __syncthreads();
     if (tid == 0) {
-      if (word != nullptr)
-        __hip_atomic_fetch_add(word, 1u, __ATOMIC_RELEASE,
-                               __HIP_MEMORY_SCOPE_AGENT);
+      if (word != nullptr) {
+        const unsigned old = __hip_atomic_fetch_add(word, 1u, __ATOMIC_RELEASE,
+                                                    __HIP_MEMORY_SCOPE_AGENT);
+        if (A.pairs_done != nullptr && word >= sync + kSyncPair &&
+            word < sync + kSyncConv && old == kPairProjBlocks - 1)
+          __hip_atomic_fetch_add(A.pairs_done, 1u, __ATOMIC_RELAXED,
+                                 __HIP_MEMORY_SCOPE_AGENT);
+      }
       finish(kMegaWaves);
     }
   };
@@ -273,17 +265,18 @@ __global__ __launch_bounds__(kMegaThreads)
     word = sync + kSyncGate + (b0 - kPairsEnd) / kStripeGateBlocks;
   }
   if (row_base >= 0) {
-    GemvQ8Rows<kPT, kGemvRowsPerWave, kMegaWaves, R != 3, kProjK<R>>(
-        row_base, 0, lane, wave, sx, A.proj_w.qs, A.proj_w.d, A.proj_w.n,
-        A.proj_w.k, A.proj_w.ldq, A.x, A.ldx, A.proj, A.ld_proj, R,
-        static_cast<int>(Epilogue::kStore));
+    GemvQ8Rows<kPT, kGemvRowsPerWave, kMegaWaves, R != 3, kEmbd, true,
+               kProjAhead<R>>(row_base, 0, lane, wave, sx, A.proj_w.qs,
+                              A.proj_w.d, A.proj_w.n, A.proj_w.k, A.proj_w.ldq,
+                              A.x, A.ldx, A.proj, A.ld_proj, R,
+                              static_cast<int>(Epilogue::kStore));
     block_done(word);
     return;
   }
   int b = b0 - kAbBlocks;
   if (b == 0) {
     if (wave < R) {
-      MegaWait(sync + kSyncAb, kAbBlocks, err);
+      WaitAtLeast<2>(sync + kSyncAb, kAbBlocks, waits);
       GdpPrepRow(wave, lane, A.proj, A.ld_proj, A.alpha_off, A.beta_off, A.a,
                  A.dt_bias, A.beta, A.g);
       wave_signal(sync + kSyncPrep);
@@ -296,7 +289,7 @@ __global__ __launch_bounds__(kMegaThreads)
     const int p = b / kPairBlocks, lb = b % kPairBlocks;
     const int u = (lb - kPairProjBlocks) * kMegaWaves + wave;
     if (u < kPairConv) {
-      MegaWait(sync + kSyncPair + p, kPairProjBlocks, err);
+      WaitAtLeast<2>(sync + kSyncPair + p, kPairProjBlocks, waits);
       GdpConvWave<kLog>(PairConvGroup(p, u), 0, lane, A.delta == nullptr,
                         A.proj, A.ld_proj, A.hist, A.conv_w, A.conv,
                         kGdpChannels, R, A.tree_mode, A.replay);
@@ -305,15 +298,15 @@ __global__ __launch_bounds__(kMegaThreads)
       const int r = u - kPairConv;
       const int h = 2 * p + r / kRecurBlocksPerHead;
       const auto ready = [&]() {
-        MegaWait(sync + kSyncConv + p, kPairConv, err);
-        MegaWait(sync + kSyncPrep, R, err);
+        WaitAtLeast<2>(sync + kSyncConv + p, kPairConv, waits);
+        WaitAtLeast<2>(sync + kSyncPrep, R, waits);
       };
       float* wl = reinterpret_cast<float*>(lds);
       const int by = r % kRecurBlocksPerHead;
       if constexpr (!kLog) {
         ready();
-        GdpRecurBlock<kAhead>(h, by, lane, wl + wave * kWave, A.state,
-                                     A.conv, A.beta, A.g, A.out, A.ldo, R);
+        GdpRecurBlock<kAhead>(h, by, lane, wl + wave * kWave, A.state, A.conv,
+                              A.beta, A.g, A.out, A.ldo, R);
       } else {
         float* parent = kParentLds > 0
                             ? wl + kRecLds * 4 + wave * kWave * kRecurKeys
@@ -321,9 +314,8 @@ __global__ __launch_bounds__(kMegaThreads)
         const GdpRecurLog<decltype(ready)> log{A.replay, A.delta, parent,
                                                ready};
         if constexpr (!kLdsRec)
-          GdpRecurBlock<kAhead>(h, by, lane, wl + wave * kWave, A.state,
-                                       A.conv, A.beta, A.g, A.out, A.ldo, R,
-                                       A.tree_mode, log);
+          GdpRecurBlock<kAhead>(h, by, lane, wl + wave * kWave, A.state, A.conv,
+                                A.beta, A.g, A.out, A.ldo, R, A.tree_mode, log);
         else
           GdpRecurBlockLds(h, by, lane, wl + wave * kRecurLdsFloats, A.state,
                            A.conv, A.beta, A.g, A.out, A.ldo, R, log);
@@ -337,8 +329,8 @@ __global__ __launch_bounds__(kMegaThreads)
   b -= kGateBlocks;
   if (b < kNormBlocks) {
     const int h = b * kMegaWaves + wave;
-    MegaWait(sync + kSyncHead + h, kRecurBlocksPerHead, err);
-    MegaWait(sync + kSyncGate + b, kStripeGateBlocks, err);
+    WaitAtLeast<2>(sync + kSyncHead + h, kRecurBlocksPerHead, waits);
+    WaitAtLeast<2>(sync + kSyncGate + b, kStripeGateBlocks, waits);
     for (int t = 0; t < R; ++t)
       GdpGateNormHead(h, t, lane, A.out, A.ldo, A.gate, A.ld_gate, A.norm,
                       A.eps, nullptr);
@@ -353,13 +345,13 @@ __global__ __launch_bounds__(kMegaThreads)
       OutGemvStriped<kOutGroups>(
           b * kMegaWaves * kOutGroups + wave, lane, A.out_w.qs, A.out_w.d,
           A.out_w.ldq, A.out, A.y, [&](int st) {
-            MegaBlockWait(sync + kSyncNorm + st, kMegaWaves, err);
+            MegaBlockWait(sync + kSyncNorm + st, kMegaWaves, waits);
           });
       block_done(sync + kSyncOut);
       return;
     }
     b -= kOutBlocks;
-    MegaBlockWait(sync + kSyncOut, kOutBlocks, err);
+    MegaBlockWait(sync + kSyncOut, kOutBlocks, waits);
     HcWriteReadRow<false, false>(b, reinterpret_cast<float*>(lds), A.streams,
                                  nullptr, nullptr, nullptr, A.mix, A.write, A.y,
                                  A.hc_read, A.hc_norm, A.xf, nullptr, nullptr,
@@ -368,12 +360,30 @@ __global__ __launch_bounds__(kMegaThreads)
   }
 }
 
+static_assert(kGdpMegaPairs == kGdpPairs);
+
+__global__ __launch_bounds__(kWave) void GdpWaitPairsKernel(
+    const unsigned* done, unsigned target) {
+  for (int i = 0; i < (1 << 16); ++i) {
+    if (static_cast<int>(__hip_atomic_load(done, __ATOMIC_RELAXED,
+                                           __HIP_MEMORY_SCOPE_AGENT) -
+                         target) >= 0)
+      return;
+    __builtin_amdgcn_s_sleep(4);
+  }
+}
+
 }  // namespace
+
+void GdpWaitPairs(hipStream_t s, const unsigned* pairs_done, unsigned target) {
+  GdpWaitPairsKernel<<<1, kWave, 0, s>>>(pairs_done, target);
+}
 
 GdpMegaRan GdpLayerMega(hipStream_t s, const GdpMegaArgs& a) {
   const int rows = a.rows;
   if (rows < 1 || rows > kMaxRows || a.sync == nullptr ||
-      a.proj_w.n != kGdpProjRows || a.proj_w.k != kEmbd)
+      a.waits.gave_up == nullptr || a.proj_w.n != kGdpProjRows ||
+      a.proj_w.k != kEmbd || !a.proj_w.tail)
     return GdpMegaRan::kNo;
   // gdp_out and the HC write in the launch: one row (with more, holding
   // the gdp_out rows' weights costs the projection occupancy, and the tail

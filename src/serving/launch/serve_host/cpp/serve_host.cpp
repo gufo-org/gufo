@@ -19,7 +19,9 @@ GufoServeHost ServeHost::host() {
       .prepare_server = [](void* context,
                            GufoServeBytes subcommand) noexcept -> bool {
         return Call<ServeHost>(context, false, [&](ServeHost& self) {
-          return self.context_.PrepareServerOptions(ServeText(subcommand));
+          return self.context_.PrepareServerOptions(
+              ServeText(subcommand),
+              self.hardware_queues_ ? self.hardware_queues_() : 0);
         });
       },
       .check_only = [](void* context) noexcept -> bool {
@@ -52,13 +54,18 @@ GufoServeHost ServeHost::host() {
                                });
       },
       .load_completed =
-          [](void* context, GufoServeBytes details) noexcept {
+          [](void* context, GufoServeBytes details, bool gpu_loaded) noexcept {
             Call<ServeHost>(context, [&](ServeHost& self) {
               if (self.load_log_)
-                self.load_log_->Complete(ServeText(details));
+                self.load_log_->Complete(ServeText(details), gpu_loaded);
             });
           },
   };
+}
+
+const ext::ParsedOptions& ServeHost::provider_options() const {
+  static const ext::ParsedOptions kNone;
+  return provider_options_ ? *provider_options_ : kNone;
 }
 
 GufoServeOpen ServeHost::Open(GufoServeBytes model, std::string* text) {
@@ -82,6 +89,8 @@ ServeResult ServeHost::Stopped(std::int32_t exit_code) const {
       std::rethrow_exception(load_error_);
     throw std::logic_error("Rust serve launch failed internally");
   }
+  if (exit_code == GUFO_SERVE_EXIT_USAGE_HELP)
+    return ServeResult{.exit_code = 2, .print_usage = true};
   return ServeResult{.exit_code = exit_code};
 }
 

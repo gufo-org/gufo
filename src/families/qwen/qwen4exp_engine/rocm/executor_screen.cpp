@@ -7,6 +7,7 @@
 #include <gufo/ext/experimental/hip_utils.hpp>
 #include <mutex>
 
+#include "src/families/qwen/qwen4exp_engine/rocm/buffer_sink.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 
@@ -32,36 +33,26 @@ struct Executor::ScreenList {
   std::array<float, kKeptEntries> logits;
 };
 
-bool Executor::AllocateScreen(std::vector<void*>& buffers, std::string* error) {
+bool Executor::AllocateScreen(BufferSink& sink) {
   const std::size_t vocab = config().vocab_size;
   // Zeroed once; every screened head leaves the words zero again.
-  screen_scratch_ = Alloc<std::uint8_t>(
-      buffers, qwen4exp_mmq_q8_0p_screen_scratch_bytes(), error);
-  screen_row_ = Alloc<float>(buffers, vocab, error);
+  screen_scratch_ =
+      sink.Take<std::uint8_t>(qwen4exp_mmq_q8_0p_screen_scratch_bytes());
+  screen_row_ = sink.Take<float>(vocab);
   const std::size_t words =
       (kQuietSlots + screen_slots_.size()) * ((vocab + 31) / 32);
-  screen_masks_ = Alloc<unsigned>(buffers, words, error);
+  screen_masks_ = sink.Take<unsigned>(words);
   constexpr std::size_t kEntries = kScreenRows * kKeptEntries;
-  void* mapped = nullptr;
-  if (!Check(host_allocations_.Allocate(&screen_masks_host_,
-                                        words * sizeof(unsigned)),
-             "pinned screen masks", error) ||
-      !Check(host_allocations_.Allocate(
-                 &screen_kept_host_, kEntries * sizeof(*screen_kept_host_),
-                 hipHostMallocMapped | hipHostMallocCoherent),
-             "pinned screened rows", error) ||
-      !Check(hipHostGetDevicePointer(&mapped, screen_kept_host_, 0),
-             "mapped screened rows", error))
+  constexpr unsigned kShared = hipHostMallocMapped | hipHostMallocCoherent;
+  if (!sink.Pinned(&screen_masks_host_, words * sizeof(unsigned),
+                   "pinned screen masks") ||
+      !sink.Pinned(&screen_kept_host_, kEntries * sizeof(*screen_kept_host_),
+                   "pinned screened rows", kShared) ||
+      !sink.Mapped(&screen_kept_, screen_kept_host_, "mapped screened rows") ||
+      !sink.Pinned(&screen_list_host_, sizeof(ScreenList),
+                   "pinned head row list", kShared) ||
+      !sink.Mapped(&screen_list_, screen_list_host_, "mapped head row list"))
     return false;
-  screen_kept_ = static_cast<qwen4exp_mmq_screen_entry*>(mapped);
-  if (!Check(host_allocations_.Allocate(
-                 &screen_list_host_, sizeof(ScreenList),
-                 hipHostMallocMapped | hipHostMallocCoherent),
-             "pinned head row list", error) ||
-      !Check(hipHostGetDevicePointer(&mapped, screen_list_host_, 0),
-             "mapped head row list", error))
-    return false;
-  screen_list_ = static_cast<ScreenList*>(mapped);
   screen_used_.fill(kKeptEntries);
   return true;
 }

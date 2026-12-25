@@ -155,6 +155,8 @@ struct SynthesisResult {
   std::size_t sample_count{0};
 };
 
+/// Polled while a call works; true asks it to stop. It is valid until that call
+/// returns. The services of `gufo serve` answer true to a later poll.
 using CancellationCheck = std::function<bool()>;
 
 /// Abstract capability runner for speech synthesis models.

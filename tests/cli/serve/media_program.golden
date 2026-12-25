@@ -1,0 +1,1437 @@
+=== audio loads ===
+serve audio-generation --root <dir>/root audio
+exit=2
+  err| Error: --model <DIR> is required for the audio-generation server
+serve audio-generation --root <dir>/root audio --model <dir>/refused
+exit=1
+  err| [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error loading audio-generation model: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+serve audio-generation --root <dir>/root audio --model <dir>/broken
+exit=1
+  err| [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/broken rss_mib=N host_available_mib=N
+  err| Error loading audio-generation model: the load threw
+  err| [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+serve audio-generation --root <dir>/root audio --model <dir>/incomplete
+exit=1
+  err| [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/incomplete rss_mib=N host_available_mib=N
+  err| Error loading audio-generation model: tokenizer.json is missing
+  err| [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+serve audio-generation --root <dir>/root audio --model <dir>/unknown
+exit=2
+  err| [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/unknown rss_mib=N host_available_mib=N
+  err| Error: no audio_generation provider claims <dir>/unknown
+  err| [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+serve audio-generation --root <dir>/root audio --model <dir>/model --ttl 0
+exit=2
+  err| Error: --ttl must be between 1 and 31536000 seconds
+serve audio-generation --root <dir>/root audio --model <dir>/model --ttl 31536001
+exit=2
+  err| Error: --ttl must be between 1 and 31536000 seconds
+serve audio-generation --root <dir>/root audio --model <dir>/model --host bad
+exit=2
+  err| Error: --host must be an IPv4 or IPv6 address
+serve audio-generation --root <dir>/root audio --model <dir>/refused --fake-size 3
+exit=1
+  err| [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error loading audio-generation model: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=audio_generation rss_mib=N host_available_mib=N
+serve audio-generation --root <dir>/root audio --model <dir>/refused --fake-size x
+exit=2
+  err| Error: invalid value for --fake-size: x
+[POSIX] serve audio-generation --model <dir>/model --root <dir>/a file
+exit=1
+  err| Error enabling the audio-generation service: cannot create media job root <dir>/a file: Not a directory
+=== frames loads ===
+serve frame-postprocess --root <dir>/root frames
+exit=2
+  err| Error: --model <DIR> is required for the frame-postprocess server
+serve frame-postprocess --root <dir>/root frames --model <dir>/refused
+exit=1
+  err| [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error loading frame-postprocess model: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+serve frame-postprocess --root <dir>/root frames --model <dir>/broken
+exit=1
+  err| [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/broken rss_mib=N host_available_mib=N
+  err| Error loading frame-postprocess model: the load threw
+  err| [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+serve frame-postprocess --root <dir>/root frames --model <dir>/incomplete
+exit=1
+  err| [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/incomplete rss_mib=N host_available_mib=N
+  err| Error loading frame-postprocess model: tokenizer.json is missing
+  err| [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+serve frame-postprocess --root <dir>/root frames --model <dir>/unknown
+exit=2
+  err| [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/unknown rss_mib=N host_available_mib=N
+  err| Error: no frame_postprocess provider claims <dir>/unknown
+  err| [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+serve frame-postprocess --root <dir>/root frames --model <dir>/model --ttl 0
+exit=2
+  err| Error: --ttl must be between 1 and 31536000 seconds
+serve frame-postprocess --root <dir>/root frames --model <dir>/model --ttl 31536001
+exit=2
+  err| Error: --ttl must be between 1 and 31536000 seconds
+serve frame-postprocess --root <dir>/root frames --model <dir>/model --host bad
+exit=2
+  err| Error: --host must be an IPv4 or IPv6 address
+serve frame-postprocess --root <dir>/root frames --model <dir>/refused --fake-size 3
+exit=1
+  err| [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error loading frame-postprocess model: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=frame_postprocess rss_mib=N host_available_mib=N
+serve frame-postprocess --root <dir>/root frames --model <dir>/refused --fake-size x
+exit=2
+  err| Error: invalid value for --fake-size: x
+[POSIX] serve frame-postprocess --model <dir>/model --root <dir>/a file
+exit=1
+  err| Error enabling the frame-postprocess service: cannot create media job root <dir>/a file: Not a directory
+=== object loads ===
+serve object-generation --root <dir>/root object
+exit=2
+  err| Error: --model <DIR> is required for the object-generation server
+serve object-generation --root <dir>/root object --model <dir>/refused
+exit=1
+  err| [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error loading object-generation model: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+serve object-generation --root <dir>/root object --model <dir>/broken
+exit=1
+  err| [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/broken rss_mib=N host_available_mib=N
+  err| Error loading object-generation model: the load threw
+  err| [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+serve object-generation --root <dir>/root object --model <dir>/incomplete
+exit=1
+  err| [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/incomplete rss_mib=N host_available_mib=N
+  err| Error loading object-generation model: tokenizer.json is missing
+  err| [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+serve object-generation --root <dir>/root object --model <dir>/unknown
+exit=2
+  err| [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/unknown rss_mib=N host_available_mib=N
+  err| Error: no object_generation provider claims <dir>/unknown
+  err| [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+serve object-generation --root <dir>/root object --model <dir>/model --ttl 0
+exit=2
+  err| Error: --ttl must be between 1 and 31536000 seconds
+serve object-generation --root <dir>/root object --model <dir>/model --ttl 31536001
+exit=2
+  err| Error: --ttl must be between 1 and 31536000 seconds
+serve object-generation --root <dir>/root object --model <dir>/model --host bad
+exit=2
+  err| Error: --host must be an IPv4 or IPv6 address
+serve object-generation --root <dir>/root object --model <dir>/refused --fake-size 3
+exit=1
+  err| [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| Error loading object-generation model: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=object_generation rss_mib=N host_available_mib=N
+serve object-generation --root <dir>/root object --model <dir>/refused --fake-size x
+exit=2
+  err| Error: invalid value for --fake-size: x
+[POSIX] serve object-generation --model <dir>/model --root <dir>/a file
+exit=1
+  err| Error enabling the object-generation service: cannot create media job root <dir>/a file: Not a directory
+=== music lifecycle ===
+GET /health: 200 {"status":"ok","jobs_queued":0,"jobs_running":0}
+GET /ready: 200 {"status":"ready","model":"fake-musician","jobs_queued":0,"jobs_running":0}
+GET /v1/models: 200 {"object":"list","data":[{"id":"fake-musician","object":"model","created":N,"owned_by":"gufo","capability":"audio_generation","gufo":{"experimental":true,"duration":"exact","max_seconds":60,"score_formats":["abc"],"score_output":true,"sample_rate":8000,"channels":1,"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/audio/music","/v1/audio/sound-effects"],"fields":{"prompt":"required","video":"optional","video_id":"optional","plan_only":"optional","seed":"optional","duration":"required","response_format":"optional"}}}]}
+GET /v1/audio/music: 405 {"error":{"message":"use POST","type":"invalid_request_error","code":"method_not_allowed","param":null}}
+answer: 200 Location=/v1/audio/music/audio_<job> Content-Type=audio/wav RIFF,\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00@\x1f\x00\x00\x80>\x00\x00\x02\x00\x10\x00data\x08\x00\x00\x00\x00\x00\x00@\x00\xc0\xff\x7f
+silent: 500 Location=/v1/audio/music/audio_<job> Content-Type=application/json {"error":{"message":"the job failed","type":"server_error","code":"generation_failed","param":null}}
+fail: 500 Location=/v1/audio/music/audio_<job> Content-Type=application/json {"error":{"message":"the graph failed","type":"server_error","code":"generation_failed","param":null}}
+throw: 500 Location=/v1/audio/music/audio_<job> Content-Type=application/json {"error":{"message":"the runner threw","type":"server_error","code":"generation_failed","param":null}}
+refuse: 400 Content-Type=application/json {"error":{"message":"the model cannot play this","type":"invalid_request_error","code":"invalid_request","param":"prompt"}}
+unknown field: 400 Content-Type=application/json {"error":{"message":"unknown parameter 'nothing' for this route","type":"invalid_request_error","code":"unknown_parameter","param":"nothing"}}
+not JSON: 400 {"error":{"message":"Content-Type must be application/json or multipart/form-data","type":"invalid_request_error","code":"invalid_content_type","param":null}}
+job: 200 {"id":"audio_<job>","object":"audio.music","created_at":N,"status":"completed","model":"fake-musician","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"response_format":"wav","duration":1,"finish":"complete","seed":7,"score_format":"abc","sample_rate":8000,"channels":1,"seconds":5e-04,"telemetry":{"steps":2},"phase":"completed","completed":1,"total":2,"files":["content","score"]}}
+kept: 3600 s
+content: 200 Content-Type=audio/wav RIFF,\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00@\x1f\x00\x00\x80>\x00\x00\x02\x00\x10\x00data\x08\x00\x00\x00\x00\x00\x00@\x00\xc0\xff\x7f
+score: 200 Content-Type=text/plain; charset=utf-8 X:1
+nothing: 404 Content-Type=application/json {"error":{"message":"not found","type":"invalid_request_error","code":"not_found","param":null}}
+files: audio .gufo-media-job; audio .gufo-media-job; audio .gufo-media-job; audio .gufo-media-job content score; audio .gufo-media-job content score
+GET: 200 {"id":"audio_<job>","object":"audio.music","created_at":N,"status":"completed","model":"fake-musician","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"response_format":"wav","duration":1,"finish":"complete","seed":7,"score_format":"abc","sample_rate":8000,"channels":1,"seconds":5e-04,"telemetry":{"steps":2},"phase":"completed","completed":1,"total":2,"files":["content","score"]}}
+DELETE: 200 {"id":"audio_<job>","object":"audio.music.deleted","deleted":true}
+DELETE: 404 {"error":{"message":"job not found","type":"invalid_request_error","code":"job_not_found","param":null}}
+GET: 404 {"error":{"message":"job not found","type":"invalid_request_error","code":"job_not_found","param":null}}
+failed job: 200 {"id":"audio_<job>","object":"audio.music","created_at":N,"status":"failed","model":"fake-musician","progress":50,"completed_at":N,"expires_at":N,"error":{"code":"generation_failed","message":"the graph failed"},"gufo":{"response_format":"wav","duration":1,"phase":"compose","completed":1,"total":2,"files":[]}}
+its content: 409 {"error":{"message":"the job has not completed","type":"invalid_request_error","code":"job_not_ready","param":null}}
+files after the end: audio .gufo-media-job; audio .gufo-media-job; audio .gufo-media-job; audio .gufo-media-job; audio .gufo-media-job content score
+exit=0
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=fake-musician provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=audio_<job> event=queued kind=music model=fake-musician
+  | [ERROR] [model] duration=1.000000
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=audio_<job> event=finished state=completed
+  | [INFO] [media] job=audio_<job> event=queued kind=music model=fake-musician
+  | [ERROR] [model] duration=1.000000
+  | [ERROR] [model] began silent
+  | [ERROR] [model] finished silent
+  | [INFO] [media] job=audio_<job> event=finished state=failed
+  | [INFO] [media] job=audio_<job> event=queued kind=music model=fake-musician
+  | [ERROR] [model] duration=1.000000
+  | [ERROR] [model] began fail
+  | [ERROR] [model] finished fail
+  | [INFO] [media] job=audio_<job> event=finished state=failed
+  | [INFO] [media] job=audio_<job> event=queued kind=music model=fake-musician
+  | [ERROR] [model] duration=1.000000
+  | [ERROR] [model] began throw
+  | [INFO] [media] job=audio_<job> event=finished state=failed
+  | [INFO] [media] job=audio_<job> event=queued kind=music model=fake-musician
+  | [ERROR] [model] duration=1.000000
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=audio_<job> event=finished state=completed
+  | [INFO] [media] job=audio_<job> event=queued kind=music model=fake-musician
+  | [ERROR] [model] duration=1.000000
+  | [ERROR] [model] began fail
+  | [ERROR] [model] finished fail
+  | [INFO] [media] job=audio_<job> event=finished state=failed
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] a late report does not count
+  | [ERROR] [model] unloaded
+=== music queue ===
+running: 200 {"id":"audio_<job>","object":"audio.music","created_at":N,"status":"in_progress","model":"fake-musician","progress":50,"completed_at":null,"expires_at":null,"error":null,"gufo":{"response_format":"wav","duration":1,"phase":"compose","completed":1,"total":2,"files":[]}}
+queued: 200 {"id":"audio_<job>","object":"audio.music","created_at":N,"status":"queued","model":"fake-musician","progress":0,"completed_at":null,"expires_at":null,"error":null,"gufo":{"response_format":"wav","duration":1,"phase":"queued","completed":0,"total":0,"files":[]}}
+its content: 409 {"error":{"message":"the job has not completed","type":"invalid_request_error","code":"job_not_ready","param":null}}
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+health: 200 {"status":"ok","jobs_queued":4,"jobs_running":1}
+drop one: 200 {"id":"audio_<job>","object":"audio.music.deleted","deleted":true}
+stop the first: 200 {"id":"audio_<job>","object":"audio.music.deleted","deleted":true}
+then: 200 {"id":"audio_<job>","object":"audio.music","created_at":N,"status":"completed","model":"fake-musician","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"response_format":"wav","duration":1,"finish":"complete","seed":7,"score_format":"abc","sample_rate":8000,"channels":1,"seconds":5e-04,"telemetry":{"steps":2},"phase":"completed","completed":1,"total":2,"files":["content","score"]}}
+then: 200 {"id":"audio_<job>","object":"audio.music","created_at":N,"status":"completed","model":"fake-musician","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"response_format":"wav","duration":1,"finish":"complete","seed":7,"score_format":"abc","sample_rate":8000,"channels":1,"seconds":5e-04,"telemetry":{"steps":2},"phase":"completed","completed":1,"total":2,"files":["content","score"]}}
+then: 200 {"id":"audio_<job>","object":"audio.music","created_at":N,"status":"completed","model":"fake-musician","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"response_format":"wav","duration":1,"finish":"complete","seed":7,"score_format":"abc","sample_rate":8000,"channels":1,"seconds":5e-04,"telemetry":{"steps":2},"phase":"completed","completed":1,"total":2,"files":["content","score"]}}
+files: audio .gufo-media-job content score; audio .gufo-media-job content score; audio .gufo-media-job content score
+exit=0
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=fake-musician provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=audio_<job> event=queued kind=music model=fake-musician
+  | [ERROR] [model] duration=1.000000
+  | [ERROR] [model] began wait
+  | [INFO] [media] job=audio_<job> event=queued kind=music model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=music model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=music model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=music model=fake-musician
+  | [ERROR] [model] cancelled wait
+  | [ERROR] [model] a report after it does not count
+  | [INFO] [media] job=audio_<job> event=finished state=in_progress
+  | [ERROR] [model] duration=1.000000
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=audio_<job> event=finished state=completed
+  | [ERROR] [model] duration=1.000000
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=audio_<job> event=finished state=completed
+  | [ERROR] [model] duration=1.000000
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=audio_<job> event=finished state=completed
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] a late report does not count
+  | [ERROR] [model] unloaded
+=== music stop during 'wait' ===
+files: audio .gufo-media-job; audio .gufo-media-job
+exit=0
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=fake-musician provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=audio_<job> event=queued kind=music model=fake-musician
+  | [ERROR] [model] duration=1.000000
+  | [ERROR] [model] began wait
+  | [INFO] [media] job=audio_<job> event=queued kind=music model=fake-musician
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] cancelled wait
+  | [ERROR] [model] a report after it does not count
+  | [INFO] [media] job=audio_<job> event=finished state=cancelled
+  | [ERROR] [model] a late report does not count
+  | [ERROR] [model] unloaded
+files of the next: music
+exit=0
+=== music stop during 'hold' ===
+files: audio .gufo-media-job; audio .gufo-media-job
+exit=0
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=fake-musician provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=audio_<job> event=queued kind=music model=fake-musician
+  | [ERROR] [model] duration=1.000000
+  | [ERROR] [model] began hold
+  | [INFO] [media] job=audio_<job> event=queued kind=music model=fake-musician
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] finished hold
+  | [INFO] [media] job=audio_<job> event=finished state=cancelled
+  | [ERROR] [model] a late report does not count
+  | [ERROR] [model] unloaded
+files of the next: music
+exit=0
+=== music device lost ===
+exit=75
+  | [ERROR] [model] began lose
+  | [ERROR] [model] duration=1.000000
+  | [ERROR] [model] finished lose
+  | [ERROR] [model] loaded model options=0
+  | [ERROR] [server] event=device_lost_shutdown exit_status=75 timeout_s=10
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=fake-musician provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [INFO] [media] job=audio_<job> event=queued kind=music model=fake-musician
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [server] event=shutdown_requested signal=15
+=== sound effects lifecycle ===
+GET /health: 200 {"status":"ok","jobs_queued":0,"jobs_running":0}
+GET /ready: 200 {"status":"ready","model":"fake-musician","jobs_queued":0,"jobs_running":0}
+GET /v1/models: 200 {"object":"list","data":[{"id":"fake-musician","object":"model","created":N,"owned_by":"gufo","capability":"audio_generation","gufo":{"experimental":true,"duration":"exact","max_seconds":60,"score_formats":["abc"],"score_output":true,"sample_rate":8000,"channels":1,"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/audio/music","/v1/audio/sound-effects"],"fields":{"prompt":"required","video":"optional","video_id":"optional","plan_only":"optional","seed":"optional","duration":"required","response_format":"optional"}}}]}
+GET /v1/audio/sound-effects: 405 {"error":{"message":"use POST","type":"invalid_request_error","code":"method_not_allowed","param":null}}
+answer: 200 Location=/v1/audio/sound-effects/audio_<job> Content-Type=audio/wav RIFF,\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00@\x1f\x00\x00\x80>\x00\x00\x02\x00\x10\x00data\x08\x00\x00\x00\x00\x00\x00@\x00\xc0\xff\x7f
+silent: 500 Location=/v1/audio/sound-effects/audio_<job> Content-Type=application/json {"error":{"message":"the job failed","type":"server_error","code":"generation_failed","param":null}}
+fail: 500 Location=/v1/audio/sound-effects/audio_<job> Content-Type=application/json {"error":{"message":"the graph failed","type":"server_error","code":"generation_failed","param":null}}
+throw: 500 Location=/v1/audio/sound-effects/audio_<job> Content-Type=application/json {"error":{"message":"the runner threw","type":"server_error","code":"generation_failed","param":null}}
+refuse: 400 Content-Type=application/json {"error":{"message":"the model cannot play this","type":"invalid_request_error","code":"invalid_request","param":"prompt"}}
+unknown field: 400 Content-Type=application/json {"error":{"message":"unknown parameter 'nothing' for this route","type":"invalid_request_error","code":"unknown_parameter","param":"nothing"}}
+not JSON: 400 {"error":{"message":"Content-Type must be application/json or multipart/form-data","type":"invalid_request_error","code":"invalid_content_type","param":null}}
+job: 200 {"id":"audio_<job>","object":"audio.sound_effects","created_at":N,"status":"completed","model":"fake-musician","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"response_format":"wav","finish":"complete","sample_rate":8000,"channels":1,"seconds":5e-04,"telemetry":{"steps":2},"phase":"completed","completed":1,"total":2,"files":["content"]}}
+kept: 3600 s
+content: 200 Content-Type=audio/wav RIFF,\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00@\x1f\x00\x00\x80>\x00\x00\x02\x00\x10\x00data\x08\x00\x00\x00\x00\x00\x00@\x00\xc0\xff\x7f
+score: 404 Content-Type=application/json {"error":{"message":"the job has no score","type":"invalid_request_error","code":"content_not_found","param":null}}
+nothing: 404 Content-Type=application/json {"error":{"message":"not found","type":"invalid_request_error","code":"not_found","param":null}}
+files: audio .gufo-media-job; audio .gufo-media-job; audio .gufo-media-job; audio .gufo-media-job content; audio .gufo-media-job content
+GET: 200 {"id":"audio_<job>","object":"audio.sound_effects","created_at":N,"status":"completed","model":"fake-musician","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"response_format":"wav","finish":"complete","sample_rate":8000,"channels":1,"seconds":5e-04,"telemetry":{"steps":2},"phase":"completed","completed":1,"total":2,"files":["content"]}}
+DELETE: 200 {"id":"audio_<job>","object":"audio.sound_effects.deleted","deleted":true}
+DELETE: 404 {"error":{"message":"job not found","type":"invalid_request_error","code":"job_not_found","param":null}}
+GET: 404 {"error":{"message":"job not found","type":"invalid_request_error","code":"job_not_found","param":null}}
+failed job: 200 {"id":"audio_<job>","object":"audio.sound_effects","created_at":N,"status":"failed","model":"fake-musician","progress":50,"completed_at":N,"expires_at":N,"error":{"code":"generation_failed","message":"the graph failed"},"gufo":{"response_format":"wav","phase":"compose","completed":1,"total":2,"files":[]}}
+its content: 409 {"error":{"message":"the job has not completed","type":"invalid_request_error","code":"job_not_ready","param":null}}
+files after the end: audio .gufo-media-job; audio .gufo-media-job; audio .gufo-media-job; audio .gufo-media-job; audio .gufo-media-job content
+exit=0
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=fake-musician provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [ERROR] [model] video frames=3 fps=2.000000
+  | [ERROR] [model] duration=1.500000
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=audio_<job> event=finished state=completed
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [ERROR] [model] video frames=3 fps=2.000000
+  | [ERROR] [model] duration=1.500000
+  | [ERROR] [model] began silent
+  | [ERROR] [model] finished silent
+  | [INFO] [media] job=audio_<job> event=finished state=failed
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [ERROR] [model] video frames=3 fps=2.000000
+  | [ERROR] [model] duration=1.500000
+  | [ERROR] [model] began fail
+  | [ERROR] [model] finished fail
+  | [INFO] [media] job=audio_<job> event=finished state=failed
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [ERROR] [model] video frames=3 fps=2.000000
+  | [ERROR] [model] duration=1.500000
+  | [ERROR] [model] began throw
+  | [INFO] [media] job=audio_<job> event=finished state=failed
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [ERROR] [model] video frames=3 fps=2.000000
+  | [ERROR] [model] duration=1.500000
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=audio_<job> event=finished state=completed
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [ERROR] [model] video frames=3 fps=2.000000
+  | [ERROR] [model] duration=1.500000
+  | [ERROR] [model] began fail
+  | [ERROR] [model] finished fail
+  | [INFO] [media] job=audio_<job> event=finished state=failed
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] a late report does not count
+  | [ERROR] [model] unloaded
+=== sound effects queue ===
+running: 200 {"id":"audio_<job>","object":"audio.sound_effects","created_at":N,"status":"in_progress","model":"fake-musician","progress":50,"completed_at":null,"expires_at":null,"error":null,"gufo":{"response_format":"wav","phase":"compose","completed":1,"total":2,"files":[]}}
+queued: 200 {"id":"audio_<job>","object":"audio.sound_effects","created_at":N,"status":"queued","model":"fake-musician","progress":0,"completed_at":null,"expires_at":null,"error":null,"gufo":{"response_format":"wav","phase":"queued","completed":0,"total":0,"files":[]}}
+its content: 409 {"error":{"message":"the job has not completed","type":"invalid_request_error","code":"job_not_ready","param":null}}
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+health: 200 {"status":"ok","jobs_queued":4,"jobs_running":1}
+drop one: 200 {"id":"audio_<job>","object":"audio.sound_effects.deleted","deleted":true}
+stop the first: 200 {"id":"audio_<job>","object":"audio.sound_effects.deleted","deleted":true}
+then: 200 {"id":"audio_<job>","object":"audio.sound_effects","created_at":N,"status":"completed","model":"fake-musician","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"response_format":"wav","finish":"complete","sample_rate":8000,"channels":1,"seconds":5e-04,"telemetry":{"steps":2},"phase":"completed","completed":1,"total":2,"files":["content"]}}
+then: 200 {"id":"audio_<job>","object":"audio.sound_effects","created_at":N,"status":"completed","model":"fake-musician","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"response_format":"wav","finish":"complete","sample_rate":8000,"channels":1,"seconds":5e-04,"telemetry":{"steps":2},"phase":"completed","completed":1,"total":2,"files":["content"]}}
+then: 200 {"id":"audio_<job>","object":"audio.sound_effects","created_at":N,"status":"completed","model":"fake-musician","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"response_format":"wav","finish":"complete","sample_rate":8000,"channels":1,"seconds":5e-04,"telemetry":{"steps":2},"phase":"completed","completed":1,"total":2,"files":["content"]}}
+files: audio .gufo-media-job content; audio .gufo-media-job content; audio .gufo-media-job content
+exit=0
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=fake-musician provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [ERROR] [model] video frames=3 fps=2.000000
+  | [ERROR] [model] duration=1.500000
+  | [ERROR] [model] began wait
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [ERROR] [model] cancelled wait
+  | [ERROR] [model] a report after it does not count
+  | [INFO] [media] job=audio_<job> event=finished state=in_progress
+  | [ERROR] [model] video frames=3 fps=2.000000
+  | [ERROR] [model] duration=1.500000
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=audio_<job> event=finished state=completed
+  | [ERROR] [model] video frames=3 fps=2.000000
+  | [ERROR] [model] duration=1.500000
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=audio_<job> event=finished state=completed
+  | [ERROR] [model] video frames=3 fps=2.000000
+  | [ERROR] [model] duration=1.500000
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=audio_<job> event=finished state=completed
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] a late report does not count
+  | [ERROR] [model] unloaded
+=== sound effects stop during 'wait' ===
+files: audio .gufo-media-job; audio .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=fake-musician provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [ERROR] [model] video frames=3 fps=2.000000
+  | [ERROR] [model] duration=1.500000
+  | [ERROR] [model] began wait
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] cancelled wait
+  | [ERROR] [model] a report after it does not count
+  | [INFO] [media] job=audio_<job> event=finished state=cancelled
+  | [ERROR] [model] a late report does not count
+  | [ERROR] [model] unloaded
+files of the next: music
+exit=0
+=== sound effects stop during 'hold' ===
+files: audio .gufo-media-job; audio .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=fake-musician provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [ERROR] [model] video frames=3 fps=2.000000
+  | [ERROR] [model] duration=1.500000
+  | [ERROR] [model] began hold
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] finished hold
+  | [INFO] [media] job=audio_<job> event=finished state=cancelled
+  | [ERROR] [model] a late report does not count
+  | [ERROR] [model] unloaded
+files of the next: music
+exit=0
+=== sound effects device lost ===
+exit=75
+  | [ERROR] [model] began lose
+  | [ERROR] [model] duration=1.500000
+  | [ERROR] [model] finished lose
+  | [ERROR] [model] loaded model options=0
+  | [ERROR] [model] video frames=3 fps=2.000000
+  | [ERROR] [server] event=device_lost_shutdown exit_status=75 timeout_s=10
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=fake-musician provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [server] event=shutdown_requested signal=15
+=== sound effects videos ===
+broken: 400 Location=/v1/audio/sound-effects/audio_<job> Content-Type=application/json {"error":{"message":"the video cannot be read: <base>/ffprobe exited with status 1","type":"invalid_request_error","code":"invalid_input","param":null}}
+long: 400 Location=/v1/audio/sound-effects/audio_<job> Content-Type=application/json {"error":{"message":"the video has more than 3600 frames at this size","type":"invalid_request_error","code":"invalid_input","param":null}}
+slow: 200 {"id":"audio_<job>","object":"audio.sound_effects.deleted","deleted":true}
+a video: 200 {"id":"audio_<job>","object":"audio.sound_effects","created_at":N,"status":"completed","model":"fake-musician","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"response_format":"mp4","finish":"complete","sample_rate":8000,"channels":1,"seconds":5e-04,"telemetry":{"steps":2},"phase":"completed","completed":0,"total":0,"files":["content"]}}
+of a job: 200 Location=/v1/audio/sound-effects/audio_<job> Content-Type=audio/wav RIFF,\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00@\x1f\x00\x00\x80>\x00\x00\x02\x00\x10\x00data\x08\x00\x00\x00\x00\x00\x00@\x00\xc0\xff\x7f
+of no job: 400 Content-Type=application/json {"error":{"message":"video_id must name a completed video job","type":"invalid_request_error","code":"invalid_value","param":"video_id"}}
+without one: 400 Content-Type=application/json {"error":{"message":"this model requires 'duration'","type":"invalid_request_error","code":"missing_parameter","param":"duration"}}
+files: audio .gufo-media-job; audio .gufo-media-job; audio .gufo-media-job; audio .gufo-media-job content; audio .gufo-media-job content
+exit=0
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=fake-musician provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | moov atom not found
+  | [INFO] [media] job=audio_<job> event=finished state=failed
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=finished state=failed
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=finished state=in_progress
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [ERROR] [model] video frames=3 fps=2.000000
+  | [ERROR] [model] duration=1.500000
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=audio_<job> event=finished state=completed
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [ERROR] [model] video frames=3 fps=2.000000
+  | [ERROR] [model] duration=1.500000
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=audio_<job> event=finished state=completed
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=audio_<job> event=finished state=cancelled
+  | [ERROR] [model] a late report does not count
+  | [ERROR] [model] unloaded
+=== sound effects ffmpeg ends ===
+probe: 200 {"id":"audio_<job>","object":"audio.sound_effects.deleted","deleted":true}
+its program: gone, files: nothing
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+one less: 202
+its program: gone, files: audio .gufo-media-job; audio .gufo-media-job input-video; audio .gufo-media-job input-video; audio .gufo-media-job input-video; audio .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=fake-musician provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=finished state=in_progress
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=audio_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
+slow: 200 {"id":"audio_<job>","object":"audio.sound_effects.deleted","deleted":true}
+its program: gone, files: nothing
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+one less: 202
+its program: gone, files: audio .gufo-media-job; audio .gufo-media-job input-video; audio .gufo-media-job input-video; audio .gufo-media-job input-video; audio .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=fake-musician provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=finished state=in_progress
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=audio_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
+late: 200 {"id":"audio_<job>","object":"audio.sound_effects.deleted","deleted":true}
+its program: gone, files: nothing
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+one less: 202
+its program: gone, files: audio .gufo-media-job; audio .gufo-media-job input-video; audio .gufo-media-job input-video; audio .gufo-media-job input-video; audio .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=fake-musician provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [ERROR] [model] video frames=3 fps=2.000000
+  | [ERROR] [model] duration=1.500000
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=audio_<job> event=finished state=in_progress
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [ERROR] [model] video frames=3 fps=2.000000
+  | [ERROR] [model] duration=1.500000
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [media] job=audio_<job> event=queued kind=sound_effects model=fake-musician
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=audio_<job> event=finished state=cancelled
+  | [ERROR] [model] a late report does not count
+  | [ERROR] [model] unloaded
+=== video upscale lifecycle ===
+GET /health: 200 {"status":"ok","jobs_queued":0,"jobs_running":0}
+GET /ready: 200 {"status":"ready","model":"fake-painter","jobs_queued":0,"jobs_running":0}
+GET /v1/models: 200 {"object":"list","data":[{"id":"fake-painter","object":"model","created":N,"owned_by":"gufo","capability":"frame_postprocess","gufo":{"experimental":true,"scales":[2,4],"max_input_width":64,"max_input_height":64,"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/images/upscale","/v1/videos/upscale","/v1/videos/interpolate"],"fields":{"scale":"optional","fps":"optional","multiplier":"optional","image":"optional","video":"optional","video_id":"optional"}}}]}
+GET /v1/videos/upscale: 405 {"error":{"message":"use POST","type":"invalid_request_error","code":"method_not_allowed","param":null}}
+answer: 200 Location=/v1/videos/upscale/video_<job> Content-Type=video/mp4 an MP4 of 384 bytes
+silent: 500 Location=/v1/videos/upscale/video_<job> Content-Type=application/json {"error":{"message":"the job failed","type":"server_error","code":"generation_failed","param":null}}
+fail: 500 Location=/v1/videos/upscale/video_<job> Content-Type=application/json {"error":{"message":"the graph failed","type":"server_error","code":"generation_failed","param":null}}
+throw: 500 Location=/v1/videos/upscale/video_<job> Content-Type=application/json {"error":{"message":"the runner threw","type":"server_error","code":"generation_failed","param":null}}
+refuse: 500 Location=/v1/videos/upscale/video_<job> Content-Type=application/json {"error":{"message":"too large to plan","type":"server_error","code":"generation_failed","param":null}}
+unknown field: 400 Content-Type=application/json {"error":{"message":"unknown parameter 'nothing' for this route","type":"invalid_request_error","code":"unknown_parameter","param":"nothing"}}
+not JSON: 400 {"error":{"message":"Content-Type must be application/json or multipart/form-data","type":"invalid_request_error","code":"invalid_content_type","param":null}}
+job: 200 {"id":"video_<job>","object":"video.upscale","created_at":N,"status":"completed","model":"fake-painter","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"scale":2,"size":"8x4","frames":3,"fps":2,"phase":"completed","completed":3,"total":3,"files":["content"]}}
+kept: 3600 s
+content: 200 Content-Type=video/mp4 an MP4 of 384 bytes
+score: 404 Content-Type=application/json {"error":{"message":"the job has no score","type":"invalid_request_error","code":"content_not_found","param":null}}
+nothing: 404 Content-Type=application/json {"error":{"message":"not found","type":"invalid_request_error","code":"not_found","param":null}}
+files: video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job content; video .gufo-media-job content
+GET: 200 {"id":"video_<job>","object":"video.upscale","created_at":N,"status":"completed","model":"fake-painter","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"scale":2,"size":"8x4","frames":3,"fps":2,"phase":"completed","completed":3,"total":3,"files":["content"]}}
+DELETE: 200 {"id":"video_<job>","object":"video.upscale.deleted","deleted":true}
+DELETE: 404 {"error":{"message":"job not found","type":"invalid_request_error","code":"job_not_found","param":null}}
+GET: 404 {"error":{"message":"job not found","type":"invalid_request_error","code":"job_not_found","param":null}}
+failed job: 200 {"id":"video_<job>","object":"video.upscale","created_at":N,"status":"failed","model":"fake-painter","progress":0,"completed_at":N,"expires_at":N,"error":{"code":"generation_failed","message":"the graph failed"},"gufo":{"scale":2,"phase":"upscale","completed":0,"total":3,"files":[]}}
+its content: 409 {"error":{"message":"the job has not completed","type":"invalid_request_error","code":"job_not_ready","param":null}}
+files after the end: video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job content
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=finished state=completed
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began silent
+  | [ERROR] [model] finished silent
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began fail
+  | [ERROR] [model] finished fail
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began throw
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=finished state=completed
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began fail
+  | [ERROR] [model] finished fail
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== video upscale queue ===
+running: 200 {"id":"video_<job>","object":"video.upscale","created_at":N,"status":"in_progress","model":"fake-painter","progress":0,"completed_at":null,"expires_at":null,"error":null,"gufo":{"scale":2,"phase":"upscale","completed":0,"total":3,"files":[]}}
+queued: 200 {"id":"video_<job>","object":"video.upscale","created_at":N,"status":"queued","model":"fake-painter","progress":0,"completed_at":null,"expires_at":null,"error":null,"gufo":{"scale":2,"phase":"queued","completed":0,"total":0,"files":[]}}
+its content: 409 {"error":{"message":"the job has not completed","type":"invalid_request_error","code":"job_not_ready","param":null}}
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+health: 200 {"status":"ok","jobs_queued":4,"jobs_running":1}
+drop one: 200 {"id":"video_<job>","object":"video.upscale.deleted","deleted":true}
+stop the first: 200 {"id":"video_<job>","object":"video.upscale.deleted","deleted":true}
+then: 200 {"id":"video_<job>","object":"video.upscale","created_at":N,"status":"completed","model":"fake-painter","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"scale":2,"size":"8x4","frames":3,"fps":2,"phase":"completed","completed":3,"total":3,"files":["content"]}}
+then: 200 {"id":"video_<job>","object":"video.upscale","created_at":N,"status":"completed","model":"fake-painter","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"scale":2,"size":"8x4","frames":3,"fps":2,"phase":"completed","completed":3,"total":3,"files":["content"]}}
+then: 200 {"id":"video_<job>","object":"video.upscale","created_at":N,"status":"completed","model":"fake-painter","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"scale":2,"size":"8x4","frames":3,"fps":2,"phase":"completed","completed":3,"total":3,"files":["content"]}}
+files: video .gufo-media-job content; video .gufo-media-job content; video .gufo-media-job content
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began wait
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [ERROR] [model] cancelled wait
+  | [INFO] [media] job=video_<job> event=finished state=in_progress
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=finished state=completed
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=finished state=completed
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=finished state=completed
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== video upscale stop during 'wait' ===
+files: video .gufo-media-job; video .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began wait
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] cancelled wait
+  | [INFO] [media] job=video_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
+files of the next: music
+exit=0
+=== video upscale stop during 'hold' ===
+files: video .gufo-media-job; video .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began hold
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] finished hold
+  | [INFO] [media] job=video_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
+files of the next: music
+exit=0
+=== video upscale device lost ===
+exit=75
+  | [ERROR] [model] began lose
+  | [ERROR] [model] finished lose
+  | [ERROR] [model] loaded model options=0
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [server] event=device_lost_shutdown exit_status=75 timeout_s=10
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [server] event=shutdown_requested signal=15
+=== video upscale videos ===
+broken: 400 Location=/v1/videos/upscale/video_<job> Content-Type=application/json {"error":{"message":"the video cannot be read: <base>/ffprobe exited with status 1","type":"invalid_request_error","code":"invalid_input","param":null}}
+long: 400 Location=/v1/videos/upscale/video_<job> Content-Type=application/json {"error":{"message":"the video has more than 3600 frames at this size","type":"invalid_request_error","code":"invalid_input","param":null}}
+big: 400 Location=/v1/videos/upscale/video_<job> Content-Type=application/json {"error":{"message":"the video has more than 258 frames at this size","type":"invalid_request_error","code":"invalid_input","param":null}}
+huge: 400 Location=/v1/videos/upscale/video_<job> Content-Type=application/json {"error":{"message":"the video frames are too large","type":"invalid_request_error","code":"invalid_input","param":null}}
+slow: 200 {"id":"video_<job>","object":"video.upscale.deleted","deleted":true}
+a video: 200 {"id":"video_<job>","object":"video.upscale","created_at":N,"status":"completed","model":"fake-painter","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"scale":2,"size":"8x4","frames":3,"fps":2,"phase":"completed","completed":3,"total":3,"files":["content"]}}
+of a job: 200 Location=/v1/videos/upscale/video_<job> Content-Type=video/mp4 an MP4 of 384 bytes
+of no job: 400 Content-Type=application/json {"error":{"message":"video_id must name a completed video job","type":"invalid_request_error","code":"invalid_value","param":"video_id"}}
+without one: 400 Content-Type=application/json {"error":{"message":"video or video_id is required","type":"invalid_request_error","code":"missing_parameter","param":"video"}}
+files: video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job content; video .gufo-media-job content
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | moov atom not found
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=finished state=in_progress
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=finished state=completed
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=finished state=completed
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=video_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
+=== video upscale ffmpeg ends ===
+probe: 200 {"id":"video_<job>","object":"video.upscale.deleted","deleted":true}
+its program: gone, files: nothing
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+one less: 202
+its program: gone, files: video .gufo-media-job; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=finished state=in_progress
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=video_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
+slow: 200 {"id":"video_<job>","object":"video.upscale.deleted","deleted":true}
+its program: gone, files: nothing
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+one less: 202
+its program: gone, files: video .gufo-media-job; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=finished state=in_progress
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=video_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
+late: 200 {"id":"video_<job>","object":"video.upscale.deleted","deleted":true}
+its program: gone, files: nothing
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+one less: 202
+its program: gone, files: video .gufo-media-job; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=finished state=in_progress
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_upscale model=fake-painter
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=video_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
+=== interpolate lifecycle ===
+GET /health: 200 {"status":"ok","jobs_queued":0,"jobs_running":0}
+GET /ready: 200 {"status":"ready","model":"fake-painter","jobs_queued":0,"jobs_running":0}
+GET /v1/models: 200 {"object":"list","data":[{"id":"fake-painter","object":"model","created":N,"owned_by":"gufo","capability":"frame_postprocess","gufo":{"experimental":true,"scales":[2,4],"max_input_width":64,"max_input_height":64,"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/images/upscale","/v1/videos/upscale","/v1/videos/interpolate"],"fields":{"scale":"optional","fps":"optional","multiplier":"optional","image":"optional","video":"optional","video_id":"optional"}}}]}
+GET /v1/videos/interpolate: 405 {"error":{"message":"use POST","type":"invalid_request_error","code":"method_not_allowed","param":null}}
+answer: 200 Location=/v1/videos/interpolate/video_<job> Content-Type=video/mp4 an MP4 of 160 bytes
+silent: 500 Location=/v1/videos/interpolate/video_<job> Content-Type=application/json {"error":{"message":"the job failed","type":"server_error","code":"generation_failed","param":null}}
+fail: 500 Location=/v1/videos/interpolate/video_<job> Content-Type=application/json {"error":{"message":"the graph failed","type":"server_error","code":"generation_failed","param":null}}
+throw: 500 Location=/v1/videos/interpolate/video_<job> Content-Type=application/json {"error":{"message":"the runner threw","type":"server_error","code":"generation_failed","param":null}}
+refuse: 500 Location=/v1/videos/interpolate/video_<job> Content-Type=application/json {"error":{"message":"too large to plan","type":"server_error","code":"generation_failed","param":null}}
+unknown field: 400 Content-Type=application/json {"error":{"message":"unknown parameter 'nothing' for this route","type":"invalid_request_error","code":"unknown_parameter","param":"nothing"}}
+not JSON: 400 {"error":{"message":"Content-Type must be application/json or multipart/form-data","type":"invalid_request_error","code":"invalid_content_type","param":null}}
+job: 200 {"id":"video_<job>","object":"video.interpolation","created_at":N,"status":"completed","model":"fake-painter","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"multiplier":2,"size":"4x2","frames":5,"source_frames":3,"fps":4,"source_fps":2,"phase":"completed","completed":5,"total":5,"files":["content"]}}
+kept: 3600 s
+content: 200 Content-Type=video/mp4 an MP4 of 160 bytes
+score: 404 Content-Type=application/json {"error":{"message":"the job has no score","type":"invalid_request_error","code":"content_not_found","param":null}}
+nothing: 404 Content-Type=application/json {"error":{"message":"not found","type":"invalid_request_error","code":"not_found","param":null}}
+files: video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job content; video .gufo-media-job content
+GET: 200 {"id":"video_<job>","object":"video.interpolation","created_at":N,"status":"completed","model":"fake-painter","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"multiplier":2,"size":"4x2","frames":5,"source_frames":3,"fps":4,"source_fps":2,"phase":"completed","completed":5,"total":5,"files":["content"]}}
+DELETE: 200 {"id":"video_<job>","object":"video.interpolation.deleted","deleted":true}
+DELETE: 404 {"error":{"message":"job not found","type":"invalid_request_error","code":"job_not_found","param":null}}
+GET: 404 {"error":{"message":"job not found","type":"invalid_request_error","code":"job_not_found","param":null}}
+failed job: 200 {"id":"video_<job>","object":"video.interpolation","created_at":N,"status":"failed","model":"fake-painter","progress":20,"completed_at":N,"expires_at":N,"error":{"code":"generation_failed","message":"the graph failed"},"gufo":{"multiplier":2,"phase":"interpolate","completed":1,"total":5,"files":[]}}
+its content: 409 {"error":{"message":"the job has not completed","type":"invalid_request_error","code":"job_not_ready","param":null}}
+files after the end: video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job content
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=finished state=completed
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began silent
+  | [ERROR] [model] finished silent
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began fail
+  | [ERROR] [model] finished fail
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began throw
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=finished state=completed
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began fail
+  | [ERROR] [model] finished fail
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== interpolate queue ===
+running: 200 {"id":"video_<job>","object":"video.interpolation","created_at":N,"status":"in_progress","model":"fake-painter","progress":20,"completed_at":null,"expires_at":null,"error":null,"gufo":{"multiplier":2,"phase":"interpolate","completed":1,"total":5,"files":[]}}
+queued: 200 {"id":"video_<job>","object":"video.interpolation","created_at":N,"status":"queued","model":"fake-painter","progress":0,"completed_at":null,"expires_at":null,"error":null,"gufo":{"multiplier":2,"phase":"queued","completed":0,"total":0,"files":[]}}
+its content: 409 {"error":{"message":"the job has not completed","type":"invalid_request_error","code":"job_not_ready","param":null}}
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+health: 200 {"status":"ok","jobs_queued":4,"jobs_running":1}
+drop one: 200 {"id":"video_<job>","object":"video.interpolation.deleted","deleted":true}
+stop the first: 200 {"id":"video_<job>","object":"video.interpolation.deleted","deleted":true}
+then: 200 {"id":"video_<job>","object":"video.interpolation","created_at":N,"status":"completed","model":"fake-painter","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"multiplier":2,"size":"4x2","frames":5,"source_frames":3,"fps":4,"source_fps":2,"phase":"completed","completed":5,"total":5,"files":["content"]}}
+then: 200 {"id":"video_<job>","object":"video.interpolation","created_at":N,"status":"completed","model":"fake-painter","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"multiplier":2,"size":"4x2","frames":5,"source_frames":3,"fps":4,"source_fps":2,"phase":"completed","completed":5,"total":5,"files":["content"]}}
+then: 200 {"id":"video_<job>","object":"video.interpolation","created_at":N,"status":"completed","model":"fake-painter","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"multiplier":2,"size":"4x2","frames":5,"source_frames":3,"fps":4,"source_fps":2,"phase":"completed","completed":5,"total":5,"files":["content"]}}
+files: video .gufo-media-job content; video .gufo-media-job content; video .gufo-media-job content
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began wait
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [ERROR] [model] cancelled wait
+  | [INFO] [media] job=video_<job> event=finished state=in_progress
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=finished state=completed
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=finished state=completed
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=finished state=completed
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== interpolate stop during 'wait' ===
+files: video .gufo-media-job; video .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began wait
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] cancelled wait
+  | [INFO] [media] job=video_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
+files of the next: music
+exit=0
+=== interpolate stop during 'hold' ===
+files: video .gufo-media-job; video .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began hold
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] finished hold
+  | [INFO] [media] job=video_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
+files of the next: music
+exit=0
+=== interpolate device lost ===
+exit=75
+  | [ERROR] [model] began lose
+  | [ERROR] [model] finished lose
+  | [ERROR] [model] loaded model options=0
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [server] event=device_lost_shutdown exit_status=75 timeout_s=10
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [server] event=shutdown_requested signal=15
+=== interpolate videos ===
+broken: 400 Location=/v1/videos/interpolate/video_<job> Content-Type=application/json {"error":{"message":"the video cannot be read: <base>/ffprobe exited with status 1","type":"invalid_request_error","code":"invalid_input","param":null}}
+long: 400 Location=/v1/videos/interpolate/video_<job> Content-Type=application/json {"error":{"message":"the video has more than 3600 frames at this size","type":"invalid_request_error","code":"invalid_input","param":null}}
+big: 400 Location=/v1/videos/interpolate/video_<job> Content-Type=application/json {"error":{"message":"the video has more than 258 frames at this size","type":"invalid_request_error","code":"invalid_input","param":null}}
+huge: 400 Location=/v1/videos/interpolate/video_<job> Content-Type=application/json {"error":{"message":"the video frames are too large","type":"invalid_request_error","code":"invalid_input","param":null}}
+slow: 200 {"id":"video_<job>","object":"video.interpolation.deleted","deleted":true}
+a video: 200 {"id":"video_<job>","object":"video.interpolation","created_at":N,"status":"completed","model":"fake-painter","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"multiplier":2,"size":"4x2","frames":5,"source_frames":3,"fps":4,"source_fps":2,"phase":"completed","completed":5,"total":5,"files":["content"]}}
+of a job: 200 Location=/v1/videos/interpolate/video_<job> Content-Type=video/mp4 an MP4 of 160 bytes
+of no job: 400 Content-Type=application/json {"error":{"message":"video_id must name a completed video job","type":"invalid_request_error","code":"invalid_value","param":"video_id"}}
+without one: 400 Content-Type=application/json {"error":{"message":"video or video_id is required","type":"invalid_request_error","code":"missing_parameter","param":"video"}}
+files: video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job; video .gufo-media-job content; video .gufo-media-job content
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | moov atom not found
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=finished state=failed
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=finished state=in_progress
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=finished state=completed
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=finished state=completed
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=video_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
+=== interpolate ffmpeg ends ===
+probe: 200 {"id":"video_<job>","object":"video.interpolation.deleted","deleted":true}
+its program: gone, files: nothing
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+one less: 202
+its program: gone, files: video .gufo-media-job; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=finished state=in_progress
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=video_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
+slow: 200 {"id":"video_<job>","object":"video.interpolation.deleted","deleted":true}
+its program: gone, files: nothing
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+one less: 202
+its program: gone, files: video .gufo-media-job; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=finished state=in_progress
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=video_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
+late: 200 {"id":"video_<job>","object":"video.interpolation.deleted","deleted":true}
+its program: gone, files: nothing
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+one less: 202
+its program: gone, files: video .gufo-media-job; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video; video .gufo-media-job input-video
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=finished state=in_progress
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [ERROR] [model] prepare 4x2
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [media] job=video_<job> event=queued kind=video_interpolate model=fake-painter
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [INFO] [media] job=video_<job> event=finished state=cancelled
+  | [ERROR] [model] unloaded
+=== object lifecycle ===
+GET /health: 200 {"status":"ok","jobs_queued":0,"jobs_running":0}
+GET /ready: 200 {"status":"ready","model":"fake-sculptor","jobs_queued":0,"jobs_running":0}
+GET /v1/models: 200 {"object":"list","data":[{"id":"fake-sculptor","object":"model","created":N,"owned_by":"gufo","capability":"object_generation","gufo":{"experimental":true,"formats":["glb","stl"],"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/3d/generations"],"fields":{"prompt":"required","image":"optional","seed":"optional","response_format":"optional"}}}]}
+GET /v1/3d/generations: 405 {"error":{"message":"use POST","type":"invalid_request_error","code":"method_not_allowed","param":null}}
+answer: 200 Location=/v1/3d/generations/object_<job> Content-Type=model/gltf-binary a solid
+silent: 500 Location=/v1/3d/generations/object_<job> Content-Type=application/json {"error":{"message":"the job failed","type":"server_error","code":"generation_failed","param":null}}
+fail: 500 Location=/v1/3d/generations/object_<job> Content-Type=application/json {"error":{"message":"the graph failed","type":"server_error","code":"generation_failed","param":null}}
+throw: 500 Location=/v1/3d/generations/object_<job> Content-Type=application/json {"error":{"message":"the runner threw","type":"server_error","code":"generation_failed","param":null}}
+refuse: 400 Content-Type=application/json {"error":{"message":"the model rejected the request","type":"invalid_request_error","code":"invalid_request","param":null}}
+unknown field: 400 Content-Type=application/json {"error":{"message":"unknown parameter 'nothing' for this route","type":"invalid_request_error","code":"unknown_parameter","param":"nothing"}}
+not JSON: 400 {"error":{"message":"Content-Type must be application/json or multipart/form-data","type":"invalid_request_error","code":"invalid_content_type","param":null}}
+job: 200 {"id":"object_<job>","object":"3d.generation","created_at":N,"status":"completed","model":"fake-sculptor","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"format":"glb","phase":"completed","completed":3,"total":4,"files":["content"]}}
+kept: 3600 s
+content: 200 Content-Type=model/gltf-binary a solid
+score: 404 Content-Type=application/json {"error":{"message":"the job has no score","type":"invalid_request_error","code":"content_not_found","param":null}}
+nothing: 404 Content-Type=application/json {"error":{"message":"not found","type":"invalid_request_error","code":"not_found","param":null}}
+files: object .gufo-media-job; object .gufo-media-job; object .gufo-media-job; object .gufo-media-job content; object .gufo-media-job content
+GET: 200 {"id":"object_<job>","object":"3d.generation","created_at":N,"status":"completed","model":"fake-sculptor","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"format":"glb","phase":"completed","completed":3,"total":4,"files":["content"]}}
+DELETE: 200 {"id":"object_<job>","object":"3d.generation.deleted","deleted":true}
+DELETE: 404 {"error":{"message":"job not found","type":"invalid_request_error","code":"job_not_found","param":null}}
+GET: 404 {"error":{"message":"job not found","type":"invalid_request_error","code":"job_not_found","param":null}}
+failed job: 200 {"id":"object_<job>","object":"3d.generation","created_at":N,"status":"failed","model":"fake-sculptor","progress":75,"completed_at":N,"expires_at":N,"error":{"code":"generation_failed","message":"the graph failed"},"gufo":{"format":"glb","phase":"carve","completed":3,"total":4,"files":[]}}
+its content: 409 {"error":{"message":"the job has not completed","type":"invalid_request_error","code":"job_not_ready","param":null}}
+files after the end: object .gufo-media-job; object .gufo-media-job; object .gufo-media-job; object .gufo-media-job; object .gufo-media-job content
+exit=0
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=object_generation elapsed_ms=N monotonic_us=N model=fake-sculptor provider=fake-sculptor experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=object_<job> event=queued kind=object model=fake-sculptor
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=object_<job> event=finished state=completed
+  | [INFO] [media] job=object_<job> event=queued kind=object model=fake-sculptor
+  | [ERROR] [model] began silent
+  | [ERROR] [model] finished silent
+  | [INFO] [media] job=object_<job> event=finished state=failed
+  | [INFO] [media] job=object_<job> event=queued kind=object model=fake-sculptor
+  | [ERROR] [model] began fail
+  | [ERROR] [model] finished fail
+  | [INFO] [media] job=object_<job> event=finished state=failed
+  | [INFO] [media] job=object_<job> event=queued kind=object model=fake-sculptor
+  | [ERROR] [model] began throw
+  | [INFO] [media] job=object_<job> event=finished state=failed
+  | [INFO] [media] job=object_<job> event=queued kind=object model=fake-sculptor
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=object_<job> event=finished state=completed
+  | [INFO] [media] job=object_<job> event=queued kind=object model=fake-sculptor
+  | [ERROR] [model] began fail
+  | [ERROR] [model] finished fail
+  | [INFO] [media] job=object_<job> event=finished state=failed
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] a late report does not count
+  | [ERROR] [model] unloaded
+=== object queue ===
+running: 200 {"id":"object_<job>","object":"3d.generation","created_at":N,"status":"in_progress","model":"fake-sculptor","progress":75,"completed_at":null,"expires_at":null,"error":null,"gufo":{"format":"glb","phase":"carve","completed":3,"total":4,"files":[]}}
+queued: 200 {"id":"object_<job>","object":"3d.generation","created_at":N,"status":"queued","model":"fake-sculptor","progress":0,"completed_at":null,"expires_at":null,"error":null,"gufo":{"format":"glb","phase":"queued","completed":0,"total":0,"files":[]}}
+its content: 409 {"error":{"message":"the job has not completed","type":"invalid_request_error","code":"job_not_ready","param":null}}
+full: 429 Content-Type=application/json {"error":{"message":"the media job queue is full","type":"invalid_request_error","code":"queue_full","param":null}}
+health: 200 {"status":"ok","jobs_queued":4,"jobs_running":1}
+drop one: 200 {"id":"object_<job>","object":"3d.generation.deleted","deleted":true}
+stop the first: 200 {"id":"object_<job>","object":"3d.generation.deleted","deleted":true}
+then: 200 {"id":"object_<job>","object":"3d.generation","created_at":N,"status":"completed","model":"fake-sculptor","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"format":"glb","phase":"completed","completed":3,"total":4,"files":["content"]}}
+then: 200 {"id":"object_<job>","object":"3d.generation","created_at":N,"status":"completed","model":"fake-sculptor","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"format":"glb","phase":"completed","completed":3,"total":4,"files":["content"]}}
+then: 200 {"id":"object_<job>","object":"3d.generation","created_at":N,"status":"completed","model":"fake-sculptor","progress":100,"completed_at":N,"expires_at":N,"error":null,"gufo":{"format":"glb","phase":"completed","completed":3,"total":4,"files":["content"]}}
+files: object .gufo-media-job content; object .gufo-media-job content; object .gufo-media-job content
+exit=0
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=object_generation elapsed_ms=N monotonic_us=N model=fake-sculptor provider=fake-sculptor experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=object_<job> event=queued kind=object model=fake-sculptor
+  | [ERROR] [model] began wait
+  | [INFO] [media] job=object_<job> event=queued kind=object model=fake-sculptor
+  | [INFO] [media] job=object_<job> event=queued kind=object model=fake-sculptor
+  | [INFO] [media] job=object_<job> event=queued kind=object model=fake-sculptor
+  | [INFO] [media] job=object_<job> event=queued kind=object model=fake-sculptor
+  | [ERROR] [model] cancelled wait
+  | [ERROR] [model] a report after it does not count
+  | [INFO] [media] job=object_<job> event=finished state=in_progress
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=object_<job> event=finished state=completed
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=object_<job> event=finished state=completed
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [media] job=object_<job> event=finished state=completed
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] a late report does not count
+  | [ERROR] [model] unloaded
+=== object stop during 'wait' ===
+files: object .gufo-media-job; object .gufo-media-job
+exit=0
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=object_generation elapsed_ms=N monotonic_us=N model=fake-sculptor provider=fake-sculptor experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=object_<job> event=queued kind=object model=fake-sculptor
+  | [ERROR] [model] began wait
+  | [INFO] [media] job=object_<job> event=queued kind=object model=fake-sculptor
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] cancelled wait
+  | [ERROR] [model] a report after it does not count
+  | [INFO] [media] job=object_<job> event=finished state=cancelled
+  | [ERROR] [model] a late report does not count
+  | [ERROR] [model] unloaded
+files of the next: music
+exit=0
+=== object stop during 'hold' ===
+files: object .gufo-media-job; object .gufo-media-job
+exit=0
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=object_generation elapsed_ms=N monotonic_us=N model=fake-sculptor provider=fake-sculptor experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [media] job=object_<job> event=queued kind=object model=fake-sculptor
+  | [ERROR] [model] began hold
+  | [INFO] [media] job=object_<job> event=queued kind=object model=fake-sculptor
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] finished hold
+  | [INFO] [media] job=object_<job> event=finished state=cancelled
+  | [ERROR] [model] a late report does not count
+  | [ERROR] [model] unloaded
+files of the next: music
+exit=0
+=== object device lost ===
+exit=75
+  | [ERROR] [model] began lose
+  | [ERROR] [model] finished lose
+  | [ERROR] [model] loaded model options=0
+  | [ERROR] [server] event=device_lost_shutdown exit_status=75 timeout_s=10
+  | [INFO] [loader] event=load_completed kind=object_generation elapsed_ms=N monotonic_us=N model=fake-sculptor provider=fake-sculptor experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [INFO] [media] job=object_<job> event=queued kind=object model=fake-sculptor
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [server] event=shutdown_requested signal=15
+=== image upscale ===
+answer: 200 Content-Type=application/json {"created":N,"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAAAXNSR0IArs4c6QAAABJJREFUeF5j4QQCBiTABCKQAQAFOgArFeokbQAAAABJRU5ErkJggg=="}],"gufo":{"size":"4x2","scale":2}}
+silent: 500 Content-Type=application/json {"error":{"message":"upscaling failed","type":"server_error","code":"media_failed","param":null}}
+fail: 500 Content-Type=application/json {"error":{"message":"the graph failed","type":"server_error","code":"media_failed","param":null}}
+throw: 500 Content-Type=application/json {"error":{"message":"the runner threw","type":"server_error","code":"media_failed","param":null}}
+refuse: 500 Content-Type=application/json {"error":{"message":"too large to plan","type":"server_error","code":"media_failed","param":null}}
+scale: 400 Content-Type=application/json {"error":{"message":"this model upscales by 2, 4","type":"invalid_request_error","code":"unsupported_parameter","param":"scale"}}
+bad image: 400 Content-Type=application/json {"error":{"message":"image: image must be PNG, JPEG or WebP","type":"invalid_request_error","code":"invalid_image","param":"image"}}
+waits: True
+then: 200 Content-Type=application/json {"created":N,"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAAAXNSR0IArs4c6QAAABJJREFUeF5j4QQCBiTABCKQAQAFOgArFeokbQAAAABJRU5ErkJggg=="}],"gufo":{"size":"4x2","scale":2}}
+after: 200 Content-Type=application/json {"created":N,"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAAAXNSR0IArs4c6QAAABJJREFUeF5j4QQCBiTABCKQAQAFOgArFeokbQAAAABJRU5ErkJggg=="}],"gufo":{"size":"4x2","scale":2}}
+exit=0
+  | [INFO] [http] request=r11 event=received method=POST path=/v1/images/upscale body_bytes=167
+  | [ERROR] [model] prepare 2x1
+  | [ERROR] [model] began wait
+  | [ERROR] [model] cancelled wait
+  | [ERROR] [http] request=r11 event=completed method=POST path=/v1/images/upscale status=500 duration_ms=N outcome=disconnected  error_code=media_failed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r12 event=received method=POST path=/v1/images/upscale body_bytes=143
+  | [ERROR] [model] prepare 2x1
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [http] request=r12 event=completed method=POST path=/v1/images/upscale status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== device lost beside ffmpeg ===
+exit=75
+its program: still there
+=== audio starts ===
+model: 200 {"object":"list","data":[{"id":"fake-musician","object":"model","created":N,"owned_by":"gufo","capability":"audio_generation","gufo":{"experimental":true,"duration":"exact","max_seconds":60,"score_formats":["abc"],"score_output":true,"sample_rate":8000,"channels":1,"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/audio/music","/v1/audio/sound-effects"],"fields":{"prompt":"required","video":"optional","video_id":"optional","plan_only":"optional","seed":"optional","duration":"required","response_format":"optional"}}}]}
+a second server: serve audio-generation --root <dir>/root audio --model <dir>/model
+exit=1
+  err| Error enabling the audio-generation service: media job root <dir>/root audio is in use by process N; give each server its own --root
+exit=0
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=fake-musician provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+unnamed: 200 {"object":"list","data":[{"id":"fake-musician","object":"model","created":N,"owned_by":"gufo","capability":"audio_generation","gufo":{"experimental":true,"duration":"exact","max_seconds":60,"score_formats":["abc"],"score_output":true,"sample_rate":8000,"channels":1,"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/audio/music","/v1/audio/sound-effects"],"fields":{"prompt":"required","video":"optional","video_id":"optional","plan_only":"optional","seed":"optional","duration":"required","response_format":"optional"}}}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/unnamed rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded unnamed options=0
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=fake-musician provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+unnamed --served-model-name first --served-model-name second: 200 {"object":"list","data":[{"id":"first","object":"model","created":N,"owned_by":"gufo","capability":"audio_generation","gufo":{"experimental":true,"duration":"exact","max_seconds":60,"score_formats":["abc"],"score_output":true,"sample_rate":8000,"channels":1,"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/audio/music","/v1/audio/sound-effects"],"fields":{"prompt":"required","video":"optional","video_id":"optional","plan_only":"optional","seed":"optional","duration":"required","response_format":"optional"}}},{"id":"second","object":"model","created":N,"owned_by":"gufo","capability":"audio_generation","gufo":{"experimental":true,"duration":"exact","max_seconds":60,"score_formats":["abc"],"score_output":true,"sample_rate":8000,"channels":1,"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/audio/music","/v1/audio/sound-effects"],"fields":{"prompt":"required","video":"optional","video_id":"optional","plan_only":"optional","seed":"optional","duration":"required","response_format":"optional"}}}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/unnamed rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded unnamed options=0
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=first provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+model --served-model-name a-served-name-longer-than-an-inline-buffer --fake-size 3 --ttl 5: 200 {"object":"list","data":[{"id":"a-served-name-longer-than-an-inline-buffer","object":"model","created":N,"owned_by":"gufo","capability":"audio_generation","gufo":{"experimental":true,"duration":"exact","max_seconds":60,"score_formats":["abc"],"score_output":true,"sample_rate":8000,"channels":1,"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/audio/music","/v1/audio/sound-effects"],"fields":{"prompt":"required","video":"optional","video_id":"optional","plan_only":"optional","seed":"optional","duration":"required","response_format":"optional"}}}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=audio_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=1
+  | [INFO] [loader] event=load_completed kind=audio_generation elapsed_ms=N monotonic_us=N model=a-served-name-longer-than-an-inline-buffer provider=fake-musician experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== frames starts ===
+model: 200 {"object":"list","data":[{"id":"fake-painter","object":"model","created":N,"owned_by":"gufo","capability":"frame_postprocess","gufo":{"experimental":true,"scales":[2,4],"max_input_width":64,"max_input_height":64,"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/images/upscale","/v1/videos/upscale","/v1/videos/interpolate"],"fields":{"scale":"optional","fps":"optional","multiplier":"optional","image":"optional","video":"optional","video_id":"optional"}}}]}
+a second server: serve frame-postprocess --root <dir>/root frames --model <dir>/model
+exit=1
+  err| Error enabling the frame-postprocess service: media job root <dir>/root frames is in use by process N; give each server its own --root
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+unnamed: 200 {"object":"list","data":[{"id":"fake-painter","object":"model","created":N,"owned_by":"gufo","capability":"frame_postprocess","gufo":{"experimental":true,"scales":[2,4],"max_input_width":64,"max_input_height":64,"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/images/upscale","/v1/videos/upscale","/v1/videos/interpolate"],"fields":{"scale":"optional","fps":"optional","multiplier":"optional","image":"optional","video":"optional","video_id":"optional"}}}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/unnamed rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded unnamed options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=fake-painter provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+unnamed --served-model-name first --served-model-name second: 200 {"object":"list","data":[{"id":"first","object":"model","created":N,"owned_by":"gufo","capability":"frame_postprocess","gufo":{"experimental":true,"scales":[2,4],"max_input_width":64,"max_input_height":64,"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/images/upscale","/v1/videos/upscale","/v1/videos/interpolate"],"fields":{"scale":"optional","fps":"optional","multiplier":"optional","image":"optional","video":"optional","video_id":"optional"}}},{"id":"second","object":"model","created":N,"owned_by":"gufo","capability":"frame_postprocess","gufo":{"experimental":true,"scales":[2,4],"max_input_width":64,"max_input_height":64,"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/images/upscale","/v1/videos/upscale","/v1/videos/interpolate"],"fields":{"scale":"optional","fps":"optional","multiplier":"optional","image":"optional","video":"optional","video_id":"optional"}}}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/unnamed rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded unnamed options=0
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=first provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+model --served-model-name a-served-name-longer-than-an-inline-buffer --fake-size 3 --ttl 5: 200 {"object":"list","data":[{"id":"a-served-name-longer-than-an-inline-buffer","object":"model","created":N,"owned_by":"gufo","capability":"frame_postprocess","gufo":{"experimental":true,"scales":[2,4],"max_input_width":64,"max_input_height":64,"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/images/upscale","/v1/videos/upscale","/v1/videos/interpolate"],"fields":{"scale":"optional","fps":"optional","multiplier":"optional","image":"optional","video":"optional","video_id":"optional"}}}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=frame_postprocess artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=1
+  | [INFO] [loader] event=load_completed kind=frame_postprocess elapsed_ms=N monotonic_us=N model=a-served-name-longer-than-an-inline-buffer provider=fake-painter experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== object starts ===
+model: 200 {"object":"list","data":[{"id":"fake-sculptor","object":"model","created":N,"owned_by":"gufo","capability":"object_generation","gufo":{"experimental":true,"formats":["glb","stl"],"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/3d/generations"],"fields":{"prompt":"required","image":"optional","seed":"optional","response_format":"optional"}}}]}
+a second server: serve object-generation --root <dir>/root object --model <dir>/model
+exit=1
+  err| Error enabling the object-generation service: media job root <dir>/root object is in use by process N; give each server its own --root
+exit=0
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=0
+  | [INFO] [loader] event=load_completed kind=object_generation elapsed_ms=N monotonic_us=N model=fake-sculptor provider=fake-sculptor experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+unnamed: 200 {"object":"list","data":[{"id":"fake-sculptor","object":"model","created":N,"owned_by":"gufo","capability":"object_generation","gufo":{"experimental":true,"formats":["glb","stl"],"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/3d/generations"],"fields":{"prompt":"required","image":"optional","seed":"optional","response_format":"optional"}}}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/unnamed rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded unnamed options=0
+  | [INFO] [loader] event=load_completed kind=object_generation elapsed_ms=N monotonic_us=N model=fake-sculptor provider=fake-sculptor experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+unnamed --served-model-name first --served-model-name second: 200 {"object":"list","data":[{"id":"first","object":"model","created":N,"owned_by":"gufo","capability":"object_generation","gufo":{"experimental":true,"formats":["glb","stl"],"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/3d/generations"],"fields":{"prompt":"required","image":"optional","seed":"optional","response_format":"optional"}}},{"id":"second","object":"model","created":N,"owned_by":"gufo","capability":"object_generation","gufo":{"experimental":true,"formats":["glb","stl"],"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/3d/generations"],"fields":{"prompt":"required","image":"optional","seed":"optional","response_format":"optional"}}}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/unnamed rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded unnamed options=0
+  | [INFO] [loader] event=load_completed kind=object_generation elapsed_ms=N monotonic_us=N model=first provider=fake-sculptor experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+model --served-model-name a-served-name-longer-than-an-inline-buffer --fake-size 3 --ttl 5: 200 {"object":"list","data":[{"id":"a-served-name-longer-than-an-inline-buffer","object":"model","created":N,"owned_by":"gufo","capability":"object_generation","gufo":{"experimental":true,"formats":["glb","stl"],"options":[{"name":"do","type":"string","help":"What the model does"}],"routes":["/v1/3d/generations"],"fields":{"prompt":"required","image":"optional","seed":"optional","response_format":"optional"}}}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=object_generation artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model options=1
+  | [INFO] [loader] event=load_completed kind=object_generation elapsed_ms=N monotonic_us=N model=a-served-name-longer-than-an-inline-buffer provider=fake-sculptor experimental=true rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded

@@ -3,6 +3,7 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 use std::borrow::Cow;
+use std::collections::TryReserveError;
 
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -34,6 +35,25 @@ pub fn try_box<T>(value: T) -> *mut T {
     // and `[T; 1]` has the layout of `T`: `Box::<T>::from_raw` frees it.
     Box::<[T; 1]>::try_from(slot.into_boxed_slice())
         .map_or(std::ptr::null_mut(), |boxed| Box::into_raw(boxed).cast())
+}
+
+/// A copy of `bytes` like that of `String::from_utf8_lossy`, or an error
+/// without memory for it.
+pub fn try_lossy(bytes: &[u8]) -> Result<String, TryReserveError> {
+    let mut out = String::new();
+    out.try_reserve_exact(bytes.len())?;
+    // Text is almost always valid, and this check is much faster.
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        out.push_str(text);
+        return Ok(out);
+    }
+    for chunk in bytes.utf8_chunks() {
+        let invalid = if chunk.invalid().is_empty() { "" } else { "\u{fffd}" };
+        out.try_reserve(chunk.valid().len() + invalid.len())?;
+        out.push_str(chunk.valid());
+        out.push_str(invalid);
+    }
+    Ok(out)
 }
 
 /// Drops a boxed handle; null is a no-op, and a panic in `Drop` is caught.
@@ -116,7 +136,7 @@ impl Text {
     pub const EMPTY: Self = Self { data: std::ptr::null(), len: 0 };
 
     /// Lends `bytes` to C for as long as they live.
-    pub fn new(bytes: &[u8]) -> Self {
+    pub const fn new(bytes: &[u8]) -> Self {
         Self { data: pointer(bytes), len: bytes.len() }
     }
 
@@ -148,7 +168,7 @@ impl Text {
 }
 
 /// The address of `bytes` for C: an empty slice's may dangle, so C gets null.
-pub fn pointer(bytes: &[u8]) -> *const u8 {
+pub const fn pointer(bytes: &[u8]) -> *const u8 {
     if bytes.is_empty() { std::ptr::null() } else { bytes.as_ptr() }
 }
 
@@ -202,6 +222,13 @@ mod tests {
             assert_eq!(Text::new(&bytes).str_lossy().as_deref(), Some("ab\u{fffd}"));
             assert_eq!(Text::new(b"ab").get(), Some(&b"ab"[..]));
             assert!(Text { data: std::ptr::null(), len: 1 }.get().is_none());
+        }
+    }
+
+    #[test]
+    fn lossy_copies_read_as_those_of_the_standard_library() {
+        for bytes in [&b""[..], b"plain", b"\xff", b"a\xffb\xe2\x82", b"\xf0\x9f\x98\x80\xf0\x9f"] {
+            assert_eq!(super::try_lossy(bytes).unwrap(), String::from_utf8_lossy(bytes));
         }
     }
 }

@@ -288,7 +288,9 @@ template<bool kMix = true>
 __global__ void HcMixEpilogueF16Kernel(const __half* xn, const float* gate,
                                        const float* inject_w, float* mixed,
                                        __half* mixed_half, void* mixed_q8,
-                                       float* inject, std::uint32_t hidden) {
+                                       float* inject, std::uint32_t hidden,
+                                       std::size_t half_stride = 0,
+                                       std::size_t xn_pad = 0) {
   constexpr std::uint32_t kStreams = 4;
   const std::uint32_t part = blockIdx.x;
   const std::uint32_t t = blockIdx.y;
@@ -317,7 +319,7 @@ __global__ void HcMixEpilogueF16Kernel(const __half* xn, const float* gate,
   for (std::uint32_t s = 0; s < kStreams; ++s) {
     const std::size_t idx = (static_cast<std::size_t>(t) * hc_dim) +
                             (static_cast<std::size_t>(s) * hidden) + i;
-    v[s] = live ? Load4(xn + idx) : float4{0.0F, 0.0F, 0.0F, 0.0F};
+    v[s] = live ? Load4(xn + idx + t * xn_pad) : float4{0.0F, 0.0F, 0.0F, 0.0F};
     if (kMix && live) {
       const float4 g = *reinterpret_cast<const float4*>(gate + idx);
       acc.x += v[s].x * SigmoidF(g.x);
@@ -334,7 +336,8 @@ __global__ void HcMixEpilogueF16Kernel(const __half* xn, const float* gate,
     *reinterpret_cast<float4*>(mixed + static_cast<std::size_t>(t) * hidden +
                                i) = acc;
     if (mixed_half != nullptr) {
-      __half* out = mixed_half + (static_cast<std::size_t>(t) * hidden) + i;
+      __half* out =
+          mixed_half + (static_cast<std::size_t>(t) * half_stride) + i;
       *reinterpret_cast<__half2*>(out) = __floats2half2_rn(acc.x, acc.y);
       *reinterpret_cast<__half2*>(out + 2) = __floats2half2_rn(acc.z, acc.w);
     }
@@ -631,33 +634,6 @@ constexpr std::size_t kQ5KBlockBytes = 176;
 /// 8 n + 2 q + l / 16; the value is d * scale * (code - 32).
 constexpr std::size_t kQ6KBlockBytes = 210;
 
-/// The 16 codes (0-63, one per byte) of elements 16 `part` + 0..15 of K
-/// block `b` of a Q6_K superblock.
-__device__ __forceinline__ void Q6KCodes(const std::uint8_t* sb, int b,
-                                         int part, std::uint32_t (&codes)[4]) {
-  const int n = b / 4;
-  const int q = b % 4;
-  std::uint32_t ql[4];
-  std::uint32_t qh[4];
-  __builtin_memcpy(ql, sb + 64 * n + 32 * (q % 2) + 16 * part, 16);
-  __builtin_memcpy(qh, sb + 128 + 32 * n + 16 * part, 16);
-  const unsigned lo_shift = 4U * static_cast<unsigned>(q / 2);
-  const unsigned hi_shift = 2U * static_cast<unsigned>(q);
-#pragma unroll
-  for (int i = 0; i < 4; ++i) {
-    codes[i] = ((ql[i] >> lo_shift) & 0x0F0F0F0FU) |
-               (((qh[i] >> hi_shift) & 0x03030303U) << 4U);
-  }
-}
-
-/// d * scale of 16-element group `g` (0-15) of a Q6_K superblock.
-__device__ __forceinline__ float Q6KScale(const std::uint8_t* sb, int g) {
-  const auto sc = static_cast<std::int8_t>(sb[192 + g]);
-  std::uint16_t d;
-  __builtin_memcpy(&d, sb + 208, 2);
-  return __half2float(__ushort_as_half(d)) * static_cast<float>(sc);
-}
-
 /// Publishes the block's writes, then counts its item done.
 __device__ __forceinline__ void FusedDone(unsigned* counter) {
   __threadfence();
@@ -711,17 +687,36 @@ __device__ __forceinline__ void FusedClear(unsigned* counter) {
 // compact rows [pad_bounds[e] + j*BN, +BN) and scatters them to
 // out[rows_out[c]][row] (F32, or F16 with the SwiGLU applied when `out_half`
 // is given: the up projection then writes the down projection's input).
+
+/// Rows of the 128-row tile that starts at row `first` of its bucket.
+__device__ __forceinline__ int RoutedTileRows(int bucket_rows, int first) {
+  return min(128, bucket_rows - first);
+}
+
+/// Where the paired gate/up projection leaves column `col` of row `t` of the
+/// tile at row `first` when it writes no slots: the compact rows of the down
+/// projection's own tile, as 64-column panels [m / 64][rows][64]. One block
+/// writes, and one K64 stage reads, whole panels.
+__device__ __forceinline__ std::size_t RoutedPanelAt(int bucket_begin,
+                                                     int bucket_rows, int first,
+                                                     int t, int col,
+                                                     std::size_t m) {
+  return static_cast<std::size_t>(bucket_begin + first) * m +
+         static_cast<std::size_t>(
+             col / 64 * RoutedTileRows(bucket_rows, first) + t) *
+             64 +
+         col % 64;
+}
+
 constexpr std::uint32_t kHalfMagic = 0x64646464U;  // 1024.0 high bytes
 
-/// Lane i receives lane i ^ 16's value (XorLane(v, 16)) without tying the
-/// result to v: every lane is active, so the instruction's old operand is
-/// never read and needs no copy of v.
+/// Lane i receives lane i ^ 16's value (XorLane(v, 16)). Every lane is active,
+/// so fetching inactive lanes changes nothing, but it tells the compiler that
+/// the old value is never read: no register copy precedes the swap.
 __device__ __forceinline__ std::uint32_t SwapHalves(std::uint32_t v) {
-  std::uint32_t old;
-  asm("" : "=v"(old));
   return static_cast<std::uint32_t>(
-      __builtin_amdgcn_permlanex16(static_cast<int>(old), static_cast<int>(v),
-                                   0x76543210, 0xfedcba98, false, false));
+      __builtin_amdgcn_permlanex16(0, static_cast<int>(v), 0x76543210,
+                                   0xfedcba98, /*fi=*/true, /*bc=*/false));
 }
 
 /// Four halves from four code bytes: 1024 + q as F16, minus `magic` (1024,

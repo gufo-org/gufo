@@ -41,6 +41,7 @@
 #include "src/runtime/hip/remap_barrier_device.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/ledger.hpp"
+#include "src/runtime/mem/releasable.hpp"
 #include "src/runtime/mem/remap_barrier.hpp"
 
 namespace gufo::expert_stream {
@@ -303,6 +304,12 @@ struct Entry {
   double uses = 0;
   double protect = 1;
 };
+
+/* Whether a batch counts as a default prompt pass (Policy::narrow_rows). */
+bool narrow_pass(const Policy& policy, uint32_t n_tokens) {
+  return n_tokens > policy.recent_rows && n_tokens <= policy.narrow_rows &&
+         uint64_t{n_tokens} * 4 >= policy.narrow_rows;
+}
 
 double protect_of(double uses, double max_class) {
   if (uses < 1.0)
@@ -651,6 +658,8 @@ struct Store::Impl {
       range.mapped = static_cast<uint64_t>(chunk.base - range.base);
       range.used = chunk.class_used;
     }
+    if (!dedicated_heap)
+      mem::ReleasableMemory::Process().Remove(chunk.bytes);
     chunks.pop_back();
   }
 
@@ -765,6 +774,8 @@ struct Store::Impl {
       first = chunk.base;
     }
     const uint64_t bytes = count * slot_bytes;
+    if (!dedicated_heap)
+      mem::ReleasableMemory::Process().Add(chunk.bytes);
     chunks.push_back(std::move(chunk));
     chunk_first.push_back(static_cast<uint32_t>(slots.size()));
     stats.cache_bytes += bytes;
@@ -1685,13 +1696,19 @@ std::vector<ReadTask> build_read_tasks(const Store::Impl* store, uint32_t layer,
   return tasks;
 }
 
-/* The compact prefetch stage is bought when prefetch first starts, or by
- * Fit. `stage_bytes`, when given, receives its size, bought now or before. */
-bool ensure_stage_pairs(Store::Impl* store, uint64_t* stage_bytes = nullptr) {
+/* Bytes of each piece in one row of the prefetch stage. */
+std::array<uint64_t, kMaxPieces> stage_piece_bytes(const Store::Impl* store) {
   std::array<uint64_t, kMaxPieces> bytes{};
   for (uint32_t p = 0; p < store->n_pieces; ++p)
     for (uint32_t layer = 0; layer < store->n_layer; ++layer)
       bytes[p] = std::max(bytes[p], store->source[layer][p].bytes);
+  return bytes;
+}
+
+/* The compact prefetch stage is bought when prefetch first starts, or by
+ * Fit. `stage_bytes`, when given, receives its size, bought now or before. */
+bool ensure_stage_pairs(Store::Impl* store, uint64_t* stage_bytes = nullptr) {
+  const std::array<uint64_t, kMaxPieces> bytes = stage_piece_bytes(store);
   if (stage_bytes) {
     *stage_bytes = 0;
     for (uint32_t p = 0; p < store->n_pieces; ++p)
@@ -2051,8 +2068,10 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
   ++store->tick;
   if (layer == 0) {
     store->stats.tokens += n_tokens;
-    if (n_tokens > policy.recent_rows && n_tokens <= policy.narrow_rows)
+    if (narrow_pass(policy, n_tokens)) {
+      ++store->stats.narrow_passes;
       store->stats.narrow_tokens += n_tokens;
+    }
   }
   const uint64_t now = store->clock[layer];
   std::vector<uint8_t>& missing = store->missing;
@@ -2305,8 +2324,7 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
       return abandon();
     }
     store->stats.read_wait_ns += store->readers->last_wait_ns();
-    const bool narrow =
-        n_tokens > policy.recent_rows && n_tokens <= policy.narrow_rows;
+    const bool narrow = narrow_pass(policy, n_tokens);
     if (narrow) {
       store->stats.narrow_read_wait_ns += store->readers->last_wait_ns();
       store->stats.narrow_bytes_read += demand_bytes;
@@ -2554,6 +2572,28 @@ uint64_t Store::FloorBytes() const {
 
 bool Store::InDeviceMemory() const {
   return impl_->dedicated_heap;
+}
+
+uint64_t Store::PendingStageBytes() const {
+  uint64_t total = 0;
+  if (!impl_->stage_pairs)
+    for (const uint64_t bytes : stage_piece_bytes(impl_.get()))
+      total += bytes * impl_->policy.prefetch_stage_rows;
+  return total;
+}
+
+std::optional<uint64_t> SmallHeapFreeBytes() {
+  size_t heap_free = 0, heap_total = 0;
+  if (!platform::DevicePagesUseHostMemory())
+    return std::nullopt;
+  if (mem::MemGetInfo(&heap_free, &heap_total) != hipSuccess) {
+    (void)hipGetLastError();
+    return std::nullopt;
+  }
+  const auto host = platform::QueryHostMemory();
+  if (!host || mem::HeapCoversHost(heap_total, host->total_bytes))
+    return std::nullopt;
+  return heap_free;
 }
 
 uint64_t Store::AvailableBytes() const {

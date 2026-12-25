@@ -44,33 +44,8 @@ struct TokenPiece {
   operator std::string_view() const { return text; }
 };
 
-inline std::optional<SamplingRequestError> ParseLogprobs(
-    const json::Value& body, bool chat, sampling::SamplingConfig* config) {
-  config->logprobs.reset();
-  const auto* enabled = body.find("logprobs");
-  if (chat) {
-    if (enabled && !enabled->is_null() && !enabled->is_bool())
-      return SamplingRequestError{"'logprobs' must be a boolean",
-                                  "invalid_logprobs"};
-    std::uint32_t count = 0;
-    if (auto error = detail::ReadSamplingInteger(body, "top_logprobs", 0U, 20U,
-                                                 &count, true))
-      return error;
-    if (enabled && enabled->as_bool())
-      config->logprobs = count;
-    else if (count)
-      return SamplingRequestError{"'top_logprobs' requires 'logprobs': true",
-                                  "invalid_top_logprobs"};
-  } else if (enabled && !enabled->is_null()) {
-    std::uint32_t count = 0;
-    if (auto error = detail::ReadSamplingInteger(body, "logprobs", 0U, 20U,
-                                                 &count, true))
-      return error;
-    config->logprobs = count;
-  }
-  return std::nullopt;
-}
-
+/// Reads the logprobs options of Chat Completions (`chat`) or raw
+/// Completions; the checks are in src/protocol/chat_request.
 /// Correct byte-fallback tokens against the last four sampled token pieces,
 /// independently for every alternative (vLLM v0.32.0 LogprobsProcessor).
 class LogprobDecoder {
@@ -132,65 +107,6 @@ private:
   }
   std::vector<std::string> history_;
 };
-
-inline json::Value LogprobJson(const DecodedLogprob& value) {
-  auto result = json::Value::object();
-  result["token"] = value.token;
-  result["logprob"] = std::max(value.logprob, -9999.0);
-  result["bytes"] = json::Value::array();
-  for (const unsigned char byte : value.token)
-    result["bytes"].push_back(static_cast<int>(byte));
-  return result;
-}
-
-/// Builds one per-token content entry and moves it into the `content` array.
-/// Shared by ChatLogprobs and ResponsesLogprobs::Take, which needs the entry
-/// alone and must not pay for a wrapper tree and its deep copy per token.
-inline void AppendChatLogprob(json::Value& content,
-                              const DecodedLogprobs& token,
-                              std::uint32_t count) {
-  auto entry = LogprobJson(token.entries.at(0));
-  entry["top_logprobs"] = json::Value::array();
-  for (std::size_t i = 0;
-       i < std::min<std::size_t>(count, token.entries.size()); ++i)
-    entry["top_logprobs"].push_back(LogprobJson(token.entries[i]));
-  content.push_back(std::move(entry));
-}
-
-inline json::Value ChatLogprobs(std::span<const DecodedLogprobs> tokens,
-                                std::uint32_t count) {
-  auto result = json::Value::object();
-  result["content"] = json::Value::array();
-  for (const auto& token : tokens)
-    AppendChatLogprob(result["content"], token, count);
-  return result;
-}
-
-inline std::size_t UnicodeLength(std::string_view text) {
-  return std::count_if(text.begin(), text.end(), [](unsigned char byte) {
-    return (byte & 0xc0) != 0x80;
-  });
-}
-
-inline json::Value CompletionLogprobs(std::span<const DecodedLogprobs> tokens,
-                                      std::size_t offset = 0) {
-  auto result = json::Value::object();
-  for (const auto* name :
-       {"tokens", "token_logprobs", "top_logprobs", "text_offset"})
-    result[name] = json::Value::array();
-  for (const auto& token : tokens) {
-    const auto& selected = token.entries.at(0);
-    result["tokens"].push_back(selected.token);
-    result["token_logprobs"].push_back(std::max(selected.logprob, -9999.0));
-    result["text_offset"].push_back(offset);
-    offset += UnicodeLength(selected.token);
-    auto top = json::Value::object();
-    for (const auto& entry : token.entries)
-      top[entry.token] = std::max(entry.logprob, -9999.0);
-    result["top_logprobs"].push_back(std::move(top));
-  }
-  return result;
-}
 
 }  // namespace gufo::server
 #endif  // GUFO_SERVER_LOGPROBS_HPP_

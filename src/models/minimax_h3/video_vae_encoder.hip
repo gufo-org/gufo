@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <gufo/ext/experimental/rocblas_gemm.hpp>
 #include <limits>
 #include <memory>
 #include <string>
@@ -23,10 +24,10 @@
 #include <utility>
 #include <vector>
 
-#include <gufo/ext/experimental/rocblas_gemm.hpp>
 #include "src/models/minimax_h3/runtime.hpp"
 #include "src/models/minimax_h3/video_vae_encoder.hpp"
 #include "src/models/minimax_h3/video_vae_encoder_ops.hip.hpp"
+#include "src/models/minimax_h3/weight_loader.hpp"
 
 #if defined(ENGINE_ENABLE_HIP)
 
@@ -174,89 +175,6 @@ struct LevelWeights {
   std::array<std::uint32_t, 2> block_out{};
 };
 
-bool LoadTensorHost(const ModelInventory& inventory, std::string_view name,
-                    std::vector<float>& out, std::string* error) {
-  const TensorDescriptor* descriptor = inventory.FindTensor(name);
-  if (descriptor == nullptr) {
-    EncSetError(error, "MiniMax H3 VisualVAE encoder tensor is missing: " +
-                           std::string(name));
-    return false;
-  }
-  if (descriptor->dtype != DType::kFloat32) {
-    EncSetError(error, "MiniMax H3 VisualVAE encoder tensor dtype differs: " +
-                           std::string(name));
-    return false;
-  }
-  if (descriptor->payload_bytes >
-      std::numeric_limits<std::size_t>::max() - sizeof(float)) {
-    EncSetError(error, "MiniMax H3 VisualVAE encoder tensor too large: " +
-                           std::string(name));
-    return false;
-  }
-  out.resize(static_cast<std::size_t>(descriptor->payload_bytes) /
-             sizeof(float));
-  const std::filesystem::path path = inventory.model_root() / descriptor->shard;
-  std::string open_error;
-  const platform::PlatformFile file = platform::OpenReadFile(path, &open_error);
-  if (!platform::FileValid(file)) {
-    EncSetError(error, "cannot open MiniMax H3 VisualVAE encoder shard " +
-                           path.string() + ": " + open_error);
-    return false;
-  }
-  std::size_t read_bytes = 0;
-  while (read_bytes < out.size() * sizeof(float)) {
-    const std::size_t result = platform::ReadFileAt(
-        file, reinterpret_cast<std::byte*>(out.data()) + read_bytes,
-        out.size() * sizeof(float) - read_bytes,
-        descriptor->file_offset + read_bytes);
-    if (result == 0) {
-      platform::CloseFile(file);
-      EncSetError(error, "short read loading MiniMax H3 VisualVAE encoder "
-                         "tensor " +
-                             std::string(name));
-      return false;
-    }
-    read_bytes += result;
-  }
-  platform::CloseFile(file);
-  return true;
-}
-
-bool UploadBuffer(hipStream_t stream, const EncDeviceBuffer& target,
-                  const std::vector<float>& source, std::string* error) {
-  if (source.empty()) {
-    return true;
-  }
-  const hipError_t status = hipMemcpyAsync(
-      const_cast<void*>(target.data()), source.data(),
-      source.size() * sizeof(float), hipMemcpyHostToDevice, stream);
-  if (status != hipSuccess) {
-    EncSetError(error,
-                std::string("upload MiniMax H3 VisualVAE encoder weight: ") +
-                    hipGetErrorString(status));
-    return false;
-  }
-  return EncSync(stream, "weight upload", error);
-}
-
-// [cout][cin][3][3][3] row-major -> [cout][cin*9] taking temporal tap 2.
-void FlattenConvWeight(const std::vector<float>& source, int out_channels,
-                       int in_channels, std::vector<float>& destination) {
-  destination.assign(static_cast<std::size_t>(out_channels) * in_channels * 9U,
-                     0.0F);
-  for (int oc = 0; oc < out_channels; ++oc) {
-    for (int ic = 0; ic < in_channels; ++ic) {
-      const std::size_t origin =
-          (static_cast<std::size_t>(oc) * in_channels + ic) * 27U + 18U;
-      float* row = destination.data() +
-                   (static_cast<std::size_t>(oc) * in_channels + ic) * 9U;
-      for (std::size_t tap = 0; tap < 9U; ++tap) {
-        row[tap] = source[origin + tap];
-      }
-    }
-  }
-}
-
 // Position-major -> planar transpose of a small host block.
 void TransposeToPlanar(const std::vector<float>& source, int channels,
                        int height, int width, std::vector<float>& destination) {
@@ -289,6 +207,10 @@ struct VideoVaeEncoder::Impl {
   FlatConv quant;     // 48 x 48
   std::uint64_t weight_bytes{0};
 
+  // Only while Load runs; after the buffers, which it writes until it is gone.
+  std::unique_ptr<WeightLoader> loader;
+  const CancellationToken* cancellation{nullptr};
+
   EncDeviceBuffer buffer_a;
   EncDeviceBuffer buffer_b;
   EncDeviceBuffer buffer_s;  // residual source
@@ -303,6 +225,9 @@ struct VideoVaeEncoder::Impl {
     if (stream != nullptr) {
       (void)hipStreamDestroy(stream);
     }
+    if (handle_ != nullptr) {
+      (void)rocblas_destroy_handle(handle_);
+    }
   }
 
   bool Load(std::string* error) {
@@ -316,7 +241,9 @@ struct VideoVaeEncoder::Impl {
       EncSetError(error, "MiniMax H3 VisualVAE encoder stream creation failed");
       return false;
     }
-    if (!LoadConv3x3("encoder.conv_in", 128, 3, &conv_in, error)) {
+    loader = WeightLoader::Create(*inventory, error);
+    if (loader == nullptr ||
+        !LoadConv3x3("encoder.conv_in", 128, 3, &conv_in, error)) {
       return false;
     }
     for (int level = 0; level < kH3VaeEncoderLevels; ++level) {
@@ -399,88 +326,67 @@ struct VideoVaeEncoder::Impl {
         !gn_squares.Allocate(gn_sums.bytes(), error) ||
         !gn_means.Allocate(kH3VaeEncoderGroupNormGroups * sizeof(float),
                            error) ||
-        !gn_inverses.Allocate(gn_means.bytes(), error)) {
+        !gn_inverses.Allocate(gn_means.bytes(), error) ||
+        !loader->Finish(error)) {
       return false;
     }
+    loader.reset();
     return true;
   }
 
+  // Loads one F32 tensor of `rows` x `columns`, or only its columns
+  // [first, columns) when `first` is set.
+  bool LoadTensor(const std::string& name, std::size_t rows,
+                  std::size_t columns, std::size_t first,
+                  EncDeviceBuffer* target, std::string* error) {
+    const TensorDescriptor* descriptor = inventory->FindTensor(name);
+    if (descriptor == nullptr || descriptor->dtype != DType::kFloat32 ||
+        descriptor->payload_bytes != rows * columns * sizeof(float)) {
+      EncSetError(error,
+                  "MiniMax H3 VisualVAE encoder tensor is missing or "
+                  "differs: " +
+                      name);
+      return false;
+    }
+    if (!target->Allocate(rows * (columns - first) * sizeof(float), error)) {
+      return false;
+    }
+    weight_bytes += target->bytes();
+    if (first == 0) {
+      return loader->Load(*descriptor, target->data(), cancellation, error);
+    }
+    return loader->LoadColumns(
+        *descriptor, columns * sizeof(float), first * sizeof(float),
+        (columns - first) * sizeof(float), target->data(), cancellation, error);
+  }
+
+  // [out][in][3][3][3] row-major -> [out][in * 9] taking temporal tap 2.
   bool LoadConv3x3(const std::string& base, int out_channels, int in_channels,
                    FlatConv* conv, std::string* error) {
-    std::vector<float> source;
-    std::vector<float> bias;
-    if (!LoadTensorHost(*inventory, base + ".weight", source, error) ||
-        !LoadTensorHost(*inventory, base + ".bias", bias, error)) {
-      return false;
-    }
-    if (source.size() !=
-        static_cast<std::size_t>(out_channels) * in_channels * 27U) {
-      EncSetError(error, "MiniMax H3 VisualVAE encoder conv contract: " + base);
-      return false;
-    }
-    std::vector<float> flat;
-    FlattenConvWeight(source, out_channels, in_channels, flat);
     conv->out_channels = static_cast<std::uint32_t>(out_channels);
     conv->columns = static_cast<std::uint32_t>(in_channels) * 9U;
-    if (!conv->weight.Allocate(flat.size() * sizeof(float), error) ||
-        !conv->bias.Allocate(bias.size() * sizeof(float), error) ||
-        !UploadBuffer(stream, conv->weight, flat, error) ||
-        !UploadBuffer(stream, conv->bias, bias, error)) {
-      return false;
-    }
-    weight_bytes += conv->weight.bytes() + conv->bias.bytes();
-    return true;
+    return LoadTensor(base + ".weight",
+                      static_cast<std::size_t>(out_channels) * in_channels, 27U,
+                      18U, &conv->weight, error) &&
+           LoadTensor(base + ".bias", 1U, conv->out_channels, 0, &conv->bias,
+                      error);
   }
 
   bool LoadConv1x1(const std::string& base, int out_channels, int in_channels,
                    FlatConv* conv, std::string* error) {
-    std::vector<float> source;
-    std::vector<float> bias;
-    if (!LoadTensorHost(*inventory, base + ".weight", source, error) ||
-        !LoadTensorHost(*inventory, base + ".bias", bias, error)) {
-      return false;
-    }
-    if (source.size() !=
-        static_cast<std::size_t>(out_channels) * in_channels) {
-      EncSetError(error,
-                  "MiniMax H3 VisualVAE encoder 1x1 contract: " + base);
-      return false;
-    }
     conv->out_channels = static_cast<std::uint32_t>(out_channels);
     conv->columns = static_cast<std::uint32_t>(in_channels);
-    if (!conv->weight.Allocate(source.size() * sizeof(float), error) ||
-        !conv->bias.Allocate(bias.size() * sizeof(float), error) ||
-        !UploadBuffer(stream, conv->weight, source, error) ||
-        !UploadBuffer(stream, conv->bias, bias, error)) {
-      return false;
-    }
-    weight_bytes += conv->weight.bytes() + conv->bias.bytes();
-    return true;
+    return LoadTensor(base + ".weight", conv->out_channels, conv->columns, 0,
+                      &conv->weight, error) &&
+           LoadTensor(base + ".bias", 1U, conv->out_channels, 0, &conv->bias,
+                      error);
   }
 
   bool LoadNorm(const std::string& base, std::uint32_t channels,
                 EncDeviceBuffer* weight, EncDeviceBuffer* bias,
                 std::string* error) {
-    std::vector<float> w;
-    std::vector<float> b;
-    if (!LoadTensorHost(*inventory, base + ".weight", w, error) ||
-        !LoadTensorHost(*inventory, base + ".bias", b, error) ||
-        w.size() != channels || b.size() != channels) {
-      if (error != nullptr && error->empty()) {
-        EncSetError(error,
-                    "MiniMax H3 VisualVAE encoder norm contract differs: " +
-                        base);
-      }
-      return false;
-    }
-    if (!weight->Allocate(w.size() * sizeof(float), error) ||
-        !bias->Allocate(b.size() * sizeof(float), error) ||
-        !UploadBuffer(stream, *weight, w, error) ||
-        !UploadBuffer(stream, *bias, b, error)) {
-      return false;
-    }
-    weight_bytes += weight->bytes() + bias->bytes();
-    return true;
+    return LoadTensor(base + ".weight", 1U, channels, 0, weight, error) &&
+           LoadTensor(base + ".bias", 1U, channels, 0, bias, error);
   }
 
   bool CopyDevice(const void* source, void* destination, std::size_t bytes,
@@ -775,6 +681,7 @@ std::unique_ptr<VideoVaeEncoder> VideoVaeEncoder::Create(
   }
   auto impl = std::make_unique<Impl>();
   impl->inventory = &inventory;
+  impl->cancellation = cancellation;
   if (rocblas_create_handle(&impl->handle_) != rocblas_status_success) {
     EncSetError(error, "MiniMax H3 VisualVAE encoder rocBLAS init failed");
     return nullptr;

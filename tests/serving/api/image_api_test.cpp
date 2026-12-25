@@ -1,6 +1,5 @@
 // Image provider startup options and request capability validation (#974).
 // Host-only: providers are fakes registered in this process, no weights load.
-#include "src/serving/api/image_api.hpp"
 
 #include <algorithm>
 #include <array>
@@ -19,7 +18,8 @@
 #include "src/cli/provider_options.hpp"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/platform/os/os_info.hpp"
-#include "src/serving/api/api_routes.hpp"
+#include "tests/serving/api/route_answer.hpp"
+#include "tests/support/http_server.hpp"
 
 namespace {
 using namespace gufo;
@@ -369,7 +369,7 @@ void TestLegacyRequests() {
   server::ImageService service(runner, "legacy");
   const auto check = [&](const server::HttpRequest& request, std::size_t images,
                          std::string_view prompt) {
-    const auto response = server::HandleImageApiRequest(request, service);
+    const auto response = test::HandleImageRoute(request, service);
     Require(response.status == 200, response.body);
     Require(
         runner->seen.prompt == prompt && runner->seen.images.size() == images,
@@ -406,7 +406,7 @@ void TestRequestValidation() {
             "", ext::ImageBackground::kAuto},
         {R"(,"background":"auto")", ext::ImageBackground::kAuto},
         {R"(,"background":"opaque")", ext::ImageBackground::kOpaque}}) {
-    const auto response = server::HandleImageApiRequest(
+    const auto response = test::HandleImageRoute(
         Generation(R"({"prompt":"a cube","size":"256x256")" +
                    std::string(background) + "}"),
         narrow);
@@ -415,7 +415,7 @@ void TestRequestValidation() {
     Require(seen.back().prompt == "a cube", "prompt reaches provider as sent");
   }
   const auto accepted = seen.size();
-  auto response = server::HandleImageApiRequest(
+  auto response = test::HandleImageRoute(
       Generation(
           R"({"prompt":"a cube","size":"256x256","background":"transparent"})"),
       narrow);
@@ -423,13 +423,13 @@ void TestRequestValidation() {
   Require(Message(response).find("does not support transparent") !=
               std::string::npos,
           Message(response));
-  response = server::HandleImageApiRequest(
+  response = test::HandleImageRoute(
       Generation(R"({"prompt":"a cube","background":"blue"})"), narrow);
   Require(response.status == 400 &&
               Message(response).find("auto, opaque or transparent") !=
                   std::string::npos,
           "invalid background");
-  response = server::HandleImageApiRequest(Edit("auto"), narrow);
+  response = test::HandleImageRoute(Edit("auto"), narrow);
   Require(response.status == 400, "edit rejected");
   Require(Message(response).find("does not support image edits") !=
               std::string::npos,
@@ -439,12 +439,12 @@ void TestRequestValidation() {
   // Provider-specific validation runs before inference as well.
   server::ImageService restricted(std::make_shared<RestrictedRunner>(),
                                   "restricted");
-  response = server::HandleImageApiRequest(
+  response = test::HandleImageRoute(
       Generation(R"({"prompt":"a cube","size":"1024x1024"})"), restricted);
   Require(response.status == 400 &&
               Message(response).find("at most 512 wide") != std::string::npos,
           "provider validation");
-  response = server::HandleImageApiRequest(
+  response = test::HandleImageRoute(
       Generation(R"({"prompt":"a cube","size":"512x512"})"), restricted);
   Require(response.status == 200, "provider accepts valid request");
 
@@ -455,7 +455,7 @@ void TestRequestValidation() {
           record, ext::ImageCapabilities{.edits = true,
                                          .transparent_background = true}),
       "full");
-  response = server::HandleImageApiRequest(
+  response = test::HandleImageRoute(
       Generation(
           R"({"prompt":"a cube","size":"256x256","background":"transparent"})"),
       full);
@@ -463,7 +463,7 @@ void TestRequestValidation() {
   Require(seen.back().background == ext::ImageBackground::kTransparent &&
               seen.back().prompt == "a cube",
           "transparent intent forwarded unchanged");
-  response = server::HandleImageApiRequest(Edit("transparent"), full);
+  response = test::HandleImageRoute(Edit("transparent"), full);
   Require(response.status == 200, response.body);
   Require(seen.back().images.size() == 1 &&
               seen.back().background == ext::ImageBackground::kTransparent,
@@ -480,7 +480,7 @@ void TestStepsDefault() {
       ext::ImageCapabilities{.edits = true});
   const auto steps = [&](server::ImageService& service,
                          const server::HttpRequest& request) {
-    const auto response = server::HandleImageApiRequest(request, service);
+    const auto response = test::HandleImageRoute(request, service);
     Require(response.status == 200, response.body);
     return seen.back().steps;
   };
@@ -489,7 +489,6 @@ void TestStepsDefault() {
       Generation(R"({"prompt":"cube","size":"256x256","steps":30})");
 
   server::ImageService plain(runner, "plain");
-  Require(plain.steps_default() == 0, "no default without the option");
   Require(steps(plain, omitted) == 0, "omitted steps keep the checkpoint's");
   Require(steps(plain, given) == 30, "request steps forwarded");
 
@@ -497,6 +496,67 @@ void TestStepsDefault() {
   Require(steps(tuned, omitted) == 20, "default applies to generations");
   Require(steps(tuned, Edit("auto")) == 20, "default applies to edits");
   Require(steps(tuned, given) == 30, "request steps win over the default");
+}
+
+/// Loses the device while its client leaves.
+class LostRunner final : public ext::ImageRunner {
+public:
+  explicit LostRunner(bool& left) : left_(left) {}
+  ext::ImageResult Generate(const ext::ImageRequest&,
+                            const ext::CancellationCheck& cancelled) override {
+    left_ = true;
+    Require(cancelled(), "the model sees the client leave");
+    lost_ = true;
+    throw std::runtime_error("the driver failed");
+  }
+  bool DeviceLost() const override { return lost_; }
+
+private:
+  bool& left_;
+  bool lost_ = false;
+};
+
+/// A client that leaves does not hide a lost device.
+void TestDeviceLostAsClientLeaves() {
+  bool left = false;
+  server::ImageService service(std::make_shared<LostRunner>(left), "image");
+  auto request = Generation(R"({"prompt":"cube","size":"256x256"})");
+  request.is_cancelled = [&] { return left; };
+  const auto response = test::HandleImageRoute(request, service);
+  Require(
+      response.status == 503 &&
+          response.body.find(R"("code":"device_lost")") != std::string::npos,
+      response.body);
+}
+
+/// A client that leaves stops its request, before the model runs and while it
+/// does.
+void TestClientLeaves() {
+  bool left = true;
+  int runs = 0;
+  server::ImageService service(
+      std::make_shared<server::CallbackImageRunner>(
+          [&](const ext::ImageRequest&,
+              const ext::CancellationCheck& cancelled) -> ext::ImageResult {
+            ++runs;
+            Require(!cancelled(), "the client is still there");
+            left = true;
+            Require(cancelled(), "the model sees the client leave");
+            throw std::runtime_error("stopped");
+          },
+          ext::ImageCapabilities{}),
+      "image");
+  auto request = Generation(R"({"prompt":"cube","size":"256x256"})");
+  request.is_cancelled = [&] { return left; };
+  auto response = test::HandleImageRoute(request, service);
+  Require(response.status == 499 && runs == 0 &&
+              response.body.find(R"("code":"cancelled")") != std::string::npos,
+          response.body);
+  left = false;
+  response = test::HandleImageRoute(request, service);
+  Require(response.status == 499 && runs == 1 &&
+              response.body.find(R"("code":"cancelled")") != std::string::npos,
+          response.body);
 }
 
 }  // namespace
@@ -512,6 +572,8 @@ int main() {
     TestStartupOptions(encoder);
     TestRequestValidation();
     TestLegacyRequests();
+    TestClientLeaves();
+    TestDeviceLostAsClientLeaves();
     TestStepsDefault();
     std::filesystem::remove_all(directory);
   } catch (const std::exception& error) {

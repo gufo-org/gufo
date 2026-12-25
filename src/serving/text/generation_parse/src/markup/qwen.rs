@@ -6,7 +6,7 @@ use crate::args::schema::{accepts, resolve, string_only};
 use crate::args::{Argument, Call};
 use crate::config::{Error, Host, QwenParameter, Tool};
 use crate::quote::QuoteTracker;
-use crate::text::{NPOS, find, trim, try_parse_json, utf8};
+use crate::text::{NPOS, copy_text, find, trim, try_parse_json, utf8};
 use gufo_json::{Numbers, Value, dump};
 
 /// The schema's exact key. A declared key with surrounding spaces is
@@ -25,10 +25,15 @@ fn parameter_name(properties: Option<&Value>, spelled: &[u8]) -> Result<String, 
 /// One scanned parameter against the advertised schema. Qwen's XML-like
 /// arguments carry no type marker, so the schema decides whether the value is
 /// a string or JSON; without one the raw text is kept. `None` rejects it.
+///
+/// With `unenforced`, no grammar held the value to the schema, so one that
+/// fits no declared type is kept: JSON as written, other text as a string.
+/// Loom's own reader does the same (tool_xml.c).
 fn interpret(
     schema: Option<&Value>,
     properties: Option<&Value>,
     parameter: &QwenParameter,
+    unenforced: bool,
 ) -> Result<Option<Argument>, Error> {
     let name = parameter_name(properties, &parameter.name)?;
     if name.is_empty() {
@@ -53,16 +58,19 @@ fn interpret(
     {
         typed = Some(value);
     }
-    let is_string = string_allowed && typed.is_none();
-    let mut raw = if is_string { parameter.value.clone() } else { trim(&parameter.value).to_vec() };
+    let mut is_string = string_allowed && typed.is_none();
+    let mut raw =
+        crate::parse::copy(if is_string { &parameter.value } else { trim(&parameter.value) })?;
     if !is_string && typed.is_none() {
         let (root, property) = property.and_then(typed_schema).ok_or(Error::Internal)?;
-        let mut parsed = match try_parse_json(&raw)? {
+        let written = try_parse_json(&raw)?;
+        let is_json = written.is_some();
+        let mut parsed = match written {
             Some(value) if accepts(root, property, &value)? => Some(value),
             _ => None,
         };
         if parsed.is_none() {
-            let converted = python_literals::to_json(&raw);
+            let converted = python_literals::to_json(&raw)?;
             if let Some(alternative) = try_parse_json(&converted)?
                 && accepts(root, property, &alternative)?
             {
@@ -74,7 +82,15 @@ fn interpret(
         // schema cannot be enforced natively (e.g. a recursive or empty one).
         // Recovery without a grammar checks the whole call.
         if parsed.is_none() {
-            return Ok(None);
+            if !unenforced {
+                return Ok(None);
+            }
+            // A string schema whose `enum` lists no string has already streamed
+            // the value as text.
+            if !is_json || string_only(root, property)? {
+                raw = crate::parse::copy(&parameter.value)?;
+                is_string = true;
+            }
         }
     }
     Ok(Some(Argument { name, value: utf8(&raw)?, is_string }))
@@ -91,6 +107,7 @@ pub fn parse_calls(
     calls: &mut Vec<Call>,
     mut spans: Option<&mut Vec<(usize, usize)>>,
     require_schema: bool,
+    unenforced: bool,
     partial: bool,
     host: &mut dyn Host,
 ) -> Result<(), Error> {
@@ -151,7 +168,7 @@ pub fn parse_calls(
             for parameter in &syntax.parameters {
                 // Recovery resumes after the rejected parameter, not after
                 // the call.
-                let Some(argument) = interpret(schema, properties, parameter)? else {
+                let Some(argument) = interpret(schema, properties, parameter, unenforced)? else {
                     cursor = marker_begin + parameter.progress;
                     valid = false;
                     break;
@@ -196,16 +213,17 @@ pub fn parse_calls(
         } else if syntax.complete
             && let Some(Value::Object(parsed)) = try_parse_json(&syntax.json_payload)?
         {
-            call.name = parsed.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+            call.name = copy_text(parsed.get("name").and_then(Value::as_str).unwrap_or_default())?;
             if !call.name.is_empty()
                 && let Some(Value::Object(arguments)) = parsed.get("arguments")
             {
                 for (name, value) in arguments.members() {
                     let (value, is_string) = match value {
-                        Value::String(text) => (text.clone(), true),
+                        Value::String(text) => (copy_text(text)?, true),
                         other => (dump(other, Numbers::AsParsed)?, false),
                     };
-                    call.arguments.push(Argument { name: name.clone(), value, is_string });
+                    call.arguments.try_reserve(1)?;
+                    call.arguments.push(Argument { name: copy_text(name)?, value, is_string });
                 }
                 complete = true;
             }

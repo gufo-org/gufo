@@ -130,7 +130,11 @@ void operator delete[](void* pointer, std::size_t) noexcept {
 // peak; the generous time limit only guards against a hang.
 TEST_CASE("TestRecursiveCombinatorsCompileQuickly") {
   using Format = Dialect;
+#ifdef __SANITIZE_ADDRESS__
+  constexpr auto kHang = std::chrono::seconds(120);  // Several times slower.
+#else
   constexpr auto kHang = std::chrono::seconds(30);
+#endif
   const auto bounded = [&](const gufo::json::Value& schema) {
     const auto start = std::chrono::steady_clock::now();
     const auto base = heap_bytes.load();
@@ -438,3 +442,325 @@ const gufo::test::Command kWriteGrammarDigests("--write-grammar-digests",
 const gufo::test::Command kProbe("--probe", Probe);
 
 }  // namespace
+
+namespace {
+
+std::string Repeated(std::string_view text, int count) {
+  std::string out;
+  for (int i = 0; i < count; ++i)
+    out += text;
+  return out;
+}
+
+gufo::json::Value PatternProperties(int count, const std::string& pattern) {
+  auto schema = parse(R"({"type":"object","additionalProperties":false})");
+  auto properties = gufo::json::Value::object();
+  auto required = gufo::json::Value::array();
+  for (int i = 0; i < count; ++i) {
+    const auto name = "p" + std::to_string(i);
+    auto property = parse(R"({"type":"string"})");
+    property["pattern"] = "^" + pattern + std::to_string(i) + "$";
+    properties[name] = std::move(property);
+    required.push_back(name);
+  }
+  schema["properties"] = std::move(properties);
+  schema["required"] = std::move(required);
+  return schema;
+}
+
+std::string Refusal(const auto& build) {
+  try {
+    (void)build();
+  } catch (const std::invalid_argument& error) {
+    return error.what();
+  }
+  return {};
+}
+
+}  // namespace
+
+// Each of these patterns is cheap; the schema pays for all of them.
+TEST_CASE("TestPatternsShareTheSchemaBudget") {
+  const auto pattern = Repeated("a?", 150);
+  CHECK(Refusal([&] {
+          return JsonConstraint::Compile(PatternProperties(4, pattern), true);
+        }).empty());
+  CHECK(Refusal([&] {
+          return JsonConstraint::Compile(PatternProperties(400, pattern), true);
+        }) == "JSON Schema: regex work budget exceeded");
+}
+
+// Every pair of branches is one intersection.
+TEST_CASE("TestIntersectionsShareTheSchemaBudget") {
+  std::string left, right;
+  for (int i = 0; i < 800; ++i) {
+    const auto name = std::to_string(i);
+    left += (i ? "," : "") + (R"({"type":"object","properties":{"k)" + name) +
+            R"(":{"type":"string"}},"required":["k)" + name +
+            R"("],"additionalProperties":false})";
+    right += (i ? "," : "") + (R"({"properties":{"z)" + name) +
+             R"(":{"type":"string"}}})";
+  }
+  const auto schema = parse(
+      R"({"type":"object","properties":{"x":{"$ref":"#/$defs/a","anyOf":[)" +
+      right + R"(]}},"required":["x"],"additionalProperties":false,)" +
+      R"("$defs":{"a":{"anyOf":[)" + left + "]}}}");
+  CHECK(Refusal([&] { return JsonConstraint::Compile(schema, true); }) ==
+        "JSON Schema: schema intersection exceeds its resource budget");
+}
+
+// The schemas of a request share one budget, in their order. What each of them
+// gets depends on the request alone, not on the grammars cached before it: the
+// ranks of a model must agree.
+TEST_CASE("TestSchemasShareTheRequestBudget") {
+  const auto open =
+      JsonConstraint::OpenToolParameters(JsonConstraint::ToolFormat::kQwen);
+  // Per tool: compiled, open or refused.
+  const auto request = [&](bool strict, int tools) {
+    JsonConstraint::RequestWork work;
+    std::string outcome;
+    for (int i = 0; i < tools; ++i) {
+      const auto schema =
+          PatternProperties(1, Repeated("a?", 200) + std::to_string(i));
+      const auto refusal = Refusal([&] {
+        const auto grammar = JsonConstraint::ToolParameters(
+            schema, strict, JsonConstraint::ToolFormat::kQwen, &work);
+        outcome += grammar == open ? 'o' : 'c';
+      });
+      if (!refusal.empty()) {
+        CHECK(refusal ==
+              "JSON Schema: the request's schemas exceed their work budget");
+        outcome += 'r';
+      }
+    }
+    return outcome;
+  };
+  for (const bool strict : {true, false}) {
+    const auto cold = request(strict, 24);
+    const auto compiled = cold.find_first_not_of('c');
+    REQUIRE(compiled != std::string::npos);
+    CHECK(compiled > 1);
+    CHECK(cold.substr(compiled) ==
+          std::string(24 - compiled, strict ? 'r' : 'o'));
+    // Now some, and after a shorter request all, of the grammars are cached.
+    CHECK(request(strict, 24) == cold);
+    (void)request(strict, static_cast<int>(compiled));
+    CHECK(request(strict, 24) == cold);
+  }
+}
+
+// Whether a schema fits in what is left depends on its cost alone, for every
+// amount: the compile itself must not need more for a moment, and a cached
+// grammar must not get by with less.
+TEST_CASE("TestSchemasFitByTheirCostAlone") {
+  using Format = JsonConstraint::ToolFormat;
+  const auto schema =
+      parse(R"({"type":"object","properties":{"left":{"type":"string"}},)"
+            R"("required":["left"],"additionalProperties":false})");
+  const auto exercise = [&](const auto& compile) {
+    // The outcome, and what it leaves of the budget.
+    const auto outcome = [&](std::uint64_t left) {
+      JsonConstraint::RequestWork work;
+      work.left = left;
+      std::shared_ptr<const JsonConstraint> grammar;
+      const auto refusal = Refusal([&] { grammar = compile(schema, &work); });
+      return std::tuple(grammar, refusal, work.left);
+    };
+    // Another key of the same length has the same cost.
+    const auto twin =
+        parse(R"({"type":"object","properties":{"twin":{"type":"string"}},)"
+              R"("required":["twin"],"additionalProperties":false})");
+    JsonConstraint::RequestWork whole;
+    const auto before = whole.left;
+    (void)compile(twin, &whole);
+    const auto cost = before - whole.left;
+    REQUIRE(cost > 0);
+    // The schema enters the cache only once it fits, with the last budget.
+    std::vector<decltype(outcome(0))> cold;
+    for (std::uint64_t left = 0; left <= cost + 1; ++left)
+      cold.push_back(outcome(left));
+    const auto& [grammar, refusal, left] = cold.back();
+    CHECK(refusal.empty());
+    CHECK(left == 1);
+    CHECK(grammar != std::get<0>(cold.front()));
+    CHECK(std::get<0>(cold[cold.size() - 2]) == std::get<0>(cold.front()));
+    std::uint64_t differs = 0;
+    for (std::uint64_t left = 0; left < cold.size(); ++left)
+      differs += outcome(left) != cold[left];
+    CHECK(differs == 0);
+  };
+  for (const bool strict : {true, false}) {
+    exercise([&](const auto& value, auto* work) {
+      return JsonConstraint::Compile(value, strict, false, work);
+    });
+    for (const auto format : {Format::kJson, Format::kQwen})
+      exercise([&](const auto& value, auto* work) {
+        return JsonConstraint::ToolParameters(value, strict, format, work);
+      });
+  }
+}
+
+// The price of a schema, the shared JSON rules included. It may change, but not
+// unnoticed: all ranks of a model must charge the same.
+TEST_CASE("TestSchemaCost") {
+  JsonConstraint::RequestWork work;
+  const auto before = work.left;
+  (void)JsonConstraint::Compile(
+      parse(R"({"type":"object","properties":{"cost":{"type":"string"}},)"
+            R"("required":["cost"],"additionalProperties":false})"),
+      true, false, &work);
+  CHECK(before - work.left == 17090);
+}
+
+// 256 references may follow one another, at the root and below it. A response
+// format compiles the definitions first and does not follow them again, so its
+// chain below the root starts at the first definition, one reference later.
+TEST_CASE("TestNestedReferencesHaveALimit") {
+  const auto chain = [](int count, bool root) {
+    std::string text = R"("$defs":{)";
+    for (int i = 1; i < count; ++i)
+      text += "\"d" + std::to_string(i) + R"(":{"$ref":"#/$defs/d)" +
+              std::to_string(i + 1) + "\"},";
+    text += "\"d" + std::to_string(count) +
+            R"(":{"type":"object","properties":{},)"
+            R"("additionalProperties":false}})";
+    const std::string first = R"("$ref":"#/$defs/d1")";
+    return parse(root ? "{" + first + "," + text + "}"
+                      : R"({"type":"object","properties":{"x":{)" + first +
+                            R"(}},"required":["x"],)"
+                            R"("additionalProperties":false,)" +
+                            text + "}");
+  };
+  for (const bool root : {true, false}) {
+    const auto compile = [&](int count) {
+      return Refusal(
+          [&] { return JsonConstraint::Compile(chain(count, root), true); });
+    };
+    const auto tool = [&](int count) {
+      return Refusal([&] {
+        return JsonConstraint::ToolParameters(
+            chain(count, root), true, JsonConstraint::ToolFormat::kQwen);
+      });
+    };
+    const std::string refusal =
+        "JSON Schema: references are nested more than 256 levels deep";
+    const int first = root ? 0 : 1;
+    CHECK(compile(first + 256).empty());
+    CHECK(tool(256).empty());
+    CHECK(compile(first + 257) == refusal);
+    CHECK(tool(257) == refusal);
+    CHECK(compile(20000) == refusal);
+    CHECK(tool(20000) == refusal);
+  }
+}
+
+// Each schema names one part of itself many times: by reference, by a union of
+// itself, by a list searched in a list. The work is bounded whatever the shape;
+// the time limit only guards against a hang.
+TEST_CASE("TestRepeatedPartsShareTheSchemaBudget") {
+  const auto references = [](int count, const std::string& sibling,
+                             const std::string& definitions) {
+    std::string text = R"({"type":"object","properties":{)";
+    for (int i = 0; i < count; ++i)
+      text += (i ? ",\"p" : "\"p") + std::to_string(i) +
+              R"(":{"$ref":"#/$defs/d0")" + sibling + "}";
+    return text + R"(},"$defs":{)" + definitions + "}}";
+  };
+  const auto levels = [](int count, const std::string& keyword) {
+    std::string text;
+    for (int i = 0; i < count; ++i) {
+      const auto next = R"({"$ref":"#/$defs/d)" + std::to_string(i + 1) + "\"}";
+      text += "\"d" + std::to_string(i) + R"(":{")" + keyword + "\":[" + next +
+              "," + next + "]},";
+    }
+    return text + "\"d" + std::to_string(count) + R"(":{"type":"integer"})";
+  };
+  std::string chain;
+  for (int i = 0; i < 50000; ++i)
+    chain += "\"d" + std::to_string(i) + R"(":{"$ref":"#/$defs/d)" +
+             std::to_string(i + 1) + "\"},";
+  chain += R"("d50000":{"type":"object","properties":{}})";
+  std::string many = R"({"type":"object","properties":{)", names;
+  for (int i = 0; i < 30000; ++i) {
+    many += (i ? ",\"j" : "\"j") + std::to_string(i) + "\":{}";
+    names += (i ? ",\"j" : "\"j") + std::to_string(i) + "\"";
+  }
+  many += "},\"required\":[" + names + "]}";
+  const std::vector<std::string> schemas{
+      // Copies of a long description.
+      references(4000, R"(,"minLength":1)",
+                 R"("d0":{"type":"string","description":")" +
+                     std::string(200000, 'x') + "\"}"),
+      // Walks that branch at each level.
+      references(3, "", levels(40, "anyOf")),
+      references(3, "", levels(40, "oneOf")),
+      references(3, "", levels(40, "allOf")),
+      // Lookups in a long list.
+      R"({"$ref":"#/$defs/d0","$defs":{)" + chain + "}}",
+      many,
+      // A closing tag matched against itself.
+      R"({"type":"object","properties":{")" + std::string(100000, 'a') +
+          R"(":{"type":"string"}}})",
+  };
+  JsonConstraint::ToolSyntax keyed;
+  keyed.open = "<call>";
+  keyed.close = "</call>";
+  keyed.tagged = JsonConstraint::TaggedArguments{};
+  keyed.tagged->parameter_open = "<";
+  keyed.tagged->raw_value_open = keyed.tagged->typed_value_open = ">";
+  keyed.tagged->value_close = "";
+  keyed.tagged->value_close_prefix = "</";
+  keyed.tagged->value_close_suffix = ">";
+  keyed.tagged->xml_item = "item";
+  for (const auto& text : schemas) {
+    const auto schema = parse(text);
+    for (const bool strict : {false, true}) {
+      const auto start = std::chrono::steady_clock::now();
+      heap_peak = heap_bytes.load();
+      const auto base = heap_bytes.load();
+      (void)Refusal([&] { return JsonConstraint::Compile(schema, strict); });
+      (void)Refusal([&] {
+        return JsonConstraint::ToolParameters(
+            schema, strict, JsonConstraint::ToolFormat::kQwen);
+      });
+      (void)Refusal([&] {
+        return JsonConstraint::ToolParameters(schema, strict, keyed);
+      });
+      CHECK(heap_peak.load() - base < (std::size_t{160} << 20U));
+      CHECK(std::chrono::steady_clock::now() - start <
+            std::chrono::seconds(30));
+    }
+  }
+}
+
+// The caches hold a number of grammars, but large ones must not add up.
+TEST_CASE("TestCachedGrammarsShareAMemoryBound") {
+  const auto large = [](int variant) {
+    std::string text = R"({"type":"object","properties":{)";
+    for (int i = 0; i < 400; ++i)
+      text += (i ? ",\"x" : "\"x") + std::to_string(i) +
+              R"(":{"type":"integer","minimum":-1700000000000000,"maximum":)" +
+              std::to_string(variant * 10000 + i) + "}";
+    return parse(text + "}}");
+  };
+  const auto open =
+      JsonConstraint::OpenToolParameters(JsonConstraint::ToolFormat::kQwen);
+  const auto add = [&](int variant) {
+    const auto base = heap_bytes.load();
+    auto grammar = JsonConstraint::ToolParameters(
+        large(variant), false, JsonConstraint::ToolFormat::kQwen);
+    CHECK(grammar != open);
+    std::vector<JsonConstraint::Tool> tools;
+    tools.emplace_back("f", std::move(grammar));
+    (void)JsonConstraint::WithReasoning(
+        JsonConstraint::WithTools(nullptr, std::move(tools), true, false,
+                                  JsonConstraint::ToolFormat::kQwen));
+    return heap_bytes.load() - base;
+  };
+  const auto base = heap_bytes.load();
+  const auto one = add(0);
+  for (int variant = 1; variant < 12; ++variant)
+    (void)add(variant);
+  // A third of the budget each: three stay in each of the three caches.
+  CHECK(heap_bytes.load() - base < 6 * one);
+}

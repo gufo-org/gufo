@@ -19,7 +19,7 @@
 
 #include "src/platform/os/net.hpp"
 #include "src/runtime/distributed/rdma_communicator.hpp"
-#include "src/serving/text/tp_link.hpp"
+#include "src/serving/text/tp_bulk.hpp"
 
 namespace gufo::tests::qwen4exp {
 
@@ -44,12 +44,12 @@ inline bool SplitHostPort(const std::string& text, std::string* host,
 /// also the communicator's watch.
 class LinkBootstrap final : public distributed::TpBootstrap {
 public:
-  explicit LinkBootstrap(server::TpPairing pairing)
-      : pairing_(std::move(pairing)) {
+  explicit LinkBootstrap(std::shared_ptr<server::TpBulkSocket> socket)
+      : socket_(std::move(socket)) {
     // Bounds every receive, as the contract asks of Exchange.
-    pairing_.link->SetReceiveTimeout(std::chrono::minutes(2));
+    socket_->SetReceiveTimeout(std::chrono::minutes(2));
   }
-  ~LinkBootstrap() override { pairing_.link->Shutdown(); }
+  ~LinkBootstrap() override { socket_->Shutdown(); }
 
   bool Exchange(std::span<const std::uint8_t> local,
                 std::vector<std::uint8_t>* remote,
@@ -57,43 +57,14 @@ public:
     return Send(local, error) && Receive(remote, error);
   }
   net::Socket watch() const noexcept override {
-    return pairing_.link->watch_socket();
+    return socket_->watch_socket();
   }
 
   bool Send(std::span<const std::uint8_t> message, std::string* error) {
-    server::TpFramer framer(*pairing_.link, pairing_.session);
-    GufoTpBulkHeader header{};
-    header.kind = kMessageKind;
-    header.bytes = message.size();
-    return framer.Send(
-        [&](GufoTpSink frame, GufoTpSink sink) {
-          return gufo_tp_seal_bulk(pairing_.session.sealer(), &header,
-                                   message.data(), message.size(), frame, sink);
-        },
-        error);
+    return socket_->SendMessage(message, error);
   }
   bool Receive(std::vector<std::uint8_t>* message, std::string* error) {
-    server::TpFramer framer(*pairing_.link, pairing_.session);
-    std::uint64_t sequence = 0;
-    std::vector<std::uint8_t> body;
-    if (!framer.Receive(GUFO_TP_FRAME_BULK, &sequence, &body, error)) {
-      return false;
-    }
-    message->clear();
-    GufoTpBulkHeader header{};
-    std::string text;
-    const auto status = gufo_tp_open_bulk(
-        pairing_.session.opener(), body.data(), body.size(), &header,
-        GufoTpSink{message, &Append}, server::TpErrorSink(&text));
-    if (status != GUFO_TP_OK) {
-      *error = server::TpStatusText(status, text);
-      return false;
-    }
-    if (header.kind != kMessageKind) {
-      *error = "unexpected bootstrap frame";
-      return false;
-    }
-    return true;
+    return socket_->ReceiveMessage(message, error);
   }
 
   /// A barrier, so both ranks time the same window.
@@ -105,17 +76,7 @@ public:
   }
 
 private:
-  /// TpBulkKind::kHello: the tools' link carries nothing else.
-  static constexpr std::uint32_t kMessageKind = 1;
-
-  static int Append(void* context, const std::uint8_t* data,
-                    std::size_t bytes) {
-    auto* out = static_cast<std::vector<std::uint8_t>*>(context);
-    out->insert(out->end(), data, data + bytes);
-    return 0;
-  }
-
-  server::TpPairing pairing_;
+  std::shared_ptr<server::TpBulkSocket> socket_;
 };
 
 /// Pairs rank 0 (listening on `bind`, required: there is no every-interface
@@ -136,27 +97,26 @@ inline std::unique_ptr<LinkBootstrap> Pair(std::uint32_t rank,
   link.token.assign(std::istreambuf_iterator<char>(token), {});
   link.pair_timeout = std::chrono::minutes(2);
   std::string error;
-  server::TpPairing pairing;
-  bool paired = false;
+  std::shared_ptr<server::TpBulkSocket> socket;
   if (rank == 0) {
     if (!SplitHostPort(bind, &link.bind_address, &link.port)) {
       std::fprintf(stderr, "--bind needs address:port\n");
       return nullptr;
     }
     std::fprintf(stderr, "rank 0 waiting on %s\n", bind.c_str());
-    paired = server::TpListen(GUFO_TP_CHANNEL_BULK, link, &pairing, &error);
+    socket = server::TpBulkSocket::Listen(link, &error);
   } else {
     if (!SplitHostPort(peer, &link.host, &link.port)) {
       std::fprintf(stderr, "--peer needs host:port\n");
       return nullptr;
     }
-    paired = server::TpConnect(GUFO_TP_CHANNEL_BULK, link, &pairing, &error);
+    socket = server::TpBulkSocket::Connect(link, &error);
   }
-  if (!paired) {
+  if (!socket) {
     std::fprintf(stderr, "pairing failed: %s\n", error.c_str());
     return nullptr;
   }
-  return std::make_unique<LinkBootstrap>(std::move(pairing));
+  return std::make_unique<LinkBootstrap>(std::move(socket));
 }
 
 }  // namespace gufo::tests::qwen4exp

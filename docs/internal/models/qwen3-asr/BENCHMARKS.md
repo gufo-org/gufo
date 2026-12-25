@@ -1,16 +1,37 @@
 # Qwen3-ASR benchmarks
 
-The single-request, concurrency, loading and memory tables are from
-2026-12-19, Linux gfx1151 (Strix Halo), BF16, the Nix `release` build of main
-`ad4b485e`, measured over HTTP with
-`nix develop -c tools/bench/bench-model.py qwen3-asr`
-(see [benchmark methodology](../../benchmarks.md#model-benchmark-driver)).
+All tables but the [NPU](#npu)'s are from 2026-12-24, Windows 11 on gfx1151
+(Strix Halo), ROCm 10.1, 128 GiB of which 96 for the GPU, BF16, the
+`windows-release` build of this version, measured over HTTP with
+`tools/bench/model-bench.py --model qwen3-asr`
+(see [benchmark methodology](../../benchmarks.md#model-benchmark-driver)); the
+memory table was added with its `record` command.
 The same run wrote the [live-caption sample](samples/samples.json). RTF =
 request time / input duration, lower is better; real-time speed is its
 inverse.
 
 The decoder excludes the audio tower's weights, saving **606 MiB** of device
 storage; the complete transcript still passes.
+
+On the same machine, medians of repeated requests before and after
+[drafting and the decode program](EXPERIMENTS.md). First text is that of a
+streamed request; every transcript is the same as before:
+
+| Request | First text before | First text after | Total before | Total after |
+| --- | ---: | ---: | ---: | ---: |
+| 10 s clip | 154 ms | 50 ms | 585 ms | 203 ms |
+| Short sentence | 135 ms | 30 ms | 294 ms | 84 ms |
+| 40 s clip | 572 ms | 129 ms | 2.57 s | 0.72 s |
+| 310 s recording | 5.05 s | 0.30 s | 9.78 s | 3.61 s |
+| 4 different clips at once | 542 ms | 128 ms | 2.22 s | 0.58 s |
+| 8 different clips at once | 1,176 ms | 242 ms | 3.46 s | 1.31 s |
+| Speech in loud noise | | | 653 ms | 288 ms |
+| Short sentence, 0.5 s after a 310 s recording | | | 4.76 s | 0.29 s |
+
+The faster server holds more: 7.1 instead of 6.0 GiB at its peak, for the
+decoder's lossless 12-bit copy and the 3-bit copy that drafts. With its files
+out of the page cache it is ready after 2.3 instead of 1.7 s (three launches of
+each build, alternated).
 
 ## Single request
 
@@ -24,7 +45,7 @@ Model loading is excluded.
 <!-- bench:single-request -->
 | Audio length (s) | Median request (ms) | Real-time factor (x) | Real-time speed (x) | First text (ms) | Audio encoder (ms) | Text prefill and generation (ms) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 10.00 | 537.44 | 0.0537 | 18.6 | 103.91 | 28.11 | 507.36 |
+| 10.00 | 205.21 | 0.0205 | 48.7 | 49.33 | 12.75 | 188.57 |
 <!-- /bench -->
 
 Stage medians are measured separately; do not sum them into another headline.
@@ -41,68 +62,52 @@ the same clip, C identical streamed requests per burst: one warm-up burst and
 three timed bursts per C, medians over every request. First text is each
 request's first `transcript.text.delta`; real-time speed per request is the
 clip's length over the median request, and together it is C clips over the
-burst's wall time. GTT is the device's `mem_info_gtt_used` over the warm
-server.
+burst's wall time.
 
 <!-- bench:multi-request -->
-| Concurrent requests | Median request (ms) | First text (ms) | Real-time speed per request (x) | Real-time speed (x) | Extra GTT peak (MiB) | Extra GTT idle (MiB) |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 538.56 | 104.94 | 18.6 | 18.5 | 72 | 72 |
-| 2 | 643.94 | 156.25 | 15.5 | 31.0 | 130 | 74 |
-| 4 | 844.62 | 259.80 | 11.8 | 47.3 | 246 | 74 |
-| 8 | 1,470.58 | 448.02 | 6.8 | 54.2 | 472 | 74 |
+| Concurrent requests | Median request (ms) | First text (ms) | Real-time speed per request (x) | Real-time speed (x) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 202.85 | 50.15 | 49.3 | 49.1 |
+| 2 | 296.44 | 93.60 | 33.7 | 63.8 |
+| 4 | 486.45 | 172.02 | 20.6 | 76.8 |
+| 8 | 795.16 | 299.96 | 12.6 | 94.1 |
 <!-- /bench -->
 
-When batching landed (2026-12-08, PR #1812 against main `3f661654`, JSON
-requests), main took 589, 1,172, 2,331 and 4,651 ms at C = 1, 2, 4 and 8, and
-the PR was 1.00x, 1.68x, 2.60x and 2.98x as fast. Every transcript equals main's.
-Up to eight pieces decode together in batched
-GEMV steps; each admitted piece is prefilled alone, because a shared prefill
+Up to eight pieces decode together in batched steps, also those of one long
+recording; each admitted piece is prefilled alone, because a shared prefill
 changes the GEMM shapes and with them the rounding (see
 [experiments](EXPERIMENTS.md)). Extra slots grow their FP32 KV cache with the
 piece, up to 224 MiB each at `--context 1024`, and free it when the worker is
-idle: eight concurrent 200 s uploads peak at +1,574 MiB and return to +0 MiB,
-107.9 s on main and 40.7 s on the PR (2.65x).
-
-One long recording batches its own pieces (`gufo transcribe`, defaults, one
-warmup and three runs, two legs): 100 s in 2 pieces takes 6.78-6.97 s on main
-and 4.11-4.32 s on the PR; 200 s in 4 pieces takes 13.5-14.1 s and 5.47-5.54 s.
-The text equals main's.
+idle.
 
 `gufo transcribe --live` on the 10 s clip in 100 ms pieces (three runs): the
-slowest piece adds 235-237 ms, `Finish` takes 153-154 ms, and the text equals
-the offline transcript. Pieces of a long stream end where `SplitAudio` cuts a
-file. The final pass verifies the last hypothesis as drafts with a transformer prefill
-GEMM (and batched decode GEMV for `lm_head`), so a near tie can still resolve
-differently than offline decoding (seen with a forced German translation of the
-English test clip). NPU execution remains serialized.
+slowest piece adds 92-95 ms (411-457 ms before), `Finish` takes 86 ms (164-167 ms
+before), and the text equals the offline transcript. Pieces of a long stream end
+where `SplitAudio` cuts a file. The final pass verifies the last hypothesis as
+drafts with a transformer prefill GEMM (and batched decode GEMV for `lm_head`), so
+a near tie can still resolve differently than offline decoding (seen with a forced
+German translation of the English test clip). NPU execution remains serialized.
 
 ## Loading and memory
 
 Loading is HTTP readiness of `gufo serve asr` with the model's files dropped
-from the page cache. Memory is the peak device-global HIP memory in use
-(`hipMemGetInfo` total minus free, every 100 ms) over three requests of the
-clip, minus the use before the server started.
+from the page cache. Memory is the peak of the server's dedicated and shared
+usage in Windows' GPU Process Memory counters, every 100 ms over three requests
+of the clip.
 
 <!-- bench:loading -->
 | Variant | Ready (s) |
 | --- | ---: |
-| 1.7B BF16 | 1.28 |
+| 1.7B BF16 | 2.22 |
 <!-- /bench -->
 
 <!-- bench:memory -->
 | Workload | Peak device memory (GiB) |
 | --- | ---: |
-| 10 s clip | 5.12 |
+| 10 s clip | 7.12 |
 <!-- /bench -->
 
-## Profile and reproduction
-
-The final warm request in the separate profile has 13,253 dispatches,
-1,275.19 ms of GPU work and a 1,308.67 ms kernel span: **97.4% GPU-busy**.
-It contains three native convolution launches; no im2col tensor or MIOpen
-launch loop remains. Text and library projections dominate. Profiling overhead
-is excluded from the timing table; the measured unprofiled request is 985.67 ms.
+## Reproduction
 
 ```sh
 nix build
@@ -118,7 +123,8 @@ Long-form corpus accuracy remains **TODO**.
 ## NPU
 
 Measured on November 13, 2026 with `gufo transcribe --npu`
-(`HIP_VISIBLE_DEVICES=-1`) against the GPU on the same build. The transcript
+(`HIP_VISIBLE_DEVICES=-1`) against the GPU on the same build, on Linux. The GPU
+has become faster since; the NPU path is unchanged. The transcript
 of `tests/functional/fixtures/audio/clear-english-voice.wav` (10 s) and of a
 40 s clip made of four copies match the GPU exactly.
 

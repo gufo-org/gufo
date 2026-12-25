@@ -279,6 +279,19 @@ mod tests {
     }
 
     #[test]
+    fn every_length_encoding_and_nothing_after_a_close() {
+        for length in [0, 125, 126, 65_535, 65_536] {
+            let payload = vec![b'a'; length];
+            let text = format!("message {}", "a".repeat(length));
+            assert_eq!(events(&frame(true, 1, &payload), 1 << 20)[0], text, "{length}");
+        }
+        let mut stream = frame(true, 1, b"before");
+        stream.extend(frame(true, 8, &[0x03, 0xe8]));
+        stream.extend(frame(true, 1, b"after"));
+        assert_eq!(events(&stream, 100), ["message before", "close [3, 232]"]);
+    }
+
+    #[test]
     fn violations_close_with_their_codes() {
         let error = |stream: Vec<u8>| events(&stream, 100).pop().unwrap();
         assert_eq!(error(vec![0x81 | 0x40, 0x80, 0, 0, 0, 0]), "error 1002");

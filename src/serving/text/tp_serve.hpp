@@ -37,7 +37,7 @@ static_assert(kTpPeerStoreFlushBound < kTpPeerStoreLockWait &&
 
 /// The `--tp-*` options of `gufo serve llm`.
 struct TpServeOptions {
-  /// `--tp-world-size`; `CheckTpOptions` allows only 2.
+  /// `--tp-world-size`; the launch allows only 2 (gufo-text-launch).
   std::uint32_t world_size{2};
   std::uint32_t rank{0};
   /// Rank 0: `ADDR:PORT` to listen on. Rank 0 also listens on PORT+1 and
@@ -101,10 +101,6 @@ struct TpTransportDecision {
 /// TCP when they do not. An explicit rdma without a device pair fails.
 [[nodiscard]] TpTransportDecision DecideTpTransport(
     const TpTransportOffer& rank0, const TpTransportOffer& rank1);
-
-/// Splits `HOST:PORT` (`[V6]:PORT` too); false when either part is missing.
-[[nodiscard]] bool SplitTpAddress(const std::string& text, std::string* host,
-                                  std::uint16_t* port);
 
 /// Pairs this rank's three connections with the peer: rank 0 listens and
 /// waits up to the link's pair timeout, rank 1 connects. Once the control

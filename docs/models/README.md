@@ -75,16 +75,17 @@ each model page recommends. A machine needs this much free memory per model.
 | Model | Class | Peak memory | Measured with |
 | --- | --- | ---: | --- |
 | DeepSeek V4.1 Flash | Frontier | 123 GiB | `UD-IQ2_XXS`, experts streamed, 256K context |
-| Qwen3.8 Flash-Next | Large MoE | 91-96 GiB | Q4, 128K context |
-| Qwen3.8 27B | Medium dense | 35-38 GiB | Q4, 256K context; Q8 53-63 GiB |
+| Qwen3.8 Flash-Next | Large MoE | 86-91 GiB | Q4, 128K context |
+| NemoChonk Nano 95B-A7B | Large MoE | 60-70 GiB | Q4, 128K context |
+| Qwen3.8 27B | Medium dense | 36-39 GiB | Q4, 256K context; Q8 53-63 GiB |
 | Qwen4 35B-A3B | Medium MoE | 35-39 GiB | Q4, 128K context; Q8 51-56 GiB |
 | Inkling 2 Mini | Medium MoE | 32-34 GiB | Q4, 128K context |
 | EmbeddingGemma 2 | Companion | 1.1 GiB | One text request |
-| Qwen3-Reranker 0.6B | Companion | 1.6 GiB | Three documents |
-| Qwen3-ASR 1.7B | Companion | 5.1 GiB | 1,024-token context, one clip |
-| Qwen3-TTS 1.7B | Companion | 6.5 GiB | 4,096-token context, one request |
+| Qwen3-Reranker 0.6B | Companion | 3.0 GiB | 40 documents |
+| Qwen3-ASR 1.7B | Companion | 7.1 GiB | 1,024-token context, one clip, on Windows |
+| Qwen3-TTS 1.7B | Companion | 7.9 GiB | 4,096-token context, one request with a cloned voice, on Windows |
 | Qwen-Image-2.1-Turbo | Studio | 32 GiB | One 1024x1024 image |
-| MiniMax H3 | Studio | about 40 GiB | Estimate: one transformer pass at 1344x768 |
+| MiniMax H3 | Studio | 45-51 GiB | One video job, `fast` to `exact-1344x768` |
 | YuE2 3B | Studio | about 10 GiB | Estimate: 7.3 GiB of files plus decoding copies |
 
 Ranges span the benchmark workloads, from a short prompt to a 16K-token prefix.
@@ -102,7 +103,7 @@ On Gorgon Halo, DeepSeek V4.1 Flash `UD-Q2_K_XL` peaks at 156 GiB. The
 | Qwen3.8 27B | Medium dense | Q4/Q8 GGUF; text/images | [Usage and modes](qwen3.8-27b.md) |
 | Inkling 2 Mini | Medium MoE | Unsloth UD-Q4_K_XL GGUF; text/images | [Usage](inkling-2-mini.md) |
 | Qwen4 35B-A3B | Medium MoE | Sharded Q4/Q8 GGUF; text/images | [Usage](qwen4-35b-a3b.md) |
-| EmbeddingGemma 2 | Companion | BF16 safetensors; text/image to embeddings | [Usage](embeddinggemma-2.md) |
+| EmbeddingGemma 2 | Companion | BF16 safetensors; text, images, audio and video to embeddings | [Usage](embeddinggemma-2.md) |
 | Qwen3-ASR 1.7B | Companion | BF16 safetensors; audio to text | [Usage](qwen3-asr.md) |
 | Qwen3-Reranker 0.6B | Companion | BF16 safetensors; query and text documents to relevance scores | [Usage](qwen3-reranker-0.6b.md) |
 | Qwen3-TTS 12Hz 1.7B | Companion | BF16 safetensors; text/reference audio to speech | [Voice modes](qwen3-tts.md) |
@@ -134,8 +135,8 @@ Hugging Face revision its extension pins, and checks each file's size and
 SHA-256. It first prints the model, size, license and directory, and starts
 nothing when an option is wrong or the disk is too full. Once installed, a model
 starts without a network and never updates by itself. `--no-download` makes a
-missing model an error instead. [MiniMax H3](minimax-h3.md) always is one: you
-obtain it yourself, after accepting its license. An ID of an extension you have not installed is
+missing model an error instead. [MiniMax H3](minimax-h3.md) always is one: once
+you accept its license, `gufo model install minimax-h3` downloads it. An ID of an extension you have not installed is
 never downloaded: [install the extension](../extensions.md) first.
 
 `gufo model` does the same ahead of time, for a [service](../service.md) or for

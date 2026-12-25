@@ -30,7 +30,7 @@ struct DitBlockWorkspaceOptions {
 
 // Blocks sharing a workspace must execute sequentially. Scratch and the
 // rocBLAS handle are reused across those blocks; independent executions need
-// separate workspaces. Concurrent block loading is supported.
+// separate workspaces.
 class DitBlockWorkspace {
 public:
   ~DitBlockWorkspace();
@@ -43,6 +43,12 @@ public:
   [[nodiscard]] static std::shared_ptr<DitBlockWorkspace> Create(
       const DitBlockWorkspaceOptions& options, std::string* error = nullptr);
 
+  // Uploads the rotary constants every block of the workspace reads. A second
+  // call must pass the same values.
+  [[nodiscard]] bool PrepareRope(std::span<const std::uint16_t> rope_cos,
+                                 std::span<const std::uint16_t> rope_sin,
+                                 std::string* error = nullptr);
+
   [[nodiscard]] std::size_t rows() const noexcept;
   [[nodiscard]] std::uint64_t bytes() const noexcept;
 
@@ -54,12 +60,47 @@ private:
   friend class DitBlockSession;
 };
 
+class WeightLoader;
+
+// Device weights of selected transformer blocks, shared by their sessions. The
+// projections are packed for the fused kernels unless the sessions run the
+// scalar reference attention.
+class DitWeights {
+public:
+  ~DitWeights();
+
+  DitWeights(const DitWeights&) = delete;
+  DitWeights& operator=(const DitWeights&) = delete;
+  DitWeights(DitWeights&&) = delete;
+  DitWeights& operator=(DitWeights&&) = delete;
+
+  [[nodiscard]] static std::shared_ptr<const DitWeights> Load(
+      const ModelInventory& inventory, WeightLoader& loader,
+      std::span<const std::size_t> blocks, bool row_parallel_attention,
+      const CancellationToken* cancellation, std::string* error = nullptr);
+
+  // Whether sessions of these blocks can run from the weights.
+  [[nodiscard]] bool Holds(std::span<const std::size_t> blocks,
+                           bool row_parallel_attention) const noexcept;
+  [[nodiscard]] std::uint64_t bytes() const noexcept;
+
+private:
+  struct Impl;
+  explicit DitWeights(std::unique_ptr<Impl> impl);
+  std::unique_ptr<Impl> impl_;
+
+  friend class DitBlockSession;
+};
+
 struct DitBlockOptions {
   std::size_t block_index{0};
   std::size_t rows{0};
   std::size_t modulation_rows{0};
   bool row_parallel_attention{true};
   bool validate_gemm_plans{true};
+  // Device modulation rows the caller keeps alive. Null: the session owns
+  // them and PrepareConstants uploads them.
+  const std::uint16_t* modulation{nullptr};
 };
 
 struct DitBlockInput {
@@ -110,9 +151,9 @@ public:
       const ModelInventory& inventory, const DitBlockOptions& options,
       const CancellationToken* cancellation, std::string* error = nullptr);
   [[nodiscard]] static std::unique_ptr<DitBlockSession> Create(
-      const ModelInventory& inventory, const DitBlockOptions& options,
+      const DitBlockOptions& options,
       std::shared_ptr<DitBlockWorkspace> workspace,
-      const CancellationToken* cancellation, std::string* error = nullptr);
+      std::shared_ptr<const DitWeights> weights, std::string* error = nullptr);
 
   [[nodiscard]] bool PrepareConstants(std::span<const std::uint16_t> modulation,
                                       std::span<const std::uint16_t> rope_cos,
@@ -128,7 +169,8 @@ public:
 
   // Device-resident production path. Pointers and stream must belong to the
   // current HIP device; execution is enqueued without synchronizing or
-  // copying activations through host memory.
+  // copying activations through host memory. The RMS flags chain the scalar
+  // reference blocks; native blocks normalize their own input.
   [[nodiscard]] bool RunPreparedDevice(
       const std::uint16_t* hidden_device, const std::uint32_t* row_map_device,
       std::uint16_t* output_device, void* stream, bool input_rms_prepared,

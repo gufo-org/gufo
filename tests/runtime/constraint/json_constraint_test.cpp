@@ -1018,6 +1018,35 @@ bool Rejects(const gufo::json::Value& schema, bool strict,
   return false;
 }
 
+// A reference adds no schema depth, so chains of them have their own limit,
+// counted over the whole path: also across the objects between two chains.
+TEST_CASE("TestNestedReferenceLimit") {
+  const auto chain = [](int links, std::string_view last) {
+    std::string defs;
+    for (int i = 0; i < links; ++i)
+      defs += R"("d)" + std::to_string(i) + R"(":{"$ref":"#/$defs/d)" +
+              std::to_string(i + 1) + R"("},)";
+    return parse(R"({"type":"object","properties":{"a":{"$ref":"#/$defs/d0"}},
+      "required":["a"],"additionalProperties":false,"$defs":{)" +
+                 defs + R"("d)" + std::to_string(links) + R"(":)" +
+                 std::string(last) + "}}");
+  };
+  for (const bool strict : {false, true}) {
+    assert(!Rejects(chain(200, R"({"type":"string"})"), strict));
+    for (const int links : {300, 50000})
+      assert(Rejects(chain(links, R"({"type":"string"})"), strict));
+  }
+  // Two chains of 200 with an array between them make a path of 400.
+  std::string second;
+  for (int i = 0; i < 200; ++i)
+    second += R"(,"e)" + std::to_string(i) + R"(":{"$ref":"#/$defs/e)" +
+              std::to_string(i + 1) + R"("})";
+  assert(
+      Rejects(chain(200, R"({"type":"array","items":{"$ref":"#/$defs/e0"}})" +
+                             second + R"(,"e200":{"type":"string"})"),
+              false));
+}
+
 // Response formats follow llama.cpp (#580): objects that declare properties
 // stay closed unless additionalProperties is true or a schema, and objects
 // without properties admit any keys. Tool schemas keep the closed contract.

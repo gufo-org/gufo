@@ -54,7 +54,7 @@ over ~300 lines to deep mode.
   exit (#688).
 - **Keys.** The cache identity carries everything the state depends on, such
   as the drafter fingerprint (#1660).
-- **Surface.** `src/cache` headers can be in the extension `SURFACE`, so check
+- **Surface.** `src/runtime/cache` headers can be in the extension `SURFACE`, so check
   for the ext-api label and record (#963, #1327).
 
 ## Evidence

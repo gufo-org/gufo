@@ -447,6 +447,37 @@ mod tests {
         assert_eq!(read(CONTENT_TYPE, b"--b--", ANY), Ok(vec![]));
     }
 
+    /// What curl, Python requests, Node.js and Go sent
+    /// (tests/fixtures/multipart/README.md).
+    #[test]
+    fn reads_the_forms_of_real_clients() {
+        let bytes =
+            |start: &[u8], range: std::ops::Range<u8>| [start, &Vec::from_iter(range)].concat();
+        let png = b"\x89PNG\r\n\x1a\n";
+        let wav = [&b"RIFF"[..], &Vec::from_iter(0..=255), b"\r\n--x\r\n"].concat();
+        let expected = vec![
+            field("model", false, "whisper-1"),
+            field("prompt", false, "Gr\u{fc}\u{df}e \"quoted\""),
+            ("file".into(), true, wav),
+            ("image[]".into(), true, bytes(png, 0..64)),
+            ("image[]".into(), true, bytes(png, 64..128)),
+        ];
+        for form in [
+            &include_bytes!("../../../../tests/fixtures/multipart/curl.form")[..],
+            include_bytes!("../../../../tests/fixtures/multipart/requests.form"),
+            include_bytes!("../../../../tests/fixtures/multipart/node.form"),
+            include_bytes!("../../../../tests/fixtures/multipart/go.form"),
+        ] {
+            let form = form.strip_prefix(b"Content-Type: ").unwrap();
+            let split = find(form, b"\r\n\r\n", 0).unwrap();
+            let (content_type, body) = (&form[..split], &form[split + 4..]);
+            assert_eq!(read(content_type, body, ANY).as_ref(), Ok(&expected));
+            let unique = Limits { max_fields: 12, unique_names: true };
+            let repeated = Err(Failure::Duplicate(b"image[]".to_vec()));
+            assert_eq!(read(content_type, body, unique), repeated);
+        }
+    }
+
     #[test]
     fn follows_rfc_2046_framing() {
         let core = part("form-data; name=a", "1");
@@ -475,7 +506,7 @@ mod tests {
             ),
             // A malformed first line drops no parts silently.
             ("--b\nContent-Disposition: form-data; name=a\r\n\r\n1\r\n--b--", NO_OPENING),
-            ("", NO_OPENING),
+            ("", "multipart body has no opening boundary"),
             ("--b\r\nContent-Disposition: form-data; name=a\r\n\r\n1", NO_CLOSING),
             ("--b\r\nContent-Disposition: form-data; name=a\r\n\r\n1\r\n--bx", NO_CLOSING),
             ("--b\r\nContent-Disposition: form-data; name=a\r\n", HEADERS),

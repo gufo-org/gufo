@@ -24,7 +24,9 @@
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/runtime/constraint/json_constraint.hpp"
-#include "src/serving/api/openai_chat.hpp"
+#include "src/serving/text/chat_request.hpp"
+#include "tests/serving/api/chat_route_answer.hpp"
+#include "tests/support/chat_decode_support.hpp"
 
 using gufo::tokenization::kImEnd;
 
@@ -130,14 +132,16 @@ public:
           {},
       gufo::ext::ReasoningMarkup reasoning = {"<think>", "</think>"},
       std::optional<std::string> tool_dialect = {},
-      bool qwen_verbatim_values = false, bool qwen_compact_call_header = false)
+      bool qwen_verbatim_values = false, bool qwen_compact_call_header = false,
+      bool enforces_tool_arguments = true)
       : inner_(std::move(inner)),
         progress_(std::move(progress)),
         tool_format_(tool_format),
         reasoning_(std::move(reasoning)),
         tool_dialect_(std::move(tool_dialect)),
         qwen_verbatim_values_(qwen_verbatim_values),
-        qwen_compact_call_header_(qwen_compact_call_header) {}
+        qwen_compact_call_header_(qwen_compact_call_header),
+        enforces_tool_arguments_(enforces_tool_arguments) {}
 
   Backend::Result Wait(const Backend::TokenCallback& on_token,
                        const Backend::ProgressCallback& on_progress,
@@ -165,6 +169,9 @@ public:
   bool QwenCompactCallHeader() const override {
     return qwen_compact_call_header_;
   }
+  bool EnforcesToolArguments() const override {
+    return enforces_tool_arguments_;
+  }
 
 private:
   std::shared_ptr<GenerationRequest> inner_;
@@ -174,6 +181,7 @@ private:
   const std::optional<std::string> tool_dialect_;
   const bool qwen_verbatim_values_;
   const bool qwen_compact_call_header_;
+  const bool enforces_tool_arguments_;
 };
 
 class FakeBackend final : public gufo::server::TextGenerationBackend {
@@ -291,7 +299,7 @@ public:
         TextGenerationBackend::start_chat(request, max_tokens, sampling,
                                           is_cancelled, stream_output),
         progress, tool_format, reasoning, tool_dialect, qwen_verbatim_values,
-        qwen_compact_call_header);
+        qwen_compact_call_header, enforces_tool_arguments);
   }
 
   [[nodiscard]] std::size_t count_tokens(std::string_view text) const override {
@@ -323,6 +331,7 @@ public:
   std::optional<std::string> tool_dialect;
   bool qwen_verbatim_values{false};
   bool qwen_compact_call_header{false};
+  bool enforces_tool_arguments{true};
   void Use(Dialect dialect) {
     using Format = gufo::sampling::JsonConstraint::ToolFormat;
     tool_format.reset();
@@ -422,7 +431,7 @@ inline void CheckToolChoiceEnforcement(const char* text,
           backend.Use(*dialect);
         backend.pieces = {text};
         const auto response =
-            gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+            gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
         const bool required = std::string_view(choice) == "required";
         if (required && !*declared) {
           Expect(response.status == 400, "required needs declared tools");
@@ -477,7 +486,7 @@ inline void CheckHeldCallOpener(const HeldCallCase& item) {
     backend.finish_reason = FakeBackend::FinishReason::kLength;
     backend.pieces = item.pieces;
     const auto response =
-        gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+        gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
     Expect(response.status == 200, "limited structured tool request runs");
     std::string output = response.body;
     std::string content;
@@ -541,7 +550,7 @@ inline void CheckRenderedCallParsesBack(const std::string& text,
   if (dialect)
     backend.Use(*dialect);
   backend.pieces = {text};
-  const auto response = gufo::server::HandleOpenAiChat(Request(R"({
+  const auto response = gufo::test::HandleOpenAiChat(Request(R"({
         "model":"test-model",
         "messages":[{"role":"user","content":"record"}],
         "tools":[{"type":"function","function":{"name":"record",
@@ -549,7 +558,7 @@ inline void CheckRenderedCallParsesBack(const std::string& text,
             "text":{"type":"string"},"other":{"type":"string"}}}}}],
         "stream":false
       })"),
-                                                       backend);
+                                                     backend);
   const std::string label =
       std::string(name) + " case " + std::to_string(index);
   Expect(response.status == 200, label + ": request is accepted");
@@ -602,7 +611,7 @@ inline void CheckStopInsideToolArguments(Dialect dialect, bool stream,
   body["chat_template_kwargs"] = gufo::json::Value::object();
   body["chat_template_kwargs"]["enable_thinking"] = thinking;
   const auto response =
-      gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+      gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
   Expect(response.status == 200, "a stop inside a tool argument succeeds");
   std::string output = response.body;
   if (response.streaming_body)
@@ -666,13 +675,13 @@ inline void CheckNativeToolImplicitReasoningEnd(Dialect format,
             body["tools"].push_back(std::move(flat));
             gufo::server::ChatRequest chat;
             chat.reasoning.enabled = true;
-            Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
+            Expect(!gufo::test::DecodeResponseControls(body, &chat),
                    "implicit tool fixture has valid Responses controls");
-            response = gufo::server::CreateOpenAiResponse(
+            response = gufo::test::CreateOpenAiResponse(
                 Request(body.dump()), backend, chat, 512, {}, stream);
           } else {
             response =
-                gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+                gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
           }
           Expect(response.status == 200,
                  "implicit native tool request succeeds");
@@ -816,13 +825,13 @@ inline void CheckNativeToolTransport(const std::string& call,
               body["tools"].push_back(std::move(flat));
               gufo::server::ChatRequest chat;
               chat.reasoning.enabled = thinking;
-              Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
+              Expect(!gufo::test::DecodeResponseControls(body, &chat),
                      "Responses shares tool controls");
-              response = gufo::server::CreateOpenAiResponse(
+              response = gufo::test::CreateOpenAiResponse(
                   Request(body.dump()), backend, chat, 256, {}, stream);
             } else {
               response =
-                  gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+                  gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
             }
             Expect(response.status == 200, "native tool request succeeds");
             std::vector<Value> output;
@@ -896,7 +905,7 @@ inline void CheckNativeToolTruncations(const std::string& call,
       "tool_choice":"required","tools":[{"type":"function","function":{
         "name":"f","parameters":{}}}]})");
       const auto result =
-          gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+          gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
       Expect(result.status == 200, "tool truncation terminates successfully");
       const auto output = gufo::json::parse(result.body);
       const auto* emitted =
@@ -962,13 +971,13 @@ inline void CheckNativeToolDialectSelection(
         if (responses) {
           gufo::server::ChatRequest chat;
           chat.reasoning.enabled = false;
-          Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
+          Expect(!gufo::test::DecodeResponseControls(body, &chat),
                  "Responses accepts the file tool");
-          response = gufo::server::CreateOpenAiResponse(
+          response = gufo::test::CreateOpenAiResponse(
               Request(body.dump()), backend, chat, 256, {}, stream);
         } else {
           response =
-              gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+              gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
         }
         Expect(response.status == 200, "native file tool request succeeds");
         // A later backend configuration must not change an admitted stream's
@@ -1147,13 +1156,13 @@ inline void CheckToolTextOutsideEnvelopes(
           if (responses) {
             gufo::server::ChatRequest chat;
             chat.reasoning.enabled = false;
-            Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
+            Expect(!gufo::test::DecodeResponseControls(body, &chat),
                    "Responses accepts tool controls");
-            response = gufo::server::CreateOpenAiResponse(
+            response = gufo::test::CreateOpenAiResponse(
                 Request(body.dump()), backend, chat, 512, {}, stream);
           } else {
             response =
-                gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+                gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
           }
           Expect(response.status == 200, "native tool request succeeds");
           backend.tool_format.reset();
@@ -1269,12 +1278,12 @@ inline void CheckWildcardCall(
     gufo::server::HttpResponse response;
     if (responses) {
       gufo::server::ChatRequest chat;
-      Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
+      Expect(!gufo::test::DecodeResponseControls(body, &chat),
              "wildcard Responses controls are accepted");
-      response = gufo::server::CreateOpenAiResponse(
-          Request(body.dump()), backend, chat, 256, {}, false);
+      response = gufo::test::CreateOpenAiResponse(Request(body.dump()), backend,
+                                                  chat, 256, {}, false);
     } else {
-      response = gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+      response = gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
     }
     Expect(response.status == 200, "wildcard call succeeds");
     const auto output = gufo::json::parse(response.body);
@@ -1323,12 +1332,12 @@ inline void CheckResponsesLogprobs(
           const auto body = gufo::json::parse(R"({"tools":[{"type":"function",
             "name":"record","parameters":{"type":"object","properties":{
             "value":{"type":"string"}},"required":["value"]}}]})");
-          Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
+          Expect(!gufo::test::DecodeResponseControls(body, &chat),
                  "Responses logprobs tool fixture parses");
           backend.Use(fixture.dialect);
         }
         if (fixture.structured) {
-          Expect(!gufo::server::ParseOpenAiResponseControls(
+          Expect(!gufo::test::DecodeResponseControls(
                      gufo::json::parse(
                          R"({"text":{"format":{"type":"json_object"}}})"),
                      &chat),
@@ -1347,7 +1356,7 @@ inline void CheckResponsesLogprobs(
           backend.logprob_pieces.push_back(std::move(values));
         }
         const auto baseline =
-            gufo::json::parse(gufo::server::CreateOpenAiResponse(
+            gufo::json::parse(gufo::test::CreateOpenAiResponse(
                                   Request("{}"), backend, chat, 128, {}, false)
                                   .body);
         const auto visible_text = [](const Value& response) {
@@ -1360,7 +1369,7 @@ inline void CheckResponsesLogprobs(
         };
         gufo::sampling::SamplingConfig sampling;
         sampling.logprobs = count;
-        const auto buffered = gufo::server::CreateOpenAiResponse(
+        const auto buffered = gufo::test::CreateOpenAiResponse(
             Request("{}"), backend, chat, 128, sampling, false);
         const auto body = gufo::json::parse(buffered.body);
         Expect(visible_text(body) == visible_text(baseline),
@@ -1407,7 +1416,7 @@ inline void CheckResponsesLogprobs(
         std::vector<std::size_t> item_indices;
         Value terminal;
         std::size_t sequence = 0;
-        const auto stream = gufo::server::CreateOpenAiResponse(
+        const auto stream = gufo::test::CreateOpenAiResponse(
             Request("{}"), backend, chat, 128, sampling, true);
         stream.streaming_body([&](std::string_view chunk) {
           const auto event =
@@ -1497,7 +1506,7 @@ inline void CheckToolClosingFraming(
         else
           backend.pieces.push_back(item.text);
         const auto response =
-            gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+            gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
         Expect(response.status == 200, "framing request succeeds");
         std::vector<Value> calls;
         std::string content;
@@ -1612,16 +1621,16 @@ inline ToolBoundaryOutput ToolBoundaryRequest(
   }
   gufo::server::HttpResponse response;
   if (api == 0)
-    response = gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+    response = gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
   else {
     gufo::server::ChatRequest chat;
-    Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
+    Expect(!gufo::test::DecodeResponseControls(body, &chat),
            "tag boundary controls parse");
     if (dialect && dialect->unconstrained)
       chat.constrained_tools = false;
-    response = api == 1 ? gufo::server::CreateOpenAiResponse(
+    response = api == 1 ? gufo::test::CreateOpenAiResponse(
                               Request("{}"), backend, chat, 4096, {}, stream)
-                        : gufo::server::CreateAnthropicMessage(
+                        : gufo::test::CreateAnthropicMessage(
                               Request("{}"), backend, chat, 4096, {}, stream);
   }
   Expect(response.status == 200, "tag boundary request is accepted");
@@ -2089,16 +2098,15 @@ inline void CheckIncrementalToolArguments(Dialect format,
         body["reasoning_effort"] = "low";
       gufo::server::HttpResponse response;
       if (api == 0) {
-        response =
-            gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+        response = gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
       } else {
         gufo::server::ChatRequest chat;
-        Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
+        Expect(!gufo::test::DecodeResponseControls(body, &chat),
                "stream fixture controls parse");
         chat.reasoning.enabled = reasoning;
-        response = api == 1 ? gufo::server::CreateOpenAiResponse(
+        response = api == 1 ? gufo::test::CreateOpenAiResponse(
                                   Request("{}"), backend, chat, 512, {}, true)
-                            : gufo::server::CreateAnthropicMessage(
+                            : gufo::test::CreateAnthropicMessage(
                                   Request("{}"), backend, chat, 512, {}, true);
       }
       std::mutex mutex;
@@ -2191,16 +2199,15 @@ inline void CheckIncrementalToolArguments(Dialect format,
       backend.completed = false;
       backend.block_after_first_piece = false;
       gufo::server::ChatRequest cancelled_chat;
-      Expect(!gufo::server::ParseOpenAiResponseControls(body, &cancelled_chat),
+      Expect(!gufo::test::DecodeResponseControls(body, &cancelled_chat),
              "cancelled tool controls parse");
       cancelled_chat.reasoning.enabled = reasoning;
       auto cancelled_response =
-          api == 0
-              ? gufo::server::HandleOpenAiChat(Request(body.dump()), backend)
+          api == 0 ? gufo::test::HandleOpenAiChat(Request(body.dump()), backend)
           : api == 1
-              ? gufo::server::CreateOpenAiResponse(
-                    Request("{}"), backend, cancelled_chat, 512, {}, true)
-              : gufo::server::CreateAnthropicMessage(
+              ? gufo::test::CreateOpenAiResponse(Request("{}"), backend,
+                                                 cancelled_chat, 512, {}, true)
+              : gufo::test::CreateAnthropicMessage(
                     Request("{}"), backend, cancelled_chat, 512, {}, true);
       bool disconnected = false;
       cancelled_response.streaming_body([&](std::string_view chunk) {
@@ -2241,7 +2248,7 @@ inline void ConstrainDefaultOutput(FakeBackend& backend) {
 /// received.
 inline gufo::sampling::SamplingConfig SendWithModelDefaults(
     FakeBackend& backend, std::string fields) {
-  const auto response = gufo::server::HandleOpenAiChat(
+  const auto response = gufo::test::HandleOpenAiChat(
       Request("{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\","
               "\"content\":\"hello\"}]" +
               fields + "}"),

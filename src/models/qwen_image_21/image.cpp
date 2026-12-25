@@ -121,53 +121,67 @@ Image ResizeImage(const Image& image, int width, int height) {
     return image;
   // Pillow resizes RGBA in premultiplied space using 22-bit integer Lanczos
   // coefficients. Retain each pass's uint8 rounding, including alpha.
-  Image source = image;
-  for (std::size_t i = 0; i < source.rgba.size(); i += 4)
-    for (int c = 0; c < 3; ++c) {
-      const int v = source.rgba[i + c] * source.rgba[i + 3] + 128;
-      source.rgba[i + c] = static_cast<std::uint8_t>((v + (v >> 8)) >> 8);
-    }
   const auto horizontal = LanczosFilters(image.width, width);
   const auto vertical = LanczosFilters(image.height, height);
-  Image temp{width, image.height,
-             std::vector<std::uint8_t>(static_cast<std::size_t>(width) *
-                                       image.height * 4)};
-  Image output{
-      width, height,
-      std::vector<std::uint8_t>(static_cast<std::size_t>(width) * height * 4)};
-  for (int y = 0; y < image.height; ++y)
-    for (int x = 0; x < width; ++x)
-      for (int c = 0; c < 4; ++c) {
-        std::int64_t sum = 1 << 21;
-        const auto& f = horizontal[x];
-        for (std::size_t k = 0; k < f.weights.size(); ++k)
-          sum += static_cast<std::int64_t>(f.weights[k]) *
-                 source.rgba[(static_cast<std::size_t>(y) * image.width +
-                              f.begin + k) *
-                                 4 +
-                             c];
-        temp.rgba[(static_cast<std::size_t>(y) * width + x) * 4 + c] =
-            static_cast<std::uint8_t>(
-                std::clamp<std::int64_t>(sum >> 22, 0, 255));
+  const std::size_t pitch = static_cast<std::size_t>(image.width) * 4;
+  const std::size_t stride = static_cast<std::size_t>(width) * 4;
+  std::vector<std::uint8_t> rows(stride * image.height);
+  Image output{width, height, std::vector<std::uint8_t>(stride * height)};
+  // The absolute weights of a filter sum to at most 1.6, so that 32 bits hold
+  // every sum.
+  constexpr std::int32_t kHalf = 1 << 21;
+  const auto round = [](std::int32_t sum) {
+    return static_cast<std::uint8_t>(std::clamp(sum >> 22, 0, 255));
+  };
+#pragma omp parallel
+  {
+    std::vector<std::uint8_t> source(pitch);
+#pragma omp for schedule(static)
+    for (int y = 0; y < image.height; ++y) {
+      const auto* in = image.rgba.data() + y * pitch;
+      for (std::size_t i = 0; i < pitch; i += 4) {
+        for (int c = 0; c < 3; ++c) {
+          const int v = in[i + c] * in[i + 3] + 128;
+          source[i + c] = static_cast<std::uint8_t>((v + (v >> 8)) >> 8);
+        }
+        source[i + 3] = in[i + 3];
       }
-  for (int y = 0; y < height; ++y)
-    for (int x = 0; x < width; ++x)
-      for (int c = 0; c < 4; ++c) {
-        std::int64_t sum = 1 << 21;
-        const auto& f = vertical[y];
-        for (std::size_t k = 0; k < f.weights.size(); ++k)
-          sum += static_cast<std::int64_t>(f.weights[k]) *
-                 temp.rgba[((f.begin + k) * width + x) * 4 + c];
-        output.rgba[(static_cast<std::size_t>(y) * width + x) * 4 + c] =
-            static_cast<std::uint8_t>(
-                std::clamp<std::int64_t>(sum >> 22, 0, 255));
+      auto* out = rows.data() + y * stride;
+      for (const auto& f : horizontal) {
+        std::array<std::int32_t, 4> sums{kHalf, kHalf, kHalf, kHalf};
+        const auto* pixel =
+            source.data() + static_cast<std::size_t>(f.begin) * 4;
+        for (const auto weight : f.weights) {
+          for (int c = 0; c < 4; ++c)
+            sums[c] += weight * pixel[c];
+          pixel += 4;
+        }
+        for (const auto sum : sums)
+          *out++ = round(sum);
       }
-  for (std::size_t i = 0; i < output.rgba.size(); i += 4) {
-    const int alpha = output.rgba[i + 3];
-    if (alpha != 0 && alpha != 255)
-      for (int c = 0; c < 3; ++c)
-        output.rgba[i + c] = static_cast<std::uint8_t>(
-            std::min(255, output.rgba[i + c] * 255 / alpha));
+    }
+    std::vector<std::int32_t> sums(stride);
+#pragma omp for schedule(static)
+    for (int y = 0; y < height; ++y) {
+      const auto& f = vertical[y];
+      std::fill(sums.begin(), sums.end(), kHalf);
+      for (std::size_t k = 0; k < f.weights.size(); ++k) {
+        const auto weight = f.weights[k];
+        const auto* row = rows.data() + (f.begin + k) * stride;
+        for (std::size_t i = 0; i < stride; ++i)
+          sums[i] += weight * row[i];
+      }
+      auto* out = output.rgba.data() + y * stride;
+      for (std::size_t i = 0; i < stride; ++i)
+        out[i] = round(sums[i]);
+      for (std::size_t i = 0; i < stride; i += 4) {
+        const int alpha = out[i + 3];
+        if (alpha != 0 && alpha != 255)
+          for (int c = 0; c < 3; ++c)
+            out[i + c] = static_cast<std::uint8_t>(
+                std::min(255, out[i + c] * 255 / alpha));
+      }
+    }
   }
   return output;
 }

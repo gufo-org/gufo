@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import io
 import json
+import socket
 import socketserver
 import sys
 import tempfile
@@ -76,6 +77,42 @@ def _head_fields(head):
     return path, headers
 
 
+class Received:
+    """The bytes each client connection, by its local port, has read and
+    time-stamped."""
+
+    def __init__(self):
+        self.changed = threading.Condition()
+        self.bytes = {}
+        fill = interface_bench.HttpConnection._fill
+
+        def counted(connection):
+            filled = fill(connection)
+            # Some checks mock the socket.
+            if filled and isinstance(connection.socket, socket.socket):
+                port = connection.socket.getsockname()[1]
+                with self.changed:
+                    self.bytes[port] = (
+                        self.bytes.get(port, 0) + connection.read_sizes[-1])
+                    self.changed.notify_all()
+            return filled
+
+        interface_bench.HttpConnection._fill = counted
+
+    def opened(self, port):
+        with self.changed:
+            self.bytes[port] = 0
+
+    def wait(self, port, count):
+        with self.changed:
+            check(self.changed.wait_for(
+                lambda: self.bytes[port] >= count, 5.0),
+                f"the client read {self.bytes[port]} of {count} bytes")
+
+
+RECEIVED = Received()
+
+
 class FakeServer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -137,6 +174,8 @@ class FakeHandler(socketserver.BaseRequestHandler):
         assert isinstance(self.server, FakeServer)
         with self.server.lock:
             self.server.accepts += 1
+        self.sent = 0
+        RECEIVED.opened(self.client_address[1])
         buffer = bytearray()
         while True:
             while b"\r\n\r\n" not in buffer:
@@ -174,6 +213,10 @@ class FakeHandler(socketserver.BaseRequestHandler):
             if close or self.server.silent_close:
                 return
 
+    def _send(self, data):
+        self.request.sendall(data)
+        self.sent += len(data)
+
     def _head(self, status, content_type, close, framing):
         return (
             f"HTTP/1.1 {status}\r\n"
@@ -195,14 +238,14 @@ class FakeHandler(socketserver.BaseRequestHandler):
             payload = body
             framing = f"Content-Length: {len(body)}\r\n"
         interim = EARLY_HINTS if self.server.early_hints else b""
-        self.request.sendall(
+        self._send(
             interim + self._head("200 OK", "application/json", close, framing)
             + payload
         )
 
     def _error(self, close):
         body = b'{"error":"unknown route"}'
-        self.request.sendall(
+        self._send(
             self._head("404 Not Found", "application/json", close,
                        f"Content-Length: {len(body)}\r\n")
             + body
@@ -227,9 +270,9 @@ class FakeHandler(socketserver.BaseRequestHandler):
         if self.server.early_hints:
             head = EARLY_HINTS + head
         if self.server.one_write:
-            self.request.sendall(head + b"".join(pieces) + tail)
+            self._send(head + b"".join(pieces) + tail)
             return
-        self.request.sendall(head)
+        self._send(head)
         token_indexes = {
             index for index, event in enumerate(events)
             if self.server.delta_key.encode("ascii") in event
@@ -237,10 +280,14 @@ class FakeHandler(socketserver.BaseRequestHandler):
         first_token = min(token_indexes)
         for index, piece in enumerate(pieces):
             if index in token_indexes and index != first_token:
-                threading.Event().wait(self.server.token_delay)
-            self.request.sendall(piece)
+                if self.server.token_delay:
+                    # From the client's stamp of the previous token on, so
+                    # that a client that runs late cannot see a shorter gap.
+                    RECEIVED.wait(self.client_address[1], self.sent)
+                    threading.Event().wait(self.server.token_delay)
+            self._send(piece)
         if tail:
-            self.request.sendall(tail)
+            self._send(tail)
 
 
 def stream_sample(server, base_path="", **options):

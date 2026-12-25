@@ -89,8 +89,12 @@ impl Host for Stub {
                         let value = &text[value_begin..];
                         let value = value.strip_suffix("»".as_bytes()).unwrap_or(value);
                         let (name, is_string) = key(&text[at..equals]);
-                        call.unfinished =
-                            Some(ScannedArgument { name, value: value.to_vec(), is_string });
+                        // As ScannedToolCall::unfinished: only a string streams.
+                        call.unfinished = is_string.then(|| ScannedArgument {
+                            name,
+                            value: value.to_vec(),
+                            is_string,
+                        });
                         scan.calls.push(call);
                     }
                     return Ok(scan);
@@ -140,6 +144,7 @@ fn config(initial: Initial, choice: ToolChoice, dialect: bool) -> Config {
             native: dialect,
             dialect,
             untyped_values: false,
+            unenforced_values: false,
             reasoning_separator: b"\r\n".to_vec(),
             qwen_open: b"<tool_call>".to_vec(),
             envelope: Envelope {
@@ -1029,4 +1034,72 @@ fn a_typed_dialect_keeps_its_string_flags() {
         assert_eq!(error.is_none(), complete, "{text}");
         assert_eq!(whole[2], format!(r#"tools [("t", "{arguments}", {complete})]"#), "{text}");
     }
+}
+
+/// Without a grammar a value that fits none of its declared types stays as
+/// written, for a dialect that marks strings and for one that carries no type.
+#[test]
+fn unenforced_dialect_values_keep_the_call() {
+    let mut config = config(Initial::Content, ToolChoice::Auto, true);
+    config.tools = vec![
+        Tool::new(
+            "t".to_owned(),
+            br#"{"type":"object","properties":{"text":{"type":"string"},"days":{"type":"integer"},"items":{"type":"array"},"e":{"enum":["a","b"]}},"required":["text"]}"#,
+        )
+        .unwrap(),
+    ];
+    for (text, typed, untyped) in [
+        ("days:=«1.50»;", r#"{"days":1.50}"#, r#"{"days":1.50}"#),
+        ("days:=«null»;", r#"{"days":null}"#, r#"{"days":null}"#),
+        ("days:=«1e400»;", r#"{"days":"1e400"}"#, r#"{"days":"1e400"}"#),
+        ("days:=«many»;", r#"{"days":"many"}"#, r#"{"days":"many"}"#),
+        ("items:=«[1, »;", r#"{"items":"[1, "}"#, r#"{"items":"[1, "}"#),
+        (
+            "items:=«{\"a\":[12345678901234567890123450]}»;",
+            r#"{"items":{"a":[12345678901234567890123450]}}"#,
+            r#"{"items":{"a":[12345678901234567890123450]}}"#,
+        ),
+        // The tags of the second dialect carry no type: the schema makes 42
+        // text, where the first dialect's own marker makes it a number.
+        ("text:=«42»;", r#"{"text":42}"#, r#"{"text":"42"}"#),
+        ("e:=«7»;days=«x»;", r#"{"e":7,"days":"x"}"#, r#"{"e":"7","days":"x"}"#),
+        ("other:=«2.0»;", r#"{"other":2.0}"#, r#"{"other":2.0}"#),
+    ] {
+        for (untyped_values, want) in [(false, typed), (true, untyped)] {
+            config.markup.untyped_values = untyped_values;
+            config.markup.unenforced_values = true;
+            let text = format!("<call:t>{text}</call>");
+            let (out, error) = check(&config, &text);
+            assert_eq!(error, None, "{text}");
+            assert_eq!(out[2], format!("tools {:?}", [("t", want, true)]), "{text}");
+            assert!(out.contains(&format!("final call 0 t {want}")), "{text}: {out:?}");
+        }
+    }
+    // An untyped null is null where the schema has both; under a grammar, and
+    // where the schema has only strings, it is text.
+    let kind = |kind: &str| {
+        let schema = format!(r#"{{"type":"object","properties":{{"v":{{"type":{kind}}}}}}}"#);
+        vec![Tool::new("t".to_owned(), schema.as_bytes()).unwrap()]
+    };
+    let declared = std::mem::take(&mut config.tools);
+    config.markup.untyped_values = true;
+    for (schema, unenforced, want) in [
+        (r#"["string","null"]"#, true, "null"),
+        (r#"["string","null"]"#, false, r#""null""#),
+        (r#""string""#, true, r#""null""#),
+    ] {
+        config.tools = kind(schema);
+        config.markup.unenforced_values = unenforced;
+        let (out, error) = check(&config, "<call:t>v:=«null»;</call>");
+        assert_eq!(error, None);
+        let want = format!(r#"{{"v":{want}}}"#);
+        assert_eq!(out[2], format!("tools {:?}", [("t", want, true)]), "{schema}");
+    }
+    config.tools = declared;
+    // Under a grammar the same value still rejects the call.
+    config.markup.untyped_values = false;
+    config.markup.unenforced_values = false;
+    let (out, error) = check(&config, "<call:t>days:=«1.50»;</call>");
+    assert_eq!(error, Some(Error::UnsafeStream));
+    assert_eq!(out[2], r#"tools [("t", "{", false)]"#);
 }

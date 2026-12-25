@@ -126,16 +126,23 @@ public:
     const auto& patterns = call.outputs;
     if (patterns.empty()) {
       scalar_only_ = true;
-      static const auto unconstrained =
-          JsonSchemaRegex::Compile({}, UINT32_MAX);
+      static const auto unconstrained = [] {
+        std::uint64_t work = detail::kMaxSchemaWork;
+        return JsonSchemaRegex::Compile({}, UINT32_MAX, &work);
+      }();
       regex_ = unconstrained;
     } else if (cache && cache->regex && cache->maximum == maximum_ &&
                cache->patterns == patterns) {
       regex_ = cache->regex;
     } else {
-      regex_ = JsonSchemaRegex::Compile(patterns, maximum_);
-      if (cache)
-        *cache = {regex_, std::move(call.outputs), maximum_};
+      std::uint64_t own_work = detail::kMaxSchemaWork;
+      regex_ = JsonSchemaRegex::Compile(patterns, maximum_,
+                                        cache ? &cache->work.left : &own_work);
+      if (cache) {
+        cache->regex = regex_;
+        cache->patterns = std::move(call.outputs);
+        cache->maximum = maximum_;
+      }
     }
     maximum_suffix_ = regex_->MaximumSuffix();
     if (!regex_->CanFinish(regex_->Start(), minimum_, maximum_))
@@ -438,10 +445,15 @@ public:
         delimiter_(std::move(delimiter)),
         failure_(delimiter_.size()),
         can_close_(delimiter_.size(), true) {
-    for (std::size_t i = 1; i < delimiter_.size(); ++i) {
+    for (std::size_t i = 1; i < delimiter_.size(); ++i)
       failure_[i] = AdvanceDelimiter(failure_[i - 1], delimiter_[i]);
-      const auto suffix = delimiter_.substr(0, i) + delimiter_;
-      can_close_[i] = suffix.find(delimiter_) == i;
+    // Whether the first delimiter in its own first `i` bytes followed by a
+    // delimiter is that second one.
+    for (std::size_t i = 1; i < delimiter_.size(); ++i) {
+      std::size_t matched = i, read = 0;
+      while (matched < delimiter_.size())
+        matched = AdvanceDelimiter(matched, delimiter_[read++]);
+      can_close_[i] = read == delimiter_.size();
     }
   }
   bool CacheTransitions() const override { return true; }
@@ -671,11 +683,23 @@ std::shared_ptr<const JsonSchemaLexeme> JsonSchemaLexeme::RawString(
 
 std::shared_ptr<const JsonSchemaLexeme> JsonSchemaRegexCache::String(
     const json::Value& schema) {
+  work.Search(schema);
+  work.Charge(detail::kLexemeWork);
   return std::make_shared<StringLexeme>(schema, this);
 }
 std::shared_ptr<const JsonSchemaLexeme> JsonSchemaRegexCache::RawString(
     const json::Value& schema, std::string delimiter) {
+  work.Search(schema);
+  // The delimiter is matched against itself from each of its bytes.
+  work.Charge(detail::kLexemeWork +
+              std::uint64_t{4} * delimiter.size() * delimiter.size());
   return std::make_shared<RawStringLexeme>(schema, std::move(delimiter), this);
+}
+std::shared_ptr<const JsonSchemaLexeme> JsonSchemaRegexCache::Number(
+    const json::Value& schema, bool integer) {
+  work.Search(schema);
+  work.Charge(detail::kNumberWork);
+  return std::make_shared<NumberLexeme>(schema, integer);
 }
 std::shared_ptr<const JsonSchemaLexeme> JsonSchemaLexeme::Whitespace() {
   static const auto whitespace = std::make_shared<WhitespaceLexeme>();

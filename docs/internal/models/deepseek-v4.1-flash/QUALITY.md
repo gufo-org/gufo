@@ -54,8 +54,10 @@ weights and Engram:
 
 The oracle's perplexity with either Engram is within 0.5% on both texts.
 
-Batched logits are bit-identical between 2,048- and 4,096-token batches: the
-FP16 prefill kernels sum in weight-row order regardless of the batch.
+Batched logits are bit-identical between 2,048-, 4,096- and 8,192-token
+batches: the FP16 prefill kernels sum in weight-row order regardless of the
+batch. `--batch` with `--out` holds a batch's logits in host memory (2.1 GB at
+4,096 tokens), so cap a streamed engine's cache with `--expert-cache-bytes`.
 
 ## Bounded replay
 
@@ -81,6 +83,12 @@ Measured on ISTA-DASLab's `IQ1_M` build during development.
   verification rows bit-identical to serial decode at widths 8, 12 and 16,
   also on 3K and 18.5K histories, and two joint sessions keep 168 of 168 rows
   bit-identical to their isolated evaluations.
+- **Token selection.** `deepseek41flash.head_screen` checks the sketch's bound
+  on every row and the selected token against the whole head, greedy and
+  drawn by key. On one machine, a request sampled by temperature alone gives
+  the same text for a seed with and without DSpark; that text differs from the
+  one versions before December 24, 2026 gave. A pair draws by key without
+  DSpark and keeps the earlier draw with it, so there the two texts differ.
 - **Drafter.** `dspark_reference.py` recomputes a draft on the CPU from the
   inputs `ds41_load_probe --dspark-dump` writes; the drafts match the GPU
   exactly, and the head logits agree to cosine 0.9995-0.9998.

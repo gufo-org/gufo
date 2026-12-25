@@ -99,10 +99,19 @@ pub fn offset_in(whole: &[u8], part: &[u8]) -> usize {
 /// ASCII framing, so a failure is a host or parser bug.
 pub fn utf8(bytes: &[u8]) -> Result<String, crate::config::Error> {
     let text = std::str::from_utf8(bytes).map_err(|_| crate::config::Error::Internal)?;
+    copy_text(text)
+}
+
+pub fn copy_text(text: &str) -> Result<String, crate::config::Error> {
     let mut out = String::new();
+    push_text(&mut out, text)?;
+    Ok(out)
+}
+
+pub fn push_text(out: &mut String, text: &str) -> Result<(), crate::config::Error> {
     out.try_reserve(text.len())?;
     out.push_str(text);
-    Ok(out)
+    Ok(())
 }
 
 /// `bytes` parsed as JSON, or `None` when they are not JSON.

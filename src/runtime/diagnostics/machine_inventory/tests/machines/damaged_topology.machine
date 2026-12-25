@@ -1,0 +1,27 @@
+# Made: a topology file with rubbish, a repeated key, a slot in domain 1 and one digit fields.
+os Linux
+release 7.0
+hip 0001:0a:3.1|N|gfx1151:sramecc-|7|3
+== sys/class/drm/card0/device/uevent
+PCI_SLOT_NAME=1:a:3.1
+PCI_ID=1002:1588 
+DRIVER=amdgpu
+== sys/class/kfd/kfd/topology/nodes/0/properties
+simd_count 8
+simd_per_cu 2
+location_id 2585
+domain x
+== sys/class/kfd/kfd/topology/nodes/1/properties
+simd_count 1
+simd_count 18
+simd_per_cu 2
+location_id 2585
+domain 1
+== sys/class/drm/card0/device/mem_info_gtt_total
+9000
+== sys/class/drm/card0/device/mem_info_gtt_used
+10
+== sys/class/drm/card0/device/mem_info_vram_total
+?
+== sys/class/drm/card0/device/hwmon/hwmon0/temp1_input
+9

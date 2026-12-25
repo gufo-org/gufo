@@ -117,6 +117,8 @@ pub mod test {
         pub executables: HashMap<Vec<u8>, Vec<u8>>,
         pub builtins: Vec<(String, String)>,
         pub bodies: HashMap<Vec<u8>, Vec<u8>>,
+        /// `http_get` downloads, as the host of the commands does.
+        pub downloads: bool,
         /// The tree a Git clone checks out, and its `.git/HEAD`.
         pub repository: Option<PathBuf>,
         pub head: Vec<u8>,
@@ -282,6 +284,9 @@ pub mod test {
 
         fn http_get(&mut self, url: &[u8]) -> Result<Vec<u8>> {
             self.call("http_get", url)?;
+            if self.downloads {
+                return crate::transfer::registry::get(url);
+            }
             match self.bodies.get(url) {
                 Some(body) => Ok(body.clone()),
                 None => Err(fail(&[b"cannot fetch the extension registry ", url])),
@@ -387,31 +392,6 @@ pub mod test {
                 self.metadata.get(&r.name).cloned().unwrap_or_else(|| missing(&r.name))
             };
             Ok(releases.iter().map(answer).collect())
-        }
-    }
-}
-
-#[cfg(test)]
-pub mod env {
-    //! Tests that set the environment hold this lock.
-    use std::sync::{Mutex, MutexGuard};
-
-    static LOCK: Mutex<()> = Mutex::new(());
-
-    pub fn lock() -> MutexGuard<'static, ()> {
-        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// Sets or removes a variable; the caller holds `lock`.
-    #[allow(unsafe_code)]
-    pub fn set(name: &str, value: Option<&std::path::Path>) {
-        // SAFETY: every test that reads or writes these variables holds the
-        // lock, and the crate's own threads never touch the environment.
-        unsafe {
-            match value {
-                Some(value) => std::env::set_var(name, value),
-                None => std::env::remove_var(name),
-            }
         }
     }
 }

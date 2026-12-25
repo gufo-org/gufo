@@ -1,31 +1,30 @@
 #include "src/serving/launch/serve_launch.hpp"
 
+#include <gufo/api.h>
+
 #include <algorithm>
-#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
 
 #include "gufo/ext/options.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/platform/os/shutdown_signal.hpp"
 #include "src/runtime/diagnostics/gpu_queues.hpp"
 #include "src/runtime/logging/logging.hpp"
-#include "src/serving/api/api_routes.hpp"
-#include "src/serving/audio/asr_service.hpp"
-#include "src/serving/audio/tts_service.hpp"
-#include "src/serving/decision/cpp/decision_service.hpp"
-#include "src/serving/embed/cpp/embedding_service.hpp"
-#include "src/serving/embed/cpp/rerank_service.hpp"
+#include "src/serving/api/api_host.hpp"
+#include "src/serving/api/server_process.hpp"
+#include "src/serving/audio/cpp/asr_service.hpp"
+#include "src/serving/audio/cpp/tts_service.hpp"
+#include "src/serving/launch/serve_host/cpp/serve_bytes.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "src/serving/launch/serve_process.hpp"
-#include "src/serving/media/media_service.hpp"
 #include "src/serving/text/inference_backend.hpp"
-#include "src/serving/vision/image_service.hpp"
-#include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 
 namespace gufo::server {
 namespace {
@@ -36,58 +35,23 @@ std::optional<ServeResult> Launch(ServeLaunchContext& context,
   return LaunchTextServer(context, config);
 }
 std::optional<ServeResult> Launch(ServeLaunchContext& context,
-                                  VideoServeConfig& config) {
-  return LaunchVideoServer(context, config);
-}
-std::optional<ServeResult> Launch(ServeLaunchContext& context,
-                                  ImageServeConfig& config) {
-  return LaunchImageServer(context, config);
-}
-std::optional<ServeResult> Launch(ServeLaunchContext& context,
                                   SpeechServeConfig& config) {
   return LaunchSpeechServer(context, config);
 }
 std::optional<ServeResult> Launch(ServeLaunchContext& context,
-                                  EmbeddingServeConfig& config) {
-  return LaunchEmbeddingServer(context, config);
-}
-std::optional<ServeResult> Launch(ServeLaunchContext& context,
-                                  DecisionServeConfig& config) {
-  return LaunchDecisionServer(context, config);
-}
-std::optional<ServeResult> Launch(ServeLaunchContext& context,
-                                  RerankServeConfig& config) {
-  return LaunchRerankServer(context, config);
-}
-std::optional<ServeResult> Launch(ServeLaunchContext& context,
-                                  MediaServeConfig& config) {
-  return LaunchMediaServer(context, config);
+                                  ModelServeConfig& config) {
+  return LaunchModelServer(context, config);
 }
 
 ext::Capability CapabilityOf(const TextServeConfig& /*config*/) {
   return ext::Capability::kTextGeneration;
 }
-ext::Capability CapabilityOf(const VideoServeConfig& /*config*/) {
-  return ext::Capability::kVideoGeneration;
-}
-ext::Capability CapabilityOf(const ImageServeConfig& /*config*/) {
-  return ext::Capability::kImageGeneration;
-}
 ext::Capability CapabilityOf(const SpeechServeConfig& config) {
   return config.tts ? ext::Capability::kSpeechSynthesis
                     : ext::Capability::kSpeechRecognition;
 }
-ext::Capability CapabilityOf(const EmbeddingServeConfig& /*config*/) {
-  return ext::Capability::kEmbeddings;
-}
-ext::Capability CapabilityOf(const DecisionServeConfig& /*config*/) {
-  return ext::Capability::kDecision;
-}
-ext::Capability CapabilityOf(const RerankServeConfig& /*config*/) {
-  return ext::Capability::kRerank;
-}
-ext::Capability CapabilityOf(const MediaServeConfig& config) {
-  return MediaProviderCapability(config.capability);
+ext::Capability CapabilityOf(const ModelServeConfig& config) {
+  return config.capability;
 }
 
 /// Why this server cannot run `model`, as far as its provider's metadata
@@ -171,33 +135,41 @@ std::optional<ext::ParsedOptions> ServeLaunchContext::ParseProviderOptions()
 // its metadata; zero keeps the modality default.
 bool ServeLaunchContext::PrepareServerOptions(
     std::string_view subcommand, std::uint32_t provider_hardware_queues) {
-  if (!IsListenAddress(server_.host)) {
-    std::cerr << "Error: --host must be an IPv4 or IPv6 address\n";
-    return false;
-  }
-  if (server_.port < 0 || server_.port > 65535) {
-    std::cerr << "Error: --port must be between 0 and 65535\n";
-    return false;
-  }
-  if (server_.session_count == 0 || server_.max_connections == 0 ||
-      server_.max_request_body_bytes == 0) {
-    std::cerr << "Error: server limits must be positive\n";
+  const GufoServeServerOptions options{
+      .host = ServeBytes(server_.host),
+      .port = server_.port,
+      .log_level = server_.log_level
+                       ? static_cast<std::int32_t>(*server_.log_level)
+                       : -1,
+      .session_count = server_.session_count,
+      .max_connections = server_.max_connections,
+      .max_request_bytes = server_.max_request_body_bytes,
+      .verbose = server_.verbose,
+  };
+  // The log line of the options, or what is wrong with them.
+  struct Text {
+    std::string value;
+    core::ffi::CallbackFailure failure;
+  } text;
+  const std::int32_t level = gufo_serve_check_options(
+      &options,
+      [](void* context, const std::uint8_t* data, std::size_t size) noexcept {
+        core::ffi::Call<Text>(context, [&](Text& out) {
+          out.value.assign(reinterpret_cast<const char*>(data), size);
+        });
+      },
+      &text);
+  text.failure.Rethrow();
+  if (level < -1)
+    throw std::runtime_error("the check of the server options failed");
+  if (level < 0) {
+    std::cerr << "Error: " << text.value << '\n';
     return false;
   }
   // Arm verbosity here: this runs after every server option is parsed and
   // before the first loader, cache or HTTP line is written, so one call sets
-  // the level for all modalities. `-v/--verbose` is shorthand for
-  // `--log-level=debug`, so the two spellings together are a conflict to
-  // report, not a precedence to resolve silently.
-  if (server_.verbose && server_.log_level.has_value()) {
-    std::cerr << "Error: --verbose is shorthand for --log-level=debug, so "
-                 "it cannot combine with --log-level\n";
-    return false;
-  }
-  const LogLevel resolved = server_.verbose
-                                ? LogLevel::kDebug
-                                : server_.log_level.value_or(LogLevel::kInfo);
-  Logger::SetLevel(resolved);
+  // the level for all modalities.
+  Logger::SetLevel(static_cast<LogLevel>(level));
   if (check_only_)
     return true;
   // The queue plan is applied only after a valid invocation is established,
@@ -209,7 +181,7 @@ bool ServeLaunchContext::PrepareServerOptions(
                            ? diagnostics::QueueProfile::kAudio
                            : diagnostics::QueueProfile::kUnmeasured;
   const auto plan = diagnostics::PlanQueues(
-      profile, diagnostics::QueryQueueCensus(),
+      profile, diagnostics::QueryQueueCensus(sys_root_),
       std::getenv("GPU_MAX_HW_QUEUES"), provider_hardware_queues);
   diagnostics::ApplyQueuePlan(plan);
   Logger::Info("gpu", diagnostics::DescribeQueuePlan(subcommand, plan));
@@ -217,77 +189,75 @@ bool ServeLaunchContext::PrepareServerOptions(
     Logger::Warn("gpu", diagnostics::DescribeQueuePressure(plan));
   }
   // Deliberately emitted before the model opens: a load that fails or hangs
-  // never reaches the INFO `event=listening` banner in HttpServer::run, so
+  // never reaches the INFO `event=listening` banner of the server, so
   // this is the only record of the resolved options and the armed threshold.
   // The overlap on the listener limits is intentional: the two lines mark
   // different points in the lifecycle at different tiers, so neither can
   // replace the other.
-  const std::string options_line =
-      "event=options host=" + server_.host +
-      " port=" + std::to_string(server_.port) +
-      " max_connections=" + std::to_string(server_.max_connections) +
-      " max_request_bytes=" + std::to_string(server_.max_request_body_bytes) +
-      " log_level=" + std::string(LogLevelName(resolved));
-  Logger::Debug("server", options_line);
+  Logger::Debug("server", text.value);
   return true;
 }
 
-ServeResult ServeLaunchContext::Serve() {
-  // run() joins every request thread, so no hook call outlives it.
-  std::atomic<bool> device_lost{false};
-  HttpServer server(
-      server_.host, server_.port, services_.backend, services_.video_jobs,
-      services_.tts, services_.asr,
-      HttpServerOptions{
-          .max_request_body_bytes = server_.max_request_body_bytes,
-          .max_connections = server_.max_connections,
-          .keep_alive = true,
-          .on_device_lost =
-              [&device_lost] {
-                device_lost.store(true);
-                ShutdownAfterDeviceLoss();
-              },
+ServeLaunchContext::ServeLaunchContext(const ext::Registry& registry,
+                                       ServeServerConfig server,
+                                       ServeProviderOptions provider_options,
+                                       bool check_only)
+    : registry_(registry),
+      server_(std::move(server)),
+      provider_options_(std::move(provider_options)),
+      check_only_(check_only) {}
+
+ServeLaunchContext::~ServeLaunchContext() = default;
+
+GufoServedModel ServeLaunchContext::Served() {
+  routes_ = std::make_unique<ApiHost>(
+      ServedModels{.backend = services_.backend,
+                   .tts = services_.tts,
+                   .asr = services_.asr,
+                   .embeddings = services_.model.embeddings,
+                   .rerank = services_.model.rerank,
+                   .decisions = services_.model.decisions,
+                   .media = services_.model.media,
+                   .images = services_.model.images,
+                   .video = services_.model.video},
+      ApiLimits{.max_request_body_bytes = server_.max_request_body_bytes,
+                .max_connections = server_.max_connections},
+      [] { gufo_api_device_lost(&ServerProcess()); });
+  const auto host = ServeBytes(server_.host);
+  return {
+      .routes = routes_->Table(),
+      .config = {.host = host.data,
+                 .host_len = host.len,
+                 .port = server_.port,
+                 .max_request_body_bytes = server_.max_request_body_bytes,
+                 .max_connections = server_.max_connections,
+                 .sse_heartbeat_interval_ms = 15'000,
+                 // Bounded, so a pooled client rotates its sockets and an idle
+                 // one cannot hold a connection for long.
+                 .keep_alive = 1,
+                 .keep_alive_idle_timeout_ms = 5'000,
+                 .max_requests_per_connection = 100,
+                 .write_stall_timeout_ms = 0},
+      .process = ServerProcess(),
+      .context = &services_,
+      .device_lost = [](void* context) noexcept -> bool {
+        const auto& backend = static_cast<ServeServices*>(context)->backend;
+        return backend != nullptr && backend->device_lost();
       },
-      services_.images, services_.embeddings, services_.decisions,
-      services_.rerank, services_.media);
-  std::string err;
-  if (!server.start(&err)) {
-    std::cerr << "Error starting HTTP server: " << err << "\n";
-    return ServeResult{.exit_code = 1};
-  }
-  // Releasing model state on a lost device crashes; the kernel reclaims it.
-  // The backend is checked as well: an external SIGTERM can stop the server
-  // after the scheduler records the loss but before a request fires the hook.
-  const auto exit_if_device_lost = [&device_lost,
-                                    &backend = services_.backend] {
-    if (device_lost.load() || (backend != nullptr && backend->device_lost())) {
-      ::_exit(kDeviceLostExitStatus);
-    }
+      // The pair watch ends before the backend goes, here or, when the server
+      // failed to start, as the services are destroyed.
+      // Only a server that stopped normally makes a TP rank 0 tell rank 1 it
+      // stopped, so rank 1 exits cleanly; a server that failed to start, or a
+      // signal before it serves (the default action then), sends no goodbye,
+      // and rank 1 exits as for a lost peer.
+      .stopped =
+          [](void* context) noexcept {
+            auto& services = *static_cast<ServeServices*>(context);
+            services.tp_watch = {};
+            if (services.backend != nullptr)
+              services.backend->end_tp_pair();
+          },
   };
-  // Once the server started, however serving ends (a device loss exits
-  // first), no pair watch outlives it or holds the backend as it goes. Only
-  // a server that stopped normally makes a TP rank 0 tell rank 1 it stopped,
-  // so rank 1 exits cleanly; a server that failed to start or threw, or a
-  // signal before it serves (the default action then), sends no goodbye, and
-  // rank 1 exits as for a lost peer.
-  struct EndTpPair {
-    ServeServices& services;
-    bool stopped{false};
-    ~EndTpPair() {
-      services.tp_watch = {};
-      if (stopped && services.backend != nullptr)
-        services.backend->end_tp_pair();
-    }
-  } end_tp_pair{services_};
-  try {
-    server.run(/*handle_signals=*/true);
-  } catch (...) {
-    exit_if_device_lost();
-    throw;
-  }
-  exit_if_device_lost();
-  end_tp_pair.stopped = true;
-  return ServeResult{.exit_code = 0};
 }
 
 void PrepareServeProcess() {
@@ -303,27 +273,27 @@ void PrepareServeProcess() {
   platform::InstallFatalSignalReporter();
 }
 
-ServeResult RunServer(const ext::Registry& registry, ServeConfig config) {
-  ServeLaunchContext context(registry, std::move(config.server),
-                             std::move(config.provider_options),
-                             config.check_only.has_value());
-  if (config.check_only) {
-    const auto options = context.ParseProviderOptions();
+LoadedServer::LoadedServer(const ext::Registry& registry, ServeConfig config)
+    : config_(std::move(config)),
+      context_(registry, std::move(config_.server),
+               std::move(config_.provider_options),
+               config_.check_only.has_value()) {}
+
+std::optional<ServeResult> LoadedServer::Load() {
+  if (config_.check_only) {
+    const auto options = context_.ParseProviderOptions();
     if (!options)
       return ServeResult{.exit_code = 2};
-    if (const auto error =
-            CheckModel(context, *config.check_only, config.modality, *options);
+    if (const auto error = CheckModel(context_, *config_.check_only,
+                                      config_.modality, *options);
         !error.empty()) {
       std::cerr << "Error: " << error << '\n';
       return ServeResult{.exit_code = 2};
     }
   }
-  if (const auto result = std::visit(
-          [&context](auto& modality) { return Launch(context, modality); },
-          config.modality)) {
-    return *result;
-  }
-  return context.Serve();
+  return std::visit(
+      [this](auto& modality) { return Launch(context_, modality); },
+      config_.modality);
 }
 
 }  // namespace gufo::server

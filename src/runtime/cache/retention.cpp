@@ -92,9 +92,9 @@ std::vector<CaptureCandidate> PlanCaptures(const Adapter& adapter,
     const auto& ends = on_passes ? stops : passes;
     const Rows grid = (r.prompt - 1) / 2048;
     const Rows count = std::min<Rows>(grid, 4);
-    std::size_t planned = 0;
+    std::vector<Rows> points;
     Rows snapped = 0;
-    for (Rows i = 1; i <= count && planned < r.grid_limit; ++i) {
+    for (Rows i = 1; i <= count; ++i) {
       Rows position = (grid / count * i + grid % count * i / count) * 2048;
       auto pass = std::ranges::upper_bound(ends, position);
       if (pass != ends.begin() &&
@@ -110,11 +110,21 @@ std::vector<CaptureCandidate> PlanCaptures(const Adapter& adapter,
         continue;
       snapped = position;
       if (position > r.reused && position - r.reused >= 2048 &&
-          r.prompt - position > 128) {
-        add(position, CheckpointPurpose::kGrid, false);
-        ++planned;
-      }
+          r.prompt - position > 128)
+        points.push_back(position);
     }
+    // Under a limit, spread the kept points up to the deepest: another
+    // question about the same long document resumes there, an edit at one
+    // before it. A single point, or those of a prompt whose deepest one RAM
+    // cannot hold, stay the shallowest.
+    if (points.size() > r.grid_limit) {
+      if (r.grid_limit >= 2 && points.back() <= r.grid_reach)
+        for (std::size_t i = 0; i < r.grid_limit; ++i)
+          points[i] = points[(i + 1) * points.size() / r.grid_limit - 1];
+      points.resize(r.grid_limit);
+    }
+    for (const auto position : points)
+      add(position, CheckpointPurpose::kGrid, false);
   }
   const auto learned = [&](Rows position) {
     if (!std::ranges::binary_search(passes, position))
@@ -519,6 +529,15 @@ std::size_t RetentionPolicy::Victim(const RetentionRequest& r,
       value = Priority(i, &r);
     return *value;
   };
+  std::array<std::optional<bool>, kRecordLimit> returning{};
+  const auto returns_memory = [&](std::size_t i) {
+    if (!r.returns_memory)
+      return true;
+    auto& value = returning[i];
+    if (!value)
+      value = r.returns_memory(*records_[i].checkpoint);
+    return *value;
+  };
   const auto record_order = [&](std::size_t i) {
     const auto level = priority(i);
     return std::array<std::uint64_t, 3>{
@@ -592,14 +611,15 @@ std::size_t RetentionPolicy::Victim(const RetentionRequest& r,
         Prefix(checkpoint.Tokens(), r.tokens))
       return false;
     if (level <= maximum)
-      return true;
+      return returns_memory(i);
     return !record_pressure && r.purpose == RetentionPurpose::kRetry &&
            r.reused && r.reused_tokens && r.reused_tokens <= r.tokens.size() &&
            level <= 2 && checkpoint.Boundary() <= r.reused_tokens &&
            checkpoint.Compatibility() == r.compatibility &&
            checkpoint.Input() == r.input &&
            (reused_source ? i == source || records_[i].below[source]
-                          : Prefix(checkpoint.Tokens(), r.tokens));
+                          : Prefix(checkpoint.Tokens(), r.tokens)) &&
+           returns_memory(i);
   };
   // Full-record publication first replaces an incompatible edited tail of the
   // leased source's family, as the current cache does.
@@ -845,6 +865,12 @@ bool RetentionPolicy::Admit(const RetentionRequest& r, const Capture& capture) {
         Erase(exact, RetentionReason::kExactReplacement, Priority(exact, &r));
       } else if (size_ == limit_) {
         const auto victim = Victim(r, true);
+        if (victim == limit_) {
+          // A disk write can pin the last eligible record during the capture.
+          index_.DropResident(entry);
+          checkpoint.reset();
+          return refuse(RetentionReason::kRecordCapacity);
+        }
         const auto source = Find(r.source);
         const bool edited =
             source != limit_ &&

@@ -1,5 +1,4 @@
-//! Decoder tests through a fake host, and the C ABI.
-#![allow(unsafe_code)]
+//! Decoder tests through a fake host.
 
 use super::*;
 use crate::options::{json_frame, json_unsigned};
@@ -24,7 +23,7 @@ impl Fake {
 }
 
 impl Host for Fake {
-    fn normalize_model(&mut self, name: &[u8]) -> Outcome<bool> {
+    fn is_alias(&mut self, name: &[u8]) -> Outcome<bool> {
         self.call("normalize", name)?;
         Ok(name == b"alias")
     }
@@ -38,24 +37,11 @@ impl Host for Fake {
         })
     }
 
-    fn accept(&mut self, a: &GufoVideoAccepted) -> Outcome<()> {
+    fn accept(&mut self, a: &Accepted<'_>) -> Outcome<()> {
         self.call("accept", b"")?;
-        // SAFETY: the decoder lends valid ranges during the call.
-        let text =
-            |t: GufoVideoText| String::from_utf8_lossy(unsafe { t.get() }.unwrap()).into_owned();
-        let keyframe = |source: u8, t: GufoVideoText| match source {
-            0 => "None".to_string(),
-            // SAFETY: as above.
-            1 => format!("Upload({:?})", unsafe { t.get() }.unwrap()),
-            // SAFETY: as above.
-            2 => format!("DataUrl({:?})", unsafe { t.get() }.unwrap()),
-            _ => "Invalid".to_string(),
-        };
-        let optional = |n: i32| {
-            if n < 0 { "None".to_string() } else { format!("Some({n})") }
-        };
+        let text = |t: &[u8]| String::from_utf8_lossy(t).into_owned();
         self.accepted = Some(format!(
-            "{} {} {} {} {} {} seed={} d={} f={} s={} {} {}",
+            "{} {} {} {} {} {} seed={} d={} f={:?} s={:?} {:?} {:?}",
             text(a.model),
             text(a.prompt),
             text(a.size),
@@ -64,10 +50,10 @@ impl Host for Fake {
             text(a.output_format),
             a.seed,
             a.duration_frames,
-            optional(a.frames),
-            optional(a.selected_frame),
-            keyframe(a.first_frame_source, a.first_frame),
-            keyframe(a.last_frame_source, a.last_frame)
+            a.frames,
+            a.selected_frame,
+            a.first_frame,
+            a.last_frame
         ));
         Ok(())
     }
@@ -335,106 +321,4 @@ fn borrowed_without_copies() {
         panic!("text");
     };
     assert!(body.as_ptr_range().contains(&model.as_ptr()));
-}
-
-// The C ABI: null pointers and callbacks, and what crosses it.
-unsafe extern "C" fn normalize(_: *mut c_void, _: *const u8, _: usize) -> c_int {
-    1
-}
-unsafe extern "C" fn duration(
-    _: *mut c_void,
-    seconds: *const u8,
-    len: usize,
-    frames: *mut i32,
-    error: *mut GufoVideoText,
-) -> c_int {
-    // SAFETY: the decoder passes readable seconds and writable outputs.
-    unsafe {
-        if std::slice::from_raw_parts(seconds, len) == b"1" {
-            *frames = 22;
-            return 0;
-        }
-        *error = GufoVideoText::new(b"no such duration");
-    }
-    1
-}
-unsafe extern "C" fn accept(context: *mut c_void, accepted: *const GufoVideoAccepted) -> c_int {
-    // SAFETY: the context is the test's `String`; `accepted` is valid.
-    unsafe {
-        let accepted = &*accepted;
-        let model = accepted.model.get().unwrap();
-        *context.cast::<String>() = format!(
-            "{} {} {} {} {}",
-            String::from_utf8_lossy(model),
-            accepted.frames,
-            accepted.selected_frame,
-            accepted.first_frame_source,
-            accepted.first_frame.len
-        );
-    }
-    0
-}
-unsafe extern "C" fn reject(
-    context: *mut c_void,
-    status: i32,
-    code: *const u8,
-    code_len: usize,
-    message: *const u8,
-    len: usize,
-) {
-    // SAFETY: the context is the test's `String`; the ranges are readable.
-    unsafe {
-        let code = std::slice::from_raw_parts(code, code_len);
-        let message = std::slice::from_raw_parts(message, len);
-        *context.cast::<String>() = format!(
-            "{status} {} {}",
-            String::from_utf8_lossy(code),
-            String::from_utf8_lossy(message)
-        );
-    }
-}
-
-const HOST: GufoVideoHost = GufoVideoHost {
-    normalize_model: Some(normalize),
-    duration_frames: Some(duration),
-    accept: Some(accept),
-    reject: Some(reject),
-};
-
-fn abi(request: &GufoVideoRequest, host: &GufoVideoHost) -> (GufoVideoDecode, String) {
-    let mut out = String::new();
-    // SAFETY: every pointer is valid for the call.
-    let status = unsafe { gufo_video_decode(request, host, (&raw mut out).cast()) };
-    (status, out)
-}
-
-#[test]
-fn c_abi() {
-    let request = |body: &'static [u8]| GufoVideoRequest {
-        content_type: GufoVideoText::new(b""),
-        body: GufoVideoText::new(body),
-    };
-    let body = br#"{"model":"x","prompt":"p","seconds":"1","first_frame":"data:a"}"#;
-    assert_eq!(
-        abi(&request(body), &HOST),
-        (GufoVideoDecode::Accepted, "minimax-h3 -1 -1 2 6".into())
-    );
-    let rejected = abi(&request(br#"{"model":"x","prompt":"p","seconds":"2"}"#), &HOST);
-    assert_eq!(
-        rejected,
-        (GufoVideoDecode::Rejected, "400 invalid_seconds no such duration".into())
-    );
-    // SAFETY: null is the case under test.
-    let null = |request, host| unsafe { gufo_video_decode(request, host, std::ptr::null_mut()) };
-    assert_eq!(null(std::ptr::null(), &HOST), GufoVideoDecode::Internal);
-    assert_eq!(null(&request(body), std::ptr::null()), GufoVideoDecode::Internal);
-    // A missing callback fails before any call, even for a body it rejects.
-    let missing = GufoVideoHost { accept: None, ..HOST };
-    let rejected = br#"{"model":"x","prompt":"p","seconds":"2"}"#;
-    assert_eq!(abi(&request(rejected), &missing), (GufoVideoDecode::Internal, String::new()));
-    let dangling = GufoVideoRequest {
-        content_type: GufoVideoText { data: std::ptr::null(), len: 1 },
-        body: GufoVideoText::new(body),
-    };
-    assert_eq!(abi(&dangling, &HOST).0, GufoVideoDecode::Internal);
 }

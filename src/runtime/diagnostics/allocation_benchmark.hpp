@@ -7,8 +7,7 @@
 #include <string_view>
 #include <vector>
 
-#include "src/runtime/diagnostics/fingerprint.hpp"
-#include "src/runtime/diagnostics/system_inventory.hpp"
+#include "src/runtime/diagnostics/machine_inventory.hpp"
 
 namespace gufo::diagnostics {
 
@@ -63,8 +62,7 @@ struct AllocationBenchmarkReport {
   std::string engine_revision{"development"};
   std::string timestamp;
   AllocationBenchmarkOptions options;
-  SystemInventory inventory;
-  MachineFingerprint fingerprint;
+  MachineSummary machine;
   std::uint64_t page_size_bytes{0};
   std::uint64_t huge_pages_total{0};
   std::uint64_t huge_page_size_bytes{0};
@@ -86,8 +84,7 @@ struct AllocationBenchmarkReport {
 void ComputeAllocationPhaseStatistics(AllocationPhaseResult* phase);
 
 [[nodiscard]] AllocationBenchmarkReport RunHipAllocationBenchmark(
-    const AllocationBenchmarkOptions& options, const SystemInventory& inventory,
-    const MachineFingerprint& fingerprint);
+    const AllocationBenchmarkOptions& options, const MachineSummary& machine);
 
 }  // namespace gufo::diagnostics
 

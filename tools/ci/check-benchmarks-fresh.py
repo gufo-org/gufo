@@ -12,19 +12,21 @@ changed measured files (gufo.benchmarks.is_measured) to models:
 - Direct: a changed file matches a model's `model.sources` globs in
   docs/internal/models/<model>/benchmarks.json at the head, or lies under a
   src/models/<dir>/ that no model claims. Direct models must be fresh.
+- Loom packages count as models of their own, `loom/<package>`, each with its
+  docs/internal/loom/<package>/benchmarks.json. They replace the older general
+  docs/internal/models/loom/benchmarks.json, which is not read.
 - Nearby: a model whose own sources lie in a changed component. Listed only.
   Models that only include a changed component (the include graph of
   tools/ci/review-risk.py) are counted.
 
-A run is fresh when it is a `gufo` run new to the head's benchmarks.json (a
-new run id, or an existing id with a new version or patch-id) that either
+A changed file counts only when its content does (tools/ci/code_content.py):
+files that differ in comments, spacing, test registration or descriptions alone
+are listed and left out.
 
-- records `patch_id` equal to the code patch-id of merge-base(base, head)..head
-  (gufo.benchmarks.code_patch_id; model-bench records the same value for the
-  working copy it measured), or
-- has a clean `version` that is a commit of the pull request (head --not base)
-  with no later commit changing measured code. A merge counts as changing code
-  only when a measured file differs from every parent.
+A run is fresh when it is a `gufo` run new to the head's benchmarks.json: a new
+run id, or an existing id with a new version, date or patch-id. For a release it
+must also be dated on or after the previous release's day. Code merged after the
+measurement does not make it stale.
 
 A model is fresh when its fresh runs re-measure its headline numbers: a result
 of a fresh run at every point of its highlights (derived from the category
@@ -59,6 +61,9 @@ from gufo import benchmarks as bench  # noqa: E402
 KERNEL_PATHS = Path(__file__).resolve().with_name("benchmark-kernel-paths.json")
 ESCAPE_LABEL = "benchmarks-not-affected"
 MODELS_DIR = "docs/internal/models"
+# Loom packages have their own results; the id is the directory below docs/internal.
+LOOM = "loom"
+LOOM_DIR = f"docs/internal/{LOOM}"
 TRIGGER_TYPE = re.compile(r"([a-z]+)(?:\([^)]*\))?!?: ")
 MODEL_BENCH = "python3 tools/bench/model-bench.py"
 # The deepest highlight point a pull request re-measures; deeper ones belong to campaigns and releases.
@@ -74,6 +79,7 @@ def _load(name, filename):
 
 RISK = _load("review_risk", "review-risk.py")
 TITLE = _load("check_pr_title", "check-pr-title.py")
+CONTENT = _load("code_content", "code_content.py")
 
 
 def git(repo, *args, check=True, input=None):
@@ -92,10 +98,6 @@ def names(repo, *args):
     """A NUL-separated path list from git (`-z` must be among `args`)."""
     out = git(repo, *args)
     return [p.decode("utf-8", "surrogateescape") for p in out.split(b"\0") if p]
-
-
-def revs(repo, *args):
-    return git(repo, "rev-list", *args).decode().split()
 
 
 def glob_regex(pattern):
@@ -170,17 +172,33 @@ def read_blobs(repo, rev, paths):
     return blobs
 
 
+def model_dir(model):
+    """Where a model's or, for `loom/<package>`, a Loom package's results live."""
+    return f"docs/internal/{model}" if model.startswith(f"{LOOM}/") else f"{MODELS_DIR}/{model}"
+
+
 def load_models(repo, head):
-    """Model directories at the head: id -> benchmarks.json (or None)."""
-    out = git(repo, "ls-tree", "-z", f"{head}:{MODELS_DIR}", check=False) or b""
+    """Models and Loom packages at the head: id -> benchmarks.json (or None)."""
     paths = {}
-    for entry in out.split(b"\0"):
-        meta, _, name = entry.partition(b"\t")
-        if meta.split(b" ")[1:2] == [b"tree"]:
-            name = name.decode("utf-8", "surrogateescape")
-            paths[name] = f"{MODELS_DIR}/{name}/benchmarks.json"
+    for parent, prefix in ((MODELS_DIR, ""), (LOOM_DIR, f"{LOOM}/")):
+        out = git(repo, "ls-tree", "-z", f"{head}:{parent}", check=False) or b""
+        for entry in out.split(b"\0"):
+            meta, _, name = entry.partition(b"\t")
+            if meta.split(b" ")[1:2] == [b"tree"]:
+                model = prefix + name.decode("utf-8", "surrogateescape")
+                if model != LOOM:  # the packages' own files replace it
+                    paths[model] = f"{model_dir(model)}/benchmarks.json"
     blobs = read_blobs(repo, head, list(paths.values())) if paths else {}
     return {name: parse_json(blobs[path], head, path) for name, path in paths.items()}
+
+
+def unchanged_content(repo, start, head, files):
+    """The changed measured files whose content still counts as the same."""
+    code = [p for p in files if bench.is_measured(p)]
+    if not code:
+        return []
+    before, after = read_blobs(repo, start, code), read_blobs(repo, head, code)
+    return [p for p in code if CONTENT.same_content(p, before[p], after[p])]
 
 
 def affected(files, models, tracked, graph):
@@ -214,26 +232,6 @@ def affected(files, models, tracked, graph):
     including |= {c for c in reached if c.startswith("src/models/") and c not in unclaimed
                   and not any(c in comps for comps in homes.values())}
     return direct, unclaimed, nearby, len(including)
-
-
-def _commit(repo, version):
-    if not re.fullmatch(r"[0-9a-f]{7,40}", version):
-        return None
-    out = git(repo, "rev-parse", "--verify", "-q", f"{version}^{{commit}}", check=False)
-    return out.decode().strip() if out else None
-
-
-def later_code_commits(repo, version, head, base):
-    """Commits after `version` in the pull request that change measured code."""
-    later = revs(repo, "--full-history", "--no-merges", head, f"^{version}", "--not", base,
-                 "--", *bench.CODE_PATHSPEC)
-    for merge in revs(repo, "--merges", head, f"^{version}", "--not", base):
-        # -c lists only the paths that differ from every parent: a clean merge
-        # of main takes each file from one side and lists nothing.
-        if names(repo, "diff-tree", "-z", "-c", "-r", "--name-only", "--no-commit-id", merge,
-                 "--", *bench.CODE_PATHSPEC):
-            later.append(merge)
-    return later
 
 
 def new_gufo_runs(before, after):
@@ -295,38 +293,28 @@ def coverage(doc, fresh, registry):
     return needed, ([] if any(results(s) for s in pool) else needed)
 
 
-def freshness(repo, base, head, model, doc, patch_id, changed_files, registry=None):
+def freshness(repo, start, model, doc, changed_files, registry=None, release=False):
     """(fresh, detail) for one model with a benchmarks.json."""
-    path = f"{MODELS_DIR}/{model}/benchmarks.json"
+    path = f"{model_dir(model)}/benchmarks.json"
     measured_before = any(isinstance(r, dict) and r.get("engine") == "gufo"
                           for r in (doc.get("runs") or {}).values())
     first = "" if measured_before else " (no Gufo measurement yet: this is its first)"
     if path not in changed_files:
         return False, "benchmarks.json unchanged" + first
-    merge_base = git(repo, "merge-base", base, head).decode().strip()
-    runs = new_gufo_runs(read_json(repo, merge_base, path), doc)
+    runs = new_gufo_runs(read_json(repo, start, path), doc)
     if not runs:
         return False, "benchmarks.json changed but adds no new `gufo` run" + first
-    in_pr = set(revs(repo, head, "--not", base))
+    since = git(repo, "show", "-s", "--format=%cs", start).decode().strip() if release else ""
     notes, fresh = [], {}
     hosts = doc.get("hosts") if isinstance(doc.get("hosts"), dict) else {}
     for rid, run in sorted(runs.items()):
         # Any platform re-measures the model; the summary names which one.
         where = bench.host_platform(hosts.get(run.get("host"))) or "unknown platform"
-        if patch_id and run.get("patch_id") == patch_id:
-            fresh[rid] = f"run `{rid}` ({where}) matches the code patch-id"
-            continue
-        full = _commit(repo, str(run.get("version") or ""))
-        if full in in_pr and not run.get("dirty"):
-            later = later_code_commits(repo, full, head, base)
-            if not later:
-                fresh[rid] = f"run `{rid}` ({where}) measured `{full[:12]}`, the last code commit"
-                continue
-            notes.append(f"`{rid}` measured `{full[:12]}`, {len(later)} later code commit(s)")
+        date = str(run.get("date") or "")
+        if date >= since:
+            fresh[rid] = f"run `{rid}` ({where}) measured on {date or 'an unknown date'}"
         else:
-            reason = ("dirty working copy" if full in in_pr else
-                      "version not in this pull request" if run.get("version") else "no version")
-            notes.append(f"`{rid}`: patch-id `{str(run.get('patch_id'))[:12]}`, {reason}")
+            notes.append(f"`{rid}` measured on {date or 'an unknown date'}, before the last release ({since})")
     if not fresh:
         return False, "stale: " + "; ".join(notes)
     needed, missing = coverage(doc, set(fresh), registry or bench.load_registry())
@@ -347,15 +335,11 @@ def evaluate(base, head, title, labels, repo=ROOT, root=None, kernel=None, relea
     why = trigger(title, files, kernel, release)
     result = {"title": title, "trigger": why, "advisory": advisory, "escaped": ESCAPE_LABEL in labels,
               "files": len(files), "direct": [], "nearby": [], "including": 0, "pending": [],
-              "errors": []}
+              "unchanged": [], "errors": []}
     if why is None:
         result["ok"] = True
         return result
-    try:
-        patch_id = bench.code_patch_id(repo, head, base)
-    except bench.PatchIdError as error:
-        raise SystemExit(str(error)) from error
-    result["patch_id"] = patch_id
+    start = git(repo, "merge-base", base, head).decode().strip()
     docs, sources = {}, {}
     for model, data in sorted(load_models(repo, head).items()):
         if data is None:
@@ -365,16 +349,18 @@ def evaluate(base, head, title, labels, repo=ROOT, root=None, kernel=None, relea
         else:
             globs = (data.get("model") or {}).get("sources") or []
             if not globs:
-                result["errors"].append(f"{MODELS_DIR}/{model}/benchmarks.json has no model.sources")
+                result["errors"].append(f"{model_dir(model)}/benchmarks.json has no model.sources")
             docs[model], sources[model] = data, globs
     registry = bench.load_registry()
     tracked = names(repo, "ls-tree", "-z", "-r", "--name-only", head, "--", "src", "include")
-    direct, unclaimed, nearby, including = affected(files, sources, tracked,
+    result["unchanged"] = unchanged_content(repo, start, head, files)
+    skipped = set(result["unchanged"])
+    direct, unclaimed, nearby, including = affected([p for p in files if p not in skipped], sources, tracked,
                                                     RISK.include_graph(root))
     changed = set(files)
     for model, hits in sorted(direct.items()):
-        fresh, detail = freshness(repo, base, head, model, docs[model], patch_id, changed, registry)
-        runner = git(repo, "cat-file", "-e", f"{head}:{MODELS_DIR}/{model}/artifacts/bench.json",
+        fresh, detail = freshness(repo, start, model, docs[model], changed, registry, release)
+        runner = git(repo, "cat-file", "-e", f"{head}:{model_dir(model)}/artifacts/bench.json",
                      check=False) is not None
         result["direct"].append({"model": model, "files": hits, "fresh": fresh, "detail": detail,
                                  "category": (docs[model].get("model") or {}).get("category"),
@@ -384,7 +370,7 @@ def evaluate(base, head, title, labels, repo=ROOT, root=None, kernel=None, relea
                                  "detail": "no benchmarks.json claims these sources; the model "
                                            "needs one whose `model.sources` covers them"})
     for model, comps in sorted(nearby.items()):
-        fresh, detail = freshness(repo, base, head, model, docs[model], patch_id, changed, registry)
+        fresh, detail = freshness(repo, start, model, docs[model], changed, registry, release)
         result["nearby"].append({"model": model, "through": comps, "fresh": fresh, "detail": detail})
     result["including"] = including
     stale = any(not d["fresh"] for d in result["direct"])
@@ -402,6 +388,8 @@ def fix_command(entry):
     if model.startswith("src/"):
         return (f"# {model}: add {MODELS_DIR}/<model>/benchmarks.json with "
                 f"model.sources [\"{model}/**\"], then measure it")
+    if model.startswith(f"{LOOM}/"):
+        return f"# {model}: measure the package, then update {model_dir(model)}/benchmarks.json"
     if entry.get("runner"):
         return f"{MODEL_BENCH} --model {model} --gufo result/bin/gufo run --target gufo"
     return (f"{MODEL_BENCH} --model {model} record --input <gufo-benchmark-record/1 results>.json"
@@ -420,8 +408,7 @@ def markdown(result):
     reason = why["reason"]
     if why["kernel_files"]:
         reason += ": " + _short(why["kernel_files"])
-    lines += [f"Triggered by {reason}.", "",
-              f"Code patch-id: `{result.get('patch_id') or 'none (no measured code change)'}`", ""]
+    lines += [f"Triggered by {reason}.", ""]
     if result["direct"]:
         lines += ["### Required: models whose sources changed", "",
                   "| Model | Changed sources | Status |", "| --- | --- | --- |"]
@@ -431,6 +418,9 @@ def markdown(result):
         lines.append("")
     else:
         lines += ["No model's `model.sources` match the changed files.", ""]
+    if result["unchanged"]:
+        lines += [f"Not counted, only comments, spacing, test registration or descriptions changed: "
+                  f"{_short(result['unchanged'], 5)}.", ""]
     if result["nearby"]:
         lines += ["### Advisory: models with sources in a changed component", "",
                   "| Model | Component | Status |", "| --- | --- | --- |"]
@@ -449,16 +439,13 @@ def markdown(result):
     stale = [d for d in result["direct"] if not d["fresh"]]
     if stale:
         lines += ["### How to fix", "",
-                  "Re-measure each required model on the pull request's final code, covering every "
+                  "Re-measure each required model, covering every "
                   "measured point of its highlights (the category profile's headline curves and cells; "
                   "without any: one of its profile's required suites), then commit the updated "
                   "`docs/internal/models/<model>/benchmarks.json`:", "", "```sh"]
         lines += [fix_command(d) for d in stale]
         lines += ["```", "",
-                  "model-bench records the code patch-id of the working copy it measures "
-                  "(`--base`, default `origin/main`); check it with "
-                  "`python3 tools/ci/check-benchmarks-fresh.py --print-patch-id`. Committing only "
-                  "the results keeps the run fresh.", "",
+                  "Changes merged after a measurement do not make it stale.", "",
                   f"If the change cannot affect these models' numbers, add the label "
                   f"`{ESCAPE_LABEL}` and give the reason in the pull request body.", ""]
     if result["escaped"] and stale and not result["errors"]:

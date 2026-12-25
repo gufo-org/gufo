@@ -144,6 +144,9 @@
       "configurePreset": "cpu-sanitizer",
       "output": {
         "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
       }
     },
     {
@@ -157,6 +160,9 @@
         "include": {
           "label": "cpu"
         }
+      },
+      "execution": {
+        "noTestsAction": "error"
       }
     },
     {
@@ -196,6 +202,9 @@
       "configurePreset": "gpu-test",
       "output": {
         "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
       }
     },
     {
@@ -209,6 +218,9 @@
         "exclude": {
           "label": "slow|external-model"
         }
+      },
+      "execution": {
+        "noTestsAction": "error"
       }
     },
     {
@@ -222,6 +234,9 @@
         "include": {
           "label": "qwen-kernel-oracle"
         }
+      },
+      "execution": {
+        "noTestsAction": "error"
       }
     }
   ]

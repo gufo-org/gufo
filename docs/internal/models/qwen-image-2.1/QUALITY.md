@@ -19,7 +19,7 @@ they are not prompt-adherence or aesthetic scores.
 | --- | --- |
 | 137 blocks with identical inputs | Worst relative L2 0.003054; all pass the 0.01 limit |
 | Tokenizer and flow schedule | Exact |
-| Native attention versus FP64 | Maximum relative L2 1.64e-6 over 512–8230 keys |
+| Native attention versus FP64 | Relative L2 below 0.0025 over 1–8230 keys, BF16 output included ([Packed attention](#packed-attention)) |
 | Edit noise | Stable seed/pixel hashing; reference order, dimensions and alpha covered; generation seeds unchanged |
 | Server | Generation/edit seed replay, independent `n=2`/concurrent seeds, size changes and disconnect recovery pass |
 | Client compatibility | Two-reference multipart editing and generation pass through llama-swap, including aliases and non-square output |
@@ -112,6 +112,66 @@ python3 tools/models/qwen_image_21/reference.py --model "$MODEL_DIR" \
 Run the reference outside `nix develop` (with a Torch whose HIP runtime matches
 its own ROCm libraries); the dev shell's ROCm 10.1 libraries crash a Torch
 built for ROCm 7.2 at its first kernel launch.
+
+## Packed attention
+
+The attention kernel of the transformer and both prompt encoders rounds each
+probability to FP16 before the value product, which then runs on the same matrix
+instructions as the projections. Scores, the online softmax and all sums stay
+FP32, and the BF16 output keeps 8 of FP16's 11 significant bits. The former
+kernel multiplied FP32 probabilities, so seeded images change in detail, as they
+do with any other rounding order.
+
+Both kernels were compared with the same Turbo reference: Diffusers
+`aaf57d03a3edfbd9de457d2872417a92f149a91d` on the CPU (Torch 2.16.0,
+Transformers 5.17.0), shared initial noise, seed 42, 256×256 unless noted, eight
+steps, Windows build of `ae2856c35` with and without the change, 2026-12-23.
+
+| Complete trajectory | Final latent cosine | Former kernel | PNG PSNR | Former kernel |
+| --- | ---: | ---: | ---: | ---: |
+| Generation | 0.999980 | 0.999981 | 49.4 dB | 50.3 dB |
+| Edit, one reference | 0.999896 | 0.999905 | 49.4 dB | 51.7 dB |
+| Edit, original plus mask | 0.999951 | 0.999949 | 53.2 dB | 52.6 dB |
+| Inpainting, strength 1 | 0.999889 | 0.999876 | 51.1 dB | 46.4 dB |
+| Inpainting, strength 0.75 | 0.999895 | 0.999893 | 55.1 dB | 54.5 dB |
+| Generation, 512×512 | 0.999926 | 0.999955 | 41.7 dB | 42.2 dB |
+
+The trajectories amplify the last bit of every BF16 result, so neither kernel is
+closer throughout. With identical inputs, where such differences cannot
+accumulate, every block stays within the 0.01 limit:
+
+| Matched-input blocks | Generation | Edit |
+| --- | ---: | ---: |
+| Vision encoder, 27 blocks | – | 0.0023 |
+| Text encoder, 36 blocks | 0.0030 | 0.0054 |
+| VAE encoder, 5 blocks | – | 0.0058 |
+| Transformer, 32 blocks × 8 steps | 0.0020 | 0.0023 |
+| VAE decoder, 5 blocks | 0.0061 | 0.0063 |
+
+Values are the worst relative L2 error, measured on an earlier revision of this
+change; the other comparisons in this section use the final one. The largest
+attention value was 80 in the transformer, 47 in the text encoder and 12 in the
+vision encoder; FP16 holds 65,504.
+
+Seven 512×512 generations with other prompts and seeds were also compared with
+exact attention (compensated FP32 scores, FP64 softmax and sums). Mean PNG PSNR
+is 38.0 dB, and 37.1 dB for the former kernel. Exact attention with 1e-6 relative
+noise ahead of its BF16 rounding reaches 36.4 dB, so that both kernels differ
+from it by no more than last-bit noise does.
+
+Forty steps amplify such noise further, up to a different layout. Three
+1024×1024 generations with the base model and one prompt, against the image of
+the former kernel:
+
+| Seed | Packed attention | Former kernel with 1e-6 relative noise |
+| ---: | ---: | ---: |
+| 11 | 31.4 dB | 30.4 dB, and 30.2 dB for -1e-6 |
+| 12 | 43.0 dB | 39.6 dB |
+| 13 | 47.4 dB | 48.6 dB |
+
+With seed 11, the former kernel drew one sign with unreadable text and a second
+one with the requested text. The packed kernel and the former one with either
+noise draw one sign with the requested text.
 
 ## ROCm 10.1 migration
 

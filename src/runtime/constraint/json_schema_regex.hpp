@@ -13,7 +13,8 @@ namespace gufo::sampling {
 class JsonSchemaRegex {
 public:
   static std::shared_ptr<const JsonSchemaRegex> Compile(
-      std::span<const std::string> patterns, std::uint32_t maximum);
+      std::span<const std::string> patterns, std::uint32_t maximum,
+      std::uint64_t* work);
   [[nodiscard]] std::uint32_t Start() const { return 0; }
   [[nodiscard]] bool Accepting(std::uint32_t state) const;
   [[nodiscard]] std::uint32_t MaximumSuffix() const;

@@ -21,40 +21,37 @@ gufo serve llm --model loom-fun/<name>
 | APIs, scheduling, which sessions step together | ✓ | |
 | Prefix cache policy (component cache) | ✓ | checkpoints and images it stores |
 | Chat rendering, tokenizer, output parsing | | package programs |
-| Tool-call parsing | Qwen XML and Hermes calls, as they stream | other formats, at the end of the response |
+| Tool-call parsing | Qwen XML, Hermes, Gemma 4, Inkling 2, Mistral and GLM calls, as they stream | other formats, at the end of the response |
 | Kernels: prefill chunks, packed decode epochs, drafted verify | | ✓ |
 | KV memory | logs it | allocates and pages it |
 | Sampling | with logits: grammars, logprobs, min-p, penalties | otherwise, on device |
 
-Every Loom call runs under one model mutex: decode epochs, prefill, snapshot
-captures, and the tokenization and rendering that HTTP threads do to prepare a
-request. A decode loop releases it and asks for it again at once, so the mutex
+Calls that use the model run under one mutex: epochs, prefill and snapshot
+captures. A decode loop releases it and asks for it again at once, so the mutex
 (`loom_lock.hpp`) is first come, first served: a thread that is waiting gets it
 at the next release, after one hold of each thread ahead of it.
 `std::recursive_mutex` promises no order, and there the decode loop usually won.
-Preparing a request renders up to three prompts (its own, the next turn's and
-the shared prefix's). A chat body up to 64 KiB renders them under one hold; a
-longer one releases the mutex between them, so that other sessions keep
-decoding.
 
-A prefill epoch cannot be interrupted or split into layers, so decoding
-sessions wait for all of it. While any session decodes, a prompt therefore
-runs in epochs of at most 4,096 tokens (`kSharedPassTokens`); alone, it fills
-the package's own epoch. On gfx1151, a 43k-token prompt beside one decoding
-session:
-
-| | Longest decode gap | First token, short request | First token, long prompt |
-| --- | --- | --- | --- |
-| Qwen4 35B-A3B, full epochs (16,384) | 3.7 s | 6.1 s | 10.0 s |
-| Qwen4 35B-A3B, 4,096 | 1.0 s | 1.7 s | 10.8 s |
-| NemoChonk Nano, full epochs (5,632) | 2.0 s | 2.6 s | 15.4 s |
-| NemoChonk Nano, 4,096 | 1.5 s | 1.6 s | 16.0 s |
-
-Greedy text can depend on where epochs end, so a prompt processed beside other
-sessions may be answered differently than alone.
+Preparing a request does not take it. Tokenizing uses only the package's
+immutable tokenizer. Rendering runs the package's chat program, which shares one
+VM process with the epoch functions; that process admits one call at a time but
+is free while the device works. `loom_text_embed` therefore submits an epoch,
+waits for the device and completes the epoch as three steps, and holds a lock of
+its own (first come, first served too) for the first and last only. loom-serve
+prepares requests beside an epoch in the same way. Preparing a request renders
+up to three prompts (its own, the next turn's and the shared prefix's), each
+under one hold. Renders queue among themselves, and each decode step or short
+prompt pass lets one start, once its work is on the device: many arriving
+requests slow decoding no more than one does. During a prompt pass of 1024
+tokens or more, or with no epoch running, they follow each other freely.
+Dropping a request takes the model's mutex only once its images were projected.
 
 One Gufo session is one Loom row. Prefill runs in chunks of the package's
 prefill capacity; there is no layered prefill.
+
+Images are projected on the first prefill that needs them, and only those that
+end after the rows a session already holds. A follow-up turn that restores its
+earlier images therefore runs no image work.
 
 A package with a drafter verifies proposals on the device. When a request's
 output repeats an earlier stretch of its context (Gufo's prompt-lookup rules,
@@ -66,6 +63,18 @@ drafter, not Qwen4's MTP drafter), so the runner copies only in epochs of
 one row and measures: runs of copying and drafting epochs are compared by
 output tokens per millisecond, and copies back off where they lose
 (`CopyGate`).
+
+`--speculative off` opens the package with a draft depth of zero, so Loom loads
+no drafter and reserves no draft state. A package whose programs cannot run that
+way opens with its drafter and decodes without it. An adaptive drafter may
+propose fewer tokens than its depth, so draft statistics count the candidates
+Loom reports for each row, not the depth.
+
+Reasoning effort is translated to the levels a package declares
+(`chat.reasoning_instructions` in `llm_config.json`): a level it lacks becomes
+the next higher one it has, else its highest. A package with `"thinking":
+"always"`, such as NemoChonk Nano, cannot turn thinking off; a request that
+does gets its lowest level, as on Gufo's native engine.
 
 Sampling defaults are the package's own: the `sampling` options of the served
 preset in `model.json`, which Loom itself gives the package's chat program,
@@ -160,6 +169,11 @@ Windows) when the first package opens, so Gufo runs without it otherwise.
 - **Build.** `runtime.cmake` uses a `loom-text-embed` pkg-config module when
   one exists (Nix: `.#loom-runtime`). Otherwise it builds the pinned
   hrx-system release with `ExternalProject`.
+- **Two halves.** `upstream/` builds the hrx-system libraries (3600 steps) and
+  exports them with their headers and link order; `embed/` compiles the shim
+  against that export. Changing `embed/` rebuilds the shim only. A new library
+  the shim links goes into `upstream/loom_upstream.cmake`.
+  `-DGUFO_LOOM_UPSTREAM=<export>` reuses an export.
 - **Install location.** The library goes to `<prefix>/lib/gufo` on Linux, or
   beside `gufo.exe` on Windows.
 
@@ -169,8 +183,21 @@ Windows) when the first package opens, so Gufo runs without it otherwise.
   package built with logits. Without them, a request that asks for one gets a
   400 that names it (`UnsupportedReason`). Defaults the server was started with
   are not refused: the log says once per load that they are ignored.
+- A reasoning budget gets a 400 when the package reasons and its
+  end-of-reasoning marker is unknown (the load log says so). There,
+  `--reasoning-budget` is ignored with a log line.
+- `preserve_thinking` goes to the package's chat program. A program without that
+  switch ignores it, as NemoChonk Nano's does, which always keeps the reasoning.
 - `"strict": true` on a tool the model may choose to call also needs logits, but
   isn't refused: many clients always send it. Its arguments are unconstrained.
+- Without a grammar (`EnforcesToolArguments`), and always for GLM calls, whose
+  grammar can't enforce every schema, Gufo's parsers keep an argument that fits
+  none of its declared types: JSON as written, other text as a string. A number
+  outside the range of a double, such as `1e400`, also becomes a string. Text
+  that isn't JSON where the call's own syntax needs it (Hermes, Gemma 4,
+  Inkling 2, Mistral) still loses the call, as do `1e400` in a Hermes call, an
+  argument given twice with different values and, after an unclosed backtick
+  quote, a Qwen call that doesn't fit its schema.
 - Greedy output can differ from loom-serve at near-ties, because Loom's
   results depend on batch shape.
 - Containers need `--security-opt seccomp=unconfined`.
@@ -183,6 +210,7 @@ Windows) when the first package opens, so Gufo runs without it otherwise.
   - `tests/package_test.cpp`: install, presets, files.
   - `tests/runner_logits_test.cpp`: the logits path, against a fake embed
     library.
+  - `tests/tool_scan_tests.hpp`: the tool-call scanners, in the same binary.
 - **Measured on hardware.**
   - [BENCHMARKS.md](BENCHMARKS.md): throughput.
   - [QUALITY.md](QUALITY.md): per-package conformance.

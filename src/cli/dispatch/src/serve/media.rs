@@ -2,11 +2,7 @@
 //! `gufo serve object-generation` (`MediaServeConfig`): the experimental
 //! media modalities, one parser for the three.
 
-use super::{
-    Command, GufoCliString, GufoCliUnsigned, Outcome, ServedNames, add_served_model_names,
-    parse_modality, string, texts, unsigned,
-};
-use crate::abi::GufoCliBytes;
+use super::{Command, Outcome, ServedNames, add_served_model_names, parse_modality};
 use crate::parser::{Kind, Parser};
 use crate::provider::Declared;
 
@@ -26,46 +22,14 @@ pub(crate) const SUBCOMMANDS: &[(&[u8], &[u8])] = &[
     ),
 ];
 
-#[repr(C)]
-pub struct GufoCliServeMedia {
-    /// The subcommand: `audio-generation`, `frame-postprocess` or
-    /// `object-generation`.
-    pub modality: GufoCliBytes,
-    pub model: GufoCliBytes,
-    pub root: GufoCliString,
-    pub ttl_seconds: GufoCliUnsigned,
-    pub served_model_names: *const GufoCliBytes,
-    pub served_model_name_count: usize,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Config {
+    /// The subcommand.
     pub modality: Vec<u8>,
     pub model: Vec<u8>,
     pub root: Option<Vec<u8>>,
     pub ttl_seconds: Option<u64>,
     pub served_model_names: Vec<Vec<u8>>,
-}
-
-/// The arrays a `GufoCliServeMedia` points into.
-pub(crate) struct Ffi {
-    _names: Vec<GufoCliBytes>,
-}
-
-impl Config {
-    /// The C mirror, valid while `self` and the returned `Ffi` live.
-    pub(crate) fn ffi(&self) -> (GufoCliServeMedia, Ffi) {
-        let names = texts(&self.served_model_names);
-        let config = GufoCliServeMedia {
-            modality: GufoCliBytes::new(&self.modality),
-            model: GufoCliBytes::new(&self.model),
-            root: string(&self.root),
-            ttl_seconds: unsigned(self.ttl_seconds),
-            served_model_names: names.as_ptr(),
-            served_model_name_count: names.len(),
-        };
-        (config, Ffi { _names: names })
-    }
 }
 
 pub(crate) struct Options {

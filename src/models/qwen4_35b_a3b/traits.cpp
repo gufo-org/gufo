@@ -1,5 +1,7 @@
 #include "src/models/qwen4_35b_a3b/traits.hpp"
 
+#include <cstdint>
+#include <optional>
 #include <string_view>
 
 namespace gufo::models::qwen4_35b_a3b {
@@ -147,6 +149,24 @@ public:
   [[nodiscard]] bool bf16_prefill_residual() const noexcept override {
     return true;
   }
+  // Largest differences of UD-Q4_K_XL and UD-Q8_K_XL, rounded up, measured on
+  // 2026-12-25: one and two sessions, contexts of 8,192 and 131,072 tokens,
+  // with the vision encoder, without a drafter and with MTP.
+  [[nodiscard]] std::optional<std::uint64_t> MemoryNeedError(
+      const qwen4exp::MemorySetup& setup) const noexcept override {
+    if (!setup.vision || setup.dflash || !setup.Within(2, 8192, 131072))
+      return std::nullopt;
+    switch (setup.weight_bytes) {
+      case 24'517'099'648ULL:  // UD-Q4_K_XL
+      case 26'011'998'156ULL:  // with MTP
+        return 11ULL << 20;
+      case 40'971'956'608ULL:  // UD-Q8_K_XL
+      case 42'312'045'516ULL:  // with MTP
+        return 12ULL << 20;
+      default:
+        return std::nullopt;
+    }
+  }
   // Qualified with built-in MTP and DFlash2 in
   // tests/families/qwen/qwen4exp/text_lora_test.cpp.
   [[nodiscard]] qwen4exp::LoraSites TextLoraSites() const noexcept override {
@@ -155,7 +175,8 @@ public:
             .shared_gate_up = true,
             .shared_down = true,
             .routed_down = true,
-            .output = true};
+            .output = true,
+            .mixed_decode = true};
   }
 };
 

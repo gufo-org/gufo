@@ -113,6 +113,7 @@ std::optional<std::vector<std::size_t>> SelectGateRankedDenoiserBlocks(
 
 #if !defined(ENGINE_ENABLE_HIP)
 
+struct DenoiserModulations {};
 struct DenoiserSession::Impl {};
 
 DenoiserSession::DenoiserSession(std::unique_ptr<Impl> impl)
@@ -124,7 +125,8 @@ DenoiserSession& DenoiserSession::operator=(DenoiserSession&&) noexcept =
 
 std::unique_ptr<DenoiserSession> DenoiserSession::Create(
     const ModelInventory&, const DenoiserOptions&, const DenoiserConditioning&,
-    const CancellationToken*, DenoiserTelemetry*, std::string* error) {
+    const CancellationToken*, DenoiserTelemetry*, std::string* error,
+    DenoiserReuse*) {
   if (error != nullptr) {
     *error = "MiniMax H3 denoising requires a HIP-enabled build";
   }

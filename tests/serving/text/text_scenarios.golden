@@ -1,0 +1,2052 @@
+=== text refusals ===
+port:
+  | Error: --port must be between 0 and 65535
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+port with --check:
+  | Error: --port must be between 0 and 65535
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+quiet progress:
+  | Error: --log-progress needs --log-level=info or --log-level=debug
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+quiet progress with --check:
+  | Error: --log-progress needs --log-level=info or --log-level=debug
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+trace:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: cannot open --trace file '<base>/missing/trace.jsonl': No such file or directory
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+trace with --check:
+  | Error: cannot open --trace file '<base>/missing/trace.jsonl': No such file or directory
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+limits:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+limits with --check:
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think with --check:
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+budget:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --reasoning-budget must be -1 or nonnegative
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+budget with --check:
+  | Error: --reasoning-budget must be -1 or nonnegative
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+speculative:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: speculative backend 'eagle' is not supported by the HTTP server
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+speculative with --check:
+  | Error: speculative backend 'eagle' is not supported by the HTTP server
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+provider option:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: unknown option: --nope
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+provider option with --check:
+  | Error: unknown option: --nope
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <PATH> is required
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+model with --check:
+  | Error: --model <PATH> is required
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+tp:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --tp-world-size must be 1 or 2
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+tp with --check:
+  | Error: --tp-world-size must be 1 or 2
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+=== text refusal order ===
+from port:
+  | Error: --port must be between 0 and 65535
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+from quiet progress:
+  | Error: --log-progress needs --log-level=info or --log-level=debug
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+from trace:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: cannot open --trace file '<base>/missing/trace.jsonl': No such file or directory
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+from limits:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+from think:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+from budget:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --reasoning-budget must be -1 or nonnegative
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+from speculative:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: speculative backend 'eagle' is not supported by the HTTP server
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+from provider option:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: unknown option: --nope
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+from model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <PATH> is required
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+from tp:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --tp-world-size must be 1 or 2
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+=== text limits ===
+max tokens -2:
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+max tokens at the end:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+max tokens past it:
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+a client's share:
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+no queue:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+no output:
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+no buffer:
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+no buffers:
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+an empty disk:
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+an empty disk without a directory:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+longest timeouts:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+a request timeout past it:
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+a stall timeout past it:
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+a short stall timeout:
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+the shortest:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+temperature:
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+temperature nan:
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+top_p:
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+top_p 0:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+min_p:
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+top_k:
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+repeat penalty:
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+frequency penalty:
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+presence penalty:
+  | Error: sampling and scheduling limits are invalid
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+=== text reasoning ===
+think='auto' effort='auto':
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='auto' effort='minimal':
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='auto' effort='low':
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='auto' effort='medium':
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='auto' effort='high':
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='auto' effort='xhigh':
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='auto' effort='max':
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='auto' effort='':
+  | Error: --reasoning-effort must be auto, minimal, low, medium, high, xhigh, or max
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='auto' effort='none':
+  | Error: --reasoning-effort must be auto, minimal, low, medium, high, xhigh, or max
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='on' effort='auto':
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='on' effort='minimal':
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='on' effort='low':
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='on' effort='medium':
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='on' effort='high':
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='on' effort='xhigh':
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='on' effort='max':
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='on' effort='':
+  | Error: --reasoning-effort must be auto, minimal, low, medium, high, xhigh, or max
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='on' effort='none':
+  | Error: --reasoning-effort must be auto, minimal, low, medium, high, xhigh, or max
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='off' effort='auto':
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='off' effort='minimal':
+  | Error: --reasoning-effort cannot be set while --think is off
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='off' effort='low':
+  | Error: --reasoning-effort cannot be set while --think is off
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='off' effort='medium':
+  | Error: --reasoning-effort cannot be set while --think is off
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='off' effort='high':
+  | Error: --reasoning-effort cannot be set while --think is off
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='off' effort='xhigh':
+  | Error: --reasoning-effort cannot be set while --think is off
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='off' effort='max':
+  | Error: --reasoning-effort cannot be set while --think is off
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='off' effort='':
+  | Error: --reasoning-effort must be auto, minimal, low, medium, high, xhigh, or max
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='off' effort='none':
+  | Error: --reasoning-effort must be auto, minimal, low, medium, high, xhigh, or max
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='' effort='auto':
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='' effort='minimal':
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='' effort='low':
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='' effort='medium':
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='' effort='high':
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='' effort='xhigh':
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='' effort='max':
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='' effort='':
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='' effort='none':
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='ON' effort='auto':
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='ON' effort='minimal':
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='ON' effort='low':
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='ON' effort='medium':
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='ON' effort='high':
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='ON' effort='xhigh':
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='ON' effort='max':
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='ON' effort='':
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+think='ON' effort='none':
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+preserve='on':
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+preserve='off':
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+preserve='auto':
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+preserve='':
+  | Error: --preserve-thinking must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+preserve='yes':
+  | Error: --preserve-thinking must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+everything wrong:
+  | Error: --think must be on, off, or auto
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+=== text tp options ===
+one host:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+a given default:
+  | Error: --tp-* options need --tp-world-size 2
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+a rank:
+  | Error: --tp-* options need --tp-world-size 2
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+a bind:
+  | Error: --tp-* options need --tp-world-size 2
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+a peer:
+  | Error: --tp-* options need --tp-world-size 2
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+a token:
+  | Error: --tp-* options need --tp-world-size 2
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+a transport:
+  | Error: --tp-* options need --tp-world-size 2
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+a device:
+  | Error: --tp-* options need --tp-world-size 2
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+a device port:
+  | Error: --tp-* options need --tp-world-size 2
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+a gid:
+  | Error: --tp-* options need --tp-world-size 2
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+rank 0:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+rank 1:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+world size 0:
+  | Error: --tp-world-size must be 1 or 2
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+world size 3:
+  | Error: --tp-world-size must be 1 or 2
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+rank 2:
+  | Error: --tp-rank must be 0 or 1
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+rank 0 without a bind:
+  | Error: TP rank 0 takes --tp-bind ADDR:PORT and no --tp-peer
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+rank 0 with a peer:
+  | Error: TP rank 0 takes --tp-bind ADDR:PORT and no --tp-peer
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+rank 1 with a bind:
+  | Error: TP rank 1 takes --tp-peer HOST:PORT and no --tp-bind
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+no token:
+  | Error: TP=2 requires --tp-token-file
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+transport tcp:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+transport rdma:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+transport usb:
+  | Error: --tp-transport must be tcp or rdma
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+device port 0:
+  | Error: --tp-rdma-port must be between 1 and 255
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+device port 255:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+device port 256:
+  | Error: --tp-rdma-port must be between 1 and 255
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+gid 0:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+gid 255:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+gid 256:
+  | Error: --tp-gid-index must be at most 255
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+lora:
+  | Error: TP=2 does not serve LoRA adapters yet
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+lora off:
+  | Error: TP=2 does not serve LoRA adapters yet
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+from fault 0:
+  | Error: TP=2 requires --tp-token-file
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+from fault 1:
+  | Error: --tp-transport must be tcp or rdma
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+from fault 2:
+  | Error: --tp-rdma-port must be between 1 and 255
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+from fault 3:
+  | Error: --tp-gid-index must be at most 255
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+from fault 4:
+  | Error: TP=2 does not serve LoRA adapters yet
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+=== text tp addresses ===
+bind host:
+  | Error: --tp-bind needs ADDR:PORT, with PORT from 1 to 65533
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+peer host:
+  | Error: --tp-peer needs HOST:PORT, with PORT from 1 to 65533
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+bind :29600:
+  | Error: --tp-bind needs ADDR:PORT, with PORT from 1 to 65533
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+peer :29600:
+  | Error: --tp-peer needs HOST:PORT, with PORT from 1 to 65533
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+bind host::
+  | Error: --tp-bind needs ADDR:PORT, with PORT from 1 to 65533
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+peer host::
+  | Error: --tp-peer needs HOST:PORT, with PORT from 1 to 65533
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+bind host:0:
+  | Error: --tp-bind needs ADDR:PORT, with PORT from 1 to 65533
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+peer host:0:
+  | Error: --tp-peer needs HOST:PORT, with PORT from 1 to 65533
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+bind host:65533:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+peer host:65533:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+bind host:65534:
+  | Error: --tp-bind needs ADDR:PORT, with PORT from 1 to 65533
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+peer host:65534:
+  | Error: --tp-peer needs HOST:PORT, with PORT from 1 to 65533
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+bind host:x:
+  | Error: --tp-bind needs ADDR:PORT, with PORT from 1 to 65533
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+peer host:x:
+  | Error: --tp-peer needs HOST:PORT, with PORT from 1 to 65533
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+bind [::1]:29600:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+peer [::1]:29600:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+bind ::1:29600:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+peer ::1:29600:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+bind host:29600 :
+  | Error: --tp-bind needs ADDR:PORT, with PORT from 1 to 65533
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+peer host:29600 :
+  | Error: --tp-peer needs HOST:PORT, with PORT from 1 to 65533
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+another address, port 29599:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+its address, port 29599:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+every address, port 29599:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+another address, port 29600:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+its address, port 29600:
+  | Error: --port 29600 is one of the pair's ports, 29600 to 29602 from --tp-bind
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+every address, port 29600:
+  | Error: --port 29600 is one of the pair's ports, 29600 to 29602 from --tp-bind
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+another address, port 29602:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+its address, port 29602:
+  | Error: --port 29602 is one of the pair's ports, 29600 to 29602 from --tp-bind
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+every address, port 29602:
+  | Error: --port 29602 is one of the pair's ports, 29600 to 29602 from --tp-bind
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+another address, port 29603:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+its address, port 29603:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+every address, port 29603:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+a bind without a port and no token:
+  | Error: --tp-bind needs ADDR:PORT, with PORT from 1 to 65533
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+=== text without tp ===
+rank 0:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: this build has no TP=2 support
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+rank 0, checked:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+rank 1:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: this build has no TP=2 support
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+rank 1, checked:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+a wrong address:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: this build has no TP=2 support
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+a wrong address, checked:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+no token:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: TP=2 requires --tp-token-file
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+no token, checked:
+  | Error: TP=2 requires --tp-token-file
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+=== text load ===
+plain:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+every option:
+  | [INFO] [gpu] event=queue_budget ...
+  | [WARN] [scheduling] event=deprecated_option option=--prefill-chunk action=ignored reason=layered_prefill
+  | [WARN] [speculative] event=deprecated_option option=--draft-tokens action=ignored reason=model_owned
+  | [WARN] [speculative] event=deprecated_option option=--min-draft-tokens action=ignored reason=model_owned
+  | [WARN] [speculative] event=deprecated_option option=--draft-policy action=ignored reason=model_owned
+  | [WARN] [trace] event=trace_enabled path=<base>/trace.jsonl content=prompts,generated_text,replies
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [WARN] [cache] schema=component-cache-v1 event=option_ignored ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=first sessions=3 context_tokens=4096 speculative=off draft_limit=7 disk_cache=enabled served_names=first,second,third rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=2048 sessions=3 yarn=1 mmproj='mmproj.gguf'
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,2097152 disk='<base>/disk',67108864,4194304,3600
+  lora: init_without_apply=1
+  provider options: --fake-text=hello (1)
+  reserve=3221225472 trace=1 events=1 backend=1
+  names: 'first' 'second' 'third' path=<base>/model.gguf build='9.9.9' context=4096 sessions=3
+  max_tokens=77 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+--check with every early option:
+  exit=0 usage=0
+  reserve=12345 trace=1 events=0 backend=0
+quiet:
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+an empty served name:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model= sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off served_names=,second rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: '' 'second' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+long names:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=a-served-name-longer-than-an-inline-buffer sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off served_names=a-served-name-longer-than-an-inline-buffer,an-alias-longer-than-an-inline-buffer rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'a-served-name-longer-than-an-inline-buffer' 'an-alias-longer-than-an-inline-buffer' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+one served name:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=only sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'only' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+its own runtime:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/no-hip.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/no-hip.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/no-hip.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+the RAM cache off:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=0,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+another provider's option:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | Error loading model '<base>/model.gguf': provider fake does not support --other-only for serve llm
+  | [ERROR] [loader] event=load_failed kind=text rss_mib=N host_available_mib=N
+  exit=1 usage=0
+  reserve=4294967296 trace=0 events=0 backend=1
+no file:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/absent.gguf rss_mib=N host_available_mib=N
+  | Error loading model '<base>/absent.gguf': Failed to open GGUF: Failed to open or map file: <base>/absent.gguf: cannot open: No such file or directory
+  | [ERROR] [loader] event=load_failed kind=text rss_mib=N host_available_mib=N
+  exit=1 usage=0
+  reserve=4294967296 trace=0 events=0 backend=1
+another architecture:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/unknown.gguf rss_mib=N host_available_mib=N
+  | Error loading model '<base>/unknown.gguf': No text provider found for model architecture
+  | [ERROR] [loader] event=load_failed kind=text rss_mib=N host_available_mib=N
+  exit=1 usage=0
+  reserve=4294967296 trace=0 events=0 backend=1
+an adapter the model cannot take:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | Error loading model '<base>/model.gguf': a.gguf: runner does not support text LoRA
+  | [ERROR] [loader] event=load_failed kind=text rss_mib=N host_available_mib=N
+  exit=1 usage=0
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0 a.gguf*0.5
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+a refused load:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | Error loading model '<base>/model.gguf': not enough memory
+  | [ERROR] [loader] event=load_failed kind=text rss_mib=N host_available_mib=N
+  exit=1 usage=0
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+a load that throws:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [ERROR] [loader] event=load_failed kind=text rss_mib=N host_available_mib=N
+  threw the fake runner threw
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+=== text speculation ===
+the package's drafter:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=package draft_limit=4 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+a package without one:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=0 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='' models=0:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='' models=1:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=mtp draft_limit=3 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: mtp off=0 model='mtp.gguf' max=3 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='' models=2:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=dflash2 draft_limit=15 draft_policy=fixed disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: dflash off=0 model='dflash.gguf' max=15 min=2 policy='fixed' dflash=1
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='' models=4:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=dspark draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: dspark off=0 model='dspark.gguf' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='' models=7:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=dspark draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: dspark off=0 model='dspark.gguf' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='off' models=0:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=1 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='off' models=1:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=1 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='off' models=2:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=1 model='dflash.gguf' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='off' models=4:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=1 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='off' models=7:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=1 model='dflash.gguf' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='mtp' models=0:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=mtp draft_limit=3 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: mtp off=0 model='' max=3 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='mtp' models=1:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=mtp draft_limit=3 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: mtp off=0 model='mtp.gguf' max=3 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='mtp' models=2:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=mtp draft_limit=3 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: mtp off=0 model='' max=3 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='mtp' models=4:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=mtp draft_limit=3 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: mtp off=0 model='' max=3 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='mtp' models=7:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=mtp draft_limit=3 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: mtp off=0 model='mtp.gguf' max=3 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='dflash2' models=0:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=dflash2 draft_limit=15 draft_policy=fixed disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: dflash off=0 model='' max=15 min=2 policy='fixed' dflash=1
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='dflash2' models=1:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=dflash2 draft_limit=15 draft_policy=fixed disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: dflash off=0 model='' max=15 min=2 policy='fixed' dflash=1
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='dflash2' models=2:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=dflash2 draft_limit=15 draft_policy=fixed disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: dflash off=0 model='dflash.gguf' max=15 min=2 policy='fixed' dflash=1
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='dflash2' models=4:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=dflash2 draft_limit=15 draft_policy=fixed disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: dflash off=0 model='' max=15 min=2 policy='fixed' dflash=1
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='dflash2' models=7:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=dflash2 draft_limit=15 draft_policy=fixed disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: dflash off=0 model='dflash.gguf' max=15 min=2 policy='fixed' dflash=1
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='dspark' models=0:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=dspark draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: dspark off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='dspark' models=1:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=dspark draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: dspark off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='dspark' models=2:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=dspark draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: dspark off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='dspark' models=4:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=dspark draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: dspark off=0 model='dspark.gguf' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+speculative='dspark' models=7:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=dspark draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: dspark off=0 model='dspark.gguf' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+a model with its own MTP block, given '':
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/mtp-inside.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=mtp draft_limit=3 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/mtp-inside.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: mtp off=0 model='<base>/mtp-inside.gguf' max=3 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/mtp-inside.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+a model with its own MTP block, given 'mtp.gguf':
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/mtp-inside.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=mtp draft_limit=3 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/mtp-inside.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: mtp off=0 model='mtp.gguf' max=3 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/mtp-inside.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+=== text defaults ===
+given:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0.3 top_k=7 top_p=0.123457 min_p=1e-07 min_keep=2 seed=42 repeat_penalty=1.1 repeat_last_n=128 frequency_penalty=-0.5 presence_penalty=2
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0.3 7 0.123457 1e-07 2 42 1.1 128 -0.5 2] [0.3 7 0.123457 1e-07 2 42 1.1 128 -0.5 2] [0.3 7 0.123457 1e-07 2 42 1.1 128 -0.5 2]
+  reasoning=unset effort=unset preserve=unset budget=unset
+the model's:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0.5 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0.5 0 1 0 0 -1 1 64 0 0] [0.75 11 1 0 0 -1 1 64 0 0] [0.25 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+given over the model's:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0.3 top_k=7 top_p=0.123457 min_p=1e-07 min_keep=2 seed=42 repeat_penalty=1.1 repeat_last_n=128 frequency_penalty=-0.5 presence_penalty=2
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0.3 7 0.123457 1e-07 2 42 1.1 128 -0.5 2] [0.3 7 0.123457 1e-07 2 42 1.1 128 -0.5 2] [0.3 7 0.123457 1e-07 2 42 1.1 128 -0.5 2]
+  reasoning=unset effort=unset preserve=unset budget=unset
+think on, starts in 0:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0.75 top_k=11 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0.5 0 1 0 0 -1 1 64 0 0] [0.75 11 1 0 0 -1 1 64 0 0] [0.25 0 1 0 0 -1 1 64 0 0]
+  reasoning=on effort=unset preserve=unset budget=unset
+think on, starts in 1:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=on temperature=0.75 top_k=11 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0.5 0 1 0 0 -1 1 64 0 0] [0.75 11 1 0 0 -1 1 64 0 0] [0.25 0 1 0 0 -1 1 64 0 0]
+  reasoning=on effort=unset preserve=unset budget=unset
+think on, starts in 2:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=off temperature=0.75 top_k=11 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0.5 0 1 0 0 -1 1 64 0 0] [0.75 11 1 0 0 -1 1 64 0 0] [0.25 0 1 0 0 -1 1 64 0 0]
+  reasoning=on effort=unset preserve=unset budget=unset
+think off, starts in 0:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=off temperature=0.25 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0.5 0 1 0 0 -1 1 64 0 0] [0.75 11 1 0 0 -1 1 64 0 0] [0.25 0 1 0 0 -1 1 64 0 0]
+  reasoning=off effort=unset preserve=unset budget=unset
+think off, starts in 1:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=off temperature=0.25 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0.5 0 1 0 0 -1 1 64 0 0] [0.75 11 1 0 0 -1 1 64 0 0] [0.25 0 1 0 0 -1 1 64 0 0]
+  reasoning=off effort=unset preserve=unset budget=unset
+think off, starts in 2:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=off temperature=0.25 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0.5 0 1 0 0 -1 1 64 0 0] [0.75 11 1 0 0 -1 1 64 0 0] [0.25 0 1 0 0 -1 1 64 0 0]
+  reasoning=off effort=unset preserve=unset budget=unset
+reasoning:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=on effort=4 preserve=off budget=0
+a reasoning budget:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=on budget=4096
+=== text port while loading ===
+a load:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  /health: HTTP/1.1 503 Service Unavailable {"error":{"message":"Loading model","type":"unavailable_error","code":"loading"},"progress":0.05,"message":"Loading weights"}
+  /v1/models: HTTP/1.1 503 Service Unavailable {"error":{"message":"Loading model","type":"unavailable_error","code":"loading"},"progress":0.05,"message":"Loading weights"}
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+  after it, the port answers=0
+a load that fails:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | Error loading model '<base>/model.gguf': not enough memory
+  | [ERROR] [loader] event=load_failed kind=text rss_mib=N host_available_mib=N
+  exit=1 usage=0
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  /health: HTTP/1.1 503 Service Unavailable {"error":{"message":"Loading model","type":"unavailable_error","code":"loading"},"progress":0.05,"message":"Loading weights"}
+  /v1/models: HTTP/1.1 503 Service Unavailable {"error":{"message":"Loading model","type":"unavailable_error","code":"loading"},"progress":0.05,"message":"Loading weights"}
+  reserve=4294967296 trace=0 events=0 backend=1
+=== text scheduler limits ===
+defaults:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=acquire reuse=none selected_tokens=0 restored_bytes=0 remapped_bytes=0
+  | [INFO] [cache] schema=component-cache-v1 event=retention action=0 reason=0 tokens=1 purpose=2 rank=3 unique_bytes_freed=0 ledger_bytes=69011
+  | [INFO] [cache] schema=component-cache-v1 event=retention action=0 reason=0 tokens=9 purpose=2 rank=0 unique_bytes_freed=0 ledger_bytes=73317
+  | [INFO] [cache] schema=component-cache-v1 event=retention action=2 reason=9 tokens=1 purpose=2 rank=2 unique_bytes_freed=1409 ledger_bytes=57051
+  | [INFO] [cache] schema=component-cache-v1 event=retention action=2 reason=9 tokens=9 purpose=2 rank=0 unique_bytes_freed=3569 ledger_bytes=53482
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+  text='' tokens=8
+output bytes:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=acquire reuse=none selected_tokens=0 restored_bytes=0 remapped_bytes=0
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+  text generation output byte limit exceeded
+buffered bytes:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=acquire reuse=none selected_tokens=0 restored_bytes=0 remapped_bytes=0
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+  text generation buffered output limit exceeded
+buffered bytes in all:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=acquire reuse=none selected_tokens=0 restored_bytes=0 remapped_bytes=0
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+  text generation buffered output limit exceeded
+no queue:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=acquire reuse=none selected_tokens=0 restored_bytes=0 remapped_bytes=0
+  | [INFO] [cache] schema=component-cache-v1 event=retention action=0 reason=0 tokens=1 purpose=2 rank=3 unique_bytes_freed=0 ledger_bytes=69011
+  | [INFO] [cache] schema=component-cache-v1 event=retention action=0 reason=0 tokens=9 purpose=2 rank=0 unique_bytes_freed=0 ledger_bytes=73317
+  | [INFO] [cache] schema=component-cache-v1 event=retention action=2 reason=9 tokens=1 purpose=2 rank=2 unique_bytes_freed=1409 ledger_bytes=57051
+  | [INFO] [cache] schema=component-cache-v1 event=retention action=2 reason=9 tokens=9 purpose=2 rank=0 unique_bytes_freed=3569 ledger_bytes=53482
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+  text generation pending queue is full
+  the first: tokens=8
+a client's queue:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=acquire reuse=none selected_tokens=0 restored_bytes=0 remapped_bytes=0
+  | [INFO] [cache] schema=component-cache-v1 event=retention action=0 reason=0 tokens=1 purpose=2 rank=3 unique_bytes_freed=0 ledger_bytes=69011
+  | [INFO] [cache] schema=component-cache-v1 event=retention action=0 reason=0 tokens=9 purpose=2 rank=0 unique_bytes_freed=0 ledger_bytes=73317
+  | [INFO] [cache] schema=component-cache-v1 event=retention action=3 reason=8 tokens=1 purpose=2 rank=2 unique_bytes_freed=0 ledger_bytes=73140
+  | [INFO] [cache] schema=component-cache-v1 event=acquire reuse=ram selected_tokens=1 restored_bytes=40 remapped_bytes=0
+  | [INFO] [cache] schema=component-cache-v1 event=retention action=2 reason=3 tokens=9 purpose=2 rank=0 unique_bytes_freed=1945 ledger_bytes=74917
+  | [INFO] [cache] schema=component-cache-v1 event=retention action=0 reason=0 tokens=9 purpose=2 rank=0 unique_bytes_freed=0 ledger_bytes=74917
+  | [INFO] [cache] schema=component-cache-v1 event=retention action=2 reason=9 tokens=1 purpose=2 rank=2 unique_bytes_freed=1409 ledger_bytes=57051
+  | [INFO] [cache] schema=component-cache-v1 event=retention action=2 reason=9 tokens=9 purpose=2 rank=0 unique_bytes_freed=3569 ledger_bytes=53482
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+  text generation client pending queue is full
+  the others: tokens=8 8
+request timeout:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=acquire reuse=none selected_tokens=0 restored_bytes=0 remapped_bytes=0
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+  text generation request deadline exceeded
+progress:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=acquire reuse=none selected_tokens=0 restored_bytes=0 remapped_bytes=0
+  | [INFO] [progress] request=1 phase=prefill tokens=1/1 percentage=100.0 chunk_tps=N avg_tps=N
+  | [INFO] [cache] schema=component-cache-v1 event=retention action=0 reason=0 tokens=1 purpose=2 rank=3 unique_bytes_freed=0 ledger_bytes=69011
+  | [INFO] [progress] request=1 phase=decode tokens=8/8 percentage=100.0 chunk_tps=N avg_tps=N
+  | [INFO] [cache] schema=component-cache-v1 event=retention action=0 reason=0 tokens=9 purpose=2 rank=0 unique_bytes_freed=0 ledger_bytes=73317
+  | [INFO] [cache] schema=component-cache-v1 event=retention action=2 reason=9 tokens=1 purpose=2 rank=2 unique_bytes_freed=1409 ledger_bytes=57051
+  | [INFO] [cache] schema=component-cache-v1 event=retention action=2 reason=9 tokens=9 purpose=2 rank=0 unique_bytes_freed=3569 ledger_bytes=53482
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'fake-model' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+  text='' tokens=8
+=== text tp token ===
+absent: exit=1
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: cannot read --tp-token-file '<base>/absent'
+a directory: exit=1
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: cannot read --tp-token-file '<base>'
+readable by others: exit=1
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --tp-token-file '<base>/bad' must belong to this user and be private to it (chmod 600)
+too short: exit=1
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --tp-token-file '<base>/bad' must hold 32 to 4096 bytes
+too long: exit=1
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --tp-token-file '<base>/bad' must hold 32 to 4096 bytes
+=== text tp stops while pairing ===
+rank 0: exit=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [tp] event=tp_pair_waiting bind=127.0.0.1:PORT
+rank 1: exit=0
+  | [INFO] [gpu] event=queue_budget ...
+=== text tp pair: serves ===
+rank 0: exit=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [tp] event=tp_pair_waiting bind=127.0.0.1:PORT
+  | [INFO] [tp] event=tp_paired rank=0 transport=tcp reason="--tp-transport tcp"
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=2 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  |   pair: rank=0 of 2 device='' port=1 gid=none
+  |   runner: model=<base>/model.gguf reader=1 context=0 sessions=2 yarn=0 mmproj=''
+  |   draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  |   cache: ram=1,0 disk='',8589934592,0,0
+  |   lora: init_without_apply=0
+  |   provider options: (0)
+  |   serves, watched=1
+rank 1: exit=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [tp] event=tp_paired rank=1 transport=tcp reason="--tp-transport tcp"
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [tp] event=tp_peer_store_configured ram_bytes=0 disk_mirror=off
+  | [INFO] [tp] event=tp_load_read_ahead depth=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model tp_rank=1 sessions=2 context_tokens=4096 rss_mib=N host_available_mib=N
+  | [INFO] [tp] event=tp_peer_goodbye
+  | [INFO] [tp] event=tp_worker_stopped reason=goodbye
+  | [INFO] [tp] event=tp_peer_store_flushing pending_writes=0 pending_bytes=0 dropped_spills=0 elapsed_ms=N
+  | [INFO] [tp] event=tp_peer_store_flushed complete=true elapsed_ms=N
+=== text tp pair: drafts ===
+rank 0: exit=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [tp] event=tp_pair_waiting bind=127.0.0.1:PORT
+  | [INFO] [tp] event=tp_paired rank=0 transport=tcp reason="--tp-transport tcp"
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=2 context_tokens=4096 speculative=mtp draft_limit=3 disk_cache=off rss_mib=N host_available_mib=N
+  |   pair: rank=0 of 2 device='' port=2 gid=3
+  |   runner: model=<base>/model.gguf reader=1 context=0 sessions=2 yarn=0 mmproj=''
+  |   draft: mtp off=0 model='mtp.gguf' max=3 min=1 policy='' dflash=0
+  |   cache: ram=1,0 disk='',8589934592,0,0
+  |   lora: init_without_apply=0
+  |   provider options: (0)
+  |   serves, watched=1
+rank 1: exit=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [tp] event=tp_paired rank=1 transport=tcp reason="--tp-transport tcp"
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [tp] event=tp_peer_store_configured ram_bytes=0 disk_mirror=off
+  | [INFO] [tp] event=tp_load_read_ahead depth=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model tp_rank=1 sessions=2 context_tokens=4096 rss_mib=N host_available_mib=N
+  | [INFO] [tp] event=tp_peer_goodbye
+  | [INFO] [tp] event=tp_worker_stopped reason=goodbye
+  | [INFO] [tp] event=tp_peer_store_flushing pending_writes=0 pending_bytes=0 dropped_spills=0 elapsed_ms=N
+  | [INFO] [tp] event=tp_peer_store_flushed complete=true elapsed_ms=N
+=== text tp pair: no factory ===
+rank 0: exit=1
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [tp] event=tp_pair_waiting bind=127.0.0.1:PORT
+  | [INFO] [tp] event=tp_paired rank=0 transport=tcp reason="--tp-transport tcp"
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/no-hip.gguf rss_mib=N host_available_mib=N
+  | Error loading model '<base>/no-hip.gguf': provider no-hip cannot run with --tp-world-size 2
+rank 1: exit=1
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [tp] event=tp_paired rank=1 transport=tcp reason="--tp-transport tcp"
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/no-hip.gguf rss_mib=N host_available_mib=N
+  | Error loading model '<base>/no-hip.gguf': provider no-hip cannot run with --tp-world-size 2
+=== text tp pair: refused ===
+rank 0: exit=1
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [tp] event=tp_pair_waiting bind=127.0.0.1:PORT
+  | [INFO] [tp] event=tp_paired rank=0 transport=tcp reason="--tp-transport tcp"
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | Error loading model '<base>/model.gguf': not enough memory
+rank 1: exit=1
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [tp] event=tp_paired rank=1 transport=tcp reason="--tp-transport tcp"
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | Error loading model '<base>/model.gguf': not enough memory
+=== text tp pair: rank 1 refused ===
+rank 0: exit=1
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [tp] event=tp_pair_waiting bind=127.0.0.1:PORT
+  | [INFO] [tp] event=tp_paired rank=0 transport=tcp reason="--tp-transport tcp"
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | Error loading model '<base>/model.gguf': TP handshake failed: TP peer closed the connection
+rank 1: exit=1
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [tp] event=tp_paired rank=1 transport=tcp reason="--tp-transport tcp"
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | Error loading model '<base>/model.gguf': not enough memory
+=== text tp pair: ended: rank 1 stopped ===
+rank 0: exit=1
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [tp] event=tp_pair_waiting bind=127.0.0.1:PORT
+  | [INFO] [tp] event=tp_paired rank=0 transport=tcp reason="--tp-transport tcp"
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=2 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  |   pair: rank=0 of 2 device='' port=1 gid=none
+  |   runner: model=<base>/model.gguf reader=1 context=0 sessions=2 yarn=0 mmproj=''
+  |   draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  |   cache: ram=1,0 disk='',8589934592,0,0
+  |   lora: init_without_apply=0
+  |   provider options: (0)
+  |   serves, watched=1
+  | [ERROR] [tp] event=tp_pair_lost action=exit reason=TP ...
+rank 1: exit=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [tp] event=tp_paired rank=1 transport=tcp reason="--tp-transport tcp"
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [tp] event=tp_peer_store_configured ram_bytes=0 disk_mirror=off
+  | [INFO] [tp] event=tp_load_read_ahead depth=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model tp_rank=1 sessions=2 context_tokens=4096 rss_mib=N host_available_mib=N
+  | [INFO] [tp] event=tp_worker_stopped signal=15
+  | [INFO] [tp] event=tp_peer_store_flushing pending_writes=0 pending_bytes=0 dropped_spills=0 elapsed_ms=N
+  | [INFO] [tp] event=tp_peer_store_flushed complete=true elapsed_ms=N
+=== text tp pair: ended: rank 1 killed ===
+rank 0: exit=1
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [tp] event=tp_pair_waiting bind=127.0.0.1:PORT
+  | [INFO] [tp] event=tp_paired rank=0 transport=tcp reason="--tp-transport tcp"
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=2 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  |   pair: rank=0 of 2 device='' port=1 gid=none
+  |   runner: model=<base>/model.gguf reader=1 context=0 sessions=2 yarn=0 mmproj=''
+  |   draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  |   cache: ram=1,0 disk='',8589934592,0,0
+  |   lora: init_without_apply=0
+  |   provider options: (0)
+  |   serves, watched=1
+  | [ERROR] [tp] event=tp_pair_lost action=exit reason=TP ...
+rank 1: exit=-9
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [tp] event=tp_paired rank=1 transport=tcp reason="--tp-transport tcp"
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [tp] event=tp_peer_store_configured ram_bytes=0 disk_mirror=off
+  | [INFO] [tp] event=tp_load_read_ahead depth=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model tp_rank=1 sessions=2 context_tokens=4096 rss_mib=N host_available_mib=N
+=== text tp pair: ended: rank 0 killed ===
+rank 0: exit=-9
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [tp] event=tp_pair_waiting bind=127.0.0.1:PORT
+  | [INFO] [tp] event=tp_paired rank=0 transport=tcp reason="--tp-transport tcp"
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model sessions=2 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  |   pair: rank=0 of 2 device='' port=1 gid=none
+  |   runner: model=<base>/model.gguf reader=1 context=0 sessions=2 yarn=0 mmproj=''
+  |   draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  |   cache: ram=1,0 disk='',8589934592,0,0
+  |   lora: init_without_apply=0
+  |   provider options: (0)
+  |   serves, watched=1
+rank 1: exit=1
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [tp] event=tp_paired rank=1 transport=tcp reason="--tp-transport tcp"
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [tp] event=tp_peer_store_configured ram_bytes=0 disk_mirror=off
+  | [INFO] [tp] event=tp_load_read_ahead depth=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=fake-model tp_rank=1 sessions=2 context_tokens=4096 rss_mib=N host_available_mib=N
+  | [ERROR] [tp] event=tp_worker_stopped reason=TP ...
+  | [INFO] [tp] event=tp_peer_store_flushing pending_writes=0 pending_bytes=0 dropped_spills=0 elapsed_ms=N
+  | [INFO] [tp] event=tp_peer_store_flushed complete=true elapsed_ms=N

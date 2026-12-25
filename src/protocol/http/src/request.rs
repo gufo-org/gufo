@@ -257,11 +257,13 @@ mod tests {
             b"GET\t/ HTTP/1.1\r\n\r\n",
             b"G@T / HTTP/1.1\r\n\r\n",
             b"GET /a\x01b HTTP/1.1\r\n\r\n",
+            b"GET /\xff HTTP/1.1\r\n\r\n",
             b"GET / HTTP/2\r\n\r\n",
             b"GET http://h/ HTTP/1.1\r\n\r\n",
             b"GET / HTTP/1.1\r\nX : v\r\n\r\n",
             b"GET / HTTP/1.1\r\nX: a\r\n b\r\n\r\n",
             b"GET / HTTP/1.1\r\nX: a\x00b\r\n\r\n",
+            b"GET / HTTP/1.1\r\nX: a\x01b\r\n\r\n",
             b"\r\n\r\nGET / HTTP/1.1\r\n\r\n",
             b"\n\n",
         ] {
@@ -335,6 +337,10 @@ mod tests {
         assert_eq!(query_param(b"a&model", b"model"), found(b""));
         assert_eq!(query_param(b"m%6fdel=1", b"model"), found(b"1"));
         assert_eq!(query_param(b"x=1", b"model"), Lookup::Missing);
+        // Neither the end of another name nor a value is the parameter.
+        let query = b"notafter=wrong&note=after=wrong";
+        assert_eq!(query_param(query, b"after"), Lookup::Missing);
+        assert_eq!(query_param(b"notafter=wrong&after=right%26x", b"after"), found(b"right&x"));
         // As in 0.33.0: no parameter in an empty query or after a final `&`,
         // an empty one between two `&`, and an empty name before `=`.
         assert_eq!(query_param(b"", b""), Lookup::Missing);

@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -96,9 +97,9 @@ struct Policy {
    * tokens (decode) evict within their size class; larger ones may take
    * larger classes' slots. */
   uint32_t recent_rows = 16;
-  /* Rows of a default (narrow) prompt pass. Batches of more than
-   * recent_rows and at most narrow_rows tokens feed the narrow prompt
-   * counters of Stats. */
+  /* Rows of a default (narrow) prompt pass. Batches of a quarter of
+   * narrow_rows up to narrow_rows tokens feed the narrow prompt counters of
+   * Stats: shorter ones route to too few experts to tell what a pass reads. */
   uint32_t narrow_rows = 2048;
   /* Batches of at least sweep_tokens adopt a prefill-scale prefetch. */
   uint32_t sweep_tokens = 1024;
@@ -122,9 +123,10 @@ struct Stats {
   uint64_t total_expert_bytes = 0;
   uint64_t prefetch_bytes = 0;          // staged by background prefetch jobs
   uint64_t prefetch_dropped_bytes = 0;  // prefetched bytes no prepare consumed
-  /* Narrow prompt passes (Policy::narrow_rows): their tokens, the expert
-   * bytes their layers read (on demand or adopted from a prefetch) and the
-   * time they waited for demand reads. */
+  /* Narrow prompt passes (Policy::narrow_rows): how many, their tokens, the
+   * expert bytes their layers read (on demand or adopted from a prefetch) and
+   * the time they waited for demand reads. */
+  uint64_t narrow_passes = 0;
   uint64_t narrow_tokens = 0;
   uint64_t narrow_bytes_read = 0;
   uint64_t narrow_read_wait_ns = 0;
@@ -215,6 +217,9 @@ public:
    * dedicated memory when InDeviceMemory, else the host memory available
    * (gufo::ext::HostAvailableBytes). */
   uint64_t AvailableBytes() const;
+  /* Device memory Fit still allocates beside the cache: the prefetch stage,
+   * 0 once it exists. */
+  uint64_t PendingStageBytes() const;
 
   /* Routes are device [n_tokens][route_width] (0 means top_k): the first
    * top_k of each row are its experts, -1 marking a dropped slot; any more
@@ -288,5 +293,11 @@ private:
   explicit Store(std::unique_ptr<Impl> impl);
   std::unique_ptr<Impl> impl_;
 };
+
+/* Free bytes of a GPU heap smaller than host memory (mem::HeapCoversHost: on
+ * Linux a low GTT limit), less what sessions were promised. The cache is
+ * managed memory outside such a heap, which holds everything else. nullopt
+ * where the heap covers the host's memory or is not made of it. */
+std::optional<uint64_t> SmallHeapFreeBytes();
 
 }  // namespace gufo::expert_stream

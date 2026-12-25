@@ -583,7 +583,8 @@ __global__ void HcCombineVec4Kernel(
     std::uint32_t inject_parts, const float* gamma, XnT* xn, void* xn_q8,
     std::uint32_t hidden, float eps, float* defer_w,
     const float* inject_w = nullptr, float* inject_out = nullptr,
-    std::uint32_t n_tokens = ~0U, hip::SteeringTerm steer = {}) {
+    std::uint32_t n_tokens = ~0U, hip::SteeringTerm steer = {},
+    std::size_t xn_pad = 0) {
   constexpr std::uint32_t kStreams = 4;
   // kHalves tokens per block, one per 256-thread part, as in
   // HcCombineMoeF16Kernel: the parts share the gamma and inject reads.
@@ -627,7 +628,6 @@ __global__ void HcCombineVec4Kernel(
   }
   ResT* dst = res + static_cast<std::size_t>(t) * hc_dim;
   const float* src = block_out + static_cast<std::size_t>(t) * hidden;
-  const std::uint32_t chunks = static_cast<std::uint32_t>(hc_dim / 4);
   float steer_scale = 0.0F;
   if constexpr (kSteer)
     steer_scale =
@@ -697,7 +697,7 @@ __global__ void HcCombineVec4Kernel(
       const float4 gm = *reinterpret_cast<const float4*>(gamma + e);
       n = float4{v[c].x * sc * gm.x, v[c].y * sc * gm.y, v[c].z * sc * gm.z,
                  v[c].w * sc * gm.w};
-      XnT* out = xn + (static_cast<std::size_t>(t) * hc_dim) + e;
+      XnT* out = xn + (static_cast<std::size_t>(t) * (hc_dim + xn_pad)) + e;
       if constexpr (std::is_same_v<XnT, float>) {
         *reinterpret_cast<float4*>(out) = n;
       } else {
@@ -790,7 +790,8 @@ __global__ void HcCombineMoeF16Kernel(
     const float* gamma, __half* xn, void* xn_q8, std::uint32_t hidden,
     float eps, const float* prior_out, const float* prior_w,
     const float* inject_w, float* inject_out, const ResIn* res_src,
-    std::uint32_t n_tokens, hip::SteeringTerm steer = {}) {
+    std::uint32_t n_tokens, hip::SteeringTerm steer = {},
+    std::size_t xn_pad = 0, std::size_t expert_stride = 0) {
   constexpr std::uint32_t kStreams = 4;
   // kHalves tokens per block, one per 256-thread part: the parts read the
   // same gamma and inject weights at the same time, so all but the first
@@ -825,7 +826,8 @@ __global__ void HcCombineMoeF16Kernel(
   // The block output: sum of the weighted expert rows plus the gated shared
   // expert, per hidden chunk.
   const float g = SigmoidF(gate[static_cast<std::size_t>(t) * gate_stride]);
-  const __half* rows = expert_out + static_cast<std::size_t>(t) * used * hidden;
+  const __half* rows =
+      expert_out + static_cast<std::size_t>(t) * used * expert_stride;
   // A steered row is built whole (the same arithmetic as below) before the
   // residual pass, which reads it from these registers. Its projection reads
   // the row back from shared memory in SteerKernel's order (SteerRowScale).
@@ -841,8 +843,7 @@ __global__ void HcCombineMoeF16Kernel(
 #pragma unroll 8
         for (std::uint32_t k = 0; k < used; ++k) {
           const float wk = weights[t * used + k];
-          const float4 e =
-              Load4(rows + static_cast<std::size_t>(k) * hidden + i);
+          const float4 e = Load4(rows + k * expert_stride + i);
           b.x = __fmaf_rn(wk, e.x, b.x);
           b.y = __fmaf_rn(wk, e.y, b.y);
           b.z = __fmaf_rn(wk, e.z, b.z);
@@ -902,7 +903,7 @@ __global__ void HcCombineMoeF16Kernel(
 #pragma unroll 8
       for (std::uint32_t k = 0; k < used; ++k) {
         const float wk = weights[t * used + k];
-        const float4 e = Load4(rows + static_cast<std::size_t>(k) * hidden + i);
+        const float4 e = Load4(rows + k * expert_stride + i);
         b.x = __fmaf_rn(wk, e.x, b.x);
         b.y = __fmaf_rn(wk, e.y, b.y);
         b.z = __fmaf_rn(wk, e.z, b.z);
@@ -1002,7 +1003,8 @@ __global__ void HcCombineMoeF16Kernel(
                    __fmul_rn(gm.z, scale[s]), __fmul_rn(gm.w, scale[s])};
         n = float4{__fmul_rn(v[s][c].x, g.x), __fmul_rn(v[s][c].y, g.y),
                    __fmul_rn(v[s][c].z, g.z), __fmul_rn(v[s][c].w, g.w)};
-        __half* out = xn + (static_cast<std::size_t>(t) * hc_dim) + e;
+        __half* out =
+            xn + (static_cast<std::size_t>(t) * (hc_dim + xn_pad)) + e;
         const __half2 lo = __floats2half2_rn(n.x, n.y);
         const __half2 hi = __floats2half2_rn(n.z, n.w);
         *reinterpret_cast<__half2*>(out) = lo;
@@ -1094,25 +1096,6 @@ __global__ void SwigluHalfKernel(const float* __restrict__ gate,
   const __half2 hi = __floats2half2_rn(SiluF(g.z) * u.z, SiluF(g.w) * u.w);
   *reinterpret_cast<__half2*>(out + i) = lo;
   *reinterpret_cast<__half2*>(out + i + 2) = hi;
-}
-
-/// up = silu(gate) * up over F16 rows (the separate routed Q8_0 gate and
-/// up projections), in F32, rounded once to F16.
-__global__ void SwigluHalfInPlaceKernel(const __half* __restrict__ gate,
-                                        __half* __restrict__ up,
-                                        std::size_t count) {
-  const std::size_t i =
-      (blockIdx.x * static_cast<std::size_t>(blockDim.x) + threadIdx.x) * 2;
-  if (i + 2 > count) {
-    if (i < count) {
-      up[i] = __float2half(SiluF(__half2float(gate[i])) * __half2float(up[i]));
-    }
-    return;
-  }
-  const float2 g = __half22float2(*reinterpret_cast<const __half2*>(gate + i));
-  const float2 u = __half22float2(*reinterpret_cast<const __half2*>(up + i));
-  *reinterpret_cast<__half2*>(up + i) =
-      __floats2half2_rn(SiluF(g.x) * u.x, SiluF(g.y) * u.y);
 }
 
 /// silu(gate) * up over rows of `k` elements, written only as the W8A8
@@ -1324,28 +1307,17 @@ namespace {
 
 __global__ __launch_bounds__(256) void PrefetchRangesKernel(
     PrefetchRanges ranges, unsigned* sink) {
-  // Eight loads per thread in flight: a few blocks then stream at the rate
-  // DRAM has left, and leave the compute units to the pass's own kernels.
-  constexpr int kLoads = 8;
+  // One word per cache line and one load per thread in flight: the cache
+  // fills whole lines, and the pass's own kernels keep the memory pipeline.
+  constexpr std::size_t kLine = 64;
   const std::size_t stride = std::size_t{gridDim.x} * blockDim.x;
   unsigned acc = 0;
   for (int r = 0; r < ranges.count; ++r) {
-    const auto* p = static_cast<const uint4*>(ranges.data[r]);
-    const std::size_t n = ranges.bytes[r] / sizeof(uint4);
-    std::size_t i = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x;
-    for (; i + (kLoads - 1) * stride < n; i += kLoads * stride) {
-      uint4 v[kLoads];
-#pragma unroll
-      for (int k = 0; k < kLoads; ++k)
-        v[k] = p[i + k * stride];
-#pragma unroll
-      for (int k = 0; k < kLoads; ++k)
-        acc ^= v[k].x ^ v[k].w;
-    }
-    for (; i < n; i += stride) {
-      const uint4 v = p[i];
-      acc ^= v.x ^ v.w;
-    }
+    const auto* p = static_cast<const unsigned*>(ranges.data[r]);
+    const std::size_t lines = ranges.bytes[r] / kLine;
+    for (std::size_t i = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x;
+         i < lines; i += stride)
+      acc ^= p[i * (kLine / sizeof(unsigned))];
   }
   // Keeps the loads; never true in practice, and sink is null.
   if (acc == 0x9e3779b9u && sink != nullptr)
@@ -1443,20 +1415,24 @@ void HcMixEpilogueVec4F16(const __half* xn, const float* gate,
                           const float* inject_w, float* mixed,
                           __half* mixed_half, void* mixed_q8, float* inject,
                           std::uint32_t n_tokens, std::uint32_t hidden,
-                          hipStream_t stream) {
+                          hipStream_t stream, std::size_t half_stride,
+                          std::size_t xn_pad) {
+  half_stride = half_stride != 0 ? half_stride : hidden;
   if (hidden % 32 == 0) {
-    hipLaunchKernelGGL((HcMixEpilogueF16Kernel<>),
-                       dim3(HcInjectPartsVec4(hidden), n_tokens),
-                       dim3(kThreads), 0, stream, xn, gate, inject_w, mixed,
-                       mixed_half, mixed_q8, inject, hidden);
+    hipLaunchKernelGGL(
+        (HcMixEpilogueF16Kernel<>), dim3(HcInjectPartsVec4(hidden), n_tokens),
+        dim3(kThreads), 0, stream, xn, gate, inject_w, mixed, mixed_half,
+        mixed_q8, inject, hidden, half_stride, xn_pad);
     return;
   }
+  if (xn_pad != 0)
+    throw std::logic_error("padded norm rows need whole 32-wide blocks");
   hipLaunchKernelGGL(HcMixEpilogueVec4Kernel<__half>,
                      dim3(HcInjectPartsVec4(hidden), n_tokens), dim3(kThreads),
                      0, stream, xn, gate, inject_w, mixed, inject, hidden);
   if (mixed_half != nullptr) {
-    NarrowActivations(mixed, mixed_half, false,
-                      static_cast<std::size_t>(n_tokens) * hidden, stream);
+    NarrowActivationRows(mixed, mixed_half, n_tokens, hidden, half_stride,
+                         stream);
   }
   if (mixed_q8 != nullptr) {
     QuantizeQ8Tiled(mixed, mixed_q8, n_tokens, hidden, stream);
@@ -1763,7 +1739,9 @@ bool HcCombineMoeF16(float* res, const __half* expert_out, const float* weights,
                      const float* prior_out, const float* prior_w,
                      float* inject_out, const float* inject_w,
                      std::uint16_t* res16, bool res16_in,
-                     const hip::SteeringTerm& steer) {
+                     const hip::SteeringTerm& steer, std::size_t xn_pad,
+                     std::size_t expert_stride) {
+  expert_stride = expert_stride != 0 ? expert_stride : hidden;
   if (streams != 4 || hidden % 128 != 0 || hidden > 3 * 4 * kThreads ||
       (gamma != nullptr && xn_q8 == nullptr) ||
       (inject_w != nullptr && (gamma == nullptr || prior_out == nullptr))) {
@@ -1792,7 +1770,7 @@ bool HcCombineMoeF16(float* res, const __half* expert_out, const float* weights,
                            weights, shared_out, gate, gate_stride, used, inject,
                            inject_parts, gamma, xn, xn_q8, hidden, eps,
                            prior_out, prior_w, inject_w, inject_out, in,
-                           n_tokens, steer);
+                           n_tokens, steer, xn_pad, expert_stride);
       };
   // A BF16 residual (res16) receives the update; it is read from res16 or,
   // the first time in a pass, from the F32 rows.
@@ -1875,7 +1853,7 @@ bool HcCombineF16Vec4(float* res, const float* block_out, const float* inject,
                       std::uint32_t hidden, float eps, hipStream_t stream,
                       float* defer_w, float* inject_out, const float* inject_w,
                       const std::uint16_t* res16,
-                      const hip::SteeringTerm& steer) {
+                      const hip::SteeringTerm& steer, std::size_t xn_pad) {
   // Inject-writing combines take token pairs (HcCombineVec4Kernel).
   constexpr std::uint32_t kPairs = 2;
   const auto launch = [&]<std::uint32_t kMaxChunks>() {
@@ -1888,24 +1866,26 @@ bool HcCombineF16Vec4(float* res, const float* block_out, const float* inject,
                            dim3((n_tokens + kPairs - 1) / kPairs),
                            dim3(kThreads * kPairs), 0, stream, rows, block_out,
                            inject, inject_parts, gamma, xn, xn_q8, hidden, eps,
-                           defer_w, inject_w, inject_out, n_tokens, steer);
+                           defer_w, inject_w, inject_out, n_tokens, steer,
+                           xn_pad);
       else
         hipLaunchKernelGGL((HcCombineVec4Kernel<__half, true, false, kMaxChunks,
                                                 std::uint16_t, 1, kSteer>),
                            dim3(n_tokens), dim3(kThreads), 0, stream, rows,
                            block_out, inject, inject_parts, gamma, xn, xn_q8,
-                           hidden, eps, defer_w, nullptr, nullptr, ~0U, steer);
+                           hidden, eps, defer_w, nullptr, nullptr, ~0U, steer,
+                           xn_pad);
       return true;
     }
     if (inject_w != nullptr && defer_w != nullptr && gamma != nullptr) {
       // The inject partials may replace the logits this combine reads;
       // every thread reads them before its first barrier.
-      hipLaunchKernelGGL((HcCombineVec4Kernel<__half, true, true, kMaxChunks,
-                                              float, kPairs, kSteer>),
-                         dim3((n_tokens + kPairs - 1) / kPairs),
-                         dim3(kThreads * kPairs), 0, stream, res, block_out,
-                         inject, inject_parts, gamma, xn, xn_q8, hidden, eps,
-                         defer_w, inject_w, inject_out, n_tokens, steer);
+      hipLaunchKernelGGL(
+          (HcCombineVec4Kernel<__half, true, true, kMaxChunks, float, kPairs,
+                               kSteer>),
+          dim3((n_tokens + kPairs - 1) / kPairs), dim3(kThreads * kPairs), 0,
+          stream, res, block_out, inject, inject_parts, gamma, xn, xn_q8,
+          hidden, eps, defer_w, inject_w, inject_out, n_tokens, steer, xn_pad);
       return true;
     }
     const auto combine =
@@ -1915,7 +1895,8 @@ bool HcCombineF16Vec4(float* res, const float* block_out, const float* inject,
                                                  kMaxChunks, float, 1, kSteer>;
     hipLaunchKernelGGL(combine, dim3(n_tokens), dim3(kThreads), 0, stream, res,
                        block_out, inject, inject_parts, gamma, xn, xn_q8,
-                       hidden, eps, defer_w, nullptr, nullptr, ~0U, steer);
+                       hidden, eps, defer_w, nullptr, nullptr, ~0U, steer,
+                       xn_pad);
     return defer_w != nullptr;
   };
   if (hidden <= 2 * 4 * kThreads) {
@@ -1930,19 +1911,22 @@ bool HcCombineF16(float* res, const float* block_out, const float* inject,
                   void* xn_q8, std::uint32_t n_tokens, std::uint32_t hidden,
                   std::uint32_t streams, float eps, hipStream_t stream,
                   float* defer_w, float* inject_out, const float* inject_w,
-                  const std::uint16_t* res16, const hip::SteeringTerm& steer) {
+                  const std::uint16_t* res16, const hip::SteeringTerm& steer,
+                  std::size_t xn_pad) {
   // F16 prefill keeps the same reduction even for a one-token tail.
   if (streams == 4 && hidden % 128 == 0 && hidden <= kMaxKnownHidden) {
     return steer.v != nullptr
                ? HcCombineF16Vec4<true>(res, block_out, inject, inject_parts,
                                         gamma, xn, xn_q8, n_tokens, hidden, eps,
                                         stream, defer_w, inject_out, inject_w,
-                                        res16, steer)
+                                        res16, steer, xn_pad)
                : HcCombineF16Vec4<false>(res, block_out, inject, inject_parts,
                                          gamma, xn, xn_q8, n_tokens, hidden,
                                          eps, stream, defer_w, inject_out,
-                                         inject_w, res16, steer);
+                                         inject_w, res16, steer, xn_pad);
   }
+  if (xn_pad != 0)
+    throw std::logic_error("padded norm rows need the four-stream combine");
   if (steer.v != nullptr) {
     hipLaunchKernelGGL((HcCombineKernel<__half, true>), dim3(n_tokens, streams),
                        dim3(kThreads), 0, stream, res, block_out, inject,
@@ -1983,12 +1967,6 @@ void SwigluHalf(const float* gate, const float* up, __half* out,
                 std::size_t count, hipStream_t stream) {
   hipLaunchKernelGGL(SwigluHalfKernel, dim3(Blocks((count + 3) / 4)),
                      dim3(kThreads), 0, stream, gate, up, out, count);
-}
-
-void SwigluHalfInPlace(const __half* gate, __half* up, std::size_t count,
-                       hipStream_t stream) {
-  hipLaunchKernelGGL(SwigluHalfInPlaceKernel, dim3(Blocks((count + 1) / 2)),
-                     dim3(kThreads), 0, stream, gate, up, count);
 }
 
 bool SwigluQ8Tiled(const float* gate, const float* up, void* out_q8,

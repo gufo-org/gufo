@@ -328,7 +328,8 @@ public:
   }
 
   void Observe(std::size_t concurrency, std::uint32_t context,
-               std::uint32_t drafts, float ms) noexcept {
+               std::uint32_t drafts, float ms,
+               bool same_drafts = true) noexcept {
     if (concurrency == 0 || concurrency > 8 || drafts > kMaxMtpDraftTokens ||
         !std::isfinite(ms) || ms <= 0)
       return;
@@ -342,7 +343,9 @@ public:
     // Catch-up belongs to the preceding chain. A transition from seven
     // proposals to three still replays the longer chain, so it cannot
     // measure the steady cost of three proposals (or of plain decoding).
-    if (!same_cohort || drafts != cell.last_drafts) {
+    // An intervening batch may already have primed this cell at the new
+    // width. Check the returning lanes too, preserving occupancy stability.
+    if (!same_cohort || drafts != cell.last_drafts || !same_drafts) {
       cell.last_drafts = drafts;
       ++cell.cycles;
       return;
@@ -360,6 +363,7 @@ public:
   }
 
 private:
+  friend struct LoraTestAccess;
   struct Cell {
     std::array<float, 8> ms{};
     std::array<unsigned, 8> samples{};

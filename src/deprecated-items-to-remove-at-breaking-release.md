@@ -11,7 +11,7 @@ client compatibility. Do not interpret it as measured sharing or alias it to
 component-cache capacity metrics. See [issue #925](https://github.com/gufo-org/gufo/issues/925).
 
 At the breaking release, remove the compatibility key from
-`src/serving/api/openai_chat.cpp` and its assertion in
+`src/protocol/chat_response/src/metrics.rs` and its assertion in
 `tests/serving/api/openai_chat_test.cpp`.
 
 ## `--prefill-chunk N`
@@ -23,5 +23,5 @@ At the breaking release, remove both option registrations and their unused
 storage from `src/cli/dispatch/src/serve/text.rs`, their `GufoCliServeLlm` fields
 in `src/cli/dispatch/include/gufo/cli.h` and `src/cli/serve/serve_request.cpp`,
 and the `deprecated_option` warning
-and its `TextServeConfig` field from `src/serving/text/text_serve_launch.{hpp,cpp}`.
+and its `TextServeConfig` field from `src/serving/text/launch/cpp/text_serve_launch.{hpp,cpp}`.
 Update any remaining CLI fixtures and documentation that mention the option.
