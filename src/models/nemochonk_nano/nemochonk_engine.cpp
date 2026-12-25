@@ -1572,7 +1572,10 @@ void Engine::BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows) {
                 kMaxVerifyBatch <= hipk::kAttnMaxLanes &&
                 kMaxDecodeBatch <= hipk::kAttnMaxLanes &&
                 kMaxVerifyBatch <= hipk::kBatchMaxLanes &&
-                kMaxDecodeBatch <= hipk::kBatchMaxLanes);
+                kMaxDecodeBatch <= hipk::kBatchMaxLanes &&
+                kMaxVerifyBatch <= hipk::IdxScoreLanes::kMax &&
+                kMaxDecodeBatch <= hipk::IdxScoreLanes::kMax &&
+                hipk::IdxScoreLanes::kMax <= hipk::TopKLanes::kMax);
   hipk::MqaCacheLanes caches;
   for (int l = 0; l < sc.nlanes; ++l) {
     const Lane& L = sc.lanes[l];

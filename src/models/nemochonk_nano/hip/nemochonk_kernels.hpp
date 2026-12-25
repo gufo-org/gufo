@@ -327,7 +327,7 @@ struct IdxScoreLane {
   int ld{0};
 };
 struct IdxScoreLanes {
-  static constexpr int kMax = 8;
+  static constexpr int kMax = 16;
   int n{0};
   IdxScoreLane lane[kMax]{};
 };

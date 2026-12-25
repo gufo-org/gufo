@@ -158,8 +158,10 @@ int main(int argc, char** argv) {
   std::size_t gen = 32;
   std::size_t costs = 0;
   int batch = Engine::kMaxDecodeBatch;
-  std::vector<std::size_t> lengths{300, 2040, 2047, 2100,
-                                   777, 3000, 1500, 4096};
+  // Nine of the sixteen start past the indexer's threshold.
+  std::vector<std::size_t> lengths{300,  2040, 2047, 2100, 777,  3000,
+                                   1500, 4096, 1100, 2600, 3500, 2900,
+                                   1900, 2300, 3900, 2200};
   for (int i = 1; i + 1 < argc; i += 2) {
     const std::string a = argv[i], v = argv[i + 1];
     if (a == "--model") {
