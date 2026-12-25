@@ -253,9 +253,8 @@ impl Worker<'_> {
         // a copy engine and it would take `beside_after` or longer, but holds
         // up other prompts' prefill and admission: when any wait or prefill,
         // or the restore would stop running work, read its files first.
-        let alone = queues.prefilling.is_empty()
-            && queues.waiting.is_empty()
-            && lock(&shared.queue).is_empty();
+        let alone =
+            queues.prefilling.is_empty() && queues.waiting.is_empty() && shared.nothing_queued();
         let beside = alone && shared.common.options.restores_beside_decode;
         job.disk_start = Some(Instant::now());
         job.disk_waiting =
@@ -380,7 +379,9 @@ impl Worker<'_> {
             let next = self.pop_released().or_else(|| {
                 // Parked followers already reserve a visible session. They may
                 // resume in place, but new arrivals must respect that.
-                if self.queues.residents() + self.queues.waiting.len() >= options.capacity {
+                if self.queues.residents() + self.queues.waiting.len() >= options.capacity
+                    || shared.nothing_queued()
+                {
                     return None;
                 }
                 lock(&shared.queue).pop(|job| job.take_session(&shared.slots))

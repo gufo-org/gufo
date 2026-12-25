@@ -112,6 +112,9 @@ impl<'a> Worker<'a> {
     /// without the queue's lock.
     fn stop_queued(&mut self) {
         let shared = self.core.shared;
+        if shared.nothing_queued() {
+            return;
+        }
         let queued: Vec<_> = {
             let queue = lock(&shared.queue);
             queue.iter().map(|job| std::sync::Arc::clone(&job.request)).collect()

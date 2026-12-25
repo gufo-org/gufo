@@ -12,7 +12,7 @@ use crate::stops::StopFilter;
 use crate::sync::lock;
 use crate::worker::Worker;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -60,6 +60,8 @@ pub struct Shared {
     pub slots: Vec<SlotMetrics>,
     pub plans: Vec<GufoSchedulerPlan>,
     pub queue: Mutex<Queue>,
+    /// The queue's length, so that the worker takes its lock only for work.
+    pub queued: Arc<AtomicUsize>,
     pub arrived: Condvar,
     pub loop_working: AtomicBool,
     pub state_waits: AtomicU64,
@@ -76,6 +78,12 @@ pub struct Shared {
 impl Shared {
     pub fn device_lost(&self) -> bool {
         self.device_lost.load(Ordering::Acquire)
+    }
+
+    /// A request queued meanwhile is seen on the worker's next pass; before the
+    /// worker waits, it looks again under the lock.
+    pub fn nothing_queued(&self) -> bool {
+        self.queued.load(Ordering::Acquire) == 0
     }
 
     pub fn mark_device_lost(&self, reason: &str) {
@@ -266,6 +274,7 @@ impl Scheduler {
     ) -> Option<Self> {
         let capacity = options.capacity;
         let stall_timeout = Duration::from_millis(options.stall_timeout_ms);
+        let queued = Arc::new(AtomicUsize::new(0));
         let shared = Arc::new(Shared {
             common: Arc::new(Common {
                 host,
@@ -279,7 +288,8 @@ impl Scheduler {
             }),
             slots,
             plans,
-            queue: Mutex::new(Queue::new(metrics.requests_deferred)),
+            queue: Mutex::new(Queue::new(Arc::clone(&queued), metrics.requests_deferred)),
+            queued,
             arrived: Condvar::new(),
             loop_working: AtomicBool::new(false),
             state_waits: AtomicU64::new(0),

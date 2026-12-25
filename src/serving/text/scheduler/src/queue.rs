@@ -3,13 +3,16 @@
 use crate::request::Job;
 use gufo_metrics::Value;
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The queued requests of one client; never empty.
 type Client = VecDeque<Box<Job>>;
 
 pub struct Queue {
     clients: VecDeque<Client>,
-    count: usize,
+    /// Changes only under the queue's lock.
+    count: Arc<AtomicUsize>,
     pub stopping: bool,
     /// The process-wide count, to which other schedulers add theirs.
     deferred: &'static Value,
@@ -20,16 +23,16 @@ fn client_id(client: &Client) -> &str {
 }
 
 impl Queue {
-    pub fn new(deferred: &'static Value) -> Self {
-        Self { clients: VecDeque::new(), count: 0, stopping: false, deferred }
+    pub fn new(count: Arc<AtomicUsize>, deferred: &'static Value) -> Self {
+        Self { clients: VecDeque::new(), count, stopping: false, deferred }
     }
 
     pub fn len(&self) -> usize {
-        self.count
+        self.count.load(Ordering::Relaxed)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.count == 0
+        self.len() == 0
     }
 
     pub fn client_len(&self, id: &str) -> usize {
@@ -37,7 +40,7 @@ impl Queue {
     }
 
     fn removed(&mut self, count: usize) {
-        self.count -= count;
+        self.count.fetch_sub(count, Ordering::Release);
         self.deferred.add_i64(-i64::try_from(count).unwrap_or(0));
     }
 
@@ -47,7 +50,7 @@ impl Queue {
             Some(client) => client.push_back(job),
             None => self.clients.push_back(VecDeque::from([job])),
         }
-        self.count += 1;
+        self.count.fetch_add(1, Ordering::Release);
         self.deferred.add_i64(1);
     }
 

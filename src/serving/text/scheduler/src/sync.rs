@@ -38,8 +38,10 @@ pub fn wait_until<'a, T>(
     }
 }
 
+#[allow(clippy::cast_possible_truncation)]
 pub fn milliseconds(duration: Duration) -> f64 {
-    duration.as_nanos() as f64 / 1e6
+    // 64 bits hold 584 years, and convert in one instruction.
+    duration.as_nanos() as u64 as f64 / 1e6
 }
 
 /// Milliseconds since `start`.
