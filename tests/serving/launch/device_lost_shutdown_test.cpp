@@ -35,6 +35,10 @@ namespace {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
+/// Between a loss and the end of the request that had it. The server finds the
+/// loss before, and must wait for the answer.
+constexpr auto kLateAnswer = 300ms;
+
 /// Loses the device with its first request.
 class LostRunner final : public gufo::ext::ImageRunner {
 public:
@@ -42,6 +46,7 @@ public:
       const gufo::ext::ImageRequest&,
       const gufo::ext::CancellationCheck&) override {
     lost_ = true;
+    std::this_thread::sleep_for(kLateAnswer);
     throw std::runtime_error("the driver failed");
   }
   bool DeviceLost() const override { return lost_; }
@@ -59,6 +64,7 @@ public:
       const std::function<bool()>&, gufo::ext::RerankScores*, std::string*,
       const gufo::ext::RerankRequestOptions&) override {
     lost_ = true;
+    std::this_thread::sleep_for(kLateAnswer);
     return gufo::ext::RerankStatus::kDeviceLost;
   }
   bool device_lost() const noexcept override { return lost_; }

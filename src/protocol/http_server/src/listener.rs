@@ -183,15 +183,22 @@ mod tests {
     use bytes::Bytes;
     use http::Request;
     use http_body_util::BodyExt;
+    use socket2::SockRef;
     use std::io::{Read, Write};
     use std::net::TcpStream;
-    use std::sync::mpsc::{Sender, channel};
+    use std::sync::mpsc::{Receiver, Sender, channel};
     use std::time::Instant;
 
     /// More than the sockets of a connection hold.
     const LARGE: usize = 32 << 20;
 
-    /// Answers `/large` at once and anything else after the stop.
+    /// A stream that fits into the buffer of a connection, but not into its
+    /// socket with a `SMALL` send buffer.
+    const STREAM: usize = 384 << 10;
+    const SMALL: usize = 16 << 10;
+
+    /// Answers `/large` at once, `/pieces` as a stream, and anything else after
+    /// the stop.
     struct Answers {
         large: Bytes,
         began: Mutex<Sender<()>>,
@@ -202,6 +209,14 @@ mod tests {
             let (head, exchange) = request.into_parts();
             let (large, began) = (self.large.clone(), self.began.lock().unwrap().clone());
             let reply = exchange.run(head, move |request, responder| {
+                if request.path() == "/pieces" {
+                    responder.respond_stream(200, Vec::new(), false, |write| {
+                        large[..STREAM].chunks(64 << 10).all(write)
+                    });
+                    // The client may be gone by now.
+                    let _ = began.send(());
+                    return;
+                }
                 began.send(()).unwrap();
                 while request.path() != "/large" && !request.cancel.is_cancelled() {
                     std::thread::yield_now();
@@ -220,18 +235,18 @@ mod tests {
         }
     }
 
-    /// Stops a server while its clients have one request each, and returns
-    /// what `then` makes of them and how long the server took to end.
-    fn stopped<T>(
-        paths: &[&str],
-        keep: &str,
-        then: impl FnOnce(Vec<TcpStream>) -> T,
-    ) -> (T, Duration) {
+    /// Runs a server for `clients` connections while `test` uses it. A request
+    /// tells `test` that it began, or for `/pieces` that it ended.
+    fn served<T>(
+        clients: usize,
+        send_buffer: Option<usize>,
+        test: impl FnOnce(&GufoHttpServer, &Receiver<()>) -> T,
+    ) -> T {
         let (began, begins) = channel();
         let answers = Answers { large: vec![b'x'; LARGE].into(), began: Mutex::new(began) };
         let options = ConnectionOptions {
             max_request_body_bytes: 0,
-            max_connections: paths.len(),
+            max_connections: clients,
             sse_heartbeat_interval: Duration::ZERO,
             keep_alive: true,
             keep_alive_idle_timeout: Duration::from_secs(20),
@@ -240,13 +255,37 @@ mod tests {
             application: Arc::new(answers),
         };
         let server = GufoHttpServer::start("127.0.0.1", 0, options).unwrap();
+        if let Some(size) = send_buffer {
+            // Its connections inherit it.
+            let listener = server.listener.lock().unwrap();
+            SockRef::from(listener.as_ref().unwrap()).set_send_buffer_size(size).unwrap();
+        }
         std::thread::scope(|scope| {
             let run = scope.spawn(|| server.run());
+            let made = test(&server, &begins);
+            run.join().unwrap().unwrap();
+            made
+        })
+    }
+
+    fn send(server: &GufoHttpServer, request: &str, keep: &str) -> TcpStream {
+        let mut client = TcpStream::connect(("127.0.0.1", server.port())).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        write!(client, "GET {request}\r\nHost: t\r\nConnection: {keep}\r\n\r\n").unwrap();
+        client
+    }
+
+    /// Stops a server while its clients have one request each, and returns
+    /// what `then` makes of them and how long the server took to end.
+    fn stopped<T>(
+        paths: &[&str],
+        keep: &str,
+        then: impl FnOnce(Vec<TcpStream>) -> T,
+    ) -> (T, Duration) {
+        let mut start = Instant::now();
+        let made = served(paths.len(), None, |server, begins| {
             let clients = paths.iter().map(|path| {
-                let mut client = TcpStream::connect(("127.0.0.1", server.port())).unwrap();
-                client.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-                write!(client, "GET {path} HTTP/1.1\r\nHost: t\r\nConnection: {keep}\r\n\r\n")
-                    .unwrap();
+                let client = send(server, &format!("{path} HTTP/1.1"), keep);
                 begins.recv().unwrap();
                 if *path == "/large" {
                     // The answer has begun.
@@ -256,11 +295,10 @@ mod tests {
             });
             let clients = clients.collect();
             server.stop();
-            let start = Instant::now();
-            let made = then(clients);
-            run.join().unwrap().unwrap();
-            (made, start.elapsed())
-        })
+            start = Instant::now();
+            then(clients)
+        });
+        (made, start.elapsed())
     }
 
     fn read(mut client: TcpStream) -> usize {
@@ -279,6 +317,21 @@ mod tests {
             assert_eq!(sizes, [LARGE, 0, LARGE], "{keep}");
             assert!(took < Duration::from_secs(2), "{keep}: {took:?}");
         }
+    }
+
+    /// Its end is the end of the connection, although the client asks for more.
+    #[test]
+    fn a_finished_stream_for_an_old_client_is_written_after_the_stop() {
+        let size = served(1, Some(SMALL), |server, ended| {
+            let client = send(server, "/pieces HTTP/1.0", "keep-alive");
+            ended.recv().unwrap();
+            // The last pieces leave the queue for the buffer of the connection.
+            std::thread::sleep(Duration::from_millis(50));
+            server.stop();
+            std::thread::sleep(Duration::from_millis(50));
+            read(client)
+        });
+        assert_eq!(size, STREAM);
     }
 
     #[test]

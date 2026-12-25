@@ -620,6 +620,7 @@ pub(crate) async fn serve_connection(
             slot.mark_serving();
             let n = served.fetch_add(1, Ordering::AcqRel) + 1;
             let client_wants_keep = client_requests_keep_alive(&req);
+            let old_client = req.version() == Version::HTTP_10;
             let force_close = !options.keep_alive
                 || !client_wants_keep
                 || n >= options.max_requests_per_connection;
@@ -636,10 +637,15 @@ pub(crate) async fn serve_connection(
             )
             .await;
             let saw_trailing = pipelined.swap(false, Ordering::AcqRel);
+            // Only the end of the connection ends a body without a length for a
+            // client of HTTP/1.0, whatever the header says.
             let closing = resp
                 .headers()
                 .get(http::header::CONNECTION)
-                .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"close"));
+                .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"close"))
+                || (old_client
+                    && resp.body().size_hint().exact().is_none()
+                    && !resp.headers().contains_key(http::header::CONTENT_LENGTH));
             let after = if resp.status() == StatusCode::SWITCHING_PROTOCOLS {
                 AfterResponse::Keep
             } else if closing {
