@@ -159,11 +159,27 @@ void TestCgroupLimit() {
   host.gtt_charged.reset();
   HostMemorySample full = host;
   full.available = 40 * kGiB;
-  Expect(Decide(false, gpu, full).residency == Residency::kRefused,
-         "the host is too full");
+  const auto too_full = Decide(false, gpu, full);
+  Expect(too_full.residency == Residency::kRefused &&
+             too_full.available_bytes == 40 * kGiB,
+         "the host is too full, and the error says so, not the limit");
   const auto both = Decide({}, gpu, full);
   Expect(both.residency == Residency::kStreamed && !both.limit_unproven,
          "the limit is not the reason then");
+  // GTT other processes use is not free, whatever HIP reports.
+  GpuHeapSample busy = gpu;
+  busy.gtt_used = 140 * kGiB;
+  const auto used = Decide(false, busy, host);
+  Expect(used.residency == Residency::kRefused &&
+             used.available_bytes == 40 * kGiB,
+         "used GTT counts");
+  // The pools are the current card's, not those the host sample read.
+  HostMemorySample other_card = container;
+  other_card.gtt_charged.reset();
+  other_card.gtt_total = 8 * kGiB;
+  other_card.vram_total = 16 * kGiB;
+  Expect(Decide(false, gpu, other_card).residency == Residency::kResident,
+         "another card's pools do not count");
   GpuHeapSample small = gpu;
   small.heap_free = kModel + kReserve - 1;
   Expect(Decide(false, small, host).residency == Residency::kRefused,

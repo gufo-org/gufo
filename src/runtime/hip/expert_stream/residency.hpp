@@ -17,8 +17,8 @@ namespace gufo::expert_stream {
 /* The GPU heap hip::WeightAllocator takes weights from, and the pools behind
  * it. The amdgpu driver gives an integrated GPU's device memory out of VRAM
  * (what the BIOS reserves, which the host does not see) when VRAM is at least
- * as large as the GTT limit, else out of GTT, which is host memory. Zero:
- * unknown. */
+ * as large as the GTT limit (since kernel 6.15), else out of GTT, which is host
+ * memory. Zero: unknown. */
 struct GpuHeapSample {
   uint64_t heap_free = 0;  // mem::MemGetInfo
   uint64_t vram_total = 0, vram_used = 0;
@@ -51,6 +51,9 @@ struct GpuHeapRoom {
     return std::nullopt;
   const bool unproven = !host.gtt_charged.has_value();
   host.gtt_charged = false;
+  // The sample's pools are those of the card with the most GTT.
+  host.gtt_total = gpu.gtt_total;
+  host.vram_total = gpu.vram_total;
   return GpuHeapRoom{std::min({gpu.heap_free, left(gpu.gtt_total, gpu.gtt_used),
                                ext::SnapshotCeilingTerms(host, 0).host}),
                      unproven};
@@ -93,8 +96,8 @@ struct ResidencyDecision {
   const bool gpu_fits = gpu_needed <= gpu->bytes;
   if (gpu_fits && gpu->limit_unproven && !stream.has_value()) {
     decision.limit_unproven = true;
-  } else if (gpu_fits ||
-             (!gpu->limit_unproven && gpu->bytes > decision.available_bytes)) {
+  } else if (gpu_fits || ((!gpu->limit_unproven || stream.has_value()) &&
+                          gpu->bytes > decision.available_bytes)) {
     decision.needed_bytes = gpu_needed;
     decision.available_bytes = gpu->bytes;
     if (gpu_fits)
