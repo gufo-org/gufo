@@ -121,21 +121,26 @@ impl Bus {
             State::Ready => memory.promised_bytes,
             State::Stopping => 0,
         };
-        let need = memory
-            .need
-            .map_or((0, 0, None), |need| (need.bytes, need.managed_bytes, need.error_bytes));
+        // More can fall back to managed memory than was planned. It is gone from
+        // the machine already, so the others must not wait for it.
+        let (need, managed) = memory.need.map_or(((0, None), 0), |need| {
+            let managed = need.managed_bytes.max(memory.managed_bytes);
+            ((need.bytes, need.error_bytes), managed)
+        });
         self.own.send_if_modified(|own| {
             let moved = own.held_bytes.abs_diff(memory.held_bytes) >= STEP_BYTES
                 || own.expected_bytes.abs_diff(expected) >= STEP_BYTES
+                || own.managed_bytes.abs_diff(managed) >= STEP_BYTES
                 || own.releasable_bytes.unwrap_or(0).abs_diff(memory.releasable_bytes)
                     >= STEP_BYTES;
-            let known = (own.need_bytes, own.managed_bytes, own.need_error_bytes) == need;
+            let known = (own.need_bytes, own.need_error_bytes) == need;
             if own.state == state.name() && !moved && known {
                 return false;
             }
             state.name().clone_into(&mut own.state);
             (own.held_bytes, own.expected_bytes) = (memory.held_bytes, expected);
-            (own.need_bytes, own.managed_bytes, own.need_error_bytes) = need;
+            (own.need_bytes, own.need_error_bytes) = need;
+            own.managed_bytes = managed;
             own.releasable_bytes = Some(memory.releasable_bytes);
             true
         });

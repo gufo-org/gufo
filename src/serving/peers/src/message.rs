@@ -36,8 +36,9 @@ pub struct Status {
     pub expected_bytes: u64,
     /// What its model announced to hold once it is ready; 0 when it did not.
     pub need_bytes: u64,
-    /// The part of the need that is managed memory. It is gone from the machine,
-    /// but `held_bytes` never shows it. 0 when there is none.
+    /// The part of the need that is managed memory: what the model planned, or
+    /// what it has taken if that is more. `held_bytes` never shows it. 0 when
+    /// there is none.
     pub managed_bytes: u64,
     /// The largest error of that number measured in this setup; none when it was
     /// never measured.

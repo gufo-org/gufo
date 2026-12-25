@@ -2,6 +2,7 @@
 //! each other, killed and stopped, is in tests/cli/serve/peers_program_test.py.
 
 use crate::bus;
+use crate::fit::shortage;
 use crate::message::{
     self, LIST_BYTES, List, MAX_CONNECTIONS, Malformed, Message, Peer, STATUS_BYTES, Status,
 };
@@ -380,6 +381,38 @@ fn an_announced_need_replaces_the_size_of_the_files() {
     // Ready, it is expected to take what it promised, and the need stays.
     member.set_state(State::Ready);
     told(GIB, 14 * GIB, Some(GIB));
+}
+
+/// State or buffers can go to managed memory that nobody planned. The available
+/// memory lacks that part already, so another server must not count it again.
+#[test]
+fn what_falls_back_while_loading_counts_once() {
+    let base = TempDir::new("peers");
+    let _host = Process::new(&base, "host", BEAT);
+    models(&base, 1);
+    let member = Process::new(&base, "member", BEAT);
+    member.managed.store(10 * GIB, Ordering::Relaxed);
+    member.held.store(30 * GIB, Ordering::Relaxed);
+    member.announce(need(45));
+    let list = until(&base, |list| {
+        list.peers
+            .values()
+            .any(|peer| (peer.status.need_bytes, peer.status.held_bytes) == (45 * GIB, 30 * GIB))
+    });
+    // Of 128, 40 are the member's and 6 the system's. It takes 5 more, and 70
+    // of the other 77 are needed.
+    let machine = Machine {
+        total_bytes: 128 * GIB,
+        available_bytes: 82 * GIB,
+        gpu_used_bytes: 30 * GIB,
+        gpu_free_bytes: 90 * GIB,
+        hidden_cache: false,
+    };
+    let own = |bytes| Memory { need: Some(need(bytes)), ..Memory::default() };
+    let others = list.peers.values().filter(|peer| peer.status.model == "member");
+    assert_eq!(shortage("llm", &own(70), &machine, others.clone()), None);
+    let found = shortage("llm", &own(80), &machine, others).unwrap();
+    assert_eq!(found.missing_bytes, 3 * GIB);
 }
 
 /// Nothing else happens by itself here, so each part follows from the last.
