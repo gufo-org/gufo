@@ -21,3 +21,6 @@ tokio = { version = "=1.45.1", default-features = false, features = ["rt", "net"
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 # Calls the HttpConnector and Tunnel services.
 tower-service = { version = "=0.3.3", default-features = false }
+
+[dev-dependencies]
+gufo-testing = { path = "../../../tests/support/rust" }

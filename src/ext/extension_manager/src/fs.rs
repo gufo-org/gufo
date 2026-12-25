@@ -133,23 +133,14 @@ pub fn read_unchecked(path: &Path) -> Result<Vec<u8>> {
     Ok(read(path)?.unwrap_or_default())
 }
 
-/// A fresh temporary directory for one test.
-#[cfg(test)]
-pub fn scratch(name: &str) -> PathBuf {
-    let root =
-        std::env::temp_dir().join(format!("gufo-extension-manager-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    root
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gufo_testing::TempDir;
 
     #[test]
     fn absence_follows_fs_status() {
-        let root = scratch("absence");
+        let root = TempDir::new("absence");
         let file = root.join("file");
         std::fs::write(&file, b"x").unwrap();
         assert!(exists(&file).unwrap());
@@ -169,7 +160,7 @@ mod tests {
 
     #[test]
     fn reads_keep_the_cpp_messages() {
-        let root = scratch("reads");
+        let root = TempDir::new("reads");
         let missing = root.join("missing");
         assert_eq!(
             read_text(&missing),

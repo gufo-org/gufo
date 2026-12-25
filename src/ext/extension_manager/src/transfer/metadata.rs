@@ -238,6 +238,7 @@ pub fn fetch_all(releases: &[Release], cache: &Path) -> Result<Vec<Metadata>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gufo_testing::TempDir;
 
     fn release(revision: &str) -> Release {
         Release {
@@ -251,7 +252,7 @@ mod tests {
 
     #[test]
     fn checks_the_revision_then_reads_the_cache() {
-        let dir = crate::fs::scratch("metadata");
+        let dir = TempDir::new("metadata");
         let short = fetch(&release("abc"), &dir).unwrap();
         assert_eq!(short, Err(b"reviewed revision is not a commit: abc".to_vec()));
         let revision = "0123456789abcdef0123456789abcdef01234567";

@@ -443,6 +443,7 @@ dependencies = [
  "clap",
  "gufo-http-client",
  "gufo-json",
+ "gufo-testing",
 ]
 
 [[package]]
@@ -499,6 +500,7 @@ version = "0.0.0"
 dependencies = [
  "bytes",
  "gufo-ffi",
+ "gufo-testing",
  "http",
  "http-body-util",
  "hyper",

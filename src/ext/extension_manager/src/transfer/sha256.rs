@@ -68,10 +68,11 @@ pub fn file_hex(path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gufo_testing::TempDir;
 
     #[test]
     fn hashers_match_the_file_digest() {
-        let dir = crate::fs::scratch("sha256");
+        let dir = TempDir::new("sha256");
         let file = dir.join("data");
         std::fs::write(&file, b"abc").unwrap();
         let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";

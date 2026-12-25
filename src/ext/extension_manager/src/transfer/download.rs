@@ -1012,6 +1012,7 @@ pub fn fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gufo_testing::{Server, TempDir, reply};
 
     #[test]
     fn sizes_and_numbers_read_as_in_cpp() {
@@ -1055,26 +1056,12 @@ mod tests {
         }
     }
 
-    /// An endpoint that answers 404 to every request.
-    fn missing_endpoint() -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                let mut request = [0u8; 4096];
-                let _ = std::io::Read::read(&mut stream, &mut request);
-                let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
-            }
-        });
-        format!("http://{address}")
-    }
-
     #[test]
     fn free_space_is_checked_before_part_files_take_it() {
         let _env = crate::host::env::lock();
-        let endpoint = missing_endpoint();
+        let endpoint = Server::new(|_| reply(404, &[], "")).url();
         crate::host::env::set("HF_ENDPOINT", Some(Path::new(&endpoint)));
-        let root = crate::fs::scratch("download-space");
+        let root = TempDir::new("download-space");
         crate::host::env::set("HF_HUB_CACHE", Some(&root.join("hub")));
         let (store, mib) = (root.join("store"), 1u64 << 20);
         let options = Options { connections: 2, chunk_bytes: mib, ..Options::default() };
@@ -1117,7 +1104,6 @@ mod tests {
 
         crate::host::env::set("HF_ENDPOINT", None);
         crate::host::env::set("HF_HUB_CACHE", None);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1128,7 +1114,7 @@ mod tests {
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
         crate::host::env::set("HF_ENDPOINT", Some(Path::new(&endpoint)));
-        let root = crate::fs::scratch("download-offline");
+        let root = TempDir::new("download-offline");
         crate::host::env::set("HF_HUB_CACHE", Some(&root.join("hub")));
         let store = root.join("store");
         for size in [1u64 << 10, 3 << 20] {
@@ -1156,6 +1142,5 @@ mod tests {
         }
         crate::host::env::set("HF_ENDPOINT", None);
         crate::host::env::set("HF_HUB_CACHE", None);
-        let _ = std::fs::remove_dir_all(root);
     }
 }

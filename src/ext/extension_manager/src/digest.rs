@@ -74,6 +74,7 @@ pub fn tree(host: &mut impl Host, root: &Path) -> Result<String> {
 mod tests {
     use super::*;
     use crate::host::test::Script;
+    use gufo_testing::TempDir;
 
     fn fed(root: &Path) -> Vec<u8> {
         let mut host = Script::default();
@@ -83,7 +84,7 @@ mod tests {
 
     #[test]
     fn names_then_contents_in_component_order() {
-        let root = fs::scratch("digest-order");
+        let root = TempDir::new("digest-order");
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::write(root.join("a/b"), b"1").unwrap();
         std::fs::write(root.join("a-b"), b"2").unwrap();
@@ -94,7 +95,7 @@ mod tests {
 
     #[test]
     fn an_empty_tree_hashes_nothing() {
-        let root = fs::scratch("digest-empty");
+        let root = TempDir::new("digest-empty");
         std::fs::create_dir_all(root.join("empty/dir")).unwrap();
         assert_eq!(fed(&root), b"");
         fs::remove_all(&root).unwrap();
@@ -104,7 +105,7 @@ mod tests {
     #[cfg(unix)]
     fn symlinks_and_unreadable_files() {
         use std::os::unix::fs::{PermissionsExt, symlink};
-        let root = fs::scratch("digest-links");
+        let root = TempDir::new("digest-links");
         std::fs::create_dir_all(root.join("dir")).unwrap();
         std::fs::write(root.join("dir/file"), b"x").unwrap();
         symlink("dir/file", root.join("link")).unwrap();
@@ -121,7 +122,7 @@ mod tests {
 
     #[test]
     fn a_missing_root_fails() {
-        let root = fs::scratch("digest-missing").join("missing");
+        let root = TempDir::new("digest-missing").join("missing");
         let mut host = Script::default();
         assert!(matches!(tree(&mut host, &root), Err(crate::error::Error::Message(_))));
     }
