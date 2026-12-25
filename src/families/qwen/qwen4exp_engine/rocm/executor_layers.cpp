@@ -2133,8 +2133,10 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
       (gate.type == GgmlType::kQ4_K || gate.type == GgmlType::kQ5_K);
   auto* groups = group ? reinterpret_cast<std::int32_t*>(s_.up_e) : nullptr;
   // The router's weights are mostly cached by the mixer before it: read the
-  // shared expert's gate and up projections ahead beside it.
-  if (decode_overlap_ && SharedExpertOverlaps(l, n_tokens))
+  // shared expert's gate and up projections ahead beside it. Passes of several
+  // rows gain nothing from it with BF16 ones (Qwen4 UD-Q8).
+  if (decode_overlap_ && SharedExpertOverlaps(l, n_tokens) &&
+      (n_tokens == 1 || l.shexp_gate.type == GgmlType::kQ8_0))
     Prefetch(n_tokens, &l.shexp_gate, WeightBytes(l.shexp_gate), &l.shexp_up,
              WeightBytes(l.shexp_up));
   // Router logits and the shared-expert gate come out of one GEMM.
