@@ -34,6 +34,12 @@ add_test(NAME services_program_test
     $<TARGET_FILE:gufo_services_program> $<$<BOOL:${ENGINE_ENABLE_HIP}>:--hip>)
 set_tests_properties(services_program_test PROPERTIES
   LABELS "cpu;server;cli" PROCESSORS 4 TIMEOUT 120)
+add_test(NAME server_program_test
+  COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/server_program_test.py
+    $<TARGET_FILE:gufo_services_program>)
+set_tests_properties(server_program_test PROPERTIES
+  LABELS "cpu;server;cli" PROCESSORS 4 TIMEOUT 120)
 add_test(NAME media_program_test
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/media_program_test.py
     $<TARGET_FILE:gufo_services_program>)
