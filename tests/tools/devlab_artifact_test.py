@@ -159,6 +159,8 @@ def http_error(code, body=b'', **headers):
 
 
 class Response(io.BytesIO):
+    headers = Message()
+
     def __enter__(self):
         return self
 

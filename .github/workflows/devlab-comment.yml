@@ -59,6 +59,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # The hourly request quota is shared by every job; reading it is free.
+          quota() {
+            gh api rate_limit --jq '.resources.core |
+              "GitHub API: x-ratelimit-used \(.used), x-ratelimit-remaining \(.remaining)"' || true
+          }
+          quota
+          trap quota EXIT
           marker='<!-- devlab-functional -->'
           running='<!-- devlab-functional:running -->'
 

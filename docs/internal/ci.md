@@ -49,6 +49,13 @@ error. Noisy but complete comparisons pass with a visible warning, on ordinary
 and release PRs alike. See [testing](testing.md#text-api-functional-tests) for
 how checks are selected.
 
+All jobs of all workflows share one hourly quota of GitHub API requests. When it
+is spent, a functional run still starts: the pending status only informs, so a
+failure to set it is a warning. The result is what merging requires, so
+`tools/ci/devlab_status.py` waits for up to 65 minutes to set it and fails the
+job otherwise; a manual run waits the same way for its authorization. Jobs that
+call the API log the quota's `x-ratelimit-used` and `x-ratelimit-remaining`.
+
 ## Caches
 
 Compiler and dependency caches restore and save in separate steps. Saves run
