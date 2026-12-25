@@ -190,6 +190,11 @@ fn every_machine_is_reported_as_recorded() {
     names.sort();
     assert!(names.len() > 20, "the recorded machines are missing");
     for name in names {
+        // A directory stands for a file that opens and cannot be read. Windows
+        // does not open one.
+        if cfg!(windows) && name == "unreadable_power_mode" {
+            continue;
+        }
         let (tree, host) = load(&name);
         let got = report(&tree.sysfs(), &host);
         let want = fs::read_to_string(machines().join(format!("{name}.expected"))).unwrap();
