@@ -125,6 +125,13 @@ unsafe impl Send for Host {}
 #[allow(unsafe_code)]
 unsafe impl Sync for Host {}
 
+/// The Rust services behind the table's pointers, which every request shares.
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<gufo_embed::GufoEmbedService>();
+    shared::<gufo_decision::GufoDecisionService>();
+};
+
 #[allow(unsafe_code)]
 impl Host {
     /// `None` when a callback every server needs is missing.
