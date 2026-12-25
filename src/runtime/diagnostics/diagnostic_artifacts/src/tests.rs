@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use gufo_json::{Limits, Object, Value, parse_value};
 
@@ -243,6 +244,29 @@ fn sizes_are_positive_and_fit() {
     }
 }
 
+/// With a clock of its own, so that the speed of the machine does not matter.
+#[test]
+fn a_measurement_goes_on_until_count_and_time_are_reached() {
+    for (repetitions, duration_ms, step, count) in
+        [(5, 0, 1, 5), (1, 20, 7, 3), (1, 20, 10, 2), (1, 20, 40, 1), (4, 20, 7, 4)]
+    {
+        let options =
+            bandwidth::Options { warmup: 0, repetitions, duration_ms, working_set_bytes: 1 };
+        let (mut now, mut runs) = (Duration::ZERO, Vec::new());
+        let clock = || {
+            now += Duration::from_millis(step);
+            now
+        };
+        let path = bandwidth::measure(&options, "path", clock, |run| {
+            runs.push(run);
+            (0.5, 1e9)
+        });
+        assert_eq!(path.samples, vec![2.0; count]);
+        assert_eq!(runs, (0..count).collect::<Vec<_>>());
+        assert_eq!(path.elapsed_ms.round(), (count as u64 * step) as f64);
+    }
+}
+
 #[test]
 fn the_processor_is_measured_as_long_and_as_often_as_asked() {
     let mut options = bandwidth::Options {
@@ -262,7 +286,8 @@ fn the_processor_is_measured_as_long_and_as_often_as_asked() {
     }
     (options.repetitions, options.duration_ms) = (1, 20);
     for path in measure_cpu(&options, sum) {
-        assert!(path.samples.len() > 1 && path.elapsed_ms >= 20.0);
+        // A slow machine needs only one sample for it.
+        assert!(!path.samples.is_empty() && path.elapsed_ms >= 20.0);
     }
 }
 

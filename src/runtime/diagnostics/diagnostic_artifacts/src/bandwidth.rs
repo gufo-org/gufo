@@ -2,7 +2,7 @@
 //! memory.
 
 use std::hint::black_box;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::SCHEMA;
 use crate::format::{left, lines, list, object, push, significant};
@@ -47,22 +47,22 @@ pub struct Report {
     pub paths: Vec<PathResult>,
 }
 
-/// Runs `iteration` as often and as long as `options` ask. It returns the
-/// seconds that count and the bytes moved in them.
-fn measure(
+/// Runs `iteration` as often and as long as `options` ask, by the clock
+/// `elapsed`. It returns the seconds that count and the bytes moved in them.
+pub(crate) fn measure(
     options: &Options,
     name: &str,
+    mut elapsed: impl FnMut() -> Duration,
     mut iteration: impl FnMut(usize) -> (f64, f64),
 ) -> PathResult {
     let mut samples = Vec::new();
-    let started = Instant::now();
     let mut elapsed_ms = 0.0;
     while samples.len() < options.repetitions as usize
         || elapsed_ms < f64::from(options.duration_ms)
     {
         let (seconds, bytes) = iteration(samples.len());
         samples.push(bytes / 1e9 / seconds.max(1e-9));
-        elapsed_ms = started.elapsed().as_secs_f64() * 1e3;
+        elapsed_ms = elapsed().as_secs_f64() * 1e3;
     }
     PathResult {
         backend: b"cpu".to_vec(),
@@ -76,6 +76,12 @@ fn measure(
         reason: Vec::new(),
         samples,
     }
+}
+
+/// The time from now on.
+fn stopwatch() -> impl Fn() -> Duration {
+    let started = Instant::now();
+    move || started.elapsed()
 }
 
 /// Copies, reads and fills a buffer of the working set's size. `sum` is the
@@ -94,7 +100,7 @@ pub fn measure_cpu(options: &Options, sum: impl Fn(&[u8]) -> u64) -> Vec<PathRes
         target.copy_from_slice(black_box(&source));
     }
     let mut copied = true;
-    let mut copy = measure(options, "cpu_copy", |_| {
+    let mut copy = measure(options, "cpu_copy", stopwatch(), |_| {
         target.fill(0);
         black_box(&mut target);
         let start = Instant::now();
@@ -111,7 +117,7 @@ pub fn measure_cpu(options: &Options, sum: impl Fn(&[u8]) -> u64) -> Vec<PathRes
     for _ in 0..options.warmup {
         total = black_box(sum(black_box(&source)));
     }
-    let mut read = measure(options, "cpu_read", |_| {
+    let mut read = measure(options, "cpu_read", stopwatch(), |_| {
         let start = Instant::now();
         total = black_box(sum(black_box(&source)));
         (start.elapsed().as_secs_f64(), size as f64)
@@ -123,7 +129,7 @@ pub fn measure_cpu(options: &Options, sum: impl Fn(&[u8]) -> u64) -> Vec<PathRes
         black_box(&mut target);
     }
     let mut filled = true;
-    let mut write = measure(options, "cpu_write", |run| {
+    let mut write = measure(options, "cpu_write", stopwatch(), |run| {
         let value = (run + 0x5A) as u8;
         let start = Instant::now();
         target.fill(black_box(value));

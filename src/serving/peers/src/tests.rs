@@ -851,7 +851,12 @@ fn who_does_not_take_part_can_read_the_list() {
     // The last one takes its socket along.
     assert!(directory(&base).join("bus.sock").exists());
     drop(host);
-    assert!(!directory(&base).join("bus.sock").exists());
+    // On a slow machine it ends only after `drop` stopped waiting for it.
+    let deadline = Instant::now() + SOON;
+    while directory(&base).join("bus.sock").exists() {
+        assert!(Instant::now() < deadline, "the last one left its socket");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert_eq!(list().unwrap(), []);
     drop(UnixListener::bind(directory(&base).join("bus.sock")).unwrap());
     assert_eq!(list().unwrap(), []);
