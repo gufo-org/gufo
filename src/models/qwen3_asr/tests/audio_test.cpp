@@ -7,11 +7,14 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "tests/support/source_path.hpp"
 
 namespace qwen3_asr = gufo::models::qwen3_asr;
 
@@ -126,29 +129,28 @@ double Cosine(std::span<const float> left, std::span<const float> right) {
 }  // namespace
 
 int main() {
-  const char* configured = std::getenv("QWEN3_ASR_ARTIFACTS");
-  // No default location: the test skips unless QWEN3_ASR_ARTIFACTS is set.
-  const std::filesystem::path artifacts =
-      configured != nullptr ? configured : "";
-  if (artifacts.empty() ||
-      !std::filesystem::is_regular_file(artifacts / "waveform.npy") ||
-      !std::filesystem::is_regular_file(artifacts / "input_features.npy")) {
-    std::cerr << "SKIP qwen3_asr_audio_test: reference artifacts unavailable\n";
-    return 77;
-  }
-
-  std::vector<std::size_t> waveform_shape;
-  const std::vector<float> waveform =
-      ReadNpyFloat(artifacts / "waveform.npy", &waveform_shape);
-  Check(waveform_shape == std::vector<std::size_t>({240820}),
-        "reference waveform shape changed");
+  // The official code reads the same samples from this recording.
+  std::ifstream input(gufo::testing::SourcePath(GUFO_QWEN3_ASR_RECORDING),
+                      std::ios::binary);
+  Check(input.good(), "cannot open the recording");
+  const std::vector<char> bytes((std::istreambuf_iterator<char>(input)),
+                                std::istreambuf_iterator<char>());
+  qwen3_asr::AudioBuffer audio;
+  std::string error;
+  Check(qwen3_asr::DecodeWav(std::as_bytes(std::span(bytes)), &audio, &error),
+        error);
+  const std::vector<float> waveform = qwen3_asr::ResampleMono16k(audio);
+  Check(waveform.size() == 160000U, "recording length changed");
 
   std::vector<std::size_t> expected_shape;
   const std::vector<float> expected =
-      ReadNpyFloat(artifacts / "input_features.npy", &expected_shape);
+      ReadNpyFloat(std::filesystem::path(
+                       gufo::testing::SourcePath(GUFO_QWEN3_ASR_REFERENCE)) /
+                       "input_features.npy",
+                   &expected_shape);
   const qwen3_asr::LogMelFeatures actual =
       qwen3_asr::ComputeLogMelFeatures(waveform);
-  Check(qwen3_asr::AudioEmbeddingTokenCount(actual.frames) == 196U,
+  Check(qwen3_asr::AudioEmbeddingTokenCount(actual.frames) == 130U,
         "reference audio token count changed");
   Check(qwen3_asr::AudioEmbeddingTokenCount(1U) == 1U &&
             qwen3_asr::AudioEmbeddingTokenCount(100U) == 13U &&

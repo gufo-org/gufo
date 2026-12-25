@@ -1073,6 +1073,11 @@ function(gufo_qwen3_asr_register_tests)
   if (NOT TARGET gufo_qwen3_asr)
     return()
   endif()
+  # The recording and the official model's values for it
+  # (src/models/qwen3_asr/tests/fixtures/reference/README.md).
+  set(reference_definitions
+    GUFO_QWEN3_ASR_RECORDING="${PROJECT_SOURCE_DIR}/tests/functional/fixtures/audio/clear-english-voice.wav"
+    GUFO_QWEN3_ASR_REFERENCE="${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/tests/fixtures/reference")
   add_executable(qwen3_asr_config_test
     ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/tests/config_test.cpp)
   target_link_libraries(qwen3_asr_config_test PRIVATE gufo_qwen3_asr)
@@ -1090,11 +1095,11 @@ function(gufo_qwen3_asr_register_tests)
 
   add_executable(qwen3_asr_audio_test
     ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/tests/audio_test.cpp)
-  target_link_libraries(qwen3_asr_audio_test PRIVATE gufo_qwen3_asr)
+  target_link_libraries(qwen3_asr_audio_test PRIVATE gufo_qwen3_asr gufo_test_source_path)
+  target_compile_definitions(qwen3_asr_audio_test PRIVATE ${reference_definitions})
   add_test(NAME qwen3_asr_audio_test COMMAND qwen3_asr_audio_test)
   set_tests_properties(qwen3_asr_audio_test PROPERTIES
-    LABELS "cpu;models;qwen3-asr;audio;quality;external-model"
-    SKIP_RETURN_CODE 77)
+    LABELS "cpu;models;qwen3-asr;audio;quality")
 
   add_executable(qwen3_asr_decode_test
     ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/tests/decode_test.cpp)
@@ -1115,10 +1120,11 @@ function(gufo_qwen3_asr_register_tests)
 
   add_executable(qwen3_asr_prompt_test
     ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/tests/prompt_test.cpp)
-  target_link_libraries(qwen3_asr_prompt_test PRIVATE gufo_qwen3_asr)
+  target_link_libraries(qwen3_asr_prompt_test PRIVATE gufo_qwen3_asr gufo_test_source_path)
+  target_compile_definitions(qwen3_asr_prompt_test PRIVATE ${reference_definitions})
   add_test(NAME qwen3_asr_prompt_test COMMAND qwen3_asr_prompt_test)
   set_tests_properties(qwen3_asr_prompt_test PROPERTIES
-    LABELS "cpu;models;qwen3-asr;tokenizer;prompt;quality;external-model"
+    LABELS "cpu;models;qwen3-asr;tokenizer;prompt;quality;external-model;qwen3-asr-gpu"
     SKIP_RETURN_CODE 77)
 
   add_executable(qwen3_asr_audio_api_test
@@ -1135,9 +1141,9 @@ function(gufo_qwen3_asr_register_tests)
     add_executable(qwen3_asr_audio_encoder_hip_test
       ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/tests/audio_encoder_hip_test.cpp)
     target_link_libraries(qwen3_asr_audio_encoder_hip_test PRIVATE
-      gufo_qwen3_asr gufo_qwen3_asr_hip hip::host)
+      gufo_qwen3_asr gufo_qwen3_asr_hip hip::host gufo_test_source_path)
     target_compile_definitions(qwen3_asr_audio_encoder_hip_test PRIVATE
-      ENGINE_ENABLE_HIP=1)
+      ENGINE_ENABLE_HIP=1 ${reference_definitions})
     add_test(NAME qwen3_asr_audio_encoder_hip_test
       COMMAND qwen3_asr_audio_encoder_hip_test)
     set_tests_properties(qwen3_asr_audio_encoder_hip_test PROPERTIES
@@ -1148,9 +1154,9 @@ function(gufo_qwen3_asr_register_tests)
     add_executable(qwen3_asr_text_decoder_hip_test
       ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/tests/text_decoder_hip_test.cpp)
     target_link_libraries(qwen3_asr_text_decoder_hip_test PRIVATE
-      gufo_qwen3_asr gufo_qwen3_asr_hip hip::host)
+      gufo_qwen3_asr gufo_qwen3_asr_hip hip::host gufo_test_source_path)
     target_compile_definitions(qwen3_asr_text_decoder_hip_test PRIVATE
-      ENGINE_ENABLE_HIP=1)
+      ENGINE_ENABLE_HIP=1 ${reference_definitions})
     add_test(NAME qwen3_asr_text_decoder_hip_test
       COMMAND qwen3_asr_text_decoder_hip_test)
     set_tests_properties(qwen3_asr_text_decoder_hip_test PROPERTIES
@@ -1161,7 +1167,9 @@ function(gufo_qwen3_asr_register_tests)
     add_executable(qwen3_asr_transcription_hip_test
       ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/tests/transcription_hip_test.cpp)
     target_link_libraries(qwen3_asr_transcription_hip_test PRIVATE
-      gufo_qwen3_asr gufo_qwen3_asr_hip hip::host)
+      gufo_qwen3_asr gufo_qwen3_asr_hip hip::host gufo_test_source_path)
+    target_compile_definitions(qwen3_asr_transcription_hip_test PRIVATE
+      ${reference_definitions})
     add_test(NAME qwen3_asr_transcription_hip_test
       COMMAND qwen3_asr_transcription_hip_test)
     set_tests_properties(qwen3_asr_transcription_hip_test PROPERTIES

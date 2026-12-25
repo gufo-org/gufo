@@ -14,11 +14,14 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "src/models/qwen3_asr/hip/audio_encoder_runtime.hpp"
 #include "src/models/qwen3_asr/hip/audio_ops.hpp"
 #include "tests/support/model_path.hpp"
+#include "tests/support/source_path.hpp"
 
 namespace qwen3_asr_hip = gufo::models::qwen3_asr::hip;
 
@@ -212,7 +215,9 @@ struct NpyFloat {
   std::vector<std::size_t> shape;
 };
 
-NpyFloat ReadNpyFloat(const std::filesystem::path& path) {
+template<typename Element>
+NpyFloat ReadNpy(const std::filesystem::path& path,
+                 std::string_view descriptor) {
   std::ifstream input(path, std::ios::binary);
   Check(input.good(), "cannot open reference NPY");
   char magic[6]{};
@@ -224,8 +229,9 @@ NpyFloat ReadNpyFloat(const std::filesystem::path& path) {
   const std::size_t header_size = major == 1 ? ReadU16(input) : ReadU32(input);
   std::string header(header_size, '\0');
   input.read(header.data(), static_cast<std::streamsize>(header.size()));
-  Check(header.find("'descr': '<f4'") != std::string::npos,
-        "reference NPY must be float32");
+  Check(header.find("'descr': '" + std::string(descriptor) + "'") !=
+            std::string::npos,
+        "unexpected reference NPY dtype");
   const std::size_t key = header.find("'shape'");
   const std::size_t open = header.find('(', key);
   const std::size_t close = header.find(')', open);
@@ -256,13 +262,26 @@ NpyFloat ReadNpyFloat(const std::filesystem::path& path) {
     elements *= dimension;
     position = end;
   }
-  result.values.resize(elements);
-  input.read(reinterpret_cast<char*>(result.values.data()),
-             static_cast<std::streamsize>(elements * sizeof(float)));
-  Check(
-      input.gcount() == static_cast<std::streamsize>(elements * sizeof(float)),
-      "reference NPY is truncated");
+  std::vector<Element> stored(elements);
+  input.read(reinterpret_cast<char*>(stored.data()),
+             static_cast<std::streamsize>(elements * sizeof(Element)));
+  Check(input.gcount() ==
+            static_cast<std::streamsize>(elements * sizeof(Element)),
+        "reference NPY is truncated");
+  if constexpr (std::is_same_v<Element, float>) {
+    result.values = std::move(stored);
+  } else {
+    result.values.resize(elements);
+    std::ranges::transform(stored, result.values.begin(), [](Element bits) {
+      return std::bit_cast<float>(static_cast<std::uint32_t>(bits) << 16U);
+    });
+  }
   return result;
+}
+
+// The model computes in bfloat16; the files hold the bits of its values.
+NpyFloat ReadBf16(const std::filesystem::path& path) {
+  return ReadNpy<std::uint16_t>(path, "<u2");
 }
 
 double Cosine(std::span<const float> left, std::span<const float> right) {
@@ -285,31 +304,29 @@ int main() {
   CheckAttentionTails();
   const std::filesystem::path model_root =
       gufo::testing::ModelPath("qwen3-asr", "QWEN3_ASR_MODEL_ROOT");
-  const char* configured_artifacts = std::getenv("QWEN3_ASR_ARTIFACTS");
-  // No default location: the test skips unless QWEN3_ASR_ARTIFACTS is set.
-  const std::filesystem::path artifacts =
-      configured_artifacts != nullptr ? configured_artifacts : "";
-  if (artifacts.empty() || model_root.empty() ||
-      !std::filesystem::is_regular_file(model_root / "config.json") ||
-      !std::filesystem::is_regular_file(artifacts / "input_features.npy") ||
-      !std::filesystem::is_regular_file(artifacts /
-                                        "audio_encoder_input.npy")) {
-    std::cerr << "SKIP qwen3_asr_audio_encoder_hip_test: model or artifacts "
-                 "unavailable\n";
+  if (model_root.empty()) {
+    std::cerr << "SKIP qwen3_asr_audio_encoder_hip_test: no model given\n";
     return 77;
   }
+  Check(std::filesystem::is_regular_file(model_root / "config.json"),
+        "no config.json in " + model_root.string());
+  const std::filesystem::path artifacts =
+      gufo::testing::SourcePath(GUFO_QWEN3_ASR_REFERENCE);
 
-  const NpyFloat features = ReadNpyFloat(artifacts / "input_features.npy");
-  Check(features.shape == std::vector<std::size_t>({1, 128, 1505}),
+  const NpyFloat features =
+      ReadNpy<float>(artifacts / "input_features.npy", "<f4");
+  Check(features.shape == std::vector<std::size_t>({1, 128, 1000}),
         "input feature oracle shape changed");
-  const NpyFloat expected = ReadNpyFloat(artifacts / "audio_encoder_input.npy");
-  Check(expected.shape == std::vector<std::size_t>({196, 1024}),
+  const NpyFloat expected =
+      ReadBf16(artifacts / "audio_encoder_input_bf16.npy");
+  Check(expected.shape == std::vector<std::size_t>({130, 1024}),
         "encoder-input oracle shape changed");
-  const NpyFloat expected_layer0 = ReadNpyFloat(artifacts / "audio_layer0.npy");
-  Check(expected_layer0.shape == std::vector<std::size_t>({196, 1024}),
+  const NpyFloat expected_layer0 =
+      ReadBf16(artifacts / "audio_layer0_bf16.npy");
+  Check(expected_layer0.shape == std::vector<std::size_t>({130, 1024}),
         "layer0 oracle shape changed");
-  const NpyFloat expected_final = ReadNpyFloat(artifacts / "audio_final.npy");
-  Check(expected_final.shape == std::vector<std::size_t>({196, 2048}),
+  const NpyFloat expected_final = ReadBf16(artifacts / "audio_final_bf16.npy");
+  Check(expected_final.shape == std::vector<std::size_t>({130, 2048}),
         "audio-final oracle shape changed");
 
   std::string error;
@@ -317,8 +334,8 @@ int main() {
       model_root.string(), &error);
   Check(runtime != nullptr, error);
   qwen3_asr_hip::AudioEncoderOutput actual;
-  Check(runtime->EncodeFrontend(features.values, 1505, &actual, &error), error);
-  Check(actual.tokens == 196 && actual.values.size() == expected.values.size(),
+  Check(runtime->EncodeFrontend(features.values, 1000, &actual, &error), error);
+  Check(actual.tokens == 130 && actual.values.size() == expected.values.size(),
         "native encoder-input shape differs");
 
   double squared_error = 0.0;
@@ -341,7 +358,7 @@ int main() {
         "native convolutional frontend diverges from official reference");
 
   qwen3_asr_hip::AudioEncoderTrace trace;
-  Check(runtime->Encode(features.values, 1505, &trace, &error), error);
+  Check(runtime->Encode(features.values, 1000, &trace, &error), error);
   const auto report = [](std::string_view name, std::span<const float> actual,
                          std::span<const float> reference) {
     Check(actual.size() == reference.size(), "encoder trace size differs");
@@ -368,7 +385,7 @@ int main() {
         "native audio layer0 diverges from official reference");
   const auto final_quality = report("qwen3_asr_audio_final", trace.final.values,
                                     expected_final.values);
-  Check(final_quality.first > 0.995 && final_quality.second < 0.1,
+  Check(final_quality.first > 0.999 && final_quality.second < 0.03,
         "native audio encoder final diverges from official reference");
 
   std::cout << "PASS qwen3_asr_audio_encoder_hip_test\n";
