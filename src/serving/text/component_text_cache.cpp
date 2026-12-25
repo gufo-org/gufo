@@ -4449,6 +4449,8 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
   struct Candidate {
     Impl::Entry* entry;
     std::optional<Clock::time_point> writing;
+    // Read once: the idle copy worker can change it during the sort.
+    std::pair<bool, Impl::Rank> rank;
   };
   std::vector<Candidate> order;
   {
@@ -4468,15 +4470,14 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
       if (entry.busy || entry.reserved || !entry.account ||
           (keep && *keep == i) || entry.account->charged_bytes() == 0)
         continue;
-      order.push_back({&entry, Impl::ObservedWrites(entry).since});
+      const auto writing = Impl::ObservedWrites(entry).since;
+      order.push_back(
+          {&entry, writing, {writing.has_value(), impl_->ColdRank(entry)}});
     }
-    std::ranges::sort(order, [&](const auto& a, const auto& b) {
-      return std::pair(a.writing.has_value(), impl_->ColdRank(*a.entry)) <
-             std::pair(b.writing.has_value(), impl_->ColdRank(*b.entry));
-    });
+    std::ranges::sort(order, {}, &Candidate::rank);
   }
   const auto now = Clock::now();
-  for (const auto& [entry, writing] : order) {
+  for (const auto& [entry, writing, rank] : order) {
     if (writing && (lossless || now - *writing < write_wait)) {
       ++deferred;
       continue;
