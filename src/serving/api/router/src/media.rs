@@ -6,11 +6,12 @@ use crate::form::{Checked, Refusal, concat, reject};
 use crate::host::{Host, Raised};
 use crate::json;
 use crate::media_request::Request;
-use crate::media_runner::{Capability, Created, Media};
 use crate::memory;
 use crate::reply::Answer;
-use gufo_json::{Limits, Number, Numbers, Object, Value, dump, parse_value};
-use gufo_media_service::{GufoMediaJobs, JobView, Record, Refusal as StoreRefusal, Status};
+use gufo_json::{Number, Numbers, Object, Value, dump};
+use gufo_media_service::{
+    Capability, Created, GufoMediaService, Job, Record, Refusal as StoreRefusal, Status,
+};
 use std::borrow::Cow;
 use std::fs::File;
 use std::time::Duration;
@@ -148,19 +149,19 @@ struct Snapshot {
     model: Vec<u8>,
     created_at: i64,
     record: Record,
-    /// The kind's own public fields, a JSON object.
-    metadata: Vec<u8>,
+    /// The kind's own public fields.
+    metadata: Object,
 }
 
 impl Snapshot {
-    fn of(job: &JobView<'_>) -> Result<Self, Raised> {
-        Ok(Self {
-            id: job.id().to_vec(),
-            model: job.model().to_vec(),
-            created_at: job.created_at(),
-            record: job.record(),
-            metadata: job.metadata().map_err(Raised)?,
-        })
+    fn of(job: &Job) -> Self {
+        Self {
+            id: job.id.clone(),
+            model: job.model.clone(),
+            created_at: job.created_at,
+            record: job.record().clone(),
+            metadata: job.payload.metadata(),
+        }
     }
 
     /// A job as it was queued, whatever the worker did with it since.
@@ -171,8 +172,7 @@ impl Snapshot {
 
     /// The kind's fields with those every job has, which win.
     fn fields(&self) -> Result<String, Raised> {
-        let metadata = parse_value(&self.metadata, Limits::NONE).ok();
-        let mut fields = metadata.and_then(Value::into_object).unwrap_or_default();
+        let mut fields = self.metadata.clone();
         let text = |bytes: &[u8]| Value::String(String::from_utf8_lossy(bytes).into_owned());
         #[allow(clippy::cast_precision_loss)] // As C++, which has no other number.
         let count = |value: u64| number(value as f64);
@@ -257,9 +257,9 @@ fn refused(
 /// A published file, opened now: it stays readable if the job is deleted or
 /// expires during the download. On Windows `File` shares delete access, so
 /// the job's files, and with them its ID, can be removed meanwhile.
-fn file_answer(jobs: &GufoMediaJobs, id: &[u8], name: &str) -> Result<Answer, Raised> {
+fn file_answer(media: &GufoMediaService, id: &[u8], name: &str) -> Result<Answer, Raised> {
     let unavailable = || error(503, b"the job content is unavailable", "content_unavailable");
-    let (path, media_type) = match jobs.file(id, name.as_bytes()) {
+    let (path, media_type) = match media.file(id, name) {
         Ok(file) => file,
         Err(StoreRefusal::NotReady) => {
             return error(409, b"the job has not completed", "job_not_ready");
@@ -278,22 +278,22 @@ fn file_answer(jobs: &GufoMediaJobs, id: &[u8], name: &str) -> Result<Answer, Ra
 
 /// `GET` and `DELETE` of a job, and `GET` of its files.
 fn find_job(
-    jobs: &GufoMediaJobs,
+    media: &GufoMediaService,
     call: &Call<'_>,
     family: &Family,
     rest: &str,
 ) -> Result<Answer, Raised> {
     let (id, file) = rest.split_once('/').unwrap_or((rest, ""));
     let not_found = || error(404, b"job not found", "job_not_found");
-    let job = jobs.get(id.as_bytes()).filter(|job| job.kind() == family.kind.as_bytes());
+    let job = media.get(id.as_bytes()).filter(|job| job.kind == family.kind.as_bytes());
     let Some(job) = job else { return not_found() };
     if file.is_empty() {
         return match call.method {
-            "GET" => Snapshot::of(&job)?.answer(200, family),
+            "GET" => Snapshot::of(&job).answer(200, family),
             "DELETE" => {
-                let Some(deleted) = jobs.delete(id.as_bytes()) else { return not_found() };
+                let Some(deleted) = media.delete(id.as_bytes()) else { return not_found() };
                 let body = json::object(|o| {
-                    o.key("id").string(deleted.id());
+                    o.key("id").string(&deleted.id);
                     o.key("object").strings([family.object.as_bytes(), b".deleted"].into_iter());
                     o.key("deleted").bool(true);
                 })?;
@@ -308,24 +308,23 @@ fn find_job(
     if call.method != "GET" {
         return error(405, b"use GET", "method_not_allowed");
     }
-    file_answer(jobs, job.id(), file)
+    file_answer(media, &job.id, file)
 }
 
 /// Queues a job and, if the client prefers so, waits for its end.
 fn create_job(request: &Request<'_>, family: &Family) -> Checked<Answer> {
-    let (jobs, call) = (request.jobs, request.call);
+    let (media, call) = (request.media, request.call);
     let created = request.create_job(family)?;
     let Some(wait) = prefer_wait(call.header("prefer")) else {
-        return Ok(Snapshot::queued(created, &request.facts.model).answer(202, family)?);
+        return Ok(Snapshot::queued(created, &media.names().primary).answer(202, family)?);
     };
-    let left = || call.cancel.cancelled.is_some_and(|ask| ask(call.cancel.context) != 0);
-    let Some(job) = jobs.wait(&created.id, wait, left) else {
+    let Some(job) = media.wait(&created.id, wait, || call.cancel.is_cancelled()) else {
         return Ok(error(404, b"the job was deleted", "job_not_found")?);
     };
-    let record = job.record();
+    let record = job.record().clone();
     let mut answer = match record.status {
         Status::Queued | Status::InProgress => {
-            return Ok(Snapshot::of(&job)?.answer(202, family)?);
+            return Ok(Snapshot::of(&job).answer(202, family)?);
         }
         Status::Cancelled => return Ok(error(409, b"the job was cancelled", "job_cancelled")?),
         Status::Failed => {
@@ -336,32 +335,32 @@ fn create_job(request: &Request<'_>, family: &Family) -> Checked<Answer> {
             refused(status, b"", &record.error_message, code.into())?
         }
         Status::Completed => {
-            let mut answer = file_answer(jobs, job.id(), FILES[0])?;
+            let mut answer = file_answer(media, &job.id, FILES[0])?;
             answer.headers.push(("Preference-Applied", b"wait".to_vec()));
             answer
         }
     };
-    answer.headers.push(location(family, job.id()));
+    answer.headers.push(location(family, &job.id));
     Ok(answer)
 }
 
-fn dispatch(media: &Media<'_>, jobs: &GufoMediaJobs, call: &Call<'_>) -> Checked<Answer> {
+fn dispatch(media: &GufoMediaService, call: &Call<'_>) -> Checked<Answer> {
     let found = family(call.path);
     let needed = match found {
         _ if call.path == IMAGE_UPSCALE => Capability::FramePostprocess,
         Some((family, _)) => family.capability,
         None => return Ok(error(404, b"not found", "not_found")?),
     };
-    if media.capability != needed {
+    if media.facts().capability != needed {
         return Ok(error(503, missing(needed), "media_service_unavailable")?);
     }
     if let Some((family, Some(rest))) = found {
-        return Ok(find_job(jobs, call, family, rest)?);
+        return Ok(find_job(media, call, family, rest)?);
     }
     if call.method != "POST" {
         return Ok(error(405, b"use POST", "method_not_allowed")?);
     }
-    let request = Request { media, jobs, facts: &media.facts()?, call };
+    let request = Request { media, facts: media.facts(), call };
     match found {
         Some((family, _)) => create_job(&request, family),
         None => request.upscale_image(),
@@ -375,11 +374,7 @@ pub fn media(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {
     if host.device_lost() {
         return lost();
     }
-    let Some(jobs) = media.jobs() else {
-        let message = b"media service is not ready";
-        return Ok(Answer::error(503, message, "server_error", "media_service_unavailable"));
-    };
-    let answer = match dispatch(&media, jobs, call) {
+    let answer = match dispatch(media, call) {
         Ok(answer) => Ok(answer),
         Err(Refusal::Request { status, param, message, code }) => {
             refused(status, &param, &message, code)

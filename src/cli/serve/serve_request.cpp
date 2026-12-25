@@ -153,33 +153,31 @@ server::SpeechServeConfig SpeechOf(const GufoCliServeSpeech& options) {
   return speech;
 }
 
+ext::Capability CapabilityOf(GufoCliModelKind kind) {
+  switch (kind) {
+    case GUFO_CLI_MODEL_EMBEDDING:
+      return ext::Capability::kEmbeddings;
+    case GUFO_CLI_MODEL_RERANK:
+      return ext::Capability::kRerank;
+    case GUFO_CLI_MODEL_AUDIO_GENERATION:
+      return ext::Capability::kAudioGeneration;
+    case GUFO_CLI_MODEL_FRAME_POSTPROCESS:
+      return ext::Capability::kFramePostprocess;
+    case GUFO_CLI_MODEL_OBJECT_GENERATION:
+      return ext::Capability::kObjectGeneration;
+    case GUFO_CLI_MODEL_DECISION:
+      break;
+  }
+  return ext::Capability::kDecision;
+}
+
 server::ModelServeConfig ModelOf(const GufoCliServeModel& options) {
-  const auto capability =
-      options.kind == GUFO_CLI_MODEL_EMBEDDING ? ext::Capability::kEmbeddings
-      : options.kind == GUFO_CLI_MODEL_RERANK  ? ext::Capability::kRerank
-                                               : ext::Capability::kDecision;
-  return {.capability = capability,
+  return {.capability = CapabilityOf(options.kind),
           .model = PathOf(options.model),
           .launch = &options.launch,
           .served_model_name = Native(options.served_model_name),
           .projector = Native(options.mmproj),
           .context = options.context};
-}
-
-server::MediaServeConfig MediaOf(const GufoCliServeMedia& options) {
-  server::MediaServeConfig media;
-  const std::string_view modality = View(options.modality);
-  media.capability = modality == "frame-postprocess"
-                         ? server::MediaCapability::kFramePostprocess
-                     : modality == "object-generation"
-                         ? server::MediaCapability::kObjectGeneration
-                         : server::MediaCapability::kAudioGeneration;
-  media.model = PathOf(options.model);
-  Set(options.root, &media.root);
-  Set(options.ttl_seconds, &media.ttl_seconds);
-  media.served_model_names =
-      Strings(options.served_model_names, options.served_model_name_count);
-  return media;
 }
 
 server::ServeModalityConfig ModalityOf(const GufoCliServeRequest& request) {
@@ -191,8 +189,6 @@ server::ServeModalityConfig ModalityOf(const GufoCliServeRequest& request) {
     return SpeechOf(*request.speech);
   if (request.model != nullptr)
     return ModelOf(*request.model);
-  if (request.media != nullptr)
-    return MediaOf(*request.media);
   return TextOf(*request.llm);
 }
 

@@ -2,12 +2,18 @@
 
 use crate::work::{CANCELLED, CONTENT, Held, Member, Stop, Task, Turn, fail, write_file};
 
+/// What a runner made.
+#[derive(Debug, Clone, Copy)]
+pub struct ObjectResult<'a> {
+    pub data: &'a [u8],
+    pub seed: Option<u64>,
+    /// A JSON object, or empty.
+    pub telemetry: &'a [u8],
+}
+
 /// An object runner and its request.
 pub trait ObjectRunner {
-    /// The object's file and the seed it was made with.
-    fn generate(&mut self) -> Result<(&[u8], Option<u64>), Stop>;
-    /// Adds the runner's telemetry to the job's metadata.
-    fn set_telemetry(&mut self);
+    fn generate(&mut self) -> Result<ObjectResult<'_>, Stop>;
 }
 
 fn media_type(format: &[u8]) -> &'static str {
@@ -26,7 +32,7 @@ pub fn run_object(
     turn: &impl Turn,
     format: &[u8],
 ) -> Result<(), Stop> {
-    let (data, seed) = {
+    let ObjectResult { data, seed, telemetry } = {
         let _held = Held::take(turn, CANCELLED)?;
         if task.cancelled() {
             return fail(CANCELLED);
@@ -43,6 +49,6 @@ pub fn run_object(
         metadata.push(("seed", Member::Number(seed as f64)));
     }
     task.set_metadata(&metadata);
-    runner.set_telemetry();
+    task.set_telemetry(telemetry);
     Ok(())
 }

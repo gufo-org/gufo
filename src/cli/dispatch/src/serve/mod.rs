@@ -28,7 +28,6 @@ pub(crate) use crate::values::{
 };
 
 pub(crate) use image::GufoCliServeImage;
-pub(crate) use media::GufoCliServeMedia;
 pub(crate) use model::GufoCliServeModel;
 pub(crate) use speech::GufoCliServeSpeech;
 pub(crate) use text::GufoCliServeLlm;
@@ -55,9 +54,8 @@ pub struct GufoCliServeRequest {
     pub video: *const GufoCliServeVideo,
     pub image: *const GufoCliServeImage,
     pub speech: *const GufoCliServeSpeech,
-    /// An embedding, rerank or decision model.
+    /// A model whose service this command owns.
     pub model: *const GufoCliServeModel,
-    pub media: *const GufoCliServeMedia,
     /// Only check the request, before its model is downloaded.
     pub check_only: bool,
     /// With `check_only`, what runs the model: its provider, or only the
@@ -88,7 +86,6 @@ impl Request {
             image: std::ptr::null(),
             speech: std::ptr::null(),
             model: std::ptr::null(),
-            media: std::ptr::null(),
             check_only: missing.is_some(),
             model_provider: missing.map_or(GufoCliBytes::EMPTY, |m| GufoCliBytes::new(&m.provider)),
             model_extension: missing
@@ -127,11 +124,10 @@ impl Request {
                 request.model = model;
                 run(&request)
             }),
-            Modality::Media(config) => {
-                let (config, _arrays) = config.ffi();
-                request.media = &config;
+            Modality::Media(config) => config.serve(|model| {
+                request.model = model;
                 run(&request)
-            }
+            }),
         }
     }
 }

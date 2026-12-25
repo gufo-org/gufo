@@ -9,4 +9,8 @@ license.workspace = true
 [dependencies]
 gufo-ffi = { path = "../../../platform/ffi" }
 gufo-json = { path = "../../../formats/json" }
+gufo-png = { path = "../../../formats/png" }
 gufo-serve-host = { path = "../../launch/serve_host" }
+
+[dev-dependencies]
+gufo-crypto = { path = "../../../platform/crypto" }

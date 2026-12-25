@@ -41,6 +41,8 @@ pub struct AudioResult<'a> {
     pub score_format: &'a [u8],
     pub truncated: bool,
     pub seed: Option<u64>,
+    /// A JSON object, or empty.
+    pub telemetry: &'a [u8],
 }
 
 /// An audio runner and its request.
@@ -48,11 +50,9 @@ pub trait AudioRunner {
     /// Appends a frame to the request's video.
     fn add_frame(&mut self, width: i32, height: i32) -> Result<&mut [u8], Stop>;
     /// Ends the video, which keeps its first `frames` frames.
-    fn end_video(&mut self, fps: f64, frames: usize);
+    fn end_video(&mut self, fps: f64, frames: usize) -> Result<(), Stop>;
     fn set_duration(&mut self, seconds: f64) -> Result<(), Stop>;
     fn generate(&mut self) -> Result<AudioResult<'_>, Stop>;
-    /// Adds the runner's telemetry to the job's metadata.
-    fn set_telemetry(&mut self);
 }
 
 /// Hands the staged video to the request.
@@ -80,7 +80,7 @@ fn load_video(
     {
         frames += 1;
     }
-    runner.end_video(info.fps, frames);
+    runner.end_video(info.fps, frames)?;
     drop(reader);
     discard(&raw);
     // The request was validated before the length was known, so the derived
@@ -150,7 +150,7 @@ pub fn run_audio(
         write_file(task, CONTENT, result.score)?;
         task.publish(CONTENT, TEXT);
         task.set_metadata(&metadata);
-        runner.set_telemetry();
+        task.set_telemetry(result.telemetry);
         return Ok(());
     }
     let mut samples = result.samples;
@@ -186,6 +186,6 @@ pub fn run_audio(
         task.publish(CONTENT, "audio/wav");
     }
     task.set_metadata(&metadata);
-    runner.set_telemetry();
+    task.set_telemetry(result.telemetry);
     Ok(())
 }

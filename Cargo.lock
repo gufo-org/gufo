@@ -402,6 +402,7 @@ dependencies = [
  "gufo-extension-manager",
  "gufo-ffi",
  "gufo-json",
+ "gufo-media-service",
  "gufo-serve-host",
  "gufo-video-parameters",
 ]
@@ -587,8 +588,10 @@ dependencies = [
 name = "gufo-media-service"
 version = "0.0.0"
 dependencies = [
+ "gufo-crypto",
  "gufo-ffi",
  "gufo-json",
+ "gufo-png",
  "gufo-serve-host",
 ]
 

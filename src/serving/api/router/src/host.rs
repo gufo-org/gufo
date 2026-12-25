@@ -6,7 +6,6 @@ use crate::ffi::{
     GUFO_API_AUDIO, GUFO_API_IMAGE, GUFO_API_TEXT, GufoApiHost, GufoApiJobs, GufoApiModel,
     GufoApiProps, GufoApiRequestLog, GufoApiSlot, GufoApiTranscriptionRunner,
 };
-use crate::media_runner::Media;
 use crate::memory::copy;
 use crate::painter::Painter;
 use crate::reply::Answer;
@@ -19,6 +18,7 @@ use gufo_audio::speech::Speaker;
 use gufo_embedding_request::GufoEmbeddingOptions;
 use gufo_ffi::guard;
 use gufo_http_server::{GufoHttpBytesSink, GufoHttpSliceView};
+use gufo_media_service::GufoMediaService;
 use gufo_serve_host::ServedNames;
 use std::ffi::c_void;
 
@@ -130,6 +130,7 @@ const _: () = {
     const fn shared<T: Send + Sync>() {}
     shared::<gufo_embed::GufoEmbedService>();
     shared::<gufo_decision::GufoDecisionService>();
+    shared::<gufo_media_service::GufoMediaService>();
 };
 
 #[allow(unsafe_code)]
@@ -168,7 +169,8 @@ impl Host {
 
     pub fn device_lost(&self) -> bool {
         let models = [self.embeddings(), self.rerank()];
-        let lost = models.iter().flatten().any(|model| model.service.device_lost());
+        let lost = models.iter().flatten().any(|model| model.service.device_lost())
+            || self.media().is_some_and(GufoMediaService::device_lost);
         // SAFETY: `new` requires valid callbacks; so for every call below.
         self.table.device_lost.is_some_and(|call| unsafe { call(self.table.context, lost) } != 0)
     }
@@ -178,6 +180,11 @@ impl Host {
         if let Some(call) = self.table.jobs {
             // SAFETY: `jobs` is valid for the call.
             unsafe { call(self.table.context, &mut jobs) };
+        }
+        if let Some((queued, running)) = self.media().map(GufoMediaService::counts) {
+            jobs.counted = true;
+            jobs.queued += queued;
+            jobs.running += running;
         }
         jobs
     }
@@ -209,7 +216,9 @@ impl Host {
         }
         let models = [self.embeddings(), self.rerank()];
         let ready = models.into_iter().flatten().find(|model| model.service.ready().is_ok());
-        let id = ready.map(Model::id).or_else(|| Some(&self.decisions()?.names().primary[..]));
+        let names = || Some(self.decisions()?.names());
+        let names = || names().or_else(|| self.media().map(GufoMediaService::names));
+        let id = ready.map(Model::id).or_else(|| Some(&names()?.primary[..]));
         Ok(id.map(<[u8]>::to_vec))
     }
 
@@ -233,29 +242,34 @@ impl Host {
                 unsafe { call(context, Some(value_visitor::<GufoApiModel, F>), error, out) }
             })?;
         }
-        let mut list = |names: &ServedNames, owner: &str, capability: &str, modalities| {
-            for id in std::iter::once(&names.primary).chain(&names.aliases) {
-                visitor(&GufoApiModel {
-                    id: view(id),
-                    owned_by: view(owner.as_bytes()),
-                    context_length: 0,
-                    root: view(b""),
-                    capability: view(capability.as_bytes()),
-                    gufo: view(b""),
-                    modalities,
-                });
-            }
-        };
+        let mut list =
+            |names: &ServedNames, owner: &str, capability: &str, gufo: &[u8], modalities| {
+                for id in std::iter::once(&names.primary).chain(&names.aliases) {
+                    visitor(&GufoApiModel {
+                        id: view(id),
+                        owned_by: view(owner.as_bytes()),
+                        context_length: 0,
+                        root: view(b""),
+                        capability: view(capability.as_bytes()),
+                        gufo: view(gufo),
+                        modalities,
+                    });
+                }
+            };
         let ready = |model: &Model<'_>| model.service.ready().is_ok();
         if let Some(model) = self.embeddings().filter(ready) {
-            list(model.service.names(), "operator-supplied-gemma", "embedding", 0);
+            list(model.service.names(), "operator-supplied-gemma", "embedding", b"", 0);
         }
         if let Some(model) = self.rerank().filter(ready) {
-            list(model.service.names(), "gufo", "rerank", 0);
+            list(model.service.names(), "gufo", "rerank", b"", 0);
         }
         if let Some(decider) = self.decisions() {
             let media = if decider.multimodal() { GUFO_API_IMAGE | GUFO_API_AUDIO } else { 0 };
-            list(decider.names(), "gufo", "decision", GUFO_API_TEXT | media);
+            list(decider.names(), "gufo", "decision", b"", GUFO_API_TEXT | media);
+        }
+        if let Some(media) = self.media() {
+            let facts = media.facts();
+            list(media.names(), "gufo", facts.capability.name(), &facts.description, 0);
         }
         Ok(())
     }
@@ -296,9 +310,9 @@ impl Host {
         unsafe { Painter::new(&self.table.images) }
     }
 
-    pub fn media(&self) -> Option<Media<'_>> {
+    pub fn media(&self) -> Option<&GufoMediaService> {
         // SAFETY: as above.
-        unsafe { Media::new(&self.table.media) }
+        unsafe { self.table.media.as_ref() }
     }
 
     pub fn video(&self) -> Option<Video<'_>> {

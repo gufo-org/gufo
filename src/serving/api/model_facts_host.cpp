@@ -7,11 +7,9 @@
 #include <utility>
 #include <vector>
 
-#include "src/serving/api/media_model.hpp"
 #include "src/serving/api/model_service_host.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
-#include "src/serving/media/media_service/cpp/media_service.hpp"
 #include "src/serving/text/generation_metrics.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
 #include "src/serving/vision/image_service/cpp/image_service.hpp"
@@ -76,21 +74,19 @@ std::string LlamaMetrics(TextGenerationBackend& b) {
 void VisitModels(TextGenerationBackend* backend,
                  const VideoJobService* video_jobs, const TtsService* tts,
                  const AsrService* asr, const ImageService* images,
-                 const MediaService* media,
                  const std::function<void(const GufoApiModel&)>& add) {
-  const auto add_all = [&](const std::string& primary,
-                           const std::vector<std::string>& aliases,
-                           std::string_view owner, std::string_view capability,
-                           std::string_view gufo = {}) {
-    for (const auto& id : ServedIds(primary, aliases))
-      add({.id = Slice(id),
-           .owned_by = Slice(owner),
-           .context_length = 0,
-           .root = {},
-           .capability = Slice(capability),
-           .gufo = Slice(gufo),
-           .modalities = 0});
-  };
+  const auto add_all =
+      [&](const std::string& primary, const std::vector<std::string>& aliases,
+          std::string_view owner, std::string_view capability) {
+        for (const auto& id : ServedIds(primary, aliases))
+          add({.id = Slice(id),
+               .owned_by = Slice(owner),
+               .context_length = 0,
+               .root = {},
+               .capability = Slice(capability),
+               .gufo = {},
+               .modalities = 0});
+      };
   if (backend != nullptr) {
     const std::uint32_t modalities =
         GUFO_API_TEXT |
@@ -132,9 +128,6 @@ void VisitModels(TextGenerationBackend* backend,
   if (images != nullptr)
     add_all(images->model_id(), images->model_aliases(),
             "operator-supplied-qwen", "image");
-  if (media != nullptr && media->ready())
-    add_all(media->model_id(), media->model_aliases(), "gufo",
-            CapabilityName(media->capability()), MediaModelJson(*media).dump());
 }
 
 void VisitProps(const TextGenerationBackend& b,

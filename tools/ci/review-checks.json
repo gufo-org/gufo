@@ -68,7 +68,7 @@
      "check": "Transcription and speech services: `cargo test -p gufo-audio -p gufo-realtime-voice -p gufo-speech-stream -p gufo-serve-host` and CTest `audio_scenario_test`, `audio_websocket_test`, `websocket_queue_test`, `late_cancellation_test`, `speech_segmenter_test` and `asr_metrics_test` pass; a changed line in `audio_scenarios.golden` or `audio_websocket_golden.jsonl` is a changed behavior."},
     {"paths": ["src/serving/vision/**", "src/serving/metrics/**"]},
     {"paths": ["src/serving/media/**", "src/ext/audio_generation.hpp", "src/ext/frame_postprocess.hpp", "src/ext/object_generation.hpp", "src/ext/media_support.hpp", "src/ext/media_runtime.cpp"],
-     "check": "Experimental media routes: `cargo test -p gufo-media-service -p gufo-serve-host` and CTest `media_scenario_test`, `media_api_test` and `media_video_test` pass; a changed line in `media_scenarios.golden` is a changed behavior; a request field a model does not declare still answers 400 naming it before inference."},
+     "check": "Experimental media routes: `cargo test -p gufo-media-service -p gufo-serve-host` and CTest `media_scenario_test`, `media_program_test`, `media_api_test` and `media_video_test` pass; a changed line in `media_jobs.golden`, `media_scenarios.golden` or `media_program.golden` is a changed behavior; a request field a model does not declare still answers 400 naming it before inference."},
     {"paths": ["src/cli/**"],
      "check": "CLI: one canonical option per behavior; `cargo test -p gufo-cli` passes."},
     {"paths": ["src/cli/dispatch/src/serve/**", "src/cli/serve/**"],

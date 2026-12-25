@@ -243,6 +243,10 @@ fn a_start_removes_only_what_a_store_marked() {
     assert_eq!(root.names(), ["other"]);
 }
 
+fn raised() -> Stop {
+    Stop::Raised { reason: b"thrown".to_vec(), is_invalid: false }
+}
+
 /// A task without a store.
 struct FakeTask {
     directory: Directory,
@@ -357,7 +361,7 @@ impl FrameRunner for FakeFrames {
         std::mem::swap(&mut self.current, &mut self.previous);
     }
     fn prepare(&mut self, _: i32, _: i32) -> Result<(), Stop> {
-        if self.raise { Err(Stop::Raised) } else { Ok(()) }
+        if self.raise { Err(raised()) } else { Ok(()) }
     }
     fn upscale(&mut self, factor: i32) -> Result<Frame<'_>, Stop> {
         self.made = vec![self.current.repeat((factor * factor) as usize)];
@@ -451,13 +455,13 @@ fn an_upscale_ends_early_without_keeping_the_runner() {
     assert_eq!(upscale(&task, &codec, &mut FakeFrames::default()), fail("the job was cancelled"));
     let mut raising = FakeFrames { raise: true, ..FakeFrames::default() };
     let task = FakeTask::new();
-    assert_eq!(upscale(&task, &codec, &mut raising), Err(Stop::Raised));
+    assert_eq!(upscale(&task, &codec, &mut raising), Err(raised()));
     assert_eq!(*task.code.borrow(), "");
 }
 
 #[test]
 fn only_a_refused_video_is_the_clients_fault() {
-    for (decoded, code) in [(fail("no video"), "invalid_input"), (Err(Stop::Raised), "")] {
+    for (decoded, code) in [(fail("no video"), "invalid_input"), (Err(raised()), "")] {
         let task = FakeTask::new();
         let codec = FakeCodec { frames: 1, decoded: decoded.clone() };
         assert_eq!(upscale(&task, &codec, &mut FakeFrames::default()), decoded);
@@ -476,8 +480,9 @@ impl AudioRunner for FakeAudio {
         self.frames.push([0; 4]);
         Ok(self.frames.last_mut().unwrap())
     }
-    fn end_video(&mut self, _: f64, frames: usize) {
+    fn end_video(&mut self, _: f64, frames: usize) -> Result<(), Stop> {
         self.frames.truncate(frames);
+        Ok(())
     }
     fn set_duration(&mut self, seconds: f64) -> Result<(), Stop> {
         self.seconds = Some(seconds);
@@ -485,9 +490,15 @@ impl AudioRunner for FakeAudio {
     }
     fn generate(&mut self) -> Result<AudioResult<'_>, Stop> {
         let samples = Samples { data: &self.samples, sample_rate: 0, channels: 0 };
-        Ok(AudioResult { samples, score: b"", score_format: b"", truncated: false, seed: Some(3) })
+        Ok(AudioResult {
+            samples,
+            score: b"",
+            score_format: b"",
+            truncated: false,
+            seed: Some(3),
+            telemetry: b"",
+        })
     }
-    fn set_telemetry(&mut self) {}
 }
 
 const AUDIO: AudioJob = AudioJob {
@@ -543,11 +554,11 @@ struct FakePrograms {
 }
 
 impl Programs for FakePrograms {
-    fn ffmpeg(&self, _: &[&[u8]]) -> Result<i32, Vec<u8>> {
+    fn ffmpeg(&self, _: &[&[u8]]) -> Result<i32, Stop> {
         fs::write(&self.raw, vec![0; self.frames * 4]).unwrap();
         Ok(0)
     }
-    fn ffprobe(&self, _: &[&[u8]]) -> Result<Vec<u8>, Vec<u8>> {
+    fn ffprobe(&self, _: &[&[u8]]) -> Result<Vec<u8>, Stop> {
         Ok(self.probe.into())
     }
 }
@@ -562,7 +573,7 @@ fn a_decode_is_bounded_by_what_came_out() {
     let decode = |probe, frames| {
         let programs = FakePrograms { probe, raw: raw.clone(), frames };
         ffmpeg::decode(&programs, Path::new("in"), &options, &raw)
-            .map_err(|reason| String::from_utf8(reason).unwrap())
+            .map_err(|stop| String::from_utf8(stop.into_reason()).unwrap())
     };
     let info = VideoInfo { width: 1, height: 1, fps: 25.0, frames: 3, has_audio: true };
     assert_eq!(decode(probe, 3), Ok(info));

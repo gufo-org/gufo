@@ -6,6 +6,7 @@ use crate::memory;
 use crate::stod::stod;
 use gufo_http::multipart::{self, Failure, Field};
 use gufo_json::{Limits, Value, ValueError, parse_value};
+use gufo_media_service::{OptionKind, OptionValue, Refused};
 use std::borrow::Cow;
 
 /// Integers up to 2^53 are exact as a double.
@@ -27,6 +28,12 @@ pub enum Refusal {
 impl From<Raised> for Refusal {
     fn from(raised: Raised) -> Self {
         Self::Raised(raised)
+    }
+}
+
+impl From<Refused> for Refusal {
+    fn from(Refused { status, param, message, code }: Refused) -> Self {
+        Self::Request { status, param, message, code }
     }
 }
 
@@ -79,24 +86,6 @@ pub struct Form<'b> {
     fields: Vec<(Vec<u8>, Entry<'b>)>,
     /// Multipart fields with a file name.
     uploads: Vec<(Vec<u8>, &'b [u8])>,
-}
-
-/// The type of an option a model declares; `ext::OptionType`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OptionType {
-    Boolean,
-    Integer,
-    Number,
-    /// Also `kPath`, which reads the same.
-    String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum OptionValue<'f> {
-    Boolean(bool),
-    Integer(i64),
-    Number(f64),
-    String(&'f str),
 }
 
 fn json(text: &[u8]) -> Result<Result<Value, &'static str>, Raised> {
@@ -336,7 +325,7 @@ impl<'b> Form<'b> {
     /// model declares with `kind`. The parser refuses repeated names.
     pub fn options(
         &self,
-        kind: impl Fn(&str) -> Option<OptionType>,
+        kind: impl Fn(&str) -> Option<OptionKind>,
     ) -> Checked<Vec<(&str, OptionValue<'_>)>> {
         let mut options: Vec<(&str, OptionValue<'_>)> = Vec::new();
         // An upload named `gufo` was read as JSON, so this is never text.
@@ -354,18 +343,20 @@ impl<'b> Form<'b> {
                 return reject(&param, &message, "unsupported_parameter");
             };
             let read = match (kind, value) {
-                (OptionType::Boolean, Value::Bool(value)) => Ok(OptionValue::Boolean(*value)),
-                (OptionType::Boolean, _) => Err(" must be a boolean"),
-                (OptionType::Integer, Value::Number(number)) => {
+                (OptionKind::Boolean, Value::Bool(value)) => Ok(OptionValue::Boolean(*value)),
+                (OptionKind::Boolean, _) => Err(" must be a boolean"),
+                (OptionKind::Integer, Value::Number(number)) => {
                     whole(number.value()).map(OptionValue::Integer).ok_or(" must be an integer")
                 }
-                (OptionType::Integer, _) => Err(" must be an integer"),
-                (OptionType::Number, Value::Number(number)) => {
+                (OptionKind::Integer, _) => Err(" must be an integer"),
+                (OptionKind::Number, Value::Number(number)) => {
                     Ok(OptionValue::Number(number.value()))
                 }
-                (OptionType::Number, _) => Err(" must be a number"),
-                (OptionType::String, Value::String(text)) => Ok(OptionValue::String(text)),
-                (OptionType::String, _) => Err(" must be a string"),
+                (OptionKind::Number, _) => Err(" must be a number"),
+                (OptionKind::String | OptionKind::Path, Value::String(text)) => {
+                    Ok(OptionValue::String(text))
+                }
+                (OptionKind::String | OptionKind::Path, _) => Err(" must be a string"),
             };
             match read {
                 Ok(value) => options.push((name, value)),
@@ -501,10 +492,10 @@ mod tests {
     fn options_have_the_declared_types() {
         let kind = |name: &str| {
             Some(match name {
-                "b" => OptionType::Boolean,
-                "i" => OptionType::Integer,
-                "n" => OptionType::Number,
-                "s" => OptionType::String,
+                "b" => OptionKind::Boolean,
+                "i" => OptionKind::Integer,
+                "n" => OptionKind::Number,
+                "s" => OptionKind::String,
                 _ => return None,
             })
         };

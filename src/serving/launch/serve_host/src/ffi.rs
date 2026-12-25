@@ -46,6 +46,8 @@ pub struct GufoServeHost {
     pub load_completed: Option<
         unsafe extern "C" fn(context: *mut c_void, details: GufoServeBytes, gpu_loaded: bool),
     >,
+    /// What only this modality's launch needs, or null.
+    pub modality: *const c_void,
 }
 
 /// The shared server options of a command line. `log_level` is -1 without
@@ -115,6 +117,7 @@ pub struct HostRef {
     load_started: unsafe extern "C" fn(*mut c_void, GufoServeBytes, GufoServeBytes),
     open_runner: OpenFn,
     load_completed: unsafe extern "C" fn(*mut c_void, GufoServeBytes, bool),
+    modality: *const c_void,
 }
 
 impl HostRef {
@@ -136,7 +139,13 @@ impl HostRef {
             load_started: host.load_started?,
             open_runner: host.open_runner?,
             load_completed: host.load_completed?,
+            modality: host.modality,
         })
+    }
+
+    /// What only this modality's launch needs, or null.
+    pub fn modality(&self) -> *const c_void {
+        self.modality
     }
 }
 

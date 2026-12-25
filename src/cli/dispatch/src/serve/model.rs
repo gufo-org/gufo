@@ -1,11 +1,12 @@
-//! The embedding, rerank and decision servers: Rust runs the launch and owns
+//! The embedding, rerank, decision and media servers: Rust runs the launch and owns
 //! the service it starts, C++ opens the model and runs its requests.
 
-use super::{decision, embedding, rerank};
+use super::{decision, embedding, media, rerank};
 use crate::abi::GufoCliBytes;
 use crate::args::os_string;
 use gufo_decision::GufoDecisionService;
 use gufo_embed::{Capability, GufoEmbedService};
+use gufo_media_service::GufoMediaService;
 use gufo_serve_host::{Exit, GufoServeLaunch, HostRef, ServedNames, with_launch};
 
 /// `GufoCliModelKind`, which C++ reads.
@@ -14,6 +15,9 @@ pub type GufoCliModelKind = u32;
 const EMBEDDING: GufoCliModelKind = 0;
 const RERANK: GufoCliModelKind = 1;
 const DECISION: GufoCliModelKind = 2;
+const AUDIO_GENERATION: GufoCliModelKind = 3;
+const FRAME_POSTPROCESS: GufoCliModelKind = 4;
+const OBJECT_GENERATION: GufoCliModelKind = 5;
 
 /// What C++ needs to open the model of a [`GufoServeLaunch`].
 #[repr(C)]
@@ -73,6 +77,39 @@ impl decision::Config {
                     ..parts(DECISION, launch, &self.model, &self.served_model_names)
                 })
             },
+        )
+    }
+}
+
+impl media::Config {
+    #[allow(unsafe_code)]
+    fn launch(
+        &self,
+        capability: gufo_media_service::Capability,
+        host: &HostRef,
+    ) -> Result<GufoMediaService, Exit> {
+        let config = gufo_media_service::ServeConfig {
+            capability,
+            model: &self.model,
+            root: self.root.as_deref(),
+            ttl_seconds: self.ttl_seconds,
+            names: ServedNames::new(self.served_model_names.iter().cloned()),
+        };
+        // SAFETY: C++ sets the modality of a media model to a GufoMediaHost,
+        // and frees that model after the service (`OwnedModel`).
+        unsafe { gufo_media_service::serve(host, &config) }
+    }
+
+    pub(super) fn serve<R>(&self, serve: impl FnOnce(&GufoCliServeModel) -> R) -> R {
+        use gufo_media_service::Capability;
+        let (kind, capability) = match &self.modality[..] {
+            b"frame-postprocess" => (FRAME_POSTPROCESS, Capability::FramePostprocess),
+            b"object-generation" => (OBJECT_GENERATION, Capability::ObjectGeneration),
+            _ => (AUDIO_GENERATION, Capability::AudioGeneration),
+        };
+        with_launch(
+            |host| self.launch(capability, host),
+            |launch| serve(&parts(kind, launch, &self.model, &self.served_model_names)),
         )
     }
 }

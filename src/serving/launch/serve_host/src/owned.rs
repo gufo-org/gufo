@@ -118,6 +118,7 @@ mod tests {
             load_started: Some(started),
             open_runner: Some(open),
             load_completed: Some(completed),
+            modality: std::ptr::null(),
         }
     }
 

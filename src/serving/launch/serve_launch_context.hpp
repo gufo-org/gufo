@@ -24,12 +24,11 @@ namespace gufo::server {
 class AsrService;
 class ImageService;
 class InferenceBackend;
-class MediaService;
 class TtsService;
 class VideoJobService;
 
-/// A model whose Rust service belongs to the serve command. The table of its
-/// kind has a service.
+/// A model whose Rust service belongs to the serve command; its kind has the
+/// service.
 struct OwnedModel {
   struct Release {
     void operator()(const GufoServeLaunch* launch) const noexcept {
@@ -43,6 +42,7 @@ struct OwnedModel {
   GufoApiModelRunner embeddings{};
   GufoApiModelRunner rerank{};
   GufoApiDecisionRunner decisions{};
+  const GufoMediaService* media{};
 };
 
 /// The services one modality loads; the server answers for whichever are set.
@@ -53,7 +53,6 @@ struct ServeServices {
   std::shared_ptr<AsrService> asr;
   std::shared_ptr<ImageService> images;
   OwnedModel model;
-  std::shared_ptr<MediaService> media;
   /// TP=2 rank 0: the watch that exits once the pair broke. It holds the
   /// backend only while it checks it; Serve stops and joins it first.
   std::jthread tp_watch;

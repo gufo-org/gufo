@@ -427,10 +427,13 @@ typedef enum GufoCliModelKind {
   GUFO_CLI_MODEL_EMBEDDING = 0,
   GUFO_CLI_MODEL_RERANK = 1,
   GUFO_CLI_MODEL_DECISION = 2,
+  GUFO_CLI_MODEL_AUDIO_GENERATION = 3,
+  GUFO_CLI_MODEL_FRAME_POSTPROCESS = 4,
+  GUFO_CLI_MODEL_OBJECT_GENERATION = 5,
 } GufoCliModelKind;
 
-/* An embedding, rerank or decision model. The command owns its service, a
-   GufoDecisionService or else a GufoEmbedService. */
+/* A model whose service the command owns: a GufoEmbedService for the first
+   two kinds, a GufoDecisionService, or a GufoMediaService. */
 typedef struct GufoCliServeModel {
   GufoCliModelKind kind;
   GufoServeLaunch launch;
@@ -441,15 +444,6 @@ typedef struct GufoCliServeModel {
   GufoCliBytes mmproj;
   size_t context;
 } GufoCliServeModel;
-
-typedef struct GufoCliServeMedia {
-  GufoCliBytes modality;
-  GufoCliBytes model;
-  GufoCliString root;
-  GufoCliUnsigned ttl_seconds;
-  const GufoCliBytes* served_model_names;
-  size_t served_model_name_count;
-} GufoCliServeMedia;
 
 /* The parsed `gufo serve` command line: exactly one modality is non-null.
    `provider_options` were declared for `provider_command`, which is empty
@@ -464,7 +458,6 @@ typedef struct GufoCliServeRequest {
   const GufoCliServeImage* image;
   const GufoCliServeSpeech* speech;
   const GufoCliServeModel* model;
-  const GufoCliServeMedia* media;
   /* Only check the request, before its model is downloaded: every error that
      needs no model file, and whether `model_provider` (or, when that is
      empty, any provider of `model_extension`) serves this modality. */

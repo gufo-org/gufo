@@ -20,7 +20,7 @@ pub struct FrameBounds {
     pub max_times: i32,
 }
 
-/// A frame the C++ side keeps.
+/// A frame the runner keeps.
 #[derive(Debug, Clone, Copy)]
 pub struct Frame<'a> {
     pub width: i32,
@@ -282,13 +282,13 @@ fn interpolate(
     writer.finish()
 }
 
-/// Scales one image, the current frame of `runner`, which keeps the output.
-pub fn upscale_image(
-    runner: &mut impl FrameRunner,
+/// Scales one image, the current frame of `runner`.
+pub fn upscale_image<'r>(
+    runner: &'r mut impl FrameRunner,
     turn: &impl Turn,
     (width, height): (i32, i32),
     factor: i32,
-) -> Result<(), Stop> {
+) -> Result<Frame<'r>, Stop> {
     let _held = Held::take(turn, "the request was cancelled")?;
     let named = |stop| match stop {
         Stop::Failed(reason) if reason.is_empty() => Stop::Failed(b"upscaling failed".to_vec()),
@@ -298,7 +298,7 @@ pub fn upscale_image(
     let output = runner.upscale(factor).map_err(named)?;
     let size = width.checked_mul(factor).zip(height.checked_mul(factor));
     if size.is_some_and(|size| output.has_size(size)) {
-        Ok(())
+        Ok(output)
     } else {
         fail("the model returned an image of the wrong size")
     }

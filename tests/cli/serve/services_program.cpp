@@ -1,19 +1,15 @@
 // `gufo serve embedding|rerank|decision` and `gufo decide` as a process, with
 // models that need no weights. services_program_test.py runs it. `main` comes
 // from gufo_rust, as in gufo.
-#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
-#include <functional>
 #include <iostream>
 #include <memory>
-#include <mutex>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -25,8 +21,8 @@
 #include "src/cli/text/text_model.hpp"
 #include "src/cli/video/video.hpp"
 #include "src/formats/json/cpp/json.hpp"
-#include "src/runtime/logging/logging.hpp"
 #include "src/serving/launch/serve_launch.hpp"
+#include "tests/cli/serve/fake_model.hpp"
 
 void Decide(GufoCliRegistry* registry, const GufoCliDecideRequest* request,
             void* context, GufoCliDecisionRunFn run,
@@ -35,33 +31,10 @@ void Decide(GufoCliRegistry* registry, const GufoCliDecideRequest* request,
 namespace {
 
 using namespace gufo;
-using Cancel = std::function<bool()>;
-
-/// The test waits for these lines.
-void Tell(std::string_view what) {
-  server::Logger::Error("model", what);
-}
-
-/// Does what the text of a request asks; false when it was cancelled.
-bool Obey(const std::string& task, const Cancel& cancelled, bool* lost) {
-  Tell("began " + task);
-  if (task == "throw")
-    throw std::runtime_error("the runner threw");
-  if (task == "lose")
-    *lost = true;
-  // Until the client or the server gives up.
-  while (task == "wait" && !cancelled())
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  if (task == "wait") {
-    Tell("cancelled " + task);
-    return false;
-  }
-  // A runner that does not look at its cancellation.
-  if (task == "hold")
-    std::this_thread::sleep_for(std::chrono::milliseconds(400));
-  Tell("finished " + task);
-  return true;
-}
+using fake::Cancel;
+using fake::Obey;
+using fake::Tell;
+using fake::Unload;
 
 /// The directory of the model that loads.
 std::string loaded;
@@ -70,21 +43,6 @@ std::string loaded;
 std::string NameOf(std::string_view name) {
   return loaded == "unnamed" ? std::string() : std::string(name);
 }
-
-struct Unload {
-  ~Unload() {
-    // A runner may keep the check of a request, and ask after it ended.
-    if (kept)
-      (void)kept();
-    Tell("unloaded");
-  }
-  void Keep(const Cancel& cancelled) {
-    const std::lock_guard lock(mutex);
-    kept = cancelled;
-  }
-  std::mutex mutex;
-  Cancel kept;
-};
 
 struct Embedder : ext::EmbeddingRunner {
   ext::EmbeddingStatus EmbedInputs(
@@ -213,6 +171,7 @@ const bool kRegistered = [] {
        .resolve = resolve,
        .create =
            Load<Decider, ext::DecisionRunner, ext::DecisionRunnerOptions>});
+  fake::RegisterMediaModels();
   return true;
 }();
 
@@ -258,6 +217,7 @@ void gufo::ext::RegisterBuiltExtensions(gufo::ext::Registry& registry) {
   add("fake-embedder", Capability::kEmbeddings, {"serve embedding"});
   add("fake-reranker", Capability::kRerank, {"serve rerank"});
   add("fake-decider", Capability::kDecision, {"serve decision", "decide"});
+  fake::ListMediaModels(registry);
 }
 
 // Only video servers read it.

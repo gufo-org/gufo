@@ -19,6 +19,7 @@
 #include "src/serving/api/api_host.hpp"
 #include "src/serving/api/api_server.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
+#include "tests/support/media_service.hpp"
 #include "tests/support/model_services.hpp"
 
 namespace gufo::server {
@@ -126,6 +127,7 @@ public:
       : embeddings_(std::move(embeddings)),
         decisions_(std::move(decisions)),
         rerank_(std::move(rerank)),
+        media_(std::move(media)),
         routes_({.backend = std::move(backend),
                  .video_jobs = std::move(video_jobs),
                  .tts = std::move(tts),
@@ -134,7 +136,7 @@ public:
                  .embeddings = HostOf<GufoApiModelRunner>(embeddings_),
                  .rerank = HostOf<GufoApiModelRunner>(rerank_),
                  .decisions = HostOf<GufoApiDecisionRunner>(decisions_),
-                 .media = std::move(media)},
+                 .media = media_ ? media_->get() : nullptr},
                 {.max_request_body_bytes = options.max_request_body_bytes,
                  .max_connections = options.max_connections},
                 options.on_device_lost),
@@ -174,6 +176,7 @@ private:
   std::shared_ptr<EmbeddingService> embeddings_;
   std::shared_ptr<DecisionService> decisions_;
   std::shared_ptr<RerankService> rerank_;
+  std::shared_ptr<MediaService> media_;
   ApiHost routes_;
   ApiServer server_;
 };

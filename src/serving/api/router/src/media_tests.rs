@@ -1,180 +1,62 @@
-//! The media routes on a real job store, with a stand-in for the model.
+//! The media routes on a real service, with a stand-in for the model.
 
 use crate::app::{Call, answer_call};
-use crate::ffi::{
-    GUFO_API_AUDIO_GENERATION, GUFO_API_FRAME_POSTPROCESS, GUFO_API_OBJECT_GENERATION,
-    GUFO_API_OPTION_STRING, GufoApiAudioJob, GufoApiCancel, GufoApiHost, GufoApiMediaAudio,
-    GufoApiMediaCreatedFn, GufoApiMediaFacts, GufoApiMediaFactsFn, GufoApiMediaImage,
-    GufoApiMediaJobRequest, GufoApiMediaOption, GufoApiMediaPngFn, GufoApiMediaRefuseFn,
-    GufoApiMediaRunner, GufoApiObjectJob,
-};
-use crate::host::{Host, bytes, view};
+use crate::ffi::{GufoApiCancel, GufoApiHost};
+use crate::host::Host;
 use crate::reply::Answer;
-use crate::tests::{NO_MEDIA, refuse_each, table};
-use gufo_http_server::GufoHttpSliceView;
-use gufo_media_service::{
-    GufoMediaJobRequest, GufoMediaJobResult, GufoMediaJobRun, GufoMediaJobs, GufoMediaJobsHost,
-    GufoMediaJobsOptions, gufo_media_jobs_create, gufo_media_jobs_free, gufo_media_jobs_new,
+use crate::tests::{refuse_each, table};
+use gufo_ffi::testing::pause_refusal;
+use gufo_media_service::ffi::{
+    GUFO_MEDIA_AUDIO_GENERATION, GUFO_MEDIA_FRAME_POSTPROCESS, GUFO_MEDIA_OBJECT_GENERATION,
+    GUFO_MEDIA_OPENED, GUFO_MEDIA_STRING, GufoMediaAudio, GufoMediaAudioRequest,
+    GufoMediaAudioResult, GufoMediaControl, GufoMediaFacts, GufoMediaFrame, GufoMediaHost,
+    GufoMediaImage, GufoMediaModel, GufoMediaModelFn, GufoMediaObjectRequest,
+    GufoMediaObjectResult, GufoMediaOption, GufoMediaProgram, GufoMediaRefuseFn, GufoMediaSamples,
+    GufoMediaScheduled, GufoMediaServiceOptions, GufoMediaWork, gufo_media_service_free,
+    gufo_media_service_new,
 };
+use gufo_media_service::{GufoMediaService, Status};
 use gufo_serve_host::{GufoServeBytes, GufoServeWriteFn};
 use http::HeaderMap;
-use std::ffi::c_void;
+use std::ffi::{c_int, c_void};
 use std::io::Read;
 use std::path::PathBuf;
-use std::ptr::NonNull;
+use std::ptr::{NonNull, null, null_mut};
 use std::time::Duration;
 
 const CONTENT: &[u8] = b"the content of a job";
+/// `GufoMediaStatus`.
+const OK: c_int = 0;
+const FAILED: c_int = 1;
 
-extern "C" fn now(_: *mut c_void) -> i64 {
-    1
+fn text_of(text: &'static str) -> GufoServeBytes {
+    GufoServeBytes::new(text.as_bytes())
 }
 
+/// The model of each capability; `context` points to it.
 #[allow(unsafe_code)]
-unsafe extern "C" fn run(
-    _: *mut c_void,
-    _: *mut c_void,
-    run: *const GufoMediaJobRun,
+unsafe extern "C" fn open_model(
+    context: *mut c_void,
+    opened: GufoMediaModelFn,
+    out: *mut c_void,
     _: GufoServeWriteFn,
     _: *mut c_void,
-) -> bool {
-    // SAFETY: the store passes a valid run, whose directory lives as long.
-    unsafe {
-        let run = &*run;
-        let directory = String::from_utf8(run.directory.get().unwrap().to_vec()).unwrap();
-        std::fs::write(PathBuf::from(directory).join("content"), CONTENT).unwrap();
-        let (name, kind) = (GufoServeBytes::new(b"content"), GufoServeBytes::new(b"video/mp4"));
-        run.publish.unwrap()(run.job, name, kind);
-    }
-    true
-}
-
-extern "C" fn release(_: *mut c_void, _: *mut c_void) {}
-
-extern "C" fn log(_: *mut c_void, _: bool, _: GufoServeBytes) {}
-
-#[allow(unsafe_code)]
-unsafe extern "C" fn metadata(
-    _: *mut c_void,
-    _: *mut c_void,
-    write: GufoServeWriteFn,
-    out: *mut c_void,
-) -> bool {
-    let text = br#"{"format":"glb","phase":"replaced"}"#;
-    // SAFETY: the store's callback and its context.
-    unsafe {
-        write(out, text.as_ptr(), text.len());
-    }
-    true
-}
-
-struct Store {
-    jobs: *mut GufoMediaJobs,
-    root: PathBuf,
-}
-
-#[allow(unsafe_code)]
-impl Store {
-    fn new(name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("gufo-media-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        let host = GufoMediaJobsHost {
-            context: std::ptr::null_mut(),
-            now: Some(now),
-            run: Some(run),
-            release: Some(release),
-            log: Some(log),
-            metadata: Some(metadata),
-        };
-        let options = GufoMediaJobsOptions {
-            root: GufoServeBytes::new(root.to_str().unwrap().as_bytes()),
-            queue_capacity: 4,
-            ttl_seconds: 3600,
-        };
-        // SAFETY: both structs are valid, and the callbacks are static.
-        let jobs = unsafe { gufo_media_jobs_new(&raw const options, &raw const host) };
-        assert!(!jobs.is_null());
-        Self { jobs, root }
-    }
-
-    /// A finished job of the family `kind`.
-    fn finished(&self, id: &str, kind: &str) {
-        let request = GufoMediaJobRequest {
-            id: GufoServeBytes::new(id.as_bytes()),
-            kind: GufoServeBytes::new(kind.as_bytes()),
-            model: GufoServeBytes::new(b"m"),
-            payload: std::ptr::null_mut(),
-            stage_context: std::ptr::null_mut(),
-            stage: None,
-        };
-        let null = std::ptr::null_mut();
-        // SAFETY: the store and the request are valid.
-        let (made, job) = unsafe {
-            let write = Some(ignore as GufoServeWriteFn);
-            let request = &raw const request;
-            let made = gufo_media_jobs_create(self.jobs, request, None, null, write, null);
-            (made, (*self.jobs).wait(id.as_bytes(), Duration::from_secs(60), || false))
-        };
-        assert_eq!(made, GufoMediaJobResult::Ok);
-        assert_eq!(job.unwrap().record().status.name(), b"completed");
-    }
-
-    fn host(&self, capability: u32) -> Host {
-        let host = GufoApiHost {
-            media: GufoApiMediaRunner {
-                context: NonNull::<u8>::dangling().as_ptr().cast(),
-                jobs: self.jobs,
-                capability,
-                facts: Some(facts),
-                serves: Some(serves),
-                decode_image: Some(decode_image),
-                image_free: Some(image_free),
-                decode_audio: Some(decode_audio),
-                audio_free: Some(audio_free),
-                create_audio: Some(create_audio),
-                create_upscale: Some(create_upscale),
-                create_interpolate: Some(create_interpolate),
-                create_object: Some(create_object),
-                upscale: Some(upscale),
-            },
-            ..table(std::ptr::null_mut())
-        };
-        // SAFETY: the callbacks are static, and the store outlives the host.
-        unsafe { Host::new(&host) }.unwrap()
-    }
-}
-
-impl Drop for Store {
-    fn drop(&mut self) {
-        // SAFETY: the store is freed once.
-        #[allow(unsafe_code)]
-        unsafe {
-            gufo_media_jobs_free(self.jobs);
-        }
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
-extern "C" fn ignore(_: *mut c_void, _: *const u8, _: usize) {}
-
-extern "C" fn facts(
-    _: *mut c_void,
-    pass: GufoApiMediaFactsFn,
-    _: GufoApiMediaRefuseFn,
-    out: *mut c_void,
-) {
-    let formats = [view(b"abc")];
+) -> c_int {
+    let formats = [text_of("glb")];
     let factors = [2, 4];
-    let options = [GufoApiMediaOption {
-        name: view(b"text"),
-        kind: GUFO_API_OPTION_STRING,
+    let options = [GufoMediaOption {
+        name: text_of("text"),
+        kind: GUFO_MEDIA_STRING,
         boolean: false,
         integer: 0,
         number: 0.0,
-        text: view(b""),
+        text: text_of(""),
     }];
-    let facts = GufoApiMediaFacts {
-        model: view(b"m"),
+    let facts = GufoMediaFacts {
+        // SAFETY: `Media::new` passes the capability.
+        capability: unsafe { *context.cast::<u32>() },
+        model_id: text_of("m"),
+        description: text_of("{}"),
         prompt: 1,
         image: 1,
         video: 1,
@@ -182,137 +64,357 @@ extern "C" fn facts(
         seed: true,
         steps: true,
         guidance: true,
-        interpolate: true,
         formats: formats.as_ptr(),
         formats_len: formats.len(),
+        options: options.as_ptr(),
+        options_len: options.len(),
+        interpolate: true,
         factors: factors.as_ptr(),
         factors_len: factors.len(),
         max_width: 100,
         max_height: 100,
-        options: options.as_ptr(),
-        options_len: options.len(),
+        max_times: 1,
+        sample_rate: 1000,
+        channels: 1,
+        plan_only: true,
+        score_output: true,
+        exact_duration: false,
+        video_fps: 0.0,
+        video_max_width: 0,
+        video_max_height: 0,
     };
-    pass(out, &raw const facts);
+    let model = GufoMediaModel {
+        context: null_mut(),
+        device_lost,
+        decode_image,
+        image_free,
+        decode_audio,
+        audio_free,
+        audio_new,
+        frames_new,
+        object_new,
+        work_free,
+        frame,
+        end_video,
+        set_duration,
+        generate_audio,
+        prepare,
+        upscale,
+        advance,
+        interpolate,
+        schedule,
+        generate_object,
+    };
+    // SAFETY: both structs are valid for the call.
+    unsafe { opened(out, &raw const facts, &raw const model) };
+    GUFO_MEDIA_OPENED
 }
 
-extern "C" fn serves(_: *mut c_void, model: GufoHttpSliceView) -> bool {
-    bytes(&model) == b"m"
+extern "C" fn select_provider(_: *mut c_void, _: GufoServeWriteFn, _: *mut c_void) -> c_int {
+    GUFO_MEDIA_OPENED
+}
+
+extern "C" fn lock_root(_: GufoServeBytes, _: GufoServeWriteFn, _: *mut c_void) -> *mut c_void {
+    NonNull::<u8>::dangling().as_ptr().cast()
+}
+
+extern "C" fn unlock_root(_: *mut c_void) {}
+
+extern "C" fn log(_: bool, _: GufoServeBytes) {}
+
+/// There is no FFmpeg.
+extern "C" fn run_program(
+    _: *const GufoMediaProgram,
+    _: *mut i32,
+    _: GufoServeWriteFn,
+    _: *mut c_void,
+    _: GufoServeWriteFn,
+    _: *mut c_void,
+) -> c_int {
+    FAILED
+}
+
+extern "C" fn device_lost(_: *mut c_void) -> bool {
+    false
 }
 
 #[allow(unsafe_code)]
 unsafe extern "C" fn decode_image(
-    data: GufoHttpSliceView,
+    data: GufoServeBytes,
     width: *mut i32,
     height: *mut i32,
-    refuse: GufoApiMediaRefuseFn,
+    set_error: GufoServeWriteFn,
     out: *mut c_void,
-) -> *mut GufoApiMediaImage {
-    if bytes(&data) == b"bad" {
-        let long = [b'y'; 5_000];
-        refuse(out, 400, view(b""), view(&long), view(b"invalid_request"));
-        return std::ptr::null_mut();
-    }
-    // SAFETY: the caller passes both sides.
+) -> *mut GufoMediaImage {
+    // SAFETY: the caller passes its bytes, both sides and its callback.
     unsafe {
+        if data.get() == Some(b"bad") {
+            let long = [b'y'; 5_000];
+            set_error(out, long.as_ptr(), long.len());
+            return null_mut();
+        }
         (*width, *height) = (8, 8);
     }
     NonNull::dangling().as_ptr()
 }
 
-extern "C" fn image_free(_: *mut GufoApiMediaImage) {}
+extern "C" fn image_free(_: *mut GufoMediaImage) {}
 
 extern "C" fn decode_audio(
-    _: GufoHttpSliceView,
-    _: GufoApiMediaRefuseFn,
+    _: GufoServeBytes,
+    _: GufoServeWriteFn,
     _: *mut c_void,
-) -> *mut GufoApiMediaAudio {
+) -> *mut GufoMediaAudio {
     NonNull::dangling().as_ptr()
 }
 
-extern "C" fn audio_free(_: *mut GufoApiMediaAudio) {}
+extern "C" fn audio_free(_: *mut GufoMediaAudio) {}
 
-/// Queues nothing; refuses a prompt `refuse` with a long message.
-fn create(
-    prompt: &[u8],
-    request: *const GufoApiMediaJobRequest,
-    created: GufoApiMediaCreatedFn,
-    refuse: GufoApiMediaRefuseFn,
-    out: *mut c_void,
-) {
-    if prompt == b"refuse" {
-        let long = [b'y'; 5_000];
-        return refuse(out, 400, view(b"prompt"), view(&long), view(b"from_the_model"));
-    }
-    // SAFETY: the caller passes a valid request.
-    #[allow(unsafe_code)]
-    let check_only = unsafe { (*request).check_only };
-    if !check_only {
-        created(out, view(b"job_1"), 1, view(b"{\"a\":1}"));
-    }
-}
-
+/// Refuses a prompt `refuse` with a long message.
 #[allow(unsafe_code)]
-unsafe extern "C" fn create_audio(
+unsafe extern "C" fn audio_new(
     _: *mut c_void,
-    request: *const GufoApiMediaJobRequest,
-    job: *const GufoApiAudioJob,
-    created: GufoApiMediaCreatedFn,
-    refuse: GufoApiMediaRefuseFn,
+    request: *const GufoMediaAudioRequest,
+    refuse: GufoMediaRefuseFn,
     out: *mut c_void,
-) {
-    // SAFETY: the caller passes a valid job.
-    create(bytes(unsafe { &(*job).prompt }), request, created, refuse, out);
+) -> *mut GufoMediaWork {
+    // SAFETY: the caller passes a valid request and its callback.
+    unsafe {
+        if (*request).prompt.get() == Some(b"refuse") {
+            let long = [b'y'; 5_000];
+            let code = text_of("from_the_model");
+            refuse(out, 400, text_of("prompt"), GufoServeBytes::new(&long), code);
+            return null_mut();
+        }
+    }
+    NonNull::dangling().as_ptr()
 }
 
-extern "C" fn create_upscale(
+extern "C" fn frames_new(
     _: *mut c_void,
-    request: *const GufoApiMediaJobRequest,
-    _: i32,
-    created: GufoApiMediaCreatedFn,
-    refuse: GufoApiMediaRefuseFn,
-    out: *mut c_void,
-) {
-    create(b"", request, created, refuse, out);
-}
-
-extern "C" fn create_interpolate(
-    _: *mut c_void,
-    request: *const GufoApiMediaJobRequest,
-    _: *const f64,
-    _: *const f64,
-    created: GufoApiMediaCreatedFn,
-    refuse: GufoApiMediaRefuseFn,
-    out: *mut c_void,
-) {
-    create(b"", request, created, refuse, out);
-}
-
-#[allow(unsafe_code)]
-unsafe extern "C" fn create_object(
-    _: *mut c_void,
-    request: *const GufoApiMediaJobRequest,
-    job: *const GufoApiObjectJob,
-    created: GufoApiMediaCreatedFn,
-    refuse: GufoApiMediaRefuseFn,
-    out: *mut c_void,
-) {
-    // SAFETY: the caller passes a valid job.
-    create(bytes(unsafe { &(*job).prompt }), request, created, refuse, out);
-}
-
-extern "C" fn upscale(
-    _: *mut c_void,
-    _: *const GufoApiMediaImage,
-    factor: i32,
-    _: *const GufoApiMediaOption,
+    _: *const GufoMediaImage,
+    _: *const GufoMediaOption,
     _: usize,
-    _: GufoApiCancel,
-    png: GufoApiMediaPngFn,
-    _: GufoApiMediaRefuseFn,
-    out: *mut c_void,
-) {
-    png(out, 8 * factor, 8 * factor, view(&[7; 5_000]));
+    _: GufoMediaRefuseFn,
+    _: *mut c_void,
+) -> *mut GufoMediaWork {
+    NonNull::dangling().as_ptr()
 }
+
+extern "C" fn object_new(
+    _: *mut c_void,
+    _: *const GufoMediaObjectRequest,
+    _: GufoMediaRefuseFn,
+    _: *mut c_void,
+) -> *mut GufoMediaWork {
+    NonNull::dangling().as_ptr()
+}
+
+extern "C" fn work_free(_: *mut GufoMediaWork) {}
+
+extern "C" fn frame(_: *mut GufoMediaWork, _: i32, _: i32) -> *mut u8 {
+    null_mut()
+}
+
+extern "C" fn end_video(
+    _: *mut GufoMediaWork,
+    _: f64,
+    _: usize,
+    _: GufoServeWriteFn,
+    _: *mut c_void,
+) -> c_int {
+    FAILED
+}
+
+extern "C" fn set_duration(
+    _: *mut GufoMediaWork,
+    _: f64,
+    _: GufoServeWriteFn,
+    _: *mut c_void,
+) -> c_int {
+    FAILED
+}
+
+#[allow(unsafe_code)]
+unsafe extern "C" fn generate_audio(
+    _: *mut GufoMediaWork,
+    _: *const GufoMediaControl,
+    result: *mut GufoMediaAudioResult,
+    _: GufoServeWriteFn,
+    _: *mut c_void,
+) -> c_int {
+    static SAMPLES: [f32; 4] = [0.0; 4];
+    let samples = GufoMediaSamples {
+        data: SAMPLES.as_ptr(),
+        count: SAMPLES.len(),
+        sample_rate: 1000,
+        channels: 1,
+    };
+    let empty = GufoServeBytes::EMPTY;
+    // SAFETY: the caller passes a result to fill.
+    unsafe {
+        *result = GufoMediaAudioResult {
+            samples,
+            score: empty,
+            score_format: empty,
+            truncated: false,
+            has_seed: false,
+            seed: 0,
+            telemetry: empty,
+        };
+    }
+    OK
+}
+
+extern "C" fn prepare(
+    _: *mut GufoMediaWork,
+    _: i32,
+    _: i32,
+    _: GufoServeWriteFn,
+    _: *mut c_void,
+) -> c_int {
+    OK
+}
+
+#[allow(unsafe_code)]
+unsafe extern "C" fn upscale(
+    _: *mut GufoMediaWork,
+    factor: i32,
+    _: *const GufoMediaControl,
+    output: *mut GufoMediaFrame,
+    _: GufoServeWriteFn,
+    _: *mut c_void,
+) -> c_int {
+    // The PNG encoder aborts when it gets no memory.
+    pause_refusal(true);
+    static PIXELS: [u8; 4 * 32 * 32] = [7; 4 * 32 * 32];
+    let side = 8 * factor;
+    let bytes = 4 * side.unsigned_abs() as usize * side.unsigned_abs() as usize;
+    // SAFETY: the caller passes a frame to fill.
+    unsafe {
+        *output = GufoMediaFrame {
+            width: side,
+            height: side,
+            rgba: GufoServeBytes::new(&PIXELS[..bytes]),
+        };
+    }
+    OK
+}
+
+extern "C" fn advance(_: *mut GufoMediaWork) {}
+
+extern "C" fn interpolate(
+    _: *mut GufoMediaWork,
+    _: *const f32,
+    _: usize,
+    _: *const GufoMediaControl,
+    _: *mut *const GufoMediaFrame,
+    _: *mut usize,
+    _: GufoServeWriteFn,
+    _: *mut c_void,
+) -> c_int {
+    FAILED
+}
+
+extern "C" fn schedule(
+    _: *mut GufoMediaWork,
+    _: u64,
+    _: f64,
+    _: f64,
+    _: *mut *const GufoMediaScheduled,
+    _: *mut usize,
+    _: GufoServeWriteFn,
+    _: *mut c_void,
+) -> c_int {
+    FAILED
+}
+
+#[allow(unsafe_code)]
+unsafe extern "C" fn generate_object(
+    _: *mut GufoMediaWork,
+    control: *const GufoMediaControl,
+    result: *mut GufoMediaObjectResult,
+    _: GufoServeWriteFn,
+    _: *mut c_void,
+) -> c_int {
+    // SAFETY: the caller passes its control and a result to fill.
+    unsafe {
+        ((*control).progress)((*control).job, text_of("mesh"), 1, 2);
+        *result = GufoMediaObjectResult {
+            data: GufoServeBytes::new(CONTENT),
+            has_seed: false,
+            seed: 0,
+            telemetry: GufoServeBytes::EMPTY,
+        };
+    }
+    OK
+}
+
+struct Media {
+    service: *mut GufoMediaService,
+    root: PathBuf,
+}
+
+#[allow(unsafe_code)]
+impl Media {
+    fn new(name: &str, mut capability: u32) -> Self {
+        let root = std::env::temp_dir().join(format!("gufo-media-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let host = GufoMediaHost {
+            context: (&raw mut capability).cast(),
+            select_provider,
+            open_model,
+            lock_root,
+            unlock_root,
+            log,
+            run_program,
+        };
+        let options = GufoMediaServiceOptions {
+            root: GufoServeBytes::new(root.to_str().unwrap().as_bytes()),
+            queue_capacity: 1_000,
+            ttl_seconds: 3600,
+            names: null(),
+            names_len: 0,
+            default_name: text_of(""),
+            max_frames: 100,
+            max_frame_pixels: 1 << 20,
+            max_total_pixels: 1 << 20,
+        };
+        // SAFETY: both structs are valid, and the callbacks are static; only
+        // `open_model` reads the context, during this call.
+        let service = unsafe {
+            gufo_media_service_new(&raw const host, &raw const options, Some(ignore), null_mut())
+        };
+        assert!(!service.is_null());
+        Self { service, root }
+    }
+
+    fn host(&self) -> Host {
+        let host = GufoApiHost { media: self.service, ..table(null_mut()) };
+        // SAFETY: the callbacks are static, and the service outlives the host.
+        unsafe { Host::new(&host) }.unwrap()
+    }
+
+    fn finish(&self, id: &str) {
+        // SAFETY: the service lives as long as `self`.
+        let service = unsafe { &*self.service };
+        let job = service.wait(id.as_bytes(), Duration::from_secs(60), || false).unwrap();
+        assert_eq!(job.record().status, Status::Completed);
+    }
+}
+
+impl Drop for Media {
+    fn drop(&mut self) {
+        // SAFETY: the service is freed once.
+        #[allow(unsafe_code)]
+        unsafe {
+            gufo_media_service_free(self.service);
+        }
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+extern "C" fn ignore(_: *mut c_void, _: *const u8, _: usize) {}
 
 fn answer(host: &Host, method: &str, path: &str, headers: &HeaderMap, body: &str) -> Answer {
     let cancel =
@@ -328,30 +430,39 @@ fn text(answer: &Answer) -> &str {
 
 #[test]
 fn a_download_outlives_its_job() {
-    let store = Store::new("download");
-    let host = store.host(GUFO_API_OBJECT_GENERATION);
-    store.finished("object_1", "object");
-    let get = |path| answer(&host, "GET", path, &HeaderMap::new(), "");
-    let job = get("/v1/3d/generations/object_1");
-    // The members every job has replace those of its kind, in place.
-    let fields = r#""gufo":{"format":"glb","phase":"completed","completed":0,"total":0,"files":["content"]}"#;
+    let media = Media::new("download", GUFO_MEDIA_OBJECT_GENERATION);
+    let host = media.host();
+    let digits = "0123456789abcdef01234567";
+    let mut headers = HeaderMap::new();
+    headers.insert("content-type", "application/json".parse().unwrap());
+    headers.insert("x-gufo-job-id", digits.parse().unwrap());
+    let jobs = "/v1/3d/generations";
+    let made = answer(&host, "POST", jobs, &headers, r#"{"prompt":"a"}"#);
+    assert_eq!(made.status, 202, "{}", text(&made));
+    let id = &format!("object_{digits}");
+    media.finish(id);
+    let path = &format!("{jobs}/{id}");
+    let get = |path: &str| answer(&host, "GET", path, &HeaderMap::new(), "");
+    let job = get(path);
+    // The members of its kind come before those every job has.
+    let fields = r#""gufo":{"format":"glb","phase":"completed","completed":1,"total":2,"files":["content"]}"#;
     assert!(text(&job).contains(fields), "{}", text(&job));
-    let mut download = get("/v1/3d/generations/object_1/content");
-    assert!(store.root.join("object_1").exists());
-    let deleted = answer(&host, "DELETE", "/v1/3d/generations/object_1", &HeaderMap::new(), "");
+    let mut download = get(&format!("{path}/content"));
+    assert!(media.root.join(id).exists());
+    let deleted = answer(&host, "DELETE", path, &HeaderMap::new(), "");
     assert_eq!(deleted.status, 200);
     // On Windows a handle that does not share delete access would keep it.
-    assert!(!store.root.join("object_1").exists());
+    assert!(!media.root.join(id).exists());
     let mut content = Vec::new();
     download.file.take().unwrap().read_to_end(&mut content).unwrap();
     assert_eq!(content, CONTENT);
-    assert_eq!(get("/v1/3d/generations/object_1").status, 404);
+    assert_eq!(get(path).status, 404);
 }
 
 #[test]
 fn the_model_checks_a_request_before_its_job_id() {
-    let store = Store::new("suffix");
-    let host = store.host(GUFO_API_AUDIO_GENERATION);
+    let media = Media::new("suffix", GUFO_MEDIA_AUDIO_GENERATION);
+    let host = media.host();
     let mut headers = HeaderMap::new();
     headers.insert("content-type", "application/json".parse().unwrap());
     headers.insert("x-gufo-job-id", "short".parse().unwrap());
@@ -363,24 +474,6 @@ fn the_model_checks_a_request_before_its_job_id() {
     assert!(text(&refused).contains(r#""param":"X-Gufo-Job-ID""#), "{}", text(&refused));
 }
 
-#[test]
-fn a_store_that_did_not_start_is_not_ready() {
-    let table = GufoApiHost {
-        media: GufoApiMediaRunner {
-            context: NonNull::<u8>::dangling().as_ptr().cast(),
-            ..NO_MEDIA
-        },
-        ..table(std::ptr::null_mut())
-    };
-    // SAFETY: the callbacks are static.
-    #[allow(unsafe_code)]
-    let host = unsafe { Host::new(&table) }.unwrap();
-    let refused = answer(&host, "GET", "/v1/audio/music/a", &HeaderMap::new(), "");
-    assert_eq!(refused.status, 503);
-    assert!(text(&refused).contains("media service is not ready"));
-    assert!(text(&refused).contains("media_service_unavailable"));
-}
-
 fn part(name: &str, file: bool, content: &str) -> String {
     let file = if file { "; filename=\"f\"" } else { "" };
     format!("--x\r\nContent-Disposition: form-data; name=\"{name}\"{file}\r\n\r\n{content}\r\n")
@@ -388,10 +481,12 @@ fn part(name: &str, file: bool, content: &str) -> String {
 
 #[test]
 fn a_refused_allocation_raises_in_the_media_routes() {
-    let store = Store::new("memory");
-    let audio = store.host(GUFO_API_AUDIO_GENERATION);
-    let frames = store.host(GUFO_API_FRAME_POSTPROCESS);
-    let objects = store.host(GUFO_API_OBJECT_GENERATION);
+    let models = [
+        Media::new("memory-audio", GUFO_MEDIA_AUDIO_GENERATION),
+        Media::new("memory-frames", GUFO_MEDIA_FRAME_POSTPROCESS),
+        Media::new("memory-objects", GUFO_MEDIA_OBJECT_GENERATION),
+    ];
+    let [audio, frames, objects] = models.each_ref().map(Media::host);
     let long = "y".repeat(5_000);
     let data = format!("data:image/png;base64,{}", "AAAA".repeat(1_500));
     let bad = "data:image/png;base64,YmFk";

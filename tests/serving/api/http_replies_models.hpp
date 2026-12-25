@@ -29,11 +29,10 @@
 #include "src/formats/base64/cpp/base64.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
-#include "src/serving/media/media_service/cpp/media_service.hpp"
-#include "src/serving/media/media_service/cpp/media_video.hpp"
 #include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
+#include "tests/support/media_service.hpp"
 
 namespace gufo::http_replies {
 
@@ -432,10 +431,8 @@ public:
 /// Videos as "FAKEVID <width> <height> <fps> <audio>\n" and RGBA frames.
 class PlainVideoIo final : public server::MediaVideoIo {
 public:
-  bool Decode(const fs::path& input,
-              const server::MediaVideoDecodeOptions& options,
-              const fs::path& raw, server::MediaVideoInfo* info,
-              std::string* error, const std::function<bool()>&) override {
+  bool Decode(const fs::path& input, const fs::path& raw,
+              server::MediaVideoInfo* info, std::string* error) override {
     std::ifstream file(input, std::ios::binary);
     std::string magic;
     int audio = 0;
@@ -449,16 +446,12 @@ public:
     info->frames = frames.size() /
                    (static_cast<std::size_t>(info->width) * info->height * 4);
     info->has_audio = audio != 0;
-    if (info->frames > options.limits.max_frames) {
-      *error = "too many frames";
-      return false;
-    }
     std::ofstream(raw, std::ios::binary) << frames;
     return true;
   }
   bool Encode(const fs::path& raw, int width, int height, double fps,
               const fs::path& audio_source, const fs::path& output,
-              std::string*, const std::function<bool()>&) override {
+              std::string*) override {
     std::ifstream file(raw, std::ios::binary);
     std::ofstream(output, std::ios::binary)
         << "FAKEVID " << width << ' ' << height << ' ' << fps << ' '
@@ -467,8 +460,7 @@ public:
     return true;
   }
   bool ReplaceAudio(const fs::path& video, const fs::path& audio_wav,
-                    const fs::path& output, std::string*,
-                    const std::function<bool()>&) override {
+                    const fs::path& output, std::string*) override {
     std::ifstream file(video, std::ios::binary);
     std::ofstream(output, std::ios::binary)
         << std::string((std::istreambuf_iterator<char>(file)), {}) << "AUDIO "

@@ -1,0 +1,812 @@
+=== jobs ===
+ready=1 error='' queued=0 running=0 root: .lock
+create: stage: files: .gufo-media-job input queued=0 running=0
+ok '' job_one created=1000 metadata={"seed":1,"name":"a"}
+work: in job_one cancelled=0 files: .gufo-media-job input error=''
+progress=1
+end: job_one model=model completed phase='completed' 1/4 created=1000 completed=1005 expires=1015 metadata={"seed":2,"name":"a","added":[]} files=[ absent content ]
+kept: .gufo-media-job content
+file 'content': ok job_one/content text/plain 11
+file 'absent': io_error
+file 'unpublished': not_found
+file '': not_found
+file of no job: not_found
+the same ID: exists 'job job_one already exists' no job
+its input is freed: 1
+metadata that is no object: ok '' job_made1 created=1005 metadata={}
+failed: job_made1 model=model failed phase='queued' 0/0 created=1005 completed=1005 expires=1015 error=generation_failed 'the reason' metadata={} files=[ ]
+kept: .gufo-media-job
+file: not_ready
+no reason: job_made2 model=model failed phase='queued' 0/0 created=1005 completed=1005 expires=1015 error=generation_failed 'the job failed' metadata={} files=[ ]
+a code: job_made3 model=model failed phase='queued' 0/0 created=1005 completed=1005 expires=1015 error=invalid_input 'bad video' metadata={} files=[ ]
+an empty code: job_made4 model=model failed phase='queued' 0/0 created=1005 completed=1005 expires=1015 metadata={} files=[ ]
+throws: job_made5 model=model failed phase='queued' 0/0 created=1005 completed=1005 expires=1015 error=generation_failed 'thrown' metadata={} files=[ ]
+throws nothing known: job_made6 model=model failed phase='queued' 0/0 created=1005 completed=1005 expires=1015 error=generation_failed 'unknown failure' metadata={} files=[ ]
+throws an empty message: job_made7 model=model failed phase='queued' 0/0 created=1005 completed=1005 expires=1015 error=generation_failed 'the job failed' metadata={} files=[ ]
+refused stage: stage_failed 'no space' no job
+its directory: (gone)
+stage that throws: stage_failed 'stage threw' no job
+after both: queued=0 running=0
+a directory of the same name: exists 'job job_foreign already exists' no job
+an ID below no directory: 1
+  | [INFO] [media] job=job_one event=queued kind=object model=model
+  | [INFO] [media] job=job_one event=finished state=completed
+  | [INFO] [media] job=job_held event=queued kind=object model=model
+  | [INFO] [media] job=job_held event=finished state=completed
+  | [INFO] [media] job=job_made1 event=queued kind=object model=model
+  | [INFO] [media] job=job_made1 event=finished state=failed
+  | [INFO] [media] job=job_made2 event=queued kind=object model=model
+  | [INFO] [media] job=job_made2 event=finished state=failed
+  | [INFO] [media] job=job_made3 event=queued kind=object model=model
+  | [INFO] [media] job=job_made3 event=finished state=failed
+  | [INFO] [media] job=job_made4 event=queued kind=object model=model
+  | [INFO] [media] job=job_made4 event=finished state=failed
+  | [INFO] [media] job=job_made5 event=queued kind=object model=model
+  | [INFO] [media] job=job_made5 event=finished state=failed
+  | [INFO] [media] job=job_made6 event=queued kind=object model=model
+  | [INFO] [media] job=job_made6 event=finished state=failed
+  | [INFO] [media] job=job_made7 event=queued kind=object model=model
+  | [INFO] [media] job=job_made7 event=finished state=failed
+after the store: .lock job_foreign job_made1 job_made2 job_made3 job_made4 job_made5 job_made6 job_made7 job_one
+=== queue and cancellation ===
+running: job_a model=model in_progress phase='half' 1/2 created=1000 completed=0 expires=0 metadata={} files=[ ]
+queued=0 running=1
+file of a running job: not_ready
+b: ok '' job_b created=1000 metadata={}
+c: ok '' job_c created=1000 metadata={}
+file of a queued job: not_ready
+d: queue_full 'the media job queue is full' no job staged=0 directory: (gone)
+b again: queue_full 'the media job queue is full' no job
+delete b: 1 queued=1 running=1 directory: (gone)
+delete b again: 0
+filled while staging: b with room: ok '' job_b created=1000 metadata={}
+queue_full 'the media job queue is full' no job directory: (gone)
+delete a: 1 queued=2 running=1 directory: .gufo-media-job content
+get a: none
+a while its files remain: queue_full
+running job: cancelled=1 progress=0 directory: .gufo-media-job content
+c: job_c model=model completed phase='completed' 0/0 created=1000 completed=1000 expires=1010 metadata={} files=[ ]
+b: job_b model=model completed phase='completed' 0/0 created=1000 completed=1000 expires=1010 metadata={} files=[ ]
+saw the cancellation=1 a: (gone) queued=0 running=0
+a: ok '' job_a created=1000 metadata={}
+a: job_a model=model completed phase='completed' 0/0 created=1000 completed=1000 expires=1010 metadata={} files=[ ]
+  | [INFO] [media] job=job_a event=queued kind=object model=model
+  | [INFO] [media] job=job_b event=queued kind=object model=model
+  | [INFO] [media] job=job_c event=queued kind=object model=model
+  | [INFO] [media] job=job_b event=queued kind=object model=model
+  | [INFO] [media] job=job_a event=finished state=in_progress
+  | [INFO] [media] job=job_c event=finished state=completed
+  | [INFO] [media] job=job_b event=finished state=completed
+  | [INFO] [media] job=job_a event=queued kind=object model=model
+  | [INFO] [media] job=job_a event=finished state=completed
+=== expiry ===
+before: job_a model=model completed phase='completed' 0/0 created=1000 completed=1000 expires=1010 metadata={} files=[ content ]
+get at the expiry: none (gone)
+file at the expiry: not_found (gone)
+create on an expired ID: ok '' job_c created=1012 metadata={}
+the new c: job_c model=model completed phase='completed' 0/0 created=1012 completed=1012 expires=1022 metadata={} files=[ ]
+delete at the expiry: 0 (gone)
+=== shutdown ===
+before: queued=1 running=1 released=0
+released=1 root: .lock job_queued job_running
+running: .gufo-media-job
+queued: .gufo-media-job
+  | [INFO] [media] job=job_running event=queued kind=object model=model
+  | [INFO] [media] job=job_queued event=queued kind=object model=model
+  | [INFO] [media] job=job_running event=finished state=cancelled
+the next store: .lock file job_foreign
+=== random IDs ===
+111 distinct=1  model=m completed phase='completed' 0/0 created=1 completed=1 ttl=3600 metadata={} files=[ ]
+=== WAV ===
+mono: 68 524946463c00000057415645666d7420100000000100010080bb00000077010002001000646174611800000000000000ff7f0180ff7f0180004000c00100ffffcd0c0000 92 524946465400000057415645666d7420100000000300010080bb000000ee020004002000646174613000000000000000000000800000803f000080bf0000803f000080bf0000003f000000bf00018037
+stereo: 68 524946463c00000057415645666d7420100000000100020044ac000010b1020004001000646174611800000000000000ff7f0180ff7f0180004000c00100ffffcd0c0000 92 524946465400000057415645666d7420100000000300020044ac00002062050008002000646174613000000000000000000000800000803f000080bf0000803f000080bf0000003f000000bf00018037
+eight channels: 60 524946463400000057415645666d7420100000000100080000ee020000e02e0010001000646174611000000000200020002000200020002000200020 76 524946464400000057415645666d7420100000000300080000ee020000c05d002000200064617461200000000000803e0000803e0000803e0000803e0000803e0000803e0000803e0000803e
+empty: 44 524946462400000057415645666d7420100000000100020080bb000000ee0200040010006461746100000000 44 524946462400000057415645666d7420100000000300020080bb000000dc0500080020006461746100000000
+no channels: 0  0 
+nine channels: 0  0 
+no rate: 0  0 
+half a frame: 0  0 
+not a number: 0  0 
+infinite: 0  0 
+ramp: c9654fc693c15ae8
+ramp: 37a1fe44f5021908
+=== audio jobs ===
+wav:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  progress=1 cancelled=0
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content ]
+  content: audio/wav 6044 f9ff4cae44081e9b
+float wav:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  progress=1 cancelled=0
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content ]
+  content: audio/wav 12044 07c52a56c6057c71
+score, seed and telemetry:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  progress=1 cancelled=0
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"truncated","seed":18446744073709551616,"score_format":"abc","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content score ]
+  content: audio/wav 6044 f9ff4cae44081e9b
+  score: text/plain; charset=utf-8 8 X:1.K:C.
+telemetry that is no object:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  progress=1 cancelled=0
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content ]
+  content: audio/wav 6044 f9ff4cae44081e9b
+broken telemetry:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  progress=1 cancelled=0
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content ]
+  content: audio/wav 6044 f9ff4cae44081e9b
+rate and channels of the runner:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  progress=1 cancelled=0
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","seed":7,"sample_rate":1000,"channels":2,"seconds":1.5} files=[ content ]
+  content: audio/wav 6044 f9ff4cae44081e9b
+another rate:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  progress=1 cancelled=0
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":48000,"channels":2,"seconds":0.03125} files=[ content ]
+  content: audio/wav 6044 8768f56c79628d83
+plan only:
+  generate kind=0 prompt='a song' duration=1.5 plan=1
+  progress=1 cancelled=0
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","seed":5,"score_format":"abc","telemetry":{"steps":3}} files=[ content score ]
+  content: text/plain; charset=utf-8 4 X:1.
+  score: text/plain; charset=utf-8 4 X:1.
+plan only without a score:
+  generate kind=0 prompt='a song' duration=1.5 plan=1
+  progress=1 cancelled=0
+  model=fake-audio failed phase='sing' 3/4 created=1 completed=1 ttl=60 error=generation_failed 'the model returned no score' metadata={} files=[ ]
+no samples:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  progress=1 cancelled=0
+  model=fake-audio failed phase='sing' 3/4 created=1 completed=1 ttl=60 error=generation_failed 'the model returned invalid audio' metadata={} files=[ ]
+half a frame:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  progress=1 cancelled=0
+  model=fake-audio failed phase='sing' 3/4 created=1 completed=1 ttl=60 error=generation_failed 'the model returned invalid audio' metadata={} files=[ ]
+other channels:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  progress=1 cancelled=0
+  model=fake-audio failed phase='sing' 3/4 created=1 completed=1 ttl=60 error=generation_failed 'the model returned invalid audio' metadata={} files=[ ]
+a rate too high:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  progress=1 cancelled=0
+  model=fake-audio failed phase='sing' 3/4 created=1 completed=1 ttl=60 error=generation_failed 'the model returned invalid audio' metadata={} files=[ ]
+not a number:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  progress=1 cancelled=0
+  model=fake-audio failed phase='sing' 3/4 created=1 completed=1 ttl=60 error=generation_failed 'the model returned non-finite audio or audio too long for WAV' metadata={} files=[ ]
+video:
+  decode input-video -> video.rgba fps=4 max=64x32 limits=3600,8294400,268435456
+  generate kind=0 prompt='a song' duration=0.3 plan=0 video=10fps 2x1:79488488398f5f5a 2x1:8f20243961ba021b 2x1:9fb5227c1e0d65f9
+  progress=1 cancelled=0
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content ]
+  content: audio/wav 6044 f9ff4cae44081e9b
+video with a duration:
+  decode input-video -> video.rgba fps=4 max=64x32 limits=3600,8294400,268435456
+  generate kind=0 prompt='a song' duration=2 plan=0 video=10fps 2x1:79488488398f5f5a 2x1:8f20243961ba021b 2x1:9fb5227c1e0d65f9
+  progress=1 cancelled=0
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content ]
+  content: audio/wav 6044 f9ff4cae44081e9b
+mp4:
+  decode input-video -> video.rgba fps=4 max=64x32 limits=3600,8294400,268435456
+  generate kind=0 prompt='a song' duration=0.3 plan=0 video=10fps 2x1:79488488398f5f5a 2x1:8f20243961ba021b 2x1:9fb5227c1e0d65f9
+  progress=1 cancelled=0
+  replace audio of input-video by audio.wav 6044 -> content
+  model=fake-audio completed phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content ]
+  content: video/mp4 14 MP4 with audio
+a failed encode:
+  decode input-video -> video.rgba fps=4 max=64x32 limits=3600,8294400,268435456
+  generate kind=0 prompt='a song' duration=0.3 plan=0 video=10fps 2x1:79488488398f5f5a 2x1:8f20243961ba021b 2x1:9fb5227c1e0d65f9
+  progress=1 cancelled=0
+  replace audio of input-video by audio.wav 6044 -> content
+  model=fake-audio failed phase='encode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'ffmpeg exited with status 1' metadata={} files=[ ]
+a failed decode:
+  decode input-video -> video.rgba fps=4 max=64x32 limits=3600,8294400,268435456
+  model=fake-audio failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'not a video' metadata={} files=[ ]
+a decode that throws:
+  decode input-video -> video.rgba fps=4 max=64x32 limits=3600,8294400,268435456
+  model=fake-audio failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the codec threw' metadata={} files=[ ]
+a video that ends early:
+  decode input-video -> video.rgba fps=4 max=64x32 limits=3600,8294400,268435456
+  generate kind=0 prompt='a song' duration=0.3 plan=0 video=10fps 2x1:79488488398f5f5a 2x1:8f20243961ba021b
+  progress=1 cancelled=0
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content ]
+  content: audio/wav 6044 f9ff4cae44081e9b
+a video too long:
+  decode input-video -> video.rgba fps=4 max=64x32 limits=3600,8294400,268435456
+  model=fake-audio failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the video is 60.000000 seconds long: duration must be at most 30.000000 seconds' metadata={} files=[ ]
+a video the runner refuses:
+  decode input-video -> video.rgba fps=4 max=64x32 limits=3600,8294400,268435456
+  validate duration=0.3 frames=3
+  model=fake-audio failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the video is 0.300000 seconds long: not this one' metadata={} files=[ ]
+a failed generation:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  model=fake-audio failed phase='queued' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'out of memory' metadata={} files=[ ]
+a failure without a reason:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  model=fake-audio failed phase='queued' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the job failed' metadata={} files=[ ]
+a runner that throws:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  model=fake-audio failed phase='queued' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the runner threw' metadata={} files=[ ]
+=== frame jobs ===
+upscale:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  upscale 10 x2 cancelled=0 output=0:0
+  upscale 20 x2 cancelled=0 output=0:0
+  upscale 30 x2 cancelled=0 output=0:0
+  encode output.rgba 4x2 fps=10 audio='input-video' -> content frames: 10 20 30 of 96 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":3,"fps":10} files=[ content ]
+  content: video/mp4 20 MP4 810e253edd898324
+upscale by 4:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  upscale 10 x4 cancelled=0 output=0:0
+  upscale 20 x4 cancelled=0 output=0:0
+  upscale 30 x4 cancelled=0 output=0:0
+  encode output.rgba 8x4 fps=10 audio='input-video' -> content frames: 10 20 30 of 384 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"8x4","frames":3,"fps":10} files=[ content ]
+  content: video/mp4 20 MP4 8c57739b3cc42e38
+20 fps:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.5 output=0
+  interpolate 20..30 at 0.5 output=0
+  encode output.rgba 2x1 fps=20 audio='input-video' -> content frames: 10 15 20 25 30 of 40 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content ]
+  content: video/mp4 20 MP4 1994734e2155da4e
+25 fps:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.4 0.8 output=0
+  interpolate 20..30 at 0.2 0.6 output=0
+  encode output.rgba 2x1 fps=25 audio='input-video' -> content frames: 10 14 18 22 26 30 of 48 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 6/6 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":6,"source_frames":3,"fps":25,"source_fps":10} files=[ content ]
+  content: video/mp4 20 MP4 d7c25d558aab2eca
+2x:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.5 output=0
+  interpolate 20..30 at 0.5 output=0
+  encode output.rgba 2x1 fps=20 audio='input-video' -> content frames: 10 15 20 25 30 of 40 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content ]
+  content: video/mp4 20 MP4 1994734e2155da4e
+4x:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.25 0.5 output=0
+  interpolate 10..20 at 0.75 output=0
+  interpolate 20..30 at 0.25 0.5 output=0
+  interpolate 20..30 at 0.75 output=0
+  encode output.rgba 2x1 fps=40 audio='input-video' -> content frames: 10 13 15 18 20 23 25 28 30 of 72 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 9/9 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":9,"source_frames":3,"fps":40,"source_fps":10} files=[ content ]
+  content: video/mp4 20 MP4 7eadd042b03833a1
+2.5x:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.4 0.8 output=0
+  interpolate 20..30 at 0.2 0.6 output=0
+  encode output.rgba 2x1 fps=25 audio='input-video' -> content frames: 10 14 18 22 26 30 of 48 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 6/6 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":6,"source_frames":3,"fps":25,"source_fps":10} files=[ content ]
+  content: video/mp4 20 MP4 d7c25d558aab2eca
+the source rate:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the target frame rate must exceed the source rate of 10.000000 fps' metadata={} files=[ ]
+below the source rate:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the target frame rate must exceed the source rate of 10.000000 fps' metadata={} files=[ ]
+neither:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the target frame rate must exceed the source rate of 10.000000 fps' metadata={} files=[ ]
+241 fps:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the target frame rate 241.000000 fps is above 240 fps' metadata={} files=[ ]
+240 fps:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.0416667 0.0833333 output=0
+  interpolate 10..20 at 0.125 0.166667 output=0
+  interpolate 10..20 at 0.208333 0.25 output=0
+  interpolate 10..20 at 0.291667 0.333333 output=0
+  interpolate 10..20 at 0.375 0.416667 output=0
+  interpolate 10..20 at 0.458333 0.5 output=0
+  interpolate 10..20 at 0.541667 0.583333 output=0
+  interpolate 10..20 at 0.625 0.666667 output=0
+  interpolate 10..20 at 0.708333 0.75 output=0
+  interpolate 10..20 at 0.791667 0.833333 output=0
+  interpolate 10..20 at 0.875 0.916667 output=0
+  interpolate 10..20 at 0.958333 output=0
+  interpolate 20..30 at 0.0416667 0.0833333 output=0
+  interpolate 20..30 at 0.125 0.166667 output=0
+  interpolate 20..30 at 0.208333 0.25 output=0
+  interpolate 20..30 at 0.291667 0.333333 output=0
+  interpolate 20..30 at 0.375 0.416667 output=0
+  interpolate 20..30 at 0.458333 0.5 output=0
+  interpolate 20..30 at 0.541667 0.583333 output=0
+  interpolate 20..30 at 0.625 0.666667 output=0
+  interpolate 20..30 at 0.708333 0.75 output=0
+  interpolate 20..30 at 0.791667 0.833333 output=0
+  interpolate 20..30 at 0.875 0.916667 output=0
+  interpolate 20..30 at 0.958333 output=0
+  encode output.rgba 2x1 fps=240 audio='input-video' -> content frames: 10 10 11 11 12 12 13 13 13 14 14 15 15 15 16 16 17 17 18 18 18 19 19 20 20 20 21 21 22 22 23 23 23 24 24 25 25 25 26 26 27 27 28 28 28 29 29 30 30 of 392 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 49/49 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":49,"source_frames":3,"fps":240,"source_fps":10} files=[ content ]
+  content: video/mp4 20 MP4 12a11d92263125db
+not a number:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.5 output=0
+  interpolate 20..30 at 0.5 output=0
+  encode output.rgba 2x1 fps=20 audio='input-video' -> content frames: 10 15 20 25 30 of 40 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content ]
+  content: video/mp4 20 MP4 1994734e2155da4e
+upscale: no audio:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  upscale 10 x2 cancelled=0 output=0:0
+  upscale 20 x2 cancelled=0 output=0:0
+  upscale 30 x2 cancelled=0 output=0:0
+  encode output.rgba 4x2 fps=10 audio='' -> content frames: 10 20 30 of 96 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":3,"fps":10} files=[ content ]
+  content: video/mp4 20 MP4 810e253edd898324
+interpolate: no audio:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.5 output=0
+  interpolate 20..30 at 0.5 output=0
+  encode output.rgba 2x1 fps=20 audio='' -> content frames: 10 15 20 25 30 of 40 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content ]
+  content: video/mp4 20 MP4 1994734e2155da4e
+upscale: a fractional rate:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  upscale 10 x2 cancelled=0 output=0:0
+  upscale 20 x2 cancelled=0 output=0:0
+  upscale 30 x2 cancelled=0 output=0:0
+  encode output.rgba 4x2 fps=29.97 audio='input-video' -> content frames: 10 20 30 of 96 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":3,"fps":29.97002997002997} files=[ content ]
+  content: video/mp4 20 MP4 810e253edd898324
+interpolate: a fractional rate:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.5 output=0
+  interpolate 20..30 at 0.5 output=0
+  encode output.rgba 2x1 fps=59.9401 audio='input-video' -> content frames: 10 15 20 25 30 of 40 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":59.94005994005994,"source_fps":29.97002997002997} files=[ content ]
+  content: video/mp4 20 MP4 1994734e2155da4e
+upscale: too wide:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the video is 65x1; this model accepts at most 64x48' metadata={} files=[ ]
+interpolate: too wide:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the video is 65x1; this model accepts at most 64x48' metadata={} files=[ ]
+upscale: too high:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the video is 2x49; this model accepts at most 64x48' metadata={} files=[ ]
+interpolate: too high:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the video is 2x49; this model accepts at most 64x48' metadata={} files=[ ]
+upscale: no decoded frames:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 64x48 denoise=3
+  model=fake-frames failed phase='upscale' 0/3601 created=1 completed=1 ttl=60 error=generation_failed 'the decoded video ended early' metadata={} files=[ ]
+interpolate: no decoded frames:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 64x48 denoise=3
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the decoded video is empty' metadata={} files=[ ]
+upscale: frames that end early:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  upscale 10 x2 cancelled=0 output=0:0
+  upscale 20 x2 cancelled=0 output=0:0
+  model=fake-frames failed phase='upscale' 2/3 created=1 completed=1 ttl=60 error=generation_failed 'the decoded video ended early' metadata={} files=[ ]
+interpolate: frames that end early:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.5 output=0
+  model=fake-frames failed phase='interpolate' 3/5 created=1 completed=1 ttl=60 error=generation_failed 'the decoded video ended early' metadata={} files=[ ]
+upscale: one frame:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  upscale 10 x2 cancelled=0 output=0:0
+  encode output.rgba 4x2 fps=10 audio='input-video' -> content frames: 10 of 32 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 1/1 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":1,"fps":10} files=[ content ]
+  content: video/mp4 20 MP4 b9b07dd4e7718454
+interpolate: one frame:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  encode output.rgba 2x1 fps=20 audio='input-video' -> content frames: 10 of 8 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 1/1 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":1,"source_frames":1,"fps":20,"source_fps":10} files=[ content ]
+  content: video/mp4 20 MP4 79488488398f5f5a
+upscale: zero frames:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  encode output.rgba 4x2 fps=10 audio='input-video' -> content frames: of 0 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":0,"fps":10} files=[ content ]
+  content: video/mp4 20 MP4 e3b0c44298fc1c14
+upscale: decode:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'not a video' metadata={} files=[ ]
+interpolate: decode:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'not a video' metadata={} files=[ ]
+upscale: encode:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  upscale 10 x2 cancelled=0 output=0:0
+  upscale 20 x2 cancelled=0 output=0:0
+  upscale 30 x2 cancelled=0 output=0:0
+  encode output.rgba 4x2 fps=10 audio='input-video' -> content frames: 10 20 30 of 96 files: .gufo-media-job input-video output.rgba
+  model=fake-frames failed phase='encode' 3/3 created=1 completed=1 ttl=60 error=generation_failed 'ffmpeg exited with status 1' metadata={} files=[ ]
+interpolate: encode:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.5 output=0
+  interpolate 20..30 at 0.5 output=0
+  encode output.rgba 2x1 fps=20 audio='input-video' -> content frames: 10 15 20 25 30 of 40 files: .gufo-media-job input-video output.rgba
+  model=fake-frames failed phase='encode' 5/5 created=1 completed=1 ttl=60 error=generation_failed 'ffmpeg exited with status 1' metadata={} files=[ ]
+upscale: decode throws:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the codec threw' metadata={} files=[ ]
+interpolate: decode throws:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the codec threw' metadata={} files=[ ]
+upscale: prepare:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'cannot plan' metadata={} files=[ ]
+interpolate: prepare:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'cannot plan' metadata={} files=[ ]
+upscale: prepare without a reason:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the job failed' metadata={} files=[ ]
+interpolate: prepare without a reason:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the job failed' metadata={} files=[ ]
+upscale: upscale:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  upscale 10 x2 cancelled=0 output=0:0
+  model=fake-frames failed phase='upscale' 0/3 created=1 completed=1 ttl=60 error=generation_failed 'no memory' metadata={} files=[ ]
+interpolate: upscale:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.5 output=0
+  interpolate 20..30 at 0.5 output=0
+  encode output.rgba 2x1 fps=20 audio='input-video' -> content frames: 10 15 20 25 30 of 40 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content ]
+  content: video/mp4 20 MP4 1994734e2155da4e
+upscale: upscale without a reason:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  upscale 10 x2 cancelled=0 output=0:0
+  model=fake-frames failed phase='upscale' 0/3 created=1 completed=1 ttl=60 error=generation_failed 'the job failed' metadata={} files=[ ]
+interpolate: upscale without a reason:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.5 output=0
+  interpolate 20..30 at 0.5 output=0
+  encode output.rgba 2x1 fps=20 audio='input-video' -> content frames: 10 15 20 25 30 of 40 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content ]
+  content: video/mp4 20 MP4 1994734e2155da4e
+upscale: interpolate:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  upscale 10 x2 cancelled=0 output=0:0
+  upscale 20 x2 cancelled=0 output=0:0
+  upscale 30 x2 cancelled=0 output=0:0
+  encode output.rgba 4x2 fps=10 audio='input-video' -> content frames: 10 20 30 of 96 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":3,"fps":10} files=[ content ]
+  content: video/mp4 20 MP4 810e253edd898324
+interpolate: interpolate:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.5 output=0
+  model=fake-frames failed phase='interpolate' 1/5 created=1 completed=1 ttl=60 error=generation_failed 'no memory' metadata={} files=[ ]
+upscale: size:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  upscale 10 x2 cancelled=0 output=0:0
+  model=fake-frames failed phase='upscale' 0/3 created=1 completed=1 ttl=60 error=generation_failed 'the model returned a frame of the wrong size' metadata={} files=[ ]
+interpolate: size:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.5 output=0
+  model=fake-frames failed phase='interpolate' 1/5 created=1 completed=1 ttl=60 error=generation_failed 'the model returned a frame of the wrong size' metadata={} files=[ ]
+upscale: bytes:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  upscale 10 x2 cancelled=0 output=0:0
+  model=fake-frames failed phase='upscale' 0/3 created=1 completed=1 ttl=60 error=generation_failed 'the model returned a frame of the wrong size' metadata={} files=[ ]
+interpolate: bytes:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.5 output=0
+  model=fake-frames failed phase='interpolate' 1/5 created=1 completed=1 ttl=60 error=generation_failed 'the model returned a frame of the wrong size' metadata={} files=[ ]
+upscale: count:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  upscale 10 x2 cancelled=0 output=0:0
+  upscale 20 x2 cancelled=0 output=0:0
+  upscale 30 x2 cancelled=0 output=0:0
+  encode output.rgba 4x2 fps=10 audio='input-video' -> content frames: 10 20 30 of 96 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":3,"fps":10} files=[ content ]
+  content: video/mp4 20 MP4 810e253edd898324
+interpolate: count:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.5 output=0
+  model=fake-frames failed phase='interpolate' 1/5 created=1 completed=1 ttl=60 error=generation_failed 'the model returned the wrong number of frames' metadata={} files=[ ]
+upscale: throw:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  upscale 10 x2 cancelled=0 output=0:0
+  model=fake-frames failed phase='upscale' 0/3 created=1 completed=1 ttl=60 error=generation_failed 'the runner threw' metadata={} files=[ ]
+interpolate: throw:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1 denoise=3
+  interpolate 10..20 at 0.5 output=0
+  interpolate 20..30 at 0.5 output=0
+  encode output.rgba 2x1 fps=20 audio='input-video' -> content frames: 10 15 20 25 30 of 40 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content ]
+  content: video/mp4 20 MP4 1994734e2155da4e
+frames at the limit:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3,8,40
+  prepare 2x1
+  upscale 10 x2 cancelled=0 output=0:0
+  upscale 20 x2 cancelled=0 output=0:0
+  upscale 30 x2 cancelled=0 output=0:0
+  encode output.rgba 4x2 fps=10 audio='input-video' -> content frames: 10 20 30 of 96 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":3,"fps":10} files=[ content ]
+  content: video/mp4 20 MP4 810e253edd898324
+frames too large:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3,8,40
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the output frames would be too large' metadata={} files=[ ]
+a video at the limit:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3,8,40
+  prepare 2x1
+  interpolate 10..20 at 0.111111 0.222222 0.333333 0.444444 0.555556 0.666667 0.777778 0.888889 output=0
+  interpolate 20..30 at 0.111111 0.222222 0.333333 0.444444 0.555556 0.666667 0.777778 0.888889 output=0
+  encode output.rgba 2x1 fps=90 audio='input-video' -> content frames: 10 11 12 13 14 16 17 18 19 20 21 22 23 24 26 27 28 29 30 of 152 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 19/19 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":19,"source_frames":3,"fps":90,"source_fps":10} files=[ content ]
+  content: video/mp4 20 MP4 8e7c80d9dbcd9327
+a video too large:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3,8,40
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the output video would be too large' metadata={} files=[ ]
+too many frames:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3,8,40
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the output video would be too large' metadata={} files=[ ]
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1
+  upscale 10 x2 cancelled=0 output=0:0
+an image behind the video: runtime_error: the request was cancelled
+cancelled upscale: ok=0 the job was cancelled files: .gufo-media-job input.rgba output.rgba
+image:   prepare 2x1 denoise=3
+  upscale 9 x4 cancelled=0 output=0:0
+8x4 128
+  prepare 1x1
+  upscale 1 x2 cancelled=0 output=0:0
+prepare:   prepare 2x1 denoise=3
+runtime_error: cannot plan
+prepare without a reason:   prepare 2x1 denoise=3
+runtime_error: upscaling failed
+upscale:   prepare 2x1 denoise=3
+  upscale 9 x4 cancelled=0 output=0:0
+runtime_error: no memory
+upscale without a reason:   prepare 2x1 denoise=3
+  upscale 9 x4 cancelled=0 output=0:0
+runtime_error: upscaling failed
+size:   prepare 2x1 denoise=3
+  upscale 9 x4 cancelled=0 output=0:0
+runtime_error: the model returned an image of the wrong size
+bytes:   prepare 2x1 denoise=3
+  upscale 9 x4 cancelled=0 output=0:0
+runtime_error: the model returned an image of the wrong size
+throw:   prepare 2x1 denoise=3
+  upscale 9 x4 cancelled=0 output=0:0
+runtime_error: the runner threw
+=== object jobs ===
+model=default
+glb:
+  generate prompt='chair' format=glb steps=4 faces=9
+  model=default completed phase='completed' 1/1 created=1 completed=1 ttl=60 metadata={"format":"glb"} files=[ content ]
+  content: model/gltf-binary 4 gl..
+stl with a seed:
+  generate prompt='chair' format=stl steps=4 faces=9
+  cancelled=0
+  model=default completed phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"format":"stl","seed":11,"telemetry":{"faces":12}} files=[ content ]
+  content: model/stl 100000 2c4b101169bf328c
+format 'gltf':
+  generate prompt='chair' format=gltf steps=4 faces=9
+  cancelled=0
+  model=default completed phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"format":"gltf","seed":11,"telemetry":{"faces":12}} files=[ content ]
+  content: model/gltf+json 100000 2c4b101169bf328c
+format 'obj':
+  generate prompt='chair' format=obj steps=4 faces=9
+  cancelled=0
+  model=default completed phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"format":"obj","seed":11,"telemetry":{"faces":12}} files=[ content ]
+  content: model/obj 100000 2c4b101169bf328c
+format 'GLB':
+  generate prompt='chair' format=GLB steps=4 faces=9
+  cancelled=0
+  model=default completed phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"format":"GLB","seed":11,"telemetry":{"faces":12}} files=[ content ]
+  content: application/octet-stream 100000 2c4b101169bf328c
+format '':
+  generate prompt='chair' format= steps=4 faces=9
+  cancelled=0
+  model=default completed phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"format":"","seed":11,"telemetry":{"faces":12}} files=[ content ]
+  content: application/octet-stream 100000 2c4b101169bf328c
+no data:
+  generate prompt='chair' format= steps=4 faces=9
+  model=default failed phase='queued' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the model returned no object' metadata={} files=[ ]
+a failure:
+  generate prompt='chair' format= steps=4 faces=9
+  model=default failed phase='queued' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'no mesh' metadata={} files=[ ]
+=== ffmpeg ===
+plain: 1 4x2 fps=25 frames=3 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=25,scale=4:2:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+audio first: 1 4x2 fps=29.97 frames=1 audio=1 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=29.97,scale=4:2:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+a sampled rate and a smaller size: 1 2x1 fps=12.5 frames=2 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=12.5,scale=2:1:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+a lower height: 1 20x10 fps=25 frames=1 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=25,scale=20:10:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+a size below one: 1 1x1 fps=25 frames=1 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=25,scale=1:1:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+the nominal rate: 1 4x2 fps=24 frames=1 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=24,scale=4:2:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+rate '0/0': 0 0x0 fps=0 frames=0 audio=0 'the upload has no readable video stream'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+rate '': 0 0x0 fps=0 frames=0 audio=0 'the upload has no readable video stream'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+rate 'x': 0 0x0 fps=0 frames=0 audio=0 'the upload has no readable video stream'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+rate '25x': 0 0x0 fps=0 frames=0 audio=0 'the upload has no readable video stream'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+rate '25/': 0 0x0 fps=0 frames=0 audio=0 'the upload has no readable video stream'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+rate '/2': 0 0x0 fps=0 frames=0 audio=0 'the upload has no readable video stream'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+rate '-5': 0 0x0 fps=0 frames=0 audio=0 'the upload has no readable video stream'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+rate '25/-1': 0 0x0 fps=0 frames=0 audio=0 'the upload has no readable video stream'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+rate '1e1': 1 4x2 fps=10 frames=1 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=10,scale=4:2:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+rate ' 25': 0 0x0 fps=0 frames=0 audio=0 'the upload has no readable video stream'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+rate '+25': 0 0x0 fps=0 frames=0 audio=0 'the upload has no readable video stream'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+rate 'nan': 0 0x0 fps=0 frames=0 audio=0 'the upload has no readable video stream'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+rate 'inf': 0 0x0 fps=0 frames=0 audio=0 'the video frame rate must be between 0.1 and 1000 fps'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+rate '0.1': 1 4x2 fps=0.1 frames=1 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=0.1,scale=4:2:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+rate '0.09': 0 0x0 fps=0 frames=0 audio=0 'the video frame rate must be between 0.1 and 1000 fps'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+rate '1000': 1 4x2 fps=1000 frames=1 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=1000,scale=4:2:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+rate '1000.5': 0 0x0 fps=0 frames=0 audio=0 'the video frame rate must be between 0.1 and 1000 fps'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+rate '1/10': 1 4x2 fps=0.1 frames=1 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=0.1,scale=4:2:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+rate '0x10': 0 0x0 fps=0 frames=0 audio=0 'the upload has no readable video stream'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+rotation 90: 1 2x4 fps=25 frames=1 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=25,scale=2:4:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+rotation -90: 1 2x4 fps=25 frames=1 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=25,scale=2:4:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+rotation 180: 1 4x2 fps=25 frames=1 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=25,scale=4:2:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+rotation 270: 1 2x4 fps=25 frames=1 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=25,scale=2:4:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+rotation 89.6: 1 2x4 fps=25 frames=1 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=25,scale=2:4:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+rotation "90": 1 4x2 fps=25 frames=1 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=25,scale=4:2:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+rotation null: 1 4x2 fps=25 frames=1 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=25,scale=4:2:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+rotation 45: 1 4x2 fps=25 frames=1 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=25,scale=4:2:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+rotated twice: 1 4x2 fps=25 frames=1 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=25,scale=4:2:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+no width: 0 0x0 fps=0 frames=0 audio=0 'the upload has no readable video stream'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+text sizes: 0 0x0 fps=0 frames=0 audio=0 'the upload has no readable video stream'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+a negative width: 0 0x0 fps=0 frames=0 audio=0 'the upload has no readable video stream'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+a rate that is a number: 0 0x0 fps=0 frames=0 audio=0 'the upload has no readable video stream'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+only audio: 0 0x0 fps=0 frames=0 audio=0 'the upload has no readable video stream'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+no streams: 0 0x0 fps=0 frames=0 audio=0 'the upload has no readable video stream'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+streams that are no list: 0 0x0 fps=0 frames=0 audio=0 'the upload has no readable video stream'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+a stream that is no object: 1 4x2 fps=25 frames=1 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=25,scale=4:2:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+an answer that is no object: 0 0x0 fps=0 frames=0 audio=0 'the upload has no readable video stream'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+a broken answer: 0 0x0 fps=0 frames=0 audio=0 'the video cannot be read'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+an empty answer: 0 0x0 fps=0 frames=0 audio=0 'the video cannot be read'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+no frames: 0 0x0 fps=0 frames=0 audio=0 'the video decoded to no whole frames'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=25,scale=4:2:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+half a frame: 0 0x0 fps=0 frames=0 audio=0 'the video decoded to no whole frames'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=25,scale=4:2:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+at the limits: 1 4x2 fps=25 frames=2 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=25,scale=4:2:flags=lanczos] [-frames:v] [3] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+too many frames: 0 0x0 fps=0 frames=0 audio=0 'the video has more than 2 frames at this size'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=25,scale=4:2:flags=lanczos] [-frames:v] [3] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+frames too large: 0 0x0 fps=0 frames=0 audio=0 'the video frames are too large'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+no whole frame allowed: 0 0x0 fps=0 frames=0 audio=0 'the video frames are too large'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+a long answer: 1 4x2 fps=25 frames=1 audio=0 ''
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=25,scale=4:2:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+too long an answer: 0 0x0 fps=0 frames=0 audio=0 'the video cannot be read: media inspection output exceeded 1 MiB'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+a failed probe: 0 0x0 fps=0 frames=0 audio=0 'the video cannot be read: <self> exited with status 3'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+a failed decode: 0 0x0 fps=0 frames=0 audio=0 'ffmpeg exited with status 4'
+ffprobe [-v] [error] [-show_entries] [stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation] [-of] [json] [<base>/in put.mp4]
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-vf] [fps=25,scale=4:2:flags=lanczos] [-frames:v] [3601] [-f] [rawvideo] [-pix_fmt] [rgba] [<base>/raw]
+a failed encode: 0 'ffmpeg exited with status 4'
+ffmpeg [-nostdin] [-v] [error] [-y] [-f] [rawvideo] [-pix_fmt] [rgba] [-s] [4x2] [-framerate] [25] [-i] [<base>/raw] [-vf] [pad=ceil(iw/2)*2:ceil(ih/2)*2] [-c:v] [libx264] [-preset] [fast] [-crf] [18] [-pix_fmt] [yuv420p] [-movflags] [+faststart] [-f] [mp4] [<base>/out]
+a failed audio change: 0 'ffmpeg exited with status 4'
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-i] [<base>/audio.wav] [-map] [0:v:0] [-map] [1:a:0] [-c:v] [copy] [-c:a] [aac] [-b:a] [192k] [-shortest] [-movflags] [+faststart] [-f] [mp4] [<base>/out]
+encode: 1 ''
+ffmpeg [-nostdin] [-v] [error] [-y] [-f] [rawvideo] [-pix_fmt] [rgba] [-s] [4x2] [-framerate] [25] [-i] [<base>/raw] [-vf] [pad=ceil(iw/2)*2:ceil(ih/2)*2] [-c:v] [libx264] [-preset] [fast] [-crf] [18] [-pix_fmt] [yuv420p] [-movflags] [+faststart] [-f] [mp4] [<base>/out]
+encode with audio: 1 ''
+ffmpeg [-nostdin] [-v] [error] [-y] [-f] [rawvideo] [-pix_fmt] [rgba] [-s] [5x3] [-framerate] [29.97] [-i] [<base>/raw] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-map] [1:a:0?] [-c:a] [aac] [-b:a] [192k] [-vf] [pad=ceil(iw/2)*2:ceil(ih/2)*2] [-c:v] [libx264] [-preset] [fast] [-crf] [18] [-pix_fmt] [yuv420p] [-movflags] [+faststart] [-f] [mp4] [<base>/out]
+encode with audio: 1 ''
+ffmpeg [-nostdin] [-v] [error] [-y] [-f] [rawvideo] [-pix_fmt] [rgba] [-s] [5x3] [-framerate] [0.333333] [-i] [<base>/raw] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-map] [1:a:0?] [-c:a] [aac] [-b:a] [192k] [-vf] [pad=ceil(iw/2)*2:ceil(ih/2)*2] [-c:v] [libx264] [-preset] [fast] [-crf] [18] [-pix_fmt] [yuv420p] [-movflags] [+faststart] [-f] [mp4] [<base>/out]
+encode with audio: 1 ''
+ffmpeg [-nostdin] [-v] [error] [-y] [-f] [rawvideo] [-pix_fmt] [rgba] [-s] [5x3] [-framerate] [0.1] [-i] [<base>/raw] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-map] [1:a:0?] [-c:a] [aac] [-b:a] [192k] [-vf] [pad=ceil(iw/2)*2:ceil(ih/2)*2] [-c:v] [libx264] [-preset] [fast] [-crf] [18] [-pix_fmt] [yuv420p] [-movflags] [+faststart] [-f] [mp4] [<base>/out]
+encode with audio: 1 ''
+ffmpeg [-nostdin] [-v] [error] [-y] [-f] [rawvideo] [-pix_fmt] [rgba] [-s] [5x3] [-framerate] [100000] [-i] [<base>/raw] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-map] [1:a:0?] [-c:a] [aac] [-b:a] [192k] [-vf] [pad=ceil(iw/2)*2:ceil(ih/2)*2] [-c:v] [libx264] [-preset] [fast] [-crf] [18] [-pix_fmt] [yuv420p] [-movflags] [+faststart] [-f] [mp4] [<base>/out]
+encode with audio: 1 ''
+ffmpeg [-nostdin] [-v] [error] [-y] [-f] [rawvideo] [-pix_fmt] [rgba] [-s] [5x3] [-framerate] [1.23457e+06] [-i] [<base>/raw] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-map] [1:a:0?] [-c:a] [aac] [-b:a] [192k] [-vf] [pad=ceil(iw/2)*2:ceil(ih/2)*2] [-c:v] [libx264] [-preset] [fast] [-crf] [18] [-pix_fmt] [yuv420p] [-movflags] [+faststart] [-f] [mp4] [<base>/out]
+encode with audio: 1 ''
+ffmpeg [-nostdin] [-v] [error] [-y] [-f] [rawvideo] [-pix_fmt] [rgba] [-s] [5x3] [-framerate] [59.9401] [-i] [<base>/raw] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-map] [1:a:0?] [-c:a] [aac] [-b:a] [192k] [-vf] [pad=ceil(iw/2)*2:ceil(ih/2)*2] [-c:v] [libx264] [-preset] [fast] [-crf] [18] [-pix_fmt] [yuv420p] [-movflags] [+faststart] [-f] [mp4] [<base>/out]
+encode with audio: 1 ''
+ffmpeg [-nostdin] [-v] [error] [-y] [-f] [rawvideo] [-pix_fmt] [rgba] [-s] [5x3] [-framerate] [0.666667] [-i] [<base>/raw] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-map] [1:a:0?] [-c:a] [aac] [-b:a] [192k] [-vf] [pad=ceil(iw/2)*2:ceil(ih/2)*2] [-c:v] [libx264] [-preset] [fast] [-crf] [18] [-pix_fmt] [yuv420p] [-movflags] [+faststart] [-f] [mp4] [<base>/out]
+encode with audio: 1 ''
+ffmpeg [-nostdin] [-v] [error] [-y] [-f] [rawvideo] [-pix_fmt] [rgba] [-s] [5x3] [-framerate] [1e-05] [-i] [<base>/raw] [-i] [<base>/in put.mp4] [-map] [0:v:0] [-map] [1:a:0?] [-c:a] [aac] [-b:a] [192k] [-vf] [pad=ceil(iw/2)*2:ceil(ih/2)*2] [-c:v] [libx264] [-preset] [fast] [-crf] [18] [-pix_fmt] [yuv420p] [-movflags] [+faststart] [-f] [mp4] [<base>/out]
+change the audio: 1 ''
+ffmpeg [-nostdin] [-v] [error] [-y] [-i] [<base>/in put.mp4] [-i] [<base>/audio.wav] [-map] [0:v:0] [-map] [1:a:0] [-c:v] [copy] [-c:a] [aac] [-b:a] [192k] [-shortest] [-movflags] [+faststart] [-f] [mp4] [<base>/out]
+no ffmpeg: 0 'ffmpeg is not available: cannot start <b'
+no ffprobe: 0 'the video cannot be read: cannot start <'
