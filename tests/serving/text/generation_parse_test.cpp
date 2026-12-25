@@ -21,6 +21,8 @@
 
 #include "src/serving/text/generation_parse/cpp/generation_parse.hpp"
 
+#include <gufo/generation_parse.h>
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -48,7 +50,16 @@ namespace {
 
 using Initial = gufo::server::TextGenerationBackend::InitialOutputState;
 using Choice = gufo::server::ChatRequest::ToolChoice;
-using EventKind = gufo::server::GenerationEvent::Kind;
+// Of GufoGenerationEvent.
+enum class EventKind : std::uint8_t {
+  kReasoningDelta = GUFO_GENERATION_REASONING_DELTA,
+  kContentDelta = GUFO_GENERATION_CONTENT_DELTA,
+  kToolDelta = GUFO_GENERATION_TOOL_DELTA,
+  kFinalReasoning = GUFO_GENERATION_FINAL_REASONING,
+  kFinalContent = GUFO_GENERATION_FINAL_CONTENT,
+  kFinalCall = GUFO_GENERATION_FINAL_CALL,
+  kFinalEnd = GUFO_GENERATION_FINAL_END,
+};
 
 void Expect(bool condition, std::string_view message) {
   if (!condition) {
@@ -415,73 +426,74 @@ gufo::server::GenerationSetup Production(const Setup& setup) {
   };
 }
 
-Outcome Unsatisfied(const gufo::server::TextGenerationError& error) {
-  return std::string_view(error.what()).find("complete") !=
-                 std::string_view::npos
-             ? Outcome::kNotCompleted
-             : Outcome::kNotProduced;
+// What the C callbacks of a run fill.
+struct Receiver {
+  Run run;
+  bool completed{true};
+
+  static int Receive(void* context, const GufoGenerationEvent* raw) noexcept {
+    const auto text = [](GufoGenerationBytes bytes) {
+      return std::string(reinterpret_cast<const char*>(bytes.data), bytes.len);
+    };
+    auto& self = *static_cast<Receiver*>(context);
+    if (raw->kind == GUFO_GENERATION_UNSATISFIED) {
+      self.completed = raw->complete == 0;
+      return 0;
+    }
+    Event event{.kind = static_cast<EventKind>(raw->kind),
+                .text = text(raw->text),
+                .name = text(raw->name),
+                .arguments = text(raw->arguments),
+                .index = raw->index,
+                .begin = raw->begin != 0,
+                .complete = raw->complete != 0,
+                .hide_tool_markup = raw->hide_tool_markup != 0};
+    for (const auto& span : std::span(raw->spans, raw->span_count))
+      event.spans.push_back({span.begin, span.size});
+    self.run.events.push_back(std::move(event));
+    return 0;
+  }
+};
+
+Run Drive(const Setup& setup, const std::vector<std::string_view>& pieces,
+          bool streamed, bool enforce_required, bool interrupted) {
+  const auto production = Production(setup);
+  const gufo::server::GenerationParse parse(production);
+  std::vector<GufoGenerationBytes> views;
+  for (const auto piece : pieces)
+    views.push_back(
+        {reinterpret_cast<const std::uint8_t*>(piece.data()), piece.size()});
+  Receiver receiver;
+  const auto status = gufo_generation_parse(
+      &parse.config(), views.data(), views.size(), streamed, enforce_required,
+      interrupted, &Receiver::Receive, &receiver);
+  parse.Rethrow();
+  switch (status) {
+    case GUFO_GENERATION_COMPLETE:
+      break;
+    case GUFO_GENERATION_TOOL_CHOICE_UNSATISFIED:
+      receiver.run.outcome =
+          receiver.completed ? Outcome::kNotProduced : Outcome::kNotCompleted;
+      break;
+    case GUFO_GENERATION_UNSAFE_STREAM:
+      receiver.run.outcome = Outcome::kUnsafeStream;
+      break;
+    default:
+      Expect(false, "the parser runs");
+  }
+  return std::move(receiver.run);
 }
 
 // Streams `pieces` as the Chat, Responses and Messages handlers do, then
 // finishes with enforce_required = !interrupted.
 Run Stream(const Setup& setup, const std::vector<std::string_view>& pieces,
            bool interrupted) {
-  Run run;
-  gufo::server::GenerationStream parser(Production(setup));
-  const gufo::server::GenerationEventFn record =
-      [&](const gufo::server::GenerationEvent& event) {
-        run.events.push_back({
-            .kind = event.kind,
-            .text = std::string(event.text),
-            .name = std::string(event.name),
-            .arguments = std::string(event.arguments),
-            .spans = {event.spans.begin(), event.spans.end()},
-            .index = event.index,
-            .begin = event.begin,
-            .complete = event.complete,
-            .hide_tool_markup = event.hide_tool_markup,
-        });
-        return true;
-      };
-  try {
-    for (const auto piece : pieces)
-      Expect(parser.Feed(piece, record), "the parser streams every piece");
-    Expect(parser.Finish(!interrupted, interrupted, record),
-           "the parser finishes");
-  } catch (const gufo::server::TextGenerationError& error) {
-    run.outcome = Unsatisfied(error);
-  } catch (const std::runtime_error& error) {
-    Expect(std::string_view(error.what()) ==
-               "streamed tool call did not complete safely",
-           error.what());
-    run.outcome = Outcome::kUnsafeStream;
-  }
-  return run;
+  return Drive(setup, pieces, true, !interrupted, interrupted);
 }
 
-// Parses a whole response as the buffered Chat handler does, in the order
-// of a stream's final events.
+// Parses a whole response as the buffered Chat handler does.
 Run Parse(const Setup& setup, std::string_view text, bool enforce_required) {
-  Run run;
-  try {
-    const auto parsed = gufo::server::ParseGeneratedText(
-        Production(setup), text, enforce_required);
-    run.events.push_back(
-        {.kind = EventKind::kFinalReasoning, .text = parsed.reasoning});
-    run.events.push_back({.kind = EventKind::kFinalContent,
-                          .text = parsed.text,
-                          .spans = parsed.spans});
-    for (std::size_t index = 0; index < parsed.calls.size(); ++index)
-      run.events.push_back({.kind = EventKind::kFinalCall,
-                            .name = parsed.calls[index].name,
-                            .arguments = parsed.calls[index].arguments,
-                            .index = index});
-    run.events.push_back({.kind = EventKind::kFinalEnd,
-                          .hide_tool_markup = parsed.hide_tool_markup});
-  } catch (const gufo::server::TextGenerationError& error) {
-    run.outcome = Unsatisfied(error);
-  }
-  return run;
+  return Drive(setup, {text}, false, enforce_required, false);
 }
 
 // What Assembled leaves out, for the explanations below.
