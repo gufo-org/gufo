@@ -88,6 +88,17 @@ gufo_add_test(text_generation_scheduler_test
   LABELS cpu server scheduler queue state lifecycle cancellation
   DISCOVER)
 
+# Whole requests: the HTTP routes, InferenceBackend and the scheduler around a
+# scripted runner.
+gufo_add_test(inference_backend_test
+  SOURCES inference_backend_test.cpp
+    inference_backend_errors_test.cpp
+    inference_backend_lifecycle_test.cpp
+  LIBS gufo_cache_fake gufo_http gufo_llm_cli gufo_serving
+  LABELS cpu server scheduler lifecycle cancellation
+  TIMEOUT 60
+  DISCOVER)
+
 # Defines steady_clock::now() and pthread_cond_clockwait() of its own, so it
 # is an executable of its own and runs with libstdc++ only.
 if(NOT WIN32)

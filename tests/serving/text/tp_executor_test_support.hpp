@@ -169,6 +169,8 @@ struct ToyOptions {
   /// The retained snapshot capacity this rank reports, which is also its
   /// cache ceiling: ranks on hosts with different free memory differ.
   std::size_t retained_bytes{std::size_t{1} << 25};
+  /// Tokenize gives each byte a token, rather than one token for the text.
+  bool byte_tokens{false};
 };
 
 /// A toy "image": it shifts every logit of the sequence that sees it, and its
@@ -281,6 +283,7 @@ public:
                                         logits.begin());
   }
   std::size_t cancellation_checks() const { return cancellation_checks_; }
+  [[nodiscard]] std::string TpModelIdentity() const override { return "toy"; }
   /// Unlike the base runner, so that a wrapper that forgets it shows.
   bool EnforcesToolArguments(
       const gufo::ext::ChatRequest& request) const override {
@@ -342,6 +345,12 @@ public:
   }
   [[nodiscard]] std::vector<TextRunnerToken> Tokenize(
       std::string_view text) const override {
+    if (options_.byte_tokens) {
+      std::vector<TextRunnerToken> tokens;
+      for (const unsigned char byte : text)
+        tokens.push_back(byte % kVocab);
+      return tokens;
+    }
     return {static_cast<TextRunnerToken>(text.size())};
   }
   [[nodiscard]] std::optional<std::vector<TextRunnerToken>> RenderAndTokenize(
