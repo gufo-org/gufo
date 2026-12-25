@@ -397,6 +397,17 @@ pub struct GufoSchedulerPlan {
     pub batched: bool,
 }
 
+#[cfg(test)]
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct GufoSchedulerProfile {
+    pub unit_tokens: usize,
+    pub pass_tokens: usize,
+    pub max_layer_groups: usize,
+    pub max_yield_decode_width: usize,
+    pub shared_pass_tokens: usize,
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct GufoSchedulerOptions {

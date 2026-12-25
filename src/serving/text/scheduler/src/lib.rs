@@ -22,7 +22,15 @@ mod host;
 mod log;
 mod metrics;
 mod output;
+// The scheduler still asks the C++ policy; until it changes over, only tests
+// build this one.
+#[cfg(test)]
+mod policy;
+#[cfg(test)]
+mod policy_tests;
 mod prefill;
+#[cfg(test)]
+mod prefill_rate;
 mod queue;
 mod request;
 mod scheduler;
