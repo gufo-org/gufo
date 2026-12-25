@@ -1260,6 +1260,13 @@ endfunction()
     LABELS cpu tp2
     TIMEOUT 60
     DISCOVER)
+  # Two paired InferenceBackends, from HTTP to both ranks' model calls.
+  gufo_add_test(tp_backend_test
+    SOURCES tests/serving/text/tp_backend_test.cpp
+    LIBS gufo_cache_fake gufo_http gufo_serving
+    LABELS cpu tp2 server
+    TIMEOUT 60
+    DISCOVER)
   # The same cases with rank 1 reading its stored loads ahead (the default
   # with a disk tier, which these toy runs do not configure).
   gufo_discover_tests(tp_executor_read_ahead_test
