@@ -605,17 +605,22 @@ async fn host(bus: &Arc<Bus>, directory: &Path, _lock: File) -> io::Result<()> {
 
 /// Everybody on the bus, for a process that does not take part. When the host
 /// ends, nobody answers until another takes over, so it asks again for as long
-/// as `handover`; a socket that refuses even then is a stale one.
+/// as `handover`; a socket that refuses even then is a stale one. Without a
+/// socket nobody runs, except after a failure: a process that took over and
+/// ended at once takes the socket along, though others still come back.
 pub(crate) async fn list(base: &Path, handover: Duration) -> io::Result<Vec<Peer>> {
     let mut failing = None;
     loop {
         let error = match ask(base).await {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => error,
-            Err(_) => return Ok(Vec::new()),
+            Err(error) => error,
             answer => return answer,
         };
+        let gone = error.kind() == io::ErrorKind::NotFound;
+        if gone && failing.is_none() {
+            return Ok(Vec::new());
+        }
         if failing.get_or_insert_with(Instant::now).elapsed() >= handover {
-            let stale = error.kind() == io::ErrorKind::ConnectionRefused;
+            let stale = gone || error.kind() == io::ErrorKind::ConnectionRefused;
             return if stale { Ok(Vec::new()) } else { Err(error) };
         }
         sleep(WAIT).await;

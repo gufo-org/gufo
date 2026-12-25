@@ -19,8 +19,9 @@ pub(crate) const END_WAIT: Duration = Duration::from_secs(1);
 /// How long `gufo diagnose` waits for the list, all attempts together.
 const LIST_WAIT: Duration = Duration::from_secs(3);
 /// How long it asks again when the host ended. Another one takes over after
-/// about 20 ms, and measuring the machine takes this long anyway.
-const HANDOVER: Duration = Duration::from_millis(100);
+/// about 20 ms, on an overloaded machine after up to 0.6 s. It is mostly a
+/// server killed as the last one that makes `gufo diagnose` wait this long.
+const HANDOVER: Duration = Duration::from_secs(1);
 
 /// The one server of this process.
 static SERVER: Mutex<Server> = Mutex::new(Server::None);

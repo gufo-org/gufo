@@ -872,10 +872,11 @@ fn the_list_survives_a_change_of_the_host() {
         });
         let asked = ending.accept().unwrap();
         drop((ending, asked));
-        // Time for it to be refused as well.
+        // Time for it to be refused as well, and then to find no socket: a
+        // server that ends right after it took over takes the socket along.
         std::thread::sleep(Duration::from_millis(60));
-        // One that ends as soon as it runs, like a server without its model.
-        drop(Process::new(&base, "short", LONG));
+        std::fs::remove_file(&socket).unwrap();
+        std::thread::sleep(Duration::from_millis(60));
         let _next = Process::new(&base, "next", LONG);
         let list = asking.join().unwrap().unwrap();
         assert_eq!(list.len(), 1);
