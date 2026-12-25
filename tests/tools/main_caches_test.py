@@ -27,7 +27,7 @@ def stamp(hours):
 
 
 def entry(ref, key, mb, hours=5):
-    return dict(ref=ref, key=key, size_in_bytes=mb * MB, created_at=stamp(hours), last_accessed_at=stamp(hours))
+    return dict(id=f"{ref} {key}", ref=ref, key=key, size_in_bytes=mb * MB, created_at=stamp(hours), last_accessed_at=stamp(hours))
 
 
 def main_set(mb=10, without=""):
@@ -42,7 +42,7 @@ def run(event="push", status="completed", minutes=600):
 class StubGh:
     def __init__(self, entries, runs=(), post=204, listing=200):
         self.entries, self.runs, self.post, self.listing = entries, list(runs), post, listing
-        self.started = []
+        self.started, self.listed = [], 0
 
     def __call__(self, args):
         if args[1] == "POST":
@@ -50,7 +50,9 @@ class StubGh:
             return prune_caches.Response(self.post, {}, "")
         if "/runs?" in args[2]:
             return prune_caches.Response(200, {}, json.dumps({"workflow_runs": self.runs}))
-        return prune_caches.Response(self.listing, {}, json.dumps({"actions_caches": self.entries}))
+        self.listed += 1
+        return prune_caches.Response(self.listing, {}, json.dumps(
+            cache_simulation.serve(self.entries, args[2].partition("?")[2])))
 
 
 def call(command, stub, **env):
@@ -232,6 +234,25 @@ class BurstTest(unittest.TestCase):
                 for n, workflow in enumerate(cache_simulation.MAIN_SAVES)]
         store = cache_simulation.simulate(runs, store=store, merged=merge + timedelta(minutes=1))
         self.check(store)
+
+
+class RequestTest(unittest.TestCase):
+    def test_no_command_reads_the_full_list(self):
+        rows = main_set(without="gufo-aur") + [{**entry(PR, f"{i}.nar", 0), "size_in_bytes": 300} for i in range(3000)]
+        for command, env in (("seed", {}), ("report", {}), ("room", {"GITHUB_REF": PR})):
+            stub = StubGh(rows)
+            self.assertEqual(call(command, stub, **env)[0], 0)
+            self.assertLessEqual(stub.listed, 4, command)  # The full list takes 31.
+            self.assertEqual([name for name, _ in stub.started], ["arch-package.yml"] if command == "seed" else [])
+
+    def test_a_retry_leaves_only_the_answer_on_standard_output(self):
+        """The room steps append standard output to $GITHUB_OUTPUT."""
+        stub, limits = StubGh(main_set()), [prune_caches.Response(429, {"retry-after": "1"}, "")]
+        out = io.StringIO()
+        api = prune_caches.Api("o/r", run=lambda args: limits.pop() if limits else stub(args), sleep=lambda _: None)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            main_caches.main(["room"], {"GITHUB_REF": PR}, api, NOW)
+        self.assertEqual((limits, out.getvalue()), ([], "save=true\n"))
 
 
 if __name__ == "__main__":
