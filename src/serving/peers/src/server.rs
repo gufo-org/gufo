@@ -16,8 +16,11 @@ use std::time::Duration;
 /// How long the end of the server waits for the thread. The kernel frees the
 /// lock and the connections of one that is stuck.
 pub(crate) const END_WAIT: Duration = Duration::from_secs(1);
-/// How long `gufo diagnose` waits for the list.
-const LIST_WAIT: Duration = Duration::from_secs(1);
+/// How long `gufo diagnose` waits for the list, all attempts together.
+const LIST_WAIT: Duration = Duration::from_secs(3);
+/// How long it asks again when the host ended. Another one takes over after
+/// about 20 ms, and measuring the machine takes this long anyway.
+const HANDOVER: Duration = Duration::from_millis(100);
 
 /// The one server of this process.
 static SERVER: Mutex<Server> = Mutex::new(Server::None);
@@ -126,7 +129,7 @@ pub fn list() -> Option<Result<Vec<Peer>, String>> {
     let read = || -> io::Result<Vec<Peer>> {
         let base = base()?;
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-        let list = async { tokio::time::timeout(LIST_WAIT, bus::list(&base)).await };
+        let list = async { tokio::time::timeout(LIST_WAIT, bus::list(&base, HANDOVER)).await };
         let late = |_| io::Error::other("the process that keeps the list does not respond");
         runtime.block_on(list).map_err(late)?
     };

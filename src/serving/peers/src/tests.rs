@@ -834,7 +834,7 @@ fn who_does_not_take_part_can_read_the_list() {
     let base = TempDir::new("peers");
     let list = || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        runtime.block_on(bus::list(&base))
+        runtime.block_on(bus::list(&base, Duration::ZERO))
     };
     assert_eq!(list().unwrap(), []);
     let host = Process::new(&base, "host", LONG);
@@ -846,9 +846,38 @@ fn who_does_not_take_part_can_read_the_list() {
     assert_eq!(names, ["host", "member"]);
     // Reading it left no trace.
     assert!(host.log.try_iter().next().is_none());
-    drop((member, host));
-    std::fs::remove_file(directory(&base).join("bus.sock")).unwrap();
+    drop(member);
+    models(&base, 1);
+    // The last one takes its socket along.
+    assert!(directory(&base).join("bus.sock").exists());
+    drop(host);
+    assert!(!directory(&base).join("bus.sock").exists());
     assert_eq!(list().unwrap(), []);
     drop(UnixListener::bind(directory(&base).join("bus.sock")).unwrap());
     assert_eq!(list().unwrap(), []);
+}
+
+/// Between two hosts the socket breaks a connection off and then refuses all.
+/// Who asks then gets the list of the next host, not an empty one.
+#[test]
+fn the_list_survives_a_change_of_the_host() {
+    let base = TempDir::new("peers");
+    let socket = directory(&base).join("bus.sock");
+    let ending = UnixListener::bind(&socket).unwrap();
+    std::thread::scope(|scope| {
+        let asking = scope.spawn(|| {
+            let runtime =
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(bus::list(&base, SOON))
+        });
+        let asked = ending.accept().unwrap();
+        drop((ending, asked));
+        // Time for it to be refused as well.
+        std::thread::sleep(Duration::from_millis(60));
+        // One that ends as soon as it runs, like a server without its model.
+        drop(Process::new(&base, "short", LONG));
+        let _next = Process::new(&base, "next", LONG);
+        let list = asking.join().unwrap().unwrap();
+        assert_eq!(list.len(), 1);
+    });
 }

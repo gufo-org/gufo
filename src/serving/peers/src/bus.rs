@@ -1,8 +1,9 @@
 //! The bus itself. `bus.lock` decides who hosts it: the process that holds
 //! the lock, which the kernel frees when it ends in any way. Only the host
-//! touches `bus.sock`, and it replaces a stale one instead of removing it, so
-//! no process can take away the socket of another. The lock file stays, as a
-//! new one could be locked beside the old.
+//! touches `bus.sock`, always with the lock held, so no process can take away
+//! the socket of another: it replaces a stale one, and removes its own when it
+//! ends as the last one on the bus. The lock file stays, as a new one could be
+//! locked beside the old.
 //!
 //! Every process runs [`meet`]: it connects to the host, or hosts itself when
 //! nobody does. The host passes everybody's status on ([`Host`]); all it knows
@@ -535,10 +536,27 @@ impl Host {
     }
 }
 
+/// Removes the socket when the last process on the bus ends, so that nobody
+/// waits for the next host. With others there it stays: one of them takes over.
+/// Dropped before the lock, so no other host has put its own there by then.
+struct Socket {
+    host: Arc<Host>,
+    path: PathBuf,
+    socket: (u64, u64),
+}
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        let alone = locked(&self.host.seats).len() <= 1;
+        if alone && identity(&self.path).ok() == Some(self.socket) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// Hosts the bus until somebody took the socket away, as with the directory.
 /// Starts from the list of the last host without that host; who does not come
-/// back within a beat leaves it. The socket stays at the end: by then it may be
-/// that of another host.
+/// back within a beat leaves it.
 async fn host(bus: &Arc<Bus>, directory: &Path, _lock: File) -> io::Result<()> {
     let path = directory.join("bus.sock");
     let (listener, socket) = bind(directory)?;
@@ -550,6 +568,7 @@ async fn host(bus: &Arc<Bus>, directory: &Path, _lock: File) -> io::Result<()> {
         seats: Mutex::new(seats.collect()),
         list: watch::Sender::default(),
     });
+    let _socket = Socket { host: host.clone(), path: path.clone(), socket };
     let mut own = bus.own.subscribe();
     own.mark_changed();
     let mut connections = JoinSet::new();
@@ -584,16 +603,28 @@ async fn host(bus: &Arc<Bus>, directory: &Path, _lock: File) -> io::Result<()> {
     }
 }
 
-/// Everybody on the bus, for a process that does not take part.
-pub(crate) async fn list(base: &Path) -> io::Result<Vec<Peer>> {
-    let stream = match connect(base).await {
-        Ok(stream) => stream,
-        Err(error) => match error.kind() {
-            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => return Ok(Vec::new()),
-            _ => return Err(error),
-        },
-    };
-    let (from, _to) = stream.into_split();
+/// Everybody on the bus, for a process that does not take part. When the host
+/// ends, nobody answers until another takes over, so it asks again for as long
+/// as `handover`; a socket that refuses even then is a stale one.
+pub(crate) async fn list(base: &Path, handover: Duration) -> io::Result<Vec<Peer>> {
+    let mut failing = None;
+    loop {
+        let error = match ask(base).await {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => error,
+            Err(_) => return Ok(Vec::new()),
+            answer => return answer,
+        };
+        if failing.get_or_insert_with(Instant::now).elapsed() >= handover {
+            let stale = error.kind() == io::ErrorKind::ConnectionRefused;
+            return if stale { Ok(Vec::new()) } else { Err(error) };
+        }
+        sleep(WAIT).await;
+    }
+}
+
+/// The list as the host sends it to a new connection.
+async fn ask(base: &Path) -> io::Result<Vec<Peer>> {
+    let (from, _to) = connect(base).await?.into_split();
     let mut reader = BufReader::new(from);
     while let Some(line) = read_line(&mut reader, LIST_BYTES).await {
         match message::read(&line, true) {
