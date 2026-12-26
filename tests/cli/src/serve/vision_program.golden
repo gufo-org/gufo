@@ -91,6 +91,12 @@ exit=2
 serve image --model <dir>/model --lora style=<dir>/style.safetensors --lora-default style:11
 exit=2
   err| Error: LoRA scale must be finite and at most 10 in magnitude
+serve image --model <dir>/model --lora-sigmas style:1,0.5
+exit=2
+  err| Error: --lora-sigmas names unknown adapter 'style'
+serve image --model <dir>/model --lora style=<dir>/style.safetensors --lora-sigmas style:0.5,1
+exit=2
+  err| Error: --lora-sigmas of 'style' must be 2 to 100 values that decrease from 1 and stay above 0
 === video loads (CPU) ===
 serve video --root <dir>/root
 exit=2
@@ -349,7 +355,7 @@ exit=0
   | [INFO] [http] request=r8 event=completed method=POST path=/v1/images/edits status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] unloaded
---- model 8 options
+--- model 10 options
 /v1/models: 200 {"object":"list","data":[{"id":"fake-illustrator","object":"model","created":N,"owned_by":"operator-supplied-qwen","capability":"image"}]}
 /health: 200 {"status":"ok"}
 /sdapi/v1/loras: 200 [{"name":"style","alias":"style","path":"style.safetensors","display_path":"style.safetensors","metadata":{"format":"peft","targets":3,"rank":"4-16"},"default_scale":null,"active_scale":null},{"name":"detail","alias":"detail","path":"detail.safetensors","display_path":"detail.safetensors","metadata":{"format":"peft","targets":3,"rank":"4-16"},"default_scale":0.5,"active_scale":null}]
@@ -363,7 +369,8 @@ exit=0
   | [ERROR] [model] options=0
   | [ERROR] [model] loaded model
   | [ERROR] [model] adapter style from style.safetensors
-  | [INFO] [image] event=lora_registered name=style file=style.safetensors format=peft targets=3 rank=4-16
+  | [ERROR] [model] schedule of style shift 1.000000 0.750000 0.500000 0.250000
+  | [INFO] [image] event=lora_registered name=style file=style.safetensors format=peft targets=3 rank=4-16 schedule_steps=4
   | [ERROR] [model] adapter detail from detail.safetensors
   | [INFO] [image] event=lora_registered name=detail file=detail.safetensors format=peft targets=3 rank=4-16
   | [INFO] [loader] event=load_completed kind=fake_illustrator elapsed_ms=N monotonic_us=N model=fake-illustrator provider=fake-illustrator weights=mapped upload=on_demand loras=2 rss_mib=N host_available_mib=N

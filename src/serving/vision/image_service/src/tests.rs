@@ -7,7 +7,7 @@ use crate::pixels::flatten;
 use crate::pixels::write_mask;
 use crate::{
     Adapter, AdapterInfo, Adapters, Background, Capabilities, Failure, Job, LaunchConfig, Lora,
-    Metrics, Model, Pixels, Rendered, Request, Service, check, encode_png,
+    Metrics, Model, Pixels, Rendered, Request, Schedule, Service, check, encode_png,
 };
 use gufo_serve_host::{Exit, LaunchHost, OpenFailure, ServedNames};
 use std::cell::{Cell, RefCell};
@@ -56,7 +56,15 @@ impl Model for FakeModel {
     fn capabilities(&self) -> Option<Capabilities> {
         self.capabilities
     }
-    fn add_adapter(&self, adapter: &Adapter) -> Result<AdapterInfo, Failure> {
+    fn add_adapter(
+        &self,
+        adapter: &Adapter,
+        schedule: Option<&Schedule>,
+    ) -> Result<AdapterInfo, Failure> {
+        if let Some(Schedule { sigmas, shift }) = schedule {
+            let name = text(&adapter.name);
+            self.lines.borrow_mut().push(format!("schedule {name} {sigmas:?} shift={shift}"));
+        }
         if adapter.name == self.refuses.as_bytes() {
             return Err(Failure::Failed(b"no adapter".to_vec()));
         }
@@ -383,7 +391,8 @@ fn adapters_are_checked_registered_and_listed() {
     let expected = [("a/s.st", "/x/s.st"), ("b/s.st", "/y/s.st"), ("t.st", "t.st")];
     assert_eq!(paths, expected.map(|(path, display)| (path.to_owned(), display.to_owned())));
 
-    let adapters = Adapters { files, defaults: vec![Lora { name: b"b", scale: 0.5 }] };
+    let defaults = vec![Lora { name: b"b", scale: 0.5 }];
+    let adapters = Adapters { files, defaults, schedules: Vec::new() };
     let mut fake = model(Some(EVERYTHING));
     assert!(Service::new(names(), adapters.clone(), &fake).is_ok());
     assert_eq!(
@@ -401,7 +410,56 @@ fn adapters_are_checked_registered_and_listed() {
         (vec![adapter("a", "x"), adapter("a", "y")], vec![], "duplicate --lora name 'a'"),
         (vec![], vec![Lora { name: b"z", scale: 1.0 }], "--lora-default names unknown adapter 'z'"),
     ] {
-        assert_eq!(reason(Adapters { files, defaults }.check()), answer);
+        assert_eq!(reason(Adapters { files, defaults, schedules: Vec::new() }.check()), answer);
+    }
+}
+
+#[test]
+fn schedules_are_checked_and_reach_their_adapter() {
+    let schedule = |name: &str, sigmas: &[f32], shift| {
+        (name.as_bytes().to_vec(), Schedule { sigmas: sigmas.to_vec(), shift })
+    };
+    let with = |schedules| Adapters {
+        files: vec![adapter("a", "a.st"), adapter("b", "b.st")],
+        defaults: Vec::new(),
+        schedules,
+    };
+    let fake = model(Some(EVERYTHING));
+    let fine = with(vec![schedule("b", &[1.0, 0.75, 0.5, 0.25], true)]);
+    assert!(Service::new(names(), fine, &fake).is_ok());
+    assert_eq!(
+        *fake.lines.borrow(),
+        [
+            "event=lora_registered name=a file=a.st format=peft targets=3 rank=4-8",
+            "schedule b [1.0, 0.75, 0.5, 0.25] shift=true",
+            "event=lora_registered name=b file=b.st format=peft targets=3 rank=4-8 schedule_steps=4",
+        ]
+    );
+
+    let two = || schedule("a", &[1.0, 0.5], false);
+    assert_eq!(
+        reason(with(vec![schedule("z", &[1.0, 0.5], false)]).check()),
+        "--lora-sigmas names unknown adapter 'z'"
+    );
+    assert_eq!(reason(with(vec![two(), two()]).check()), "duplicate --lora-sigmas name 'a'");
+    let falling = |count: u8| (0..count).map(|i| 1.0 - f32::from(i) / 200.0).collect::<Vec<_>>();
+    assert!(with(vec![schedule("a", &falling(100), false)]).check().is_ok());
+    for sigmas in [
+        &[][..],
+        &[1.0],
+        &falling(101),
+        &[0.9, 0.5],
+        &[1.0, 0.5, 0.5],
+        &[1.0, 0.5, 0.0],
+        &[1.0, -0.5],
+        &[1.0, f32::NAN],
+        &[f32::INFINITY, 1.0],
+    ] {
+        assert_eq!(
+            reason(with(vec![schedule("a", sigmas, false)]).check()),
+            "--lora-sigmas of 'a' must be 2 to 100 values that decrease from 1 and stay above 0",
+            "{sigmas:?}"
+        );
     }
 }
 
@@ -475,7 +533,7 @@ fn start(
     let config = LaunchConfig {
         model: path.as_bytes(),
         names: ServedNames { primary: name.into(), aliases: Vec::new() },
-        adapters: Adapters { files, defaults: Vec::new() },
+        adapters: Adapters { files, defaults: Vec::new(), schedules: Vec::new() },
         steps_default: 0,
     };
     let result = launch(server, &Opening { server, provider, failure }, config);

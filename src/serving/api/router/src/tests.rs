@@ -18,8 +18,9 @@ use gufo_http_server::{
     gufo_http_server_port, gufo_http_server_run, gufo_http_server_stop,
 };
 use gufo_image_service::{
-    GufoImage, GufoImageAdapterInfo, GufoImageCancel, GufoImageHost, GufoImageLoraFn,
-    GufoImageMetrics, GufoImageModel, GufoImageOptions, GufoImagePixels, GufoImageService,
+    GufoImage, GufoImageAdapter, GufoImageAdapterInfo, GufoImageCancel, GufoImageHost,
+    GufoImageLoraFn, GufoImageMetrics, GufoImageModel, GufoImageOptions, GufoImagePixels,
+    GufoImageService,
 };
 use gufo_serve_host::{GufoServeBytes, GufoServeWriteFn, ServedNames};
 use http::header::CONTENT_TYPE;
@@ -956,8 +957,7 @@ unsafe extern "C" fn run_image(
 
 extern "C" fn no_adapter(
     _: *mut c_void,
-    _: GufoServeBytes,
-    _: GufoServeBytes,
+    _: *const GufoImageAdapter,
     _: *mut GufoImageAdapterInfo,
     _: GufoServeWriteFn,
     _: *mut c_void,

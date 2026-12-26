@@ -95,6 +95,13 @@ struct Illustrator final : ext::ImageRunner {
       throw std::runtime_error("the adapter threw");
     return {.format = "peft", .targets = 3, .min_rank = 4, .max_rank = 16};
   }
+  void SetLoraSchedule(const std::string& name,
+                       const ext::ImageLoraSchedule& schedule) override {
+    std::string line = "schedule of " + name + (schedule.shift ? " shift" : "");
+    for (const float sigma : schedule.sigmas)
+      line += " " + std::to_string(sigma);
+    Tell(line);
+  }
   std::vector<ext::ImageLora> ActiveLoras() const override { return active; }
   bool DeviceLost() const override { return lost; }
 

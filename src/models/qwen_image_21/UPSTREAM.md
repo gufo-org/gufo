@@ -33,6 +33,8 @@ Relevant files under the pinned Diffusers `src/diffusers/`:
   channel RMSNorm, residual down/up shuffles, deterministic posterior mean.
 - `schedulers/scheduling_flow_match_euler_discrete.py`: dynamic exponential
   shift, terminal sigma 0.02, terminal zero, BF16 velocity-product rounding.
+  Few-step LoRA schedules use its caller `sigmas`, shifted or as given, with a
+  null `shift_terminal`.
 
 The text encoder output is **before final RMSNorm**. Images use the trained
 Qwen3-VL spatial order, interleaved mRoPE and all three DeepStack taps. Condition

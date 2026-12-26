@@ -1,12 +1,12 @@
 //! The model that C++ loaded and the images it holds for a request: the only
 //! place that calls a `GufoImageModel`.
 
-use crate::adapters::Adapter;
+use crate::adapters::{Adapter, Schedule};
 use crate::ffi::{
     GUFO_IMAGE_CANCELLED, GUFO_IMAGE_DEVICE_LOST, GUFO_IMAGE_INVALID, GUFO_IMAGE_NO_GPU_MEMORY,
-    GUFO_IMAGE_NOT_BASE64, GUFO_IMAGE_OK, GUFO_IMAGE_UNKNOWN, GufoImage, GufoImageAdapterInfo,
-    GufoImageCancel, GufoImageHost, GufoImageLora, GufoImageMetrics, GufoImageModel,
-    GufoImageOptions, GufoImagePixels, LogFn,
+    GUFO_IMAGE_NOT_BASE64, GUFO_IMAGE_OK, GUFO_IMAGE_UNKNOWN, GufoImage, GufoImageAdapter,
+    GufoImageAdapterInfo, GufoImageCancel, GufoImageHost, GufoImageLora, GufoImageMetrics,
+    GufoImageModel, GufoImageOptions, GufoImagePixels, LogFn,
 };
 use crate::generate::{Metrics, Rendered};
 use crate::launch::{ImageHost, LaunchConfig, start};
@@ -79,17 +79,34 @@ impl Model for ImageModel {
         })
     }
 
-    fn add_adapter(&self, adapter: &Adapter) -> Result<AdapterInfo, Failure> {
+    fn add_adapter(
+        &self,
+        adapter: &Adapter,
+        schedule: Option<&Schedule>,
+    ) -> Result<AdapterInfo, Failure> {
         let mut info = GufoImageAdapterInfo {
             format: GufoServeBytes::EMPTY,
             targets: 0,
             min_rank: 0,
             max_rank: 0,
         };
-        let (name, path) = (GufoServeBytes::new(&adapter.name), GufoServeBytes::new(&adapter.path));
+        let sigmas = schedule.map_or(&[][..], |schedule| &schedule.sigmas);
+        let adapter = GufoImageAdapter {
+            name: GufoServeBytes::new(&adapter.name),
+            path: GufoServeBytes::new(&adapter.path),
+            sigmas: sigmas.as_ptr(),
+            sigmas_len: sigmas.len(),
+            shift: schedule.is_some_and(|schedule| schedule.shift),
+        };
         // SAFETY: as above, with ranges and an `info` valid for the call.
         called(|write, out| unsafe {
-            (self.model.add_adapter)(self.model.context, name, path, &raw mut info, write, out)
+            (self.model.add_adapter)(
+                self.model.context,
+                &raw const adapter,
+                &raw mut info,
+                write,
+                out,
+            )
         })?;
         // SAFETY: the format is valid until the next callback.
         let format = unsafe { info.format.get() }.unwrap_or_default().to_vec();

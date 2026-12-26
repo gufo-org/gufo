@@ -131,7 +131,10 @@ def image_loads(program, directory):
         (*model, fine, *adapters(directory, "style"), "--lora-default",
          "style:nan"),
         (*model, fine, *adapters(directory, "style"), "--lora-default",
-         "style:11")]
+         "style:11"),
+        (*model, fine, "--lora-sigmas", "style:1,0.5"),
+        (*model, fine, *adapters(directory, "style"), "--lora-sigmas",
+         "style:0.5,1")]
     return "".join(services.command(program, directory, *line)
                    for line in lines)
 
@@ -162,7 +165,8 @@ def image_starts(program, directory):
             ("model", "--served-model-name", services.LONG[0],
              "--served-model-name", "second", "--fake-size", "3"),
             ("model", *adapters(directory, "style", "detail"),
-             "--lora-default", "detail:0.5", "--steps-default", "6")):
+             "--lora-default", "detail:0.5", "--steps-default", "6",
+             "--lora-sigmas", "style:shift:1,0.75,0.5,0.25")):
         server = Server(program, "image", directory, *options, model=name)
         out.append(f"--- {name} {len(options)} options\n")
         server.listening()

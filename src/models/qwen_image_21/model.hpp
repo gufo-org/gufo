@@ -23,6 +23,7 @@ using Result = ext::ImageResult;
 using CancellationCheck = ext::CancellationCheck;
 using Lora = ext::ImageLora;
 using LoraInfo = ext::ImageLoraInfo;
+using LoraSchedule = ext::ImageLoraSchedule;
 
 Image DecodeImage(std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> EncodePng(const Image& image);
@@ -81,15 +82,22 @@ std::vector<float> FlowSigmas(int steps, int image_tokens);
 /// Strength 1 returns the schedule unchanged.
 std::vector<float> StrengthTail(std::vector<float> sigmas, double strength);
 
-/// Base flow matching or the qualified checkpoint-supplied Turbo schedule.
+/// Base flow matching, the qualified checkpoint-supplied Turbo schedule, or the
+/// schedule of a few-step LoRA.
 struct SamplingConfig {
   std::vector<float> sample_sigmas;
+  /// Replaces the base schedule while its adapter is applied.
+  LoraSchedule lora{};
   bool IsTurbo() const { return !sample_sigmas.empty(); }
-  int DefaultSteps() const { return IsTurbo() ? 8 : 40; }
+  int DefaultSteps() const {
+    if (!lora.sigmas.empty())
+      return static_cast<int>(lora.sigmas.size());
+    return IsTurbo() ? 8 : 40;
+  }
   int ResolveSteps(int requested) const;
   std::vector<float> Sigmas(int requested, int image_tokens) const;
-  /// Sigmas() truncated by StrengthTail(), for both the flow and the fixed
-  /// Turbo schedule.
+  /// Sigmas() truncated by StrengthTail(), for the flow and the fixed Turbo
+  /// and LoRA schedules.
   std::vector<float> DenoiseSigmas(int requested, double strength,
                                    int image_tokens) const;
 };
@@ -111,6 +119,9 @@ public:
   /// Validate and register an adapter before serving; requests select it by
   /// name.
   LoraInfo AddLora(const std::string& name, const std::filesystem::path& path);
+  /// Give a registered adapter its own noise schedule, before serving. Turbo
+  /// keeps the schedule of its checkpoint and rejects others.
+  void SetLoraSchedule(const std::string& name, const LoraSchedule& schedule);
   /// Adapters merged into the transformer weights now (does not wait for
   /// Generate); empty while a switch is in progress or after one failed.
   std::vector<Lora> ActiveLoras() const;
