@@ -543,8 +543,13 @@ fn others_count_as_when_the_machine_was_read() {
     loading.set_state(State::Loading);
     until(&base, |list| list.peers.values().any(|peer| peer.status.held_bytes == 60 * GIB));
     drop(stuck);
-    let line = own.log.iter().find(|line| line.starts_with("level=2 ")).unwrap();
-    assert!(line.contains("needs 60.0 GiB, about 10.0 GiB more"), "{line}");
+    let warning = loop {
+        let line = own.log.recv_timeout(SOON).expect("a warning");
+        if line.starts_with("level=2 ") {
+            break line;
+        }
+    };
+    assert!(warning.contains("needs 60.0 GiB, about 10.0 GiB more"), "{warning}");
 }
 
 /// The kernel counts no managed memory for a process, so what a server had
