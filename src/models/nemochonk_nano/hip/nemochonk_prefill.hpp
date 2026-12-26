@@ -74,6 +74,10 @@ struct E8m0Range {
   return k % 256 == 0 ? k + 64 : k;
 }
 
+/// Writes w.d in the order of Q8Matrix::dc to `dc` (n k / 32 values, k a
+/// multiple of 64).
+void ChunkQ8Scales(hipStream_t s, const Q8Matrix& w, __half* dc);
+
 /// y[t*ldy + r] = epilogue(sum_k W[r][k] x[t*ldx + k]) for r < w.n, t < rows
 /// (any rows >= 1). w.k must be a multiple of 64; x rows 16-byte aligned
 /// (ldx a multiple of 4). Epilogues as GemvQ8.

@@ -239,6 +239,9 @@ struct GemmArgs {
   // (nemochonk_mxfp4_raw.hpp); wq, ws and we2 are then unused.
   const void* const* wtable;
   int n, k, ldq;  // ldq: Q8 bytes between rows
+  // Dense Reg-W: bytes between two rows' and two 64-value chunks' scale pairs
+  // in ws (Q8Matrix::dc, or d).
+  int s_row, s_chunk;
   const float* x;
   int ldx;
   float* y;
@@ -858,19 +861,23 @@ __global__ __launch_bounds__(NW* kWave) __attribute__((amdgpu_waves_per_eu(
     aofs[p] = lr * kStride + c8 * 8;
   }
   const unsigned row = min(r0 + tid, g.n - 1);
-  unsigned wr = row * g.ldq, sr = row * kb * sizeof(unsigned short);
+  unsigned wr = row * g.ldq, sr = row * g.s_row;
   struct WB {
     uint4 q[2];
-    unsigned short s;
   };
   // Each load is a uniform base (scalar arithmetic) plus the lane's 32-bit
   // byte offset: the address the hardware adds itself.
   const auto load_w = [&](int b, WB& w) {
     b = min(b, kb - 1);  // unconditional loads (see Tile)
-    const UniformBase qb(g.wq + b * 32), sb(g.ws + b * 2);
+    const UniformBase qb(g.wq + b * 32);
     w.q[0] = __builtin_bit_cast(uint4, qb.Load<u4>(wr));
     w.q[1] = __builtin_bit_cast(uint4, qb.Load<u4>(wr, 16));
-    w.s = sb.Load<unsigned short>(sr);
+  };
+  // A chunk's two scales in one word.
+  const auto load_s = [&](int c) {
+    c = min(c, nc - 1);
+    return UniformBase(g.ws + static_cast<std::size_t>(c) * g.s_chunk)
+        .Load<unsigned>(sr);
   };
   Elem av[kPf][kEl];
   const auto load_a = [&](int c) {
@@ -909,8 +916,8 @@ __global__ __launch_bounds__(NW* kWave) __attribute__((amdgpu_waves_per_eu(
       acc[m][j] = v8f{0, 0, 0, 0, 0, 0, 0, 0};
 
   // One 32-value block, 16 at a time, for every token fragment.
-  const auto block = [&](int buf, int kk, const WB& w) {
-    const _Float16 d = static_cast<_Float16>(__ushort_as_half(w.s));
+  const auto block = [&](int buf, int kk, const WB& w, unsigned short s) {
+    const _Float16 d = static_cast<_Float16>(__ushort_as_half(s));
     const v16h dv = {d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d};
 #pragma unroll
     for (int k16 = 0; k16 < 2; ++k16) {
@@ -965,14 +972,17 @@ __global__ __launch_bounds__(NW* kWave) __attribute__((amdgpu_waves_per_eu(
   WB w0, w1;
   load_w(0, w0);
   load_w(1, w1);
+  unsigned sc = load_s(0);
   load_a(0);
   store_a(0);
   LdsBarrier();
   for (int c = 0; c < nc; ++c) {
     load_a(c + 1);
-    block(c & 1, 0, w0);
+    block(c & 1, 0, w0, static_cast<unsigned short>(sc));
     load_w(2 * c + 2, w0);
-    block(c & 1, 32, w1);
+    const auto s1 = static_cast<unsigned short>(sc >> 16);
+    sc = load_s(c + 1);
+    block(c & 1, 32, w1, s1);
     load_w(2 * c + 3, w1);
     store_a((c + 1) & 1);
     LdsBarrier();
@@ -2893,7 +2903,25 @@ __global__ __launch_bounds__(256) void E8m0RangeKernel(
   }
 }
 
+/// Q8Matrix::dc from d, a scale pair a thread.
+__global__ __launch_bounds__(256) void ChunkScalesKernel(
+    const std::uint32_t* __restrict__ d, std::uint32_t* __restrict__ dc, int n,
+    int chunks) {
+  const std::size_t i =
+      static_cast<std::size_t>(blockIdx.x) * 256 + threadIdx.x;
+  if (i < static_cast<std::size_t>(n) * chunks)
+    dc[i] = d[i % n * chunks + i / n];
+}
+
 }  // namespace
+
+void ChunkQ8Scales(hipStream_t s, const Q8Matrix& w, __half* dc) {
+  const int chunks = w.k / 64;
+  ChunkScalesKernel<<<Blocks(static_cast<std::size_t>(w.n) * chunks, 256), 256,
+                      0, s>>>(reinterpret_cast<const std::uint32_t*>(w.d),
+                              reinterpret_cast<std::uint32_t*>(dc), w.n,
+                              chunks);
+}
 
 E8m0Range Mxfp4ScaleRange(hipStream_t s, const Mxfp4Experts& w, int experts) {
   const std::size_t blocks =
@@ -2934,26 +2962,48 @@ void GemmBf16Split(hipStream_t s, const DenseMatrix& w, const float* x, int ldx,
       rows);
 }
 
+namespace {
+
+/// The matrix of a dense GEMM. Its scales: Q8Matrix::dc, else d.
+void SetWeights(GemmArgs& g, const Q8Matrix& w) {
+  g.wq = reinterpret_cast<const std::uint8_t*>(w.qs);
+  g.n = w.n;
+  g.k = w.k;
+  g.ldq = w.ldq;
+  constexpr int kPair = 2 * sizeof(__half);
+  if (w.dc != nullptr) {
+    g.ws = reinterpret_cast<const std::uint8_t*>(w.dc);
+    g.s_row = kPair;
+    g.s_chunk = w.dc_rows * kPair;
+  } else {
+    g.ws = reinterpret_cast<const std::uint8_t*>(w.d);
+    g.s_row = w.k / 64 * kPair;
+    g.s_chunk = kPair;
+  }
+}
+
+}  // namespace
+
 void GemmQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
             int ldy, int rows, Epilogue ep, ActPrecision p) {
   if (rows <= 0)
     return;
   GemmArgs g{};
-  g.wq = reinterpret_cast<const std::uint8_t*>(w.qs);
-  g.ws = reinterpret_cast<const std::uint8_t*>(w.d);
-  g.n = w.n;
-  g.k = w.k;
-  g.ldq = w.ldq;
+  SetWeights(g, w);
   g.x = x;
   g.ldx = ldx;
   g.y = y;
   g.ldy = ldy;
   g.rows = rows;
   g.ep = static_cast<int>(ep);
-  if (p == ActPrecision::kF16x2)
+  if (p == ActPrecision::kF16x2) {
+    if (w.d == nullptr)
+      throw std::logic_error("nemochonk: F16x2 GEMM reads the scales by rows");
+    g.ws = reinterpret_cast<const std::uint8_t*>(w.d);
     DispatchQ8<true>(s, g);
-  else
+  } else {
     DispatchQ8<false>(s, g);
+  }
 }
 
 namespace {
@@ -2966,11 +3016,7 @@ void GdpConvGemm(hipStream_t s, const Q8Matrix& w, const void* x, bool xh,
     return;
   const bool caps = cap != nullptr && cap->n > 0;
   GemmArgs g{};
-  g.wq = reinterpret_cast<const std::uint8_t*>(w.qs);
-  g.ws = reinterpret_cast<const std::uint8_t*>(w.d);
-  g.n = w.n;
-  g.k = w.k;
-  g.ldq = w.ldq;
+  SetWeights(g, w);
   g.x = static_cast<const float*>(x);
   g.xh = xh ? 1 : 0;
   g.ldx = ldx;
@@ -3023,11 +3069,7 @@ void GemmQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx,
   if (rows <= 0)
     return;
   GemmArgs g{};
-  g.wq = reinterpret_cast<const std::uint8_t*>(w.qs);
-  g.ws = reinterpret_cast<const std::uint8_t*>(w.d);
-  g.n = w.n;
-  g.k = w.k;
-  g.ldq = w.ldq;
+  SetWeights(g, w);
   g.x = x;
   g.ldx = ldx;
   g.y = reinterpret_cast<float*>(y);
@@ -3042,11 +3084,7 @@ void GemmQ8(hipStream_t s, const Q8Matrix& w, const _Float16* x, int ldx,
   if (rows <= 0)
     return;
   GemmArgs g{};
-  g.wq = reinterpret_cast<const std::uint8_t*>(w.qs);
-  g.ws = reinterpret_cast<const std::uint8_t*>(w.d);
-  g.n = w.n;
-  g.k = w.k;
-  g.ldq = w.ldq;
+  SetWeights(g, w);
   g.x = reinterpret_cast<const float*>(x);
   g.xh = 1;
   g.ldx = ldx;
@@ -3062,11 +3100,7 @@ void GemmQ8(hipStream_t s, const Q8Matrix& w, const _Float16* x, int ldx,
   if (rows <= 0)
     return;
   GemmArgs g{};
-  g.wq = reinterpret_cast<const std::uint8_t*>(w.qs);
-  g.ws = reinterpret_cast<const std::uint8_t*>(w.d);
-  g.n = w.n;
-  g.k = w.k;
-  g.ldq = w.ldq;
+  SetWeights(g, w);
   g.x = reinterpret_cast<const float*>(x);
   g.xh = 1;
   g.ldx = ldx;

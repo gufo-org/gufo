@@ -321,6 +321,41 @@ void CheckDense(const Shape& sh) {
   FreeQ8(w);
 }
 
+/// The scales by chunk (Q8Matrix::dc) give the bytes the scales by row give:
+/// the whole matrix, and its rows from n / 3 on.
+void CheckChunkedScales(const Shape& sh) {
+  const int tokens = 333;
+  DevQ8 w = MakeQ8(sh.n, sh.k, 2000 + sh.n + sh.k);
+  const std::vector<float> hx = Activations(tokens, sh.k, sh.in, sh.n);
+  float* x = DevAlloc<float>(hx.size());
+  Up(x, hx);
+  const std::size_t ny = static_cast<std::size_t>(tokens) * sh.n;
+  float* y = DevAlloc<float>(ny);
+  __half* dc = DevAlloc<__half>(static_cast<std::size_t>(sh.n) * (sh.k / 32));
+  hipk::ChunkQ8Scales(nullptr, w.m, dc);
+  hipk::Q8Matrix chunked = w.m;
+  chunked.d = nullptr;
+  chunked.dc = dc;
+  chunked.dc_rows = sh.n;
+  const auto run = [&](const hipk::Q8Matrix& m, int row0) {
+    HIPC(hipMemset(y, 0xFF, ny * sizeof(float)));
+    hipk::GemmQ8(nullptr, m, x, sh.k, y + row0, sh.n, tokens,
+                 hipk::Epilogue::kStore, hipk::ActPrecision::kF16);
+    return Down(y, ny);
+  };
+  const int row0 = sh.n / 3;
+  const bool whole = Same(run(chunked, 0), run(w.m, 0));
+  const bool view = Same(run(hipk::Q8Rows(chunked, row0, sh.n - row0), row0),
+                         run(hipk::Q8Rows(w.m, row0, sh.n - row0), row0));
+  failures += !whole + !view;
+  std::printf("check %-11s scales by chunk: whole %s, rows %d.. %s\n", sh.name,
+              whole ? "PASS" : "FAIL", row0, view ? "PASS" : "FAIL");
+  (void)hipFree(x);
+  (void)hipFree(y);
+  (void)hipFree(dc);
+  FreeQ8(w);
+}
+
 /// kAdd and kRelu2 epilogues against GemvQ8's, on one shape, invariance too.
 void CheckEpilogues() {
   const int n = 4096, k = 3072, tokens = 2 * kTokens;
@@ -1271,6 +1306,8 @@ int main(int argc, char** argv) {
   if (check && dense) {
     for (const Shape& sh : kShapes)
       CheckDense(sh);
+    for (const Shape& sh : kShapes)
+      CheckChunkedScales(sh);
     CheckEpilogues();
   }
   if (bench && dense)

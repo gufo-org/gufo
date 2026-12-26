@@ -1155,6 +1155,37 @@ std::unique_ptr<Engine> Engine::Load(
       }
     }
     Check(hipStreamSynchronize(e->stream_), "column down");
+    // The prompt passes' GEMMs read the scales by chunk: in place of d where
+    // decode finds them with the rows, else from a copy (a sixteenth of the
+    // matrix).
+    const auto chunk_scales = [&](hipk::Q8Matrix& w) {
+      if (w.qs == nullptr)
+        return;
+      const std::size_t count = static_cast<std::size_t>(w.n) * (w.k / 32);
+      auto* dc = Alloc<__half>(count, "chunked scales");
+      w.dc_rows = w.n;
+      hipk::ChunkQ8Scales(e->stream_, w, dc);
+      if (!w.tail) {
+        e->owned_.push_back(dc);
+        e->weight_bytes_ += count * sizeof(__half);
+        w.dc = dc;
+        return;
+      }
+      auto* d = const_cast<__half*>(std::exchange(w.d, nullptr));
+      Check(hipMemcpyAsync(d, dc, count * sizeof(__half),
+                           hipMemcpyDeviceToDevice, e->stream_),
+            "chunked scales");
+      Check(hipStreamSynchronize(e->stream_), "chunked scales");
+      (void)hipFree(dc);
+      w.dc = d;
+    };
+    for (auto& b : e->blocks_)
+      for (hipk::Q8Matrix* w :
+           {&b.gdp_proj, &b.gdp_out, &b.mqa_proj, &b.mqa_out, &b.idx_q_b,
+            &b.dense_up, &b.dense_down, &b.up_shexp, &b.down_shexp,
+            &b.latent_down, &b.latent_up})
+        chunk_scales(*w);
+    chunk_scales(e->mtp_eh_proj_);
     for (auto& ev : e->cancel_ev_)
       Check(hipEventCreateWithFlags(&ev, hipEventDisableTiming),
             "cancel events");
@@ -1412,10 +1443,8 @@ void Engine::MqaStoreKv(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
   } else {
     // Rows [kMqaK, kMqaRows) of the fused matrix: each output row's
     // arithmetic does not depend on which rows a call computes.
-    hipk::Q8Matrix kv = b.mqa_proj;
-    kv.qs += static_cast<std::size_t>(Fused::kMqaK) * kv.ldq;
-    kv.d += static_cast<std::size_t>(Fused::kMqaK) * (kv.k / 32);
-    kv.n = Fused::kMqaRows - Fused::kMqaK;
+    const hipk::Q8Matrix kv =
+        hipk::Q8Rows(b.mqa_proj, Fused::kMqaK, Fused::kMqaRows - Fused::kMqaK);
     Mm(sc, kv, xa, kLdE, sc.proj + Fused::kMqaK, Fused::kMqaRows, rows,
        hipk::Epilogue::kStore);
   }
@@ -2906,10 +2935,8 @@ void Engine::LanesFollow(std::span<const Lane> lanes, std::span<const int> keep,
        hipk::Epilogue::kStore);
     hipk::RmsNorm(st, sc.mx, kLdU, b.attn_norm, sc.xa, kLdE, C::kEmbd, n, eps);
     // MqaStoreKv's kv-only rows, then every lane's cache rows in one launch.
-    hipk::Q8Matrix kv = b.mqa_proj;
-    kv.qs += static_cast<std::size_t>(Fused::kMqaK) * kv.ldq;
-    kv.d += static_cast<std::size_t>(Fused::kMqaK) * (kv.k / 32);
-    kv.n = Fused::kMqaRows - Fused::kMqaK;
+    const hipk::Q8Matrix kv =
+        hipk::Q8Rows(b.mqa_proj, Fused::kMqaK, Fused::kMqaRows - Fused::kMqaK);
     Mm(sc, kv, sc.xa, kLdE, sc.proj + Fused::kMqaK, Fused::kMqaRows, n,
        hipk::Epilogue::kStore);
     hipk::MqaProjEpilogueLanes(
