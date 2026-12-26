@@ -16,6 +16,8 @@ The dispatcher and every command are Rust, in one crate. What they need from C++
 ```
 src/cli/
 ├── Cargo.toml            # the `gufo-cli` crate
+├── main/                 # the `gufo-main` crate: only the program's `main`, which
+│                         # C++ test programs with their own `main` must not pull in
 └── src/
     ├── lib.rs            # the modules and the crate's public functions
     ├── program.rs        # start of the program: arguments, host

@@ -1,11 +1,9 @@
 //! The single static library that C++ links. Two Rust static libraries in one
 //! binary would each carry their own standard library, so every component
-//! crate is linked here instead. `program.rs` holds the program's `main`.
+//! crate is linked here instead.
 
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
-
-mod program;
 
 // Linking a component keeps its `#[unsafe(no_mangle)]` C functions in the
 // static library; an unused dependency would not be linked at all.
@@ -34,6 +32,7 @@ extern crate gufo_json;
 extern crate gufo_json_schema;
 extern crate gufo_logit_sampler;
 extern crate gufo_machine_inventory;
+extern crate gufo_main;
 extern crate gufo_media_service;
 extern crate gufo_media_url;
 extern crate gufo_metrics;

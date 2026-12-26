@@ -631,6 +631,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-main"
+version = "0.0.0"
+dependencies = [
+ "gufo-cli",
+]
+
+[[package]]
 name = "gufo-media-service"
 version = "0.0.0"
 dependencies = [
@@ -739,6 +746,7 @@ dependencies = [
  "gufo-json-schema",
  "gufo-logit-sampler",
  "gufo-machine-inventory",
+ "gufo-main",
  "gufo-media-service",
  "gufo-media-url",
  "gufo-metrics",

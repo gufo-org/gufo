@@ -826,7 +826,7 @@ endif()
 target_link_libraries(gufo_serve_launch PUBLIC gufo_http gufo_serving
   gufo_diagnostics gufo_logging gufo_core)
 
-# `main` is in gufo_rust (src/platform/ffi/rust_bundle/src/program.rs).
+# `main` is in gufo_rust (src/cli/main).
 add_executable(gufo
   src/serving/program/model/cpp/program_host.cpp
   src/serving/program/model/cpp/decide_host.cpp

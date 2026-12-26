@@ -1,6 +1,9 @@
 //! The `gufo` program's `main`. It is here and not in gufo-cli because C++
-//! programs with their own `main` link this library too: this crate holds
+//! programs with their own `main` link the Rust library too: this crate holds
 //! nothing else, so the linker takes its object for the gufo executable only.
+
+#![deny(unsafe_code)]
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use std::ffi::{c_char, c_int, c_void};
 
