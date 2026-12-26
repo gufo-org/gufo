@@ -969,23 +969,60 @@ __global__ __launch_bounds__(NW* kWave) __attribute__((amdgpu_waves_per_eu(
       }
     }
   }
-  WB w0, w1;
-  load_w(0, w0);
-  load_w(1, w1);
-  unsigned sc = load_s(0);
-  load_a(0);
-  store_a(0);
-  LdsBarrier();
-  for (int c = 0; c < nc; ++c) {
-    load_a(c + 1);
-    block(c & 1, 0, w0, static_cast<unsigned short>(sc));
-    load_w(2 * c + 2, w0);
-    const auto s1 = static_cast<unsigned short>(sc >> 16);
-    sc = load_s(c + 1);
-    block(c & 1, 32, w1, s1);
-    load_w(2 * c + 3, w1);
-    store_a((c + 1) & 1);
+  if constexpr (XH) {
+    // The two chunks of a 128-byte weight line load together: a chunk later the
+    // line is gone from the L0, and often from the L2. `next` waits a chunk
+    // longer than `even`.
+    WB even[2], odd[2], next[2];
+    const auto load_line = [&](int l, WB* a, WB* b) {
+#pragma unroll
+      for (int i = 0; i < 2; ++i)
+        load_w(4 * l + i, a[i]);
+#pragma unroll
+      for (int i = 0; i < 2; ++i)
+        load_w(4 * l + 2 + i, b[i]);
+    };
+    load_line(0, even, odd);
+    unsigned sc = load_s(0);
+    load_a(0);
+    store_a(0);
     LdsBarrier();
+    const auto chunk = [&](int c, const WB* w, auto&& load) {
+      load_a(c + 1);
+      block(c & 1, 0, w[0], static_cast<unsigned short>(sc));
+      const auto s1 = static_cast<unsigned short>(sc >> 16);
+      sc = load_s(c + 1);
+      block(c & 1, 32, w[1], s1);
+      load();
+      store_a((c + 1) & 1);
+      LdsBarrier();
+    };
+    for (int l = 0; l < nc / 2; ++l) {
+      chunk(2 * l, even, [&] { load_line(l + 1, even, next); });
+      chunk(2 * l + 1, odd, [] {});
+      odd[0] = next[0];
+      odd[1] = next[1];
+    }
+  } else {
+    // (F32 activations leave no registers for a second chunk.)
+    WB w0, w1;
+    load_w(0, w0);
+    load_w(1, w1);
+    unsigned sc = load_s(0);
+    load_a(0);
+    store_a(0);
+    LdsBarrier();
+    for (int c = 0; c < nc; ++c) {
+      load_a(c + 1);
+      block(c & 1, 0, w0, static_cast<unsigned short>(sc));
+      load_w(2 * c + 2, w0);
+      const auto s1 = static_cast<unsigned short>(sc >> 16);
+      sc = load_s(c + 1);
+      block(c & 1, 32, w1, s1);
+      load_w(2 * c + 3, w1);
+      store_a((c + 1) & 1);
+      LdsBarrier();
+    }
   }
 #pragma unroll
   for (int i = 0; i < kPref; ++i)

@@ -464,6 +464,39 @@ float HalfToFloat(std::uint16_t h) {
   return f;
 }
 
+/// F16 inputs give the bytes the same values give as F32: another load loop in
+/// the kernel, the same arithmetic. 333 tokens: whole and partial blocks.
+void CheckHalfInputs(const Shape& sh) {
+  const int tokens = 333;
+  DevQ8 w = MakeQ8(sh.n, sh.k, 3000 + sh.n + sh.k);
+  std::vector<float> hx = Activations(tokens, sh.k, sh.in, sh.n);
+  std::vector<std::uint16_t> hh(hx.size());
+  for (std::size_t i = 0; i < hx.size(); ++i) {
+    hh[i] = HalfBits(hx[i]);
+    hx[i] = HalfToFloat(hh[i]);
+  }
+  float* x = DevAlloc<float>(hx.size());
+  auto* x16 = DevAlloc<std::uint16_t>(hh.size());
+  Up(x, hx);
+  Up(x16, hh);
+  const std::size_t ny = static_cast<std::size_t>(tokens) * sh.n;
+  float* y = DevAlloc<float>(ny);
+  HIPC(hipMemset(y, 0xFF, ny * sizeof(float)));
+  hipk::GemmQ8(nullptr, w.m, x, sh.k, y, sh.n, tokens, hipk::Epilogue::kStore,
+               hipk::ActPrecision::kF16);
+  const std::vector<float> ref = Down(y, ny);
+  HIPC(hipMemset(y, 0xFF, ny * sizeof(float)));
+  hipk::GemmQ8(nullptr, w.m, reinterpret_cast<const _Float16*>(x16), sh.k, y,
+               sh.n, tokens, hipk::Epilogue::kStore);
+  const bool same = Same(Down(y, ny), ref);
+  failures += !same;
+  std::printf("check %-11s F16 inputs: %s\n", sh.name, same ? "PASS" : "FAIL");
+  (void)hipFree(x);
+  (void)hipFree(x16);
+  (void)hipFree(y);
+  FreeQ8(w);
+}
+
 // In kF16 mode h is F16 in bucket order per call: row i of the call's region
 // holds the pair at bucket position i (pairs stably sorted by expert).
 std::vector<int> BucketOrder(const std::vector<std::int32_t>& ids, int t0,
@@ -1308,6 +1341,8 @@ int main(int argc, char** argv) {
       CheckDense(sh);
     for (const Shape& sh : kShapes)
       CheckChunkedScales(sh);
+    for (const Shape& sh : kShapes)
+      CheckHalfInputs(sh);
     CheckEpilogues();
   }
   if (bench && dense)
