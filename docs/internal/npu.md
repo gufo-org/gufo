@@ -35,7 +35,8 @@ between runs (BUILD-WINDOWS.md).
 
 ## Memory
 
-Every NPU buffer is allocated through `Program::Allocate`. `Device::Counting()` is
+NPU memory is allocated through `Program::Allocate` alone; `Program::Import` lends
+the NPU memory that the caller has already. `Device::Counting()` is
 a device whose programs load without an xclbin and whose buffers have a size and
 no memory; it adds the sizes up. An engine opens its programs on it, announces the
 sum (`MemoryNeed::npu_bytes`) and then opens them on the NPU with the same code, so

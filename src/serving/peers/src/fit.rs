@@ -178,7 +178,11 @@ pub(crate) fn shortage<'a>(
     let on_gpu = if need.managed_bytes == 0 {
         0
     } else {
-        let rest = peak.saturating_sub(need.managed_bytes).saturating_sub(own.held_bytes);
+        // What it needs on the NPU is no matter of the GPU.
+        let rest = peak
+            .saturating_sub(need.managed_bytes)
+            .saturating_sub(need.npu_bytes)
+            .saturating_sub(own.held_bytes.saturating_sub(own.npu_bytes));
         rest.saturating_sub(machine.gpu_free_bytes.saturating_add(returned))
     };
     let missing = in_machine.max(on_gpu);

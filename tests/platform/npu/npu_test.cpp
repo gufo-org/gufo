@@ -92,6 +92,10 @@ void CountingDeviceAddsUp() {
   Expect(Throws([&] { (void)program.Allocate(0, 3); }), "as on a real device");
   Expect(Throws([&] { (void)program.Start(instructions, {}); }),
          "a counting device runs nothing");
+  alignas(4096) static std::byte page[4096];
+  Expect(
+      program.Import(page, 3).data() == page && device.counted_bytes() == 12288,
+      "imported memory is the caller's");
   auto second = program.Allocate(1, 3);
   Expect(Throws([&] { second.ToDevice(); }), "and has nothing to flush");
 }

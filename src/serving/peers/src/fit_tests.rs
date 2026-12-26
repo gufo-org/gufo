@@ -133,6 +133,12 @@ fn managed_weights_are_judged_by_the_memory_of_the_machine() {
     let demand = with(model(68, 65), |need| need.later_bytes = 20 * GIB);
     let found = check(&demand, &limited(120, 10, 0), &[]).unwrap();
     assert_eq!((found.missing_bytes, found.gpu), (13 * GIB, true));
+    // What it takes on the NPU beside it needs no room there, taken or not.
+    let with_npu = with(model(73, 65), |need| need.npu_bytes = 5 * GIB);
+    assert_eq!(check(&with_npu, &limited(120, 3, 0), &[]), None);
+    let taken = Memory { held_bytes: 5 * GIB, npu_bytes: 5 * GIB, ..with_npu };
+    assert_eq!(check(&taken, &limited(115, 3, 0), &[]), None);
+    assert_eq!(check(&taken, &limited(115, 1, 0), &[]).unwrap().missing_bytes, 2 * GIB);
     // A need that was never measured is no reason, managed or not.
     let unproven = with(model(68, 65), |need| need.error_bytes = None);
     assert_eq!(check(&unproven, &limited(60, 62, 0), &[]), None);

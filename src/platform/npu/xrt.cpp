@@ -207,6 +207,12 @@ const GufoNpuXrt& CountingXrt() {
         *map = nullptr;
         return nullptr;
       },
+      // Memory that the caller has already: nothing to add.
+      .buffer_import = [](void* program, std::byte*, std::size_t, unsigned,
+                          void** buffer) -> const char* {
+        *buffer = program;
+        return nullptr;
+      },
       .buffer_sync = [](void*, int, std::size_t, std::size_t) -> const char* {
         return "a counting device has no memory";
       },
