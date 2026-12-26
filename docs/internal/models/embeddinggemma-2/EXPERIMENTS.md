@@ -65,5 +65,7 @@ dispatch with all of its rows in use.
 | Attention over patches: 6 patches by 4 registers, the maximum taken while the scores are stored, weights in the place of their scores | Retained. 66 to 51 ms for the 16 layers of 2,394 patches, with the same bits. |
 | Attention over patches: threads that are done take work from the last one | Retained. After the wait for the NPU, cores come back at 3 to 5 GHz, and an even split left the others spinning for a fifth of a layer. With the row above, a 640 x 480 image went from 196 to 175 ms and from 2.0 to 1.65 CPU seconds on Gorgon Halo. |
 | Attention over patches: a core of its own for each thread | Rejected. 222 against 188 ms per image: the threads cannot avoid cores that are busy or asleep. |
+| The products between two attentions over patches in two halves of the rows | Retained. One half packs, unpacks and adds up on the CPU while the other is on the NPU; the array takes 512 rows at a time anyway, so the bits stay. On Gorgon Halo a 640 x 480 image went from 168 to 153 ms. The second set of buffers takes 20 MiB, as it is only as large as its products need. Images that share a request overlap each other instead. |
+| Host threads of its own for each half | Retained. The same time, with 1.40 instead of 1.68 CPU seconds per image: small work wakes fewer threads. |
 | Deeper queues, buffers in other memory banks, one completion for all columns | Rejected. Under 2% each. |
 | The audio tower on the CPU | Rejected. Slower than its products on the NPU. |

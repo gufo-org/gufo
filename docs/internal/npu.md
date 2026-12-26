@@ -156,8 +156,10 @@ values written to runtime parameters, so one xclbin serves every matrix.
 - Jobs of one `Run` concatenate into one dispatch. Instruction streams are
   generated once per job shape and patched for the A, W and C offsets, which
   `dispatch_generate` writes linearly; the first use checks that.
-- Two threads may stage at once (two lanes of A/C buffers), so one thread's
-  packing, unpacking and CPU operators overlap the other's NPU time.
+- Up to six threads may stage at once (lanes of A/C buffers), so one thread's
+  packing, unpacking and CPU operators overlap the other's NPU time. The first
+  lane has 128 MiB from the start; the others take what their products need when
+  they first run, and grow.
 - `Scratch` regions hold per-request operands (attention keys and values).
 - `UseArena` puts the weights in the caller's memory. Direct file reads can
   fill it (they fail on XRT's own buffers), so packed weights load from disk

@@ -1,9 +1,11 @@
 #include "src/models/embedding_gemma2/npu/vision_npu.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -127,6 +129,61 @@ struct VisionTower::Impl {
   }
 };
 
+// A second thread that takes one half of the work while the caller does the
+// other. It sleeps in between.
+class Beside {
+public:
+  Beside() : thread_([this](const std::stop_token& stop) { Work(stop); }) {}
+
+  // work(0) here and work(1) beside it. Throws what either has thrown, when
+  // both are done.
+  void Both(const std::function<void(int)>& work) {
+    {
+      const std::lock_guard lock(mutex_);
+      work_ = &work;
+    }
+    changed_.notify_all();
+    std::exception_ptr failure;
+    try {
+      work(0);
+    } catch (...) {
+      failure = std::current_exception();
+    }
+    std::unique_lock lock(mutex_);
+    changed_.wait(lock, [&] { return work_ == nullptr; });
+    if (!failure)
+      failure = failure_;
+    failure_ = nullptr;
+    if (failure)
+      std::rethrow_exception(failure);
+  }
+
+private:
+  void Work(const std::stop_token& stop) {
+    std::unique_lock lock(mutex_);
+    while (changed_.wait(lock, stop, [&] { return work_ != nullptr; })) {
+      const std::function<void(int)>& work = *work_;
+      lock.unlock();
+      std::exception_ptr failure;
+      try {
+        work(1);
+      } catch (...) {
+        failure = std::current_exception();
+      }
+      lock.lock();
+      failure_ = failure;
+      work_ = nullptr;
+      changed_.notify_all();
+    }
+  }
+
+  std::mutex mutex_;
+  std::condition_variable_any changed_;
+  const std::function<void(int)>* work_{};
+  std::exception_ptr failure_;
+  std::jthread thread_;  // last: it uses the members above
+};
+
 // One image's way through the tower.
 struct VisionTower::Pass {
   Impl& tower;
@@ -137,6 +194,13 @@ struct VisionTower::Pass {
   std::vector<float> pixels, state, q, k, v, pooled;
   std::vector<std::uint16_t> normed16, qkv16, context16, added16, act16, q16,
       scores16;
+  // Patches [first, first + count): they take the layers between two attentions
+  // on their own, so that one half's work on the CPU overlaps the other's
+  // products on the NPU.
+  struct Half {
+    std::size_t first, count;
+  };
+  std::unique_ptr<Beside> beside;
   explicit Pass(Impl& t) : tower(t), gemm(t.gemm) {
     if (PatchAttention::Supported())
       attention = std::make_unique<PatchAttention>();
@@ -205,9 +269,8 @@ struct VisionTower::Pass {
     };
   }
   // act(gate) times what it gates, of tiles of both.
-  gufo::npu::BfpGemm::Epilogue Gated() {
-    return [out = act16.data()](int r0, int rows, int n0, int w,
-                                const std::uint16_t* tile) {
+  gufo::npu::BfpGemm::Epilogue Gated(std::uint16_t* out) {
+    return [out](int r0, int rows, int n0, int w, const std::uint16_t* tile) {
       float both[2 * kGates], gated[kGates];
       for (int i = 0; i < rows; ++i) {
         host::Bf16ToFloat(tile + std::size_t(i) * 128, both, std::size_t(w));
@@ -221,19 +284,15 @@ struct VisionTower::Pass {
   }
   void Product(int matrix, const std::uint16_t* x, std::size_t rows,
                const gufo::npu::BfpGemm::Epilogue& epilogue) {
-    const auto start = Clock::now();
-    const double cpu = Cpu();
     gemm.Run(gufo::npu::BfpGemm::Call{matrix, nullptr, int(rows), nullptr, x,
                                       &epilogue});
-    t_gemm += Ms(start);
-    c_gemm += Cpu() - cpu;
   }
   // state += norm(added), and the next product's input.
-  void Add(std::size_t n, const std::vector<float>& norm,
+  void Add(Half half, const std::vector<float>& norm,
            const std::vector<float>* next) {
-    host::ParallelFor(n, 16, [&](std::size_t b, std::size_t e) {
+    host::ParallelFor(half.count, 16, [&](std::size_t b, std::size_t e) {
       std::vector<float> row(kWidth);
-      for (std::size_t r = b; r < e; ++r) {
+      for (std::size_t r = half.first + b; r < half.first + e; ++r) {
         float* x = &state[r * kWidth];
         host::Bf16ToFloat(&added16[r * kWidth], row.data(), kWidth);
         host::AddNormRows(x, row.data(), 1, kWidth, norm.data(), kEps, 1.0f);
@@ -242,6 +301,21 @@ struct VisionTower::Pass {
                                 next->data(), kEps);
       }
     });
+  }
+
+  void Project(const Layer& l, Half half) {
+    Product(l.qkv, &normed16[half.first * kWidth], half.count,
+            CopyTo(&qkv16[half.first * 3 * kWidth], 3 * kWidth));
+  }
+  // The rest of a layer after its attention.
+  void Finish(const Layer& l, const Layer* next, Half half) {
+    const std::size_t at = half.first * kWidth;
+    std::uint16_t* act = &act16[half.first * kFfn];
+    Product(l.o, &context16[at], half.count, CopyTo(&added16[at], kWidth));
+    Add(half, l.post_attn_norm, &l.pre_ffn_norm);
+    Product(l.gate_up, &normed16[at], half.count, Gated(act));
+    Product(l.down, act, half.count, CopyTo(&added16[at], kWidth));
+    Add(half, l.post_ffn_norm, next ? &next->input_norm : nullptr);
   }
 
   static void Grow16(std::vector<std::uint16_t>& v, std::size_t n) {
@@ -358,8 +432,9 @@ struct VisionTower::Pass {
     }
   }
 
+  // `alone`: no other image is on its way beside this one.
   std::vector<float> Run(const ImagePatches& image,
-                         const std::function<bool()>& cancelled) {
+                         const std::function<bool()>& cancelled, bool alone) {
     const std::size_t n = std::size_t(image.rows) * image.columns;
     const std::size_t columns = image.columns;
     if (n == 0 || image.pixels.size() != n * kWidth || image.rows % 3 ||
@@ -401,11 +476,35 @@ struct VisionTower::Pass {
 
     host::RmsNormRowsBf16(state.data(), normed16.data(), n, kWidth,
                           tower.layers[0].input_norm.data(), kEps);
+    // The array computes 512 rows at a time. A last part of a few rows would
+    // take the program for short products, and switching costs milliseconds.
+    constexpr std::size_t kBand = 512, kShort = 128;
+    const std::size_t split = (n + 2 * kBand - 1) / (2 * kBand) * kBand;
+    const bool halves = alone && n > split + kShort;
+    const std::array<Half, 2> half{Half{0, halves ? split : n},
+                                   Half{split, halves ? n - split : 0}};
+    if (halves && !beside)
+      beside = std::make_unique<Beside>();
+    const auto products = [&](const std::function<void(Half)>& work) {
+      const auto start = Clock::now();
+      const double cpu = Cpu();
+      if (halves)
+        beside->Both([&](int i) {
+          // Threads of its own for each: small work wakes fewer of them.
+          const host::SharePool share(unsigned(i), 2);
+          work(half[std::size_t(i)]);
+        });
+      else
+        work(half[0]);
+      t_gemm += Ms(start);
+      c_gemm += Cpu() - cpu;
+    };
+    products([&](Half h) { Project(tower.layers[0], h); });
     for (std::size_t i = 0; i < kLayers; ++i) {
       const Layer& l = tower.layers[i];
+      const Layer* next = i + 1 < kLayers ? &tower.layers[i + 1] : nullptr;
       if (cancelled && cancelled())
         throw std::runtime_error("embedding_gemma2: request cancelled");
-      Product(l.qkv, normed16.data(), n, CopyTo(qkv16.data(), 3 * kWidth));
       if (attention) {
         const auto start = Clock::now();
         const double cpu = Cpu();
@@ -417,12 +516,11 @@ struct VisionTower::Pass {
       } else {
         Attention(l, n, columns);
       }
-      Product(l.o, context16.data(), n, CopyTo(added16.data(), kWidth));
-      Add(n, l.post_attn_norm, &l.pre_ffn_norm);
-      Product(l.gate_up, normed16.data(), n, Gated());
-      Product(l.down, act16.data(), n, CopyTo(added16.data(), kWidth));
-      Add(n, l.post_ffn_norm,
-          i + 1 < kLayers ? &tower.layers[i + 1].input_norm : nullptr);
+      products([&](Half h) {
+        Finish(l, next, h);
+        if (next)
+          Project(*next, h);
+      });
     }
 
     // 3x3 average pool, x sqrt(768), unweighted RMS norm, bf16, projection.
@@ -485,7 +583,8 @@ std::vector<std::vector<float>> VisionTower::Run(
       if (beside > 1)
         share.emplace(unsigned(p), unsigned(beside));
       for (std::size_t i; (i = next++) < images.size();)
-        tokens[i] = m.passes[p]->Run(*images[i].patches, images[i].cancelled);
+        tokens[i] = m.passes[p]->Run(*images[i].patches, images[i].cancelled,
+                                     beside == 1);
     } catch (...) {
       failures[p] = std::current_exception();
       next = images.size();

@@ -139,6 +139,20 @@ int main() {
   }
   std::printf("mean %.6f\n", total / double(sequences.size()));
 
+  // An image that is given up between two layers leaves nothing behind for the
+  // next one.
+  const std::size_t image = sequences.size() - 2;
+  EncoderSequence stopped = sequences[image];
+  int layers = 5;
+  stopped.is_cancelled = [&] { return --layers < 0; };
+  Embeddings none, after;
+  if (npu->EmbedMultimodal({stopped}, &none, &error) || layers >= 0 ||
+      !npu->EmbedMultimodal({sequences[image]}, &after, &error) ||
+      after[0] != together[image]) {
+    std::printf("an image after a cancelled one: another embedding\n");
+    ok = false;
+  }
+
   // Without shorter ones, which would take their places, three of these share a
   // dispatch.
   std::vector<std::size_t> which;
