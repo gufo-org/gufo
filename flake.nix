@@ -354,7 +354,7 @@
                 "tests/tools/check_rust_workspace_test.py"
                 "tools/ci/check-rust-abi.py"
                 "tests/tools/check_rust_abi_test.py"
-                "src/cli/program_host.hpp"
+                "src/serving/program/model/cpp/program_host.hpp"
                 # Read by the gufo-eval tests.
                 "tests/fixtures/eval/antirez-ds4.json"
                 "tests/tooling/eval/extractor-fixtures.json"

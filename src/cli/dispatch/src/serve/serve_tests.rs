@@ -38,6 +38,52 @@ fn text_options_keep_defaults_unless_given() {
 }
 
 #[test]
+fn the_ram_cache_is_off_or_a_byte_count() {
+    let cache = |line: &[&str]| {
+        let line = [&["-m", "a.gguf"], line].concat();
+        let (_, _, config) = text::parse(&args(&line), &declared(), &float).unwrap().unwrap();
+        let (ffi, _arrays) = config.ffi();
+        (ffi.cache_ram_off, ffi.cache_ram_bytes.set.then_some(ffi.cache_ram_bytes.value))
+    };
+    assert_eq!(cache(&[]), (false, None));
+    assert_eq!(cache(&["--cache-ram-bytes", "off"]), (true, None));
+    assert_eq!(cache(&["--cache-ram-bytes", "0"]), (false, Some(0)));
+    assert_eq!(cache(&["--cache-ram-bytes", "17179869184"]), (false, Some(1 << 34)));
+}
+
+#[test]
+fn log_levels_cross_as_the_log_counts_them() {
+    let level = |line: &[&str]| {
+        let line = [&["-m", "a.gguf"], line].concat();
+        let (server, _, _) = text::parse(&args(&line), &declared(), &float).unwrap().unwrap();
+        let level = server.ffi().log_level;
+        level.set.then_some(level.value)
+    };
+    assert_eq!(level(&[]), None);
+    for (number, name) in ["debug", "info", "warn", "error"].into_iter().enumerate() {
+        assert_eq!(level(&["--log-level", name]), Some(number as u64), "{name}");
+    }
+}
+
+#[test]
+fn the_limit_per_client_follows_max_pending() {
+    let limits = |line: &[&str]| {
+        let line = [&["-m", "a.gguf"], line].concat();
+        let (_, _, config) = text::parse(&args(&line), &declared(), &float).unwrap().unwrap();
+        let (ffi, _arrays) = config.ffi();
+        let given = |value: gufo_program_model::GufoCliUnsigned| value.set.then_some(value.value);
+        (given(ffi.max_pending_requests), given(ffi.max_pending_requests_per_client))
+    };
+    assert_eq!(limits(&[]), (None, None));
+    assert_eq!(limits(&["--max-pending", "3"]), (Some(3), Some(3)));
+    assert_eq!(limits(&["--max-pending-per-client", "2"]), (None, Some(2)));
+    assert_eq!(
+        limits(&["--max-pending", "9", "--max-pending-per-client", "2"]),
+        (Some(9), Some(2))
+    );
+}
+
+#[test]
 fn text_tp_options_reach_the_config() {
     let (_, _, config) = text::parse(
         &args(&[

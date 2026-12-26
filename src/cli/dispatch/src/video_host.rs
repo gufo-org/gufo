@@ -1,10 +1,14 @@
 //! What `gufo video` asks the video provider for, over the host's callbacks.
 
+use gufo_program_model::{
+    DescribeFn, GenerateFn, GufoCliBytes, GufoCliOut, GufoCliVideoRequest, PresetFn,
+};
 use std::ffi::c_void;
 
 use gufo_video_parameters::{GufoVideoParameters, Parameters};
 
-use crate::abi::GufoCliBytes;
+use crate::dispatch::error;
+use crate::out::Given;
 
 /// The command line after the preset and its overrides.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,39 +27,6 @@ pub(crate) struct Generation {
     pub parameters: Parameters,
 }
 
-#[repr(C)]
-pub struct GufoCliVideoRequest {
-    pub model: GufoCliBytes,
-    pub output: GufoCliBytes,
-    pub first_frame: GufoCliBytes,
-    pub last_frame: GufoCliBytes,
-    pub frames_dir: GufoCliBytes,
-    pub latents_dir: GufoCliBytes,
-    pub has_manifest: bool,
-    pub manifest: GufoCliBytes,
-    pub prompt: GufoCliBytes,
-    pub seed: u64,
-    pub profile: bool,
-    pub parameters: GufoVideoParameters,
-}
-
-pub type GufoCliVideoPresetResultFn =
-    Option<unsafe extern "C" fn(*mut c_void, *const GufoVideoParameters, GufoCliBytes)>;
-pub type GufoCliVideoPresetFn =
-    Option<unsafe extern "C" fn(GufoCliBytes, *mut c_void, GufoCliVideoPresetResultFn)>;
-pub type GufoCliVideoResultFn = Option<unsafe extern "C" fn(*mut c_void, i32, GufoCliBytes)>;
-pub type GufoCliVideoDescribeFn = Option<
-    unsafe extern "C" fn(
-        *const GufoVideoParameters,
-        u64,
-        GufoCliBytes,
-        *mut c_void,
-        GufoCliVideoResultFn,
-    ),
->;
-pub type GufoCliVideoGenerateFn =
-    Option<unsafe extern "C" fn(*const GufoCliVideoRequest, *mut c_void, GufoCliVideoResultFn)>;
-
 impl Generation {
     /// The C form, valid while `self` is.
     fn ffi(&self) -> GufoCliVideoRequest {
@@ -71,7 +42,7 @@ impl Generation {
             manifest: self.manifest.as_ref().map_or(GufoCliBytes::EMPTY, text),
             prompt: text(&self.prompt),
             seed: self.seed,
-            profile: self.profile,
+            progress: if self.profile { Some(receive_progress) } else { None },
             parameters: self.parameters.lend(),
         }
     }
@@ -80,48 +51,37 @@ impl Generation {
 /// A report, or the status and an error, which may be empty.
 pub(crate) type Reply = Result<Vec<u8>, (i32, Vec<u8>)>;
 
-const NO_RESULT: &[u8] = b"internal error in gufo video";
+const NOT_AVAILABLE: &[u8] = b"video provider 'minimax-h3' not available";
+const NOT_REGISTERED: &[u8] = b"MiniMax H3 video provider not registered";
 const NO_MEMORY: &[u8] = b"not enough memory for the video preset";
 
+/// `gufo video --profile` reports the progress on standard error.
+///
 /// # Safety
-/// `context` is the result slot the call lends; `parameters` is null or
-/// valid, and the ranges are readable, for the call.
+/// The range is readable for the call.
 #[allow(unsafe_code)]
-unsafe extern "C" fn receive_preset(
-    context: *mut c_void,
-    parameters: *const GufoVideoParameters,
-    error: GufoCliBytes,
-) {
+unsafe extern "C" fn receive_progress(phase: GufoCliBytes, completed: i32, total: i32) {
     // SAFETY: as the caller guarantees.
-    let (slot, parameters) = unsafe {
-        (&mut *context.cast::<Option<Result<Parameters, Vec<u8>>>>(), parameters.as_ref())
-    };
-    *slot = Some(match parameters {
-        Some(parameters) => {
-            // SAFETY: as the caller guarantees.
-            unsafe { Parameters::read(parameters) }.ok_or_else(|| NO_MEMORY.to_vec())
-        }
-        // SAFETY: as the caller guarantees.
-        None => Err(unsafe { error.get() }.unwrap_or_default().to_vec()),
-    });
+    let phase = unsafe { phase.get() }.unwrap_or_default();
+    error(&[&progress_line(phase, completed, total)]);
+}
+
+fn progress_line(phase: &[u8], completed: i32, total: i32) -> Vec<u8> {
+    [b"h3: ", phase, format!(" {completed}/{total}\n").as_bytes()].concat()
 }
 
 /// # Safety
-/// `context` is the result slot the call lends; the range is readable for
+/// `context` is the result slot the call lends, and `parameters` is valid for
 /// the call.
 #[allow(unsafe_code)]
-unsafe extern "C" fn receive_text(context: *mut c_void, status: i32, text: GufoCliBytes) {
+unsafe extern "C" fn receive_parameters(
+    context: *mut c_void,
+    parameters: *const GufoVideoParameters,
+) {
     // SAFETY: as the caller guarantees.
-    unsafe { *context.cast::<Option<Reply>>() = Some(reply(status, text)) };
-}
-
-/// # Safety
-/// The range is readable.
-#[allow(unsafe_code)]
-unsafe fn reply(status: i32, text: GufoCliBytes) -> Reply {
-    // SAFETY: as the caller guarantees.
-    let text = unsafe { text.get() }.unwrap_or_default().to_vec();
-    if status == 0 { Ok(text) } else { Err((status, text)) }
+    unsafe {
+        *context.cast::<Option<Option<Parameters>>>() = Some(Parameters::read(&*parameters));
+    }
 }
 
 /// What handles a generation's reply, and the exit code it gave.
@@ -131,13 +91,21 @@ struct Finish<'a> {
 }
 
 /// # Safety
-/// `context` is the `Finish` the call lends; the range is readable for the
-/// call.
+/// `out` is the `Finish` the call lends; the range is readable for the call.
 #[allow(unsafe_code)]
-unsafe extern "C" fn receive_generated(context: *mut c_void, status: i32, text: GufoCliBytes) {
+unsafe extern "C" fn receive_failure(out: *mut c_void, status: i32, message: GufoCliBytes) {
     // SAFETY: as the caller guarantees.
-    let (finish, reply) = unsafe { (&mut *context.cast::<Finish<'_>>(), reply(status, text)) };
-    finish.code = Some((finish.handle)(reply));
+    let (finish, message) = unsafe { (&mut *out.cast::<Finish<'_>>(), message.get()) };
+    finish.code = Some((finish.handle)(Err((status, message.unwrap_or_default().to_vec()))));
+}
+
+/// # Safety
+/// `out` is the `Finish` the call lends; the range is readable for the call.
+#[allow(unsafe_code)]
+unsafe extern "C" fn receive_telemetry(out: *mut c_void, text: GufoCliBytes) {
+    // SAFETY: as the caller guarantees.
+    let (finish, text) = unsafe { (&mut *out.cast::<Finish<'_>>(), text.get()) };
+    finish.code = Some((finish.handle)(Ok(text.unwrap_or_default().to_vec())));
 }
 
 /// The parameters of the preset `name`, or an error, which may be empty.
@@ -145,14 +113,18 @@ unsafe extern "C" fn receive_generated(context: *mut c_void, status: i32, text: 
 /// # Safety
 /// `call` may be called.
 #[allow(unsafe_code)]
-pub(crate) unsafe fn preset(
-    call: unsafe extern "C" fn(GufoCliBytes, *mut c_void, GufoCliVideoPresetResultFn),
-    name: &[u8],
-) -> Result<Parameters, Vec<u8>> {
-    let mut slot: Option<Result<Parameters, Vec<u8>>> = None;
-    // SAFETY: as the caller guarantees; `name` and `slot` outlive the call.
-    unsafe { call(GufoCliBytes::new(name), (&raw mut slot).cast(), Some(receive_preset)) };
-    slot.unwrap_or_else(|| Err(NO_RESULT.to_vec()))
+pub(crate) unsafe fn preset(call: PresetFn, name: &[u8]) -> Result<Parameters, Vec<u8>> {
+    let mut slot: Option<Option<Parameters>> = None;
+    let mut given = Given::default();
+    let context = (&raw mut slot).cast();
+    // SAFETY: as the caller guarantees; `name`, `slot` and `given` outlive the
+    // call.
+    unsafe { call(GufoCliBytes::new(name), context, Some(receive_parameters), given.out()) };
+    match (slot, given.failure) {
+        (Some(parameters), _) => parameters.ok_or_else(|| NO_MEMORY.to_vec()),
+        (None, Some((_, error))) => Err(error),
+        (None, None) => Err(NOT_AVAILABLE.to_vec()),
+    }
 }
 
 /// The report of valid parameters, or an error, which may be empty.
@@ -161,25 +133,21 @@ pub(crate) unsafe fn preset(
 /// `call` may be called.
 #[allow(unsafe_code)]
 pub(crate) unsafe fn describe(
-    call: unsafe extern "C" fn(
-        *const GufoVideoParameters,
-        u64,
-        GufoCliBytes,
-        *mut c_void,
-        GufoCliVideoResultFn,
-    ),
+    call: DescribeFn,
     parameters: &Parameters,
     seed: u64,
     prompt_sha256: &str,
 ) -> Result<Vec<u8>, Vec<u8>> {
-    let mut slot: Option<Reply> = None;
+    let mut given = Given::default();
     let sha256 = GufoCliBytes::new(prompt_sha256.as_bytes());
-    // SAFETY: as the caller guarantees; the arguments and `slot` outlive the
+    // SAFETY: as the caller guarantees; the arguments and `given` outlive the
     // call.
-    unsafe {
-        call(&parameters.lend(), seed, sha256, (&raw mut slot).cast(), Some(receive_text));
+    unsafe { call(&parameters.lend(), seed, sha256, given.out()) };
+    match (given.failure, given.text) {
+        (Some((_, error)), _) => Err(error),
+        (None, Some(report)) => Ok(report),
+        (None, None) => Err(NOT_AVAILABLE.to_vec()),
     }
-    slot.unwrap_or_else(|| Err((2, NO_RESULT.to_vec()))).map_err(|(_, error)| error)
 }
 
 /// Generates the video and returns the exit code `handle` gives for the
@@ -190,13 +158,80 @@ pub(crate) unsafe fn describe(
 /// `call` may be called.
 #[allow(unsafe_code)]
 pub(crate) unsafe fn generate(
-    call: unsafe extern "C" fn(*const GufoCliVideoRequest, *mut c_void, GufoCliVideoResultFn),
+    call: GenerateFn,
     generation: &Generation,
     handle: &mut dyn FnMut(Reply) -> i32,
 ) -> i32 {
     let mut finish = Finish { handle, code: None };
+    let out = GufoCliOut {
+        out: (&raw mut finish).cast(),
+        failed: Some(receive_failure),
+        text: Some(receive_telemetry),
+    };
     // SAFETY: as the caller guarantees; `generation` and `finish` outlive the
     // call.
-    unsafe { call(&generation.ffi(), (&raw mut finish).cast(), Some(receive_generated)) };
-    finish.code.unwrap_or_else(|| (finish.handle)(Err((1, NO_RESULT.to_vec()))))
+    unsafe { call(&generation.ffi(), out) };
+    finish.code.unwrap_or_else(|| (finish.handle)(Err((1, NOT_REGISTERED.to_vec()))))
+}
+
+#[cfg(test)]
+#[allow(unsafe_code)]
+mod tests {
+    use super::*;
+    use gufo_program_model::GufoCliVideoParametersFn;
+
+    #[test]
+    fn writes_a_progress_line() {
+        assert_eq!(progress_line(b"denoise", 3, 19), b"h3: denoise 3/19\n");
+    }
+
+    #[test]
+    fn a_call_that_gives_nothing_has_no_provider() {
+        unsafe extern "C" fn no_preset(
+            _: GufoCliBytes,
+            _: *mut c_void,
+            _: GufoCliVideoParametersFn,
+            _: GufoCliOut,
+        ) {
+        }
+        unsafe extern "C" fn no_report(
+            _: *const GufoVideoParameters,
+            _: u64,
+            _: GufoCliBytes,
+            _: GufoCliOut,
+        ) {
+        }
+        unsafe extern "C" fn no_video(request: *const GufoCliVideoRequest, _: GufoCliOut) {
+            // SAFETY: the request is lent for the call.
+            assert!(unsafe { (*request).progress }.is_some());
+        }
+        let parameters = Parameters::default();
+        // SAFETY: the functions above.
+        let (preset, report) =
+            unsafe { (preset(no_preset, b"fast"), describe(no_report, &parameters, 1, "")) };
+        let text = b"video provider 'minimax-h3' not available";
+        assert_eq!((preset.unwrap_err(), report.unwrap_err()), (text.to_vec(), text.to_vec()));
+        let generation = Generation {
+            model: Vec::new(),
+            output: Vec::new(),
+            first_frame: Vec::new(),
+            last_frame: Vec::new(),
+            frames_dir: Vec::new(),
+            latents_dir: Vec::new(),
+            manifest: None,
+            prompt: Vec::new(),
+            seed: 1,
+            profile: true,
+            parameters,
+        };
+        let mut replies = Vec::new();
+        let mut handle = |reply| {
+            replies.push(reply);
+            7
+        };
+        // SAFETY: as above.
+        assert_eq!(unsafe { generate(no_video, &generation, &mut handle) }, 7);
+        let text = b"MiniMax H3 video provider not registered".to_vec();
+        assert_eq!(replies, [Err((1, text))]);
+    }
 }

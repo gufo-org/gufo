@@ -14,8 +14,8 @@
 #include <utility>
 #include <vector>
 
-#include "src/cli/provider_options.hpp"
 #include "src/platform/os/os_info.hpp"
+#include "src/serving/program/model/cpp/provider_options.hpp"
 #include "src/serving/text/speculative_settings.hpp"
 #include "tests/fixtures/gguf_builder.hpp"
 #include "tests/support/text/inference_backend.hpp"

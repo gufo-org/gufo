@@ -11,8 +11,8 @@
 // `gufo prompt`, `chat` and `bench` driven from argument lists, as the gufo
 // binary drives them: Rust reads the arguments and runs the command
 // (gufo_cli_parse_command, gufo_cli_run_text_command) over
-// src/cli/text/loaded_text.cpp. The registry and the provider options are those
-// of `ext::RegisterBuiltExtensions` in the test binary.
+// src/serving/program/model/cpp/loaded_text.cpp. The registry and the provider
+// options are those of `ext::RegisterBuiltExtensions` in the test binary.
 
 namespace gufo::test {
 

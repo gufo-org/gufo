@@ -2,23 +2,15 @@
 //! in their C++ registration order: `--speculative`, the draft models and the
 //! deprecated draft settings, which are read and then ignored.
 
-use crate::abi::GufoCliBytes;
 use crate::crt::error_text;
 use crate::parser::{Kind, Parsed, Value};
+use gufo_program_model::GufoCliBytes;
+use gufo_program_model::GufoCliDraft;
 
 pub(crate) const MTP_MODEL_HELP: &[u8] =
     b"Path to the MTP draft GGUF (Qwen3.8-Flash-Next: mtp-...-shared-*.gguf). \
 Omit it when the --model GGUF carries its own MTP block, as Qwen4-35B-A3B \
 does: the model then drafts from itself.";
-
-/// The draft models given.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliDraft {
-    pub mtp_model: GufoCliBytes,
-    pub dflash_model: GufoCliBytes,
-    pub dspark_model: GufoCliBytes,
-}
 
 /// The draft options a command line set. `speculative` is empty for `none`
 /// and `off`; the deprecated `draft_*` values are only warned about.

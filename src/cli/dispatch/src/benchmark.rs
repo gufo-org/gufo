@@ -1,97 +1,16 @@
 //! `gufo diagnose --benchmark`: the CPU is measured in Rust, HIP by the host.
 //! The host also has the loop that reads memory.
 
+use gufo_program_model::{
+    GufoCliAllocationFn, GufoCliAllocationPath, GufoCliBandwidthFn, GufoCliBandwidthPath,
+    GufoCliBenchmarkOptions, GufoCliBytes, GufoCliPages, GufoCliReadMemoryFn,
+};
 use std::ffi::c_void;
 
 use gufo_diagnostic_artifacts::{allocation, bandwidth};
 
-use crate::abi::GufoCliBytes;
 use crate::diagnose::Request;
 use crate::machine::MeasureFn;
-
-#[repr(C)]
-pub struct GufoCliBenchmarkOptions {
-    pub warmup: u32,
-    pub repetitions: u32,
-    pub duration_ms: u32,
-    pub transfer_chunk_bytes: usize,
-    pub working_set_bytes: *const usize,
-    pub working_set_count: usize,
-}
-
-#[repr(C)]
-pub struct GufoCliBandwidthPath {
-    pub path_name: GufoCliBytes,
-    pub allocation_type: GufoCliBytes,
-    pub working_set_bytes: u64,
-    pub warmup_runs: u32,
-    pub elapsed_ms: f64,
-    pub sentinel_verified: bool,
-    pub status: GufoCliBytes,
-    pub reason: GufoCliBytes,
-    pub samples: *const f64,
-    pub sample_count: usize,
-}
-
-pub type GufoCliBandwidthPathFn =
-    Option<unsafe extern "C" fn(*mut c_void, *const GufoCliBandwidthPath)>;
-pub type GufoCliBandwidthFn = Option<
-    unsafe extern "C" fn(*const GufoCliBenchmarkOptions, *mut c_void, GufoCliBandwidthPathFn),
->;
-
-pub type GufoCliReadMemoryFn = Option<unsafe extern "C" fn(data: *const u8, size: usize) -> u64>;
-
-#[repr(C)]
-pub struct GufoCliAllocationPhase {
-    pub name: GufoCliBytes,
-    pub operation: GufoCliBytes,
-    pub unit: GufoCliBytes,
-    pub status: GufoCliBytes,
-    pub reason: GufoCliBytes,
-    pub samples: *const f64,
-    pub sample_count: usize,
-    pub minor_faults: u64,
-    pub major_faults: u64,
-}
-
-#[repr(C)]
-pub struct GufoCliAllocationPath {
-    pub path_name: GufoCliBytes,
-    pub allocation_api: GufoCliBytes,
-    pub flags: GufoCliBytes,
-    pub status: GufoCliBytes,
-    pub reason: GufoCliBytes,
-    pub pointer_memory_type: GufoCliBytes,
-    pub residency_evidence: GufoCliBytes,
-    pub placement_inference: GufoCliBytes,
-    pub working_set_bytes: u64,
-    pub expected_checksum: u64,
-    pub cpu_checksum: u64,
-    pub gpu_checksum: u64,
-    pub checksum_verified: bool,
-    pub managed: bool,
-    pub phases: *const GufoCliAllocationPhase,
-    pub phase_count: usize,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct GufoCliPages {
-    pub size_bytes: u64,
-    pub huge_total: u64,
-    pub huge_size_bytes: u64,
-}
-
-pub type GufoCliAllocationPathFn =
-    Option<unsafe extern "C" fn(*mut c_void, *const GufoCliAllocationPath)>;
-pub type GufoCliAllocationFn = Option<
-    unsafe extern "C" fn(
-        *const GufoCliBenchmarkOptions,
-        *mut GufoCliPages,
-        *mut c_void,
-        GufoCliAllocationPathFn,
-    ) -> bool,
->;
 
 /// The host's callbacks a benchmark needs.
 pub(crate) struct Host {
@@ -190,14 +109,15 @@ pub(crate) unsafe fn run(
     host: &Host,
     request: &Request,
 ) -> Result<(Vec<u8>, bool), (Vec<u8>, i32)> {
+    let timestamp = crate::clock::utc_now().into_bytes();
     // SAFETY: as the caller guarantees. The empty section has no NPU or RDMA.
     let machine = unsafe {
-        crate::machine::measured(host.machine, b"", |machine, inventory| {
+        crate::machine::measured(host.machine, b"", |_, inventory| {
             let revision = inventory.engine_revision.clone();
-            (owned(machine.timestamp), revision, allocation::Machine::new(inventory))
+            (revision, allocation::Machine::new(inventory))
         })
     };
-    let Some((timestamp, engine_revision, machine)) = machine else {
+    let Some((engine_revision, machine)) = machine else {
         return Err((b"diagnose: missing collection result\n".to_vec(), 1));
     };
     let ffi = |sizes: &[usize]| GufoCliBenchmarkOptions {

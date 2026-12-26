@@ -21,6 +21,7 @@ gufo-diagnostic-artifacts = { path = "../../runtime/diagnostics/diagnostic_artif
 gufo-machine-inventory = { path = "../../runtime/diagnostics/machine_inventory" }
 gufo-media-service = { path = "../../serving/media/media_service" }
 gufo-peers = { path = "../../serving/peers" }
+gufo-program-model = { path = "../../serving/program/model" }
 gufo-serve-host = { path = "../../serving/launch/serve_host" }
 gufo-text-backend = { path = "../../serving/text/backend" }
 gufo-text-scheduler = { path = "../../serving/text/scheduler" }

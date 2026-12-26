@@ -1,5 +1,6 @@
 use super::*;
 use gufo_machine_inventory::{Gtt, Host};
+use gufo_program_model::{GufoCliBytes, GufoCliMachine, GufoCliNpu, GufoCliRdmaPort};
 
 const GIB: u64 = 1 << 30;
 
@@ -381,12 +382,13 @@ fn a_section_gets_its_gtt_and_the_npu_state() {
     npu.xrt_device = GufoCliBytes::new(b"NPU");
     npu.error = GufoCliBytes::new(b"no driver");
     // SAFETY: what `machine` points to is alive.
-    let read = unsafe { Machine::read(&machine, &inventory, &texts, b"npu") };
+    let read = unsafe { Machine::read(&machine, &inventory, &texts, "", b"npu") };
     assert_eq!((read.cgroup_limit_bytes, read.hip_device_index), (92 * GIB, -1));
     assert!(read.npu.is_none() && read.gtt.is_none() && read.rdma.is_none());
     for section in [&b"all"[..], b"inventory", b"gpu"] {
         // SAFETY: as above.
-        let read = unsafe { Machine::read(&machine, &inventory, &texts, section) };
+        let read = unsafe { Machine::read(&machine, &inventory, &texts, "now", section) };
+        assert_eq!(read.timestamp, b"now");
         assert!(read.gtt.unwrap().below_recommended);
     }
     for (devices, opens, opened) in [
@@ -397,7 +399,7 @@ fn a_section_gets_its_gtt_and_the_npu_state() {
         (npu.device_count, npu.opens) = (devices, opens);
         machine.npu = &raw const npu;
         // SAFETY: as above.
-        let read = unsafe { Machine::read(&machine, &inventory, &texts, b"npu") };
+        let read = unsafe { Machine::read(&machine, &inventory, &texts, "", b"npu") };
         assert_eq!(read.npu.unwrap().opened, opened);
     }
 }

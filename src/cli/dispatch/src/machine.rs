@@ -1,65 +1,13 @@
 //! The `gufo diagnose` report: the checks over what the host measured, their
 //! status and the text or JSON written for them.
 
+use gufo_program_model::{GufoCliBytes, GufoCliMachine, GufoCliMachineResultFn, GufoCliRdmaPort};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 
-use crate::abi::GufoCliBytes;
-use gufo_machine_inventory::abi::GufoMachineHost;
+use crate::clock::utc_now;
 use gufo_machine_inventory::{Compatibility, Fingerprint, GttAdvice, Inventory, Sysfs};
 use gufo_peers::Peer;
-
-#[repr(C)]
-pub struct GufoCliNpu {
-    pub device_count: usize,
-    pub node: GufoCliBytes,
-    pub driver: GufoCliBytes,
-    pub pci_id: GufoCliBytes,
-    pub firmware: GufoCliBytes,
-    pub opens: bool,
-    pub xrt_device: GufoCliBytes,
-    pub error: GufoCliBytes,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoCliRdmaPort {
-    pub number: u32,
-    pub active: bool,
-    pub mtu: u32,
-    pub link_layer: i32,
-    pub gid_count: usize,
-    pub roce_v2_gid_count: usize,
-}
-
-#[repr(C)]
-pub struct GufoCliRdmaDevice {
-    pub name: GufoCliBytes,
-    pub error: GufoCliBytes,
-    pub ports: *const GufoCliRdmaPort,
-    pub port_count: usize,
-}
-
-#[repr(C)]
-pub struct GufoCliRdma {
-    pub available: bool,
-    pub listed: bool,
-    pub error: GufoCliBytes,
-    pub devices: *const GufoCliRdmaDevice,
-    pub device_count: usize,
-}
-
-#[repr(C)]
-pub struct GufoCliMachine {
-    pub timestamp: GufoCliBytes,
-    pub host: *const GufoMachineHost,
-    pub npu: *const GufoCliNpu,
-    pub rdma: *const GufoCliRdma,
-}
-
-pub type GufoCliMachineResultFn = Option<unsafe extern "C" fn(*mut c_void, *const GufoCliMachine)>;
-pub type GufoCliMachineFn =
-    Option<unsafe extern "C" fn(GufoCliBytes, *mut c_void, GufoCliMachineResultFn)>;
 
 /// What the report says about the machine.
 #[derive(Debug, Clone, Default)]
@@ -161,6 +109,7 @@ impl<'a> Machine<'a> {
         machine: &'a GufoCliMachine,
         inventory: &'a Inventory,
         texts: &'a Texts,
+        timestamp: &'a str,
         section: &[u8],
     ) -> Self {
         // SAFETY: as the caller guarantees.
@@ -171,7 +120,7 @@ impl<'a> Machine<'a> {
         let with_gtt = matches!(section, b"all" | b"inventory" | b"gpu");
         Self {
             engine_revision,
-            timestamp: bytes(machine.timestamp),
+            timestamp: timestamp.as_bytes(),
             fingerprint: &texts.fingerprint,
             inventory: &texts.inventory,
             compatibility: &texts.compatibility,
@@ -783,10 +732,11 @@ pub(crate) unsafe fn report(
     // Asks for the running servers while the host measures the machine.
     let servers =
         matches!(section, b"all" | b"inventory").then(|| std::thread::spawn(gufo_peers::list));
+    let timestamp = utc_now();
     let render = |machine: &GufoCliMachine, inventory: &Inventory| {
         let texts = Texts::new(inventory, section, json);
         // SAFETY: the host lends the machine for this call.
-        let mut machine = unsafe { Machine::read(machine, inventory, &texts, section) };
+        let mut machine = unsafe { Machine::read(machine, inventory, &texts, &timestamp, section) };
         machine.servers = servers.and_then(|servers| servers.join().ok().flatten());
         let report = Report::new(&machine, section);
         let text = if json { report.json() } else { report.human() };

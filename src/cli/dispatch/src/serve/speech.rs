@@ -1,32 +1,12 @@
 //! `gufo serve tts` and `gufo serve asr` (`SpeechServeConfig`).
 
 use super::{
-    Command, GufoCliServePair, Outcome, ServedNames, add_served_model_names, pairs, parse_modality,
-    split_name_value, texts,
+    Command, Outcome, ServedNames, add_served_model_names, pairs, parse_modality, split_name_value,
+    texts,
 };
-use crate::abi::GufoCliBytes;
 use crate::parser::{Kind, Parser};
 use crate::provider::Declared;
-
-#[repr(C)]
-pub struct GufoCliServeSpeech {
-    /// `tts`; otherwise `asr`.
-    pub tts: bool,
-    pub model: GufoCliBytes,
-    pub mmproj: GufoCliBytes,
-    pub context: u64,
-    pub served_model_names: *const GufoCliBytes,
-    pub served_model_name_count: usize,
-    /// `--voice NAME=PATH`, in command-line order.
-    pub voices: *const GufoCliServePair,
-    pub voice_count: usize,
-    /// `--voice-text NAME=TEXT|PATH`; names are unique.
-    pub voice_texts: *const GufoCliServePair,
-    pub voice_text_count: usize,
-    /// `--voice-lang NAME=LANGUAGE`; names are unique.
-    pub voice_languages: *const GufoCliServePair,
-    pub voice_language_count: usize,
-}
+use gufo_program_model::{GufoCliBytes, GufoCliServePair, GufoCliServeSpeech};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Config {

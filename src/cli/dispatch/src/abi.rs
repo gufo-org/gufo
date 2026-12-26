@@ -1,31 +1,32 @@
 //! The C ABI: the host table and the run of a command line with it; see
-//! include/gufo/cli.h.
+//! gufo/cli.h.
 
+use gufo_program_model::{
+    GufoCliBytes, GufoCliDecideRequest, GufoCliHipDevice, GufoCliHipProbe, GufoCliPeersMachine,
+    GufoCliPeersMemory, GufoCliProviderOption, GufoCliProviderOptionFn, GufoCliSpeakProvider,
+    GufoCliSpeakRequest, GufoCliTranscribeHost,
+};
+use gufo_program_model::{GufoCliHost, GufoCliTextHost};
 use std::ffi::c_void;
 use std::io::{self, Write};
 use std::mem::MaybeUninit;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gufo_api::{GufoApiDecisionRunner, GufoServedModel};
+use gufo_api::GufoApiDecisionRunner;
 use gufo_extension_manager::{
-    Found, GufoExtensionBytes, GufoExtensionConfig, GufoExtensionHost, GufoExtensionStatus,
-    extension_run, model_ensure, model_resolve_arguments, model_run,
+    Found, GufoExtensionBytes, GufoExtensionStatus, extension_run, model_ensure,
+    model_resolve_arguments, model_run,
 };
 
-use crate::benchmark::{GufoCliAllocationFn, GufoCliBandwidthFn, GufoCliReadMemoryFn};
 use crate::dispatch::{Host, Missing, Registry, Resolved, dispatch};
-use crate::extensions::GufoCliListExtensionsFn;
-use crate::machine::GufoCliMachineFn;
+use crate::out::Given;
 use crate::parser::Implied;
 use crate::prompt::TextCommand;
-use crate::provider::Declared;
-use crate::serve::GufoCliServeRequest;
-use crate::text_host::{GufoCliTextHost, HostModel};
-use crate::transcribe_host::{GufoCliTranscribeHost, HostEngine};
-use crate::video_host::{
-    self, Generation, GufoCliVideoDescribeFn, GufoCliVideoGenerateFn, GufoCliVideoPresetFn,
-};
+use crate::provider::{self, Declaration, Declared};
+use crate::text_host::HostModel;
+use crate::transcribe_host::{HostEngine, Interrupt};
+use crate::video_host::{self, Generation};
 use crate::{
     bench, bench_run, benchmark, decide, prompt, serve, speak, text_run, transcribe, transcription,
 };
@@ -33,209 +34,21 @@ use gufo_diagnostic_artifacts::validator::Validation;
 use gufo_serve_host::ServedNames;
 use gufo_video_parameters::Parameters;
 
-/// `GufoCliBytes`: a byte range borrowed for the call.
-pub use gufo_ffi::Text as GufoCliBytes;
-
-pub type GufoCliStderrIsTerminalFn = Option<unsafe extern "C" fn() -> bool>;
-pub type GufoCliPrintFn = Option<unsafe extern "C" fn()>;
-pub type GufoCliExitOnSignalFn = Option<unsafe extern "C" fn(enabled: bool)>;
-pub type GufoCliOpenRegistryFn = Option<unsafe extern "C" fn() -> *mut c_void>;
-pub type GufoCliCloseRegistryFn = Option<unsafe extern "C" fn(registry: *mut c_void)>;
-
-/// An option a provider declares for a command.
-#[repr(C)]
-pub struct GufoCliProviderOption {
-    pub name: GufoCliBytes,
-    pub boolean: bool,
-    pub value_hint: GufoCliBytes,
-    pub description: GufoCliBytes,
-}
-
-pub type GufoCliProviderOptionFn =
-    Option<unsafe extern "C" fn(context: *mut c_void, option: *const GufoCliProviderOption)>;
-pub type GufoCliProviderOptionsFn = Option<
-    unsafe extern "C" fn(
-        registry: *mut c_void,
-        command: GufoCliBytes,
-        context: *mut c_void,
-        add: GufoCliProviderOptionFn,
-    ),
->;
-pub type GufoCliParseFloatFn =
-    Option<unsafe extern "C" fn(text: GufoCliBytes, value: *mut f32) -> bool>;
-
-#[repr(C)]
-pub struct GufoCliDecideRequest {
-    pub model: GufoCliBytes,
-    pub mmproj: GufoCliBytes,
-    pub context: u64,
-    pub provider_options: *const GufoCliBytes,
-    pub provider_option_count: usize,
-}
-
-pub type GufoCliDecisionRunFn =
-    unsafe extern "C" fn(context: *mut c_void, runner: *const GufoApiDecisionRunner);
-pub type GufoCliDecisionErrorFn =
-    unsafe extern "C" fn(context: *mut c_void, message: GufoCliBytes, status: i32);
-pub type GufoCliDecideFn = Option<
-    unsafe extern "C" fn(
-        registry: *mut c_void,
-        request: *const GufoCliDecideRequest,
-        context: *mut c_void,
-        run: GufoCliDecisionRunFn,
-        error: GufoCliDecisionErrorFn,
-    ),
->;
-
-#[repr(C)]
-pub struct GufoCliSpeakRequest {
-    pub model: GufoCliBytes,
-    pub mmproj: GufoCliBytes,
-    pub text: GufoCliBytes,
-    pub audio: GufoCliBytes,
-    pub mode: GufoCliBytes,
-    pub system: GufoCliBytes,
-    pub tools: GufoCliBytes,
-    pub reasoning: bool,
-    pub language: GufoCliBytes,
-    pub voice: GufoCliBytes,
-    pub output: GufoCliBytes,
-    pub format: GufoCliBytes,
-    pub max_frames: u64,
-    pub context: u64,
-    pub temperature: f32,
-    pub top_k: i32,
-    pub seed: u64,
-    pub positionals: *const GufoCliBytes,
-    pub positional_count: usize,
-}
-
-#[repr(C)]
-pub struct GufoCliSpeakProvider {
-    pub id: GufoCliBytes,
-    pub has_driver: bool,
-    pub has_create: bool,
-}
-pub type GufoCliSpeakProviderFn =
-    Option<unsafe extern "C" fn(context: *mut c_void, provider: *const GufoCliSpeakProvider)>;
-pub type GufoCliSpeakProbeFn = Option<
-    unsafe extern "C" fn(
-        model: GufoCliBytes,
-        context: *mut c_void,
-        provider: GufoCliSpeakProviderFn,
-    ) -> bool,
->;
-pub type GufoCliSpeakDriverFn = Option<
-    unsafe extern "C" fn(provider: GufoCliBytes, request: *const GufoCliSpeakRequest) -> i32,
->;
-
-pub type GufoCliOpenServerFn = Option<
-    unsafe extern "C" fn(
-        registry: *mut c_void,
-        request: *const GufoCliServeRequest,
-        served: *mut GufoServedModel,
-        exit_code: *mut i32,
-        print_usage: *mut bool,
-    ) -> *mut c_void,
->;
-pub type GufoCliCloseServerFn = Option<unsafe extern "C" fn(server: *mut c_void)>;
-#[repr(C)]
-pub struct GufoCliHipDevice {
-    pub name: GufoCliBytes,
-    pub architecture: GufoCliBytes,
-    pub major: i32,
-    pub minor: i32,
-    pub total_global_mem: u64,
-    pub index: i32,
-}
-
-#[repr(C)]
-pub struct GufoCliHipProbe {
-    pub supported: bool,
-    pub major: i32,
-    pub minor: i32,
-    pub patch: i32,
-    pub device_count: i32,
-    pub error_name: GufoCliBytes,
-    pub error_storage: [std::os::raw::c_char; 256],
-}
-
-pub type GufoCliHipDeviceFn = Option<unsafe extern "C" fn(*mut c_void, *const GufoCliHipDevice)>;
-pub type GufoCliHipProbeFn =
-    Option<unsafe extern "C" fn(*mut c_void, *mut GufoCliHipProbe, GufoCliHipDeviceFn)>;
-
-/// The GPU memory of this process.
-#[repr(C)]
-#[derive(Default)]
-pub struct GufoCliPeersMemory {
-    pub held_bytes: u64,
-    pub managed_bytes: u64,
-    pub promised_bytes: u64,
-    pub need_bytes: u64,
-    pub need_managed_bytes: u64,
-    /// `u64::MAX` when it was never measured.
-    pub need_error_bytes: u64,
-    pub need_weight_bytes: u64,
-    pub need_state_bytes: u64,
-    pub releasable_bytes: u64,
-}
-
-/// The memory of the machine.
-#[repr(C)]
-#[derive(Default)]
-pub struct GufoCliPeersMachine {
-    pub total_bytes: u64,
-    pub available_bytes: u64,
-    pub gpu_used_bytes: u64,
-    pub gpu_free_bytes: u64,
-    pub hidden_cache: bool,
-}
-
-/// What a server that tells the others about itself needs (`gufo_peers`).
-#[repr(C)]
-pub struct GufoCliPeersHost {
-    pub beat_ms: u32,
-    pub log: Option<unsafe extern "C" fn(level: u32, component: GufoCliBytes, text: GufoCliBytes)>,
-    pub memory: Option<unsafe extern "C" fn(found: *mut GufoCliPeersMemory)>,
-    pub machine: Option<unsafe extern "C" fn(found: *mut GufoCliPeersMachine) -> bool>,
-    pub observe_need: Option<unsafe extern "C" fn(announced: extern "C" fn())>,
-}
-
-#[repr(C)]
-pub struct GufoCliHost {
-    pub release_version: GufoCliBytes,
-    pub revision: GufoCliBytes,
-    pub eval_source_data: GufoCliBytes,
-    pub eval_installed_data: GufoCliBytes,
-    pub list_extensions: GufoCliListExtensionsFn,
-    pub text: *const GufoCliTextHost,
-    pub extension_config: *const GufoExtensionConfig,
-    pub extension_host: *const GufoExtensionHost,
-    pub disable_extension_modules: GufoCliPrintFn,
-    pub open_registry: GufoCliOpenRegistryFn,
-    pub close_registry: GufoCliCloseRegistryFn,
-    pub provider_options: GufoCliProviderOptionsFn,
-    pub parse_float: GufoCliParseFloatFn,
-    pub transcribe: *const GufoCliTranscribeHost,
-    pub video_preset: GufoCliVideoPresetFn,
-    pub video_describe: GufoCliVideoDescribeFn,
-    pub video_generate: GufoCliVideoGenerateFn,
-    pub parse_float_chars: GufoCliParseFloatFn,
-    pub prepare_serve_process: GufoCliPrintFn,
-    pub open_server: GufoCliOpenServerFn,
-    pub close_server: GufoCliCloseServerFn,
-    pub exit_on_signal: GufoCliExitOnSignalFn,
-    pub stderr_is_terminal: GufoCliStderrIsTerminalFn,
-    pub probe_hip: GufoCliHipProbeFn,
-    pub decide: GufoCliDecideFn,
-    pub flush_output: Option<unsafe extern "C" fn()>,
-    pub probe_speak: GufoCliSpeakProbeFn,
-    pub speak_driver: GufoCliSpeakDriverFn,
-    pub read_memory: GufoCliReadMemoryFn,
-    pub measure_bandwidth: GufoCliBandwidthFn,
-    pub measure_allocation: GufoCliAllocationFn,
-    pub diagnose_machine: GufoCliMachineFn,
-    pub peers: *const GufoCliPeersHost,
+/// The machine as the host describes it, or else as the system does.
+#[allow(unsafe_code)]
+fn machine_of(
+    host: Option<unsafe extern "C" fn(found: *mut GufoCliPeersMachine) -> bool>,
+) -> Option<gufo_peers::Machine> {
+    let Some(machine) = host else { return gufo_peers::read_machine() };
+    let mut found = GufoCliPeersMachine::default();
+    // SAFETY: valid on any thread; `found` is writable.
+    unsafe { machine(&raw mut found) }.then_some(gufo_peers::Machine {
+        total_bytes: found.total_bytes,
+        available_bytes: found.available_bytes,
+        gpu_used_bytes: found.gpu_used_bytes,
+        gpu_free_bytes: found.gpu_free_bytes,
+        hidden_cache: found.hidden_cache,
+    })
 }
 
 /// The host after its byte ranges and callbacks were checked.
@@ -250,9 +63,16 @@ struct CheckedHost<'a> {
 #[allow(unsafe_code)]
 impl CheckedHost<'_> {
     fn flush_output(&self) -> unsafe extern "C" fn() {
-        self.host.flush_output.expect("checked by run_command_line")
+        self.host.model.flush_output.expect("checked by run_command_line")
     }
 
+    fn interrupt(&self) -> Interrupt {
+        let (catch, came) = (self.host.model.catch_interrupt, self.host.model.interrupted);
+        Interrupt {
+            catch: catch.expect("checked by run_command_line"),
+            came: came.expect("checked by run_command_line"),
+        }
+    }
     /// Writes `text` to standard error through the extension host, as
     /// `std::cerr`, which flushes the commands' `std::cout` output first.
     fn error(&self, text: &[u8]) {
@@ -282,7 +102,7 @@ impl CheckedHost<'_> {
     /// The extensions built in or loaded, as text or JSON.
     fn extension_report(&self, json: bool) -> Vec<u8> {
         flush();
-        let list = self.host.list_extensions.expect("checked by run_command_line");
+        let list = self.host.model.list_extensions.expect("checked by run_command_line");
         // SAFETY: the host's callback.
         unsafe { crate::extensions::report(list, json) }
     }
@@ -291,8 +111,8 @@ impl CheckedHost<'_> {
     /// joins once its model loads.
     fn join_peers(&self, request: &serve::Request) -> Option<gufo_peers::Running> {
         // SAFETY: run_command_line's caller keeps the table valid.
-        let host = unsafe { self.host.peers.as_ref() }?;
-        let (log, memory, machine) = (host.log?, host.memory?, host.machine?);
+        let host = unsafe { self.host.model.peers.as_ref() }?;
+        let (log, memory, machine) = (host.log?, host.memory?, host.machine);
         let observe_need = host.observe_need?;
         let (kind, model) = request.modality.identity();
         let running = gufo_peers::prepare(gufo_peers::Config {
@@ -311,7 +131,7 @@ impl CheckedHost<'_> {
                 gufo_peers::Memory {
                     held_bytes: found.held_bytes,
                     managed_bytes: found.managed_bytes,
-                    promised_bytes: found.promised_bytes,
+                    promised_bytes: found.promised_bytes(),
                     need: (found.need_bytes != 0).then_some(gufo_peers::Need {
                         bytes: found.need_bytes,
                         managed_bytes: found.need_managed_bytes,
@@ -320,20 +140,10 @@ impl CheckedHost<'_> {
                         weight_bytes: found.need_weight_bytes,
                         state_bytes: found.need_state_bytes,
                     }),
-                    releasable_bytes: found.releasable_bytes,
+                    releasable_bytes: found.releasable_bytes(),
                 }
             }),
-            machine: Arc::new(move || {
-                let mut found = GufoCliPeersMachine::default();
-                // SAFETY: valid on any thread; `found` is writable.
-                unsafe { machine(&raw mut found) }.then_some(gufo_peers::Machine {
-                    total_bytes: found.total_bytes,
-                    available_bytes: found.available_bytes,
-                    gpu_used_bytes: found.gpu_used_bytes,
-                    gpu_free_bytes: found.gpu_free_bytes,
-                    hidden_cache: found.hidden_cache,
-                })
-            }),
+            machine: Arc::new(move || machine_of(machine)),
         });
         extern "C" fn announced() {
             gufo_peers::need_announced();
@@ -350,11 +160,12 @@ impl CheckedHost<'_> {
         request: &serve::Request,
         missing: Option<&Missing>,
     ) -> (i32, bool) {
-        let open = self.host.open_server.expect("checked by run_command_line");
-        let close = self.host.close_server.expect("checked by run_command_line");
+        let open = self.host.model.open_server.expect("checked by run_command_line");
+        let close = self.host.model.close_server.expect("checked by run_command_line");
         // Left when the model is unloaded.
         let _peers = if missing.is_none() { self.join_peers(request) } else { None };
-        request.with_ffi(missing, |request| {
+        let version = [self.release_version, b" (", self.revision, b")"].concat();
+        request.with_ffi(missing, &version, |request| {
             flush();
             let (mut code, mut print_usage) = (0, false);
             let mut served = MaybeUninit::uninit();
@@ -398,7 +209,7 @@ fn owned_texts(args: &[Vec<u8>]) -> Vec<GufoCliBytes> {
 /// Collects the options `provider_options` reports.
 ///
 /// # Safety
-/// `context` is the `Vec<Declared>` the call lends; `option` points to a
+/// `context` is the `Vec<Declaration>` the call lends; `option` points to a
 /// valid value whose byte ranges are readable for the call.
 #[allow(unsafe_code)]
 unsafe extern "C" fn add_provider_option(
@@ -407,14 +218,16 @@ unsafe extern "C" fn add_provider_option(
 ) {
     // SAFETY: as the caller guarantees; nothing here unwinds but allocation
     // failure, which aborts.
-    let (declared, option) = unsafe { (&mut *context.cast::<Vec<Declared>>(), &*option) };
+    let (declared, option) = unsafe { (&mut *context.cast::<Vec<Declaration>>(), &*option) };
     // SAFETY: as the caller guarantees.
     let bytes = |text: GufoCliBytes| unsafe { text.get() }.unwrap_or_default().to_vec();
-    declared.push(Declared {
+    declared.push(Declaration {
+        provider: bytes(option.provider),
+        capability: option.capability,
+        available: option.available,
         name: bytes(option.name),
-        boolean: option.boolean,
-        hint: bytes(option.value_hint),
-        description: bytes(option.description),
+        kind: option.kind,
+        help: bytes(option.help),
     });
 }
 
@@ -422,7 +235,7 @@ unsafe extern "C" fn add_provider_option(
 struct DecideCall<'a> {
     run: &'a mut decide::Run<'a>,
     flush_output: unsafe extern "C" fn(),
-    result: Result<i32, decide::DecisionError>,
+    code: Option<i32>,
 }
 
 /// Answers the requests with the open model.
@@ -435,7 +248,7 @@ unsafe extern "C" fn run_decisions(context: *mut c_void, runner: *const GufoApiD
     let (call, runner) = unsafe { (&mut *context.cast::<DecideCall<'_>>(), &*runner) };
     gufo_ffi::guard((), || {
         let service = gufo_decision::Service::new(ServedNames::default(), Vec::new());
-        call.result = Ok((call.run)(&mut |body| {
+        call.code = Some((call.run)(&mut |body| {
             flush();
             // SAFETY: as the caller guarantees.
             let decided = unsafe { gufo_api::decide_body(runner, &service, body) };
@@ -445,18 +258,6 @@ unsafe extern "C" fn run_decisions(context: *mut c_void, runner: *const GufoApiD
         }));
         flush();
     });
-}
-
-/// Receives why the model did not open.
-///
-/// # Safety
-/// `context` is a `DecideCall`; `message` is valid for the call.
-#[allow(unsafe_code)]
-unsafe extern "C" fn decide_failed(context: *mut c_void, message: GufoCliBytes, status: i32) {
-    // SAFETY: as the caller guarantees.
-    let (call, message) =
-        unsafe { (&mut *context.cast::<DecideCall<'_>>(), message.get().unwrap_or_default()) };
-    call.result = Err(decide::DecisionError { message: message.to_vec(), code: status });
 }
 
 #[allow(unsafe_code)]
@@ -500,7 +301,8 @@ unsafe extern "C" fn receive_speak_provider(
     });
 }
 
-/// The options `list` (a `GufoCliProviderOptionsFn`) reports for `command`.
+/// The options `command` lists, of the declarations `list` (a
+/// `GufoCliProviderOptionsFn`) reports for it.
 ///
 /// # Safety
 /// `list` may be called with `registry`.
@@ -510,7 +312,7 @@ pub(crate) unsafe fn list_provider_options(
     registry: *mut c_void,
     command: &[u8],
 ) -> Vec<Declared> {
-    let mut declared: Vec<Declared> = Vec::new();
+    let mut declared: Vec<Declaration> = Vec::new();
     // SAFETY: as the caller guarantees; `declared` and `command` outlive the
     // call.
     unsafe {
@@ -521,21 +323,7 @@ pub(crate) unsafe fn list_provider_options(
             Some(add_provider_option),
         )
     };
-    declared
-}
-
-/// `text` read by `parse` (a `GufoCliParseFloatFn`).
-///
-/// # Safety
-/// `parse` may be called.
-#[allow(unsafe_code)]
-pub(crate) unsafe fn read_float(
-    parse: unsafe extern "C" fn(GufoCliBytes, *mut f32) -> bool,
-    text: &[u8],
-) -> Option<f32> {
-    let mut value = 0.0f32;
-    // SAFETY: as the caller guarantees; `text` and `value` outlive the call.
-    unsafe { parse(GufoCliBytes::new(text), &mut value) }.then_some(value)
+    provider::describe(command, &declared)
 }
 
 /// Rust's buffered output goes out before C++ writes to the same streams.
@@ -559,7 +347,7 @@ impl Host for CheckedHost<'_> {
         self.eval_installed_data
     }
     fn stderr_is_terminal(&self) -> bool {
-        let terminal = self.host.stderr_is_terminal.expect("checked by run_command_line");
+        let terminal = self.host.model.stderr_is_terminal.expect("checked by run_command_line");
         // SAFETY: the host provides a valid callback.
         unsafe { terminal() }
     }
@@ -586,7 +374,8 @@ impl Host for CheckedHost<'_> {
             }
             Mode::Report => {
                 flush();
-                let measure = self.host.diagnose_machine.expect("checked by run_command_line");
+                let measure =
+                    self.host.model.diagnose_machine.expect("checked by run_command_line");
                 // SAFETY: the host's callback.
                 let report =
                     unsafe { crate::machine::report(measure, &request.section, request.json) };
@@ -602,7 +391,8 @@ impl Host for CheckedHost<'_> {
             }
             Mode::Fingerprint => {
                 flush();
-                let measure = self.host.diagnose_machine.expect("checked by run_command_line");
+                let measure =
+                    self.host.model.diagnose_machine.expect("checked by run_command_line");
                 // SAFETY: the host's callback.
                 let Some(text) = (unsafe { crate::machine::fingerprint(measure, request.json) })
                 else {
@@ -622,10 +412,10 @@ impl Host for CheckedHost<'_> {
             Mode::Benchmark => {
                 flush();
                 let host = benchmark::Host {
-                    machine: self.host.diagnose_machine.expect("checked by run_command_line"),
-                    read_memory: self.host.read_memory,
-                    bandwidth: self.host.measure_bandwidth,
-                    allocation: self.host.measure_allocation,
+                    machine: self.host.model.diagnose_machine.expect("checked by run_command_line"),
+                    read_memory: self.host.model.read_memory,
+                    bandwidth: self.host.model.measure_bandwidth,
+                    allocation: self.host.model.measure_allocation,
                 };
                 // SAFETY: the host's callbacks.
                 match unsafe { benchmark::run(&host, request) } {
@@ -643,7 +433,7 @@ impl Host for CheckedHost<'_> {
     }
     fn extension(&self, args: &[&[u8]]) -> i32 {
         flush();
-        if let Some(disable) = self.host.disable_extension_modules {
+        if let Some(disable) = self.host.model.disable_extension_modules {
             // SAFETY: the host provides a valid callback.
             unsafe { disable() }
         }
@@ -662,30 +452,20 @@ impl Host for CheckedHost<'_> {
     }
     fn open_registry(&self) -> Registry {
         flush();
-        let open = self.host.open_registry.expect("checked by run_command_line");
+        let open = self.host.model.open_registry.expect("checked by run_command_line");
         // SAFETY: the host's callback.
         Registry(unsafe { open() })
     }
     fn close_registry(&self, registry: Registry) {
         flush();
-        let close = self.host.close_registry.expect("checked by run_command_line");
+        let close = self.host.model.close_registry.expect("checked by run_command_line");
         // SAFETY: the host's callback with the registry it opened.
         unsafe { close(registry.0) }
     }
     fn provider_options(&self, registry: &Registry, command: &[u8]) -> Vec<Declared> {
-        let list = self.host.provider_options.expect("checked by run_command_line");
+        let list = self.host.model.provider_options.expect("checked by run_command_line");
         // SAFETY: the host's callback with the registry it opened.
         unsafe { list_provider_options(list, registry.0, command) }
-    }
-    fn parse_float(&self, text: &[u8]) -> Option<f32> {
-        let parse = self.host.parse_float.expect("checked by run_command_line");
-        // SAFETY: the host's callback.
-        unsafe { read_float(parse, text) }
-    }
-    fn parse_float_chars(&self, text: &[u8]) -> Option<f32> {
-        let parse = self.host.parse_float_chars.expect("checked by run_command_line");
-        // SAFETY: the host's callback.
-        unsafe { read_float(parse, text) }
     }
     fn prompt(
         &self,
@@ -704,7 +484,7 @@ impl Host for CheckedHost<'_> {
         bench_run::run(model, request)
     }
     fn probe(&self) -> i32 {
-        let run = self.host.probe_hip.expect("checked by run_command_line");
+        let run = self.host.model.probe_hip.expect("checked by run_command_line");
         flush();
         let mut result = GufoCliHipProbe {
             supported: false,
@@ -731,7 +511,7 @@ impl Host for CheckedHost<'_> {
     }
     fn prepare_serve_process(&self) {
         flush();
-        let prepare = self.host.prepare_serve_process.expect("checked by run_command_line");
+        let prepare = self.host.model.prepare_serve_process.expect("checked by run_command_line");
         // SAFETY: the host's callback.
         unsafe { prepare() }
     }
@@ -760,31 +540,31 @@ impl Host for CheckedHost<'_> {
             provider_options: options.as_ptr(),
             provider_option_count: options.len(),
         };
-        let decide = self.host.decide.expect("checked by run_command_line");
-        let mut call = DecideCall {
-            run,
-            flush_output: self.flush_output(),
-            result: Err(decide::DecisionError {
-                message: b"internal error in gufo decide".to_vec(),
-                code: 1,
-            }),
-        };
+        let decide = self.host.model.decide.expect("checked by run_command_line");
+        let mut call = DecideCall { run, flush_output: self.flush_output(), code: None };
+        let mut given = Given::default();
         flush();
-        // SAFETY: the request, its ranges and `call` outlive the call, which
-        // the two callbacks take.
+        // SAFETY: the request, its ranges, `call` and `given` outlive the
+        // call, whose callbacks take the last two.
         unsafe {
-            decide(registry.0, &request, (&raw mut call).cast(), run_decisions, decide_failed);
+            decide(registry.0, &request, (&raw mut call).cast(), run_decisions, given.out());
         }
-        call.result
+        let (code, message) = match (given.failure, call.code) {
+            (Some(failure), _) => failure,
+            (None, Some(code)) => return Ok(code),
+            (None, None) => (1, b"internal error in gufo decide".to_vec()),
+        };
+        Err(decide::DecisionError { message, code })
     }
     fn transcribe(&self, registry: &Registry, request: transcribe::Request) -> i32 {
         // SAFETY: run_command_line checked the table, which stays valid for
         // the call, as the registry does.
-        let mut engine = unsafe { HostEngine::new(&*self.host.transcribe, registry.0) };
+        let mut engine =
+            unsafe { HostEngine::new(&*self.host.model.transcribe, registry.0, self.interrupt()) };
         transcription::run(&mut engine, request)
     }
     fn speak_provider(&self, model: &[u8]) -> Option<speak::Provider> {
-        let probe = self.host.probe_speak.expect("checked by run_command_line");
+        let probe = self.host.model.probe_speak.expect("checked by run_command_line");
         let mut provider = None;
         flush();
         // SAFETY: the probe lends `model` and the provider slot for the call.
@@ -822,13 +602,19 @@ impl Host for CheckedHost<'_> {
             positional_count: positionals.len(),
         };
         flush();
-        let run = self.host.speak_driver.expect("checked by run_command_line");
+        let run = self.host.model.speak_driver.expect("checked by run_command_line");
+        let Interrupt { catch, .. } = self.interrupt();
         // SAFETY: the provider ID and request ranges outlive the call.
-        unsafe { run(GufoCliBytes::new(&provider.id), &request) }
+        unsafe {
+            catch(true);
+            let code = run(GufoCliBytes::new(&provider.id), &request);
+            catch(false);
+            code
+        }
     }
     fn video_preset(&self, name: &[u8]) -> Result<Parameters, Vec<u8>> {
         flush();
-        let call = self.host.video_preset.expect("checked by run_command_line");
+        let call = self.host.model.video_preset.expect("checked by run_command_line");
         // SAFETY: the host's callback.
         unsafe { video_host::preset(call, name) }
     }
@@ -839,7 +625,7 @@ impl Host for CheckedHost<'_> {
         prompt_sha256: &str,
     ) -> Result<Vec<u8>, Vec<u8>> {
         flush();
-        let call = self.host.video_describe.expect("checked by run_command_line");
+        let call = self.host.model.video_describe.expect("checked by run_command_line");
         // SAFETY: the host's callback.
         unsafe { video_host::describe(call, parameters, seed, prompt_sha256) }
     }
@@ -849,7 +635,7 @@ impl Host for CheckedHost<'_> {
         handle: &mut dyn FnMut(video_host::Reply) -> i32,
     ) -> i32 {
         flush();
-        let call = self.host.video_generate.expect("checked by run_command_line");
+        let call = self.host.model.video_generate.expect("checked by run_command_line");
         // SAFETY: the host's callback.
         unsafe { video_host::generate(call, generation, handle) }
     }
@@ -888,7 +674,7 @@ impl Host for CheckedHost<'_> {
     fn install_model(&self, id: &[u8], draft: Option<&[u8]>) -> Result<(), i32> {
         flush();
         let host = self.host;
-        let exit_on_signal = host.exit_on_signal.expect("checked by run_command_line");
+        let exit_on_signal = host.model.exit_on_signal.expect("checked by run_command_line");
         // SAFETY: the host's callbacks may be called until run_command_line
         // returns; as in `extension`.
         let (status, message) = unsafe {
@@ -910,36 +696,36 @@ impl Host for CheckedHost<'_> {
 /// The tables the host points to are null or readable.
 #[allow(unsafe_code)]
 unsafe fn complete(host: &GufoCliHost) -> bool {
-    host.stderr_is_terminal.is_some()
-        && host.list_extensions.is_some()
-        && host.disable_extension_modules.is_some()
+    host.model.stderr_is_terminal.is_some()
+        && host.model.list_extensions.is_some()
+        && host.model.disable_extension_modules.is_some()
         && !host.extension_config.is_null()
         && !host.extension_host.is_null()
-        && host.open_registry.is_some()
-        && host.close_registry.is_some()
-        && host.provider_options.is_some()
-        && host.parse_float.is_some()
-        && host.decide.is_some()
-        && host.flush_output.is_some()
+        && host.model.open_registry.is_some()
+        && host.model.close_registry.is_some()
+        && host.model.provider_options.is_some()
+        && host.model.decide.is_some()
+        && host.model.catch_interrupt.is_some()
+        && host.model.interrupted.is_some()
+        && host.model.flush_output.is_some()
         // SAFETY: as the caller guarantees.
-        && unsafe { host.transcribe.as_ref() }.is_some_and(GufoCliTranscribeHost::complete)
-        && host.probe_speak.is_some()
-        && host.speak_driver.is_some()
-        && host.video_preset.is_some()
-        && host.video_describe.is_some()
-        && host.video_generate.is_some()
-        && host.parse_float_chars.is_some()
-        && host.prepare_serve_process.is_some()
-        && host.open_server.is_some()
-        && host.close_server.is_some()
-        && host.exit_on_signal.is_some()
+        && unsafe { host.model.transcribe.as_ref() }.is_some_and(GufoCliTranscribeHost::complete)
+        && host.model.probe_speak.is_some()
+        && host.model.speak_driver.is_some()
+        && host.model.video_preset.is_some()
+        && host.model.video_describe.is_some()
+        && host.model.video_generate.is_some()
+        && host.model.prepare_serve_process.is_some()
+        && host.model.open_server.is_some()
+        && host.model.close_server.is_some()
+        && host.model.exit_on_signal.is_some()
         // SAFETY: as the caller guarantees.
         && unsafe { host.text.as_ref() }.is_some_and(GufoCliTextHost::complete)
-        && host.read_memory.is_some()
-        && host.measure_bandwidth.is_some()
-        && host.measure_allocation.is_some()
-        && host.diagnose_machine.is_some()
-        && host.probe_hip.is_some()
+        && host.model.read_memory.is_some()
+        && host.model.measure_bandwidth.is_some()
+        && host.model.measure_allocation.is_some()
+        && host.model.diagnose_machine.is_some()
+        && host.model.probe_hip.is_some()
 }
 
 /// # Safety
@@ -999,11 +785,10 @@ pub(crate) unsafe fn run_text_command(
     // SAFETY: as the caller guarantees.
     let text = unsafe { host.text.as_ref() }?;
     if !(text.complete()
-        && host.open_registry.is_some()
-        && host.close_registry.is_some()
-        && host.provider_options.is_some()
-        && host.parse_float.is_some()
-        && host.flush_output.is_some())
+        && host.model.open_registry.is_some()
+        && host.model.close_registry.is_some()
+        && host.model.provider_options.is_some()
+        && host.model.flush_output.is_some())
     {
         return None;
     }
@@ -1026,11 +811,11 @@ pub(crate) unsafe fn run_text_command(
 #[allow(unsafe_code)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use crate::benchmark::{
-        GufoCliAllocationPathFn, GufoCliBandwidthPathFn, GufoCliBenchmarkOptions, GufoCliPages,
-    };
+    use gufo_api::GufoServedModel;
+    use gufo_extension_manager::{GufoExtensionConfig, GufoExtensionHost};
+    use gufo_program_model::GufoCliOut;
+    use gufo_program_model::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     static CALLS: AtomicUsize = AtomicUsize::new(0);
 
@@ -1076,7 +861,7 @@ mod tests {
     unsafe extern "C" fn diagnose_machine(
         section: GufoCliBytes,
         context: *mut c_void,
-        result: crate::machine::GufoCliMachineResultFn,
+        result: gufo_program_model::GufoCliMachineResultFn,
     ) {
         CALLS.fetch_add(10, Ordering::SeqCst);
         // SAFETY: the section is lent for the call.
@@ -1084,7 +869,7 @@ mod tests {
             // SAFETY: zeros are null pointers, empty ranges and false.
             let (host, mut machine): (
                 gufo_machine_inventory::abi::GufoMachineHost,
-                crate::machine::GufoCliMachine,
+                gufo_program_model::GufoCliMachine,
             ) = unsafe { std::mem::zeroed() };
             machine.host = &raw const host;
             // SAFETY: the callback and context of this call.
@@ -1096,7 +881,7 @@ mod tests {
     }
     unsafe extern "C" fn list_extensions(
         _: *mut c_void,
-        _: crate::extensions::GufoCliExtensionListingFn,
+        _: gufo_program_model::GufoCliExtensionListingFn,
     ) {
         CALLS.fetch_add(100, Ordering::SeqCst);
     }
@@ -1137,32 +922,22 @@ mod tests {
             return;
         }
         let option = GufoCliProviderOption {
+            provider: GufoCliBytes::new(b"p"),
+            capability: crate::capability::DECISION_CAPABILITY,
+            available: true,
             name: GufoCliBytes::new(b"--level"),
-            boolean: false,
-            value_hint: GufoCliBytes::new(b"N"),
-            description: GufoCliBytes::new(b"(p)"),
+            kind: provider::INTEGER,
+            help: GufoCliBytes::EMPTY,
         };
         // SAFETY: the sink and context the call lends.
         unsafe { add.unwrap()(context, &option) };
     }
-    unsafe extern "C" fn float(text: GufoCliBytes, value: *mut f32) -> bool {
-        // SAFETY: lent for the call.
-        let text = unsafe { text.get() }.unwrap();
-        match std::str::from_utf8(text).ok().and_then(|text| text.parse().ok()) {
-            Some(parsed) => {
-                // SAFETY: the out parameter of the call.
-                unsafe { *value = parsed };
-                true
-            }
-            None => false,
-        }
-    }
     unsafe extern "C" fn decide(
         _: *mut c_void,
         request: *const GufoCliDecideRequest,
-        context: *mut c_void,
+        _: *mut c_void,
         _: GufoCliDecisionRunFn,
-        error: GufoCliDecisionErrorFn,
+        out: GufoCliOut,
     ) {
         // SAFETY: lent for the call.
         let request = unsafe { &*request };
@@ -1174,7 +949,15 @@ mod tests {
         assert_eq!(first, b"--level=4");
         assert_eq!(request.context, 9);
         // SAFETY: the callback and context are lent for this call.
-        unsafe { error(context, GufoCliBytes::EMPTY, 9) };
+        unsafe { out.failed.unwrap()(out.out, 9, GufoCliBytes::EMPTY) };
+    }
+    /// Whether the last `catch_interrupt` turned it on.
+    static CATCHING: AtomicBool = AtomicBool::new(false);
+    unsafe extern "C" fn catch_interrupt(on: bool) {
+        assert_ne!(CATCHING.swap(on, Ordering::SeqCst), on);
+    }
+    unsafe extern "C" fn interrupted() -> bool {
+        false
     }
     unsafe extern "C" fn probe_speak(
         _: GufoCliBytes,
@@ -1194,12 +977,15 @@ mod tests {
         // SAFETY: lent for the call.
         let request = unsafe { &*request };
         assert_eq!(request.temperature, 0.25);
+        // Ctrl-C is caught while the driver runs.
+        assert!(CATCHING.load(Ordering::SeqCst));
         request.top_k
     }
     unsafe extern "C" fn video_preset(
         name: GufoCliBytes,
         context: *mut c_void,
-        result: video_host::GufoCliVideoPresetResultFn,
+        result: gufo_program_model::GufoCliVideoParametersFn,
+        out: GufoCliOut,
     ) {
         // SAFETY: the name is lent for the call.
         let name = unsafe { name.get() };
@@ -1208,16 +994,19 @@ mod tests {
         let parameters =
             Parameters { frames: 22, selected_frames: vec![0, 11], ..Parameters::default() };
         let lent = parameters.lend();
-        let pointer = if known { &raw const lent } else { std::ptr::null() };
-        // SAFETY: the callback and context of this call.
-        unsafe { result.unwrap()(context, pointer, GufoCliBytes::new(error)) };
+        if known {
+            // SAFETY: the callback and context of this call.
+            unsafe { result.unwrap()(context, &raw const lent) };
+        } else {
+            // SAFETY: as above.
+            unsafe { out.failed.unwrap()(out.out, 2, GufoCliBytes::new(error)) };
+        }
     }
     unsafe extern "C" fn video_describe(
         parameters: *const gufo_video_parameters::GufoVideoParameters,
         seed: u64,
         sha256: GufoCliBytes,
-        context: *mut c_void,
-        result: video_host::GufoCliVideoResultFn,
+        out: GufoCliOut,
     ) {
         // SAFETY: the parameters and the hash are lent for the call.
         let (parameters, sha256) =
@@ -1225,21 +1014,21 @@ mod tests {
         assert_eq!((parameters.frames, parameters.selected_frames), (22, vec![0, 11]));
         assert_eq!((seed, sha256.unwrap().len()), (7, 64));
         // SAFETY: the callback and context of this call.
-        unsafe { result.unwrap()(context, 0, GufoCliBytes::new(b"{}")) };
+        unsafe { out.text.unwrap()(out.out, GufoCliBytes::new(b"{}")) };
     }
     unsafe extern "C" fn video_generate(
-        request: *const video_host::GufoCliVideoRequest,
-        context: *mut c_void,
-        result: video_host::GufoCliVideoResultFn,
+        request: *const gufo_program_model::GufoCliVideoRequest,
+        out: GufoCliOut,
     ) {
         // SAFETY: the request is lent for the call.
         let request = unsafe { &*request };
         // SAFETY: as above.
         let texts = unsafe { (request.output.get(), request.prompt.get(), request.model.get()) };
         assert_eq!(texts, (Some(&b"a.mp4"[..]), Some(&b"p q"[..]), Some(&b"."[..])));
+        assert!(request.progress.is_none());
         assert_eq!((request.has_manifest, request.seed, request.parameters.frames), (false, 7, 22));
         // SAFETY: the callback and context of this call.
-        unsafe { result.unwrap()(context, 130, GufoCliBytes::new(b"cancelled")) };
+        unsafe { out.failed.unwrap()(out.out, 130, GufoCliBytes::new(b"cancelled")) };
     }
     unsafe extern "C" fn serve(
         _: *mut c_void,
@@ -1251,6 +1040,8 @@ mod tests {
         // SAFETY: run_command_line lends a valid request for the call.
         let request = unsafe { &*request };
         assert!(request.llm.is_null() && !request.model.is_null());
+        // SAFETY: as above.
+        assert_eq!(unsafe { request.version.get() }.unwrap(), b"v (r)");
         // SAFETY: as above.
         let name = unsafe { (*request.model).served_model_name.get() }.unwrap();
         let code =
@@ -1308,41 +1099,71 @@ mod tests {
             revision: GufoCliBytes::new(b"r"),
             eval_source_data: GufoCliBytes::EMPTY,
             eval_installed_data: GufoCliBytes::EMPTY,
-            stderr_is_terminal: Some(terminal),
-            list_extensions: Some(list_extensions),
             text: &raw const crate::text_host::tests::TABLE,
-            read_memory: Some(read_memory),
-            measure_bandwidth: Some(measure_bandwidth),
-            measure_allocation: Some(measure_allocation),
-            diagnose_machine: Some(diagnose_machine),
-            probe_hip: Some(probe),
             extension_config: config(),
             extension_host: extension_host(),
-            disable_extension_modules: Some(print),
-            open_registry: Some(open),
-            close_registry: Some(close),
-            provider_options: Some(options),
-            parse_float: Some(float),
-            decide: Some(decide),
-            flush_output: Some(print),
-            transcribe: &raw const crate::transcribe_host::tests::TABLE,
-            probe_speak: Some(probe_speak),
-            speak_driver: Some(speak_driver),
-            video_preset: Some(video_preset),
-            video_describe: Some(video_describe),
-            video_generate: Some(video_generate),
-            parse_float_chars: Some(float),
-            prepare_serve_process: Some(print),
-            open_server: Some(serve),
-            close_server: Some(close_server),
-            exit_on_signal: Some(exit_on_signal),
-            peers: std::ptr::null(),
+            model: GufoProgramModel {
+                stderr_is_terminal: Some(terminal),
+                list_extensions: Some(list_extensions),
+                read_memory: Some(read_memory),
+                measure_bandwidth: Some(measure_bandwidth),
+                measure_allocation: Some(measure_allocation),
+                diagnose_machine: Some(diagnose_machine),
+                probe_hip: Some(probe),
+                disable_extension_modules: Some(print),
+                open_registry: Some(open),
+                close_registry: Some(close),
+                provider_options: Some(options),
+                decide: Some(decide),
+                catch_interrupt: Some(catch_interrupt),
+                interrupted: Some(interrupted),
+                flush_output: Some(print),
+                transcribe: &raw const crate::transcribe_host::tests::TABLE,
+                probe_speak: Some(probe_speak),
+                speak_driver: Some(speak_driver),
+                video_preset: Some(video_preset),
+                video_describe: Some(video_describe),
+                video_generate: Some(video_generate),
+                prepare_serve_process: Some(print),
+                open_server: Some(serve),
+                close_server: Some(close_server),
+                exit_on_signal: Some(exit_on_signal),
+                peers: std::ptr::null(),
+            },
         }
     }
 
     fn call(args: &[&[u8]], host: &GufoCliHost) -> i32 {
         // SAFETY: a valid host for the call.
         unsafe { run_command_line(args, host) }
+    }
+
+    #[test]
+    fn the_ledger_tells_what_is_promised_and_what_the_caches_give_back() {
+        let ledger = GufoCliPeersMemory {
+            outstanding_bytes: 100,
+            pooled_bytes: 20,
+            lendable_bytes: 7,
+            lender_grant_bytes: 10,
+            cached_bytes: 1000,
+            ..Default::default()
+        };
+        assert_eq!((ledger.promised_bytes(), ledger.releasable_bytes()), (103, 1027));
+        // A cache past its grant borrowed what the ledger counts already.
+        let borrowed = GufoCliPeersMemory { lender_grant_bytes: 5, ..ledger };
+        assert_eq!(borrowed.promised_bytes(), 100);
+    }
+
+    #[test]
+    fn without_a_machine_of_its_own_a_server_reads_the_real_one() {
+        unsafe extern "C" fn own(found: *mut GufoCliPeersMachine) -> bool {
+            // SAFETY: the caller lends `found`.
+            unsafe { (*found).total_bytes = 7 };
+            true
+        }
+        assert_eq!(machine_of(Some(own)).unwrap().total_bytes, 7);
+        let total = |machine: Option<gufo_peers::Machine>| machine.map(|found| found.total_bytes);
+        assert_eq!(total(machine_of(None)), total(gufo_peers::read_machine()));
     }
 
     #[test]
@@ -1403,6 +1224,7 @@ mod tests {
             ),
             -3
         );
+        assert!(!CATCHING.load(Ordering::SeqCst));
         // An unknown preset stops the command; the known one generates.
         assert_eq!(call(&[b"gufo", b"video", b"p"], &host()), 2);
         // A refusal without a reason only prints the help.
@@ -1435,13 +1257,13 @@ mod tests {
     #[test]
     fn rejects_invalid_input() {
         let mut missing = host();
-        missing.disable_extension_modules = None;
+        missing.model.disable_extension_modules = None;
         assert_eq!(call(&[b"gufo", b"serve"], &missing), 1);
         let mut missing = host();
         missing.text = std::ptr::null();
         assert_eq!(call(&[b"gufo", b"serve"], &missing), 1);
         let mut missing = host();
-        missing.video_generate = None;
+        missing.model.video_generate = None;
         assert_eq!(call(&[b"gufo", b"serve"], &missing), 1);
         let mut unset = host();
         unset.extension_host = std::ptr::null();

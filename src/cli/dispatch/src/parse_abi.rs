@@ -1,13 +1,13 @@
 //! `gufo_cli_parse_command` and `gufo_cli_run_text_command`: `prompt`, `chat`
 //! or `bench` read and run as the dispatcher does, for C++ tests that drive
-//! those commands from argument lists; see include/gufo/cli.h.
+//! those commands from argument lists; see gufo/cli.h.
 
+use gufo_program_model::GufoCliHost;
+use gufo_program_model::{GufoCliBytes, GufoCliProviderOptionsFn};
 use std::ffi::c_void;
 
-use crate::abi::{
-    GufoCliBytes, GufoCliHost, GufoCliParseFloatFn, GufoCliProviderOptionsFn,
-    list_provider_options, read_float, run_text_command,
-};
+use crate::abi::{list_provider_options, run_text_command};
+use crate::float::stof;
 use crate::prompt::{CommandLine, TextCommand};
 use crate::{bench, prompt};
 
@@ -32,11 +32,10 @@ unsafe fn parse(
     count: usize,
     registry: *mut c_void,
     provider_options: GufoCliProviderOptionsFn,
-    parse_float: GufoCliParseFloatFn,
     context: *mut c_void,
     parsed: GufoCliParsedFn,
 ) -> Option<()> {
-    let (list, float, parsed) = (provider_options?, parse_float?, parsed?);
+    let (list, parsed) = (provider_options?, parsed?);
     // SAFETY: as the caller guarantees.
     let command = unsafe { command.get() }?;
     // SAFETY: as the caller guarantees.
@@ -45,8 +44,6 @@ unsafe fn parse(
     let args = args.iter().map(|arg| unsafe { arg.get() }).collect::<Option<Vec<_>>>()?;
     // SAFETY: as the caller guarantees.
     let declared = unsafe { list_provider_options(list, registry, command) };
-    // SAFETY: as the caller guarantees.
-    let float = |text: &[u8]| unsafe { read_float(float, text) };
     // SAFETY: `parsed` may be called with `context`; the text and request
     // outlive each call.
     let send = |status: i32, text: &[u8], request: *const c_void| unsafe {
@@ -55,7 +52,7 @@ unsafe fn parse(
     match command {
         b"prompt" | b"chat" => {
             let text = if command == b"prompt" { TextCommand::Prompt } else { TextCommand::Chat };
-            match prompt::parse(text, &args, &declared, &float) {
+            match prompt::parse(text, &args, &declared, &stof) {
                 CommandLine::Run(request) => {
                     request.with_ffi(|request| send(0, b"", std::ptr::from_ref(request).cast()));
                 }
@@ -63,7 +60,7 @@ unsafe fn parse(
                 CommandLine::Error(message) => send(2, &message, std::ptr::null()),
             }
         }
-        b"bench" => match bench::parse(&args, &declared, &float) {
+        b"bench" => match bench::parse(&args, &declared, &stof) {
             CommandLine::Run(request) => {
                 request.with_ffi(|request| send(0, b"", std::ptr::from_ref(request).cast()));
             }
@@ -80,8 +77,8 @@ unsafe fn parse(
 ///
 /// # Safety
 /// `command` and the `count` values at `args` are readable byte ranges, or
-/// `count` is 0; `provider_options` and `parse_float` may be called with
-/// `registry`, and `parsed` with `context`, until this returns.
+/// `count` is 0; `provider_options` may be called with `registry`, and
+/// `parsed` with `context`, until this returns.
 #[allow(unsafe_code)]
 #[allow(clippy::too_many_arguments)]
 #[unsafe(no_mangle)]
@@ -91,13 +88,12 @@ pub unsafe extern "C" fn gufo_cli_parse_command(
     count: usize,
     registry: *mut c_void,
     provider_options: GufoCliProviderOptionsFn,
-    parse_float: GufoCliParseFloatFn,
     context: *mut c_void,
     parsed: GufoCliParsedFn,
 ) -> bool {
     // SAFETY: as the caller guarantees.
     gufo_ffi::guard(None, || unsafe {
-        parse(command, args, count, registry, provider_options, parse_float, context, parsed)
+        parse(command, args, count, registry, provider_options, context, parsed)
     })
     .is_some()
 }
@@ -130,9 +126,9 @@ pub unsafe extern "C" fn gufo_cli_run_text_command(
 #[allow(unsafe_code)]
 mod tests {
     use super::*;
-    use crate::abi::{GufoCliProviderOption, GufoCliProviderOptionFn};
-    use crate::bench::GufoCliBenchRequest;
-    use crate::prompt::GufoCliTextRequest;
+    use gufo_program_model::GufoCliBenchRequest;
+    use gufo_program_model::GufoCliTextRequest;
+    use gufo_program_model::*;
 
     unsafe extern "C" fn options(
         _: *mut c_void,
@@ -141,18 +137,15 @@ mod tests {
         add: GufoCliProviderOptionFn,
     ) {
         let option = GufoCliProviderOption {
+            provider: GufoCliBytes::new(b"p"),
+            capability: crate::capability::TEXT_GENERATION_CAPABILITY,
+            available: true,
             name: GufoCliBytes::new(b"--level"),
-            boolean: false,
-            value_hint: GufoCliBytes::new(b"N"),
-            description: GufoCliBytes::new(b"(p)"),
+            kind: crate::provider::INTEGER,
+            help: GufoCliBytes::EMPTY,
         };
         // SAFETY: the sink and context the call lends.
         unsafe { add.unwrap()(context, &option) };
-    }
-    unsafe extern "C" fn float(_: GufoCliBytes, value: *mut f32) -> bool {
-        // SAFETY: the out parameter of the call.
-        unsafe { *value = 0.5 };
-        true
     }
     unsafe extern "C" fn record(
         context: *mut c_void,
@@ -191,7 +184,6 @@ mod tests {
                 args.len(),
                 std::ptr::null_mut(),
                 Some(options),
-                Some(float),
                 (&raw mut seen).cast(),
                 Some(record),
             )
@@ -214,7 +206,7 @@ mod tests {
 
     #[test]
     fn reports_requests_help_and_errors() {
-        assert_eq!(call("prompt", &[b"-t", b"x", b"a", b"b"]), ["0 a b 0.5"]);
+        assert_eq!(call("prompt", &[b"-t", b"0x1p-1", b"a", b"b"]), ["0 a b 0.5"]);
         assert_eq!(call("chat", &[b"--help"]), ["1 Interactive conversation."]);
         assert_eq!(call("bench", &[b"-n", b"1,2", b"--level=3"]), ["0 gen 2"]);
         assert_eq!(call("bench", &[b"-p", b"x"]), ["2 error: Invalid token counts for -p"]);

@@ -1,7 +1,9 @@
 // `gufo prompt`, `gufo chat` and `gufo bench` with models that need no
 // weights: the Rust `main` and dispatcher, the C++ side of the three commands,
-// and this file in place of src/cli/program_host.cpp, the built extensions and
-// the engine (src/cli/text/text_engine.cpp). program_test.py runs it.
+// and this file in place of src/serving/program/model/cpp/program_host.cpp, the
+// built extensions and the engine
+// (src/serving/program/model/cpp/load_text_engine.cpp). program_test.py runs
+// it.
 #include <chrono>
 #include <csignal>
 #include <cstdint>
@@ -23,12 +25,12 @@
 #include "gufo/ext/registry.hpp"
 #include "gufo/ext/text.hpp"
 #include "gufo/extension_manager.h"
-#include "src/cli/cli_host.hpp"
-#include "src/cli/program_host.hpp"
-#include "src/cli/text/loaded_text.hpp"
-#include "src/cli/text/text_engine.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/runtime/logging/logging.hpp"
+#include "src/serving/program/model/cpp/cli_host.hpp"
+#include "src/serving/program/model/cpp/load_text_engine.hpp"
+#include "src/serving/program/model/cpp/loaded_text.hpp"
+#include "src/serving/program/model/cpp/program_host.hpp"
 #include "tests/support/text/scripted_text.hpp"
 
 namespace {
@@ -601,34 +603,37 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
   const GufoExtensionHost extensions{};
   GufoCliTranscribeHost transcribe{};
   auto& t = transcribe;
-  FillAll(t.create, t.load, t.run, t.facts, t.live_audio, t.live_open,
-          t.live_push, t.live_finish, t.live_text, t.free, t.catch_interrupt,
-          t.interrupted, t.native);
+  FillAll(t.create, t.probe, t.find, t.load, t.run, t.facts, t.live_audio,
+          t.live_open, t.live_push, t.live_finish, t.live_text, t.free,
+          t.native);
   GufoCliHost host{
       .release_version = Bytes("test"),
       .revision = Bytes("test"),
-      .list_extensions =
-          +[](void* list, GufoCliExtensionListingFn result) {
-            const GufoCliExtensionListing none{};
-            result(list, &none);
-          },
       .text = &cli::kTextHost,
       .extension_config = &config,
       .extension_host = &extensions,
-      .open_registry = cli::OpenRegistry,
-      .close_registry = cli::CloseRegistry,
-      .provider_options = cli::ListProviderOptions,
-      .parse_float = cli::ParseFloat,
-      .transcribe = &transcribe,
-      .parse_float_chars = cli::ParseFloatChars,
-      .stderr_is_terminal = +[] { return false; },
-      .flush_output = cli::FlushOutput,
+      .model = {
+          .list_extensions =
+              +[](void* list, GufoCliExtensionListingFn result) {
+                const GufoCliExtensionListing none{};
+                result(list, &none);
+              },
+          .open_registry = cli::OpenRegistry,
+          .close_registry = cli::CloseRegistry,
+          .provider_options = cli::ListProviderOptions,
+          .transcribe = &transcribe,
+          .stderr_is_terminal = +[] { return false; },
+          .flush_output = cli::FlushOutput,
+      },
   };
-  FillAll(host.disable_extension_modules, host.video_preset,
-          host.video_describe, host.video_generate, host.prepare_serve_process,
-          host.open_server, host.close_server, host.exit_on_signal,
-          host.probe_hip, host.decide, host.probe_speak, host.speak_driver,
-          host.read_memory, host.measure_bandwidth, host.measure_allocation,
-          host.diagnose_machine);
+  FillAll(host.model.disable_extension_modules, host.model.video_preset,
+          host.model.video_describe, host.model.video_generate,
+          host.model.prepare_serve_process, host.model.open_server,
+          host.model.close_server, host.model.exit_on_signal,
+          host.model.probe_hip, host.model.decide, host.model.probe_speak,
+          host.model.catch_interrupt, host.model.interrupted,
+          host.model.speak_driver, host.model.read_memory,
+          host.model.measure_bandwidth, host.model.measure_allocation,
+          host.model.diagnose_machine);
   return run(context, &host);
 }

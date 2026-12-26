@@ -13,6 +13,15 @@ struct Fake {
     catching: Cell<bool>,
     supports_live: bool,
     refuse_live: bool,
+    claimed: Option<Provider>,
+    fallback: Option<Provider>,
+}
+
+const PROVIDER: Provider = Provider { opens: true, takes_mmproj: true };
+
+/// A model that a provider claims.
+fn claiming() -> Fake {
+    Fake { claimed: Some(PROVIDER), ..Fake::default() }
 }
 
 impl Engine for Fake {
@@ -20,13 +29,21 @@ impl Engine for Fake {
         self.calls.push("create".into());
         if provider_options.is_empty() { Ok(()) } else { Err(b"bad option".to_vec()) }
     }
-    fn load(&mut self, model: &[u8], mmproj: &[u8], capacity: u64) -> Result<Loaded, Failure> {
+    fn probe(&mut self, model: &[u8]) -> Option<Provider> {
+        self.calls.push(format!("probe {}", String::from_utf8_lossy(model)));
+        self.claimed
+    }
+    fn find(&mut self, id: &[u8]) -> Option<Provider> {
+        self.calls.push(format!("find {}", String::from_utf8_lossy(id)));
+        self.fallback
+    }
+    fn load(&mut self, model: &[u8], mmproj: &[u8], capacity: u64) -> Result<Loaded, Vec<u8>> {
         let [model, mmproj] = [model, mmproj].map(String::from_utf8_lossy);
         self.calls.push(format!("load {model} {mmproj} {capacity}"));
         if model == "bad" {
-            return Err((2, b"whole message".to_vec()));
+            return Err(b"no weights".to_vec());
         }
-        Ok(Loaded { default_new_tokens: 300, supports_live: self.supports_live, load_ms: 5.0 })
+        Ok(Loaded { default_new_tokens: 300, supports_live: self.supports_live })
     }
     fn run(&mut self, file: &[u8], options: &Options) -> Result<Transcript, Vec<u8>> {
         assert!(self.catching.get());
@@ -165,8 +182,33 @@ fn provider_options_come_first_and_the_model_after_the_audio() {
     assert_eq!(fake.calls, ["create", "create"]);
     let audio = Audio::new("order", b"12345");
     let request = Request { model: b"bad".to_vec(), mmproj: b"p".to_vec(), ..audio.request() };
-    assert_eq!(transcribe(&mut fake, request), Err((2, b"whole message".to_vec())));
-    assert_eq!(fake.calls[2..], ["create", "load bad p 1024"]);
+    fake.claimed = Some(PROVIDER);
+    let refused = Err((1, b"Error loading ASR model: no weights".to_vec()));
+    assert_eq!(transcribe(&mut fake, request), refused);
+    assert_eq!(fake.calls[2..], ["create", "probe bad", "load bad p 1024"]);
+}
+
+#[test]
+fn the_provider_is_chosen_before_the_model_opens() {
+    let load = |claimed, fallback, mmproj: &[u8]| {
+        let mut fake = Fake { claimed, fallback, ..Fake::default() };
+        let request = Request { mmproj: mmproj.to_vec(), ..valid() };
+        let result = load(&mut fake, &request).map(|(loaded, _)| loaded.default_new_tokens);
+        (result.map_err(|(code, text)| (code, String::from_utf8(text).unwrap())), fake.calls)
+    };
+    let closed = Provider { opens: false, ..PROVIDER };
+    let plain = Provider { takes_mmproj: false, ..PROVIDER };
+    let unavailable = || Err((1, "Error loading ASR: provider not available".to_owned()));
+    let no_mmproj = || Err((2, "Error: this model does not take --mmproj".to_owned()));
+    // A provider that claims the model is not replaced by the default one.
+    assert_eq!(load(Some(closed), Some(PROVIDER), b""), (unavailable(), vec!["probe m".into()]));
+    let both = ["probe m".to_owned(), "find qwen3-asr".to_owned()];
+    assert_eq!(load(None, None, b""), (unavailable(), both.to_vec()));
+    assert_eq!(load(None, Some(closed), b"p"), (unavailable(), both.to_vec()));
+    assert_eq!(load(None, Some(plain), b"p"), (no_mmproj(), both.to_vec()));
+    let opened = [&both[..], &["load m  1024".to_owned()]].concat();
+    assert_eq!(load(None, Some(plain), b""), (Ok(300), opened));
+    assert_eq!(load(Some(PROVIDER), None, b"p").0, Ok(300));
 }
 
 #[test]
@@ -199,35 +241,35 @@ fn repeats_measure_every_run_after_the_warmup() {
 fn a_failed_run_ends_with_1_and_after_ctrl_c_with_130() {
     let audio = Audio::new("failed", b"12345");
     for (interrupted, code) in [(false, 1), (true, 130)] {
-        let mut fake = Fake { fail_at: 1, interrupted, ..Fake::default() };
+        let mut fake = Fake { fail_at: 1, interrupted, ..claiming() };
         let failed = transcribe(&mut fake, audio.request());
         assert_eq!(failed, Err((code, b"Error transcribing audio: no".to_vec())));
-        assert_eq!(fake.calls, ["create", "load m  1024", "run 5 300"]);
+        assert_eq!(fake.calls, ["create", "probe m", "load m  1024", "run 5 300"]);
         assert!(!fake.catching.get());
     }
-    let mut fake = Fake::default();
+    let mut fake = claiming();
     let request = Request { max_tokens: Some(7), format: b"json".to_vec(), ..audio.request() };
     assert_eq!(transcribe(&mut fake, request), Ok(()));
-    assert_eq!(fake.calls[2..], ["run 5 7", "facts"]);
+    assert_eq!(fake.calls[3..], ["run 5 7", "facts"]);
 }
 
 #[test]
 fn live_audio_comes_in_pieces_of_100_ms() {
     let audio = Audio::new("live", b"12345");
     let request = || Request { live: true, format: b"json".to_vec(), ..audio.request() };
-    let refused = transcribe(&mut Fake::default(), request());
+    let refused = transcribe(&mut claiming(), request());
     assert_eq!(refused, Err((2, b"Error: --live is not supported by this model".to_vec())));
-    let mut fake = Fake { supports_live: true, refuse_live: true, ..Fake::default() };
+    let mut fake = Fake { supports_live: true, refuse_live: true, ..claiming() };
     assert_eq!(transcribe(&mut fake, request()), Err((1, b"Error: no stream".to_vec())));
     assert!(!fake.catching.get());
-    let mut fake = Fake { supports_live: true, ..Fake::default() };
+    let mut fake = Fake { supports_live: true, ..claiming() };
     assert_eq!(transcribe(&mut fake, request()), Ok(()));
     let pieces = ["open", "push 0 100", "push 100 100", "push 200 50", "finish", "text"];
-    assert_eq!(fake.calls[2..], pieces);
-    let mut fake = Fake { supports_live: true, fail_at: 2, ..Fake::default() };
+    assert_eq!(fake.calls[3..], pieces);
+    let mut fake = Fake { supports_live: true, fail_at: 2, ..claiming() };
     let failed = transcribe(&mut fake, request());
     assert_eq!(failed, Err((1, b"Error transcribing audio: no".to_vec())));
-    assert_eq!(fake.calls[2..], pieces[..3]);
+    assert_eq!(fake.calls[3..], pieces[..3]);
     assert!(!fake.catching.get());
 }
 

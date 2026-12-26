@@ -1,179 +1,61 @@
 //! The speech recognition model of `gufo transcribe`, over the host's
 //! callbacks (`GufoCliTranscribeHost`).
 
+use gufo_program_model::{
+    GufoCliBytes, GufoCliOut, GufoCliTranscribeHost, GufoCliTranscribeModel,
+    GufoCliTranscribeOptions, GufoCliTranscribeProvider, GufoCliTranscript,
+};
 use std::ffi::c_void;
 
-use crate::abi::{GufoCliBytes, flush};
-use crate::transcription::{Engine, Failure, Loaded, Options, Timings, Transcript};
+use crate::abi::flush;
+use crate::out::Given;
+use crate::transcription::{Engine, Loaded, Options, Provider, Timings, Transcript};
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct GufoCliTranscribeModel {
-    pub default_new_tokens: u64,
-    pub supports_live: bool,
-    pub load_ms: f64,
-}
+/// Selects a provider by the bytes, which it is given.
+type SelectFn =
+    unsafe extern "C" fn(*mut c_void, GufoCliBytes, *mut GufoCliTranscribeProvider) -> bool;
 
-#[repr(C)]
+/// How a command hears Ctrl-C while a model runs.
 #[derive(Clone, Copy)]
-pub struct GufoCliTranscribeOptions {
-    pub language: GufoCliBytes,
-    pub context: GufoCliBytes,
-    pub maximum_new_tokens: u64,
+pub(crate) struct Interrupt {
+    pub catch: unsafe extern "C" fn(bool),
+    pub came: unsafe extern "C" fn() -> bool,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliTranscript {
-    pub backend: GufoCliBytes,
-    pub language: GufoCliBytes,
-    pub text: GufoCliBytes,
-    pub audio_samples: usize,
-    pub sample_rate: u32,
-    pub mel_frames: usize,
-    pub audio_tokens: usize,
-    pub prompt_tokens: usize,
-    pub generated_tokens: usize,
-    pub chunks: usize,
-    pub decode_audio_ms: f64,
-    pub feature_extraction_ms: f64,
-    pub audio_encoder_ms: f64,
-    pub text_decoder_ms: f64,
-    pub total_ms: f64,
-}
-
-pub type GufoCliTranscribeTextFn =
-    Option<unsafe extern "C" fn(context: *mut c_void, text: GufoCliBytes)>;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliTranscribeHost {
-    pub create: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            *const GufoCliBytes,
-            usize,
-            *mut c_void,
-            GufoCliTranscribeTextFn,
-        ) -> *mut c_void,
-    >,
-    pub load: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            GufoCliBytes,
-            GufoCliBytes,
-            u64,
-            *mut GufoCliTranscribeModel,
-            *mut c_void,
-            GufoCliTranscribeTextFn,
-        ) -> i32,
-    >,
-    pub run: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            GufoCliBytes,
-            *const GufoCliTranscribeOptions,
-            *mut GufoCliTranscript,
-            *mut c_void,
-            GufoCliTranscribeTextFn,
-        ) -> bool,
-    >,
-    pub facts:
-        Option<unsafe extern "C" fn(*mut c_void, *mut c_void, GufoCliTranscribeTextFn) -> bool>,
-    pub live_audio: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            GufoCliBytes,
-            *mut usize,
-            *mut u32,
-            *mut c_void,
-            GufoCliTranscribeTextFn,
-        ) -> bool,
-    >,
-    pub live_open: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            *const GufoCliTranscribeOptions,
-            *mut c_void,
-            GufoCliTranscribeTextFn,
-        ) -> bool,
-    >,
-    pub live_push: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            usize,
-            usize,
-            *mut c_void,
-            GufoCliTranscribeTextFn,
-            GufoCliTranscribeTextFn,
-        ) -> bool,
-    >,
-    pub live_finish: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            *mut c_void,
-            GufoCliTranscribeTextFn,
-            GufoCliTranscribeTextFn,
-        ) -> bool,
-    >,
-    pub live_text: Option<unsafe extern "C" fn(*mut c_void) -> GufoCliBytes>,
-    pub free: Option<unsafe extern "C" fn(*mut c_void)>,
-    pub catch_interrupt: Option<unsafe extern "C" fn(bool)>,
-    pub interrupted: Option<unsafe extern "C" fn() -> bool>,
-    pub native: Option<unsafe extern "C" fn(GufoCliBytes, *mut c_void, GufoCliTranscribeTextFn)>,
-}
-
-impl GufoCliTranscribeHost {
-    pub(crate) fn complete(&self) -> bool {
-        self.create.is_some()
-            && self.load.is_some()
-            && self.run.is_some()
-            && self.facts.is_some()
-            && self.live_audio.is_some()
-            && self.live_open.is_some()
-            && self.live_push.is_some()
-            && self.live_finish.is_some()
-            && self.live_text.is_some()
-            && self.free.is_some()
-            && self.catch_interrupt.is_some()
-            && self.interrupted.is_some()
-            && self.native.is_some()
-    }
-}
-
-/// # Safety
-/// `context` is the `Vec<u8>` the call lends; the text is readable for the
-/// call.
-#[allow(unsafe_code)]
-unsafe extern "C" fn keep(context: *mut c_void, text: GufoCliBytes) {
-    // SAFETY: as the caller guarantees.
-    let (kept, text) = unsafe { (&mut *context.cast::<Vec<u8>>(), text.get()) };
-    *kept = text.unwrap_or_default().to_vec();
-}
-
-/// What a live call reports: its new text, then why it failed.
+/// What a live call reports: each new text, then why it failed.
 struct Listener<'a> {
     on_text: &'a mut dyn FnMut(&[u8]),
     error: Vec<u8>,
 }
 
+impl Listener<'_> {
+    /// The C form, which the call uses while `self` is not touched.
+    fn out(&mut self) -> GufoCliOut {
+        GufoCliOut {
+            out: std::ptr::from_mut(self).cast(),
+            failed: Some(keep_error),
+            text: Some(hear),
+        }
+    }
+}
+
 /// # Safety
-/// `context` is the `Listener` the call lends; the text is readable for the
+/// `out` is the `Listener` the call was lent; the text is readable for the
 /// call.
 #[allow(unsafe_code)]
-unsafe extern "C" fn hear(context: *mut c_void, text: GufoCliBytes) {
+unsafe extern "C" fn hear(out: *mut c_void, text: GufoCliBytes) {
     // SAFETY: as the caller guarantees.
-    let (listener, text) = unsafe { (&mut *context.cast::<Listener<'_>>(), text.get()) };
+    let (listener, text) = unsafe { (&mut *out.cast::<Listener<'_>>(), text.get()) };
     (listener.on_text)(text.unwrap_or_default());
 }
 
 /// # Safety
 /// As `hear`.
 #[allow(unsafe_code)]
-unsafe extern "C" fn keep_error(context: *mut c_void, text: GufoCliBytes) {
+unsafe extern "C" fn keep_error(out: *mut c_void, _: i32, message: GufoCliBytes) {
     // SAFETY: as the caller guarantees.
-    let (listener, text) = unsafe { (&mut *context.cast::<Listener<'_>>(), text.get()) };
-    listener.error = text.unwrap_or_default().to_vec();
+    let (listener, message) = unsafe { (&mut *out.cast::<Listener<'_>>(), message.get()) };
+    listener.error = message.unwrap_or_default().to_vec();
 }
 
 impl Options {
@@ -191,6 +73,7 @@ impl Options {
 pub(crate) struct HostEngine<'a> {
     table: &'a GufoCliTranscribeHost,
     registry: *mut c_void,
+    interrupt: Interrupt,
     model: *mut c_void,
 }
 
@@ -200,27 +83,44 @@ const COMPLETE: &str = "checked by run_command_line";
 impl<'a> HostEngine<'a> {
     /// # Safety
     /// The table is complete; its functions may be called with `registry`,
-    /// which outlives the engine.
-    pub(crate) unsafe fn new(table: &'a GufoCliTranscribeHost, registry: *mut c_void) -> Self {
-        Self { table, registry, model: std::ptr::null_mut() }
+    /// which outlives the engine, and those of `interrupt` at any time.
+    pub(crate) unsafe fn new(
+        table: &'a GufoCliTranscribeHost,
+        registry: *mut c_void,
+        interrupt: Interrupt,
+    ) -> Self {
+        Self { table, registry, interrupt, model: std::ptr::null_mut() }
     }
 
-    /// The text `call` keeps, and its result.
-    fn kept<T>(call: impl FnOnce(*mut c_void, GufoCliTranscribeTextFn) -> T) -> (T, Vec<u8>) {
+    /// The result of `call`, or the model's own words for its failure.
+    fn checked(call: impl FnOnce(GufoCliOut) -> bool) -> Result<Vec<u8>, Vec<u8>> {
         flush();
-        let mut text = Vec::new();
-        let result = call((&raw mut text).cast(), Some(keep));
-        (result, text)
+        let mut given = Given::default();
+        let ok = call(given.out());
+        if ok { Ok(given.text.unwrap_or_default()) } else { Err(reason(given)) }
     }
 
     fn listen(
         on_text: &mut dyn FnMut(&[u8]),
-        call: impl FnOnce(*mut c_void) -> bool,
+        call: impl FnOnce(GufoCliOut) -> bool,
     ) -> Result<(), Vec<u8>> {
         flush();
         let mut listener = Listener { on_text, error: Vec::new() };
-        if call((&raw mut listener).cast()) { Ok(()) } else { Err(listener.error) }
+        let ok = call(listener.out());
+        if ok { Ok(()) } else { Err(listener.error) }
     }
+
+    fn select(&mut self, select: SelectFn, by: &[u8]) -> Option<Provider> {
+        flush();
+        let mut selected = GufoCliTranscribeProvider::default();
+        // SAFETY: as `new` requires; the arguments outlive the call.
+        let found = unsafe { select(self.model, GufoCliBytes::new(by), &raw mut selected) };
+        found.then_some(Provider { opens: selected.opens, takes_mmproj: selected.takes_mmproj })
+    }
+}
+
+fn reason(given: Given) -> Vec<u8> {
+    given.failure.map(|(_, message)| message).unwrap_or_default()
 }
 
 #[allow(unsafe_code)]
@@ -241,29 +141,32 @@ impl Engine for HostEngine<'_> {
         let create = self.table.create.expect(COMPLETE);
         let options: Vec<GufoCliBytes> =
             provider_options.iter().map(|option| GufoCliBytes::new(option)).collect();
+        flush();
+        let mut given = Given::default();
         // SAFETY: as `new` requires; the arguments outlive the call.
-        let (model, error) = Self::kept(|context, keep| unsafe {
-            create(self.registry, options.as_ptr(), options.len(), context, keep)
-        });
-        self.model = model;
-        if model.is_null() { Err(error) } else { Ok(()) }
+        self.model = unsafe { create(self.registry, options.as_ptr(), options.len(), given.out()) };
+        if self.model.is_null() { Err(reason(given)) } else { Ok(()) }
     }
 
-    fn load(&mut self, model: &[u8], mmproj: &[u8], capacity: u64) -> Result<Loaded, Failure> {
+    fn probe(&mut self, model: &[u8]) -> Option<Provider> {
+        self.select(self.table.probe.expect(COMPLETE), model)
+    }
+
+    fn find(&mut self, id: &[u8]) -> Option<Provider> {
+        self.select(self.table.find.expect(COMPLETE), id)
+    }
+
+    fn load(&mut self, model: &[u8], mmproj: &[u8], capacity: u64) -> Result<Loaded, Vec<u8>> {
         let load = self.table.load.expect(COMPLETE);
         let (model, mmproj) = (GufoCliBytes::new(model), GufoCliBytes::new(mmproj));
         let mut loaded = GufoCliTranscribeModel::default();
         // SAFETY: as in `create`.
-        let (code, error) = Self::kept(|context, keep| unsafe {
-            load(self.model, model, mmproj, capacity, &raw mut loaded, context, keep)
-        });
-        if code != 0 {
-            return Err((code, error));
-        }
+        Self::checked(|out| unsafe {
+            load(self.model, model, mmproj, capacity, &raw mut loaded, out)
+        })?;
         Ok(Loaded {
             default_new_tokens: loaded.default_new_tokens,
             supports_live: loaded.supports_live,
-            load_ms: loaded.load_ms,
         })
     }
 
@@ -288,12 +191,7 @@ impl Engine for HostEngine<'_> {
         };
         let (file, options) = (GufoCliBytes::new(file), options.ffi());
         // SAFETY: as in `create`.
-        let (ok, error) = Self::kept(|context, keep| unsafe {
-            run(self.model, file, &raw const options, &raw mut t, context, keep)
-        });
-        if !ok {
-            return Err(error);
-        }
+        Self::checked(|out| unsafe { run(self.model, file, &raw const options, &raw mut t, out) })?;
         // SAFETY: the texts stay readable until the model runs again.
         let owned = |text: GufoCliBytes| unsafe { text.get() }.unwrap_or_default().to_vec();
         Ok(Transcript {
@@ -320,8 +218,7 @@ impl Engine for HostEngine<'_> {
     fn facts(&mut self) -> Result<Vec<u8>, Vec<u8>> {
         let facts = self.table.facts.expect(COMPLETE);
         // SAFETY: as in `create`.
-        let (ok, text) = Self::kept(|context, keep| unsafe { facts(self.model, context, keep) });
-        if ok { Ok(text) } else { Err(text) }
+        Self::checked(|out| unsafe { facts(self.model, out) })
     }
 
     fn live_audio(&mut self, file: &[u8]) -> Result<(usize, u32), Vec<u8>> {
@@ -329,20 +226,18 @@ impl Engine for HostEngine<'_> {
         let (mut samples, mut rate) = (0, 0);
         let file = GufoCliBytes::new(file);
         // SAFETY: as in `create`.
-        let (ok, error) = Self::kept(|context, keep| unsafe {
-            live_audio(self.model, file, &raw mut samples, &raw mut rate, context, keep)
-        });
-        if ok { Ok((samples, rate)) } else { Err(error) }
+        Self::checked(|out| unsafe {
+            live_audio(self.model, file, &raw mut samples, &raw mut rate, out)
+        })?;
+        Ok((samples, rate))
     }
 
     fn live_open(&mut self, options: &Options) -> Result<(), Vec<u8>> {
         let live_open = self.table.live_open.expect(COMPLETE);
         let options = options.ffi();
         // SAFETY: as in `create`.
-        let (ok, error) = Self::kept(|context, keep| unsafe {
-            live_open(self.model, &raw const options, context, keep)
-        });
-        if ok { Ok(()) } else { Err(error) }
+        Self::checked(|out| unsafe { live_open(self.model, &raw const options, out) })?;
+        Ok(())
     }
 
     fn live_push(
@@ -353,17 +248,13 @@ impl Engine for HostEngine<'_> {
     ) -> Result<(), Vec<u8>> {
         let push = self.table.live_push.expect(COMPLETE);
         // SAFETY: as in `create`.
-        Self::listen(on_text, |context| unsafe {
-            push(self.model, begin, count, context, Some(hear), Some(keep_error))
-        })
+        Self::listen(on_text, |out| unsafe { push(self.model, begin, count, out) })
     }
 
     fn live_finish(&mut self, on_text: &mut dyn FnMut(&[u8])) -> Result<(), Vec<u8>> {
         let finish = self.table.live_finish.expect(COMPLETE);
         // SAFETY: as in `create`.
-        Self::listen(on_text, |context| unsafe {
-            finish(self.model, context, Some(hear), Some(keep_error))
-        })
+        Self::listen(on_text, |out| unsafe { finish(self.model, out) })
     }
 
     fn live_text(&mut self) -> Vec<u8> {
@@ -373,22 +264,22 @@ impl Engine for HostEngine<'_> {
     }
 
     fn catch_interrupt(&self, on: bool) {
-        let catch = self.table.catch_interrupt.expect(COMPLETE);
         // SAFETY: as `new` requires.
-        unsafe { catch(on) }
+        unsafe { (self.interrupt.catch)(on) }
     }
 
     fn interrupted(&self) -> bool {
-        let interrupted = self.table.interrupted.expect(COMPLETE);
         // SAFETY: as `new` requires.
-        unsafe { interrupted() }
+        unsafe { (self.interrupt.came)() }
     }
 
     fn native(&self, path: &[u8]) -> Vec<u8> {
         let native = self.table.native.expect(COMPLETE);
-        let path = GufoCliBytes::new(path);
+        flush();
+        let mut given = Given::default();
         // SAFETY: as `new` requires; the arguments outlive the call.
-        Self::kept(|context, keep| unsafe { native(path, context, keep) }).1
+        unsafe { native(GufoCliBytes::new(path), given.out()) };
+        given.text.unwrap_or_default()
     }
 }
 
@@ -404,8 +295,7 @@ pub(crate) mod tests {
         registry: *mut c_void,
         options: *const GufoCliBytes,
         count: usize,
-        context: *mut c_void,
-        result: GufoCliTranscribeTextFn,
+        out: GufoCliOut,
     ) -> *mut c_void {
         if count == 0 {
             return Box::into_raw(Box::<Model>::default()).cast();
@@ -413,9 +303,33 @@ pub(crate) mod tests {
         // SAFETY: the options are lent for the call.
         let options = unsafe { gufo_ffi::input(options, count) }.unwrap();
         assert!(registry.is_null());
-        // SAFETY: the callback and context of this call.
-        unsafe { result.unwrap()(context, options[0]) };
+        // SAFETY: the sink of this call.
+        unsafe { out.failed.unwrap()(out.out, 2, options[0]) };
         std::ptr::null_mut()
+    }
+    /// Claims the model "m", without a projector.
+    unsafe extern "C" fn probe(
+        _: *mut c_void,
+        model: GufoCliBytes,
+        selected: *mut GufoCliTranscribeProvider,
+    ) -> bool {
+        // SAFETY: the name and the result are lent for the call.
+        unsafe {
+            (*selected).opens = true;
+            model.get() == Some(b"m")
+        }
+    }
+    /// Knows the provider "id", which takes a projector and does not open.
+    unsafe extern "C" fn find(
+        _: *mut c_void,
+        id: GufoCliBytes,
+        selected: *mut GufoCliTranscribeProvider,
+    ) -> bool {
+        // SAFETY: the ID and the result are lent for the call.
+        unsafe {
+            (*selected).takes_mmproj = true;
+            id.get() == Some(b"id")
+        }
     }
     unsafe extern "C" fn load(
         _: *mut c_void,
@@ -423,28 +337,25 @@ pub(crate) mod tests {
         _: GufoCliBytes,
         capacity: u64,
         loaded: *mut GufoCliTranscribeModel,
-        context: *mut c_void,
-        result: GufoCliTranscribeTextFn,
-    ) -> i32 {
-        // SAFETY: the callback and context of this call.
-        unsafe { result.unwrap()(context, model) };
+        out: GufoCliOut,
+    ) -> bool {
         if capacity == 0 {
-            return 2;
+            // SAFETY: the sink of this call.
+            unsafe { out.failed.unwrap()(out.out, 1, model) };
+            return false;
         }
         // SAFETY: the caller lends `loaded`.
         unsafe {
-            *loaded =
-                GufoCliTranscribeModel { default_new_tokens: 3, supports_live: true, load_ms: 4.0 };
+            *loaded = GufoCliTranscribeModel { default_new_tokens: 3, supports_live: true };
         }
-        0
+        true
     }
     unsafe extern "C" fn run(
         model: *mut c_void,
         file: GufoCliBytes,
         options: *const GufoCliTranscribeOptions,
         transcript: *mut GufoCliTranscript,
-        context: *mut c_void,
-        result: GufoCliTranscribeTextFn,
+        out: GufoCliOut,
     ) -> bool {
         // SAFETY: `create` returned the model; the rest is lent for the call.
         let (model, options, transcript) =
@@ -454,18 +365,14 @@ pub(crate) mod tests {
         (transcript.text, transcript.chunks) = (options.context, *model);
         (transcript.sample_rate, transcript.total_ms) = (5, 6.0);
         if options.maximum_new_tokens == 0 {
-            // SAFETY: the callback and context of this call.
-            unsafe { result.unwrap()(context, GufoCliBytes::new(b"no tokens")) };
+            // SAFETY: the sink of this call.
+            unsafe { out.failed.unwrap()(out.out, 1, GufoCliBytes::new(b"no tokens")) };
         }
         options.maximum_new_tokens != 0
     }
-    unsafe extern "C" fn facts(
-        _: *mut c_void,
-        context: *mut c_void,
-        result: GufoCliTranscribeTextFn,
-    ) -> bool {
-        // SAFETY: the callback and context of this call.
-        unsafe { result.unwrap()(context, GufoCliBytes::new(b"{}")) };
+    unsafe extern "C" fn facts(_: *mut c_void, out: GufoCliOut) -> bool {
+        // SAFETY: the sink of this call.
+        unsafe { out.text.unwrap()(out.out, GufoCliBytes::new(b"{}")) };
         true
     }
     unsafe extern "C" fn live_audio(
@@ -473,8 +380,7 @@ pub(crate) mod tests {
         file: GufoCliBytes,
         samples: *mut usize,
         rate: *mut u32,
-        _: *mut c_void,
-        _: GufoCliTranscribeTextFn,
+        _: GufoCliOut,
     ) -> bool {
         // SAFETY: the file and the results are lent for the call.
         unsafe { (*samples, *rate) = (file.get().unwrap().len(), 8000) };
@@ -483,38 +389,30 @@ pub(crate) mod tests {
     unsafe extern "C" fn live_open(
         _: *mut c_void,
         _: *const GufoCliTranscribeOptions,
-        context: *mut c_void,
-        result: GufoCliTranscribeTextFn,
+        out: GufoCliOut,
     ) -> bool {
-        // SAFETY: the callback and context of this call.
-        unsafe { result.unwrap()(context, GufoCliBytes::new(b"no stream")) };
+        // SAFETY: the sink of this call.
+        unsafe { out.failed.unwrap()(out.out, 1, GufoCliBytes::new(b"no stream")) };
         false
     }
     unsafe extern "C" fn live_push(
         _: *mut c_void,
         begin: usize,
         count: usize,
-        context: *mut c_void,
-        on_text: GufoCliTranscribeTextFn,
-        result: GufoCliTranscribeTextFn,
+        out: GufoCliOut,
     ) -> bool {
         assert_eq!((begin, count), (2, 3));
-        // SAFETY: the callbacks and context of this call.
+        // SAFETY: the sink of this call.
         unsafe {
-            on_text.unwrap()(context, GufoCliBytes::new(b"one"));
-            on_text.unwrap()(context, GufoCliBytes::new(b"two"));
-            result.unwrap()(context, GufoCliBytes::new(b"push failed"));
+            out.text.unwrap()(out.out, GufoCliBytes::new(b"one"));
+            out.text.unwrap()(out.out, GufoCliBytes::new(b"two"));
+            out.failed.unwrap()(out.out, 1, GufoCliBytes::new(b"push failed"));
         }
         false
     }
-    unsafe extern "C" fn live_finish(
-        _: *mut c_void,
-        context: *mut c_void,
-        on_text: GufoCliTranscribeTextFn,
-        _: GufoCliTranscribeTextFn,
-    ) -> bool {
-        // SAFETY: the callback and context of this call.
-        unsafe { on_text.unwrap()(context, GufoCliBytes::new(b"end")) };
+    unsafe extern "C" fn live_finish(_: *mut c_void, out: GufoCliOut) -> bool {
+        // SAFETY: the sink of this call.
+        unsafe { out.text.unwrap()(out.out, GufoCliBytes::new(b"end")) };
         true
     }
     unsafe extern "C" fn live_text(_: *mut c_void) -> GufoCliBytes {
@@ -528,17 +426,15 @@ pub(crate) mod tests {
     unsafe extern "C" fn interrupted() -> bool {
         true
     }
-    unsafe extern "C" fn native(
-        path: GufoCliBytes,
-        context: *mut c_void,
-        result: GufoCliTranscribeTextFn,
-    ) {
-        // SAFETY: the callback and context of this call.
-        unsafe { result.unwrap()(context, path) };
+    unsafe extern "C" fn native(path: GufoCliBytes, out: GufoCliOut) {
+        // SAFETY: the sink of this call.
+        unsafe { out.text.unwrap()(out.out, path) };
     }
 
     pub(crate) static TABLE: GufoCliTranscribeHost = GufoCliTranscribeHost {
         create: Some(create),
+        probe: Some(probe),
+        find: Some(find),
         load: Some(load),
         run: Some(run),
         facts: Some(facts),
@@ -548,8 +444,6 @@ pub(crate) mod tests {
         live_finish: Some(live_finish),
         live_text: Some(live_text),
         free: Some(free),
-        catch_interrupt: Some(catch_interrupt),
-        interrupted: Some(interrupted),
         native: Some(native),
     };
 
@@ -557,12 +451,17 @@ pub(crate) mod tests {
     fn every_call_reaches_the_table() {
         assert!(TABLE.complete());
         assert!(!GufoCliTranscribeHost { native: None, ..TABLE }.complete());
+        let interrupt = Interrupt { catch: catch_interrupt, came: interrupted };
         // SAFETY: the table is complete and takes a null registry.
-        let mut engine = unsafe { HostEngine::new(&TABLE, std::ptr::null_mut()) };
+        let mut engine = unsafe { HostEngine::new(&TABLE, std::ptr::null_mut(), interrupt) };
         assert_eq!(engine.create(&[b"--x".to_vec()]), Err(b"--x".to_vec()));
         assert_eq!(engine.create(&[]), Ok(()));
-        assert_eq!(engine.load(b"m", b"", 0), Err((2, b"m".to_vec())));
-        let loaded = Loaded { default_new_tokens: 3, supports_live: true, load_ms: 4.0 };
+        let claimed = Provider { opens: true, takes_mmproj: false };
+        assert_eq!((engine.probe(b"m"), engine.probe(b"id")), (Some(claimed), None));
+        let known = Provider { opens: false, takes_mmproj: true };
+        assert_eq!((engine.find(b"id"), engine.find(b"m")), (Some(known), None));
+        assert_eq!(engine.load(b"m", b"", 0), Err(b"m".to_vec()));
+        let loaded = Loaded { default_new_tokens: 3, supports_live: true };
         assert_eq!(engine.load(b"m", b"", 1), Ok(loaded));
 
         let mut options =

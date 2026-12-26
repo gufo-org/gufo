@@ -1,4 +1,11 @@
 use super::*;
+use gufo_program_model::GufoCliBytes;
+use gufo_program_model::{
+    GufoCliBenchRequest, GufoCliTextEngine, GufoCliTextHost, GufoCliTextProvider,
+    GufoCliTextRequest, GufoCliTextResultFn, GufoCliTextWorkload,
+};
+use gufo_text_backend::{Backend, GufoTextModelChat, GufoTextModelChatFacts};
+
 use crate::text_engine::{self, tests::echo};
 
 /// The path of the model, and what its driver answers.

@@ -1,22 +1,7 @@
 //! Request-scoped text adapters and steering vectors. File order across all
 //! four flags defines adapter IDs.
-use crate::abi::GufoCliBytes;
 use crate::parser::{Kind, Parsed, Parser};
-
-#[repr(C)]
-pub struct GufoCliLoraFile {
-    pub path: GufoCliBytes,
-    pub scale: f32,
-    /// 0 LoRA, 1 steering ablation, 2 steering addition.
-    pub kind: u8,
-}
-
-#[repr(C)]
-pub struct GufoCliLora {
-    pub files: *const GufoCliLoraFile,
-    pub count: usize,
-    pub init_without_apply: bool,
-}
+use gufo_program_model::{GufoCliBytes, GufoCliLora, GufoCliLoraFile};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Lora {

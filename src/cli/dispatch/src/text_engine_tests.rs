@@ -1,4 +1,5 @@
 use gufo_ffi::Text;
+use gufo_program_model::GufoCliTextEngine;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gufo_text_backend::{Budget, Chat, Code, GufoTextModel, Model, Refusal, Run, Source};

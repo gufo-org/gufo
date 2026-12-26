@@ -1,14 +1,15 @@
 //! `gufo prompt` and `gufo chat`: the command line; `text_run` checks and runs
 //! the parsed values.
 
-use crate::abi::GufoCliBytes;
 use crate::dispatch::{Host, error, print, usage_error};
-use crate::draft::{Draft, DraftOptions, GufoCliDraft, Wording};
-use crate::lora::{GufoCliLora, Lora, LoraOptions};
+use crate::draft::{Draft, DraftOptions, Wording};
+use crate::lora::{Lora, LoraOptions};
 use crate::parser::{Kind, Parsed, Parser, Value};
 use crate::provider::{Declared, ProviderOptions};
-use crate::sampling::{GufoCliSampling, Sampling, SamplingOptions};
-use crate::values::{GufoCliString, GufoCliUnsigned, string, texts, unsigned};
+use crate::sampling::{Sampling, SamplingOptions};
+use crate::values::{string, texts, unsigned};
+use gufo_program_model::GufoCliBytes;
+use gufo_program_model::GufoCliTextRequest;
 
 /// Which of the two commands; `chat` has no prompt options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,36 +26,6 @@ impl TextCommand {
             Self::Chat => b"chat",
         }
     }
-}
-
-/// The parsed command line. Options left unset keep the C++ defaults.
-#[repr(C)]
-pub struct GufoCliTextRequest {
-    pub model: GufoCliBytes,
-    pub max_context: GufoCliUnsigned,
-    pub lora: GufoCliLora,
-    pub mmproj: GufoCliBytes,
-    pub images: *const GufoCliBytes,
-    pub image_count: usize,
-    pub add_vision_id: bool,
-    /// `--prompt` and the positionals, joined in argument order.
-    pub prompt: GufoCliBytes,
-    pub file: GufoCliBytes,
-    pub system: GufoCliBytes,
-    pub max_tokens: GufoCliUnsigned,
-    pub sampling: GufoCliSampling,
-    /// `--think`.
-    pub think: GufoCliString,
-    pub reasoning_effort: GufoCliString,
-    pub preserve_thinking: GufoCliString,
-    /// `--raw`: no chat template.
-    pub raw: bool,
-    pub no_display_prompt: bool,
-    pub draft: GufoCliDraft,
-    pub verbose: bool,
-    pub cpu: bool,
-    pub provider_options: *const GufoCliBytes,
-    pub provider_option_count: usize,
 }
 
 /// The parsed command line; `None` keeps the default.

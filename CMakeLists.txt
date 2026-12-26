@@ -512,7 +512,7 @@ add_library(gufo_diagnostics STATIC
   src/runtime/diagnostics/machine_inventory.cpp
   src/runtime/diagnostics/bandwidth.cpp
   src/runtime/hip/bandwidth.cpp
-  src/cli/diagnose/diagnose.cpp
+  src/serving/program/model/cpp/diagnose.cpp
 )
 target_include_directories(gufo_diagnostics PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(gufo_diagnostics PUBLIC gufo_platform gufo_npu gufo_json
@@ -683,16 +683,17 @@ endif()
 # after the warning/sanitizer block, so their sources keep the compile
 # environment they had inside gufo_core.
 add_library(gufo_llm_cli STATIC
-  src/cli/text/text_engine.cpp
-  src/cli/provider_options.cpp)
-# text_engine.cpp loads the server's model for `prompt`, `chat` and `bench`.
+  src/serving/program/model/cpp/load_text_engine.cpp
+  src/serving/program/model/cpp/provider_options.cpp)
+# load_text_engine.cpp loads the server's model for `prompt`, `chat` and `bench`.
 target_link_libraries(gufo_llm_cli PUBLIC gufo_core gufo_ext_runtime
   gufo_serving)
 # The C++ side of the Rust dispatcher's typed requests (include/gufo/cli.h):
 # the registry and provider option callbacks and the request conversions
 # that the gufo binary and the text command tests share.
-add_library(gufo_cli_host STATIC src/cli/cli_host.cpp
-  src/cli/text/loaded_text.cpp)
+add_library(gufo_cli_host STATIC src/serving/program/model/cpp/cli_host.cpp
+  src/serving/program/model/cpp/interrupt.cpp
+  src/serving/program/model/cpp/loaded_text.cpp)
 target_link_libraries(gufo_cli_host PUBLIC gufo_llm_cli gufo_ext_runtime
   gufo_rust)
 
@@ -826,15 +827,15 @@ target_link_libraries(gufo_serve_launch PUBLIC gufo_http gufo_serving
 
 # `main` is in gufo_rust (src/platform/ffi/rust_bundle/src/program.rs).
 add_executable(gufo
-  src/cli/program_host.cpp
-  src/cli/dispatch/cpp/decision_shim.cpp
-  src/cli/dispatch/cpp/diagnose_shim.cpp
-  src/cli/dispatch/cpp/speak_shim.cpp
-  src/cli/dispatch/cpp/probe_shim.cpp
-  src/cli/extension_diagnostics.cpp
-  src/cli/transcribe/transcribe.cpp
-  src/cli/video/video.cpp
-  src/cli/serve/serve_request.cpp
+  src/serving/program/model/cpp/program_host.cpp
+  src/serving/program/model/cpp/decide_host.cpp
+  src/serving/program/model/cpp/diagnose_host.cpp
+  src/serving/program/model/cpp/speak_host.cpp
+  src/serving/program/model/cpp/probe_host.cpp
+  src/serving/program/model/cpp/extension_diagnostics.cpp
+  src/serving/program/model/cpp/transcribe_host.cpp
+  src/serving/program/model/cpp/video_host.cpp
+  src/serving/program/model/cpp/serve_request.cpp
 )
 target_link_libraries(gufo PRIVATE gufo_cache gufo_diagnostics gufo_core
   gufo_llm_cli gufo_cli_host gufo_serve_launch gufo_http gufo_serving
@@ -1358,7 +1359,7 @@ endfunction()
     PROPERTIES TIMEOUT 60)
   endif()
 
-  add_subdirectory(tests/cli/transcribe)
+  add_subdirectory(tests/cli/dispatch/transcribe)
   add_subdirectory(tests/cli/text)
 
   add_subdirectory(tests/runtime/constraint)
@@ -1568,7 +1569,7 @@ endfunction()
   set_tests_properties(voice_clear_desync_test PROPERTIES
     LABELS "cpu;server;audio" TIMEOUT 120)
 
-  add_subdirectory(tests/cli/serve)
+  add_subdirectory(tests/cli/dispatch/serve)
 
   # Banner glyph choice vs glibc-accepted UTF-8 locale spellings
   # (src/cli/dispatch/src/banner.rs); drives the binary on a pty, so POSIX only.
@@ -1635,8 +1636,8 @@ endfunction()
 
   if (TARGET gufo_minimax_h3)
     add_executable(video_cli_test
-      tests/cli/video/video_test.cpp
-      src/cli/video/video.cpp
+      tests/cli/dispatch/video/video_test.cpp
+      src/serving/program/model/cpp/video_host.cpp
     )
     target_link_libraries(video_cli_test PRIVATE gufo_cli_host gufo_core
       ${gufo_minimax_h3_test_libraries} gufo_ext_runtime)

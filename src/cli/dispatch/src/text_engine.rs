@@ -1,6 +1,7 @@
 //! The answers of a loaded model to `gufo prompt`, `gufo chat` and
 //! `gufo bench`: requests as the server makes them.
 
+use gufo_program_model::GufoCliTextEngine;
 use gufo_text_backend::{
     Backend, Caller, Completion, Generated, GufoTextModelCancel, GufoTextModelChat,
     GufoTextModelChatFacts, Listener, Logprob, OwnSampling, Sampling, Start, Stop,
@@ -8,7 +9,6 @@ use gufo_text_backend::{
 use gufo_text_scheduler::Progress;
 use std::sync::Arc;
 
-use crate::text_host::GufoCliTextEngine;
 use crate::text_run::{Answer, Cache};
 
 /// `GufoCliHost::flush_output`: writes what C++ printed.

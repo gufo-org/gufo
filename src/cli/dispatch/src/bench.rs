@@ -1,43 +1,16 @@
 //! `gufo bench`: the command line; `bench_run` checks and runs the parsed
 //! values.
 
-use crate::abi::GufoCliBytes;
 use crate::dispatch::{Host, Registry, error, print, usage_error};
-use crate::draft::{Draft, DraftOptions, GufoCliDraft, Wording};
-use crate::lora::{GufoCliLora, Lora, LoraOptions};
+use crate::draft::{Draft, DraftOptions, Wording};
+use crate::lora::{Lora, LoraOptions};
 use crate::parser::{self, Kind, Parsed, Parser};
 use crate::prompt::CommandLine;
 use crate::provider::{Declared, ProviderOptions};
-use crate::sampling::{GufoCliSampling, Sampling, SamplingOptions};
-use crate::values::{GufoCliUnsigned, texts, unsigned};
-
-/// A list of token counts; `set` false keeps the default list.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliSizes {
-    pub set: bool,
-    pub values: *const u64,
-    pub count: usize,
-}
-
-/// The parsed command line. Options left unset keep the C++ defaults.
-#[repr(C)]
-pub struct GufoCliBenchRequest {
-    pub model: GufoCliBytes,
-    pub lora: GufoCliLora,
-    pub n_prompt: GufoCliSizes,
-    pub n_gen: GufoCliSizes,
-    pub n_depth: GufoCliSizes,
-    pub concurrency: GufoCliSizes,
-    pub repetitions: GufoCliUnsigned,
-    pub validate_prefill: GufoCliUnsigned,
-    pub draft: GufoCliDraft,
-    pub sampling: GufoCliSampling,
-    pub enable_yarn: bool,
-    pub verbose: bool,
-    pub provider_options: *const GufoCliBytes,
-    pub provider_option_count: usize,
-}
+use crate::sampling::{Sampling, SamplingOptions};
+use crate::values::{texts, unsigned};
+use gufo_program_model::GufoCliBytes;
+use gufo_program_model::{GufoCliBenchRequest, GufoCliSizes};
 
 /// The parsed command line; `None` keeps the default.
 #[derive(Debug, Clone, Default, PartialEq)]

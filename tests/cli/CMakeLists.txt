@@ -113,6 +113,6 @@ endforeach()
 
 gufo_add_test(extension_diagnostics_test
   SOURCES extension_diagnostics_test.cpp
-    ${PROJECT_SOURCE_DIR}/src/cli/extension_diagnostics.cpp
+    ${PROJECT_SOURCE_DIR}/src/serving/program/model/cpp/extension_diagnostics.cpp
   LIBS gufo_ext_runtime gufo_rust
   LABELS cpu cli extensions)

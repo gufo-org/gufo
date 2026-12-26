@@ -3,24 +3,8 @@
 //! at gufo-org/gufo#1587), with its two help variants.
 
 use crate::parser::{Kind, Parsed};
-use crate::values::{GufoCliFloat, GufoCliSigned, GufoCliUnsigned, float, signed, unsigned};
-
-/// `sampling::SamplingConfig`; the options that are set are the ones the
-/// command line supplied (`sampling::SamplingOverrides`).
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliSampling {
-    pub temperature: GufoCliFloat,
-    pub top_k: GufoCliSigned,
-    pub top_p: GufoCliFloat,
-    pub min_p: GufoCliFloat,
-    pub min_keep: GufoCliUnsigned,
-    pub seed: GufoCliSigned,
-    pub repeat_penalty: GufoCliFloat,
-    pub repeat_last_n: GufoCliUnsigned,
-    pub frequency_penalty: GufoCliFloat,
-    pub presence_penalty: GufoCliFloat,
-}
+use crate::values::{float, signed, unsigned};
+use gufo_program_model::GufoCliSampling;
 
 /// The sampling options a command line set; `None` keeps the default.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

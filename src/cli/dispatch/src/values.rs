@@ -1,39 +1,9 @@
 //! Option values the typed requests carry: a value that is not `set` keeps
 //! the C++ default, so defaults live only on the C++ side.
 
-use crate::abi::GufoCliBytes;
-
-/// A string option; `set` false keeps the C++ default.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliString {
-    pub set: bool,
-    pub value: GufoCliBytes,
-}
-
-/// An unsigned option; `set` false keeps the C++ default.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliUnsigned {
-    pub set: bool,
-    pub value: u64,
-}
-
-/// A signed option; `set` false keeps the C++ default.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliSigned {
-    pub set: bool,
-    pub value: i64,
-}
-
-/// A `float` option; `set` false keeps the C++ default.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliFloat {
-    pub set: bool,
-    pub value: f32,
-}
+use gufo_program_model::{
+    GufoCliBytes, GufoCliFloat, GufoCliSigned, GufoCliString, GufoCliUnsigned,
+};
 
 pub(crate) fn string(value: &Option<Vec<u8>>) -> GufoCliString {
     match value {

@@ -138,7 +138,7 @@
         "src/protocol/speech_stream/**",
         "tests/functional/tts_service.py",
         "src/ext/tts.hpp",
-        "src/cli/dispatch/cpp/speak_shim.cpp"
+        "src/serving/program/model/cpp/speak_host.cpp"
       ],
       "owners": [
         "tts",

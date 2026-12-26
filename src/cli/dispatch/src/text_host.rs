@@ -1,133 +1,17 @@
 //! The model of `gufo prompt`, `gufo chat` and `gufo bench`, over the host's
 //! callbacks (`GufoCliTextHost`) until it is loaded.
 
+use gufo_program_model::GufoCliBytes;
+use gufo_program_model::{
+    GufoCliTextEngine, GufoCliTextHost, GufoCliTextProvider, GufoCliTextWorkload,
+};
 use std::ffi::c_void;
 
-use gufo_text_backend::{Backend, GufoTextModelChat, GufoTextModelChatFacts};
-
-use crate::abi::{GufoCliBytes, flush};
-use crate::bench::{self, GufoCliBenchRequest};
-use crate::prompt::{self, GufoCliTextRequest, TextCommand};
+use crate::abi::flush;
+use crate::bench;
+use crate::prompt::{self, TextCommand};
 use crate::text_engine::{Engine, FlushOutput, no_facts};
 use crate::text_run::{Answer, Cache, Failure, Loading, Model, Provider, Role, Workload};
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliTextWorkload {
-    pub prompts: *const usize,
-    pub prompt_count: usize,
-    pub generations: *const usize,
-    pub generation_count: usize,
-    pub depths: *const usize,
-    pub depth_count: usize,
-    pub repetitions: usize,
-    pub prefill_unit: usize,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliTextProvider {
-    pub directory: bool,
-    pub known: bool,
-    pub id: GufoCliBytes,
-    pub has_runner: bool,
-    pub has_driver: bool,
-    pub measures_concurrency: bool,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliTextEngine {
-    pub backend: *const Backend,
-    pub sampling: *const c_void,
-    pub max_tokens: usize,
-}
-
-pub type GufoCliTextResultFn =
-    Option<unsafe extern "C" fn(context: *mut c_void, text: GufoCliBytes)>;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliTextHost {
-    pub create_text: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            GufoCliBytes,
-            *const GufoCliTextRequest,
-            *mut c_void,
-            GufoCliTextResultFn,
-        ) -> *mut c_void,
-    >,
-    pub create_bench: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            *const GufoCliBenchRequest,
-            *mut GufoCliTextWorkload,
-            *mut c_void,
-            GufoCliTextResultFn,
-        ) -> *mut c_void,
-    >,
-    pub open: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            *mut GufoCliTextProvider,
-            *mut c_void,
-            GufoCliTextResultFn,
-        ) -> bool,
-    >,
-    pub prepare: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            GufoCliBytes,
-            bool,
-            GufoCliBytes,
-            *mut c_void,
-            GufoCliTextResultFn,
-        ) -> i32,
-    >,
-    pub drive: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
-    pub has_engine: Option<unsafe extern "C" fn() -> bool>,
-    pub load: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            *mut GufoCliTextEngine,
-            *mut c_void,
-            GufoCliTextResultFn,
-        ) -> i32,
-    >,
-    pub message: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            i32,
-            GufoCliBytes,
-            GufoCliBytes,
-            bool,
-            *mut c_void,
-            GufoCliTextResultFn,
-        ) -> bool,
-    >,
-    pub conversation: Option<
-        unsafe extern "C" fn(*const c_void, *mut GufoTextModelChatFacts) -> *mut GufoTextModelChat,
-    >,
-    pub free: Option<unsafe extern "C" fn(*mut c_void)>,
-    pub native: Option<unsafe extern "C" fn(GufoCliBytes, *mut c_void, GufoCliTextResultFn)>,
-}
-
-impl GufoCliTextHost {
-    pub(crate) fn complete(&self) -> bool {
-        self.create_text.is_some()
-            && self.create_bench.is_some()
-            && self.open.is_some()
-            && self.prepare.is_some()
-            && self.drive.is_some()
-            && self.has_engine.is_some()
-            && self.load.is_some()
-            && self.message.is_some()
-            && self.conversation.is_some()
-            && self.free.is_some()
-            && self.native.is_some()
-    }
-}
 
 /// # Safety
 /// `context` is the `Vec` the call lends; the text is readable for the call.

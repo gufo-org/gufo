@@ -1,5 +1,5 @@
 //! The protocol and the bus within one process. What real processes do to
-//! each other, killed and stopped, is in tests/cli/serve/peers_program_test.py.
+//! each other, killed and stopped, is in tests/cli/dispatch/serve/peers_program_test.py.
 
 use crate::bus;
 use crate::fit::shortage;
