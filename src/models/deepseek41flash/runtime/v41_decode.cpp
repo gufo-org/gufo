@@ -1186,7 +1186,8 @@ bool linear_raw(uint32_t type, const void* p, uint32_t rows, uint32_t k,
                    (int)type, p, x, out, rows, k, 0,
                    gemv_slices(type, slice_rows ? slice_rows : rows, k), n, k,
                    rows) == 0;
-      if (dense_f16(type, rows, k, n))
+      /* A TP2 rank's rows may end in a 128-row block. */
+      if (dense_f16(type, rows, k, n, slice_rows > rows))
         return ds41_v41_dense_f16((int)type, p, x, out, rows, n, k, 1, 0) == 0;
       for (uint32_t t = 0; t < n; t += 8) {
         const uint32_t cols = std::min(8u, n - t);
@@ -3065,8 +3066,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
               {.offset = 0,
                .out = d->sd + (uint64_t)first[i] * kDim,
                .rows = count[i],
-               .cols0 = ds41_tp_split::kDimRows,
-               .cols1 = kDim - ds41_tp_split::kDimRows,
+               .cols0 = tp->rows.down,
+               .cols1 = kDim - tp->rows.down,
                .element_bytes = sizeof(float)},
               nullptr, &d->sd_started[i], &tp->error))
         return false;
@@ -3076,7 +3077,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   if (tp)
     return ds41_v41_slot_sum(d->down6, d->sd, DS41_N_EXPERT_USED,
                              static_cast<float*>(tp_own(d)), dim_out, n) == 0 &&
-           tp_gather(d, tp_own(d), d->sd, n, kDim, ds41_tp_split::kDimRows,
+           tp_gather(d, tp_own(d), d->sd, n, kDim, tp->rows.down,
                      sizeof(float));
   /* A streamed layer ran the shared expert beside its reads, a resident
    * decode batch beside its router. */

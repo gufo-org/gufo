@@ -39,7 +39,7 @@ varied in speed between runs:
 | Workload | One machine | Pair |
 | --- | ---: | ---: |
 | Decode, AR | 5.0-11.3 tokens/s | 22.5-23.7 tokens/s |
-| Decode, DSpark | 4.5-6.0 tokens/s | 24.7-37.0 tokens/s |
+| Decode, DSpark | 4.5-6.0 tokens/s | 27.1-38.5 tokens/s |
 | Prefill, 3,331 tokens, AR | 61-151 tokens/s | 1,479 tokens/s |
 | Prefill, 12,152 tokens, AR | 118-302 tokens/s | 1,804 tokens/s |
 

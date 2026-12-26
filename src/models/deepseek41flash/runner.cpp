@@ -78,9 +78,16 @@ constexpr std::size_t kBatchTransferStreams = 16;
 // resident IQ1_M with the drafter and vision does not leave (about 4 GiB free
 // after the sessions), so the host would refuse the load. The automatic budget,
 // half the RAM still available, may use that reserve; it shrinks as the
-// backing commits, so the host keeps at least as much as the cache takes.
-std::size_t CacheCeilingBytes() {
-  return std::max(HostSnapshotCeilingBytes(), HostSnapshotBudgetBytes());
+// backing commits, so the host keeps at least as much as the cache takes. A
+// pair splits its experts so that each rank has room above the reserve, and
+// its cache leaves some of that: below the reserve the server would give the
+// cache back.
+std::size_t CacheCeilingBytes(bool pair) {
+  constexpr std::size_t kSpareBytes = std::size_t{512} << 20;
+  const std::size_t ceiling = HostSnapshotCeilingBytes();
+  if (pair && ceiling >= 2 * kSpareBytes)
+    return ceiling - kSpareBytes;
+  return std::max(ceiling, HostSnapshotBudgetBytes());
 }
 
 bool IsSha256Hex(std::string_view value) noexcept {
@@ -610,7 +617,7 @@ public:
         model_, max_context_, component_identity_, use_dspark_);
     auto resources = hip::CreateHipComponentCacheResources(
         std::move(adapter), ledger,
-        {[] { return CacheCeilingBytes(); },
+        {[pair = tp()] { return CacheCeilingBytes(pair); },
          [](std::string_view message) {
            server::Logger::Warn("cache", message);
          },
@@ -700,7 +707,7 @@ public:
         .per_request_state_bytes = std::nullopt,
         .temporary_scratch_bytes = std::nullopt,
         .retained_snapshot_capacity_bytes = HostSnapshotBudgetBytes(),
-        .retained_snapshot_ceiling_bytes = CacheCeilingBytes(),
+        .retained_snapshot_ceiling_bytes = CacheCeilingBytes(tp()),
         .requires_device_runtime_lock = true,
         .expert_cache = experts,
     };

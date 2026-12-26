@@ -17,7 +17,8 @@ struct ds41_tp_split {
   static constexpr uint32_t kHeads = 32;
   /* attn_output_a: the LoRA groups of rank 0's heads, 4 of 8 x 1024 rows. */
   static constexpr uint64_t kOutputARows = 4096;
-  /* attn_output_b and both down projections: model-dim output rows. */
+  /* attn_output_b, and both down projections when the ranks take half:
+   * model-dim output rows. */
   static constexpr uint64_t kDimRows = 2560;
   /* The intermediate rows (2304) of the routed and of the shared expert's
    * gate and up when both ranks take half (ds41_tp_rows may move some). */
@@ -36,13 +37,16 @@ inline uint64_t ds41_tp_count(uint64_t rank0, uint64_t rows, uint32_t rank) {
   return rank == 0 ? rank0 : rows - rank0;
 }
 
-/* The gate and up rows rank 0 computes. The routed experts are nearly all of
- * the model, so a pair with unequal memory moves their rows to the larger
- * rank instead of reading them from the smaller one's SSD, and shared expert
- * rows the other way, which keeps both ranks' decode work even. */
+/* The expert rows rank 0 computes. The routed experts are nearly all of the
+ * model, so a pair with unequal memory moves their rows to the larger rank
+ * instead of reading them from the smaller one's SSD, and shared expert rows
+ * the other way, which keeps both ranks' decode work even. */
 struct ds41_tp_rows {
+  /* Gate and up, of the routed experts and of the shared one. */
   uint64_t routed = ds41_tp_split::kHalfFfRows;
   uint64_t shared = ds41_tp_split::kHalfFfRows;
+  /* Both down projections: a rank adds up its columns of their outputs. */
+  uint64_t down = ds41_tp_split::kDimRows;
 
   /* The wider rank's rows: an exchange's blocks have its size. */
   uint64_t widest_routed() const {
@@ -66,12 +70,16 @@ inline uint32_t ds41_tp_engram_columns(uint64_t reads0, uint64_t reads1,
                               columns - 1);
 }
 
-/* What one intermediate row of gate and up costs. */
+/* What one row costs, over all layers. */
 struct ds41_tp_row_bytes {
-  /* Of every routed expert of every layer: the memory a row takes. */
+  /* Memory: a gate and up row of every routed expert, and a row of every down
+   * projection. */
   uint64_t routed_memory = 0;
-  /* Read for one token: its routed experts' rows, and the shared expert's. */
+  uint64_t down_memory = 0;
+  /* Read for one token: the same rows of its experts, and a gate and up row of
+   * the shared expert. */
   uint64_t routed_token = 0;
+  uint64_t down_token = 0;
   uint64_t shared_token = 0;
 };
 
@@ -121,14 +129,18 @@ inline ds41_tp_drafter_placement ds41_tp_place_drafter(
 /* The row split for ranks with this headroom beside their equal shares (and
  * the drafter, on its rank). While a rank lacks memory for its experts, rows
  * move to the other in the kernels' blocks of 128, as long as that one keeps
- * room or at least lacks less. No rank goes below a third of the routed rows:
- * past that the shared expert cannot even out the decode work. Both ranks
- * compute it from the same numbers. */
+ * room or at least lacks less. No rank goes below a third of the gate and up
+ * rows: past that the shared expert cannot even out the decode work. Rows of
+ * the down projections, whose blocks are a quarter of that size, then cover
+ * what is left, but never make a rank stream that need not. Both ranks compute
+ * it from the same numbers. */
 inline ds41_tp_rows ds41_tp_split_rows(int64_t headroom0, int64_t headroom1,
                                        const ds41_tp_row_bytes& bytes) {
   constexpr uint64_t kBlock = 128;
   constexpr uint64_t kHalf = ds41_tp_split::kHalfFfRows;
   constexpr uint64_t kMostMoved = kHalf - ds41_tp_split::kFfRows / 3;
+  /* The outputs of half a prompt pass (4,096 rows, FP32) fit one exchange. */
+  constexpr uint64_t kMostDownMoved = 384;
   const bool to_rank0 = headroom1 < headroom0;
   int64_t giver = to_rank0 ? headroom1 : headroom0;
   int64_t taker = to_rank0 ? headroom0 : headroom1;
@@ -140,14 +152,25 @@ inline ds41_tp_rows ds41_tp_split_rows(int64_t headroom0, int64_t headroom1,
     taker -= block;
     moved += kBlock;
   }
-  if (moved == 0 || bytes.shared_token == 0)
+  const int64_t down_block = (int64_t)(kBlock * bytes.down_memory);
+  uint64_t down_moved = 0;
+  while (giver < 0 && down_moved < kMostDownMoved &&
+         taker - down_block >= (taker < 0 ? giver + down_block : 0)) {
+    giver += down_block;
+    taker -= down_block;
+    down_moved += kBlock;
+  }
+  const uint64_t token =
+      moved * bytes.routed_token + down_moved * bytes.down_token;
+  if (token == 0 || bytes.shared_token == 0)
     return {};
   const uint64_t back = std::min<uint64_t>(
       kHalf - kBlock,
-      (moved * bytes.routed_token / bytes.shared_token + kBlock / 2) / kBlock *
-          kBlock);
-  return to_rank0 ? ds41_tp_rows{kHalf + moved, kHalf - back}
-                  : ds41_tp_rows{kHalf - moved, kHalf + back};
+      (token / bytes.shared_token + kBlock / 2) / kBlock * kBlock);
+  constexpr uint64_t kDown = ds41_tp_split::kDimRows;
+  return to_rank0
+             ? ds41_tp_rows{kHalf + moved, kHalf - back, kDown + down_moved}
+             : ds41_tp_rows{kHalf - moved, kHalf + back, kDown - down_moved};
 }
 
 /* The placement as a log event's fields, for both ranks to log the same. */

@@ -273,7 +273,7 @@ joined by two USB4 cables, against the 192 GiB host alone. Unsloth
 `UD-Q4_K_XL`, Lucebox's DSpark drafter, HTTP, greedy, `--context 65536
 --sessions 1`, everything else at its default. The 192 GiB host holds its share
 of the experts in memory. The 128 GiB host caches 104.3 GiB of its share:
-15,315 of 15,360 experts with AR, 14,011 with DSpark, whose drafter loads on the
+15,315 of 15,360 experts with AR, 14,550 with DSpark, whose drafter loads on the
 other host. The Engram table was dropped from both page caches before each pair
 run. Each prompt ran once, in this order after a short warm-up request; one
 host with AR ran three times, because its drive's speed varied. Values are
@@ -282,11 +282,11 @@ generated tokens.
 
 | Prompt | One host, AR | One host, DSpark | Pair, AR | Pair, DSpark |
 | --- | ---: | ---: | ---: | ---: |
-| Code, 51 tokens | 4-9 / 5.3-9.7 | 3 / 5.3 | 135 / 23.7 | 87 / 37.0 |
-| Story, 43 tokens | 3-8 / 5.3-9.8 | 3 / 4.5 | 119 / 23.7 | 21 / 24.7 |
-| 3,331 tokens | 61-151 / 5.0-9.7 | 60 / 5.1 | 1,479 / 23.3 | 665 / 33.2 |
-| 12,152 tokens | 118-302 / 6.0-11.3 | 122 / 6.0 | 1,804 / 23.3 | 1,395 / 28.9 |
-| 38,896 tokens (8,192 cached) | 202-222 / 5.9-6.2 | 218 / 5.7 | 1,982 / 22.5 | 1,842 / 35.0 |
+| Code, 51 tokens | 4-9 / 5.3-9.7 | 3 / 5.3 | 135 / 23.7 | 114 / 38.5 |
+| Story, 43 tokens | 3-8 / 5.3-9.8 | 3 / 4.5 | 119 / 23.7 | 83 / 27.1 |
+| 3,331 tokens | 61-151 / 5.0-9.7 | 60 / 5.1 | 1,479 / 23.3 | 1,194 / 34.8 |
+| 12,152 tokens | 118-302 / 6.0-11.3 | 122 / 6.0 | 1,804 / 23.3 | 1,654 / 30.0 |
+| 38,896 tokens (8,192 cached) | 202-222 / 5.9-6.2 | 218 / 5.7 | 1,982 / 22.5 | 1,958 / 35.6 |
 
 Every reply above has one host's text and log probabilities, compared by hash.
 AR ran with the 128 GiB host as rank 0, DSpark with the 192 GiB host. The pair

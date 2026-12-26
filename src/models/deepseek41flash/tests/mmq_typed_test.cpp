@@ -1125,8 +1125,8 @@ bool DenseF16Case(const TypeCase& t, int M, int N, int K, int groups,
     (void)hipFree(y16);
     (void)hipFree(y);
   }
-  /* One launch over the first m1 rows and the rest as a second matrix
-   * gives each part's rows of the single launch bit for bit, also when
+  /* The first m1 rows and the rest as a second matrix, in one launch or in
+   * two, give each part's rows of the single launch bit for bit, also when
    * both parts end in a 128-row block (a TP2 rank's shared expert). */
   for (const int tail : {256, 384}) {
     if (!same || groups != 1 || M < 512)
@@ -1138,9 +1138,16 @@ bool DenseF16Case(const TypeCase& t, int M, int N, int K, int groups,
     const auto* w2 =
         static_cast<const uint8_t*>(static_cast<void*>(dw)) +
         static_cast<std::size_t>(m1) * K / t.block_values * t.block_bytes;
-    same = ds41_v41_dense_f16_pair(t.type, dw, y1, m1, w2, y2, m2, dx, N, K,
-                                   0) == 0;
-    if (same) {
+    for (const bool pair : {true, false}) {
+      same =
+          same &&
+          (pair ? ds41_v41_dense_f16_pair(t.type, dw, y1, m1, w2, y2, m2, dx, N,
+                                          K, 0) == 0
+                : ds41_v41_dense_f16(t.type, dw, dx, y1, m1, N, K, 1, 0) == 0 &&
+                      ds41_v41_dense_f16(t.type, w2, dx, y2, m2, N, K, 1, 0) ==
+                          0);
+      if (!same)
+        break;
       const auto ref = Host(got, n_out),
                  a = Host(y1, static_cast<std::size_t>(N) * m1),
                  b = Host(y2, static_cast<std::size_t>(N) * m2);

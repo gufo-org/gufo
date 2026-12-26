@@ -236,13 +236,18 @@ read rate once while loading (`plan_tp_ranks`), so both compute the same plan
 (`tp_plan.h`) and log it as `tp_rank_weights`:
 
 - *Experts.* While a rank lacks room for its half, routed gate and up rows move
-  to the other in blocks of 128 (10 GiB of `UD-Q4_K_XL` each), at most 384, and
-  only while that one keeps room for its counted pass buffers and sessions
-  (`ds41_decoder_count`) and 6 GiB for the host. Shared gate and up rows
-  move back so that both ranks read about the same bytes per decoded token. For
-  a 128 and a 192 GiB host with `UD-Q4_K_XL` that gives 768 + 1,536 routed and
-  2,176 + 128 shared rows, or 896 + 1,408 and 1,920 + 384 with the drafter on
-  the larger host.
+  to the other in blocks of 128 (10 GiB of `UD-Q4_K_XL` each), at most 384.
+  Rows of both down projections, 2.2 GiB a block, then cover what is left, also
+  at most 384 (half a pass's outputs must fit one exchange). Shared gate and up
+  rows move back so that both ranks read about the same bytes per decoded token.
+  For a 128 and a 192 GiB host with `UD-Q4_K_XL` that gives 768 + 1,536 routed,
+  2,176 + 128 shared and 2,560 + 2,560 down rows; with the drafter, on the larger
+  host, 896 + 1,408, 2,176 + 128 and 2,304 + 2,816.
+- *Room.* A rank that holds all its experts keeps its counted pass buffers and
+  sessions (`ds41_decoder_count`), a 1 GiB prompt cache, 1 GiB for the process
+  and the host's reserve (`--cache-ram-reserve-bytes`, 4 GiB): below that reserve
+  the server gives the prompt cache back. A streaming rank gives experts back
+  instead and needs only its floor of 1 GiB.
 - *Engram.* Both hosts hold the table, and each reads only some of a token's 24
   columns, in proportion to its drive's rate; the pair gathers them like any
   other split. The rows come from the SSD as on one host.

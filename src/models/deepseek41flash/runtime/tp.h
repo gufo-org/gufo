@@ -14,7 +14,7 @@
 struct ds41_tp {
   std::shared_ptr<gufo::distributed::TpCommunicator> communicator;
   uint32_t rank = 0;
-  /* The split of the experts' gate and up rows, chosen while loading. */
+  /* The split of the experts' rows, chosen while loading. */
   ds41_tp_rows rows;
   /* Rank 0's columns of each token's Engram rows (ds41_tp_engram_columns). */
   uint32_t engram_columns = 0;

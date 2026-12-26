@@ -108,8 +108,9 @@ int main() {
           "the event shows what a rank lacks");
   }
   {
-    // 80 MiB of routed experts a row, so 10 GiB a block of 128; a token reads
-    // three times as much of a routed row as of a shared one.
+    // 80 MiB of routed experts a gate and up row, so 10 GiB a block of 128; a
+    // token reads three times as much of it as of a shared row. The down rows
+    // are free here: the cases below look at the gate and up rows alone.
     const ds41_tp_row_bytes bytes{
         .routed_memory = 80ULL << 20, .routed_token = 3, .shared_token = 1};
     const auto rows = [&](std::int64_t rank0, std::int64_t rank1) {
@@ -134,6 +135,30 @@ int main() {
     const ds41_tp_rows wide = rows(-29, 34);
     Check(wide.widest_routed() == 1536 && wide.widest_shared() == 2176,
           "exchange blocks take the wider rank's rows");
+  }
+  {
+    // The same with down projections of 2 GiB a block.
+    const ds41_tp_row_bytes bytes{.routed_memory = 80ULL << 20,
+                                  .down_memory = 16ULL << 20,
+                                  .routed_token = 300,
+                                  .down_token = 60,
+                                  .shared_token = 100};
+    const auto is = [&](std::int64_t rank0, std::int64_t rank1,
+                        const ds41_tp_rows& want) {
+      const ds41_tp_rows r =
+          ds41_tp_split_rows(rank0 * kGiB, rank1 * kGiB, bytes);
+      return r.routed == want.routed && r.shared == want.shared &&
+             r.down == want.down;
+    };
+    Check(is(5, 60, {1152, 1152, 2560}), "nothing lacks, nothing moves");
+    Check(is(-31, 33, {768, 2176, 2432}), "a down block covers the last GiB");
+    Check(is(33, -31, {1536, 128, 2688}), "and the other way round");
+    Check(is(-31, 31, {768, 2176, 2560}),
+          "down rows never make the larger rank stream");
+    Check(is(-24, 25, {896, 2048, 2304}),
+          "down rows cover what a gate and up block would not fit");
+    Check(is(-90, 90, {768, 2176, 2176}), "three down blocks at most");
+    Check(is(-1, 5, {1152, 1280, 2432}), "a small gap moves down rows only");
   }
   {
     Check(ds41_tp_engram_columns(100, 100, 24) == 12, "equal drives read half");
