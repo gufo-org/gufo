@@ -170,6 +170,12 @@ class Plan:
         sweeps = -(-sweeps // sets)
         return width, sets, sweeps * column_sweeps, sweeps, column_sweeps, False
 
+    def stay(self, ph):
+        """Whether a product's weights or keys stay in the memory tiles for all its
+        sweeps over the rows. It pays where the memory is the limit: for the
+        products that write bfloat16 or read most, over at least 2,048 rows."""
+        return self.M >= 2048 and (ph.get("what") == "qkv" or ph["ends"] == SCORES and ph["full"])
+
     def groups(self):
         """The groups of 32 rows, of 512 and their gaps, that a column takes for
         the heads' rows."""

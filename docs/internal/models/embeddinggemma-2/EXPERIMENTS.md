@@ -51,5 +51,8 @@ dispatch with all of its rows in use.
 | Residuals and norms inside the products | Rejected. Folding the norm's factor into the weights leaves their channels so uneven that bfp16 loses bits; fused sums between cores gained nothing. |
 | Float32 sums of the residual stream | Rejected. 9% slower, with the same distance to the reference. |
 | Six layers without a stop between them, up to 1,536 rows | Retained. The instruction stream waited at the end of each layer: 13.95 to 13.77 ms at 256 rows, 32.5 to 32.3 at 1,024. From 2,048 rows on it gains nothing. |
+| The arithmetic left out of the program | Measurement. Without its multiplications the program still takes 30.7 of 32.5 ms at 1,024 rows and 342 of 364 at 8,192: moving data is the limit. With the weights below kept near the cores it is 308 of 356 at 8,192: then the cores are close to it too. |
+| Weights and keys that stay in the memory tiles for all sweeps over the rows, from 2,048 rows on | Retained for the products of the queries, keys and values and for the scores of full attention: 73.2 to 72.3 ms at 2,048 rows, 159.6 to 156.3 at 4,096, 364.5 to 352.9 at 8,192. |
+| The same for the other products, or below 2,048 rows | Rejected. Up to 19% fewer bytes, yet no faster: 33.6 against 32.5 ms at 1,024 rows. Rewriting the descriptors of the blocks for each product alone took 0.7 to 1.3 ms. |
 | Deeper queues, buffers in other memory banks, one completion for all columns | Rejected. Under 2% each. |
 | The audio tower on the CPU | Rejected. Slower than its products on the NPU. |
