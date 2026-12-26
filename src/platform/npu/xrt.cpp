@@ -143,11 +143,12 @@ private:
 struct Device::Impl {
   const GufoNpuXrt* xrt{};
   void* device{};
-  std::shared_ptr<Awake> awake;
+  std::shared_ptr<Awake> awake;            // none when counting
+  std::unique_ptr<std::uint64_t> counted;  // only when counting
   ~Impl() {
     if (awake)
       awake->Stop();
-    if (device)
+    if (device && !counted)
       xrt->device_close(device);
   }
 };
@@ -184,6 +185,44 @@ struct Program::Impl {
   }
 };
 
+namespace {
+
+// The backend of Device::Counting(): every handle is the device's sum.
+const GufoNpuXrt& CountingXrt() {
+  static constexpr GufoNpuXrt kXrt{
+      .version = GUFO_NPU_XRT_VERSION,
+      .program_load = [](void* device, const char*, const char*, void** program,
+                         const char** kernel_name) -> const char* {
+        *program = device;
+        *kernel_name = "";
+        return nullptr;
+      },
+      .program_close = [](void*) {},
+      .buffer_allocate = [](void* program, std::size_t bytes, unsigned, int,
+                            void** buffer, std::byte** map) -> const char* {
+        constexpr std::size_t kPage = 4096;
+        *static_cast<std::uint64_t*>(program) +=
+            (bytes + kPage - 1) / kPage * kPage;
+        *buffer = program;
+        *map = nullptr;
+        return nullptr;
+      },
+      // Memory that the caller has already: nothing to add.
+      .buffer_import = [](void* program, std::byte*, std::size_t, unsigned,
+                          void** buffer) -> const char* {
+        *buffer = program;
+        return nullptr;
+      },
+      .buffer_sync = [](void*, int, std::size_t, std::size_t) -> const char* {
+        return "a counting device has no memory";
+      },
+      .buffer_close = [](void*) {},
+  };
+  return kXrt;
+}
+
+}  // namespace
+
 Device::Device() = default;
 Device::~Device() = default;
 Device::Device(Device&&) noexcept = default;
@@ -204,13 +243,29 @@ Device Device::Open(unsigned index) {
   return out;
 }
 
+Device Device::Counting() {
+  Device out;
+  out.impl_ = std::make_shared<Impl>();
+  out.impl_->xrt = &CountingXrt();
+  out.impl_->counted = std::make_unique<std::uint64_t>(0);
+  out.impl_->device = out.impl_->counted.get();
+  return out;
+}
+
+bool Device::counting() const noexcept {
+  return impl_ && impl_->counted;
+}
+std::uint64_t Device::counted_bytes() const noexcept {
+  return counting() ? *impl_->counted : 0;
+}
+
 void Device::Wake() const {
-  if (impl_)
+  if (impl_ && impl_->awake)
     impl_->awake->Use(/*wake=*/true);
 }
 
 std::string Device::name() const {
-  if (!impl_)
+  if (!impl_ || counting())
     return {};
   const char* name = nullptr;
   Check("NPU name", impl_->xrt->device_name(impl_->device, &name));
@@ -297,7 +352,8 @@ Program Program::Load(Device& device, const std::filesystem::path& xclbin,
                           std::string(kernel_prefix).c_str(),
                           &out.impl_->program, &kernel_name));
   out.impl_->kernel_name = kernel_name ? kernel_name : "";
-  out.impl_->awake->Use(/*wake=*/false);
+  if (out.impl_->awake)
+    out.impl_->awake->Use(/*wake=*/false);
   return out;
 }
 
@@ -371,6 +427,8 @@ Run Program::Start(const Instructions& instructions,
                    std::span<const Buffer* const> arguments) const {
   if (!impl_)
     throw Error("NPU program is not loaded");
+  if (!impl_->awake)
+    throw Error("a counting NPU device runs nothing");
   if (!instructions || instructions.count() == 0)
     throw Error("NPU run without instructions");
   std::vector<void*> buffers(arguments.size());

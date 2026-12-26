@@ -14,7 +14,7 @@ import sys
 import time
 import traceback
 
-from run import (PeakMemory, check_memory_need, check_memory_peak, check_no_memory_need,
+from run import (PeakMemory, check_memory_need, check_memory_peak,
                  provenance, server)
 from service_http import Evidence, sha256
 
@@ -137,11 +137,8 @@ def main():
                 assert public_model in [item['id'] for item in models['data']], models
             with evidence.case('memory-need'):
                 lines = (output / 'server.log').read_text().splitlines()
-                if args.npu:
-                    check_no_memory_need('server.log', lines)
-                else:
-                    assert any('event=model_need' in line for line in lines), 'no announced need'
-                    check_memory_need('server.log', lines)
+                assert any('event=model_need' in line for line in lines), 'no announced need'
+                check_memory_need('server.log', lines)
             if args.service == 'image':
                 # First, as later requests find what this one left. Every option
                 # stays at its default: the announced peak is that of such a request.

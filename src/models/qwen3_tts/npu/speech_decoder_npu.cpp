@@ -220,6 +220,11 @@ struct SpeechDecoderNpuRuntime::Impl {
     return table;
   }
 
+  static gufo::npu::BfpGemm OpenGemm(gufo::npu::Device& on) {
+    return gufo::npu::BfpGemm::Open(on, gufo::npu::FindDesign("bfpgemm"),
+                                    std::size_t(512) << 20);
+  }
+
   void Load(const std::string& model_root) {
     model = LoadModelDirectory(model_root);
     if (!model.ok)
@@ -237,8 +242,7 @@ struct SpeechDecoderNpuRuntime::Impl {
       return;
     }
     device = gufo::npu::Device::Open();
-    gemm = gufo::npu::BfpGemm::Open(device, gufo::npu::FindDesign("bfpgemm"),
-                                    std::size_t(512) << 20);
+    gemm = OpenGemm(device);
     semantic_table =
         Codebook("decoder.quantizer.rvq_first.vq.layers.0._codebook.");
     for (std::size_t g = 0; g + 1 < kCodeGroups; ++g)
@@ -682,6 +686,14 @@ struct SpeechDecoderNpuRuntime::Impl {
 SpeechDecoderNpuRuntime::SpeechDecoderNpuRuntime(std::unique_ptr<Impl> impl)
     : impl_(std::move(impl)) {}
 SpeechDecoderNpuRuntime::~SpeechDecoderNpuRuntime() = default;
+
+std::uint64_t SpeechDecoderNpuRuntime::NpuBytes() {
+  if (CpuCodec::Supported())
+    return 0;
+  auto counting = gufo::npu::Device::Counting();
+  (void)Impl::OpenGemm(counting);
+  return counting.counted_bytes();
+}
 
 std::unique_ptr<SpeechDecoderNpuRuntime> SpeechDecoderNpuRuntime::Create(
     const std::string& model_root, std::string* error) {

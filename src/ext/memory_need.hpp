@@ -33,6 +33,9 @@ struct MemoryNeed {
   /// Pinned host buffers. They take memory like the rest, but the kernel does
   /// not count them as the process's GPU memory.
   std::uint64_t host_bytes{};
+  /// Buffers of the NPU driver, for an engine that runs on the NPU. The kernel
+  /// counts them for the process as shared memory and not as GPU memory.
+  std::uint64_t npu_bytes{};
   /// Session state that is mapped only as conversations grow.
   std::uint64_t growth_bytes{};
   /// For a model that loads on demand: the peak of a default request beside
@@ -42,8 +45,8 @@ struct MemoryNeed {
   /// request with more or larger inputs may take more. 0: a request takes no
   /// more than its buffers.
   std::uint64_t later_bytes{};
-  /// How far gpu_bytes() may be from the GPU memory held at ready, and
-  /// peak_bytes() from the most held in the first default request:
+  /// How far gpu_bytes() and npu_bytes may be from the memory held at ready,
+  /// and peak_bytes() from the most held in the first default request:
   /// kCountedNeedErrorBytes when the need qualifies for it. Empty: nothing may
   /// rely on the need.
   std::optional<std::uint64_t> error_bytes{};
@@ -58,7 +61,7 @@ struct MemoryNeed {
   }
   /// All the memory the need counts at ready, whether the kernel does or not.
   [[nodiscard]] constexpr std::uint64_t ready_bytes() const noexcept {
-    return gpu_bytes() + managed_bytes + host_bytes;
+    return gpu_bytes() + managed_bytes + host_bytes + npu_bytes;
   }
 };
 

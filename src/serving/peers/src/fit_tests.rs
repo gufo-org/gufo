@@ -1,7 +1,7 @@
 //! The cases of the check before a load, in GiB on a machine with 128.
 
 use crate::fit::{Shortage, Step, shortage};
-use crate::message::{Peer, Status};
+use crate::message::{Message, Peer, Status};
 use crate::{Machine, Memory, Need};
 
 const GIB: u64 = 1 << 30;
@@ -15,6 +15,8 @@ fn server(name: &str, state: &str, held: u64, need: u64, caches: Option<u64>) ->
         model: name.to_owned(),
         state: state.to_owned(),
         held_bytes: held * GIB,
+        npu_bytes: 0,
+        need_npu_bytes: 0,
         expected_bytes: 50 * GIB,
         need_bytes: need * GIB,
         managed_bytes: 0,
@@ -37,6 +39,7 @@ fn own(need: u64) -> Memory {
             weight_bytes: 30 * GIB,
             state_bytes: 0,
             managed_bytes: 0,
+            npu_bytes: 0,
             later_bytes: 0,
         }),
         ..Memory::default()
@@ -53,6 +56,7 @@ fn machine(available: u64, gpu_used: u64) -> Machine {
         total_bytes: 128 * GIB,
         available_bytes: available * GIB,
         gpu_used_bytes: gpu_used * GIB,
+        gpu_pending_bytes: 0,
         gpu_free_bytes: 124 * GIB - gpu_used * GIB,
         hidden_cache: false,
     }
@@ -129,6 +133,12 @@ fn managed_weights_are_judged_by_the_memory_of_the_machine() {
     let demand = with(model(68, 65), |need| need.later_bytes = 20 * GIB);
     let found = check(&demand, &limited(120, 10, 0), &[]).unwrap();
     assert_eq!((found.missing_bytes, found.gpu), (13 * GIB, true));
+    // What it takes on the NPU beside it needs no room there, taken or not.
+    let with_npu = with(model(73, 65), |need| need.npu_bytes = 5 * GIB);
+    assert_eq!(check(&with_npu, &limited(120, 3, 0), &[]), None);
+    let taken = Memory { held_bytes: 5 * GIB, npu_bytes: 5 * GIB, ..with_npu };
+    assert_eq!(check(&taken, &limited(115, 3, 0), &[]), None);
+    assert_eq!(check(&taken, &limited(115, 1, 0), &[]).unwrap().missing_bytes, 2 * GIB);
     // A need that was never measured is no reason, managed or not.
     let unproven = with(model(68, 65), |need| need.error_bytes = None);
     assert_eq!(check(&unproven, &limited(60, 62, 0), &[]), None);
@@ -176,6 +186,32 @@ fn a_model_that_loads_on_demand_counts_with_the_peak_of_a_request() {
     assert_eq!(missing(&own(60), &machine(10, 30), &[ends.clone()]), 0);
     ends.status.later_bytes = 44 * GIB;
     assert_eq!(missing(&own(60), &machine(10, 30), &[ends]), 20);
+}
+
+/// NPU memory is held like the rest, and the kernel does not count it for the GPU.
+#[test]
+fn npu_memory_is_not_taken_for_gpu_memory() {
+    // 20 GiB of the GPU belong to somebody else and could come back.
+    let mut speech = server("speech", "ready", 5, 5, Some(0));
+    assert_eq!(missing(&own(60), &machine(30, 25), &[speech.clone()]), 10);
+    speech.status.npu_bytes = 5 * GIB;
+    speech.status.need_npu_bytes = 5 * GIB;
+    // A version that does not know NPU memory comes to the same.
+    let told = speech.status.json().replace("npu_bytes", "unknown");
+    let Ok(Message::Status(old)) = crate::message::read(told.as_bytes(), false) else {
+        panic!("{told}");
+    };
+    assert_eq!((old.status.held_bytes, old.status.managed_bytes), (0, 5 * GIB));
+    assert_eq!(missing(&own(60), &machine(30, 20), &[old]), 10);
+    assert_eq!(missing(&own(60), &machine(30, 20), &[speech.clone()]), 10);
+    // The same for this server.
+    let half = Memory { held_bytes: 5 * GIB, npu_bytes: 5 * GIB, ..own(65) };
+    assert_eq!(missing(&half, &machine(30, 20), &[]), 10);
+    // While it loads, nobody can tell how much of the rest it took already.
+    speech.status.state = "loading".to_owned();
+    speech.status.held_bytes = 2 * GIB;
+    speech.status.npu_bytes = 2 * GIB;
+    assert_eq!(missing(&own(60), &machine(30, 20), &[speech]), 10);
 }
 
 /// What is missing, 0 for silence.
@@ -316,4 +352,42 @@ fn the_text_names_what_is_missing_who_has_it_and_what_helps() {
         "Not enough memory for this model: it needs 60.0 GiB, about 20.0 GiB more than can be \
          made free. The load goes on, but it may fail or the machine may run out of memory."
     );
+}
+
+/// Another server books 50 of its 60 GiB in one step and takes the pages slowly.
+/// It told nothing of it yet. The same is missing at every moment.
+#[test]
+fn memory_booked_without_pages_does_not_come_back() {
+    let loading = [server("nemo", "loading", 0, 60, Some(0))];
+    let at =
+        |pages: u64| Machine { gpu_pending_bytes: (50 - pages) * GIB, ..machine(120 - pages, 50) };
+    for pages in [0, 10, 25, 40, 50] {
+        assert_eq!(missing(&own(80), &at(pages), &loading), 20, "{pages} GiB have pages");
+        assert_eq!(missing(&own(60), &at(pages), &loading), 0, "{pages} GiB have pages");
+    }
+    // The same for a request of a model that loads on demand.
+    let mut demand = server("video", "ready", 0, 1, Some(0));
+    demand.status.later_bytes = 59 * GIB;
+    assert_eq!(missing(&own(80), &at(10), &[demand]), 20);
+    // Two of them, 25 and 25 GiB booked.
+    let two = ["a", "b"].map(|name| server(name, "loading", 0, 30, Some(0)));
+    assert_eq!(missing(&own(80), &at(10), &two), 20);
+    // Booked for good without pages of its own, and nobody loads, or too little
+    // to be the reason: it stays with what could come back.
+    assert_eq!(missing(&own(80), &at(10), &[ready("nemo", 0, 0)]), 0);
+    assert_eq!(missing(&own(80), &at(0), &[server("asr", "loading", 0, 4, Some(0))]), 0);
+}
+
+/// Memory that is booked for good without pages could come back, except for what
+/// a loading server may have booked. What that one needs on the NPU is no reason.
+#[test]
+fn what_is_to_come_on_the_npu_books_no_gpu_memory() {
+    let at = Machine { gpu_pending_bytes: 30 * GIB, ..machine(90, 30) };
+    let mut speech = server("speech", "loading", 0, 5, Some(0));
+    speech.status.need_npu_bytes = 5 * GIB;
+    assert_eq!(missing(&own(120), &at, &[speech.clone()]), 0);
+    // 10 GiB on the GPU beside it, and 2 GiB of the NPU memory are taken.
+    speech.status.need_bytes = 15 * GIB;
+    (speech.status.held_bytes, speech.status.npu_bytes) = (2 * GIB, 2 * GIB);
+    assert_eq!(missing(&own(120), &at, &[speech]), 20);
 }

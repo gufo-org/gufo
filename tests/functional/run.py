@@ -149,6 +149,9 @@ MEMORY_NEED_FILES = (
     (r"qwen(4|3\.8)", "src/families/qwen/qwen4exp_engine/engine.cpp"),
     # Services log no model name, so the kind of the server stands for it.
     (r"^kind:embedding_gemma2$", "src/models/embedding_gemma2/hip/encoder_runtime.cpp"),
+    (r"^kind:embedding_gemma2 --npu$", "src/models/embedding_gemma2/npu/encoder_npu.cpp"),
+    (r"^kind:asr --npu$", "src/models/qwen3_asr/npu/runtime.cpp"),
+    (r"^kind:tts --npu$", "src/models/qwen3_tts/npu/talker_npu.cpp"),
     (r"^kind:rerank$", "src/models/qwen3_reranker/runner.cpp"),
     (r"^kind:asr$", "src/models/qwen3_asr/hip/transcription_runtime.cpp"),
     (r"^kind:tts$", "src/models/qwen3_tts/hip/synthesis_runtime.cpp"),
@@ -223,18 +226,6 @@ def check_memory_peak(name, lines, peak_mib, at_most=False, optional_mib=0):
     return {"announced_peak_mib": announced, "held_peak_mib": held_mib}
 
 
-def check_no_memory_need(name, lines):
-    """A server that cannot count all it takes must not announce a part of it.
-
-    The NPU driver's memory is no GPU memory and nobody counts it, so a server
-    with --npu announces nothing, and the others go by the size of its files.
-    """
-    if not any("event=load_completed" in line for line in lines):
-        raise ValueError(f"{name}: no completed load")
-    if any("event=model_need" in line for line in lines):
-        raise ValueError(f"{name}: announced a need that leaves its NPU memory out")
-
-
 def check_memory_need(name, lines):
     """The need a model counts before it loads against what it holds at ready.
 
@@ -254,13 +245,15 @@ def check_memory_need(name, lines):
         need = memory_need_fields(line)
         if "kind=text" not in line:
             model = "kind:" + (re.findall(r"\bkind=(\S+)", line) or [""])[0]
+            if need.get("npu"):
+                model += " --npu"
         if "error" in need and 2 * abs(need["difference"]) > need["error"]:
             source = next((path for pattern, path in MEMORY_NEED_FILES
                            if re.search(pattern, model, re.IGNORECASE)),
                           "the caller of ext::AnnounceNeed")
             raise ValueError(
                 f"{name}: {model or 'the model'} announced {need['announced']} MiB "
-                f"of GPU memory and holds {need['held']} MiB at ready. The "
+                f"of memory and holds {need['held']} MiB at ready. The "
                 f"difference may be {need['error'] // 2} MiB: correct the count in "
                 f"{source}")
 

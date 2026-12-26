@@ -37,7 +37,7 @@ every other model it is the size of the weight files.
 `gufo diagnose` lists the running servers beside the memory that is available:
 
 ```text
-[PASS] servers: 2 gufo server(s) running, which report 39.4 GiB of GPU memory held and 40.2 GiB more expected; 68.1 of 125.1 GiB RAM are available
+[PASS] servers: 2 gufo server(s) running, which report 39.4 GiB of GPU and NPU memory held and 40.2 GiB more expected; 68.1 of 125.1 GiB RAM are available
     - expectedBytes: 43125043200
     - heldBytes: 42331103232
     - llm qwen (1136614): ready, 37.9 GiB held, 40.2 GiB expected

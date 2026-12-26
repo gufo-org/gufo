@@ -114,6 +114,8 @@ fn the_servers_are_summed_beside_the_real_memory() {
             model: model.to_owned(),
             state: "ready".to_owned(),
             held_bytes: held * GIB,
+            npu_bytes: 0,
+            need_npu_bytes: 0,
             expected_bytes: expected * GIB,
             need_bytes: if responding { 0 } else { GIB },
             managed_bytes: 0,
@@ -133,7 +135,7 @@ fn the_servers_are_summed_beside_the_real_memory() {
     assert_eq!((check.name, check.status), ("servers", Status::Pass));
     assert_eq!(
         text(&check.message),
-        "3 gufo server(s) running, which report 85.0 GiB of GPU memory held and 3.0 GiB more \
+        "3 gufo server(s) running, which report 85.0 GiB of GPU and NPU memory held and 3.0 GiB more \
          expected; 100.0 of 128.0 GiB RAM are available"
     );
     let expected = [

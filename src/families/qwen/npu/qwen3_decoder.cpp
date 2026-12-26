@@ -301,6 +301,8 @@ Qwen3Decoder Qwen3Decoder::Open(Device& device,
     m.draft.data = m.program.Allocate(kCols * m.draft.column, kArgW);
   m.last.data = m.program.Allocate(kCols * m.last.column, kArgH);
   m.ins = m.program.AllocateInstructions(std::size_t(1) << 20);
+  if (device.counting())
+    return d;
   m.q_norm.resize(std::size_t(kLayers) * kD);
   m.k_norm.resize(m.q_norm.size());
   // The transfers read whole objects: nothing in them may be a stale NaN.

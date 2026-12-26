@@ -75,6 +75,31 @@ void ProbeFindsOnlyXdna(const fs::path& root) {
          "probe of a missing sysfs found NPUs");
 }
 
+// The sum of a loader's allocations, without XRT, an xclbin or memory.
+void CountingDeviceAddsUp() {
+  auto device = npu::Device::Counting();
+  Expect(device.counting() && device.counted_bytes() == 0, "an empty count");
+  Expect(!npu::Device().counting(), "a closed device does not count");
+  const auto program = npu::Program::Load(device, "missing.xclbin");
+  auto buffer = program.Allocate(5000, 3);
+  Expect(buffer && buffer.size() == 5000 && !buffer.data(),
+         "a counted buffer has a size and no memory");
+  Expect(device.counted_bytes() == 8192, "buffers take whole pages");
+  const auto instructions = program.AllocateInstructions(1024);
+  Expect(device.counted_bytes() == 12288, "instruction streams count too");
+  buffer = {};
+  Expect(device.counted_bytes() == 12288, "a freed buffer stays counted");
+  Expect(Throws([&] { (void)program.Allocate(0, 3); }), "as on a real device");
+  Expect(Throws([&] { (void)program.Start(instructions, {}); }),
+         "a counting device runs nothing");
+  alignas(4096) static std::byte page[4096];
+  Expect(
+      program.Import(page, 3).data() == page && device.counted_bytes() == 12288,
+      "imported memory is the caller's");
+  auto second = program.Allocate(1, 3);
+  Expect(Throws([&] { second.ToDevice(); }), "and has nothing to flush");
+}
+
 void DispatchAndPatch(const fs::path& library) {
   Expect(Throws([&] { (void)npu::DispatchLibrary::Open(library, 1); }),
          "stale dispatch scalar ABI rejected before calling it");
@@ -174,6 +199,7 @@ void InterruptedOpenIsTriedAgain() {
 int main(int argc, char** argv) {
   try {
     Expect(argc == 3, "usage: npu_test <dispatch fixture> <scratch sysfs dir>");
+    CountingDeviceAddsUp();
     ProbeFindsOnlyXdna(argv[2]);
     DispatchAndPatch(argv[1]);
     OpenWithoutNpu();
