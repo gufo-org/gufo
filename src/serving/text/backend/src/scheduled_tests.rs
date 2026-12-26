@@ -703,8 +703,11 @@ fn a_panic_in_a_listener_ends_the_pairs_request_after_its_last_model_call() {
     within_seconds(20, || {
         let fake = Fake::new(None, PROMPT);
         let serving = Serving::new(fake, Setup { paired: true, ..Setup::default() });
-        let source = serving.backend().source();
-        let run = completion(&[], |completion| source.start_completion(CALLER, completion, START));
+        // The run alone keeps the scheduler, so that the end of `serving` joins
+        // its worker, which may hold the lane a little longer than the client.
+        let run = completion(&[], |completion| {
+            serving.backend().source().start_completion(CALLER, completion, START)
+        });
         let run = run.unwrap();
         // Whether the panic comes out of the run is not this test's concern.
         drop(catch_unwind(AssertUnwindSafe(|| run.run(Some(&mut Panics)).is_ok())));
