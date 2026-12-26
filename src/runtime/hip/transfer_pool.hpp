@@ -67,7 +67,9 @@ public:
   // Both counts must be nonzero, with native_streams <= capacity. Equal counts
   // retain the one-argument constructor's exclusive stream behavior.
   // A nonzero `priority` creates the native streams with that HIP stream
-  // priority (lower is greater; -1 is the greatest on gfx1151).
+  // priority (lower is greater; -1 is the greatest on gfx1151). HIP ignores it
+  // and treats every stream as normal unless DEBUG_HIP_IGNORE_STREAM_PRIORITY=0
+  // is set (ROCm 10.1), so it does not put a stream ahead of a decode.
   // With an `engine`, each lease gets a fence of its own on it, for leases
   // acquired `on_engine`.
   TransferPool(std::size_t capacity, std::size_t native_streams,
