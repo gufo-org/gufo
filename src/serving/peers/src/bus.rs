@@ -10,8 +10,9 @@
 //! either. The host keeps the modification time of its lock file recent, and
 //! whoever becomes a host removes the files of boots without a recent one
 //! ([`clean`]). Should they still be in use, as on a machine that was suspended
-//! or whose clock is wrong, their host sees within a beat that its socket is
-//! gone and starts again.
+//! or whose clock is wrong, their host sees that its socket is gone and starts
+//! again. It looks every beat, but a network drive may answer from a cache that
+//! is about a minute old.
 //!
 //! Every process runs [`meet`]: it connects to the host, or hosts itself when
 //! nobody does. The host passes everybody's status on ([`Host`]); all it knows
@@ -488,14 +489,18 @@ fn clean(directory: &Directory) -> io::Result<()> {
     Ok(())
 }
 
+/// Device, inode number and modification time of a file. The next file may get
+/// the inode number of a removed one.
+type Identity = (u64, u64, i64, i64);
+
 /// Which file is at `path`.
-fn identity(path: &Path) -> io::Result<(u64, u64)> {
-    fs::symlink_metadata(path).map(|data| (data.dev(), data.ino()))
+fn identity(path: &Path) -> io::Result<Identity> {
+    fs::symlink_metadata(path).map(|data| (data.dev(), data.ino(), data.mtime(), data.mtime_nsec()))
 }
 
 /// Listens at the socket, for the holder of the lock. The socket takes its
 /// name when it already listens: until then others find none, or a stale one.
-fn bind(directory: &Directory) -> io::Result<(UnixListener, (u64, u64))> {
+fn bind(directory: &Directory) -> io::Result<(UnixListener, Identity)> {
     let new = directory.entry("new");
     // A process killed right here may have left it.
     let _ = fs::remove_file(&new);
@@ -688,7 +693,7 @@ impl Host {
 struct Socket {
     host: Arc<Host>,
     directory: Directory,
-    socket: (u64, u64),
+    socket: Identity,
 }
 
 impl Drop for Socket {

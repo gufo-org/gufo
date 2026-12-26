@@ -265,6 +265,24 @@ def at_once(bus):
         assert bus.socket.exists()
 
 
+def replaced_socket(bus):
+    """A host whose socket became another file binds again, even if that file
+    got the same inode number."""
+    servers = [bus.start(name) for name in "ab"]
+    bus.until(servers)
+    before = bus.socket.stat()
+    os.utime(bus.socket, (0, 0))
+    deadline = time.monotonic() + LIMIT
+    while True:
+        with contextlib.suppress(FileNotFoundError):
+            if bus.socket.stat().st_mtime > 0:
+                break
+        assert time.monotonic() < deadline, before
+        time.sleep(0.005)
+    bus.until(servers)
+    end(*servers)
+
+
 def mute_host(bus):
     """A host that takes connections and never answers slows down nobody."""
     bus.directory.mkdir(parents=True, mode=0o700)
@@ -303,7 +321,7 @@ def run(program, scenario):
 
 def main():
     scenarios = (three, killed_host, stopped_host, stopped_member, loading,
-                 too_large, at_once, mute_host, no_directory)
+                 too_large, at_once, replaced_socket, mute_host, no_directory)
     try:
         with ThreadPoolExecutor(4) as pool:
             for result in [pool.submit(run, sys.argv[1], scenario)

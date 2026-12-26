@@ -2602,7 +2602,9 @@ machines that share the data directory over a network drive each have their own
 list. A boot leaves its empty lock file, and its socket when the last server was
 killed. The server that keeps the list refreshes the time of its lock file every
 hour. The next one to keep a list removes the files of other boots whose lock file
-is older than two days.
+is older than two days. If a machine was suspended for longer, its server sees
+within 5 seconds of waking up that the files are gone and makes them again; on a
+network drive with cached file attributes this can take about a minute.
 
 While the
 server that hosts the socket is stopped but not ended (`event=peers_silent`), the
