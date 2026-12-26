@@ -1450,6 +1450,50 @@ class FunctionalRunnerTest(unittest.TestCase):
         # Without an error nothing relies on the need: a streamed load.
         functional.check_memory_need("log", lines(46503, error=""))
 
+    def test_services_name_the_file_of_their_count(self):
+        for kind, source in (("asr", "qwen3_asr/hip/transcription_runtime.cpp"),
+                             ("qwen_image_21", "qwen_image_21/hip/pipeline.cpp")):
+            with self.assertRaisesRegex(ValueError, source):
+                functional.check_memory_need("log", [
+                    f"[loader] event=load_completed kind={kind} model=m",
+                    f"[loader] event=model_need kind={kind} announced_mib=2000 held_mib=2600 "
+                    "difference_mib=600 error_mib=1024"])
+
+    def test_peak_of_a_default_request_stays_within_half_of_the_bound(self):
+        def lines(later=30000, error=" error_mib=1024"):
+            return ["[loader] event=model_need kind=qwen_image_21 announced_mib=300 "
+                    f"held_mib=300 difference_mib=0 later_mib={later}{error}"]
+        for peak in (29788, 30300, 30812):
+            self.assertEqual(functional.check_memory_peak("log", lines(), peak),
+                             {"announced_peak_mib": 30300, "held_peak_mib": peak})
+        for peak in (29787, 30813):
+            with self.assertRaisesRegex(ValueError, f"peak of 30300 MiB.*held {peak} MiB"):
+                functional.check_memory_peak("log", lines(), peak)
+        # A short song under a need for the longest.
+        functional.check_memory_peak("log", lines(), 20000, at_most=True)
+        with self.assertRaisesRegex(ValueError, "held 30813 MiB"):
+            functional.check_memory_peak("log", lines(), 30813, at_most=True)
+        # A part that is dropped when memory is short: with it and without it.
+        for peak in (39700, 30300):
+            self.assertEqual(
+                functional.check_memory_peak("log", lines(), peak, optional_mib=9400),
+                {"announced_peak_mib": 30300, "held_peak_mib": 30300})
+        for peak in (40300, 35000, 29700):
+            with self.assertRaisesRegex(ValueError, "peak of 30300 MiB"):
+                functional.check_memory_peak("log", lines(), peak, optional_mib=9400)
+        for incomplete in (lines(later=0), lines(error=""), []):
+            with self.assertRaisesRegex(ValueError, "no announced peak"):
+                functional.check_memory_peak("log", incomplete, 30300)
+
+    def test_npu_server_must_not_announce_a_need(self):
+        loaded = "[loader] event=load_completed kind=asr model=m"
+        functional.check_no_memory_need("log", [loaded])
+        with self.assertRaisesRegex(ValueError, "leaves its NPU memory out"):
+            functional.check_no_memory_need(
+                "log", [loaded, "[loader] event=model_need kind=asr announced_mib=1"])
+        with self.assertRaisesRegex(ValueError, "no completed load"):
+            functional.check_no_memory_need("log", [])
+
     def test_memory_need_files_are_the_engines_that_announce(self):
         root = Path(functional.__file__).resolve().parents[2]
         announcing = {path.relative_to(root).as_posix()
