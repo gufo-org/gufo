@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Barrier, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const GIB: u64 = 1 << 30;
 
@@ -911,6 +911,111 @@ fn each_machine_has_its_own_bus() {
     for (process, other) in processes.iter().zip(["c", "d", "a", "b"]) {
         process.logs(&["peer_joined", &format!("model={other} ")]);
         assert!(process.log.try_iter().next().is_none());
+    }
+}
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn set_age(path: &Path, age: Duration) {
+    File::open(path).unwrap().set_modified(SystemTime::now() - age).unwrap();
+}
+
+fn age(path: &Path) -> Duration {
+    std::fs::metadata(path).unwrap().modified().unwrap().elapsed().unwrap()
+}
+
+#[test]
+fn a_new_host_removes_what_old_boots_left() {
+    use std::os::unix::fs::symlink;
+    let base = TempDir::new("peers");
+    let peers = directory(&base);
+    let boot = |number: u32| format!("00000000-0000-4000-8000-{number:012}");
+    let file = |name: String, days: u32| {
+        std::fs::write(peers.join(&name), "").unwrap();
+        set_age(&peers.join(&name), days * DAY);
+        name
+    };
+    let socket = |name: String| {
+        // The whole path may be too long for a socket.
+        drop(UnixListener::bind(base.join("s")).unwrap());
+        std::fs::rename(base.join("s"), peers.join(&name)).unwrap();
+        name
+    };
+    let own = file(format!("bus-{}.lock", boot(1)), 3);
+    let _old = [
+        file(format!("bus-{}.lock", boot(2)), 3),
+        socket(format!("bus-{}.sock", boot(2))),
+        socket(format!("bus-{}.new", boot(2))),
+        file(format!("bus-{}.lock", boot(3)), 3),
+    ];
+    let mut kept = vec![
+        own.clone(),
+        // Another machine that runs.
+        file(format!("bus-{}.lock", boot(4)), 1),
+        socket(format!("bus-{}.sock", boot(4))),
+        // Its clock is ahead.
+        file(format!("bus-{}.lock", boot(5)), 0),
+        // Not names of the bus, or not its files.
+        file("notes.lock".to_owned(), 3),
+        file("bus-1.lock".to_owned(), 3),
+        file(format!("bus-{}.lock", "0".repeat(36)), 3),
+        file(format!("bus-{}.lock.old", boot(6)), 3),
+        file(format!("my-bus-{}.lock", boot(6)), 3),
+        file(format!("bus-{}.sock", boot(3)), 3),
+        format!("bus-{}.lock", boot(7)),
+        format!("bus-{}.lock", boot(8)),
+    ];
+    let ahead = File::open(peers.join(&kept[3])).unwrap();
+    ahead.set_modified(SystemTime::now() + 30 * DAY).unwrap();
+    std::fs::create_dir(peers.join(&kept[10])).unwrap();
+    set_age(&peers.join(&kept[10]), 3 * DAY);
+    base.write("target", "");
+    set_age(&base.join("target"), 3 * DAY);
+    symlink(base.join("target"), peers.join(&kept[11])).unwrap();
+
+    let host = Process::on(&boot(1), &base, "host", LONG);
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let deadline = Instant::now() + SOON;
+    // It answers when it has cleaned up.
+    while runtime.block_on(bus::list(&place(&base, &boot(1)), SOON)).unwrap().is_empty() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    kept.push(format!("bus-{}.sock", boot(1)));
+    kept.sort();
+    let names = std::fs::read_dir(&peers).unwrap().map(|entry| entry.unwrap().file_name());
+    let mut names: Vec<_> = names.map(|name| name.into_string().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, kept);
+    assert!(base.join("target").exists());
+    assert!(age(&peers.join(&own)) < DAY);
+    assert!(host.log.try_iter().next().is_none());
+}
+
+#[test]
+fn a_host_keeps_its_files_recent_and_comes_back_without_them() {
+    let base = TempDir::new("peers");
+    let lock = directory(&base).join("bus-boot.lock");
+    let _processes = ["a", "b"].map(|name| Process::new(&base, name, BEAT));
+    models(&base, 2);
+    for age_before in [2 * DAY / 24, 3 * DAY] {
+        set_age(&lock, age_before);
+        let deadline = Instant::now() + SOON;
+        while age(&lock) >= DAY / 24 {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    // Another machine removed them while this one was suspended. A process that
+    // starts right then can become a second host, but not for long.
+    for name in ["c", "d", "e"] {
+        std::fs::remove_file(directory(&base).join("bus-boot.sock")).unwrap();
+        std::fs::remove_file(&lock).unwrap();
+        let process = Process::new(&base, name, BEAT);
+        models(&base, 3);
+        assert!(lock.exists());
+        drop(process);
+        models(&base, 2);
     }
 }
 

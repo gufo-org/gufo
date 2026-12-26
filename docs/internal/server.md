@@ -2599,9 +2599,10 @@ already there, but can't be the first. Servers of different users do not meet.
 
 The names of the socket and its lock file carry the boot ID of the machine, so
 machines that share the data directory over a network drive each have their own
-list. Every boot leaves its empty lock file, and its socket when the last server
-was killed. Gufo never removes them, as another machine may be using them; delete
-them when no server runs on any machine that uses the directory.
+list. A boot leaves its empty lock file, and its socket when the last server was
+killed. The server that keeps the list refreshes the time of its lock file every
+hour. The next one to keep a list removes the files of other boots whose lock file
+is older than two days.
 
 While the
 server that hosts the socket is stopped but not ended (`event=peers_silent`), the
