@@ -302,7 +302,6 @@ version = "0.0.0"
 name = "gufo-speech-request"
 version = "0.0.0"
 dependencies = [
- "gufo-ffi",
  "gufo-json",
 ]
 
