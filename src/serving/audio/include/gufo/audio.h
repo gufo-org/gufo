@@ -172,12 +172,53 @@ void gufo_audio_session_heard(const GufoAudioSession* session, size_t samples,
                               uint32_t rate);
 void gufo_audio_session_free(GufoAudioSession* session);
 
-/* Resamples one channel of transcription audio from `from` to `to` Hz into
- * `output`, whose length must be `len` * `to` / `from`, rounded up. False when
- * a length or a rate is wrong, or after an internal failure. */
-bool gufo_audio_transcription_resample(const float* samples, size_t len,
-                                       uint32_t from, uint32_t to,
-                                       float* output, size_t output_len);
+typedef enum GufoAudioFileStatus {
+  GUFO_AUDIO_FILE_OK = 0,
+  /* The input is at fault; on_error had the reason. */
+  GUFO_AUDIO_FILE_INVALID = 1,
+  GUFO_AUDIO_FILE_NO_MEMORY = 2,
+  GUFO_AUDIO_FILE_INTERNAL = 3,
+} GufoAudioFileStatus;
+
+/* Interleaved samples. */
+typedef struct GufoAudioSamples {
+  uint32_t sample_rate;
+  uint32_t channels;
+  const float* samples;
+  size_t sample_count;
+} GufoAudioSamples;
+
+/* Takes the result of one of the calls below, during that call only and in at
+ * most one callback, all of which are noexcept. */
+typedef struct GufoAudioFileSink {
+  void* context;
+  void (*on_samples)(void* context, const GufoAudioSamples* audio);
+  /* A mono float32 WAV file of `samples` samples. */
+  void (*on_file)(void* context, GufoServeBytes file, size_t samples);
+  void (*on_error)(void* context, GufoServeBytes message);
+} GufoAudioFileSink;
+
+/* Reads a reference WAV of at most 30 seconds, or its base64 text with or
+ * without a data URL's prefix. */
+GufoAudioFileStatus gufo_audio_file_read_wav(GufoServeBytes bytes, bool base64,
+                                             const GufoAudioFileSink* sink);
+/* Reads a file to transcribe. `should_stop` gets the sink's context, is
+ * noexcept and is asked between packets; NULL never stops. */
+GufoAudioFileStatus gufo_audio_file_read_transcription(
+    GufoServeBytes bytes, uint64_t maximum_seconds,
+    bool (*should_stop)(void* context), const GufoAudioFileSink* sink);
+/* Mixes audio down to one channel at `rate` Hz. */
+GufoAudioFileStatus gufo_audio_file_mono(const GufoAudioSamples* audio,
+                                         uint32_t rate,
+                                         const GufoAudioFileSink* sink);
+/* Writes mono samples as a float32 WAV file, bit for bit. */
+GufoAudioFileStatus gufo_audio_file_encode(const float* samples,
+                                           size_t sample_count, uint32_t rate,
+                                           const GufoAudioFileSink* sink);
+/* Audio at a model's input rate: samples at 16 kHz, a file at another rate. */
+GufoAudioFileStatus gufo_audio_file_for_model(const GufoAudioSamples* audio,
+                                              uint32_t rate,
+                                              const GufoAudioFileSink* sink);
 
 /* How a callback of a socket session ended. */
 typedef enum GufoAudioCall {

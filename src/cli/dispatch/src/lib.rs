@@ -44,3 +44,10 @@ mod video_host;
 pub use abi::{GufoCliBytes, GufoCliHost};
 pub use parse_abi::{gufo_cli_parse_command, gufo_cli_run_text_command};
 pub use program::{GufoCliArgumentFn, GufoCliRunFn, Program, run_program};
+
+/// MSVC leaves libopus, which `gufo-audio-decode` calls, to CMake; Cargo's test
+/// binary of this crate has to name it.
+#[cfg(all(test, target_env = "msvc"))]
+#[allow(unsafe_code)]
+#[link(name = "opus")]
+unsafe extern "C" {}

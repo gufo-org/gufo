@@ -341,6 +341,7 @@ dependencies = [
 name = "gufo-audio"
 version = "0.0.0"
 dependencies = [
+ "gufo-audio-decode",
  "gufo-base64",
  "gufo-ffi",
  "gufo-http-server",

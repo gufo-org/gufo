@@ -10,7 +10,7 @@ mod pcm;
 use gufo_ffi::guard_or;
 use std::ffi::{c_int, c_void};
 
-use decode::{Error, Formats, Info, Limits};
+pub use decode::{Error, Formats, Info, Limits, decode};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
