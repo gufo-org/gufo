@@ -57,6 +57,9 @@ struct VerificationChunkResult {
   std::vector<float> logits;
   std::size_t hidden_width{0};
   std::size_t vocab_size{0};
+  /// Rows, from the first, whose predictions may be served; the step ends at
+  /// the last of them even when the draft goes on matching. 0 serves all.
+  std::size_t served_rows{0};
 };
 
 struct SampledVerificationResult {

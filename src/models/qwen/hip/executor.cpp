@@ -67,6 +67,14 @@ QwenGpuExecutor::QwenGpuExecutor(std::shared_ptr<const QwenGpuModel> model,
   AllocateGpuSamplingWorkspace(&sampling_workspace_, weights_.config.vocab_size,
                                max_context);
   detail::EmitQwenExecutionPolicy(policy_.Fingerprint());
+  try {
+    BindMixtureOfQuants();
+  } catch (...) {
+    // The destructor does not run for a constructor that throws.
+    FreeMixtureOfQuants();
+    FreeGpuSamplingWorkspace(&sampling_workspace_);
+    throw;
+  }
 }
 
 QwenGpuExecutor::~QwenGpuExecutor() {
@@ -80,6 +88,7 @@ QwenGpuExecutor::~QwenGpuExecutor() {
   if (d_verification_logits_ != nullptr) {
     (void)hipFree(d_verification_logits_);
   }
+  FreeMixtureOfQuants();
   FreeGpuSamplingWorkspace(&sampling_workspace_);
 }
 
@@ -125,10 +134,14 @@ QwenGpuMemoryUsage QwenGpuExecutor::GetMemoryUsage() const {
                                    weights_.config.vocab_size * sizeof(float);
   usage.temporary_scratch_bytes += sampling_workspace_.SizeBytes();
   usage.temporary_scratch_bytes += vision_input_.Bytes();
+  if (moq_residual_ != nullptr)
+    usage.temporary_scratch_bytes +=
+        MixtureOfQuantsBytes(weights_.config, policy_);
   return usage;
 }
 
 void QwenGpuExecutor::Reset() noexcept {
+  moq_full_at_.reset();
   try {
     if (continuation_hooks_)
       continuation_hooks_->BeforeReset();
@@ -176,6 +189,7 @@ void QwenGpuExecutor::ConfigureVision(
 }
 
 void QwenGpuExecutor::RestoreSnapshot(const QwenGpuSnapshot& snapshot) {
+  moq_full_at_.reset();
   CheckReset();
   models::qwen::ContinuationRestore restore(continuation_hooks_);
   replaying_ssm_state_ = false;

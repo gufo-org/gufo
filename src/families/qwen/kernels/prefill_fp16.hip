@@ -218,9 +218,10 @@ __device__ __forceinline__ gufo::hip::QuantSub16 DecodeRaw(
 enum class HalfEpilogue { kStore, kSwiGLU, kGateUp, kResidual };
 
 // Fully scaled FP16 weights and activations; FP32 accumulation in K16 order.
+// Summed adds a second IQ4_NL plane, passed as `up`, to each decoded weight.
 template<int BM, int BN, int WM, int WN, gufo::core::GgmlType Type,
          HalfEpilogue Epilogue, bool Complete = false,
-         gufo::core::GgmlType UpType = Type>
+         gufo::core::GgmlType UpType = Type, bool Summed = false>
 __launch_bounds__(WM * WN * 32) __global__
     void HalfPrefillGemmKernel(const void* __restrict__ w,
                                const short* __restrict__ x,
@@ -229,6 +230,7 @@ __launch_bounds__(WM * WN * 32) __global__
                                const void* __restrict__ up = nullptr) {
   constexpr bool Paired = Epilogue == HalfEpilogue::kGateUp;
   constexpr bool Mixed = Paired && Type != UpType;
+  static_assert(!Summed || !Paired);
   constexpr bool UpRaw = UpType == gufo::core::GgmlType::kQ4_K ||
                          UpType == gufo::core::GgmlType::kQ5_K;
   constexpr int BK = 4, WaveSize = 32;
@@ -318,6 +320,18 @@ __launch_bounds__(WM * WN * 32) __global__
                (static_cast<std::size_t>((Complete || r < m) ? r : (m - 1)) *
                 (Mixed && physical_row % 32 >= 16 ? up_row_bytes : row_bytes));
   }
+  std::conditional_t<Summed, const std::uint8_t*, char> plane_row[PFA];
+  std::conditional_t<Summed, RawIqWeights, char> plane[PFA];
+  if constexpr (Summed) {
+#pragma unroll
+    for (int p = 0; p < PFA; ++p) {
+      const int r = r_block + ((p * kThreads) + tid) / BK;
+      plane_row[p] =
+          static_cast<const std::uint8_t*>(up) +
+          static_cast<std::size_t>((Complete || r < m) ? r : (m - 1)) *
+              gufo::hip::QuantRowBytes(gufo::core::GgmlType::kIQ4_NL, k);
+    }
+  }
   const short* x_row[PFB];
 #pragma unroll
   for (int p = 0; p < PFB; ++p) {
@@ -382,6 +396,13 @@ __launch_bounds__(WM * WN * 32) __global__
 #pragma unroll
     for (int p = 0; p < PFA; ++p) {
       const int idx = p * kThreads + tid, kk = ks0 + idx % BK;
+      if constexpr (Summed) {
+        if (idx < BM * BK && (Complete || kk < ksteps))
+          plane[p] = LoadIqRaw<gufo::core::GgmlType::kIQ4_NL>(plane_row[p],
+                                                              unsigned(kk));
+        else
+          plane[p] = {};
+      }
       if (idx < BM * BK && (Complete || kk < ksteps)) {
         if (Mixed && (idx / BK) % 32 >= 16)
           fetch_up(p, kk);
@@ -463,6 +484,25 @@ __launch_bounds__(WM * WN * 32) __global__
       }
     }
   };
+  // The first plane's weights, plus the second plane's when Summed.
+  const auto store_weights = [&](int p, short* dst, uint4 lo, uint4 hi,
+                                 int row) {
+    if constexpr (Summed) {
+      union {
+        v16bf f;
+        uint4 u[2];
+      } base, add;
+      base.u[0] = lo;
+      base.u[1] = hi;
+      const auto packed = DecodeIqRaw(plane[p]);
+      add.u[0] = packed.low;
+      add.u[1] = packed.high;
+      base.f += add.f;
+      lo = base.u[0];
+      hi = base.u[1];
+    }
+    StoreSwizzled(dst, lo, hi, row);
+  };
   const auto commit = [&]() {
 #pragma unroll
     for (int p = 0; p < PFA; ++p) {
@@ -482,13 +522,13 @@ __launch_bounds__(WM * WN * 32) __global__
           for (int j = 0; j < 16; ++j)
             packed.f[j] = static_cast<_Float16>(__fsub_rn(
                 __fmul_rn(q.scale, static_cast<float>(q.q[j])), q.offset));
-          StoreSwizzled(dst, packed.u[0], packed.u[1], row);
+          store_weights(p, dst, packed.u[0], packed.u[1], row);
         } else if constexpr (CacheIqHeader &&
                              Type == gufo::core::GgmlType::kIQ4_XS) {
           const auto packed = DecodeIqRaw(raw_iq[p]);
-          StoreSwizzled(dst, packed.low, packed.high, row);
+          store_weights(p, dst, packed.low, packed.high, row);
         } else
-          StoreSwizzled(dst, ra[p][0], ra[p][1], row);
+          store_weights(p, dst, ra[p][0], ra[p][1], row);
       }
     }
 #pragma unroll
@@ -725,27 +765,28 @@ void LaunchFloatToFp16(const float* x, void* y, std::size_t n,
                        hipStream_t stream) {
   HalfCast<<<(n + 255) / 256, 256, 0, stream>>>(x, static_cast<__half*>(y), n);
 }
-template<HalfEpilogue Epilogue>
+template<HalfEpilogue Epilogue, bool Summed = false>
 void DirectGemm(gufo::core::GgmlType type, const void* w, const void* x,
                 float* y, std::size_t batch, std::size_t m, std::size_t k,
-                const float* gate, hipStream_t stream) {
+                const float* gate, hipStream_t stream,
+                const void* plane = nullptr) {
   const auto launch = [&]<gufo::core::GgmlType Type>() {
     constexpr bool LargeKvTile = Type == gufo::core::GgmlType::kQ4_K ||
                                  Type == gufo::core::GgmlType::kQ5_K ||
                                  Type == gufo::core::GgmlType::kQ6_K ||
                                  Type == gufo::core::GgmlType::kQ8_0;
     const auto large = [&]<bool Full>() {
-      HalfPrefillGemmKernel<256, 256, 8, 4, Type, Epilogue, Full>
+      HalfPrefillGemmKernel<256, 256, 8, 4, Type, Epilogue, Full, Type, Summed>
           <<<dim3((batch + 255) / 256, (m + 255) / 256), 1024, 0, stream>>>(
-              w, static_cast<const short*>(x), y, batch, m, k, gate);
+              w, static_cast<const short*>(x), y, batch, m, k, gate, plane);
     };
     // A short pass decodes the same weights for fewer rows, so its tiles hold
     // no more token columns than it needs. Every tile adds the same products
     // in the same order: a row's result does not depend on the pass width.
     const auto narrow = [&]<int BN, int WM, int WN>() {
-      HalfPrefillGemmKernel<64, BN, WM, WN, Type, Epilogue>
+      HalfPrefillGemmKernel<64, BN, WM, WN, Type, Epilogue, false, Type, Summed>
           <<<dim3((batch + BN - 1) / BN, (m + 63) / 64), WM * WN * 32, 0,
-             stream>>>(w, static_cast<const short*>(x), y, batch, m, k, gate);
+             stream>>>(w, static_cast<const short*>(x), y, batch, m, k, gate, plane);
     };
     if (m >= 1024 && batch <= 32) {
       narrow.template operator()<32, 4, 2>();
@@ -764,16 +805,20 @@ void DirectGemm(gufo::core::GgmlType type, const void* w, const void* x,
           return;
         }
       }
-      large.template operator()<false>();
+      // Two decoded planes of the widest tile do not fit in registers here.
+      if constexpr (Summed && Type == gufo::core::GgmlType::kQ3_K)
+        narrow.template operator()<128, 2, 4>();
+      else
+        large.template operator()<false>();
     } else if constexpr (Epilogue != HalfEpilogue::kSwiGLU) {
       if (m >= 1024) {
-        HalfPrefillGemmKernel<64, 128, 2, 4, Type, Epilogue>
+        HalfPrefillGemmKernel<64, 128, 2, 4, Type, Epilogue, false, Type, Summed>
             <<<dim3((batch + 127) / 128, (m + 63) / 64), 256, 0, stream>>>(
-                w, static_cast<const short*>(x), y, batch, m, k, nullptr);
+                w, static_cast<const short*>(x), y, batch, m, k, nullptr, plane);
       } else {
-        HalfPrefillGemmKernel<32, 64, 2, 2, Type, Epilogue>
+        HalfPrefillGemmKernel<32, 64, 2, 2, Type, Epilogue, false, Type, Summed>
             <<<dim3((batch + 63) / 64, (m + 31) / 32), 128, 0, stream>>>(
-                w, static_cast<const short*>(x), y, batch, m, k, nullptr);
+                w, static_cast<const short*>(x), y, batch, m, k, nullptr, plane);
       }
     }
   };
@@ -828,6 +873,27 @@ void LaunchBatchedQuantGEMMResidualFp16(gufo::core::GgmlType type,
                                         hipStream_t stream) {
   DirectGemm<HalfEpilogue::kResidual>(type, w, x, residual, batch, m, k,
                                       nullptr, stream);
+}
+
+void LaunchBatchedTwoPlaneGEMMFp16(gufo::core::GgmlType type, const void* w,
+                                   const void* plane, const void* x, float* y,
+                                   std::size_t batch, std::size_t m,
+                                   std::size_t k, TwoPlaneOutput output,
+                                   const float* gate, hipStream_t stream) {
+  switch (output) {
+    case TwoPlaneOutput::kStore:
+      DirectGemm<HalfEpilogue::kStore, true>(type, w, x, y, batch, m, k,
+                                             nullptr, stream, plane);
+      break;
+    case TwoPlaneOutput::kAdd:
+      DirectGemm<HalfEpilogue::kResidual, true>(type, w, x, y, batch, m, k,
+                                                nullptr, stream, plane);
+      break;
+    case TwoPlaneOutput::kSwiGLU:
+      DirectGemm<HalfEpilogue::kSwiGLU, true>(type, w, x, y, batch, m, k, gate,
+                                              stream, plane);
+      break;
+  }
 }
 
 bool TryLaunchBatchedDualQuantGEMMSwiGLUFp16(

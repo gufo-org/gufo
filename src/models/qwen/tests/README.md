@@ -23,7 +23,8 @@ avoid compiling or running unrelated kernels:
   `qwen_attention_long_context_ops_test`, `qwen_attention_fusion_ops_test`,
   `qwen_attention_projection_ops_test`, `qwen_attention_component_ops_test`;
 - quant: `qwen_quant_gemv_ops_test`, `qwen_kquant_gemv_ops_test`,
-  `qwen_q4kxl_quant_ops_test`, `qwen_dequant_ops_test`;
+  `qwen_q4kxl_quant_ops_test`, `qwen_dequant_ops_test`,
+  `qwen_moq_ops_test` (the Mixture of Quants residual, two-plane GEMM and gate margin);
 - recurrent/runtime: `qwen_ssm_ops_test`, `qwen_graph_ops_test`,
   `qwen_module_ops_test`.
 

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -30,6 +31,7 @@
 #include "gufo/ext/families/qwen/vision/prompt.hpp"
 #include "gufo/ext/gguf_identity.hpp"
 #include "gufo/ext/host_budget.hpp"
+#include "gufo/ext/sha256.hpp"
 #include "gufo/ext/speculative_verifier.hpp"
 #include "src/families/qwen/config/qwen_config.hpp"
 #include "src/families/qwen/hip_common/attention_policy.hpp"
@@ -454,6 +456,12 @@ public:
 
   [[nodiscard]] speculative::SpeculativeVerifier::StepRequest
   VerificationRequest(std::size_t remaining, sampling::SamplerState& sampler) {
+    // Mixture of Quants gates the rows the acceptance can serve: a greedy
+    // one serves rows up to the first disagreement, a sampled one any row.
+    const auto& config = sampler.config();
+    executor_->SetMoqGateAllRows(
+        config.uses_random_sampling() || config.penalties_enabled() ||
+        config.constraint != nullptr || config.reasoning_budget != nullptr);
     rollback_position_ = position_;
     rollback_tokens_.assign(1, *frontier_);
     rollback_logits_ = std::move(frontier_logits_);
@@ -838,6 +846,10 @@ public:
         model_->GetConfig(), max_context_, execution_policy_);
     usage.request_state_bytes += hip::QwenGpuArena::RecurrentStateBytes(
         model_->GetConfig(), execution_policy_);
+    if (model_->MixtureOfQuants().enabled)
+      usage.temporary_scratch_bytes +=
+          hip::QwenGpuExecutor::MixtureOfQuantsBytes(model_->GetConfig(),
+                                                     execution_policy_);
     std::size_t resident_weights =
         model_->GetResidentBytes() + factors_.Bytes();
     if (dflash_model_ != nullptr) {
@@ -1332,7 +1344,20 @@ public:
         indices.push_back(index);
       }
     }
-    auto verified = speculative::SpeculativeVerifier::VerifyBatch(requests);
+    // Mixture of Quants: sessions verified together read base + residual
+    // ungated, including rounds where one of them is left.
+    for (auto* state : states)
+      state->executor().SetMoqForceFull(true);
+    std::vector<speculative::SpeculativeVerifier::StepResult> verified;
+    try {
+      verified = speculative::SpeculativeVerifier::VerifyBatch(requests);
+    } catch (...) {
+      for (auto* state : states)
+        state->executor().SetMoqForceFull(false);
+      throw;
+    }
+    for (auto* state : states)
+      state->executor().SetMoqForceFull(false);
     for (std::size_t item = 0; item < indices.size(); ++item) {
       const std::size_t index = indices[item];
       if (MayHaveAdapters && steps[index].failure) {
@@ -1493,6 +1518,25 @@ private:
   mutable std::unique_ptr<hip::QwenGpuExecutor> hidden_state_executor_;
 };
 
+// Mixture of Quants: the 8-bit model the residual plane is built from, in
+// the 4-bit model's directory or the model store's qwen27-q8 directory.
+constexpr std::string_view kMoqReferenceFile = "Qwen3.8-27B-UD-Q8_K_XL.gguf";
+
+std::string FindMoqReference(const std::string& model_path) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const fs::path dir =
+      fs::absolute(model_path, ec).lexically_normal().parent_path();
+  for (const fs::path& candidate :
+       {dir / kMoqReferenceFile,
+        dir.parent_path() / "qwen27-q8" / kMoqReferenceFile}) {
+    if (fs::is_regular_file(candidate, ec) &&
+        !fs::equivalent(candidate, model_path, ec))
+      return candidate.string();
+  }
+  return {};
+}
+
 }  // namespace
 
 std::optional<std::uint32_t> FitVerifierRows(
@@ -1556,9 +1600,51 @@ std::shared_ptr<ext::TextModelRunner> CreateQwenTextRunner(
       *error = e.what();
     return nullptr;
   }
+  // Mixture of Quants (--moq): the 4-bit model is the base plane and a
+  // residual plane of what it misses of the 8-bit model (installed beside it)
+  // is built at load; single-sequence decode and verification run on the base
+  // and recompute a step on base + residual when its top-two probability
+  // margin is below --moq-threshold.
+  hip::QwenMixtureOfQuants mixture_of_quants;
+  const auto* moq = ext::FindOption<bool>(options.provider_options, "--moq");
+  mixture_of_quants.enabled = moq != nullptr && *moq;
+  if (const auto* threshold = ext::FindOption<double>(options.provider_options,
+                                                      "--moq-threshold")) {
+    if (!mixture_of_quants.enabled ||
+        !(*threshold >= 0.0 && *threshold <= 1.0)) {
+      if (error)
+        *error = !mixture_of_quants.enabled
+                     ? "--moq-threshold requires --moq"
+                     : "--moq-threshold must be from 0 to 1";
+      return nullptr;
+    }
+    mixture_of_quants.threshold = static_cast<float>(*threshold);
+    mixture_of_quants.verify_threshold = mixture_of_quants.threshold;
+  }
+  std::shared_ptr<const core::GgufReader> moq_reference;
+  if (mixture_of_quants.enabled) {
+    const auto path = FindMoqReference(options.model_path);
+    if (path.empty()) {
+      if (error)
+        *error =
+            "--moq reads the 8-bit model beside the 4-bit one: install "
+            "qwen27-q8 (" +
+            std::string(kMoqReferenceFile) + ") and serve qwen27-q4";
+      return nullptr;
+    }
+    std::string reference_error;
+    auto owner = core::GgufReader::OpenFile(path, &reference_error);
+    if (!owner) {
+      if (error)
+        *error = "Failed to open the --moq 8-bit GGUF: " + reference_error;
+      return nullptr;
+    }
+    moq_reference = std::move(owner);
+  }
   std::string load_error;
   auto model =
-      hip::QwenGpuModel::CreateFromGguf(reader, &load_error, std::move(vision));
+      hip::QwenGpuModel::CreateFromGguf(reader, &load_error, std::move(vision),
+                                        mixture_of_quants, moq_reference.get());
   if (!model) {
     if (error)
       *error = "Failed to create GPU model: " + load_error;
@@ -1609,6 +1695,29 @@ std::shared_ptr<ext::TextModelRunner> CreateQwenTextRunner(
       return nullptr;
     }
   }
+  // Steps decoded on the base plane leave other state, and prefill reads the
+  // residual built from the 8-bit model: keep their cache entries apart.
+  if (mixture_of_quants.enabled && !model_fingerprint.empty()) {
+    try {
+      const std::string identity =
+          model_fingerprint + ":moq:" + core::GgufIdentityHex(*moq_reference) +
+          ":" +
+          std::to_string(
+              std::bit_cast<std::uint32_t>(mixture_of_quants.threshold)) +
+          ":" +
+          std::to_string(
+              std::bit_cast<std::uint32_t>(mixture_of_quants.verify_threshold));
+      model_fingerprint = crypto::Sha256Hex(
+          {reinterpret_cast<const std::uint8_t*>(identity.data()),
+           identity.size()});
+    } catch (const std::exception& e) {
+      if (error)
+        *error =
+            std::string("Qwen disk cache fingerprinting failed: ") + e.what();
+      return nullptr;
+    }
+  }
+  moq_reference.reset();
   std::string draft_fingerprint =
       options.disk_cache.draft_model_artifact_fingerprint;
   std::shared_ptr<const hip::QwenDFlashGpuModel> dflash_model;

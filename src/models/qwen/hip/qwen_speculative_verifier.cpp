@@ -95,9 +95,12 @@ public:
       std::span<const sampling::TokenId> candidate_tokens,
       std::uint32_t start_pos, bool capture_hidden,
       bool capture_logits) override {
-    return CaptureVerification(executor_.ForwardVerificationChunk(
-                                   candidate_tokens, start_pos, capture_logits),
-                               capture_hidden, capture_logits);
+    auto result =
+        CaptureVerification(executor_.ForwardVerificationChunk(
+                                candidate_tokens, start_pos, capture_logits),
+                            capture_hidden, capture_logits);
+    result.served_rows = executor_.VerificationServedRows();
+    return result;
   }
 
   TargetVerificationBatch ForwardVerificationBatch(

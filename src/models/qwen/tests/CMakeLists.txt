@@ -159,6 +159,9 @@ if (ENGINE_ENABLE_HIP)
   add_qwen_hip_test(qwen_dequant_ops_test
     src/models/qwen/tests/hip/dequant_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;quant;dequant;opt-c162-q8k-model")
+  add_qwen_hip_test(qwen_moq_ops_test
+    src/models/qwen/tests/hip/moq_ops_test.cpp
+    "hip;gpu;kernels;qwen;qwen-kernel-oracle;quant;moq")
   add_qwen_hip_test(qwen_module_ops_test
     src/models/qwen/tests/hip/module_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;module")
