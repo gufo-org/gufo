@@ -1292,7 +1292,7 @@ exit=0
   | [ERROR] [model] prepare 2x1
   | [ERROR] [model] began wait
   | [ERROR] [model] cancelled wait
-  | [ERROR] [http] request=r11 event=completed method=POST path=/v1/images/upscale status=500 duration_ms=N outcome=disconnected  error_code=media_failed rss_mib=N host_available_mib=N
+  | [ERROR] [http] request=r11 event=completed method=POST path=/v1/images/upscale status=500 duration_ms=N outcome=disconnected error_code=media_failed rss_mib=N host_available_mib=N
   | [INFO] [http] request=r12 event=received method=POST path=/v1/images/upscale body_bytes=143
   | [ERROR] [model] prepare 2x1
   | [ERROR] [model] began answer

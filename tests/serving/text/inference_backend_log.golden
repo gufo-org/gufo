@@ -44,14 +44,14 @@
   [INFO] [http] request=# event=completed method=POST path=/v1/completions status=200 duration_ms=# outcome=completed prompt_tokens=3 prefill_tokens=3 generated_tokens=1 finish=length cache=miss cached_tokens=0 cache_restore_ms=# queue_depth=1 resident_at_admission=1 queue_ms=# shared_prefix_wait_ms=# ttft_ms=# prefill_tps=# decode_tps=# batch_width=1 plan=serial-c1 draft_accepted=0 draft_proposed=0 draft_rounds=0 cache_schema=component-cache-v1 cache_reuse=none cache_captures=1 cache_captured_capacity_bytes=2112 cache_global_ledger_bytes=# cache_snapshot_bytes=56 cache_miss_reason=no_checkpoint common_prefix_tokens=0 nearest_checkpoint_tokens=0 rss_mib=# host_available_mib=#
   [INFO] [http] request=# event=completed method=POST path=/v1/completions status=200 duration_ms=# outcome=completed prompt_tokens=3 prefill_tokens=0 generated_tokens=1 finish=length cache=memory cached_tokens=3 cache_restore_ms=# queue_depth=1 resident_at_admission=1 queue_ms=# shared_prefix_wait_ms=# ttft_ms=# prefill_tps=# decode_tps=# batch_width=1 plan=serial-c1 draft_accepted=0 draft_proposed=0 draft_rounds=0 cache_schema=component-cache-v1 cache_reuse=ram cache_captures=0 cache_captured_capacity_bytes=0 cache_global_ledger_bytes=# rss_mib=# host_available_mib=#
 === a refused prompt
-  [WARN] [http] request=# event=completed method=POST path=/v1/chat/completions status=400 duration_ms=# outcome=completed  error_code=context_length_exceeded rss_mib=# host_available_mib=#
-  [WARN] [http] request=# event=completed method=POST path=/v1/chat/completions status=400 duration_ms=# outcome=completed  error_code=context_length_exceeded rss_mib=# host_available_mib=#
-  [WARN] [http] request=# event=completed method=POST path=/v1/completions status=400 duration_ms=# outcome=completed  error_code=context_length_exceeded rss_mib=# host_available_mib=#
-  [WARN] [http] request=# event=completed method=POST path=/v1/completions status=400 duration_ms=# outcome=completed  error_code=context_length_exceeded rss_mib=# host_available_mib=#
-  [WARN] [http] request=# event=completed method=POST path=/v1/responses status=400 duration_ms=# outcome=completed  error_code=context_length_exceeded rss_mib=# host_available_mib=#
-  [WARN] [http] request=# event=completed method=POST path=/v1/responses status=400 duration_ms=# outcome=completed  error_code=context_length_exceeded rss_mib=# host_available_mib=#
-  [WARN] [http] request=# event=completed method=POST path=/v1/messages status=400 duration_ms=# outcome=completed  error_code=context_length_exceeded rss_mib=# host_available_mib=#
-  [WARN] [http] request=# event=completed method=POST path=/v1/messages status=400 duration_ms=# outcome=completed  error_code=context_length_exceeded rss_mib=# host_available_mib=#
+  [WARN] [http] request=# event=completed method=POST path=/v1/chat/completions status=400 duration_ms=# outcome=completed error_code=context_length_exceeded rss_mib=# host_available_mib=#
+  [WARN] [http] request=# event=completed method=POST path=/v1/chat/completions status=400 duration_ms=# outcome=completed error_code=context_length_exceeded rss_mib=# host_available_mib=#
+  [WARN] [http] request=# event=completed method=POST path=/v1/completions status=400 duration_ms=# outcome=completed error_code=context_length_exceeded rss_mib=# host_available_mib=#
+  [WARN] [http] request=# event=completed method=POST path=/v1/completions status=400 duration_ms=# outcome=completed error_code=context_length_exceeded rss_mib=# host_available_mib=#
+  [WARN] [http] request=# event=completed method=POST path=/v1/responses status=400 duration_ms=# outcome=completed error_code=context_length_exceeded rss_mib=# host_available_mib=#
+  [WARN] [http] request=# event=completed method=POST path=/v1/responses status=400 duration_ms=# outcome=completed error_code=context_length_exceeded rss_mib=# host_available_mib=#
+  [WARN] [http] request=# event=completed method=POST path=/v1/messages status=400 duration_ms=# outcome=completed error_code=context_length_exceeded rss_mib=# host_available_mib=#
+  [WARN] [http] request=# event=completed method=POST path=/v1/messages status=400 duration_ms=# outcome=completed error_code=context_length_exceeded rss_mib=# host_available_mib=#
 === a failure while preparing
   [ERROR] [http] request=# event=completed method=POST path=/v1/chat/completions status=500 duration_ms=# outcome=failed error_code=server_exception rss_mib=# host_available_mib=#
   [ERROR] [http] request=# event=completed method=POST path=/v1/chat/completions status=500 duration_ms=# outcome=failed error_code=server_exception rss_mib=# host_available_mib=#
@@ -63,10 +63,10 @@
   [ERROR] [http] request=# event=completed method=POST path=/v1/messages status=500 duration_ms=# outcome=failed error_code=server_exception rss_mib=# host_available_mib=#
 === a failure in decode
   [ERROR] [http] request=# event=completed method=POST path=/v1/chat/completions status=500 duration_ms=# outcome=failed error_code=server_exception rss_mib=# host_available_mib=#
-  [ERROR] [http] request=# event=completed method=POST path=/v1/chat/completions status=200 duration_ms=# outcome=stream_error  error_code=generation_failed rss_mib=# host_available_mib=#
+  [ERROR] [http] request=# event=completed method=POST path=/v1/chat/completions status=200 duration_ms=# outcome=stream_error error_code=generation_failed rss_mib=# host_available_mib=#
   [ERROR] [http] request=# event=completed method=POST path=/v1/completions status=500 duration_ms=# outcome=failed error_code=server_exception rss_mib=# host_available_mib=#
-  [ERROR] [http] request=# event=completed method=POST path=/v1/completions status=200 duration_ms=# outcome=stream_error  error_code=generation_failed rss_mib=# host_available_mib=#
+  [ERROR] [http] request=# event=completed method=POST path=/v1/completions status=200 duration_ms=# outcome=stream_error error_code=generation_failed rss_mib=# host_available_mib=#
   [ERROR] [http] request=# event=completed method=POST path=/v1/responses status=500 duration_ms=# outcome=failed error_code=server_exception rss_mib=# host_available_mib=#
-  [ERROR] [http] request=# event=completed method=POST path=/v1/responses status=200 duration_ms=# outcome=stream_error  error_code=generation_failed rss_mib=# host_available_mib=#
+  [ERROR] [http] request=# event=completed method=POST path=/v1/responses status=200 duration_ms=# outcome=stream_error error_code=generation_failed rss_mib=# host_available_mib=#
   [ERROR] [http] request=# event=completed method=POST path=/v1/messages status=500 duration_ms=# outcome=failed error_code=server_exception rss_mib=# host_available_mib=#
-  [ERROR] [http] request=# event=completed method=POST path=/v1/messages status=200 duration_ms=# outcome=stream_error  error_code=generation_failed rss_mib=# host_available_mib=#
+  [ERROR] [http] request=# event=completed method=POST path=/v1/messages status=200 duration_ms=# outcome=stream_error error_code=generation_failed rss_mib=# host_available_mib=#

@@ -134,6 +134,16 @@ impl Stop {
         Self::Threw(message.as_bytes().to_vec())
     }
 
+    /// The error of a request that was admitted. Its prompt and options were
+    /// checked before, so an exception about an argument or a length is about
+    /// one that the server chose.
+    pub(crate) fn admitted(self) -> Self {
+        match self {
+            Self::Invalid(message) | Self::TooLong { message, .. } => Self::Threw(message),
+            stop => stop,
+        }
+    }
+
     /// Reads what a callback of the model reports.
     pub(crate) fn of(failure: &GufoTextModelFailure) -> Self {
         let Ok(message) = crate::calls::copy(text(failure.message)) else {

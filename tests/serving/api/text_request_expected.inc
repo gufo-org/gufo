@@ -216,6 +216,14 @@ const std::pair<std::string_view, int> kClasses[] = {
     {std::string_view("/lora-adapters 503 scheduler_stopping: \357\277\275 bad \357\277\275\357\277\275 end", 57), 1},
     {std::string_view("/lora-adapters 507 insufficient_memory_permanent: h\303\251 \342\202\254", 57), 1},
     {std::string_view("/tokenize 200", 13), 118},
+    {std::string_view("/tokenize 400 context_length_exceeded: ", 39), 1},
+    {std::string_view("/tokenize 400 context_length_exceeded: a\"\\", 42), 1},
+    {std::string_view("/tokenize 400 context_length_exceeded: h\303\251 \342\202\254", 46), 1},
+    {std::string_view("/tokenize 400 context_length_exceeded: \357\277\275 bad \357\277\275\357\277\275 end", 57), 1},
+    {std::string_view("/tokenize 400 invalid_prompt: ", 30), 1},
+    {std::string_view("/tokenize 400 invalid_prompt: cut \357\277\275", 37), 1},
+    {std::string_view("/tokenize 400 invalid_prompt: h\303\251 \342\202\254", 37), 2},
+    {std::string_view("/tokenize 400 invalid_prompt: \357\277\275 bad \357\277\275\357\277\275 end", 48), 2},
     {std::string_view("/tokenize 400 invalid_request: 'add_special' is supported only as false", 71), 15},
     {std::string_view("/tokenize 400 invalid_request: 'add_special' must be a boolean", 62), 18},
     {std::string_view("/tokenize 400 invalid_request: 'content' must be a string", 57), 279},
@@ -231,11 +239,9 @@ const std::pair<std::string_view, int> kClasses[] = {
     {std::string_view("/tokenize 429 client_queue_full: a\"\\", 36), 1},
     {std::string_view("/tokenize 429 queue_full: ", 26), 1},
     {std::string_view("/tokenize 429 queue_full: cut \357\277\275", 33), 1},
-    {std::string_view("/tokenize 500 body: {\"error\":{\"message\":\"\\xff bad \\xc0\\xaf end\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}", 115), 4},
-    {std::string_view("/tokenize 500 body: {\"error\":{\"message\":\"cut \\xe2\\x82\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}", 106), 2},
-    {std::string_view("/tokenize 500 server_exception: a\"\\", 35), 1},
-    {std::string_view("/tokenize 500 server_exception: generation failed", 49), 3},
-    {std::string_view("/tokenize 500 server_exception: h\303\251 \342\202\254", 39), 3},
+    {std::string_view("/tokenize 500 body: {\"error\":{\"message\":\"\\xff bad \\xc0\\xaf end\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}", 115), 1},
+    {std::string_view("/tokenize 500 body: {\"error\":{\"message\":\"cut \\xe2\\x82\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}", 106), 1},
+    {std::string_view("/tokenize 500 server_exception: generation failed", 49), 1},
     {std::string_view("/tokenize 500 server_exception: plain", 37), 3},
     {std::string_view("/tokenize 500 server_exception: unknown server error", 52), 6},
     {std::string_view("/tokenize 501 not_implemented: endpoint not implemented on this text model", 74), 8},
@@ -342,5 +348,5 @@ const std::pair<std::string_view, int> kClasses[] = {
     {std::string_view("/v1/responses/input_tokens 503 device_lost: a\"\\", 47), 1},
 };
 
-constexpr std::uint64_t kGeneratedDigest = 0x944f23ad8e7c087dULL;
+constexpr std::uint64_t kGeneratedDigest = 0x2dcdf85a22dd6edfULL;
 // clang-format on

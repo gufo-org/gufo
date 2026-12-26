@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -46,8 +47,10 @@ class GitHub:
     def api(self, path, data=None, method=None, missing=False, deadline=None, once=False):
         # Rate-limit waits never outlast the caller's deadline (an hour by default).
         # `once`: a gateway error may hide a request that took effect, so do not repeat it.
+        # A dropped connection may hide one too, so only reads are repeated after that.
         deadline = time.monotonic() + 3600 if deadline is None else deadline
-        retries = 0
+        reads = data is None and method in (None, 'GET') and not once
+        retries = drops = 0
         while True:
             request = Request(self.root + path, method=method,
                               data=None if data is None else json.dumps(data).encode(),
@@ -67,6 +70,10 @@ class GitHub:
                         error, retries, deadline, self.pause):
                     raise
                 retries += 1
+            except (OSError, HTTPException) as error:
+                if not reads or not wait_out_dropped_connection(error, drops, deadline, self.pause):
+                    raise
+                drops += 1
 
     def artifacts(self, run, name, deadline=None):
         # Filtering by name avoids pagination through unrelated model results.
@@ -150,6 +157,16 @@ def wait_out_rate_limit(error, retries, deadline, pause=None):
         return False
     reason = "unavailable" if error.code >= 500 else "rate limited"
     print(f"GitHub API {reason} (HTTP {error.code}); retrying in {delay:.0f}s", flush=True)
+    (pause or time.sleep)(delay)
+    return True
+
+
+def wait_out_dropped_connection(error, drops, deadline, pause=None):
+    """Sleep briefly after a connection that failed or broke off and return True, or return False to fail now."""
+    delay = 5 * 2 ** drops + random.uniform(1, 10)
+    if drops >= 5 or time.monotonic() + delay > deadline:
+        return False
+    print(f"GitHub API connection failed ({type(error).__name__}); retrying in {delay:.0f}s", flush=True)
     (pause or time.sleep)(delay)
     return True
 
@@ -288,7 +305,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def signed_url(github, artifact, deadline):
-    retries = 0
+    retries = drops = 0
     while True:
         request = Request(github.root + f"/actions/artifacts/{artifact}/zip", headers={
             'Authorization': 'Bearer ' + os.environ['GH_TOKEN']})
@@ -303,6 +320,11 @@ def signed_url(github, artifact, deadline):
                 continue
             print(f'Artifact download URL refused: {describe(error)}', flush=True)
             raise RuntimeError(f'Cannot obtain artifact download URL: HTTP {error.code}') from None
+        except (OSError, HTTPException) as error:
+            if not wait_out_dropped_connection(error, drops, deadline):
+                raise
+            drops += 1
+            continue
         raise RuntimeError('Expected an artifact download redirect')
 
 

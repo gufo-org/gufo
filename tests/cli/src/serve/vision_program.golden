@@ -247,7 +247,7 @@ exit=0
   | [INFO] [image] request=r6 event=generated mode=generate seed=7 size=256x256 references=0 steps=4 prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
   | [INFO] [http] request=r6 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
   | [INFO] [http] request=r7 event=received method=POST path=/v1/images/generations body_bytes=69
-  | [WARN] [http] request=r7 event=completed method=POST path=/v1/images/generations status=404 duration_ms=N outcome=completed  error_code=model_not_found rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r7 event=completed method=POST path=/v1/images/generations status=404 duration_ms=N outcome=completed error_code=model_not_found rss_mib=N host_available_mib=N
   | [INFO] [http] request=r8 event=received method=POST path=/v1/images/edits body_bytes=328
   | [ERROR] [model] image 256x256 steps=0 seed=1 background=0 images=1 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
   | [ERROR] [model] began answer
@@ -280,7 +280,7 @@ exit=0
   | [INFO] [image] request=r6 event=generated mode=generate seed=7 size=256x256 references=0 steps=4 prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
   | [INFO] [http] request=r6 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
   | [INFO] [http] request=r7 event=received method=POST path=/v1/images/generations body_bytes=69
-  | [WARN] [http] request=r7 event=completed method=POST path=/v1/images/generations status=404 duration_ms=N outcome=completed  error_code=model_not_found rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r7 event=completed method=POST path=/v1/images/generations status=404 duration_ms=N outcome=completed error_code=model_not_found rss_mib=N host_available_mib=N
   | [INFO] [http] request=r8 event=received method=POST path=/v1/images/edits body_bytes=328
   | [ERROR] [model] image 256x256 steps=0 seed=1 background=0 images=1 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
   | [ERROR] [model] began answer
@@ -313,9 +313,9 @@ exit=0
   | [INFO] [image] request=r6 event=generated mode=generate seed=7 size=256x256 references=0 steps=4 prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
   | [INFO] [http] request=r6 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
   | [INFO] [http] request=r7 event=received method=POST path=/v1/images/generations body_bytes=69
-  | [WARN] [http] request=r7 event=completed method=POST path=/v1/images/generations status=404 duration_ms=N outcome=completed  error_code=model_not_found rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r7 event=completed method=POST path=/v1/images/generations status=404 duration_ms=N outcome=completed error_code=model_not_found rss_mib=N host_available_mib=N
   | [INFO] [http] request=r8 event=received method=POST path=/v1/images/edits body_bytes=328
-  | [WARN] [http] request=r8 event=completed method=POST path=/v1/images/edits status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r8 event=completed method=POST path=/v1/images/edits status=400 duration_ms=N outcome=completed error_code=invalid_request rss_mib=N host_available_mib=N
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] unloaded
 --- model 6 options
@@ -384,7 +384,7 @@ exit=0
   | [INFO] [image] request=r6 event=generated mode=generate seed=7 size=256x256 references=0 steps=6 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
   | [INFO] [http] request=r6 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
   | [INFO] [http] request=r7 event=received method=POST path=/v1/images/generations body_bytes=69
-  | [WARN] [http] request=r7 event=completed method=POST path=/v1/images/generations status=404 duration_ms=N outcome=completed  error_code=model_not_found rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r7 event=completed method=POST path=/v1/images/generations status=404 duration_ms=N outcome=completed error_code=model_not_found rss_mib=N host_available_mib=N
   | [INFO] [http] request=r8 event=received method=POST path=/v1/images/edits body_bytes=328
   | [ERROR] [model] image 256x256 steps=6 seed=1 background=0 images=1 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
   | [ERROR] [model] began answer
@@ -456,9 +456,9 @@ exit=0
   | [INFO] [image] request=r2 event=generated mode=generate seed=7 size=256x256 references=0 steps=9 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
   | [INFO] [http] request=r2 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
   | [INFO] [http] request=r3 event=received method=POST path=/v1/images/generations body_bytes=46
-  | [WARN] [http] request=r3 event=completed method=POST path=/v1/images/generations status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r3 event=completed method=POST path=/v1/images/generations status=400 duration_ms=N outcome=completed error_code=invalid_request rss_mib=N host_available_mib=N
   | [INFO] [http] request=r4 event=received method=POST path=/v1/images/generations body_bytes=62
-  | [WARN] [http] request=r4 event=completed method=POST path=/v1/images/generations status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r4 event=completed method=POST path=/v1/images/generations status=400 duration_ms=N outcome=completed error_code=invalid_request rss_mib=N host_available_mib=N
   | [INFO] [http] request=r5 event=received method=POST path=/v1/images/generations body_bytes=98
   | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=3 negative='blur' loras=detail:0.5,
   | [ERROR] [model] began answer
@@ -484,22 +484,22 @@ exit=0
   | [INFO] [image] request=r8 event=generated mode=generate seed=7 size=256x256 references=0 steps=4 loras=none lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
   | [INFO] [http] request=r8 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
   | [INFO] [http] request=r9 event=received method=POST path=/v1/images/generations body_bytes=79
-  | [WARN] [http] request=r9 event=completed method=POST path=/v1/images/generations status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r9 event=completed method=POST path=/v1/images/generations status=400 duration_ms=N outcome=completed error_code=invalid_request rss_mib=N host_available_mib=N
   | [INFO] [http] request=r10 event=received method=POST path=/v1/images/generations body_bytes=99
-  | [WARN] [http] request=r10 event=completed method=POST path=/v1/images/generations status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r10 event=completed method=POST path=/v1/images/generations status=400 duration_ms=N outcome=completed error_code=invalid_request rss_mib=N host_available_mib=N
   | [INFO] [http] request=r11 event=received method=POST path=/v1/images/generations body_bytes=103
-  | [WARN] [http] request=r11 event=completed method=POST path=/v1/images/generations status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r11 event=completed method=POST path=/v1/images/generations status=400 duration_ms=N outcome=completed error_code=invalid_request rss_mib=N host_available_mib=N
   | [INFO] [http] request=r12 event=received method=POST path=/v1/images/generations body_bytes=68
-  | [WARN] [http] request=r12 event=completed method=POST path=/v1/images/generations status=404 duration_ms=N outcome=completed  error_code=model_not_found rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r12 event=completed method=POST path=/v1/images/generations status=404 duration_ms=N outcome=completed error_code=model_not_found rss_mib=N host_available_mib=N
   | [INFO] [http] request=r13 event=received method=POST path=/v1/images/generations body_bytes=51
-  | [WARN] [http] request=r13 event=completed method=POST path=/v1/images/generations status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r13 event=completed method=POST path=/v1/images/generations status=400 duration_ms=N outcome=completed error_code=invalid_request rss_mib=N host_available_mib=N
   | [INFO] [http] request=r14 event=received method=POST path=/v1/images/generations body_bytes=49
   | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
   | [ERROR] [model] began throw
-  | [ERROR] [http] request=r14 event=completed method=POST path=/v1/images/generations status=500 duration_ms=N outcome=completed  error_code=image_generation_failed rss_mib=N host_available_mib=N
+  | [ERROR] [http] request=r14 event=completed method=POST path=/v1/images/generations status=500 duration_ms=N outcome=completed error_code=image_generation_failed rss_mib=N host_available_mib=N
   | [INFO] [http] request=r15 event=received method=POST path=/v1/images/generations body_bytes=50
   | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
-  | [ERROR] [http] request=r15 event=completed method=POST path=/v1/images/generations status=503 duration_ms=N outcome=completed  error_code=insufficient_gpu_memory rss_mib=N host_available_mib=N
+  | [ERROR] [http] request=r15 event=completed method=POST path=/v1/images/generations status=503 duration_ms=N outcome=completed error_code=insufficient_gpu_memory rss_mib=N host_available_mib=N
   | [INFO] [http] request=r16 event=received method=POST path=/v1/images/generations body_bytes=50
   | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
   | [ERROR] [model] began answer
@@ -519,7 +519,7 @@ exit=0
   | [INFO] [image] request=r18 event=generated mode=edit seed=1 size=256x256 references=0 steps=4 init_image=2x1 strength=1 mask=1 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
   | [INFO] [http] request=r18 event=completed method=POST path=/v1/images/edits status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
   | [INFO] [http] request=r19 event=received method=POST path=/v1/images/edits body_bytes=470
-  | [WARN] [http] request=r19 event=completed method=POST path=/v1/images/edits status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r19 event=completed method=POST path=/v1/images/edits status=400 duration_ms=N outcome=completed error_code=invalid_request rss_mib=N host_available_mib=N
   | [INFO] [http] request=r20 event=received method=POST path=/v1/images/edits body_bytes=475
   | [ERROR] [model] image 256x256 steps=0 seed=1 background=0 images=2 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
   | [ERROR] [model] began answer
@@ -533,9 +533,9 @@ exit=0
   | [INFO] [image] request=r21 event=generated mode=edit seed=1 size=256x256 references=0 steps=4 init_image=2x1 strength=0.5 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
   | [INFO] [http] request=r21 event=completed method=POST path=/v1/images/edits status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
   | [INFO] [http] request=r22 event=received method=POST path=/v1/images/edits body_bytes=262
-  | [WARN] [http] request=r22 event=completed method=POST path=/v1/images/edits status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r22 event=completed method=POST path=/v1/images/edits status=400 duration_ms=N outcome=completed error_code=invalid_request rss_mib=N host_available_mib=N
   | [INFO] [http] request=r23 event=received method=POST path=/v1/images/edits body_bytes=185
-  | [WARN] [http] request=r23 event=completed method=POST path=/v1/images/edits status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r23 event=completed method=POST path=/v1/images/edits status=400 duration_ms=N outcome=completed error_code=invalid_request rss_mib=N host_available_mib=N
   | [INFO] [http] request=r25 event=received method=POST path=/sdapi/v1/txt2img body_bytes=60
   | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
   | [ERROR] [model] began answer
@@ -599,9 +599,9 @@ exit=0
   | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
   | [ERROR] [model] began wait
   | [INFO] [http] request=r2 event=received method=POST path=/v1/images/generations body_bytes=49
-  | [WARN] [http] request=r2 event=completed method=POST path=/v1/images/generations status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r2 event=completed method=POST path=/v1/images/generations status=499 duration_ms=N outcome=disconnected error_code=cancelled rss_mib=N host_available_mib=N
   | [ERROR] [model] cancelled wait
-  | [WARN] [http] request=r1 event=completed method=POST path=/v1/images/generations status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/images/generations status=499 duration_ms=N outcome=disconnected error_code=cancelled rss_mib=N host_available_mib=N
   | [INFO] [http] request=r3 event=received method=POST path=/v1/images/generations body_bytes=50
   | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
   | [ERROR] [model] began answer
@@ -624,7 +624,7 @@ exit=75
   | [ERROR] [model] finished lose
   | [ERROR] [image] event=device_lost remedy=restart reason=the device is lost
   | [ERROR] [server] event=device_lost_shutdown exit_status=75 timeout_s=10
-  | [ERROR] [http] request=r1 event=completed method=POST path=/v1/images/generations status=503 duration_ms=N outcome=completed  error_code=device_lost rss_mib=N host_available_mib=N
+  | [ERROR] [http] request=r1 event=completed method=POST path=/v1/images/generations status=503 duration_ms=N outcome=completed error_code=device_lost rss_mib=N host_available_mib=N
   | [INFO] [server] event=shutdown_requested signal=15
 === image cancel /sdapi/v1/txt2img ===
 after: 200 {"created":N,"data":[{"b64_json":"<1164 characters, 30b0cb6e6ebe>"}]}
@@ -682,7 +682,7 @@ exit=0
   | [ERROR] [model] began wait
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] cancelled wait
-  | [WARN] [http] request=r1 event=completed method=POST path=/v1/images/generations status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/images/generations status=499 duration_ms=N outcome=disconnected error_code=cancelled rss_mib=N host_available_mib=N
   | [ERROR] [model] unloaded
 === image stop during 'hold' ===
 the client reads: ''
