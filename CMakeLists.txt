@@ -420,7 +420,10 @@ if (ENGINE_ENABLE_HIP)
   if (BUILD_TESTING)
     target_compile_options(gufo_mem_hip PRIVATE -UNDEBUG)
   endif()
-  add_library(gufo_hip_host STATIC src/runtime/hip/host_allocations.cpp)
+  add_library(gufo_hip_host STATIC src/runtime/hip/buffer_sink.cpp
+    src/runtime/hip/host_allocations.cpp)
+  # buffer_sink.cpp allocates through managed_alloc.hpp (HIP builds only).
+  target_compile_definitions(gufo_hip_host PRIVATE ENGINE_ENABLE_HIP=1)
   target_link_libraries(gufo_hip_host PUBLIC hip::host gufo_platform gufo_mem_hip)
   # HIP loads ROCr through libamdhip64's own RUNPATH, so a build tree runs
   # the unpatched runtime unless LD_LIBRARY_PATH names the patched one (the

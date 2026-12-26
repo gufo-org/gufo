@@ -13,6 +13,7 @@ target_include_directories(managed_alloc_test BEFORE PRIVATE
 
 gufo_add_test(buffer_sink_test
   SOURCES buffer_sink_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/runtime/hip/buffer_sink.cpp
   LIBS gufo_ext_runtime gufo_mem
   LABELS cpu core)
 target_compile_definitions(buffer_sink_test PRIVATE ENGINE_ENABLE_HIP=1)

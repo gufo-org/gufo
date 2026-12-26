@@ -8,10 +8,8 @@
 #include <string>
 #include <vector>
 
-#include "src/runtime/hip/device_error.hpp"
 #include "src/runtime/hip/heap_placement.hpp"
 #include "src/runtime/hip/host_allocations.hpp"
-#include "src/runtime/hip/managed_alloc.hpp"
 
 namespace gufo::hip {
 
@@ -72,6 +70,8 @@ protected:
   std::size_t host_bytes_{0};
 };
 
+/// The allocator. Its code is in buffer_sink.cpp, so that a user of this
+/// header needs neither managed_alloc.hpp nor its ENGINE_ENABLE_HIP.
 class AllocatingSink final : public BufferSink {
 public:
   AllocatingSink(std::vector<void*>& device, HostAllocations& host,
@@ -79,50 +79,14 @@ public:
       : device_(device), host_(host), error_(error) {}
 
 private:
-  void* Device(std::size_t bytes) override {
-    void* p = nullptr;
-    const hipError_t status = AllocateDevice(&p, bytes);
-    lost_ = lost_ || IsDeviceLoss(status);
-    if (Count(status == hipSuccess, bytes)) {
-      (void)hipMemset(p, 0, bytes);
-    } else {
-      p = nullptr;
-      if (error_ != nullptr)
-        *error_ = "allocation of " + std::to_string(bytes) + " bytes failed";
-    }
-    device_.push_back(p);
-    return p;
-  }
+  void* Device(std::size_t bytes) override;
   bool PinnedBytes(void** pointer, std::size_t bytes, const char* what,
-                   unsigned flags) override {
-    const bool done =
-        Count(Check(host_.Allocate(pointer, bytes, flags), what), 0);
-    host_bytes_ += done ? bytes : 0;
-    return done;
-  }
-  bool MappedView(void** pointer, void* pinned, const char* what) override {
-    return Count(Check(hipHostGetDevicePointer(pointer, pinned, 0), what), 0);
-  }
+                   unsigned flags) override;
+  bool MappedView(void** pointer, void* pinned, const char* what) override;
   bool LooseBytes(void** pointer, std::size_t bytes, const char* what,
-                  bool heap) override {
-    return Count(
-        Check(heap ? hipMalloc(pointer, bytes) : AllocateDevice(pointer, bytes),
-              what),
-        bytes);
-  }
-  bool Check(hipError_t status, const char* what) {
-    if (status == hipSuccess)
-      return true;
-    lost_ = lost_ || IsDeviceLoss(status);
-    if (error_ != nullptr)
-      *error_ = std::string(what) + ": " + hipGetErrorString(status);
-    return false;
-  }
-  bool Count(bool done, std::size_t bytes) noexcept {
-    ok_ = ok_ && done;
-    bytes_ += done ? DeviceHeapBytes(bytes) : 0;
-    return done;
-  }
+                  bool heap) override;
+  bool Check(hipError_t status, const char* what);
+  bool Count(bool done, std::size_t bytes) noexcept;
 
   std::vector<void*>& device_;
   HostAllocations& host_;
