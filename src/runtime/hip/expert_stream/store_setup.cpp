@@ -8,15 +8,21 @@
 namespace gufo::expert_stream {
 
 bool FindPiece(const Shard* shards, uint32_t n_shards, uint64_t abs_offset,
-               uint64_t bytes, uint32_t experts, Piece* piece) {
+               uint64_t bytes, uint32_t experts, Piece* piece,
+               uint64_t stride) {
   if (!piece || !experts || !bytes || bytes % experts)
     return false;
   Piece found;
   found.bytes = bytes / experts;
+  found.stride = stride ? stride : found.bytes;
+  if (found.stride < found.bytes)
+    return false;
+  // From the first expert's bytes to the end of the last one's.
+  const uint64_t span = (experts - 1) * found.stride + found.bytes;
   for (uint32_t s = 0; s < n_shards; ++s) {
     const uint64_t start = shards[s].offset;
     if (abs_offset >= start && abs_offset - start <= shards[s].size &&
-        bytes <= shards[s].size - (abs_offset - start)) {
+        span <= shards[s].size - (abs_offset - start)) {
       found.file = shards[s].file;
       found.offset = abs_offset - start;
       break;

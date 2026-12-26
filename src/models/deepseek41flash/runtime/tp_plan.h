@@ -37,39 +37,58 @@ inline uint64_t ds41_tp_count(uint64_t rank0, uint64_t rows, uint32_t rank) {
   return rank == 0 ? rank0 : rows - rank0;
 }
 
+/* The free memory a rank offers the drafter, exchanged as these bytes. */
+struct ds41_tp_rank_room {
+  /* Beside its whole share of the target, its sessions and its scratch:
+   * negative by what that share lacks, on a rank that must stream experts. */
+  int64_t headroom = 0;
+  /* Beside the same without the routed experts, which the drafter may push
+   * out to the SSD: 0 on a rank told to keep them resident. */
+  int64_t streamed = 0;
+};
+
 /* Where a TP2 pair runs the DSpark drafter. Both ranks hold half of every
- * target weight; the drafter is whole on one rank. Each rank measures its
- * headroom (free memory once its own share of the target, its sessions and
- * its scratch are planned) and the ranks exchange them, so both make the
- * same choice from the same two numbers. */
+ * target weight; the drafter is whole on one rank. The ranks exchange their
+ * room, so both make the same choice from the same numbers. */
 struct ds41_tp_drafter_placement {
   /* The rank that holds and runs the drafter; meaningless unless `fits`. */
   uint32_t rank = 0;
-  /* The chosen rank's headroom holds the drafter. When neither does, the
-   * pair decodes without it. */
+  /* The chosen rank holds the drafter, streaming experts to make room if it
+   * may. When neither can, the pair does not start. */
   bool fits = false;
 };
 
-/* The rank with more headroom takes the drafter, rank 0 on a tie, provided
- * its headroom holds `drafter_bytes`. */
-inline ds41_tp_drafter_placement ds41_tp_place_drafter(uint64_t headroom0,
-                                                       uint64_t headroom1,
-                                                       uint64_t drafter_bytes) {
+/* The rank with more headroom takes the drafter, rank 0 on a tie: the pair
+ * waits for the rank that reads more experts, so the drafter goes where the
+ * fewest are left out. The other rank takes it when that one cannot hold
+ * `drafter_bytes`. */
+inline ds41_tp_drafter_placement ds41_tp_place_drafter(
+    const ds41_tp_rank_room& room0, const ds41_tp_rank_room& room1,
+    uint64_t drafter_bytes) {
+  const auto holds = [&](const ds41_tp_rank_room& room) {
+    const int64_t most =
+        room.headroom > room.streamed ? room.headroom : room.streamed;
+    return most >= 0 && (uint64_t)most >= drafter_bytes;
+  };
   ds41_tp_drafter_placement placement;
-  placement.rank = headroom1 > headroom0 ? 1 : 0;
-  placement.fits =
-      (placement.rank == 0 ? headroom0 : headroom1) >= drafter_bytes;
+  placement.rank = room1.headroom > room0.headroom ? 1 : 0;
+  placement.fits = holds(placement.rank == 0 ? room0 : room1);
+  if (!placement.fits && holds(placement.rank == 0 ? room1 : room0)) {
+    placement.rank = 1 - placement.rank;
+    placement.fits = true;
+  }
   return placement;
 }
 
 /* The placement as a log event's fields, for both ranks to log the same. */
 inline std::string ds41_tp_drafter_event(const ds41_tp_drafter_placement& p,
-                                         uint64_t headroom0, uint64_t headroom1,
+                                         const ds41_tp_rank_room& room0,
+                                         const ds41_tp_rank_room& room1,
                                          uint64_t drafter_bytes) {
   return "event=tp_drafter_placement drafter_rank=" +
          (p.fits ? std::to_string(p.rank) : std::string("none")) +
-         " headroom_rank0=" + std::to_string(headroom0) +
-         " headroom_rank1=" + std::to_string(headroom1) +
+         " headroom_rank0=" + std::to_string(room0.headroom) +
+         " headroom_rank1=" + std::to_string(room1.headroom) +
          " drafter_bytes=" + std::to_string(drafter_bytes);
 }
 

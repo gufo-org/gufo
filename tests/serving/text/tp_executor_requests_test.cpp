@@ -404,6 +404,28 @@ TEST_CASE("RankZeroSizesCacheWithinRankOne") {
   pair.RequireSameCalls(what);
 }
 
+// A rank 1 that streams experts offers rank 0's automatic cache what its own
+// automatic cache would take, not all its host can hold.
+TEST_CASE("StreamingRankOffersItsAutomaticCache") {
+  gufo::ext::TextRunnerResourceClaim claim{};
+  claim.retained_snapshot_capacity_bytes = 10U << 20;
+  Require(gufo::server::PeerCacheOffer(claim, 2) == 10U << 20,
+          "the measured size stands in for a missing ceiling");
+  claim.retained_snapshot_ceiling_bytes = 20U << 20;
+  claim.expert_cache.prompt_cache_share_per_session_bytes = 1U << 20;
+  Require(gufo::server::PeerCacheOffer(claim, 2) == 20U << 20,
+          "a rank with resident experts offers its whole ceiling");
+  // The store is incomplete here; only its address is compared, never used.
+  std::byte storage{};
+  claim.expert_cache.store =
+      reinterpret_cast<gufo::expert_stream::Store*>(&storage);
+  Require(gufo::server::PeerCacheOffer(claim, 2) == 2U << 20,
+          "a streaming rank offers its share per session");
+  claim.retained_snapshot_ceiling_bytes = 1U << 20;
+  Require(gufo::server::PeerCacheOffer(claim, 2) == 1U << 20,
+          "its host's ceiling bounds the offer");
+}
+
 // Rank 0's disk tier may drop a file it already announced while it opens,
 // before it sends its cache budget: rank 1 keeps the removal, in order
 // behind the listing, for its store instead of failing its load.

@@ -24,15 +24,17 @@ namespace gufo::expert_stream {
  * format storing several tensors per expert back to back may use one. */
 inline constexpr uint32_t kMaxPieces = 16;
 
-/* One piece of every expert of a layer: expert e's bytes are
- * [offset + e * bytes, offset + (e + 1) * bytes) of file, as for a GGUF
- * expert tensor whose expert dimension is outermost. The store reopens the
+/* One piece of every expert of a layer: expert e's bytes are the `bytes` at
+ * offset + e * stride of file. Without a stride the experts lie back to back,
+ * as in a GGUF expert tensor whose expert dimension is outermost; with one,
+ * the piece is a part of each expert (a rank's rows). The store reopens the
  * handle for its reads (platform::ReopenRandomReadFile: unbuffered where the
  * platform allows it) and never closes `file`, which must outlive the store. */
 struct Piece {
   platform::PlatformFile file = platform::kInvalidFile;
   uint64_t offset = 0;
-  uint64_t bytes = 0;  // one expert
+  uint64_t bytes = 0;   // one expert
+  uint64_t stride = 0;  // from one expert to the next: 0 for `bytes`
 };
 
 /* The streamed experts. Layers are numbered in evaluation order: the

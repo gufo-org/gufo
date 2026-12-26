@@ -1907,18 +1907,23 @@ static uint64_t dspark_resident_bytes(const ds41_dspark_model* dspark) {
 }
 
 /* A TP2 pair holds one DSpark drafter, on the rank with more headroom for it
- * (ds41_tp_place_drafter): the ranks trade their headroom once, so both place
- * it alike, and the other rank drops it. False when it fits neither rank or
- * the trade fails. */
+ * (ds41_tp_place_drafter): the ranks trade their room once, so both place it
+ * alike, and the other rank drops it. `resident` counts this rank's whole
+ * share, `dense` the same without the routed experts, which it may stream
+ * unless `keep_experts`. False when the drafter fits neither rank or the
+ * trade fails. */
 static bool place_tp_drafter(ds41_engine* e, uint64_t available,
-                             uint64_t resident, uint64_t session_reserve) {
+                             uint64_t resident, uint64_t dense,
+                             bool keep_experts, uint64_t session_reserve) {
   const uint64_t drafter =
       dspark_resident_bytes(e->dspark) + ds41_dspark_head_bytes(e);
-  const uint64_t used = resident + session_reserve;
-  uint64_t own = available == 0 ? UINT64_MAX / 2
-                 : available > used ? available - used
-                                    : 0;
-  uint64_t peer = 0;
+  const auto beside = [&](uint64_t weights) {
+    return available == 0 ? INT64_MAX / 2
+                          : (int64_t)available -
+                                (int64_t)(weights + session_reserve);
+  };
+  ds41_tp_rank_room own{beside(resident), keep_experts ? 0 : beside(dense)};
+  ds41_tp_rank_room peer;
   std::string error;
   if (!e->tp->communicator->TransferBulk(&own, sizeof own, false, &peer,
                                          sizeof peer, false, nullptr,
@@ -1926,13 +1931,13 @@ static bool place_tp_drafter(ds41_engine* e, uint64_t available,
     fprintf(stderr, "ds41: TP drafter placement failed: %s\n", error.c_str());
     return false;
   }
-  const uint64_t headroom0 = e->tp->rank == 0 ? own : peer;
-  const uint64_t headroom1 = e->tp->rank == 0 ? peer : own;
+  const ds41_tp_rank_room& room0 = e->tp->rank == 0 ? own : peer;
+  const ds41_tp_rank_room& room1 = e->tp->rank == 0 ? peer : own;
   const ds41_tp_drafter_placement placement =
-      ds41_tp_place_drafter(headroom0, headroom1, drafter);
+      ds41_tp_place_drafter(room0, room1, drafter);
   gufo::server::Logger::LogFormatted(
       gufo::server::LogLevel::kInfo, "tp", "%s",
-      ds41_tp_drafter_event(placement, headroom0, headroom1, drafter).c_str());
+      ds41_tp_drafter_event(placement, room0, room1, drafter).c_str());
   if (!placement.fits) {
     fprintf(stderr, "ds41: the DSpark drafter fits neither TP rank\n");
     return false;
@@ -2072,14 +2077,7 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
     }
 
     /* Stream when asked to, or when the whole model does not fit. A TP2
-     * rank keeps its rows of every expert resident. */
-    if (e->tp && (opt->stream_experts == true || opt->expert_cache_bytes != 0)) {
-      fprintf(stderr, "ds41: a TP2 rank keeps every expert resident: drop --stream-experts "
-                      "and --expert-cache-bytes\n");
-      ds41_engine_close(e);
-      *out = NULL;
-      return 1;
-    }
+     * rank decides for its own rows of the experts: its peer may differ. */
     bool streaming = opt->stream_experts == true || opt->expert_cache_bytes != 0;
     if (!narrow_f32_routers(e->weights, e->model)) {
       fprintf(stderr, "ds41: failed to upload the BF16 routers\n");
@@ -2092,10 +2090,15 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
         e->weights->router_bf16
             ? (uint64_t)DS41_N_LAYER * router_elements(e->weights) * sizeof(uint16_t)
             : 0;
+    const uint64_t other_bytes = router_bytes + ds41_engine_head_sketch_bytes(e);
     uint64_t resident =
-        model_resident_bytes(e->model, e->weights, streaming) + router_bytes +
-        ds41_engine_head_sketch_bytes(e);
-    if (e->tp && e->dspark && !place_tp_drafter(e, available, resident, 2ull << 30)) {
+        model_resident_bytes(e->model, e->weights, streaming) + other_bytes;
+    if (e->tp && e->dspark &&
+        !place_tp_drafter(
+            e, available,
+            model_resident_bytes(e->model, e->weights, false) + other_bytes,
+            model_resident_bytes(e->model, e->weights, true) + other_bytes,
+            opt->stream_experts == false, 2ull << 30)) {
       ds41_engine_close(e);
       *out = NULL;
       return 1;
@@ -2103,19 +2106,7 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
     uint64_t needed = resident + dspark_resident_bytes(e->dspark) +
                             (e->tp && e->dspark ? ds41_dspark_head_bytes(e) : 0) +
                             (2ull << 30);
-    if (e->tp && available != 0 && needed > available) {
-      gufo::server::Logger::LogFormatted(
-          gufo::server::LogLevel::kError, "ds41",
-          "event=tp_rank_budget rank=%u resident_weights_bytes=%" PRIu64
-          " drafter_bytes=%" PRIu64 " session_reserve_bytes=%" PRIu64
-          " available_bytes=%" PRIu64 ": this rank's experts do not fit resident",
-          e->tp->rank, resident, dspark_resident_bytes(e->dspark), (uint64_t)(2ull << 30),
-          available);
-      ds41_engine_close(e);
-      *out = NULL;
-      return 1;
-    }
-    if (!e->tp && !streaming) {
+    if (!streaming) {
       const auto decision = gufo::expert_stream::DecideResidency(
           opt->stream_experts, needed - (2ull << 30), 2ull << 30);
       needed = decision.needed_bytes;
@@ -2129,8 +2120,7 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
             gufo::expert_stream::DescribeResidency(decision).c_str());
     }
     if (streaming) {
-      resident = model_resident_bytes(e->model, e->weights, streaming) + router_bytes +
-                 ds41_engine_head_sketch_bytes(e);
+      resident = model_resident_bytes(e->model, e->weights, streaming) + other_bytes;
     }
     if (streaming) {
       gufo::server::Logger::LogFormatted(

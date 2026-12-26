@@ -438,6 +438,12 @@ private:
   std::unique_ptr<Bulk> bulk_;
 };
 
+/// The prompt-cache backing rank 1 offers an automatic rank 0 (`peer_budget`):
+/// all its host can hold, but the automatic size of `sessions` sessions while
+/// it streams experts, which take the memory that size leaves.
+[[nodiscard]] std::size_t PeerCacheOffer(
+    const ext::TextRunnerResourceClaim& claim, std::size_t sessions);
+
 /// Rank 1's side of a TP2 pair: executes rank 0's instructions on its own
 /// states, which it creates up front in the same number and order as rank 0's
 /// pool, so a state id names corresponding states on both ranks. It keeps its

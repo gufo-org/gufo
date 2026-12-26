@@ -22,6 +22,7 @@
 #include "src/runtime/cache/ledger.hpp"
 #include "src/runtime/constraint/constraint_error.hpp"
 #include "src/runtime/logging/logging.hpp"
+#include "src/serving/text/component_text_cache.hpp"
 #include "src/serving/text/tp_executor.hpp"
 #include "src/serving/text/tp_executor_detail.hpp"
 
@@ -653,6 +654,15 @@ bool TpExecutor::FinishPeerStore(std::chrono::milliseconds bound,
   return notices;
 }
 
+std::size_t PeerCacheOffer(const ext::TextRunnerResourceClaim& claim,
+                           std::size_t sessions) {
+  const auto ceiling = claim.retained_snapshot_ceiling_bytes.value_or(
+      claim.retained_snapshot_capacity_bytes.value_or(0));
+  return claim.expert_cache.store
+             ? std::min(ceiling, ext::AutomaticRetainedBytes(claim, sessions))
+             : ceiling;
+}
+
 TpExecutor::TpExecutor(
     std::shared_ptr<TextModelRunner> runner, std::size_t state_count,
     std::shared_ptr<TpBulkSocket> bulk, std::shared_ptr<TpCallScope> scope,
@@ -694,16 +704,14 @@ TpExecutor::TpExecutor(
   choices_.resize(states_.size());
   // As rank 0's cache does: backing is sized and committed once the slots
   // exist, from what the host still holds then.
-  const auto ceiling = [&] {
-    const auto claim = runner_->ResourceClaim();
-    const auto measured = claim.retained_snapshot_capacity_bytes.value_or(0);
-    return claim.retained_snapshot_ceiling_bytes.value_or(measured);
-  }();
+  const auto claim = runner_->ResourceClaim();
+  const auto ceiling = claim.retained_snapshot_ceiling_bytes.value_or(
+      claim.retained_snapshot_capacity_bytes.value_or(0));
   // Rank 0 commits its cache's backing once its slots exist too; in
   // automatic mode it sizes that backing within this ceiling.
   std::vector<EarlyNotice> early;
   if (peer_budget) {
-    bulk_->SendCeiling(ceiling);
+    bulk_->SendCeiling(PeerCacheOffer(claim, state_count));
     store.ram_bytes = bulk_->ReceiveBudget(&early, budget_timeout);
   }
   // Only the host's ceiling bounds it here: in automatic mode rank 0 uses
@@ -728,6 +736,9 @@ TpExecutor::TpExecutor(
   Logger::Info("tp", "event=tp_peer_store_configured ram_bytes=" +
                          std::to_string(store.ram_bytes) + " disk_mirror=" +
                          (store.disk_directory.empty() ? "off" : "on"));
+  // Rank 0's cache does the same for its own experts, if it streams them.
+  FitExpertCache(claim.expert_cache, *resources_, store.ram_bytes,
+                 store.ram_bytes);
   const bool disk_tier = !store.disk_directory.empty();
   store_ = std::make_unique<cache::TpPeerStore>(resources_->allocate,
                                                 std::move(store));

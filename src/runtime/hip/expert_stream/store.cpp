@@ -308,7 +308,13 @@ struct Source {
   platform::PlatformFile file = platform::kInvalidFile;
   platform::PlatformFile direct = platform::kInvalidFile;
   uint64_t offset = 0;
-  uint64_t bytes = 0;  // one expert
+  uint64_t bytes = 0;   // one expert
+  uint64_t stride = 0;  // file bytes from one expert to the next
+  uint64_t at(uint32_t expert) const {
+    return offset + uint64_t{expert} * stride;
+  }
+  /* Whether the experts lie back to back, so neighbours read as one span. */
+  bool contiguous() const { return stride == bytes; }
 };
 
 /* An expert projection's tail in the optional MODEL.gguf.expert-tails file
@@ -1081,7 +1087,8 @@ std::unique_ptr<Store> Store::Create(const Layout& layout,
   for (const auto& pieces : layout.layers) {
     valid = valid && pieces.size() == layout.pieces;
     for (const Piece& piece : pieces)
-      valid = valid && platform::FileValid(piece.file) && piece.bytes;
+      valid = valid && platform::FileValid(piece.file) && piece.bytes &&
+              (!piece.stride || piece.stride >= piece.bytes);
   }
   if (!valid) {
     gufo::server::Logger::LogFormatted(gufo::server::LogLevel::kError, tag,
@@ -1164,6 +1171,7 @@ std::unique_ptr<Store> Store::Create(const Layout& layout,
       src.direct = handles.direct;
       src.offset = piece.offset;
       src.bytes = piece.bytes;
+      src.stride = piece.stride ? piece.stride : piece.bytes;
       max_bytes[p] = std::max(max_bytes[p], src.bytes);
       combined += src.bytes;
       store->stats.total_expert_bytes += src.bytes * store->n_expert;
@@ -1351,9 +1359,10 @@ bool Store::AttachTails(const char* path) {
       const uint32_t file = read_le<uint32_t>(h + pos + 32);
       const Source& src = store->source[l][p];
       const std::optional<uint64_t> size = platform::FileSizeBytes(src.file);
-      ok = bytes == src.bytes && base == src.offset && cut > 0 && cut < bytes &&
-           padded >= bytes - cut && file < n_files && size &&
-           *size == file_size[file];
+      // A tails file cuts whole experts: a part of each has no tail in it.
+      ok = src.contiguous() && bytes == src.bytes && base == src.offset &&
+           cut > 0 && cut < bytes && padded >= bytes - cut && file < n_files &&
+           size && *size == file_size[file];
       tail[l][p].cut = cut;
       tail[l][p].stride = padded;  // the piece size; the record stride follows
     }
@@ -1394,8 +1403,7 @@ bool Store::AttachTails(const char* path) {
       const uint64_t n = src.bytes - t.cut;
       a.resize(n);
       b.resize(n);
-      ok = read_all(src.file, a.data(), n,
-                    src.offset + (uint64_t)e * src.bytes + t.cut) &&
+      ok = read_all(src.file, a.data(), n, src.at(e) + t.cut) &&
            read_all(tails, b.data(), n, t.first + (uint64_t)e * t.stride) &&
            a == b;
     }
@@ -1642,7 +1650,7 @@ void append_projection(const Store::Impl* store, uint32_t layer, uint32_t p,
                        uint32_t e, uint8_t* dst, std::vector<ReadTask>& tasks,
                        uint64_t unit) {
   const Source& src = store->source[layer][p];
-  const uint64_t offset = src.offset + (uint64_t)e * src.bytes;
+  const uint64_t offset = src.at(e);
   const TailSource& t = store->tail[layer][p];
   if (!platform::FileValid(store->tail_file) || !t.stride) {
     append_reads(src.file, src.direct, offset, src.bytes, dst, tasks, unit);
@@ -1656,8 +1664,9 @@ void append_projection(const Store::Impl* store, uint32_t layer, uint32_t p,
 
 /* Demand read tasks. Experts with a stage row (`row_of`, assigned in
  * ascending expert order at the layer's own row size, so neighbours in the
- * file are neighbours in the stage) merge into runs, read in task_bytes tasks
- * per piece, ordered by file and offset for sequential access. An expert
+ * file are neighbours in the stage) merge into runs where a piece's experts
+ * lie back to back, read in task_bytes tasks per piece, ordered by file and
+ * offset for sequential access. An expert
  * with a base instead is read into it, its pieces one after another as in a
  * cache slot. */
 std::vector<ReadTask> build_read_tasks(const Store::Impl* store, uint32_t layer,
@@ -1689,14 +1698,13 @@ std::vector<ReadTask> build_read_tasks(const Store::Impl* store, uint32_t layer,
       const uint32_t first = e++;
       uint8_t* dst =
           store->stage[0][p] + (uint64_t)row_of[first] * src[p].bytes;
-      if (platform::FileValid(store->tail_file)) {
+      if (platform::FileValid(store->tail_file) || !src[p].contiguous()) {
         append_projection(store, layer, p, first, dst, tasks, unit);
         continue;
       }
       while (e < n_expert && row_of[e] != kNoSlot)
         ++e;
-      append_reads(src[p].file, src[p].direct,
-                   src[p].offset + (uint64_t)first * src[p].bytes,
+      append_reads(src[p].file, src[p].direct, src[p].at(first),
                    (e - first) * src[p].bytes, dst, tasks, unit);
     }
     for (uint32_t e = 0; e < n_expert; ++e)

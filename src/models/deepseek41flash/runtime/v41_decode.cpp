@@ -2509,10 +2509,22 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     return false;
   const uint16_t* shared_x16 = f16_gate ? x16 : nullptr;
   /* A TP2 prefill pass sends the shared SwiGLU rows while the routed gate
-   * and up run, and the routed rows while the shared down projection runs. */
-  const bool overlap = tp && !d->engine->expert_store && n >= kOverlapRows &&
-                       f16_gate && f16_down;
+   * and up run, and the routed rows while the shared down projection runs.
+   * Whether a rank streams its experts must not change this: one may while
+   * its peer holds them all, and both make the same exchanges. */
+  const bool overlap = tp && n >= kOverlapRows && f16_gate && f16_down;
   gufo::distributed::StartedGather sm_gather;
+  const auto start_shared_gather = [&] {
+    return gufo::distributed::StartGather(
+        *tp->communicator, tp_own(d),
+        {.offset = 0,
+         .out = d->sm,
+         .rows = n,
+         .cols0 = ds41_tp_split::kSharedRows,
+         .cols1 = DS41_N_FF_EXP - ds41_tp_split::kSharedRows,
+         .element_bytes = sizeof(float)},
+        nullptr, &sm_gather, &tp->error);
+  };
   const void* gate = nullptr;
   const void* up = nullptr;
   const void* down = nullptr;
@@ -2666,6 +2678,9 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
         return false;
       work.shared_done = true;
     }
+    // The shared rows cross the link while the missing experts are read.
+    if (overlap && !start_shared_gather())
+      return false;
     if (!ds41_expert_store_prepare(
             d->engine->expert_store, il, ranked ? ranked : d->route_ids, n,
             &gate, &up, &down, streamed_overlap, &work,
@@ -2690,15 +2705,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       if (!shared_moe(d, l, n, shared_x16, true))
         return false;
       work.shared_done = true;
-      if (overlap && !gufo::distributed::StartGather(
-                         *tp->communicator, tp_own(d),
-                         {.offset = 0,
-                          .out = d->sm,
-                          .rows = n,
-                          .cols0 = ds41_tp_split::kSharedRows,
-                          .cols1 = DS41_N_FF_EXP - ds41_tp_split::kSharedRows,
-                          .element_bytes = sizeof(float)},
-                         nullptr, &sm_gather, &tp->error))
+      if (overlap && !start_shared_gather())
         return false;
     }
     gate = dev(d, l->ffn_gate_exps);
@@ -2770,7 +2777,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   const bool streamed = d->engine->expert_store != nullptr;
   if (streamed && small && fused_pair) {
     const uint64_t expert_bytes =
-        (uint64_t)DS41_N_FF_EXP * kDim / 256 * expert_block_bytes(gate_type);
+        (uint64_t)ff * kDim / 256 * expert_block_bytes(gate_type);
     const int32_t* ids = work.gate_up_done ? work.info.miss_ids : d->route_ids;
     if (n == 1) {
       if (ds41_v41_gemv_experts_swiglu(gate_type, gate, up, expert_bytes, ids,
@@ -2878,7 +2885,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       if (ds41_v41_routed_f16_range(
               gate_type, gate, up, gu_bytes, x16, (uint32_t)used, plan_rows,
               plan_bounds, plan_tiles, n_tiles, tile_slots, d->route_w,
-              kSwigluLimit, mid16_own, 1, ff, kDim, nullptr, nullptr,
+              kSwigluLimit, mid16_own, 1, ff, kDim, gate_table, up_table,
               (int32_t)bound[i], (int32_t)bound[i + 1], 1))
         return false;
       if (i >= 2) {
@@ -2908,7 +2915,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       if (ds41_v41_routed_f16_range(
               down_type, down, nullptr, down_bytes, mid16, 1, plan_rows,
               plan_bounds, plan_tiles, n_tiles, tile_slots, nullptr, 0.0f,
-              d->down6, 0, dim_out, DS41_N_FF_EXP, nullptr, nullptr,
+              d->down6, 0, dim_out, DS41_N_FF_EXP, down_table, nullptr,
               (int32_t)bound[i], (int32_t)bound[i + 1], 1))
         return false;
     }

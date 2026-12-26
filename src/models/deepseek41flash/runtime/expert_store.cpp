@@ -102,7 +102,7 @@ ds41_expert_store* ds41_expert_store_create(const ds41_model* model,
   auto owner = std::make_unique<ds41_expert_store>();
   owner->n_expert = weights->n_expert;
   /* Each layer's gate, up and down expert tensors, found in the shard that
-   * holds them. */
+   * holds them. A TP2 rank's rows are a part of every expert. */
   gufo::expert_stream::Layout layout;
   layout.experts = owner->n_expert;
   layout.top_k = DS41_N_EXPERT_USED;
@@ -120,9 +120,10 @@ ds41_expert_store* ds41_expert_store_create(const ds41_model* model,
                                     w.ffn_down_exps};
     for (const ds41_tensor* t : tensors) {
       gufo::expert_stream::Piece piece;
-      if (!t || !gufo::expert_stream::FindPiece(shards.data(), model->n_shards,
-                                                t->abs_offset, t->bytes,
-                                                owner->n_expert, &piece))
+      if (!t || !gufo::expert_stream::FindPiece(
+                    shards.data(), model->n_shards, t->abs_offset, t->bytes,
+                    owner->n_expert, &piece,
+                    ds41_tensor_is_slice(t) ? ds41_tensor_expert_stride(t) : 0))
         return nullptr;
       layout.layers[layer].push_back(piece);
     }

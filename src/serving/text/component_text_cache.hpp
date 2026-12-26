@@ -33,6 +33,17 @@ using ext::TextRunnerState;
 using cache::ComponentCacheResources;
 using cache::ComponentCaptureBuffer;
 
+// Sizes a streamed model's expert cache once the sessions exist and the
+// prompt cache committed its backing: what the cache holds plus the memory it
+// may grow into (Store::AvailableBytes), less the runner's headroom and, in
+// host memory, the prompt-cache budget still to commit (`pending`, logged
+// with what the backing committed, which may be less than it prepared).
+// `resources` holds the `backing_bytes`; `budget` is the prompt cache's, for
+// the log. Both ranks of a TP pair do this for their own store.
+void FitExpertCache(const TextRunnerExpertCacheClaim& claim,
+                    const ComponentCacheResources& resources,
+                    std::size_t backing_bytes, std::size_t budget);
+
 // Model-independent serving orchestration; the model supplies physical storage
 // and binds its ordinary execution facade to adapter-owned slots.
 class ComponentTextCache {
