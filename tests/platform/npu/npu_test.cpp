@@ -1,15 +1,21 @@
 // The NPU API without an NPU: the sysfs probe, instruction patching, dispatch
-// libraries, and a clean refusal when no device can open.
+// libraries, a clean refusal when no device can open, and another try when a
+// signal interrupts the opening.
 #include "src/platform/npu/npu.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <utility>
 #include <vector>
+
+#include "src/platform/npu/interrupted.hpp"
 
 namespace fs = std::filesystem;
 namespace npu = gufo::npu;
@@ -117,6 +123,52 @@ void OpenWithoutNpu() {
          "opened an NPU on a machine without one");
 }
 
+// How often an opener runs that fails `failures` times with `error`, and
+// whether it opens in the end.
+template<typename E>
+std::pair<int, bool> Opens(int failures, const E& error) {
+  int calls = 0;
+  try {
+    npu::RetryInterrupted([&] {
+      if (++calls <= failures)
+        throw error;
+    });
+  } catch (const E& e) {
+    Expect(std::string(e.what()) == error.what(), "the error changed");
+    return {calls, false};
+  }
+  return {calls, true};
+}
+
+// Only an interrupted open is tried again, and not for ever.
+void InterruptedOpenIsTriedAgain() {
+  const auto system = [](int code) {
+    return std::system_error(code, std::system_category(),
+                             "mmap(addr=(nil)) failed (err=-4)");
+  };
+  const std::runtime_error text(
+      "mmap(addr=(nil)) failed (err=-4): Interrupted system call");
+  constexpr int kTries = npu::kInterruptedTries;
+  using Outcome = std::pair<int, bool>;
+  Expect(Opens(0, system(EINTR)) == Outcome(1, true), "an open that works");
+  Expect(Opens(1, system(EINTR)) == Outcome(2, true), "one EINTR");
+  Expect(Opens(kTries - 1, system(EINTR)) == Outcome(kTries, true),
+         "EINTR until the last try");
+  Expect(Opens(kTries, system(EINTR)) == Outcome(kTries, false),
+         "EINTR without end");
+  Expect(Opens(1, text) == Outcome(2, true), "EINTR only as text");
+  for (const int code : {EBUSY, EACCES, EAGAIN, ENODEV, ENOMEM})
+    Expect(Opens(1, system(code)) == Outcome(1, false),
+           "tried again after error " + std::to_string(code));
+  // The number decides when there is one, whatever the text says.
+  Expect(Opens(1, std::system_error(EBUSY, std::system_category(),
+                                    "Interrupted system call")) ==
+             Outcome(1, false),
+         "tried a busy NPU again for its text");
+  Expect(Opens(1, std::runtime_error("no such device")) == Outcome(1, false),
+         "tried again after an error without a number");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -125,6 +177,7 @@ int main(int argc, char** argv) {
     ProbeFindsOnlyXdna(argv[2]);
     DispatchAndPatch(argv[1]);
     OpenWithoutNpu();
+    InterruptedOpenIsTriedAgain();
     return 0;
   } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

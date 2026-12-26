@@ -16177,3 +16177,54 @@ replace_lora:
 {"time":<time>,"event":"response","request":"r8008","status":503,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"GPU context lost; restart required\",\"type\":\"server_error\",\"code\":\"device_lost\"}}"}\n
 {"time":<time>,"event":"request","request":"r8015","method":"POST","path":"/completion","body":"{\"prompt\":\"hi\"}"}\n
 {"time":<time>,"event":"response","request":"r8015","status":200,"outcome":"disconnected","stream":false,"body":"{\"content\":\"\",\"stop\":true,\"stopped_eos\":false,\"stopped_length\":false,\"stopped_word\":false,\"stopped_limit\":false,\"stopping_word\":\"\",\"tokens_predicted\":0,\"tokens_evaluated\":0,\"tokens_cached\":0,\"timings\":{\"prompt_n\":0,\"prompt_ms\":0,\"prompt_per_token_ms\":0,\"prompt_per_second\":0,\"predicted_n\":0,\"predicted_ms\":0,\"predicted_per_token_ms\":0,\"predicted_per_second\":0,\"cache_n\":0,\"cache_restore_ms\":0,\"cache_snapshot_ms\":0,\"cache_disk_enqueue_ms\":0,\"draft_rounds\":0,\"draft_n\":0,\"draft_n_accepted\":0},\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"total_tokens\":0,\"prompt_tokens_details\":{\"cached_tokens\":0},\"cached_tokens\":0,\"prompt_tokens_per_second\":0,\"completion_tokens_per_second\":0,\"draft_tokens\":0,\"draft_tokens_accepted\":0},\"cache_persist\":true}"}\n
+=== adapter calls that fail ===
+--- refused: POST /lora-adapters
+replace_lora: 0=1 1=-1
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r8016\r\n
+Content-Length: 100\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"only one \"adapter\"","type":"invalid_request_error","code":"invalid_request"}}
+--- too many: POST /lora-adapters
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r8017\r\n
+Content-Length: 128\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"lora entry 2: list exceeds registered adapter count","type":"invalid_request_error","code":"invalid_lora"}}
+--- GET /lora-adapters
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r8018\r\n
+Content-Length: 89\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"vector::reserve","type":"internal_error","code":"server_exception"}}
+--- length error: POST /lora-adapters
+replace_lora: 1=0.5
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r8019\r\n
+Content-Length: 89\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"vector::reserve","type":"internal_error","code":"server_exception"}}
