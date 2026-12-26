@@ -15,11 +15,7 @@ target_link_libraries(gufo_qwen_vision PUBLIC
 if (ENGINE_ENABLE_HIP)
   target_sources(gufo_qwen_vision PRIVATE
     encoder.hip
+    kernels.hip
     device_input.hip)
-  target_include_directories(gufo_qwen_vision SYSTEM PUBLIC
-    ${HIPCUB_INCLUDE_DIR}
-    ${ROCPRIM_INCLUDE_DIR})
-  # encoder.hip reaches the shared GEMM launcher, which only exists with HIP;
-  # the manifest declares the dependency because the include graph does.
-  target_link_libraries(gufo_qwen_vision PUBLIC gufo_qwen_kernels)
+  target_link_libraries(gufo_qwen_vision PUBLIC hip::host)
 endif()

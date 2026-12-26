@@ -543,3 +543,35 @@ The table gives two-leg means. The stock row uses a server without an adapter. C
 Adding gate and up to Clef (F16, ranks 21–320, 24 layers with these updates) cost 277.5 / 306.0 ms of prefill (+8.7% / +8.3%), 5.02 / 4.19 ms per decode token and 524 MiB of peak GTT over the stripped file. For the harness-hub super-adapter (F16, rank 96, all 64 layers) the increases were 412.8 / 431.1 ms (+13.2% / +12.1%), 4.58 / 4.10 ms per token and 528 MiB. The two legs agreed within 0.5 percentage points on all four prefill changes. These differences include both the extra updates and the cost of splitting the projections from SwiGLU.
 
 All adapters kept the stock greedy text on these prompts. This measures file compatibility and cost. Heretic (rank 3, outputs only) and stock returned byte-identical choices including top-5 logprobs before and after the change, with two runs per build.
+
+## Image encoding (December 26, 2026)
+
+Qwen3.8 27B, Flash-Next and Qwen4 35B-A3B share the encoder and differ only in
+the width of its last projection. Median encoder time with the Qwen4 sidecar on
+gfx1151 (`qwen_vision_bench`, synthetic images, main `980c94b92`, alternating
+order):
+
+| Image | Tokens | Main ms | New ms | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| 256x256 | 64 | 17.1 | 7.5 | 2.3x |
+| 448x448 | 196 | 52.2 | 20.4 | 2.6x |
+| 640x480 | 300 | 74.9 | 29.8 | 2.5x |
+| 1024x1024 | 1,024 | 392.7 | 136.2 | 2.9x |
+| 1280x960 | 1,200 | 497.4 | 169.4 | 2.9x |
+| 1920x1088 | 2,040 | 1,148.8 | 377.1 | 3.0x |
+| 2048x2048 | 4,096 | 3,856.8 | 1,179.7 | 3.3x |
+| 3200x2400 | 7,500 | 11,675.4 | 3,483.2 | 3.4x |
+| 4096x4096 | 16,384 | 53,043 | 15,686 | 3.4x |
+
+Time to the first token over HTTP, with default server settings and one request
+each. Four images are 2048x1365, 640x480, 400x600 and 3000x3002 pixels:
+
+| Model | 3200x2400 main | new | Four images main | new |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen4 35B-A3B Q4, MTP | 13.6 s | 5.6 s | 21.7 s | 8.9 s |
+| Qwen4 35B-A3B Q8, MTP | 13.8 s | 5.8 s | 21.9 s | 9.2 s |
+| Flash-Next Q4, MTP | 16.0 s | 8.0 s | 25.5 s | 12.6 s |
+| Qwen3.8 27B Q4 | 22.8 s | 14.7 s | 36.8 s | 24.1 s |
+
+Peak device memory of the bench process fell from 1,301 to 1,116 MiB at
+640x480 and from 2,469 to 1,594 MiB at 3200x2400.
