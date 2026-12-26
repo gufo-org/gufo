@@ -48,7 +48,7 @@ free, every 100 ms) over three requests of 32 inputs of 128 words, minus the use
 
 ## GEMM benchmark
 
-`gemm_bench_hip_test` times each encoder GEMM shape through hipBLAS and through every hipBLASLt algorithm that needs no workspace.  These are kernel timings, not request latency.  At 1,024 rows, four of the shapes compare as follows.
+`gemm_bench_hip_test`, which left the tree with hipBLASLt in December 2026, timed each encoder GEMM shape through hipBLAS and through every hipBLASLt algorithm that needs no workspace.  These are kernel timings, not request latency.  At 1,024 rows, four of the shapes compare as follows.
 
 | Shape | hipBLAS | Best hipBLASLt |
 | --- | ---: | ---: |

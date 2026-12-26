@@ -42,8 +42,10 @@ void LaunchVisionAttention(const void* query, const void* key,
 /// Spatial 3x3 average, sqrt(768) scaling and projector input RMS norm, packed.
 void LaunchVisionPool(const float* state, void* pooled, std::uint32_t rows,
                       std::uint32_t columns, hipStream_t stream);
-/// Replace text placeholder rows in both the residual and PLE input copy.
+/// Replaces `count` placeholder rows from `first` on in both the residual and
+/// the packed embeddings of a text batch of `rows` rows.
 void LaunchVisionInsert(const float* features, float* state, void* embeddings,
-                        std::size_t tokens, hipStream_t stream);
+                        std::size_t rows, std::size_t first, std::size_t count,
+                        hipStream_t stream);
 }  // namespace gufo::models::embedding_gemma2::hip
 #endif

@@ -73,7 +73,6 @@ endif()
 gufo_extension_target(
   NAME gufo_embedding_gemma2_hip
   SOURCES
-    hip/blas.cpp
     hip/encoder_runtime.cpp
     npu/audio_npu.cpp
     npu/encoder_cpu.cpp
@@ -87,7 +86,6 @@ gufo_extension_target(
     gufo_qwen_npu
     hip::host
     roc::hipblas
-    roc::hipblaslt
     roc::rocblas
 )
 
@@ -95,8 +93,8 @@ if(TARGET gufo_embedding_gemma2_hip)
   gufo_extension_hip_sources(gufo_embedding_gemma2_hip
     SOURCES
       hip/audio_runtime.hip
-      hip/ops.hip
       hip/projections.hip
+      hip/text_ops.hip
       hip/vision_ops.hip
   )
   target_include_directories(gufo_embedding_gemma2_hip PUBLIC

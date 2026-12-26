@@ -21,12 +21,12 @@ set_tests_properties(embedding_gemma2_loader_test PROPERTIES
   SKIP_RETURN_CODE 77)
 
 if (ENGINE_ENABLE_HIP AND TARGET gufo_embedding_gemma2_hip)
-  add_executable(embedding_gemma2_attention_hip_test attention_hip_test.cpp)
-  target_link_libraries(embedding_gemma2_attention_hip_test PRIVATE
+  add_executable(embedding_gemma2_text_ops_hip_test text_ops_hip_test.cpp)
+  target_link_libraries(embedding_gemma2_text_ops_hip_test PRIVATE
     gufo_embedding_gemma2_hip hip::host)
-  add_test(NAME embedding_gemma2_attention_hip_test
-    COMMAND embedding_gemma2_attention_hip_test)
-  set_tests_properties(embedding_gemma2_attention_hip_test PROPERTIES
+  add_test(NAME embedding_gemma2_text_ops_hip_test
+    COMMAND embedding_gemma2_text_ops_hip_test)
+  set_tests_properties(embedding_gemma2_text_ops_hip_test PROPERTIES
     LABELS "hip;gpu;models;embedding-gemma2;attention;quality;embedding-gemma2-gpu"
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE)
@@ -71,16 +71,6 @@ if (ENGINE_ENABLE_HIP AND TARGET gufo_embedding_gemma2_hip)
     COMMAND embedding_gemma2_embedding_golden_hip_test)
   set_tests_properties(embedding_gemma2_embedding_golden_hip_test PROPERTIES
     LABELS "hip;gpu;models;embedding-gemma2;embedding;quality;external-model;embedding-gemma2-gpu"
-    SKIP_RETURN_CODE 77
-    RUN_SERIAL TRUE)
-
-  add_executable(embedding_gemma2_gemm_bench_hip_test gemm_bench_hip_test.cpp)
-  target_link_libraries(embedding_gemma2_gemm_bench_hip_test PRIVATE
-    gufo_embedding_gemma2_hip hip::host roc::hipblaslt)
-  add_test(NAME embedding_gemma2_gemm_bench_hip_test
-    COMMAND embedding_gemma2_gemm_bench_hip_test)
-  set_tests_properties(embedding_gemma2_gemm_bench_hip_test PROPERTIES
-    LABELS "hip;gpu;models;embedding-gemma2;benchmark;slow"
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE)
 endif()

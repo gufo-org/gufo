@@ -5,11 +5,13 @@
 | Check | Result |
 | --- | --- |
 | Token IDs versus Hugging Face `tokenizers` | 95/95 fixture cases identical, covering whitespace runs, byte fallback and special tokens |
-| GPU embedding versus sentence-transformers float32 | Cosine 0.999985 worst of 10 probes, 0.999998 best |
+| GPU embedding versus sentence-transformers float32 | Cosine 0.999976 worst of 10 probes, 0.999999 best |
 | Same probes, Hugging Face BF16 versus float32 | Cosine 0.999867 worst, which is the checkpoint's own precision noise |
 | Matryoshka 128 / 256 / 512 after renormalization | Worst cosine 0.999987 against the same truncation of the reference |
 | GPU versus Gufo float32 CPU reference | Cosine 0.999992 or better on four sequences |
-| Packing sequences in one batch versus alone | Cosine 0.999987 or better.  The tuned GEMM can choose a different algorithm for a different batch size |
+| Same, 600 excerpts of prose, code and data (December 26, 2026) | Cosine 0.999978 worst, 0.9999957 mean.  The hipBLASLt encoder before it had 0.999967 and 0.9999957 |
+| GPU vision tower versus the same graph in float64, 120 images of 48 to 950 pixels a side | Relative L2 error 0.0135 mean, 0.0273 worst.  The tower before December 2026 had 0.0135 and 0.0270 |
+| Text in a batch, or among other requests, versus alone | Bit-identical (16 to 512 words).  Every text begins at a multiple of 16 rows, and the kernels add up in an order that does not depend on the row |
 | Windowed attention beyond the 512-token radius | A 2,349-token probe matches the reference at cosine 0.999990 |
 | NPU (`--npu`, December 25, 2026) versus sentence-transformers float32 | Cosine 0.999656 worst of the probes, 0.999962 mean.  The layers' products run in bfp16 |
 | NPU versus GPU, 40 excerpts of 2,048 to 8,192 tokens | Cosine 0.99974 worst, 0.99980 mean |
@@ -30,7 +32,7 @@ The [reference model](https://huggingface.co/google/embeddinggemma-2/tree/914f7f
 ## Image and mixed-input parity
 
 Requalified October 24, 2026, on gfx1151 after rebasing onto main `1fafd5ad`,
-with the same pinned BF16 checkpoint and main's hipBLASLt text GEMMs.
+with the same pinned BF16 checkpoint and the hipBLASLt GEMMs of that time.
 Seven independent probes (eight images) cover upsampling, downsampling,
 unchanged size, landscape/portrait/extreme aspect ratios, image plus text,
 two images in one input, and Frigate's trailing newline.

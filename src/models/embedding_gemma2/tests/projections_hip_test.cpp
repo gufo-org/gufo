@@ -16,111 +16,12 @@
 
 #include "src/models/embedding_gemma2/hip/projections.hpp"
 #include "src/models/embedding_gemma2/hip/vision_ops.hpp"
+#include "src/models/embedding_gemma2/tests/hip_oracle.hpp"
 
 namespace hip = gufo::models::embedding_gemma2::hip;
+using namespace gufo::models::embedding_gemma2::oracle;
 
 namespace {
-
-using Bf16 = std::uint16_t;
-constexpr float kNan = std::numeric_limits<float>::quiet_NaN();
-
-void Check(bool condition, const std::string& message) {
-  if (!condition)
-    throw std::runtime_error(message);
-}
-void Ok(hipError_t status) {
-  Check(status == hipSuccess, hipGetErrorString(status));
-}
-
-Bf16 Round(float value) {
-  const auto bits = std::bit_cast<std::uint32_t>(value);
-  return static_cast<Bf16>((bits + 0x7fffU + ((bits >> 16) & 1U)) >> 16);
-}
-double Load(Bf16 bits) {
-  return std::bit_cast<float>(static_cast<std::uint32_t>(bits) << 16);
-}
-
-template<class T>
-class Device {
-public:
-  explicit Device(const std::vector<T>& host) : size_(host.size()) {
-    Ok(hipMalloc(&data_, size_ * sizeof(T)));
-    Ok(hipMemcpy(data_, host.data(), size_ * sizeof(T), hipMemcpyHostToDevice));
-  }
-  ~Device() { (void)hipFree(data_); }
-  Device(const Device&) = delete;
-  Device& operator=(const Device&) = delete;
-  T* get() const { return static_cast<T*>(data_); }
-  std::vector<T> Read(hipStream_t stream) const {
-    Ok(hipGetLastError());
-    Ok(hipStreamSynchronize(stream));
-    std::vector<T> host(size_);
-    Ok(hipMemcpy(host.data(), data_, size_ * sizeof(T), hipMemcpyDeviceToHost));
-    return host;
-  }
-
-private:
-  void* data_{nullptr};
-  std::size_t size_;
-};
-
-struct Matrix {
-  std::uint32_t rows, columns;
-  std::vector<Bf16> data;
-  double at(std::uint32_t row, std::uint32_t column) const {
-    return Load(data[std::size_t{row} * columns + column]);
-  }
-};
-
-Matrix Random(std::uint32_t rows, std::uint32_t columns, float scale,
-              std::mt19937* rng) {
-  std::normal_distribution<float> normal(0.0F, scale);
-  Matrix m{rows, columns, std::vector<Bf16>(std::size_t{rows} * columns)};
-  for (Bf16& x : m.data)
-    x = Round(normal(*rng));
-  return m;
-}
-
-// Packed activations. NaNs behind the last row must not reach the results.
-std::vector<Bf16> Packed(const Matrix& m) {
-  const std::uint32_t rows = hip::PaddedRows(m.rows);
-  std::vector<Bf16> packed(std::size_t{rows} * m.columns, Round(kNan));
-  for (std::uint32_t r = 0; r < m.rows; ++r)
-    for (std::uint32_t c = 0; c < m.columns; ++c)
-      packed[hip::PackedIndex(rows, r, c)] =
-          m.data[std::size_t{r} * m.columns + c];
-  return packed;
-}
-std::vector<Bf16> PackedWeights(const Matrix& m, bool gated = false) {
-  std::vector<Bf16> packed(m.data.size());
-  hip::PackWeights(m.data.data(), m.rows, m.columns, gated, packed.data());
-  return packed;
-}
-
-struct Exact {
-  double sum{0.0}, magnitude{0.0};
-};
-Exact Dot(const Matrix& input, std::uint32_t row, const Matrix& weight,
-          std::uint32_t channel) {
-  Exact e;
-  for (std::uint32_t k = 0; k < input.columns; ++k) {
-    const double product = input.at(row, k) * weight.at(channel, k);
-    e.sum += product;
-    e.magnitude += std::abs(product);
-  }
-  return e;
-}
-
-// Half a unit in the last place of a BF16 number.
-double HalfUnit(double x) {
-  return std::ldexp(1.0, std::ilogb(std::max(std::abs(x), 1e-30)) - 8);
-}
-
-constexpr double kFloatError = 0x1p-24;
-// The rows of one input that are compared: all of a few, some of many.
-std::uint32_t Step(std::uint32_t rows) {
-  return rows > 100 ? 29 : 1;
-}
 
 void TestProjection(std::uint32_t rows, std::uint32_t channels,
                     std::uint32_t inner, hipStream_t stream) {
@@ -156,18 +57,13 @@ void TestProjection(std::uint32_t rows, std::uint32_t channels,
   Matrix last{1, inner, {}};
   last.data.assign(input.data.end() - inner, input.data.end());
   const Device<Bf16> alone(Packed(last));
-  const Device<float> z(std::vector<float>(channels));
+  const Device<float> z(std::vector<float>(channels, 0.0F));
   hip::LaunchProjection(w.get(), alone.get(), 1, z.get(), channels, inner,
                         stream);
   const std::vector<float> single = z.Read(stream);
   Check(std::equal(single.begin(), single.end(),
                    actual.begin() + std::size_t{rows - 1} * channels),
         "a row alone differs from the same row in a batch");
-}
-
-double Gelu(double x) {
-  return 0.5 * x *
-         (1.0 + std::tanh(std::sqrt(2.0 / M_PI) * (x + 0.044715 * x * x * x)));
 }
 
 void TestGated(std::uint32_t rows, std::uint32_t width, std::uint32_t inner,
@@ -201,19 +97,6 @@ void TestGated(std::uint32_t rows, std::uint32_t width, std::uint32_t inner,
   std::cout << "gated " << rows << "x" << width << "x" << inner << ": error "
             << worst << '\n';
   Check(worst < 8.0, "gated projection differs from the oracle");
-}
-
-std::vector<double> Normalized(const std::vector<double>& x,
-                               const Matrix& weight, double epsilon) {
-  double squares = 0.0;
-  for (const double v : x)
-    squares += v * v;
-  const double scale =
-      1.0 / std::sqrt(squares / static_cast<double>(x.size()) + epsilon);
-  std::vector<double> y(x.size());
-  for (std::size_t i = 0; i < x.size(); ++i)
-    y[i] = x[i] * scale * weight.at(0, static_cast<std::uint32_t>(i));
-  return y;
 }
 
 void TestNorms(std::uint32_t rows, std::uint32_t width, hipStream_t stream) {

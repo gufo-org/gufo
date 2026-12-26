@@ -39,11 +39,13 @@ void LaunchPackedNorm(const float* state, const void* weight, void* output,
                       std::size_t rows, std::uint32_t width, float epsilon,
                       hipStream_t stream);
 
-/// state += RMS norm of `update` times `weight`, and then, unless `next_weight`
-/// is null, output = RMS norm of `state` times `next_weight`.
+/// state = (state + RMS norm of `update` times `weight`) * scalar. Then, unless
+/// `output` is null, it gets the RMS norm of `state` times `next_weight`, or
+/// just `state` if that is null, rounded to BF16.
 void LaunchResidualNorm(const float* update, const void* weight, float* state,
                         const void* next_weight, void* output, std::size_t rows,
-                        std::uint32_t width, float epsilon, hipStream_t stream);
+                        std::uint32_t width, float epsilon, hipStream_t stream,
+                        float scalar = 1.0F);
 
 }  // namespace gufo::models::embedding_gemma2::hip
 #endif

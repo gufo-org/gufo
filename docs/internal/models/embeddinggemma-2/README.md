@@ -198,7 +198,7 @@ Malformed or over-budget clips return 400 `invalid_video_input`.
 
 ## Requests
 
-Loading uploads the 540 MB text backbone, unmaps the checkpoint so the weights stay only in device memory, and then runs a short warm-up.  The warm-up times each hipBLASLt algorithm that needs no scratch space for each matrix shape and row bucket the encoder uses and keeps the fastest, so the first request pays no tuning cost.  The choice can differ between loads, which changes float32 accumulation order but not the result beyond rounding.
+Loading packs the 540 MB text backbone into the order the matrix cores read, uploads it, unmaps the checkpoint so the weights stay only in device memory, and then runs one short text, so that the first request finds every kernel loaded.  The choice of kernels is fixed, so every load gives the same bits.
 
 The first image or audio request uploads that modality's tower and projector; subsequent requests reuse them.
 

@@ -15,23 +15,6 @@ __device__ float Sum(float value) {
   }
   return value;
 }
-// Queries, keys and values are [head][patch / 16][channel / 16] fragments, of
-// [patch % 16][channel % 16] for queries and keys and transposed for values.
-__device__ __forceinline__ std::size_t RowFragment(std::uint32_t padded,
-                                                   std::uint32_t head,
-                                                   std::uint32_t patch,
-                                                   std::uint32_t channel) {
-  return (std::size_t{head} * padded + patch / 16 * 16) * 64 +
-         channel / 8 * 128 + patch % 16 * 8 + channel % 8;
-}
-__device__ __forceinline__ std::size_t ColumnFragment(std::uint32_t padded,
-                                                      std::uint32_t head,
-                                                      std::uint32_t patch,
-                                                      std::uint32_t channel) {
-  return (std::size_t{head} * padded + patch / 16 * 16) * 64 +
-         channel / 16 * 256 + patch % 16 / 8 * 128 + channel % 16 * 8 +
-         patch % 8;
-}
 __global__ void Pixels(const float* input, std::uint16_t* output,
                        std::uint32_t patches) {
   const std::size_t i = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x;
@@ -63,6 +46,7 @@ __global__ __launch_bounds__(kTileThreads) void Qkv(
     return;
   const unsigned slot = threadIdx.x % 16, half = threadIdx.x % 32 / 16;
   const std::uint32_t head = blockIdx.y % 12, role = blockIdx.y / 12;
+  const std::size_t head_offset = std::size_t{head} * padded * 64;
   const std::uint32_t first = tile.row + tile.part * 16;
   Sums own[kTileFragments];
   Sums squares = 0.0F;
@@ -93,7 +77,7 @@ __global__ __launch_bounds__(kTileThreads) void Qkv(
       for (int z = 0; z < 8; ++z)
         x[z] = row + z < patches ? x[z] : 0.0F;
       *reinterpret_cast<HalfFragment*>(
-          value + ColumnFragment(padded, head, row, i * 16 + slot)) = Pack(x);
+          value + head_offset + PackedValueIndex(64, row, i * 16 + slot)) = Pack(x);
     }
     return;
   }
@@ -121,10 +105,10 @@ __global__ __launch_bounds__(kTileThreads) void Qkv(
     const Sums cosine = LoadSums(turn), sine = LoadSums(turn + 16);
     const Sums a = own[axis * 2], b = own[axis * 2 + 1];
     *reinterpret_cast<HalfFragment*>(
-        target + RowFragment(padded, head, patch, axis * 32 + half * 8)) =
+        target + head_offset + PackedHeadIndex(64, patch, axis * 32 + half * 8)) =
         Pack(a * cosine - b * sine);
     *reinterpret_cast<HalfFragment*>(
-        target + RowFragment(padded, head, patch, axis * 32 + 16 + half * 8)) =
+        target + head_offset + PackedHeadIndex(64, patch, axis * 32 + 16 + half * 8)) =
         Pack(b * cosine + a * sine);
   }
 }
@@ -273,11 +257,13 @@ __global__ void Pool(const float* state, std::uint16_t* output,
   }
 }
 __global__ void Insert(const float* features, float* state,
-                       std::uint16_t* embeddings, std::size_t count) {
-  const std::size_t i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i < count) {
-    embeddings[i] = Round(features[i]);
-    state[i] = ToFloat(embeddings[i]);
+                       std::uint16_t* embeddings, std::uint32_t rows,
+                       std::uint32_t first, std::uint32_t count) {
+  const std::size_t i = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x;
+  if (i < std::size_t{count} * 512) {
+    const std::uint16_t x = Round(features[i]);
+    embeddings[PackedIndex(PaddedRows(rows), first + i / 512, i % 512)] = x;
+    state[std::size_t{first} * 512 + i] = ToFloat(x);
   }
 }
 }  // namespace
@@ -335,8 +321,11 @@ void LaunchVisionPool(const float* state, void* pooled, std::uint32_t rows,
       state, static_cast<std::uint16_t*>(pooled), rows * columns / 9, columns);
 }
 void LaunchVisionInsert(const float* features, float* state, void* embeddings,
-                        std::size_t tokens, hipStream_t stream) {
-  Insert<<<static_cast<unsigned>((tokens * 512 + 255) / 256), 256, 0, stream>>>(
-      features, state, static_cast<std::uint16_t*>(embeddings), tokens * 512);
+                        std::size_t rows, std::size_t first, std::size_t count,
+                        hipStream_t stream) {
+  Insert<<<static_cast<unsigned>(count * 2), 256, 0, stream>>>(
+      features, state, static_cast<std::uint16_t*>(embeddings),
+      static_cast<std::uint32_t>(rows), static_cast<std::uint32_t>(first),
+      static_cast<std::uint32_t>(count));
 }
 }  // namespace gufo::models::embedding_gemma2::hip

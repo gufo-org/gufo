@@ -158,6 +158,13 @@ __device__ __forceinline__ HalfFragment Pack(Sums x) {
           Pack(x[6], x[7])};
 }
 
+// 0.5 x (1 + tanh(sqrt(2 / pi) (x + 0.044715 x^3))), as x / (1 + 2^-e).
+__device__ __forceinline__ float GeluTanh(float x) {
+  constexpr float kLinear = -2.30220820F, kCubic = kLinear * 0.044715F;
+  const float exponent = x * fmaf(kCubic, x * x, kLinear);
+  return x / (1.0F + __builtin_amdgcn_exp2f(exponent));
+}
+
 __device__ __forceinline__ Sums LoadSums(const float* at) {
   const Values low = *reinterpret_cast<const Values*>(at);
   const Values high = *reinterpret_cast<const Values*>(at + 4);
@@ -246,13 +253,15 @@ __device__ __forceinline__ void Combine(int part, TileSums& sum,
 #pragma unroll
       for (int i = 0; i < kTileFragments; ++i) {
         own[i] = sum[i][j];
-        // In the order of the parts from the wave's own on.
-#pragma unroll
-        for (int k = 1; k < kTileWaves; ++k) {
-          const auto& other = shared[(part + k) % kTileWaves][i];
-          own[i].s0123 += other[0][lane];
-          own[i].s4567 += other[1][lane];
-        }
+        // (0 + 1) + (2 + 3) for every part, so that a row's result does not
+        // depend on its place in the tile.
+        const auto& peer = shared[part ^ 1][i];
+        const auto& third = shared[part ^ 2][i];
+        const auto& fourth = shared[part ^ 3][i];
+        own[i].s0123 =
+            own[i].s0123 + peer[0][lane] + (third[0][lane] + fourth[0][lane]);
+        own[i].s4567 =
+            own[i].s4567 + peer[1][lane] + (third[1][lane] + fourth[1][lane]);
       }
     }
     if (j + 1 < kTileFragments)
@@ -260,28 +269,19 @@ __device__ __forceinline__ void Combine(int part, TileSums& sum,
   }
 }
 
-// own[i] = weight[channel + i * 16 ...] * input[row + part * 16 ...], both
-// packed. A lane gets eight adjacent channels of one row or, transposed, eight
-// adjacent rows of one channel. A wave refills every operand register right
-// after its last use, so that loads run ahead of the products.
+// sum[i][j] += weight[i * 16 ...] * input[j * 16 ...] over `steps` packed
+// columns of fragments. A lane gets eight adjacent channels of one row or,
+// transposed, eight adjacent rows of one channel. A wave refills every operand
+// register right after its last use, so that loads run ahead of the products.
 template<bool Transposed>
-__device__ __forceinline__ void Multiply(const std::uint16_t* weight,
-                                         const std::uint16_t* input,
-                                         int total_rows, const Tile& tile,
-                                         int channels, int inner,
-                                         Sums (&own)[kTileFragments]) {
+__device__ __forceinline__ void MultiplySteps(Bytes w, Bytes x,
+                                              int weight_stride,
+                                              int input_stride, int steps,
+                                              TileSums& sum) {
   constexpr int kN = kTileFragments;
   const unsigned slot = threadIdx.x % 16;
-  const int steps = inner / 16;
-  const int begin = steps * tile.part / kTileWaves;
-  const int end = steps * (tile.part + 1) / kTileWaves;
-  const int weight_stride = channels * 32, input_stride = total_rows * 32;
-  Bytes w =
-      (Bytes)weight + std::size_t(begin) * weight_stride + tile.channel * 32;
-  Bytes x = (Bytes)input + std::size_t(begin) * input_stride + tile.row * 32;
   unsigned weight_offset = (Transposed ? slot : Swizzle(slot)) * 16;
   unsigned input_offset = (Transposed ? Swizzle(slot) : slot) * 16;
-  TileSums sum{};
   Fragment a[kN], b[kN];
   const auto load_weight = [&](int i) {
     Barrier();
@@ -303,9 +303,9 @@ __device__ __forceinline__ void Multiply(const std::uint16_t* weight,
 #pragma unroll
   for (int j = 0; j < kN; ++j)
     load_input(j);
-  for (int step = begin; step < end; ++step) {
+  for (int step = 0; step < steps; ++step) {
     // The last step reloads itself.
-    if (step + 1 < end) {
+    if (step + 1 < steps) {
       w += weight_stride;
       x += input_stride;
     }
@@ -326,6 +326,25 @@ __device__ __forceinline__ void Multiply(const std::uint16_t* weight,
       load_input(j);
     });
   }
+}
+
+// own[i] = weight[channel + i * 16 ...] * input[row + part * 16 ...], both
+// packed.
+template<bool Transposed>
+__device__ __forceinline__ void Multiply(const std::uint16_t* weight,
+                                         const std::uint16_t* input,
+                                         int total_rows, const Tile& tile,
+                                         int channels, int inner,
+                                         Sums (&own)[kTileFragments]) {
+  const int steps = inner / 16;
+  const int begin = steps * tile.part / kTileWaves;
+  const int end = steps * (tile.part + 1) / kTileWaves;
+  const int weight_stride = channels * 32, input_stride = total_rows * 32;
+  TileSums sum{};
+  MultiplySteps<Transposed>(
+      (Bytes)weight + std::size_t(begin) * weight_stride + tile.channel * 32,
+      (Bytes)input + std::size_t(begin) * input_stride + tile.row * 32,
+      weight_stride, input_stride, end - begin, sum);
   Combine(tile.part, sum, own);
 }
 

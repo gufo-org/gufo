@@ -32,5 +32,19 @@ GUFO_EMBEDDING_GEMMA2_HOST_DEVICE constexpr std::size_t PackedIndex(
          column % 16 / 8 * 128 + row % 16 * 8 + column % 8;
 }
 
+/// The same in a head of an attention operand, which is [row / 16][column / 16]
+/// fragments: of [row % 16][column % 16] for queries and keys, and transposed
+/// for values.
+GUFO_EMBEDDING_GEMMA2_HOST_DEVICE constexpr std::size_t PackedHeadIndex(
+    std::uint32_t head_dim, std::uint32_t row, std::uint32_t column) {
+  return std::size_t{row / 16 * 16} * head_dim + column / 16 * 256 +
+         column % 16 / 8 * 128 + row % 16 * 8 + column % 8;
+}
+GUFO_EMBEDDING_GEMMA2_HOST_DEVICE constexpr std::size_t PackedValueIndex(
+    std::uint32_t head_dim, std::uint32_t row, std::uint32_t column) {
+  return std::size_t{row / 16 * 16} * head_dim + column / 16 * 256 +
+         row % 16 / 8 * 128 + column % 16 * 8 + row % 8;
+}
+
 }  // namespace gufo::models::embedding_gemma2::hip
 #endif
