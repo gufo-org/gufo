@@ -429,6 +429,250 @@ The runs used built-in MTP and the gufo-org Q4_K_M DFlash2 drafter on UD-Q4_K_XL
 
 Paired in each leg, whole minus stripped Elia was +3.3% and +3.1% of prefill at 4,096 tokens, +0.84 and +0.87 ms/token in AR, +0.23 in MTP in both legs and +0.23 and +0.17 in DFlash2. For AntiSlop it was +2.1% and +1.7%, +0.38 and +0.49, −0.10 and −0.03, and +0.05 and +0.09. Each selection returned the same choices, top-5 logprobs included, in both legs and all three modes. AntiSlop kept stock's greedy tokens on this prompt and changed the top-5 logprobs.
 
+## UD-IQ2_XXS on Strix Point, December 17, 2026
+
+Ryzen AI 9 HX 375 (Radeon 890M, gfx1150), 32 GB, on AC. Gufo branch build
+`102081b` with Unsloth's two UD-IQ2_XXS files and
+`--speculative mtp --mtp-model MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` (load RSS
+15.5 GB). llama.cpp 1.1.1-dev (build 1, commit 88405c1) Vulkan, same first file,
+`-fa on --spec-type draft-mtp --spec-draft-n-max 2`, run back to back.
+Single requests through each server's chat API, thinking off, greedy. Energy
+is the APU's package power (amdgpu `power1_input`, sampled every 0.5 s) minus
+its idle power measured for 30 s before each mode, times the request time.
+
+| Mode | Engine | Decode tok/s (400 out) | Net J/token | tok/s after 2K / 8K prompt | Prefill tok/s 2K / 8K | Net J, 8K request |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| power-saver | Gufo | 39.5 | 0.40 | 31.8 / 44.6 | 653 / 640 | 241 |
+| power-saver | llama.cpp | 36.3 | 0.42 | 33.9 / 32.5 | 316 / 310 | 363 |
+| performance | Gufo | 45.6 | 0.81 | 41.1 / 37.6 | 839 / 778 | 546 |
+| performance | llama.cpp | 39.6 | 1.19 | 35.8 / 38.8 | 349 / 398 | 921 |
+
+Draft acceptance on the 400-token answer: Gufo 269 of 452, llama.cpp 237 of
+323. Decode is memory-bound and moves little between modes; prefill doubles
+llama.cpp's in both, so an 8K request costs Gufo about a third less energy.
+Short answers after a prompt vary with draft acceptance, request by request.
+
+### Swift Q2_K_XL
+
+The same day, ukisai's Swift-Qwen4-35B-A3B Q2_K_XL (a fine-tune with
+UD-Q2_K_XL's layout: IQ3_XXS gate and up, IQ3_S and IQ4_XS down experts;
+16.2 GB first file), power-saver. Gufo needs `--cache-ram-bytes off` on this
+32 GB machine (RSS 17.6 GB). llama.cpp cannot hold the file in the 15.7 GB GPU
+window: with every layer on the GPU it fails to load (`ErrorDeviceLost`),
+and with layers 36 to 39's experts on the CPU the 8K request fails the same
+way, so it runs with layers 32 to 39's routed experts on the CPU.
+
+| Engine | Decode tok/s (400 out) | tok/s after 2K / 8K prompt | Prefill tok/s 2K / 8K |
+| --- | ---: | ---: | ---: |
+| Gufo | 40.3 | 43.1 / 47.9 | 769 / 749 |
+| llama.cpp, experts of layers 32 to 39 on the CPU | 17 | 17.2 / 15.9 | 293 / 302 |
+
+### Swift IQ2_XXS
+
+ukisai's Swift-Qwen4-35B-A3B IQ2_XXS (UD-IQ2_XXS's layout; its second file is
+the same engram file as Unsloth's), same session, power-saver. Gufo loads it at
+RSS 14.9 GB with `--served-model-name Qwen4-35B-A3B`, because the file names
+its model "Src". llama.cpp holds it on the GPU. Idle APU power was 4.7 W.
+
+| Engine | Decode tok/s (400 out) | Net J/token | tok/s after 2K / 8K prompt | Prefill tok/s 2K / 8K | Net J, 8K request |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gufo | 37.7 | 0.96 | 39.2 / 50.6 | 835 / 791 | 570 |
+| llama.cpp | 42.4 | 0.84 | 34.0 / 38.7 | 394 / 411 | 951 |
+
+Draft acceptance on the 400-token answer: Gufo 220 of 420, llama.cpp 242 of
+313, which is why llama.cpp decodes this short answer faster. On AC with a
+full battery, the APU drew 40 to 51 W under load even in power-saver, so
+these energy numbers do not compare with the table above.
+
+## Long prompts and a coding session on Strix Point, December 18, 2026
+
+Same machine, with the GPU memory window (TTM `pages_limit`) raised from
+15.3 to 26 GiB. Same server settings as above, MTP on both engines, thinking
+off, greedy.
+
+A 152,735-token prompt (160K context), power-saver, mostly on battery
+(about 17 W):
+
+| File | Engine | Prefill tok/s | Prefill time | tok/s after | Net kJ |
+| --- | --- | ---: | ---: | ---: | ---: |
+| UD-IQ2_XXS | Gufo | 592 | 4.3 min | 34.8 | 5.7 |
+| UD-IQ2_XXS | llama.cpp | 181 | 14.1 min | 27.0 | 11.2 |
+| Swift IQ2_XXS | Gufo | 491 | 5.2 min | 34.8 | 4.1 |
+| Swift IQ2_XXS | llama.cpp | 169 | 15.1 min | 21.5 | 11.7 |
+| Swift Q2_K_XL | Gufo | 489 | 5.3 min | 31.8 | 4.1 |
+| Swift Q2_K_XL | llama.cpp | 160 | 15.9 min | 26.5 | 12.0 |
+
+The Gufo UD-IQ2_XXS run was on AC. Under the performance profile Gufo
+prefills the same prompt at 646 to 665 tok/s, llama.cpp at 231 to 236 tok/s.
+
+A coding session at 64K context, with the machine otherwise idle, on AC in
+power-saver, where the firmware held the APU at 17 to 20 W (idle 4.5 to 5.0 W): write an LRU cache with tests (108-token prompt, 800
+tokens out), review 51.5K tokens of this repository's C++ (512 out), then two
+follow-up turns that resend the conversation (512 out each). Gufo runs with
+`--cache-ram-bytes off`, llama.cpp with `-np 1`.
+
+| File | Engine | Write tok/s | Review prefill | Review tok/s | Follow-up TTFT | Session | Peak GTT |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| UD-IQ2_XXS | Gufo | 47.0 | 601 tok/s, 86 s | 47.3 | 0.3 s | 138 s | 18.1 GiB |
+| UD-IQ2_XXS | llama.cpp | 43.9 | 252 tok/s, 204 s | 33.0 | 0.6 to 0.8 s | 270 s | 14.7 GiB |
+| Swift IQ2_XXS | Gufo | 44.9 | 569 tok/s, 91 s | 37.6 | 0.3 s | 145 s | 18.4 GiB |
+| Swift IQ2_XXS | llama.cpp | 39.9 | 240 tok/s, 215 s | 32.2 | 0.6 to 0.7 s | 282 s | 14.7 GiB |
+| Swift Q2_K_XL | Gufo | 45.7 | 597 tok/s, 86 s | 36.7 | 0.3 s | 143 s | 22.1 GiB |
+| Swift Q2_K_XL | llama.cpp | 37.4 | 234 tok/s, 220 s | 28.1 | 0.6 to 0.7 s | 293 s | 18.6 GiB |
+
+Peak GTT includes about 1.2 GiB used by the desktop. Gufo's resident set is
+about 1.0 GiB, llama.cpp's 2.8 GiB. Draft acceptance on the code turns is 67
+to 74% for Gufo (up to 7 drafts) and 80 to 88% for llama.cpp (2 drafts).
+
+## Stored K-quant decode rows on Strix Point, December 18, 2026
+
+Same machine, performance profile, on AC. Paired runs of the branch at
+`4c7d17a` and of the same tree with decode reading the trunk's K-quant
+projections [as stored](EXPERIMENTS.md). MTP uses the Q8_0 sidecar; thinking
+off, greedy. The tables above predate the change.
+
+Decode without drafts, `gufo bench -p 2048 -n 256` (prefill is 826 to 910
+tok/s in both):
+
+| File | Before, tok/s | After, tok/s |
+| --- | ---: | ---: |
+| UD-IQ2_XXS | 25.8 | 31.3 |
+| Swift IQ2_XXS | 25.8 | 31.3 |
+| Swift Q2_K_XL | 26.1 | 28.1 |
+
+Served chat requests at 64K context. The bench's MTP figure follows the text
+its synthetic prompt continues with, which any numeric change moves, so MTP is
+compared on served prompts:
+
+| File and load | Before, tok/s | After, tok/s | Drafts kept, before and after |
+| --- | ---: | ---: | --- |
+| UD-IQ2_XXS, MTP, 8 prompts × 384 tokens | 49.6, 50.8 | 56.5 | 1,895 of 2,741; 1,913 of 2,842 |
+| Swift IQ2_XXS, MTP, 4 prompts × 256 tokens | 49.0 | 57.6 | 703 of 1,111; 710 of 1,037 |
+| UD-IQ2_XXS, two sessions at once, no drafts | 42.2 | 49.7 | |
+| UD-IQ2_XXS, two sessions at once, MTP | 54.0 | 65.9 | 278 of 353; 306 of 386 |
+
+The two-session rows are the total over both requests (256 tokens each). The
+device holds 1,234 MiB more: 18,225 → 19,459 MiB of GTT with two sessions,
+19,844 → 21,079 with the MTP sidecar, the desktop's 1,185 MiB included.
+
+One launch on rotating cold weights (`qwen4exp_dense_gemm_bench 1 8 kdec`),
+µs. Q8_0 is the vector kernel at 1 and 8 rows; the stored rows are the int8
+WMMA GEMV at 1, 8 and 16 rows:
+
+| Projection | Q8_0 | Q4_K | Q5_K | Q6_K |
+| --- | ---: | ---: | ---: | ---: |
+| 12,288 × 2,048 | 287 / 321 | 189 / 192 / 211 | 212 / 222 / 260 | 250 / 257 / 274 |
+| 9,216 × 2,048 | 224 / 243 | 144 / 147 / 134 | 143 / 168 / 193 | 194 / 206 / 211 |
+| 2,048 × 4,096 | 110 / 117 | 80 / 83 / 79 | 85 / 89 / 111 | 102 / 103 / 104 |
+| 248,320 × 2,048 (head) | 5,500 / 5,849 | 3,037 / 3,159 / 3,346 | 4,247 / 3,960 / 4,103 | 4,377 / 4,596 / 4,791 |
+
+## IQ experts on the F16 matrix cores on Strix Point, December 18, 2026
+
+Same machine, idle, on AC: the branch at `57214ea` (before) against the tree
+with prefill taking the IQ routed experts on the
+[F16 matrix cores](EXPERIMENTS.md) (after). The two builds alternate (before,
+after, after, before) after one warm-up run. The tables above predate the
+change.
+
+Prefill, `gufo bench -p 2048 -n 256` without drafts, tok/s of each run:
+
+| File | Profile | Before | After |
+| --- | --- | ---: | ---: |
+| UD-IQ2_XXS | performance | 914, 906 | 1,310, 1,304 |
+| Swift IQ2_XXS | performance | 908, 908 | 1,314, 1,314 |
+| Swift Q2_K_XL | performance | 915, 912 | 1,246, 1,244 |
+| UD-IQ2_XXS | power-saver | 713, 653 | 1,012, 972 |
+| Swift IQ2_XXS | power-saver | 620, 618 | 881, 884 |
+| Swift Q2_K_XL | power-saver | 632, 634 | 854, 853 |
+
+Decode in the same runs is the same in both builds: 31.5 to 31.8 tok/s under
+performance (28.5 to 28.6 for Swift Q2_K_XL) and 26.6 to 30.1 under
+power-saver. The power-saver UD-IQ2_XXS runs came first, while the firmware's
+power boost was still decaying.
+
+Other prompt sizes on UD-IQ2_XXS, `gufo bench -p <tokens> -n 8`, tok/s of two
+runs each:
+
+| Prompt tokens | Profile | Before | After |
+| ---: | --- | ---: | ---: |
+| 16 | performance | 141, 142 | 169, 170 |
+| 64 | performance | 341, 343 | 453, 452 |
+| 256 | performance | 655, 654 | 1,006, 1,005 |
+| 512 | performance | 714, 707 | 1,183, 1,181 |
+| 8,192 | performance | 903, 892 | 1,212, 1,208 |
+| 512 | power-saver | 491, 490 | 772, 774 |
+| 8,192 | power-saver | 641, 640 | 853, 852 |
+
+Served requests, measured as the
+[December 17 tables](#ud-iq2_xxs-on-strix-point-december-17-2026): chat API,
+MTP drafts, thinking off, greedy, one request each: 400 tokens out after a
+45-token prompt, then 200 tokens out after a 2,133-token and an 8,664-token
+prompt. Idle APU power was 4.9 to 5.1 W under power-saver and 5.6 to 8.1 W
+under performance.
+
+| File | Profile | Build | Decode tok/s (400 out) | Net J/token | tok/s after 2K / 8K prompt | Prefill tok/s 2K / 8K | Net J, 8K request |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| UD-IQ2_XXS | performance | before | 42.5 | 0.94 | 54.6 / 58.3 | 718 / 758 | 654 |
+| UD-IQ2_XXS | performance | after | 47.4 | 0.70 | 61.0 / 60.7 | 1,173 / 1,030 | 542 |
+| Swift IQ2_XXS | performance | after | 43.7 | 0.91 | 55.7 / 58.6 | 1,085 / 1,029 | 522 |
+| Swift Q2_K_XL | performance | after | 40.3 | 0.99 | 56.1 / 56.6 | 1,025 / 991 | 544 |
+| UD-IQ2_XXS | power-saver | before | 46.3 | 0.61 | 58.2 / 61.8 | 732 / 759 | 403 |
+| UD-IQ2_XXS | power-saver | after | 49.7 | 0.58 | 64.0 / 65.7 | 1,130 / 1,061 | 335 |
+| Swift IQ2_XXS | power-saver | after | 45.5 | 0.52 | 56.9 / 59.9 | 1,079 / 980 | 288 |
+| Swift Q2_K_XL | power-saver | after | 40.2 | 0.51 | 54.7 / 57.1 | 999 / 922 | 269 |
+
+The change does not touch decode: those columns move with the APU's
+temperature and with draft acceptance on the 400-token answer (UD-IQ2_XXS 231
+of 406 before and 248 of 408 after, Swift IQ2_XXS 238 of 428, Swift Q2_K_XL
+270 of 503). In requests this short the firmware gives power-saver 25 to 35 W,
+so its rows are close to performance's (37 to 52 W, 89 to 94 °C at the end of
+the 8K request); the sustained `gufo bench` runs above settle lower.
+
+One layer's routed experts at 2,048 tokens, hot, under performance
+(`qwen4exp_routed_gemm_bench 10 2048 <gate> <down> qwen4`: 256 experts, top
+8, synthetic skewed routing), ms:
+
+| Rows | Gate and up pair | Down |
+| --- | ---: | ---: |
+| Q4_K and Q5_1, the Q4 file's route | 7.5 to 7.6 | 4.8 to 5.3 |
+| IQ2_XXS | 5.8 to 6.0 | 3.8 to 4.3 |
+| IQ2_XS | 6.4 | 4.0 to 4.5 |
+| IQ2_S | 6.4 | 4.4 to 4.9 |
+| IQ3_XXS | 7.1 to 7.2 | 5.2 to 5.8 |
+| IQ3_S | | 5.9 to 6.5 |
+| IQ4_XS | | 6.1 to 6.5 |
+
+The IQ down column is with the packed stores of the
+[experiment log](EXPERIMENTS.md)'s first row, which came after the tables
+above. Against their "after" build, `gufo bench -p 2048 -n 64` under
+performance, tok/s of two runs each:
+
+| File | Row-by-row stores | Packed stores |
+| --- | ---: | ---: |
+| UD-IQ2_XXS | 1,285, 1,286 | 1,298, 1,330 |
+| Swift IQ2_XXS | 1,275, 1,294 | 1,309, 1,327 |
+| Swift Q2_K_XL | 1,242, 1,241 | 1,257, 1,260 |
+
+Long prompts, served with MTP drafts, thinking off, greedy: `dc3c2c8` (the
+packed stores included) against `57214ea`, performance profile, on AC, idle
+APU power 5.0 to 5.8 W, one request per cell, the two builds alternating per
+file. The 51,535-token prompt is a review of this repository's C++ at a
+65,536-token context (512 tokens out). The 152,735-token prompt is filler
+lines with a one-sentence summary request at a 163,840-token context (up to
+128 out). Prefill tok/s, with the time to the first token:
+
+| File | 51,535 tokens, before | After | 152,735 tokens, before | After |
+| --- | ---: | ---: | ---: | ---: |
+| UD-IQ2_XXS | 763 (67.5 s) | 1,039 (49.6 s) | 714 (214 s) | 943 (162 s) |
+| Swift IQ2_XXS | 757 (68.1 s) | 1,025 (50.3 s) | 700 (218 s) | 924 (165 s) |
+| Swift Q2_K_XL | 734 (70.2 s) | 979 (52.6 s) | 662 (231 s) | 853 (179 s) |
+
+The 152,735-token request costs 6.5, 5.9 and 6.2 kJ of APU energy above idle
+against 8.8, 8.0 and 8.0 kJ (39 to 46 W in both builds, 89 to 100 °C at the
+hottest sample). Device memory is the same in both builds: 21.1 to 21.3 GB of
+GTT at the 163,840-token context (24.3 GB for Swift Q2_K_XL) and 19.1 to
+19.5 GB at 65,536 (22.3 GB).
+
 ## Deep prompt-row selection, December 20, 2026
 
 `gufo bench -m UD-Q8_K_XL -p 2048 -n 32 -d <depth> -r 1` (tg8 at 128K and

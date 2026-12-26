@@ -85,9 +85,19 @@ int main() {
       Require(!Probe(2560, type).qwen4,
               "Flash-Next's 2560-wide geometry is left to its extension");
     }
-    const auto unsupported = Probe(2048, GgmlType::kIQ4_XS);
-    Require(!unsupported.qwen4,
-            "an expert format the engine cannot load is not claimed");
+    // Unsloth's low-bit files (UD-IQ2_XXS and neighbours) route their
+    // experts in these formats.
+    for (const auto type :
+         {GgmlType::kIQ2_XXS, GgmlType::kIQ2_XS, GgmlType::kIQ2_S,
+          GgmlType::kIQ3_XXS, GgmlType::kIQ3_S, GgmlType::kIQ4_XS}) {
+      Require(Probe(2048, type).qwen4, "IQ2/IQ3/IQ4_XS experts are claimed");
+    }
+    // Expert formats the engine cannot load are not claimed.
+    for (const auto type :
+         {GgmlType::kQ2_K, GgmlType::kIQ1_S, GgmlType::kIQ1_M}) {
+      Require(!Probe(2048, type).qwen4,
+              "an expert format the engine cannot load is not claimed");
+    }
     if (const std::filesystem::path path = gufo::testing::ModelPath(
             "qwen4-35b-a3b-q4/UD-Q4_K_XL/"
             "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",

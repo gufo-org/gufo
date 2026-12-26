@@ -1,8 +1,9 @@
 # Qwen4 35B-A3B
 
 Qwen4 35B-A3B is a mixture-of-experts model that reads text and images and
-writes text. Gufo runs it in two sizes, Q4 and Q8, and speeds up generation
-with a small helper model called a drafter.
+writes text. Gufo installs it in two sizes, Q4 and Q8, also runs a smaller
+2-bit file, and speeds up generation with a small helper model called a
+drafter.
 
 ## Run
 
@@ -42,6 +43,25 @@ the drafter with `--dflash-model` and the projector with `--mmproj`.
 ## Text adapters
 
 Use [`--lora`](../lora.md#text-adapters) to register a GGUF adapter. You can target the [trunk projections](../internal/models/qwen4-35b-a3b/README.md#text-adapters) and the language model head (`output.weight`) when it is separate from `token_embd.weight`. MTP and DFlash2 keep their original weights. The adapted model verifies their proposals.
+
+## Smaller 2-bit file
+
+Gufo also runs Unsloth's 2-bit `UD-IQ2_XXS` files from the same repository,
+which `gufo model install` does not download. As of December 2026 the first
+file is 12 GB and Gufo holds the model in about 15.5 GB of memory, so it runs
+on 32 GB machines where Q4 does not fit. It is less accurate than Q4; use it
+when Q4 does not fit.
+
+MTP works with the 2-bit file and takes the same head file,
+`MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` in the same repository:
+
+```sh
+gufo serve llm --model <UD-IQ2_XXS first file> \
+  --speculative mtp --mtp-model <path to mtp-Qwen4-35B-A3B-Q8_0.gguf>
+```
+
+As of December 18, 2026, on a Radeon 890M laptop with 32 GB, it generates 47
+to 50 tokens per second and reads prompts at 1,030 to 1,170 tokens per second.
 
 ## Thinking
 

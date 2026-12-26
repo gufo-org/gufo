@@ -26,6 +26,7 @@
 
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 #include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
@@ -299,6 +300,13 @@ struct ExecutorTestAccess {
     });
   }
   static bool HasPendingPle(const Executor& exec) { return exec.ple_pending_; }
+  /// Whether a pass of n_tokens rows takes layer 0's routed experts on the F16
+  /// matrix cores.
+  static bool WmmaExperts(const Executor& exec, std::uint32_t n_tokens,
+                          bool prefill) {
+    const PrefillPhase phase(prefill);
+    return exec.WmmaExperts(exec.model_->layers()[0], n_tokens);
+  }
   /// Without default stages a decode batch takes per-session attention.
   static bool SetDefaultStages(const Executor& exec, bool on) {
     return std::exchange(const_cast<Executor&>(exec).default_stages_, on);
@@ -867,12 +875,56 @@ void InvalidRouterChecks(Executor& exec, const rocm::DeviceModel& model) {
   RequireExact(expected, actual, "routing failure changed subsequent logits");
 }
 
+// A slice of a tensor's rows takes the same rows of its stored copy, and a
+// table of other rows takes none of the copies that mirror the tensor's own.
+void CheckRowViews() {
+  constexpr std::uint32_t kRows = 8, kCols = 256;
+  std::vector<std::uint8_t> q8(kRows * 8 * 34), stored(kRows * 210), other(64);
+  rocm::DeviceTensor t;
+  t.data = q8.data();
+  t.type = gufo::core::GgmlType::kQ8_0;
+  t.cols = kCols;
+  t.rows = kRows;
+  t.c12 = other.data();
+  t.c12_side = other.data();
+  t.stored = stored.data();
+  t.stored_type = gufo::core::GgmlType::kQ6_K;
+  const rocm::DeviceTensor slice = t.Slice(2, 3);
+  if (slice.rows != 3 || slice.cols != kCols || slice.type != t.type ||
+      slice.data != q8.data() + 2 * 8 * 34 ||
+      slice.stored != stored.data() + 2 * 210 ||
+      slice.stored_type != t.stored_type || slice.c12 != nullptr ||
+      slice.c12_side != nullptr)
+    throw std::runtime_error("a row slice does not slice its stored rows");
+  const rocm::DeviceTensor table = t.Table(other.data(), 5);
+  if (table.rows != 5 || table.cols != kCols || table.type != t.type ||
+      table.data != other.data() || table.stored != nullptr ||
+      table.c12 != nullptr || table.c12_side != nullptr)
+    throw std::runtime_error("a row table kept the copies of other rows");
+}
+
 // Regression for #1796 and #1818: upload a synthetic Qwen4-35B-A3B-geometry
 // model through DeviceModel::Upload() whose ple_key/ple_value and routed
 // ffn_gate_exps/ffn_up_exps/ffn_down_exps are Q6_K, verify that PLE weights
 // re-encode to Q8_0 while routed experts stay Q6_K, and run decode (1),
 // verify (4), batch (12), and wide prefill (1024) with finite logits.
-void CheckQ6KUploadAndExecution() {
+// `trunk`: the SSM projections are Q6_K as well (a low-bit file's), so
+// decode rows read their stored rows.
+/// The row formats of the synthetic one-layer model's routed experts.
+struct ExpertRows {
+  gufo::core::GgmlType gate_up = gufo::core::GgmlType::kQ6_K;
+  gufo::core::GgmlType down = gufo::core::GgmlType::kQ6_K;
+};
+
+// Uploads and runs a one-layer model with Q6_K rows. `expert_rows` gives its
+// routed experts the IQ formats of the low-bit files instead (or Q4_K gate
+// and up rows over an IQ down projection), whose prefill passes take the F16
+// matrix cores.
+void CheckQ6KUploadAndExecution(bool trunk, ExpertRows expert_rows = {}) {
+  using gufo::core::GgmlType;
+  const bool iq = expert_rows.gate_up != GgmlType::kQ6_K ||
+                  expert_rows.down != GgmlType::kQ6_K;
+  const std::string tag = iq ? "IQ" : "Q6_K";
   qfn::Config c;
   c.num_layers = 1;
   c.num_layers_all = 1;
@@ -940,6 +992,10 @@ void CheckQ6KUploadAndExecution() {
     std::string ModelName() const override { return "synthetic-q6k"; }
   };
 
+  // The mean |weight| of an IQ model's routed experts, times sqrt(cols):
+  // large enough that the experts carry a good part of the logits, so
+  // comparing rows compares their kernels.
+  constexpr float kExpertMean = 1.0F;
   std::uint64_t rng_state = 0x6C6B1796ULL;
   auto next_u64 = [&] {
     std::uint64_t z = (rng_state += 0x9E3779B97F4A7C15ULL);
@@ -995,8 +1051,9 @@ void CheckQ6KUploadAndExecution() {
                     std::move(bytes), name);
   };
   auto make_q6k = [&](std::uint64_t rows, std::uint64_t cols,
-                      std::uint64_t experts, std::string_view name) {
-    const float d = 1.0F / std::sqrt(static_cast<float>(cols)) / 400.0F;
+                      std::uint64_t experts, std::string_view name,
+                      float boost = 1.0F) {
+    const float d = boost / std::sqrt(static_cast<float>(cols)) / 400.0F;
     const std::size_t blocks = experts * rows * (cols / 256);
     std::vector<std::uint8_t> bytes(blocks * 210);
     for (std::size_t b = 0; b < blocks; ++b) {
@@ -1013,6 +1070,87 @@ void CheckQ6KUploadAndExecution() {
     }
     return make_ref(gufo::core::GgmlType::kQ6_K, rows, cols, experts,
                     std::move(bytes), name);
+  };
+  // Random 6-bit scales and minimums; dmin = 7.5 d centres the weights.
+  auto make_q4k = [&](std::uint64_t rows, std::uint64_t cols,
+                      std::uint64_t experts, std::string_view name) {
+    const float d = 1.0F / std::sqrt(static_cast<float>(cols)) / 260.0F;
+    const std::size_t blocks = experts * rows * (cols / 256);
+    std::vector<std::uint8_t> bytes(blocks * 144);
+    for (std::size_t b = 0; b < blocks; ++b) {
+      auto* block = bytes.data() + b * 144;
+      put_half(block, d);
+      put_half(block + 2, 7.5F * d);
+      for (int j = 4; j < 144; j += 8) {
+        auto bits = next_u64();
+        for (int k = 0; k < 8 && j + k < 144; ++k, bits >>= 8)
+          block[j + k] = static_cast<std::uint8_t>(bits);
+      }
+    }
+    return make_ref(GgmlType::kQ4_K, rows, cols, experts, std::move(bytes),
+                    name);
+  };
+  // IQ rows: every bit pattern is a valid codebook, sign or scale index,
+  // under a block scale that keeps the weights near kExpertMean / sqrt(cols).
+  // IQ4_XS blocks carry either sign.
+  auto make_iq = [&](GgmlType type, std::uint64_t rows, std::uint64_t cols,
+                     std::uint64_t experts, std::string_view name) {
+    std::size_t size = 0;
+    float unit = 0.0F;  // mean |weight| over the block scale
+    switch (type) {
+      case GgmlType::kIQ2_XXS:
+        size = 66;
+        unit = 50.0F;
+        break;
+      case GgmlType::kIQ2_XS:
+        size = 74;
+        unit = 50.0F;
+        break;
+      case GgmlType::kIQ2_S:
+        size = 82;
+        unit = 50.0F;
+        break;
+      case GgmlType::kIQ3_XXS:
+        size = 98;
+        unit = 120.0F;
+        break;
+      case GgmlType::kIQ3_S:
+        size = 110;
+        unit = 128.0F;
+        break;
+      case GgmlType::kIQ4_XS:
+        size = 136;
+        unit = 960.0F;
+        break;
+      default:
+        throw std::runtime_error("no synthetic rows for this expert format");
+    }
+    const float d = kExpertMean / std::sqrt(static_cast<float>(cols)) / unit;
+    const std::size_t blocks = experts * rows * (cols / 256);
+    std::vector<std::uint8_t> bytes(blocks * size);
+    for (std::size_t b = 0; b < blocks; ++b) {
+      auto* block = bytes.data() + b * size;
+      std::uint64_t bits = 0;
+      for (std::size_t j = 0; j < size; ++j, bits >>= 8) {
+        if (j % 8 == 0)
+          bits = next_u64();
+        block[j] = static_cast<std::uint8_t>(bits);
+      }
+      put_half(block, type == GgmlType::kIQ4_XS && b % 2 != 0 ? -d : d);
+    }
+    return make_ref(type, rows, cols, experts, std::move(bytes), name);
+  };
+  auto make_experts = [&](GgmlType type, std::uint64_t rows, std::uint64_t cols,
+                          std::string_view name) {
+    switch (type) {
+      case GgmlType::kQ6_K:
+        return make_q6k(rows, cols, c.num_experts, name,
+                        iq ? kExpertMean / 0.15F : 1.0F);
+      case GgmlType::kQ4_K:
+        return make_q4k(rows, cols, c.num_experts, name);
+      default:
+        return make_iq(type, rows, cols, c.num_experts, name);
+    }
   };
   auto make_mixer = [&](bool inject, std::string_view tag) {
     qfn::HcMixer m;
@@ -1033,8 +1171,12 @@ void CheckQ6KUploadAndExecution() {
   l.linear = true;
   l.hc_attn = make_mixer(true, "hc_attn");
   l.hc_ffn = make_mixer(true, "hc_ffn");
-  l.ssm_qkv = make_q8(c.SsmConvChannels(), c.hidden_size, "ssm_qkv");
-  l.ssm_gate = make_q8(c.SsmValueDim(), c.hidden_size, "ssm_gate");
+  const auto projection = [&](std::uint64_t rows, std::uint64_t cols,
+                              std::string_view name) {
+    return trunk ? make_q6k(rows, cols, 1, name) : make_q8(rows, cols, name);
+  };
+  l.ssm_qkv = projection(c.SsmConvChannels(), c.hidden_size, "ssm_qkv");
+  l.ssm_gate = projection(c.SsmValueDim(), c.hidden_size, "ssm_gate");
   l.ssm_conv1d =
       make_f32(c.SsmConvChannels(), c.ssm_conv_kernel, 0.0F, 0.2F, "ssm_conv");
   l.ssm_alpha =
@@ -1044,7 +1186,7 @@ void CheckQ6KUploadAndExecution() {
   l.ssm_dt = make_f32(1, c.ssm_num_v_heads, 0.5F, 0.2F, "ssm_dt");
   l.ssm_a = make_f32(1, c.ssm_num_v_heads, -1.25F, 0.2F, "ssm_a");
   l.ssm_norm = make_f32(1, c.ssm_head_dim, 1.0F, 0.05F, "ssm_norm");
-  l.ssm_out = make_q8(c.hidden_size, c.SsmValueDim(), "ssm_out");
+  l.ssm_out = projection(c.hidden_size, c.SsmValueDim(), "ssm_out");
   l.ple_key = make_q6k(c.HcDim(), c.PleEmbeddingDim(), 1, "ple_key");
   l.ple_value = make_q6k(c.hidden_size, c.PleEmbeddingDim(), 1, "ple_value");
   l.ple_norm_key = make_f32(1, c.HcDim(), 1.0F, 0.05F, "ple_nk");
@@ -1053,12 +1195,13 @@ void CheckQ6KUploadAndExecution() {
   l.ple_conv1d = make_f32(c.HcDim(), c.ple_conv_kernel, 0.0F, 0.2F, "ple_conv");
   l.router = make_f32(c.num_experts, c.hidden_size, 0.0F, 0.05F, "router");
   l.shexp_gate_inp = make_f32(1, c.hidden_size, 0.0F, 0.05F, "shexp_gate_inp");
-  l.ffn_gate_exps =
-      make_q6k(c.expert_ff, c.hidden_size, c.num_experts, "ffn_gate_exps");
-  l.ffn_up_exps =
-      make_q6k(c.expert_ff, c.hidden_size, c.num_experts, "ffn_up_exps");
-  l.ffn_down_exps =
-      make_q6k(c.hidden_size, c.expert_ff, c.num_experts, "ffn_down_exps");
+  l.ffn_gate_exps = make_experts(expert_rows.gate_up, c.expert_ff,
+                                 c.hidden_size, "ffn_gate_exps");
+  l.ffn_up_exps = make_experts(expert_rows.gate_up, c.expert_ff, c.hidden_size,
+                               "ffn_up_exps");
+  l.ffn_down_exps = make_experts(expert_rows.down, c.hidden_size, c.expert_ff,
+                                 "ffn_down_exps");
+  const std::size_t down_bytes = owned.back().size();
   l.shexp_gate = make_q8(c.shared_expert_ff, c.hidden_size, "shexp_gate");
   l.shexp_up = make_q8(c.shared_expert_ff, c.hidden_size, "shexp_up");
   l.shexp_down = make_q8(c.hidden_size, c.shared_expert_ff, "shexp_down");
@@ -1068,14 +1211,51 @@ void CheckQ6KUploadAndExecution() {
   std::string error;
   auto model = rocm::DeviceModel::Upload(w, nullptr, source, &error);
   if (!model)
-    Throw("Q6_K DeviceModel::Upload", error);
+    Throw(tag + " DeviceModel::Upload", error);
   if (model->layers()[0].ple_key.type != gufo::core::GgmlType::kQ8_0 ||
       model->layers()[0].ple_value.type != gufo::core::GgmlType::kQ8_0)
     throw std::runtime_error("Q6_K ple_key/ple_value were not re-encoded Q8_0");
-  if (model->layers()[0].ffn_gate_exps.type != gufo::core::GgmlType::kQ6_K ||
-      model->layers()[0].ffn_up_exps.type != gufo::core::GgmlType::kQ6_K ||
-      model->layers()[0].ffn_down_exps.type != gufo::core::GgmlType::kQ6_K)
-    throw std::runtime_error("Q6_K routed experts did not stay Q6_K");
+  if (model->layers()[0].ffn_gate_exps.type != expert_rows.gate_up ||
+      model->layers()[0].ffn_up_exps.type != expert_rows.gate_up ||
+      model->layers()[0].ffn_down_exps.type != expert_rows.down)
+    throw std::runtime_error(tag + " routed experts did not keep their rows");
+  for (const auto* w :
+       {&model->layers()[0].ssm_in, &model->layers()[0].ssm_out}) {
+    if (w->type != gufo::core::GgmlType::kQ8_0)
+      throw std::runtime_error("an SSM projection is not Q8_0 on the device");
+    if (trunk != (w->stored != nullptr) ||
+        (trunk && w->stored_type != gufo::core::GgmlType::kQ6_K))
+      throw std::runtime_error("the stored rows of a Q6_K SSM projection");
+  }
+
+  if (trunk) {
+    // The draft block keeps its re-encoding alone: its catch-up runs a
+    // prompt's rows through the projections the trunk decodes with.
+    qfn::MtpWeights mtp;
+    mtp.config = c;
+    mtp.block.attn_q =
+        make_q6k(c.num_heads * 2 * c.head_dim, c.hidden_size, 1, "mtp_attn_q");
+    mtp.block.attn_k =
+        make_q6k(c.num_kv_heads * c.head_dim, c.hidden_size, 1, "mtp_attn_k");
+    mtp.block.attn_v =
+        make_q6k(c.num_kv_heads * c.head_dim, c.hidden_size, 1, "mtp_attn_v");
+    mtp.block.attn_out =
+        make_q6k(c.hidden_size, c.num_heads * c.head_dim, 1, "mtp_attn_out");
+    mtp.block.router = l.router;
+    mtp.block.shexp_gate_inp = l.shexp_gate_inp;
+    auto drafting = rocm::DeviceModel::Upload(w, &mtp, source, &error);
+    if (!drafting)
+      Throw("Q6_K draft block upload", error);
+    const auto& block = drafting->mtp();
+    if (block.attn_qkv.type != gufo::core::GgmlType::kQ8_0 ||
+        block.attn_out.type != gufo::core::GgmlType::kQ8_0 ||
+        block.attn_qkv.empty() || block.attn_out.empty())
+      throw std::runtime_error("the draft block's Q6_K projections");
+    if (block.attn_qkv.stored != nullptr || block.attn_out.stored != nullptr)
+      throw std::runtime_error("the draft block keeps stored rows");
+    if (drafting->layers()[0].ssm_in.stored == nullptr)
+      throw std::runtime_error("a trunk beside a draft block lost stored rows");
+  }
 
   TemporaryDirectory temp("qfn-q6k-upload");
   const auto path = temp.path() / "ngram.bin";
@@ -1096,7 +1276,7 @@ void CheckQ6KUploadAndExecution() {
                                      gufo::core::GgmlType::kBF16, &error);
   gufo::platform::CloseFile(file);
   if (!ngram)
-    Throw("Q6_K ngram table", error);
+    Throw(tag + " ngram table", error);
 
   auto exec = Executor::Create(
       *model, ngram.get(),
@@ -1107,16 +1287,17 @@ void CheckQ6KUploadAndExecution() {
        .max_speculative = 8},
       &error);
   if (!exec)
-    Throw("Q6_K executor", error);
+    Throw(tag + " executor", error);
   auto session = exec->CreateSession(gufo::core::SessionMode::kAutoregressive,
                                      2048, &error);
   if (!session)
-    Throw("Q6_K session", error);
+    Throw(tag + " session", error);
 
-  auto check_finite = [&](std::span<const float> logits, const char* what) {
+  auto check_finite = [&](std::span<const float> logits,
+                          const std::string& what) {
     for (float v : logits) {
       if (!std::isfinite(v))
-        throw std::runtime_error(std::string(what) + " produced non-finite");
+        throw std::runtime_error(what + " produced non-finite");
     }
   };
   std::vector<float> logits(c.vocab_size);
@@ -1127,20 +1308,20 @@ void CheckQ6KUploadAndExecution() {
     prompt[i] = static_cast<std::int32_t>((i * 13 + 7) % c.vocab_size);
   if (!exec->Forward(*session, prompt, 1, logits.data(),
                      Executor::ForwardMode::kPrefill, &error))
-    Throw("Q6_K 1024-token prefill", error);
-  check_finite(logits, "Q6_K 1024-token prefill");
+    Throw(tag + " 1024-token prefill", error);
+  check_finite(logits, tag + " 1024-token prefill");
   // Single-token decode hits FusedDownInput (qwen4exp_mmq_moe_gated_down_vec).
   const std::int32_t one = 11;
   if (!exec->Forward(*session, std::span(&one, 1), 1, logits.data(),
                      Executor::ForwardMode::kDecode, &error))
-    Throw("Q6_K 1-token decode", error);
-  check_finite(logits, "Q6_K 1-token decode");
+    Throw(tag + " 1-token decode", error);
+  check_finite(logits, tag + " 1-token decode");
   // Four-token decode hits grouped Q6_K gated vector (launch_moe_grouped).
   const std::array<std::int32_t, 4> four{12, 13, 14, 15};
   if (!exec->Forward(*session, four, 1, logits.data(),
                      Executor::ForwardMode::kVerify, &error))
-    Throw("Q6_K 4-token verify", error);
-  check_finite(logits, "Q6_K 4-token verify");
+    Throw(tag + " 4-token verify", error);
+  check_finite(logits, tag + " 4-token verify");
   // Twelve-token forward exercises the paired Q6_K vector path (#1818:
   // MatrixRows && !ExpertMatrixRows -> qwen4exp_mmq_moe_vec with W_b).
   std::vector<std::int32_t> twelve(12);
@@ -1148,13 +1329,13 @@ void CheckQ6KUploadAndExecution() {
     twelve[i] = static_cast<std::int32_t>(20 + i);
   if (!exec->Forward(*session, twelve, 1, logits.data(),
                      Executor::ForwardMode::kDecode, &error))
-    Throw("Q6_K 12-token forward", error);
-  check_finite(logits, "Q6_K 12-token forward");
+    Throw(tag + " 12-token forward", error);
+  check_finite(logits, tag + " 12-token forward");
   // Two 6-token sessions exercise ForwardBatch chunking over Q6_K experts.
   auto session2 = exec->CreateSession(gufo::core::SessionMode::kAutoregressive,
                                       2048, &error);
   if (!session2)
-    Throw("Q6_K session2", error);
+    Throw(tag + " session2", error);
   const std::array<std::int32_t, 6> six_a{32, 33, 34, 35, 36, 37};
   const std::array<std::int32_t, 6> six_b{40, 41, 42, 43, 44, 45};
   const std::array<Executor::BatchItem, 2> items{
@@ -1162,11 +1343,170 @@ void CheckQ6KUploadAndExecution() {
       Executor::BatchItem{session2.get(), six_b, false},
   };
   if (!exec->ForwardBatch(items, &error))
-    Throw("Q6_K 12-token batch", error);
+    Throw(tag + " 12-token batch", error);
   if (!exec->SelectBatchLogits(11, 1, logits.data(), &error))
-    Throw("Q6_K 12-token batch logits", error);
-  check_finite(logits, "Q6_K 12-token batch");
-  std::cout << "Q6_K PLE upload and Q6_K gate/up/down execution: ok\n";
+    Throw(tag + " 12-token batch logits", error);
+  check_finite(logits, tag + " 12-token batch");
+  // Every width gives a row its one-row projection, from Q8_0 and from
+  // stored rows alike: a four-row verification and a two-session batch
+  // return the logits of the same tokens decoded one at a time.
+  const std::array<std::int32_t, 16> opening{3, 1, 4, 1, 5, 9, 2, 6,
+                                             5, 3, 5, 8, 9, 7, 9, 3};
+  const auto opened = [&] {
+    auto s = exec->CreateSession(gufo::core::SessionMode::kAutoregressive, 2048,
+                                 &error);
+    if (!s || !exec->Forward(*s, opening, 1, logits.data(),
+                             Executor::ForwardMode::kPrefill, &error))
+      Throw(tag + " width session", error);
+    return s;
+  };
+  const auto decoded = [&](std::span<const std::int32_t> tokens) {
+    auto s = opened();
+    std::vector<float> rows(tokens.size() * c.vocab_size);
+    for (std::size_t i = 0; i < tokens.size(); ++i) {
+      if (!exec->Forward(*s, tokens.subspan(i, 1), 1,
+                         rows.data() + i * c.vocab_size,
+                         Executor::ForwardMode::kDecode, &error))
+        Throw(tag + " one-row decode", error);
+    }
+    return rows;
+  };
+  {
+    const auto expected = decoded(four);
+    auto s = opened();
+    std::vector<float> rows(four.size() * c.vocab_size);
+    if (!exec->Forward(*s, four, four.size(), rows.data(),
+                       Executor::ForwardMode::kVerify, &error))
+      Throw(tag + " four-row verification", error);
+    RequireExact(expected, rows,
+                 "a four-row verification differs from one-row decodes");
+  }
+  {
+    const auto expected = decoded(six_b);
+    auto a = opened();
+    auto b = opened();
+    const std::array<Executor::BatchItem, 2> pair{
+        Executor::BatchItem{a.get(), six_a, false},
+        Executor::BatchItem{b.get(), six_b, false},
+    };
+    if (!exec->ForwardBatch(pair, &error) ||
+        !exec->SelectBatchLogits(11, 1, logits.data(), &error))
+      Throw(tag + " width batch", error);
+    RequireExact(std::span(expected).last(c.vocab_size), logits,
+                 "a two-session batch differs from one-row decodes");
+  }
+  if (iq) {
+    // A prefill pass takes IQ experts on the F16 matrix cores
+    // (RoutedIqGatedGemm, RoutedIqGemm); decode keeps the int8 route. Both
+    // round the same projections, so a prompt's last rows agree with the
+    // same tokens decoded one at a time to within that rounding. 220 tokens
+    // give some experts more than one 128-token tile.
+    using Access = rocm::ExecutorTestAccess;
+    constexpr std::size_t kRows = 8;
+    std::vector<std::int32_t> tokens(220);
+    for (std::size_t i = 0; i < tokens.size(); ++i)
+      tokens[i] = static_cast<std::int32_t>((i * 29 + 3) % c.vocab_size);
+    const auto prefill_rows = [&] {
+      std::vector<float> rows(kRows * c.vocab_size);
+      auto s = exec->CreateSession(gufo::core::SessionMode::kAutoregressive,
+                                   2048, &error);
+      if (!s || !exec->Forward(*s, tokens, kRows, rows.data(),
+                               Executor::ForwardMode::kPrefill, &error))
+        Throw("IQ prefill rows", error);
+      check_finite(rows, "IQ prefill rows");
+      return rows;
+    };
+    const auto decode_rows = [&] {
+      std::vector<float> rows(kRows * c.vocab_size);
+      auto s = exec->CreateSession(gufo::core::SessionMode::kAutoregressive,
+                                   2048, &error);
+      if (!s || !exec->Forward(*s, std::span(tokens).first(1), 1, logits.data(),
+                               Executor::ForwardMode::kPrefill, &error))
+        Throw("IQ stepped session", error);
+      for (std::size_t i = 1; i < tokens.size(); ++i) {
+        float* row =
+            i + kRows >= tokens.size()
+                ? rows.data() + (i + kRows - tokens.size()) * c.vocab_size
+                : logits.data();
+        if (!exec->Forward(*s, std::span(tokens).subspan(i, 1), 1, row,
+                           Executor::ForwardMode::kDecode, &error))
+          Throw("IQ one-row decode", error);
+      }
+      check_finite(rows, "IQ decoded rows");
+      return rows;
+    };
+    const auto prefilled = prefill_rows();
+    const auto stepped = decode_rows();
+    // A prompt resumed from a cached prefix keeps the rows of one whole
+    // pass: a row of the matrix route does not depend on its tile.
+    {
+      constexpr std::size_t kCut = 137;
+      std::vector<float> resumed(kRows * c.vocab_size);
+      auto s = exec->CreateSession(gufo::core::SessionMode::kAutoregressive,
+                                   2048, &error);
+      if (!s ||
+          !exec->Forward(*s, std::span(tokens).first(kCut), 1, logits.data(),
+                         Executor::ForwardMode::kPrefill, &error) ||
+          !exec->Forward(*s, std::span(tokens).subspan(kCut), kRows,
+                         resumed.data(), Executor::ForwardMode::kPrefill,
+                         &error))
+        Throw("IQ resumed prefill", error);
+      RequireExact(prefilled, resumed,
+                   "IQ prefill rows change with the pass they are in");
+    }
+    float worst = 0.0F;
+    for (std::size_t i = 0; i < stepped.size(); ++i)
+      worst = std::max(worst, std::abs(prefilled[i] - stepped[i]));
+    const auto [lo, hi] = std::minmax_element(stepped.begin(), stepped.end());
+    std::cout << "IQ prefill rows differ from decoded rows by " << worst
+              << " over a logit range of " << *hi - *lo << '\n';
+    if (worst > 0.01F * (*hi - *lo))
+      throw std::runtime_error("IQ prefill rows differ from the decoded rows");
+    if (!Access::WmmaExperts(*exec, 1, true) ||
+        !Access::WmmaExperts(*exec, 220, true))
+      throw std::runtime_error(
+          "a prefill pass did not take IQ experts on the F16 matrix cores");
+    if (Access::WmmaExperts(*exec, 64, false))
+      throw std::runtime_error("a decode batch took IQ experts off int8");
+    // That comparison holds the expert kernels because the routed experts
+    // carry those rows: without the down projection they move by a tenth of
+    // the logit range or more. Last, because it leaves the model without
+    // that projection.
+    if (hipMemset(model->layers()[0].ffn_down_exps.data, 0, down_bytes) !=
+        hipSuccess)
+      throw std::runtime_error("zeroing the routed down projection");
+    const auto bare = prefill_rows();
+    float share = 0.0F;
+    for (std::size_t i = 0; i < bare.size(); ++i)
+      share = std::max(share, std::abs(prefilled[i] - bare[i]));
+    std::cout << "the routed experts move those rows by " << share << '\n';
+    if (share < 0.1F * (*hi - *lo))
+      throw std::runtime_error(
+          "the routed experts do not carry the compared IQ rows");
+  }
+  if (trunk) {
+    // Decode reads the stored rows and prefill the re-encoding: with the
+    // stored input projection zeroed, a decode row changes and a prefill row
+    // does not. Last, because it leaves the model without that projection.
+    const std::array<std::int32_t, 1> next{21};
+    const auto prefilled = [&] {
+      const auto s = opened();
+      return std::vector<float>(logits.begin(), logits.end());
+    };
+    const auto prefill_before = prefilled();
+    const auto decode_before = decoded(next);
+    const auto& in = model->layers()[0].ssm_in;
+    if (hipMemset(in.stored, 0, std::size_t{in.rows} * (in.cols / 256) * 210) !=
+        hipSuccess)
+      throw std::runtime_error("zeroing the stored rows");
+    RequireExact(prefill_before, prefilled(), "prefill read the stored rows");
+    if (decoded(next) == decode_before)
+      throw std::runtime_error("decode did not read the stored rows");
+  }
+  std::cout << (iq ? "IQ gate/up/down execution: ok\n"
+                : trunk
+                    ? "Q6_K SSM projections decode from their stored rows: ok\n"
+                    : "Q6_K PLE upload and Q6_K gate/up/down execution: ok\n");
 }
 
 }  // namespace
@@ -1285,7 +1625,19 @@ int main(int argc, char** argv) {
       return 0;
     }
     WideCancellationChecks(*exec);
-    CheckQ6KUploadAndExecution();
+    CheckRowViews();
+    CheckQ6KUploadAndExecution(false);
+    CheckQ6KUploadAndExecution(true);
+    // The low-bit files' routed experts: IQ2 rows, and IQ3_XXS over IQ4_XS.
+    CheckQ6KUploadAndExecution(
+        false, {gufo::core::GgmlType::kIQ2_XXS, gufo::core::GgmlType::kIQ2_XS});
+    CheckQ6KUploadAndExecution(
+        false, {gufo::core::GgmlType::kIQ3_XXS, gufo::core::GgmlType::kIQ4_XS});
+    // One IQ projection beside a K-quant one.
+    CheckQ6KUploadAndExecution(
+        false, {gufo::core::GgmlType::kIQ3_XXS, gufo::core::GgmlType::kQ6_K});
+    CheckQ6KUploadAndExecution(
+        false, {gufo::core::GgmlType::kQ4_K, gufo::core::GgmlType::kIQ2_S});
     if (WideChecks(*exec) != 0)
       return 1;
     std::cout << "wide verification matches eight-row passes\n";

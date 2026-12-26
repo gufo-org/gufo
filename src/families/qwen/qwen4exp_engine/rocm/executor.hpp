@@ -1692,6 +1692,11 @@ private:
     void* ctx_q8_1;  ///< by the attention output gate (attn_out's input)
     void* x_q8t;     ///< tiled Q8 activations of a wide batch (W8A8 route)
     void* head_q8;   ///< Q8_1 rows of one WMMA output-head launch (32)
+    /// The activation tiles of a launch over stored rows (d2::QuantizedRows):
+    /// kStoredRows rows of int8 codes, and their scales and sums per 32.
+    void* stored_codes;
+    float* stored_scale;
+    float* stored_sum;
     float* res;
     /// The residual as BF16 between a wide prefill pass's combines.
     std::uint16_t* res16;
