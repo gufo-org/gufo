@@ -1160,6 +1160,11 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
       }
     };
     const auto store_words = [&] {
+#ifdef GUFO_CHECK_KERNEL_BOUNDS
+      // An overrun lands in arrays that are filled later: no result shows it.
+      if (pass_first + pass_words > kWordCapacity)
+        __builtin_trap();
+#endif
 #pragma unroll
       for (unsigned j = 0; j < 8; ++j) {
         const unsigned offset = tid * words_per_thread + j;
