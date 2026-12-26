@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
+use std::path::PathBuf;
 
 use crate::abi::GufoCliBytes;
 use gufo_machine_inventory::abi::GufoMachineHost;
@@ -779,10 +780,11 @@ pub(crate) unsafe fn report(
     measure: MeasureFn,
     section: &[u8],
     json: bool,
+    data: PathBuf,
 ) -> Option<(Vec<u8>, bool)> {
     // Asks for the running servers while the host measures the machine.
-    let servers =
-        matches!(section, b"all" | b"inventory").then(|| std::thread::spawn(gufo_peers::list));
+    let servers = matches!(section, b"all" | b"inventory")
+        .then(|| std::thread::spawn(move || gufo_peers::list(&data)));
     let render = |machine: &GufoCliMachine, inventory: &Inventory| {
         let texts = Texts::new(inventory, section, json);
         // SAFETY: the host lends the machine for this call.

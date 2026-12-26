@@ -188,6 +188,7 @@ impl Process {
         let managed = Arc::new(AtomicU64::new(0));
         let taken = managed.clone();
         let config = Config {
+            data: base.to_owned(),
             version: "test".to_owned(),
             kind: "llm",
             model: model.to_owned(),
@@ -218,7 +219,7 @@ impl Process {
                 })
             }),
         };
-        let started = launch(config, base.to_owned(), 10 * GIB).unwrap();
+        let started = launch(config, 10 * GIB).unwrap();
         Self { started, log, held, managed, promised, releasable, need, driver, readings }
     }
 
@@ -561,6 +562,7 @@ fn the_end_waits_only_a_moment_for_a_stuck_thread() {
     let (reached, stuck) = channel();
     let held_up = Mutex::new(held_up);
     let config = Config {
+        data: PathBuf::new(),
         version: String::new(),
         kind: "llm",
         model: String::new(),
@@ -572,7 +574,7 @@ fn the_end_waits_only_a_moment_for_a_stuck_thread() {
         memory: Arc::new(Memory::default),
         machine: Arc::new(|| None),
     };
-    let started = launch(config, "/no/such/directory".into(), 0).unwrap();
+    let started = launch(config, 0).unwrap();
     stuck.recv_timeout(SOON).unwrap();
     let begin = Instant::now();
     drop(started);
@@ -803,30 +805,60 @@ fn a_host_whose_directory_went_away_starts_again() {
 
 #[test]
 fn an_unusable_directory_is_told_once_and_tried_again() {
+    use std::os::unix::fs::symlink;
     let root = TempDir::new("peers");
     root.write("file/gufo", "");
-    directory(&root.join("lock/target"));
-    std::os::unix::fs::symlink(root.join("made"), directory(&root.join("lock")).join("bus.lock"))
-        .unwrap();
-    std::fs::create_dir(root.join("inner")).unwrap();
-    std::os::unix::fs::symlink(root.join("lock/target/gufo"), root.join("inner/gufo")).unwrap();
-    std::os::unix::fs::symlink(root.join("lock/target"), root.join("outer")).unwrap();
-    let long = root.join("x".repeat(120));
-    std::fs::create_dir(&long).unwrap();
-    // A file, one of the system, links, and a socket name that is too long.
-    let bases = [root.join("file"), "/proc".into(), root.join("outer"), root.join("inner"), long];
-    let mut processes: Vec<_> = bases.iter().map(|base| Process::new(base, "m", BEAT)).collect();
-    processes.push(Process::new(&root.join("lock"), "m", BEAT));
-    let healed = Process::new(&root.join("later"), "m", BEAT);
-    for process in processes.iter().chain([&healed]) {
+    root.write("inner/gufo/peers", "");
+    symlink(root.join("made"), directory(&root.join("lock")).join("bus.lock")).unwrap();
+    std::fs::create_dir_all(root.join("link/gufo")).unwrap();
+    symlink(directory(&root.join("target")), root.join("link/gufo/peers")).unwrap();
+    // Another machine hosts, on a drive that both share: its lock holds here as
+    // well, its socket does not answer.
+    let far = directory(&root.join("far"));
+    let lock = File::create(far.join("bus.lock")).unwrap();
+    lock.try_lock().unwrap();
+    drop(UnixListener::bind(far.join("bus.sock")).unwrap());
+    let processes = ["file", "inner", "lock", "link", "far"]
+        .map(|name| Process::new(&root.join(name), name, BEAT));
+    let nowhere = ["", "/proc"].map(|base| Process::new(Path::new(base), "m", BEAT));
+    for process in processes.iter().chain(&nowhere) {
         process.logs(&["level=1", "event=peers_unavailable"]);
     }
     assert!(!root.join("made").exists());
-    std::fs::create_dir(root.join("later")).unwrap();
-    assert_eq!(models(&root.join("later"), 1), ["m"]);
-    for process in processes {
+    assert_eq!(std::fs::read_dir(root.join("target/gufo/peers")).unwrap().count(), 0);
+    std::fs::remove_file(root.join("file/gufo")).unwrap();
+    assert_eq!(models(&root.join("file"), 1), ["file"]);
+    drop(lock);
+    assert_eq!(models(&root.join("far"), 1), ["far"]);
+    for process in processes.iter().chain(&nowhere) {
         assert!(process.log.try_iter().next().is_none());
     }
+}
+
+/// The data directory or `gufo` in it can be a link to a larger disk, missing,
+/// or deeper than the name of a socket can be long.
+#[test]
+fn processes_meet_in_any_data_directory() {
+    use std::os::unix::fs::symlink;
+    let root = TempDir::new("peers");
+    std::fs::create_dir_all(root.join("disk/gufo")).unwrap();
+    std::fs::create_dir(root.join("inner")).unwrap();
+    symlink(root.join("disk/gufo"), root.join("inner/gufo")).unwrap();
+    symlink(root.join("disk"), root.join("outer")).unwrap();
+    let _linked = ["disk", "inner", "outer"].map(|name| Process::new(&root.join(name), "m", LONG));
+    models(&root.join("disk"), 3);
+    let long = root.join("x".repeat(120)).join("y".repeat(120));
+    let _pair = ["a", "b"].map(|name| Process::new(&long, name, LONG));
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let deadline = Instant::now() + SOON;
+    while runtime.block_on(bus::list(&long, SOON)).unwrap().len() != 2 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    // As every new directory, but for the last one.
+    assert_eq!(mode(&long.join("gufo")), mode(&root.join("disk/gufo")));
+    assert_eq!(mode(&long.join("gufo/peers")), 0o700);
 }
 
 #[test]

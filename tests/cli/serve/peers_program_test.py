@@ -2,7 +2,7 @@
 """How `gufo serve` processes find each other (src/serving/peers).
 
 Real servers with models that need no weights (services_program.cpp) start,
-end, are killed and are stopped, each scenario with a runtime directory of its
+end, are killed and are stopped, each scenario with a data directory of its
 own. The protocol itself is tested in the crate.
 
 Usage: peers_program_test.py <program>
@@ -28,7 +28,7 @@ LIMIT = 30
 
 
 class Bus:
-    """The servers of one runtime directory."""
+    """The servers of one data directory."""
 
     def __init__(self, program, root):
         self.program = program
@@ -40,7 +40,7 @@ class Bus:
     def start(self, name, model="model", **environment):
         server = Server(
             self.program, "rerank", self.root, "--served-model-name", name,
-            model=model, environment={"XDG_RUNTIME_DIR": self.root,
+            model=model, environment={"XDG_DATA_HOME": self.root,
                                       "GUFO_TEST_PEERS_BEAT_MS": str(BEAT_MS),
                                       **environment})
         server.name = name

@@ -2581,8 +2581,8 @@ signal that asked for a stop) are INFO-tier, so `--log-level=warn` and
 with `GET /health` or `GET /ready`.
 
 On Linux the servers of one user find each other through a socket in
-`$XDG_RUNTIME_DIR/gufo/peers`, with `/run/user/<uid>` for a missing variable, and
-log what they learn: `event=peer_joined`, `peer_changed` and `peer_left` with
+`$XDG_DATA_HOME/gufo/peers`, by default `~/.local/share/gufo/peers`, and log what
+they learn: `event=peer_joined`, `peer_changed` and `peer_left` with
 the other server's kind, model, state, PID and memory. A change of the memory
 alone is DEBUG-tier, the rest INFO. `held_mib` is the
 GPU memory the kernel counts for it. `expected_mib` is what it will probably
@@ -2593,8 +2593,10 @@ that its connection is open but was silent for 15 seconds. The servers also
 tell each other the most their caches give back when the machine runs short of
 memory, which `gufo diagnose` lists. This is information only: budgets and requests do not depend on it, and a server alone logs nothing.
 Up to 65 servers meet. `event=peers_unavailable` says once why a server does not
-take part, for example because it has no runtime directory, as many system
-services; it keeps trying. Servers of different users do not meet. While the
+take part, for example because it can't write to the data directory; it keeps
+trying. When two machines share the data directory over a network drive, the
+servers of the machine that started first meet, and those of the other run
+alone. Servers of different users do not meet. While the
 server that hosts the socket is stopped but not ended (`event=peers_silent`), the
 others learn nothing new.
 

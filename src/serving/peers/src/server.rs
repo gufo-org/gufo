@@ -7,7 +7,7 @@ use crate::{Config, Peer, State};
 use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::Builder;
@@ -66,8 +66,8 @@ impl Drop for Started {
     }
 }
 
-pub(crate) fn launch(config: Config, base: PathBuf, weight_bytes: u64) -> io::Result<Started> {
-    let bus = Arc::new(Bus::new(config, base, weight_bytes)?);
+pub(crate) fn launch(config: Config, weight_bytes: u64) -> io::Result<Started> {
+    let bus = Arc::new(Bus::new(config, weight_bytes)?);
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let (running, ended) = channel();
     let shared = bus.clone();
@@ -79,15 +79,6 @@ pub(crate) fn launch(config: Config, base: PathBuf, weight_bytes: u64) -> io::Re
     };
     Builder::new().name("peers".to_owned()).spawn(run)?;
     Ok(Started { bus, ended })
-}
-
-/// The runtime directory of the user, which also a shell without the variable
-/// finds.
-fn base() -> io::Result<PathBuf> {
-    match std::env::var_os("XDG_RUNTIME_DIR").filter(|path| Path::new(path).is_absolute()) {
-        Some(path) => Ok(path.into()),
-        None => Ok(format!("/run/user/{}", bus::user()?).into()),
-    }
 }
 
 /// The prepared server begins to load `model`: announces it. Does nothing
@@ -103,7 +94,7 @@ pub fn start(model: &[u8]) {
     };
     let log = config.log.clone();
     let weights = weight_bytes(Path::new(OsStr::from_bytes(model)));
-    match base().and_then(|base| launch(config, base, weights)) {
+    match launch(config, weights) {
         Ok(started) => *server = Server::Started(started),
         Err(error) => log(INFO, format!("event=peers_unavailable reason=\"{error}\"").as_bytes()),
     }
@@ -125,12 +116,11 @@ pub fn set_state(state: State) {
 }
 
 /// The servers that run, or why the list is not known. A system without a bus
-/// answers `None`.
-pub fn list() -> Option<Result<Vec<Peer>, String>> {
+/// answers `None`. `data` is as in [`Config`].
+pub fn list(data: &Path) -> Option<Result<Vec<Peer>, String>> {
     let read = || -> io::Result<Vec<Peer>> {
-        let base = base()?;
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-        let list = async { tokio::time::timeout(LIST_WAIT, bus::list(&base, HANDOVER)).await };
+        let list = async { tokio::time::timeout(LIST_WAIT, bus::list(data, HANDOVER)).await };
         let late = |_| io::Error::other("the process that keeps the list does not respond");
         runtime.block_on(list).map_err(late)?
     };

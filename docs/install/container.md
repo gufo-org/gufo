@@ -7,25 +7,31 @@ Use `latest` for the newest release, `X.Y.Z` to pin one, or `edge` to follow dev
 
 ```sh
 podman pull ghcr.io/gufo-org/toolboxes/gufo-runtime:latest
+mkdir -p ~/.local/share/gufo
 podman run --rm \
   --userns=keep-id:uid=1000,gid=1000 \
   --device /dev/kfd --device /dev/dri --device /dev/accel/accel0 \
   --group-add keep-groups --ulimit memlock=-1 \
-  -p 8080:8080 -v ./models:/models:ro \
-  -v gufo-extensions:/home/gufo/.local/share/gufo/extensions \
+  -p 8080:8080 \
+  -v ~/.local/share/gufo:/home/gufo/.local/share/gufo \
   ghcr.io/gufo-org/toolboxes/gufo-runtime:latest \
-  gufo serve --host 0.0.0.0 --port 8080 llm --model /models/model.gguf
+  gufo serve --host 0.0.0.0 --port 8080 llm --model qwen4-35b-a3b-q4
 ```
 
 - Rootless Podman needs the `crun` runtime for `--group-add keep-groups`;
   check with `podman info --format '{{.Host.OCIRuntime.Name}}'`.
-- To let `gufo serve` [download a model](../models/README.md#model-files) by its
-  ID, mount the folder writable, name it and keep the container running until
-  the download ends: `-v ./models:/models -e GUFO_MODELS_DIR=/models`.
+- `~/.local/share/gufo` holds [models](../models/README.md#model-files) and
+  [extension modules](../extensions.md#modules), the same ones an installed
+  Gufo uses. [Your servers](../several-servers.md) also find each other there.
+- `gufo serve` downloads a model given by its ID before it answers; keep the
+  container running until the download ends. For a file of your own, put it in
+  `~/.local/share/gufo/models` and pass
+  `--model /home/gufo/.local/share/gufo/models/model.gguf`.
 - Inside a container, Gufo must listen on `0.0.0.0`, or the published port
   won't answer.
-- The `gufo-extensions` volume keeps [extension modules](../extensions.md#modules)
-  you install with `gufo extension install` across container restarts.
+- A module works only with the Gufo build it was built for. If you also use an
+  installed Gufo, run `gufo extension update` in both after you install or
+  update an extension in one of them.
 - On Fedora and other SELinux hosts, a misleading "Memory critical" error from
   ROCm can mean SELinux blocked `/dev/kfd`; see
   [troubleshooting](../troubleshooting.md#the-gpu-isnt-found).

@@ -32,6 +32,7 @@ mod weights;
 pub use message::{Peer, Status};
 pub use server::{Running, list, need_announced, prepare, set_state, start};
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,6 +41,9 @@ pub type Log = dyn Fn(u32, &[u8]) + Send + Sync;
 
 /// What the process says about itself, and what the bus needs of it.
 pub struct Config {
+    /// The directory for the data of the user, where models and extensions are
+    /// too; the bus is in `gufo/peers` there. Empty when unknown.
+    pub data: PathBuf,
     pub version: String,
     pub kind: &'static str,
     pub model: String,
