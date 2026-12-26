@@ -1,6 +1,7 @@
 // The code predictor's program with random weights, no model needed. A launch
 // whose workgroups wait too long stops and the next one continues; wherever
-// that happens, the codes are those of one undisturbed launch.
+// that happens, the codes and the residuals of the last pass are those of one
+// undisturbed launch.
 
 #include <hip/hip_runtime_api.h>
 
@@ -92,6 +93,14 @@ std::vector<float> RandomValues(std::size_t count, unsigned seed) {
     value = (static_cast<float>(random() % 2001U) - 1000.0F) * 1.0e-3F;
   return values;
 }
+
+struct Result {
+  std::vector<std::uint32_t> codes;
+  /// The bits of the residual rows that the passes leave in the input's place.
+  std::vector<std::uint32_t> hidden;
+
+  bool operator==(const Result&) const = default;
+};
 
 }  // namespace
 
@@ -190,15 +199,17 @@ int main() {
       Check(Read<std::uint32_t>(nonfinite.get(), 1).front() == 0,
             at + "finite logits");
       most = std::max(most, program.launches());
-      return Read<std::uint32_t>(codes.get(), no_codes.size());
+      return Result{
+          .codes = Read<std::uint32_t>(codes.get(), no_codes.size()),
+          .hidden = Read<std::uint32_t>(program.input(), inputs.size())};
     };
-    const std::vector<std::uint32_t> whole = run({.polls = ~0U});
+    const Result whole = run({.polls = ~0U});
     Check(program.launches() == 1, at + "without a limit one launch is enough");
-    Check(whole != no_codes, at + "codes must be selected");
+    Check(whole.codes != no_codes, at + "codes must be selected");
     const auto check = [&](const eager::ProgramLimits& limits) {
       Check(run(limits) == whole,
             at + "polls " + std::to_string(limits.polls) + ", delay " +
-                std::to_string(limits.delay) + ": other codes");
+                std::to_string(limits.delay) + ": other bits");
       return program.launches();
     };
     Check(check({.polls = 0, .max_launches = ~0U}) > 1,
