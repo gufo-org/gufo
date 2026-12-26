@@ -426,12 +426,10 @@ struct EpiQkvPrep {
 // through LDS only.
 //   block = (WF*TF*16 features) x (WT*TT*16 tokens), WF*WT waves, wave tile
 //   TF x TT WMMA tiles (TT*TF accumulators).
-//   main config: WF=1 WT=8 TF=4 TT=4 -> 64 features x 512 tokens,
-//     16 accumulators (64x64 wave tile)
-//   qkv config:  WF=2 WT=4 TF=4 TT=4 -> 128 features x 256 tokens (one head
+//   full blocks:  WF=2 WT=4 TF=4 TT=4 -> 128 features x 256 tokens (one head
 //     per block for the fused qkv epilogue)
-//   fallback:    WF=1 WT=8 TF=2 TT=4 -> 32 features x 512 tokens,
-//     8 accumulators
+//   short batches: WF=1 or 2, WT=2 or 4, the same 64 x 64 wave tile
+//   k % 64 != 0:  WF=2 WT=4 TF=4 TT=2, K stage 32
 // Every output element is still one fp32 chain over k in increasing 16-wide
 // WMMA steps from zero (same as rr::Gemm).
 // ============================================================================
