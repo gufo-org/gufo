@@ -58,8 +58,8 @@ mod tests;
 #[global_allocator]
 static ALLOCATOR: gufo_ffi::testing::OneRefusal = gufo_ffi::testing::OneRefusal;
 
-/// MSVC leaves libopus, which `gufo-audio-decode` calls, to CMake; Cargo's test
-/// binary of this crate has to name it.
+// MSVC leaves libopus, which `gufo-audio-decode` calls, to CMake; Cargo's test
+// binary of this crate has to name it.
 #[cfg(all(test, target_env = "msvc"))]
 #[allow(unsafe_code)]
 #[link(name = "opus")]

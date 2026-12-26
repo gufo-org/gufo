@@ -68,8 +68,8 @@ mod transport_tests;
 #[cfg(test)]
 mod video_tests;
 
-/// MSVC leaves libopus, which `gufo-audio-decode` calls, to CMake; Cargo's test
-/// binary of this crate has to name it.
+// MSVC leaves libopus, which `gufo-audio-decode` calls, to CMake; Cargo's test
+// binary of this crate has to name it.
 #[cfg(all(test, target_env = "msvc"))]
 #[allow(unsafe_code)]
 #[link(name = "opus")]
