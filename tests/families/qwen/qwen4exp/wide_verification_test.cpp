@@ -33,6 +33,8 @@
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
 #include "src/platform/os/fs.hpp"
+#include "src/runtime/quant/ggml_dequant.hpp"
+#include "src/runtime/quant/tensor_format.hpp"
 #include "tests/families/qwen/qwen4exp/qwen4exp_test_ops.hpp"
 #include "tests/support/temporary_directory.hpp"
 
@@ -1122,6 +1124,33 @@ void CheckQ6KUploadAndExecution() {
     return make_ref(gufo::core::GgmlType::kQ6_K, rows, cols, experts,
                     std::move(bytes), name);
   };
+  // A dense Q6_K tensor as the binder returns it: the upload converts it.
+  static const gufo::quant::TensorFormat q6k_format{
+      .id = static_cast<std::uint32_t>(gufo::core::GgmlType::kQ6_K),
+      .name = "Q6_K",
+      .ggml_id = true,
+      .block_cols = 256,
+      .block_bytes = 210,
+      .decode = [](const gufo::quant::TensorFormatMatrix& m,
+                   std::uint64_t first_row, std::uint64_t rows,
+                   float* out) noexcept {
+        gufo::quant::DequantizeQ6_K(m.data + first_row * (m.cols / 256 * 210),
+                                    out, rows * m.cols);
+        return true;
+      }};
+  auto make_converted_q6k = [&](std::uint64_t rows, std::uint64_t cols,
+                                std::string_view name) {
+    auto ref = make_q6k(rows, cols, 1, name);
+    auto stored = std::make_shared<gufo::quant::FormattedTensor>();
+    stored->format = &q6k_format;
+    stored->name = name;
+    stored->data = owned.back();
+    stored->cols = cols;
+    stored->rows = rows;
+    ref.type = gufo::core::GgmlType::kQ8_0;
+    ref.converted = std::move(stored);
+    return ref;
+  };
   auto make_mixer = [&](bool inject, std::string_view tag) {
     qfn::HcMixer m;
     m.norm = make_f32(1, c.HcDim(), 1.0F, 0.05F, tag);
@@ -1153,8 +1182,9 @@ void CheckQ6KUploadAndExecution() {
   l.ssm_a = make_f32(1, c.ssm_num_v_heads, -1.25F, 0.2F, "ssm_a");
   l.ssm_norm = make_f32(1, c.ssm_head_dim, 1.0F, 0.05F, "ssm_norm");
   l.ssm_out = make_q8(c.hidden_size, c.SsmValueDim(), "ssm_out");
-  l.ple_key = make_q6k(c.HcDim(), c.PleEmbeddingDim(), 1, "ple_key");
-  l.ple_value = make_q6k(c.hidden_size, c.PleEmbeddingDim(), 1, "ple_value");
+  l.ple_key = make_converted_q6k(c.HcDim(), c.PleEmbeddingDim(), "ple_key");
+  l.ple_value =
+      make_converted_q6k(c.hidden_size, c.PleEmbeddingDim(), "ple_value");
   l.ple_norm_key = make_f32(1, c.HcDim(), 1.0F, 0.05F, "ple_nk");
   l.ple_norm_query = make_f32(1, c.HcDim(), 1.0F, 0.05F, "ple_nq");
   l.ple_norm_conv = make_f32(1, c.HcDim(), 1.0F, 0.05F, "ple_nc");

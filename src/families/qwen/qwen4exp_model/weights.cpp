@@ -84,9 +84,17 @@ struct Binder {
            std::to_string(rows) + ", " + std::to_string(experts) + "]");
       return t;
     }
-    bool type_ok = false;
-    for (auto type : types) {
-      type_ok = type_ok || info->type == type;
+    const bool type_ok = std::ranges::find(types, info->type) != types.end();
+    if (!type_ok) {
+      std::string format_error;
+      if (auto stored =
+              quant::BindFormattedTensor(reader, *info, format_error)) {
+        return Converted(std::move(stored), name, info->name, types);
+      }
+      if (!format_error.empty()) {
+        Fail(format_error);
+        return t;
+      }
     }
     const Format format = FormatOf(info->type);
     if (!type_ok || format.block == 0 || cols % format.block != 0) {
@@ -129,6 +137,32 @@ struct Binder {
     return t;
   }
 
+  /// A tensor in a registered format, converted at upload to Q8_0, or to F32
+  /// where Q8_0 is not accepted.
+  TensorRef Converted(std::shared_ptr<const quant::FormattedTensor> stored,
+                      const std::string& name, std::string_view name_in_file,
+                      std::initializer_list<GgmlType> types) {
+    for (const auto type : {GgmlType::kQ8_0, GgmlType::kF32}) {
+      if (std::ranges::find(types, type) == types.end() ||
+          stored->cols % FormatOf(type).block != 0) {
+        continue;
+      }
+      TensorRef t;
+      t.data = stored->data.data();
+      t.type = type;
+      t.cols = stored->cols;
+      t.rows = stored->rows;
+      t.experts = stored->matrices;
+      t.shard = kHostShard;
+      t.name = name_in_file;
+      t.converted = std::move(stored);
+      return t;
+    }
+    Fail("tensor " + name + " is stored as " + stored->format->name +
+         ", and its place in the model takes neither Q8_0 nor F32");
+    return {};
+  }
+
   /// Rows [row0, row0 + n) of a bound two-dimensional tensor. Rows of every
   /// format here are independent blocks, so any row boundary is a valid view.
   static TensorRef Slice(const TensorRef& whole, std::uint64_t row0,
@@ -137,20 +171,24 @@ struct Binder {
     if (whole.empty()) {
       return t;
     }
+    t.rows = n;
+    if (whole.converted) {
+      t.converted_row = whole.converted_row + row0;
+      return t;
+    }
     const std::uint64_t offset = whole.RowBytes() * row0;
     t.data = static_cast<const std::uint8_t*>(whole.data) + offset;
     t.file_offset = whole.file_offset + offset;
-    t.rows = n;
     return t;
   }
 
   HcMixer Mixer(const std::string& prefix, const Config& c, bool with_inject) {
     HcMixer m;
     const std::uint64_t hc_dim = c.HcDim();
-    // Q5_K / Q6_K (the model file's own MTP block) are re-encoded as Q8_0 at
-    // upload, as is a BF16 down projection (UD-Q8_K_XL's MTP block).
-    const auto mixer_types = {GgmlType::kQ8_0, GgmlType::kQ5_K, GgmlType::kQ6_K,
-                              GgmlType::kBF16, GgmlType::kF16,  GgmlType::kF32};
+    // Q5_K (the model file's own MTP block) is re-encoded as Q8_0 at upload, as
+    // is a BF16 down projection (UD-Q8_K_XL's MTP block).
+    const auto mixer_types = {GgmlType::kQ8_0, GgmlType::kQ5_K, GgmlType::kBF16,
+                              GgmlType::kF16, GgmlType::kF32};
     m.norm = Get(prefix + "_norm.weight", hc_dim, 1, 1, {GgmlType::kF32});
     // Newer converters write [down | inject] as one weight, since both read
     // the same normalized streams.
@@ -181,8 +219,8 @@ struct Binder {
     const std::string p = "blk." + std::to_string(il) + ".";
     const std::uint64_t hidden = c.hidden_size;
     const std::uint64_t hc_dim = c.HcDim();
-    const auto dense = {GgmlType::kQ8_0, GgmlType::kQ5_K, GgmlType::kQ6_K,
-                        GgmlType::kBF16, GgmlType::kF16,  GgmlType::kF32};
+    const auto dense = {GgmlType::kQ8_0, GgmlType::kQ5_K, GgmlType::kBF16,
+                        GgmlType::kF16, GgmlType::kF32};
     // BF16 routed experts (UD-Q8_K_XL ships them in its MTP block) are
     // re-encoded as Q8_0 at upload, in any layer.
     const auto experts = {GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K,
@@ -327,8 +365,8 @@ std::optional<ModelWeights> ModelWeights::Bind(const core::GgufReader& reader,
   w.config = *config;
   w.hadamard_folded = HasHadamardMetadata(reader);
   const Config& c = w.config;
-  const auto dense = {GgmlType::kQ8_0, GgmlType::kQ6_K, GgmlType::kBF16,
-                      GgmlType::kF16, GgmlType::kF32};
+  const auto dense = {GgmlType::kQ8_0, GgmlType::kBF16, GgmlType::kF16,
+                      GgmlType::kF32};
 
   {
     // The vocabulary is the embedding row count; no metadata key carries it.
@@ -340,10 +378,13 @@ std::optional<ModelWeights> ModelWeights::Bind(const core::GgufReader& reader,
     w.config.vocab_size = static_cast<std::uint32_t>(info->dimensions[1]);
   }
   w.token_embd = b.Get("token_embd.weight", c.hidden_size, c.vocab_size, 1,
-                       {GgmlType::kQ8_0, GgmlType::kIQ4_NL, GgmlType::kQ6_K,
-                        GgmlType::kBF16, GgmlType::kF16, GgmlType::kF32});
-  w.output =
-      b.Get("output.weight", c.hidden_size, c.vocab_size, 1, dense, false);
+                       {GgmlType::kQ8_0, GgmlType::kIQ4_NL, GgmlType::kBF16,
+                        GgmlType::kF16, GgmlType::kF32});
+  // The head has kernels for Q6_K.
+  w.output = b.Get("output.weight", c.hidden_size, c.vocab_size, 1,
+                   {GgmlType::kQ8_0, GgmlType::kQ6_K, GgmlType::kBF16,
+                    GgmlType::kF16, GgmlType::kF32},
+                   false);
   if (w.output.empty()) {
     w.output = w.token_embd;
   }
@@ -362,6 +403,10 @@ std::optional<ModelWeights> ModelWeights::Bind(const core::GgufReader& reader,
           b.Get("per_layer_token_embd.weight", c.ple_head_dim, rows, 1,
                 {GgmlType::kIQ4_NL, GgmlType::kQ8_0, GgmlType::kBF16,
                  GgmlType::kQ5_0});
+      if (w.ple_table.converted) {
+        b.Fail("per_layer_token_embd.weight is read from disk and cannot be " +
+               w.ple_table.converted->format->name);
+      }
     }
   }
   w.layers.reserve(c.num_layers);

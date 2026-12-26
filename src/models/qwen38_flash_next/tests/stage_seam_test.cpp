@@ -13,6 +13,9 @@
 //   default model. Its first greedy tokens must match the default model's,
 //   and its MTP decoding must reproduce its own AR greedy text.
 //
+// - converted: every Q8_0 projection is served as a registered tensor format
+//   the upload converts back to Q8_0. Logits must be bit-identical.
+//
 // Each run asserts that the hooks it relies on were called. The neutral run
 // also binds through Config::Validated and serves the PLE table through
 // NgramTable::OpenEncoded with a decoder of the GGUF rows; a last load
@@ -76,6 +79,7 @@ struct Counters {
   std::atomic<int> ngram_rows{0};
   mutable int native_context_reads{0};
   int validated{0};
+  int converted{0};
   int upload_walks_done{0};
   int uploads{0};
   int draft_heads{0};
@@ -88,7 +92,17 @@ struct Counters {
   int linear_with_layer{0};
 };
 
-enum class Mode { kNeutral, kRouting };
+enum class Mode { kNeutral, kRouting, kConverted };
+
+/// Q8_0 rows as a registered format. Encoding their values as Q8_0 again gives
+/// the same bytes, so converted tensors must run bit-identically.
+bool DecodeQ8Rows(const gufo::quant::TensorFormatMatrix& m,
+                  std::uint64_t first_row, std::uint64_t rows,
+                  float* out) noexcept {
+  gufo::quant::DequantizeQ8_0(m.data + first_row * (m.cols / 32) * 34, out,
+                              rows * m.cols);
+  return true;
+}
 
 /// The GGUF PLE row formats, decoded the way NgramTable decodes them.
 qfn::NgramRowDecoder GgufRows(gufo::core::GgmlType type, std::uint32_t dim,
@@ -135,6 +149,21 @@ public:
       return false;
     w->config = *checked;
     ++c_.validated;
+    if (mode_ == Mode::kConverted) {
+      Convert(w->output);
+      for (auto& l : w->layers) {
+        for (auto* t : {&l.hc_attn.down, &l.hc_attn.inject, &l.hc_attn.up,
+                        &l.hc_ffn.down,  &l.hc_ffn.inject,  &l.hc_ffn.up,
+                        &l.ssm_qkv,      &l.ssm_gate,       &l.ssm_alpha,
+                        &l.ssm_beta,     &l.ssm_out,        &l.attn_q,
+                        &l.attn_k,       &l.attn_v,         &l.attn_out,
+                        &l.indexer_q,    &l.indexer_k,      &l.ffn_gate_exps,
+                        &l.ffn_up_exps,  &l.ffn_down_exps,  &l.shexp_gate,
+                        &l.shexp_up,     &l.shexp_down})
+          Convert(*t);
+      }
+      return true;
+    }
     Tag(w->output);
     // A host payload: the first mixer norm, copied out of its mapping.
     auto& norm = w->layers[0].hc_attn.norm;
@@ -268,6 +297,25 @@ public:
   static constexpr int moe_layer_ = 0;
 
 private:
+  void Convert(qfn::TensorRef& t) {
+    if (t.empty() || t.type != gufo::core::GgmlType::kQ8_0)
+      return;
+    static const gufo::quant::TensorFormat kFormat{.id = 200,
+                                                   .name = "q8-rows",
+                                                   .block_cols = 32,
+                                                   .block_bytes = 34,
+                                                   .decode = DecodeQ8Rows};
+    auto stored = std::make_shared<gufo::quant::FormattedTensor>();
+    stored->format = &kFormat;
+    stored->name = t.name;
+    stored->data = {static_cast<const std::uint8_t*>(t.data), t.SizeBytes()};
+    stored->cols = t.cols;
+    stored->rows = t.rows;
+    stored->matrices = t.experts;
+    t.converted = std::move(stored);
+    t.shard = qfn::kHostShard;
+    ++c_.converted;
+  }
   void Tag(qfn::TensorRef& t) {
     formats_.push_back({t.type});
     t.format_state = &formats_.back();
@@ -545,6 +593,18 @@ int main() {
       check(c.validated == 1, "neutral,config_validated");
       check(c.upload_walks_done == 2, "neutral,upload_done");
       check(c.ngram_rows.load() > 0, "neutral,encoded_ngram_rows");
+    }
+    {
+      Counters c;
+      const Result r =
+          Run(model, head, nullptr,
+              std::make_unique<TaggingSource>(Mode::kConverted, c));
+      std::cout << "converted,tensors," << c.converted << '\n';
+      check(c.converted > 0, "converted,some_tensors");
+      check(Same(r.prefill, reference.prefill), "converted,prefill_bitwise");
+      check(r.decode == reference.decode, "converted,decode_bitwise");
+      check(r.ar_tokens == reference.ar_tokens, "converted,ar_tokens");
+      check(r.mtp_tokens == reference.mtp_tokens, "converted,mtp_tokens");
     }
     {
       ReduceCounters rc;

@@ -141,6 +141,9 @@ struct Uploader {
   /// weight source prepared (kHostShard).
   [[nodiscard]] bool Source(const TensorRef& t, std::size_t size,
                             void* device) {
+    if (t.converted) {
+      return SourceConverted(t, size, device);
+    }
     if (t.shard == kHostShard) {
       if (hipMemcpy(device, t.data, size, hipMemcpyHostToDevice) == hipSuccess)
         return true;
@@ -150,6 +153,36 @@ struct Uploader {
     }
     return stager.Copy(shard_base + t.shard, t.file_offset, size, device,
                        error);
+  }
+
+  /// Converts a tensor in a registered format to `t.type` on the host cores
+  /// and copies it.
+  [[nodiscard]] bool SourceConverted(const TensorRef& t, std::size_t size,
+                                     void* device) {
+    std::vector<std::uint8_t> host(size);
+    std::string reason;
+    const std::size_t workers =
+        std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 32);
+    bool copied =
+        quant::ConvertRows(*t.converted, t.type, t.converted_row,
+                           t.rows * t.experts, host.data(), workers, reason);
+    const auto stored = t.converted->data;
+    for (const auto& region : shards) {
+      const auto* base = static_cast<const std::uint8_t*>(region.data);
+      if (stored.data() >= base && stored.data() < base + region.size) {
+        platform::ReleaseMappedRange(region.data, region.size, stored.data(),
+                                     stored.size());
+        break;
+      }
+    }
+    if (copied && hipMemcpy(device, host.data(), size, hipMemcpyHostToDevice) !=
+                      hipSuccess) {
+      reason = "copy of the converted tensor failed";
+      copied = false;
+    }
+    if (!copied)
+      Fail(reason);
+    return copied;
   }
 
   DeviceTensor CopyFormat(const TensorRef& t, const qx::UploadHint& hint) {
@@ -234,9 +267,9 @@ struct Uploader {
       return {};
     if (t.format_state != nullptr)
       return CopyFormat(t, hint);
-    // The dense kernels decode neither Q6_K nor Q5_K (the model file's MTP
-    // block), and the routed ones do not decode BF16 (UD-Q8_K_XL's MTP
-    // block); re-encode those as Q8_0. Routed experts keep Q6_K.
+    // The dense kernels do not decode Q5_K (the model file's MTP block), and
+    // the routed ones do not decode BF16 (UD-Q8_K_XL's MTP block); re-encode
+    // those as Q8_0. Routed experts keep Q6_K.
     if (t.type == core::GgmlType::kBF16 && t.experts > 1) {
       if (t.cols % 32 != 0) {
         Fail(std::string(t.name) + ": BF16 experts need whole 32-wide blocks");
@@ -244,8 +277,7 @@ struct Uploader {
       }
       return CopyAsQ8_0(t, /*bf16=*/true);
     }
-    if ((t.type == core::GgmlType::kQ6_K || t.type == core::GgmlType::kQ5_K) &&
-        t.experts == 1)
+    if (t.type == core::GgmlType::kQ5_K && t.experts == 1)
       return CopyAsQ8_0(t);
     DeviceTensor d = Copy(t);
     // Wide BF16 projections (the PLE key and value rows) also keep a
@@ -426,22 +458,7 @@ struct Uploader {
         } else {
           quant::DequantizeQ6_K(in, values.data(), t.cols);
         }
-        for (std::size_t b = 0; b < blocks_per_row; ++b) {
-          const float* x = values.data() + b * kBlock;
-          float amax = 0.0F;
-          for (std::size_t j = 0; j < kBlock; ++j) {
-            amax = std::max(amax, std::fabs(x[j]));
-          }
-          const float scale = amax / 127.0F;
-          const float inverse = scale != 0.0F ? 1.0F / scale : 0.0F;
-          std::uint8_t* o = out + b * kBlockBytes;
-          const auto half = static_cast<_Float16>(scale);
-          std::memcpy(o, &half, 2);
-          auto* qs = reinterpret_cast<std::int8_t*>(o + 2);
-          for (std::size_t j = 0; j < kBlock; ++j) {
-            qs[j] = static_cast<std::int8_t>(std::lround(x[j] * inverse));
-          }
-        }
+        quant::EncodeQ8_0(values.data(), out, t.cols);
       }
     };
     const std::size_t workers =
@@ -458,7 +475,7 @@ struct Uploader {
   }
 
   /// A tensor in a format the kernels do not decode (IQ4_NL token embedding,
-  /// Q6_K output head or routed experts), re-encoded as Q8_0 on the
+  /// Q6_K output head for the MTP draft step), re-encoded as Q8_0 on the
   /// host. IQ4_NL is exact in Q8_0: both are 32-element blocks with one F16
   /// scale, and the IQ4_NL code book is int8. Q6_K rounds once more, and so
   /// does Q5_K. `bf16` re-encodes BF16 rows of whole 32-value blocks too (the
@@ -687,9 +704,8 @@ struct Uploader {
                           DeviceTensor& hidden) {
     if (t.empty() || !ok || RejectFormat(t))
       return;
-    // A Q5_K or Q6_K block (the model file's own) is re-encoded as Q8_0 first.
-    const bool reencode =
-        t.type == core::GgmlType::kQ5_K || t.type == core::GgmlType::kQ6_K;
+    // A Q5_K block (the model file's own) is re-encoded as Q8_0 first.
+    const bool reencode = t.type == core::GgmlType::kQ5_K;
     const auto combined = reencode ? CopyAsQ8_0(t) : Copy(t);
     if (!ok || (!Measuring() && !stager.Finish(error))) {
       Fail("MTP projection upload failed");
@@ -751,12 +767,11 @@ struct Uploader {
     std::size_t size = 0;
     const core::GgmlType type = (*parts.begin())->type;
     const bool widen = type == core::GgmlType::kBF16;
-    // A Q5_K or Q6_K stack (the draft block's query, key and value rows) is
+    // A Q5_K stack (the draft block's query, key and value rows) is
     // re-encoded as one Q8_0 tensor, which is what each part takes on its own.
     // Stacking them lets the draft block keep the fused projection and its
     // cache-only catch-up.
-    const bool k_stack =
-        type == core::GgmlType::kQ5_K || type == core::GgmlType::kQ6_K;
+    const bool k_stack = type == core::GgmlType::kQ5_K;
     for (const TensorRef* t : parts) {
       if (RejectFormat(*t))
         return d;
@@ -765,7 +780,7 @@ struct Uploader {
            !k_stack && !widen) ||
           (k_stack && t->experts != 1)) {
         Fail(
-            "stacked upload needs F32, BF16, Q8_0 or single-expert Q5_K/Q6_K "
+            "stacked upload needs F32, BF16, Q8_0 or single-expert Q5_K "
             "tensors of one shape");
         return d;
       }
@@ -1269,13 +1284,11 @@ struct Uploader {
   DeviceMixer Mixer(const HcMixer& m) {
     // The fast mixer paths read Q8_0: the single-launch decode mixer
     // (FusedMixer) and the wide prefill route (W8A8 down, fused HC
-    // projection). Q5_K / Q6_K (the model file's MTP block) and BF16
+    // projection). Q5_K (the model file's MTP block) and BF16
     // (llama.cpp's Q8_0 conversion keeps the mixers at BF16) are re-encoded to
     // it; otherwise they would run as separate kernels.
     const auto dense = [&](const TensorRef& t) {
-      return t.type == core::GgmlType::kQ5_K ||
-                     t.type == core::GgmlType::kQ6_K ||
-                     t.type == core::GgmlType::kBF16
+      return t.type == core::GgmlType::kQ5_K || t.type == core::GgmlType::kBF16
                  ? CopyAsQ8_0(t, /*bf16=*/true)
                  : Copy(t);
     };
@@ -1313,12 +1326,11 @@ struct Uploader {
     d.hc_attn = Mixer(l.hc_attn);
     d.hc_ffn = Mixer(l.hc_ffn);
     // Projections of one input are stacked into one Q8_0 GEMV where the
-    // quantization allows; otherwise they stay separate. Q5_K / Q6_K parts
+    // quantization allows; otherwise they stay separate. Q5_K parts
     // (the draft block) are re-encoded as one Q8_0 stack.
     const auto stackable = [](std::initializer_list<const TensorRef*> parts) {
       const core::GgmlType type = (*parts.begin())->type;
-      const bool k_quant =
-          type == core::GgmlType::kQ5_K || type == core::GgmlType::kQ6_K;
+      const bool k_quant = type == core::GgmlType::kQ5_K;
       if (type != core::GgmlType::kQ8_0 && !k_quant) {
         return false;
       }
