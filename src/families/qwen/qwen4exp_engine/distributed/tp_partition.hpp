@@ -44,6 +44,7 @@ struct RoutedWeightPlan {
 };
 
 /// Computes the encoded bytes of the routed tensors and of this rank's share.
+/// Each rank holds a trunk slice and a full copy of the optional MTP block.
 /// Fails when a down projection's share does not fall on a quantization-block
 /// boundary, since the share is taken without re-encoding any weight. This is
 /// a source-artifact estimate; DeviceModel::resident_bytes() remains the
