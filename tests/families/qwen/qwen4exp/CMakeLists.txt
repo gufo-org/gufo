@@ -188,7 +188,8 @@ target_include_directories(qwen4exp_q6k_head_screen_test PRIVATE ${PROJECT_SOURC
 target_link_libraries(qwen4exp_q6k_head_screen_test PRIVATE qwen4exp_test_hip)
 add_test(NAME qwen4exp.q6k_head_screen COMMAND qwen4exp_q6k_head_screen_test)
 set_tests_properties(qwen4exp.q6k_head_screen PROPERTIES
-  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35;qwen4exp-kernels")
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35;qwen4exp-kernels"
+  SKIP_RETURN_CODE 77)
 add_dependencies(qwen4exp_tests qwen4exp_q6k_head_screen_test)
 
 add_executable(qwen4exp_blaslt_ops_test blaslt_ops_test.cpp)
