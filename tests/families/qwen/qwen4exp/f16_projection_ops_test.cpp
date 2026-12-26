@@ -939,6 +939,9 @@ int main() try {
   DenseCase(2048, 4096, 500, 0);           // wide tile, 96-1023 tokens
   DenseCase(12288, 2048, 1024 + 64, 0);    // unfused SSM input projection
   DenseCase(9216, 2048, 300, 0);           // unfused attention projection
+  // Register-weight tiles whose last token tile has 20 and 52 rows.
+  DenseCase(2048, 512, 128 + 20, 0);
+  DenseCase(2560, 2560, 128 + 52, 0);
   SsmCase(1024 + 64);
   AttentionCase(1024 + 64);
   SmallCase(2048, 4096);     // cooperative F16 (2 chunks)
@@ -969,7 +972,9 @@ int main() try {
   C12DenseCase(2048, 4096, 64, 0);            // below the wide token tile
   C12DenseCase(2048, 512, 1024, 0);           // shared-expert down (512 K)
   C12DenseCase(512, 2048, 200, 0);            // narrow rows
-  C12DenseCase(2048, 4096, 500, 0, true);     // every block base
+  C12DenseCase(2048, 512, 128 + 20, 0);       // short last token tile
+  C12DenseCase(512, 2048, 128 + 52, 0, true);
+  C12DenseCase(2048, 4096, 500, 0, true);  // every block base
   C12FusedCase(1024 + 64);
   if (failures != 0) {
     std::fprintf(stderr, "%d F16 projection route(s) differ\n", failures);
