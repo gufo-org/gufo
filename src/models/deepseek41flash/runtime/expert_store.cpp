@@ -176,6 +176,10 @@ bool ds41_expert_store_attach_tails(ds41_expert_store* store,
   return false;
 }
 
+bool ds41_expert_store_decode_prefetch(const ds41_expert_store* store) {
+  return store && store->store->DecodePrefetchTasks() > 0;
+}
+
 gufo::expert_stream::Store* ds41_expert_store_handle(ds41_expert_store* store) {
   return store ? store->store.get() : nullptr;
 }
@@ -212,8 +216,8 @@ bool ds41_expert_store_prefetch(ds41_expert_store* store, uint32_t layer,
 
 bool ds41_expert_store_predict(ds41_expert_store* store, uint32_t layer,
                                hipEvent_t done, const int32_t* ids,
-                               uint32_t count, bool wide) {
-  return store && store->store->Predict(layer, done, ids, count, wide);
+                               uint32_t count, bool wide, bool decode) {
+  return store && store->store->Predict(layer, done, ids, count, wide, decode);
 }
 
 void ds41_expert_store_expect(ds41_expert_store* store, uint32_t layer) {
