@@ -24,6 +24,8 @@ const PROMPT: usize = 8;
 struct Fake {
     /// What the preparation of a completion throws.
     refusal: Option<&'static str>,
+    /// What the model throws when the request has ended.
+    end_failure: Mutex<Option<&'static str>>,
     /// Conversations have no tokens yet.
     empty: AtomicBool,
     prompt_tokens: usize,
@@ -51,6 +53,7 @@ impl Fake {
     fn new(refusal: Option<&'static str>, prompt_tokens: usize) -> &'static Self {
         Box::leak(Box::new(Self {
             refusal,
+            end_failure: Mutex::default(),
             empty: AtomicBool::new(false),
             prompt_tokens,
             lanes: AtomicUsize::new(0),
@@ -398,18 +401,8 @@ mod table {
         }
         true
     }
-    unsafe extern "C" fn prepare_completion(
-        context: *mut c_void,
-        _: *const GufoTextModelCaller,
-        _: *const GufoTextModelCompletion,
-        _: GufoTextModelCancel,
-        lane: *mut GufoTextModelLane,
-        out: *const GufoTextModelOut,
-    ) -> bool {
-        let Some(message) = fake(context).refusal else {
-            prepare(context, lane);
-            return true;
-        };
+    /// Reports what a `std::invalid_argument` becomes.
+    fn invalid(message: &str, out: *const GufoTextModelOut) -> bool {
         let failure = GufoTextModelFailure {
             kind: GUFO_TEXT_MODEL_INVALID,
             message: Text::within(message.as_bytes()),
@@ -427,6 +420,20 @@ mod table {
         // SAFETY: the backend's own sink, valid for the call.
         unsafe { ((*out).failed)((*out).out, &raw const failure) };
         false
+    }
+    unsafe extern "C" fn prepare_completion(
+        context: *mut c_void,
+        _: *const GufoTextModelCaller,
+        _: *const GufoTextModelCompletion,
+        _: GufoTextModelCancel,
+        lane: *mut GufoTextModelLane,
+        out: *const GufoTextModelOut,
+    ) -> bool {
+        let Some(message) = fake(context).refusal else {
+            prepare(context, lane);
+            return true;
+        };
+        invalid(message, out)
     }
     unsafe extern "C" fn trace_start(
         _: *mut c_void,
@@ -447,12 +454,13 @@ mod table {
     }
     unsafe extern "C" fn lane_end(
         _: *mut c_void,
-        _: *mut c_void,
+        lane: *mut c_void,
         _: *const GufoSchedulerEvent,
         _: *mut GufoTextModelLaneEnd,
-        _: *const GufoTextModelOut,
+        out: *const GufoTextModelOut,
     ) -> bool {
-        true
+        let failure = *fake(lane).end_failure.lock().unwrap();
+        failure.is_none_or(|message| invalid(message, out))
     }
     unsafe extern "C" fn lane_failure(_: *mut c_void, _: *const GufoTextModelOut) {}
     unsafe extern "C" fn tp_begin(
@@ -658,6 +666,19 @@ fn a_refusal_of_the_models_preparation_reaches_the_caller() {
     assert_eq!(fake.decoded.load(SeqCst), 0);
 }
 
+/// The client's options were checked before, so the same exception is then the
+/// server's own error.
+#[test]
+fn a_model_that_throws_after_the_admission_is_the_servers_error() {
+    let fake = Fake::new(None, PROMPT);
+    *fake.end_failure.lock().unwrap() = Some("no facts");
+    let serving = Serving::new(fake, Setup::default());
+    let stop = completion(&[], |completion| {
+        serving.backend().source().complete(CALLER, completion, SHORT).err()
+    });
+    assert_eq!(stop, Some(Stop::threw("no facts")));
+}
+
 #[test]
 fn stop_sequences_need_exact_text() {
     let fake = Fake::new(None, PROMPT);
@@ -703,8 +724,11 @@ fn a_panic_in_a_listener_ends_the_pairs_request_after_its_last_model_call() {
     within_seconds(20, || {
         let fake = Fake::new(None, PROMPT);
         let serving = Serving::new(fake, Setup { paired: true, ..Setup::default() });
-        let source = serving.backend().source();
-        let run = completion(&[], |completion| source.start_completion(CALLER, completion, START));
+        // The run alone keeps the scheduler, so that the end of `serving` joins
+        // its worker, which may hold the lane a little longer than the client.
+        let run = completion(&[], |completion| {
+            serving.backend().source().start_completion(CALLER, completion, START)
+        });
         let run = run.unwrap();
         // Whether the panic comes out of the run is not this test's concern.
         drop(catch_unwind(AssertUnwindSafe(|| run.run(Some(&mut Panics)).is_ok())));

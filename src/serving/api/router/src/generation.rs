@@ -174,9 +174,8 @@ impl Generation {
 
     /// Runs the request to its end, once.
     pub fn run(&self, listener: Option<&mut dyn Listener>) -> Result<Generated, Stop> {
-        let whole = listener.is_none();
         self.run.run(listener).map_err(|stop| {
-            if whole && self.api == ChatApi::Messages { messages_wording(stop) } else { stop }
+            if self.api == ChatApi::Messages { messages_wording(stop) } else { stop }
         })
     }
 

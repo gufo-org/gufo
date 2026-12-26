@@ -38,6 +38,10 @@ namespace gufo::hip {
 class WeightUpload;
 }
 
+namespace gufo::hip {
+class CountingSink;
+}  // namespace gufo::hip
+
 namespace gufo::models::qwen4exp {
 
 class Dflash2 {
@@ -178,10 +182,12 @@ public:
   Dflash2& operator=(const Dflash2&) = delete;
 
   /// Opens and uploads the drafter; `target` must outlive it. `path`: a
-  /// DFlash2 GGUF (Q4_K and Q6_K matrices).
-  [[nodiscard]] static std::unique_ptr<Dflash2> Open(const std::string& path,
-                                                     const Target& target,
-                                                     std::string* error);
+  /// DFlash2 GGUF (Q4_K and Q6_K matrices). With `counter`, the weights and
+  /// scratch are only requested from it: such a drafter has its shape, needs no
+  /// rows of the target and must not be run.
+  [[nodiscard]] static std::unique_ptr<Dflash2> Open(
+      const std::string& path, const Target& target, std::string* error,
+      ::gufo::hip::CountingSink* counter = nullptr);
 
   /// The target layers the features are taken at (Executor option): the
   /// GGUF's dflash.target_layers, llama.cpp's convention (the layers whose

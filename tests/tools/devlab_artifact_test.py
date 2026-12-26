@@ -4,6 +4,7 @@
 from email.message import Message
 from contextlib import redirect_stdout
 import hashlib
+from http.client import IncompleteRead, RemoteDisconnected
 import importlib.util
 import io
 import os
@@ -12,7 +13,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, Mock, patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 import zipfile
 
 SPEC = importlib.util.spec_from_file_location(
@@ -234,6 +235,47 @@ class RateLimitTest(unittest.TestCase):
         result, calls = self.call(*errors, Response(b'{"ok": true}'))
         self.assertEqual(result, {'ok': True})
         self.assertEqual((calls, self.clock.sleeps), (4, [17.0, 32.0, 62.0]))
+
+    def dropped(self):
+        broken = Response(b'{}')
+        broken.read = Mock(side_effect=IncompleteRead(b'{'))
+        stalled = Response(b'{}')
+        stalled.read = Mock(side_effect=TimeoutError())
+        return [RemoteDisconnected('closed'), URLError('unreachable'), ConnectionResetError(),
+                TimeoutError(), broken, stalled]
+
+    def test_reads_are_repeated_after_a_dropped_connection(self):
+        for failure in self.dropped():
+            with self.subTest(failure=failure):
+                self.clock.sleeps.clear()
+                result, calls = self.call(failure, Response(b'{"ok": true}'))
+                self.assertEqual((result, calls, self.clock.sleeps), ({'ok': True}, 2, [7.0]))
+
+    def test_a_lost_connection_gives_up_after_a_few_attempts(self):
+        with self.assertRaises(URLError):
+            self.call(*[URLError('unreachable')] * 6)
+        self.assertEqual(self.clock.sleeps, [7.0, 12.0, 22.0, 42.0, 82.0])
+
+    def test_a_dropped_connection_never_outlasts_the_deadline(self):
+        with self.assertRaises(RemoteDisconnected):
+            self.call(RemoteDisconnected('closed'), deadline=self.clock.now + 6)
+        self.assertEqual(self.clock.sleeps, [])
+
+    def test_writes_are_not_repeated_after_a_dropped_connection(self):
+        for request in ({'once': True}, {'data': {'state': 'success'}}, {'method': 'DELETE'}):
+            for failure in self.dropped():
+                with self.subTest(request=request, failure=failure), \
+                     self.assertRaises((OSError, IncompleteRead)):
+                    self.call(failure, **request)
+        self.assertEqual(self.clock.sleeps, [])
+
+    def test_signed_url_survives_a_dropped_connection(self):
+        redirect = http_error(302, location='https://storage.example/signed')
+        opener = Mock()
+        opener.open.side_effect = [RemoteDisconnected('closed'), redirect]
+        with patch.object(cdn, 'build_opener', return_value=opener), redirect_stdout(io.StringIO()):
+            url = cdn.signed_url(self.github, 7, self.clock.now + 60)
+        self.assertEqual((url, self.clock.sleeps), ('https://storage.example/signed', [7.0]))
 
     def test_persistent_outage_gives_up(self):
         errors = [http_error(503) for _ in range(7)]

@@ -52,7 +52,8 @@ pub(crate) enum Step {
 /// need that was never measured counts as nothing: that can only hide a
 /// shortage. The need has the pinned host buffers and the held memory does not,
 /// so those it made already count twice, here and as no longer available. They
-/// were at most 151 MiB where measured, far below the reserve. Weights in
+/// were at most 400 MiB for each session where measured, which the reserve
+/// covers. Weights in
 /// managed memory are left out: the kernel does not count them for a process, so
 /// nobody can tell how many are there already.
 fn rest(peer: &Peer) -> (u64, u64) {

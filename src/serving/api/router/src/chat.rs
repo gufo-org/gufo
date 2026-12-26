@@ -445,14 +445,13 @@ fn words(stop: &Stop) -> Option<&[u8]> {
     }
 }
 
-/// An error that nothing of the reply precedes.
+/// An error that nothing of the reply precedes: the answer of a whole reply.
 pub fn unsent(stop: Stop) -> Broken {
-    match stop {
-        Stop::TooLong { message, .. } | Stop::Invalid(message) => Broken::Raised(Raised(message)),
-        stop => {
-            stopped(stop).map_or_else(Broken::Raised, |answer| Broken::Instead(Box::new(answer)))
-        }
-    }
+    instead(stopped(stop))
+}
+
+fn instead(answer: Result<Answer, Raised>) -> Broken {
+    answer.map_or_else(Broken::Raised, |answer| Broken::Instead(Box::new(answer)))
 }
 
 /// The message and code of an error within a stream, whose cause the log
@@ -494,6 +493,9 @@ fn streamed(
     let Facts { details, .. } = facts;
     let stop = match ended {
         Ok(_) => return Ok(Ended { details, ..Ended::default() }),
+        Err(stop) if !reply.started && api == ChatApi::Chat => {
+            return Err(instead(stopped_openai(stop)));
+        }
         Err(stop) if !reply.started => return Err(unsent(stop)),
         Err(stop) => stop,
     };

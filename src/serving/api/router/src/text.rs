@@ -282,7 +282,7 @@ pub fn tokenize(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {
         };
         let tokens = match backend.model.tokenize(caller(call), text.as_bytes()) {
             Ok(tokens) => tokens,
-            Err(stop) => return raised_prompt(stop),
+            Err(stop) => return stopped_openai(stop),
         };
         json::object(|o| {
             o.key("tokens").array(|ids| {
@@ -297,8 +297,8 @@ pub fn tokenize(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {
     })
 }
 
-/// For the routes that let an exception about the prompt through.
-fn raised_prompt(stop: Stop) -> Result<Answer, Raised> {
+/// For the adapter routes, which read no prompt that could be a bad one.
+fn raised_lora(stop: Stop) -> Result<Answer, Raised> {
     match stop {
         Stop::TooLong { message, .. } | Stop::Invalid(message) => Err(Raised(message)),
         stop => stopped(stop),
@@ -394,7 +394,7 @@ pub fn lora_adapters(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {
             Err(Stop::Invalid(message)) => {
                 Answer::error_from(400, &message, CLIENT, "invalid_request")
             }
-            Err(stop) => raised_prompt(stop),
+            Err(stop) => raised_lora(stop),
         }
     })
 }
@@ -417,6 +417,6 @@ fn list_lora(backend: &Backend) -> Result<Answer, Raised> {
     });
     match listed {
         Ok(()) => body.into_bytes().map(Answer::ok),
-        Err(stop) => raised_prompt(stop),
+        Err(stop) => raised_lora(stop),
     }
 }

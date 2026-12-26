@@ -6,6 +6,7 @@
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <string>
 
 #include "src/models/qwen_image_21/model.hpp"
 
@@ -291,9 +292,13 @@ std::string ConditionPrompt(std::string_view prompt,
 
 namespace {
 
-std::vector<float> Schedule(int steps, int image_tokens) {
+float TimeShift(int image_tokens) {
   const double mu = 0.5 + (image_tokens - 256) * (0.9 - 0.5) / (8192 - 256);
-  const float shift = static_cast<float>(std::exp(mu));
+  return static_cast<float>(std::exp(mu));
+}
+
+std::vector<float> Schedule(int steps, int image_tokens) {
+  const float shift = TimeShift(image_tokens);
   std::vector<float> sigmas(steps + 1);
   for (int i = 0; i < steps; ++i) {
     const float t = static_cast<float>(1.0 - static_cast<double>(i) / steps);
@@ -328,6 +333,10 @@ std::vector<float> StrengthTail(std::vector<float> sigmas, double strength) {
 
 int SamplingConfig::ResolveSteps(int requested) const {
   const int steps = requested == 0 ? DefaultSteps() : requested;
+  if (!lora.sigmas.empty() && steps != DefaultSteps())
+    throw std::invalid_argument("the schedule of the applied LoRA has " +
+                                std::to_string(DefaultSteps()) +
+                                " steps; omit steps or pass that number");
   if (IsTurbo() && steps != 8)
     throw std::invalid_argument(
         "Qwen-Image-2.1-Turbo requires its fixed eight-step schedule");
@@ -339,6 +348,18 @@ int SamplingConfig::ResolveSteps(int requested) const {
 std::vector<float> SamplingConfig::Sigmas(int requested,
                                           int image_tokens) const {
   const int steps = ResolveSteps(requested);
+  if (!lora.sigmas.empty()) {
+    // Diffusers `sigmas` with `shift_terminal` null: shifted for the
+    // resolution or used as given, but never stretched to a terminal value.
+    auto result = lora.sigmas;
+    if (lora.shift) {
+      const float shift = TimeShift(image_tokens);
+      for (float& sigma : result)
+        sigma = shift / (shift + (1.0F / sigma - 1.0F));
+    }
+    result.push_back(0);
+    return result;
+  }
   if (!IsTurbo())
     return FlowSigmas(steps, image_tokens);
   auto result = sample_sigmas;

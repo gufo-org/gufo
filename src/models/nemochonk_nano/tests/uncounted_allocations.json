@@ -1,0 +1,34 @@
+{
+  "root": "src/models/nemochonk_nano",
+  "counted_by": "Engine::TakeBuffers",
+  "allowed": {
+    "hip/nemochonk_head_screen.hip": {
+      "BuildScreen": [1, "freed before the function returns"]
+    },
+    "hip/nemochonk_kernels.hip": {
+      "PackQ8Tails": [1, "freed before the function returns"],
+      "TryPackMxfp4E2": [2, "freed before the function returns"]
+    },
+    "hip/nemochonk_prefetch.hip": {
+      "StreamsConcurrent": [1, "freed before the function returns"]
+    },
+    "hip/nemochonk_prefill.hip": {
+      "Mxfp4ScaleRange": [1, "freed before the function returns"]
+    },
+    "nemochonk_engine.cpp": {
+      "Mxfp4Stored": [2, "WeightLoader::Begin: the upload's staging, freed by Finish"],
+      "Load": [1, "freed before the function returns"],
+      "NewSession": [1, "session state, counted by Engine::Count"],
+      "AllocateWideScratch": [1, "made by the first wide pass, not by the load"]
+    },
+    "nemochonk_runner.cpp": {
+      "ImageAt": [1, "the rows of a request's image"]
+    },
+    "nemochonk_speculative.cpp": {
+      "NemoChonkVerifyShared": [1, "counted by NemoChonkVerifyShared::Count with the same size"]
+    },
+    "vision/nemochonk_vision_encoder.hip": {
+      "Check": [1, "Buffer: the weights, counted by HeapBytes with the same size, the upload's staging, freed by Upload, and the scratch of an image"]
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "root": "src/families/qwen/vision",
+  "counted_by": "Encoder::WeightBytes",
+  "allowed": {
+    "device_input.hip": {
+      "PrepareRope": [1, "positions of a request's image"],
+      "RestoreLayout": [2, "positions of a request's image"]
+    },
+    "encoder.hip": {
+      "IsPlain": [3, "the weights, one allocation of the size WeightBytes tells; the scratch and the staging of an image"],
+      "EncodeBatch": [1, "the rows of a request's image"]
+    }
+  }
+}

@@ -414,10 +414,9 @@ impl Run for Scheduled {
             resume_unwind(panic);
         }
         if end.failed {
-            return Err(self.model.lane_failure(lane));
+            return Err(self.model.lane_failure(lane).admitted());
         }
-        agreed?;
-        self.result(end, cancelled)
+        agreed.and_then(|()| self.result(end, cancelled)).map_err(Stop::admitted)
     }
 
     fn cancel(&self) {

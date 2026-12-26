@@ -965,6 +965,7 @@ Model:
       --served-model-name <NAME>   Public API model ID (repeatable; the first is primary)
       --lora <NAME=PATH>           Register a LoRA adapter for the Qwen-Image-2.1 transformer; requests select it by name (repeatable)
       --lora-default <NAME:SCALE>  Apply a registered --lora to requests that omit 'loras' (repeatable)
+      --lora-sigmas <NAME:SIGMAS>  Noise schedule a few-step --lora needs, as [shift:]S,S,... with one value per step (repeatable)
       --steps-default <N>          Denoising steps for requests that omit 'steps' (2-100)
 
 Server:

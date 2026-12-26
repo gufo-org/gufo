@@ -81,9 +81,9 @@ per row: a 1,540 × 1,000 image takes 2,016 tokens. `detail` is ignored.
 Transparent PNG pixels are read over white. Images in system or assistant
 messages are refused.
 
-Encoding an image takes about 0.3 s for 540 tokens and 1.4 s for the largest
-size, once per image: a conversation that repeats an image reuses its cached
-prompt.
+As of December 2026, encoding an image takes about 0.14 s for 640 × 480 pixels
+and 1.8 s for the largest size, once per image: a conversation that repeats an
+image reuses its cached prompt.
 
 ## Thinking
 

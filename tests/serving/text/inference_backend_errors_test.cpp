@@ -93,6 +93,7 @@ TEST_CASE("OtherModelExceptionsAreClassified") {
   serve.Start();
   struct Case {
     std::function<void()> raise;
+    /// While the prompt is prepared; a failure of the engine is always 500.
     int status;
     std::string_view code;
   };
@@ -105,13 +106,28 @@ TEST_CASE("OtherModelExceptionsAreClassified") {
   };
   for (const auto& route : std::span(kTextRoutes).first(2)) {
     for (const auto& expected : cases) {
-      CAPTURE(route.path);
-      CAPTURE(expected.code);
-      fail = expected.raise;
-      const auto reply = serve.Post(route.path, TextBody(route, "1", 1));
-      CHECK(reply.status == expected.status);
-      CHECK(ErrorOf(reply).member_str("code") == expected.code);
-      CHECK(reply.header("Retry-After").empty());
+      for (const bool stream : {false, true}) {
+        CAPTURE(route.path);
+        CAPTURE(expected.code);
+        CAPTURE(stream);
+        const auto body = TextBody(route, "1", 1, stream);
+        // An exception without a message cuts a stream that began.
+        if (!stream || &expected != &cases.back()) {
+          fail = expected.raise;
+          const auto engine = serve.Post(route.path, body);
+          // The stream begins when the request is admitted.
+          CHECK(engine.status == (stream ? 200 : 500));
+          CHECK(ErrorOf(engine).member_str("code") ==
+                (stream ? "generation_failed" : "server_exception"));
+          CHECK(engine.header("Retry-After").empty());
+        }
+        fail = nullptr;
+        serve.runner->prepare = expected.raise;
+        const auto prompt = serve.Post(route.path, body);
+        CHECK(prompt.status == expected.status);
+        CHECK(ErrorOf(prompt).member_str("code") == expected.code);
+        serve.runner->prepare = nullptr;
+      }
     }
   }
 }

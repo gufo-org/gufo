@@ -38,6 +38,8 @@ public:
   ~NemoChonkVerifyShared();
   NemoChonkVerifyShared(const NemoChonkVerifyShared&) = delete;
   NemoChonkVerifyShared& operator=(const NemoChonkVerifyShared&) = delete;
+  /// Adds what an instance allocates to `sink`, without allocating.
+  static void Count(hip::CountingSink& sink);
 
   /// Accepts every pending verification (each keeps the rows its verifier
   /// committed, or all of them) and waits for the device.

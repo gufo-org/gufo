@@ -139,6 +139,44 @@ def write_json(path, value):
     temporary.replace(path)
 
 
+# Where each engine counts its memory need, by the model name at load.
+MEMORY_NEED_FILES = (
+    (r"nemochonk", "src/models/nemochonk_nano/nemochonk_runner.cpp"),
+    (r"inkling", "src/models/inkling2/runner.cpp"),
+    (r"qwen3\.8-27b", "src/models/qwen/runner.cpp"),
+    (r"qwen(4|3\.8)", "src/families/qwen/qwen4exp_engine/engine.cpp"),
+)
+
+
+def check_memory_need(name, lines):
+    """The need a model counts before it loads against what it holds at ready.
+
+    Both numbers are the server's own: the kernel's count for its process,
+    without the pages that follow the free memory. Other processes, the page
+    cache and the context's length change neither. The server gives no error for
+    a load that could not go as planned, and such a load is not checked.
+    ext::kCountedNeedErrorBytes stands on measured loads within half of it; a
+    model beyond that has a buffer nobody counts.
+    """
+    model = ""
+    for line in lines:
+        if "event=load_completed" in line and "kind=text" in line:
+            model = (re.findall(r"\bmodel=(\S+)", line) or [""])[0]
+        if "event=model_need" not in line:
+            continue
+        need = {key: int(value) for key, value in
+                re.findall(r"\b(\w+)_mib=(-?\d+)", line)}
+        if "error" in need and 2 * abs(need["difference"]) > need["error"]:
+            source = next((path for pattern, path in MEMORY_NEED_FILES
+                           if re.search(pattern, model, re.IGNORECASE)),
+                          "the caller of ext::AnnounceNeed")
+            raise ValueError(
+                f"{name}: {model or 'the model'} announced {need['announced']} MiB "
+                f"of GPU memory and holds {need['held']} MiB at ready. The "
+                f"difference may be {need['error'] // 2} MiB: correct the count in "
+                f"{source}")
+
+
 def execution_coverage(directory, requested):
     """Verify the loaded mode and actual draft work, including after restart."""
     logs = [directory / "server.log"]
@@ -154,6 +192,7 @@ def execution_coverage(directory, requested):
                  for match in [re.search(r"\bspeculative=(\w+)", line)] if match]
         if modes != [requested]:
             raise ValueError(f"{path.name}: requested {requested}, loaded modes {modes}")
+        check_memory_need(path.name, lines)
         forced_spans = forced_spans and any(
             "event=runner_capability" in line
             and "constrained_multi_token_decode=on" in line for line in lines)

@@ -457,6 +457,9 @@ void RepackQ8(hipStream_t s, const void* raw, std::int8_t* qs, __half* d,
 /// Columns of the matrices that PackQ8Tails takes, and the bytes behind a
 /// row's codes that its packed scales fill.
 inline constexpr int kQ8TailCols = 3072, kQ8TailBytes = 128;
+[[nodiscard]] inline bool HasQ8TailRoom(const Q8Matrix& w) {
+  return w.qs != nullptr && w.k == kQ8TailCols && w.ldq - w.k >= kQ8TailBytes;
+}
 /// Writes every row's scales into its padding too, in ten bits each: a GEMV
 /// reads them with the row, 128 bytes for 192. False, and the matrix must
 /// keep to `d`, when it has other columns or a scale without a code (scales

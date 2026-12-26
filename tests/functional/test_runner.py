@@ -1432,6 +1432,32 @@ class FunctionalRunnerTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unfinished tool"):
             check(body)
 
+    def test_memory_need_stays_within_half_of_its_bound(self):
+        def lines(difference, model="Qwen3.8-27B", error=" error_mib=1024"):
+            return [f"[loader] event=load_completed kind=text model={model} sessions=1",
+                    "[loader] event=model_need kind=text announced_mib=2000 "
+                    f"held_mib={2000 + difference} difference_mib={difference} "
+                    f"flexible_mib=7000{error}"]
+        for difference in (-512, 0, 512):
+            functional.check_memory_need("log", lines(difference))
+        for difference in (-513, 513):
+            with self.assertRaisesRegex(
+                    ValueError, f"announced 2000 MiB.* holds {2000 + difference} MiB"
+                                ".*src/models/qwen/runner.cpp"):
+                functional.check_memory_need("log", lines(difference))
+        with self.assertRaisesRegex(ValueError, "qwen4exp_engine/engine.cpp"):
+            functional.check_memory_need("log", lines(900, "Qwen3.8"))
+        # Without an error nothing relies on the need: a streamed load.
+        functional.check_memory_need("log", lines(46503, error=""))
+
+    def test_memory_need_files_are_the_engines_that_announce(self):
+        root = Path(functional.__file__).resolve().parents[2]
+        announcing = {path.relative_to(root).as_posix()
+                      for folder in ("src/models", "src/families")
+                      for path in (root / folder).rglob("*.cpp")
+                      if "ext::AnnounceNeed(" in path.read_text()}
+        self.assertEqual({path for _, path in functional.MEMORY_NEED_FILES}, announcing)
+
     def test_mode_coverage_checks_loader_restart_and_executed_drafts(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

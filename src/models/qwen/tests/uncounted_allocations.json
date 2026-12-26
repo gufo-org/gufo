@@ -1,0 +1,86 @@
+{
+  "root": "src/models/qwen",
+  "counted_by": "QwenGpuArena::TakeBuffers or QwenDFlashGpuExecutor::TakeBuffers",
+  "allowed": {
+    "hip/arena.cpp": {
+      "SaveSnapshot": [
+        4,
+        "a snapshot of the prompt cache"
+      ]
+    },
+    "hip/dflash/batch.cpp": {
+      "ForwardBlockBatch": [
+        1,
+        "made by the first joint draft, not by the load"
+      ]
+    },
+    "hip/dflash/executor.cpp": {
+      "SaveSnapshot": [
+        2,
+        "a snapshot of the prompt cache"
+      ]
+    },
+    "hip/dflash/model.cpp": {
+      "ReadMatrixRow": [
+        1,
+        "DeviceWeights::Take, the counted path itself"
+      ]
+    },
+    "hip/executor.cpp": {
+      "EnsureVerificationLogits": [
+        1,
+        "made by the first verification, not by the load"
+      ]
+    },
+    "hip/model_loader.cpp": {
+      "MapRegisteredRegion": [
+        1,
+        "counted by PlanWeights as host memory"
+      ],
+      "AllocateDeviceRegion": [
+        2,
+        "counted by PlanWeights; the staging is freed after the copy"
+      ],
+      "CopyMappedRegion": [
+        2,
+        "the upload's staging, freed after the copy"
+      ],
+      "CreateWeightRegions": [
+        2,
+        "calls of AllocateDeviceRegion, counted by PlanWeights"
+      ]
+    },
+    "hip/mtp/detail/allocation.hpp": {
+      "AllocateDevice": [
+        2,
+        "the helper itself; its callers are listed"
+      ]
+    },
+    "hip/mtp/executor.cpp": {
+      "AllocateBuffer": [
+        1,
+        "the server does not load this drafter"
+      ],
+      "Allocate": [
+        1,
+        "the server does not load this drafter"
+      ]
+    },
+    "hip/mtp/model.cpp": {
+      "CopyVectorF32": [
+        1,
+        "the server does not load this drafter"
+      ],
+      "PackMatrixBf16": [
+        1,
+        "the server does not load this drafter"
+      ]
+    },
+    "hip/ssm_replay.cpp": {
+      "AllocateSsmReplayLog": [
+        4,
+        "made by the first verification, not by the load"
+      ]
+    }
+  }
+}

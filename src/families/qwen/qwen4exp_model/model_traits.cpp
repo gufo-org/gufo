@@ -57,11 +57,6 @@ const MtpSurvival* ModelTraits::mtp_survival() const noexcept {
   return nullptr;
 }
 
-std::optional<std::uint64_t> ModelTraits::MemoryNeedError(
-    const MemorySetup& /*setup*/) const noexcept {
-  return std::nullopt;
-}
-
 LoraSites ModelTraits::TextLoraSites() const noexcept {
   return {};
 }

@@ -16,6 +16,7 @@ include/gufo/ext/experimental/admission_query.hpp
 include/gufo/ext/experimental/arch.hpp
 include/gufo/ext/experimental/audio_generation.hpp
 include/gufo/ext/experimental/audio_resample.hpp
+include/gufo/ext/experimental/buffer_sink.hpp
 include/gufo/ext/experimental/cpu_topology.hpp
 include/gufo/ext/experimental/device_error.hpp
 include/gufo/ext/experimental/device_lora.hpp
@@ -230,6 +231,7 @@ src/runtime/distributed/tp_exchange_kernels.hpp
 src/runtime/hip/admission_memory.hpp
 src/runtime/hip/admission_query.hpp
 src/runtime/hip/arch.hpp
+src/runtime/hip/buffer_sink.hpp
 src/runtime/hip/component_cache_resources.hpp
 src/runtime/hip/detail/dispatch_telemetry.hpp
 src/runtime/hip/detail/gemv_dispatcher.hpp

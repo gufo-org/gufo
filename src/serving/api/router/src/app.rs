@@ -389,11 +389,11 @@ fn answer(
         let _ = host.device_lost();
         let mut details = std::mem::take(&mut answer.details);
         if let Some(code) = answer.error_code.take() {
-            details.extend_from_slice(format!(" error_code={code}").as_bytes());
+            add_error_code(&mut details, &code);
         }
         // The model gave up: logged as an exception, before the reply.
         if answer.failed {
-            log_request(status, details.trim_ascii_start(), "failed", GUFO_API_LOG_INFO);
+            log_request(status, &details, "failed", GUFO_API_LOG_INFO);
             if traced {
                 host.trace_response(&id, status, "failed", false, &answer.body);
             }
@@ -450,7 +450,7 @@ fn answer(
                 let mut outcome = if connected { "completed" } else { "disconnected" };
                 if let Some(code) = error_code {
                     outcome = "stream_error";
-                    details.extend_from_slice(format!(" error_code={code}").as_bytes());
+                    add_error_code(&mut details, &code);
                 }
                 if !connected || host.log_enabled(level) {
                     log_request(status, &details, outcome, level);
@@ -513,6 +513,14 @@ fn answer(
         Err(raised) => failed(responder, raised),
     }
     let _ = host.device_lost();
+}
+
+/// Adds an error's code to the details that a request's log line ends with.
+fn add_error_code(details: &mut Vec<u8>, code: &str) {
+    if !details.is_empty() {
+        details.push(b' ');
+    }
+    details.extend_from_slice(format!("error_code={code}").as_bytes());
 }
 
 /// Adds what the client was sent to the trace, or drops it without memory.

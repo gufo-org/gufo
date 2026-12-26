@@ -280,10 +280,10 @@ exit=0
   | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
   | [INFO] [http] request=r3 event=received method=GET path=/v1/models body_bytes=0
   | [INFO] [http] request=r3 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
-  | [WARN] [http] request=r4 event=completed method=GET path=/v1/embeddings status=405 duration_ms=N outcome=completed  error_code=method_not_allowed rss_mib=N host_available_mib=N
-  | [WARN] [http] request=r5 event=completed method=GET path=/v1/nothing status=404 duration_ms=N outcome=completed  error_code=not_found rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r4 event=completed method=GET path=/v1/embeddings status=405 duration_ms=N outcome=completed error_code=method_not_allowed rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r5 event=completed method=GET path=/v1/nothing status=404 duration_ms=N outcome=completed error_code=not_found rss_mib=N host_available_mib=N
   | [INFO] [http] request=r6 event=received method=POST path=/v1/completions body_bytes=0
-  | [WARN] [http] request=r6 event=completed method=POST path=/v1/completions status=404 duration_ms=N outcome=completed  error_code=not_found rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r6 event=completed method=POST path=/v1/completions status=404 duration_ms=N outcome=completed error_code=not_found rss_mib=N host_available_mib=N
   | [INFO] [http] request=r7 event=received method=POST path=/v1/embeddings body_bytes=19
   | [ERROR] [model] began answer
   | [ERROR] [model] finished answer
@@ -291,7 +291,7 @@ exit=0
   | [INFO] [http] request=r8 event=received method=POST path=/v1/embeddings body_bytes=17
   | [ERROR] [model] began fail
   | [ERROR] [model] finished fail
-  | [ERROR] [http] request=r8 event=completed method=POST path=/v1/embeddings status=500 duration_ms=N outcome=completed  error_code=embedding_failed rss_mib=N host_available_mib=N
+  | [ERROR] [http] request=r8 event=completed method=POST path=/v1/embeddings status=500 duration_ms=N outcome=completed error_code=embedding_failed rss_mib=N host_available_mib=N
   | [INFO] [http] request=r9 event=received method=POST path=/v1/embeddings body_bytes=18
   | [ERROR] [model] began throw
   | [ERROR] [http] request=r9 event=server_exception reason=the runner threw
@@ -301,7 +301,7 @@ exit=0
   | [ERROR] [model] finished refuse
   | [INFO] [http] request=r10 event=completed method=POST path=/v1/embeddings status=200 duration_ms=N outcome=completed model=embeddinggemma-2 inputs=1 prompt_tokens=6 dimensions=2 encoding_format=float rss_mib=N host_available_mib=N
   | [INFO] [http] request=r11 event=received method=POST path=/v1/embeddings body_bytes=1
-  | [WARN] [http] request=r11 event=completed method=POST path=/v1/embeddings status=400 duration_ms=N outcome=completed  error_code=parse_error rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r11 event=completed method=POST path=/v1/embeddings status=400 duration_ms=N outcome=completed error_code=parse_error rss_mib=N host_available_mib=N
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] unloaded
 === embedding names ===
@@ -340,7 +340,7 @@ exit=0
   | [INFO] [http] request=r1 event=received method=POST path=/v1/embeddings body_bytes=17
   | [ERROR] [model] began wait
   | [ERROR] [model] cancelled wait
-  | [WARN] [http] request=r1 event=completed method=POST path=/v1/embeddings status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/embeddings status=499 duration_ms=N outcome=disconnected error_code=cancelled rss_mib=N host_available_mib=N
   | [INFO] [http] request=r2 event=received method=POST path=/v1/embeddings body_bytes=19
   | [ERROR] [model] began answer
   | [ERROR] [model] finished answer
@@ -358,7 +358,7 @@ exit=0
   | [ERROR] [model] began wait
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] cancelled wait
-  | [WARN] [http] request=r1 event=completed method=POST path=/v1/embeddings status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/embeddings status=499 duration_ms=N outcome=disconnected error_code=cancelled rss_mib=N host_available_mib=N
   | [ERROR] [model] unloaded
 === embedding stop during 'hold' ===
 the client reads: ''
@@ -371,7 +371,7 @@ exit=0
   | [ERROR] [model] began hold
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] finished hold
-  | [WARN] [http] request=r1 event=completed method=POST path=/v1/embeddings status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/embeddings status=499 duration_ms=N outcome=disconnected error_code=cancelled rss_mib=N host_available_mib=N
   | [ERROR] [model] unloaded
 === embedding restart ===
 answer: 200 {"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.6,0.8]}],"model":"embeddinggemma-2","usage":{"prompt_tokens":6,"total_tokens":6}}
@@ -409,7 +409,7 @@ exit=75
   | [ERROR] [model] began lose
   | [ERROR] [model] finished lose
   | [ERROR] [server] event=device_lost_shutdown exit_status=75 timeout_s=10
-  | [ERROR] [http] request=r1 event=completed method=POST path=/v1/embeddings status=503 duration_ms=N outcome=completed  error_code=device_lost rss_mib=N host_available_mib=N
+  | [ERROR] [http] request=r1 event=completed method=POST path=/v1/embeddings status=503 duration_ms=N outcome=completed error_code=device_lost rss_mib=N host_available_mib=N
   | [INFO] [server] event=shutdown_requested signal=15
 === rerank loads ===
 serve rerank
@@ -546,10 +546,10 @@ exit=0
   | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
   | [INFO] [http] request=r3 event=received method=GET path=/v1/models body_bytes=0
   | [INFO] [http] request=r3 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
-  | [WARN] [http] request=r4 event=completed method=GET path=/v1/rerank status=405 duration_ms=N outcome=completed  error_code=method_not_allowed rss_mib=N host_available_mib=N
-  | [WARN] [http] request=r5 event=completed method=GET path=/v1/nothing status=404 duration_ms=N outcome=completed  error_code=not_found rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r4 event=completed method=GET path=/v1/rerank status=405 duration_ms=N outcome=completed error_code=method_not_allowed rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r5 event=completed method=GET path=/v1/nothing status=404 duration_ms=N outcome=completed error_code=not_found rss_mib=N host_available_mib=N
   | [INFO] [http] request=r6 event=received method=POST path=/v1/completions body_bytes=0
-  | [WARN] [http] request=r6 event=completed method=POST path=/v1/completions status=404 duration_ms=N outcome=completed  error_code=not_found rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r6 event=completed method=POST path=/v1/completions status=404 duration_ms=N outcome=completed error_code=not_found rss_mib=N host_available_mib=N
   | [INFO] [http] request=r7 event=received method=POST path=/v1/rerank body_bytes=46
   | [ERROR] [model] began answer
   | [ERROR] [model] finished answer
@@ -557,7 +557,7 @@ exit=0
   | [INFO] [http] request=r8 event=received method=POST path=/v1/rerank body_bytes=44
   | [ERROR] [model] began fail
   | [ERROR] [model] finished fail
-  | [ERROR] [http] request=r8 event=completed method=POST path=/v1/rerank status=500 duration_ms=N outcome=completed  error_code=rerank_failed rss_mib=N host_available_mib=N
+  | [ERROR] [http] request=r8 event=completed method=POST path=/v1/rerank status=500 duration_ms=N outcome=completed error_code=rerank_failed rss_mib=N host_available_mib=N
   | [INFO] [http] request=r9 event=received method=POST path=/v1/rerank body_bytes=45
   | [ERROR] [model] began throw
   | [ERROR] [http] request=r9 event=server_exception reason=the runner threw
@@ -567,7 +567,7 @@ exit=0
   | [ERROR] [model] finished refuse
   | [INFO] [http] request=r10 event=completed method=POST path=/v1/rerank status=200 duration_ms=N outcome=completed model=fake-reranker-model documents=2 results=2 prompt_tokens=4 shape=jina rss_mib=N host_available_mib=N
   | [INFO] [http] request=r11 event=received method=POST path=/v1/rerank body_bytes=1
-  | [WARN] [http] request=r11 event=completed method=POST path=/v1/rerank status=400 duration_ms=N outcome=completed  error_code=parse_error rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r11 event=completed method=POST path=/v1/rerank status=400 duration_ms=N outcome=completed error_code=parse_error rss_mib=N host_available_mib=N
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] unloaded
 === rerank names ===
@@ -606,7 +606,7 @@ exit=0
   | [INFO] [http] request=r1 event=received method=POST path=/v1/rerank body_bytes=44
   | [ERROR] [model] began wait
   | [ERROR] [model] cancelled wait
-  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=disconnected error_code=cancelled rss_mib=N host_available_mib=N
   | [INFO] [http] request=r2 event=received method=POST path=/v1/rerank body_bytes=46
   | [ERROR] [model] began answer
   | [ERROR] [model] finished answer
@@ -624,7 +624,7 @@ exit=0
   | [ERROR] [model] began wait
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] cancelled wait
-  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=disconnected error_code=cancelled rss_mib=N host_available_mib=N
   | [ERROR] [model] unloaded
 === rerank stop during 'hold' ===
 the client reads: ''
@@ -637,7 +637,7 @@ exit=0
   | [ERROR] [model] began hold
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] finished hold
-  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/rerank status=499 duration_ms=N outcome=disconnected error_code=cancelled rss_mib=N host_available_mib=N
   | [ERROR] [model] unloaded
 === rerank restart ===
 answer: 200 {"model":"fake-reranker-model","object":"list","usage":{"prompt_tokens":4,"total_tokens":4},"results":[{"index":1,"relevance_score":0.75},{"index":0,"relevance_score":0.25}]}
@@ -675,7 +675,7 @@ exit=75
   | [ERROR] [model] began lose
   | [ERROR] [model] finished lose
   | [ERROR] [server] event=device_lost_shutdown exit_status=75 timeout_s=10
-  | [ERROR] [http] request=r1 event=completed method=POST path=/v1/rerank status=503 duration_ms=N outcome=completed  error_code=device_lost rss_mib=N host_available_mib=N
+  | [ERROR] [http] request=r1 event=completed method=POST path=/v1/rerank status=503 duration_ms=N outcome=completed error_code=device_lost rss_mib=N host_available_mib=N
   | [INFO] [server] event=shutdown_requested signal=15
 === decision loads ===
 serve decision
@@ -821,10 +821,10 @@ exit=0
   | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
   | [INFO] [http] request=r3 event=received method=GET path=/v1/models body_bytes=0
   | [INFO] [http] request=r3 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
-  | [WARN] [http] request=r4 event=completed method=GET path=/v1/systemone status=405 duration_ms=N outcome=completed  error_code=method_not_allowed rss_mib=N host_available_mib=N
-  | [WARN] [http] request=r5 event=completed method=GET path=/v1/nothing status=404 duration_ms=N outcome=completed  error_code=not_found rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r4 event=completed method=GET path=/v1/systemone status=405 duration_ms=N outcome=completed error_code=method_not_allowed rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r5 event=completed method=GET path=/v1/nothing status=404 duration_ms=N outcome=completed error_code=not_found rss_mib=N host_available_mib=N
   | [INFO] [http] request=r6 event=received method=POST path=/v1/completions body_bytes=0
-  | [WARN] [http] request=r6 event=completed method=POST path=/v1/completions status=404 duration_ms=N outcome=completed  error_code=not_found rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r6 event=completed method=POST path=/v1/completions status=404 duration_ms=N outcome=completed error_code=not_found rss_mib=N host_available_mib=N
   | [INFO] [http] request=r7 event=received method=POST path=/v1/systemone body_bytes=16
   | [ERROR] [model] began answer
   | [ERROR] [model] finished answer
@@ -835,14 +835,14 @@ exit=0
   | [INFO] [http] request=r8 event=completed method=POST path=/v1/systemone status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
   | [INFO] [http] request=r9 event=received method=POST path=/v1/systemone body_bytes=15
   | [ERROR] [model] began throw
-  | [ERROR] [http] request=r9 event=completed method=POST path=/v1/systemone status=500 duration_ms=N outcome=completed  error_code=decision_failed rss_mib=N host_available_mib=N
+  | [ERROR] [http] request=r9 event=completed method=POST path=/v1/systemone status=500 duration_ms=N outcome=completed error_code=decision_failed rss_mib=N host_available_mib=N
   | [INFO] [http] request=r10 event=received method=POST path=/v1/systemone body_bytes=16
   | [ERROR] [model] began refuse
   | [ERROR] [model] finished refuse
-  | [WARN] [http] request=r10 event=completed method=POST path=/v1/systemone status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r10 event=completed method=POST path=/v1/systemone status=400 duration_ms=N outcome=completed error_code=invalid_request rss_mib=N host_available_mib=N
   | [INFO] [http] request=r11 event=received method=POST path=/v1/systemone body_bytes=1
-  | [WARN] [http] request=r11 event=completed method=POST path=/v1/systemone status=400 duration_ms=N outcome=completed  error_code=invalid_json rss_mib=N host_available_mib=N
-  | [WARN] [http] request=r12 event=completed method=GET path=/metrics status=404 duration_ms=N outcome=completed  error_code=not_found rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r11 event=completed method=POST path=/v1/systemone status=400 duration_ms=N outcome=completed error_code=invalid_json rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r12 event=completed method=GET path=/metrics status=404 duration_ms=N outcome=completed error_code=not_found rss_mib=N host_available_mib=N
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] unloaded
 === decision names ===
@@ -879,7 +879,7 @@ exit=0
   | [ERROR] [model] began answer
   | [ERROR] [model] finished answer
   | [INFO] [http] request=r2 event=completed method=POST path=/v1/systemone status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
-  | [WARN] [http] request=r3 event=completed method=GET path=/metrics status=404 duration_ms=N outcome=completed  error_code=not_found rss_mib=N host_available_mib=N
+  | [WARN] [http] request=r3 event=completed method=GET path=/metrics status=404 duration_ms=N outcome=completed error_code=not_found rss_mib=N host_available_mib=N
   | [INFO] [server] event=shutdown_requested signal=15
   | [ERROR] [model] unloaded
 === decision stop during 'hold' ===

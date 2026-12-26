@@ -5,6 +5,13 @@
 
 namespace gufo::ext {
 
+/// The error of a need that is counted by the walk that allocates. An engine
+/// uses it once a test keeps its count and its allocations equal and its
+/// measured loads, the default setup included, lie within half of it. The
+/// machine keeps 4 GiB free (mem::kDefaultHostReserveBytes), which covers the
+/// errors of several servers that load at once.
+inline constexpr std::uint64_t kCountedNeedErrorBytes = std::uint64_t{1} << 30;
+
 /// The GPU memory a model holds once it is ready to serve, as it computes it
 /// from its files and options. Left out, because their size follows the free
 /// memory and not the model: state pages made ahead of need, the RAM prompt
@@ -28,10 +35,9 @@ struct MemoryNeed {
   std::uint64_t host_bytes{};
   /// Session state that is mapped only as conversations grow.
   std::uint64_t growth_bytes{};
-  /// The largest difference between gpu_bytes() and the GPU memory held at
-  /// ready that was measured for this model in this setup. Empty: never
-  /// measured, so nothing may rely on the need. The model decides it in one
-  /// place, which names the setups that were measured.
+  /// How far gpu_bytes() may be from the GPU memory held at ready:
+  /// kCountedNeedErrorBytes when the need qualifies for it. Empty: nothing may
+  /// rely on the need.
   std::optional<std::uint64_t> error_bytes{};
 
   /// What the kernel will count as this process's GPU memory at ready.

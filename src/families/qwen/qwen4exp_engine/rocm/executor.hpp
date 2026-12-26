@@ -45,9 +45,10 @@
 namespace gufo::models::qwen4exp {
 class Session;
 }  // namespace gufo::models::qwen4exp
-namespace gufo::models::qwen4exp::rocm {
+namespace gufo::hip {
 class BufferSink;
-
+}  // namespace gufo::hip
+namespace gufo::models::qwen4exp::rocm {
 class Executor;
 }  // namespace gufo::models::qwen4exp::rocm
 
@@ -985,7 +986,7 @@ private:
   void SetRoutes(const Options& options);
   /// Takes every buffer that exists from the load on. A new one belongs here,
   /// where the announced need counts it as well.
-  [[nodiscard]] bool TakeBuffers(BufferSink& sink);
+  [[nodiscard]] bool TakeBuffers(hip::BufferSink& sink);
   /// Set on the throwaway executor of Count(), which owns nothing.
   bool counting_{false};
   std::size_t buffer_bytes_{0};
@@ -1089,7 +1090,7 @@ private:
   struct ScreenList;
   ScreenList* screen_list_host_{nullptr};
   ScreenList* screen_list_{nullptr};
-  bool AllocateScreen(BufferSink& sink);
+  bool AllocateScreen(hip::BufferSink& sink);
   bool UploadScreenMask(std::size_t slot, std::string* error) const;
   /// A session of a screened pass: its rows follow the previous one's.
   struct ScreenItem {

@@ -26,6 +26,8 @@ void Hip(hipError_t e, const char* what) {
 }
 
 constexpr std::size_t kVocabRow = Config::kVocab;
+constexpr std::size_t kVerifyLogitsBytes =
+    std::size_t{Engine::kMaxBatchRows} * kVocabRow * sizeof(float);
 
 }  // namespace
 
@@ -34,9 +36,13 @@ constexpr std::size_t kVocabRow = Config::kVocab;
 NemoChonkVerifyShared::NemoChonkVerifyShared(
     Engine& engine, const ::nemochonk::text::Tokenizer& tok)
     : engine_(&engine), tok_(&tok) {
-  Hip(hipMalloc(&verify_logits_,
-                std::size_t{Engine::kMaxBatchRows} * kVocabRow * sizeof(float)),
-      "verification logits");
+  Hip(hipMalloc(&verify_logits_, kVerifyLogitsBytes), "verification logits");
+}
+
+void NemoChonkVerifyShared::Count(hip::CountingSink& sink) {
+  void* logits = nullptr;
+  (void)sink.Loose(&logits, kVerifyLogitsBytes, "verification logits");
+  CoupledPicker::Count(sink);  // picker_
 }
 
 NemoChonkVerifyShared::~NemoChonkVerifyShared() {

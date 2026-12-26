@@ -15,6 +15,7 @@
 
 #include "mmproj_gguf.hpp"
 #include "vision_encoder.hpp"
+#include <gufo/ext/experimental/buffer_sink.hpp>
 
 namespace gufo::models::inkling2::vision {
 namespace {
@@ -910,6 +911,7 @@ struct VisionEncoder::Impl {
   float theta = 10000.f;
   int proj_dim = 0;
   std::vector<void*> allocs;
+  ::gufo::hip::CountingSink* counter = nullptr;
   const float *d_cls = nullptr, *d_cls_pos = nullptr, *d_pos = nullptr,
               *d_pre_w = nullptr, *d_pre_b = nullptr;
   const float *d_mean255 = nullptr, *d_std255 = nullptr;
@@ -965,6 +967,10 @@ struct VisionEncoder::Impl {
 
   bool Upload(const void* host, size_t bytes, const void** dev,
               std::string* err) {
+    if (counter != nullptr) {
+      *dev = counter->Take<char>(std::max<size_t>(bytes, 16));
+      return true;
+    }
     void* d = nullptr;
     HIPOK(hipMalloc(&d, std::max<size_t>(bytes, 16)));
     allocs.push_back(d);
@@ -986,7 +992,7 @@ struct VisionEncoder::Impl {
       return false;
     }
     std::vector<float> f(expect);
-    for (uint64_t i = 0; i < expect; i++) {
+    for (uint64_t i = 0; i < expect && counter == nullptr; i++) {
       if (t->type == kT_F32)
         std::memcpy(&f[i], t->data + i * 4, 4);
       else if (t->type == kT_F16) {
@@ -1041,7 +1047,8 @@ struct VisionEncoder::Impl {
     const int ldh = k + 16;
     const size_t count = size_t(n) * ldh;
     const auto h = std::make_unique_for_overwrite<_Float16[]>(count);
-    DequantF16(t, n, k, h.get(), ldh);
+    if (counter == nullptr)
+      DequantF16(t, n, k, h.get(), ldh);
     if (!Upload(h.get(), count * 2, &d, err))
       return false;
     out->w = static_cast<const uint8_t*>(d);
@@ -1109,7 +1116,8 @@ struct VisionEncoder::Impl {
           *err = "bad or missing attention q/k/v weight";
         return false;
       }
-      DequantF16(t[i], kEmbd, kEmbd, h.get() + size_t(i) * kEmbd * ldh, ldh);
+      if (counter == nullptr)
+        DequantF16(t[i], kEmbd, kEmbd, h.get() + size_t(i) * kEmbd * ldh, ldh);
     }
     const void* d;
     if (!Upload(h.get(), count * 2, &d, err))
@@ -1201,8 +1209,10 @@ size_t VisionEncoder::device_bytes() const {
 }
 
 bool VisionEncoder::Load(const std::string& path, std::string* err,
-                         bool exact_reference) {
+                         bool exact_reference,
+                         ::gufo::hip::CountingSink* counter) {
   Impl& m = *impl_;
+  m.counter = counter;
   m.exact = exact_reference;
   MmprojGguf g;
   if (!g.Open(path, err))
@@ -1268,7 +1278,7 @@ bool VisionEncoder::Load(const std::string& path, std::string* err,
     if (!t || t->nelem() != uint64_t(kEmbd) * kPatchElems)
       return fail("bad v.patch_embd.weight");
     std::vector<float> f(t->nelem());
-    for (uint64_t i = 0; i < f.size(); i++) {
+    for (uint64_t i = 0; i < f.size() && counter == nullptr; i++) {
       if (t->type == kT_F32)
         std::memcpy(&f[i], t->data + i * 4, 4);
       else if (t->type == kT_F16) {
@@ -1319,16 +1329,20 @@ bool VisionEncoder::Load(const std::string& path, std::string* err,
       if (!m.UploadQkv(qkv, &L.qkv, err))
         return false;
       void* d = nullptr;
-      if (hipMalloc(&d, 3 * kEmbd * sizeof(float)) != hipSuccess)
+      if (counter != nullptr)
+        d = counter->Take<float>(3 * kEmbd);
+      else if (hipMalloc(&d, 3 * kEmbd * sizeof(float)) != hipSuccess)
         return fail("hipMalloc failed for the q/k/v bias");
-      m.allocs.push_back(d);
+      else
+        m.allocs.push_back(d);
       float* b = static_cast<float*>(d);
-      if (hipMemcpy(b, L.bq, kEmbd * 4, hipMemcpyDeviceToDevice) !=
+      if (counter == nullptr &&
+          (hipMemcpy(b, L.bq, kEmbd * 4, hipMemcpyDeviceToDevice) !=
               hipSuccess ||
           hipMemcpy(b + kEmbd, L.bk, kEmbd * 4, hipMemcpyDeviceToDevice) !=
               hipSuccess ||
           hipMemcpy(b + 2 * kEmbd, L.bv, kEmbd * 4, hipMemcpyDeviceToDevice) !=
-              hipSuccess)
+              hipSuccess))
         return fail("q/k/v bias copy failed");
       L.bqkv = b;
     }

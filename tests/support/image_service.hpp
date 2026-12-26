@@ -62,7 +62,11 @@ public:
     paths_.reserve(loras.files.size());
     for (const auto& [name, path] : loras.files) {
       paths_.push_back(ServePathBytes(path));
-      adapters_.push_back({ServeBytes(name), ServeBytes(paths_.back())});
+      adapters_.push_back({.name = ServeBytes(name),
+                           .path = ServeBytes(paths_.back()),
+                           .sigmas = nullptr,
+                           .sigmas_len = 0,
+                           .shift = false});
     }
     for (const auto& lora : loras.defaults)
       defaults_.push_back({ServeBytes(lora.name), lora.scale});

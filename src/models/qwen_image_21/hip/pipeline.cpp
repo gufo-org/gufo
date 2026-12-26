@@ -841,6 +841,8 @@ struct Model::Impl {
   Tokenizer tokenizer;
   // The runtime's adapter terms point into these patches.
   std::map<std::string, LoraAdapter, std::less<>> loras;
+  // By adapter name; fixed before serving.
+  std::map<std::string, LoraSchedule, std::less<>> schedules;
   Runtime runtime;
   std::mutex mutex;
   // Under `mutex`: the set whose weights the runtime has built; reset while
@@ -855,7 +857,27 @@ struct Model::Impl {
       : weights(root), tokenizer(root), runtime(weights) {}
   double SelectLoras(const std::vector<Lora>& requested,
                      const CancellationCheck& cancelled);
+  SamplingConfig Sampling(const std::vector<Lora>& requested) const;
 };
+
+// The checkpoint's schedule, or that of the applied adapters.
+SamplingConfig Model::Impl::Sampling(const std::vector<Lora>& requested) const {
+  auto sampling = weights.Sampling();
+  const std::string* owner = nullptr;
+  for (const auto& lora : requested) {
+    const auto it = schedules.find(lora.name);
+    if (lora.scale == 0 || it == schedules.end())
+      continue;
+    const auto& [sigmas, shift] = it->second;
+    if (owner &&
+        (sampling.lora.sigmas != sigmas || sampling.lora.shift != shift))
+      throw std::invalid_argument("LoRAs " + *owner + " and " + lora.name +
+                                  " need different schedules");
+    owner = &it->first;
+    sampling.lora = it->second;
+  }
+  return sampling;
+}
 
 // Called under `mutex`. Switched weights rebuild from the checkpoint originals,
 // so returning to an earlier set reproduces its weights exactly. Every
@@ -940,6 +962,18 @@ LoraInfo Model::AddLora(const std::string& name,
   return info;
 }
 
+void Model::SetLoraSchedule(const std::string& name,
+                            const LoraSchedule& schedule) {
+  std::lock_guard lock(impl_->mutex);
+  if (!impl_->loras.contains(name))
+    throw std::invalid_argument("unknown LoRA adapter " + name);
+  if (sampling().IsTurbo())
+    throw std::invalid_argument(
+        "Qwen-Image-2.1-Turbo keeps its own schedule; LoRA " + name +
+        " cannot replace it");
+  impl_->schedules.insert_or_assign(name, schedule);
+}
+
 std::vector<Lora> Model::ActiveLoras() const {
   std::lock_guard lock(impl_->active_mutex);
   return impl_->active;
@@ -949,7 +983,8 @@ Result Model::Generate(const Request& request,
                        const CancellationCheck& cancelled,
                        const Observer& observer) {
   ValidateRequest(request);
-  const int steps = sampling().ResolveSteps(request.steps);
+  const auto sampling = impl_->Sampling(request.loras);
+  const int steps = sampling.ResolveSteps(request.steps);
   std::unique_lock lock(impl_->mutex);
   if (DeviceLost())
     throw std::runtime_error("Qwen-Image GPU context lost; restart the server");
@@ -1097,7 +1132,7 @@ Result Model::Generate(const Request& request,
     }
     const auto denoise_start = Clock::now();
     const auto sigmas =
-        sampling().DenoiseSigmas(steps, request.strength, height * width);
+        sampling.DenoiseSigmas(steps, request.strength, height * width);
     if (observer.Wants("sigmas"))
       observer.write("sigmas", sigmas, 1, static_cast<int>(sigmas.size()));
     // Image to image runs the tail of the schedule (Diffusers strength).

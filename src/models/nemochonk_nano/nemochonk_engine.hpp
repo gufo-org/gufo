@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/experimental/expert_stream.hpp>
 #include <gufo/ext/experimental/host_allocations.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
@@ -299,6 +300,21 @@ public:
   using PrefillCheckpointConsumer =
       std::function<void(std::size_t index, const PrefillCheckpoint&)>;
 
+  /// The memory a load holds once it is ready, counted from the file headers
+  /// before the first allocation. GPU bytes have the runtime's rounding.
+  struct Need {
+    std::uint64_t weight_bytes{};
+    std::uint64_t managed_bytes{};  // the part of the weights in managed memory
+    std::uint64_t buffer_bytes{};
+    std::uint64_t host_bytes{};
+    // Each session: from its creation, and mapped as it grows.
+    std::uint64_t session_bytes{};
+    std::uint64_t session_growth_bytes{};
+    // Experts are streamed: their cache follows the free memory and is not
+    // counted.
+    bool streamed{false};
+  };
+
   ~Engine();
   /// Opens the trunk GGUF (first shard), uploads and repacks its weights;
   /// with `mtp_model`, also the MTP head of that sidecar GGUF (its
@@ -306,16 +322,21 @@ public:
   /// loaded twice). `reader`: the trunk GGUF already open (the host's),
   /// else it is opened here.
   /// Streams the routed experts as `streaming` asks; left open, when the
-  /// whole model would not fit (expert_stream::DecideResidency).
+  /// whole model would not fit (expert_stream::DecideResidency). `announce`
+  /// gets the need after that decision and before the first allocation.
   [[nodiscard]] static std::unique_ptr<Engine> Load(
       const std::string& model, std::size_t max_context, std::string* error,
       const std::string& mtp_model = {},
       std::shared_ptr<const core::GgufReader> reader = {},
-      ExpertStreaming streaming = {});
+      ExpertStreaming streaming = {},
+      const std::function<void(const Need&)>& announce = {});
 
   [[nodiscard]] const Config& config() const { return config_; }
   [[nodiscard]] std::size_t max_context() const { return max_context_; }
   [[nodiscard]] std::size_t weight_bytes() const { return weight_bytes_; }
+  /// What the load's buffers beside the weights took, as Need counts them.
+  [[nodiscard]] std::size_t buffer_bytes() const { return device_bytes_; }
+  [[nodiscard]] std::size_t pinned_bytes() const { return pinned_bytes_; }
   [[nodiscard]] hipStream_t stream() const { return stream_; }
   /// Waits for everything on stream(), then throws when a wait inside a
   /// launch gave up since the last check (hipk::WaitBound): the results are
@@ -532,6 +553,19 @@ public:
 
 private:
   struct Scratch;
+  /// Takes every device and pinned buffer the load makes beside the weights
+  /// from `sink`, by the shapes in blocks_. With `counter`, which is then the
+  /// sink too, nothing is allocated: one walk both allocates and counts.
+  void TakeBuffers(hip::BufferSink& sink, bool stream,
+                   hip::CountingSink* counter = nullptr);
+  /// Visits the matrices whose scales the prompt passes read by chunk.
+  template<class F>
+  void ForChunkedScales(F&& visit);
+  /// The need of the planned blocks_; `managed`: where the trunk goes.
+  [[nodiscard]] Need Count(std::size_t weights, std::size_t mtp_weights,
+                           bool stream, bool managed) const;
+  /// Fills the sign head from the output head.
+  void BuildSignHead();
   Engine() = default;
   struct StateLayout {
     mem::StateDeclaration state;
@@ -718,6 +752,8 @@ private:
   const float* hc_head_read_{};
   void* arena_{nullptr};
   std::size_t weight_bytes_{0};
+  std::size_t device_bytes_{0};  // buffer_bytes()
+  std::size_t pinned_bytes_{0};
   hipStream_t stream_{};
   // Decode and verification run the latent down and the shared expert here,
   // beside the routed experts on stream_: fork_ev_ hands over the FFN reads,
@@ -769,8 +805,10 @@ private:
   hipk::SignMatrix sign_head_{};
   /// Q4 screen of the output head (greedy verification; with a drafter).
   hipk::ScreenMatrix screen_head_{};
+  std::byte* screen_sketch_{nullptr};  // screen_head_'s memory
   void* screen_scratch_{nullptr};
   float* col_scratch_{nullptr};  // ColGemvQ8 partial sums
+  std::size_t col_scratch_bytes_{0};
   /// Device buffers of derived weights (screen head, column copies).
   std::vector<void*> owned_;
   /// The down projection of a relu2 FFN: decode's column GEMV (zero inputs

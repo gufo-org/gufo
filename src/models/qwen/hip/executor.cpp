@@ -97,6 +97,15 @@ void QwenGpuExecutor::EnsureVerificationLogits(std::size_t batch_size) {
   verification_logits_capacity_ = batch_size;
 }
 
+void QwenGpuExecutor::Count(const core::ModelConfig& config,
+                            std::uint32_t max_context,
+                            QwenExecutionPolicy policy,
+                            gufo::hip::CountingSink& sink) {
+  QwenGpuArena::Count(config, max_context, policy, sink);
+  GpuSamplingWorkspace workspace;
+  TakeGpuSamplingWorkspace(&workspace, config.vocab_size, max_context, sink);
+}
+
 QwenGpuMemoryUsage QwenGpuExecutor::EstimateMemoryUsage(
     const core::ModelConfig& config, std::uint32_t max_context,
     QwenExecutionPolicy policy) {
@@ -459,10 +468,17 @@ std::span<const float> QwenGpuExecutor::CopyVerificationLogits(
   return h_logits_;
 }
 
+std::size_t QwenGpuExecutor::PromptHiddenFloats(
+    const core::ModelConfig& config, std::uint32_t max_context,
+    std::size_t layer_count) noexcept {
+  return std::size_t{std::min(max_context, QwenGpuArena::kMaxPromptBatch)} *
+         layer_count * config.hidden_size;
+}
+
 void QwenGpuExecutor::ReservePromptHiddenCapture(
     std::size_t layer_count, cache::ResourceLedger* ledger) {
-  const std::size_t bound = std::size_t{GetMaxPromptBatch()} * layer_count *
-                            weights_.config.hidden_size;
+  const std::size_t bound =
+      PromptHiddenFloats(weights_.config, arena_.GetMaxContext(), layer_count);
   h_prompt_hidden_.Reserve(bound, bound, ledger);
 }
 

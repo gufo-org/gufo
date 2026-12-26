@@ -12,6 +12,7 @@
 
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/platform/os/prefault.hpp"
+#include "src/runtime/hip/buffer_sink.hpp"
 #include "src/runtime/hip/weight_upload.hpp"
 #include "src/runtime/speculative/dflash2/dflash2_drafter_kernels.hpp"
 #include "src/runtime/speculative/dflash2/dflash2_drafter_q8.hpp"
@@ -86,7 +87,9 @@ public:
   static_assert(B - 1 <= Dflash2Drafter::kMaxDraft);
 
   ~ShapeImpl() override;
-  void Load(std::unique_ptr<GgufReader> r, const Dflash2Drafter::Target& t);
+  /// With `sink`, every buffer is only requested from it.
+  void Load(std::unique_ptr<GgufReader> r, const Dflash2Drafter::Target& t,
+            ::gufo::hip::CountingSink* sink);
 
   int Hidden() const override { return kE; }
   int Block() const override { return B; }
@@ -104,6 +107,7 @@ private:
   std::unique_ptr<GgufReader> reader;
   Dflash2Drafter::Target target{};
   std::vector<void*> allocs;
+  ::gufo::hip::CountingSink* counter = nullptr;
   std::unique_ptr<::gufo::hip::WeightUpload> upload;
   std::size_t total = 0;
   // The target head's rows the drafter scores: the text vocabulary rounded up
@@ -160,6 +164,8 @@ private:
 
   template<class T>
   T* Alloc(std::size_t n) {
+    if (counter != nullptr)
+      return counter->Take<T>(n);
     void* p = nullptr;
     Check(hipMalloc(&p, n * sizeof(T)), "scratch");
     allocs.push_back(p);
@@ -176,13 +182,15 @@ private:
   }
   const void* Upload(const GgufTensorInfo& t) {
     void* p = Alloc<char>(t.size_bytes);
+    total += t.size_bytes;
+    if (counter != nullptr)
+      return p;
     std::string error;
     if (!upload)
       upload =
           ::gufo::hip::WeightUpload::Create(reader->GetMappedRegions(), &error);
     if (!upload || !upload->CopyMapped(t.data, t.size_bytes, p, &error))
       throw std::runtime_error("weight upload: " + error);
-    total += t.size_bytes;
     return p;
   }
   const float* F32(std::string_view n, std::uint64_t e) {
@@ -275,8 +283,10 @@ ShapeImpl<S>::~ShapeImpl() {
 
 template<class S>
 void ShapeImpl<S>::Load(std::unique_ptr<GgufReader> r_,
-                        const Dflash2Drafter::Target& t) {
+                        const Dflash2Drafter::Target& t,
+                        ::gufo::hip::CountingSink* sink) {
   reader = std::move(r_);
+  counter = sink;
   const GgufReader& r = *reader;
   target = t;
   head_rows = (t.vocab + 15) / 16 * 16;
@@ -344,7 +354,8 @@ void ShapeImpl<S>::Load(std::unique_ptr<GgufReader> r_,
   hid = Alloc<float>(R * d2::kRank);
   logits = Alloc<float>(R * static_cast<std::size_t>(head_rows));
   head2 = Alloc<char>(static_cast<std::size_t>(head_rows) * (kE / 256) * 84);
-  d2::Q8ToQ2K(nullptr, t.output, head_rows, kE, head2);
+  if (counter == nullptr)
+    d2::Q8ToQ2K(nullptr, t.output, head_rows, kE, head2);
   cand_v = Alloc<float>(R * d2::kShortlist);
   cand_x = Alloc<float>(R * d2::kShortlist);
   cand_i = Alloc<int>(R * d2::kShortlist);
@@ -370,6 +381,12 @@ void ShapeImpl<S>::Load(std::unique_ptr<GgufReader> r_,
   c = Alloc<float>(static_cast<std::size_t>(kInjectRows) * kE);
   kraw = Alloc<float>(static_cast<std::size_t>(5) * kInjectRows * S::KV);
   vraw = Alloc<float>(static_cast<std::size_t>(5) * kInjectRows * S::KV);
+  if (counter != nullptr) {
+    void* unused = nullptr;
+    (void)counter->Pinned(&unused, 2 * kSessions * (1 + B) * sizeof(int),
+                          "pinned");
+    return;
+  }
   Check(hipHostMalloc(reinterpret_cast<void**>(&h_in),
                       2 * kSessions * sizeof(int)),
         "pinned");
@@ -876,10 +893,11 @@ bool Matches(const Header& h) {
 template<class S>
 std::unique_ptr<Dflash2Drafter::Impl> Make(std::unique_ptr<GgufReader> r,
                                            const Header& h,
-                                           const Dflash2Drafter::Target& t) {
+                                           const Dflash2Drafter::Target& t,
+                                           ::gufo::hip::CountingSink* counter) {
   auto impl = std::make_unique<ShapeImpl<S>>();
   impl->hp = h.hp;
-  impl->Load(std::move(r), t);
+  impl->Load(std::move(r), t, counter);
   return impl;
 }
 
@@ -889,9 +907,9 @@ Dflash2Drafter::Dflash2Drafter(std::unique_ptr<Impl> impl)
     : impl_(std::move(impl)) {}
 Dflash2Drafter::~Dflash2Drafter() = default;
 
-std::unique_ptr<Dflash2Drafter> Dflash2Drafter::Open(const std::string& path,
-                                                     const Target& target,
-                                                     std::string* error) {
+std::unique_ptr<Dflash2Drafter> Dflash2Drafter::Open(
+    const std::string& path, const Target& target, std::string* error,
+    ::gufo::hip::CountingSink* counter) {
   try {
     std::string err;
     auto reader = GgufReader::OpenFile(path, &err);
@@ -900,9 +918,9 @@ std::unique_ptr<Dflash2Drafter> Dflash2Drafter::Open(const std::string& path,
     const Header h = ReadHeader(*reader, target);
     std::unique_ptr<Impl> impl;
     if (Matches<d2::Shape2304x8>(h))
-      impl = Make<d2::Shape2304x8>(std::move(reader), h, target);
+      impl = Make<d2::Shape2304x8>(std::move(reader), h, target, counter);
     else if (Matches<d2::Shape2048x16>(h))
-      impl = Make<d2::Shape2048x16>(std::move(reader), h, target);
+      impl = Make<d2::Shape2048x16>(std::move(reader), h, target, counter);
     else
       throw std::runtime_error(
           "unsupported DFlash2 shape (hidden " + std::to_string(h.embd) +

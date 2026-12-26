@@ -665,8 +665,10 @@ TEST_CASE("TestMetricsDuringCacheAdmission") {
   bool failed = false;
   try {
     (void)scheduler->Submit({3}, 1, 0.0F, {}, false, metadata).Wait();
-  } catch (const std::invalid_argument&) {
-    failed = true;
+  } catch (const std::runtime_error& error) {
+    // The request was admitted, so its context is not the client's error.
+    failed = std::string_view(error.what()) ==
+             "model does not support this prompt context";
   }
   Expect(failed, "unsupported prompt context fails during admission");
   Expect(metrics::RequestsProcessing() == 0 && metrics::RequestsDeferred() == 0,

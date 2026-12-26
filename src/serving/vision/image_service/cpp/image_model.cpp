@@ -228,13 +228,20 @@ GufoImageModel ImageModel::calls() {
       .guidance = declared.guidance,
       .image_to_image = declared.image_to_image,
       .inpainting = declared.inpainting,
-      .add_adapter = [](void* context, GufoServeBytes name, GufoServeBytes path,
+      .add_adapter = [](void* context, const GufoImageAdapter* adapter,
                         GufoImageAdapterInfo* info, GufoServeWriteFn write,
                         void* write_ctx) noexcept -> int {
         auto& self = *static_cast<ImageModel*>(context);
         const int status = ImageStatus(write, write_ctx, [&] {
-          self.adapter_ = self.runner_->AddLora(std::string(ServeText(name)),
-                                                ServePathOf(path).string());
+          const std::string name(ServeText(adapter->name));
+          self.adapter_ =
+              self.runner_->AddLora(name, ServePathOf(adapter->path).string());
+          if (adapter->sigmas_len != 0) {
+            const std::span sigmas(adapter->sigmas, adapter->sigmas_len);
+            self.runner_->SetLoraSchedule(
+                name, {.sigmas = {sigmas.begin(), sigmas.end()},
+                       .shift = adapter->shift});
+          }
           *info = {ServeBytes(self.adapter_.format), self.adapter_.targets,
                    self.adapter_.min_rank, self.adapter_.max_rank};
           return GUFO_IMAGE_OK;

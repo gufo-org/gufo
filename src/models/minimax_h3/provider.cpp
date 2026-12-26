@@ -4,6 +4,9 @@
 #include <exception>
 #include <filesystem>
 #include <gufo/ext/device_probe.hpp>
+#if defined(ENGINE_ENABLE_HIP)
+#include <gufo/ext/experimental/device_error.hpp>
+#endif
 #include <gufo/ext/generated/minimax_h3_constants.hpp>
 #include <gufo/ext/registry.hpp>
 #include <gufo/ext/video.hpp>
@@ -23,7 +26,11 @@ namespace gufo::models::minimax_h3 {
 class MinimaxH3RunnerImpl : public gufo::ext::VideoRunner {
 public:
   explicit MinimaxH3RunnerImpl(std::filesystem::path model_root)
-      : model_root_(std::move(model_root)) {}
+      : model_root_(std::move(model_root)) {
+#if defined(ENGINE_ENABLE_HIP)
+    PrepareProbe();
+#endif
+  }
 
   bool Generate(const gufo::ext::VideoRequest& request,
                 const gufo::ext::CancellationCheck& is_cancelled,
@@ -65,7 +72,12 @@ public:
         *error = "MiniMax H3 GPU context lost; restart the server";
       return false;
     }
-    PrepareProbe();
+    if (PrepareProbe()) {
+      lost_ = true;
+      if (error != nullptr)
+        *error = "MiniMax H3 GPU context lost; restart the server";
+      return false;
+    }
     gufo::minimax_h3::CancellationToken token;
     std::jthread watcher;
     if (is_cancelled) {
@@ -130,16 +142,20 @@ public:
 
 private:
 #if defined(ENGINE_ENABLE_HIP)
-  /// Before the first generation, as a lost device takes no allocation. A
-  /// device without room for the probe fails the generation by itself.
-  void PrepareProbe() {
+  /// With the runner, as a lost device takes no allocation. Without room for
+  /// the probe the next generation tries again. Returns whether the device
+  /// itself refused the probe.
+  bool PrepareProbe() {
     const std::scoped_lock lock(probe_mutex_);
     if (probe_)
-      return;
+      return false;
     try {
       probe_ = std::make_unique<gufo::ext::DeviceProbe>();
+    } catch (const gufo::hip::DeviceError& error) {
+      return error.lost;
     } catch (const std::exception&) {
     }
+    return false;
   }
 
   /// Any failure may come from a lost device; its message does not say.

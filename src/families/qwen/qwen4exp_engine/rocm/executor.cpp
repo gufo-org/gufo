@@ -1,9 +1,9 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 
-#include "src/families/qwen/qwen4exp_engine/rocm/buffer_sink.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 #include "src/platform/os/module.hpp"
 #include "src/runtime/hip/arch.hpp"
+#include "src/runtime/hip/buffer_sink.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
 
@@ -688,7 +688,7 @@ void Executor::SetRoutes(const Options& options) {
       typeid(*options.stages) == typeid(ext::qwen::qwen4exp::Stages);
 }
 
-bool Executor::TakeBuffers(BufferSink& sink) {
+bool Executor::TakeBuffers(hip::BufferSink& sink) {
   if (dflash2()) {
     const std::size_t row = DflashFeatureValues() * sizeof(_Float16);
     if (!sink.Loose(&dflash_small_, kWideRows * row, "DFlash2 features",
@@ -904,7 +904,7 @@ Executor::Need Executor::Count(const DeviceModel& planned,
   counter.options_ = options;
   counter.SetWidths(options, nullptr);
   counter.SetRoutes(options);
-  CountingSink sink;
+  hip::CountingSink sink;
   (void)counter.TakeBuffers(sink);
   const auto layout =
       counter.DeclareSessionState(mode, counter.options_.max_context);
@@ -1017,7 +1017,7 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     }
   }
   const std::size_t hidden = c.hidden_size;
-  AllocatingSink sink(e->allocations_, e->host_allocations_, error_msg);
+  hip::AllocatingSink sink(e->allocations_, e->host_allocations_, error_msg);
   if (!e->TakeBuffers(sink))
     return nullptr;
   e->buffer_bytes_ = sink.bytes();

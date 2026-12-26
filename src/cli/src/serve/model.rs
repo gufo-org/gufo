@@ -125,7 +125,11 @@ impl image::Config {
         let config = LaunchConfig {
             model: or_empty(&self.model),
             names: ServedNames::new(self.served_model_names.iter().cloned()),
-            adapters: Adapters { files: files.collect(), defaults: defaults.collect() },
+            adapters: Adapters {
+                files: files.collect(),
+                defaults: defaults.collect(),
+                schedules: self.lora_sigmas.clone(),
+            },
             // The parser accepts 2 to 100.
             steps_default: self.steps_default.map_or(0, |steps| i32::try_from(steps).unwrap_or(0)),
         };

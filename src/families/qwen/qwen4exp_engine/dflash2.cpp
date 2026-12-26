@@ -14,6 +14,7 @@
 
 #include "src/families/qwen/qwen4exp_engine/dflash2_metadata.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/dflash2_kernels.hpp"
+#include "src/runtime/hip/buffer_sink.hpp"
 #include "src/runtime/logging/logging.hpp"
 
 namespace gufo::models::qwen4exp {
@@ -68,6 +69,7 @@ struct Dflash2::Impl {
   Target target{};
   d2::Shape sh{};  // the drafter's widths (a d2::kShapes entry)
   std::vector<void*> allocs;
+  ::gufo::hip::CountingSink* counter = nullptr;
   float theta = 1e4f, eps = 1e-6f, softcap = 0.f;
   bool causal = false;  // dflash.attention.causal: block-causal attention
   int mask_id = 0;
@@ -136,6 +138,8 @@ struct Dflash2::Impl {
 
   template<class T>
   T* Alloc(std::size_t n) {
+    if (counter != nullptr)
+      return counter->Take<T>(n);
     void* p = nullptr;
     Check(hipMalloc(&p, std::max<std::size_t>(1, n) * sizeof(T)), "scratch");
     allocs.push_back(p);
@@ -192,11 +196,12 @@ Dflash2::Dflash2(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Dflash2::~Dflash2() = default;
 
 std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
-                                       const Target& target,
-                                       std::string* error) {
+                                       const Target& target, std::string* error,
+                                       ::gufo::hip::CountingSink* counter) {
   try {
     auto ip = std::make_unique<Impl>();
     Impl& D = *ip;
+    D.counter = counter;
     std::string err;
     D.reader = GgufReader::OpenFile(path, &err);
     if (!D.reader)
@@ -223,7 +228,8 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
     };
     auto upload = [&](const GgufTensorInfo& t) -> const void* {
       void* p = D.Alloc<char>(t.size_bytes);
-      copy(t.data, t.size_bytes, p);
+      if (counter == nullptr)
+        copy(t.data, t.size_bytes, p);
       total += t.size_bytes;
       return p;
     };
@@ -297,8 +303,9 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
     D.logits = D.Alloc<float>(R * static_cast<std::size_t>(D.head_rows));
     D.head2 =
         D.Alloc<char>(static_cast<std::size_t>(D.head_rows) * (E / 256) * 84);
-    d2::HeadToQ2K(nullptr, target.output, HeadFormat(target), D.head_rows, E,
-                  D.head2);
+    if (counter == nullptr)
+      d2::HeadToQ2K(nullptr, target.output, HeadFormat(target), D.head_rows, E,
+                    D.head2);
     D.cand_v = D.Alloc<float>(R * d2::kShortlist);
     D.cand_x = D.Alloc<float>(R * d2::kShortlist);
     D.cand_i = D.Alloc<int>(R * d2::kShortlist);
@@ -322,26 +329,32 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
     D.vraw = D.Alloc<float>(static_cast<std::size_t>(kLayers) * kInjectRows *
                             sh.kv());
     constexpr unsigned kShared = hipHostMallocMapped | hipHostMallocCoherent;
-    Check(hipHostMalloc(reinterpret_cast<void**>(&D.h_in), 2 * S * sizeof(int),
-                        kShared),
-          "pinned");
     D.h_out_bytes = R * (3 * sizeof(int) + d2::kTopK * 2 * sizeof(int));
-    Check(hipHostMalloc(reinterpret_cast<void**>(&D.h_out), D.h_out_bytes,
-                        kShared),
-          "pinned");
-    // The mask row: the target's embedding of the mask token.
-    D.h_in[0] = D.mask_id;
-    d2::EmbedRow(nullptr, sh, target.token_embd, EmbdFormat(target), D.h_in,
-                 D.mask);
-    Check(hipDeviceSynchronize(), "mask");
-    for (const auto& region : D.reader->GetMappedRegions())
-      ::gufo::platform::ReleaseMappedPages(region.data, region.size);
+    if (counter != nullptr) {
+      void* unused = nullptr;
+      (void)counter->Pinned(&unused, 2 * S * sizeof(int) + D.h_out_bytes,
+                            "pinned", kShared);
+    } else {
+      Check(hipHostMalloc(reinterpret_cast<void**>(&D.h_in),
+                          2 * S * sizeof(int), kShared),
+            "pinned");
+      Check(hipHostMalloc(reinterpret_cast<void**>(&D.h_out), D.h_out_bytes,
+                          kShared),
+            "pinned");
+      // The mask row: the target's embedding of the mask token.
+      D.h_in[0] = D.mask_id;
+      d2::EmbedRow(nullptr, sh, target.token_embd, EmbdFormat(target), D.h_in,
+                   D.mask);
+      Check(hipDeviceSynchronize(), "mask");
+      for (const auto& region : D.reader->GetMappedRegions())
+        ::gufo::platform::ReleaseMappedPages(region.data, region.size);
+    }
     std::unique_ptr<Dflash2> out(new Dflash2(std::move(ip)));
     out->weight_bytes_ = total;
     out->width_ = static_cast<std::size_t>(E);
     out->feature_ = spec.feature;
     out->target_layers_ = spec.target_layers;
-    if (server::Logger::Enabled(server::LogLevel::kInfo))
+    if (counter == nullptr && server::Logger::Enabled(server::LogLevel::kInfo))
       server::Logger::Info("gufo.dflash2", spec.Info());
     return out;
   } catch (const std::exception& e) {
