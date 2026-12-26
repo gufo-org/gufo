@@ -123,21 +123,8 @@ impl Drop for Audio {
 }
 
 fn valid() -> Request {
-    Request {
-        model: b"m".to_vec(),
-        mmproj: Vec::new(),
-        audio: Vec::new(),
-        language: Vec::new(),
-        prompt: Vec::new(),
-        format: b"text".to_vec(),
-        max_tokens: None,
-        context: 1024,
-        repeat: 1,
-        warmup: 0,
-        live: false,
-        positionals: vec![b"a.wav".to_vec()],
-        provider_options: Vec::new(),
-    }
+    let command = crate::options::command::command::<Request>(&[]);
+    crate::options::command::parse(command, &[], &[b"-m", b"m", b"a.wav"]).unwrap().0
 }
 
 #[test]
@@ -150,11 +137,11 @@ fn checks_the_command_line_in_order() {
     let invalid = Err("invalid audio, token capacity, or output format".to_owned());
     let one = Err("supply exactly one audio path".to_owned());
     assert_eq!(checked(&|_| {}), Ok(b"a.wav".to_vec()));
-    let named = |r: &mut Request| (r.audio, r.positionals) = (b"b.wav".to_vec(), Vec::new());
+    let named = |r: &mut Request| (r.audio, r.positionals) = (Some(b"b.wav".to_vec()), Vec::new());
     assert_eq!(checked(&named), Ok(b"b.wav".to_vec()));
-    assert_eq!(checked(&|r| r.audio = b"b.wav".to_vec()), one);
+    assert_eq!(checked(&|r| r.audio = Some(b"b.wav".to_vec())), one);
     assert_eq!(checked(&|r| r.positionals.push(b"b.wav".to_vec())), one);
-    let no_model = |r: &mut Request| (r.model, r.positionals) = (Vec::new(), vec![Vec::new(); 2]);
+    let no_model = |r: &mut Request| (r.model, r.positionals) = (None, vec![Vec::new(); 2]);
     assert_eq!(checked(&no_model), Err("--model <DIR> is required".to_owned()));
     assert_eq!(checked(&|r| r.positionals.clear()), invalid);
     assert_eq!(checked(&|r| r.context = 31), invalid);
@@ -173,7 +160,7 @@ fn checks_the_command_line_in_order() {
 #[test]
 fn provider_options_come_first_and_the_model_after_the_audio() {
     let mut fake = Fake::default();
-    let request = Request { provider_options: vec![b"--x".to_vec()], model: Vec::new(), ..valid() };
+    let request = Request { provider_options: vec![b"--x".to_vec()], model: None, ..valid() };
     assert_eq!(transcribe(&mut fake, request), Err((2, b"Error: bad option".to_vec())));
     let missing = Request { positionals: vec![b"/no/such/audio".to_vec()], ..valid() };
     let (code, message) = transcribe(&mut fake, missing).unwrap_err();
@@ -181,7 +168,8 @@ fn provider_options_come_first_and_the_model_after_the_audio() {
     assert_eq!(message, b"Error: audio file must be between 1 byte and 256 MiB");
     assert_eq!(fake.calls, ["create", "create"]);
     let audio = Audio::new("order", b"12345");
-    let request = Request { model: b"bad".to_vec(), mmproj: b"p".to_vec(), ..audio.request() };
+    let request =
+        Request { model: Some(b"bad".to_vec()), mmproj: Some(b"p".to_vec()), ..audio.request() };
     fake.claimed = Some(PROVIDER);
     let refused = Err((1, b"Error loading ASR model: no weights".to_vec()));
     assert_eq!(transcribe(&mut fake, request), refused);
@@ -190,9 +178,9 @@ fn provider_options_come_first_and_the_model_after_the_audio() {
 
 #[test]
 fn the_provider_is_chosen_before_the_model_opens() {
-    let load = |claimed, fallback, mmproj: &[u8]| {
+    let load = |claimed, fallback, mmproj: Option<&[u8]>| {
         let mut fake = Fake { claimed, fallback, ..Fake::default() };
-        let request = Request { mmproj: mmproj.to_vec(), ..valid() };
+        let request = Request { mmproj: mmproj.map(<[u8]>::to_vec), ..valid() };
         let result = load(&mut fake, &request).map(|(loaded, _)| loaded.default_new_tokens);
         (result.map_err(|(code, text)| (code, String::from_utf8(text).unwrap())), fake.calls)
     };
@@ -201,14 +189,14 @@ fn the_provider_is_chosen_before_the_model_opens() {
     let unavailable = || Err((1, "Error loading ASR: provider not available".to_owned()));
     let no_mmproj = || Err((2, "Error: this model does not take --mmproj".to_owned()));
     // A provider that claims the model is not replaced by the default one.
-    assert_eq!(load(Some(closed), Some(PROVIDER), b""), (unavailable(), vec!["probe m".into()]));
+    assert_eq!(load(Some(closed), Some(PROVIDER), None), (unavailable(), vec!["probe m".into()]));
     let both = ["probe m".to_owned(), "find qwen3-asr".to_owned()];
-    assert_eq!(load(None, None, b""), (unavailable(), both.to_vec()));
-    assert_eq!(load(None, Some(closed), b"p"), (unavailable(), both.to_vec()));
-    assert_eq!(load(None, Some(plain), b"p"), (no_mmproj(), both.to_vec()));
+    assert_eq!(load(None, None, None), (unavailable(), both.to_vec()));
+    assert_eq!(load(None, Some(closed), Some(b"p")), (unavailable(), both.to_vec()));
+    assert_eq!(load(None, Some(plain), Some(b"p")), (no_mmproj(), both.to_vec()));
     let opened = [&both[..], &["load m  1024".to_owned()]].concat();
-    assert_eq!(load(None, Some(plain), b""), (Ok(300), opened));
-    assert_eq!(load(Some(PROVIDER), None, b"p").0, Ok(300));
+    assert_eq!(load(None, Some(plain), None), (Ok(300), opened));
+    assert_eq!(load(Some(PROVIDER), None, Some(b"p")).0, Ok(300));
 }
 
 #[test]

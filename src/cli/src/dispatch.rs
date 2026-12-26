@@ -787,12 +787,8 @@ mod tests {
         assert_eq!(run(&["gufo", "decide", "--nope"]).0, 2);
         assert_eq!(run(&["gufo", "speak", "--top-k", "x"]).0, 2);
         assert_eq!(run(&["gufo", "help", "video"]), (0, vec!["open".into(), "close".into()]));
-        assert_eq!(
-            run(&["gufo", "help", "transcribe"]),
-            (0, vec!["open".into(), "open".into(), "close".into(), "close".into()])
-        );
-        // The text commands keep the run's registry open while the usage
-        // the host asked for prints over a registry of its own.
+        assert_eq!(run(&["gufo", "help", "transcribe"]), (0, vec!["open".into(), "close".into()]));
+        // The host asks for the usage after its error.
         let (code, calls) = run(&["gufo", "prompt", "--prompt-level=1", "hi"]);
         assert_eq!(code, 16);
         assert_eq!(&calls[1], "open");

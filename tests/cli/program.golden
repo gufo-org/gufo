@@ -387,7 +387,7 @@ exit 0
 --- stdout
 Transcribe a recording with native speech recognition.
 
-Usage: gufo transcribe [OPTIONS] [AUDIO] [OPTIONS] [AUDIO]...
+Usage: gufo transcribe [OPTIONS] [AUDIO]...
 
 Arguments:
   [AUDIO]...  The WAV file to transcribe, when --audio is not given
@@ -644,7 +644,7 @@ error: unexpected argument '--no-such-option' found
 
   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
 
-Usage: gufo transcribe [OPTIONS] [AUDIO] [OPTIONS] [AUDIO]...
+Usage: gufo transcribe [OPTIONS] [AUDIO]...
 
 For more information, try '--help'.
 === gufo speak --no-such-option

@@ -120,17 +120,18 @@ const DEFAULT_PROVIDER: &[u8] = b"qwen3-asr";
 
 /// Opens the model: what it says about itself, and how long that took.
 fn load(engine: &mut impl Engine, request: &Request) -> Result<(Loaded, f64), Failure> {
+    let model = request.model.as_deref().unwrap_or_default();
     let provider = engine
-        .probe(&request.model)
+        .probe(model)
         .or_else(|| engine.find(DEFAULT_PROVIDER))
         .filter(|provider| provider.opens)
         .ok_or_else(|| failure(1, "Error loading ASR: ", b"provider not available"))?;
-    if !request.mmproj.is_empty() && !provider.takes_mmproj {
+    if request.mmproj.is_some() && !provider.takes_mmproj {
         return Err(failure(2, "Error: ", b"this model does not take --mmproj"));
     }
     let begin = Instant::now();
     let loaded = engine
-        .load(&request.model, &request.mmproj, request.context)
+        .load(model, request.mmproj.as_deref().unwrap_or_default(), request.context)
         .map_err(|e| failure(1, "Error loading ASR model: ", &e))?;
     Ok((loaded, milliseconds(begin)))
 }
@@ -175,12 +176,13 @@ fn stopped(engine: &impl Engine, message: &[u8]) -> Failure {
 
 /// Checks the command line and returns the audio path.
 fn check(request: &Request) -> Result<Vec<u8>, &'static [u8]> {
-    if request.model.is_empty() {
+    if request.model.is_none() {
         return Err(b"--model <DIR> is required");
     }
-    let audio = match request.positionals.as_slice() {
-        [] => &request.audio,
-        [audio] if request.audio.is_empty() => audio,
+    let audio = match (&request.audio, request.positionals.as_slice()) {
+        (Some(audio), []) => audio.as_slice(),
+        (None, []) => b"",
+        (None, [audio]) => audio,
         _ => return Err(b"supply exactly one audio path"),
     };
     if audio.is_empty()
@@ -192,7 +194,7 @@ fn check(request: &Request) -> Result<Vec<u8>, &'static [u8]> {
     {
         return Err(b"invalid audio, token capacity, or output format");
     }
-    Ok(audio.clone())
+    Ok(audio.to_vec())
 }
 
 fn read_audio(engine: &impl Engine, path: &[u8]) -> Result<Vec<u8>, Vec<u8>> {

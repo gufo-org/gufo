@@ -13,7 +13,11 @@ Error: invalid value for --fixture: maybe
 === --fixture --fixture --model fixture-text
 exit 2
 --- stderr
-Error: duplicate option: --fixture
+error: the argument '--fixture[=<BOOL>]' cannot be used multiple times
+
+Usage: gufo transcribe [OPTIONS] [AUDIO]...
+
+For more information, try '--help'.
 === --fixture=maybe --no-such-option
 exit 2
 --- stderr
@@ -21,7 +25,7 @@ error: unexpected argument '--no-such-option' found
 
   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
 
-Usage: gufo transcribe [OPTIONS] [AUDIO] --fixture[=<BOOL>] [AUDIO]...
+Usage: gufo transcribe --fixture[=<BOOL>] [AUDIO]...
 
 For more information, try '--help'.
 === --model fixture-text
@@ -37,12 +41,11 @@ exit 2
 --- stderr
 Error: supply exactly one audio path
 === --model fixture-text --audio '' a.wav
-exit 0
---- stdout
-capacity=1024 mmproj= options=0 bytes=9 language=<none> context= tokens=300
+exit 2
 --- stderr
-fixture: loading
-fixture: freed
+error: a value is required for '--audio <PATH>' but none was supplied
+
+For more information, try '--help'.
 === --model fixture-text ''
 exit 2
 --- stderr
