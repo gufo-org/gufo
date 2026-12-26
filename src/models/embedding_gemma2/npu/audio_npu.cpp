@@ -265,12 +265,12 @@ struct AudioTower::Impl {
   }
 
   // Subsampling convolution, 3x3 stride 2 pad 1, channels last: rows of
-  // `frames` x `bins` x `in` to (frames + 1) / 2 x (bins + 1) / 2 x `out`;
-  // input times at or past `valid` count as zero. Then LayerNorm (no bias)
-  // over the output channels and ReLU.
+  // `frames` x `bins` x `in` to (frames + 1) / 2 x bins / 2 x `out`, for an
+  // even `bins`; input times at or past `valid` count as zero. Then LayerNorm
+  // (no bias) over the output channels and ReLU.
   static void Conv(const float* x, const float* w, const float* norm, float* y,
                    int frames, int bins, int in, int out, int valid) {
-    const int ob = (bins + 1) / 2, of = (frames + 1) / 2;
+    const int ob = bins / 2, of = (frames + 1) / 2;
     // Weights as [dt][df][in][out] so each tap updates `out` outputs.
     std::vector<float> wt(std::size_t(9) * in * out);
     for (int oc = 0; oc < out; ++oc)
@@ -278,41 +278,56 @@ struct AudioTower::Impl {
         for (int t = 0; t < 9; ++t)
           wt[(std::size_t(t) * in + ic) * out + oc] =
               w[(std::size_t(oc) * in + ic) * 9 + t];
-    host::ParallelFor(
-        std::size_t(of) * ob, 8, [&](std::size_t b, std::size_t e) {
-          for (std::size_t i = b; i < e; ++i) {
-            const int t = int(i) / ob, f = int(i) % ob;
-            float* o = y + i * out;
-            std::fill_n(o, out, 0.0f);
-            for (int dt = 0; dt < 3; ++dt) {
-              const int time = t * 2 + dt - 1;
-              if (time < 0 || time >= frames || time >= valid)
-                continue;
-              for (int df = 0; df < 3; ++df) {
-                const int bin = f * 2 + df - 1;
-                if (bin < 0 || bin >= bins)
-                  continue;
-                const float* xs = x + (std::size_t(time) * bins + bin) * in;
-                const float* ws =
-                    wt.data() + std::size_t(dt * 3 + df) * in * out;
-                for (int ic = 0; ic < in; ++ic)
-                  host::Axpy(xs[ic], ws + std::size_t(ic) * out, o,
-                             std::size_t(out));
-              }
-            }
-            // LayerNorm (mean-centred, no bias) and ReLU.
-            double mean = 0;
-            for (int c = 0; c < out; ++c)
-              mean += o[c];
-            const float m = float(mean / out);
-            double var = 0;
-            for (int c = 0; c < out; ++c)
-              var += double(o[c] - m) * (o[c] - m);
-            const float s = 1.0f / std::sqrt(float(var / out) + kEps);
-            for (int c = 0; c < out; ++c)
-              o[c] = std::max(0.0f, (o[c] - m) * s * norm[c]);
-          }
-        });
+    // Rows of outputs next to each other: a bin's inputs, and its weights, lie
+    // behind those of the bin before.
+    host::ParallelFor(std::size_t(of), 2, [&](std::size_t b, std::size_t e) {
+      for (std::size_t t = b; t < e; ++t) {
+        float* row = y + t * ob * out;
+        std::fill_n(row, std::size_t(ob) * out, 0.0f);
+        for (int dt = 0; dt < 3; ++dt) {
+          const int time = int(t) * 2 + dt - 1;
+          if (time < 0 || time >= frames || time >= valid)
+            continue;
+          const float* xs = x + std::size_t(time) * bins * in;
+          const float* ws = wt.data() + std::size_t(dt) * 3 * in * out;
+          const auto taps = [&](int f, int points, int first, int last) {
+            host::AxpyRows(xs + std::size_t(f * 2 + first - 1) * in,
+                           std::size_t(2) * in,
+                           ws + std::size_t(first) * in * out,
+                           std::size_t(last - first) * in,
+                           row + std::size_t(f) * out, out, points);
+          };
+          // The first output lacks the bin before it. `bins` is even.
+          taps(0, 1, 1, 3);
+          taps(1, ob - 1, 0, 3);
+        }
+        // LayerNorm (mean-centred, no bias) and ReLU, eight rows at a time: a
+        // sum of doubles waits for the one before.
+        for (int f = 0; f < ob; f += kNormRows)
+          NormRelu(row + std::size_t(f) * out, std::min(kNormRows, ob - f), out,
+                   norm);
+      }
+    });
+  }
+
+  static constexpr int kNormRows = 8;
+  static void NormRelu(float* x, int rows, int width, const float* norm) {
+    double mean[kNormRows] = {}, var[kNormRows] = {};
+    float m[kNormRows];
+    for (int c = 0; c < width; ++c)
+      for (int r = 0; r < rows; ++r)
+        mean[r] += x[r * width + c];
+    for (int r = 0; r < rows; ++r)
+      m[r] = float(mean[r] / width);
+    for (int c = 0; c < width; ++c)
+      for (int r = 0; r < rows; ++r)
+        var[r] += double(x[r * width + c] - m[r]) * (x[r * width + c] - m[r]);
+    for (int r = 0; r < rows; ++r) {
+      const float s = 1.0f / std::sqrt(float(var[r] / width) + kEps);
+      float* o = x + r * width;
+      for (int c = 0; c < width; ++c)
+        o[c] = std::max(0.0f, (o[c] - m[r]) * s * norm[c]);
+    }
   }
 
   // Local attention to the 12 frames up to a frame's own, with the relative
