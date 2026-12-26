@@ -16,7 +16,9 @@
 #include <deque>
 #include <future>
 #include <gufo/ext/cancellable_gate.hpp>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/host.hpp>
+#include <gufo/ext/memory_need.hpp>
 #include <gufo/ext/utf8.hpp>
 #include <limits>
 #include <memory>
@@ -182,6 +184,26 @@ struct ChunkJob {
   std::string error;
 };
 
+/// GPU memory the process holds at ready beside the counted buffers: the
+/// runtime's queues, kernel code and pools (measured).
+constexpr std::uint64_t kRuntimeBytes = std::uint64_t{363} << 20;
+
+/// Reports what the load will hold. The audio tower's scratch comes with the
+/// requests and grows with them, so it is not part of the need. Files that
+/// cannot be read are left to the load, which gives the reason.
+void AnnounceNeed(const std::string& root, std::size_t token_capacity) {
+  gufo::hip::LoadCount count;
+  if (!AudioEncoderHipRuntime::Count(root, count) ||
+      !TextDecoderHipRuntime::Count(root, token_capacity, count)) {
+    return;
+  }
+  gufo::ext::AnnounceNeed(
+      {.weight_bytes = count.weights.bytes(),
+       .buffer_bytes = count.buffers.bytes() + kRuntimeBytes,
+       .state_bytes = count.state.bytes(),
+       .error_bytes = gufo::ext::kCountedNeedErrorBytes});
+}
+
 }  // namespace
 
 struct TranscriptionHipRuntime::Impl {
@@ -211,6 +233,7 @@ struct TranscriptionHipRuntime::Impl {
       return;
     }
 
+    AnnounceNeed(root, token_capacity);
     auto audio_future = std::async(std::launch::async, [model_root = root] {
       std::string error;
       auto runtime = AudioEncoderHipRuntime::Create(model_root, &error);

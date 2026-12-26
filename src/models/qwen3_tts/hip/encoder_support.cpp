@@ -7,6 +7,7 @@
 #include <bit>
 #include <cstdint>
 #include <cstring>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/experimental/rocblas_gemm.hpp>
 #include <limits>
 #include <ranges>
@@ -56,6 +57,15 @@ void RequireEncoderRocblas(rocblas_status status, std::string_view operation) {
   }
 }
 
+bool EncoderWeights::Counted(std::size_t elements) {
+  if (count_ == nullptr) {
+    return false;
+  }
+  void* none = nullptr;
+  (void)count_->weights.Loose(&none, elements * sizeof(float), "weight");
+  return true;
+}
+
 const float* EncoderWeights::Load(std::string_view name,
                                   std::span<const std::uint64_t> shape) {
   const Tensor* tensor = store_.Find(name);
@@ -68,6 +78,9 @@ const float* EncoderWeights::Load(std::string_view name,
   if (!elements.has_value()) {
     throw std::runtime_error("invalid Qwen3-TTS encoder tensor size: " +
                              std::string(name));
+  }
+  if (Counted(*elements)) {
+    return nullptr;
   }
   std::vector<float> host = ReadEncoderTensor(*tensor, *elements);
   for (float& value : host) {
@@ -98,6 +111,9 @@ const float* EncoderWeights::LoadBfloat16CodebookEmbedding(
       (cluster_usage->dtype != DType::kF32 &&
        cluster_usage->dtype != DType::kBF16)) {
     throw std::runtime_error("unexpected Qwen3-TTS encoder codebook tensors");
+  }
+  if (Counted(codebook_size * dimension)) {
+    return nullptr;
   }
   std::vector<float> sums =
       ReadEncoderTensor(*embedding_sum, codebook_size * dimension);

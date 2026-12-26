@@ -1665,6 +1665,7 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
           use_dspark ? options.speculative.draft_model_path : std::string{},
       .tp = tp,
       .sessions = static_cast<std::uint32_t>(options.session_count),
+      .beside_bytes = vision ? vision->WeightBytes() : 0,
   };
   try {
     ApplyProviderOptions(options.provider_options, model_options);

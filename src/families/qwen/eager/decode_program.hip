@@ -11,6 +11,7 @@
 #include "src/families/qwen/eager/decode_program.hpp"
 #include "src/families/qwen/eager/decode_stages.hpp"
 #include "src/families/qwen/eager/eager_ops.hpp"
+#include "src/runtime/hip/buffer_sink.hpp"
 
 namespace gufo::qwen::eager {
 namespace {
@@ -398,7 +399,8 @@ void DecodeProgram::Free() {
 }
 
 bool DecodeProgram::Create(const DecodeProgramSource& source,
-                           hipStream_t stream) {
+                           hipStream_t stream,
+                           gufo::hip::BufferSink* counting) {
   Free();
   const std::size_t layers = source.layers.size();
   if (layers == 0 || layers > kMaxLayers || source.positions == 0 ||
@@ -426,6 +428,8 @@ bool DecodeProgram::Create(const DecodeProgramSource& source,
       reserve(kMaxRows * kHidden * sizeof(hip_bfloat16));
   const std::size_t activated_at =
       reserve(kMaxRows * kWide * sizeof(hip_bfloat16));
+  if (counting != nullptr)
+    return counting->Loose(&allocation_, total, "program");
   if (hipMalloc(&allocation_, total) != hipSuccess) {
     allocation_ = nullptr;
     return false;

@@ -35,6 +35,7 @@ fn status(id: &str) -> Status {
         need_bytes: 80 * GIB,
         managed_bytes: 30 * GIB,
         need_error_bytes: Some(GIB / 2),
+        later_bytes: 5 * GIB,
         releasable_bytes: Some(2 * GIB),
     }
 }
@@ -76,6 +77,7 @@ fn other_versions_are_understood() {
     // An older or odd one: what is missing or has another type is empty.
     let old = peer(r#"{"type":"status","id":"a","pid":"x","held_bytes":-5}"#).status;
     assert_eq!((old.pid, old.held_bytes, old.model.as_str()), (0, 0, ""));
+    assert_eq!(old.later_bytes, 0);
     // That its caches give nothing back is another answer than none.
     assert_eq!(old.releasable_bytes, None);
     let odd = peer(r#"{"type":"status","id":"a","releasable_bytes":"x"}"#).status;
@@ -157,7 +159,14 @@ fn weights_are_the_files_of_the_model() {
 
 fn need(gib: u64) -> Need {
     let bytes = gib * GIB;
-    Need { bytes, error_bytes: Some(0), weight_bytes: bytes, state_bytes: 0, managed_bytes: 0 }
+    Need {
+        bytes,
+        error_bytes: Some(0),
+        weight_bytes: bytes,
+        state_bytes: 0,
+        managed_bytes: 0,
+        later_bytes: 0,
+    }
 }
 
 /// A process on the bus, as a thread.
@@ -493,6 +502,20 @@ fn a_load_that_does_not_fit_is_warned_about_once() {
     shows(129, "ready");
     late.set_state(State::Stopping);
     shows(129, "stopping");
+    // Unless it loads on demand: then it is ready before anybody looks.
+    let alone = TempDir::new("peers");
+    let demand = Process::new(&alone, "demand", LONG);
+    models(&alone, 1);
+    demand.set_state(State::Ready);
+    demand.announce(Need { later_bytes: 129 * GIB, ..need(1) });
+    demand.logs(&["level=2", "needs 130.0 GiB, about 10.0 GiB more"]);
+    // Also when it needs nothing before the first request.
+    let alone = TempDir::new("peers");
+    let empty = Process::new(&alone, "empty", LONG);
+    models(&alone, 1);
+    empty.set_state(State::Ready);
+    empty.announce(Need { later_bytes: 130 * GIB, ..need(0) });
+    empty.logs(&["level=2", "needs 130.0 GiB, about 10.0 GiB more"]);
     // A third one, too large for the machine whatever the others do.
     let third = Process::new(&base, "third", LONG);
     models(&base, 4);
@@ -509,6 +532,63 @@ fn a_load_that_does_not_fit_is_warned_about_once() {
     assert!(!warned(&first, Duration::ZERO));
     assert!(!warned(&second, Duration::ZERO));
     assert!(!warned(&late, Duration::ZERO));
+}
+
+/// A server that is alone hears nothing from others, so what comes during a
+/// reading has to start the next one.
+#[test]
+fn what_comes_during_a_reading_is_not_lost() {
+    let base = TempDir::new("peers");
+    let process = Process::new(&base, "demand", LONG);
+    models(&base, 1);
+    let reads = |process: &Process, count| {
+        let deadline = Instant::now() + SOON;
+        while process.readings.load(Ordering::SeqCst) < count {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    };
+    let stuck = process.driver.lock().unwrap();
+    process.set_state(State::Ready);
+    reads(&process, 1);
+    process.announce(Need { later_bytes: 130 * GIB, ..need(0) });
+    drop(stuck);
+    process.logs(&["level=2", "needs 130.0 GiB, about 10.0 GiB more"]);
+
+    // The others hear the need before the machine is read for it.
+    let base = TempDir::new("peers");
+    let process = Process::new(&base, "early", LONG);
+    models(&base, 1);
+    *process.need.lock().unwrap() = Some(need(130));
+    process.set_state(State::Loading);
+    until(&base, |list| list.peers.values().any(|peer| peer.status.need_bytes == 130 * GIB));
+    reads(&process, 2);
+    process.set_state(State::Loading);
+    reads(&process, 3);
+    process.started.bus.need_announced();
+    process.logs(&["level=2", "needs 130.0 GiB, about 10.0 GiB more"]);
+}
+
+/// The next server hears at once what a request took, also from a server that
+/// was alone at that time.
+#[test]
+fn a_model_that_loads_on_demand_is_read_while_alone() {
+    let base = TempDir::new("peers");
+    let process = Process::new(&base, "demand", BEAT);
+    process.announce(Need { later_bytes: 80 * GIB, ..need(0) });
+    process.set_state(State::Ready);
+    let held = |gib: u64| {
+        until(&base, |list| {
+            list.peers.values().any(|peer| {
+                peer.status.later_bytes == 80 * GIB && peer.status.held_bytes == gib * GIB
+            })
+        });
+    };
+    held(0);
+    for gib in [80, 0] {
+        process.held.store(gib * GIB, Ordering::Relaxed);
+        held(gib);
+    }
 }
 
 /// The driver books a large allocation at once, before its pages are taken.

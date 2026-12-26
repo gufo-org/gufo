@@ -10,8 +10,11 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <exception>
 #include <filesystem>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/json.hpp>
+#include <gufo/ext/memory_need.hpp>
 #include <memory>
 #include <optional>
 #include <string>
@@ -503,6 +506,35 @@ private:
   std::unique_ptr<hip::VaeDecoder> vae_;
 };
 
+/// GPU memory the process holds at ready beside the counted buffers: the
+/// runtime's queues, kernel code and pools, measured.
+constexpr std::uint64_t kRuntimeBytes = std::uint64_t{421} << 20;
+
+/// Reports what the load will hold, and what the longest song of a default
+/// request takes on top. Files that cannot be used are left to the load,
+/// which gives the reason.
+void AnnounceNeed(const ModelPaths& paths, const BackboneConfig& config,
+                  const GenerationDefaults& defaults) {
+  gufo::hip::LoadCount count;
+  std::uint64_t song = 0;
+  try {
+    const std::size_t frames = defaults.semantic.max_tokens;
+    const std::uint64_t tiles =
+        hip::VaeDecoder::Count(paths.vae, frames, count);
+    const auto backbone = hip::Backbone::Count(
+        paths.model, config,
+        {.score_tokens = defaults.abc.max_tokens, .frames = frames}, count);
+    // The cache is gone when the waveform is decoded.
+    song = backbone.kept + std::max(backbone.cache, tiles);
+  } catch (const std::exception&) {
+    return;
+  }
+  ext::AnnounceNeed({.weight_bytes = count.weights.bytes(),
+                     .buffer_bytes = count.buffers.bytes() + kRuntimeBytes,
+                     .later_bytes = song,
+                     .error_bytes = ext::kCountedNeedErrorBytes});
+}
+
 std::unique_ptr<experimental::AudioGenerationRunner> CreateYue2Runner(
     const experimental::AudioGenerationRunnerOptions& options,
     std::string* error) {
@@ -521,6 +553,7 @@ std::unique_ptr<experimental::AudioGenerationRunner> CreateYue2Runner(
   auto tokenizer = TextTokenizer::Load(paths->model / "qwen.tiktoken", error);
   if (!tokenizer)
     return nullptr;
+  AnnounceNeed(*paths, config, defaults);
   auto vae_decoder = hip::VaeDecoder::Create(paths->vae, error);
   if (!vae_decoder)
     return nullptr;

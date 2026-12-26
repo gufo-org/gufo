@@ -8,6 +8,7 @@
 
 #include "src/families/qwen/eager/packed_row_sums.hpp"
 #include "src/families/qwen/eager/packed_rows.hpp"
+#include "src/runtime/hip/buffer_sink.hpp"
 
 namespace gufo::qwen::eager {
 namespace {
@@ -317,7 +318,8 @@ void PackedWeights::Free() {
 }
 
 bool PackedWeights::Pack(std::span<const PackedSource> sources,
-                         hipStream_t stream) {
+                         hipStream_t stream,
+                         gufo::hip::BufferSink* counting) {
   Free();
   const auto aligned = [](std::size_t bytes) {
     return (bytes + 255) & ~std::size_t{255};
@@ -341,6 +343,14 @@ bool PackedWeights::Pack(std::span<const PackedSource> sources,
     if (source.rows == 0 || !SupportedColumns(source.columns))
       return false;
     total += unit_bytes(source) + aligned(source.rows * sizeof(PackedRow));
+  }
+  if (counting != nullptr) {
+    (void)counting->Loose(&allocation_, total, "packed weights");
+    for (const PackedSource& source : sources)
+      matrices_[source.weights_bfloat16] = PackedMatrix{
+          static_cast<const std::uint32_t*>(source.weights_bfloat16), nullptr,
+          nullptr};
+    return true;
   }
   if (hipMalloc(&allocation_, total) != hipSuccess) {
     allocation_ = nullptr;

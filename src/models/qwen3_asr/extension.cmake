@@ -75,3 +75,14 @@ if(TARGET gufo_qwen3_asr_hip)
         "$<IF:$<CXX_COMPILER_ID:MSVC>,/arch:AVX2,-mavx2;-mfma;-O3>")
   endif()
 endif()
+
+if(BUILD_TESTING)
+  # Every load-time buffer is counted by the announced memory need.
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME qwen3_asr.uncounted_allocations
+    COMMAND ${Python3_EXECUTABLE}
+      ${PROJECT_SOURCE_DIR}/tests/runtime/hip/uncounted_allocations_test.py
+      ${CMAKE_CURRENT_LIST_DIR}/tests/uncounted_allocations.json)
+  set_tests_properties(qwen3_asr.uncounted_allocations PROPERTIES
+    LABELS "cpu;repository;qwen3-asr" TIMEOUT 30)
+endif()

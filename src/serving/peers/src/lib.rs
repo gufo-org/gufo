@@ -99,6 +99,9 @@ pub struct Need {
     /// The parts of it that a smaller file or a smaller context reduces.
     pub weight_bytes: u64,
     pub state_bytes: u64,
+    /// The peak of a default request beside `bytes`, for a model that loads on
+    /// demand; else 0.
+    pub later_bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

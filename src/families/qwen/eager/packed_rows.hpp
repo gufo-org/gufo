@@ -8,6 +8,10 @@
 #include <span>
 #include <unordered_map>
 
+namespace gufo::hip {
+class BufferSink;
+}
+
 namespace gufo::qwen::eager {
 
 // One-token decode reads every weight once per token and is bound by memory
@@ -78,9 +82,12 @@ public:
   /// Packs `sources` on `stream`, decodes every copy once and waits. Returns
   /// false and holds nothing when the device memory for the copies is not
   /// available or a row is not 1,024, 2,048, 3,072 or a multiple of 2,048
-  /// weights; throws when a copy does not decode to its BF16 matrix.
+  /// weights; throws when a copy does not decode to its BF16 matrix. With
+  /// `counting` it only adds up the memory of the copies, without their few
+  /// escapes: Find() then knows the matrices, but nothing may read them.
   [[nodiscard]] bool Pack(std::span<const PackedSource> sources,
-                          hipStream_t stream);
+                          hipStream_t stream,
+                          gufo::hip::BufferSink* counting = nullptr);
 
   /// True when `matrix`, one of the copies, holds the weights of `source`.
   /// Waits for `stream`.

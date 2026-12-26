@@ -10,6 +10,8 @@
 #include <deque>
 #include <functional>
 #include <future>
+#include <gufo/ext/experimental/buffer_sink.hpp>
+#include <gufo/ext/memory_need.hpp>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -368,6 +370,7 @@ private:
       talker_ = npu::TalkerNpuRuntime::Create(model_root,
                                               maximum_context_tokens_, error);
     } else {
+      AnnounceNeed(model_root);
       talker_ =
           TalkerHipRuntime::Create(model_root, maximum_context_tokens_, error);
     }
@@ -388,6 +391,36 @@ private:
     }
     worker_thread_ = std::thread([this] { WorkerLoop(); });
     return true;
+  }
+
+  /// GPU memory the process holds at ready beside the counted buffers: the
+  /// runtime's queues, kernel code and pools (measured).
+  static constexpr std::uint64_t kRuntimeBytes = std::uint64_t{341} << 20;
+
+  /// Reports what the load will hold. The caches of further slots, the voices
+  /// and the encoders' scratch come with the requests and are not part of the
+  /// need. Files that cannot be read are left to the load, which gives the
+  /// reason.
+  void AnnounceNeed(const std::string& model_root) const {
+    gufo::hip::LoadCount count;
+    try {
+      if (!TalkerHipRuntime::Count(model_root, maximum_context_tokens_,
+                                   count) ||
+          !SpeechDecoderHipRuntime::Count(model_root, count) ||
+          (variant_ == ModelVariant::kBase &&
+           (!SpeechEncoderHipRuntime::Count(model_root, count) ||
+            !SpeakerEncoderHipRuntime::Count(model_root, count)))) {
+        return;
+      }
+    } catch (const std::exception&) {
+      return;
+    }
+    gufo::ext::AnnounceNeed(
+        {.weight_bytes = count.weights.bytes(),
+         .buffer_bytes = count.buffers.bytes() + kRuntimeBytes,
+         .state_bytes = count.state.bytes(),
+         .host_bytes = count.buffers.host_bytes(),
+         .error_bytes = gufo::ext::kCountedNeedErrorBytes});
   }
 
   [[nodiscard]] bool SelectPromptBuilder(std::string* error) {

@@ -17,6 +17,7 @@
 #include <cstring>
 #include <functional>
 #include <future>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/platform/fs.hpp>
 #include <limits>
@@ -948,14 +949,31 @@ struct ds41_decoder : Activations {
 
 namespace {
 
+/* Where a decoder that only adds up its memory has its buffers. Nobody
+ * follows it. */
+void* const kCountedBuffer = reinterpret_cast<void*>(kAliasPage);
+
+/* With `counting` the request is added up and there is no memory. */
 template<typename T>
-T* alloc(std::vector<void*>& owned, uint64_t count) {
+T* alloc(std::vector<void*>& owned, uint64_t count,
+         gufo::hip::BufferSink* counting = nullptr) {
   void* p = nullptr;
+  if (counting != nullptr) {
+    (void)counting->Loose(&p, count * sizeof(T), "decoder");
+    return static_cast<T*>(kCountedBuffer);
+  }
   if (hipMalloc(&p, count * sizeof(T)) != hipSuccess)
     return nullptr;
   (void)hipMemset(p, 0, count * sizeof(T));
   owned.push_back(p);
   return static_cast<T*>(p);
+}
+
+/* A pinned buffer, or its count. */
+bool alloc_pinned(void** p, uint64_t bytes, gufo::hip::BufferSink* counting) {
+  if (counting != nullptr)
+    return counting->Pinned(p, bytes, "decoder");
+  return hipHostMalloc(p, bytes) == hipSuccess;
 }
 
 const ds41_model* model(const ds41_decoder* d) {
@@ -3221,11 +3239,10 @@ uint64_t device_free_bytes() {
 
 /* Allocates the batch scratch, sizing the batch from the memory left after
  * the decoder state. */
-std::shared_ptr<SharedActivations> make_activations(ds41_engine* engine,
-                                                    uint32_t context,
-                                                    uint64_t score_stride,
-                                                    uint64_t block_stride,
-                                                    uint64_t state_bytes) {
+std::shared_ptr<SharedActivations> make_activations(
+    ds41_engine* engine, uint32_t context, uint64_t score_stride,
+    uint64_t block_stride, uint64_t state_bytes, bool streams,
+    gufo::hip::BufferSink* counting) {
   auto sh = std::make_shared<SharedActivations>();
   sh->engine = engine;
   sh->context = context;
@@ -3341,7 +3358,12 @@ std::shared_ptr<SharedActivations> make_activations(ds41_engine* engine,
   const uint64_t fixed = float_count(0, rows) * sizeof(float) +
                          rows * DS41_CANDIDATE_TOPK_BLOCKS * sizeof(uint32_t);
   size_t free_bytes = 0, total_bytes = 0;
-  bool ok = hipMemGetInfo(&free_bytes, &total_bytes) == hipSuccess;
+  /* A count takes the full batch, which free memory narrows only when it is
+   * short. */
+  if (counting != nullptr)
+    free_bytes = std::numeric_limits<int64_t>::max();
+  bool ok = counting != nullptr ||
+            hipMemGetInfo(&free_bytes, &total_bytes) == hipSuccess;
   /* A GPU heap smaller than host memory holds this scratch but not the expert
    * cache, which cannot make room for it later. It keeps the narrow batch
    * unless the wider one fits beside the sessions and the store's prefetch
@@ -3379,7 +3401,7 @@ std::shared_ptr<SharedActivations> make_activations(ds41_engine* engine,
    * batch's smaller buffers are allocated wide; the score groups stay narrow.
    */
   const uint64_t wide_cap = DS41_WIDE_PREFILL_BATCH;
-  const bool wide = ok && !engine->tp && engine->expert_store &&
+  const bool wide = ok && !engine->tp && streams &&
                     cap == engine->prefill_batch / 16 * 16 && cap < wide_cap;
   const uint64_t wcap = wide ? wide_cap : cap;
   struct Plan {
@@ -3433,10 +3455,11 @@ std::shared_ptr<SharedActivations> make_activations(ds41_engine* engine,
     }
   const uint64_t region_bytes = std::max(
       {phase_bytes[kAttention], phase_bytes[kFfn], phase_bytes[kEngram]});
-  uint8_t* region =
-      ok && region_bytes ? alloc<uint8_t>(sh->device, region_bytes) : nullptr;
+  uint8_t* region = ok && region_bytes
+                        ? alloc<uint8_t>(sh->device, region_bytes, counting)
+                        : nullptr;
   ok = ok && (region || !region_bytes);
-  if (ok && va_bytes) {
+  if (ok && va_bytes && counting == nullptr) {
     ok = hipMemAddressReserve(reinterpret_cast<void**>(&sh->wide_va), va_bytes,
                               kAliasPage, nullptr, 0) == hipSuccess;
     if (ok)
@@ -3461,7 +3484,7 @@ std::shared_ptr<SharedActivations> make_activations(ds41_engine* engine,
       *n_off += b.narrow;
       *t_off += b.wide - b.narrow;
     } else if (b.phase == kOwn) {
-      *b.p = alloc<uint8_t>(sh->device, b.wide);
+      *b.p = alloc<uint8_t>(sh->device, b.wide, counting);
       ok = *b.p != nullptr;
     } else {
       *b.p = region + region_off[b.phase];
@@ -3469,7 +3492,10 @@ std::shared_ptr<SharedActivations> make_activations(ds41_engine* engine,
     }
   }
   /* Cleared, as alloc clears the other scratch. */
-  if (ok && va_bytes) {
+  if (ok && va_bytes && counting != nullptr) {
+    void* pages = nullptr;
+    (void)counting->Loose(&pages, sh->narrow_pages.bytes(), "decoder");
+  } else if (ok && va_bytes) {
     ok = sh->narrow_pages.Map();
     for (const Plan& b : plans)
       if (ok && b.alias)
@@ -3477,26 +3503,34 @@ std::shared_ptr<SharedActivations> make_activations(ds41_engine* engine,
   }
   if (ok) {
     a.block_select = alloc<uint32_t>(
-        sh->device, (uint64_t)a.score_rows * DS41_CANDIDATE_TOPK_BLOCKS);
+        sh->device, (uint64_t)a.score_rows * DS41_CANDIDATE_TOPK_BLOCKS,
+        counting);
     a.expert_plan = alloc<int32_t>(
-        sh->device, DS41_V41_EXPERT_PLAN_INTS(DS41_V41_EXPERT_PLAN_SLOTS));
+        sh->device, DS41_V41_EXPERT_PLAN_INTS(DS41_V41_EXPERT_PLAN_SLOTS),
+        counting);
     a.expert_plan_split[0] = alloc<int32_t>(
-        sh->device, DS41_V41_EXPERT_PLAN_INTS(DS41_V41_EXPERT_PLAN_SLOTS));
+        sh->device, DS41_V41_EXPERT_PLAN_INTS(DS41_V41_EXPERT_PLAN_SLOTS),
+        counting);
     a.expert_plan_split[1] = alloc<int32_t>(
-        sh->device, DS41_V41_EXPERT_PLAN_INTS(DS41_V41_EXPERT_PLAN_SLOTS));
+        sh->device, DS41_V41_EXPERT_PLAN_INTS(DS41_V41_EXPERT_PLAN_SLOTS),
+        counting);
     ok = a.block_select && a.expert_plan && a.expert_plan_split[0] &&
          a.expert_plan_split[1];
   }
   for (uint32_t slot = 0; slot < DS41_N_ENGRAM_LAYER && ok; slot++)
-    ok = hipHostMalloc(&a.engram_pinned[slot],
-                       cap * kEngramIn * sizeof(float)) == hipSuccess &&
-         hipHostMalloc(&sh->engram_ahead[slot],
-                       cap * kEngramIn * sizeof(float)) == hipSuccess;
-  ok = ok && hipHostMalloc(&a.embd_pinned,
-                           cap * (kDim + kHc) * sizeof(float)) == hipSuccess;
+    ok = alloc_pinned(reinterpret_cast<void**>(&a.engram_pinned[slot]),
+                      cap * kEngramIn * sizeof(float), counting) &&
+         alloc_pinned(reinterpret_cast<void**>(&sh->engram_ahead[slot]),
+                      cap * kEngramIn * sizeof(float), counting);
+  ok = ok && alloc_pinned(reinterpret_cast<void**>(&a.embd_pinned),
+                          cap * (kDim + kHc) * sizeof(float), counting);
   sh->narrow = a;
   if (!ok)
     return nullptr;
+  if (counting != nullptr) {
+    sh->wide.capacity = wide ? (uint32_t)wcap : 0;
+    return sh;
+  }
   if (wide) {
     sh->wide = a;
     sh->wide.capacity = (uint32_t)wcap;
@@ -3525,8 +3559,9 @@ std::shared_ptr<SharedActivations> shared_activations(ds41_engine* engine,
     if (sh && sh->engine == engine && sh->context == context)
       return sh;
   }
-  auto sh = make_activations(engine, context, score_stride, block_stride,
-                             state_bytes);
+  auto sh =
+      make_activations(engine, context, score_stride, block_stride, state_bytes,
+                       engine->expert_store != nullptr, nullptr);
   if (sh)
     g_shared.push_back(sh);
   return sh;
@@ -3534,31 +3569,38 @@ std::shared_ptr<SharedActivations> shared_activations(ds41_engine* engine,
 
 }  // namespace
 
-ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context) {
-  if (!engine || !engine->rocm_ready || context == 0)
-    return nullptr;
-  auto* d = new ds41_decoder();
+static void set_shape(ds41_decoder* d, ds41_engine* engine, uint32_t context) {
   d->engine = engine;
   d->context = context;
   d->score_stride = (uint64_t)context + 1;
   d->block_stride = (uint64_t)context / DS41_CANDIDATE_BLOCK_SIZE + 2;
   d->mask_words = (d->block_stride + 31) / 32;
+}
+
+/* The buffers that hold a session's state. */
+static bool alloc_state(ds41_decoder* d, gufo::hip::BufferSink* counting) {
+  const uint32_t context = d->context;
   bool ok = true;
-  const uint64_t before = device_free_bytes();
   uint64_t pool_backup_floats = 0;
   for (uint32_t il = 0; il < DS41_N_LAYER && ok; il++) {
     LayerState& s = d->layer[il];
-    s.window = alloc<float>(d->allocations, (uint64_t)DS41_N_SWA * kHeadDim);
+    s.window =
+        alloc<float>(d->allocations, (uint64_t)DS41_N_SWA * kHeadDim, counting);
     ok = s.window != nullptr;
     const uint32_t ratio = ds41_layer_compress_ratio(il);
     if (ok && ds41_layer_is_kv_source(il)) {
       const uint64_t rows = context / ratio + 1;
-      s.comp = alloc<uint8_t>(d->allocations, rows * kCompCodeBytes);
-      s.comp_scale = alloc<uint8_t>(d->allocations, rows * kCompScaleBytes);
-      s.index_k = alloc<uint8_t>(d->allocations, rows * kIndexCodeBytes);
-      s.index_scale = alloc<uint8_t>(d->allocations, rows * kIndexScaleBytes);
-      s.pool_kv = alloc<float>(d->allocations, (uint64_t)ratio * kHeadDim);
-      s.pool_score = alloc<float>(d->allocations, (uint64_t)ratio * kHeadDim);
+      s.comp = alloc<uint8_t>(d->allocations, rows * kCompCodeBytes, counting);
+      s.comp_scale =
+          alloc<uint8_t>(d->allocations, rows * kCompScaleBytes, counting);
+      s.index_k =
+          alloc<uint8_t>(d->allocations, rows * kIndexCodeBytes, counting);
+      s.index_scale =
+          alloc<uint8_t>(d->allocations, rows * kIndexScaleBytes, counting);
+      s.pool_kv =
+          alloc<float>(d->allocations, (uint64_t)ratio * kHeadDim, counting);
+      s.pool_score =
+          alloc<float>(d->allocations, (uint64_t)ratio * kHeadDim, counting);
       ok = s.comp && s.comp_scale && s.index_k && s.index_scale && s.pool_kv &&
            s.pool_score;
       if (ratio > 1)
@@ -3567,18 +3609,59 @@ ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context) {
   }
   const uint64_t spec_floats =
       (uint64_t)DS41_N_LAYER * DS41_DECODER_MAX_SPECULATIVE * kHeadDim;
-  d->spec_window = ok ? alloc<float>(d->allocations, spec_floats) : nullptr;
-  d->spec_pool = ok ? alloc<float>(d->allocations, 2 * spec_floats) : nullptr;
+  d->spec_window =
+      ok ? alloc<float>(d->allocations, spec_floats, counting) : nullptr;
+  d->spec_pool =
+      ok ? alloc<float>(d->allocations, 2 * spec_floats, counting) : nullptr;
   d->lora_scratch =
       ok ? alloc<float>(d->allocations,
-                        (uint64_t)kLoraRows * gufo::hip::kLowRankMaxRank)
+                        (uint64_t)kLoraRows * gufo::hip::kLowRankMaxRank,
+                        counting)
          : nullptr;
-  d->lora_status = ok ? alloc<uint32_t>(d->allocations, kLogitRows) : nullptr;
-  d->lora_pool_backup = ok && pool_backup_floats > 0
-                            ? alloc<float>(d->allocations, pool_backup_floats)
-                            : nullptr;
+  d->lora_status =
+      ok ? alloc<uint32_t>(d->allocations, kLogitRows, counting) : nullptr;
+  d->lora_pool_backup =
+      ok && pool_backup_floats > 0
+          ? alloc<float>(d->allocations, pool_backup_floats, counting)
+          : nullptr;
   ok = ok && d->spec_window && d->spec_pool && d->lora_scratch &&
        d->lora_status && (pool_backup_floats == 0 || d->lora_pool_backup);
+  return ok;
+}
+
+/* The buffers of a decoder on a streamed engine. */
+static bool alloc_routes(ds41_decoder* d, gufo::hip::BufferSink* counting) {
+  const uint64_t rows =
+      std::max(d->shared->narrow.capacity, d->shared->wide.capacity);
+  d->pred_ids =
+      alloc<int32_t>(d->allocations, rows * DS41_N_EXPERT_USED, counting);
+  d->pred_w = alloc<float>(d->allocations, rows * DS41_N_EXPERT_USED, counting);
+  return d->pred_ids && d->pred_w &&
+         alloc_pinned(
+             reinterpret_cast<void**>(&d->pred_pinned),
+             (size_t)DS41_N_LAYER * rows * DS41_N_EXPERT_USED * sizeof(int32_t),
+             counting);
+}
+
+bool ds41_decoder_count(ds41_engine* engine, uint32_t context, bool streams,
+                        gufo::hip::LoadCount& count) {
+  /* Never destroyed by ds41_decoder_destroy: it owns nothing on the device. */
+  ds41_decoder d;
+  set_shape(&d, engine, context);
+  if (!alloc_state(&d, &count.state))
+    return false;
+  d.shared = make_activations(engine, context, d.score_stride, d.block_stride,
+                              0, streams, &count.buffers);
+  return d.shared && (!streams || alloc_routes(&d, &count.state));
+}
+
+ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context) {
+  if (!engine || !engine->rocm_ready || context == 0)
+    return nullptr;
+  auto* d = new ds41_decoder();
+  set_shape(d, engine, context);
+  const uint64_t before = device_free_bytes();
+  bool ok = alloc_state(d, nullptr);
   const std::vector<float> plain = rope_inv_freq(DS41_ROPE_FREQ_BASE, 0);
   const std::vector<float> compress =
       rope_inv_freq(DS41_COMPRESS_ROPE_FREQ_BASE, DS41_ROPE_ORIG_CTX);
@@ -3604,14 +3687,7 @@ ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context) {
   static_cast<Activations&>(*d) = d->shared->views;
   d->views_gen = d->shared->gen;
   if (engine->expert_store) {
-    const uint64_t rows =
-        std::max(d->shared->narrow.capacity, d->shared->wide.capacity);
-    d->pred_ids = alloc<int32_t>(d->allocations, rows * DS41_N_EXPERT_USED);
-    d->pred_w = alloc<float>(d->allocations, rows * DS41_N_EXPERT_USED);
-    ok = d->pred_ids && d->pred_w &&
-         hipHostMalloc(&d->pred_pinned, (size_t)DS41_N_LAYER * rows *
-                                            DS41_N_EXPERT_USED *
-                                            sizeof(int32_t)) == hipSuccess;
+    ok = alloc_routes(d, nullptr);
     for (uint32_t l = 0; ok && l < DS41_N_LAYER; ++l)
       ok = hipEventCreateWithFlags(&d->pred_events[l], hipEventDisableTiming) ==
            hipSuccess;
@@ -4928,13 +5004,17 @@ bool ds41_decoder_copy_logits(ds41_decoder* d, uint32_t row, float* out) {
                    hipMemcpyDeviceToHost) == hipSuccess;
 }
 
+uint64_t ds41_decoder_features_bytes() {
+  return (uint64_t)DS41_DSPARK_FEATURE_ROWS * DS41_DSPARK_TARGET_LAYERS * kDim *
+         sizeof(float);
+}
+
 bool ds41_decoder_enable_features(ds41_decoder* d) {
   if (!d)
     return false;
   if (!d->features)
-    d->features =
-        alloc<float>(d->allocations, (uint64_t)DS41_DSPARK_FEATURE_ROWS *
-                                         DS41_DSPARK_TARGET_LAYERS * kDim);
+    d->features = alloc<float>(d->allocations,
+                               ds41_decoder_features_bytes() / sizeof(float));
   d->feature_rows = 0;
   return d->features != nullptr;
 }

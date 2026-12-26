@@ -4,8 +4,10 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/families/qwen/control_tokens/control_tokens.hpp>
 #include <gufo/ext/host.hpp>
+#include <gufo/ext/memory_need.hpp>
 #include <map>
 #include <mutex>
 #include <numeric>
@@ -820,6 +822,35 @@ Matrix Denoise(Runtime& rt, const DiffusionContext& context,
   return x;
 }
 
+/// GPU memory the process holds at ready: the runtime's queues, kernel code
+/// and pools, measured.
+constexpr std::uint64_t kRuntimeBytes = std::uint64_t{291} << 20;
+/// What the default request, text to image at 1024x1024, holds at its peak
+/// beside the weights: activations, the freed blocks the pool keeps, and what
+/// the kernels bring with their first use. Measured with the Turbo checkpoint,
+/// as nothing counts the activations; the VAE decoder's are the most. It grows
+/// with the pixels, and with a second prompt for guidance, not with the steps.
+/// A change to the pipeline can make it wrong:
+/// tests/functional/model_services.py compares the announced peak with the held
+/// one.
+constexpr std::uint64_t kDefaultRequestBytes = std::uint64_t{4623} << 20;
+
+/// Reports what a request takes, as nothing is loaded before the first one.
+/// Text to image needs neither image encoder.
+const Weights& AnnounceNeed(const Weights& weights) {
+  gufo::hip::CountingSink count;
+  for (const std::string_view prefix :
+       {"transformer.", "text_encoder.model.language_model.", "vae.decoder."})
+    for (const auto& [name, weight] : weights.Group(prefix)) {
+      void* none = nullptr;
+      (void)count.Loose(&none, weight->DeviceBytes(), "weight");
+    }
+  ext::AnnounceNeed({.buffer_bytes = kRuntimeBytes,
+                     .later_bytes = count.bytes() + kDefaultRequestBytes,
+                     .error_bytes = ext::kCountedNeedErrorBytes});
+  return weights;
+}
+
 }  // namespace
 
 struct Model::Impl {
@@ -854,7 +885,7 @@ struct Model::Impl {
   Conditioning conditioning;  // Of the last request, under `mutex`.
   std::atomic<bool> lost{false};
   explicit Impl(const std::filesystem::path& root)
-      : weights(root), tokenizer(root), runtime(weights) {}
+      : weights(root), tokenizer(root), runtime(AnnounceNeed(weights)) {}
   double SelectLoras(const std::vector<Lora>& requested,
                      const CancellationCheck& cancelled);
   SamplingConfig Sampling(const std::vector<Lora>& requested) const;

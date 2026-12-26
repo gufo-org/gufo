@@ -254,6 +254,31 @@ def too_large(bus):
     assert sum("Not enough" in line for line in b.lines) == 1, b.lines
 
 
+def loads_on_demand(bus):
+    """A model that takes nothing before its first request is ready at once. It
+    warns all the same, and the next server counts what it will take."""
+    machine = {"GUFO_TEST_PEERS_AVAILABLE_GIB": "120"}
+    for model, need in (("huge", "0 0 130"), ("video", "0 0 80"),
+                        ("waits-large", "60")):
+        Path(bus.root, model).mkdir()
+        Path(bus.root, model, "need").write_text(need)
+    huge = bus.start("huge", model="huge", **machine)
+    huge.wait("it needs 130.0 GiB, about 10.0 GiB more than can be made free.")
+    huge.listening()
+    end(huge)
+    assert sum("Not enough" in line for line in huge.lines) == 1, huge.lines
+    video = bus.start("video", model="video", **machine)
+    bus.until([video])
+    large = bus.start("large", model="waits-large", **machine)
+    large.wait("it needs 60.0 GiB, about 20.0 GiB more than can be made free.")
+    large.wait(f"video (PID {video.process.pid}) 0.0 GiB and 80.0 GiB more "
+               "for a request")
+    Path(bus.root, "waits-large", "go").touch()
+    bus.until([video, large])
+    end(large, video)
+    assert not any("Not enough" in line for line in video.lines), video.lines
+
+
 def at_once(bus):
     """Servers that start at the same moment find each other, also beside
     what killed ones left."""
@@ -321,7 +346,7 @@ def run(program, scenario):
 
 def main():
     scenarios = (three, killed_host, stopped_host, stopped_member, loading,
-                 too_large, at_once, replaced_socket, mute_host, no_directory)
+                 too_large, loads_on_demand, at_once, replaced_socket, mute_host, no_directory)
     try:
         with ThreadPoolExecutor(4) as pool:
             for result in [pool.submit(run, sys.argv[1], scenario)

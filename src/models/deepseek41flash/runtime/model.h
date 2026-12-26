@@ -18,6 +18,7 @@ class Store;
 namespace gufo::hip {
 class DeviceLoraModel;
 struct DeviceLoraPlan;
+struct LoadCount;
 }  // namespace gufo::hip
 
 struct ds41_tokens {
@@ -70,6 +71,10 @@ struct ds41_engine_options {
   /* Sessions the caller will create (0: one). Their state counts against the
    * batch scratch on a GPU heap smaller than host memory. */
   uint32_t sessions = 0;
+  /* Their context, and what the caller will upload beside the engine: only for
+   * the announced memory need. 0: none is announced. */
+  uint32_t context = 0;
+  uint64_t beside_bytes = 0;
 };
 
 /* What the batch scratch leaves of a GPU heap smaller than host memory: the
@@ -369,6 +374,11 @@ typedef void (*ds41_decoder_layer_fn)(void* ctx, uint32_t layer,
                                       const float* hidden,
                                       const int32_t* experts);
 ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context);
+/* Adds what the first decoder of `context` tokens would allocate to `count`,
+ * without a device: the scratch all decoders share to its buffers, a session's
+ * own to its state. `streams`: the engine will stream its experts. */
+bool ds41_decoder_count(ds41_engine* engine, uint32_t context, bool streams,
+                        gufo::hip::LoadCount& count);
 void ds41_decoder_destroy(ds41_decoder* decoder);
 uint32_t ds41_decoder_batch_capacity(const ds41_decoder* decoder);
 /* Rows of the next batch of a prompt whose `n` remaining tokens are at the

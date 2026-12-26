@@ -132,6 +132,9 @@ struct GenerationCache {
   std::shared_ptr<const VideoVaeWeights> video_vae;
 };
 
+/// Reports what a job takes, as nothing is loaded before the first one.
+void AnnounceNeed();
+
 using GenerationProgress = void (*)(std::string_view phase, int completed,
                                     int total, void* opaque);
 

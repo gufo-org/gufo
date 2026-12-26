@@ -719,6 +719,9 @@ typedef struct GufoCliPeersMemory {
   /* The parts of it for weights and for session state. */
   uint64_t need_weight_bytes;
   uint64_t need_state_bytes;
+  /* The peak of a default request beside it, for a model that loads on
+     demand; else 0. */
+  uint64_t need_later_bytes;
   /* What its other caches give back when the machine runs short of memory. */
   uint64_t cached_bytes;
 } GufoCliPeersMemory;

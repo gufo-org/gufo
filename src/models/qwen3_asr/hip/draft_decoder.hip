@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -820,7 +821,8 @@ void DraftDecoder::Free() {
   head_items_ = 0;
 }
 
-bool DraftDecoder::Create(const DraftSource& source, hipStream_t stream) {
+bool DraftDecoder::Create(const DraftSource& source, hipStream_t stream,
+                          gufo::hip::BufferSink* counting) {
   Free();
   if (source.hidden_size != kHidden || source.intermediate_size != kWide ||
       source.num_attention_heads != kHeads ||
@@ -846,6 +848,8 @@ bool DraftDecoder::Create(const DraftSource& source, hipStream_t stream) {
                             matrix_bytes(source.vocab_size, kHidden) +
                             Aligned(sizeof(Program)) + Aligned(sizeof(State)) +
                             Aligned(sizeof(Buffers));
+  if (counting != nullptr)
+    return counting->Loose(&allocation_, total, "draft decoder");
   if (hipMalloc(&allocation_, total) != hipSuccess) {
     allocation_ = nullptr;
     return false;

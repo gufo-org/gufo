@@ -19,6 +19,7 @@ fn server(name: &str, state: &str, held: u64, need: u64, caches: Option<u64>) ->
         need_bytes: need * GIB,
         managed_bytes: 0,
         need_error_bytes: Some(0),
+        later_bytes: 0,
         releasable_bytes: caches.map(|caches| caches * GIB),
     })
 }
@@ -36,6 +37,7 @@ fn own(need: u64) -> Memory {
             weight_bytes: 30 * GIB,
             state_bytes: 0,
             managed_bytes: 0,
+            later_bytes: 0,
         }),
         ..Memory::default()
     }
@@ -123,6 +125,10 @@ fn managed_weights_are_judged_by_the_memory_of_the_machine() {
     assert_eq!((found.missing_bytes, found.gpu), (7 * GIB, true));
     assert_eq!(found.steps, [Step::StopOne(vec!["a (PID 7)".to_owned()])]);
     assert!(found.text().contains("about 7.0 GiB more GPU memory than can be made free."));
+    // Nor has the GPU for what a request takes later: 3 and 20, and 10 are free.
+    let demand = with(model(68, 65), |need| need.later_bytes = 20 * GIB);
+    let found = check(&demand, &limited(120, 10, 0), &[]).unwrap();
+    assert_eq!((found.missing_bytes, found.gpu), (13 * GIB, true));
     // A need that was never measured is no reason, managed or not.
     let unproven = with(model(68, 65), |need| need.error_bytes = None);
     assert_eq!(check(&unproven, &limited(60, 62, 0), &[]), None);
@@ -137,6 +143,39 @@ fn a_machine_with_a_hidden_file_cache_is_never_judged() {
     let hidden = Machine { hidden_cache: true, ..machine(10, 0) };
     assert_eq!(missing(&own(45), &machine(10, 0), &[]), 35);
     assert_eq!(check(&own(45), &hidden, &[]), None);
+}
+
+#[test]
+fn a_model_that_loads_on_demand_counts_with_the_peak_of_a_request() {
+    let demand = with(own(1), |need| need.later_bytes = 44 * GIB);
+    assert_eq!(missing(&demand, &machine(45, 0), &[]), 0);
+    let found = check(&demand, &machine(40, 0), &[]).unwrap();
+    assert_eq!((found.need_bytes, found.missing_bytes), (45 * GIB, 5 * GIB));
+
+    // One that is ready and idle still takes it, one that has it does not.
+    let mut idle = server("video", "ready", 1, 1, Some(0));
+    assert_eq!(missing(&own(60), &machine(70, 1), &[idle.clone()]), 0);
+    idle.status.later_bytes = 44 * GIB;
+    let found = check(&own(60), &machine(70, 1), &[idle.clone()]).unwrap();
+    assert_eq!(found.missing_bytes, 34 * GIB);
+    assert!(found.text().contains("video (PID 7) 1.0 GiB and 44.0 GiB more for a request"));
+    idle.status.held_bytes = 45 * GIB;
+    assert_eq!(missing(&own(60), &machine(70, 45), &[idle.clone()]), 0);
+
+    // Silent, or without an error: nothing relies on it.
+    idle.status.held_bytes = GIB;
+    idle.status.need_error_bytes = None;
+    assert_eq!(missing(&own(60), &machine(70, 1), &[idle.clone()]), 0);
+    idle.status.need_error_bytes = Some(0);
+    idle.responding = false;
+    assert_eq!(missing(&own(60), &machine(70, 1), &[idle]), 0);
+
+    // One that needs nothing before the first request told its need as well:
+    // when it ends, it gives back what it holds.
+    let mut ends = server("video", "stopping", 30, 0, Some(0));
+    assert_eq!(missing(&own(60), &machine(10, 30), &[ends.clone()]), 0);
+    ends.status.later_bytes = 44 * GIB;
+    assert_eq!(missing(&own(60), &machine(10, 30), &[ends]), 20);
 }
 
 /// What is missing, 0 for silence.

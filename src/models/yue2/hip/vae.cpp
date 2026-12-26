@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -22,6 +23,8 @@ namespace {
 
 // Widest convolution margin: kernel 7 at dilation 9.
 constexpr std::size_t kPad = 27;
+// Audio samples of a latent frame.
+constexpr std::size_t kRatio = 1920;
 
 void RequireHip(hipError_t status, std::string_view operation) {
   if (status != hipSuccess)
@@ -51,9 +54,15 @@ public:
     std::swap(count_, other.count_);
     return *this;
   }
-  void Reserve(std::size_t count) {
+  /// With `counting` the request is only added up and there is no memory.
+  void Reserve(std::size_t count, gufo::hip::BufferSink* counting = nullptr) {
     if (count <= count_)
       return;
+    if (counting != nullptr) {
+      (void)counting->Loose(&data_, count * sizeof(float), "buffer");
+      count_ = count;
+      return;
+    }
     if (data_ != nullptr)
       (void)hipFree(data_);
     data_ = nullptr;
@@ -202,6 +211,9 @@ private:
 }  // namespace
 
 struct VaeDecoder::Impl {
+  /// Set in an object that only adds up what the load and a song would take:
+  /// it has no device and serves nothing else.
+  gufo::hip::BufferSink* counting{nullptr};
   VaeConfig config;
   std::unique_ptr<SafetensorsFile> file;
   Conv input;
@@ -240,7 +252,25 @@ struct VaeDecoder::Impl {
     return file->ReadFloat(file->Require(name, "F32", dims));
   }
 
+  /// True when only counting: `buffer` then has its size and nothing else.
+  bool Counted(DeviceFloats* buffer, const std::string& name,
+               std::initializer_list<std::uint64_t> shape) {
+    if (counting == nullptr)
+      return false;
+    const std::vector<std::uint64_t> dims(shape);
+    (void)file->Require(name, "F32", dims);
+    std::size_t elements = 1;
+    for (const std::uint64_t dim : dims)
+      elements *= dim;
+    buffer->Reserve(elements, counting);
+    return true;
+  }
+
   Snake LoadSnake(const std::string& name, std::size_t channels) {
+    Snake counted;
+    if (Counted(&counted.alpha, name + ".alpha", {channels}) &&
+        Counted(&counted.inverse_beta, name + ".beta", {channels}))
+      return counted;
     std::vector<float> alpha = Read(name + ".alpha", {channels});
     std::vector<float> beta = Read(name + ".beta", {channels});
     for (std::size_t c = 0; c < channels; ++c) {
@@ -253,6 +283,16 @@ struct VaeDecoder::Impl {
   Conv LoadConv(const std::string& name, std::size_t inputs,
                 std::size_t outputs, std::size_t kernel, std::size_t dilation,
                 bool has_bias) {
+    Conv conv;
+    conv.inputs = inputs;
+    conv.outputs = outputs;
+    conv.kernel = kernel;
+    conv.dilation = dilation;
+    if (Counted(&conv.taps, name + ".weight_v", {outputs, inputs, kernel})) {
+      if (has_bias)
+        (void)Counted(&conv.bias, name + ".bias", {outputs});
+      return conv;
+    }
     const std::vector<float> g = Read(name + ".weight_g", {outputs, 1, 1});
     const std::vector<float> v =
         Read(name + ".weight_v", {outputs, inputs, kernel});
@@ -268,11 +308,6 @@ struct VaeDecoder::Impl {
           taps[(k * outputs + o) * inputs + i] =
               v[(o * inputs + i) * kernel + k] * scale;
     }
-    Conv conv;
-    conv.inputs = inputs;
-    conv.outputs = outputs;
-    conv.kernel = kernel;
-    conv.dilation = dilation;
     conv.taps.Upload(taps);
     if (has_bias)
       conv.bias.Upload(Read(name + ".bias", {outputs}));
@@ -282,6 +317,15 @@ struct VaeDecoder::Impl {
   Transpose LoadTranspose(const std::string& name, std::size_t inputs,
                           std::size_t outputs, std::size_t stride) {
     const std::size_t kernel = 2 * stride;
+    Transpose t;
+    t.inputs = inputs;
+    t.outputs = outputs;
+    t.stride = stride;
+    t.padding = (stride + 1) / 2;
+    if (Counted(&t.phases, name + ".weight_v", {inputs, outputs, kernel})) {
+      (void)Counted(&t.bias, name + ".bias", {outputs});
+      return t;
+    }
     const std::vector<float> g = Read(name + ".weight_g", {inputs, 1, 1});
     const std::vector<float> v =
         Read(name + ".weight_v", {inputs, outputs, kernel});
@@ -304,11 +348,6 @@ struct VaeDecoder::Impl {
           for (std::size_t i = 0; i < inputs; ++i)
             phases[((r * 2 + m) * outputs + o) * inputs + i] =
                 folded[(i * outputs + o) * kernel + r + m * stride];
-    Transpose t;
-    t.inputs = inputs;
-    t.outputs = outputs;
-    t.stride = stride;
-    t.padding = (stride + 1) / 2;
     t.phases.Upload(phases);
     t.bias.Upload(Read(name + ".bias", {outputs}));
     return t;
@@ -438,10 +477,18 @@ struct VaeDecoder::Impl {
       length = (length - 1) * up.stride - 2 * up.padding + 2 * up.stride;
       activations = std::max(activations, up.outputs * (length + 2 * kPad));
     }
-    stream_a.Reserve(activations);
-    stream_b.Reserve(activations);
-    work.Reserve(activations);
-    temp.Reserve(phases);
+    stream_a.Reserve(activations, counting);
+    stream_b.Reserve(activations, counting);
+    work.Reserve(activations, counting);
+    temp.Reserve(phases, counting);
+  }
+
+  /// The buffers of the tiles of `frames` frames.
+  void ReserveTiles(std::size_t frames) {
+    const std::size_t core = static_cast<std::size_t>(config.core_frames);
+    const std::size_t halo = static_cast<std::size_t>(config.halo_frames);
+    Reserve(std::min(frames, core + 2 * halo));
+    tile_audio.Reserve(2 * core * kRatio, counting);
   }
 };
 
@@ -476,6 +523,23 @@ std::unique_ptr<VaeDecoder> VaeDecoder::Create(
   }
 }
 
+std::uint64_t VaeDecoder::Count(const std::filesystem::path& vae_root,
+                                std::size_t frames,
+                                gufo::hip::LoadCount& count) {
+  std::string error;
+  Impl impl;
+  if (LoadVaeConfig(vae_root, &impl.config, &error))
+    impl.file = SafetensorsFile::Open(vae_root / "model.safetensors", &error);
+  if (!impl.file)
+    throw std::runtime_error(error);
+  impl.counting = &count.weights;
+  impl.Load();
+  gufo::hip::CountingSink tiles;
+  impl.counting = &tiles;
+  impl.ReserveTiles(frames);
+  return tiles.bytes();
+}
+
 bool VaeDecoder::Decode(std::span<const float> latents,
                         const TileProgress& progress, std::vector<float>* audio,
                         std::string* error) {
@@ -489,14 +553,13 @@ bool VaeDecoder::Decode(std::span<const float> latents,
     return false;
   }
   try {
-    const std::size_t ratio = 1920;
+    const std::size_t ratio = kRatio;
     const std::size_t core = static_cast<std::size_t>(c.core_frames);
     const std::size_t halo = static_cast<std::size_t>(c.halo_frames);
     const std::size_t total = ratio * frames - 64;
     const std::size_t tiles = (frames + core - 1) / core;
     audio->assign(2 * total, 0.0F);
-    impl.Reserve(std::min(frames, core + 2 * halo));
-    impl.tile_audio.Reserve(2 * core * ratio);
+    impl.ReserveTiles(frames);
     std::vector<float> channel_major;
     for (std::size_t tile = 0; tile < tiles; ++tile) {
       const std::size_t start = tile * core;

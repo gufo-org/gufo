@@ -16,6 +16,10 @@
 #include <hip/hip_runtime.h>
 #include <rocblas/rocblas.h>
 
+namespace gufo::hip {
+struct LoadCount;
+}
+
 namespace gufo::models::qwen3_tts::hip {
 
 void RequireEncoderHip(hipError_t status, std::string_view operation);
@@ -76,7 +80,10 @@ private:
 
 class EncoderWeights {
 public:
-  explicit EncoderWeights(const TensorStore& store) : store_(store) {}
+  /// With `count` the loads only add up what they would take.
+  explicit EncoderWeights(const TensorStore& store,
+                          gufo::hip::LoadCount* count = nullptr)
+      : store_(store), count_(count) {}
 
   [[nodiscard]] const float* Load(std::string_view name,
                                   std::span<const std::uint64_t> shape);
@@ -86,7 +93,11 @@ public:
       std::size_t codebook_size, std::size_t dimension);
 
 private:
+  /// True when only counting: then there is nothing to fill.
+  [[nodiscard]] bool Counted(std::size_t elements);
+
   const TensorStore& store_;
+  gufo::hip::LoadCount* count_;
   std::vector<std::unique_ptr<EncoderDeviceBuffer<float>>> allocations_;
 };
 

@@ -16,6 +16,10 @@
 
 #include "model_data_internal.h"
 
+namespace gufo::hip {
+struct LoadCount;
+}
+
 struct ds41_v41_proposal;
 struct ds41_v41_sample_result;
 struct ds41_v41_draws;
@@ -86,6 +90,9 @@ struct ds41_dspark_model {
 /* Uploads the bound sources into one device allocation and allocates the
  * engine-wide draft scratch. Returns false on failure. */
 bool ds41_dspark_upload(ds41_dspark_model* m);
+/* Adds what the draft scratch and a session's drafter state would allocate to
+ * `count`, without a device. */
+void ds41_dspark_count(gufo::hip::LoadCount& count);
 /* Quantizes the target's output head into the draft-only Q2_S64 head.
  * Failure leaves draft_head NULL (falls back to the exact target head). */
 bool ds41_dspark_prepare_head(ds41_engine* engine);
@@ -170,6 +177,8 @@ bool ds41_dspark_state_load(ds41_dspark_state* s, const uint8_t* data,
  * target layers for the last rows of every evaluation. */
 inline constexpr uint32_t DS41_DSPARK_FEATURE_ROWS = 128;
 bool ds41_decoder_enable_features(ds41_decoder* d);
+/* Device bytes that call allocates. */
+uint64_t ds41_decoder_features_bytes();
 /* ds41_v41_sample_row on row `row` of the last evaluation's logits, while
  * resident (evaluations of at most 64 logit rows). A non-null `mask` is the
  * host's packed grammar mask of `mask_words` words, one bit per token. */
