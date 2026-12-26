@@ -294,13 +294,25 @@ tables, a label in noise), Qwen4 Q4 scores 0.889 against 0.876 on main, Qwen4
 Q8 0.889 against 0.882 and Flash-Next 0.902 against 0.900. Grids, tables and
 labels are at 100% on both sides, so that text and counting decide. On 60
 prompts with 4 to 9 images, all images are described correctly in 58 for Q4 and
-58 for Flash-Next, against 57 and 59 on main.
+58 for Flash-Next, against 58 and 59 on main.
 
-Two other replies got worse. Qwen4 Q8 sees no pattern in the 3200x2400 pattern
+With many images, a reply can leave one out, whichever encoder runs. Prompts
+with a missing description, of 240 per model with 5 to 9 images, a third of the
+prompts only variants of six photos:
+
+| Model | Main | New | Official FP32 embeddings |
+| --- | ---: | ---: | ---: |
+| Qwen4 Q4 | 13 | 8 | 6 |
+| Qwen4 Q8 | 10 | 13 | 8 |
+| Flash-Next Q4 | 1 | 1 | 1 |
+
+In pairs, 14 prompts fail only with the new encoder and 16 only on main
+(sign test p = 0.86); against the official embeddings it is 17 to 10
+(p = 0.25). The test counts descriptions and does not check their content.
+
+One other reply got worse. Qwen4 Q8 sees no pattern in the 3200x2400 pattern
 of gufo-org/gufo#2582, which main describes; with the embeddings of the official
-FP32 operators in the same server, Q8 sees none either. Flash-Next describes
-seven of eight low-detail images, and all eight on main and with the official
-embeddings. Each side skips an image in one of the 120 prompts above.
+FP32 operators in the same server, Q8 sees none either.
 
 `qwen_vision_kernels_hip_test` compares every kernel with FP64 loops, and
 `qwen_vision_prepare_test` checks that images encoded together or after a
