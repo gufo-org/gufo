@@ -47,6 +47,7 @@ fn machine_of(
         total_bytes: found.total_bytes,
         available_bytes: found.available_bytes,
         gpu_used_bytes: found.gpu_used_bytes,
+        gpu_pending_bytes: 0,
         gpu_free_bytes: found.gpu_free_bytes,
         hidden_cache: found.hidden_cache,
     })

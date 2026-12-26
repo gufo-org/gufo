@@ -2618,7 +2618,11 @@ most 1 second. The server adds what other servers still loaded at that time, and
 compares that with the available memory and
 all that the caches of the other servers could give back. GPU memory that no
 listed server holds counts as if it could come back, as it may belong to a
-server of another user. The warning names what is missing, who uses the memory
+server of another user. While another server loads, or loads for a request, this
+leaves out what the driver has booked and not yet filled with pages (`GPUActive`
+in `/proc/meminfo`, from Linux 7.1 on). An older kernel does not tell, and a
+shortage can then go unnoticed while another server takes a very large buffer.
+The warning names what is missing, who uses the memory
 and only the steps that would make enough room. It stays silent when a number is
 missing: a need without an error, a server of an older version on the
 bus, no bus, a container that shows its own `/proc/meminfo`, a machine with ZFS,

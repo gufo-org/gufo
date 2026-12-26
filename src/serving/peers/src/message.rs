@@ -123,6 +123,11 @@ fn text(value: &str) -> Value {
 }
 
 impl Status {
+    /// Its model still takes memory: it loads, or does so for a request.
+    pub(crate) fn takes_more(&self) -> bool {
+        self.state == "loading" || (self.state == "ready" && self.later_bytes != 0)
+    }
+
     /// Its model told its need. One that loads on demand may need nothing yet.
     pub(crate) fn has_need(&self) -> bool {
         self.need_bytes != 0 || self.later_bytes != 0

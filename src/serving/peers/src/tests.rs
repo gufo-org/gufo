@@ -233,6 +233,7 @@ impl Process {
                     total_bytes: 128 * GIB,
                     available_bytes: left.load(Ordering::Relaxed),
                     gpu_used_bytes: booked.load(Ordering::Relaxed),
+                    gpu_pending_bytes: 0,
                     gpu_free_bytes: 20 * GIB,
                     hidden_cache: false,
                 })
@@ -441,6 +442,7 @@ fn what_falls_back_while_loading_counts_once() {
         total_bytes: 128 * GIB,
         available_bytes: 82 * GIB,
         gpu_used_bytes: 30 * GIB,
+        gpu_pending_bytes: 0,
         gpu_free_bytes: 90 * GIB,
         hidden_cache: false,
     };

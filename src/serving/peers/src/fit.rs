@@ -61,11 +61,7 @@ pub(crate) enum Step {
 fn rest(peer: &Peer) -> (u64, u64) {
     let status = &peer.status;
     match status.need_error_bytes {
-        Some(error)
-            if peer.responding
-                && (status.state == "loading"
-                    || (status.state == "ready" && status.later_bytes != 0)) =>
-        {
+        Some(error) if peer.responding && status.takes_more() => {
             let counted = status
                 .need_bytes
                 .saturating_sub(status.managed_bytes)
@@ -127,6 +123,7 @@ pub(crate) fn shortage<'a>(
     let mut users = Vec::new();
     // What stopping each server brings that `room` does not have already.
     let mut gains = Vec::new();
+    let mut coming = 0u64;
     for peer in others {
         let status = &peer.status;
         // An older version: its caches may give back anything.
@@ -145,6 +142,7 @@ pub(crate) fn shortage<'a>(
         };
         let (rest_bytes, rest_error) = rest(peer);
         wanted = wanted.saturating_add(rest_bytes);
+        coming = coming.saturating_add(rest_bytes);
         error = error.saturating_add(rest_error);
         returned = returned.saturating_add(returns);
         held = held.saturating_add(status.held_bytes);
@@ -158,8 +156,13 @@ pub(crate) fn shortage<'a>(
     // GPU memory of processes that are not on the bus. One may be a server of
     // another user, whose caches nobody tells. This also evens out what a
     // server took since it last told: that is missing from the available
-    // memory already and still counted in its rest.
-    returned = returned.saturating_add(machine.gpu_used_bytes.saturating_sub(held));
+    // memory already and still counted in its rest. What has no pages yet is not
+    // missing there, so it must not come back on top. It is left in as far as it
+    // cannot belong to the servers that still take memory: a driver may book memory that
+    // never gets pages of its own.
+    let unlisted = machine.gpu_used_bytes.saturating_sub(held);
+    returned =
+        returned.saturating_add(unlisted - unlisted.min(machine.gpu_pending_bytes).min(coming));
     let in_machine = wanted.saturating_sub(machine.available_bytes.saturating_add(returned));
     // Beside managed weights the rest still has to find room on the GPU. Without
     // them there was room for all, or it goes to managed memory piece by piece.

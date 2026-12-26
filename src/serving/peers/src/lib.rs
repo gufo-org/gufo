@@ -66,6 +66,9 @@ pub struct Machine {
     pub available_bytes: u64,
     /// GPU memory of all processes.
     pub gpu_used_bytes: u64,
+    /// The part of `gpu_used_bytes` that has no pages yet, so it still counts as
+    /// available. 0 where the kernel does not tell.
+    pub gpu_pending_bytes: u64,
     /// What is left of what the driver lets the GPU have.
     pub gpu_free_bytes: u64,
     /// A file cache can be given back that `available_bytes` leaves out.

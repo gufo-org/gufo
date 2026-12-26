@@ -53,6 +53,7 @@ fn machine(available: u64, gpu_used: u64) -> Machine {
         total_bytes: 128 * GIB,
         available_bytes: available * GIB,
         gpu_used_bytes: gpu_used * GIB,
+        gpu_pending_bytes: 0,
         gpu_free_bytes: 124 * GIB - gpu_used * GIB,
         hidden_cache: false,
     }
@@ -316,4 +317,28 @@ fn the_text_names_what_is_missing_who_has_it_and_what_helps() {
         "Not enough memory for this model: it needs 60.0 GiB, about 20.0 GiB more than can be \
          made free. The load goes on, but it may fail or the machine may run out of memory."
     );
+}
+
+/// Another server books 50 of its 60 GiB in one step and takes the pages slowly.
+/// It told nothing of it yet. The same is missing at every moment.
+#[test]
+fn memory_booked_without_pages_does_not_come_back() {
+    let loading = [server("nemo", "loading", 0, 60, Some(0))];
+    let at =
+        |pages: u64| Machine { gpu_pending_bytes: (50 - pages) * GIB, ..machine(120 - pages, 50) };
+    for pages in [0, 10, 25, 40, 50] {
+        assert_eq!(missing(&own(80), &at(pages), &loading), 20, "{pages} GiB have pages");
+        assert_eq!(missing(&own(60), &at(pages), &loading), 0, "{pages} GiB have pages");
+    }
+    // The same for a request of a model that loads on demand.
+    let mut demand = server("video", "ready", 0, 1, Some(0));
+    demand.status.later_bytes = 59 * GIB;
+    assert_eq!(missing(&own(80), &at(10), &[demand]), 20);
+    // Two of them, 25 and 25 GiB booked.
+    let two = ["a", "b"].map(|name| server(name, "loading", 0, 30, Some(0)));
+    assert_eq!(missing(&own(80), &at(10), &two), 20);
+    // Booked for good without pages of its own, and nobody loads, or too little
+    // to be the reason: it stays with what could come back.
+    assert_eq!(missing(&own(80), &at(10), &[ready("nemo", 0, 0)]), 0);
+    assert_eq!(missing(&own(80), &at(0), &[server("asr", "loading", 0, 4, Some(0))]), 0);
 }
