@@ -52,11 +52,12 @@ std::optional<GpuLocalBudget> QueryGpuLocalBudget(
     return std::nullopt;
   }
   DXGI_ADAPTER_DESC1 desc{};
-  const std::uint64_t dedicated =
-      SUCCEEDED(adapter->GetDesc1(&desc)) ? desc.DedicatedVideoMemory : 0;
+  if (FAILED(adapter->GetDesc1(&desc)))
+    desc = {};
   return GpuLocalBudget{.budget_bytes = info.Budget,
                         .usage_bytes = info.CurrentUsage,
-                        .dedicated_bytes = dedicated};
+                        .dedicated_bytes = desc.DedicatedVideoMemory,
+                        .shared_bytes = desc.SharedSystemMemory};
 }
 
 }  // namespace gufo::platform

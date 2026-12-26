@@ -199,5 +199,49 @@ int main() {
   Expect(DedicatedFreeBytes(kMax, kMax, kMax - 1) == kMax - 1,
          "large figures do not overflow");
 
+  // An expert cache in managed memory. A 64 GB Strix Halo with 8 GiB of
+  // Variable Graphics Memory shows Windows 55.6 GiB of RAM, half of which the
+  // GPU may use. 34.8 GiB were free, and a cache granted 32.8 GiB lost the
+  // device (#2609).
+  using gufo::hip::SharedFreeBytes;
+  constexpr std::uint64_t kHalf = 59751862272 / 2;
+  constexpr std::uint64_t kHostFree = 37344915456;
+  constexpr GpuLocalBudget kSmall{.budget_bytes = 8 * kGiB + kHalf,
+                                  .usage_bytes = 7 * kGiB,
+                                  .dedicated_bytes = 8 * kGiB,
+                                  .shared_bytes = kHalf};
+  Expect(SharedFreeBytes(kSmall, 0, kHostFree, kMargin) == kHalf,
+         "the shared limit bounds the cache below the free RAM");
+  // What the cache and the prompt cache's pinned backing hold counts.
+  Expect(
+      SharedFreeBytes(kSmall, 4 * kGiB, kHostFree, kMargin) == kHalf - 4 * kGiB,
+      "held bytes count against the shared limit");
+  Expect(SharedFreeBytes(kSmall, kHalf, kHostFree, kMargin) == 0,
+         "a spent shared limit leaves nothing");
+  Expect(SharedFreeBytes(kSmall, kMax, kHostFree, kMargin) == 0,
+         "an overdrawn shared limit must not wrap around");
+  // Weights and state larger than the dedicated memory took shared memory.
+  constexpr GpuLocalBudget kSpilled{.budget_bytes = 8 * kGiB + kHalf,
+                                    .usage_bytes = 20 * kGiB,
+                                    .dedicated_bytes = 8 * kGiB,
+                                    .shared_bytes = kHalf};
+  Expect(SharedFreeBytes(kSpilled, 0, kHostFree, kMargin) == kHalf - 12 * kGiB,
+         "the budget left counts what spilled into shared memory");
+  Expect(SharedFreeBytes({.budget_bytes = 8 * kGiB,
+                          .usage_bytes = 9 * kGiB,
+                          .shared_bytes = kHalf},
+                         0, kHostFree, kMargin) == 0,
+         "an overdrawn budget must not wrap around");
+  // The RAM above the margin binds when it is the smallest.
+  Expect(SharedFreeBytes(kSmall, 0, kMargin + 3 * kGiB, kMargin) == 3 * kGiB,
+         "the RAM above the margin bounds the cache");
+  Expect(SharedFreeBytes(kSmall, 0, kMargin - 1, kMargin) == 0,
+         "RAM under the margin leaves nothing");
+  // Without the shared size the budget and the RAM still bound it.
+  constexpr GpuLocalBudget kUnknown{.budget_bytes = 30 * kGiB,
+                                    .usage_bytes = 7 * kGiB};
+  Expect(SharedFreeBytes(kUnknown, 4 * kGiB, 70 * kGiB, kMargin) == 23 * kGiB,
+         "an unknown shared size leaves the budget as the bound");
+
   std::cout << "Admission memory checks passed.\n";
 }

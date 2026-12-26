@@ -241,8 +241,10 @@ public:
   bool InDeviceMemory() const;
   /* Memory the cache may grow into now, as a grant counts it: the free
    * dedicated memory when InDeviceMemory, else the host memory available
-   * (gufo::ext::HostAvailableBytes). */
-  uint64_t AvailableBytes() const;
+   * (gufo::ext::HostAvailableBytes), on Windows at most what the GPU may
+   * still use of it. `pinned_bytes` is host memory the caller pinned for the
+   * GPU, which counts against that. */
+  uint64_t AvailableBytes(uint64_t pinned_bytes = 0) const;
   /* Device memory Fit still allocates beside the cache: the prefetch stage,
    * 0 once it exists. */
   uint64_t PendingStageBytes() const;
