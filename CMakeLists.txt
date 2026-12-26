@@ -1392,6 +1392,7 @@ endfunction()
       tests/serving/api/openai_chat_native_tools_test.cpp
       tests/serving/api/openai_chat_responses_test.cpp
       tests/serving/api/openai_chat_streaming_test.cpp
+      tests/serving/api/openai_chat_client_contract_test.cpp
     LIBS gufo_core gufo_logging gufo_test_text ${GUFO_QWEN_FAMILY_LIBRARIES}
     LABELS cpu server api openai streaming tools
     DISCOVER)
