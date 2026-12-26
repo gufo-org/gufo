@@ -65,7 +65,7 @@ void CacheBesideTheNeed() {
          "the weights go to the heap");
   bool cached = true;
   for (int chunk = 0; chunk < 240; ++chunk)
-    cached &= hip::AllocateManaged(&pointer, 128 << 20) == hipSuccess;
+    cached &= hip::AllocateUncountedManaged(&pointer, 128 << 20) == hipSuccess;
   Expect(cached && managed == 30 * kGiB, "the cache is in managed memory");
 
   ext::CorrectManaged(hip::ManagedBytes());
@@ -118,5 +118,16 @@ int main() {
   hip::CountManaged(1);
   hip::UncountManaged(4096);
   Expect(hip::ManagedBytes() == 30 * kGiB, "managed memory takes whole pages");
+
+  heap_free = 10 * kGiB;
+  const hip::WeightAllocator managed_weights(40 * kGiB);
+  Expect(managed_weights.placement() == hip::Placement::kManaged &&
+             managed_weights.Allocate(&pointer, 8 * kGiB) == hipSuccess &&
+             hip::ManagedBytes() == 38 * kGiB,
+         "weights placed in managed memory are counted");
+  heap_free = hip::kDispatchReserve;
+  Expect(hip::AllocateDevice(&pointer, kGiB) == hipSuccess &&
+             hip::ManagedBytes() == 39 * kGiB,
+         "state that finds the heap short is counted");
   return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

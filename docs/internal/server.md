@@ -2666,8 +2666,9 @@ count, and for a load that streams its experts, which makes itself fit. If the
 difference is larger, the line ends with a `note`; the model serves as usual.
 `managed_mib` is the part of the weights that takes managed memory, because the
 device heap has no room for it. The kernel does not count it for the process:
-`announced_mib` and `held_mib` leave it out, `weights_mib` includes it. The line is
-information, however large the difference.
+`announced_mib` and `held_mib` leave it out, `weights_mib` includes it. The cache
+of streamed experts is not in it. The line is information, however large the
+difference.
 
 A server with `--npu` holds its memory in buffers of the NPU driver. The kernel
 counts them as shared memory of the process (`RssShmem`, and `Shmem` in
