@@ -31,6 +31,7 @@
 | Independent Gemma4 frontend | Retained. Semicausal periodic-Hann magnitude/HTK features match the pinned official extractor within 4.77e-7, with exact masks and counts. Whisper/ASR preprocessing is not substituted. |
 | Lazy float32 audio tower and projector | Retained. BF16 checkpoint weights widen once; audio owns reusable bounded scratch and loads only when requested. Independent encoder/projector fixtures and ten final-vector probes pass. Isolated load allocation delta is 1.31 GiB; a one-second clip takes 146.9 ms including first load, then 28.3 and 27.8 ms. |
 | Float32 audio products on matrix cores | Retained. Three BF16 numbers add up to each float32 input exactly, and the weights are BF16 in the checkpoint. The matrix cores drop the last bits of a small product that meets a large sum, so the small parts are added first and every 128 columns have their own sum. The rms error is then a fifth of rocBLAS's or less. A clip of one token takes float64 sums, because the matrix cores were less accurate than rocBLAS for a single row. Adding the three parts in turn was rejected, with about four times the error. Ten seconds of audio went from 97 to 47 ms in December 2026. |
+| Only the mel weights that are not zero | Retained. Same feature bytes. The front end takes 14 ms instead of 18 ms for ten seconds of audio. |
 | Strict audio attention horizon | Retained from pinned code. Its mask uses distance < 12 despite a 13-position left-context configuration; including distance 12 failed the longer independent fixture and was corrected. |
 
 ## NPU

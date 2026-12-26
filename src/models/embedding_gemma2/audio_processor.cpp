@@ -20,6 +20,12 @@ constexpr std::size_t kHop = 160;
 struct Frontend {
   std::array<float, kFrame> window{};
   std::array<std::array<double, kAudioMelBins>, kFft / 2 + 1> filters{};
+  // The bands [first, last) of a frequency that have a weight. The others add
+  // zero to their band.
+  struct Bands {
+    std::size_t first{0}, last{0};
+  };
+  std::array<Bands, kFft / 2 + 1> bands{};
   std::array<std::complex<double>, kFft / 2> roots{};
   Frontend() {
     for (std::size_t i = 0; i < kFrame; ++i)
@@ -39,6 +45,13 @@ struct Frontend {
         filters[f][m] = std::max(
             0.0, std::min((hz - edges[m]) / (edges[m + 1] - edges[m]),
                           (edges[m + 2] - hz) / (edges[m + 2] - edges[m + 1])));
+      const auto weighted = [](double weight) { return weight != 0.0; };
+      const auto& row = filters[f];
+      const auto first = std::ranges::find_if(row, weighted);
+      const auto last = std::find_if(row.rbegin(), row.rend(), weighted).base();
+      if (first != row.end())
+        bands[f] = {static_cast<std::size_t>(first - row.begin()),
+                    static_cast<std::size_t>(last - row.begin())};
     }
   }
   void Fft(std::array<std::complex<double>, kFft>* data) const {
@@ -157,7 +170,8 @@ AudioFeatures ProcessAudio(std::span<const float> waveform,
     std::array<double, kAudioMelBins> mel{};
     for (std::size_t f = 0; f <= kFft / 2; ++f) {
       const double magnitude = std::abs(fft[f]);
-      for (std::size_t m = 0; m < kAudioMelBins; ++m)
+      const auto [first, last] = frontend.bands[f];
+      for (std::size_t m = first; m < last; ++m)
         mel[m] += magnitude * frontend.filters[f][m];
     }
     for (std::size_t m = 0; m < kAudioMelBins; ++m)
