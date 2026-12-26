@@ -84,6 +84,13 @@ void TestEarlyChunks() {
   Check(SendsChunkEarly(4, -500ms, 20ms), "a late stream waited");
   Check(!SendsChunkEarly(4, -500ms, 92ms) && !SendsChunkEarly(4, 20ms, 92ms),
         "single frames were sent although they cannot keep up");
+  // The limit is the audio of a frame, for one with little left and a late one.
+  for (const Time left : {Time{20ms}, Time{-500ms}}) {
+    Check(SendsChunkEarly(4, left, kFrameAudio - 1ns),
+          "a stream waited although single frames just keep up");
+    Check(!SendsChunkEarly(4, left, kFrameAudio),
+          "single frames were sent although they gain nothing");
+  }
 }
 
 void TestLateStreamsCatchUp() {
