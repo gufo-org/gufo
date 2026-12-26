@@ -13,8 +13,8 @@ use gufo_video_parameters::Parameters;
 use crate::args::os_string;
 use crate::diagnose::probe;
 use crate::help::{print_help, unknown_command, usage_error as top_level_error};
+use crate::options::command::{self, Implied};
 use crate::options::float;
-use crate::options::parser::{self, Implied};
 use crate::options::provider::Declared;
 use crate::text::prompt;
 use crate::text::prompt::TextCommand;
@@ -311,7 +311,7 @@ impl Resolved {
     pub(crate) fn run<R>(self, report: bool, run: impl FnOnce(&[&[u8]]) -> R) -> R {
         let args: Vec<&[u8]> = self.args.iter().map(Vec::as_slice).collect();
         let implied = applicable(&args, self.implied);
-        parser::with_implied(implied, report, || run(&args))
+        command::with_implied(implied, report, || run(&args))
     }
 }
 
@@ -737,7 +737,7 @@ mod tests {
         );
         assert_eq!(run(&["gufo", "diagnose", "x"]), (2, vec![]));
         assert_eq!(
-            run(&["gufo", "diagnose", "--section", "--json"]),
+            run(&["gufo", "diagnose", "--section=--json"]),
             (7, vec!["banner ".into(), "Diagnose --json".into()])
         );
         assert_eq!(run(&["gufo", "diagnose", "--json"]), (7, vec!["Diagnose all".into()]));

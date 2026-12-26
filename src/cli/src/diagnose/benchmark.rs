@@ -128,7 +128,7 @@ pub(crate) unsafe fn run(
         working_set_bytes: sizes.as_ptr(),
         working_set_count: sizes.len(),
     };
-    if request.benchmark == b"bandwidth" {
+    if request.benchmark.as_deref() == Some(b"bandwidth") {
         let options = bandwidth::Options {
             warmup: request.warmup,
             repetitions: request.repetitions,

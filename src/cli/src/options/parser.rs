@@ -13,71 +13,15 @@
 //!
 //! Arguments and values are bytes.
 //!
-//! The options an installed model implies (`with_implied`) apply to every
+//! The options an installed model implies (`command::with_implied`) apply to every
 //! parser that registers them as path options and was not given them.
 
 use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, Command};
-use gufo_extension_manager::DRAFT_OPTIONS;
-use std::cell::RefCell;
 use std::ffi::OsString;
 use std::io::Write;
 
-/// An option the `--model` an installed model resolved to implies: one of
-/// its other components (`--dflash-model`, `--mmproj`, ...) and its path.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Implied {
-    pub option: Vec<u8>,
-    pub path: Vec<u8>,
-    /// Whether the file exists; a missing one is warned about and skipped.
-    pub present: bool,
-}
-
-impl Implied {
-    /// The line that tells the option is passed and how to leave it out, or
-    /// that its file is missing.
-    fn report(&self) -> Vec<u8> {
-        let (option, path) = (self.option.as_slice(), self.path.as_slice());
-        if !self.present {
-            let parts: [&[u8]; 5] = [
-                b"Warning: the installed ",
-                option,
-                b" file ",
-                path,
-                b" is missing; continuing without it\n",
-            ];
-            return parts.concat();
-        }
-        let omit: &[u8] = match option {
-            b"--mmproj" => b" (--mmproj= passes none)",
-            _ if DRAFT_OPTIONS.iter().any(|name| name.as_bytes() == option) => {
-                b" (--speculative off leaves it out)"
-            }
-            _ => b"",
-        };
-        [b"Passing the installed ", option, b" ", path, omit, b"\n"].concat()
-    }
-}
-
-thread_local! {
-    /// The implied options of the command line being run, with whether each
-    /// was already reported.
-    static IMPLIED: RefCell<Vec<(Implied, bool)>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Runs `run` with `implied` applying to the parsers it uses; `report` says
-/// so on stderr.
-pub(crate) fn with_implied<R>(implied: Vec<Implied>, report: bool, run: impl FnOnce() -> R) -> R {
-    struct Reset;
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            IMPLIED.with(|cell| cell.borrow_mut().clear());
-        }
-    }
-    IMPLIED.with(|cell| *cell.borrow_mut() = implied.into_iter().map(|i| (i, !report)).collect());
-    let _reset = Reset;
-    run()
-}
+use crate::options::command::IMPLIED;
 
 /// How an option reads its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

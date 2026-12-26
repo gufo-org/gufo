@@ -7,7 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-clap = { version = "=4.5.61", default-features = false, features = ["std", "error-context", "help", "usage", "string"] }
+clap = { version = "=4.5.61", default-features = false, features = ["derive", "std", "error-context", "help", "usage", "string"] }
 gufo-api = { path = "../serving/api/router" }
 gufo-crypto = { path = "../platform/crypto" }
 gufo-decision = { path = "../serving/decision" }

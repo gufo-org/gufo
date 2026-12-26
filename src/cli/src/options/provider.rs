@@ -2,10 +2,12 @@
 //! "Provider options" and handed back to C++ as the tokens
 //! `ext::ParseOptions` reads.
 
+use clap::{Arg, ArgAction, ArgMatches};
 use gufo_program_model::{GufoCliCapability, GufoCliOptionType};
 use std::collections::BTreeMap;
 
 use crate::capability;
+use crate::options::command::{Bytes, text};
 use crate::options::parser::{Kind, Parsed, Parser, Value};
 
 /// One declared option, as the host describes it.
@@ -86,6 +88,49 @@ pub(crate) fn describe(command: &[u8], declarations: &[Declaration]) -> Vec<Decl
             }
         })
         .collect()
+}
+
+/// The declared options as clap arguments, for a command that takes
+/// `own`, whose spellings stay its own.
+pub(crate) fn provider_args(own: &[Arg], declared: &[Declared]) -> Vec<Arg> {
+    let own = |long: &str| own.iter().any(|arg| arg.get_long() == Some(long));
+    let mut args = Vec::new();
+    for option in declared {
+        let name = String::from_utf8_lossy(&option.name).into_owned();
+        let Some(long) = name.strip_prefix("--").filter(|long| !own(long)) else { continue };
+        let arg = Arg::new(name.clone())
+            .long(long.to_owned())
+            .help(String::from_utf8_lossy(&option.description).into_owned())
+            .help_heading("Provider options")
+            .action(ArgAction::Set)
+            .value_parser(text());
+        args.push(if option.boolean {
+            arg.value_name("BOOL").num_args(0..=1).require_equals(true).default_missing_value("")
+        } else {
+            arg.value_name(String::from_utf8_lossy(&option.hint).into_owned())
+                .allow_negative_numbers(matches!(&option.hint[..], b"N" | b"X"))
+        });
+    }
+    args
+}
+
+/// The provider options `matches` holds, in argument order, as the tokens C++
+/// reads: a bare boolean is `--name`, every other value `--name=value`.
+pub(crate) fn provider_tokens(matches: &ArgMatches, declared: &[Declared]) -> Vec<Vec<u8>> {
+    let mut tokens = Vec::new();
+    for option in declared {
+        let name = String::from_utf8_lossy(&option.name);
+        // The command's own options have other IDs.
+        let Ok(Some(value)) = matches.try_get_one::<Bytes>(&name) else { continue };
+        let token = if value.is_empty() && option.boolean {
+            option.name.clone()
+        } else {
+            [&option.name[..], b"=", value].concat()
+        };
+        tokens.push((matches.index_of(&name), token));
+    }
+    tokens.sort_by_key(|(index, _)| *index);
+    tokens.into_iter().map(|(_, token)| token).collect()
 }
 
 /// The declared options a parser took.

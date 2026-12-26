@@ -16,6 +16,19 @@ pub(crate) fn os_string(bytes: &[u8]) -> OsString {
     OsString::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
+/// The bytes of an argument, as `os_string` read them.
+#[cfg(unix)]
+pub(crate) fn into_bytes(text: OsString) -> Vec<u8> {
+    use std::os::unix::ffi::OsStringExt;
+    text.into_vec()
+}
+
+/// `os_string` makes only valid Unicode.
+#[cfg(not(unix))]
+pub(crate) fn into_bytes(text: OsString) -> Vec<u8> {
+    text.to_string_lossy().into_owned().into_bytes()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

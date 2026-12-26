@@ -12,6 +12,16 @@ pub(crate) fn string(value: &Option<Vec<u8>>) -> GufoCliString {
     }
 }
 
+/// The value, empty when it was not given.
+pub(crate) fn or_empty(value: &Option<Vec<u8>>) -> &[u8] {
+    value.as_deref().unwrap_or_default()
+}
+
+/// `or_empty` for C.
+pub(crate) fn bytes(value: &Option<Vec<u8>>) -> GufoCliBytes {
+    GufoCliBytes::new(or_empty(value))
+}
+
 pub(crate) fn unsigned(value: Option<u64>) -> GufoCliUnsigned {
     GufoCliUnsigned { set: value.is_some(), value: value.unwrap_or(0) }
 }

@@ -22,8 +22,9 @@ use gufo_extension_manager::{
 use crate::diagnose::benchmark;
 use crate::dispatch::{Host, Missing, Registry, Resolved, dispatch};
 use crate::host::out::Given;
-use crate::options::parser::Implied;
+use crate::options::command::Implied;
 use crate::options::provider::{self, Declaration, Declared};
+use crate::options::values::bytes;
 use crate::text::host::HostModel;
 use crate::text::prompt::TextCommand;
 use crate::text::{self, prompt};
@@ -379,7 +380,10 @@ impl Host for CheckedHost<'_> {
         };
         match mode {
             Mode::Extensions => {
-                diagnose::write_output(&self.extension_report(request.json), &request.output);
+                diagnose::write_output(
+                    &self.extension_report(request.json),
+                    request.output.as_deref(),
+                );
                 0
             }
             Mode::Report => {
@@ -402,7 +406,7 @@ impl Host for CheckedHost<'_> {
                 if request.section == b"all" && !request.json {
                     text.extend_from_slice(&self.extension_report(false));
                 }
-                diagnose::write_output(&text, &request.output);
+                diagnose::write_output(&text, request.output.as_deref());
                 i32::from(!healthy)
             }
             Mode::Fingerprint => {
@@ -416,14 +420,16 @@ impl Host for CheckedHost<'_> {
                     crate::dispatch::error(&[b"diagnose: missing collection result\n"]);
                     return 1;
                 };
-                diagnose::write_output(&text, &request.output);
+                diagnose::write_output(&text, request.output.as_deref());
                 0
             }
             Mode::ValidateArtifact => {
-                let path = crate::args::os_string(&request.validate_artifact);
+                let path = crate::args::os_string(
+                    request.validate_artifact.as_deref().unwrap_or_default(),
+                );
                 let found = Validation::of_file(path.as_ref());
                 let text = if request.json { found.json() } else { found.human() };
-                diagnose::write_output(&text, &request.output);
+                diagnose::write_output(&text, request.output.as_deref());
                 i32::from(!found.is_valid())
             }
             Mode::Benchmark => {
@@ -437,7 +443,7 @@ impl Host for CheckedHost<'_> {
                 // SAFETY: the host's callbacks.
                 match unsafe { benchmark::run(&host, request) } {
                     Ok((text, success)) => {
-                        diagnose::write_output(&text, &request.output);
+                        diagnose::write_output(&text, request.output.as_deref());
                         i32::from(!success)
                     }
                     Err((message, code)) => {

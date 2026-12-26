@@ -1,8 +1,8 @@
 //! `gufo probe`: command-line parsing and report rendering in Rust.
 //! The host supplies HIP version and device data through a narrow C ABI.
 
-use crate::dispatch::{Host, error, print, usage_error};
-use crate::options::parser::Parser;
+use crate::dispatch::{Host, error, print};
+use crate::options::command;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct HipDevice {
@@ -132,23 +132,15 @@ pub(crate) fn emit(hip: &HipProbe) -> i32 {
     report.code
 }
 
+/// The command line of `gufo probe`, which takes no options.
+#[derive(clap::Parser)]
+#[command(name = "gufo probe", about = "Probe GPU availability.")]
+struct Request {}
+
 /// Runs `gufo probe` with the arguments after its name.
 pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
-    let parser = Parser::new(b"gufo probe", b"Probe GPU availability.");
-    match parser.parse(args, &|_| None) {
-        // Unlike the other commands, a parse error prints no usage.
-        Err(message) if usage_error(&message) => {
-            error(&[&message]);
-            2
-        }
-        Err(message) => {
-            error(&[b"Error: ", &message, b"\n"]);
-            2
-        }
-        Ok(parsed) if parsed.help => {
-            print(&parser.help());
-            0
-        }
+    match command::parse::<Request>(command::command::<Request>(&[]), &[], args) {
+        Err(refused) => command::refuse(&refused),
         Ok(_) => host.probe(),
     }
 }
