@@ -168,7 +168,7 @@ impl Request {
     }
 }
 
-fn command(command: TextCommand, declared: &[Declared]) -> clap::Command {
+pub(crate) fn command(command: TextCommand, declared: &[Declared]) -> clap::Command {
     match command {
         TextCommand::Prompt => command::command::<Request>(declared),
         TextCommand::Chat => command::command_without::<Request>(declared, PROMPT_ONLY)

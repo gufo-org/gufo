@@ -46,7 +46,8 @@ fn parse_questions(value: &str) -> Result<usize, String> {
     value.parse().map_err(|_| "out of range".to_owned())
 }
 
-fn command() -> Command {
+/// The command line of `gufo eval`.
+pub fn command() -> Command {
     let value = |name: &'static str, hint: &'static str, heading: &'static str| {
         Arg::new(name)
             .long(name)

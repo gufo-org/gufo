@@ -6,8 +6,20 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# The build tool that writes the shell completions.
+completions = ["dep:clap_complete"]
+
+[[bin]]
+name = "gufo-completions"
+path = "src/bin/gufo_completions.rs"
+required-features = ["completions"]
+test = false
+doc = false
+
 [dependencies]
 clap = { version = "=4.5.61", default-features = false, features = ["derive", "std", "error-context", "help", "usage", "string"] }
+clap_complete = { version = "=4.5.67", default-features = false, optional = true }
 gufo-api = { path = "../serving/api/router" }
 gufo-crypto = { path = "../platform/crypto" }
 gufo-decision = { path = "../serving/decision" }

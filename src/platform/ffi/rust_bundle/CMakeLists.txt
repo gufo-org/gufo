@@ -40,6 +40,24 @@ add_custom_target(gufo_rust_cargo
   COMMENT "Building the Rust components (${cargo_profile})"
   VERBATIM)
 
+# Shell completions, written from the command lines gufo reads. The tool that
+# writes them is built after the library, whose compiled crates it shares.
+if(NOT WIN32)
+  set(completions "${CMAKE_CURRENT_BINARY_DIR}/completions")
+  add_custom_target(gufo_completions ALL
+    COMMAND ${cargo} "${CARGO_EXECUTABLE}" run --quiet --profile "${cargo_profile}" --locked
+      --package gufo-cli --features completions --bin gufo-completions -- "${completions}"
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    BYPRODUCTS "${completions}/gufo.bash" "${completions}/_gufo" "${completions}/gufo.fish"
+    COMMENT "Writing the shell completions"
+    VERBATIM)
+  add_dependencies(gufo_completions gufo_rust_cargo)
+  install(FILES "${completions}/gufo.bash"
+    DESTINATION share/bash-completion/completions RENAME gufo)
+  install(FILES "${completions}/_gufo" DESTINATION share/zsh/site-functions)
+  install(FILES "${completions}/gufo.fish" DESTINATION share/fish/vendor_completions.d)
+endif()
+
 add_library(gufo_rust STATIC IMPORTED GLOBAL)
 set_target_properties(gufo_rust PROPERTIES
   IMPORTED_LOCATION "${cargo_target_dir}/release/${rust_filename}"

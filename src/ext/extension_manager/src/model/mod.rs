@@ -159,7 +159,7 @@ fn parse_connections(text: &str) -> std::result::Result<u32, String> {
 }
 
 /// The command line of `gufo model`, parsed with clap.
-fn command() -> Command {
+pub fn command() -> Command {
     let ids = |name: &'static str, value: &'static str| {
         Arg::new(name).value_name(value).value_parser(clap::value_parser!(OsString))
     };

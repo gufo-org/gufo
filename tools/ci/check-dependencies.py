@@ -40,6 +40,7 @@ REQUIRED_SHIPPED_COMPONENTS = {
     "sha2, digest, cpufeatures (Rust crates)",
     "clap, clap_builder, clap_lex, anstyle (Rust crates)",
     "clap_derive, heck (Rust crates)",
+    "clap_complete (Rust crate)",
     "DS4",
     "h3.c",
     "ccv TensorOps ancestry",

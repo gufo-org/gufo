@@ -80,6 +80,8 @@ let
         sourceRoot + "/src/core/png_decode/Cargo.lock";
   };
   cargoSetup = cargo.setup;
+  # An older revision, as above, has no shell completions.
+  hasCompletions = builtins.pathExists (sourceRoot + "/src/cli/src/completions.rs");
   # The CI timing baseline builds an older revision with this definition;
   # before the Rust audio decoder, EmbeddingGemma 2 linked libsndfile and soxr.
   hasRustAudio = builtins.pathExists (sourceRoot + "/src/formats/audio_decode/Cargo.toml");
@@ -356,6 +358,10 @@ stdenv.mkDerivation ({
     test ! -e $out/bin/gufo-kernel-bench
     test -f $out/share/licenses/gufo/LICENSE
     test -f $out/share/licenses/gufo/third-party/LICENSE.ds4
+  '' + lib.optionalString hasCompletions ''
+    test -s $out/share/bash-completion/completions/gufo
+    test -s $out/share/zsh/site-functions/_gufo
+    test -s $out/share/fish/vendor_completions.d/gufo.fish
   '' + lib.optionalString (!checked && hasDeviceCodeCheck) ''
     # Shipped GPU code: compressed offload bundles, no DWARF.
     python3 ${deviceCodeCheck}/check-device-code.py $out \
@@ -437,6 +443,9 @@ stdenv.mkDerivation ({
     targets=(gufo)
     if ninja -t targets all | grep -q '^gufo_npu_xrt:'; then
       targets+=(gufo_npu_xrt)
+    fi
+    if ninja -t targets all | grep -q '^gufo_completions:'; then
+      targets+=(gufo_completions)
     fi
   '') + lib.optionalString (ctestLabels != [ ]) ''
     tests=$(python3 ../tools/ci/ctest_bundle.py targets --build . \

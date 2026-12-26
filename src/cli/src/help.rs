@@ -7,7 +7,7 @@ use clap::{Arg, ArgAction, Command};
 use crate::dispatch::print;
 
 /// The commands, in help order: name and description.
-const COMMANDS: &[(&str, &str)] = &[
+pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("serve", "Start the OpenAI-compatible HTTP server"),
     ("prompt", "Execute one prompt request and exit"),
     ("chat", "Start an interactive terminal conversation"),
@@ -23,7 +23,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("help", "Print help for a specific command"),
 ];
 
-fn command(program: &[u8]) -> Command {
+pub(crate) fn command(program: &[u8]) -> Command {
     let program = String::from_utf8_lossy(program).into_owned();
     let after = format!(
         "Run '{program} help <COMMAND>' or '{program} <COMMAND> --help' for details on a command"

@@ -114,7 +114,7 @@ fn users(text: &str) -> Result<Sizes, &'static str> {
         .ok_or("must be request counts between 1 and 8 separated by commas")
 }
 
-fn command(declared: &[Declared]) -> clap::Command {
+pub(crate) fn command(declared: &[Declared]) -> clap::Command {
     without_presets(command::command::<Request>(declared))
 }
 
