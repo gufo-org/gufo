@@ -1,4 +1,5 @@
 #include <cmath>
+#include <type_traits>
 
 #include "vision_ops.hpp"
 
@@ -151,7 +152,8 @@ __global__ __launch_bounds__(32) void Attention(const std::uint16_t* query,
   }
   const std::uint16_t* k = key + base_offset;
   const std::uint16_t* v = value + base_offset;
-  for (std::uint32_t tile = 0; tile < padded; tile += 16, k += 1024, v += 1024) {
+  // Only the last fragment of keys may have rows without a patch.
+  const auto attend = [&](std::uint32_t tile, auto partial) {
     Sums score[kGroups] = {Sums{}, Sums{}};
 #pragma unroll
     for (int c = 0; c < kColumns; ++c) {
@@ -163,13 +165,16 @@ __global__ __launch_bounds__(32) void Attention(const std::uint16_t* query,
     Fragment weights[kGroups][kParts];
 #pragma unroll
     for (int g = 0; g < kGroups; ++g) {
+      if constexpr (partial) {
+#pragma unroll
+        for (int i = 0; i < 8; ++i)
+          if (tile + half * 8 + i >= patches)
+            score[g][i] = -INFINITY;
+      }
       float top = -INFINITY;
 #pragma unroll
-      for (int i = 0; i < 8; ++i) {
-        if (tile + half * 8 + i >= patches)
-          score[g][i] = -INFINITY;
+      for (int i = 0; i < 8; ++i)
         top = fmaxf(top, score[g][i]);
-      }
       top = fmaxf(top, Exchange(top)) * kLog2e;
       if (tile == 0) {
         base[g] = top;
@@ -191,10 +196,12 @@ __global__ __launch_bounds__(32) void Attention(const std::uint16_t* query,
               fmaf(score[g][i * 2 + j], kLog2e, -base[g]));
           total[g] += weight;
 #pragma unroll
-          for (int p = 0; p < kParts; ++p) {
+          for (int p = 0; p < kParts - 1; ++p) {
             bits[p][j] = (__float_as_uint(weight) + 0x8000U) & 0xffff0000U;
             weight -= __uint_as_float(bits[p][j]);
           }
+          // At most eight significant bits are left.
+          bits[kParts - 1][j] = __float_as_uint(weight);
         }
 #pragma unroll
         for (int p = 0; p < kParts; ++p)
@@ -218,7 +225,15 @@ __global__ __launch_bounds__(32) void Attention(const std::uint16_t* query,
         for (int p = 0; p < kParts; ++p)
           result[g][c] = Product(values, weights[g][p], result[g][c]);
     }
-  }
+    k += 1024;
+    v += 1024;
+  };
+  std::uint32_t tile = 0;
+#pragma nounroll
+  for (; tile + 16U <= patches; tile += 16U)
+    attend(tile, std::false_type{});
+  if (tile < patches)
+    attend(tile, std::true_type{});
 #pragma unroll
   for (int g = 0; g < kGroups; ++g) {
     const std::uint32_t patch = first + g * 16U + slot;
