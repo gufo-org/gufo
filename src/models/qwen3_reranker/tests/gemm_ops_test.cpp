@@ -322,7 +322,7 @@ int main() {
     CheckShape(256, 1056, tokens);
   for (const int kk : {2048, 3072}) {
     NormRows first;  // 1,280 tokens: the last short batch on 20 WGPs
-    for (const int tokens : {70, 257, 1280, 1281, 1700})
+    for (const int tokens : {70, 257, 600, 1280, 1281, 1700})
       CheckResidNorm(kk, tokens, first);
   }
   std::printf(

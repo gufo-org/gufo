@@ -127,6 +127,19 @@ Decisions behind the current engine, made on the extension before the port
   0 to 2% faster, two documents 6 to 7%, four one-document requests at once 4 to
   5%. The same blocks are slower from 512 tokens on.
 
+- **Blocks of 128 tokens when a short batch ends in the first half of a 256-token
+  tile (December 26, 2026).** Request time rose in steps of 256 tokens: 198
+  tokens took 12.7 ms, 278 took 18.7, since the blocks of the last tile take as
+  long as full ones with half of their waves idle. Up to 1,280 tokens, an odd
+  number of 128-token tiles now runs gate/up and qkv in 128 × 128 blocks (gate/up
+  27% faster at 257 to 384 tokens, qkv up to 25%), and between 513 and 1,024
+  tokens O and down in 64 × 128 blocks (about 20%). Byte-identical. One document
+  in the engine: 100 tokens 6 to 8% faster, 300 12%, 380 6 to 7%, 600 14 to 16%,
+  850 8 to 9%, 1,150 2%; 200, 400, 700 and 1,000 tokens unchanged. Served, 278
+  tokens: 18.5 to 16.6 ms, four such requests at once 11 to 12% faster. With an
+  even number of tiles the same blocks lose up to 25% (gate/up at 130 to 256
+  tokens) and above 1,280 tokens they queue.
+
 ## Not taken
 
 - **hipBLASLt.** About 15% faster at some shapes, but its algorithm choice

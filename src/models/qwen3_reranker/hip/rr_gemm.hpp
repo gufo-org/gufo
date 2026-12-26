@@ -33,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <type_traits>
 
 #include "src/models/qwen3_reranker/hip/rr_rope.hpp"
 namespace gufo::models::qwen3_reranker::rr {
@@ -320,6 +321,7 @@ struct EpiQkvPrep {
                                         int lane, int tid, int M,
                                         float* lds) const {
     const int sl = lane & 15, hi = lane >> 4, wave = tid >> 5;
+    const int waves = 128 / (TF * 16) * nwt;
     for (int p = 0; p < nwt; ++p) {
       if (p)
         __syncthreads();
@@ -334,7 +336,7 @@ struct EpiQkvPrep {
                   acc[i][j][l];
       }
       __syncthreads();
-      for (int r = wave; r < TT * 16; r += 8) {
+      for (int r = wave; r < TT * 16; r += waves) {
         const int row = t_base + p * (TT * 16) + r;
         if (row >= M)
           continue;
@@ -512,7 +514,8 @@ __launch_bounds__(WF * WT * 32) __global__
   const size_t xs = (size_t)16 * ldx * 2;
   // Staging part p starts p * NT / CPR logical rows after the first one. Every
   // row map adds up over that (f_base is a multiple of 32, a part of 16).
-  static_assert(PW == 1 || NT / CPR % 16 == 0);
+  static_assert(PW == 1 || NT / CPR % 16 == 0 ||
+                std::is_same_v<RowMap, RowMapId>);
   constexpr int KP = KB / 2;  // pairs of K steps per stage
   v16s ra[KP][TT];
   uint4 rw[PW];
@@ -650,14 +653,16 @@ inline void GemmResid(const uint16_t* w, const uint16_t* x, float* resid,
                       hipStream_t st = 0) {
   GemmEpi(w, x, tokens, n, k, ldw, ldx, gemm_detail::EpiResid{resid, ldr}, st);
 }
-// GemmResid in blocks of 64 features x 256 tokens (1 x 4 waves), k % 64 == 0.
-// The same WMMA steps per output, so the same bits. Faster while all blocks run
-// at once, slower when they queue: each block reads its token rows again.
+// The GEMMs of short batches: blocks of WF x 64 features and WT x 64 tokens
+// (WF x WT waves), k % 64 == 0. The same WMMA steps per output, so the same
+// bits. Faster while all blocks run at once, slower when they queue: each block
+// reads its token rows again.
+template<int WF, int WT>
 inline void GemmResidShort(const uint16_t* w, const uint16_t* x, float* resid,
                            int tokens, int n, int k, int ldw, int ldx, int ldr,
                            hipStream_t st = 0) {
-  gemm_detail::LaunchCfg<1, 4, 4, 4, 4>(w, x, tokens, n, k, ldw, ldx,
-                                        gemm_detail::EpiResid{resid, ldr}, st);
+  gemm_detail::LaunchCfg<WF, WT, 4, 4, 4>(
+      w, x, tokens, n, k, ldw, ldx, gemm_detail::EpiResid{resid, ldr}, st);
 }
 // GemmResid, then nout[t][:] = bf16 RMSNorm(resid[t]) * nw for every row (n =
 // 1024, k % 64 == 0): bit-identical to GemmResid followed by the row-norm
@@ -676,14 +681,22 @@ inline void GemmGateUpSilu(const uint16_t* w, const uint16_t* x, uint16_t* out,
           gemm_detail::EpiSiluMul{out, ldo}, st,
           gemm_detail::RowMapGateUp{inter});
 }
-// GemmGateUpSilu in blocks of 64 features x 256 tokens, as GemmResidShort: the
-// same bits, k % 64 == 0.
+template<int WF, int WT>
 inline void GemmGateUpSiluShort(const uint16_t* w, const uint16_t* x,
                                 uint16_t* out, int tokens, int inter, int k,
                                 int ldw, int ldx, int ldo, hipStream_t st = 0) {
-  gemm_detail::LaunchCfg<1, 4, 4, 4, 4>(w, x, tokens, 2 * inter, k, ldw, ldx,
-                                        gemm_detail::EpiSiluMul{out, ldo}, st,
-                                        gemm_detail::RowMapGateUp{inter});
+  gemm_detail::LaunchCfg<WF, WT, 4, 4, 4>(w, x, tokens, 2 * inter, k, ldw, ldx,
+                                          gemm_detail::EpiSiluMul{out, ldo}, st,
+                                          gemm_detail::RowMapGateUp{inter});
+}
+// WF = 2: a block is one head.
+template<int WT>
+inline void GemmQkvPrepShort(const uint16_t* w, const uint16_t* x, int tokens,
+                             int k, int ldw, int ldx,
+                             const gemm_detail::EpiQkvPrep& epi,
+                             hipStream_t st = 0) {
+  gemm_detail::LaunchCfg<2, WT, 4, 4, 4>(w, x, tokens, 4096, k, ldw, ldx, epi,
+                                         st);
 }
 inline void GemmQkvPrep(const uint16_t* w, const uint16_t* x, int tokens, int k,
                         int ldw, int ldx, const gemm_detail::EpiQkvPrep& epi,
