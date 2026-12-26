@@ -3,6 +3,7 @@
 #include <gufo/gguf.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <filesystem>
 #include <iomanip>
@@ -21,6 +22,7 @@
 #include <variant>
 #include <vector>
 
+#include "src/formats/gguf/cpp/tensor_sizer.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/platform/os/mapped_file.hpp"
 
@@ -30,6 +32,8 @@ namespace {
 
 // Host memory the descriptors of one file may take.
 constexpr std::size_t kDescriptorBudget = std::size_t{128} * 1024 * 1024;
+
+std::atomic<TensorSizer> g_tensor_sizer{nullptr};
 
 std::string UnsizedError(std::string_view name) {
   return "Invalid GGUF tensor shape or unsupported storage type: " +
@@ -394,6 +398,10 @@ std::unique_ptr<GgufReader> GgufReader::OpenMemory(const void* data,
   return reader;
 }
 
+void SetTensorSizer(TensorSizer sizer) noexcept {
+  g_tensor_sizer.store(sizer, std::memory_order_release);
+}
+
 bool GgufReader::ParseHeaders(std::string* error_msg, GgufOpenOptions options) {
   struct Context {
     GgufReader* reader;
@@ -416,14 +424,20 @@ bool GgufReader::ParseHeaders(std::string* error_msg, GgufOpenOptions options) {
       .string_item_bytes = sizeof(std::string_view),
       .allow_unsized_tensors = options.allow_unsized_tensors ? 1 : 0};
   // No exception may cross the Rust frames; it is rethrown below.
-  const auto tensor_bytes = [](void*, std::uint32_t type,
+  const auto tensor_bytes = [](void* opaque, std::uint32_t type,
                                std::uint64_t elements,
                                std::uint64_t first_dimension) noexcept {
     const auto ggml_type = static_cast<GgmlType>(type);
     const auto block = core::QuantizedBlockElements(ggml_type);
-    return block != 0 && first_dimension % block != 0
-               ? std::size_t{0}
-               : EncodedSizeBytes(ggml_type, elements);
+    if (block != 0 && first_dimension % block != 0)
+      return std::size_t{0};
+    const auto bytes = EncodedSizeBytes(ggml_type, elements);
+    const auto sizer = g_tensor_sizer.load(std::memory_order_acquire);
+    // The parser delivered every metadata entry before the first tensor.
+    return bytes == 0 && sizer != nullptr
+               ? sizer(*static_cast<const Context*>(opaque)->reader, type,
+                       elements, first_dimension)
+               : bytes;
   };
   const auto counts = [](void* opaque, std::size_t metadata_count,
                          std::size_t tensor_count) noexcept {

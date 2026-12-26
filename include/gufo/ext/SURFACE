@@ -42,6 +42,7 @@ include/gufo/ext/experimental/state_memory.hpp
 include/gufo/ext/experimental/steering_device.hpp
 include/gufo/ext/experimental/steering_kernels.hpp
 include/gufo/ext/experimental/storage_medium.hpp
+include/gufo/ext/experimental/tensor_format.hpp
 include/gufo/ext/experimental/text_lora.hpp
 include/gufo/ext/experimental/text_tp.hpp
 include/gufo/ext/experimental/tp_communicator.hpp
@@ -271,6 +272,7 @@ src/runtime/model/reasoning.hpp
 src/runtime/model/session_mode.hpp
 src/runtime/quant/ggml_dequant.hpp
 src/runtime/quant/ggml_gemm.hpp
+src/runtime/quant/tensor_format.hpp
 src/runtime/sampling/sampling.hpp
 src/runtime/sampling/text_sampling_defaults.hpp
 src/runtime/sched/cancellable_gate.hpp
