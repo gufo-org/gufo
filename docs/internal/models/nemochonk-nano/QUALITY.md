@@ -23,28 +23,57 @@ The tokenizer matches `llama-tokenize` on a 4,447-token mixed document.
 
 ## Vision against the official checkpoint
 
-As of December 20, 2026, `nemochonk_nano_vision_check` compares the
-encoder's rows with `tests/oracle/nemochonk_vision_reference.py`, the fork's
-graph in PyTorch on the CPU over the official `consolidated` tensors
-(mistralai revision `8b1fcd46`) and mistral-common's preprocessing. The
-encoder reads the reference's pixels; Gufo's own PNG pixels are bit-exact.
+As of December 26, 2026, the reference is `encode` of
+`tests/oracle/nemochonk_vision_reference.py`, the fork's graph in PyTorch on
+the CPU, in FP32 and over the mmproj's weights, which equal the official
+checkpoint's. It reads Gufo's pixels, which are bit-exact with
+mistral-common's for PNG. Relative L2 distance of the output rows, with the
+official BF16 arithmetic as the control:
 
-| Image | Rows | Gufo vs F32: mean cosine, rel L2 | Torch BF16 vs F32: rel L2 |
-| --- | ---: | --- | ---: |
-| Pattern 420 × 300 | 165 | 0.99724, 6.7% | 11.0% |
-| Transparent PNG 420 × 300 | 165 | 0.99500, 13.0% | 7.7% |
-| Checker 1,900 × 1,200 | 1,925 | 0.99388, 12.2% | 11.7% |
-| Shapes 800 × 500 | 522 | 0.98602, 15.5% | 16.6% |
+| Image | Rows | Official BF16 | Before | Now |
+| --- | ---: | ---: | ---: | ---: |
+| 7 × 5 | 1 | 2.8% | 5.4% | 0.1% |
+| Texture 1,540 × 28 | 55 | 14.0% | 10.4% | 0.6% |
+| Photo 224 × 224 | 64 | 22.8% | 28.9% | 1.5% |
+| Photo 448 × 336 | 192 | 8.9% | 10.6% | 0.9% |
+| Receipt 400 × 600 | 330 | 12.1% | 13.4% | 1.2% |
+| Photo 640 × 480 | 414 | 13.8% | 16.6% | 3.2% |
+| Photo 1,024 × 683 | 925 | not run | 33.0% | 8.1% |
+| Photo 1,024 × 1,024 | 1,369 | not run | 19.9% | 3.2% |
+| Photo 1,920 × 1,080 | 1,705 | not run | 17.7% | 2.9% |
+| Checker 1,900 × 1,200 | 1,925 | not run | 10.1% | 1.0% |
+| Photo 4,032 × 3,024 | 2,310 | not run | 18.0% | 3.3% |
+| Photo 1,540 × 1,540 | 3,025 | not run | 17.0% | 1.4% |
+| Noise 1,540 × 1,540 | 3,025 | not run | 9.4% | 0.5% |
 
-Gufo is as close to F32 as BF16 itself is: 11.8% mean rel L2 over the four
-images, against 11.75% for Torch BF16. Which image lands closer moves with
-any change of rounding. The hipblasGemmEx encoder measured 5.4, 8.8, 11.7
-and 16.4%, and the 32-key attention alone 6.2, 7.7, 11.2 and 14.0%. Each
-GEMM rounds as well with hipBLASLt as with hipblasGemmEx: 99.9% of outputs
-are the correctly rounded BF16 of an FP64 product. A JPEG decoded by Gufo instead of
-Pillow moves the rows of a 420 × 300 pattern by 10% rel L2. Over HTTP, the
-model reads shapes, colors and text in the test images; greedy answers are
-the same with and without MTP, and a second turn reuses the image prefix.
+"Before" is Gufo `12fc67413`, whose residual and activations were BF16. The
+difference moves greedy replies, so the encoder was also compared on its
+answers, UD-Q4_K_XL with MTP and `reasoning_effort` `low`:
+
+| Test | Before | Now |
+| --- | ---: | ---: |
+| 200 images with known answers: small text, counting, grids, tables, a label in noise | 0.954 | 0.956 |
+| 60 prompts of 4 to 9 drawn images, all described right | 60 | 60 |
+| 120 prompts of 5 to 9 shapes and photos, a description missing | 4 | 3 |
+| 300 images of four small codes, codes read right of 1,200 | 1,076 | 1,065 |
+| 900 more of these images, codes read right of 3,600 | 3,327 | 3,330 |
+
+On the first 300 images, main alone read 11 codes and the new encoder alone 5
+(replies cut at the token limit left out), which chance explains (sign test
+p = 0.21) but a small loss would too. The 900 images were made to decide it:
+15 codes to 15, and 26 to 29 with the cut replies.
+
+`nemochonk_nano_vision_kernels_test` compares every kernel with FP64 loops,
+including activations beyond FP16's range.
+`nemochonk_nano_vision_check --together` checks that an image keeps its bits
+when it is encoded with others, with yields or after a cancelled encode.
+Images of one colour, checkerboards of 1, 14 and 28 pixels, noise and extreme
+shapes give finite rows.
+
+Greedy answers about three images, and to a second question on each, are the
+same with and without MTP, and the second turn reuses the whole first prompt.
+As of December 20, 2026, a JPEG decoded by Gufo instead of Pillow moves the
+rows of a 420 × 300 pattern by 10%.
 
 ## Streamed experts
 

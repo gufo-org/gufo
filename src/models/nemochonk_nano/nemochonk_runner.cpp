@@ -70,6 +70,9 @@ constexpr std::string_view kModelId = "nemochonk-nano-95b-a7b-q4";
 constexpr std::string_view kStateAbi = "nemochonk-hip-v1";
 /// Layer groups a pass may be split into (40 trunk blocks).
 constexpr std::size_t kMaxLayerGroups = 8;
+/// Images of a request decoded at a time: a 32-megapixel one takes up to
+/// 224 MiB meanwhile.
+constexpr std::size_t kDecodeThreads = 4;
 /// Streamed experts: host memory left free after the expert cache (the first
 /// prompt's buffers, transient peaks, margin against swap), and the automatic
 /// RAM prompt-cache budget per session, which would otherwise take half of
@@ -369,7 +372,7 @@ public:
       spec_ = std::make_unique<NemoChonkVerifyShared>(*access_->engine, *tok_);
     picker_ = std::make_unique<CoupledPicker>();
     if (vision_) {
-      vision_identity_ = "nemochonk-vision-v1:" + vision_->identity();
+      vision_identity_ = "nemochonk-vision-v2:" + vision_->identity();
       const auto img = tok_->FindSpecial(nt::control::kImg);
       const auto brk = tok_->FindSpecial(nt::control::kImgBreak);
       const auto end = tok_->FindSpecial(nt::control::kImgEnd);
@@ -530,21 +533,27 @@ public:
       const g::ChatRequest& request) const override {
     // Images: decoded first (each one's grid sets its tokens), in the order
     // the adapter numbers them.
-    std::vector<std::unique_ptr<ImageEntry>> images;
+    const auto parts = ga::Images(request);
+    std::vector<std::unique_ptr<ImageEntry>> images(parts.size());
+    v::ParallelRanges(
+        parts.size(), 1, kDecodeThreads,
+        [&](std::size_t begin, std::size_t end) {
+          for (std::size_t i = begin; i < end; ++i) {
+            const auto& bytes = parts[i]->bytes;
+            if (!vision_)
+              throw std::invalid_argument(
+                  "image input requires the model's mmproj (--mmproj)");
+            if (!bytes || bytes->empty())
+              throw std::invalid_argument("empty image");
+            // detail is ignored, as by the official server: every image is
+            // read at its own size up to 1540 pixels a side.
+            images[i] = std::make_unique<ImageEntry>();
+            images[i]->image = Decoded(*bytes);
+          }
+        });
     std::vector<nt::ImageTokens> grids;
-    for (const auto* part : ga::Images(request)) {
-      if (!vision_)
-        throw std::invalid_argument(
-            "image input requires the model's mmproj (--mmproj)");
-      if (!part->bytes || part->bytes->empty())
-        throw std::invalid_argument("empty image");
-      // detail is ignored, as by the official server: every image is read
-      // at its own size up to 1540 pixels a side.
-      auto entry = std::make_unique<ImageEntry>();
-      entry->image = Decoded(*part->bytes);
+    for (const auto& entry : images)
       grids.push_back({entry->image->grid.cols, entry->image->grid.rows});
-      images.push_back(std::move(entry));
-    }
     // The template writes <s> itself; nothing is added around it.
     const nt::Rendered rendered = ga::Render(request);
     nt::PromptTokens pt;
@@ -1348,30 +1357,70 @@ private:
     });
   }
 
-  /// The image's encoder rows: from the image cache, or encoded once (one
-  /// image at a time) into rows of their own.
-  void EnsureRows(ImageEntry& e) const {
-    const std::lock_guard entry_lock(e.mutex);
-    if (e.rows != nullptr)
-      return;
-    const v::ImageGrid& grid = e.image->grid;
-    if ((e.rows = image_cache_.FindRows(e.image->digest)) != nullptr) {
-      if (e.rows->count != grid.embeddings())
+  /// Gives each image its encoder rows: from the image cache, or encoded
+  /// here, several small images together. Between submissions, the host's
+  /// decode round runs for other requests, and a cancelled request stops.
+  void EnsureRows(NemoChonkState& st,
+                  std::span<ImageEntry* const> entries) const {
+    const auto find = [&](ImageEntry& e) {
+      const std::lock_guard lock(e.mutex);
+      if (e.rows == nullptr)
+        e.rows = image_cache_.FindRows(e.image->digest);
+      if (e.rows != nullptr && e.rows->count != e.image->grid.embeddings())
         throw std::logic_error("nemochonk: cached image rows do not match");
+      return e.rows != nullptr;
+    };
+    std::vector<ImageEntry*> missing;
+    for (auto* e : entries)
+      if (!find(*e))
+        missing.push_back(e);
+    if (missing.empty())
       return;
-    }
     const std::lock_guard lock(vision_mutex_);
-    const auto& img = e.image->image;
-    const std::vector<float> pixels =
-        v::Preprocess(img.rgb, img.width, img.height, grid);
-    auto rows = std::make_shared<v::ImageRows>();
-    rows->count = grid.embeddings();
-    HipCheck(gufo::hip::AllocateDevice(reinterpret_cast<void**>(&rows->device),
-                                       rows->bytes()),
-             "image rows");
-    vision_->Encode(pixels, grid, rows->device, vision_stream_);
-    image_cache_.PutRows(e.image->digest, rows);
-    e.rows = std::move(rows);
+    v::VisionEncoder::Hooks hooks;
+    hooks.check = [&] {
+      if (st.cancelled && st.cancelled())
+        throw PrefillCancelled();
+    };
+    if (st.prefill_yield_groups() >= 2)
+      hooks.yield = [&] { st.YieldPrefill(); };
+    for (std::size_t next = 0; next < missing.size();) {
+      std::vector<v::VisionEncoder::Input> inputs;
+      std::vector<ImageEntry*> encoded;
+      std::vector<std::shared_ptr<v::ImageRows>> rows;
+      std::size_t patches = 0;
+      for (; next < missing.size(); ++next) {
+        auto& e = *missing[next];
+        // Another request, or this one, may have encoded the same image.
+        if (find(e))
+          continue;
+        const auto& [digest, img, grid] = *e.image;
+        if (std::ranges::any_of(encoded, [&](const auto* other) {
+              return other->image->digest == digest;
+            }))
+          break;
+        patches += grid.patches();
+        if (!inputs.empty() && patches > v::VisionEncoder::kBatchPatches)
+          break;
+        auto out = std::make_shared<v::ImageRows>();
+        out->count = grid.embeddings();
+        HipCheck(gufo::hip::AllocateDevice(
+                     reinterpret_cast<void**>(&out->device), out->bytes()),
+                 "image rows");
+        inputs.push_back({grid, out->device, [&](std::span<float> pixels) {
+                            v::Preprocess(img.rgb, img.width, img.height, grid,
+                                          pixels);
+                          }});
+        rows.push_back(std::move(out));
+        encoded.push_back(&e);
+      }
+      vision_->Encode(inputs, vision_stream_, hooks);
+      for (std::size_t i = 0; i < encoded.size(); ++i) {
+        image_cache_.PutRows(encoded[i]->image->digest, rows[i]);
+        const std::lock_guard entry_lock(encoded[i]->mutex);
+        encoded[i]->rows = std::move(rows[i]);
+      }
+    }
   }
 
   /// The input rows of the images a pass of `n` tokens from `offset`
@@ -1382,10 +1431,12 @@ private:
     std::vector<Session::InputRows> out;
     if (!st.prompt)
       return out;
-    for (const auto& e : st.prompt->images) {
-      if (e->first >= offset + n || e->first + e->tokens() <= offset)
-        continue;
-      EnsureRows(*e);
+    std::vector<ImageEntry*> entries;
+    for (const auto& e : st.prompt->images)
+      if (e->first < offset + n && e->first + e->tokens() > offset)
+        entries.push_back(e.get());
+    EnsureRows(st, entries);
+    for (const auto* e : entries) {
       const auto cols = static_cast<std::size_t>(e->image->grid.cols);
       for (int r = 0; r < e->image->grid.rows; ++r) {
         const auto row = static_cast<std::size_t>(r);

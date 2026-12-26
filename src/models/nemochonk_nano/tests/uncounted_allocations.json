@@ -28,8 +28,7 @@
       "NemoChonkVerifyShared": [1, "counted by NemoChonkVerifyShared::Count with the same size"]
     },
     "vision/nemochonk_vision_encoder.hip": {
-      "ToBf16Bits": [1, "the scratch of an image, made when one is encoded"],
-      "Widen": [1, "Impl::Alloc, the counted path itself"]
+      "Check": [1, "Buffer: the weights, counted by HeapBytes with the same size, the upload's staging, freed by Upload, and the scratch of an image"]
     }
   }
 }
