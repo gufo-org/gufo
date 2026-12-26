@@ -48,6 +48,10 @@ cat /sys/class/drm/card*/device/mem_info_gtt_total    # MemTotal minus 4 GiB, in
 ulimit -l                                             # unlimited
 ```
 
+`gufo diagnose` also tries to pin 16 MiB and warns under `pinning` when it
+can't. It tests the shell it runs in; for a service, look for
+`cannot pin host memory` in the server log.
+
 Gufo runs with other values, but a GTT limit well below your RAM keeps the RAM
 cache from borrowing memory that sessions reserved and haven't used, and limited
 locked memory can stall GPU work for seconds while the kernel compacts memory.

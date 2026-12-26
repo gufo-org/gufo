@@ -95,6 +95,13 @@ handover, boot with `kho=off` to give that memory back.
   runs:** the host has less than about 2 GiB of available memory. Gufo
   finishes running requests, then gives RAM-cache memory back (the log shows
   `event=host_pressure_release`); retry, or close the other program.
+- **The log says `cannot pin host memory`:** the kernel may move buffers the
+  GPU uses and pause GPU work meanwhile. Raise the locked-memory limit
+  (`LimitMEMLOCK=infinity` for a systemd service, `memlock unlimited` in
+  `/etc/security/limits.d/` for your user, then log in again, or
+  `--ulimit memlock=-1` for a container); see
+  [memory settings](install/host.md#memory-settings). When the line says the
+  system refuses it, see [container](install/container.md).
 - **The model file is on a hard disk:** models with an n-gram table, such as
   Qwen4-35B-A3B, read table rows from the model file for every token. When
   the file sits on a spinning disk, or on storage whose random reads take

@@ -3,6 +3,11 @@ gufo_add_test(gpu_queues_test
   LIBS gufo_diagnostics gufo_platform
   LABELS cpu diagnostics serving)
 
+gufo_add_test(host_pin_test
+  SOURCES host_pin_test.cpp
+  LIBS gufo_diagnostics gufo_platform
+  LABELS cpu diagnostics)
+
 gufo_add_test(machine_inventory_test
   SOURCES machine_inventory_test.cpp
   LIBS gufo_diagnostics gufo_platform

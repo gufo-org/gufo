@@ -45,8 +45,19 @@ struct Machine<'a> {
     gtt: Option<GttAdvice>,
     npu: Option<Npu<'a>>,
     rdma: Option<Rdma<'a>>,
+    host_pin: Option<HostPin<'a>>,
     /// The servers on this machine, where they tell; not from the host.
     servers: Option<Result<Vec<Peer>, String>>,
+}
+
+/// Whether a trial buffer could be pinned for the GPU.
+#[derive(Debug, Clone, Default)]
+struct HostPin<'a> {
+    trial_bytes: u64,
+    /// The locked-memory limit; `None` without one.
+    limit_bytes: Option<u64>,
+    /// Why it could not be pinned, written by the host.
+    failure: Option<&'a [u8]>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -117,6 +128,8 @@ impl<'a> Machine<'a> {
         let bytes = |text: GufoCliBytes| unsafe { text.get() }.unwrap_or_default();
         // SAFETY: as the caller guarantees.
         let (npu, rdma) = unsafe { (machine.npu.as_ref(), machine.rdma.as_ref()) };
+        // SAFETY: as the caller guarantees.
+        let host_pin = unsafe { machine.host_pin.as_ref() };
         let Inventory { cpu, memory, gpu, toolchain, engine_revision } = inventory;
         let with_gtt = matches!(section, b"all" | b"inventory" | b"gpu");
         Self {
@@ -185,6 +198,11 @@ impl<'a> Machine<'a> {
                         })
                         .collect(),
                 )
+            }),
+            host_pin: host_pin.map(|pin| HostPin {
+                trial_bytes: pin.trial_bytes,
+                limit_bytes: (pin.limit_bytes != u64::MAX).then_some(pin.limit_bytes),
+                failure: (!pin.pinned).then(|| bytes(pin.failure)),
             }),
             servers: None,
         }
@@ -366,6 +384,22 @@ fn gtt_check(gtt: &GttAdvice, memory_bytes: u64) -> Check {
     check
 }
 
+/// GPU buffers in host memory are pinned so that the kernel does not move them.
+fn pinning_check(pin: &HostPin<'_>) -> Check {
+    let (status, message) = match pin.failure {
+        Some(failure) => (Status::Warn, failure.to_vec()),
+        None => {
+            let mib = pin.trial_bytes >> 20;
+            (Status::Pass, format!("Host memory can be pinned (a {mib} MiB trial)").into_bytes())
+        }
+    };
+    let mut check = Check::new("pinning", status, message);
+    check.number("trialBytes", pin.trial_bytes);
+    let limit = pin.limit_bytes.map_or_else(|| "unlimited".to_owned(), |limit| limit.to_string());
+    check.detail("lockedMemoryLimitBytes", limit);
+    check
+}
+
 /// An absent NPU is a warning: GPU paths do not need it.
 fn npu_check(npu: &Npu<'_>) -> Check {
     let (status, message) = match npu.opened {
@@ -534,6 +568,7 @@ impl<'a> Report<'a> {
         }
         // The host leaves out what the section does not ask for.
         checks.extend(machine.gtt.as_ref().map(|gtt| gtt_check(gtt, machine.memory_total_bytes)));
+        checks.extend(machine.host_pin.as_ref().map(pinning_check));
         checks.extend(machine.npu.as_ref().map(npu_check));
         checks.extend(machine.rdma.as_ref().map(rdma_check));
         if everything {

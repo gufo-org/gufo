@@ -10,4 +10,10 @@ int PinHostPages(void*, std::size_t) noexcept {
 
 void UnpinHostPages(int) noexcept {}
 
+std::optional<HostPinTrial> TryPinHostPages(std::size_t) noexcept {
+  return std::nullopt;
+}
+
+void ReportNextPinFailure(void (*)(const HostPinTrial&) noexcept) noexcept {}
+
 }  // namespace gufo::platform

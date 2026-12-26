@@ -11,6 +11,7 @@
 
 #include "src/platform/npu/npu.hpp"
 #include "src/platform/os/rdma.hpp"
+#include "src/runtime/diagnostics/host_pin.hpp"
 #include "src/runtime/diagnostics/machine_inventory.hpp"
 
 namespace gufo::cli {
@@ -101,6 +102,23 @@ struct RdmaState {
   }
 };
 
+// Whether a buffer larger than the usual locked-memory limit can be pinned.
+struct HostPinState {
+  std::optional<platform::HostPinTrial> trial{
+      platform::TryPinHostPages(diagnostics::kHostPinTrialBytes)};
+  std::string failure{trial ? diagnostics::DescribeHostPinFailure(*trial) : ""};
+
+  [[nodiscard]] std::optional<GufoCliHostPin> View() const {
+    if (!trial)
+      return std::nullopt;
+    return GufoCliHostPin{
+        .pinned = trial->pinned,
+        .trial_bytes = trial->bytes,
+        .limit_bytes = trial->limit_bytes.value_or(UINT64_MAX),
+        .failure = Bytes(failure)};
+  }
+};
+
 }  // namespace
 
 void CollectMachine(std::string_view section, void* context,
@@ -115,11 +133,16 @@ void CollectMachine(std::string_view section, void* context,
   std::optional<GufoCliRdma> rdma_view;
   if (everything || section == "rdma")
     rdma_view = rdma.emplace().View();
+  std::optional<HostPinState> pin;
+  std::optional<GufoCliHostPin> pin_view;
+  if (everything || section == "gpu")
+    pin_view = pin.emplace().View();
 
   const GufoCliMachine machine{
       .host = &host.View(),
       .npu = npu_view ? &*npu_view : nullptr,
       .rdma = rdma_view ? &*rdma_view : nullptr,
+      .host_pin = pin_view ? &*pin_view : nullptr,
   };
   result(context, &machine);
 }

@@ -167,9 +167,10 @@ public:
   [[nodiscard]] std::size_t BlockCount() const noexcept;
   [[nodiscard]] std::size_t CommittedBytes() const noexcept;
   [[nodiscard]] std::size_t PageCommitAllocations() const noexcept;
-  // Linux long-term pins prevent page migration in addition to GPU
-  // registration. Zero when io_uring or the caller's memlock limit refuses
-  // them; the existing registered-page path remains usable in that case.
+  // Bytes of host-page segments with a Linux long-term pin, which prevents
+  // page migration in addition to GPU registration. State pages are driver
+  // memory and never count. A segment whose pin io_uring or the caller's
+  // memlock limit refuses does not count either, and remains usable.
   [[nodiscard]] std::size_t LongTermPinnedBytes() const noexcept;
   // Ends loading: with state pages, later segments take free host pages
   // only, since a page made by reclaim may compact beside running work.
