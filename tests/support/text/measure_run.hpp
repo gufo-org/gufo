@@ -16,7 +16,7 @@ struct RunCache {
 };
 
 /// One run of `gufo bench`, as `Engine::measure` in
-/// src/cli/dispatch/src/text_engine.rs asks for it.
+/// src/cli/src/text/engine.rs asks for it.
 inline server::TextGenerationBackend::Result MeasureRun(
     server::TextGenerationBackend& backend, std::string_view prompt,
     std::size_t tokens, const sampling::SamplingConfig& sampling,

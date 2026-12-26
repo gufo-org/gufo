@@ -9,7 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* What the Rust commands (src/cli/dispatch) need from C++: the extensions and
+/* What the Rust commands (src/cli) need from C++: the extensions and
  * their options, the models behind `serve`, `transcribe`, `speak`, `decide`
  * and `video`, and what ROCm, the NPU and RDMA tell `diagnose` and `probe`.
  * `prompt`, `chat` and `bench` have their own table in gufo/cli.h.
@@ -656,7 +656,7 @@ typedef void (*GufoCliMachineFn)(GufoCliBytes section, void* context,
                                  GufoCliMachineResultFn result);
 
 /* What `gufo --version` and `gufo diagnose` report about the extensions; the
-   texts are in dispatch/src/extensions.rs. */
+   texts are in src/cli/src/diagnose/extensions.rs. */
 typedef struct GufoCliExtension {
   GufoCliBytes name;
   GufoCliBytes version;

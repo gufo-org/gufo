@@ -14,7 +14,7 @@ namespace gufo::cli {
 
 /// Reports each declaration of every provider that applies to `command`
 /// (`GufoCliHost::provider_options`). The Rust command line
-/// (src/cli/dispatch/src/provider.rs) selects and describes them.
+/// (src/cli/src/options/provider.rs) selects and describes them.
 void ReportProviderOptions(const ext::Registry& registry,
                            std::string_view command, void* context,
                            GufoCliProviderOptionFn add);
