@@ -610,6 +610,6 @@ io_uring, whatever the memlock limit.
 
 ## Restore streams
 
-The cache restores into sessions on a pool of two high-priority streams and
+The cache restores into sessions on a pool of two streams of their own and
 writes to disk on a stream of its own. On the shared transfer streams, a
 restore's copies used to wait behind other sessions' captures and persistence.

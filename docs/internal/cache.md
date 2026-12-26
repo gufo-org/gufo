@@ -928,20 +928,22 @@ A drained lease therefore queries its stream, which makes HIP take the queue
 back, and the next copy goes to the emptiest one. HIP does not document this;
 `transfer_pool_queue_test` checks it on the GPU.
 
-Restores lease their own native streams at the highest stream priority.
+Restores lease two native streams of their own. The streams ask for the
+highest priority, but HIP ignores stream priorities unless
+`DEBUG_HIP_IGNORE_STREAM_PRIORITY=0` is set, so only the separation counts.
 Restores beside running decoders instead copy on the GPU's SDMA copy engine
 (HSA async copy), outside every stream and compute queue, where the runtime has
 one (not on Windows). HIP pools streams onto a few hardware queues and gave a
-priority restore stream the executor stream's: beside decode, each restore copy
-then waited for a whole decode graph, and a 2.2 GB disk restore took 2.6 s
-instead of 0.25 s (Flash-Next, November 2026). A stream on a hardware queue of
-its own avoided the wait but cost one of the device's compute queues and
-doubled decode step time while it copied; the engine does neither. Alone it
-copies slower than the copy kernel on the two priority streams (54–65 against
+restore stream the executor stream's: beside decode, each restore copy then
+waited for a whole decode graph, and a 2.2 GB disk restore took 2.6 s instead
+of 0.25 s (Flash-Next, November 2026). A stream on a hardware queue of its own
+avoided the wait but cost one of the device's compute queues and doubled decode
+step time while it copied; the engine does neither. Alone it copies slower than
+the copy kernel on the two restore streams (54–65 against
 117–124 GB/s), so restores with nothing beside them keep those. The engine
 reads and writes by GPU address, so it copies device memory and registered
 host memory; anything else, and Qwen's FP32 K/V rows, go through the
-lease's priority stream.
+lease's restore stream.
 
 ## The disk tier
 
@@ -973,7 +975,7 @@ another prompt prefills, others wait to be admitted, or the restore will run
 inline, the request first waits while 16 workers read its checkpoint into the
 page cache (`event=disk_warm`) and the others proceed. Without the engine the
 copies would wait behind decode work: a 15K-token DeepSeek disk restore took
-1.1–1.3 s beside decode on priority streams instead of 0.1 s inline.
+1.1–1.3 s beside decode on the restore streams instead of 0.1 s inline.
 
 Learned divergence points (see above) are ordinary checkpoints, so they reach
 disk like any other and survive restarts.

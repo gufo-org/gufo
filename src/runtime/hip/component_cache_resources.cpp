@@ -36,10 +36,11 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
     Backing(std::size_t streams, std::size_t leases)
         : streams(leases ? leases : streams, streams) {}
     hip::TransferPool streams;
-    // Foreground restores: two native streams at the greatest priority. A
-    // restore's copies submit in milliseconds but used to complete only
-    // after other sessions' captures and persistence queued on the shared
-    // FIFO streams (up to 2.9 s measured); here 2.47 GB restore in 31 ms.
+    // Foreground restores: two native streams of their own (HIP ignores their
+    // priority by default, see transfer_pool.hpp). A restore's copies submit
+    // in milliseconds but used to complete only after other sessions' captures
+    // and persistence queued on the shared FIFO streams (up to 2.9 s
+    // measured); here 2.47 GB restore in 31 ms.
     // Restores beside decode (cache::BesideDecodeScope) copy on the GPU's
     // copy engine instead: on these streams each copy waited behind a whole
     // decode graph, as HIP pools them onto the executor's hardware queue
