@@ -40,8 +40,6 @@ __device__ float Sum(float v) {
     v += __shfl_xor(v, d, 32);
   return v;
 }
-using Scalars = const __attribute__((address_space(4))) float*;
-
 __device__ __forceinline__ float Swish(float x) {
   return x / (1 + expf(-x));
 }
@@ -144,77 +142,87 @@ __global__ void Row(float* state, RowStep step, int rows) {
 }
 
 // Subsampling convolutions of 3 x 3 with stride two over [time][bin][channel],
-// with their norm. A wave has the output channels of one bin; `w` is
-// [input channel][time][bin][output channel]. Inputs outside, and those of the
-// frames after the valid ones, count as zero.
-template<int Inputs, int Runs, class Use>
-__device__ __forceinline__ void Convolve(const float* x, const float* w,
-                                         const float* norm, int frames,
-                                         int bins, int valid_frames, int time,
-                                         int bin, const Use& use) {
-  constexpr int kBlock = Inputs < 8 ? Inputs : 8;
-  const int limit = min(frames, valid_frames);
-  float sum[Runs]{};
+// with their norm. `w` is [input channel][time][bin][output channel]. Inputs
+// outside, and those of the frames after the valid ones, count as zero.
+constexpr int kConvolveThreads = 256;
+// One input channel, 128 output channels. A wave has one bin.
+__global__ __launch_bounds__(kConvolveThreads) void FirstConvolution(
+    const float* x, const float* w, const float* norm, float* y, int frames,
+    int valid_frames) {
+  constexpr int kBins = 128, kRuns = 4;
+  const int lane = threadIdx.x % 32;
+  const int bin = blockIdx.x * (kConvolveThreads / 32) +
+                  __builtin_amdgcn_readfirstlane(threadIdx.x / 32);
+  const int time = blockIdx.y, limit = min(frames, valid_frames);
+  float sum[kRuns]{};
+#pragma unroll
+  for (int tap = 0; tap < 9; ++tap) {
+    const int t = time * 2 + tap / 3 - 1, f = bin * 2 + tap % 3 - 1;
+    const bool inside = t >= 0 && t < limit && f >= 0 && f < kBins;
+    const float input = inside ? x[t * kBins + f] : 0.0F;
+#pragma unroll
+    for (int run = 0; run < kRuns; ++run)
+      sum[run] = fmaf(input, w[(tap * kRuns + run) * 32 + lane], sum[run]);
+  }
+  NormalizeCentered(sum, norm);
+#pragma unroll
+  for (int run = 0; run < kRuns; ++run)
+    y[(time * (kBins / 2) + bin) * 128 + run * 32 + lane] = sum[run];
+}
+// 128 input channels, 32 output channels, which are the lanes. A wave has eight
+// bins, which share the weights and most inputs. A row of the result has all
+// bins.
+__global__ __launch_bounds__(128) void SecondConvolution(
+    const float* x, const float* w, const float* norm, std::uint16_t* parts,
+    int frames, int valid_frames, int rows) {
+  constexpr int kBins = 64, kChannels = 128, kWaveBins = 8, kBlock = 8;
+  constexpr int kInputBins = kWaveBins * 2 + 1;
+  const int lane = threadIdx.x % 32;
+  const int first_bin =
+      __builtin_amdgcn_readfirstlane(threadIdx.x / 32) * kWaveBins;
+  const int time = blockIdx.x, limit = min(frames, valid_frames);
+  float sum[kWaveBins]{};
 #pragma nounroll
-  for (int first = 0; first < Inputs; first += kBlock) {
-    float inputs[3][3][kBlock];
+  for (int block = 0; block < kChannels; block += kBlock) {
+    // Every eight lanes have the same eight input channels.
+    float inputs[3][kInputBins], weights[kBlock][9];
 #pragma unroll
     for (int dt = 0; dt < 3; ++dt) {
       const int t = time * 2 + dt - 1;
 #pragma unroll
-      for (int df = 0; df < 3; ++df) {
-        const int f = bin * 2 + df - 1;
-        const bool inside = t >= 0 && t < limit && f >= 0 && f < bins;
-        const Scalars at =
-            (Scalars)(x + (inside ? (std::size_t(t) * bins + f) * Inputs + first
-                                  : 0));
-#pragma unroll
-        for (int i = 0; i < kBlock; ++i)
-          inputs[dt][df][i] = inside ? at[i] : 0.0F;
+      for (int df = 0; df < kInputBins; ++df) {
+        const int f = first_bin * 2 + df - 1;
+        const bool inside = t >= 0 && t < limit && f >= 0 && f < kBins;
+        const float value =
+            x[inside ? (t * kBins + f) * kChannels + block + lane % 8 : 0];
+        inputs[dt][df] = inside ? value : 0.0F;
       }
     }
 #pragma unroll
     for (int i = 0; i < kBlock; ++i)
 #pragma unroll
       for (int tap = 0; tap < 9; ++tap)
+        weights[i][tap] = w[((block + i) * 9 + tap) * 32 + lane];
+    Repeat<kBlock>([&](auto i) {
+      constexpr unsigned kFromLane = i * 0x249249U;
 #pragma unroll
-        for (int run = 0; run < Runs; ++run)
-          sum[run] = fmaf(inputs[tap / 3][tap % 3][i],
-                          w[(((first + i) * 9 + tap) * Runs + run) * 32 +
-                            threadIdx.x % 32],
-                          sum[run]);
+      for (int tap = 0; tap < 9; ++tap)
+#pragma unroll
+        for (int bin = 0; bin < kWaveBins; ++bin)
+          sum[bin] = fmaf(
+              __uint_as_float(__builtin_amdgcn_mov_dpp8(
+                  __float_as_uint(inputs[tap / 3][bin * 2 + tap % 3]),
+                  kFromLane)),
+              weights[i][tap], sum[bin]);
+    });
   }
-  NormalizeCentered(sum, norm);
-  use(sum);
-}
-constexpr int kConvolveWaves = 8;
-// One input channel, 128 output channels.
-__global__ __launch_bounds__(kConvolveWaves * 32) void FirstConvolution(
-    const float* x, const float* w, const float* norm, float* y, int frames,
-    int valid_frames) {
-  const int bin = blockIdx.x * kConvolveWaves +
-                  __builtin_amdgcn_readfirstlane(threadIdx.x / 32);
-  const int time = blockIdx.y;
-  Convolve<1, 4>(x, w, norm, frames, 128, valid_frames, time, bin,
-                 [&](const float(&sum)[4]) {
 #pragma unroll
-                   for (int run = 0; run < 4; ++run)
-                     y[(time * 64 + bin) * 128 + run * 32 +
-                       threadIdx.x % 32] = sum[run];
-                 });
-}
-// 128 input channels, 32 output channels. A row of the result has all bins.
-__global__ __launch_bounds__(kConvolveWaves * 32) void SecondConvolution(
-    const float* x, const float* w, const float* norm, std::uint16_t* parts,
-    int frames, int valid_frames, int rows) {
-  const int bin = blockIdx.x * kConvolveWaves +
-                  __builtin_amdgcn_readfirstlane(threadIdx.x / 32);
-  const int time = blockIdx.y;
-  Convolve<128, 1>(x, w, norm, frames, 64, valid_frames, time, bin,
-                   [&](const float(&sum)[1]) {
-                     StoreExactLanes(parts, rows, time, 1024,
-                                     bin * 32 + threadIdx.x % 32, sum[0]);
-                   });
+  for (int bin = 0; bin < kWaveBins; ++bin) {
+    float row[1] = {sum[bin]};
+    NormalizeCentered(row, norm);
+    StoreExactLanes(parts, rows, time, 1024, (first_bin + bin) * 32 + lane,
+                    row[0]);
+  }
 }
 
 // Causal convolution of each channel over five rows, norm and activation.
@@ -468,12 +476,11 @@ const float* AudioRuntime::Run(const AudioFeatures& features,
                            hipMemcpyHostToDevice, a.stream));
   const std::string s = "audio_tower.subsample_conv_projection.";
   std::uint16_t* const parts = a.Parts(a.parts);
-  FirstConvolution<<<dim3(64 / kConvolveWaves, n0), kConvolveWaves * 32, 0,
+  FirstConvolution<<<dim3(64 * 32 / kConvolveThreads, n0), kConvolveThreads, 0,
                      a.stream>>>(a.input.data, a.W(s + "layer0.conv.weight"),
                                  a.W(s + "layer0.norm.weight"), a.conv.data,
                                  frames, valid_frames);
-  SecondConvolution<<<dim3(32 / kConvolveWaves, n), kConvolveWaves * 32, 0,
-                      a.stream>>>(a.conv.data, a.W(s + "layer1.conv.weight"),
+  SecondConvolution<<<n, 128, 0, a.stream>>>(a.conv.data, a.W(s + "layer1.conv.weight"),
                                   a.W(s + "layer1.norm.weight"), parts, n0,
                                   (valid_frames + 1) / 2, n);
   a.Project(ExactUse::kStore, s + "input_proj_linear.weight", a.parts,
