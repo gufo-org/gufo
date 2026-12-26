@@ -709,37 +709,24 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
         "Responses still rejects a malformed function tool");
   }
 
-  // reasoning.summary is accepted and ignored; effort still applies; a
-  // genuinely unknown reasoning member still fails.
+  // reasoning.summary and reasoning.context are accepted and ignored; effort
+  // still applies; a genuinely unknown reasoning member still fails.
   {
     gufo::server::ChatRequest chat;
-    Expect(!gufo::test::DecodeResponseControls(
-               gufo::json::parse(
-                   R"({"reasoning":{"effort":"low","summary":"auto"}})"),
-               &chat) &&
-               chat.reasoning.enabled == true &&
-               chat.reasoning.effort == gufo::ReasoningEffort::kLow,
-           "reasoning.summary is accepted while effort still applies");
+    Expect(
+        !gufo::test::DecodeResponseControls(
+            gufo::json::parse(
+                R"({"reasoning":{"effort":"low","summary":"auto","context":"current_turn"}})"),
+            &chat) &&
+            chat.reasoning.enabled == true &&
+            chat.reasoning.effort == gufo::ReasoningEffort::kLow &&
+            !chat.reasoning.preserve_thinking.has_value(),
+        "reasoning.summary and context are accepted while effort applies");
     Expect(gufo::test::DecodeResponseControls(
                gufo::json::parse(R"({"reasoning":{"effort":"low","bogus":1}})"),
                &chat)
                .has_value(),
            "Unknown reasoning members are still rejected");
-  }
-
-  // reasoning.context selects which replayed reasoning the prompt keeps.
-  {
-    const auto context = [](const char* body) {
-      gufo::server::ChatRequest chat;
-      const bool ok =
-          !gufo::test::DecodeResponseControls(gufo::json::parse(body), &chat);
-      return std::pair{ok, chat.reasoning.preserve_thinking};
-    };
-    Expect(context(R"({"reasoning":{"context":"all_turns"}})") ==
-               std::pair{true, std::optional<bool>{true}},
-           "reasoning.context all_turns keeps every turn's reasoning");
-    Expect(!context(R"({"reasoning":{"context":"everything"}})").first,
-           "An unknown reasoning.context is rejected");
   }
 
   // text.verbosity is accepted and leaves the response format unset;

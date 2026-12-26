@@ -155,25 +155,9 @@ pub fn responses(body: &Value, reasoning: &mut Reasoning) -> Outcome<()> {
         return Err(bad_request("invalid_reasoning", "'reasoning' must be an object"));
     };
     for (key, value) in object.members() {
-        if key == "summary" {
-            continue; // Local reasoning is always sent.
-        }
-        if key == "context" {
-            if matches!(value, Value::Null) {
-                continue;
-            }
-            // Selects `preserve_thinking`; auto keeps the model's default.
-            match value.as_str() {
-                Some("auto") => {}
-                Some("current_turn") => reasoning.preserve_thinking = Some(false),
-                Some("all_turns") => reasoning.preserve_thinking = Some(true),
-                _ => {
-                    return Err(bad_request(
-                        "invalid_reasoning",
-                        "'reasoning.context' must be auto, current_turn, or all_turns",
-                    ));
-                }
-            }
+        // Local reasoning is always sent, and the server's settings decide which
+        // replayed reasoning the prompt keeps.
+        if key == "summary" || key == "context" {
             continue;
         }
         if key != "effort" {
@@ -312,20 +296,21 @@ mod tests {
         );
     }
 
-    fn context(text: &str) -> Outcome<Option<bool>> {
-        let body = parse_value(text.as_bytes(), Limits::NONE).unwrap();
-        let mut options = Reasoning::default();
-        responses(&body, &mut options).map(|()| options.preserve_thinking)
-    }
-
     #[test]
-    fn responses_context_selects_replayed_reasoning() {
-        assert_eq!(context(r#"{"reasoning":{"context":"current_turn"}}"#), Ok(Some(false)));
-        assert_eq!(context(r#"{"reasoning":{"context":"all_turns"}}"#), Ok(Some(true)));
-        assert_eq!(context(r#"{"reasoning":{"context":"auto"}}"#), Ok(None));
-        assert_eq!(context(r#"{"reasoning":{"context":null}}"#), Ok(None));
-        assert!(context(r#"{"reasoning":{"context":"everything"}}"#).is_err());
-        assert!(context(r#"{"reasoning":{"context":1}}"#).is_err());
+    fn responses_ignore_summary_and_context() {
+        for (member, accepted) in [
+            (r#""summary":"auto""#, true),
+            (r#""context":"current_turn""#, true),
+            (r#""context":"all_turns""#, true),
+            (r#""context":null"#, true),
+            (r#""mode":"pro""#, false),
+        ] {
+            let text = format!(r#"{{"reasoning":{{{member}}}}}"#);
+            let body = parse_value(text.as_bytes(), Limits::NONE).unwrap();
+            let mut options = Reasoning { preserve_thinking: Some(true), ..Reasoning::default() };
+            assert_eq!(responses(&body, &mut options).is_ok(), accepted, "{member}");
+            assert_eq!(options.preserve_thinking, Some(true), "{member}");
+        }
     }
 
     #[test]

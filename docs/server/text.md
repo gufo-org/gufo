@@ -130,7 +130,6 @@ tools, `tool_choice` (`auto`, `any`, `tool`, `none`, with
 | Thinking off | `reasoning_effort: "none"` or `chat_template_kwargs.enable_thinking: false` | `reasoning.effort: "none"` | `thinking.type: "disabled"` |
 | Effort | `reasoning_effort` | `reasoning.effort` | `output_config.effort` |
 | Token budget | `reasoning_budget_tokens` | `reasoning_budget_tokens` | `thinking.budget_tokens` |
-| Earlier turns' reasoning | `chat_template_kwargs.preserve_thinking` | `reasoning.context` (`current_turn`, `all_turns`, `auto`) | — |
 
 Effort is `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, an instruction
 to the model rather than a limit. `--think`, `--reasoning-effort` and
