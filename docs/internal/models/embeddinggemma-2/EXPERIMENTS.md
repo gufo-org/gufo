@@ -22,6 +22,7 @@
 | 32 keys instead of 16 between two barriers of the attention | Rejected. Same bits, but 8,072 tokens are 6% slower. |
 
 | Reference image preprocessing | Retained. Uint8 antialiased bicubic resize rounds and saturates after each separable pass, with the same adaptive signed coefficient precision as Torch 2.12.0. Every resized patch byte matches the independent official processor fixtures, including extreme aspect ratios. |
+| Image resize in 16-bit weights and 32-bit sums, 48 bytes side by side | Retained. The same bytes as before for 647 shapes from 1 x 1 to 32,768 x 1,024 and all budgets, with no instruction set beyond the build's. A 640 x 480 image takes 2.2 ms instead of 7.6, one of 4,000 x 3,000 takes 21 instead of 66. On Gorgon Halo a GPU image request went from 50.6 to 44.9 ms. |
 | Vision padding removal | Retained. Only real patches run through the bidirectional vision encoder; reference padding keys are masked and pooled padding is discarded. Seven image/mixed-input probes retain cosine ≥0.9999 against official float32 outputs. |
 | Vision attention on matrix cores | Retained. The softmax weights stay float32: three BF16 numbers add up to each one exactly, and each gets its own product. A layer of 2,394 patches takes 0.90 ms instead of 17.95 ms, with the same error to a float64 oracle. Two BF16 parts keep only 16 bits of the weights and were rejected. |
 | Vision projections on matrix cores | Retained. Same kernels as the text encoder. With the attention, a 640 x 480 image takes 54 ms instead of 511 ms. |
