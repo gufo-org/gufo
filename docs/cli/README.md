@@ -34,6 +34,23 @@ Every command accepts `--help`; `gufo --version` prints the version and the
 built-in extensions. Unknown options and invalid
 combinations are errors, never silently ignored.
 
+## Shell completion
+
+Installing Gufo also installs completions for bash, zsh and fish, so Tab
+completes commands, options and file names. Open a new shell after installing.
+Bash needs the `bash-completion` package. Options that only an extension adds,
+such as `--npu`, and model IDs aren't completed. There are no completions on
+Windows.
+
+If you built from source into a prefix your shell doesn't search, such as
+`~/gufo`, load the file yourself:
+
+```sh
+source ~/gufo/share/bash-completion/completions/gufo             # ~/.bashrc
+fpath=(~/gufo/share/zsh/site-functions $fpath)                   # ~/.zshrc, before compinit
+source ~/gufo/share/fish/vendor_completions.d/gufo.fish          # ~/.config/fish/config.fish
+```
+
 ## Environment variables
 
 Options on the command line win over these.

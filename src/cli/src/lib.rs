@@ -12,6 +12,7 @@ mod banner;
 mod bench;
 mod capability;
 mod clock;
+mod completions;
 mod decide;
 mod diagnose;
 mod dispatch;
@@ -25,6 +26,7 @@ mod text;
 mod transcribe;
 mod video;
 
+pub use completions::command_tree;
 pub use gufo_program_model::{GufoCliBytes, GufoCliHost};
 pub use host::parse_abi::{gufo_cli_parse_command, gufo_cli_run_text_command};
 pub use program::{GufoCliArgumentFn, GufoCliRunFn, Program, run_program};

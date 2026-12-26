@@ -458,6 +458,15 @@ fn print_help(host: &impl Host, registry: &Registry, modality: &[u8]) {
     });
 }
 
+/// The command line of `gufo serve` in one command: the modalities, and the
+/// options of the default one, which need no modality before them.
+pub(crate) fn command() -> Command {
+    let of = |name: &'static str| (reader(name.as_bytes()).command)(name.as_bytes(), &[]);
+    of("llm")
+        .about("")
+        .subcommands(MODALITIES.iter().map(|&(name, about, _)| of(name).name(name).about(about)))
+}
+
 /// `gufo serve --help`: the server options and the modalities.
 fn overview() -> Vec<u8> {
     let modalities = MODALITIES.iter().map(|(name, about, _)| Command::new(*name).about(*about));

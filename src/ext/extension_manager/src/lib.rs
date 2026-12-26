@@ -35,4 +35,6 @@ pub use abi::{
     gufo_model_hub_endpoint, gufo_model_hub_escape, gufo_model_hub_get, model_ensure,
     model_resolve_arguments, model_run,
 };
+pub use command::command as extension_command;
+pub use model::command as model_command;
 pub use model::{ComponentPath, DRAFT_OPTIONS, Found, MissingModel};
