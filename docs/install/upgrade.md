@@ -28,7 +28,7 @@ Then:
    process keeps running the old binary.
 
 If your container keeps models in a folder mounted at `/models` or extensions
-in the volume `gufo-extensions`, move that folder to
+in the volume `gufo-extensions`, move the contents of that folder into
 `~/.local/share/gufo/models`, install the extensions again, and start the
 container with the [data folder](container.md) mounted.
 

@@ -1,7 +1,7 @@
 //! The bus as the server of this process uses it: one background thread, which
 //! nothing waits for but the end of the process.
 
-use crate::bus::{self, Bus, INFO};
+use crate::bus::{self, Bus, INFO, Place, boot_id};
 use crate::weights::weight_bytes;
 use crate::{Config, Peer, State};
 use std::ffi::OsStr;
@@ -66,8 +66,8 @@ impl Drop for Started {
     }
 }
 
-pub(crate) fn launch(config: Config, weight_bytes: u64) -> io::Result<Started> {
-    let bus = Arc::new(Bus::new(config, weight_bytes)?);
+pub(crate) fn launch(config: Config, boot: String, weight_bytes: u64) -> io::Result<Started> {
+    let bus = Arc::new(Bus::new(config, boot, weight_bytes)?);
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let (running, ended) = channel();
     let shared = bus.clone();
@@ -94,7 +94,7 @@ pub fn start(model: &[u8]) {
     };
     let log = config.log.clone();
     let weights = weight_bytes(Path::new(OsStr::from_bytes(model)));
-    match launch(config, weights) {
+    match boot_id().and_then(|boot| launch(config, boot, weights)) {
         Ok(started) => *server = Server::Started(started),
         Err(error) => log(INFO, format!("event=peers_unavailable reason=\"{error}\"").as_bytes()),
     }
@@ -118,11 +118,23 @@ pub fn set_state(state: State) {
 /// The servers that run, or why the list is not known. A system without a bus
 /// answers `None`. `data` is as in [`Config`].
 pub fn list(data: &Path) -> Option<Result<Vec<Peer>, String>> {
-    let read = || -> io::Result<Vec<Peer>> {
+    let data = data.to_owned();
+    let read = move || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-        let list = async { tokio::time::timeout(LIST_WAIT, bus::list(data, HANDOVER)).await };
-        let late = |_| io::Error::other("the process that keeps the list does not respond");
-        runtime.block_on(list).map_err(late)?
+        runtime.block_on(bus::list(&Place { data, boot: boot_id()? }, HANDOVER))
     };
-    Some(read().map_err(|error| error.to_string()))
+    Some(within(LIST_WAIT, read).map_err(|error| error.to_string()))
+}
+
+/// What `read` finds, or an error after `wait`. In a thread, as a file on a
+/// network drive that hangs holds up whoever asks for it.
+pub(crate) fn within<T: Send + 'static>(
+    wait: Duration,
+    read: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    let (found, answer) = channel();
+    Builder::new().name("peers-list".to_owned()).spawn(move || found.send(read()))?;
+    let late =
+        "the server that keeps the list, or the drive with the data folder, does not respond";
+    answer.recv_timeout(wait).map_err(|_| io::Error::other(late))?
 }

@@ -83,14 +83,16 @@ server that uses the same data folder takes part:
 
 - A [system unit](service.md#installed-binary) does when `User=` is your user.
 - A container does when it mounts the folder, as the
-  [`podman run` command](install/container.md) does. `gufo diagnose` lists the
-  same servers in the container and on the host. The process ID of a server in
-  a container is the one inside it, often 1. The
+  [`podman run` command](install/container.md) does. `gufo diagnose` then lists
+  the same servers in the container and on the host, unless a security policy
+  such as SELinux keeps the container from connecting to the host's servers. The
+  process ID of a server in a container is the one inside it, often 1. The
   [Quadlet unit](service.md#container-with-quadlet) mounts only the models, so
   its server runs alone.
 
-A server that can't write to the folder runs as usual and logs
-`event=peers_unavailable` once.
+A server that can't take part runs as usual and logs
+`event=peers_unavailable` once with the reason. If it can't write to the folder,
+it still joins a server that is already there.
 
 The [server reference](internal/server.md#troubleshooting-logs) describes the
 log lines and the rule behind the warning.

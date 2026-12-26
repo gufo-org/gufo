@@ -34,6 +34,8 @@ class Bus:
         self.program = program
         self.root = root
         self.directory = Path(root, "gufo", "peers")
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        self.socket = self.directory / f"bus-{boot}.sock"
         for model in ("model", "waits"):
             Path(root, model).mkdir()
 
@@ -50,7 +52,7 @@ class Bus:
         """What the host tells: its ID, and state and PID by name."""
         with contextlib.closing(socket.socket(socket.AF_UNIX)) as client:
             client.settimeout(1)
-            client.connect(str(self.directory / "bus.sock"))
+            client.connect(str(self.socket))
             line = json.loads(client.makefile().readline())
         members = [(member["status"], member["responding"])
                    for member in line["members"]]
@@ -260,16 +262,16 @@ def at_once(bus):
         bus.until(servers)
         for server in servers:
             kill(server)
-        assert (bus.directory / "bus.sock").exists()
+        assert bus.socket.exists()
 
 
 def mute_host(bus):
     """A host that takes connections and never answers slows down nobody."""
     bus.directory.mkdir(parents=True, mode=0o700)
-    with (open(bus.directory / "bus.lock", "w") as lock,
+    with (open(bus.socket.with_suffix(".lock"), "w") as lock,
           contextlib.closing(socket.socket(socket.AF_UNIX)) as listener):
         fcntl.flock(lock, fcntl.LOCK_EX)
-        listener.bind(str(bus.directory / "bus.sock"))
+        listener.bind(str(bus.socket))
         listener.listen()
         servers = [bus.start(name) for name in "ab"]
         for server in servers:

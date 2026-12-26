@@ -2593,10 +2593,17 @@ that its connection is open but was silent for 15 seconds. The servers also
 tell each other the most their caches give back when the machine runs short of
 memory, which `gufo diagnose` lists. This is information only: budgets and requests do not depend on it, and a server alone logs nothing.
 Up to 65 servers meet. `event=peers_unavailable` says once why a server does not
-take part, for example because it can't write to the data directory; it keeps
-trying. When two machines share the data directory over a network drive, the
-servers of the machine that started first meet, and those of the other run
-alone. Servers of different users do not meet. While the
+take part, for example because the data directory belongs to another user; it
+keeps trying. With a data directory it can't write to, a server joins one that is
+already there, but can't be the first. Servers of different users do not meet.
+
+The names of the socket and its lock file carry the boot ID of the machine, so
+machines that share the data directory over a network drive each have their own
+list. Every boot leaves its empty lock file, and its socket when the last server
+was killed. Gufo never removes them, as another machine may be using them; delete
+them when no server runs on any machine that uses the directory.
+
+While the
 server that hosts the socket is stopped but not ended (`event=peers_silent`), the
 others learn nothing new.
 

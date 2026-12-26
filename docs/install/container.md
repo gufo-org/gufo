@@ -23,6 +23,9 @@ podman run --rm \
 - `~/.local/share/gufo` holds [models](../models/README.md#model-files) and
   [extension modules](../extensions.md#modules), the same ones an installed
   Gufo uses. [Your servers](../several-servers.md) also find each other there.
+- If `~/.local/share/gufo/models` is a link to another disk, also mount the
+  folder it points to at the same path, such as `-v /data/models:/data/models`;
+  otherwise the link leads nowhere in the container.
 - `gufo serve` downloads a model given by its ID before it answers; keep the
   container running until the download ends. For a file of your own, put it in
   `~/.local/share/gufo/models` and pass

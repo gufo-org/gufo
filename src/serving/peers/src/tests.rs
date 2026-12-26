@@ -1,18 +1,18 @@
 //! The protocol and the bus within one process. What real processes do to
 //! each other, killed and stopped, is in tests/cli/serve/peers_program_test.py.
 
-use crate::bus;
+use crate::bus::{self, Place};
 use crate::fit::shortage;
 use crate::message::{
     self, LIST_BYTES, List, MAX_CONNECTIONS, Malformed, Message, Peer, STATUS_BYTES, Status,
 };
-use crate::server::{END_WAIT, Started, launch};
+use crate::server::{END_WAIT, Started, launch, within};
 use crate::weights::weight_bytes;
 use crate::{Config, Machine, Memory, Need, State};
 use gufo_testing::TempDir;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -177,6 +177,11 @@ struct Process {
 
 impl Process {
     fn new(base: &Path, model: &str, beat: Duration) -> Self {
+        Self::on("boot", base, model, beat)
+    }
+
+    /// A process on the machine with the boot ID `boot`.
+    fn on(boot: &str, base: &Path, model: &str, beat: Duration) -> Self {
         let (line, log) = channel();
         let (held, promised) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(GIB)));
         let (driver, readings) = (Arc::new(Mutex::new(())), Arc::new(AtomicU64::new(0)));
@@ -219,7 +224,7 @@ impl Process {
                 })
             }),
         };
-        let started = launch(config, 10 * GIB).unwrap();
+        let started = launch(config, boot.to_owned(), 10 * GIB).unwrap();
         Self { started, log, held, managed, promised, releasable, need, driver, readings }
     }
 
@@ -253,9 +258,14 @@ fn directory(base: &Path) -> PathBuf {
 }
 
 fn dial(base: &Path) -> std::io::Result<BufReader<UnixStream>> {
-    let stream = UnixStream::connect(base.join("gufo/peers/bus.sock"))?;
+    let stream = UnixStream::connect(base.join("gufo/peers/bus-boot.sock"))?;
     stream.set_read_timeout(Some(SOON))?;
     Ok(BufReader::new(stream))
+}
+
+/// The bus in `base` on the machine with the boot ID `boot`.
+fn place(base: &Path, boot: &str) -> Place {
+    Place { data: base.to_owned(), boot: boot.to_owned() }
 }
 
 /// The list, as a process hears it that only connects.
@@ -323,7 +333,7 @@ fn a_member_hears_states_and_memory() {
         let data = std::fs::metadata(directory(&base).join(name)).unwrap();
         data.permissions().mode() & 0o777
     };
-    assert_eq!((mode(""), mode("bus.sock"), mode("bus.lock")), (0o700, 0o600, 0o600));
+    assert_eq!((mode(""), mode("bus-boot.sock"), mode("bus-boot.lock")), (0o700, 0o600, 0o600));
     // The next host does not wait for the last one to come back.
     let _third = Process::new(&base, "third", LONG);
     models(&base, 2);
@@ -574,7 +584,7 @@ fn the_end_waits_only_a_moment_for_a_stuck_thread() {
         memory: Arc::new(Memory::default),
         machine: Arc::new(|| None),
     };
-    let started = launch(config, 0).unwrap();
+    let started = launch(config, "boot".to_owned(), 0).unwrap();
     stuck.recv_timeout(SOON).unwrap();
     let begin = Instant::now();
     drop(started);
@@ -588,8 +598,8 @@ fn processes_that_start_at_once_meet() {
         let base = TempDir::new("peers");
         if round % 2 == 0 {
             // What a killed host leaves.
-            drop(UnixListener::bind(directory(&base).join("bus.sock")).unwrap());
-            drop(UnixListener::bind(directory(&base).join("bus.new")).unwrap());
+            drop(UnixListener::bind(directory(&base).join("bus-boot.sock")).unwrap());
+            drop(UnixListener::bind(directory(&base).join("bus-boot.new")).unwrap());
         }
         let barrier = Barrier::new(5);
         let processes: Vec<_> = std::thread::scope(|scope| {
@@ -719,9 +729,9 @@ fn a_full_bus_takes_nobody_until_a_place_is_free() {
 #[test]
 fn a_faulty_host_leaves_the_others_alone_until_it_ends() {
     let base = TempDir::new("peers");
-    let lock = File::create(directory(&base).join("bus.lock")).unwrap();
+    let lock = File::create(directory(&base).join("bus-boot.lock")).unwrap();
     lock.try_lock().unwrap();
-    let listener = UnixListener::bind(directory(&base).join("bus.sock")).unwrap();
+    let listener = UnixListener::bind(directory(&base).join("bus-boot.sock")).unwrap();
     listener.set_nonblocking(true).unwrap();
     let accept = || {
         let deadline = Instant::now() + SOON;
@@ -757,9 +767,9 @@ fn a_faulty_host_leaves_the_others_alone_until_it_ends() {
 fn a_lost_host_is_tried_again_without_haste_or_noise() {
     let beat = Duration::from_millis(500);
     let base = TempDir::new("peers");
-    let lock = File::create(directory(&base).join("bus.lock")).unwrap();
+    let lock = File::create(directory(&base).join("bus-boot.lock")).unwrap();
     lock.try_lock().unwrap();
-    let listener = UnixListener::bind(directory(&base).join("bus.sock")).unwrap();
+    let listener = UnixListener::bind(directory(&base).join("bus-boot.sock")).unwrap();
     let member = Process::new(&base, "member", beat);
     let take = || {
         let mut stream = BufReader::new(listener.accept().unwrap().0);
@@ -809,19 +819,33 @@ fn an_unusable_directory_is_told_once_and_tried_again() {
     let root = TempDir::new("peers");
     root.write("file/gufo", "");
     root.write("inner/gufo/peers", "");
-    symlink(root.join("made"), directory(&root.join("lock")).join("bus.lock")).unwrap();
+    symlink(root.join("made"), directory(&root.join("lock")).join("bus-boot.lock")).unwrap();
     std::fs::create_dir_all(root.join("link/gufo")).unwrap();
     symlink(directory(&root.join("target")), root.join("link/gufo/peers")).unwrap();
-    // Another machine hosts, on a drive that both share: its lock holds here as
-    // well, its socket does not answer.
+    std::fs::create_dir(root.join("other")).unwrap();
+    symlink("/proc", root.join("other/gufo")).unwrap();
+    // A host that has the lock, but refuses.
     let far = directory(&root.join("far"));
-    let lock = File::create(far.join("bus.lock")).unwrap();
+    let lock = File::create(far.join("bus-boot.lock")).unwrap();
     lock.try_lock().unwrap();
-    drop(UnixListener::bind(far.join("bus.sock")).unwrap());
-    let processes = ["file", "inner", "lock", "link", "far"]
-        .map(|name| Process::new(&root.join(name), name, BEAT));
+    drop(UnixListener::bind(far.join("bus-boot.sock")).unwrap());
+    // Root may own all.
+    let own = std::fs::metadata("/proc").unwrap().uid() == std::fs::metadata(&far).unwrap().uid();
+    let other = if own { "" } else { "/other/gufo belongs to another user, with the ID " };
+    let reasons = [
+        ("file", ""),
+        ("inner", "cannot open "),
+        ("lock", "not a file"),
+        ("link", "/link/gufo/peers"),
+        ("other", other),
+        ("far", "does not answer"),
+    ];
+    let processes = reasons.map(|(name, _)| Process::new(&root.join(name), name, BEAT));
     let nowhere = ["", "/proc"].map(|base| Process::new(Path::new(base), "m", BEAT));
-    for process in processes.iter().chain(&nowhere) {
+    for (process, (_, reason)) in processes.iter().zip(reasons) {
+        process.logs(&["level=1", "event=peers_unavailable", reason]);
+    }
+    for process in &nowhere {
         process.logs(&["level=1", "event=peers_unavailable"]);
     }
     assert!(!root.join("made").exists());
@@ -851,7 +875,7 @@ fn processes_meet_in_any_data_directory() {
     let _pair = ["a", "b"].map(|name| Process::new(&long, name, LONG));
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let deadline = Instant::now() + SOON;
-    while runtime.block_on(bus::list(&long, SOON)).unwrap().len() != 2 {
+    while runtime.block_on(bus::list(&place(&long, "boot"), SOON)).unwrap().len() != 2 {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -861,12 +885,53 @@ fn processes_meet_in_any_data_directory() {
     assert_eq!(mode(&long.join("gufo/peers")), 0o700);
 }
 
+/// Two machines share the drive with the data directory. The files of one tell
+/// the other nothing, whether or not the drive shares locks.
+#[test]
+fn each_machine_has_its_own_bus() {
+    let base = TempDir::new("peers");
+    let start = |boot, model| Process::on(boot, &base, model, BEAT);
+    let processes = [start("one", "a"), start("two", "b"), start("one", "c"), start("two", "d")];
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    for (boot, wanted) in [("one", ["a", "c"]), ("two", ["b", "d"])] {
+        let deadline = Instant::now() + SOON;
+        loop {
+            let list = runtime.block_on(bus::list(&place(&base, boot), SOON)).unwrap();
+            let mut names: Vec<_> = list.into_iter().map(|peer| peer.status.model).collect();
+            names.sort();
+            if names == wanted {
+                break;
+            }
+            assert!(names.len() < 2 && Instant::now() < deadline, "{boot}: {names:?}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    // The hosts look for their sockets every beat.
+    std::thread::sleep(10 * BEAT);
+    for (process, other) in processes.iter().zip(["c", "d", "a", "b"]) {
+        process.logs(&["peer_joined", &format!("model={other} ")]);
+        assert!(process.log.try_iter().next().is_none());
+    }
+}
+
+#[test]
+fn a_reading_that_hangs_ends_in_time() {
+    let (release, hang) = channel::<()>();
+    let begin = Instant::now();
+    let found = within(BEAT, move || Ok(hang.recv().is_ok()));
+    assert!(found.unwrap_err().to_string().contains("does not respond"));
+    assert!(begin.elapsed() < SOON);
+    drop(release);
+    assert_eq!(within(SOON, || Ok(7)).unwrap(), 7);
+    assert_eq!(bus::boot_id().unwrap().len(), 36);
+}
+
 #[test]
 fn who_does_not_take_part_can_read_the_list() {
     let base = TempDir::new("peers");
     let list = || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        runtime.block_on(bus::list(&base, Duration::ZERO))
+        runtime.block_on(bus::list(&place(&base, "boot"), Duration::ZERO))
     };
     assert_eq!(list().unwrap(), []);
     let host = Process::new(&base, "host", LONG);
@@ -881,16 +946,16 @@ fn who_does_not_take_part_can_read_the_list() {
     drop(member);
     models(&base, 1);
     // The last one takes its socket along.
-    assert!(directory(&base).join("bus.sock").exists());
+    assert!(directory(&base).join("bus-boot.sock").exists());
     drop(host);
     // On a slow machine it ends only after `drop` stopped waiting for it.
     let deadline = Instant::now() + SOON;
-    while directory(&base).join("bus.sock").exists() {
+    while directory(&base).join("bus-boot.sock").exists() {
         assert!(Instant::now() < deadline, "the last one left its socket");
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(list().unwrap(), []);
-    drop(UnixListener::bind(directory(&base).join("bus.sock")).unwrap());
+    drop(UnixListener::bind(directory(&base).join("bus-boot.sock")).unwrap());
     assert_eq!(list().unwrap(), []);
 }
 
@@ -899,13 +964,13 @@ fn who_does_not_take_part_can_read_the_list() {
 #[test]
 fn the_list_survives_a_change_of_the_host() {
     let base = TempDir::new("peers");
-    let socket = directory(&base).join("bus.sock");
+    let socket = directory(&base).join("bus-boot.sock");
     let ending = UnixListener::bind(&socket).unwrap();
     std::thread::scope(|scope| {
         let asking = scope.spawn(|| {
             let runtime =
                 tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            runtime.block_on(bus::list(&base, SOON))
+            runtime.block_on(bus::list(&place(&base, "boot"), SOON))
         });
         let asked = ending.accept().unwrap();
         drop((ending, asked));
