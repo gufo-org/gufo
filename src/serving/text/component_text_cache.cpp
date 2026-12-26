@@ -722,7 +722,7 @@ struct ComponentTextCache::Impl {
                                         ? resources->committed_backing_bytes()
                                         : prepared;
     const std::uint64_t cached = claim.store->GetStats().cache_bytes;
-    const std::uint64_t available = claim.store->AvailableBytes();
+    const std::uint64_t available = claim.store->AvailableBytes(committed);
     const std::uint64_t keep =
         claim.headroom_bytes + (claim.store->InDeviceMemory() ? 0 : pending);
     const std::uint64_t grant =
@@ -739,11 +739,7 @@ struct ComponentTextCache::Impl {
             " prompt_cache_committed_bytes=" + std::to_string(committed) +
             " prompt_cache_pending_bytes=" + std::to_string(pending) +
             " grant_bytes=" + std::to_string(grant));
-    if (!claim.store->Fit(grant))
-      Logger::Warn("cache",
-                   "schema=component-cache-v1 event=expert_cache_fit_failed "
-                   "grant_bytes=" +
-                       std::to_string(grant));
+    CheckExpertFit(*runner, grant, claim.store->Fit(grant));
 #else
     (void)backing_bytes;
 #endif

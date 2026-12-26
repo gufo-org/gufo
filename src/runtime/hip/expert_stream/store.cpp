@@ -1249,6 +1249,15 @@ std::unique_ptr<Store> Store::Create(const Layout& layout,
         static_cast<double>(store->available_memory()) / kGiB,
         static_cast<double>(*dedicated) / kGiB,
         static_cast<double>(AvailableMemory()) / kGiB);
+  } else if (!store->device_pages && !platform::DevicePagesUseHostMemory()) {
+    if (const auto local = gufo::hip::QueryDeviceLocalBudget())
+      gufo::server::Logger::LogFormatted(
+          gufo::server::LogLevel::kInfo, tag,
+          "expert cache in host memory, of which Windows lets the GPU use "
+          "%.2f GiB; more Variable Graphics Memory than the current %.2f GiB "
+          "makes room for a larger cache",
+          static_cast<double>(local->shared_bytes) / kGiB,
+          static_cast<double>(local->dedicated_bytes) / kGiB);
   }
   // A cache that lost pages maps new ones at the same addresses, which must
   // wait for the device's work (RemapBarrier), as Gufo's page pool does.
@@ -2691,8 +2700,17 @@ std::optional<uint64_t> SmallHeapFreeBytes() {
   return heap_free;
 }
 
-uint64_t Store::AvailableBytes() const {
-  return impl_->dedicated_heap ? impl_->available_memory() : AvailableMemory();
+uint64_t Store::AvailableBytes(uint64_t pinned_bytes) const {
+  if (impl_->dedicated_heap)
+    return impl_->available_memory();
+  const uint64_t host = AvailableMemory();
+  if (platform::DevicePagesUseHostMemory())
+    return host;
+  const auto local = gufo::hip::QueryDeviceLocalBudget();
+  return local ? gufo::hip::SharedFreeBytes(
+                     *local, impl_->stats.cache_bytes + pinned_bytes, host,
+                     gufo::hip::kAdmissionHostMarginBytes)
+               : host;
 }
 
 bool Store::PrefetchIdle() const {

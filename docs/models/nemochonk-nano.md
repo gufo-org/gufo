@@ -58,6 +58,11 @@ streams when the model exceeds the limit, because some kernels count GPU memory
 towards it. If yours does not, `--stream-experts=false` loads the whole model. If
 yours does, the kernel may stop Gufo: raise the limit instead.
 
+On Windows, set
+[Variable Graphics Memory](../install/windows.md#memory-settings) to its largest
+value: the GPU can use only part of the system's memory, so a small reservation
+leaves a small cache.
+
 While experts stream, the first requests run slower until the cache holds the
 experts they use.
 
