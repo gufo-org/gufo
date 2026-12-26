@@ -1,5 +1,37 @@
 # Qwen3.8 Flash-Next experiments
 
+## Recurrence of several users (December 26, 2026)
+
+UD-Q4_K_XL, and Qwen4 35B-A3B UD-Q4_K_XL, ROCm 10.1, gfx1151, against `main` at
+`2e12381fd`. `gufo serve`, greedy completions that decode together, no drafter;
+total decode tok/s, builds in the order main, new, new, main, the means of six
+rounds a side (four with long prompts). Texts are identical in every row.
+
+| Model | Users | `main` | New | |
+| --- | ---: | ---: | ---: | --- |
+| Flash-Next | 3 | 66.32 | 66.16 | same path |
+| Flash-Next | 4 | 75.64 | 76.01 | +0.5%, within the spread |
+| Flash-Next | 6 | 89.56 | 90.62 | +1.2%, one slow `main` round; +0.7% without it |
+| Flash-Next | 8 | 97.57 | 98.71 | +1.2%, every round above every `main` round |
+| Flash-Next, prompts of about 4,700 tokens | 4 | 73.72 | 74.03 | +0.4%, within the spread |
+| Flash-Next, prompts of about 4,700 tokens | 8 | 96.24 | 99.27 | +3.1%, every round above every `main` round |
+| Qwen4 Q4 | 4 | 154.47 | 154.63 | same path |
+| Qwen4 Q4 | 6 | 186.16 | 186.58 | +0.2%, within the spread |
+| Qwen4 Q4 | 8 | 207.59 | 208.30 | +0.3%, within the spread |
+
+DFlash2 with four and eight users: +1.3% and +1.9% on Flash-Next, +0.2% and
++0.8% on Qwen4 Q4, all within a spread of 2 to 10%.
+
+| Experiment | Outcome |
+| --- | --- |
+| The recurrence of a chained batch in launches of its own (convolution with the q and k norms, recurrence, epilogue) instead of `GdnDecodeFusedKernel`, from 192 value heads over all users: four users of Flash-Next, six of Qwen4 | **Retained**: no block waits for another. In the fused launch, waiting blocks hold wave slots, the likely reason for its slower reads. Cold states, mean over a 16-row chain: 200 → 172 µs per layer at eight users (reading the states alone takes 105), 105 → 96 at four; with 32 heads 135 → 122 and 71 → 69. Two users are level or slower and keep the fused launch. `gdn_ops` compares the bytes of all routes. |
+| Plain instead of nontemporal stores when these launches write the state back | **Retained**: 622 → 356 µs for such a pass at eight users. The fused launch keeps its nontemporal stores and takes 297. |
+| Convolution and norms as two launches, from three users on | Replaced: Qwen4 lost 1.2% at four users. In one launch a wave owns a whole head, so its norm needs no other block. |
+| Keys and queries read once per block into LDS | Rejected: 145–187 µs without a replay and 249–329 with eight rows, against 136 and 168. |
+| 16 instead of 12 waves per SIMD for the recurrence | Rejected: capped at 96 registers it spills. A copy without the rollback branch needs 94 to 99 depending on small changes, and at 94 gains 6% with 14 replayed rows but nothing without a replay. |
+| Two down rows per wave in the fused mixer from five tokens on, so that they share the reads of all tokens' inputs | Rejected: same bytes, but 52.0 → 56.6 µs per launch at eight tokens and 45.7 → 54.0 at five; at rank 256 38.0 → 43.2 and 33.7 → 36.0. There the longest wait for the down projection grows from 20 to 33 µs. |
+| Distinct experts per layer | Measured: 19.6 of 20 at two users, 37.9 of 40 at four, 70.3 of 80 at eight (Qwen4 15.8 of 16, 29.8 of 32, 54.2 of 64). At eight users the gate and up launch takes 576 µs against 538 to read its weights, the down launch 373 against 359. |
+
 ## Decode prefetch placement (December 25, 2026)
 
 UD-Q4_K_XL, and Qwen4 35B-A3B UD-Q4_K_XL and UD-Q8_K_XL, ROCm 10.1, gfx1151,
@@ -40,6 +72,7 @@ hashes are identical in every row.
 | The next mixer's down projection read ahead behind the shared expert instead of after the experts | Rejected: 26.46 → 26.65–26.86 ms, Qwen4 Q4 13.65 → 13.79, Q8 level. |
 | Host time around a step | Measured: submitting the replayed graph takes 570 µs (Qwen4 Q4 419), but the first layer's own launch hides it: 400 µs of added delay cost nothing, 300 on Qwen4 Q4. Between MTP drafts the host takes about 1 µs, before a verification pass 10–40. |
 | Read-ahead sizes for passes of two or more rows on Qwen4 Q8: 0–16 MiB of input, 0–12 of output, 0–4 of mixer | Unchanged: within 0.1% of the current sizes or slower. |
+| The same read-ahead in the batched passes of two, four and eight plain users (`ForwardBatchImpl`, which has only the shared expert's): the input projection or indexer, the recurrent and the attention output projection, the next mixer, each alone and all together | Rejected: 53.2 → 53.7 tok/s in total at two users, 75.7 → 75.0–75.6 at four and 97.5 → 98.0 at eight with all of them; Qwen4 Q4 103.9 → 105.1, 154.4 → 155.0 and 207.3 → 207.1. No site alone does better, nor does 12 instead of 4 MiB of the recurrent output projection. A launch counter confirms that the reads were issued. Texts are identical. |
 | Long launches split so that none lasts 64 µs | Rejected: a launch that waits longer than about 64 µs for the one before it starts 6.5 µs after it instead of 2.0, with and without the profiler, about 150 times per token. Work on a second queue does not prevent it. Two launches for the output projection take 27.00 → 27.08 ms per token, two for each input projection 27.25, three 27.36: emptying and refilling the memory queue costs more than the wait. |
 | All ten loads of a row in flight instead of five in the K 2560 projections, six or eight instead of four at K 6144 | Rejected: 27.18 → 27.21–27.24 ms; Qwen4 Q4 is 1% slower with eight. |
 | The input projection in two launches (65% and the rest) with the read-ahead started between them | Superseded by the first row: 27.45 ms against 27.18. |
@@ -100,6 +133,7 @@ Same model and machine as above, each step against the revision before it.
 | Grammar-forced tokens of sampled requests verified in one pass without a drafter | **Retained**: tool calls at the default sampling gain 0–27%, with the same seeded text. |
 | Every row of a pass at the YaRN level that one-token decode gives it | **Retained** as a fix: past the native context a greedy text could depend on how many rows a cycle verified. |
 | Draft lengths of several users at once: DFlash2's batch costs measured again (2,600 cycles of 2 to 8 users, with the 3 ms a pass adds at every eighth row), and sampled requests without a seed priced by the batch, not as if alone, with DFlash2 and MTP | **Retained**. Beside others, a verified row has to return about 0.4 tokens to pay, not the 0.2–0.3 it does alone. Default sampling in two alternating rounds of 48 requests: DFlash2 106.6 → 109.4 tok/s for four users (+2.6%), 133.8 → 134.1 for eight; MTP 99.1 → 100.8 for four (+1.7%). A second eight-user run of 72 requests gave 132.4 → 134.5. Greedy with four users: 113.5 → 114.0. Seeded requests keep the lengths they take alone, so their text does not depend on the batch. |
+| A later pause in MTP drafting for one user, December 26: drafting stops for 16 tokens below 0.4 instead of 0.5 of the relative cost of a draft | Rejected: no clear gain here, though Qwen4 35B-A3B, which shares the constant, gained in part of its tests. Same binary, order A B B A, 200 tokens per prompt, decode tok/s 0.5 → 0.4. Greedy, 28 prompts, same texts: all 52.25 → 52.86 (pairs +2.0% and +0.4%), but one 0.5 run was slow in chat and code; only word lists gain in both pairs (49.9 → 51.6), rare languages lose 0.4%. Sampled with a fixed seed, 24 prompts: all 47.90 → 47.54 (−0.8%), word lists −4.4%, other kinds −0.9% to +0.4%; six texts change with the factor, and the 18 equal ones are at −0.2%. |
 | The first 1.3–10 MB of the chosen experts' down weights read ahead by the last blocks of the one-row gate/up launch | Rejected: AR 35.10 → 34.40–35.05 tok/s, and slower at every setting on Qwen4 Q4. |
 | 5, 10 or 20 loads in flight instead of 4 in the sparse indexer's projections | Rejected: no change at depth 4,096 (34.45–34.47 tok/s); the launch already runs beside the attention projection. |
 | Head inputs prepared by a launch of their own | Rejected: slower than each block preparing them. |
@@ -142,6 +176,11 @@ below are of one 8,192-token pass, Qwen4 Q4 unless noted.
 | W8A8 code planes permuted across the LDS banks (row XOR plane) | **Retained**: with the two changes above, HC down goes from 1.16 to 1.10 ms. |
 | Prefill recurrence in fixed registers, so that its FMAs dual-issue, with the next token's operands loaded behind the last use of this one's | **Retained**. The compiler paired only a third of the FMAs: a pair needs its operands in different register banks. |
 | The raw recurrence in two blocks of four waves per head | Rejected: 10% faster in its own bench at 48 heads, but the same in the model on Flash-Next, and slower on Qwen4: Q8 pp2048 / 4,096 / 8,192 3,859 / 4,017 / 4,034 → 3,822 / 3,959 / 3,980. |
+| Prompt passes from 2,048 tokens in two parts: each part's recurrence runs beside the other part's projections, and finishes its rows itself | **Retained**, byte-identical. It replaces the raw recurrence beside the Z rows and its separate epilogue. pp2048 / 4,096 / 8,192 / 32,768 2,032 / 2,128 / 2,156 / 2,114 → 2,051 / 2,144 / 2,172 / 2,132, 2,048 tokens after 32,768 1,847 → 1,858; Qwen4 Q4 pp2048 / 4,096 / 8,192 / 16,384 4,075 / 4,202 / 4,220 / 4,119 → 4,154 / 4,251 / 4,253 / 4,155. |
+| The same in parts of 1,536, 2,048 or 3,072 tokens, or below 2,048 tokens | Rejected: no faster than two halves at 8,192 and 16,384; in the component bench 2–4% slower per layer at 1,024 and 1,500 tokens. |
+| The recurrence's multiply-add pairs sharing one key register (five registers read instead of six) | Rejected: 10% fewer clocks alone, but 7.58 → 7.55 ms per layer in the component bench, inside its noise. |
+| The recurrence's q and k as scalar operands, 32 state rows per wave | Rejected: 1.08 ms per layer from cached rows, but 1.51–1.61 with the rows streamed, against 1.55 today. |
+| Prompt attention fits a fourth block per workgroup processor with 24 heads, December 26 | **Retained**, same bits. The value rows in LDS are padded after every fourth row only, which still keeps a row free of bank conflicts, and the accumulators and row counts no longer exist twice in registers. Sparse window: LDS 34,236 → 31,164 B, VGPRs 210 → 190. Dense window, which had the same limit: VGPRs 208 → 191. Per 2,048-token launch the dense window takes 2.90 → 2.36 ms, the sparse one 6.45 → 5.99 ms after 8K tokens and 7.59 → 7.07 ms after 32K; on synthetic masks at 120K it gains nothing. `gufo bench` against the commit before, two runs each: pp2048 / 8,192 / 32,768 2,058 / 2,186 / 2,105 → 2,071 / 2,201 / 2,118 (the last one not separated); Qwen4 Q4 4,182 / 4,362 / 4,200 → 4,208 / 4,394 / 4,244; Qwen4 Q8 3,880 / 4,108 / 3,999 → 3,895 / 4,137 / 4,030 (2,048 not separated). 2,048 tokens after 131,072: 1,736 → 1,736, three runs each, no gain. Together with the pass in two parts, against `main` at `6a61fb5b8`, 2,048 tokens after 32,768: 1,838 → 1,864; Qwen4 Q4 3,728 → 3,790, Q8 3,662 → 3,735. |
 | Attention output projection as F16 with a half-precision context | Rejected because it changes outputs, for 0.3–0.9%. KL to the reference on Qwen4 Q4 is the same (0.016269 → 0.016266 at 2K, 0.010688 → 0.010647 at 16K). |
 | HIP waits that block instead of spinning | Rejected: the waiting thread's CPU use drops from 100% to 5% of a core, but clock, package power and speed stay the same (4,270–4,303 → 4,272–4,278). |
 | Non-temporal loads and stores of the pass's intermediates; int8 variants of the small GEMMs; hipBLASLt for these shapes; memory-bound kernels run beside the GEMMs | Rejected: no gain. |

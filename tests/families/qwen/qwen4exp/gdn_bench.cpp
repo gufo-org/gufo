@@ -1,8 +1,7 @@
 // Times the fused GDN prefill recurrence (diagnostic): one GatedDeltaNet
-// call over convolved rows with F16 output, as a served prompt pass below
-// the raw-epilogue threshold runs it.
+// call over convolved rows with F16 output, as a served prompt pass runs it.
 //
-// gdn_bench [tokens] [reps] [v_heads] [raw]
+// gdn_bench [tokens] [reps] [v_heads]
 //
 // `v_heads` picks the geometry: 32 (Qwen4-35B-A3B, the default) or 48
 // (Flash-Next); both have 16 key heads of 128.
@@ -97,23 +96,12 @@ int main(int argc, char** argv) {
     __half* out = nullptr;
     CheckHip(hipMalloc(&out, std::size_t{tokens} * z_dim * sizeof(__half)),
              "hipMalloc");
-    // `raw`: the served long-pass route, the recurrence beside a Z
-    // projection (its event already complete here) and a separate epilogue.
-    const bool raw_route = argc > 4 && std::string(argv[4]) == "raw";
-    float* raw = nullptr;
-    hipEvent_t z_ready = nullptr;
-    if (raw_route) {
-      CheckHip(hipMalloc(&raw, std::size_t{tokens} * z_dim * sizeof(float)),
-               "hipMalloc");
-      CheckHip(hipEventCreate(&z_ready), "event");
-      CheckHip(hipEventRecord(z_ready, nullptr), "record");
-    }
     const auto run = [&] {
       if (!q::GatedDeltaNet(scratch, channels, z, z_dim, alpha_beta, conv_w, a,
                             dt, norm_w, conv_state, scratch, nullptr, nullptr,
-                            raw, state, nullptr, nullptr, {}, {}, tokens,
+                            nullptr, state, nullptr, nullptr, {}, {}, tokens,
                             kKHeads, v_heads, kDim, kKernel, true, true, 1e-6F,
-                            nullptr, out, {}, z_dim, nullptr, z_ready))
+                            nullptr, out, {}, z_dim))
         throw std::runtime_error("GatedDeltaNet failed");
     };
     // One pass from the initial state gives the hashed result.

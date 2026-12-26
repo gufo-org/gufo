@@ -386,9 +386,11 @@ __global__ void GdnKernel(const float* conv_out, const float* qn,
         }
       }
       if (chain.flush != 0) {
+        // Plain stores: nontemporal ones make a flushing launch of its own
+        // (not the fused one) 1.8 times as long.
 #pragma unroll
         for (std::uint32_t i = 0; i < slice; ++i)
-          __builtin_nontemporal_store(row[i], S + i);
+          S[i] = row[i];
       }
       chain_slot = chain.start + chain.rows;
     }
@@ -813,15 +815,10 @@ __global__ void GdnEpilogueKernel(const float* raw, const float* z,
 /// commit; waves 4-7 one token's v rows and z. The finished rows of a window
 /// wait in LDS for the epilogue, which waves 0-3 run after even windows and
 /// 4-7 after odd ones (wave w takes token w % 4). Each instance writes one
-/// GdnOutput layout; kRaw writes the unnormalized rows to `out` and reads no
-/// z, so the recurrence need not wait for the Z rows (GdnRawEpilogueKernel
-/// finishes them with the same arithmetic).
+/// GdnOutput layout.
 constexpr int kGdnPrefillWaves = 8;
-/// Passes from this many tokens split the recurrence from its epilogue when
-/// the Z rows arrive on a side stream (GatedDeltaNet).
-constexpr std::uint32_t kGdnRawMinTokens = 2048;
 
-enum class GdnOutput { kF32, kF32Q8_1, kHalf, kQ8, kRaw };
+enum class GdnOutput { kF32, kF32Q8_1, kHalf, kQ8 };
 
 template<GdnOutput kOutput>
 __launch_bounds__(kGdnPrefillWaves * 32) __global__
@@ -847,10 +844,6 @@ __launch_bounds__(kGdnPrefillWaves * 32) __global__
                 "the waves cover the head's rows");
   static_assert(2 * kW == kWaves, "one load wave per token for q/k and v");
   static_assert(d == 32 * 4, "one float4 of q, k, v or z per lane and token");
-  // kRaw runs beside the side stream's Z projection: raising the wave
-  // priority keeps the serial recurrence from queuing behind its WMMA waves.
-  if constexpr (kOutput == GdnOutput::kRaw)
-    __builtin_amdgcn_s_setprio(3);
   const int h = blockIdx.x;
   const int tid = threadIdx.x;
   const int lane = tid & 31;
@@ -924,8 +917,7 @@ __launch_bounds__(kGdnPrefillWaves * 32) __global__
   const auto load_window = [&](int w, Window& r) {
     const auto t = static_cast<std::size_t>(min((w * kW) + load_token, last));
     r.x0 = *reinterpret_cast<const float4*>(src0 + t * channels);
-    if (kOutput != GdnOutput::kRaw || qk_wave)
-      r.x1 = *reinterpret_cast<const float4*>(src1 + t * stride1);
+    r.x1 = *reinterpret_cast<const float4*>(src1 + t * stride1);
   };
   const auto commit_window = [&](const Window& r, int w) {
     const int lds = w & 1;
@@ -959,8 +951,7 @@ __launch_bounds__(kGdnPrefillWaves * 32) __global__
       }
     } else {
       s_v[lds][load_token][lane] = r.x0;
-      if constexpr (kOutput != GdnOutput::kRaw)
-        s_z[w & 3][load_token][lane] = r.x1;
+      s_z[w & 3][load_token][lane] = r.x1;
     }
   };
   // Alpha and beta of the lane's token in the next 32, loaded that far ahead.
@@ -992,12 +983,6 @@ __launch_bounds__(kGdnPrefillWaves * 32) __global__
     const int slot = w & 3;
     const int t = (w * kW) + load_token;
     if (t >= static_cast<int>(n_tokens)) {
-      return;
-    }
-    if constexpr (kOutput == GdnOutput::kRaw) {
-      reinterpret_cast<float4*>(
-          out + ((static_cast<std::size_t>(t) * v_heads) + h) * d)[lane] =
-          reinterpret_cast<const float4*>(s_o[slot][load_token])[lane];
       return;
     }
     const auto* zrow = reinterpret_cast<const float*>(s_z[slot][load_token]);
@@ -1139,43 +1124,6 @@ __launch_bounds__(kGdnPrefillWaves * 32) __global__
   if (epilogue_group == ((n_windows - 1) & 1))
     epilogue(n_windows - 1);
   store_state(state);
-}
-
-/// Finishes the rows GdnPrefillKernel<kRaw> wrote: one wave per (token,
-/// head) row, the per-head RMSNorm and sigmoid gate by GdnEpilogueRow, so
-/// every output byte equals the fused kernel's.
-template<GdnOutput kOutput>
-__launch_bounds__(256) __global__
-    void GdnRawEpilogueKernel(const float* raw, const float* z,
-                              std::uint32_t z_stride, const float* norm_w,
-                              float* out, void* out_q8, __half* out_half,
-                              void* out_q8_1, std::uint32_t out_half_stride,
-                              std::uint32_t n_rows, std::uint32_t v_heads,
-                              float eps) {
-  constexpr std::uint32_t d = kGdnDim;
-  constexpr std::uint32_t kPerLane = d / 32;
-  const std::uint32_t lane = threadIdx.x % 32;
-  const std::size_t row =
-      (static_cast<std::size_t>(blockIdx.x) * 8) + (threadIdx.x / 32);
-  if (row >= n_rows)
-    return;
-  const float* src = raw + row * d + lane;
-  const float* zrow =
-      z + (row / v_heads) * z_stride + (row % v_heads) * d + lane;
-  float v[kPerLane];
-  float zv[kPerLane];
-  float nw[kPerLane];
-#pragma unroll
-  for (std::uint32_t r = 0; r < kPerLane; ++r) {
-    v[r] = src[r * 32];
-    zv[r] = zrow[r * 32];
-    nw[r] = norm_w[r * 32 + lane];
-  }
-  GdnEpilogueRow(v, zv, nw, row, lane, v_heads, eps, out,
-                 kOutput == GdnOutput::kQ8 ? out_q8 : nullptr,
-                 kOutput == GdnOutput::kHalf ? out_half : nullptr,
-                 kOutput == GdnOutput::kF32Q8_1 ? out_q8_1 : nullptr,
-                 out_half_stride);
 }
 
 /// Row j of the rolling state after token t is row (t + 1 + j) of the
@@ -1976,45 +1924,22 @@ bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
     // The rolling state is the last kernel-1 projections: [history ; qkv].
     const std::uint32_t hist = kernel - 1;
     const std::size_t hist_count = static_cast<std::size_t>(hist) * channels;
+    // With hist or more new rows it reads no old one and is written in place;
+    // the rows after conv_scratch may then belong to the pass's next part.
+    const bool in_place = n_tokens >= hist;
     hipLaunchKernelGGL(HistoryShiftKernel, dim3(Blocks(hist_count)),
                        dim3(kThreads), 0, stream, qkv, qkv_stride, conv_state,
-                       conv_scratch + count, n_tokens, channels, hist);
-    hipLaunchKernelGGL(CopyKernel, dim3(Blocks(hist_count)), dim3(kThreads), 0,
-                       stream, conv_scratch + count, conv_state, hist_count);
+                       in_place ? conv_state : conv_scratch + count, n_tokens,
+                       channels, hist);
+    if (!in_place)
+      hipLaunchKernelGGL(CopyKernel, dim3(Blocks(hist_count)), dim3(kThreads),
+                         0, stream, conv_scratch + count, conv_state,
+                         hist_count);
   }
   void* const out_q8_1_rows =
       out_q8 == nullptr && out_half == nullptr && d == kGdnDim ? out_q8_1
                                                                : nullptr;
   if (row_split && d == kGdnDim && state_snapshots.rows[0] == nullptr) {
-    if (z_ready != nullptr && n_tokens >= kGdnRawMinTokens) {
-      // The Z rows are still being projected on the side stream: run the
-      // recurrence now, beside that GEMM (it occupies one block per head),
-      // and gate its raw rows once they arrive. Shorter passes keep the
-      // fused kernel: there the separate epilogue costs more than the
-      // overlap saves (1k-token prompts 0.8% slower on the server).
-      hipLaunchKernelGGL(GdnPrefillKernel<GdnOutput::kRaw>, dim3(v_heads),
-                         dim3(kGdnPrefillWaves * 32), 0, stream, conv_scratch,
-                         alpha_beta, a, dt, z, z_stride, norm_w, state, raw,
-                         nullptr, nullptr, nullptr, 0, n_tokens, k_heads,
-                         v_heads, eps, checkpoint);
-      if (hipStreamWaitEvent(stream, z_ready, 0) != hipSuccess)
-        return false;
-      const std::uint32_t rows = n_tokens * v_heads;
-      const auto finish = [&](auto kernel) {
-        hipLaunchKernelGGL(kernel, dim3((rows + 7) / 8), dim3(256), 0, stream,
-                           raw, z, z_stride, norm_w, out, out_q8, out_half,
-                           out_q8_1_rows, out_half_stride, rows, v_heads, eps);
-      };
-      if (out_q8 != nullptr)
-        finish(GdnRawEpilogueKernel<GdnOutput::kQ8>);
-      else if (out_half != nullptr)
-        finish(GdnRawEpilogueKernel<GdnOutput::kHalf>);
-      else if (out_q8_1_rows != nullptr)
-        finish(GdnRawEpilogueKernel<GdnOutput::kF32Q8_1>);
-      else
-        finish(GdnRawEpilogueKernel<GdnOutput::kF32>);
-      return true;
-    }
     // The fused recurrence and epilogue read z from its first token.
     if (z_ready != nullptr &&
         hipStreamWaitEvent(stream, z_ready, 0) != hipSuccess)
@@ -2107,6 +2032,84 @@ bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
   return true;
 }
 
+/// SsmConv4Kernel<true, true> and GdnPrepKernel<true> in one launch without a
+/// wait: a wave owns the 128 channels of one q, k or v head, four per lane, so
+/// it normalizes the q or k row it has just convolved. Only the v channels
+/// go to `conv_scratch`; the recurrence reads no others.
+__launch_bounds__(kThreads) __global__
+    void GdnConvPrepKernel(std::uint32_t qkv_stride, const float* w,
+                           std::uint32_t k_heads, std::uint32_t v_heads,
+                           float eps, const GdnBatchItem* batch,
+                           std::uint32_t active) {
+  if ((active & (1U << blockIdx.z)) == 0)
+    return;
+  constexpr std::uint32_t d = kGdnDim;
+  constexpr std::uint32_t kPerLane = d / 32;
+  const GdnBatchItem& item = batch[blockIdx.z];
+  const std::uint32_t lane = threadIdx.x % 32;
+  const std::uint32_t head = blockIdx.x * (kThreads / 32) + threadIdx.x / 32;
+  if (head >= 2 * k_heads + v_heads)
+    return;
+  const std::uint32_t channels = 2 * k_heads * d + v_heads * d;
+  // A chained rollback's kept history, read before this pass overwrites the
+  // snapshot rows.
+  const float* history =
+      item.conv_history != nullptr ? item.conv_history : item.conv_state;
+  float4 taps[kPerLane];
+  float window[kPerLane][kSsmConvTaps - 1];
+#pragma unroll
+  for (std::uint32_t r = 0; r < kPerLane; ++r) {
+    const std::uint32_t c = head * d + r * 32 + lane;
+    taps[r] = *reinterpret_cast<const float4*>(w + c * kSsmConvTaps);
+#pragma unroll
+    for (std::uint32_t i = 0; i < kSsmConvTaps - 1; ++i)
+      window[r][i] = history[static_cast<std::size_t>(i) * channels + c];
+  }
+  for (std::uint32_t t = 0; t < item.n_tokens; ++t) {
+    float value[kPerLane];
+#pragma unroll
+    for (std::uint32_t r = 0; r < kPerLane; ++r) {
+      const std::uint32_t c = head * d + r * 32 + lane;
+      const float v = item.qkv[static_cast<std::size_t>(t) * qkv_stride + c];
+      value[r] =
+          SsmConv4Value(taps[r], window[r][0], window[r][1], window[r][2], v);
+      window[r][0] = window[r][1];
+      window[r][1] = window[r][2];
+      window[r][2] = v;
+      if (item.conv_snapshots.rows[0] != nullptr && t + 1 < item.n_tokens) {
+        float* snapshot = item.conv_snapshots.rows[t];
+#pragma unroll
+        for (std::uint32_t j = 0; j < kSsmConvTaps - 1; ++j)
+          snapshot[std::size_t{j} * channels + c] = window[r][j];
+      }
+    }
+    float* out =
+        item.conv_scratch + static_cast<std::size_t>(t) * channels + head * d;
+    if (head < 2 * k_heads) {
+      float sum = 0.0f;
+#pragma unroll
+      for (std::uint32_t r = 0; r < kPerLane; ++r)
+        sum += value[r] * value[r];
+      const float scale = rsqrtf(WaveSum(sum) + eps);
+      const std::size_t row = std::size_t{t} * k_heads + head % k_heads;
+      out = (head < k_heads ? item.qn : item.kn) + row * d;
+#pragma unroll
+      for (std::uint32_t r = 0; r < kPerLane; ++r)
+        value[r] *= scale;
+    }
+#pragma unroll
+    for (std::uint32_t r = 0; r < kPerLane; ++r)
+      out[r * 32 + lane] = value[r];
+  }
+#pragma unroll
+  for (std::uint32_t r = 0; r < kPerLane; ++r) {
+    const std::uint32_t c = head * d + r * 32 + lane;
+#pragma unroll
+    for (std::uint32_t j = 0; j < kSsmConvTaps - 1; ++j)
+      item.conv_state[std::size_t{j} * channels + c] = window[r][j];
+  }
+}
+
 bool GatedDeltaNetBatch(const GdnBatchItem* items, std::uint32_t count,
                         std::uint32_t max_tokens, std::uint32_t active,
                         std::uint32_t qkv_stride, std::uint32_t z_stride,
@@ -2114,14 +2117,14 @@ bool GatedDeltaNetBatch(const GdnBatchItem* items, std::uint32_t count,
                         const float* norm_w, std::uint32_t k_heads,
                         std::uint32_t v_heads, float eps, hipStream_t stream,
                         const float* out_base, void* out_q8_1,
-                        void* fused_state) {
+                        void* fused_state, bool chained) {
   if (items == nullptr || count == 0 || count > 8 || max_tokens == 0 ||
       max_tokens > kSsmConvTokensPerThread ||
       (out_q8_1 != nullptr && out_base == nullptr))
     return false;
   const auto channels = (2 * k_heads + v_heads) * kGdnDim;
   constexpr auto waves = kThreads / 32;
-  if (fused_state != nullptr && channels % kThreads == 0 &&
+  if (!chained && fused_state != nullptr && channels % kThreads == 0 &&
       v_heads <= kGdnFusedMaxHeads && max_tokens <= 8) {
     // The four kernels below in one launch, a grid row per request (see
     // GdnDecodeFusedKernel).
@@ -2139,15 +2142,23 @@ bool GatedDeltaNetBatch(const GdnBatchItem* items, std::uint32_t count,
         out_base, GdnZTail{});
     return hipGetLastError() == hipSuccess;
   }
-  hipLaunchKernelGGL((SsmConv4Kernel<true, true>),
-                     dim3(Blocks(channels), 1, count), dim3(kThreads), 0,
-                     stream, nullptr, qkv_stride, conv_w, nullptr, nullptr,
-                     max_tokens, channels, RollbackRows{}, items, active);
-  hipLaunchKernelGGL(GdnPrepKernel<true>,
-                     dim3((max_tokens * k_heads + waves - 1) / waves, 1, count),
-                     dim3(kThreads), 0, stream, nullptr, nullptr, nullptr,
-                     max_tokens * k_heads, k_heads, channels, eps, items,
-                     active);
+  if (chained) {
+    hipLaunchKernelGGL(
+        GdnConvPrepKernel,
+        dim3((2 * k_heads + v_heads + waves - 1) / waves, 1, count),
+        dim3(kThreads), 0, stream, qkv_stride, conv_w, k_heads, v_heads, eps,
+        items, active);
+  } else {
+    hipLaunchKernelGGL((SsmConv4Kernel<true, true>),
+                       dim3(Blocks(channels), 1, count), dim3(kThreads), 0,
+                       stream, nullptr, qkv_stride, conv_w, nullptr, nullptr,
+                       max_tokens, channels, RollbackRows{}, items, active);
+    hipLaunchKernelGGL(
+        GdnPrepKernel<true>,
+        dim3((max_tokens * k_heads + waves - 1) / waves, 1, count),
+        dim3(kThreads), 0, stream, nullptr, nullptr, nullptr,
+        max_tokens * k_heads, k_heads, channels, eps, items, active);
+  }
   hipLaunchKernelGGL(
       GdnKernel<true>, dim3(v_heads, kGdnDim / kGdnRowsPerBlock, count),
       dim3(kGdnRowsPerBlock * kGdnLanes), 0, stream, nullptr, nullptr, nullptr,

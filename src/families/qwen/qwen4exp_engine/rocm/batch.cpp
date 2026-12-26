@@ -17,6 +17,11 @@ namespace {
 
 constexpr std::uint32_t kBatchSessions = 8;
 constexpr std::uint32_t kDecodeRows = 8;
+/// Value heads over all requests from which a chained batch runs its recurrence
+/// in separate launches (GatedDeltaNetBatch's `chained`): four requests of
+/// Flash-Next, six of Qwen4-35B-A3B. The launches alone break even near 100
+/// heads; one or two requests are faster in the fused launch.
+constexpr std::uint32_t kGdnSplitHeads = 192;
 static_assert(kBatchSessions * kDecodeRows <=
               hip::kLoraScratchFloats / hip::kLowRankMaxRank);
 static_assert(kBatchSessions * kDecodeRows <= Executor::kHookParkedRows,
@@ -1892,7 +1897,9 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
                 l.ssm_conv1d.f32(), l.ssm_a.f32(), l.ssm_dt.f32(),
                 l.ssm_norm.f32(), heads.ssm_k, heads.ssm_v, c.rms_eps, stream_,
                 gdn_q8 ? base.gdn_out : nullptr, gdn_q8 ? base.x_q8t : nullptr,
-                gdn_batch_fused_state_))
+                gdn_batch_fused_state_,
+                chain_gdn &&
+                    std::popcount(gdn_active) * heads.ssm_v >= kGdnSplitHeads))
           return Fail(error, "batched GatedDeltaNet launch failed");
       }
       UseScratch(base);

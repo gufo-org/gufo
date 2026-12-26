@@ -77,6 +77,12 @@ set_source_files_properties(rocm/draft_head.hip.cpp
   TARGET_DIRECTORY gufo_qwen_qwen4exp_engine
   PROPERTIES COMPILE_OPTIONS
   "${GUFO_CLANG_OPTION}-fno-fast-math;${GUFO_CLANG_OPTION}-ffp-contract=off")
+# Test builds trap when a kernel leaves its LDS arrays.
+if (BUILD_TESTING)
+  set_source_files_properties(rocm/kernels_attention.hip.cpp
+    TARGET_DIRECTORY gufo_qwen_qwen4exp_engine
+    PROPERTIES COMPILE_DEFINITIONS GUFO_CHECK_KERNEL_BOUNDS)
+endif()
 set_target_properties(gufo_qwen_qwen4exp_engine PROPERTIES
   POSITION_INDEPENDENT_CODE ON)
 target_compile_options(gufo_qwen_qwen4exp_engine PRIVATE

@@ -408,15 +408,16 @@ struct PassCheckpoints {
 /// A non-null `z_stream` receives the Z rows' tiles (the same products)
 /// after the QKV tiles (ordered through `z_start`), so they run beside the
 /// convolution boundary and the work that follows it until a reader of the
-/// Z rows waits for them.
+/// Z rows waits for them. `history_stride` is the pitch of the three history
+/// rows (0: `channels`); a pass's second part gives the raw rows before it.
 bool DenseF16SsmGemm(const void* w, const __half* x, const float* conv_w,
                      const float* history, float* qkvz, float* convolved,
                      std::uint32_t n_tokens, std::uint32_t m, std::uint32_t k,
                      std::uint32_t channels, std::uint32_t kernel,
                      hipStream_t stream, PassCheckpoints checkpoints = {},
                      hipStream_t z_stream = nullptr,
-                     hipEvent_t z_start = nullptr,
-                     std::size_t input_stride = 0);
+                     hipEvent_t z_start = nullptr, std::size_t input_stride = 0,
+                     std::uint32_t history_stride = 0);
 bool DenseF16SsmGemm(DenseWeights weights_format, const void* w,
                      const __half* x, const float* conv_w, const float* history,
                      float* qkvz, float* convolved, std::uint32_t n_tokens,
@@ -424,8 +425,8 @@ bool DenseF16SsmGemm(DenseWeights weights_format, const void* w,
                      std::uint32_t kernel, hipStream_t stream,
                      PassCheckpoints checkpoints = {},
                      hipStream_t z_stream = nullptr,
-                     hipEvent_t z_start = nullptr,
-                     std::size_t input_stride = 0);
+                     hipEvent_t z_start = nullptr, std::size_t input_stride = 0,
+                     std::uint32_t history_stride = 0);
 
 /// Routed expert GEMMs. RoutedCompact sorts the (token, slot) assignments
 /// by expert into `rows_token`/`rows_slot` (RoutedCompactRows(slots,
@@ -649,17 +650,16 @@ struct GdnPending {
 /// Scratch: `conv_scratch` ((n_tokens + kernel) * channels), `qn`/`kn`
 /// (n_tokens * k_heads * d), `raw` (n_tokens * v_heads * d). The `row_split`
 /// route for 128-wide heads without snapshots (prefill) runs as one fused
-/// launch and leaves `qn`, `kn` and `raw` untouched; with `z_ready` set it
-/// runs the recurrence into `raw` before the wait and gates it after.
+/// launch and leaves `qn`, `kn` and `raw` untouched.
 /// `qkv` rows are `qkv_stride` floats apart and `z` rows `z_stride`, so a
 /// stacked [qkv|z] projection feeds both without unpacking. A non-null
 /// `out_q8` receives the rows quantized into the W8A8 tiled layout
 /// (K = v_heads * d) instead of `out`. With null `out_q8`, a non-null
 /// `out_half` receives F16 rows instead of `out`. With both null, a non-null
 /// `out_q8_1` also receives the rows' unpadded Q8_1 rows (as
-/// qwen4exp_mmq_quantize_q8_1 writes them; d == 128). The epilogue, the reader
-/// of `z`, waits for `z_ready` when it is set. Returns false when that wait
-/// cannot be queued. `convolved`
+/// qwen4exp_mmq_quantize_q8_1 writes them; d == 128). The reader of `z` waits
+/// for `z_ready` when it is set. Returns false when that wait cannot be
+/// queued. `convolved`
 /// consumes convolution rows already in conv_scratch; it requires null
 /// speculative snapshots.
 /// With `tail.weights` the last GdnZTail::kRows are absent from each `z`
@@ -717,7 +717,10 @@ struct GdnBatchItem {
 /// A non-null `out_q8_1` also receives every output row's unpadded Q8_1
 /// row (quantize_q8_1's bytes) at its element offset from `out_base`.
 /// With `fused_state` (`count` zeroed GdnFusedStateBytes() blocks), the
-/// requests run in one launch with the same bytes.
+/// requests run in one launch with the same bytes. `chained` promises a ring
+/// in every active item and takes separate launches instead, again with the
+/// same bytes: faster for many requests, and no
+/// block waits for another.
 bool GatedDeltaNetBatch(const GdnBatchItem* items, std::uint32_t count,
                         std::uint32_t max_tokens, std::uint32_t active,
                         std::uint32_t qkv_stride, std::uint32_t z_stride,
@@ -725,7 +728,8 @@ bool GatedDeltaNetBatch(const GdnBatchItem* items, std::uint32_t count,
                         const float* norm_w, std::uint32_t k_heads,
                         std::uint32_t v_heads, float eps, hipStream_t stream,
                         const float* out_base = nullptr,
-                        void* out_q8_1 = nullptr, void* fused_state = nullptr);
+                        void* out_q8_1 = nullptr, void* fused_state = nullptr,
+                        bool chained = false);
 
 /// Splits the interleaved [q|gate] projection (rows `qg_stride` apart) into
 /// q [t][heads][d] and gate [t][heads*d]. With non-null `k`, the row
