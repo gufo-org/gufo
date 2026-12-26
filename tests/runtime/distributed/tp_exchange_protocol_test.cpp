@@ -191,6 +191,11 @@ void WindowRejectsWrongIdentitySizeAndOrder() {
           "scope lengths changed");
   lengths.Reset();
   Require(lengths.Next(64) == kSmallMessageBytes, "a scope kept its length");
+  lengths.SetSmall(region);
+  lengths.Reset();
+  Require(lengths.Next(64) == PaddedLength(region) &&
+              lengths.Next(2 * region) == PaddedLength(2 * region),
+          "a scope does not start at the small length");
   Require(
       gufo::distributed::WindowMessage(0, 1, 64, PaddedLength(region)).length ==
               PaddedLength(region) &&

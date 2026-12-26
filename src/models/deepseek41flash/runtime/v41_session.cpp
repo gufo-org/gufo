@@ -860,9 +860,10 @@ int prepare(Cycle& c, char* error, size_t capacity) {
   }
   const uint32_t n_vocab = vocab(s);
   // Device-drawn proposals retain q for exact p/q verification. On a TP2
-  // pair the drafting rank verifies a sampled block and its peer adopts the
-  // outcome (finish).
-  c.temperature = sampler && sampler->draw_temperature && !s->engine->tp
+  // pair the drafting rank verifies such a block and its peer adopts the
+  // outcome (finish); a request that draws by key needs neither, as both
+  // ranks hold its logits and its keys.
+  c.temperature = sampler && sampler->draw_temperature
                       ? sampler->draw_temperature(sampler->ctx)
                       : 0.0f;
   c.keyed = c.temperature > 0.0f;

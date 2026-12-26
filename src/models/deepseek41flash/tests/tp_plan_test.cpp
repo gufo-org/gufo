@@ -168,6 +168,13 @@ int main() {
               ds41_tp_engram_columns(1000000, 1, 24) == 23,
           "each rank reads some");
     Check(ds41_tp_engram_columns(0, 500, 24) == 12, "an unmeasured drive");
+    Check(ds41_tp_engram_decode_columns(98157, 22946, 24) == 24 &&
+              ds41_tp_engram_decode_columns(22946, 98157, 24) == 0,
+          "a much faster drive reads a small pass alone");
+    Check(ds41_tp_engram_decode_columns(120, 90, 24) ==
+                  ds41_tp_engram_columns(120, 90, 24) &&
+              ds41_tp_engram_decode_columns(0, 500, 24) == 12,
+          "similar drives share a small pass");
   }
   if (failures == 0) {
     std::printf("tp_plan_test: ok\n");

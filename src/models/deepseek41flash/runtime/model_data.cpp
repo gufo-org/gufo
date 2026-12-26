@@ -41,6 +41,7 @@
 #include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/experimental/expert_stream.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
+#include <gufo/ext/experimental/tp_communicator.hpp>
 #include <gufo/ext/host.hpp>
 #include <gufo/ext/mapped_prefetch.hpp>
 #include <gufo/ext/memory_need.hpp>
@@ -2071,6 +2072,8 @@ static bool plan_tp_ranks(ds41_engine* e, const ds41_engine_options* opt,
   ds41_tp_rank_room room[2] = {offer0.room, offer1.room};
   e->tp->engram_columns = ds41_tp_engram_columns(
       offer0.engram_reads, offer1.engram_reads, DS41_ENGRAM_COLS);
+  e->tp->engram_decode_columns = ds41_tp_engram_decode_columns(
+      offer0.engram_reads, offer1.engram_reads, DS41_ENGRAM_COLS);
 
   if (e->dspark) {
     const uint64_t drafter = tp_drafter_bytes(e, *opt);
@@ -2104,6 +2107,16 @@ static bool plan_tp_ranks(ds41_engine* e, const ds41_engine_options* opt,
        .shared_token = shared / ds41_tp_split::kFfRows});
   const ds41_tp_rows& rows = e->tp->rows;
   weights_take_ff_rows(w, e->tp->rank, rows);
+  /* One token's largest exchange but its logits: the SwiGLU rows. */
+  const auto swiglu_bytes = [](uint64_t shared_rows, uint64_t routed_rows) {
+    return gufo::distributed::GatherBlockBytes(1, shared_rows, sizeof(float)) +
+           gufo::distributed::GatherBlockBytes(DS41_N_EXPERT_USED, routed_rows,
+                                               sizeof(float));
+  };
+  e->tp->communicator->SetSmallExchangeBytes(
+      std::max(swiglu_bytes(rows.shared, rows.routed),
+               swiglu_bytes(ds41_tp_split::kFfRows - rows.shared,
+                            ds41_tp_split::kFfRows - rows.routed)));
   gufo::server::Logger::LogFormatted(
       gufo::server::LogLevel::kInfo, "ds41",
       "event=tp_rank_weights rank=%u heads=%u..%u routed_rows=%" PRIu64

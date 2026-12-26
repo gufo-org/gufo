@@ -254,7 +254,7 @@ __global__ void __launch_bounds__(kWave* kWaves)
                 uint32_t k, uint32_t rows_per_x, const uint8_t* __restrict__ w2,
                 float* __restrict__ y2, uint32_t m1, uint32_t n,
                 const uint32_t* after, uint32_t count) {
-  if constexpr (kSwiGLU && kCols == 1)
+  if constexpr (kCols == 1)
     if (after)
       ds41_ticket_wait(after, count);
   gemv_rows<kType, S, kSwiGLU, kCols>(blockIdx.x, w, w_up, limit, x, x_stride,
@@ -525,7 +525,7 @@ struct Tokens {
   uint32_t n;
   uint64_t x_stride;
   uint32_t y_stride;
-  /* One token's fused SwiGLU: launched unordered, waiting for these steps. */
+  /* One token's rows: launched unordered, waiting for these steps. */
   const ds41_v41_ticket* after = nullptr;
 };
 
@@ -565,12 +565,14 @@ void launch(const void* w, const void* w_up, float limit, const float* x,
       }
     }
   }
-  if (w_up && kCols == 1 && tokens.after)
+  if (kCols == 1 && tokens.after)
     (void)ds41_launch_unordered(
-        gemv_kernel<kType, S, true, kCols>, dim3(blocks), dim3(kWave * kWaves),
-        static_cast<const uint8_t*>(w), static_cast<const uint8_t*>(w_up),
-        limit, x, tokens.x_stride, y, tokens.y_stride, m, k, rows_per_x, w2,
-        second.y, second.m1, tokens.n, tokens.after->done, tokens.after->count);
+        w_up ? gemv_kernel<kType, S, true, kCols>
+             : gemv_kernel<kType, S, false, kCols>,
+        dim3(blocks), dim3(kWave * kWaves), static_cast<const uint8_t*>(w),
+        static_cast<const uint8_t*>(w_up), w_up ? limit : 0.0f, x,
+        tokens.x_stride, y, tokens.y_stride, m, k, rows_per_x, w2, second.y,
+        second.m1, tokens.n, tokens.after->done, tokens.after->count);
   else if (w_up)
     gemv_kernel<kType, S, true, kCols><<<blocks, kWave * kWaves>>>(
         static_cast<const uint8_t*>(w), static_cast<const uint8_t*>(w_up),
@@ -709,10 +711,10 @@ int run_bridged(uint64_t bytes, int type, const void* w, const void* w_up,
 extern "C" int ds41_v41_gemv(int type, const void* w, const float* x, float* y,
                              uint32_t m, uint32_t k, uint32_t rows_per_x,
                              int slices, uint32_t n, uint64_t x_stride,
-                             uint32_t y_stride) {
+                             uint32_t y_stride, const ds41_v41_ticket* after) {
   return run_bridged(matrix_bytes(type, m, k), type, w, nullptr, 0.0f, x, y, m,
                      k, rows_per_x, slices, Second{nullptr, nullptr, 0},
-                     Tokens{n, x_stride, y_stride});
+                     Tokens{n, x_stride, y_stride, after});
 }
 
 namespace {

@@ -70,6 +70,20 @@ inline uint32_t ds41_tp_engram_columns(uint64_t reads0, uint64_t reads1,
                               columns - 1);
 }
 
+/* The same in a pass of a few tokens, which has less than a layer's time to
+ * read its rows and waits for the slowest: a drive that reads less than two
+ * thirds of the other's rate reads none of them. */
+inline uint32_t ds41_tp_engram_decode_columns(uint64_t reads0, uint64_t reads1,
+                                              uint32_t columns) {
+  if (reads0 != 0 && reads1 != 0) {
+    if (reads0 / 3 > reads1 / 2)
+      return columns;
+    if (reads1 / 3 > reads0 / 2)
+      return 0;
+  }
+  return ds41_tp_engram_columns(reads0, reads1, columns);
+}
+
 /* What one row costs, over all layers. */
 struct ds41_tp_row_bytes {
   /* Memory: a gate and up row of every routed expert, and a row of every down

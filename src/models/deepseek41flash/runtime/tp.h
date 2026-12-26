@@ -18,6 +18,8 @@ struct ds41_tp {
   ds41_tp_rows rows;
   /* Rank 0's columns of each token's Engram rows (ds41_tp_engram_columns). */
   uint32_t engram_columns = 0;
+  /* The same in a pass of a few tokens (ds41_tp_engram_decode_columns). */
+  uint32_t engram_decode_columns = 0;
   /* The rank that holds the pair's DSpark drafter
    * (ds41_tp_place_drafter), -1 without one. The other rank's sessions
    * verify the blocks it drafts. */

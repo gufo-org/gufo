@@ -356,6 +356,11 @@ public:
   [[nodiscard]] int device_index() const noexcept override {
     return config_.hip_device;
   }
+  void SetSmallExchangeBytes(std::size_t bytes) override {
+    std::lock_guard lock(mutex_);
+    scope_lengths_.SetSmall(bytes);
+  }
+
   [[nodiscard]] std::size_t MaxPartialBytes() const noexcept override {
     return config_.window_bytes - data_offset_;
   }

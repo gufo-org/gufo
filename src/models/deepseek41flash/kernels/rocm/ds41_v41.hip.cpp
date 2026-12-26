@@ -4195,6 +4195,52 @@ uint32_t max_comp_len(uint32_t pos0, uint32_t n, uint32_t ratio) {
 
 __global__ void bridge_kernel() {}
 
+/* Block b's i-th piece is the (i * blocks + b)-th of the listed weights'
+ * pieces taken in turn, so the pieces read when the ticket's steps arrive are
+ * the weights' heads. */
+constexpr uint32_t kAheadBlocks = 16, kAheadThreads = 256, kAheadLoads = 4;
+constexpr uint64_t kAheadPiece = 16ull * kAheadThreads * kAheadLoads;
+constexpr uint64_t kAheadBytes = 12ull << 20;
+__global__ void __launch_bounds__(kAheadThreads)
+    read_ahead_kernel(ds41_v41_read_list list, uint32_t pieces,
+                      const uint32_t* done, uint32_t count) {
+  for (uint32_t p = blockIdx.x; p < pieces; p += gridDim.x) {
+    if ((int32_t)(__hip_atomic_load(done, __ATOMIC_RELAXED,
+                                    __HIP_MEMORY_SCOPE_AGENT) -
+                  count) >= 0)
+      return;
+    const uint32_t r = p % list.count;
+    const uint64_t at = p / list.count * kAheadPiece;
+    if (at + kAheadPiece > list.bytes[r])
+      continue;
+    const auto* w = reinterpret_cast<const uint4*>(
+        static_cast<const uint8_t*>(list.w[r]) + at);
+    uint4 v[kAheadLoads];
+#pragma unroll
+    for (uint32_t i = 0; i < kAheadLoads; i++)
+      v[i] = w[i * kAheadThreads + threadIdx.x];
+#pragma unroll
+    for (uint32_t i = 0; i < kAheadLoads; i++)
+      asm volatile("" : : "v"(v[i].x), "v"(v[i].y), "v"(v[i].z), "v"(v[i].w));
+  }
+}
+
+extern "C" int ds41_v41_read_ahead(const ds41_v41_read_list* list,
+                                   const ds41_v41_ticket* until) {
+  if (list->count == 0 || list->count > 4)
+    return list->count != 0;
+  uint64_t longest = 0;
+  for (uint32_t r = 0; r < list->count; r++)
+    longest = std::max(longest, list->bytes[r] / kAheadPiece);
+  const uint32_t pieces =
+      (uint32_t)std::min(longest * list->count, kAheadBytes / kAheadPiece);
+  if (pieces != 0)
+    (void)ds41_launch_unordered(read_ahead_kernel, dim3(kAheadBlocks),
+                                dim3(kAheadThreads), *list, pieces, until->done,
+                                until->count);
+  return launch_ok("read ahead");
+}
+
 extern "C" void ds41_v41_bridge(uint64_t bytes) {
   if (bytes < DS41_V41_BRIDGE_BYTES)
     return;

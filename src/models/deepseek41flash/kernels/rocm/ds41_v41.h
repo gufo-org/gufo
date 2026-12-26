@@ -43,6 +43,19 @@ typedef struct {
   uint32_t count;
 } ds41_v41_ticket;
 
+/* Weights the next launches read, in the order they need them. */
+typedef struct {
+  const void* w[4];
+  uint64_t bytes[4];
+  uint32_t count;
+} ds41_v41_read_list;
+/* Reads the heads of the listed weights into the last level cache, a piece of
+ * each in turn, until the ticket's steps are counted: for the time the GPU
+ * would wait for them, as on a TP2 pair's exchange. Launched unordered after
+ * the launch it fills in for; it writes nothing. */
+int ds41_v41_read_ahead(const ds41_v41_read_list* list,
+                        const ds41_v41_ticket* until);
+
 /* F16 weights, the same per-row sums as F32 weights (the conversion is exact).
  */
 int ds41_v41_matmul_f16(const uint16_t* w, const float* x, float* out,
@@ -61,7 +74,8 @@ int ds41_v41_matmul_f32(const float* w, const float* x, float* out,
 #define DS41_V41_GEMV_MAX_TOKENS 16
 int ds41_v41_gemv(int type, const void* w, const float* x, float* y, uint32_t m,
                   uint32_t k, uint32_t rows_per_x, int slices, uint32_t n,
-                  uint64_t x_stride, uint32_t y_stride);
+                  uint64_t x_stride, uint32_t y_stride,
+                  const ds41_v41_ticket* after = nullptr);
 /* One token's y1 = A x (ma x ka, read as ds41_v41_gemv reads it with
  * rows_per_x; with wa_up, ds41_v41_gemv_swiglu's rows of wa and wa_up under
  * `limit`) followed by y2 = B y1 (mb x ma) in one launch on the null stream.
