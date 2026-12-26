@@ -1413,7 +1413,8 @@ struct TalkerHipRuntime::Impl {
     }
   }
 
-  void LaunchPredictorFastBody() {
+  /// Returns whether the predictor program runs the frame.
+  bool LaunchPredictorFastBody() {
     const auto& talker = model.config.talker;
     const auto& predictor = model.config.code_predictor;
     if (predictor_program && projected_codec_embedding.size() != 0) {
@@ -1426,7 +1427,7 @@ struct TalkerHipRuntime::Impl {
               (PredictorProgram::Rows(1) * predictor.hidden_size),
           predictor.hidden_size, stream);
       predictor_program.Launch(1, stream);
-      return;
+      return true;
     }
     ProjectPredictorInput(attention_output.get(), 1);
     LaunchProjectedPredictorLookupIndirect(
@@ -1456,6 +1457,7 @@ struct TalkerHipRuntime::Impl {
         throw std::runtime_error("Qwen3-TTS GPU predictor sampler failed");
       }
     }
+    return false;
   }
 
   void RunPredictorFastFrame(std::span<const float> talker_hidden,
@@ -1503,20 +1505,23 @@ struct TalkerHipRuntime::Impl {
                               sizeof(std::uint32_t), stream),
                "hipMemsetAsync predictor nonfinite");
 
-    LaunchPredictorFastBody();
+    const bool programmed = LaunchPredictorFastBody();
 
     out_codes->resize(talker.num_code_groups);
     std::uint32_t nonfinite = 0;
-    RequireHip(hipMemcpyAsync(out_codes->data(), predictor_frame_codes.get(),
-                              talker.num_code_groups * sizeof(std::uint32_t),
-                              hipMemcpyDeviceToHost, stream),
-               "hipMemcpyAsync predictor frame codes");
-    RequireHip(hipMemcpyAsync(&nonfinite, predictor_nonfinite.get(),
-                              sizeof(nonfinite), hipMemcpyDeviceToHost, stream),
-               "hipMemcpyAsync predictor nonfinite");
-    RequireHip(hipStreamSynchronize(stream),
-               "hipStreamSynchronize predictor frame");
-    RequireHip(hipGetLastError(), "Qwen3-TTS code predictor frame");
+    do {
+      RequireHip(hipMemcpyAsync(out_codes->data(), predictor_frame_codes.get(),
+                                talker.num_code_groups * sizeof(std::uint32_t),
+                                hipMemcpyDeviceToHost, stream),
+                 "hipMemcpyAsync predictor frame codes");
+      RequireHip(
+          hipMemcpyAsync(&nonfinite, predictor_nonfinite.get(),
+                         sizeof(nonfinite), hipMemcpyDeviceToHost, stream),
+          "hipMemcpyAsync predictor nonfinite");
+      RequireHip(hipStreamSynchronize(stream),
+                 "hipStreamSynchronize predictor frame");
+      RequireHip(hipGetLastError(), "Qwen3-TTS code predictor frame");
+    } while (programmed && predictor_program.Continue(stream));
     if (nonfinite != 0U) {
       throw std::runtime_error("Qwen3-TTS sampler received nonfinite logits");
     }
@@ -3493,19 +3498,21 @@ bool TalkerHipRuntime::PredictCodeFramesBatch(
       }
 
       std::uint32_t nonfinite = 0;
-      RequireHip(hipMemcpyAsync(
-                     impl_->batch_code_scratch.data(),
-                     impl_->predictor_frame_codes.get(),
-                     impl_->batch_code_scratch.size() * sizeof(std::uint32_t),
-                     hipMemcpyDeviceToHost, impl_->stream),
-                 "hipMemcpyAsync batched predictor codes out");
-      RequireHip(hipMemcpyAsync(&nonfinite, impl_->predictor_nonfinite.get(),
-                                sizeof(nonfinite), hipMemcpyDeviceToHost,
-                                impl_->stream),
-                 "hipMemcpyAsync batched predictor nonfinite");
-      RequireHip(hipStreamSynchronize(impl_->stream),
-                 "hipStreamSynchronize batched fast predictor");
-      RequireHip(hipGetLastError(), "Qwen3-TTS batched fast code predictor");
+      do {
+        RequireHip(hipMemcpyAsync(
+                       impl_->batch_code_scratch.data(),
+                       impl_->predictor_frame_codes.get(),
+                       impl_->batch_code_scratch.size() * sizeof(std::uint32_t),
+                       hipMemcpyDeviceToHost, impl_->stream),
+                   "hipMemcpyAsync batched predictor codes out");
+        RequireHip(hipMemcpyAsync(&nonfinite, impl_->predictor_nonfinite.get(),
+                                  sizeof(nonfinite), hipMemcpyDeviceToHost,
+                                  impl_->stream),
+                   "hipMemcpyAsync batched predictor nonfinite");
+        RequireHip(hipStreamSynchronize(impl_->stream),
+                   "hipStreamSynchronize batched fast predictor");
+        RequireHip(hipGetLastError(), "Qwen3-TTS batched fast code predictor");
+      } while (programmed && impl_->predictor_program.Continue(impl_->stream));
       if (nonfinite != 0) {
         throw std::runtime_error(
             "Qwen3-TTS batched predictor produced non-finite logit");
