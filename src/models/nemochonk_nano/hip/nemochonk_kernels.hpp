@@ -239,6 +239,14 @@ void HcWrite2Read(hipStream_t s, float* streams, int rows, const float* mix0,
                   int ldu = 3072, bool out_f16 = false,
                   const float* update_add = nullptr);
 
+/// The one read HcWrite2Read makes of the streams it writes, without storing
+/// them: what a next block would read after these updates.
+void HcPeek2Read(hipStream_t s, const float* streams, int rows,
+                 const float* mix0, const float* w0, const float* update0,
+                 const float* mix, const float* w, const float* update,
+                 const float* update_add, const float* r, const float* norm,
+                 float* out, float eps, int ldo, int ldu);
+
 /// rmsnorm over rows of `dim` (in place allowed): out = x / sqrt(mean x^2 +
 /// eps) * w.
 void RmsNorm(hipStream_t s, const float* x, int ldx, const float* w, float* out,
@@ -404,14 +412,25 @@ void Attention(hipStream_t s, const float* q, int ldq, const __half* k_cache,
 void RouterSelect(hipStream_t s, const float* logits, const float* bias,
                   float scale, std::int32_t* ids, float* weights, int rows);
 
-/// h[t][j][n] = relu2(W_up[ids[t][j]] latent[t]) for the 10 slots.
+/// h[t][j][n] = relu2(W_up[ids[t][j]] latent[t]) for the 10 slots. Streamed
+/// experts (Mxfp4Experts::table) skip the slots whose id is -1, here and in
+/// MoeDownSlots: launches over disjoint slots fill the rows one launch over
+/// all of them does.
 void MoeUp(hipStream_t s, const Mxfp4Experts& up, const float* latent,
            const std::int32_t* ids, float* h, int rows);
 
-/// y[t][j][m] = W_down[ids[t][j]] h[t][j]; then out[t] = sum_j w[t][j] y[t][j]
-/// (slot order), in `out` [rows][768].
-/// MoeDown, then RmsNorm of each combined row into `latn` (ld ldo): the
+/// yslot[t][j][m] = W_down[ids[t][j]] h[t][j].
+void MoeDownSlots(hipStream_t s, const Mxfp4Experts& down, const float* h,
+                  const std::int32_t* ids, float* yslot, int rows);
+
+/// RmsNorm of sum_j w[t][j] yslot[t][j] (slot order) into `latn` (ld ldo): the
 /// combine and the norm in one kernel, each with its separate arithmetic.
+/// With `some_ids`, of the slots whose id there is not -1 only.
+void MoeCombineNorm(hipStream_t s, const float* yslot, const float* weights,
+                    const float* norm_w, float* latn, int ldo, float eps,
+                    int rows, const std::int32_t* some_ids = nullptr);
+
+/// MoeDownSlots, then MoeCombineNorm of every slot.
 void MoeDown(hipStream_t s, const Mxfp4Experts& down, const float* h,
              const std::int32_t* ids, const float* weights, float* yslot,
              const float* norm_w, float* latn, int ldo, float eps, int rows);

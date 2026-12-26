@@ -2524,6 +2524,9 @@ __global__ __launch_bounds__(kMoeUpGroupWaves* kWave) void MoeUpGroupKernel(
     const uint2* __restrict__ e2, const float* __restrict__ latent,
     const std::int32_t* __restrict__ ids, int n, float* __restrict__ h,
     const void* const* __restrict__ table) {
+  if constexpr (kRaw)
+    if (ids[blockIdx.y] < 0)
+      return;  // another launch's entry
   __shared__ int entry[M];
   __shared__ int count;
   const int m = MoeGroupEntries<M, kMoeUpGroupWaves == 1>(ids, n, blockIdx.y,
@@ -2555,6 +2558,9 @@ __global__ __launch_bounds__(kMoeUpWaves* kWave) void MoeUpKernel(
     const void* const* __restrict__ table) {
   const int t = blockIdx.z, slot = blockIdx.y;
   const int e = ids[t * kUsed + slot];
+  if constexpr (kRaw)
+    if (e < 0)
+      return;  // another launch's entry
   const int row0 = blockIdx.x * kWave;
   const float v = MoeRowDot<kExpertFf, kLatent, kMoeUpWaves, kE2, kRaw>(
       qs, ex, e2, e, row0, latent + static_cast<std::size_t>(t) * kLatent,
@@ -2771,6 +2777,8 @@ __global__ __launch_bounds__(kMoeDownWaves* kWave) void MoeDownRawKernel(
     const std::int32_t* __restrict__ ids, float* __restrict__ yslot) {
   const int t = blockIdx.z, slot = blockIdx.y;
   const int e = ids[t * kUsed + slot];
+  if (e < 0)
+    return;  // another launch's entry
   const int row0 = blockIdx.x * kWave;
   const std::size_t entry = static_cast<std::size_t>(t) * kUsed + slot;
   const float v = MoeRowDot<kLatent, kExpertFf, kMoeDownWaves, false, true>(
@@ -2785,6 +2793,8 @@ template<int M = kMoeGroup>
 __global__ __launch_bounds__(kMoeDownWaves* kWave) void MoeDownRawGroupKernel(
     const void* const* __restrict__ table, const float* __restrict__ h,
     const std::int32_t* __restrict__ ids, int n, float* __restrict__ yslot) {
+  if (ids[blockIdx.y] < 0)
+    return;  // another launch's entry
   __shared__ int entry[M];
   __shared__ int count;
   const int m = MoeGroupEntries<M>(ids, n, blockIdx.y, entry, &count);
@@ -2808,11 +2818,13 @@ __global__ __launch_bounds__(kMoeDownWaves* kWave) void MoeDownRawGroupKernel(
 
 /// grid (rows), 256 threads: row t's combine (explicit FMAs, the order the
 /// prefill combine shares: independent of the compiler's contraction
-/// choices), then RmsNormKernel's arithmetic on it.
+/// choices), then RmsNormKernel's arithmetic on it. kSome: only the slots
+/// whose id is not -1, for a prediction (the others' yslot rows are stale).
+template<bool kSome>
 __global__ __launch_bounds__(256) void MoeCombineNormKernel(
     const float* __restrict__ yslot, const float* __restrict__ weights,
     const float* __restrict__ norm_w, float* __restrict__ latn, int ldo,
-    float eps) {
+    float eps, const std::int32_t* __restrict__ ids) {
   static_assert(kLatent % 256 == 0, "whole values per thread");
   constexpr int kPer = kLatent / 256;
   __shared__ float red[32];
@@ -2824,10 +2836,17 @@ __global__ __launch_bounds__(256) void MoeCombineNormKernel(
   for (int j = 0; j < kPer; ++j) {
     const int m = threadIdx.x + 256 * j;
     const float* y = yslot + static_cast<std::size_t>(t) * kUsed * kLatent + m;
-    float c = w[1] * y[kLatent];
-    c = __builtin_fmaf(w[0], y[0], c);
-    for (int i = 2; i < kUsed; ++i)
-      c = __builtin_fmaf(w[i], y[i * kLatent], c);
+    float c = 0.0f;
+    if constexpr (kSome) {
+      for (int i = 0; i < kUsed; ++i)
+        if (ids[t * kUsed + i] >= 0)
+          c = __builtin_fmaf(w[i], y[i * kLatent], c);
+    } else {
+      c = w[1] * y[kLatent];
+      c = __builtin_fmaf(w[0], y[0], c);
+      for (int i = 2; i < kUsed; ++i)
+        c = __builtin_fmaf(w[i], y[i * kLatent], c);
+    }
     v[j] = c;
     ss = fmaf(c, c, ss);
   }
@@ -3424,6 +3443,17 @@ void HcWrite2Read(hipStream_t s, float* streams, int rows, const float* mix0,
         out2, eps, ldo, ldu, out_f16 ? 1 : 0, update_add);
 }
 
+void HcPeek2Read(hipStream_t s, const float* streams, int rows,
+                 const float* mix0, const float* w0, const float* update0,
+                 const float* mix, const float* w, const float* update,
+                 const float* update_add, const float* r, const float* norm,
+                 float* out, float eps, int ldo, int ldu) {
+  if (rows > 0)
+    HcWriteReadKernel<true, false><<<rows, 256, 0, s>>>(
+        const_cast<float*>(streams), mix0, w0, update0, mix, w, update, r, norm,
+        out, nullptr, nullptr, nullptr, eps, ldo, ldu, 0, update_add);
+}
+
 void HcWrite(hipStream_t s, float* streams, int rows, const float* mix,
              const float* w, const float* update, int ldu) {
   const int total = rows * kEmbd;
@@ -3807,9 +3837,8 @@ void MoeUp(hipStream_t s, const Mxfp4Experts& up, const float* latent,
   }
 }
 
-void MoeDown(hipStream_t s, const Mxfp4Experts& down, const float* h,
-             const std::int32_t* ids, const float* weights, float* yslot,
-             const float* norm_w, float* latn, int ldo, float eps, int rows) {
+void MoeDownSlots(hipStream_t s, const Mxfp4Experts& down, const float* h,
+                  const std::int32_t* ids, float* yslot, int rows) {
   if (rows <= 0)
     return;
   const bool raw = down.table != nullptr;
@@ -3849,8 +3878,26 @@ void MoeDown(hipStream_t s, const Mxfp4Experts& down, const float* h,
       grp.template operator()<kMoeGroup>();
       break;
   }
-  MoeCombineNormKernel<<<rows, 256, 0, s>>>(yslot, weights, norm_w, latn, ldo,
-                                            eps);
+}
+
+void MoeCombineNorm(hipStream_t s, const float* yslot, const float* weights,
+                    const float* norm_w, float* latn, int ldo, float eps,
+                    int rows, const std::int32_t* some_ids) {
+  if (rows <= 0)
+    return;
+  if (some_ids != nullptr)
+    MoeCombineNormKernel<true>
+        <<<rows, 256, 0, s>>>(yslot, weights, norm_w, latn, ldo, eps, some_ids);
+  else
+    MoeCombineNormKernel<false>
+        <<<rows, 256, 0, s>>>(yslot, weights, norm_w, latn, ldo, eps, nullptr);
+}
+
+void MoeDown(hipStream_t s, const Mxfp4Experts& down, const float* h,
+             const std::int32_t* ids, const float* weights, float* yslot,
+             const float* norm_w, float* latn, int ldo, float eps, int rows) {
+  MoeDownSlots(s, down, h, ids, yslot, rows);
+  MoeCombineNorm(s, yslot, weights, norm_w, latn, ldo, eps, rows);
 }
 
 void ArgmaxRows(hipStream_t s, const float* x, int ld, int n, int rows,

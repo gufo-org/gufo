@@ -4,8 +4,11 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <gufo/ext/experimental/device_error.hpp>
@@ -17,6 +20,7 @@
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/host.hpp>
 #include <gufo/ext/platform/prefault.hpp>
+#include <iterator>
 #include <numeric>
 #include <stdexcept>
 #include <thread>
@@ -58,6 +62,9 @@ constexpr std::size_t kAlign = 256;
 /// Memory the resident model must leave for sessions, the narrow prompt
 /// scratch and transient peaks; below it, Load streams the routed experts.
 constexpr std::uint64_t kResidentReserveBytes = std::uint64_t{4} << 30;
+/// Room for what a resident Load allocates besides the weights, whatever the
+/// context: 2.2 to 2.5 GiB, mostly prompt and decode scratch.
+constexpr std::uint64_t kResidentScratchBytes = std::uint64_t{5} << 29;
 std::size_t Up(std::size_t n) {
   return (n + kAlign - 1) / kAlign * kAlign;
 }
@@ -818,15 +825,21 @@ Engine::~Engine() {
     (void)hipStreamSynchronize(stream_);
   if (side_ != nullptr)  // a prefetch nothing waited for
     (void)hipStreamSynchronize(side_);
+  ReleasePrefillScratch();
   expert_store_.reset();
   if (route_ev_ != nullptr)
     (void)hipEventDestroy(route_ev_);
+  for (hipEvent_t ev : predict_.ready)
+    (void)hipEventDestroy(ev);
+  if (predict_.host != nullptr)
+    (void)hipHostFree(predict_.host);
   for (auto ev : {cancel_ev_[0], cancel_ev_[1], pass_ev_, fork_ev_, lat_ev_,
                   join_ev_, idx_ev_})
     if (ev != nullptr)
       (void)hipEventDestroy(ev);
   ReleasePrefillScratch();
   wide_scratch_.reset();
+  stream_wide_.clear();
   if (wide_block_ != nullptr)
     (void)hipFree(wide_block_);
   prefill_arena_.reset();
@@ -923,7 +936,10 @@ std::unique_ptr<Engine> Engine::Load(
       e->streaming_decision_ = expert_stream::DecideResidency(
           streaming.stream,
           whole.total() + mtp_bytes + streaming.other_resident_bytes,
-          kResidentReserveBytes);
+          kResidentReserveBytes,
+          streaming.host_free_bytes != 0 && !streaming.stream.has_value()
+              ? kResidentScratchBytes + streaming.host_free_bytes
+              : 0);
       if (e->streaming_decision_.residency ==
           expert_stream::Residency::kRefused)
         throw std::runtime_error(
@@ -956,6 +972,26 @@ std::unique_ptr<Engine> Engine::Load(
       e->CreateExpertStore(w.blocks, streaming.cache_bytes);
       Check(hipEventCreateWithFlags(&e->route_ev_, hipEventDisableTiming),
             "routes");
+      constexpr std::size_t rows = kMaxBatchRows;
+      constexpr std::size_t used = rows * Config::kExpertsUsed;
+      RoutePrediction& p = e->predict_;
+      p.latn = Alloc<float>(rows * kLdLat, "route prediction");
+      p.upd = Alloc<float>(rows * kLdU, "route prediction");
+      p.xs = Alloc<float>(rows * kLdE, "route prediction");
+      p.logits = Alloc<float>(rows * Config::kExperts, "route prediction");
+      p.wts = Alloc<float>(used, "route prediction");
+      p.ids = Alloc<std::int32_t>(used, "route prediction");
+      for (void* d : {static_cast<void*>(p.latn), static_cast<void*>(p.upd),
+                      static_cast<void*>(p.xs), static_cast<void*>(p.logits),
+                      static_cast<void*>(p.wts), static_cast<void*>(p.ids)})
+        e->owned_.push_back(d);
+      Check(hipHostMalloc(reinterpret_cast<void**>(&p.host),
+                          e->moe_layers_ * used * sizeof(std::int32_t)),
+            "route prediction");
+      for (int i = 0; i < e->moe_layers_; ++i)
+        Check(hipEventCreateWithFlags(&p.ready.emplace_back(),
+                                      hipEventDisableTiming),
+              "route prediction");
     }
     // Nothing reads the mapping again: drop its pages from the process.
     for (const auto& region : e->reader_->GetMappedRegions())
@@ -1094,20 +1130,33 @@ std::unique_ptr<Engine> Engine::Load(
     Check(hipMalloc(&e->prefill_scratch_->moe_scratch,
                     hipk::MoeGemmScratchBytes()),
           "MoE scratch");
-    // Streamed experts keep passes narrow: the expert cache takes the memory
-    // a wide pass would map.
-    if (!stream) {
+    // Streamed experts have several widths, whose memory the expert cache
+    // gives back (MapStreamedWide); without demand mapping, passes stay
+    // narrow.
+    const Scratch::Carve carve = [&e](std::size_t bytes) {
+      std::string err;
+      void* p = e->prefill_arena_->Take(bytes, 0, &err);
+      if (p == nullptr)
+        throw std::runtime_error("nemochonk: wide prefill scratch: " + err);
+      return p;
+    };
+    if (stream) {
+      std::string why;
+      e->prefill_arena_ = mem::ScratchArena::Reserve(kStreamedArenaBytes, &why);
+      if (e->prefill_arena_)
+        for (const int rows : kStreamedWideRows) {
+          const std::size_t set = e->prefill_arena_->StartSet();
+          if (e->stream_wide_.empty())
+            e->wide_set_ = set;
+          e->stream_wide_.push_back(
+              std::make_unique<Scratch>(rows, e->max_context_, true, carve,
+                                        e->prefill_scratch_.get(), true));
+        }
+    } else {
       std::string why;
       e->prefill_arena_ = mem::ScratchArena::Reserve(kWideArenaBytes, &why);
       if (e->prefill_arena_) {
         e->wide_set_ = e->prefill_arena_->StartSet();
-        const Scratch::Carve carve = [&e](std::size_t bytes) {
-          std::string err;
-          void* p = e->prefill_arena_->Take(bytes, 0, &err);
-          if (p == nullptr)
-            throw std::runtime_error("nemochonk: wide prefill scratch: " + err);
-          return p;
-        };
         e->wide_scratch_ = std::make_unique<Scratch>(
             kPassRows, e->max_context_, true, carve, e->prefill_scratch_.get());
       } else {
@@ -1305,6 +1354,14 @@ std::unique_ptr<Session> Engine::NewSession() {
   return s;
 }
 
+/// The trunk's experts by their uses on varied chat answers and documents, most
+/// used first, as MoE layer * 512 + expert
+/// (tools/expert_stream/rank_experts.py).
+constexpr std::uint16_t kExpertRank[] = {
+#include "src/models/nemochonk_nano/expert_rank.inc"
+};
+static_assert(std::size(kExpertRank) == 28 * Config::kExperts);
+
 void Engine::CreateExpertStore(const std::vector<BlockWeights>& blocks,
                                std::uint64_t cache_bytes) {
   // The model's absolute offset space: its files back to back.
@@ -1349,11 +1406,16 @@ void Engine::CreateExpertStore(const std::vector<BlockWeights>& blocks,
   }
   expert_stream::Policy policy;
   policy.cache_limit_bytes = cache_bytes;
-  policy.ranking_source = "no ranking (interleaved)";
+  policy.ranking = expert_stream::RankingFromOrder(
+      kExpertRank, std::size(kExpertRank), Config::kExperts);
+  policy.ranking_source = "built-in ranking";
   policy.log_tag = "nemochonk";
-  // Serving's shared prompt passes; passes of more rows, up to
-  // kNarrowPassRows, count as wide.
-  policy.narrow_rows = kStreamedSharedPassRows;
+  // OverlapExperts names nine of ten misses of the next block, so a decode
+  // batch may read all its prefetch half holds.
+  policy.decode_prefetch_experts = policy.prefetch_stage_rows / 2;
+  if (const char* path = std::getenv("NEMOCHONK_EXPERT_TRACE"); path && *path)
+    policy.trace_path = path;
+  policy.narrow_rows = kStreamedNarrowRows;
   expert_store_ = expert_stream::Store::Create(layout, policy);
   if (!expert_store_)
     throw std::runtime_error("nemochonk: cannot create the expert store");
@@ -1847,18 +1909,99 @@ void Engine::RouteEarly(const DeviceBlock& b, Scratch& sc, int rows) {
   Check(hipEventRecord(route_ev_, stream_), "routes");
 }
 
-void Engine::PrepareExperts(const DeviceBlock& b, Scratch& sc, int rows,
-                            hipk::Mxfp4Experts* up, hipk::Mxfp4Experts* down) {
+void Engine::OverlapExperts(const DeviceBlock& b, Scratch& sc, int rows,
+                            const hipk::Mxfp4Experts& up,
+                            const hipk::Mxfp4Experts& down,
+                            const std::int32_t* hit_ids) {
+  using C = Config;
+  const hipStream_t st = stream_;
+  Check(hipStreamWaitEvent(st, lat_ev_, 0), "latent down");
+  hipk::MoeUp(st, up, sc.lat, hit_ids, sc.h, rows);
+  hipk::MoeDownSlots(st, down, sc.h, hit_ids, sc.yslot, rows);
+  // The next MoE block: its router reads the streams this block leaves
+  // (shortcut MoE), so with most of this block's experts cached the routes
+  // follow from their update. A block without experts between the two is
+  // left out.
+  if (expert_store_->DecodePrefetchTasks() == 0)
+    return;
+  const DeviceBlock* next = nullptr;
+  for (const DeviceBlock* n = &b + 1;
+       n != blocks_.data() + blocks_.size() && next == nullptr; ++n)
+    if (n->moe_layer >= 0)
+      next = n;
+  if (next == nullptr)
+    return;
+  const RoutePrediction& p = predict_;
+  const float eps = config_.rms_eps;
+  hipk::MoeCombineNorm(st, sc.yslot, sc.wts, b.routed_norm, p.latn, kLdLat, eps,
+                       rows, hit_ids);
+  hipk::GemvQ8(st, b.latent_up, p.latn, kLdLat, p.upd, kLdU, rows,
+               hipk::Epilogue::kStore);
+  Check(hipStreamWaitEvent(st, join_ev_, 0), "shared expert join");
+  hipk::HcPeek2Read(st, sc.streams, rows, b.hc_attn_mix, b.hc_attn_write,
+                    sc.upd2, b.hc_ffn_mix, b.hc_ffn_write, sc.upd, p.upd,
+                    next->hc_moe_read, next->pre_exp_norm, p.xs, eps, kLdE,
+                    kLdU);
+  hipk::GemvDense(st, next->router, p.xs, kLdE, p.logits, C::kExperts, rows);
+  hipk::RouterSelect(st, p.logits, next->router_bias,
+                     config_.expert_weights_scale, p.ids, p.wts, rows);
+  const std::size_t n = static_cast<std::size_t>(rows) * C::kExpertsUsed;
+  std::int32_t* const host =
+      p.host + static_cast<std::size_t>(next->moe_layer) * kMaxBatchRows *
+                   C::kExpertsUsed;
+  Check(hipMemcpyAsync(host, p.ids, n * sizeof(std::int32_t),
+                       hipMemcpyDeviceToHost, st),
+        "route prediction");
+  const hipEvent_t ready = p.ready[static_cast<std::size_t>(next->moe_layer)];
+  Check(hipEventRecord(ready, st), "route prediction");
+  (void)expert_store_->Predict(static_cast<std::uint32_t>(next->moe_layer),
+                               ready, host, static_cast<std::uint32_t>(n),
+                               false, true);
+}
+
+const std::int32_t* Engine::PrepareExperts(const DeviceBlock& b, Scratch& sc,
+                                           int rows, hipk::Mxfp4Experts* up,
+                                           hipk::Mxfp4Experts* down) {
   // A pass that does not continue the last one (a layered prefill between
   // decode steps, a new pass) reopens the store's prediction window.
   if (last_moe_layer_ < 0 || (last_moe_layer_ + 1) % moe_layers_ != b.moe_layer)
     expert_store_->Expect(static_cast<std::uint32_t>(b.moe_layer));
   // The routes were recorded before the mixer (RouteEarly): the store reads
   // the misses while the GPU runs the mixer queued after them.
+  struct Work {
+    Engine* e;
+    const DeviceBlock* b;
+    Scratch* sc;
+    int rows;
+    hipk::Mxfp4Experts *up, *down;
+    const std::int32_t* left;
+    std::exception_ptr error;
+  } work{this, &b, &sc, rows, up, down, sc.ids, nullptr};
+  const auto overlap = [](void* context, const expert_stream::Overlap* info) {
+    Work& w = *static_cast<Work*>(context);
+    if (info->hit_ids == nullptr)
+      return true;
+    w.up->table = static_cast<const void* const*>(info->table[0]);
+    w.down->table = static_cast<const void* const*>(info->table[1]);
+    // Nothing may unwind through the store while its workers read.
+    try {
+      w.e->OverlapExperts(*w.b, *w.sc, w.rows, *w.up, *w.down, info->hit_ids);
+    } catch (...) {
+      w.error = std::current_exception();
+      return false;
+    }
+    w.left = info->miss_ids;
+    return true;
+  };
   const void* tables[2] = {};
-  if (!expert_store_->Prepare(static_cast<std::uint32_t>(b.moe_layer), sc.ids,
-                              static_cast<std::uint32_t>(rows), tables, nullptr,
-                              nullptr, route_ev_, stream_))
+  const bool ok = expert_store_->Prepare(
+      static_cast<std::uint32_t>(b.moe_layer), sc.ids,
+      static_cast<std::uint32_t>(rows), tables,
+      sc.prefill || side_ == nullptr ? nullptr : +overlap, &work, route_ev_,
+      stream_);
+  if (work.error)
+    std::rethrow_exception(work.error);
+  if (!ok)
     throw std::runtime_error(
         "nemochonk: cannot read the routed experts of "
         "MoE layer " +
@@ -1866,6 +2009,20 @@ void Engine::PrepareExperts(const DeviceBlock& b, Scratch& sc, int rows,
   last_moe_layer_ = b.moe_layer;
   up->table = static_cast<const void* const*>(tables[0]);
   down->table = static_cast<const void* const*>(tables[1]);
+  // A wide pass routes to nearly every expert of the next MoE block too, so
+  // the drive reads some of its uncached ones while the GPU runs this block's
+  // experts and the blocks up to that router.
+  if (rows >= kPrefetchPassRows && b.moe_layer + 1 < moe_layers_) {
+    static const std::vector<std::int32_t> every = [] {
+      std::vector<std::int32_t> v(Config::kExperts);
+      std::iota(v.begin(), v.end(), 0);
+      return v;
+    }();
+    (void)expert_store_->Prefetch(
+        static_cast<std::uint32_t>(b.moe_layer + 1), every.data(),
+        static_cast<std::uint32_t>(every.size()), true);
+  }
+  return work.left;
 }
 
 void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
@@ -1923,8 +2080,9 @@ void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
     UpDownF16(side_, b.up_shexp, b.down_shexp, xf, sc.hid, sc.upd, rows);
     Check(hipEventRecord(join_ev_, side_), "shared expert join");
   }
+  const std::int32_t* ids = sc.ids;  // of the experts still to run
   if (streamed) {
-    PrepareExperts(b, sc, rows, &up_exps, &down_exps);
+    ids = PrepareExperts(b, sc, rows, &up_exps, &down_exps);
   } else {
     Route(b, sc, rows, xs);
   }
@@ -1949,8 +2107,8 @@ void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
       Mm(sc, b.latent_down, xs, kLdE, sc.lat, C::kLatent, rows,
          hipk::Epilogue::kStore);
     }
-    hipk::MoeUp(st, up_exps, sc.lat, sc.ids, sc.h, rows);
-    hipk::MoeDown(st, down_exps, sc.h, sc.ids, sc.wts, sc.yslot, b.routed_norm,
+    hipk::MoeUp(st, up_exps, sc.lat, ids, sc.h, rows);
+    hipk::MoeDown(st, down_exps, sc.h, ids, sc.wts, sc.yslot, b.routed_norm,
                   sc.latn, kLdLat, eps, rows);
   }
   // The normed latent only feeds latent_up: F16 in prompt passes.
@@ -2581,7 +2739,10 @@ void Engine::Prefill(Session& s, std::span<const std::int32_t> tokens,
   std::size_t done = 0;
   try {
     while (done < tokens.size()) {
-      const int rows = static_cast<int>(PrefillPassRows(tokens.size() - done));
+      std::size_t wanted = tokens.size() - done;
+      if (expert_store_ && wanted > PassLimit())
+        wanted = PromptPassRows(wanted);
+      const int rows = static_cast<int>(PrefillPassRows(wanted));
       const bool last = done + rows == tokens.size();
       Pass(s, PrefillScratch(rows), tokens.data() + done, rows,
            last && logits ? 1 : 0, s.logits_, yield, true);
@@ -2641,13 +2802,90 @@ bool Engine::AllocateWideScratch() {
   return true;
 }
 
+std::uint64_t Engine::StreamedEviction(std::size_t i) const {
+  const std::uint64_t need = prefill_arena_->transient_bytes(wide_set_ + i) +
+                             kWideSpare + expert_store_->FloorBytes();
+  return need - std::min(need, expert_store_->AvailableBytes());
+}
+
+int Engine::StreamedWidthFor(std::size_t remaining, std::size_t limit,
+                             std::size_t cover) const {
+  std::vector<StreamedWidth> widths;
+  for (std::size_t i = 0; i < stream_wide_.size(); ++i)
+    widths.push_back(
+        {static_cast<std::size_t>(stream_wide_[i]->rows), StreamedEviction(i)});
+  const expert_stream::Stats stats = expert_store_->GetStats();
+  return PlanStreamedWidth(remaining, limit, cover,
+                           static_cast<std::size_t>(prefill_scratch_->rows),
+                           widths, stats.cache_bytes, stats.total_expert_bytes);
+}
+
+bool Engine::MapStreamedWide(std::size_t rows) {
+  std::size_t i = 0;
+  while (i < stream_wide_.size() &&
+         static_cast<std::size_t>(stream_wide_[i]->rows) < rows)
+    ++i;
+  if (i == stream_wide_.size())
+    return false;
+  if (prefill_arena_->transient_mapped()) {
+    if (prefill_arena_->mapped_set() >= wide_set_ + i)
+      return true;
+    ReleasePrefillScratch();
+  }
+  prefill_arena_->FinishRelease();
+  const std::uint64_t bytes = prefill_arena_->transient_bytes(wide_set_ + i);
+  // The expert cache cannot make room in a GPU heap it does not live in.
+  if (const auto heap = expert_stream::SmallHeapFreeBytes();
+      heap && *heap < bytes + kWideSpare)
+    return false;
+  const std::uint64_t evict = StreamedEviction(i);
+  std::uint64_t released = 0;
+  if (evict > 0) {
+    if (evict > expert_store_->GetStats().cache_bytes)
+      return false;
+    Synchronize("wide prefill scratch");  // no kernel reads the slots
+    released = expert_store_->Release(evict);
+    store_held_ = true;
+  }
+  const bool mapped = StreamedEviction(i) == 0 &&
+                      prefill_arena_->MapTransient(nullptr, wide_set_ + i);
+  server::Logger::Info("prefill",
+                       std::string("event=wide_prefill_acquire mapped=") +
+                           (mapped ? "1" : "0") +
+                           " rows=" + std::to_string(stream_wide_[i]->rows) +
+                           " wide_bytes=" + std::to_string(bytes) +
+                           " released_bytes=" + std::to_string(released));
+  if (!mapped)
+    ReleasePrefillScratch();
+  return mapped;
+}
+
 std::size_t Engine::PassLimit() const {
-  return expert_store_ ? static_cast<std::size_t>(prefill_scratch_->rows)
-                       : static_cast<std::size_t>(kPassRows);
+  return expert_store_ && stream_wide_.empty()
+             ? static_cast<std::size_t>(prefill_scratch_->rows)
+             : static_cast<std::size_t>(kPassRows);
 }
 
 std::size_t Engine::PromptPassRows(std::size_t remaining, std::size_t limit,
                                    std::size_t cover) const {
+  if (expert_store_) {
+    const std::size_t want = std::min({remaining, limit, PassLimit()});
+    const auto narrow = static_cast<std::size_t>(prefill_scratch_->rows);
+    if (want <= narrow || stream_wide_.empty())
+      return std::min(want, narrow);
+    // Scratch a pass of this prompt mapped stays until its last one.
+    if (prefill_arena_->transient_mapped()) {
+      const auto rows = static_cast<std::size_t>(
+          stream_wide_[prefill_arena_->mapped_set() - wide_set_]->rows);
+      if (rows >= cover)
+        return std::min(want, rows);
+    }
+    const int i = StreamedWidthFor(remaining, limit, cover);
+    return std::min(
+        want, i < 0 ? narrow
+                    : static_cast<std::size_t>(
+                          stream_wide_[static_cast<std::size_t>(i)]->rows));
+  }
   return PlanPassRows(remaining, limit, cover,
                       static_cast<std::size_t>(prefill_scratch_->rows),
                       PassLimit());
@@ -2663,6 +2901,8 @@ std::size_t Engine::PrefillPassRows(std::size_t wanted) {
   wanted = std::min<std::size_t>(wanted, PassLimit());
   if (wanted <= narrow)
     return wanted;
+  if (expert_store_)
+    return MapStreamedWide(wanted) ? wanted : narrow;
   if (!prefill_arena_)
     return PreparePassRows(wanted) ? wanted : narrow;
   if (prefill_arena_->transient_mapped())
@@ -2678,6 +2918,8 @@ bool Engine::PreparePassRows(std::size_t rows) {
     return true;
   if (rows > PassLimit())
     return false;
+  if (expert_store_)
+    return MapStreamedWide(rows);
   if (prefill_arena_)
     return WideFits();
   // The device can refuse what WideFits() admits (on Windows its free
@@ -2688,11 +2930,22 @@ bool Engine::PreparePassRows(std::size_t rows) {
 void Engine::ReleasePrefillScratch() noexcept {
   if (prefill_arena_ && prefill_arena_->transient_mapped())
     prefill_arena_->ReleaseTransient();
+  if (!store_held_)
+    return;
+  store_held_ = false;
+  try {
+    (void)expert_store_->Restore();
+  } catch (...) {  // the cache stays at the size it was held at
+  }
 }
 
 Engine::Scratch& Engine::PrefillScratch(int rows) {
   if (rows <= prefill_scratch_->rows)
     return *prefill_scratch_;
+  if (expert_store_ && prefill_arena_ && prefill_arena_->transient_mapped())
+    if (Scratch& sc = *stream_wide_[prefill_arena_->mapped_set() - wide_set_];
+        rows <= sc.rows)
+      return sc;
   if (wide_scratch_ == nullptr || rows > wide_scratch_->rows ||
       (prefill_arena_ && !prefill_arena_->transient_mapped()))
     throw std::logic_error("nemochonk: wide prefill scratch not mapped");
