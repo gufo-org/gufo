@@ -1391,9 +1391,7 @@ Error: the selected H3 preset requires --output
 === gufo video --frames x
 exit 2
 --- stderr
-error: invalid value 'x' for '--frames <N>': not a 32-bit integer
-
-Usage: gufo video [OPTIONS] [PROMPT]...
+error: invalid value 'x' for '--frames <N>': invalid digit found in string
 
 For more information, try '--help'.
 === gufo transcribe missing.wav

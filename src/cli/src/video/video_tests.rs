@@ -1,40 +1,41 @@
 use super::*;
 
-fn parse(args: &[&str]) -> Result<crate::options::parser::Parsed, Vec<u8>> {
+fn parse(args: &[&str]) -> Result<Request, String> {
     let args: Vec<&[u8]> = args.iter().map(|arg| arg.as_bytes()).collect();
-    parser().0.parse(&args, &|_| None)
+    let parsed = command::parse::<Request>(command::command::<Request>(&[]), &[], &args);
+    parsed.map(|(request, _)| request).map_err(|error| error.to_string())
 }
 
 #[test]
-fn option_values_are_not_read_as_options() {
-    let (_, indices) = parser();
-    let parsed = parse(&[
-        "--model",
-        "--preset",
+fn an_option_is_not_read_as_a_value() {
+    let request = parse(&[
+        "--model=--preset",
         "--steps=7",
         "--preset=dev",
         "--frames-dir=frames",
         "--profile",
         "A fox",
+        "",
+        "runs",
     ])
     .unwrap();
-    assert_eq!(parsed.bytes(indices[0]), Some(b"--preset".to_vec()));
-    assert_eq!(parsed.int(indices[11]), Some(7));
-    assert_eq!(parsed.bytes(indices[2]), Some(b"dev".to_vec()));
-    assert!(parsed.flag(indices[23]));
-    assert_eq!(parsed.joined_positionals(), b"A fox".to_vec());
-    let help_value = parse(&["--model", "--help", "A fox"]).unwrap();
-    assert!(!help_value.help);
-    assert_eq!(help_value.bytes(indices[0]), Some(b"--help".to_vec()));
-    assert!(parse(&["--help"]).unwrap().help);
+    assert_eq!(request.model.as_deref(), Some(&b"--preset"[..]));
+    assert_eq!((request.steps, request.seed), (Some(7), 42));
+    assert_eq!((&request.preset[..], &request.kernel[..]), (&b"dev"[..], &b"row-parallel"[..]));
+    assert!(request.profile);
+    assert_eq!(request.prompt(), b"A fox  runs");
+    let error = parse(&["--model", "--preset", "dev"]).unwrap_err();
+    assert!(error.starts_with("error: a value is required for '--model <DIR>'"), "{error}");
+    let help = parse(&["--help"]).unwrap_err();
+    assert!(help.starts_with("Generate MiniMax H3 text-to-video on an AMD RDNA 3.5 GPU.\nSupply"));
 }
 
 #[test]
-fn overrides_reject_partial_integers_without_the_value() {
-    let error = |args: &[&str]| String::from_utf8(parse(args).unwrap_err()).unwrap();
+fn overrides_reject_partial_integers() {
+    let error = |args: &[&str]| parse(args).unwrap_err();
     assert!(error(&["--steps=7junk"]).starts_with("error: invalid value '7junk' for '--steps"));
-    assert!(error(&["--width", ""]).contains("for '--width <N>': empty value"));
-    assert!(error(&["--seed", ""]).contains("empty value"));
+    assert!(error(&["--width", ""]).contains("for '--width <N>': cannot parse integer from empty"));
+    assert!(error(&["--seed", ""]).contains("cannot parse integer from empty"));
     assert!(error(&["--seed=x"]).starts_with("error: invalid value 'x' for '--seed"));
 }
 
@@ -69,15 +70,7 @@ fn describe(p: &Parameters, seed: u64, sha256: &str) -> Result<Vec<u8>, Vec<u8>>
 
 /// `gufo video -m m --preset dev --frames-dir f "A fox"`, before `edit`.
 fn resolved(edit: impl FnOnce(&mut Request)) -> Result<Resolved, String> {
-    let mut request = Request {
-        model: b"m".to_vec(),
-        preset: b"dev".to_vec(),
-        frames_dir: b"f".to_vec(),
-        kernel: b"row-parallel".to_vec(),
-        prompt: b"A fox".to_vec(),
-        seed: 42,
-        ..Request::default()
-    };
+    let mut request = parse(&["-m", "m", "--preset", "dev", "--frames-dir", "f", "A fox"]).unwrap();
     edit(&mut request);
     resolve(preset, describe, request).map_err(|error| String::from_utf8(error).unwrap())
 }
@@ -137,10 +130,10 @@ fn each_override_replaces_its_own_value() {
 #[test]
 fn the_other_values_reach_the_generation() {
     let generation = resolved(|request| {
-        request.output = b"o".to_vec();
-        request.first_frame = b"a.png".to_vec();
-        request.last_frame = b"b.png".to_vec();
-        request.latents_dir = b"l".to_vec();
+        request.output = Some(b"o".to_vec());
+        request.first_frame = Some(b"a.png".to_vec());
+        request.last_frame = Some(b"b.png".to_vec());
+        request.latents_dir = Some(b"l".to_vec());
         request.manifest = Some(Vec::new());
         request.profile = true;
     })
@@ -170,25 +163,21 @@ fn reports_go_beside_the_muxed_output_or_where_asked() {
         let mux = |_: &[u8]| Ok(Parameters { frames: 22, ..Parameters::default() });
         resolve(mux, describe, request)
     };
-    let request = Request {
-        model: b"m".to_vec(),
-        output: b"out.mp4".to_vec(),
-        frames_dir: b"f".to_vec(),
-        kernel: b"row-parallel".to_vec(),
-        prompt: b"p".to_vec(),
-        ..Request::default()
-    };
+    let request = parse(&["-m", "m", "-o", "out.mp4", "--frames-dir", "f", "p"]).unwrap();
     let resolved = muxed(request.clone()).unwrap();
     assert_eq!(resolved.parameters_path, b"out.mp4.parameters.json");
     assert_eq!(resolved.telemetry_path, b"out.mp4.telemetry.json");
-    let asked =
-        Request { parameters: b"p.json".to_vec(), report: b"t.json".to_vec(), ..request.clone() };
+    let asked = Request {
+        parameters: Some(b"p.json".to_vec()),
+        report: Some(b"t.json".to_vec()),
+        ..request.clone()
+    };
     let resolved = muxed(asked).unwrap();
     assert_eq!(resolved.parameters_path, b"p.json");
     assert_eq!(resolved.telemetry_path, b"t.json");
 
     let error = |request| String::from_utf8(muxed(request).unwrap_err()).unwrap();
-    let no_output = Request { output: Vec::new(), ..request.clone() };
+    let no_output = Request { output: None, ..request.clone() };
     assert_eq!(error(no_output), "the selected H3 preset requires --output");
     let no_audio = Request { no_audio: true, ..request.clone() };
     assert_eq!(error(no_audio), "--no-audio requires --no-mux");
@@ -203,14 +192,14 @@ fn refusals_come_in_order() {
     let needs_model = "MiniMax H3 video requires --model and a prompt";
     assert_eq!(refused(|request| request.preset = b"x".to_vec()), "unknown preset");
     assert_eq!(refused(|request| request.kernel = b"fast".to_vec()), kernel);
-    assert_eq!(refused(|request| request.prompt.clear()), needs_model);
-    assert_eq!(refused(|request| request.model.clear()), needs_model);
-    assert_eq!(refused(|request| request.frames_dir.clear()), "--no-mux requires --frames-dir");
+    assert_eq!(refused(|request| request.words.clear()), needs_model);
+    assert_eq!(refused(|request| request.model = None), needs_model);
+    assert_eq!(refused(|request| request.frames_dir = None), "--no-mux requires --frames-dir");
     assert_eq!(refused(|request| request.frames = Some(101)), "too many frames");
     assert_eq!(refused(|request| request.frames = Some(-1)), "");
     // The kernel comes before the frame list, the list before the model.
     let both = |request: &mut Request| {
-        request.model.clear();
+        request.model = None;
         request.selected_frames = Some(b"x".to_vec());
     };
     assert_eq!(refused(both), "invalid MiniMax H3 selected frame: x");
@@ -229,7 +218,7 @@ fn the_telemetry_report_is_written_and_shown_with_profile() {
     let file = std::env::temp_dir().join(format!("gufo-telemetry-{}.json", std::process::id()));
     let command = |path: &std::path::Path, profile| {
         resolved(|request| {
-            request.report = path.to_string_lossy().into_owned().into_bytes();
+            request.report = Some(path.to_string_lossy().into_owned().into_bytes());
             request.profile = profile;
         })
         .unwrap()
