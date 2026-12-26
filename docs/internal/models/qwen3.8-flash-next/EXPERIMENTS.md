@@ -29,6 +29,7 @@ DFlash2 with four and eight users: +1.3% and +1.9% on Flash-Next, +0.2% and
 | Convolution and norms as two launches, from three users on | Replaced: Qwen4 lost 1.2% at four users. In one launch a wave owns a whole head, so its norm needs no other block. |
 | Keys and queries read once per block into LDS | Rejected: 145–187 µs without a replay and 249–329 with eight rows, against 136 and 168. |
 | 16 instead of 12 waves per SIMD for the recurrence | Rejected: capped at 96 registers it spills. A copy without the rollback branch needs 94 to 99 depending on small changes, and at 94 gains 6% with 14 replayed rows but nothing without a replay. |
+| Two down rows per wave in the fused mixer from five tokens on, so that they share the reads of all tokens' inputs | Rejected: same bytes, but 52.0 → 56.6 µs per launch at eight tokens and 45.7 → 54.0 at five; at rank 256 38.0 → 43.2 and 33.7 → 36.0. There the longest wait for the down projection grows from 20 to 33 µs. |
 | Distinct experts per layer | Measured: 19.6 of 20 at two users, 37.9 of 40 at four, 70.3 of 80 at eight (Qwen4 15.8 of 16, 29.8 of 32, 54.2 of 64). At eight users the gate and up launch takes 576 µs against 538 to read its weights, the down launch 373 against 359. |
 
 ## Decode prefetch placement (December 25, 2026)
