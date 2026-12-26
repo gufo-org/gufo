@@ -1,0 +1,19 @@
+{
+  "root": "src/runtime/speculative/dflash2",
+  "counted_by": "Dflash2Drafter::Open through ShapeImpl::Alloc",
+  "counting": [
+    "Alloc"
+  ],
+  "allowed": {
+    "dflash2_drafter.cpp": {
+      "Check": [
+        1,
+        "ShapeImpl::Alloc, the counted path itself"
+      ],
+      "Load": [
+        2,
+        "pinned host memory, counted beside the calls"
+      ]
+    }
+  }
+}

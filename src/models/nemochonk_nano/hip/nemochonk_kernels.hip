@@ -3924,7 +3924,7 @@ void RepackQ8(hipStream_t s, const void* raw, std::int8_t* qs, __half* d,
 }
 
 bool PackQ8Tails(hipStream_t s, const Q8Matrix& w) {
-  if (w.qs == nullptr || w.k != kQ8TailCols || w.ldq - w.k < kQ8TailBytes)
+  if (!HasQ8TailRoom(w))
     return false;
   int* misses = nullptr;
   int count = 1;

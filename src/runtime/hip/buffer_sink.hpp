@@ -1,5 +1,5 @@
-#ifndef GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_ROCM_BUFFER_SINK_HPP_
-#define GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_ROCM_BUFFER_SINK_HPP_
+#ifndef GUFO_CORE_HIP_BUFFER_SINK_HPP_
+#define GUFO_CORE_HIP_BUFFER_SINK_HPP_
 
 #include <hip/hip_runtime.h>
 
@@ -8,16 +8,14 @@
 #include <string>
 #include <vector>
 
-#include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 #include "src/runtime/hip/heap_placement.hpp"
 #include "src/runtime/hip/host_allocations.hpp"
-#include "src/runtime/hip/managed_alloc.hpp"
 
-namespace gufo::models::qwen4exp::rocm {
+namespace gufo::hip {
 
-/// Where the executor's load-time buffers come from (Executor::TakeBuffers):
-/// the allocator, or a counter that adds up the same requests. One walk serves
-/// both, so the announced need cannot miss a buffer the load makes.
+/// Where an engine's load-time buffers come from: the allocator, or a counter
+/// that adds up the same requests. One walk serves both, so the announced need
+/// cannot miss a buffer the load makes.
 class BufferSink {
 public:
   BufferSink() = default;
@@ -51,6 +49,8 @@ public:
   }
 
   [[nodiscard]] bool ok() const noexcept { return ok_; }
+  /// A failure lost the device, not only this request (DeviceError::lost).
+  [[nodiscard]] bool lost() const noexcept { return lost_; }
   /// GPU memory taken so far, with the runtime's rounding.
   [[nodiscard]] std::size_t bytes() const noexcept { return bytes_; }
   /// Pinned host memory taken so far.
@@ -65,48 +65,31 @@ protected:
   [[nodiscard]] virtual bool LooseBytes(void** pointer, std::size_t bytes,
                                         const char* what, bool heap) = 0;
   bool ok_{true};
+  bool lost_{false};
   std::size_t bytes_{0};
   std::size_t host_bytes_{0};
 };
 
+/// The allocator. Its code is in buffer_sink.cpp, so that a user of this
+/// header needs neither managed_alloc.hpp nor its ENGINE_ENABLE_HIP.
 class AllocatingSink final : public BufferSink {
 public:
-  AllocatingSink(std::vector<void*>& device, hip::HostAllocations& host,
+  AllocatingSink(std::vector<void*>& device, HostAllocations& host,
                  std::string* error)
       : device_(device), host_(host), error_(error) {}
 
 private:
-  void* Device(std::size_t bytes) override {
-    void* p = Alloc<std::byte>(device_, bytes, error_);
-    Count(p != nullptr, bytes);
-    return p;
-  }
+  void* Device(std::size_t bytes) override;
   bool PinnedBytes(void** pointer, std::size_t bytes, const char* what,
-                   unsigned flags) override {
-    const bool done =
-        Count(Check(host_.Allocate(pointer, bytes, flags), what, error_), 0);
-    host_bytes_ += done ? bytes : 0;
-    return done;
-  }
-  bool MappedView(void** pointer, void* pinned, const char* what) override {
-    return Count(
-        Check(hipHostGetDevicePointer(pointer, pinned, 0), what, error_), 0);
-  }
+                   unsigned flags) override;
+  bool MappedView(void** pointer, void* pinned, const char* what) override;
   bool LooseBytes(void** pointer, std::size_t bytes, const char* what,
-                  bool heap) override {
-    return Count(Check(heap ? hipMalloc(pointer, bytes)
-                            : hip::AllocateDevice(pointer, bytes),
-                       what, error_),
-                 bytes);
-  }
-  bool Count(bool done, std::size_t bytes) noexcept {
-    ok_ = ok_ && done;
-    bytes_ += done ? hip::DeviceHeapBytes(bytes) : 0;
-    return done;
-  }
+                  bool heap) override;
+  bool Check(hipError_t status, const char* what);
+  bool Count(bool done, std::size_t bytes) noexcept;
 
   std::vector<void*>& device_;
-  hip::HostAllocations& host_;
+  HostAllocations& host_;
   std::string* error_;
 };
 
@@ -116,7 +99,7 @@ private:
 class CountingSink final : public BufferSink {
 private:
   void* Device(std::size_t bytes) override {
-    bytes_ += hip::DeviceHeapBytes(bytes);
+    bytes_ += DeviceHeapBytes(bytes);
     return &nothing_;
   }
   bool PinnedBytes(void**, std::size_t bytes, const char*, unsigned) override {
@@ -125,13 +108,13 @@ private:
   }
   bool MappedView(void**, void*, const char*) override { return true; }
   bool LooseBytes(void**, std::size_t bytes, const char*, bool) override {
-    bytes_ += hip::DeviceHeapBytes(bytes);
+    bytes_ += DeviceHeapBytes(bytes);
     return true;
   }
 
   std::byte nothing_{};
 };
 
-}  // namespace gufo::models::qwen4exp::rocm
+}  // namespace gufo::hip
 
-#endif  // GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_ROCM_BUFFER_SINK_HPP_
+#endif  // GUFO_CORE_HIP_BUFFER_SINK_HPP_

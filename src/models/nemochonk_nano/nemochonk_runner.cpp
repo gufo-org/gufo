@@ -27,6 +27,7 @@
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/host.hpp>
 #include <gufo/ext/host_budget.hpp>
+#include <gufo/ext/memory_need.hpp>
 #include <gufo/ext/options.hpp>
 #include <gufo/ext/sampling.hpp>
 #include <gufo/ext/sha256.hpp>
@@ -666,11 +667,16 @@ public:
   }
   /// A new request on a reused prefix: a selection the last request made
   /// (with its own sampler) is not this one's, and the draft policy starts
-  /// over.
+  /// over. A restore leaves the session's token history as its last request
+  /// left it, and a whole restored prompt runs no prefill that would set it:
+  /// the prefix is the history, so that a restored session finds the draft
+  /// lookups of one that never left the prompt.
   void PreparePrefixReuse(
       g::TextRunnerState& state,
-      std::span<const g::TextRunnerToken> /*prefix*/) const override {
+      std::span<const g::TextRunnerToken> prefix) const override {
     auto& st = Require(state);
+    st.session().SetHistory(
+        std::vector<std::int32_t>(prefix.begin(), prefix.end()));
     st.pending.reset();
     if (st.verifier)
       st.verifier->BeginRequest();
@@ -1487,6 +1493,40 @@ std::uint32_t NativeContext(const core::GgufReader& reader) {
 
 }  // namespace
 
+namespace {
+
+/// GPU memory the process holds beside the counted allocations: the runtime's
+/// queues, kernel code and pools (measured), without the transfer streams.
+constexpr std::uint64_t kRuntimeBytes = std::uint64_t{371} << 20;
+
+/// What the whole model will hold: the engine, and what the runner adds.
+ext::MemoryNeed ModelNeed(const Engine::Need& engine,
+                          const v::VisionEncoder* vision, bool mtp,
+                          std::size_t session_count) {
+  hip::CountingSink runner;
+  CoupledPicker::Count(runner);
+  if (mtp)
+    NemoChonkVerifyShared::Count(runner);
+  const std::uint64_t sessions = std::max<std::size_t>(1, session_count);
+  return {.weight_bytes = engine.weight_bytes +
+                          (vision != nullptr ? vision->HeapBytes() : 0),
+          .managed_bytes = engine.managed_bytes,
+          .buffer_bytes =
+              engine.buffer_bytes + runner.bytes() + kRuntimeBytes +
+              gufo::hip::PlanComponentTransfers(sessions).native_streams *
+                  gufo::hip::kTransferStreamBytes,
+          .state_bytes = sessions * engine.session_bytes,
+          .host_bytes = engine.host_bytes + runner.host_bytes(),
+          .growth_bytes = sessions * engine.session_growth_bytes,
+          // A load that streams its experts makes itself fit: nobody has to be
+          // warned.
+          .error_bytes = engine.streamed ? std::nullopt
+                                         : std::optional<std::uint64_t>(
+                                               ext::kCountedNeedErrorBytes)};
+}
+
+}  // namespace
+
 std::shared_ptr<ext::TextModelRunner> CreateNemoChonkTextRunner(
     const ext::TextRunnerOptions& options, std::string* error) {
   try {
@@ -1557,9 +1597,25 @@ std::shared_ptr<ext::TextModelRunner> CreateNemoChonkTextRunner(
     if (options.ram_cache.enabled)
       streaming.host_free_bytes =
           ::gufo::mem::HostReserveBytes() + kMinPromptCacheBytes;
+    // The vision projector (--mmproj): validated here, uploaded after
+    // the trunk so its weights are resident from the start.
+    std::unique_ptr<v::VisionEncoder> vision;
+    if (!options.vision_model_path.empty()) {
+      vision = v::VisionEncoder::Open(options.vision_model_path, &why);
+      if (!vision) {
+        if (error)
+          *error = "nemochonk: mmproj: " + why;
+        return nullptr;
+      }
+    }
+    const auto announce = [&](const Engine::Need& engine) {
+      ext::AnnounceNeed(ModelNeed(engine, vision.get(), !mtp_path.empty(),
+                                  options.session_count));
+    };
     auto access = std::make_shared<EngineAccess>();
-    access->engine = Engine::Load(options.model_path, max_context, &why,
-                                  mtp_path, options.reader, streaming);
+    access->engine =
+        Engine::Load(options.model_path, max_context, &why, mtp_path,
+                     options.reader, streaming, announce);
     if (!access->engine) {
       if (error)
         *error = "nemochonk: " + why;
@@ -1601,18 +1657,8 @@ std::shared_ptr<ext::TextModelRunner> CreateNemoChonkTextRunner(
         *error = why;
       return nullptr;
     }
-    // The vision projector (--mmproj): validated, then uploaded with the
-    // trunk so its weights are resident from the start.
-    std::unique_ptr<v::VisionEncoder> vision;
-    if (!options.vision_model_path.empty()) {
-      vision = v::VisionEncoder::Open(options.vision_model_path, &why);
-      if (!vision) {
-        if (error)
-          *error = "nemochonk: mmproj: " + why;
-        return nullptr;
-      }
+    if (vision)
       vision->Upload();
-    }
     // The engine clamps the context to the GGUF's trained length: the
     // runner advertises that, so requests stop at the length limit.
     const auto context =

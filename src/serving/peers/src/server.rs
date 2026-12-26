@@ -101,7 +101,8 @@ pub fn start(model: &[u8]) {
 }
 
 /// The model told what it needs, before it takes any of it. The bus then
-/// warns if that does not fit; the load does not wait for it.
+/// warns if that does not fit. The load waits only until the machine is read,
+/// under 1 ms, and at most 1 s.
 pub fn need_announced() {
     if let Server::Started(started) = &*server() {
         started.bus.need_announced();
@@ -133,7 +134,7 @@ pub(crate) fn within<T: Send + 'static>(
     read: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
     let (found, answer) = channel();
-    Builder::new().name("peers-list".to_owned()).spawn(move || found.send(read()))?;
+    Builder::new().name("peers-read".to_owned()).spawn(move || found.send(read()))?;
     let late =
         "the server that keeps the list, or the drive with the data folder, does not respond";
     answer.recv_timeout(wait).map_err(|_| io::Error::other(late))?

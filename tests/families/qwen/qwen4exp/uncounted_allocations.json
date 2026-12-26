@@ -1,0 +1,112 @@
+{
+  "root": "src/families/qwen/qwen4exp_engine",
+  "counted_by": "Executor::TakeBuffers or DeviceModel::Keep",
+  "allowed": {
+    "rocm/executor_internal.hpp": {
+      "Alloc": [
+        1,
+        "is the counted path itself"
+      ],
+      "Commit": [
+        1,
+        "a checkpoint of the RAM cache"
+      ]
+    },
+    "rocm/device_model.cpp": {
+      "Keep": [
+        1,
+        "is the counted path itself"
+      ],
+      "FillDraftExtension": [
+        1,
+        "freed before the function returns"
+      ]
+    },
+    "rocm/executor.cpp": {
+      "Create": [
+        3,
+        "a fixed table of the load, far below the runtime's share; the stage scratch is an extension's, never proven"
+      ],
+      "CreateSession": [
+        1,
+        "session state, counted from its declaration"
+      ],
+      "EnsureRollback": [
+        1,
+        "session state, counted from its declaration"
+      ],
+      "AllocateGdnRing": [
+        1,
+        "made by the first pass that needs it, not by the load"
+      ],
+      "UploadRollbackTable": [
+        1,
+        "made by the first pass that needs it, not by the load"
+      ],
+      "EnsureWideSegments": [
+        2,
+        "made by the first pass that needs it, not by the load"
+      ]
+    },
+    "rocm/executor_layers.cpp": {
+      "AllocateBatchAttention": [
+        5,
+        "made by the first pass that needs it, not by the load"
+      ]
+    },
+    "rocm/executor_passes.cpp": {
+      "RunLayerHook": [
+        1,
+        "made by the first pass that needs it, not by the load"
+      ],
+      "GreedyMtpPredictions": [
+        1,
+        "made by the first pass that needs it, not by the load"
+      ]
+    },
+    "rocm/executor_screen.cpp": {
+      "PrepareScreen": [
+        1,
+        "made by the first pass that needs it, not by the load"
+      ]
+    },
+    "rocm/batch.cpp": {
+      "AllocateBatch": [
+        1,
+        "made by the first pass that needs it, not by the load"
+      ],
+      "MtpForwardBatch": [
+        1,
+        "made by the first pass that needs it, not by the load"
+      ],
+      "MtpHeads": [
+        1,
+        "made by the first pass that needs it, not by the load"
+      ],
+      "ForwardBatchImpl": [
+        2,
+        "made by the first pass that needs it, not by the load"
+      ]
+    },
+    "continuation_adapter.cpp": {
+      "CopyNativeKeys": [
+        1,
+        "freed before the function returns"
+      ]
+    },
+    "dflash2.cpp": {
+      "AttnWs": [
+        1,
+        "Impl::Alloc, the counted path itself"
+      ],
+      "Open": [
+        2,
+        "pinned host memory, counted beside the calls"
+      ],
+      "NewState": [
+        2,
+        "session state, counted by Dflash2::StateBytes"
+      ]
+    }
+  }
+}

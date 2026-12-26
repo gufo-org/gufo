@@ -182,6 +182,13 @@
       ],
       "role": "test"
     },
+    "nemochonk_nano_restore_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
     "nemochonk_nano_vision_check": {
       "requires": [
         "hip",

@@ -1,0 +1,36 @@
+{
+  "root": "src/models/inkling2",
+  "counted_by": "Engine::Count through Impl::NewRaw and Impl::NewPinned",
+  "allowed": {
+    "engine.cpp": {
+      "AllocDevice": [
+        6,
+        "the helper itself, and Upload, NewRaw and NewPinned, which count when asked to"
+      ],
+      "Forward": [
+        2,
+        "made by the first captured pass, not by the load"
+      ]
+    },
+    "runner.cpp": {
+      "ToIds": [
+        1,
+        "the rows of a request's image"
+      ]
+    },
+    "vision/vision_encoder.hip": {
+      "HalfToF": [
+        2,
+        "Impl::Upload, the counted path itself, and Impl::Grow, the scratch of an image"
+      ],
+      "Load": [
+        1,
+        "counted beside the call"
+      ],
+      "Encode": [
+        1,
+        "the pixels of an image"
+      ]
+    }
+  }
+}

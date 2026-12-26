@@ -1,0 +1,12 @@
+{
+  "root": "src/families/qwen/kernels",
+  "counted_by": "TakeGpuSamplingWorkspace or the engine's own walk",
+  "allowed": {
+    "hipblaslt_gemm.hip": {
+      "NoteHipblasGemmRefusal": [1, "only with a hipBLASLt plan database, off by default: up to 256 MiB for a session"]
+    },
+    "prefill_quant_gemm.hip": {
+      "LaunchBatchedQuantGEMM": [1, "made by the first pass that needs it, not by the load"]
+    }
+  }
+}

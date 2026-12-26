@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -11,6 +12,9 @@
 #include "src/runtime/cache/ledger.hpp"
 
 namespace gufo::hip {
+
+/// GPU memory the runtime keeps for one native transfer stream (measured).
+inline constexpr std::uint64_t kTransferStreamBytes = std::uint64_t{8} << 20;
 
 struct ComponentTransferPlan {
   std::size_t native_streams;

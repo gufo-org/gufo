@@ -2612,17 +2612,19 @@ others learn nothing new.
 
 A server warns before it loads a model that does not fit (`Not enough memory for
 this model`), and goes on loading it. Such a load may fail, as the prompt cache
-has to leave 4 GiB free. Once the model has announced its need, the server adds
-what other servers still load, and compares that with the available memory and
+has to leave 4 GiB free. When the model announces its need, before it takes any
+memory, the server reads the machine. The load waits for that, under 1 ms and at
+most 1 second. The server adds what other servers still loaded at that time, and
+compares that with the available memory and
 all that the caches of the other servers could give back. GPU memory that no
 listed server holds counts as if it could come back, as it may belong to a
 server of another user. The warning names what is missing, who uses the memory
 and only the steps that would make enough room. It stays silent when a number is
-missing: a need that was never measured, a server of an older version on the
+missing: a need without an error, a server of an older version on the
 bus, no bus, a container that shows its own `/proc/meminfo`, a machine with ZFS,
 whose cache is missing in the available memory, or GPU memory reserved by the
 BIOS. Memory cgroup limits are not part of it. The 4 GiB at which servers begin
-to give back their caches are not asked for on top; they cover the measured
+to give back their caches are not asked for on top; they cover the
 error of the needs, and a larger error raises the threshold. The need is that of
 the moment at which a model is ready. The buffers of the first passes and
 conversations (`growth_mib`) take more later, so two servers that fit now can
@@ -2641,11 +2643,11 @@ anything, `held_mib` what the process holds once it is loaded, and
 follows the free memory. `host_mib` is pinned host memory, which the kernel does
 not count as GPU memory, so neither number includes it. An n-gram table kept in
 RAM is in none of them. `growth_mib` is session state that is mapped only as
-conversations grow. `error_mib` is the largest difference measured for the model
-in this setup; it is absent when the setup was never measured, for example with
-other weight files or with adapters, whose memory the need does not count. It was
-measured with the weights in the device heap and holds for managed weights as
-well, whose pages are counted exactly.
+conversations grow. `error_mib` is how far the need may be off: 1 GiB for every
+engine that counts its need with the code that allocates. It is absent where the
+need cannot be relied on, for example with adapters, whose memory it does not
+count, and for a load that streams its experts, which makes itself fit. If the
+difference is larger, the line ends with a `note`; the model serves as usual.
 `managed_mib` is the part of the weights that takes managed memory, because the
 device heap has no room for it. The kernel does not count it for the process:
 `announced_mib` and `held_mib` leave it out, `weights_mib` includes it. The line is

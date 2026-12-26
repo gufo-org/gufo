@@ -26,6 +26,7 @@
 #include <hip/hip_runtime.h>
 #include <hipblas/hipblas.h>
 
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/experimental/hip_graph_decode_executor.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/families/qwen/kernels/ops/token.hpp>
@@ -104,10 +105,22 @@ public:
   QwenGpuModel(QwenGpuModel&&) = delete;
   QwenGpuModel& operator=(QwenGpuModel&&) = delete;
 
+  using PlannedConsumer =
+      std::function<void(const std::shared_ptr<const QwenGpuModel>&)>;
+  /// `planned` gets the model before the first device allocation: its weights
+  /// still point into the file and must not be run.
   [[nodiscard]] static std::shared_ptr<const QwenGpuModel> CreateFromGguf(
       std::shared_ptr<const core::GgufReader> reader,
       std::string* error_msg = nullptr,
-      std::shared_ptr<models::qwen::vision::Encoder> vision = {});
+      std::shared_ptr<models::qwen::vision::Encoder> vision = {},
+      const PlannedConsumer& planned = {});
+  /// The device and the pinned memory the weights of `reader` will take, a
+  /// shard at a time as CreateFromGguf places them.
+  struct WeightPlan {
+    std::uint64_t device_bytes{};
+    std::uint64_t host_bytes{};
+  };
+  [[nodiscard]] static WeightPlan PlanWeights(const core::GgufReader& reader);
 
   [[nodiscard]] const std::shared_ptr<models::qwen::vision::Encoder>&
   VisionEncoder() const noexcept {
@@ -124,6 +137,14 @@ public:
     return weights_.config;
   }
   [[nodiscard]] const core::GgufReader& Reader() const { return *reader_; }
+  /// The weights in registered host memory: shards the device heap refused.
+  [[nodiscard]] std::uint64_t HostWeightBytes() const noexcept {
+    std::uint64_t bytes = 0;
+    for (const auto& region : weight_regions_)
+      if (!region.owns_device_allocation)
+        bytes += region.size;
+    return bytes;
+  }
   [[nodiscard]] std::size_t GetWeightRegionCount() const noexcept {
     return weight_regions_.size();
   }
@@ -426,7 +447,21 @@ public:
   [[nodiscard]] std::optional<std::size_t> GetTargetLayerCaptureIndex(
       std::uint32_t layer) const noexcept;
 
+  /// Adds an arena's buffers to `sink`, without allocating. The K/V rows
+  /// (KvBytes) are not in it.
+  static void Count(const core::ModelConfig& config, std::uint32_t max_context,
+                    QwenExecutionPolicy policy, gufo::hip::CountingSink& sink);
+
 private:
+  struct Unallocated {};
+  QwenGpuArena(Unallocated, const core::ModelConfig& config,
+               std::uint32_t max_context, QwenExecutionPolicy policy);
+  /// Every buffer of an arena but the K/V rows, from `sink`.
+  void TakeBuffers(gufo::hip::BufferSink& sink);
+  /// The second recurrent buffer pair (AllocateRecurrentSnapshot).
+  [[nodiscard]] bool TakeRecurrentSnapshot(gufo::hip::BufferSink& sink,
+                                           float** conv, void** deltanet) const;
+
   void FreeAll() noexcept;
   friend class models::qwen::ContinuationAdapter;
   friend class QwenGpuExecutor;
@@ -603,6 +638,10 @@ public:
       std::span<const float> draft_candidate_probabilities,
       double draft_token_probability, sampling::SamplerState& sampler);
 
+  /// Floats the prompt capture reserves for a context: pinned host memory.
+  [[nodiscard]] static std::size_t PromptHiddenFloats(
+      const core::ModelConfig& config, std::uint32_t max_context,
+      std::size_t layer_count) noexcept;
   /// Pins the prompt-capture bound for `layer_count` captured layers up front,
   /// so no request pays for the pinned allocation. A ledger is charged for
   /// the pinned bytes while the executor holds them.
@@ -632,6 +671,9 @@ public:
   [[nodiscard]] std::uint32_t GetMaxContext() const noexcept {
     return arena_.GetMaxContext();
   }
+  /// Adds the buffers of one executor to `sink`, without allocating.
+  static void Count(const core::ModelConfig& config, std::uint32_t max_context,
+                    QwenExecutionPolicy policy, gufo::hip::CountingSink& sink);
   [[nodiscard]] static QwenGpuMemoryUsage EstimateMemoryUsage(
       const core::ModelConfig& config, std::uint32_t max_context,
       QwenExecutionPolicy policy = QwenExecutionPolicy::Production());

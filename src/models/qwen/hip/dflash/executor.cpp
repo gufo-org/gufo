@@ -71,11 +71,6 @@ template<typename T>
   return static_cast<std::size_t>(value);
 }
 
-template<typename T>
-void AllocateBuffer(T*& pointer, std::size_t elements) {
-  pointer = static_cast<T*>(detail::AllocateDevice(elements * sizeof(T)));
-}
-
 /// Widest proposal block; BF16 context injection also uses sixteen rows.
 constexpr std::size_t kDFlashMaxSharedBatch = 8;
 
@@ -222,6 +217,11 @@ QwenDFlashGpuExecutor::QwenDFlashGpuExecutor(
   }
 }
 
+QwenDFlashGpuExecutor::QwenDFlashGpuExecutor(
+    Unallocated, std::shared_ptr<const QwenDFlashGpuModel> model,
+    std::uint32_t max_context)
+    : model_(std::move(model)), max_context_(max_context) {}
+
 QwenDFlashGpuExecutor::~QwenDFlashGpuExecutor() {
   if (stream_ != nullptr) {
     (void)hipStreamSynchronize(stream_);
@@ -250,7 +250,11 @@ std::unique_ptr<QwenDFlashGpuExecutor> QwenDFlashGpuExecutor::Create(
   }
 }
 
-void QwenDFlashGpuExecutor::Allocate() {
+void QwenDFlashGpuExecutor::TakeBuffers(BufferSink& sink) {
+  const auto take = [&sink](auto*& pointer, std::size_t elements) {
+    if (!sink.Loose(&pointer, elements * sizeof(*pointer), "DFlash buffer"))
+      throw std::runtime_error("DFlash allocation failed");
+  };
   const auto& cfg = model_->GetConfig();
   const auto& df_cfg = model_->GetDFlashConfig();
   const std::size_t hidden_size = cfg.hidden_size;
@@ -264,17 +268,6 @@ void QwenDFlashGpuExecutor::Allocate() {
   const std::size_t dynamic_size =
       2U * df_cfg.conv_kernel_size * (hidden_size / df_cfg.conv_group_size);
 
-  const auto error = hipStreamCreate(&stream_);
-  if (error != hipSuccess) {
-    throw std::runtime_error("DFlash hipStreamCreate failed");
-  }
-  if (block_size > kDFlashMaxSharedBatch) {
-    HIPBLAS_CHECK(hipblasCreate(&hipblas_handle_));
-    HIPBLAS_CHECK(hipblasSetStream(hipblas_handle_, stream_));
-    hipblaslt_gemm_ = std::make_unique<HipblasLtGemm>(
-        HipblasLtGemmOptions{.instance = "dflash"});
-  }
-
   // Attention only reads the sliding window. Preserve FP32 values and global
   // RoPE positions, but reuse physical slots as history advances.
   history_capacity_ = std::min(max_context_, df_cfg.sliding_window);
@@ -283,12 +276,12 @@ void QwenDFlashGpuExecutor::Allocate() {
   d_injected_k_.resize(num_layers, nullptr);
   d_injected_v_.resize(num_layers, nullptr);
   for (std::size_t i = 0; i < num_layers; ++i) {
-    AllocateBuffer(d_injected_k_[i], history_capacity_ * kv_dim);
-    AllocateBuffer(d_injected_v_[i], history_capacity_ * kv_dim);
+    take(d_injected_k_[i], history_capacity_ * kv_dim);
+    take(d_injected_v_[i], history_capacity_ * kv_dim);
   }
 
-  const auto allocate_scratch = [this](auto*& pointer, std::size_t elements) {
-    AllocateBuffer(pointer, elements);
+  const auto allocate_scratch = [&](auto*& pointer, std::size_t elements) {
+    take(pointer, elements);
     scratch_bytes_ += elements * sizeof(*pointer);
   };
   // Scratch buffers for prompt injection & block drafting
@@ -334,6 +327,34 @@ void QwenDFlashGpuExecutor::Allocate() {
     allocate_scratch(d_draft_rows_, kDraftRows * model_->DraftRowBytes());
     allocate_scratch(d_draft_ids_, kDraftRows);
     allocate_scratch(d_draft_logits_, block_size * kDraftRows);
+  }
+}
+
+void QwenDFlashGpuExecutor::Count(
+    std::shared_ptr<const QwenDFlashGpuModel> model, std::uint32_t max_context,
+    CountingSink& sink) {
+  QwenDFlashGpuExecutor counter(Unallocated{}, std::move(model), max_context);
+  counter.TakeBuffers(sink);
+}
+
+void QwenDFlashGpuExecutor::Allocate() {
+  const auto error = hipStreamCreate(&stream_);
+  if (error != hipSuccess) {
+    throw std::runtime_error("DFlash hipStreamCreate failed");
+  }
+  if (model_->GetDFlashConfig().block_size > kDFlashMaxSharedBatch) {
+    HIPBLAS_CHECK(hipblasCreate(&hipblas_handle_));
+    HIPBLAS_CHECK(hipblasSetStream(hipblas_handle_, stream_));
+    hipblaslt_gemm_ = std::make_unique<HipblasLtGemm>(
+        HipblasLtGemmOptions{.instance = "dflash"});
+  }
+
+  std::vector<void*> none;
+  HostAllocations pinned;
+  std::string why;
+  AllocatingSink sink(none, pinned, &why);
+  TakeBuffers(sink);
+  if (model_->DraftPrefixRows() != 0) {
     // The table starts with the special tokens; every other slot is empty.
     ClearDraftRows(0);
     AppendDraftRows(0, model_->DraftSpecials());

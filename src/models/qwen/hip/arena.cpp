@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstring>
 #include <exception>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/experimental/hip_utils.hpp>
 #include <gufo/ext/experimental/snapshot_transfer.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
@@ -797,6 +798,113 @@ void QwenGpuArena::RestoreCompactSnapshot(
                   "failed to synchronize compact Qwen snapshot restore");
 }
 
+void QwenGpuArena::TakeBuffers(gufo::hip::BufferSink& sink) {
+  const auto take = [&sink](auto** pointer, std::size_t bytes) {
+    if (!sink.Loose(pointer, bytes, "Qwen session buffer", /*heap=*/true))
+      throw gufo::hip::DeviceError("allocation of " + std::to_string(bytes) +
+                                       " bytes for a Qwen session failed",
+                                   sink.lost());
+  };
+  const std::size_t hidden_size = config_.hidden_size;
+  const std::size_t intermediate_size = config_.intermediate_size;
+  const std::size_t vocab_size = config_.vocab_size;
+  const std::size_t num_layers = config_.SsmLayerCount();
+  const std::size_t num_kv_heads = config_.num_key_value_heads;
+  const std::size_t head_dim = config_.head_dim;
+  const std::size_t batch = max_batch_;
+  const std::size_t attention_size = config_.AttentionSize();
+  const std::size_t kv_size = num_kv_heads * head_dim;
+  const std::size_t q_projection_size = 2 * attention_size;
+  const std::size_t ssm_qkv_size = config_.SsmQkvSize();
+  const std::size_t ssm_inner_size = config_.ssm_inner_size;
+  const std::size_t recurrent_width = std::max(attention_size, ssm_inner_size);
+  const std::size_t projection_width =
+      std::max(q_projection_size, ssm_qkv_size);
+  const std::size_t time_step_rank = config_.ssm_time_step_rank;
+
+  take(&d_hidden, batch * hidden_size * sizeof(float));
+  take(&d_normed, batch * hidden_size * sizeof(float));
+  take(&d_q, batch * attention_size * sizeof(float));
+  take(&d_k, batch * kv_size * sizeof(float));
+  take(&d_v, batch * kv_size * sizeof(float));
+  take(&d_attn_out, batch * hidden_size * sizeof(float));
+  take(&d_ffn_gate, batch * intermediate_size * sizeof(float));
+  take(&d_ffn_up, batch * intermediate_size * sizeof(float));
+  take(&d_ffn_act, batch * intermediate_size * sizeof(float));
+  take(&d_ffn_out, batch * hidden_size * sizeof(float));
+  take(&d_ssm_qkv, batch * projection_width * sizeof(float));
+  take(&d_conv_out, batch * ssm_qkv_size * sizeof(float));
+  take(&d_ssm_gate, batch * recurrent_width * sizeof(float));
+  take(&d_ssm_out, batch * recurrent_width * sizeof(float));
+  take(&d_alpha_buf, batch * time_step_rank * sizeof(float));
+  take(&d_beta_buf, batch * time_step_rank * sizeof(float));
+  take(&d_ssm_kq_scales, batch * config_.ssm_group_count * 3 * sizeof(float));
+  take(&d_ssm_alpha_beta, batch * time_step_rank * 2 * sizeof(float));
+  take(&d_logits, vocab_size * sizeof(float));
+  take(&d_prompt_tokens,
+       std::max<std::size_t>(batch, 2) * sizeof(std::uint32_t));
+  take(&d_target_layer_features, 5 * hidden_size * sizeof(float));
+
+  const std::size_t scratch_elements =
+      batch * std::max<std::size_t>(
+                  {intermediate_size, hidden_size, projection_width,
+                   ssm_qkv_size + ssm_inner_size + (2 * time_step_rank)});
+  take(&d_scratch_bf16, scratch_elements * sizeof(hip_bfloat16));
+  // The tiled Q8_1 activation layout groups 16 tokens per tile, so size for a
+  // batch rounded up to a whole tile. The base layout remains 36 bytes per 32
+  // elements; reserve another float per block for the K-quant
+  // activation-sum sidecar without changing the Q8 payload or its stride.
+  const std::size_t q8_rows = ((batch + 15) / 16) * 16;
+  const std::size_t q8_row_elements =
+      scratch_elements / std::max<std::size_t>(batch, 1);
+  const std::size_t scratch_q8_bytes =
+      ((((q8_rows * q8_row_elements) + 31) / 32) * sizeof(float) * 10) +
+      4096;  // 36-byte payload + 4-byte sidecar per 32 elems
+  take(&d_scratch_q8_act, scratch_q8_bytes);
+  const std::size_t split_k_elements = detail::DecodeAttentionScratchElements(
+      config_.num_attention_heads, config_.head_dim);
+  take(&d_split_k_attention, split_k_elements * sizeof(float));
+
+  // Weight BF16 scratch: largest per-layer matmul weight in bf16 elements,
+  // used by the prefill dequant-to-BF16 then BF16 GEMM path.
+  const std::size_t max_weight_elems =
+      hidden_size *
+      std::max<std::size_t>({q_projection_size, kv_size, attention_size,
+                             intermediate_size, ssm_qkv_size, ssm_inner_size,
+                             time_step_rank});
+  take(&d_weights_bf16, max_weight_elems * sizeof(hip_bfloat16));
+
+  const std::size_t total_conv =
+      num_layers * ssm_qkv_size * config_.ssm_conv_kernel;
+  take(&d_ssm_conv_buffers_[0], total_conv * sizeof(float));
+
+  const std::size_t total_deltanet = num_layers * time_step_rank *
+                                     config_.ssm_state_size *
+                                     config_.SsmValueSize();
+  take(&d_ssm_deltanet_buffers_[0],
+       total_deltanet *
+           QwenRecurrentStateElementBytes(policy_.recurrent_state_storage));
+}
+
+QwenGpuArena::QwenGpuArena(Unallocated, const core::ModelConfig& config,
+                           std::uint32_t max_context,
+                           QwenExecutionPolicy policy)
+    : config_(config),
+      max_context_(std::max(max_context, 1U)),
+      max_batch_(std::min(max_context_, kMaxPromptBatch)),
+      policy_(policy) {}
+
+void QwenGpuArena::Count(const core::ModelConfig& config,
+                         std::uint32_t max_context, QwenExecutionPolicy policy,
+                         gufo::hip::CountingSink& sink) {
+  QwenGpuArena counter(Unallocated{}, config, max_context, policy);
+  counter.TakeBuffers(sink);
+  // A slot prepares its rollback pair before readiness.
+  float* conv = nullptr;
+  void* deltanet = nullptr;
+  (void)counter.TakeRecurrentSnapshot(sink, &conv, &deltanet);
+}
+
 QwenGpuArena::QwenGpuArena(const core::ModelConfig& config,
                            std::uint32_t max_context,
                            QwenExecutionPolicy policy)
@@ -811,82 +919,11 @@ QwenGpuArena::QwenGpuArena(const core::ModelConfig& config,
     hipblaslt_gemm = std::make_unique<HipblasLtGemm>(
         HipblasLtGemmOptions{.instance = "arena"});
 
-    const std::size_t hidden_size = config_.hidden_size;
-    const std::size_t intermediate_size = config_.intermediate_size;
-    const std::size_t vocab_size = config_.vocab_size;
-    const std::size_t num_layers = config_.SsmLayerCount();
-    const std::size_t num_kv_heads = config_.num_key_value_heads;
-    const std::size_t head_dim = config_.head_dim;
-    const std::size_t batch = max_batch_;
-    const std::size_t attention_size = config_.AttentionSize();
-    const std::size_t kv_size = num_kv_heads * head_dim;
-    const std::size_t q_projection_size = 2 * attention_size;
-    const std::size_t ssm_qkv_size = config_.SsmQkvSize();
-    const std::size_t ssm_inner_size = config_.ssm_inner_size;
-    const std::size_t recurrent_width =
-        std::max(attention_size, ssm_inner_size);
-    const std::size_t projection_width =
-        std::max(q_projection_size, ssm_qkv_size);
-    const std::size_t time_step_rank = config_.ssm_time_step_rank;
-
-    HIP_CHECK(hipMalloc(&d_hidden, batch * hidden_size * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_normed, batch * hidden_size * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_q, batch * attention_size * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_k, batch * kv_size * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_v, batch * kv_size * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_attn_out, batch * hidden_size * sizeof(float)));
-    HIP_CHECK(
-        hipMalloc(&d_ffn_gate, batch * intermediate_size * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_ffn_up, batch * intermediate_size * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_ffn_act, batch * intermediate_size * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_ffn_out, batch * hidden_size * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_ssm_qkv, batch * projection_width * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_conv_out, batch * ssm_qkv_size * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_ssm_gate, batch * recurrent_width * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_ssm_out, batch * recurrent_width * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_alpha_buf, batch * time_step_rank * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_beta_buf, batch * time_step_rank * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_ssm_kq_scales,
-                        batch * config_.ssm_group_count * 3 * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_ssm_alpha_beta,
-                        batch * time_step_rank * 2 * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_logits, vocab_size * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_prompt_tokens, std::max<std::size_t>(batch, 2) *
-                                              sizeof(std::uint32_t)));
-    HIP_CHECK(
-        hipMalloc(&d_target_layer_features, 5 * hidden_size * sizeof(float)));
-
-    const std::size_t scratch_elements =
-        batch * std::max<std::size_t>(
-                    {intermediate_size, hidden_size, projection_width,
-                     ssm_qkv_size + ssm_inner_size + (2 * time_step_rank)});
-    HIP_CHECK(
-        hipMalloc(&d_scratch_bf16, scratch_elements * sizeof(hip_bfloat16)));
-    // The tiled Q8_1 activation layout groups 16 tokens per tile, so size for a
-    // batch rounded up to a whole tile. The base layout remains 36 bytes per 32
-    // elements; reserve another float per block for the K-quant
-    // activation-sum sidecar without changing the Q8 payload or its stride.
-    const std::size_t q8_rows = ((batch + 15) / 16) * 16;
-    const std::size_t q8_row_elements =
-        scratch_elements / std::max<std::size_t>(batch, 1);
-    const std::size_t scratch_q8_bytes =
-        ((((q8_rows * q8_row_elements) + 31) / 32) * sizeof(float) * 10) +
-        4096;  // 36-byte payload + 4-byte sidecar per 32 elems
-    HIP_CHECK(hipMalloc(&d_scratch_q8_act, scratch_q8_bytes));
-    const std::size_t split_k_elements = detail::DecodeAttentionScratchElements(
-        config_.num_attention_heads, config_.head_dim);
-    HIP_CHECK(
-        hipMalloc(&d_split_k_attention, split_k_elements * sizeof(float)));
-
-    // Weight BF16 scratch: largest per-layer matmul weight in bf16 elements,
-    // used by the prefill dequant-to-BF16 then BF16 GEMM path.
-    const std::size_t max_weight_elems =
-        hidden_size *
-        std::max<std::size_t>({q_projection_size, kv_size, attention_size,
-                               intermediate_size, ssm_qkv_size, ssm_inner_size,
-                               time_step_rank});
-    HIP_CHECK(
-        hipMalloc(&d_weights_bf16, max_weight_elems * sizeof(hip_bfloat16)));
+    std::vector<void*> none;
+    gufo::hip::HostAllocations pinned;
+    std::string why;
+    gufo::hip::AllocatingSink sink(none, pinned, &why);
+    TakeBuffers(sink);
 
     // Rows grow from the start of every segment: FP16 planes are
     // [layer][position][width], FP32 planes [layer][head][position][dim].
@@ -906,17 +943,6 @@ QwenGpuArena::QwenGpuArena(const core::ModelConfig& config,
       else
         d_kv_cache = static_cast<float*>(kv_region_->data());
     }
-
-    const std::size_t total_conv =
-        num_layers * ssm_qkv_size * config_.ssm_conv_kernel;
-    HIP_CHECK(hipMalloc(&d_ssm_conv_buffers_[0], total_conv * sizeof(float)));
-
-    const std::size_t total_deltanet = num_layers * time_step_rank *
-                                       config_.ssm_state_size *
-                                       config_.SsmValueSize();
-    HIP_CHECK(hipMalloc(&d_ssm_deltanet_buffers_[0],
-                        total_deltanet * QwenRecurrentStateElementBytes(
-                                             policy_.recurrent_state_storage)));
 
     Reset();
   } catch (...) {

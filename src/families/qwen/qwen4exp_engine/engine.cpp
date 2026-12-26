@@ -5,7 +5,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
-#include <filesystem>
 #include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/host.hpp>
 #include <gufo/ext/host_budget.hpp>
@@ -32,6 +31,7 @@
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
 #include "src/runtime/distributed/tp_all_reduce.hpp"
 #include "src/runtime/distributed/tp_communicator.hpp"
+#include "src/runtime/hip/buffer_sink.hpp"
 #include "src/runtime/hip/managed_alloc.hpp"
 
 namespace gufo::models::qwen4exp {
@@ -352,14 +352,24 @@ void Model::Announce(rocm::DeviceModel& planned,
   if (builtin_traversal_ && planned.PlanarHeadEligible(nullptr))
     (void)planned.MakeHeadPlanar(nullptr);
   auto exec = SetUpExecutor().options;
-  std::error_code none;
-  std::uint64_t drafter_bytes = 0;
+  hip::CountingSink drafter;
+  hip::CountingSink drafter_state;
   if (const auto& path = options_.dflash_model_path; !path.empty()) {
-    exec.dflash2_layers.fill(1);  // the features' size, not their layers
-    const auto size = std::filesystem::file_size(path, none);
-    drafter_bytes = none ? 0 : size;
+    const Config& c = weights_->config;
+    std::string ignored;
+    const auto counted =
+        Dflash2::Open(path,
+                      {.width = static_cast<int>(c.hidden_size),
+                       .layers = static_cast<int>(c.num_layers),
+                       .vocab = static_cast<int>(c.vocab_size)},
+                      &ignored, &drafter);
+    if (counted == nullptr)
+      return;  // the load fails with the reason
+    exec.dflash2_layers = counted->TargetLayers();
+    exec.dflash2_mixed = counted->feature() == Dflash2::Feature::kMixedRead;
+    (void)drafter_state.Take<std::byte>(counted->StateBytes());
   }
-  const bool drafts = mtp_weights_ || drafter_bytes != 0;
+  const bool drafts = mtp_weights_ || drafter.bytes() != 0;
   const auto need =
       rocm::Executor::Count(planned, exec,
                             drafts ? core::SessionMode::kSpeculative
@@ -367,29 +377,23 @@ void Model::Announce(rocm::DeviceModel& planned,
   const std::uint64_t sessions = std::max(1U, options_.sessions);
   const std::uint64_t vision_bytes = vision_ ? vision_->WeightBytes() : 0;
   ext::MemoryNeed announced{
-      .weight_bytes = planned.held_bytes() + drafter_bytes + vision_bytes,
+      .weight_bytes = planned.held_bytes() + drafter.bytes() + vision_bytes,
       .managed_bytes = planned.planned_managed_bytes(),
       .buffer_bytes = need.buffer_bytes + kRuntimeBytes,
-      .state_bytes = sessions * need.session_bytes,
-      .host_bytes = need.host_bytes + sessions * need.session_host_bytes,
+      .state_bytes = sessions * (need.session_bytes + drafter_state.bytes()),
+      .host_bytes = need.host_bytes + drafter.host_bytes() +
+                    sessions * need.session_host_bytes,
       .growth_bytes = sessions * (need.session_growth_bytes +
                                   VisionStateBytes(options_.max_context))};
   // The upload allocates by the decision that is announced here. Whatever else
   // finds the heap nearly full falls back to managed memory on its own, and
   // ext::CorrectManaged() tells it at ready.
   //
-  // The error of a measured setup holds for managed memory as well. It rests on
-  // loads into the heap, on managed memory being counted in the 4 KiB pages it
-  // takes, and on one managed load (Qwen4 UD-Q4_K_XL, 8,192 tokens), which held
-  // about 130 MiB less than announced.
+  // The bound holds for managed memory as well: it is counted in the 4 KiB
+  // pages it takes. Tensor-parallel ranks and adapters were never measured.
   if (builtin_traversal_ && options_.tp_communicator == nullptr &&
       !options_.adapters)
-    announced.error_bytes = options_.traits->MemoryNeedError(
-        {.weight_bytes = planned.resident_bytes(),
-         .max_context = options_.max_context,
-         .sessions = options_.sessions,
-         .dflash = drafter_bytes != 0,
-         .vision = vision_ != nullptr});
+    announced.error_bytes = ext::kCountedNeedErrorBytes;
   ext::AnnounceNeed(announced);
 }
 

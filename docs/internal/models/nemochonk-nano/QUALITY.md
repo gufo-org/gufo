@@ -76,7 +76,9 @@ These hold for every change and are rechecked before each commit:
   with a chance of at most 2^-50.
 - **Cache restore.** `nemochonk_nano_cache_test` restores snapshots, in-pass
   checkpoints and prefix reuse and compares each continuation with an
-  uncached run bit for bit.
+  uncached run bit for bit. `nemochonk_nano_restore_test` restores a whole
+  prompt into a session that held another one, through the runner: tokens and
+  drafts, sampled and greedy, equal those of the session that ran the prompt.
 
 ## Benchmark runs
 
@@ -99,6 +101,7 @@ $B/nemochonk_nano_oracle --model <Q4 shard 1> --ids ids.bin --n 3200 \
 $B/nemochonk_nano_spec_check --model <Q4 shard 1> --mtp <MTP> \
   --ids long.bin --prompt 30000 --gen 16 --depth 3 --chunk 32768 --fast 1
 $B/nemochonk_nano_cache_test --model <Q4 shard 1> --mtp <MTP> --ids long.bin
+$B/nemochonk_nano_restore_test --model <Q4 shard 1> --mtp <MTP>
 python3 -I src/models/nemochonk_nano/tests/oracle/nemochonk_vision_reference.py \
   --weights <official vision safetensors> --image img.png --out ref \
   --dtype f32 --dtype bf16

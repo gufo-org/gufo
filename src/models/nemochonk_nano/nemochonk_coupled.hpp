@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/experimental/host_allocations.hpp>
 #include <gufo/ext/sampling.hpp>
 #include <optional>
@@ -63,6 +64,8 @@ public:
   ~CoupledPicker();
   CoupledPicker(const CoupledPicker&) = delete;
   CoupledPicker& operator=(const CoupledPicker&) = delete;
+  /// Adds what a picker allocates to `sink`, without allocating.
+  static void Count(hip::CountingSink& sink);
 
   /// The coupled picks of `rows` (at most hipk::kCoupledMaxRows) logits rows
   /// of Config::kVocab floats, row r for position positions[r]: ids (-1: no
@@ -98,6 +101,11 @@ public:
   [[nodiscard]] GuidedStats& guided_stats() { return guided_; }
 
 private:
+  struct Unallocated {};
+  explicit CoupledPicker(Unallocated) {}
+  /// Every buffer of a picker; false when one is missing.
+  [[nodiscard]] bool TakeBuffers(hip::BufferSink& sink);
+
   hipk::CoupledScratch* scratch_{nullptr};
   hip::HostAllocations host_storage_;  // host_*, kept out of compaction
   float* host_row_{nullptr};           // [Config::kVocab], copies only
