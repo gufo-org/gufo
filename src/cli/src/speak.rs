@@ -1,30 +1,82 @@
 //! `gufo speak`: command-line parsing, validation and provider selection in
 //! Rust; the provider's speech driver stays behind the host C ABI.
 
-use crate::dispatch::{Host, error, print, usage_error};
-use crate::options::parser::{Kind, Parser};
+use crate::dispatch::{Host, error};
+use crate::options::command::{self, Bytes, finite, path, text};
 
 /// The parsed command line (`GufoCliSpeakRequest`, `ext::SpeakOptions`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, clap::Parser)]
+#[command(
+    name = "gufo speak",
+    about = "Synthesize speech, or answer a spoken or written message in interleaved text and \
+             speech or in text, with a speech model that supports it."
+)]
 pub(crate) struct Request {
-    pub model: Vec<u8>,
-    pub mmproj: Vec<u8>,
-    pub text: Vec<u8>,
-    pub audio: Vec<u8>,
-    pub mode: Vec<u8>,
-    pub system: Vec<u8>,
-    pub tools: Vec<u8>,
+    /// Speech model artifact
+    #[arg(short, long, value_name = "PATH", value_parser = path(), help_heading = "Model")]
+    pub model: Option<Bytes>,
+    /// Audio projector sidecar of models that take one (default: the model's own lookup)
+    #[arg(long, value_name = "GGUF", value_parser = path(), help_heading = "Model")]
+    pub mmproj: Option<Bytes>,
+    /// Text to speak, or the chat message
+    #[arg(short = 'p', long, value_name = "TEXT", value_parser = text(), default_value = "")]
+    #[arg(help_heading = "Input")]
+    pub text: Bytes,
+    /// Spoken message (chat and text modes)
+    #[arg(short = 'f', long, value_name = "WAV", value_parser = path(), help_heading = "Input")]
+    pub audio: Option<Bytes>,
+    /// tts (speak the text), chat (answer in interleaved text and speech) or text (answer in
+    /// text) (default: tts)
+    #[arg(long, value_name = "NAME", value_parser = text(), default_value = "tts")]
+    #[arg(help_heading = "Input")]
+    pub mode: Bytes,
+    /// System instructions for chat and text modes (default: the model's prompt of the mode)
+    #[arg(long, value_name = "TEXT", value_parser = text(), default_value = "")]
+    #[arg(help_heading = "Input")]
+    pub system: Bytes,
+    /// File with an array of OpenAI function tools; the model calls them or answers (chat and
+    /// text modes)
+    #[arg(long, value_name = "JSON", value_parser = path(), help_heading = "Input")]
+    pub tools: Option<Bytes>,
+    /// Reason before answering (text mode)
+    #[arg(long, help_heading = "Input")]
     pub reasoning: bool,
-    pub language: Vec<u8>,
-    pub voice: Vec<u8>,
-    pub output: Vec<u8>,
-    pub format: Vec<u8>,
+    /// Speech language code or name, tts mode (default: en)
+    #[arg(short, long, value_name = "NAME", value_parser = text(), default_value = "en")]
+    #[arg(help_heading = "Voice")]
+    pub language: Bytes,
+    /// Voice name (default: the model's first voice)
+    #[arg(long, value_name = "NAME", value_parser = text(), default_value = "")]
+    #[arg(help_heading = "Voice")]
+    pub voice: Bytes,
+    /// Output WAV path (tts and chat modes)
+    #[arg(short, long, value_name = "WAV", value_parser = path(), help_heading = "Output")]
+    pub output: Option<Bytes>,
+    /// Report format: text or json (default: text)
+    #[arg(long, value_name = "NAME", value_parser = text(), default_value = "text")]
+    #[arg(help_heading = "Output")]
+    pub format: Bytes,
+    /// Maximum generated slots (default: 3000)
+    #[arg(short = 'n', long, value_name = "N", default_value_t = 3000)]
+    #[arg(help_heading = "Generation")]
     pub max_frames: u64,
+    /// Prompt plus generation capacity (default: 4096)
+    #[arg(short, long, value_name = "N", default_value_t = 4096, help_heading = "Generation")]
     pub context: u64,
+    /// Speech code temperature; 0 is greedy (default: 1.0)
+    #[arg(long, value_name = "T", value_parser = finite, default_value = "1.0")]
+    #[arg(allow_negative_numbers = true, help_heading = "Generation")]
     pub temperature: f32,
+    /// Speech code top-k (default: 128)
+    #[arg(long, value_name = "K", default_value_t = 128, allow_negative_numbers = true)]
+    #[arg(help_heading = "Generation")]
     pub top_k: i32,
+    /// Sampling seed (default: 0)
+    #[arg(long, value_name = "N", default_value_t = 0, help_heading = "Generation")]
     pub seed: u64,
-    pub positionals: Vec<Vec<u8>>,
+    /// The text to speak, when --text is not given
+    #[arg(value_name = "TEXT", value_parser = text())]
+    pub positionals: Vec<Bytes>,
 }
 
 /// The provider capabilities needed after the command-line validation.
@@ -50,13 +102,13 @@ fn validate(request: &mut Request) -> Result<(), ValidationError> {
         return Err(ValidationError::TextOnce);
     }
     let text_mode = request.mode == b"text";
-    if request.model.is_empty()
+    if request.model.is_none()
         || (!matches!(request.mode.as_slice(), b"tts" | b"chat") && !text_mode)
         || !matches!(request.format.as_slice(), b"text" | b"json")
-        || (request.output.is_empty() != text_mode)
+        || (request.output.is_none() != text_mode)
         || request.max_frames == 0
         || request.max_frames >= request.context
-        || (request.text.is_empty() && request.audio.is_empty())
+        || (request.text.is_empty() && request.audio.is_none())
     {
         return Err(ValidationError::Options);
     }
@@ -75,8 +127,9 @@ fn execute(host: &impl Host, mut request: Request) -> i32 {
         }
         Ok(()) => {}
     }
-    let Some(provider) = host.speak_provider(&request.model) else {
-        error(&[&b"Error: no speech model claims "[..], &request.model, b"\n"]);
+    let model = request.model.as_deref().unwrap_or_default();
+    let Some(provider) = host.speak_provider(model) else {
+        error(&[&b"Error: no speech model claims "[..], model, b"\n"]);
         return 2;
     };
     if !provider.has_driver {
@@ -93,180 +146,9 @@ fn execute(host: &impl Host, mut request: Request) -> i32 {
 
 /// Runs `gufo speak` with the arguments after its name.
 pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
-    let mut parser = Parser::new(
-        b"gufo speak [OPTIONS] [TEXT]",
-        b"Synthesize speech, or answer a spoken or written message in interleaved text and \
-          speech or in text, with a speech model that supports it.",
-    );
-    let model =
-        parser.add(b"-m", b"--model", b"PATH", b"Speech model artifact", b"Model", Kind::Bytes);
-    let mmproj = parser.add(
-        b"",
-        b"--mmproj",
-        b"GGUF",
-        b"Audio projector sidecar of models that take one (default: the model's own lookup)",
-        b"Model",
-        Kind::Bytes,
-    );
-    let text = parser.add(
-        b"-p",
-        b"--text",
-        b"TEXT",
-        b"Text to speak, or the chat message",
-        b"Input",
-        Kind::Bytes,
-    );
-    let audio = parser.add(
-        b"-f",
-        b"--audio",
-        b"WAV",
-        b"Spoken message (chat and text modes)",
-        b"Input",
-        Kind::Bytes,
-    );
-    let mode = parser.add(
-        b"",
-        b"--mode",
-        b"NAME",
-        b"tts (speak the text), chat (answer in interleaved text and speech) or text (answer in \
-          text) (default: tts)",
-        b"Input",
-        Kind::Bytes,
-    );
-    let system = parser.add(
-        b"",
-        b"--system",
-        b"TEXT",
-        b"System instructions for chat and text modes (default: the model's prompt of the mode)",
-        b"Input",
-        Kind::Bytes,
-    );
-    let tools = parser.add(
-        b"",
-        b"--tools",
-        b"JSON",
-        b"File with an array of OpenAI function tools; the model calls them or answers (chat and \
-          text modes)",
-        b"Input",
-        Kind::Bytes,
-    );
-    let reasoning = parser.add(
-        b"",
-        b"--reasoning",
-        b"",
-        b"Reason before answering (text mode)",
-        b"Input",
-        Kind::Flag,
-    );
-    let language = parser.add(
-        b"-l",
-        b"--language",
-        b"NAME",
-        b"Speech language code or name, tts mode (default: en)",
-        b"Voice",
-        Kind::Bytes,
-    );
-    let voice = parser.add(
-        b"",
-        b"--voice",
-        b"NAME",
-        b"Voice name (default: the model's first voice)",
-        b"Voice",
-        Kind::Bytes,
-    );
-    let output = parser.add(
-        b"-o",
-        b"--output",
-        b"WAV",
-        b"Output WAV path (tts and chat modes)",
-        b"Output",
-        Kind::Bytes,
-    );
-    let format = parser.add(
-        b"",
-        b"--format",
-        b"NAME",
-        b"Report format: text or json (default: text)",
-        b"Output",
-        Kind::Bytes,
-    );
-    let max_frames = parser.add(
-        b"-n",
-        b"--max-frames",
-        b"N",
-        b"Maximum generated slots (default: 3000)",
-        b"Generation",
-        Kind::Unsigned,
-    );
-    let context = parser.add(
-        b"-c",
-        b"--context",
-        b"N",
-        b"Prompt plus generation capacity (default: 4096)",
-        b"Generation",
-        Kind::Unsigned,
-    );
-    let temperature = parser.add(
-        b"",
-        b"--temperature",
-        b"T",
-        b"Speech code temperature; 0 is greedy (default: 1.0)",
-        b"Generation",
-        Kind::Float,
-    );
-    let top_k = parser.add(
-        b"",
-        b"--top-k",
-        b"K",
-        b"Speech code top-k (default: 128)",
-        b"Generation",
-        Kind::Int,
-    );
-    let seed = parser.add(
-        b"",
-        b"--seed",
-        b"N",
-        b"Sampling seed (default: 0)",
-        b"Generation",
-        Kind::Unsigned,
-    );
-    parser.positionals(b"TEXT", b"The text to speak, when --text is not given");
-    match parser.parse(args, &|text| host.parse_float(text)) {
-        Err(message) if usage_error(&message) => {
-            error(&[&message]);
-            2
-        }
-        Err(message) => {
-            error(&[b"Error: ", &message, b"\n"]);
-            2
-        }
-        Ok(parsed) if parsed.help => {
-            print(&parser.help());
-            0
-        }
-        Ok(parsed) => execute(
-            host,
-            Request {
-                model: parsed.bytes(model).unwrap_or_default(),
-                mmproj: parsed.bytes(mmproj).unwrap_or_default(),
-                text: parsed.bytes(text).unwrap_or_default(),
-                audio: parsed.bytes(audio).unwrap_or_default(),
-                mode: parsed.bytes(mode).unwrap_or_else(|| b"tts".to_vec()),
-                system: parsed.bytes(system).unwrap_or_default(),
-                tools: parsed.bytes(tools).unwrap_or_default(),
-                reasoning: parsed.flag(reasoning),
-                language: parsed.bytes(language).unwrap_or_else(|| b"en".to_vec()),
-                voice: parsed.bytes(voice).unwrap_or_default(),
-                output: parsed.bytes(output).unwrap_or_default(),
-                format: parsed.bytes(format).unwrap_or_else(|| b"text".to_vec()),
-                max_frames: parsed.unsigned(max_frames).unwrap_or(3000),
-                context: parsed.unsigned(context).unwrap_or(4096),
-                temperature: parsed.float(temperature).unwrap_or(1.0),
-                top_k: parsed.int(top_k).unwrap_or(128),
-                seed: parsed.unsigned(seed).unwrap_or(0),
-                positionals: parsed.positionals,
-            },
-        ),
+    match command::parse::<Request>(command::command::<Request>(&[]), &[], args) {
+        Err(refused) => command::refuse(&refused),
+        Ok((request, _)) => execute(host, request),
     }
 }
 
@@ -274,26 +156,27 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
 mod tests {
     use super::*;
 
+    fn parse(args: &[&str]) -> Result<Request, String> {
+        let args: Vec<&[u8]> = args.iter().map(|arg| arg.as_bytes()).collect();
+        let parsed = command::parse::<Request>(command::command::<Request>(&[]), &[], &args);
+        parsed.map(|(request, _)| request).map_err(|error| error.to_string())
+    }
+
     fn base_request() -> Request {
-        Request {
-            model: b"model".to_vec(),
-            mmproj: vec![],
-            text: vec![],
-            audio: vec![],
-            mode: b"tts".to_vec(),
-            system: vec![],
-            tools: vec![],
-            reasoning: false,
-            language: b"en".to_vec(),
-            voice: vec![],
-            output: b"out.wav".to_vec(),
-            format: b"text".to_vec(),
-            max_frames: 3000,
-            context: 4096,
-            temperature: 1.0,
-            top_k: 128,
-            seed: 0,
-            positionals: vec![],
+        parse(&["-m", "model", "-o", "out.wav"]).unwrap()
+    }
+
+    #[test]
+    fn defaults_and_numbers() {
+        let request = base_request();
+        assert_eq!((&request.mode[..], &request.language[..]), (&b"tts"[..], &b"en"[..]));
+        assert_eq!((&request.format[..], request.seed), (&b"text"[..], 0));
+        assert_eq!((request.max_frames, request.context), (3000, 4096));
+        assert_eq!((request.temperature, request.top_k), (1.0, 128));
+        assert_eq!(parse(&["--top-k", "-1", "--temperature", "-0.5"]).unwrap().top_k, -1);
+        for number in ["1e39", "inf", "nan"] {
+            let error = parse(&["--temperature", number]).unwrap_err();
+            assert!(error.contains("--temperature <T>': must be a finite number"), "{error}");
         }
     }
 
@@ -316,7 +199,7 @@ mod tests {
     fn output_and_capacity_rules_match_the_command() {
         let mut request = base_request();
         request.text = b"hello".to_vec();
-        request.output.clear();
+        request.output = None;
         assert_eq!(validate(&mut request), Err(ValidationError::Options));
         let mut request = base_request();
         request.text = b"hello".to_vec();
@@ -333,7 +216,7 @@ mod tests {
         let mut request = base_request();
         request.text = b"hello".to_vec();
         request.mode = b"text".to_vec();
-        request.output.clear();
+        request.output = None;
         assert_eq!(validate(&mut request), Ok(()));
     }
 }

@@ -604,17 +604,17 @@ impl Host for CheckedHost<'_> {
         let positionals = owned_texts(&request.positionals);
         let text = |bytes: &Vec<u8>| GufoCliBytes::new(bytes);
         let request = GufoCliSpeakRequest {
-            model: text(&request.model),
-            mmproj: text(&request.mmproj),
+            model: bytes(&request.model),
+            mmproj: bytes(&request.mmproj),
             text: text(&request.text),
-            audio: text(&request.audio),
+            audio: bytes(&request.audio),
             mode: text(&request.mode),
             system: text(&request.system),
-            tools: text(&request.tools),
+            tools: bytes(&request.tools),
             reasoning: request.reasoning,
             language: text(&request.language),
             voice: text(&request.voice),
-            output: text(&request.output),
+            output: bytes(&request.output),
             format: text(&request.format),
             max_frames: request.max_frames,
             context: request.context,

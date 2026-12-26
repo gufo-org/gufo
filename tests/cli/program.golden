@@ -420,7 +420,7 @@ exit 0
 --- stdout
 Synthesize speech, or answer a spoken or written message in interleaved text and speech or in text, with a speech model that supports it.
 
-Usage: gufo speak [OPTIONS] [TEXT] [OPTIONS] [TEXT]...
+Usage: gufo speak [OPTIONS] [TEXT]...
 
 Arguments:
   [TEXT]...  The text to speak, when --text is not given
@@ -654,7 +654,7 @@ error: unexpected argument '--no-such-option' found
 
   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
 
-Usage: gufo speak [OPTIONS] [TEXT] [OPTIONS] [TEXT]...
+Usage: gufo speak [OPTIONS] [TEXT]...
 
 For more information, try '--help'.
 === gufo decide --no-such-option
