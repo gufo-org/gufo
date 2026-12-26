@@ -2681,7 +2681,7 @@ and only the steps that would make enough room. It stays silent when a number is
 missing: a need without an error, a server of an older version on the
 bus, no bus, a container that shows its own `/proc/meminfo`, a machine with ZFS,
 whose cache is missing in the available memory, or GPU memory reserved by the
-BIOS. Memory cgroup limits are not part of it. The 4 GiB at which servers begin
+BIOS. The 4 GiB at which servers begin
 to give back their caches are not asked for on top; they cover the
 error of the needs, and a larger error raises the threshold. The need is that of
 the moment at which a model is ready. For a model that loads on demand it also
@@ -2689,6 +2689,23 @@ has the peak of a default request (`later_mib`), and what such a server does not
 hold yet counts as taken for the others. The buffers of the first passes and
 conversations (`growth_mib`) take more later, so two servers that fit now can
 still run short.
+
+Under a memory limit of a cgroup, as in a container, the server also warns on a
+line of its own (`Not enough memory for this model below the memory limit`). It
+checks when the model announces its need, before the model allocates, and needs
+no bus. It reads the room below the limit at the level on the path of its cgroup
+that leaves the least. The room is the limit less what the cgroup holds, with
+file pages and reclaimable slab counted as free. It warns when the host memory
+of the need (`host_mib`) and its NPU buffers (`npu_mib`) exceed that room by 1
+GiB or more, and says how far to raise the limit. NPU buffers count because the
+kernel charges them as shared memory. GPU memory is left out because the kernel
+does not always charge it to the cgroup, and managed memory because it is not
+known to be charged. The check assumes one server per memory cgroup, and counts
+another server in it as any other program. It stays silent for a need without an
+error, where the cgroup can swap, where a number of the cgroup is missing, and
+on cgroup v1 (no `memory.max`). The host part is what the model planned for the
+GPU memory free at the announcement. If that changes during the load, more or
+less of the model goes to host memory.
 
 A model whose weights find no room below the driver's limit for the GPU puts them
 into managed memory. That counts against the memory of the machine and not
