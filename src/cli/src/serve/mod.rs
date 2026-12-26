@@ -353,7 +353,7 @@ fn read<C: Config>(
     args: &[&[u8]],
 ) -> Result<Request, clap::Error> {
     let command = line::<C>(modality, declared);
-    let (mut line, matches) = command::parse::<Line<C>>(command.clone(), declared, args)?;
+    let (mut line, matches) = command::parse::<Line<C>>(command.clone(), args)?;
     let names = line.config.names();
     if (1..names.len()).any(|at| names[..at].contains(&names[at])) {
         return Err(command::conflict(command, "duplicate --served-model-name"));

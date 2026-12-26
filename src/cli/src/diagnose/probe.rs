@@ -139,7 +139,7 @@ struct Request {}
 
 /// Runs `gufo probe` with the arguments after its name.
 pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
-    match command::parse::<Request>(command::command::<Request>(&[]), &[], args) {
+    match command::parse::<Request>(command::command::<Request>(&[]), args) {
         Err(refused) => command::refuse(&refused),
         Ok(_) => host.probe(),
     }

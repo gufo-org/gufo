@@ -186,7 +186,7 @@ pub(crate) fn parse(
     declared: &[Declared],
 ) -> Result<Request, Refused> {
     let line = self::command(command, declared);
-    let (mut request, matches) = command::parse::<Request>(line, declared, args)?;
+    let (mut request, matches) = command::parse::<Request>(line, args)?;
     request.lora.order(&matches);
     request.join_words(&matches);
     request.check(&matches).map_err(Refused::Reason)?;

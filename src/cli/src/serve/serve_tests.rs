@@ -117,6 +117,8 @@ fn text_tp_options_reach_the_config() {
         "rdma",
         "--tp-rdma-device",
         "rdma0",
+        "--tp-rdma-port",
+        "2",
         "--tp-gid-index",
         "3",
     ]);
@@ -129,10 +131,12 @@ fn text_tp_options_reach_the_config() {
         tp_token_file: bytes("/run/tp.token"),
         tp_transport: bytes("rdma"),
         tp_rdma_device: bytes("rdma0"),
-        tp_rdma_port: None,
+        tp_rdma_port: Some(2),
         tp_gid_index: Some(3),
     };
     assert_eq!(config.tp, expected);
+    let (request, _arrays) = config.ffi();
+    assert_eq!((request.tp_rdma_port.value, request.tp_gid_index.value), (2, 3));
     assert!(config.tp.given());
     let (_, plain) = llm(&["-m", "a.gguf"]);
     assert_eq!(plain.tp, text::Tp::default());

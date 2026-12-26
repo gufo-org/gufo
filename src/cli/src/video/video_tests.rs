@@ -2,7 +2,7 @@ use super::*;
 
 fn parse(args: &[&str]) -> Result<Request, String> {
     let args: Vec<&[u8]> = args.iter().map(|arg| arg.as_bytes()).collect();
-    let parsed = command::parse::<Request>(command::command::<Request>(&[]), &[], &args);
+    let parsed = command::parse::<Request>(command::command::<Request>(&[]), &args);
     parsed.map(|(request, _)| request).map_err(|error| error.to_string())
 }
 

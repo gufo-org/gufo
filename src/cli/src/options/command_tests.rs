@@ -33,7 +33,7 @@ fn declared() -> Vec<Declared> {
 }
 
 fn read(args: &[&[u8]]) -> Result<(Options, ArgMatches), String> {
-    parse(command::<Options>(&declared()), &declared(), args).map_err(|error| error.to_string())
+    parse(command::<Options>(&declared()), args).map_err(|error| error.to_string())
 }
 
 fn refused(args: &[&[u8]]) -> String {
@@ -82,6 +82,38 @@ fn declared_options_come_back_as_tokens() {
     assert_eq!(tokens(&[b"--fast="]), [b"--fast"]);
     // The command's own option stays its own.
     assert!(tokens(&[b"--model", b"m"]).is_empty());
+}
+
+#[test]
+fn negative_numbers_need_no_equals_sign() {
+    let declared = [Declared {
+        name: b"--bias".to_vec(),
+        boolean: false,
+        hint: b"X".to_vec(),
+        description: b"(p)".to_vec(),
+    }];
+    for number in [&b"-1"[..], b"-.5", b"-1e-5"] {
+        let args = [&b"--bias"[..], number];
+        let (_, matches) = parse::<Options>(command::<Options>(&declared), &args).unwrap();
+        let tokens = crate::options::provider::provider_tokens(&matches, &declared);
+        assert_eq!(tokens, [[&b"--bias="[..], number].concat()]);
+    }
+}
+
+#[test]
+fn a_provider_may_declare_an_option_the_command_leaves_out() {
+    let declared = [Declared {
+        name: b"--image".to_vec(),
+        boolean: false,
+        hint: b"VALUE".to_vec(),
+        description: b"(p)".to_vec(),
+    }];
+    let line = || command_without::<Options>(&declared, &["image", "verbose"]);
+    let (options, matches) = parse::<Options>(line(), &[b"--image", b"a", b"-m", b"m"]).unwrap();
+    assert_eq!((options.image.len(), options.model.as_deref()), (0, Some(&b"m"[..])));
+    assert_eq!(crate::options::provider::provider_tokens(&matches, &declared), [b"--image=a"]);
+    assert!(parse::<Options>(line(), &[b"-v"]).is_err());
+    assert!(parse::<Options>(line(), &[b"--verbose is left out"]).is_err());
 }
 
 #[test]

@@ -105,3 +105,16 @@ fn help_uses_the_plain_sampling_wording() {
     );
     assert!(help.contains("--verbose") && help.contains("Print detailed timing"));
 }
+
+#[test]
+fn text_adapters_refuse_some_options() {
+    let unsupported = " is unsupported with text LoRA in the shared runner";
+    for option in
+        ["--n-depth=1", "--validate-prefill=1", "--concurrency=2", "--enable-yarn", "--verbose"]
+    {
+        let args = ["-m", "m", "--lora", "a", option].map(str::as_bytes);
+        let Err(Refused::Reason(message)) = parse(&args, &[]) else { panic!("{option}") };
+        let name = option.split('=').next().unwrap();
+        assert_eq!(String::from_utf8(message).unwrap(), format!("{name}{unsupported}"));
+    }
+}

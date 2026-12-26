@@ -62,14 +62,13 @@ pub(crate) struct Request {
 pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
     let registry = host.open_registry();
     let declared = host.provider_options(&registry, b"transcribe");
-    let code =
-        match command::parse::<Request>(command::command::<Request>(&declared), &declared, args) {
-            Err(refused) => command::refuse(&refused),
-            Ok((mut request, matches)) => {
-                request.provider_options = provider_tokens(&matches, &declared);
-                host.transcribe(&registry, request)
-            }
-        };
+    let code = match command::parse::<Request>(command::command::<Request>(&declared), args) {
+        Err(refused) => command::refuse(&refused),
+        Ok((mut request, matches)) => {
+            request.provider_options = provider_tokens(&matches, &declared);
+            host.transcribe(&registry, request)
+        }
+    };
     host.close_registry(registry);
     code
 }

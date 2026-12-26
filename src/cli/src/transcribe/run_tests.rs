@@ -124,7 +124,7 @@ impl Drop for Audio {
 
 fn valid() -> Request {
     let command = crate::options::command::command::<Request>(&[]);
-    crate::options::command::parse(command, &[], &[b"-m", b"m", b"a.wav"]).unwrap().0
+    crate::options::command::parse(command, &[b"-m", b"m", b"a.wav"]).unwrap().0
 }
 
 #[test]

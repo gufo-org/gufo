@@ -121,7 +121,7 @@ fn command(declared: &[Declared]) -> clap::Command {
 /// Reads `args` (after the command name) with the options providers declare
 /// for `gufo bench`.
 pub(crate) fn parse(args: &[&[u8]], declared: &[Declared]) -> Result<Request, Refused> {
-    let (mut request, matches) = command::parse::<Request>(command(declared), declared, args)?;
+    let (mut request, matches) = command::parse::<Request>(command(declared), args)?;
     request.lora.order(&matches);
     let unsupported =
         ["--n-depth", "--validate-prefill", "--concurrency", "--enable-yarn", "--verbose"];

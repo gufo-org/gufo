@@ -146,7 +146,7 @@ fn execute(host: &impl Host, mut request: Request) -> i32 {
 
 /// Runs `gufo speak` with the arguments after its name.
 pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
-    match command::parse::<Request>(command::command::<Request>(&[]), &[], args) {
+    match command::parse::<Request>(command::command::<Request>(&[]), args) {
         Err(refused) => command::refuse(&refused),
         Ok((request, _)) => execute(host, request),
     }
@@ -158,7 +158,7 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Request, String> {
         let args: Vec<&[u8]> = args.iter().map(|arg| arg.as_bytes()).collect();
-        let parsed = command::parse::<Request>(command::command::<Request>(&[]), &[], &args);
+        let parsed = command::parse::<Request>(command::command::<Request>(&[]), &args);
         parsed.map(|(request, _)| request).map_err(|error| error.to_string())
     }
 

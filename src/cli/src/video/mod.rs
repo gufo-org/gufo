@@ -117,7 +117,7 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
     let registry = host.open_registry();
     host.close_registry(registry);
     let command = command::command::<Request>(&[]);
-    let request = match command::parse::<Request>(command.clone(), &[], args) {
+    let request = match command::parse::<Request>(command.clone(), args) {
         Err(refused) => return command::refuse(&refused),
         Ok((request, _)) => request,
     };

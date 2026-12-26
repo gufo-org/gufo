@@ -78,19 +78,28 @@ pub(crate) fn command_without<T: CommandFactory>(
 }
 
 /// Reads `args`, which follow the command's name. `command` decides what is
-/// accepted; it takes the arguments of `T` or a part of them. The help is an
-/// error too, as clap has it.
+/// accepted; it takes the arguments of `T` or a part of them, and `T` gets the
+/// others as not given. The help is an error too, as clap has it.
 pub(crate) fn parse<T: CommandFactory + FromArgMatches>(
-    mut command: Command,
-    declared: &[Declared],
+    command: Command,
     args: &[&[u8]],
 ) -> Result<(T, ArgMatches), clap::Error> {
     let mut args: Vec<OsString> = args.iter().map(|arg| os_string(arg)).collect();
-    let matches = command.try_get_matches_from_mut(&args)?;
+    let matches = command.clone().try_get_matches_from(&args)?;
     // Before the arguments: a `--` among them ends the options.
     args.splice(0..0, implied(&command, &matches));
-    // `T` reads its values only from a command with all its arguments.
-    let matches = self::command::<T>(declared).try_get_matches_from(args)?;
+    // `T` reads its values only from a command with all its arguments. Those
+    // `command` leaves out keep their ID, but not their names, which a provider
+    // may have declared; the first reading refused the names they get here.
+    let taken = |arg: &Arg| command.get_arguments().any(|own| own.get_id() == arg.get_id());
+    let left_out: Vec<Arg> = T::command()
+        .get_arguments()
+        .filter(|arg| !taken(arg))
+        .map(|arg| {
+            arg.clone().short(Resettable::Reset).long(format!("{} is left out", arg.get_id()))
+        })
+        .collect();
+    let matches = command.args(left_out).try_get_matches_from(args)?;
     Ok((T::from_arg_matches(&matches)?, matches))
 }
 
