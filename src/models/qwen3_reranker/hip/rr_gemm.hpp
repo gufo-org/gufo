@@ -109,25 +109,46 @@ struct EpiResid {
   __device__ __forceinline__ void operator()(const v8f (&acc)[TT][TF], int tok0,
                                              int feat0, int lane, int M) const {
     const int sl = lane & 15, hi = lane >> 4;
+    float* p0 = resid + (size_t)(tok0 + hi) * ldr + feat0 + sl;
+    if (tok0 + TT * 16 <= M) {
+      // A full tile (wave-uniform): the 32 loads of 16 rows are in flight
+      // together. With a branch per element each load is waited for alone.
+#pragma unroll
+      for (int i = 0; i < TT; ++i) {
+        float r[TF][8];
+#pragma unroll
+        for (int j = 0; j < TF; ++j)
+#pragma unroll
+          for (int l = 0; l < 8; ++l)
+            r[j][l] = p0[(size_t)(i * 16 + 2 * l) * ldr + j * 16];
+#pragma unroll
+        for (int j = 0; j < TF; ++j)
+#pragma unroll
+          for (int l = 0; l < 8; ++l)
+            p0[(size_t)(i * 16 + 2 * l) * ldr + j * 16] =
+                r[j][l] + acc[i][j][l];
+      }
+      return;
+    }
 #pragma unroll
     for (int i = 0; i < TT; ++i)
 #pragma unroll
-      for (int j = 0; j < TF; ++j)
+      for (int l = 0; l < 8; ++l)
+        if (tok0 + i * 16 + 2 * l + hi < M) {
+          float* p = p0 + (size_t)(i * 16 + 2 * l) * ldr;
 #pragma unroll
-        for (int l = 0; l < 8; ++l) {
-          const int t = tok0 + i * 16 + 2 * l + hi;
-          if (t < M) {
-            float* p = resid + (size_t)t * ldr + feat0 + j * 16 + sl;
-            *p = *p + acc[i][j][l];
-          }
+          for (int j = 0; j < TF; ++j)
+            p[j * 16] = p[j * 16] + acc[i][j][l];
         }
   }
 };
 __device__ __forceinline__ uint16_t F2BfE(float f) {
   uint32_t u = __float_as_uint(f);
-  if ((u & 0x7fffffffu) > 0x7f800000u)
-    return (uint16_t)((u >> 16) | 0x40u);
-  return (uint16_t)((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
+  const uint32_t r = (u + 0x7fffu + ((u >> 16) & 1u)) >> 16;
+  // a select, not a branch per value
+  return (uint16_t)(__builtin_unpredictable((u & 0x7fffffffu) > 0x7f800000u)
+                        ? ((u >> 16) | 0x40u)
+                        : r);
 }
 
 __device__ __forceinline__ float BfToF(uint16_t b) {

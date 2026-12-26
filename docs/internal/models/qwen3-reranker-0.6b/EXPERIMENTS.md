@@ -104,6 +104,14 @@ Decisions behind the current engine, made on the extension before the port
   tokens: 13.4 ms to 10.8 ms; 8 of 130: 21.5 to 19.1; one of 1,070: 39.4 to
   36.8. Longer batches take the same path as before.
 
+- **Residual add without a branch per element (December 26, 2026).** The O and
+  down epilogues checked the row bound for each of a wave's 128 elements, so
+  every residual load was waited for alone. A tile whose rows all exist now has
+  no checks and loads 16 rows at a time; the last tile checks once per row. The
+  bf16 rounding is a select. Byte-identical. O takes 126 ms instead of 136 on 40
+  × 1,070 tokens (down unchanged), O 8.3 instead of 10.1 ms and down 11.2
+  instead of 13.0 on 40 × 130.
+
 ## Not taken
 
 - **hipBLASLt.** About 15% faster at some shapes, but its algorithm choice
