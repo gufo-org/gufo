@@ -148,7 +148,22 @@ __global__ __launch_bounds__(256) void HeadK(
 
 }  // namespace
 
-namespace {}  // namespace
+namespace {
+// Up to this many tokens every block of an O or down GEMM runs at once: 8
+// blocks of 128 features x 256 tokens per token tile, two per WGP (1,280 tokens
+// on 20 WGPs).
+int ShortBatchTokens() {
+  static const int tokens = [] {
+    int device = 0, wgps = 0;
+    if (hipGetDevice(&device) != hipSuccess ||
+        hipDeviceGetAttribute(&wgps, hipDeviceAttributeMultiprocessorCount,
+                              device) != hipSuccess)
+      return 0;
+    return wgps * 2 / 8 * 256;
+  }();
+  return tokens;
+}
+}  // namespace
 
 void Gemm(const std::uint16_t* w, const std::uint16_t* x, float* y, int tokens,
           int n, int k, int ldw, int ldx, int ldy, hipStream_t stream) {
@@ -166,6 +181,14 @@ void GemmResidNorm(const std::uint16_t* w, const std::uint16_t* x, float* resid,
                    int* counters, const std::uint16_t* norm_w,
                    std::uint16_t* xn_out, int ldn, float eps,
                    hipStream_t stream) {
+  // The fused norm of a token tile runs in the one block that finishes last. In
+  // a short batch no other block is left to run beside it, so a norm kernel over
+  // the whole GPU is faster, and so are smaller GEMM blocks. Same bits.
+  if (tokens <= ShortBatchTokens()) {
+    rr::GemmResidShort(w, x, resid, tokens, n, k, ldw, ldx, ldr, stream);
+    AddNorm(resid, nullptr, nullptr, norm_w, xn_out, ldn, tokens, eps, stream);
+    return;
+  }
   rr::GemmResidNorm(w, x, resid, tokens, n, k, ldw, ldx, ldr, counters, norm_w,
                     xn_out, ldn, eps, stream);
 }

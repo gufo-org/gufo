@@ -33,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <type_traits>
 
 #include "src/models/qwen3_reranker/hip/rr_rope.hpp"
 namespace gufo::models::qwen3_reranker::rr {
@@ -488,8 +489,9 @@ __launch_bounds__(WF * WT * 32) __global__
   const char* wb = reinterpret_cast<const char*>(w);
   const size_t xs = (size_t)16 * ldx * 2;
   const size_t ws = (size_t)rmap(NT / CPR) * ldw * 2;
-  static_assert(PW == 1 || NT / CPR % 32 == 0,
-                "a staging part must start at a multiple of 32 rows");
+  static_assert(
+      PW == 1 || NT / CPR % 32 == 0 || std::is_same_v<RowMap, RowMapId>,
+      "a staging part must start at a multiple of 32 rows");
   constexpr int KP = KB / 2;  // pairs of K steps per stage
   v16s ra[KP][TT];
   uint4 rw[PW];
@@ -626,6 +628,15 @@ inline void GemmResid(const uint16_t* w, const uint16_t* x, float* resid,
                       int tokens, int n, int k, int ldw, int ldx, int ldr,
                       hipStream_t st = 0) {
   GemmEpi(w, x, tokens, n, k, ldw, ldx, gemm_detail::EpiResid{resid, ldr}, st);
+}
+// GemmResid in blocks of 64 features x 256 tokens (1 x 4 waves), k % 64 == 0.
+// The same WMMA steps per output, so the same bits. Faster while all blocks run
+// at once, slower when they queue: each block reads its token rows again.
+inline void GemmResidShort(const uint16_t* w, const uint16_t* x, float* resid,
+                           int tokens, int n, int k, int ldw, int ldx, int ldr,
+                           hipStream_t st = 0) {
+  gemm_detail::LaunchCfg<1, 4, 4, 4, 4>(w, x, tokens, n, k, ldw, ldx,
+                                        gemm_detail::EpiResid{resid, ldr}, st);
 }
 // GemmResid, then nout[t][:] = bf16 RMSNorm(resid[t]) * nw for every row (n =
 // 1024, k % 64 == 0): bit-identical to GemmResid followed by the row-norm

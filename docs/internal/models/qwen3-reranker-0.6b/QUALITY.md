@@ -118,7 +118,10 @@ ragged token counts from 1 to 1,025 and K of 1,024, 1,056, 2,048 and 3,072. It
 also checks that a row has the same bits alone and in a batch, that the fused
 residual add and SiLU product equal the plain output put through the same
 arithmetic, that the padding rows of the input (NaN in the test) do not matter,
-and that nothing is written after the last row.
+and that nothing is written after the last row. The residual add with the row
+norm is checked on both sides of the token count where its kernels change: exact
+residual bits, the norm against fp64, and equal bits for the same rows at every
+batch size.
 
 ## Against other rerankers
 

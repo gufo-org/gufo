@@ -11,7 +11,10 @@
 //     output put through the same arithmetic on the host;
 //   - that the input rows after the last token (the kernels read whole tiles)
 //     do not matter: they hold NaN;
-//   - that nothing is written past the last row.
+//   - that nothing is written past the last row;
+//   - for the residual add with the row norm, on both sides of the token count
+//     where its kernels change: the residual bits, the norm against fp64, and
+//     that the first rows have the same bits at every token count.
 #include <hip/hip_runtime.h>
 
 #include <cmath>
@@ -208,6 +211,83 @@ void CheckShape(int n, int kk, int tokens) {
   std::printf("%-28s worst error %.3f of the bound\n", name.c_str(), worst);
 }
 
+// The stage behind the O and down projections. Rows are drawn in order, so the
+// batches of one K share their first rows; `first` keeps those of the first
+// call.
+struct NormRows {
+  std::vector<float> resid;
+  std::vector<std::uint16_t> norm;
+};
+void CheckResidNorm(int kk, int tokens, NormRows& first) {
+  constexpr int kN = 1024, kLdN = kN + 64;
+  constexpr float kEps = 1e-6F;
+  const std::string name = "residual norm k " + std::to_string(kk) +
+                           " tokens " + std::to_string(tokens);
+  std::mt19937 rng_w(static_cast<unsigned>(kk)), rng_x(7), rng_r(8), rng_n(9);
+  const int ld = kk + 64;
+  const Device<std::uint16_t> dw(Operand(rng_w, kN, kk, ld, 0, 0.05F));
+  const Device<std::uint16_t> dx(
+      Operand(rng_x, tokens, kk, ld, Padding(tokens), 1.0F));
+  const std::vector<std::uint16_t> nw = Operand(rng_n, 1, kN, kN, 0, 2.0F);
+  const Device<std::uint16_t> dn(nw);
+  const std::size_t rows = static_cast<std::size_t>(tokens);
+  std::vector<float> r0((rows + 1) * k::kLdR, kGuard);
+  std::normal_distribution<float> normal(0.0F, 1.0F);
+  for (std::size_t t = 0; t < rows; ++t)
+    for (int f = 0; f < kN; ++f)
+      r0[t * k::kLdR + f] = normal(rng_r);
+  const Device<float> dr(r0);
+  const Device<float> dy(std::vector<float>(rows * kN));
+  k::Gemm(dw.get(), dx.get(), dy.get(), tokens, kN, kk, ld, ld, kN, nullptr);
+  const Device<int> dc(std::vector<int>(rows / 256 + 2, 0));
+  const Device<std::uint16_t> dout(
+      std::vector<std::uint16_t>((rows + 1) * kLdN, 0x1234));
+  k::GemmResidNorm(dw.get(), dx.get(), dr.get(), tokens, kN, kk, ld, ld,
+                   k::kLdR, dc.get(), dn.get(), dout.get(), kLdN, kEps,
+                   nullptr);
+  const std::vector<float> y = dy.Read(), r1 = dr.Read();
+  const std::vector<std::uint16_t> out = dout.Read();
+  bool resid = true, norm = true, clean = true;
+  for (std::size_t t = 0; t <= rows; ++t) {
+    double sum = 0;
+    for (int f = 0; f < kN; ++f)
+      sum += static_cast<double>(r1[t * k::kLdR + f]) * r1[t * k::kLdR + f];
+    const double inv = 1.0 / std::sqrt(sum / kN + kEps);
+    for (int f = 0; f < k::kLdR; ++f) {
+      const std::size_t i = t * k::kLdR + f;
+      const bool cell = t < rows && f < kN;
+      resid =
+          resid && Bits(r1[i]) == Bits(cell ? r0[i] + y[t * kN + f] : r0[i]);
+    }
+    for (int f = 0; f < kLdN; ++f) {
+      const std::uint16_t got = out[t * kLdN + f];
+      if (t == rows || f >= kN) {
+        clean = clean && got == 0x1234;
+        continue;
+      }
+      const double want =
+          r1[t * k::kLdR + f] * inv * FromBf16(nw[static_cast<std::size_t>(f)]);
+      norm = norm && std::fabs(FromBf16(got) - want) <=
+                         std::fabs(want) * (1.0 / 256 + 1e-5) + 1e-30;
+    }
+  }
+  Expect(resid, name + ": residual add");
+  Expect(norm, name + ": norm");
+  Expect(clean, name + ": nothing written outside the rows");
+  for (const int c : dc.Read())
+    Expect(c == 0, name + ": arrival counters left zero");
+
+  if (first.resid.empty()) {
+    first.resid.assign(r1.begin(), r1.begin() + tokens * k::kLdR);
+    first.norm.assign(out.begin(), out.begin() + tokens * kLdN);
+  }
+  Expect(
+      std::memcmp(first.resid.data(), r1.data(), first.resid.size() * 4) == 0 &&
+          std::memcmp(first.norm.data(), out.data(), first.norm.size() * 2) ==
+              0,
+      name + ": first rows as in the smallest batch");
+}
+
 }  // namespace
 
 int main() {
@@ -224,6 +304,11 @@ int main() {
     CheckShape(1024, 3072, tokens);
   for (const int tokens : {1, 33, 200})  // k % 64 != 0: the K-stage-32 kernel
     CheckShape(256, 1056, tokens);
+  for (const int kk : {2048, 3072}) {
+    NormRows first;  // 1,280 tokens: the last short batch on 20 WGPs
+    for (const int tokens : {70, 257, 1280, 1281, 1700})
+      CheckResidNorm(kk, tokens, first);
+  }
   std::printf(
       failures == 0 ? "all GEMM checks passed\n" : "%d GEMM checks FAILED\n",
       failures);

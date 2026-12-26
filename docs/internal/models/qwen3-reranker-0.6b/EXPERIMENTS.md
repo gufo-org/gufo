@@ -83,6 +83,14 @@ Decisions behind the current engine, made on the extension before the port
   the P·V steps. Byte-identical, no spills; attention takes about 14% less time
   on 40 × 1,070 tokens (228 ms to 194 ms).
 
+- **O and down in short batches (December 26, 2026).** The fused norm of a
+  256-token tile runs in the one block that finishes last. Up to 1,280 tokens
+  all blocks run at once, so the rest of the GPU waited for it, about 50 µs per
+  stage. Such a batch now uses blocks of half the features and the separate norm
+  kernel; the limit is two blocks per WGP. Byte-identical. One document of 130
+  tokens: 13.4 ms to 10.8 ms; 8 of 130: 21.5 to 19.1; one of 1,070: 39.4 to
+  36.8. Longer batches take the same path as before.
+
 ## Not taken
 
 - **hipBLASLt.** About 15% faster at some shapes, but its algorithm choice
@@ -101,6 +109,11 @@ Decisions behind the current engine, made on the extension before the port
   prefetch of the first V chunk nor a diagonal step that loads one fragment
   ahead (which spills) recovers that. K alone from memory gains at most 2%, with
   a spill. Four query tiles per block instead of two: 4% slower.
+- **The same split above 1,280 tokens:** 4 to 5% slower at 8 × 1,070, since the
+  norm reads the residual from memory again. Half-size blocks alone, by features
+  or by tokens: up to 60% slower for down, because every block reads its token
+  rows again. Between 1,300 and 2,600 tokens the split with full-size blocks
+  gains at most 2% of a request and would add a second limit.
 - **A bigger GEMM wave tile:** needs more than 256 VGPRs and spills.
 - **Transposing V store, interleaved qk-norm + RoPE chains** in the qkv
   epilogue: exact but slower (342 and 341 ms against 333 ms).

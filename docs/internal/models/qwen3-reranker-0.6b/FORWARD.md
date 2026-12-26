@@ -83,6 +83,8 @@ rows with the arithmetic and summation order of the separate row-norm kernel
 (thread T of 256 sums elements T + 256 i with fma in order i, a xor butterfly
 over each 32-lane wave, the eight wave sums added in order). One wave takes
 one row; its lanes carry the same 256 chains.
+In a batch of up to 1,280 tokens (two GEMM blocks per WGP) no other block is left
+to run beside that norm, so the stage runs as two kernels with the same bits.
 
 **GEMM schedule.** A block is 128 features × 256 tokens; blocks run in groups
 of feature tiles over all token tiles, the group sized by the weights it keeps
