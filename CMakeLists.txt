@@ -278,7 +278,7 @@ if (ENGINE_ENABLE_HIP)
     endif()
   endif()
   if (WIN32)
-    # The AMD driver installs an older amdhip64 into System32 that shadows
+    # The AMD driver installs its own amdhip64 into System32 that shadows
     # the TheRock runtime on the DLL search path; executables must carry the
     # matching runtime beside them (the exe directory precedes System32).
     # ROCM_PATH comes from cmake/toolchains/windows-therock.cmake (HIP_PATH).

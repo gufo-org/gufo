@@ -77,6 +77,15 @@ release packaging builds the upstream runtime instead.
   `-ffast-math`, `-ffp-contract=off` or `-fno-slp-vectorize`, with only a
   `-Wunknown-argument` warning; CMake files spell them
   `${GUFO_CLANG_OPTION}-ffast-math`, which adds the `/clang:` prefix there.
+  Release ZIPs carry `amdhip64_7.dll` from ROCm 10.2.0 instead, which loads a
+  model faster; everything else is 10.1.0. To match them, take that one file
+  from AMD's
+  [`rocm_sdk_core-10.2.0-py3-none-win_amd64.whl`](https://stable.repo.amd.com/rocm/whl-next/rocm-sdk-core/rocm_sdk_core-10.2.0-py3-none-win_amd64.whl)
+  (sha256 `29bee175603f9fee6824027adf227a994be77e34d398f1700a817cbd17aa722f`):
+
+  ```cmd
+  tar -xf rocm_sdk_core-10.2.0-py3-none-win_amd64.whl -C C:\TheRock\build --strip-components 1 _rocm_sdk_core/bin/amdhip64_7.dll
+  ```
 - **XRT Windows SDK 2.21**, Xilinx's
   [`xrt_windows_sdk.zip`](https://github.com/Xilinx/XRT/releases/download/2.21.75/xrt_windows_sdk.zip)
   (sha256 `ccc244c2c423588972ade76142cdc01049477aaa39a35be97e782b97eb7c5295`),
@@ -206,7 +215,7 @@ EmbeddingGemma 2, Qwen3-ASR, Qwen3-TTS and Qwen3.8-27B.
 - If linking fails with `failed to write output 'gufo.exe': permission
   denied`, a `gufo serve` process is still running: stop it and rebuild.
 - Keep `gufo.exe` with its folder. The staged runtime DLLs resolve relative
-  to the executable, ahead of the older `amdhip64` the AMD driver installs in
+  to the executable, ahead of the `amdhip64` the AMD driver installs in
   System32; copy the whole folder (`gufo.exe`, the DLLs, `rocblas\` and
   `hipblaslt\`).
 - If configure fails with `Could not find a package configuration file
