@@ -177,11 +177,24 @@ struct BfpGemm::Impl {
   std::vector<std::uint64_t> saved;
   std::deque<Region> regions;
   Lane lanes[kLanes];
-  // Gives a lane its staging buffers: the first at Open, the others when they
-  // are first used, since most callers never need them.
-  void Stage(Lane& lane) const {
-    lane.a = modes[0].program.Allocate(kABytes, kArgA);
-    lane.c = modes[0].program.Allocate(kCBytes, kArgC);
+  // Gives a lane staging buffers of at least these sizes: the first lane all it
+  // can ever need at Open, the others what their dispatches do, since most
+  // callers never need them or only for small products. One that grows takes at
+  // least twice its size, so that it seldom does.
+  void Stage(Lane& lane, std::size_t a_bytes, std::size_t c_bytes) const {
+    constexpr std::size_t kStep = std::size_t(4) << 20;
+    const auto grow = [&](Buffer& buffer, std::size_t bytes, std::size_t most,
+                          unsigned arg) {
+      if (buffer.size() >= bytes)
+        return false;
+      bytes = std::max((bytes + kStep - 1) / kStep * kStep, buffer.size() * 2);
+      buffer = {};  // before the new one, not to hold both
+      buffer = modes[0].program.Allocate(std::min(bytes, most), arg);
+      return true;
+    };
+    if (grow(lane.a, a_bytes, kABytes, kArgA))
+      lane.a_rows.clear();  // nothing is written there yet
+    grow(lane.c, c_bytes, kCBytes, kArgC);
   }
   std::mutex lane_mutex;
   std::condition_variable lane_free;
@@ -803,8 +816,12 @@ struct BfpGemm::Impl {
     } release{this, lane};
     if (arena.size() == 0)
       throw Error("BfpGemm: no weight arena");
-    if (lane->c.size() == 0)
-      Stage(*lane);
+    std::size_t a_words = 0, c_words = 0;
+    for (const Dispatch& d : plan) {
+      a_words = std::max(a_words, d.a_end);
+      c_words = std::max(c_words, d.c_end);
+    }
+    Stage(*lane, a_words * 4, c_words * 4);
 
     using Clock = std::chrono::steady_clock;
     auto us = [](Clock::time_point t) {
@@ -902,7 +919,7 @@ BfpGemm BfpGemm::Open(Device& device, const std::filesystem::path& dir,
       if (m.modes[i].loaded)
         lane.ins[i] = m.modes[i].program.AllocateInstructions(kLaneWords);
   }
-  m.Stage(m.lanes[0]);
+  m.Stage(m.lanes[0], kABytes, kCBytes);
   if (arena_bytes > kMaxArenaBytes)
     throw Error("BfpGemm: the weight arena exceeds the design's 2 GiB");
   m.arena = m.modes[0].program.Allocate(arena_bytes, kArgW);

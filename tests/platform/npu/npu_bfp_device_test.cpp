@@ -3,6 +3,7 @@
 // timing of prefill-sized products. Skips (77) without an NPU.
 // Usage: npu_bfp_device_test <bfpgemm dir>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -204,6 +205,53 @@ int Run(int argc, char** argv) {
     std::printf("%d concurrent threads: relative error %.2e\n", threads, worst);
     if (!(worst < 2e-2))
       ++failures;
+  }
+  // The same with products that outgrow the buffers which small ones gave the
+  // lanes: the bits must be those of the product alone, in the first lane.
+  {
+    const int n = 1024, k = 2048, threads = 8;
+    std::vector<float> w(std::size_t(n) * k);
+    for (float& v : w)
+      v = normal(rng) * 0.05f;
+    const int id = gemm.Upload(n, k, w);
+    const auto rows = [](int t, int rep) {
+      return rep % 2 == 0 ? 200 + 37 * t : 2600 + 51 * t;
+    };
+    std::vector<float> x(std::size_t(rows(threads, 1)) * k);
+    for (float& v : x)
+      v = normal(rng);
+    std::vector<std::vector<float>> alone[2];
+    for (int rep = 0; rep < 2; ++rep)
+      for (int t = 0; t < threads; ++t) {
+        alone[rep].emplace_back(std::size_t(rows(t, rep)) * n);
+        gemm.Run(id, x.data(), rows(t, rep), alone[rep].back().data());
+      }
+    std::latch start(threads);
+    std::atomic<int> different{0};
+    std::vector<std::exception_ptr> errors(threads);
+    std::vector<std::thread> pool;
+    for (int t = 0; t < threads; ++t)
+      pool.emplace_back([&, t] {
+        try {
+          start.arrive_and_wait();
+          for (int rep = 0; rep < 4; ++rep) {
+            const std::vector<float>& expected = alone[rep % 2][std::size_t(t)];
+            std::vector<float> y(expected.size(), -1.0f);
+            gemm.Run(id, x.data(), rows(t, rep), y.data());
+            different += y != expected;
+          }
+        } catch (...) {
+          errors[std::size_t(t)] = std::current_exception();
+        }
+      });
+    for (std::thread& th : pool)
+      th.join();
+    for (const std::exception_ptr& e : errors)
+      if (e)
+        std::rethrow_exception(e);
+    std::printf("%d threads with growing products: %d of %d differ\n", threads,
+                different.load(), threads * 4);
+    failures += different.load() != 0;
   }
   // A new input for every product: an output row the CPU still has cached from
   // the product before shows up as a difference. Repeated inputs would hide it.
