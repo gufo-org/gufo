@@ -138,4 +138,18 @@ TEST_CASE("AClientThatLeavesBeforeTheSubmissionNeverRuns") {
         CheckNeverRuns(HoldingRunner::Call::kToolArguments, route, stream);
 }
 
+// Its options are checked when it is submitted, which it never is.
+TEST_CASE("ACancelledCompletionIsNotRefusedForItsOptions") {
+  Serve serve;
+  serve.Start();
+  gufo::sampling::SamplingConfig sampling;
+  sampling.temperature = -1;
+  const auto result =
+      serve.backend->complete("1", 3, sampling, [] { return true; });
+  CHECK(result.cancelled);
+  CHECK(result.text.empty());
+  CHECK_THROWS_AS(serve.backend->complete("1", 3, sampling),
+                  std::invalid_argument);
+}
+
 }  // namespace
