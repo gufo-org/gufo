@@ -367,21 +367,40 @@ __global__ __launch_bounds__(kNormThreads) void Norm(
     return;
   Sums x[Runs];
   const auto scale = [&] {
-    Sums squares = 0.0F;
+    // Fused explicitly: the compiler only fuses within a basic block, and may
+    // fuse either of the first two products, so the bits would depend on how it
+    // arranges the loads.
+    Sums squares = x[1] * x[1];
+    squares = __builtin_elementwise_fma(x[0], x[0], squares);
 #pragma unroll
-    for (int i = 0; i < Runs; ++i)
-      squares += x[i] * x[i];
+    for (int i = 2; i < Runs; ++i)
+      squares = __builtin_elementwise_fma(x[i], x[i], squares);
     return rsqrtf(SumHalf(squares) / static_cast<float>(kWidth) + epsilon);
   };
   float* const target = state + std::size_t{row} * kWidth + part * 8;
-  if constexpr (Residual) {
+  // The rows of all waves begin at multiples of 4 KiB, which share a memory
+  // channel. So each wave begins with another run.
+  const unsigned turn = __builtin_amdgcn_readfirstlane(row / 2) % Runs;
+  const auto load = [&](const float* from, Sums (&runs)[Runs]) {
+    Repeat<Runs>([&](auto first) {
+      if (turn != first)
+        return;
 #pragma unroll
-    for (int i = 0; i < Runs; ++i)
-      x[i] = LoadSums(update + std::size_t{row} * kWidth + (i * 16 + part) * 8);
+      for (int i = 0; i < Runs; ++i) {
+        constexpr int kFirst = first;
+        const int run = (i + kFirst) % Runs;
+        runs[run] = LoadSums(from + run * 128);
+      }
+    });
+  };
+  if constexpr (Residual) {
+    load(update + std::size_t{row} * kWidth + part * 8, x);
+    Sums old[Runs];
+    load(target, old);
     const float norm = scale();
 #pragma unroll
     for (int i = 0; i < Runs; ++i) {
-      x[i] = (LoadSums(target + i * 128) +
+      x[i] = (old[i] +
               x[i] * norm * LoadWeights(weight + (i * 16 + part) * 8)) *
              scalar;
       Store(target + i * 128, x[i]);
@@ -395,9 +414,7 @@ __global__ __launch_bounds__(kNormThreads) void Norm(
       return;
     }
   } else {
-#pragma unroll
-    for (int i = 0; i < Runs; ++i)
-      x[i] = LoadSums(target + i * 128);
+    load(target, x);
   }
   const float norm = scale();
 #pragma unroll
