@@ -20,14 +20,30 @@ namespace gufo::models::nemochonk::hipk {
 
 struct Q8Matrix {
   const std::int8_t* qs{nullptr};
-  const __half* d{nullptr};
-  int n{0};    // rows (outputs)
-  int k{0};    // columns (inputs), a multiple of 32
+  const __half* d{nullptr};  // [n][k/32]; null where only dc is read
+  int n{0};                  // rows (outputs)
+  int k{0};                  // columns (inputs), a multiple of 32
   int ldq{0};  // bytes between rows of qs (>= k; padded off DRAM channel
                // strides, see Q8RowStride)
   /// The rows' padding holds their scales too (PackQ8Tails).
   bool tail{false};
+  /// The scales for the GEMMs, [k/64][n][2] (ChunkQ8Scales): those a wave
+  /// needs at once share a cache line. In d each sits in a line of its own,
+  /// which is gone from the cache by its next use.
+  const __half* dc{nullptr};
+  int dc_rows{0};  // rows between two chunks of dc: n of the whole matrix
 };
+
+/// Rows [row0, row0 + n) of `w`.
+[[nodiscard]] inline Q8Matrix Q8Rows(Q8Matrix w, int row0, int n) {
+  w.qs += static_cast<std::size_t>(row0) * w.ldq;
+  if (w.d != nullptr)
+    w.d += static_cast<std::size_t>(row0) * (w.k / 32);
+  if (w.dc != nullptr)
+    w.dc += static_cast<std::size_t>(row0) * 2;
+  w.n = n;
+  return w;
+}
 
 /// Row stride of a repacked Q8 matrix with `k` columns: k, plus 256 bytes
 /// when k is a multiple of 1024, so that consecutive rows do not start on

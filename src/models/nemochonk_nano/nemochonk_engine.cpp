@@ -105,6 +105,17 @@ constexpr std::size_t kLogFloats =
                 hipk::kGdpLogG);
 constexpr std::size_t kLogStride = 2 * kLogFloats;
 
+// Where the indexer selects from the keys above a sampled threshold instead of
+// from a stored score of every key; both pick the same keys. A prompt pass
+// gains from this position on.
+constexpr int kFilterPromptFrom = 49152;
+// A decode pass gains from three rows on: with one or two, storing and reading
+// back every score costs less than sampling the keys first (whole passes at
+// 66,000 and 131,000 tokens).
+constexpr bool FilterDecode(std::size_t p0, int rows) {
+  return p0 >= 65536 && rows > 2 && rows <= 8;
+}
+
 /// Rows row0.. of GDP block `ordinal` in log `side`.
 hipk::GdpRowLog RowLog(float* logs, int ordinal, int side, int row0 = 0) {
   const auto r = static_cast<std::size_t>(row0);
@@ -1144,6 +1155,37 @@ std::unique_ptr<Engine> Engine::Load(
       }
     }
     Check(hipStreamSynchronize(e->stream_), "column down");
+    // The prompt passes' GEMMs read the scales by chunk: in place of d where
+    // decode finds them with the rows, else from a copy (a sixteenth of the
+    // matrix).
+    const auto chunk_scales = [&](hipk::Q8Matrix& w) {
+      if (w.qs == nullptr)
+        return;
+      const std::size_t count = static_cast<std::size_t>(w.n) * (w.k / 32);
+      auto* dc = Alloc<__half>(count, "chunked scales");
+      w.dc_rows = w.n;
+      hipk::ChunkQ8Scales(e->stream_, w, dc);
+      if (!w.tail) {
+        e->owned_.push_back(dc);
+        e->weight_bytes_ += count * sizeof(__half);
+        w.dc = dc;
+        return;
+      }
+      auto* d = const_cast<__half*>(std::exchange(w.d, nullptr));
+      Check(hipMemcpyAsync(d, dc, count * sizeof(__half),
+                           hipMemcpyDeviceToDevice, e->stream_),
+            "chunked scales");
+      Check(hipStreamSynchronize(e->stream_), "chunked scales");
+      (void)hipFree(dc);
+      w.dc = d;
+    };
+    for (auto& b : e->blocks_)
+      for (hipk::Q8Matrix* w :
+           {&b.gdp_proj, &b.gdp_out, &b.mqa_proj, &b.mqa_out, &b.idx_q_b,
+            &b.dense_up, &b.dense_down, &b.up_shexp, &b.down_shexp,
+            &b.latent_down, &b.latent_up})
+        chunk_scales(*w);
+    chunk_scales(e->mtp_eh_proj_);
     for (auto& ev : e->cancel_ev_)
       Check(hipEventCreateWithFlags(&ev, hipEventDisableTiming),
             "cancel events");
@@ -1401,10 +1443,8 @@ void Engine::MqaStoreKv(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
   } else {
     // Rows [kMqaK, kMqaRows) of the fused matrix: each output row's
     // arithmetic does not depend on which rows a call computes.
-    hipk::Q8Matrix kv = b.mqa_proj;
-    kv.qs += static_cast<std::size_t>(Fused::kMqaK) * kv.ldq;
-    kv.d += static_cast<std::size_t>(Fused::kMqaK) * (kv.k / 32);
-    kv.n = Fused::kMqaRows - Fused::kMqaK;
+    const hipk::Q8Matrix kv =
+        hipk::Q8Rows(b.mqa_proj, Fused::kMqaK, Fused::kMqaRows - Fused::kMqaK);
     Mm(sc, kv, xa, kLdE, sc.proj + Fused::kMqaK, Fused::kMqaRows, rows,
        hipk::Epilogue::kStore);
   }
@@ -1489,7 +1529,7 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
                    sc.count + r0, topk_scratch);
       }
     };
-    if (sc.prefill && p0 >= 65536) {
+    if (sc.prefill && p0 >= kFilterPromptFrom) {
       const int fchunk = p0 >= 393216 ? 256 : 512;
       for (int r0 = 0; r0 < rows; r0 += fchunk) {
         const int nr = std::min(fchunk, rows - r0);
@@ -1503,7 +1543,7 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
                 sc.count + r0))
           run_dense(r0, r0 + nr);
       }
-    } else if (!sc.prefill && p0 >= 65536 && rows <= 8 &&
+    } else if (!sc.prefill && FilterDecode(p0, rows) &&
                hipk::IndexerTopKDecodeFiltered(
                    st, sc.iq, sc.iw, w_scale, m.idx, static_cast<int>(n_kv), p0,
                    rows, C::kIdxTopK, sc.score, sc.score_floats, sc.sel,
@@ -1598,7 +1638,7 @@ void Engine::BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows) {
   };
   const auto plain = [&](const Lane& L) {
     const std::size_t n_kv = L.pos0 + static_cast<std::size_t>(L.rows);
-    return n_kv > C::kIdxTopK && !(L.pos0 >= 65536 && L.rows <= 8);
+    return n_kv > C::kIdxTopK && !FilterDecode(L.pos0, L.rows);
   };
   std::size_t lanes_used = 0;
   for (int l = 0; l < sc.nlanes; ++l) {
@@ -1631,7 +1671,7 @@ void Engine::BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows) {
                                  static_cast<int>(ld)};
       score_off += static_cast<std::size_t>(L.rows) * ld;
     } else if (sparse) {
-      if (p0 >= 65536 && L.rows <= 8 &&
+      if (FilterDecode(L.pos0, L.rows) &&
           hipk::IndexerTopKDecodeFiltered(
               st, row(sc.iq, L.row0, C::kIdxDim * C::kIdxHeads),
               row(sc.iw, L.row0, C::kIdxHeads), w_scale, m.idx,
@@ -2895,10 +2935,8 @@ void Engine::LanesFollow(std::span<const Lane> lanes, std::span<const int> keep,
        hipk::Epilogue::kStore);
     hipk::RmsNorm(st, sc.mx, kLdU, b.attn_norm, sc.xa, kLdE, C::kEmbd, n, eps);
     // MqaStoreKv's kv-only rows, then every lane's cache rows in one launch.
-    hipk::Q8Matrix kv = b.mqa_proj;
-    kv.qs += static_cast<std::size_t>(Fused::kMqaK) * kv.ldq;
-    kv.d += static_cast<std::size_t>(Fused::kMqaK) * (kv.k / 32);
-    kv.n = Fused::kMqaRows - Fused::kMqaK;
+    const hipk::Q8Matrix kv =
+        hipk::Q8Rows(b.mqa_proj, Fused::kMqaK, Fused::kMqaRows - Fused::kMqaK);
     Mm(sc, kv, sc.xa, kLdE, sc.proj + Fused::kMqaK, Fused::kMqaRows, n,
        hipk::Epilogue::kStore);
     hipk::MqaProjEpilogueLanes(
