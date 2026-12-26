@@ -1,5 +1,11 @@
 # Qwen4 35B-A3B quality
 
+## Vision, December 26, 2026
+
+The [shared encoder](../qwen3.8-27b/QUALITY.md#vision) is within 0.4% of the
+official FP32 operators on 26 images from 256x256 to 4096x4096, against 2.6 to
+8.4% before. Its page has the answer scores of UD-Q4_K_XL and UD-Q8_K_XL.
+
 ## Screened output head and draft lengths, December 22, 2026
 
 The checks of [Flash-Next](../qwen3.8-flash-next/QUALITY.md#screened-output-head-and-draft-lengths-december-22-2026)

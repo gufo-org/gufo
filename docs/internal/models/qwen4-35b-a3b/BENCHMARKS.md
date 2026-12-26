@@ -448,3 +448,7 @@ Decode is unchanged by this path (it only runs for prompt passes wider than
 eight rows). Single runs; the 512K and 1M gains are well above the run-to-run
 spread seen on main (128K 2,975–3,100).
 
+## Image encoding, December 26, 2026
+
+The encoder is shared: see the [27B page](../qwen3.8-27b/BENCHMARKS.md#image-encoding-december-26-2026)
+for its times and for the time to the first token with UD-Q4_K_XL and UD-Q8_K_XL.

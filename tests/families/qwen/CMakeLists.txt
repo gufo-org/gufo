@@ -75,3 +75,14 @@ if(TARGET gufo_qwen_eager)
     LABELS "families;qwen;hip;gpu;rdna35;quality;exact"
     SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 300)
 endif()
+
+# Every kernel of the shared vision encoder against plain FP64 loops.
+if(ENGINE_ENABLE_HIP AND TARGET gufo_qwen_vision)
+  add_executable(qwen_vision_kernels_hip_test vision_kernels_test.hip)
+  target_include_directories(qwen_vision_kernels_hip_test PRIVATE ${PROJECT_SOURCE_DIR})
+  target_link_libraries(qwen_vision_kernels_hip_test PRIVATE gufo_qwen_vision)
+  add_test(NAME qwen_vision_kernels_hip_test COMMAND qwen_vision_kernels_hip_test)
+  set_tests_properties(qwen_vision_kernels_hip_test PROPERTIES
+    LABELS "families;qwen;vision;hip;gpu;rdna35;quality"
+    SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 300)
+endif()

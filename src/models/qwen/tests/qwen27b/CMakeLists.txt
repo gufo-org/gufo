@@ -94,6 +94,10 @@ if (ENGINE_ENABLE_HIP)
     "qwen38-flash-next;gpu;hip;vision;external-model")
   target_link_libraries(qwen_vision_prepare_test PRIVATE hip::host)
   target_link_options(qwen_vision_prepare_test PRIVATE -Wl,--wrap=hipMemcpyAsync)
+  # Encoder timings and output hashes: qwen_vision_bench --mmproj GGUF.
+  add_executable(qwen_vision_bench EXCLUDE_FROM_ALL ../bench/vision_bench.cpp)
+  target_link_libraries(qwen_vision_bench PRIVATE gufo_qwen_vision gufo_core
+    hip::host)
   add_test(NAME inference_backend_gpu_test COMMAND inference_backend_gpu_test)
   set_tests_properties(inference_backend_gpu_test PROPERTIES
     LABELS "qwen27b;hip;gpu;server;correctness;external-model;qwen27b-gpu-slow"

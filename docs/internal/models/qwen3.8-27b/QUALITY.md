@@ -271,13 +271,42 @@ tolerances, not bit-identical upstream sampler parity.
 
 ## Vision
 
+The encoder is shared with [Flash-Next](../qwen3.8-flash-next/QUALITY.md#vision)
+and Qwen4 35B-A3B. December 26, 2026: its embeddings against the official
+Transformers operators in FP32, over the **same converted BF16 GGUF**, as
+relative L2. The control is the official implementation in BF16:
+
+| Sidecar and image | Official BF16 | Main `980c94b92` | New |
+| --- | ---: | ---: | ---: |
+| 27B, photo 640x480 | 2.75% | 1.88% | 0.09% |
+| 27B, receipt 416x608 | 3.89% | 3.31% | 0.20% |
+| 27B, photo 1024x1024 | 1.77% | 1.90% | 0.08% |
+| Flash-Next, photo 1280x864 | 6.95% | 7.07% | 0.39% |
+| Flash-Next, texture 5984x64 | 2.85% | 2.80% | 0.13% |
+| Qwen4, photo 1280x864 | 7.99% | 8.40% | 0.25% |
+| Qwen4, photo 2048x1376 | 6.70% | 6.83% | 0.24% |
+| Qwen4, pattern 3200x2400 | not run | 8.18% | 0.36% |
+| Qwen4, texture 4096x4096 | not run | 2.77% | 0.13% |
+
+Embeddings therefore differ from earlier Gufo versions, and greedy replies can
+too. On 200 rendered images with known answers (small text, counting, grids,
+tables, a label in noise), Qwen4 Q4 scores 0.889 against 0.876 on main, Qwen4
+Q8 0.889 against 0.882 and Flash-Next 0.902 against 0.900. Grids, tables and
+labels are at 100% on both sides, so that text and counting decide. One reply
+got worse: Qwen4 Q8 sees no pattern in the 3200x2400 pattern of
+gufo-org/gufo#2582, which main describes. With the embeddings of the official
+FP32 operators in the same server, Q8 sees none either.
+
+`qwen_vision_kernels_hip_test` compares every kernel with FP64 loops, and
+`qwen_vision_prepare_test` checks that images encoded together or after a
+cancellation keep their exact embeddings. These controls cannot detect
+conversion errors.
+
 Earlier Q4/Q8 AR and DFlash2 checks cover multi-image, sampled/greedy C4,
 cancellation, generated-history continuation and disk restart. The current
 component migration retains a strict Q4 cold-prefill versus decoded-history
 failure; see [the current status](#component-serving-migration). Q8 also requires exact
-cold/live/restored continuation logits. Encoder controls use official
-Transformers operators over the **same converted BF16 GGUF**; they cannot detect
-conversion errors. Flash-Next has a separate [vision limit](../qwen3.8-flash-next/QUALITY.md#vision).
+cold/live/restored continuation logits.
 Q4/Q8 image snapshots restored after cancellation inside the image encoder or
 text prefill match all target logits exactly; token-limit endings and stripped
 tool reasoning retain the compatible conversation prefix.
@@ -329,6 +358,14 @@ nix develop -c python3 tools/qwen27b/check.py reference \
   --model "$MODEL" --reference-model "$BF16_REFERENCE"
 nix develop -c python3 tools/qwen27b/check.py serving \
   --model "$MODEL" --dflash-model "$DRAFT"
+```
+
+The vision oracle compares a trace of `qwen27b_vision_test`:
+
+```sh
+qwen27b_vision_test "$MMPROJ" "$IMAGE" "$TRACE" 5120  # Output width: 5120, 2560 or 2048.
+python3 tools/qwen27b/vision_reference.py --source "$TRANSFORMERS" \
+  --mmproj "$MMPROJ" --image "$IMAGE" --trace "$TRACE" --output report.json
 ```
 
 [Draft oracle](../../../../tools/qwen27b/dflash_reference.py),
