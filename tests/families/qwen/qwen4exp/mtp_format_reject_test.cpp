@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_model/config.hpp"
@@ -109,5 +110,48 @@ int main() {
          "the rejection points at --mtp-model: " + error);
   Expect(error.find("Q8_0") != std::string::npos,
          "the rejection names the Q8_0 sidecar: " + error);
+
+  // The same mixer in a format an extension registered binds: the first
+  // rejection is then the next tensor, which this file does not have.
+  gufo::quant::RegisterTensorFormat(
+      {.id = 200,
+       .name = "bytes",
+       .block_cols = 1,
+       .block_bytes = 1,
+       .decode = [](const gufo::quant::TensorFormatMatrix& m,
+                    std::uint64_t first_row, std::uint64_t rows,
+                    float* out) noexcept {
+         for (std::uint64_t i = 0; i < rows * m.cols; ++i)
+           out[i] = static_cast<float>(m.data[first_row * m.cols + i]);
+         return true;
+       }});
+  const auto bind = [&](std::string_view declared) {
+    GgufBuilder builder;
+    AddMetadata(builder, 49, true);
+    if (!declared.empty())
+      builder.AddMetadataString("gufo.format.200", declared);
+    builder.AddTensor("blk.48.hc_attn_norm.weight", {10240, 1},
+                      gufo::core::GgmlType::kF32, 0);
+    builder.AddTensor("blk.48.hc_attn_down_inject.weight", {10240, 324},
+                      static_cast<gufo::core::GgmlType>(200),
+                      10240 * sizeof(float));
+    const auto bytes = builder.Build(10240 * sizeof(float) + 10240 * 324);
+    gufo::core::GgufOpenOptions options;
+    options.allow_unsized_tensors = true;
+    error.clear();
+    const auto reader = gufo::core::GgufReader::OpenMemory(
+        bytes.data(), bytes.size(), &error, options);
+    Expect(reader != nullptr, "registered-format file opens: " + error);
+    error.clear();
+    Expect(!qfn::MtpWeights::Bind(*reader, *trunk, &error).has_value(),
+           "the file has no other tensor");
+  };
+  bind("bytes");
+  Expect(error == "missing tensor blk.48.hc_attn_up.weight",
+         "a registered format binds: " + error);
+  bind("");
+  Expect(error.find("blk.48.hc_attn_down_inject.weight has unsupported") !=
+             std::string::npos,
+         "an undeclared id is still rejected: " + error);
   return 0;
 }

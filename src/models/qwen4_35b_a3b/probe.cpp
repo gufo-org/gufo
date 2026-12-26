@@ -4,6 +4,7 @@
 #include <array>
 #include <charconv>
 #include <filesystem>
+#include <gufo/ext/experimental/tensor_format.hpp>
 #include <optional>
 #include <string>
 
@@ -52,7 +53,9 @@ bool ProbeQwen4Gguf(const core::GgufReader& reader) {
       continue;
     }
     if (std::find(kExpertFormats.begin(), kExpertFormats.end(), tensor.type) ==
-        kExpertFormats.end()) {
+            kExpertFormats.end() &&
+        quant::FindTensorFormat(
+            reader, static_cast<std::uint32_t>(tensor.type)) == nullptr) {
       return false;
     }
   }
