@@ -112,6 +112,14 @@ Decisions behind the current engine, made on the extension before the port
   × 1,070 tokens (down unchanged), O 8.3 instead of 10.1 ms and down 11.2
   instead of 13.0 on 40 × 130.
 
+- **Fewer instructions in the qkv epilogue (December 26, 2026).** Sine and
+  cosine of an angle come from one `sincosf` (the same bits as `sinf` and
+  `cosf` on all 524,288 angles), the norm's butterfly uses lane permutes instead
+  of `__shfl_xor`, and a row's four stores share one address. Byte-identical;
+  qkv 272 to 263 ms on 40 × 1,070 tokens. With the residual add above, served
+  (HTTP, two alternating pairs, attention change included): 40 documents of 600
+  words 4.2% faster, 8 of them 5.0 to 5.4%, documents of 60 words 4.7 to 7.2%.
+
 ## Not taken
 
 - **hipBLASLt.** About 15% faster at some shapes, but its algorithm choice
@@ -149,7 +157,15 @@ Decisions behind the current engine, made on the extension before the port
   its sine and cosine about 10 ms less. Two waves that exchange their halves of
   a row, with a 4 MiB cos/sin table, are byte-identical but slower: 301 ms, 296
   ms with positions, slots and table rows loaded ahead, 348 ms as one loop over
-  the rows. The table alone in the present epilogue was not tried.
+  the rows.
+- **What is left in the qkv epilogue.** Parts cut out of an isolated qkv GEMM of
+  39,936 tokens, after the change above: the whole epilogue 18%, everything but
+  its LDS stage 14%, sine and cosine 3%, the stores 3%. A 4 MiB table of sines
+  and cosines gains nothing over computing them. Norm weights, positions and
+  slots loaded ahead: no gain on 40 × 1,070, 5% more qkv time for one document
+  of 130 tokens.
+- **Gate/up epilogue** without row checks and with packed 32-bit stores: no gain
+  (stores are not waited for). The stage runs at 41 TFLOPS.
 - **A bigger GEMM wave tile:** needs more than 256 VGPRs and spills.
 - **Transposing V store, interleaved qk-norm + RoPE chains** in the qkv
   epilogue: exact but slower (342 and 341 ms against 333 ms).

@@ -349,14 +349,14 @@ struct EpiQkvPrep {
             const int qs = q_row_slot[row];
             if (qs >= 0) {
               const uint32_t tile = (uint32_t)qs >> 4, qi = (uint32_t)qs & 15;
+              uint16_t* f = qf_out +
+                            (size_t)((tile * 16 + head) * 8 + hi) * 256 +
+                            qi * 16 + sl;
 #pragma unroll
               for (int i = 0; i < 4; ++i) {
                 float qv = x[i] * 0.08838834764831845f;
                 asm volatile("" : "+v"(qv));
-                const uint32_t d = lane + 32 * i;
-                qf_out[((size_t)((tile * 16 + head) * 8 + (d >> 4))) * 256 +
-                       qi * 16 + (d & 15)] =
-                    __half_as_ushort(__float2half_rn(qv));
+                f[i * 512] = __half_as_ushort(__float2half_rn(qv));
               }
             }
           } else if (q16_out) {
@@ -398,18 +398,20 @@ struct EpiQkvPrep {
           }
           for (int s = s0; s < s1; ++s) {
             const uint32_t slot = (uint32_t)row_slots[s];
+            const uint32_t key = slot & 15, tile = slot >> 4;
+            if (head < 24) {
+              uint16_t* f = kf + (size_t)((h * nkt + tile) * 8 + hi) * 256 +
+                            key * 16 + sl;
 #pragma unroll
-            for (int i = 0; i < 4; ++i) {
-              const uint32_t d = lane + 32 * i;
-              if (head < 24)
-                kf[((size_t)((h * nkt + (slot >> 4)) * 8 + (d >> 4))) * 256 +
-                   (slot & 15) * 16 + (d & 15)] = hv[i];
-              else {
-                const uint32_t key = slot & 15,
-                               m = (key & 1) ? 8 + (key >> 1) : (key >> 1);
-                vf[((size_t)((h * 8 + (d >> 4)) * nkt + (slot >> 4))) * 256 +
-                   (d & 15) * 16 + m] = hv[i];
-              }
+              for (int i = 0; i < 4; ++i)
+                f[i * 512] = hv[i];
+            } else {
+              const uint32_t m = (key & 1) ? 8 + (key >> 1) : (key >> 1);
+              uint16_t* f =
+                  vf + (size_t)((h * 8 + hi) * nkt + tile) * 256 + sl * 16 + m;
+#pragma unroll
+              for (int i = 0; i < 4; ++i)
+                f[(size_t)i * 512 * nkt] = hv[i];
             }
           }
         }
