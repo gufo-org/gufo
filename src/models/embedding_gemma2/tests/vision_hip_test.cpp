@@ -11,6 +11,7 @@
 #include <random>
 #include <vector>
 
+#include "src/models/embedding_gemma2/hip/packed.hpp"
 #include "src/models/embedding_gemma2/hip/vision_ops.hpp"
 
 namespace hip = gufo::models::embedding_gemma2::hip;
@@ -86,10 +87,14 @@ bool Run(const Case& c, hipStream_t stream) {
                       hipMemcpyHostToDevice)))
       return false;
   }
-  std::vector<std::uint16_t> output(kHidden * n), again(kHidden * n);
+  const std::uint32_t rows = hip::PaddedRows(n);
+  std::vector<std::uint16_t> output(kHidden * rows), again(kHidden * rows);
   if (!Ok(hipMalloc(&device[3], output.size() * 2)))
     return false;
   for (auto* result : {&output, &again}) {
+    // The rows behind the last patch are not written.
+    if (!Ok(hipMemset(device[3], 0, output.size() * 2)))
+      return false;
     hip::LaunchVisionAttention(device[0], device[1], device[2], device[3], n,
                                stream);
     if (!Ok(hipGetLastError()) || !Ok(hipStreamSynchronize(stream)) ||
@@ -124,7 +129,9 @@ bool Run(const Case& c, hipStream_t stream) {
         for (std::size_t k = 0; k < n; ++k)
           expected += weight[k] * Load(plain[2][(h * n + k) * kWidth + i]);
         expected /= sum;
-        const double actual = Load(output[(p * kHeads + h) * kWidth + i]);
+        const double actual = Load(output[hip::PackedIndex(
+            rows, static_cast<std::uint32_t>(p),
+            static_cast<std::uint32_t>(h * kWidth + i))]);
         // Beyond the rounding of the output to BF16, by half a unit in the last
         // place, only FP32 rounding of values of about one may remain.
         const double half_unit = std::ldexp(

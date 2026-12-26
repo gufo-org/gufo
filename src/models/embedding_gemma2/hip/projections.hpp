@@ -1,0 +1,49 @@
+#ifndef GUFO_MODELS_EMBEDDING_GEMMA2_HIP_PROJECTIONS_HPP_
+#define GUFO_MODELS_EMBEDDING_GEMMA2_HIP_PROJECTIONS_HPP_
+
+#include <hip/hip_runtime.h>
+
+#include <cstddef>
+#include <cstdint>
+
+#include "packed.hpp"
+
+namespace gufo::models::embedding_gemma2::hip {
+
+// Matrix-core kernels for BF16 operands and float32 sums. `inner` is a multiple
+// of 64 and so are the channels. The sums of a row depend on nothing but that
+// row, so an input gives the same bits alone and in any batch.
+//
+// Weights and activations are packed (see packed.hpp), the latter with
+// PaddedRows(rows) rows. Float32 matrices are row-major.
+
+/// Packs row-major weights, one row for each of `channels`. `gated` ones are
+/// the gate's rows and then those it gates, which alternate in groups of 32
+/// after.
+void PackWeights(const std::uint16_t* weight, std::uint32_t channels,
+                 std::uint32_t inner, bool gated, std::uint16_t* packed);
+
+/// output[rows, channels] = input[rows, inner] * weight[channels, inner]^T.
+void LaunchProjection(const void* weight, const void* input, std::size_t rows,
+                      float* output, std::uint32_t channels,
+                      std::uint32_t inner, hipStream_t stream);
+
+/// output = gelu_tanh(input * gate^T) * (input * up^T), rounded to BF16, for
+/// `width` channels, with `gated` weights.
+void LaunchGatedProjection(const void* gate_up, const void* input,
+                           std::size_t rows, void* output, std::uint32_t width,
+                           std::uint32_t inner, hipStream_t stream);
+
+/// output = RMS norm of `state` times `weight`, rounded to BF16.
+void LaunchPackedNorm(const float* state, const void* weight, void* output,
+                      std::size_t rows, std::uint32_t width, float epsilon,
+                      hipStream_t stream);
+
+/// state += RMS norm of `update` times `weight`, and then, unless `next_weight`
+/// is null, output = RMS norm of `state` times `next_weight`.
+void LaunchResidualNorm(const float* update, const void* weight, float* state,
+                        const void* next_weight, void* output, std::size_t rows,
+                        std::uint32_t width, float epsilon, hipStream_t stream);
+
+}  // namespace gufo::models::embedding_gemma2::hip
+#endif

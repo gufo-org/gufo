@@ -21,6 +21,7 @@
 #include "image_processor.hpp"
 #include "loader.hpp"
 #include "ops.hpp"
+#include "projections.hpp"
 #include "vision_ops.hpp"
 
 namespace gufo::models::embedding_gemma2::hip {
@@ -105,6 +106,25 @@ DeviceBuffer UploadConcatenated(const TensorStore& store,
   return buffer;
 }
 
+/// The rows of `names`, one after the other, packed for the projections.
+DeviceBuffer UploadPacked(const TensorStore& store,
+                          const std::vector<std::string>& names,
+                          std::uint32_t inner, bool gated = false) {
+  std::vector<std::uint16_t> weight;
+  for (const std::string& name : names) {
+    const Tensor* tensor = store.Find(name);
+    const std::size_t at = weight.size();
+    weight.resize(at + tensor->byte_count / 2);
+    std::memcpy(weight.data() + at, tensor->data, tensor->byte_count);
+  }
+  std::vector<std::uint16_t> packed(weight.size());
+  PackWeights(weight.data(), static_cast<std::uint32_t>(weight.size() / inner),
+              inner, gated, packed.data());
+  DeviceBuffer buffer(packed.size() * 2);
+  buffer.Upload(0, packed.data(), packed.size() * 2);
+  return buffer;
+}
+
 /// Rows per chunk when a GEMM and its consumer run back to back. Chunking
 /// bounds the float32 scratch. Unchunked, the gate/up buffer for 8,192 tokens
 /// would be 8,192 x 4,096 x 4 bytes = 134 MB and the QKV buffer about 100 MB.
@@ -159,10 +179,10 @@ struct EncoderRuntime::Impl {
   LoadResult loaded;
   std::string model_dir;
   struct Vision {
-    DeviceBuffer input, position_table, projection;
+    DeviceBuffer input, position_table, projection, rotary;
     std::vector<LayerWeights> layers;
-    DeviceBuffer pixels, pixels_bf16, state, normed, qkv, query, key, value,
-        context, temp, gate_up, act, pooled, features;
+    DeviceBuffer pixels, state, normed, query, key, value, context, temp, act,
+        pooled, features;
     /// Soft tokens per image the scratch above holds.
     std::size_t capacity{0};
   };
@@ -327,10 +347,20 @@ void EncoderRuntime::Impl::LoadVision() {
     buffer.Upload(0, tensor->data, tensor->byte_count);
     return buffer;
   };
-  candidate->input = upload("vision_tower.patch_embedder.input_proj.weight");
+  const auto packed = [&](const std::vector<std::string>& names,
+                          std::uint32_t inner, bool gated = false) {
+    return UploadPacked(*weights.store, names, inner, gated);
+  };
+  candidate->input =
+      packed({"vision_tower.patch_embedder.input_proj.weight"}, 768);
   candidate->position_table =
       upload("vision_tower.patch_embedder.position_embedding_table");
-  candidate->projection = upload("embed_vision.embedding_projection.weight");
+  candidate->projection =
+      packed({"embed_vision.embedding_projection.weight"}, 768);
+  std::vector<float> rotary(std::size_t{kVisionPositions} * 32);
+  FillVisionRotary(rotary.data());
+  candidate->rotary = DeviceBuffer(rotary.size() * sizeof(float));
+  candidate->rotary.Upload(0, rotary.data(), rotary.size() * sizeof(float));
   candidate->layers.resize(16);
   for (unsigned i = 0; i < 16; ++i) {
     auto& layer = candidate->layers[i];
@@ -341,17 +371,17 @@ void EncoderRuntime::Impl::LoadVision() {
     layer.pre_feedforward_norm = upload(p + "pre_feedforward_layernorm.weight");
     layer.post_feedforward_norm =
         upload(p + "post_feedforward_layernorm.weight");
-    layer.qkv = UploadConcatenated(*weights.store,
-                                   {p + "self_attn.q_proj.linear.weight",
-                                    p + "self_attn.k_proj.linear.weight",
-                                    p + "self_attn.v_proj.linear.weight"});
-    layer.output = upload(p + "self_attn.o_proj.linear.weight");
+    layer.qkv = packed({p + "self_attn.q_proj.linear.weight",
+                        p + "self_attn.k_proj.linear.weight",
+                        p + "self_attn.v_proj.linear.weight"},
+                       768);
+    layer.output = packed({p + "self_attn.o_proj.linear.weight"}, 768);
     layer.query_norm = upload(p + "self_attn.q_norm.weight");
     layer.key_norm = upload(p + "self_attn.k_norm.weight");
-    layer.gate_up = UploadConcatenated(
-        *weights.store,
-        {p + "mlp.gate_proj.linear.weight", p + "mlp.up_proj.linear.weight"});
-    layer.down = upload(p + "mlp.down_proj.linear.weight");
+    layer.gate_up = packed(
+        {p + "mlp.gate_proj.linear.weight", p + "mlp.up_proj.linear.weight"},
+        768, true);
+    layer.down = packed({p + "mlp.down_proj.linear.weight"}, 3072);
   }
   vision = std::move(candidate);
 }
@@ -373,20 +403,18 @@ void EncoderRuntime::Impl::ReserveVision(std::size_t soft_tokens) {
   // Earlier images may still be using the old buffers.
   HIP_CHECK(hipStreamSynchronize(stream));
   const std::size_t n = tokens * 9, h = 768;
+  // The projections read whole tiles of their packed inputs.
+  const std::size_t tiled = PaddedRows(n), padded = VisionPaddedPatches(n);
   v.pixels = DeviceBuffer(n * h * sizeof(float));
-  v.pixels_bf16 = DeviceBuffer(n * h * 2);
   v.state = DeviceBuffer(n * h * sizeof(float));
-  v.normed = DeviceBuffer(n * h * 2);
-  v.qkv = DeviceBuffer(n * h * 3 * sizeof(float));
-  const std::size_t padded = VisionPaddedPatches(n);
+  v.normed = DeviceBuffer(tiled * h * 2);
   v.query = DeviceBuffer(padded * h * 2);
   v.key = DeviceBuffer(padded * h * 2);
   v.value = DeviceBuffer(padded * h * 2);
-  v.context = DeviceBuffer(n * h * 2);
+  v.context = DeviceBuffer(tiled * h * 2);
   v.temp = DeviceBuffer(n * h * sizeof(float));
-  v.gate_up = DeviceBuffer(std::min(n, kChunkTokens) * 6144 * sizeof(float));
-  v.act = DeviceBuffer(n * 3072 * 2);
-  v.pooled = DeviceBuffer(tokens * h * 2);
+  v.act = DeviceBuffer(tiled * 3072 * 2);
+  v.pooled = DeviceBuffer(PaddedRows(tokens) * h * 2);
   v.features = DeviceBuffer(tokens * 512 * sizeof(float));
   v.capacity = tokens;
 }
@@ -399,47 +427,42 @@ void EncoderRuntime::Impl::RunVision(const ImagePatches& image,
   const std::size_t n = std::size_t{image.rows} * image.columns;
   v.pixels.UploadAsync(0, image.pixels.data(),
                        image.pixels.size() * sizeof(float), stream);
-  LaunchVisionPixels(v.pixels.get<float>(), v.pixels_bf16.get(), n * 768,
-                     stream);
-  LaunchGemmBf16(blas, v.input.get(), v.pixels_bf16.get(), v.temp.get<float>(),
-                 n, 768, 768, stream);
-  LaunchVisionPositions(v.temp.get<float>(), v.position_table.get(),
-                        v.state.get<float>(), n, image.columns, stream);
-  for (const auto& layer : v.layers) {
-    LaunchRmsNormToBf16(v.state.get<float>(), layer.input_norm.get(),
-                        v.normed.get(), n, 768, 1e-6F, stream);
-    LaunchGemmBf16(blas, layer.qkv.get(), v.normed.get(), v.qkv.get<float>(), n,
-                   2304, 768, stream);
-    LaunchVisionQkv(v.qkv.get<float>(), layer.query_norm.get(),
-                    layer.key_norm.get(), v.query.get(), v.key.get(),
-                    v.value.get(), n, image.columns, stream);
+  constexpr std::uint32_t kHidden = 768, kFfn = 3072;
+  constexpr float kEpsilon = 1e-6F;
+  float* const temp = v.temp.get<float>();
+  float* const hidden = v.state.get<float>();
+  LaunchVisionPixels(v.pixels.get<float>(), v.normed.get(), n, stream);
+  LaunchProjection(v.input.get(), v.normed.get(), n, temp, kHidden, kHidden,
+                   stream);
+  LaunchVisionPositions(temp, v.position_table.get(), hidden, n, image.columns,
+                        stream);
+  LaunchPackedNorm(hidden, v.layers.front().input_norm.get(), v.normed.get(), n,
+                   kHidden, kEpsilon, stream);
+  for (std::size_t index = 0; index < v.layers.size(); ++index) {
+    const auto& layer = v.layers[index];
+    LaunchVisionQkv(layer.qkv.get(), v.normed.get(), layer.query_norm.get(),
+                    layer.key_norm.get(), v.rotary.get<float>(), v.query.get(),
+                    v.key.get(), v.value.get(), n, image.columns, stream);
     LaunchVisionAttention(v.query.get(), v.key.get(), v.value.get(),
                           v.context.get(), n, stream);
-    LaunchGemmBf16(blas, layer.output.get(), v.context.get(),
-                   v.temp.get<float>(), n, 768, 768, stream);
-    LaunchRmsNormResidual(v.temp.get<float>(), layer.post_attention_norm.get(),
-                          v.state.get<float>(), n, 768, 1e-6F, stream);
-    LaunchRmsNormToBf16(v.state.get<float>(), layer.pre_feedforward_norm.get(),
-                        v.normed.get(), n, 768, 1e-6F, stream);
-    for (std::size_t row = 0; row < n; row += kChunkTokens) {
-      const std::size_t count = std::min(kChunkTokens, n - row);
-      LaunchGemmBf16(blas, layer.gate_up.get(),
-                     v.normed.get<std::uint16_t>() + row * 768,
-                     v.gate_up.get<float>(), count, 6144, 768, stream);
-      LaunchGeglu(v.gate_up.get<float>(),
-                  v.act.get<std::uint16_t>() + row * 3072, count, 3072, stream);
-    }
-    LaunchGemmBf16(blas, layer.down.get(), v.act.get(), v.temp.get<float>(), n,
-                   768, 3072, stream);
-    LaunchRmsNormResidual(v.temp.get<float>(),
-                          layer.post_feedforward_norm.get(),
-                          v.state.get<float>(), n, 768, 1e-6F, stream);
+    LaunchProjection(layer.output.get(), v.context.get(), n, temp, kHidden,
+                     kHidden, stream);
+    LaunchResidualNorm(temp, layer.post_attention_norm.get(), hidden,
+                       layer.pre_feedforward_norm.get(), v.normed.get(), n,
+                       kHidden, kEpsilon, stream);
+    LaunchGatedProjection(layer.gate_up.get(), v.normed.get(), n, v.act.get(),
+                          kFfn, kHidden, stream);
+    LaunchProjection(layer.down.get(), v.act.get(), n, temp, kHidden, kFfn,
+                     stream);
+    const void* const next = index + 1 < v.layers.size()
+                                 ? v.layers[index + 1].input_norm.get()
+                                 : nullptr;
+    LaunchResidualNorm(temp, layer.post_feedforward_norm.get(), hidden, next,
+                       v.normed.get(), n, kHidden, kEpsilon, stream);
   }
-  LaunchVisionPool(v.state.get<float>(), v.pooled.get(), image.rows,
-                   image.columns, stream);
-  LaunchGemmBf16(blas, v.projection.get(), v.pooled.get(),
-                 v.features.get<float>(), image.soft_tokens(), 512, 768,
-                 stream);
+  LaunchVisionPool(hidden, v.pooled.get(), image.rows, image.columns, stream);
+  LaunchProjection(v.projection.get(), v.pooled.get(), image.soft_tokens(),
+                   v.features.get<float>(), 512, kHidden, stream);
   LaunchVisionInsert(v.features.get<float>(), state.get<float>() + offset * 512,
                      embeddings_bf16.get<std::uint16_t>() + offset * 512,
                      image.soft_tokens(), stream);

@@ -96,6 +96,7 @@ if(TARGET gufo_embedding_gemma2_hip)
     SOURCES
       hip/audio_runtime.hip
       hip/ops.hip
+      hip/projections.hip
       hip/vision_ops.hip
   )
   target_include_directories(gufo_embedding_gemma2_hip PUBLIC
