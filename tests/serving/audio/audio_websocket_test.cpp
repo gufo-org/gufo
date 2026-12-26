@@ -2391,6 +2391,10 @@ void TranscriptionSocketRequests() {
   server.stop();
   worker.join();
   assert(FakeLive::open == 0);
+  // Two live turns of 100 ms each; the buffered ones count as requests.
+  assert(asr->RenderMetrics().find(
+             "gufo_asr_audio_seconds_total{kind=\"live\"} 0.20") !=
+         std::string::npos);
   const std::vector<std::string> expected = {
       "live rate=24000 language=none", "live rate=24000 language=en",
       "buffered language=it prompt=Names: Gufo. samples=1600 wav=0", "stopped"};
