@@ -1258,6 +1258,20 @@ private:
                               std::string* error_msg, bool projections_ready,
                               bool project_output,
                               GdnCheckpoint checkpoint) const;
+  /// DefaultLinearAttention's wide prefill from this many tokens, in parts of
+  /// `part` tokens (a multiple of 128; the last part takes the rest). Each
+  /// part's recurrence runs on the side stream beside the next part's input
+  /// projection and the previous part's output projection. The rows equal the
+  /// undivided pass's bit for bit, as at any split of a prompt. Reads the
+  /// prepared F16 input and s_.alpha_beta. Writes the gated rows to
+  /// `gated_half`, or to s_.gdn_out when it is null. A non-null `out` receives
+  /// their output projection too (needs `gated_half`).
+  static constexpr std::uint32_t kRecurrencePartsMinTokens = 2048;
+  bool RecurrenceInParts(const DeviceLayer& l, Session::LinearState& s,
+                         float* out, std::uint32_t n_tokens, std::uint32_t part,
+                         __half* gated_half, std::uint32_t half_stride,
+                         const GdnCheckpoint& checkpoint,
+                         std::string* error_msg) const;
   /// The Attention stage (stages_); DefaultAttention is its GGUF default.
   /// `pos`/`first_block` are device values; `start_pos` and `pool_grid`
   /// are their host-side counterparts for the eager-only decisions.
