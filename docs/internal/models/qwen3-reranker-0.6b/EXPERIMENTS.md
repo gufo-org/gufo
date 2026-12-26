@@ -83,6 +83,19 @@ Decisions behind the current engine, made on the extension before the port
   the P·V steps. Byte-identical, no spills; attention takes about 14% less time
   on 40 × 1,070 tokens (228 ms to 194 ms).
 
+- **Attention: K and V staged in turn, loaded in one half-wave (December 26,
+  2026).** Three changes, byte-identical (0 of 447 margins, packed and one by
+  one), no spills. A chunk now has a K phase and a V phase, so LDS holds one
+  chunk of each (16 KiB, was 32) and the kernel needs 226 VGPRs (was 251). Only
+  the 16 lanes that a WMMA reads load a fragment, in place of an exchange across
+  the half-waves after every second WMMA. The output rounding is a select, not
+  a branch per value. In an isolated kernel the turns alone gain nothing (at
+  most 1%), the turns with the half-wave loads 4 to 5%, the rounding about 1%.
+  In the engine attention goes from 192 to 174 ms on 40 × 1,070 tokens and from
+  467 to 441 ms on 8 × 4,000. Served (HTTP, two alternating pairs): 40 documents
+  of 600 words 1.147 s to 1.122 s, 8 of them 1.4 to 1.9% faster, documents of 60
+  words unchanged.
+
 - **O and down in short batches (December 26, 2026).** The fused norm of a
   256-token tile runs in the one block that finishes last. Up to 1,280 tokens
   all blocks run at once, so the rest of the GPU waited for it, about 50 µs per
@@ -109,6 +122,15 @@ Decisions behind the current engine, made on the extension before the port
   prefetch of the first V chunk nor a diagonal step that loads one fragment
   ahead (which spills) recovers that. K alone from memory gains at most 2%, with
   a spill. Four query tiles per block instead of two: 4% slower.
+- **What is left in attention.** Parts cut out of the isolated kernel, on pairs
+  of 130 / 1,070 / 4,000 tokens: diagonal group 3 / 8 / 3%, exchanges 0 / 4 /
+  4%, exponentials 0%, `o *= corr` 0 / 1 / 2%, barriers 1 / 4 / 4%, loading the
+  next chunk and storing it to LDS 31 / 7 / 7%, all of them together 56 / 27 /
+  20%. The exchanges are gone since. For the diagonal group,
+  `v_dot2_f32_f16` would halve the instructions, but it does not round like two
+  FMAs (38% of random sums differ, denormals are flushed). Four query tiles per
+  block with K and V in turn: 3 to 4% slower than two. Loading one pair of
+  fragments ahead: 8% slower.
 - **The same split above 1,280 tokens:** 4 to 5% slower at 8 × 1,070, since the
   norm reads the residual from memory again. Half-size blocks alone, by features
   or by tokens: up to 60% slower for down, because every block reads its token
