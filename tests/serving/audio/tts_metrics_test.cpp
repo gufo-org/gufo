@@ -5,8 +5,8 @@
 #include <semaphore>
 #include <string>
 #include <string_view>
-#include <vector>
 #include <thread>
+#include <vector>
 
 #include "gufo/ext/tts.hpp"
 #include "tests/serving/api/http_server_test_support.hpp"
@@ -60,7 +60,8 @@ public:
                   result->codes.assign(32, 7);
                   // A streaming runner leaves its final result without samples.
                   const std::vector<float> samples(
-                      mode.load() == Mode::kLarge ? kLargeSamples : 12000, 0.25F);
+                      mode.load() == Mode::kLarge ? kLargeSamples : 12000,
+                      0.25F);
                   if (request.on_audio)
                     (void)request.on_audio(samples);
                   else
