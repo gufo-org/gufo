@@ -1661,8 +1661,11 @@ and keeps its half of rank 0's checkpoints. Other models refuse
   the two ranks sum their partial results over an RDMA link after each mixer
   and MoE block.
 - DeepSeek V4.1 Flash: each host holds its half of the rows of every split
-  tensor, routed experts included, all resident in memory (about 93 GiB per
-  host for `UD-Q2_K_XL`; the Engram tables stay on disk). The ranks exchange
+  tensor, routed experts included (about 93 GiB per host for `UD-Q2_K_XL`; the
+  Engram tables stay on disk). Each rank decides alone whether its half fits
+  in memory: one that doesn't fit streams its half of the routed experts from
+  its own SSD through an expert cache, so the hosts may differ in memory size.
+  The ranks exchange
   their halves of each split output over the link, so each one sees the full
   result one host computes, and greedy output matches one host's. With
   `--speculative dspark` the drafter loads on the rank with more memory left,
@@ -1858,7 +1861,11 @@ exist, rank 1 sends rank 0 the most cache backing it can hold
 stays within it (`ram_cache_limited` when that is below rank 0's own size).
 Rank 1 then sizes its checkpoint store from the backing rank 0's cache
 committed; only an explicit `--cache-ram-bytes` on rank 0 can exceed what
-rank 1 holds, and rank 1 then refuses to start. Its disk tier
+rank 1 holds, and rank 1 then refuses to start. A rank 1 that streams experts
+offers the size its own automatic cache would take, and fills its expert cache
+once its store exists. Rank 0 reports ready only when rank 1 has loaded, that
+fill included. Between requests, each rank gives expert cache memory back when
+other programs need it, and takes it again later. Rank 1's disk tier
 holds rank 1's half of what rank 0's retains, so both need `--cache-disk` with
 the same `--cache-disk-bytes`, or neither.
 

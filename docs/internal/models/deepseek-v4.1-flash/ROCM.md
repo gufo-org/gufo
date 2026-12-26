@@ -176,8 +176,9 @@ batched logits don't depend on the batch size.
 
 ## TP2 pair
 
-Two hosts can hold `UD-Q2_K_XL` whole: each rank keeps its rows of every
-split tensor, routed experts included, resident. The serving options and the
+Two 128 GiB hosts can hold `UD-Q2_K_XL` whole: each rank keeps its rows of
+every split tensor, routed experts included, resident. A rank whose half does
+not fit streams it from its SSD. The serving options and the
 pair's lifecycle are in the [server reference](../../server.md#tp2-across-two-hosts);
 this section covers the DeepSeek side and the link it was measured on.
 
@@ -230,9 +231,20 @@ once its sessions exist, and rank 0's automatic prompt cache stays within it:
 on December 19, 2026 rank 0's own automatic size of 10.85 GB became rank 1's
 4.98 GB.
 
-**Drafter.** With `--speculative dspark` the ranks exchange their free memory
-at load, and the drafter (4.72 GiB resident, plus a copy of the full head for
-its rerank) loads on the rank with more, logging `tp_drafter_placement`. That
+**Streamed experts.** Each rank decides from its own memory
+(`DecideResidency`), so one can stream while the other is resident. A
+streaming rank's store reads its own rows only: each expert's gate, up and
+down rows are one contiguous range each, a whole expert apart in the file
+(`Source::stride`), so an expert costs half the bytes to read and to keep, and
+such a cache has no tails file. The exchanges don't depend on residency: both ranks
+issue the same gathers in the same order, and the shared-row gather leaves
+before the rank waits for its missing experts.
+
+**Drafter.** With `--speculative dspark` the ranks exchange the memory their
+half leaves free at load (negative on a rank that streams), and the drafter
+(4.72 GiB resident, plus a copy of the full head for
+its rerank) loads on the rank with more, logging `tp_drafter_placement`; a
+streaming rank would pay for it in cached experts. That
 rank drafts each block and sends it over the link; both verify the same rows.
 A sampled block is accepted on the drafting rank alone, which sends the other
 rank the outcome (32 bytes, one more transfer per sampled cycle that drafts),
