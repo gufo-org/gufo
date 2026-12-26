@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "src/models/embedding_gemma2/audio_processor.hpp"
 #include "src/models/embedding_gemma2/hip/encoder_runtime.hpp"
 #include "src/models/embedding_gemma2/npu/encoder_npu.hpp"
 #include "src/models/embedding_gemma2/tokenizer.hpp"
@@ -24,8 +25,9 @@ using Embeddings = std::vector<std::vector<float>>;
 namespace {
 
 // 1 - the cosine to the GPU's, with room for the noise of bfp16: rounding
-// anything differently moves a text's by a third. Images are more sensitive.
-constexpr double kWorstText = 7e-4, kWorstImage = 2.5e-3;
+// anything differently moves a text's by a third. Images and sounds are more
+// sensitive.
+constexpr double kWorstText = 7e-4, kWorstImage = 2.5e-3, kWorstAudio = 5e-3;
 // A dispatch per product rounds every one's input and output to bf16.
 constexpr double kWorstPerProduct = 1.5e-3;
 
@@ -63,6 +65,30 @@ EncoderSequence ImageText(const embedding_gemma2::Tokenizer& tokenizer,
                          embedding_gemma2::kImageTokenId);
   sequence.tokens.push_back(end);
   sequence.images.push_back({.offset = offset, .patches = std::move(patches)});
+  return sequence;
+}
+
+// Tones that come and go, as a clip of `samples` in a text.
+EncoderSequence AudioText(const embedding_gemma2::Tokenizer& tokenizer,
+                          std::size_t samples) {
+  std::vector<float> waveform(samples);
+  for (std::size_t i = 0; i < samples; ++i) {
+    const float t = float(i) / 16000.0F;
+    waveform[i] = 0.3F * std::sin(1380.0F * t) * std::sin(9.0F * t) +
+                  0.2F * std::sin(5200.0F * t * (1.0F + 0.1F * t));
+  }
+  auto features = embedding_gemma2::ProcessAudio(waveform);
+  EncoderSequence sequence{.tokens = tokenizer.Encode("a sound: "),
+                           .images = {},
+                           .audio = {},
+                           .is_cancelled = {}};
+  const std::uint32_t end = sequence.tokens.back();
+  const std::size_t offset = sequence.tokens.size() - 1;
+  sequence.tokens.resize(offset);
+  sequence.tokens.resize(offset + features.soft_tokens(),
+                         embedding_gemma2::kAudioTokenId);
+  sequence.tokens.push_back(end);
+  sequence.audio.push_back({.offset = offset, .features = std::move(features)});
   return sequence;
 }
 
@@ -110,6 +136,12 @@ int main() {
   sequences.push_back(ImageText(*tokenizer, 48, 48));
   sequences.push_back(ImageText(*tokenizer, 12, 21));
 
+  const std::size_t image = sequences.size() - 2;
+  // A frame, some, more than a band of the NPU's rows, and lengths that leave
+  // padded frames at the end.
+  for (const std::size_t samples : {161, 16000, 57000, 351234})
+    sequences.push_back(AudioText(*tokenizer, samples));
+
   Embeddings expected, together;
   if (!gpu->EmbedMultimodal(sequences, &expected, &error) ||
       !npu->EmbedMultimodal(sequences, &together, &error)) {
@@ -131,17 +163,20 @@ int main() {
     const bool same = alone[0] == together[i];
     std::printf("%5zu tokens%s: 1 - cosine %.6f%s\n",
                 sequences[i].tokens.size(),
-                sequences[i].images.empty() ? "" : " with an image", loss,
-                same ? "" : ", another embedding alone");
+                !sequences[i].images.empty()  ? " with an image"
+                : !sequences[i].audio.empty() ? " with a sound"
+                                              : "",
+                loss, same ? "" : ", another embedding alone");
     ok = ok && same &&
-         loss < (sequences[i].images.empty() ? kWorstText : kWorstImage);
+         loss < (!sequences[i].images.empty()  ? kWorstImage
+                 : !sequences[i].audio.empty() ? kWorstAudio
+                                               : kWorstText);
     total += loss;
   }
   std::printf("mean %.6f\n", total / double(sequences.size()));
 
   // An image that is given up between two layers leaves nothing behind for the
   // next one.
-  const std::size_t image = sequences.size() - 2;
   EncoderSequence stopped = sequences[image];
   int layers = 5;
   stopped.is_cancelled = [&] { return --layers < 0; };
@@ -158,8 +193,8 @@ int main() {
   std::vector<std::size_t> which;
   std::vector<EncoderSequence> thirds;
   for (std::size_t i = 0; i < sequences.size(); ++i)
-    if (sequences[i].images.empty() && sequences[i].tokens.size() > 512 &&
-        sequences[i].tokens.size() <= 640) {
+    if (sequences[i].images.empty() && sequences[i].audio.empty() &&
+        sequences[i].tokens.size() > 512 && sequences[i].tokens.size() <= 640) {
       which.push_back(i);
       thirds.push_back(sequences[i]);
     }
@@ -184,7 +219,7 @@ int main() {
   }
   double worst = 0;
   for (std::size_t i = 0; i < sequences.size(); ++i)
-    if (sequences[i].images.empty())
+    if (sequences[i].images.empty() && sequences[i].audio.empty())
       worst = std::max(worst, Loss(together[i], expected[i]));
   std::printf("a dispatch per product: 1 - cosine up to %.6f\n%s\n", worst,
               ok && worst < kWorstPerProduct ? "PASS" : "FAIL");
