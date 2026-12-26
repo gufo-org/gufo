@@ -4,21 +4,36 @@
 use std::io::{BufRead, BufReader, Read};
 
 use crate::args::os_string;
-use crate::dispatch::{Host, Registry, error, print, usage_error};
+use crate::dispatch::{Host, Registry, error, print};
 use crate::host::crt::{crt_text_input, general, normalize_line};
-use crate::options::parser::{Kind, Parser};
-use crate::options::provider::ProviderOptions;
+use crate::options::command::{self, Bytes, path};
+use crate::options::provider::provider_tokens;
 use gufo_api::Decided;
 
 /// The parsed command line (`GufoCliDecideRequest`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, clap::Parser)]
+#[command(
+    name = "gufo decide",
+    about = "Answer typed decision questions about text, images and audio with a decision model."
+)]
 pub(crate) struct Request {
-    pub model: Vec<u8>,
-    pub mmproj: Vec<u8>,
-    pub request: Vec<u8>,
+    /// Decision model artifact
+    #[arg(short, long, value_name = "PATH", value_parser = path(), help_heading = "Model")]
+    pub model: Option<Bytes>,
+    /// Image/audio projector sidecar of models that take one
+    #[arg(long, value_name = "GGUF", value_parser = path(), help_heading = "Model")]
+    pub mmproj: Option<Bytes>,
+    /// Longest complete decision prompt (default: 8192)
+    #[arg(short, long, value_name = "N", default_value_t = 8192, help_heading = "Model")]
     pub context: u64,
+    /// Request file (default: standard input)
+    #[arg(short = 'f', long, value_name = "JSON", value_parser = path(), help_heading = "Input")]
+    pub request: Option<Bytes>,
+    /// Read and answer one JSON request per line, keeping the model loaded
+    #[arg(long, help_heading = "Input")]
     pub jsonl: bool,
-    pub provider_options: Vec<Vec<u8>>,
+    #[arg(skip)]
+    pub provider_options: Vec<Bytes>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,7 +46,7 @@ pub(crate) struct DecisionError {
 pub(crate) type Run<'a> = dyn FnMut(&mut dyn FnMut(&[u8]) -> Decided) -> i32 + 'a;
 
 fn validate_request(request: &Request) -> Result<(), ()> {
-    if request.model.is_empty() || request.context == 0 {
+    if request.model.is_none() || request.context == 0 {
         return Err(());
     }
     Ok(())
@@ -59,10 +74,9 @@ fn run_body(decide: &mut dyn FnMut(&[u8]) -> Decided, body: &[u8]) -> Result<(),
 /// Answers every body in the request input; `crt` applies the Windows CRT
 /// text-mode input rules (CRLF and Ctrl-Z).
 fn run_requests(decide: &mut dyn FnMut(&[u8]) -> Decided, request: &Request, crt: bool) -> i32 {
-    let mut input_reader: Box<dyn BufRead> = if request.request.is_empty() {
-        Box::new(BufReader::new(std::io::stdin()))
-    } else {
-        match std::fs::File::open(os_string(&request.request)) {
+    let mut input_reader: Box<dyn BufRead> = match &request.request {
+        None => Box::new(BufReader::new(std::io::stdin())),
+        Some(path) => match std::fs::File::open(os_string(path)) {
             Ok(file) => Box::new(BufReader::new(file)),
             Err(_) => {
                 return report_error_and_code(DecisionError {
@@ -70,7 +84,7 @@ fn run_requests(decide: &mut dyn FnMut(&[u8]) -> Decided, request: &Request, crt
                     code: 2,
                 });
             }
-        }
+        },
     };
 
     if request.jsonl {
@@ -130,77 +144,18 @@ fn execute(host: &impl Host, registry: &Registry, request: Request) -> i32 {
 /// Runs `gufo decide` with the arguments after its name.
 pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
     let registry = host.open_registry();
-    let mut parser = Parser::new(
-        b"gufo decide [OPTIONS]",
-        b"Answer typed decision questions about text, images and audio with a decision model.",
-    );
-    let model =
-        parser.add(b"-m", b"--model", b"PATH", b"Decision model artifact", b"Model", Kind::Bytes);
-    let mmproj = parser.add(
-        b"",
-        b"--mmproj",
-        b"GGUF",
-        b"Image/audio projector sidecar of models that take one",
-        b"Model",
-        Kind::Bytes,
-    );
-    let context = parser.add(
-        b"-c",
-        b"--context",
-        b"N",
-        b"Longest complete decision prompt (default: 8192)",
-        b"Model",
-        Kind::Unsigned,
-    );
-    let request = parser.add(
-        b"-f",
-        b"--request",
-        b"JSON",
-        b"Request file (default: standard input)",
-        b"Input",
-        Kind::Bytes,
-    );
-    let jsonl = parser.add(
-        b"",
-        b"--jsonl",
-        b"",
-        b"Read and answer one JSON request per line, keeping the model loaded",
-        b"Input",
-        Kind::Flag,
-    );
     let declared = host.provider_options(&registry, b"decide");
-    let provider = ProviderOptions::register(&mut parser, &declared);
-    let code = match parser.parse(args, &|text| host.parse_float(text)) {
-        Err(message) if usage_error(&message) => {
-            error(&[&message]);
-            2
-        }
-        Err(message) => {
-            error(&[b"Error: ", &message, b"\n"]);
-            2
-        }
-        Ok(parsed) if parsed.help => {
-            print(&parser.help());
-            0
-        }
-        Ok(parsed) => {
-            if !parsed.flag(jsonl) {
-                host.print_banner(&[]);
+    let code =
+        match command::parse::<Request>(command::command::<Request>(&declared), &declared, args) {
+            Err(refused) => command::refuse(&refused),
+            Ok((mut request, matches)) => {
+                request.provider_options = provider_tokens(&matches, &declared);
+                if !request.jsonl {
+                    host.print_banner(&[]);
+                }
+                execute(host, &registry, request)
             }
-            execute(
-                host,
-                &registry,
-                Request {
-                    model: parsed.bytes(model).unwrap_or_default(),
-                    mmproj: parsed.bytes(mmproj).unwrap_or_default(),
-                    request: parsed.bytes(request).unwrap_or_default(),
-                    context: parsed.unsigned(context).unwrap_or(8192),
-                    jsonl: parsed.flag(jsonl),
-                    provider_options: provider.tokens(&parsed),
-                },
-            )
-        }
-    };
+        };
     host.close_registry(registry);
     code
 }
@@ -213,15 +168,15 @@ mod tests {
     #[test]
     fn model_and_positive_context_are_required() {
         let mut request = Request {
-            model: vec![],
-            mmproj: vec![],
-            request: vec![],
+            model: None,
+            mmproj: None,
+            request: None,
             context: 0,
             jsonl: false,
             provider_options: vec![],
         };
         assert!(validate_request(&request).is_err());
-        request.model = b"model".to_vec();
+        request.model = Some(b"model".to_vec());
         request.context = 8192;
         assert_eq!(validate_request(&request), Ok(()));
     }
@@ -276,9 +231,9 @@ mod tests {
             .join(format!("gufo_decide_test_{}_{unique}.jsonl", std::process::id()));
         std::fs::write(&path, input).unwrap();
         let request = Request {
-            model: b"model".to_vec(),
-            mmproj: vec![],
-            request: path.to_string_lossy().as_bytes().to_vec(),
+            model: Some(b"model".to_vec()),
+            mmproj: None,
+            request: Some(path.to_string_lossy().as_bytes().to_vec()),
             context: 8192,
             jsonl,
             provider_options: vec![],
@@ -325,9 +280,9 @@ mod tests {
     #[test]
     fn missing_request_file_is_a_usage_error() {
         let request = Request {
-            model: b"model".to_vec(),
-            mmproj: vec![],
-            request: b"/nonexistent/gufo/request.json".to_vec(),
+            model: Some(b"model".to_vec()),
+            mmproj: None,
+            request: Some(b"/nonexistent/gufo/request.json".to_vec()),
             context: 8192,
             jsonl: false,
             provider_options: vec![],

@@ -459,7 +459,7 @@ exit 0
 --- stdout
 Answer typed decision questions about text, images and audio with a decision model.
 
-Usage: gufo decide [OPTIONS] [OPTIONS]
+Usage: gufo decide [OPTIONS]
 
 Options:
   -h, --help  Print help
@@ -662,7 +662,7 @@ exit 2
 --- stderr
 error: unexpected argument '--no-such-option' found
 
-Usage: gufo decide [OPTIONS] [OPTIONS]
+Usage: gufo decide [OPTIONS]
 
 For more information, try '--help'.
 === gufo diagnose --no-such-option

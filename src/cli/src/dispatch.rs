@@ -753,9 +753,9 @@ mod tests {
             format!(
                 "{:?}",
                 decide::Request {
-                    model: b"d".to_vec(),
-                    mmproj: vec![],
-                    request: vec![],
+                    model: Some(b"d".to_vec()),
+                    mmproj: None,
+                    request: None,
                     context: 8192,
                     jsonl: true,
                     provider_options: vec![b"--decide-level=2".to_vec()],
@@ -763,7 +763,7 @@ mod tests {
             )
         );
         assert_eq!(calls[2], "close");
-        let (_, calls) = run(&["gufo", "decide", "--request", "--jsonl"]);
+        let (_, calls) = run(&["gufo", "decide", "--request=--jsonl"]);
         assert_eq!(calls[1], "banner ");
         let (code, calls) = run(&["gufo", "transcribe", "a.wav", "-c", "64"]);
         assert_eq!((code, calls.len()), (12, 4));
@@ -959,7 +959,7 @@ mod tests {
         std::fs::remove_file(&report).unwrap();
         let (code, calls) = run(&["gufo", "decide", "--model=d", "--jsonl"]);
         assert_eq!(code, 11);
-        assert!(calls[1].contains(&format!("mmproj: {:?}", b"/store/d/mmproj.gguf")));
+        assert!(calls[1].contains(&format!("mmproj: Some({:?})", b"/store/d/mmproj.gguf")));
         assert!(!calls[1].contains("draft.gguf"));
     }
 

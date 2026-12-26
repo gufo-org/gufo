@@ -557,8 +557,8 @@ impl Host for CheckedHost<'_> {
     ) -> Result<i32, decide::DecisionError> {
         let options = owned_texts(&request.provider_options);
         let request = GufoCliDecideRequest {
-            model: GufoCliBytes::new(&request.model),
-            mmproj: GufoCliBytes::new(&request.mmproj),
+            model: bytes(&request.model),
+            mmproj: bytes(&request.mmproj),
             context: request.context,
             provider_options: options.as_ptr(),
             provider_option_count: options.len(),
