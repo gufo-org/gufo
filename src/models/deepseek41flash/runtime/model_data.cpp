@@ -808,7 +808,7 @@ static bool tensor_device_resident(const ds41_tensor* t, const ds41_weights* wei
   if (streaming && weights)
     for (const ds41_layer_weights& l : weights->layer)
       if (t == l.ffn_gate_exps || t == l.ffn_up_exps || t == l.ffn_down_exps) return false;
-  if (weights && weights->router_bf16)
+  if (weights && weights->routers_narrowed)
     for (const ds41_layer_weights& l : weights->layer)
       if (t == l.ffn_gate_inp) return false;
   return true;
@@ -857,10 +857,8 @@ static uint64_t router_elements(const ds41_weights* w) {
   return (uint64_t)DS41_N_EMBD * w->n_expert;
 }
 
-/* Narrows F32 routers to BF16 when that is exact, so they run the BF16 router
- * kernels at half the bytes. Empty (the F32 path) for BF16 routers or any value
- * BF16 cannot hold. */
-static std::vector<uint16_t> narrow_f32_routers(const ds41_weights* w, const ds41_model* m) {
+std::vector<uint16_t> ds41_narrow_f32_routers(ds41_weights* w, const ds41_model* m) {
+  w->routers_narrowed = false;
   for (uint32_t il = 0; il < DS41_N_LAYER; il++)
     if (w->layer[il].ffn_gate_inp->type != DS41_TENSOR_F32) return {};
   const uint64_t elements = router_elements(w);
@@ -875,6 +873,7 @@ static std::vector<uint16_t> narrow_f32_routers(const ds41_weights* w, const ds4
       dst[i] = (uint16_t)(bits >> 16);
     }
   }
+  w->routers_narrowed = true;
   return narrow;
 }
 
@@ -2024,14 +2023,14 @@ static void engram_close(ds41_engram_tables* e) {
   free(e);
 }
 
-/* Bytes of the tensors uploaded to the device; nothing in the Engram file is
- * resident. */
-static uint64_t model_resident_bytes(const ds41_model* m, const ds41_weights* weights = nullptr,
-                                     bool streaming = false) {
+uint64_t ds41_model_resident_bytes(const ds41_model* m, const ds41_weights* weights,
+                                   bool streaming) {
   uint64_t bytes = 0;
   for (uint64_t i = 0; i < m->n_tensors; i++)
     if (tensor_device_resident(&m->tensors[i], weights, streaming))
       bytes += tensor_device_bytes(&m->tensors[i], weights, streaming);
+  if (weights && weights->routers_narrowed)
+    bytes += (uint64_t)DS41_N_LAYER * router_elements(weights) * sizeof(uint16_t);
   return bytes;
 }
 
@@ -2177,9 +2176,9 @@ static bool plan_tp_ranks(ds41_engine* e, const ds41_engine_options* opt,
   };
   count();
   /* Both ranks' halves, before either took its rows. */
-  const uint64_t resident = model_resident_bytes(e->model, w) -
+  const uint64_t resident = ds41_model_resident_bytes(e->model, w) -
                             (routed + down + shared + shared_down) / 2 + other;
-  const uint64_t dense = model_resident_bytes(e->model, w, true) -
+  const uint64_t dense = ds41_model_resident_bytes(e->model, w, true) -
                          (shared + shared_down) / 2 + other;
   const uint64_t reserve = tp_rank_reserve(e, *opt);
   const auto beside = [&](uint64_t weights) {
@@ -2385,9 +2384,9 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
           "%s: %u backbone shard(s), %.2f GiB device-eligible weights; Engram %s "
           "(%.2f GiB, %" PRIu64 " B rows, read from disk)",
           DS41_MODEL_SHAPE_NAME, e->model->n_shards,
-          (double)model_resident_bytes(e->model) / 1073741824.0,
+          (double)ds41_model_resident_bytes(e->model) / 1073741824.0,
           engram_path.c_str(),
-          (double)model_resident_bytes(&e->engram->file) / 1073741824.0,
+          (double)ds41_model_resident_bytes(&e->engram->file) / 1073741824.0,
           e->engram->row_bytes);
     }
     warn_free_cma();
@@ -2414,12 +2413,10 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
     bool streaming = opt->stream_experts == true || opt->expert_cache_bytes != 0;
     /* The expert store reads its experts as the file has them. */
     e->weights->pack_experts = !streaming && experts_fit_packed_rows(e->model, e->weights);
-    const std::vector<uint16_t> routers = narrow_f32_routers(e->weights, e->model);
+    const std::vector<uint16_t> routers = ds41_narrow_f32_routers(e->weights, e->model);
     uint64_t available = ds41_expert_available_memory();
-    const uint64_t router_bytes = routers.size() * sizeof(uint16_t);
     const uint64_t guess_bytes = ds41_engine_route_guess_bytes(e);
-    const uint64_t other_bytes =
-        router_bytes + ds41_engine_head_sketch_bytes(e) + guess_bytes;
+    const uint64_t other_bytes = ds41_engine_head_sketch_bytes(e) + guess_bytes;
     if (e->tp) e->prefill_batch = DS41_TP_PREFILL_BATCH;
     if (e->tp && !plan_tp_ranks(e, opt, available, other_bytes)) {
       ds41_engine_close(e);
@@ -2427,7 +2424,7 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
       return 1;
     }
     uint64_t resident =
-        model_resident_bytes(e->model, e->weights, streaming) + other_bytes;
+        ds41_model_resident_bytes(e->model, e->weights, streaming) + other_bytes;
     /* A TP2 rank that may stream holds its experts only beside all it needs. */
     const uint64_t reserve = e->tp && !opt->stream_experts.has_value()
                                  ? tp_rank_reserve(e, *opt)
@@ -2451,7 +2448,7 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
     }
     if (streaming) {
       /* A rank that streams its experts guesses none. */
-      resident = model_resident_bytes(e->model, e->weights, streaming) +
+      resident = ds41_model_resident_bytes(e->model, e->weights, streaming) +
                  other_bytes - guess_bytes;
     }
     if (streaming) {
