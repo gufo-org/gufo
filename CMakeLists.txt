@@ -1325,6 +1325,7 @@ endfunction()
   # Two paired InferenceBackends, from HTTP to both ranks' model calls.
   gufo_add_test(tp_backend_test
     SOURCES tests/serving/text/tp_backend_test.cpp
+      tests/serving/text/tp_begin_test.cpp
     LIBS gufo_cache_fake gufo_http gufo_serving
     LABELS cpu tp2 server
     TIMEOUT 60
