@@ -12,9 +12,9 @@ gufo diagnose --json               # for scripts and bug reports
 ```
 
 `diagnose` checks the driver, device permissions, memory and the extensions
-compiled in, without loading a model. It runs as a separate process, so it
-can't see the state of a server that is already running; use `/health` and
-`/ready` for that.
+compiled in, without loading a model. It also lists your
+[running servers](several-servers.md#what-gufo-diagnose-shows) and their memory.
+Whether one of them answers requests, `/health` and `/ready` tell you.
 
 ## The GPU isn't found
 

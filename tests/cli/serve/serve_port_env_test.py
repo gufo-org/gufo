@@ -21,9 +21,13 @@ requested versus what the server applied.
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "functional"))
+import own_runtime  # noqa: E402,F401
 
 MODEL = "/nonexistent/gufo-serve-port-env-model.gguf"
 PORT_ERROR = "Error: --port must be between 0 and 65535"

@@ -1,0 +1,19 @@
+# The phase teardown is missing.
+options 1|5|0
+sizes 67108864
+pages 4096|0|2097152
+limit First limit.
+limit Second "limit".
+path hip_malloc|hipMalloc|0|completed||device|HIP says "device"|No claim.|67108864|18446744073709551615|7|7|1|0
+phase allocation|hipMalloc|ms|completed||0|0
+samples 1.5 2.25 0.125
+phase first_gpu_touch_read|GPU read|ms|completed||1|7
+samples 1.5 2.25 0.125
+phase warm_gpu_read|GPU read|GB/s|completed||2|14
+samples 1.5 2.25 0.125
+phase warm_gpu_write|GPU write|GB/s|completed||3|21
+samples 1.5 2.25 0.125
+path b|hipMalloc|0|unavailable|no HIP device found|device|HIP says "device"|No claim.|67108864|18446744073709551615|0|7|0|0
+path c|hipMalloc|0|unavailable|no HIP device found|device|HIP says "device"|No claim.|67108864|18446744073709551615|0|7|0|0
+path d|hipMalloc|0|unavailable|no HIP device found|device|HIP says "device"|No claim.|67108864|18446744073709551615|0|7|0|0
+path e|hipMalloc|0|unavailable|no HIP device found|device|HIP says "device"|No claim.|67108864|18446744073709551615|0|7|0|0

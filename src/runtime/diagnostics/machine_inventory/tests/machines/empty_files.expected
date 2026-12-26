@@ -1,0 +1,203 @@
+=== gtt
+none
+=== inventory text
+=== Hardware and Software Inventory ===
+
+CPU Model           :  (0 threads, x86_64)
+System Memory       : 0 GiB (Unified)
+GPU Model           :  [, 0 CUs] (unavailable (hipSuccess))
+Linux Kernel        : 
+ROCm Version        : 10.1.0
+=== inventory json
+{
+  "cpu": {
+    "modelName": "",
+    "vendor": "",
+    "architecture": "x86_64",
+    "logicalCores": 0,
+    "physicalCores": 0,
+    "numaNodes": 1,
+    "source": "/proc/cpuinfo"
+  },
+  "memory": {
+    "totalBytes": 0,
+    "availableBytes": 0,
+    "freeBytes": 0,
+    "memoryType": "Unified",
+    "isUnified": true,
+    "source": "/proc/meminfo"
+  },
+  "gpu": {
+    "name": "",
+    "architecture": "",
+    "rawArchName": "",
+    "computeUnits": 0,
+    "totalMemoryBytes": 0,
+    "driverName": "amdgpu",
+    "pciId": "",
+    "pciSlot": "",
+    "powerMode": "",
+    "clockState": "unavailable (sysfs unreadable or power-managed)",
+    "availability": "unavailable (hipSuccess)",
+    "temperatures": {},
+    "source": "HIP + /sys/class/drm"
+  },
+  "toolchain": {
+    "kernelRelease": "",
+    "amdgpuStatus": "loaded",
+    "rocmVersion": "10.1.0",
+    "cxxCompiler": "GCC 16.2.0",
+    "cppStandard": "C++20",
+    "source": "Nix Toolchain Pins + Linux UAPI"
+  }
+}
+=== fingerprint text
+=== Machine Fingerprint ===
+Fingerprint ID      : 11f45236f85c41cd2a3d0fa668f2fc647f333a7b18509cd84bd3b274a3ed16f0
+Target Platform     : x86_64-linux (Linux )
+CPU Model           :  (0 threads)
+GPU Architecture    :  [, 0 CUs]
+Pinned Toolchain    : ROCm 10.1.0
+=== fingerprint json
+{
+  "schemaVersion": "1.0.0",
+  "fingerprintId": "11f45236f85c41cd2a3d0fa668f2fc647f333a7b18509cd84bd3b274a3ed16f0",
+  "canonical": {
+  "cppStandard": "C++20",
+  "cpuArchitecture": "x86_64",
+  "cpuLogicalCores": 0,
+  "cpuModel": "",
+  "cpuPhysicalCores": 0,
+  "cxxCompiler": "GCC 16.2.0",
+  "gpuArchitecture": "",
+  "gpuComputeUnits": 0,
+  "gpuDriver": "amdgpu",
+  "gpuName": "",
+  "gpuPciId": "",
+  "kernelRelease": "",
+  "memoryTotalBytes": 0,
+  "memoryType": "Unified",
+  "rocmVersion": "10.1.0",
+  "schemaVersion": "1.0.0"
+}
+}
+=== facts
+fingerprint_id 11f45236f85c41cd2a3d0fa668f2fc647f333a7b18509cd84bd3b274a3ed16f0
+os_name Linux
+target_platform x86_64-linux
+kernel_release 
+amdgpu_status loaded
+rocm_version 10.1.0
+engine_revision abc1234
+cpu_model 
+logical_cores 0
+physical_cores 0
+memory_total_bytes 0
+memory_available_bytes 0
+cgroup_limit_bytes 0
+memory_type Unified
+gpu_name 
+gpu_architecture 
+compute_units 0
+gpu_driver amdgpu
+gpu_pci_id 
+gpu_power_mode 
+gpu_availability unavailable (hipSuccess)
+hip_device_index -1
+gpu_supported 0
+gpu_product 
+=== gtt advice
+none
+=== compatibility all supported=false text
+=== Compatibility Verdict: [unsupported] ===
+
+  - platform [supported]
+      Detected   : x86_64-linux
+      Required   : x86_64-linux or x86_64-windows
+  - gpu [unsupported]
+      Detected   : 
+      Required   : gfx1151 or gfx1150
+      Remediation: gufo requires an AMD RDNA 3.5 integrated GPU: gfx1151 (Strix Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S) or gfx1150 (Strix Point or Gorgon Point, Radeon 890M/880M). Detected: 
+  - kernel_driver [supported]
+      Detected   : amdgpu: loaded
+      Required   : amdgpu: loaded
+=== compatibility all supported=false json
+{
+  "overallVerdict": "unsupported",
+  "items": [
+    {
+      "component": "platform",
+      "verdict": "supported",
+      "detectedValue": "x86_64-linux",
+      "requiredValue": "x86_64-linux or x86_64-windows",
+      "evidence": "CPU architecture / host OS",
+      "remediationHint": "None"
+    },
+    {
+      "component": "gpu",
+      "verdict": "unsupported",
+      "detectedValue": "",
+      "requiredValue": "gfx1151 or gfx1150",
+      "evidence": "HIP + /sys/class/drm",
+      "remediationHint": "gufo requires an AMD RDNA 3.5 integrated GPU: gfx1151 (Strix Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S) or gfx1150 (Strix Point or Gorgon Point, Radeon 890M/880M). Detected: "
+    },
+    {
+      "component": "kernel_driver",
+      "verdict": "supported",
+      "detectedValue": "amdgpu: loaded",
+      "requiredValue": "amdgpu: loaded",
+      "evidence": "/sys/class/drm",
+      "remediationHint": "None"
+    }
+  ]
+}
+=== compatibility platform supported=true text
+=== Compatibility Verdict: [supported] ===
+
+  - platform [supported]
+      Detected   : x86_64-linux
+      Required   : x86_64-linux or x86_64-windows
+=== compatibility platform supported=true json
+{
+  "overallVerdict": "supported",
+  "items": [
+    {
+      "component": "platform",
+      "verdict": "supported",
+      "detectedValue": "x86_64-linux",
+      "requiredValue": "x86_64-linux or x86_64-windows",
+      "evidence": "CPU architecture / host OS",
+      "remediationHint": "None"
+    }
+  ]
+}
+=== compatibility gpu supported=false text
+=== Compatibility Verdict: [unsupported] ===
+
+  - gpu [unsupported]
+      Detected   : 
+      Required   : gfx1151 or gfx1150
+      Remediation: gufo requires an AMD RDNA 3.5 integrated GPU: gfx1151 (Strix Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S) or gfx1150 (Strix Point or Gorgon Point, Radeon 890M/880M). Detected: 
+=== compatibility gpu supported=false json
+{
+  "overallVerdict": "unsupported",
+  "items": [
+    {
+      "component": "gpu",
+      "verdict": "unsupported",
+      "detectedValue": "",
+      "requiredValue": "gfx1151 or gfx1150",
+      "evidence": "HIP + /sys/class/drm",
+      "remediationHint": "gufo requires an AMD RDNA 3.5 integrated GPU: gfx1151 (Strix Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S) or gfx1150 (Strix Point or Gorgon Point, Radeon 890M/880M). Detected: "
+    }
+  ]
+}
+=== compatibility npu supported=true text
+=== Compatibility Verdict: [supported] ===
+
+=== compatibility npu supported=true json
+{
+  "overallVerdict": "supported",
+  "items": [
+  ]
+}

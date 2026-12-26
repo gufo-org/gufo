@@ -1,0 +1,133 @@
+=== json
+{
+  "schemaVersion": "1.0.0",
+  "fingerprintId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "engineRevision": "abc1234",
+  "timestamp": "2026-01-02T03:04:05Z",
+  "options": {
+    "warmup": 0,
+    "repetitions": 1,
+    "durationMs": 0,
+    "workingSetBytes": 268435456
+  },
+  "paths": [
+    {
+      "backend": "cpu",
+      "pathName": "one",
+      "allocationType": "t",
+      "workingSetBytes": 1,
+      "warmupRuns": 0,
+      "repetitions": 1,
+      "elapsedMs": 1.234e-05,
+      "medianGbps": 0.00,
+      "p95Gbps": 0.00,
+      "minGbps": 0.00,
+      "maxGbps": 0.00,
+      "sentinelVerified": true,
+      "status": "completed",
+      "reason": "",
+      "rawRepetitionsGbps": [0.00]
+    },
+    {
+      "backend": "cpu",
+      "pathName": "none",
+      "allocationType": "t",
+      "workingSetBytes": 0,
+      "warmupRuns": 0,
+      "repetitions": 0,
+      "elapsedMs": 0.00,
+      "medianGbps": 0.00,
+      "p95Gbps": 0.00,
+      "minGbps": 0.00,
+      "maxGbps": 0.00,
+      "sentinelVerified": false,
+      "status": "completed",
+      "reason": "",
+      "rawRepetitionsGbps": []
+    },
+    {
+      "backend": "cpu",
+      "pathName": "large",
+      "allocationType": "t",
+      "workingSetBytes": 18446744073709551615,
+      "warmupRuns": 4294967295,
+      "repetitions": 3,
+      "elapsedMs": 1000000000000000000000.00,
+      "medianGbps": 268435456.00,
+      "p95Gbps": 9007199254740992.00,
+      "minGbps": 21474835.50,
+      "maxGbps": 9007199254740992.00,
+      "sentinelVerified": true,
+      "status": "completed",
+      "reason": "",
+      "rawRepetitionsGbps": [21474835.50, 268435456.00, 9007199254740992.00]
+    },
+    {
+      "backend": "cpu",
+      "pathName": "halves",
+      "allocationType": "t",
+      "workingSetBytes": 1,
+      "warmupRuns": 0,
+      "repetitions": 4,
+      "elapsedMs": 0.12,
+      "medianGbps": 0.69,
+      "p95Gbps": 2.67,
+      "minGbps": 0.12,
+      "maxGbps": 2.67,
+      "sentinelVerified": true,
+      "status": "completed",
+      "reason": "",
+      "rawRepetitionsGbps": [0.12, 0.38, 2.67, 1.00]
+    },
+    {
+      "backend": "cpu",
+      "pathName": "twenty",
+      "allocationType": "t",
+      "workingSetBytes": 1,
+      "warmupRuns": 0,
+      "repetitions": 20,
+      "elapsedMs": 5.00,
+      "medianGbps": 10.50,
+      "p95Gbps": 19.00,
+      "minGbps": 1.00,
+      "maxGbps": 20.00,
+      "sentinelVerified": true,
+      "status": "completed",
+      "reason": "",
+      "rawRepetitionsGbps": [1.00, 2.00, 3.00, 4.00, 5.00, 6.00, 7.00, 8.00, 9.00, 10.00, 11.00, 12.00, 13.00, 14.00, 15.00, 16.00, 17.00, 18.00, 19.00, 20.00]
+    },
+    {
+      "backend": "cpu",
+      "pathName": "twenty_one",
+      "allocationType": "t",
+      "workingSetBytes": 1,
+      "warmupRuns": 0,
+      "repetitions": 21,
+      "elapsedMs": 5.00,
+      "medianGbps": 11.00,
+      "p95Gbps": 20.00,
+      "minGbps": 1.00,
+      "maxGbps": 21.00,
+      "sentinelVerified": true,
+      "status": "completed",
+      "reason": "",
+      "rawRepetitionsGbps": [21.00, 20.00, 19.00, 18.00, 17.00, 16.00, 15.00, 14.00, 13.00, 12.00, 11.00, 10.00, 9.00, 8.00, 7.00, 6.00, 5.00, 4.00, 3.00, 2.00, 1.00]
+    }
+  ]
+}
+=== text
+=== Sustained Memory Bandwidth Benchmark ===
+Schema Version  : 1.0.0
+Fingerprint ID  : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+Engine Revision : abc1234
+Timestamp       : 2026-01-02T03:04:05Z
+Working Set     : 256 MiB
+
+Backend Path                      Median GB/s   P95 GB/s    Max GB/s    Status      
+------------------------------------------------------------------------------------
+cpu     one                       0.00          0.00        0.00        completed   
+cpu     none                      0.00          0.00        0.00        completed   
+cpu     large                     268435456.00  9007199254740992.009007199254740992.00completed   
+cpu     halves                    0.69          2.67        2.67        completed   
+cpu     twenty                    10.50         19.00       20.00       completed   
+cpu     twenty_one                11.00         20.00       21.00       completed   

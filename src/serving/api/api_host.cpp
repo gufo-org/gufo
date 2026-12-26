@@ -17,8 +17,6 @@
 #include "src/serving/audio/cpp/speech_runner.hpp"
 #include "src/serving/audio/cpp/transcription_runner.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
-#include "src/serving/vision/image_service/cpp/image_service.hpp"
-#include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 
 namespace gufo::server {
 
@@ -74,15 +72,6 @@ GufoApiHost ApiHost::Table() const {
       return 0;
     }
   };
-  host.jobs = [](void* context, GufoApiJobs* jobs) noexcept {
-    const auto& self = *static_cast<ApiHost*>(context);
-    if (self.models_.video_jobs == nullptr)
-      return;
-    const auto counts = self.models_.video_jobs->counts();
-    jobs->counted = true;
-    jobs->queued = counts.queued;
-    jobs->running = counts.running;
-  };
   host.ready = [](void* context, GufoHttpBytesSink model,
                   GufoHttpBytesSink error, void* out) noexcept -> int {
     const auto& self = *static_cast<const ApiHost*>(context);
@@ -97,9 +86,7 @@ GufoApiHost ApiHost::Table() const {
                    void* out) noexcept -> int {
     const auto& self = *static_cast<const ApiHost*>(context);
     return Ask(error, out, [&] {
-      VisitModels(self.models_.backend.get(), self.models_.video_jobs.get(),
-                  self.models_.tts.get(), self.models_.asr.get(),
-                  self.models_.images.get(),
+      VisitModels(self.models_.tts.get(), self.models_.asr.get(),
                   [&](const GufoApiModel& model) { add(out, &model); });
       return true;
     });
@@ -141,10 +128,8 @@ GufoApiHost ApiHost::Table() const {
   host.media = models_.media;
   if (text_host_)
     host.text = TextHost(*text_host_);
-  if (models_.images)
-    host.images = ImageHost(*models_.images);
-  if (models_.video_jobs != nullptr && models_.video_jobs->ready())
-    host.video = VideoHost(*models_.video_jobs);
+  host.images = models_.images;
+  host.video = models_.video;
   if (models_.asr != nullptr && models_.asr->ready()) {
     host.transcription = {.service = models_.asr->rust_service(),
                           .runner = TranscriptionRunner(*models_.asr)};
@@ -202,17 +187,11 @@ std::optional<std::string> ApiHost::ready_model() const {
     return models_.asr->model_id();
   if (models_.tts != nullptr && models_.tts->ready())
     return models_.tts->model_id();
-  if (models_.images != nullptr)
-    return models_.images->model_id();
-  if (models_.video_jobs != nullptr && models_.video_jobs->ready())
-    return "minimax-h3";
   return std::nullopt;
 }
 
 bool ApiHost::device_lost(bool lost) {
-  lost = lost ||
-         (models_.backend != nullptr && models_.backend->device_lost()) ||
-         (models_.images != nullptr && models_.images->device_lost());
+  lost = lost || (models_.backend != nullptr && models_.backend->device_lost());
   if (!lost)
     return false;
   if (on_device_lost_ &&

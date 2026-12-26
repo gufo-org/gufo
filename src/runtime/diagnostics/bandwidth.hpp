@@ -4,15 +4,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <string_view>
 #include <vector>
-
-#include "src/runtime/diagnostics/fingerprint.hpp"
 
 namespace gufo::diagnostics {
 
+// The statistics, the report and the CPU paths are in Rust
+// (`diagnostic_artifacts/`), except for the loop of `cpu_read`.
 struct BandwidthOptions {
-  std::vector<std::string> backends{"cpu", "hip"};
   std::uint32_t warmup{3};
   std::uint32_t repetitions{10};  // Minimum measured iterations per path.
   std::uint32_t duration_ms{2000};
@@ -20,43 +18,26 @@ struct BandwidthOptions {
 };
 
 struct BandwidthPathResult {
-  std::string backend;          // "cpu", "hip"
-  std::string path_name;        // e.g. "cpu_copy", "hip_h2d"
-  std::string allocation_type;  // e.g. "host_pageable", "hip_device_memory"
+  std::string path_name;        // e.g. "hip_h2d"
+  std::string allocation_type;  // e.g. "hip_device_memory"
   std::size_t working_set_bytes{0};
   std::uint32_t warmup_runs{0};
   std::uint64_t repetitions{0};  // Actual measured iterations.
   double elapsed_ms{0.0};        // Measured loop wall time, excluding warmup.
-  double median_gbps{0.0};
-  double p95_gbps{0.0};
-  double min_gbps{0.0};
-  double max_gbps{0.0};
   std::vector<double> raw_repetitions_gbps;
   bool sentinel_verified{true};
   std::string status{"completed"};  // "completed", "unsupported", "unavailable"
   std::string reason;
 };
 
-struct BandwidthReport {
-  std::string schema_version{"1.0.0"};
-  std::string fingerprint_id;
-  std::string engine_revision{BuildRevision()};
-  std::string timestamp;
-  BandwidthOptions options;
-  std::vector<BandwidthPathResult> paths;
-
-  [[nodiscard]] std::string ToJson() const;
-  [[nodiscard]] std::string ToHuman() const;
-};
-
-[[nodiscard]] std::vector<BandwidthPathResult> MeasureCpuBandwidth(
-    const BandwidthOptions& options);
+// The sum of `size` bytes, the loop that `cpu_read` times. It is C++ because
+// the same loop in Rust reads a quarter slower, and results would no longer
+// compare with earlier ones.
+[[nodiscard]] std::uint64_t ReadMemory(const std::uint8_t* data,
+                                       std::size_t size) noexcept;
 
 [[nodiscard]] std::vector<BandwidthPathResult> MeasureHipBandwidth(
     const BandwidthOptions& options);
-
-[[nodiscard]] BandwidthReport RunBandwidthBenchmark(
-    const BandwidthOptions& options, const MachineFingerprint& fingerprint);
 
 }  // namespace gufo::diagnostics
 

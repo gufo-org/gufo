@@ -80,7 +80,7 @@ struct BatchScheduler::Unwind {
       }
     }
     fail(popped);
-    scheduler.running_ = false;
+    --scheduler.running_;
     scheduler.changed_.notify_all();
   }
 
@@ -92,8 +92,12 @@ struct BatchScheduler::Unwind {
   const int exceptions{std::uncaught_exceptions()};
 };
 
-BatchScheduler::BatchScheduler(std::size_t max_batch_tokens, Runner runner)
-    : max_batch_tokens_(max_batch_tokens), runner_(std::move(runner)) {}
+BatchScheduler::BatchScheduler(std::size_t max_batch_tokens, Runner runner,
+                               Cost cost, std::size_t max_running)
+    : max_batch_tokens_(max_batch_tokens),
+      runner_(std::move(runner)),
+      cost_(std::move(cost)),
+      max_running_(max_running) {}
 
 BatchScheduler::Outcome BatchScheduler::Run(
     const std::vector<EncoderSequence>& sequences,
@@ -109,11 +113,12 @@ BatchScheduler::Outcome BatchScheduler::Run(
   for (const EncoderSequence& sequence : sequences) {
     has_media =
         has_media || !sequence.images.empty() || !sequence.audio.empty();
-    if (sequence.tokens.size() > max_batch_tokens_) {
+    const std::size_t taken = Tokens(sequence);
+    if (taken > max_batch_tokens_) {
       *error = "a sequence is longer than the batch token limit";
       return Outcome::kFailed;
     }
-    tokens += sequence.tokens.size();
+    tokens += taken;
   }
   embeddings->reserve(sequences.size());
   Caller caller{.sequences = sequences,
@@ -138,7 +143,7 @@ BatchScheduler::Outcome BatchScheduler::Wait(Caller& caller,
   while (true) {
     changed_.wait(lock, [&] {
       return caller.outcome.has_value() ||
-             (!running_ && !queue_.empty() && queue_.front() == &caller);
+             (!queue_.empty() && queue_.front() == &caller && Ready());
     });
     if (caller.outcome.has_value()) {
       break;
@@ -154,6 +159,29 @@ BatchScheduler::Outcome BatchScheduler::Wait(Caller& caller,
 void BatchScheduler::Enqueue(Caller& caller) {
   caller.queued_at = std::chrono::steady_clock::now();
   queue_.push_back(&caller);
+  if (max_running_ > 1) {
+    changed_.notify_all();  // It may complete the first caller's batch.
+  }
+}
+
+bool BatchScheduler::Ready() const {
+  if (running_ == 0) {
+    return true;
+  }
+  if (running_ >= max_running_) {
+    return false;
+  }
+  std::size_t tokens = 0;
+  for (const Caller* caller : queue_) {
+    if (caller->has_media) {
+      return true;
+    }
+    tokens += caller->remaining_tokens;
+    if (tokens >= max_batch_tokens_) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void BatchScheduler::Dequeued(Caller& caller) {
@@ -168,7 +196,7 @@ std::size_t BatchScheduler::queued() const {
 }
 
 void BatchScheduler::RunNextBatch(std::unique_lock<std::mutex>& lock) {
-  running_ = true;
+  ++running_;
   // The head is the calling thread's own caller.
   const Caller* const own = queue_.front();
   std::vector<Slice> slices;
@@ -185,9 +213,9 @@ void BatchScheduler::RunNextBatch(std::unique_lock<std::mutex>& lock) {
       last = caller.sequences.size();
     } else if (tokens == 0) {
       for (std::size_t taken = 0;
-           taken + caller.sequences[last].tokens.size() <= max_batch_tokens_;
+           taken + Tokens(caller.sequences[last]) <= max_batch_tokens_;
            ++last) {
-        taken += caller.sequences[last].tokens.size();
+        taken += Tokens(caller.sequences[last]);
       }
     } else {
       break;
@@ -199,7 +227,7 @@ void BatchScheduler::RunNextBatch(std::unique_lock<std::mutex>& lock) {
       caller.outcome = Outcome::kCancelled;
       if (&caller == own) {
         // Leave the batch to the next caller's thread, not this one.
-        running_ = false;
+        --running_;
         changed_.notify_all();
         return;
       }
@@ -208,15 +236,16 @@ void BatchScheduler::RunNextBatch(std::unique_lock<std::mutex>& lock) {
     slices.push_back({&caller, caller.next, last});
     for (std::size_t index = caller.next; index < last; ++index) {
       sequences.push_back(&caller.sequences[index]);
-      tokens += caller.sequences[index].tokens.size();
-      caller.remaining_tokens -= caller.sequences[index].tokens.size();
+      const std::size_t taken = Tokens(caller.sequences[index]);
+      tokens += taken;
+      caller.remaining_tokens -= taken;
     }
     caller.next = last;
     if (last < caller.sequences.size() || caller.has_media) {
       break;
     }
   }
-  // Wakes callers cancelled above.
+  // Wakes callers cancelled above, and the new front.
   changed_.notify_all();
 
   lock.unlock();
@@ -244,7 +273,7 @@ void BatchScheduler::RunNextBatch(std::unique_lock<std::mutex>& lock) {
       Enqueue(caller);
     }
   }
-  running_ = false;
+  --running_;
   changed_.notify_all();
 }
 

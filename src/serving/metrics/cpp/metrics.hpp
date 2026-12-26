@@ -44,6 +44,8 @@ public:
   Counter() = default;
   void Add(std::uint64_t delta) const noexcept;
   void Set(std::uint64_t value) const noexcept;
+  /// For a Rust component that updates the series itself.
+  [[nodiscard]] const GufoMetricsCell* cell() const noexcept { return cell_; }
 
 private:
   template<class>
@@ -58,6 +60,8 @@ class FloatCounter {
 public:
   FloatCounter() = default;
   void Add(double delta) const noexcept;
+  /// For a Rust component that updates the series itself.
+  [[nodiscard]] const GufoMetricsCell* cell() const noexcept { return cell_; }
 
 private:
   template<class>
@@ -116,6 +120,8 @@ public:
   IntGauge() = default;
   void Add(std::int64_t delta) const noexcept;
   void Set(std::int64_t value) const noexcept;
+  /// For a Rust component that updates the series itself.
+  [[nodiscard]] const GufoMetricsCell* cell() const noexcept { return cell_; }
 
 private:
   template<class>
@@ -130,6 +136,8 @@ class Histogram {
 public:
   Histogram() = default;
   void Observe(double value) const noexcept;
+  /// For a Rust component that updates the series itself.
+  [[nodiscard]] const GufoMetricsCell* cell() const noexcept { return cell_; }
 
 private:
   template<class>

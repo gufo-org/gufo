@@ -10,10 +10,6 @@ use std::fmt::Write as _;
 /// Seeds are exact in a JSON double: they stay below 2^53.
 const SEED_MASK: u64 = (1 << 53) - 1;
 
-/// The C++ side raised an exception, which it rethrows after the call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Raised;
-
 /// `ext::ImageMetrics`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Metrics {
@@ -36,13 +32,13 @@ pub struct Rendered<'a> {
 /// The caller's side of a request: its runner, its client and its results.
 pub trait Job {
     /// Whether the client left.
-    fn cancelled(&self) -> Result<bool, Raised>;
+    fn cancelled(&self) -> Result<bool, Failure>;
     /// Generates one image with `seed`, and with `prompt` in place of the
     /// request's when given.
-    fn run(&self, seed: u64, prompt: Option<&[u8]>) -> Result<Rendered<'_>, Raised>;
+    fn run(&self, seed: u64, prompt: Option<&[u8]>) -> Result<Rendered<'_>, Failure>;
     /// Takes the PNG of the image `run` returned last, whose pixels are gone
     /// afterwards.
-    fn image(&self, seed: u64, png: &[u8]) -> Result<(), Raised>;
+    fn image(&self, seed: u64, png: &[u8]) -> Result<(), Failure>;
     fn log(&self, line: &[u8]);
 }
 
@@ -86,7 +82,7 @@ impl Service {
     ) -> Result<Rendered<'a>, Failure> {
         let waiter = self.gate.arrive();
         let Some(_turn) = waiter.enter(|| job.cancelled())? else {
-            return Err(Failure::Failed("image request cancelled"));
+            return Err(Failure::Cancelled);
         };
         // A runner that declares no capabilities expects this framing.
         let framed = (self.capabilities().is_none()
@@ -99,7 +95,7 @@ impl Service {
                 ]
                 .concat()
             });
-        Ok(job.run(seed, framed.as_deref())?)
+        job.run(seed, framed.as_deref())
     }
 
     fn describe(

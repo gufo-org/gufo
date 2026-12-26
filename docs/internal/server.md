@@ -310,7 +310,8 @@ The startup line `event=vision_prepared` reports `resident_bytes`,
 encoding scratch is still allocated per image.
 
 `SIGINT` and `SIGTERM` cancel active requests and drain accepted disk writes
-before exiting. `--cache-disk DIR` defaults to 8 GiB retained on disk.
+before exiting. An answer that was finished before is still written, for at
+most 2 s. `--cache-disk DIR` defaults to 8 GiB retained on disk.
 
 `--cache-disk-bytes` counts every file the cache manages,
 including temporary files of unfinished writes and files a crash left
@@ -655,12 +656,18 @@ running synthesis (`SynthesisRequest::next_text`) instead of waiting for
 request. Qwen3-TTS then uses the dual-track prompt, cuts the text only where
 no token can span the cut and projects each text token alone, so the codes do
 not depend on how the text arrived (they differ from the HTTP prompt's). A
-slot waiting for text sits out of the batch. Live requests leave one slot for
-the rest and have their own queue bound; `--max-connections` still bounds
-live sessions together with every other connection. The session's
+Base clone with a transcript adds one text token, the transcript's first, to
+every reference codec row (12.5 per second), as upstream does. It holds no
+slot until the text covers those rows, and a text that ends before that runs
+like an HTTP request. A slot waiting for text sits out of the batch. Live
+requests leave one slot for the rest and have their own queue bound;
+`--max-connections` still bounds live sessions together with every other
+connection. The session's
 16384-byte utterance cap bounds the queued text. Qwen3-TTS fails a live
 request that gets no text for 10 seconds (before its first word, while
-queued or while its slot waits), or whose speech ends (EOS or
+queued or while its slot waits), whose slot has waited 10 minutes in total
+(`TextWait::kTotalLimit`; a long text at fewer than about two tokens per
+second can reach it), or whose speech ends (EOS or
 `max_new_tokens`) before text it has received; the synthesis thread then
 reports the error itself and closes the socket (1011). Otherwise output
 streaming does not change model prompt construction.
@@ -1072,8 +1079,8 @@ functions are rejected. Mid-conversation `system` and `developer` message
 items are accepted as in Chat Completions. Standard Responses request fields
 with
 no native effect are accepted and ignored so conforming clients interoperate
-(for example Codex): `reasoning.summary`, `text.verbosity`,
-`client_metadata` and `prompt_cache_key`.
+(for example Codex): `reasoning.summary`, `reasoning.context`,
+`text.verbosity`, `client_metadata` and `prompt_cache_key`.
 `include: ["message.output_text.logprobs"]` enables generated-token scores;
 other string entries in `include` are accepted without native effect.
 `store` and `background` must be false when present; server-side conversations
@@ -1803,10 +1810,11 @@ reference. What it configures, and why:
 - **Link kick** (`linkKick`, one host of the pair). When both hosts reset
   their routers at nearly the same time, a cable can stay down. Five minutes
   after boot, once a cable has had no XDomain for 4 min, the timer resets that
-  router alone, up to three times per boot. It never touches a cable that is up,
-  slow or stale, or a domain with any XDomain entry or `usb4_rdma` device: an
-  unbind while the XDomain is being torn down can block with the NHI device
-  lock held.
+  router alone, up to three times per boot. It only resets the Strix Halo NHIs
+  (1022:158d/158e), never another Thunderbolt controller in the host. It never
+  touches a cable that is up, slow or stale, or a domain with any XDomain entry
+  or `usb4_rdma` device: an unbind while the XDomain is being torn down can
+  block with the NHI device lock held.
 - **Tools.** `gufo-usb4-status` is read-only: partners, lane speed and lanes,
   stale XDomains, port link state and this boot's H2H and link-kick lines.
   `gufo-usb4-tune` sets the three run-time DMA-BUF parameters (range-checked)
@@ -2031,9 +2039,13 @@ loss permanent for the process:
   `/v1/images/edits` carry it as the error's `code`, `/sdapi/v1/txt2img` and
   `/sdapi/v1/img2img` as `status` beside their `error` string. A request refused
   with 400 and one whose images were finished keep their answer;
-- `gufo serve` logs `event=device_lost_shutdown`, runs the `SIGTERM` shutdown
+- `gufo serve video` asks the model's runner as well
+  (`VideoRunner::DeviceLost`). MiniMax H3 probes the device after each failed
+  generation;
+- `gufo serve` logs `event=device_lost_shutdown`, lets the requests in progress
+  answer for up to 1 s, runs the `SIGTERM` shutdown
   and exits with status 75 (`EX_TEMPFAIL`), also when an external `SIGTERM`
-  stops it after the loss. Teardown can block on the dead device, so the
+  stops it after the loss, whether or not a request reported it. Teardown can block on the dead device, so the
   process exits with status 75 after 10 s regardless.
 
 A device call that never returns is a different failure: nothing fails, so
@@ -2567,6 +2579,77 @@ signal that asked for a stop) are INFO-tier, so `--log-level=warn` and
 `--log-level=error` start and stop with no output at all. Keep the default
 `info` for systemd units and CI that read the startup banner, or confirm boot
 with `GET /health` or `GET /ready`.
+
+On Linux the servers of one user find each other through a socket in
+`$XDG_DATA_HOME/gufo/peers`, by default `~/.local/share/gufo/peers`, and log what
+they learn: `event=peer_joined`, `peer_changed` and `peer_left` with
+the other server's kind, model, state, PID and memory. A change of the memory
+alone is DEBUG-tier, the rest INFO. `held_mib` is the
+GPU memory the kernel counts for it. `expected_mib` is what it will probably
+take on top: while it loads, the need its model announced or, for a model that
+announces none, the size of its weight files; then what is promised to sessions
+and the prompt cache. `state=not_responding` means
+that its connection is open but was silent for 15 seconds. The servers also
+tell each other the most their caches give back when the machine runs short of
+memory, which `gufo diagnose` lists. This is information only: budgets and requests do not depend on it, and a server alone logs nothing.
+Up to 65 servers meet. `event=peers_unavailable` says once why a server does not
+take part, for example because the data directory belongs to another user; it
+keeps trying. With a data directory it can't write to, a server joins one that is
+already there, but can't be the first. Servers of different users do not meet.
+
+The names of the socket and its lock file carry the boot ID of the machine, so
+machines that share the data directory over a network drive each have their own
+list. A boot leaves its empty lock file, and its socket when the last server was
+killed. The server that keeps the list refreshes the time of its lock file every
+hour. The next one to keep a list removes the files of other boots whose lock file
+is older than two days. If a machine was suspended for longer, its server sees
+within 5 seconds of waking up that the files are gone and makes them again; on a
+network drive with cached file attributes this can take about a minute.
+
+While the
+server that hosts the socket is stopped but not ended (`event=peers_silent`), the
+others learn nothing new.
+
+A server warns before it loads a model that does not fit (`Not enough memory for
+this model`), and goes on loading it. Such a load may fail, as the prompt cache
+has to leave 4 GiB free. Once the model has announced its need, the server adds
+what other servers still load, and compares that with the available memory and
+all that the caches of the other servers could give back. GPU memory that no
+listed server holds counts as if it could come back, as it may belong to a
+server of another user. The warning names what is missing, who uses the memory
+and only the steps that would make enough room. It stays silent when a number is
+missing: a need that was never measured, a server of an older version on the
+bus, no bus, a container that shows its own `/proc/meminfo`, a machine with ZFS,
+whose cache is missing in the available memory, or GPU memory reserved by the
+BIOS. Memory cgroup limits are not part of it. The 4 GiB at which servers begin
+to give back their caches are not asked for on top; they cover the measured
+error of the needs, and a larger error raises the threshold. The need is that of
+the moment at which a model is ready. The buffers of the first passes and
+conversations (`growth_mib`) take more later, so two servers that fit now can
+still run short.
+
+A model whose weights find no room below the driver's limit for the GPU puts them
+into managed memory. That counts against the memory of the machine and not
+against the limit, so it alone is no reason to warn. What such a model needs
+beside its weights still has to fit below the limit.
+
+`event=model_need` follows `event=load_completed` for a model that announces
+its need. `announced_mib` is the GPU memory the model computed before it loaded
+anything, `held_mib` what the process holds once it is loaded, and
+`difference_mib` the second minus the first. `held_mib` leaves out
+`flexible_mib`, the state pages made ahead and the prompt cache's, whose size
+follows the free memory. `host_mib` is pinned host memory, which the kernel does
+not count as GPU memory, so neither number includes it. An n-gram table kept in
+RAM is in none of them. `growth_mib` is session state that is mapped only as
+conversations grow. `error_mib` is the largest difference measured for the model
+in this setup; it is absent when the setup was never measured, for example with
+other weight files or with adapters, whose memory the need does not count. It was
+measured with the weights in the device heap and holds for managed weights as
+well, whose pages are counted exactly.
+`managed_mib` is the part of the weights that takes managed memory, because the
+device heap has no room for it. The kernel does not count it for the process:
+`announced_mib` and `held_mib` leave it out, `weights_mib` includes it. The line is
+information, however large the difference.
 
 The `debug` tier adds:
 

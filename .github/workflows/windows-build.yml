@@ -347,7 +347,7 @@ jobs:
           "XRT_DIR=$env:XRT_ROOT/xrt_sdk/xrt/share/cmake/XRT" >> $env:GITHUB_ENV
 
       # Restore finished designs before installing the compiler. When all
-      # four hit, no IRON venv or intermediate cache needs downloading.
+      # of them hit, no IRON venv or intermediate cache needs downloading.
       - name: Identify the IRON pins
         id: iron
         run: |
@@ -378,6 +378,14 @@ jobs:
           path: C:/gufo-npu/qwen3pre
           key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-qwen3pre-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/families/qwen/npu/kernels/qwen3pre/**') }}
 
+      - name: Restore compiled qwen3aud
+        id: npu-qwen3aud
+        if: inputs.part == 'bundle' && hashFiles('cmake/npu-designs/CMakeLists.txt') != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: C:/gufo-npu/qwen3aud
+          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-qwen3aud-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/models/qwen3_asr/npu/kernels/qwen3aud/**') }}
+
       - name: Restore compiled bfpgemm
         id: npu-bfpgemm
         if: inputs.part == 'bundle' && hashFiles('cmake/npu-designs/CMakeLists.txt') != ''
@@ -388,7 +396,7 @@ jobs:
 
       - name: Set up Python for IRON
         id: iron-python
-        if: inputs.part == 'bundle' && hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && (steps.npu-q8gemm.outputs.cache-hit != 'true' || steps.npu-qwen3dec.outputs.cache-hit != 'true' || steps.npu-qwen3pre.outputs.cache-hit != 'true' || steps.npu-bfpgemm.outputs.cache-hit != 'true')
+        if: inputs.part == 'bundle' && hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && (steps.npu-q8gemm.outputs.cache-hit != 'true' || steps.npu-qwen3dec.outputs.cache-hit != 'true' || steps.npu-qwen3pre.outputs.cache-hit != 'true' || steps.npu-qwen3aud.outputs.cache-hit != 'true' || steps.npu-bfpgemm.outputs.cache-hit != 'true')
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.IRON_PYTHON_VERSION }}
@@ -510,6 +518,27 @@ jobs:
         with:
           path: C:/gufo-npu/qwen3pre
           key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-qwen3pre-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/families/qwen/npu/kernels/qwen3pre/**') }}
+
+      - name: Compile qwen3aud on cache miss
+        if: inputs.part == 'bundle' && hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-qwen3aud.outputs.cache-hit != 'true'
+        run: |
+          cmake -S cmake/npu-designs -B build/npu-qwen3aud -G Ninja `
+            -DGUFO_NPU_DESIGN=qwen3aud "-DGUFO_IRON_PYTHON=$env:IRON_ROOT/Scripts/python.exe" `
+            "-DXRT_DIR=$env:XRT_DIR" "-DGUFO_NPU_CACHE_HOME=$env:RUNNER_TEMP/npu-cache"
+          if ($LASTEXITCODE -ne 0) { throw 'qwen3aud configure failed' }
+          cmake --build build/npu-qwen3aud --target npu_design_qwen3aud --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'qwen3aud compilation failed' }
+          New-Item -ItemType Directory -Force C:/gufo-npu | Out-Null
+          cmake --install build/npu-qwen3aud --prefix build/npu-installed-qwen3aud
+          if ($LASTEXITCODE -ne 0) { throw 'qwen3aud installation failed' }
+          Copy-Item build/npu-installed-qwen3aud/bin/npu/qwen3aud C:/gufo-npu/qwen3aud -Recurse
+
+      - name: Save compiled qwen3aud
+        if: inputs.part == 'bundle' && hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-qwen3aud.outputs.cache-hit != 'true' && steps.npu-room.outputs.save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: C:/gufo-npu/qwen3aud
+          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-qwen3aud-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/models/qwen3_asr/npu/kernels/qwen3aud/**') }}
 
       - name: Compile bfpgemm on cache miss
         if: inputs.part == 'bundle' && hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-bfpgemm.outputs.cache-hit != 'true'
@@ -693,7 +722,7 @@ jobs:
           if (Select-String -Quiet -Pattern 'npu_designs' -Path cmake/GufoNpuDesigns.cmake -ErrorAction SilentlyContinue) {
             # The on-device design checks run in Devlab (devlab-windows.yml).
             $targets += 'npu_designs'
-            $tests += 'npu_device_test', 'npu_bfp_device_test', 'npu_qwen3dec_device_test'
+            $tests += 'npu_device_test', 'npu_bfp_device_test', 'npu_qwen3dec_device_test', 'npu_qwen3pre_device_test'
           }
           # The bundle carries the video decoder's CPU test.
           if (Test-Path build/windows-release/gufo-video-libraries.txt) {
@@ -823,7 +852,7 @@ jobs:
             Set-Content "$dist/llvm-openmp-version.txt" -Encoding ascii
           $tests = @('gpu_queues_test', 'bandwidth_test', 'allocation_benchmark_test')
           if (Test-Path "$dist/npu") {
-            $tests += 'npu_device_test', 'npu_bfp_device_test', 'npu_qwen3dec_device_test'
+            $tests += 'npu_device_test', 'npu_bfp_device_test', 'npu_qwen3dec_device_test', 'npu_qwen3pre_device_test'
           }
           foreach ($test in $tests) {
             $exe = Get-ChildItem $build -Recurse -Filter "$test.exe" | Select-Object -First 1
@@ -841,9 +870,9 @@ jobs:
           python "$env:GUFO_PACKAGING_ROOT/tools/windows/stage_bundle.py" --output $dist --source . `
             --gufo "$build\gufo.exe" @roots @($search | ForEach-Object { '--search'; $_ })
           if ($LASTEXITCODE -ne 0) { throw 'cannot stage the bundle runtime' }
-          # bandwidth_test reads its schema fixture relative to the working directory.
-          Copy-Item tests\fixtures\diagnostics, tests\fixtures\embedding_gemma2 "$dist\tests\fixtures" -Recurse
-          Copy-Item tests\functional\family_smoke.py, tests\functional\devlab.json "$dist\tests\functional"
+          # embedding_gemma2_video_processor_test gets its fixture from the bundle.
+          Copy-Item tests\fixtures\embedding_gemma2 "$dist\tests\fixtures" -Recurse
+          Copy-Item tests\functional\family_smoke.py, tests\functional\own_runtime.py, tests\functional\devlab.json "$dist\tests\functional"
           Copy-Item tests\functional\fixtures\audio "$dist\tests\functional\fixtures" -Recurse
           $files = Get-ChildItem $dist -Recurse -File
           # The Devlab job checks the download against this list.

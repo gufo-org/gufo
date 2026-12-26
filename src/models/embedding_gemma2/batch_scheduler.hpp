@@ -44,18 +44,26 @@ struct EncoderSequence {
 /// never waits for another caller's modality encoder pass. At the front, it
 /// takes the batch alone, and it may still be split by tokens. Behind other
 /// callers, it ends the batch like a caller that does not fit.
+/// Where sequences take more of a batch than their tokens, `Cost` says how
+/// much. With `max_running` over 1, further batches start beside the one that
+/// runs, so that they can be prepared, but only full ones: others would leave
+/// out callers that arrive until the device is free.
 class BatchScheduler {
 public:
   /// Embeds one batch into one vector per sequence, in order, or returns
-  /// false with `error`. Calls never overlap. A thrown exception fails the
-  /// batch like a false return.
+  /// false with `error`. At most `max_running` calls overlap. A thrown
+  /// exception fails the batch like a false return.
   using Runner = std::function<bool(
       const std::vector<const EncoderSequence*>& sequences,
       std::vector<std::vector<float>>* embeddings, std::string* error)>;
 
+  /// The tokens of a batch that a sequence takes, at least its own.
+  using Cost = std::function<std::size_t(const EncoderSequence&)>;
+
   enum class Outcome { kOk, kCancelled, kFailed };
 
-  BatchScheduler(std::size_t max_batch_tokens, Runner runner);
+  BatchScheduler(std::size_t max_batch_tokens, Runner runner, Cost cost = {},
+                 std::size_t max_running = 1);
 
   BatchScheduler(const BatchScheduler&) = delete;
   BatchScheduler& operator=(const BatchScheduler&) = delete;
@@ -83,6 +91,10 @@ public:
   [[nodiscard]] std::size_t queued() const;
 
 private:
+  [[nodiscard]] std::size_t Tokens(const EncoderSequence& sequence) const {
+    return cost_ ? cost_(sequence) : sequence.tokens.size();
+  }
+
   struct Caller;
   struct Slice;
   struct Unwind;
@@ -94,15 +106,19 @@ private:
   void Enqueue(Caller& caller);
   /// Ends the wait of `caller`, which left the queue. Requires the lock.
   static void Dequeued(Caller& caller);
-  /// Runs the next batch. Called with `lock` held and the device free.
+  /// Whether the next batch may start. Requires the lock.
+  [[nodiscard]] bool Ready() const;
+  /// Runs the next batch. Called with `lock` held and the batch ready.
   void RunNextBatch(std::unique_lock<std::mutex>& lock);
 
   const std::size_t max_batch_tokens_;
   const Runner runner_;
+  const Cost cost_;
+  const std::size_t max_running_;
   mutable std::mutex mutex_;
   std::condition_variable changed_;
   std::deque<Caller*> queue_;
-  bool running_{false};
+  std::size_t running_{0};
 };
 
 }  // namespace gufo::models::embedding_gemma2

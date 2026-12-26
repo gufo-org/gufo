@@ -88,6 +88,11 @@ public:
                                       void* progress_opaque,
                                       VideoTelemetry* telemetry,
                                       std::string* error) = 0;
+
+  /// Whether a failed generation left the device unusable. The server then
+  /// shuts down, so the process can be restarted. Called from any thread,
+  /// also while a generation runs.
+  [[nodiscard]] virtual bool DeviceLost() const { return false; }
 };
 
 using VideoProbe = bool (*)(std::string_view model_root);

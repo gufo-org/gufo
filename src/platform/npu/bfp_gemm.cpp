@@ -41,7 +41,8 @@ constexpr int kGroup = 1024, kKc = 512, kKb = 64;
 constexpr int kBands[2] = {512, 128};
 // Runs whose calls all have at most this many rows use bfpgemm_s.
 constexpr int kSmallRows = 128;
-constexpr int kMaxRepeat = 64, kMaxWrap = 1023;  // shim BD limits
+constexpr int kMaxRepeat = 64, kMaxWrap = 1023;         // shim BD limits
+constexpr std::size_t kMaxStep = std::size_t(1) << 20;  // in words
 constexpr std::size_t kTileWords = 2304;
 constexpr std::size_t kABytes = std::size_t(64) << 20, kCBytes = std::size_t(64)
                                                                  << 20;
@@ -454,7 +455,7 @@ struct BfpGemm::Impl {
               e.groups != 1)
             break;
           const std::size_t stride = resolved[i + 1].b_words - m.b_words;
-          if (resolved[i + 1].b_words <= m.b_words ||
+          if (resolved[i + 1].b_words <= m.b_words || stride > kMaxStep ||
               e.b_words != m.b_words + stride * (end - i))
             break;
           ++end;

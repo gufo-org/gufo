@@ -30,7 +30,6 @@
 #include "gufo/ext/registry.hpp"
 #include "src/platform/os/env.hpp"
 #include "src/platform/os/os_info.hpp"
-#include "src/runtime/diagnostics/gpu_queues.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/audio_buffer.hpp"
 #include "src/serving/audio/cpp/speech_runner.hpp"
@@ -1288,23 +1287,15 @@ void RegisterProviders() {
 
 constexpr const char* kQueueCap = "GPU_MAX_HW_QUEUES";
 /// Not the default of an audio launch, so that a launch which does not ask the
-/// provider shows wherever the GPU has this many queues free.
+/// provider shows. The launches count no queues in use, so it always fits.
 constexpr std::uint32_t kDeclaredQueues = 3;
-
-/// The cap a launch sets for the provider that declares its queues.
-std::string DeclaredCap() {
-  namespace diagnostics = gufo::diagnostics;
-  return std::to_string(
-      diagnostics::PlanQueues(diagnostics::QueueProfile::kAudio,
-                              diagnostics::QueryQueueCensus(), nullptr,
-                              kDeclaredQueues)
-          .cap);
-}
 
 struct Launched {
   server::ServeServerConfig shared{};
   bool check_only{false};
   std::vector<std::string> tokens{};
+  /// Compute queues other processes hold.
+  int queues_in_use{0};
 };
 
 /// Runs the launch and records its result, what it logged, in order, and the
@@ -1343,6 +1334,15 @@ void Serve(std::string_view name, server::SpeechServeConfig config,
           {.command = config.tts ? "serve tts" : "serve asr",
            .tokens = how.tokens},
           how.check_only);
+      const auto sys_root =
+          base / ("gpu-queues-" + std::to_string(how.queues_in_use));
+      for (int queue = 0; queue < how.queues_in_use; ++queue) {
+        const auto directory =
+            sys_root / "class/kfd/kfd/proc/1/queues" / std::to_string(queue);
+        fs::create_directories(directory);
+        std::ofstream(directory / "type") << 0;
+      }
+      context.set_sys_root(sys_root);
       try {
         const auto returned = server::LaunchSpeechServer(context, config);
         result = returned
@@ -1370,12 +1370,17 @@ void Serve(std::string_view name, server::SpeechServeConfig config,
   }
   const char* queues = std::getenv(kQueueCap);
   const std::string cap = queues == nullptr ? "" : queues;
+  // RecordLog drops the warning, which depends on the machine elsewhere.
+  if (const auto at = log.find("event=queue_budget_exceeded");
+      at != std::string::npos)
+    transcript << "  warned: " << log.substr(at, log.find('\n', at) - at)
+               << '\n';
   RecordLog(std::move(log), base);
   if (config.model.filename() == "fake" || cap.empty())
     transcript << "  queues="
-               << (cap.empty()            ? "unset"
-                   : cap == DeclaredCap() ? "declared"
-                                          : cap)
+               << (cap.empty()                              ? "unset"
+                   : cap == std::to_string(kDeclaredQueues) ? "declared"
+                                                            : cap)
                << '\n';
   transcript << "  " << result << '\n' << after;
 }
@@ -1425,6 +1430,8 @@ void Launches(const fs::path& base, bool tts) {
   full.mmproj = base / "mmproj.gguf";
   full.served_model_names = {"first", "second", "third"};
   run("everything", full, {.tokens = {"--threads", "4"}});
+  run("the last free queues", model("fake"), {.queues_in_use = 6});
+  run("no free queues", model("fake"), {.queues_in_use = 7});
   auto long_names = model("fake");
   // Longer than a string keeps inside itself.
   long_names.served_model_names = {"a-long-primary-model-name",

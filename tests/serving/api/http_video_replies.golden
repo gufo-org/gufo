@@ -438,11 +438,11 @@ Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 X-Request-Id: r37\r\n
-Content-Length: 48\r\n
+Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
-{"status":"ok","jobs_queued":0,"jobs_running":0}
+{"status":"ok"}
 --- GET /ready
 HTTP/1.1 503 Service Unavailable\r\n
 Content-Type: application/json\r\n

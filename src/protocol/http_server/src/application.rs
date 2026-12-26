@@ -78,6 +78,8 @@ impl Exchange {
         F: FnOnce(&HandlerRequest, &mut GufoHttpResponder) + Send + 'static,
     {
         let cancel = Arc::new(GufoHttpCancel::new(self.shutdown.clone()));
+        self.slot.set_request(Some(Arc::clone(&cancel)));
+        let running = self.slot.run_handler();
         let mut guard = CancelOnDrop { cancel: Arc::clone(&cancel), armed: true };
         let (resp_tx, resp_rx) = oneshot::channel();
         let runtime = self.runtime.clone();
@@ -93,7 +95,7 @@ impl Exchange {
                 slot,
                 ..
             } = self;
-            let _slot = slot;
+            let (_slot, _running) = (slot, running);
             let client = peer.map_or_else(
                 || "anonymous".to_string(),
                 |ip| crate::forwarded::client_addr(ip, &head.headers).to_string(),
@@ -145,7 +147,7 @@ pub struct HandlerRequest {
     head: Parts,
     body: Bytes,
     client: String,
-    cancel: Arc<GufoHttpCancel>,
+    pub(crate) cancel: Arc<GufoHttpCancel>,
 }
 
 impl HandlerRequest {
@@ -188,7 +190,6 @@ mod tests {
     use crate::bridge::StreamItem;
     use crate::connection::ConnectionTracker;
     use http_body_util::BodyExt;
-    use std::sync::Mutex;
     use tokio::sync::mpsc;
     use tokio::time::timeout;
 
@@ -214,7 +215,8 @@ mod tests {
                 assert!(started.recv().is_ok());
                 assert!(!stops || stop.send(true).is_ok());
                 assert!(!asks || request.cancel.is_cancelled() == stops);
-                let _ = responder.respond_buffered(499, Vec::new(), Bytes::new());
+                let sent = responder.respond_buffered(499, Vec::new(), Bytes::new());
+                assert_eq!(sent, !(stops && asks));
                 assert!(answered.send(stop).is_ok());
             }));
             assert!(timeout(Duration::ZERO, &mut reply).await.is_err());
@@ -233,7 +235,7 @@ mod tests {
             rx,
             heartbeat: None,
             heartbeat_interval: Duration::ZERO,
-            on_heartbeat: Arc::new(Mutex::new(None)),
+            on_sent: None,
             cancel: Arc::clone(&cancel),
             done: false,
             yielded_chunk: false,

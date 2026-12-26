@@ -189,6 +189,13 @@ if(TARGET nemochonk_nano_stream_kernels_test)
            COMMAND nemochonk_nano_stream_kernels_test)
   set_tests_properties(nemochonk_nano.stream_kernels PROPERTIES
     LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
+  foreach(queues 1 2)
+    add_test(NAME nemochonk_nano.stream_queues_${queues}
+             COMMAND nemochonk_nano_stream_kernels_test --queues ${queues})
+    set_tests_properties(nemochonk_nano.stream_queues_${queues} PROPERTIES
+      ENVIRONMENT "GPU_MAX_HW_QUEUES=${queues}"
+      LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
+  endforeach()
 endif()
 
 # GPU test: the prompt passes' GDP recurrence against the plain one, bit for
@@ -202,6 +209,19 @@ if(TARGET nemochonk_nano_recurrence_test)
   add_test(NAME nemochonk_nano.recurrence
            COMMAND nemochonk_nano_recurrence_test)
   set_tests_properties(nemochonk_nano.recurrence PROPERTIES
+    LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
+endif()
+
+# GPU test: a launch whose inner waits give up reports it and leaves the next
+# launch right. Random inputs, no model.
+gufo_extension_target(
+  NAME nemochonk_nano_waits_test
+  SOURCES tests/nemochonk_waits_test.cpp
+  LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
+)
+if(TARGET nemochonk_nano_waits_test)
+  add_test(NAME nemochonk_nano.waits COMMAND nemochonk_nano_waits_test)
+  set_tests_properties(nemochonk_nano.waits PROPERTIES
     LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
 endif()
 

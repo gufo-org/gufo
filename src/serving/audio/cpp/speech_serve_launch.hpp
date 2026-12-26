@@ -2,7 +2,7 @@
 #define GUFO_SERVING_AUDIO_SPEECH_SERVE_LAUNCH_HPP_
 
 // `gufo serve` for the speech modality: its configuration and launcher,
-// run by `RunServer` (src/serving/launch/serve_launch.hpp).
+// run by `LoadedServer` (src/serving/launch/serve_launch.hpp).
 #include <cstddef>
 #include <filesystem>
 #include <map>

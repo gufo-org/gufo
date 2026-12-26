@@ -1109,10 +1109,11 @@ mod tests {
     #[test]
     fn a_server_that_never_answers_is_given_up_early() {
         let _env = gufo_testing::env::lock();
-        // A port nothing listens on.
+        // A port nothing listens on and, as the client's end of an open
+        // connection, no other server can get while the test runs.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
+        let held = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let endpoint = format!("http://{}", held.local_addr().unwrap());
         gufo_testing::env::set("HF_ENDPOINT", Some(Path::new(&endpoint)));
         let root = TempDir::new("download-offline");
         gufo_testing::env::set("HF_HUB_CACHE", Some(&root.join("hub")));

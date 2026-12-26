@@ -76,7 +76,7 @@ and only in a build without HIP. The library of an extension that
 never are.
 
 `gufo_serving` links `gufo_ext_runtime`, `gufo_logging`, `gufo_core`,
-`gufo_cache`, `gufo_sched` and, with HIP, `gufo_cache_hip` and `hip::host`. It
+`gufo_cache` and, with HIP, `gufo_cache_hip` and `hip::host`. It
 links no model. Some model test executables under `src/models/<model>/tests/`
 link `gufo_serving` to drive a real runner through the scheduler; that is the
 intended direction, and the root `CMakeLists.txt` registers them, since an

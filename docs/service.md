@@ -23,6 +23,12 @@ binary.
   failure. A GPU that hangs keeps `/health` answering: add
   `--stall-timeout-ms 60000` or more so a server that stops making progress
   exits too (see [GPU failures](server/operations.md)).
+- **Memory.** The RAM cache normally uses GPU memory (GTT), which isn't part of
+  the resident memory (RSS) that `top` shows. When the system has too few free
+  2 MiB blocks left, for example during a large build, the cache takes ordinary
+  host memory instead, and resident memory can jump by several GiB. That isn't a
+  leak: the cache still stays within its [budget](cache.md#ram)
+  (`--cache-ram-bytes`).
 - **Restarting.** Each start loads the whole model, which can take minutes.
   `--cache-disk` keeps conversations across restarts, so clients don't pay for
   their prompts again.
@@ -49,11 +55,13 @@ systemctl --user start gufo
 ```
 
 Edit its `Exec=` line for your model first, and put the model in
-`~/.local/share/gufo/models`: the container can't download into a read-only
-folder. The unit:
+`~/.local/share/gufo/models`, which is
+`/home/gufo/.local/share/gufo/models` in the container. The unit:
 
-- mounts the models read-only and keeps the disk cache in
-  `~/.local/state/gufo`, outside `~/.cache`, which cleanup tools empty;
+- mounts the data folder `~/.local/share/gufo`, with the models and extension
+  modules of an installed Gufo and the [list of your servers](several-servers.md),
+  and keeps the disk cache in `~/.local/state/gufo`, outside `~/.cache`, which
+  cleanup tools empty;
 - publishes the port on `127.0.0.1` only;
 - reports ready only once `/ready` passes, so `systemctl --user start gufo`
   waits for the model to load, and stops a container whose check keeps

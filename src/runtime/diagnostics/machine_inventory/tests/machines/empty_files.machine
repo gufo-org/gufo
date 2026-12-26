@@ -1,0 +1,17 @@
+# Made: every file is there and empty.
+os Linux
+release 
+== proc/cpuinfo
+== proc/meminfo
+== sys/devices/system/node/node0/meminfo
+== sys/class/drm/card0/device/vendor
+== sys/class/drm/card0/device/device
+== sys/class/drm/card0/device/mem_info_gtt_total
+== sys/class/drm/card0/device/mem_info_gtt_used
+== sys/class/drm/card0/device/mem_info_vram_total
+== sys/class/drm/card0/device/power_dpm_force_performance_level
+== sys/class/drm/card0/device/uevent
+== sys/class/drm/card0/device/hwmon/hwmon1/temp1_input
+== sys/class/kfd/kfd/topology/nodes/0/properties
+== sys/class/kfd/kfd/topology/nodes/1/properties
+== proc/self/cgroup

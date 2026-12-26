@@ -1,33 +1,10 @@
-//! `gufo serve image` (`ImageServeConfig`).
+//! `gufo serve image`.
 
 use super::{
-    Command, GufoCliServePair, GufoCliUnsigned, Outcome, ServedNames, add_served_model_names,
-    pairs, parse_modality, split_name_value, texts, unsigned,
+    Command, Outcome, ServedNames, add_served_model_names, parse_modality, split_name_value,
 };
-use crate::abi::GufoCliBytes;
 use crate::parser::{self, Kind, Parser};
 use crate::provider::Declared;
-
-/// `--lora-default NAME:SCALE`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliServeLoraDefault {
-    pub name: GufoCliBytes,
-    pub scale: f32,
-}
-
-#[repr(C)]
-pub struct GufoCliServeImage {
-    pub model: GufoCliBytes,
-    pub served_model_names: *const GufoCliBytes,
-    pub served_model_name_count: usize,
-    /// `--lora NAME=PATH`, in command-line order.
-    pub loras: *const GufoCliServePair,
-    pub lora_count: usize,
-    pub lora_defaults: *const GufoCliServeLoraDefault,
-    pub lora_default_count: usize,
-    pub steps_default: GufoCliUnsigned,
-}
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Config {
@@ -36,40 +13,6 @@ pub(crate) struct Config {
     pub loras: Vec<(Vec<u8>, Vec<u8>)>,
     pub lora_defaults: Vec<(Vec<u8>, f32)>,
     pub steps_default: Option<u64>,
-}
-
-/// The arrays a `GufoCliServeImage` points into.
-pub(crate) struct Ffi {
-    _names: Vec<GufoCliBytes>,
-    _loras: Vec<GufoCliServePair>,
-    _defaults: Vec<GufoCliServeLoraDefault>,
-}
-
-impl Config {
-    /// The C mirror, valid while `self` and the returned `Ffi` live.
-    pub(crate) fn ffi(&self) -> (GufoCliServeImage, Ffi) {
-        let names = texts(&self.served_model_names);
-        let loras = pairs(&self.loras);
-        let defaults: Vec<_> = self
-            .lora_defaults
-            .iter()
-            .map(|(name, scale)| GufoCliServeLoraDefault {
-                name: GufoCliBytes::new(name),
-                scale: *scale,
-            })
-            .collect();
-        let config = GufoCliServeImage {
-            model: GufoCliBytes::new(&self.model),
-            served_model_names: names.as_ptr(),
-            served_model_name_count: names.len(),
-            loras: loras.as_ptr(),
-            lora_count: loras.len(),
-            lora_defaults: defaults.as_ptr(),
-            lora_default_count: defaults.len(),
-            steps_default: unsigned(self.steps_default),
-        };
-        (config, Ffi { _names: names, _loras: loras, _defaults: defaults })
-    }
 }
 
 pub(crate) struct Options {

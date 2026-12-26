@@ -9,8 +9,24 @@ pub struct Adapter {
     pub name: Vec<u8>,
     /// The last component of `path`.
     pub file: Vec<u8>,
-    /// With forward slashes.
+    /// As the command line has it.
     pub path: Vec<u8>,
+}
+
+fn is_separator(byte: u8) -> bool {
+    byte == b'/' || (cfg!(windows) && byte == b'\\')
+}
+
+impl Adapter {
+    pub fn new(name: &[u8], path: &[u8]) -> Self {
+        let file = path.rsplit(|byte| is_separator(*byte)).next().unwrap_or(path);
+        Self { name: name.to_vec(), file: file.to_vec(), path: path.to_vec() }
+    }
+
+    /// The path with forward slashes.
+    fn generic_path(&self) -> Vec<u8> {
+        self.path.iter().map(|&byte| if is_separator(byte) { b'/' } else { byte }).collect()
+    }
 }
 
 /// The registered adapters and the ones a request gets when it names none.
@@ -56,9 +72,11 @@ pub struct Listing {
 /// One listing per adapter, in their order.
 pub fn listings(files: &[Adapter]) -> Vec<Listing> {
     let shared = |file: &[u8]| files.iter().filter(|adapter| adapter.file == file).count() > 1;
-    let listing = |Adapter { name, file, path }: &Adapter| {
+    let listing = |adapter: &Adapter| {
+        let Adapter { name, file, .. } = adapter;
         if shared(file) {
-            Listing { path: [&name[..], b"/", file].concat(), display_path: path.clone() }
+            let display_path = adapter.generic_path();
+            Listing { path: [&name[..], b"/", file].concat(), display_path }
         } else {
             Listing { path: file.clone(), display_path: file.clone() }
         }

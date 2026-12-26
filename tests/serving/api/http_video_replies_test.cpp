@@ -28,9 +28,9 @@
 
 #include "src/formats/base64/cpp/base64.hpp"
 #include "src/platform/os/process.hpp"
-#include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 #include "tests/serving/api/http_replies_server.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
+#include "tests/support/video_jobs.hpp"
 
 namespace {
 
@@ -174,7 +174,6 @@ struct Bench {
                 .queue_capacity = capacity,
                 .artifact_ttl = std::chrono::hours(1),
                 .model_aliases = {"video-alias"},
-                .validate_model_inventory = false,
                 .id_factory = [this] { return Id(++next); },
                 .now = [this] { return now.load(); },
                 .runner =

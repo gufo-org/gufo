@@ -934,6 +934,10 @@ int main(int argc, char** argv) {
                : (configured_artifacts != nullptr ? configured_artifacts : "");
   const std::filesystem::path embeddings_path =
       artifacts / "internals" / "prefill_inputs_embeds.npy";
+  // A model that was asked for but is not there is a mistake, not a skip.
+  Check(model_root.empty() ||
+            std::filesystem::is_regular_file(model_root / "model.safetensors"),
+        "no model.safetensors in " + model_root.string());
   if (std::filesystem::is_regular_file(model_root / "model.safetensors") &&
       !std::filesystem::is_regular_file(embeddings_path)) {
     CheckFastPredictorOracleAndPrefixCache(model_root);

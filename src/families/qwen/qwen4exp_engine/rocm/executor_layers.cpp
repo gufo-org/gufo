@@ -1313,8 +1313,7 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
     }
     const auto& w = l.ssm_in;
     if (project_output && PrefetchOutputEarly(w, n_tokens))
-      Prefetch(n_tokens, &l.hc_ffn.down, kPrefetchMixerBytes, &l.ssm_out,
-               kPrefetchOutputBytes);
+      Prefetch(n_tokens, &l.ssm_out, kPrefetchOutputBytes);
     qkv_stride = z_stride = w.rows;
     if (!projections_ready && !convolved) {
       // Only the epilogue needs Z. Keep a compact [QKV | Z prefix]
@@ -1372,8 +1371,8 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
   if (!projections_ready && !convolved)
     AddMixerInputs(l, x, n_tokens, LoraRegime(n_tokens));
   if (project_output && !PrefetchOutputEarly(l.ssm_in, n_tokens))
-    Prefetch(n_tokens, &l.hc_ffn.down, kPrefetchMixerBytes, &l.ssm_out,
-             kPrefetchOutputBytes);
+    Prefetch(n_tokens, &l.ssm_out,
+             n_tokens == 1 ? kPrefetchOutputBytes : kPrefetchRowsOutputBytes);
   // GatedDeltaNet runs a decode pass's alpha/beta projection itself, inside
   // its fused launch where it has one.
   GdnAlphaBeta alpha_beta;
@@ -1626,8 +1625,7 @@ bool Executor::DefaultAttention(
   // Projected rows still use fusion, but have no projection to overlap.
   const bool early = !sparse && PrefetchOutputEarly(l.attn_qkv, n_tokens);
   if (project_output && early)
-    Prefetch(n_tokens, &l.hc_ffn.down, kPrefetchMixerBytes, &l.attn_out,
-             kPrefetchOutputBytes);
+    Prefetch(n_tokens, &l.attn_out, kPrefetchOutputBytes);
   const bool overlap =
       fused_indexer && !projections_ready && decode_overlap_ && !side_pending_;
   // Require producer-written Q8_1 rows so neither branch stages x. Honor
@@ -1684,14 +1682,14 @@ bool Executor::DefaultAttention(
           !pass_lora_ && !projections_ready && !prefill_phase &&
           checkpoints.count == 0 && n_tokens <= 8 && !MatrixRows(n_tokens) &&
           key.type == GgmlType::kBF16 && !key.format_state && !key.c12 &&
-          key.rows == 128 && key.cols == 2048 && c.indexer_head_dim == 128 &&
-          heads.attn == 16 && heads.attn_kv == 2 && heads.attn_dim == 256 &&
-          c.rotary_dim == 64 && l.attn_qkv.rows == 9216 &&
+          key.rows == 128 && key.cols % 512 == 0 && c.indexer_head_dim == 128 &&
+          heads.attn_dim == 256 && c.rotary_dim == 64 &&
+          l.attn_qkv.rows == 2 * (heads.attn + heads.attn_kv) * 256 &&
           (reinterpret_cast<std::uintptr_t>(key.data) |
            reinterpret_cast<std::uintptr_t>(x)) %
                   16 ==
               0)
-        raw_keys = {key.data, x, s.index_k, index_capacity};
+        raw_keys = {key.data, x, s.index_k, index_capacity, key.cols};
       prepared = PrepareAttention(
           s_.qg, l.attn_qkv.rows, l.attn_q_norm.f32(), l.attn_k_norm.f32(),
           s_.q, s_.attn_gate, s.k_cache, s.v_cache, n_tokens, heads.attn,
@@ -1729,8 +1727,7 @@ bool Executor::DefaultAttention(
                 nullptr, n_tokens, heads.attn, heads.attn_dim, 0, stream_);
   }
   if (project_output && !sparse && !early)
-    Prefetch(n_tokens, &l.hc_ffn.down, kPrefetchMixerBytes, &l.attn_out,
-             kPrefetchOutputBytes);
+    Prefetch(n_tokens, &l.attn_out, kPrefetchOutputBytes);
   if (!prepared) {
     RmsNormRows(s_.q, l.attn_q_norm.f32(), s_.q, n_tokens * heads.attn,
                 heads.attn_dim, 1, c.rms_eps, stream_);
@@ -1859,6 +1856,10 @@ bool Executor::DefaultAttention(
   }
   if (side_qkv && !JoinSide(error_msg))
     return false;
+  // Sparse attention's loads leave memory bandwidth free: read the output
+  // projection ahead beside it.
+  if (sparse && project_output)
+    Prefetch(n_tokens, &l.attn_out, kPrefetchOutputBytes);
   // Wide batches run the fused WMMA kernel (never inside a graph: the kv
   // extent is a host value), output gate included, skipping the key tiles
   // no query of a block selected; the per-token kernel covers the rest.
@@ -2125,6 +2126,13 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
       up.experts == gate.experts &&
       (gate.type == GgmlType::kQ4_K || gate.type == GgmlType::kQ5_K);
   auto* groups = group ? reinterpret_cast<std::int32_t*>(s_.up_e) : nullptr;
+  // The router's weights are mostly cached by the mixer before it: read the
+  // shared expert's gate and up projections ahead beside it. Passes of several
+  // rows gain nothing from it with BF16 ones (Qwen4 UD-Q8).
+  if (decode_overlap_ && SharedExpertOverlaps(l, n_tokens) &&
+      (n_tokens == 1 || l.shexp_gate.type == GgmlType::kQ8_0))
+    Prefetch(n_tokens, &l.shexp_gate, WeightBytes(l.shexp_gate), &l.shexp_up,
+             WeightBytes(l.shexp_up));
   // Router logits and the shared-expert gate come out of one GEMM.
   // A decode pass projects and selects in one launch (see RouterFusedKernel).
   const bool fused =
@@ -2461,7 +2469,7 @@ std::size_t DecodeWeightBytes(const DeviceTensor& w) {
 
 bool Executor::PrefetchOutputEarly(const DeviceTensor& input,
                                    std::uint32_t n_tokens) {
-  return n_tokens == 1 && DecodeWeightBytes(input) <= kPrefetchEarlyBytes;
+  return n_tokens == 1 && input.type == GgmlType::kQ8_0;
 }
 
 void Executor::Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
@@ -2484,8 +2492,7 @@ void Executor::Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
   if (hipEventRecord(prefetch_fork_, stream_) != hipSuccess ||
       hipStreamWaitEvent(side_stream_, prefetch_fork_, 0) != hipSuccess)
     return;
-  PrefetchRangesKernelLaunch(
-      ranges, config().hidden_size / kPrefetchBlockHidden, side_stream_);
+  PrefetchRangesKernelLaunch(ranges, kPrefetchBlocks, side_stream_);
   prefetch_pending_ = true;
 }
 
@@ -2510,7 +2517,7 @@ void Executor::PrefetchStep() const {
   if (ranges.count == 0 || hipEventRecord(step_fork_, stream_) != hipSuccess ||
       hipStreamWaitEvent(side_stream_, step_fork_, 0) != hipSuccess)
     return;
-  PrefetchRangesKernelLaunch(ranges, kStepPrefetchBlocks, side_stream_);
+  PrefetchRangesKernelLaunch(ranges, kPrefetchBlocks, side_stream_);
 }
 
 void Executor::JoinPrefetch() const {

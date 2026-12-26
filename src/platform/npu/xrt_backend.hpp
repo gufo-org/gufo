@@ -12,7 +12,7 @@
 extern "C" {
 
 /// Bumped whenever a field changes; Gufo refuses a module of another version.
-#define GUFO_NPU_XRT_VERSION 2u
+#define GUFO_NPU_XRT_VERSION 3u
 /// The one symbol the module exports: `const GufoNpuXrt* (void)`.
 #define GUFO_NPU_XRT_SYMBOL "gufo_npu_xrt"
 
@@ -26,6 +26,8 @@ struct GufoNpuXrt {
   const char* (*device_open)(unsigned index, void** device);
   /// `name` stays valid until the device closes.
   const char* (*device_name)(void* device, const char** name);
+  /// Wakes the device and has its driver count this as use.
+  const char* (*device_wake)(void* device);
   void (*device_close)(void* device);
 
   /// Loads the xclbin at `path` (std::filesystem::path::string()) and opens its

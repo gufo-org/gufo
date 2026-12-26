@@ -258,12 +258,13 @@ pub fn completions<'a>(host: &'a Host, call: &'a Call<'a>) -> Result<Answered<'a
         return Ok(Answer::device_lost(host.device_lost_message()));
     }
     let Some(model) = host.text() else { return Ok(missing()) };
-    let request = match read_completion(model, Api::OpenAi, call.body) {
+    let served = model.served()?;
+    let request = match read_completion(model, &served, Api::OpenAi, call.body) {
         Ok(request) => request,
         Err(refusal) => return *refusal,
     };
-    let generation = match Generation::start_completion(model, caller(call), &request, call.cancel)
-    {
+    let started = Generation::start_completion(model, caller(call), &request, &served, call.cancel);
+    let generation = match started {
         Ok(generation) => generation,
         Err(stop) => return stopped(stop),
     };

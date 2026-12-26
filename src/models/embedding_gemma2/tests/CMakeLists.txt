@@ -65,6 +65,43 @@ if (ENGINE_ENABLE_HIP AND TARGET gufo_embedding_gemma2_hip)
     RUN_SERIAL TRUE)
 endif()
 
+# What --npu runs on the CPU. Built everywhere; without the AVX-512 flags below
+# its Supported() are false, and the test skips.
+set(npu_directory ${PROJECT_SOURCE_DIR}/src/models/embedding_gemma2/npu)
+gufo_add_test(embedding_gemma2_encoder_cpu_test
+  SOURCES encoder_cpu_test.cpp
+    ${npu_directory}/encoder_cpu.cpp
+    ${npu_directory}/encoder_layers.cpp
+    ${npu_directory}/patch_attention.cpp
+  LIBS gufo_embedding_gemma2_reference gufo_platform gufo_qwen_npu
+    Threads::Threads
+  LABELS cpu models embedding-gemma2 npu quality
+  SKIP_RETURN_CODE 77)
+if(NOT WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+  set_source_files_properties(
+    ${npu_directory}/encoder_cpu.cpp ${npu_directory}/patch_attention.cpp
+    PROPERTIES COMPILE_OPTIONS
+    "-mavx2;-mfma;-mavx512f;-mavx512bw;-mavx512dq;-mavx512vl;-mavx512bf16;-O3")
+endif()
+
+# The encoder of --npu against the GPU's (needs both; label npu).
+if(ENGINE_ENABLE_HIP AND TARGET gufo_embedding_gemma2_hip)
+  add_executable(embedding_gemma2_npu_encoder_hip_test npu_encoder_hip_test.cpp)
+  target_link_libraries(embedding_gemma2_npu_encoder_hip_test PRIVATE
+    gufo_embedding_gemma2_hip hip::host)
+  add_test(NAME embedding_gemma2_npu_encoder_hip_test
+    COMMAND embedding_gemma2_npu_encoder_hip_test)
+  set_tests_properties(embedding_gemma2_npu_encoder_hip_test PROPERTIES
+    LABELS "npu;hip;gpu;models;embedding-gemma2;encoder;quality;external-model"
+    SKIP_RETURN_CODE 77
+    RUN_SERIAL TRUE)
+  foreach(design bfpgemm gemma2enc)
+    if(TARGET npu_design_${design})
+      add_dependencies(embedding_gemma2_npu_encoder_hip_test npu_design_${design})
+    endif()
+  endforeach()
+endif()
+
 add_executable(embedding_gemma2_batch_scheduler_test batch_scheduler_test.cpp)
 target_link_libraries(embedding_gemma2_batch_scheduler_test PRIVATE
   gufo_embedding_gemma2)

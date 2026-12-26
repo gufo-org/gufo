@@ -17,9 +17,10 @@ add_test(NAME serve_download_test
 set_tests_properties(serve_download_test PROPERTIES
   LABELS "cpu;server;cli" TIMEOUT 120)
 
-# The embedding, rerank, decision and media services as processes, with models
+# The model services other than text and speech as processes, with models
 # that need no weights. `main` comes from gufo_rust, as in gufo.
 add_executable(gufo_services_program services_program.cpp media_models.cpp
+  vision_models.cpp
   ${PROJECT_SOURCE_DIR}/src/cli/serve/serve_request.cpp
   ${PROJECT_SOURCE_DIR}/src/cli/dispatch/cpp/decision_shim.cpp)
 target_include_directories(gufo_services_program PRIVATE ${PROJECT_SOURCE_DIR})
@@ -33,8 +34,28 @@ add_test(NAME services_program_test
     $<TARGET_FILE:gufo_services_program> $<$<BOOL:${ENGINE_ENABLE_HIP}>:--hip>)
 set_tests_properties(services_program_test PROPERTIES
   LABELS "cpu;server;cli" PROCESSORS 4 TIMEOUT 120)
+add_test(NAME server_program_test
+  COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/server_program_test.py
+    $<TARGET_FILE:gufo_services_program>)
+set_tests_properties(server_program_test PROPERTIES
+  LABELS "cpu;server;cli" PROCESSORS 4 TIMEOUT 120)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_test(NAME peers_program_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/peers_program_test.py
+      $<TARGET_FILE:gufo_services_program>)
+  set_tests_properties(peers_program_test PROPERTIES
+    LABELS "cpu;server;cli" PROCESSORS 4 TIMEOUT 120)
+endif()
 add_test(NAME media_program_test
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/media_program_test.py
     $<TARGET_FILE:gufo_services_program>)
 set_tests_properties(media_program_test PROPERTIES
+  LABELS "cpu;server;cli" PROCESSORS 4 TIMEOUT 120)
+add_test(NAME vision_program_test
+  COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/vision_program_test.py
+    $<TARGET_FILE:gufo_services_program> $<$<BOOL:${ENGINE_ENABLE_HIP}>:--hip>)
+set_tests_properties(vision_program_test PROPERTIES
   LABELS "cpu;server;cli" PROCESSORS 4 TIMEOUT 120)

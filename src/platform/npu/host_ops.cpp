@@ -437,6 +437,34 @@ void EncodeBfp16BlocksBf16(const std::uint16_t* values, std::size_t blocks,
 #endif
 }
 
+void DecodeBfp16Blocks(const std::uint8_t* in, std::size_t blocks,
+                       std::uint16_t* values) {
+  for (std::size_t i = 0; i < blocks; ++i, in += 9, values += 8) {
+#ifdef GUFO_NPU_HOST_AVX2
+    // Integers times 2^(e - 133); 0 below the normal numbers.
+    const int e = in[0];
+    const __m256 scale = _mm256_mul_ps(
+        _mm256_castsi256_ps(_mm256_set1_epi32(std::max(e - 6, 1) << 23)),
+        _mm256_set1_ps(e >= 7 ? 1.0f : 0.0f));
+    std::int64_t m;
+    std::memcpy(&m, in + 1, 8);
+    const __m256i v = _mm256_castps_si256(_mm256_mul_ps(
+        _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_cvtsi64_si128(m))), scale));
+    _mm_storeu_si128(
+        reinterpret_cast<__m128i*>(values),
+        _mm_packus_epi32(
+            _mm256_castsi256_si128(_mm256_srli_epi32(v, 16)),
+            _mm256_extracti128_si256(_mm256_srli_epi32(v, 16), 1)));
+#else
+    for (int j = 0; j < 8; ++j)
+      values[j] =
+          FloatToBf16(in[0] >= 7 ? std::ldexp(float(std::int8_t(in[1 + j])),
+                                              int(in[0]) - 133)
+                                 : 0.0f);
+#endif
+  }
+}
+
 void EncodeBfp16Block(const float* values, std::uint8_t* out) {
   int e = 0;
 #ifdef GUFO_NPU_HOST_AVX2
@@ -499,6 +527,34 @@ float Dot(const float* a, const float* b, std::size_t n) {
   for (; i < n; ++i)
     s += a[i] * b[i];
   return s;
+}
+
+void DotRowsBf16(const float* x, const std::uint16_t* w, std::size_t rows,
+                 std::size_t n, float* y) {
+  for (std::size_t r = 0; r < rows; ++r, w += n) {
+    std::size_t i = 0;
+    float s = 0;
+#ifdef GUFO_NPU_HOST_AVX2
+    __m256 sum[4] = {};
+    for (; i + 32 <= n; i += 32)
+      for (std::size_t k = 0; k < 4; ++k) {
+        const __m128i h =
+            _mm_loadu_si128(reinterpret_cast<const __m128i*>(w + i + 8 * k));
+        const __m256 v = _mm256_castsi256_ps(
+            _mm256_slli_epi32(_mm256_cvtepu16_epi32(h), 16));
+        sum[k] = _mm256_fmadd_ps(_mm256_loadu_ps(x + i + 8 * k), v, sum[k]);
+      }
+    const __m256 t = _mm256_add_ps(_mm256_add_ps(sum[0], sum[1]),
+                                   _mm256_add_ps(sum[2], sum[3]));
+    __m128 h =
+        _mm_add_ps(_mm256_castps256_ps128(t), _mm256_extractf128_ps(t, 1));
+    h = _mm_add_ps(h, _mm_movehl_ps(h, h));
+    s = _mm_cvtss_f32(_mm_add_ss(h, _mm_shuffle_ps(h, h, 1)));
+#endif
+    for (; i < n; ++i)
+      s += x[i] * Bf16ToFloat(w[i]);
+    y[r] = s;
+  }
 }
 
 void Axpy(float a, const float* x, float* y, std::size_t n) {

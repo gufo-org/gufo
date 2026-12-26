@@ -6,8 +6,7 @@ use crate::host::{Host, Raised};
 use crate::json;
 use crate::memory;
 use crate::reply::Answer;
-use crate::video_runner::Video;
-use gufo_video_jobs::{Content, Job, Refusal, Refused, Snapshot, is_h3_model};
+use gufo_video_jobs::{Content, GufoVideoJobs, Job, Refusal, Refused, Snapshot, is_h3_model};
 use gufo_video_request::{Accepted, Failure, Keyframe, Outcome, decode};
 use std::borrow::Cow;
 use std::fs::File;
@@ -82,8 +81,8 @@ fn job_answer(status: u16, job: &Snapshot) -> Result<Answer, Raised> {
     Ok(Answer { status, details, ..Answer::ok(job_json(job)?) })
 }
 
-fn delete(video: &Video<'_>, id: &str) -> Result<Answer, Raised> {
-    let job = match video.jobs.delete(id.as_bytes()) {
+fn delete(video: &GufoVideoJobs, id: &str) -> Result<Answer, Raised> {
+    let job = match video.delete(id.as_bytes()) {
         Ok(job) => job,
         Err(refused) => return no_such_job(refused),
     };
@@ -130,8 +129,8 @@ pub fn read_part(content: &Content, start: u64, len: u64) -> Result<Option<Vec<u
     Ok(read.is_ok_and(|count| count == size).then_some(part))
 }
 
-fn content(video: &Video<'_>, call: &Call<'_>, id: &str) -> Result<Answer, Raised> {
-    let content = match video.jobs.content(id.as_bytes()) {
+fn content(video: &GufoVideoJobs, call: &Call<'_>, id: &str) -> Result<Answer, Raised> {
+    let content = match video.content(id.as_bytes()) {
         Ok(content) => content,
         Err(refused) => {
             return match refused.kind {
@@ -182,13 +181,19 @@ impl From<Raised> for Stop {
     }
 }
 
+impl From<gufo_video_jobs::Raised> for Stop {
+    fn from(raised: gufo_video_jobs::Raised) -> Self {
+        Self::Raised(raised.into())
+    }
+}
+
 fn refuse<T>(code: &'static str, message: impl Into<Cow<'static, [u8]>>) -> Result<T, Stop> {
     Err(Stop::Refused(code, message.into()))
 }
 
 /// Queues what the decoder accepted.
 struct Queue<'a> {
-    video: Video<'a>,
+    video: &'a GufoVideoJobs,
     /// The reply, once the decoder has nothing more to refuse.
     answer: Option<Result<Answer, Raised>>,
     raised: Option<Raised>,
@@ -209,7 +214,7 @@ impl Queue<'_> {
             Keyframe::None => return Ok(Cow::Borrowed(&[])),
             Keyframe::Upload(bytes) => Cow::Borrowed(bytes),
             // Never fetched from elsewhere on the client's behalf.
-            Keyframe::DataUrl(url) => match self.video.read_image_url(url)? {
+            Keyframe::DataUrl(url) => match self.video.provider().read_image_url(url)? {
                 Some(bytes) => Cow::Owned(bytes),
                 None => {
                     let problem = "' could not be read; provide an image data URL or file upload";
@@ -223,14 +228,14 @@ impl Queue<'_> {
         if bytes.is_empty() || bytes.len() > MAX_ENCODED_IMAGE {
             return refuse("' is empty or exceeds the encoded image limit");
         }
-        if !self.video.is_image(&bytes) {
+        if !self.video.provider().is_image(&bytes) {
             return refuse("' is not a decodable PNG, JPEG, or WebP image");
         }
         Ok(bytes)
     }
 
     fn create(&self, request: &Accepted<'_>) -> Result<Answer, Stop> {
-        let mut parameters = match self.video.preset(request.preset)? {
+        let mut parameters = match self.video.provider().preset(request.preset)? {
             Ok(parameters) => parameters,
             Err(reason) => return refuse("invalid_preset", reason),
         };
@@ -254,7 +259,7 @@ impl Queue<'_> {
             }
             _ => return format("'gufo.output_format' must be 'mp4' or 'ppm'"),
         }
-        if let Err(reason) = self.video.validate(&parameters)? {
+        if let Err(reason) = self.video.provider().validate(&parameters)? {
             return refuse("invalid_frames", reason);
         }
         if parameters.frames != request.duration_frames {
@@ -271,7 +276,6 @@ impl Queue<'_> {
             seed: request.seed,
             first_frame: &first_frame,
             last_frame: &last_frame,
-            accepted: !request.prompt.contains(&0),
         };
         let refused = match self.video.create(&job, request.prompt, &parameters)? {
             Ok(job) => {
@@ -298,11 +302,11 @@ impl Queue<'_> {
 impl gufo_video_request::Host for Queue<'_> {
     fn is_alias(&mut self, name: &[u8]) -> Outcome<bool> {
         let known = std::str::from_utf8(name).is_ok_and(is_h3_model);
-        Ok(!known && self.video.serves(name))
+        Ok(!known && self.video.aliases().iter().any(|alias| alias == name))
     }
 
     fn duration_frames(&mut self, seconds: &[u8]) -> Outcome<Result<i32, Vec<u8>>> {
-        self.video.duration_frames(seconds).or_else(|raised| self.stop(raised))
+        self.video.provider().duration_frames(seconds).or_else(|raised| self.stop(raised.into()))
     }
 
     fn accept(&mut self, request: &Accepted<'_>) -> Outcome<()> {
@@ -315,7 +319,7 @@ impl gufo_video_request::Host for Queue<'_> {
     }
 }
 
-fn create(video: Video<'_>, call: &Call<'_>) -> Result<Answer, Raised> {
+fn create(video: &GufoVideoJobs, call: &Call<'_>) -> Result<Answer, Raised> {
     let mut queue = Queue { video, answer: None, raised: None };
     let failed = |what: &str| Err(Raised(what.as_bytes().to_vec()));
     match decode(call.content_type(), call.body, &mut queue) {
@@ -347,11 +351,11 @@ pub fn video(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {
         return no_job();
     }
     match (call.method, wants_content) {
-        ("GET", true) => content(&video, call, id),
+        ("GET", true) => content(video, call, id),
         ("GET", false) => {
-            video.jobs.get(id.as_bytes()).map_or_else(no_such_job, |job| job_answer(200, &job))
+            video.get(id.as_bytes()).map_or_else(no_such_job, |job| job_answer(200, &job))
         }
-        ("DELETE", false) => delete(&video, id),
+        ("DELETE", false) => delete(video, id),
         _ => wrong_method(),
     }
 }

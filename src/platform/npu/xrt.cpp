@@ -1,7 +1,13 @@
 // The NPU runtime on XRT, through the backend of xrt_load.hpp.
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
+#include <mutex>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <vector>
 
 #include "src/platform/npu/npu.hpp"
@@ -40,6 +46,96 @@ void ReadFile(const std::filesystem::path& file, std::byte* dst,
     throw Error(file.string() + ": short read");
 }
 
+// Keeps the NPU awake between uses that follow each other. Linux suspends it
+// after five idle seconds, and the next run then waits 110 ms for it. With
+// programs loaded it takes 3 W awake, so it sleeps after half a minute.
+class Awake {
+public:
+  Awake(const GufoNpuXrt* xrt, void* device) : xrt_(xrt), device_(device) {}
+  ~Awake() { Stop(); }
+  Awake(const Awake&) = delete;
+  Awake& operator=(const Awake&) = delete;
+
+  // The NPU is in use, or will be at once if `wake`. For any thread.
+  void Use(bool wake) {
+    if (!kSuspends)
+      return;
+    used_.store(Clock::now().time_since_epoch().count(),
+                std::memory_order_relaxed);
+    if (!wake && !asleep_.load(std::memory_order_acquire))
+      return;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (stop_)
+        return;
+      if (!thread_.joinable()) {
+        try {
+          thread_ = std::thread([this] { Loop(); });
+        } catch (const std::system_error&) {
+          return;  // runs then wait for the NPU
+        }
+      }
+      asleep_.store(false, std::memory_order_release);
+      due_ |= wake;
+    }
+    changed_.notify_one();
+  }
+  // Before the device closes.
+  void Stop() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      stop_ = true;
+    }
+    changed_.notify_one();
+    if (thread_.joinable())
+      thread_.join();
+  }
+
+private:
+  using Clock = std::chrono::steady_clock;
+#if defined(_WIN32)
+  static constexpr bool kSuspends = false;  // not known there
+#else
+  static constexpr bool kSuspends = true;
+#endif
+  static constexpr auto kInterval = std::chrono::seconds(4);
+  static constexpr auto kFor = std::chrono::seconds(30);
+
+  void Loop() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    while (!stop_) {
+      if (asleep_.load(std::memory_order_relaxed)) {
+        changed_.wait(lock, [&] {
+          return stop_ || !asleep_.load(std::memory_order_relaxed);
+        });
+      } else if (changed_.wait_for(lock, kInterval,
+                                   [&] { return stop_ || due_; })) {
+        if (stop_)
+          return;
+      }
+      due_ = false;
+      if (Clock::now().time_since_epoch().count() -
+              used_.load(std::memory_order_relaxed) >
+          Clock::duration(kFor).count()) {
+        asleep_.store(true, std::memory_order_release);
+        continue;
+      }
+      lock.unlock();
+      (void)xrt_->device_wake(device_);  // a run reports what is wrong
+      lock.lock();
+    }
+  }
+
+  const GufoNpuXrt* xrt_;
+  void* device_;
+  std::mutex mutex_;
+  std::condition_variable changed_;
+  std::thread thread_;
+  std::atomic<Clock::rep> used_{0};
+  std::atomic<bool> asleep_{true};
+  bool due_{false}, stop_{false};
+};
+
 }  // namespace
 
 // Each Impl owns one backend handle. The backend keeps the XRT device open
@@ -47,7 +143,10 @@ void ReadFile(const std::filesystem::path& file, std::byte* dst,
 struct Device::Impl {
   const GufoNpuXrt* xrt{};
   void* device{};
+  std::shared_ptr<Awake> awake;
   ~Impl() {
+    if (awake)
+      awake->Stop();
     if (device)
       xrt->device_close(device);
   }
@@ -78,6 +177,7 @@ struct Program::Impl {
   const GufoNpuXrt* xrt{};
   void* program{};
   std::string kernel_name;
+  std::shared_ptr<Awake> awake;
   ~Impl() {
     if (program)
       xrt->program_close(program);
@@ -100,7 +200,13 @@ Device Device::Open(unsigned index) {
   out.impl_ = std::make_shared<Impl>();
   out.impl_->xrt = xrt;
   Check("cannot open the NPU", xrt->device_open(index, &out.impl_->device));
+  out.impl_->awake = std::make_shared<Awake>(xrt, out.impl_->device);
   return out;
+}
+
+void Device::Wake() const {
+  if (impl_)
+    impl_->awake->Use(/*wake=*/true);
 }
 
 std::string Device::name() const {
@@ -183,6 +289,7 @@ Program Program::Load(Device& device, const std::filesystem::path& xclbin,
   Program out;
   out.impl_ = std::make_unique<Impl>();
   out.impl_->xrt = xrt;
+  out.impl_->awake = device.impl_->awake;
   const std::string path = xclbin.string();  // as XRT's xclbin(std::string)
   const char* kernel_name = nullptr;
   Check("cannot load " + xclbin.string(),
@@ -190,6 +297,7 @@ Program Program::Load(Device& device, const std::filesystem::path& xclbin,
                           std::string(kernel_prefix).c_str(),
                           &out.impl_->program, &kernel_name));
   out.impl_->kernel_name = kernel_name ? kernel_name : "";
+  out.impl_->awake->Use(/*wake=*/false);
   return out;
 }
 
@@ -274,6 +382,7 @@ Run Program::Start(const Instructions& instructions,
                   " is empty");
     buffers[i] = arguments[i]->impl_->bo;
   }
+  impl_->awake->Use(/*wake=*/false);
   Run out;
   out.impl_ = std::make_unique<Run::Impl>();
   out.impl_->xrt = impl_->xrt;

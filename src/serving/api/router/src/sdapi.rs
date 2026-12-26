@@ -1,12 +1,12 @@
 //! A1111's `/sdapi/v1/*`, with the replies of stable-diffusion.cpp.
 
 use crate::app::Call;
-use crate::host::{Host, Raised, bytes};
+use crate::host::{Host, Raised};
 use crate::json::{self, Json};
 use crate::painter::{Asked, Fault, Image, Painter, unknown};
 use crate::reply::Answer;
 use gufo_image_request::Api;
-use gufo_image_service::shortest;
+use gufo_image_service::{Failure, shortest};
 use gufo_json::{Limits, Numbers, Value, ValueError, dump, parse_value};
 
 /// Requested samplers and schedulers have no equivalent and are ignored:
@@ -158,19 +158,24 @@ fn generate(
     let (asked, images) = match painter.paint(host, api, mode, call) {
         Ok(painted) => painted,
         Err(Fault::Rejected(status, message)) => return error(status, &message),
-        Err(Fault::Invalid(message)) => return error(400, &message),
-        Err(Fault::NoGpuMemory(message)) => return error(503, &message),
-        // This error shape has no code, so `status` tells the loss from a
-        // request that does not fit, as it does in the answer of /health.
-        Err(Fault::DeviceLost) => {
-            let body = json::object(|o| {
-                o.key("status").string(b"device_lost");
-                o.key("error").string(host.device_lost_message());
-            });
-            return reply(503, body);
+        Err(Fault::Image(failure)) => {
+            return match failure {
+                Failure::Invalid(message) => error(400, &message),
+                Failure::NoGpuMemory(message) => error(503, &message),
+                // This error shape has no code, so `status` tells the loss from
+                // a request that does not fit, as in the answer of /health.
+                Failure::DeviceLost => {
+                    let body = json::object(|o| {
+                        o.key("status").string(b"device_lost");
+                        o.key("error").string(host.device_lost_message());
+                    });
+                    reply(503, body)
+                }
+                Failure::Cancelled => error(499, crate::images::CANCELLED),
+                Failure::Failed(message) => error(500, &message),
+                Failure::Unknown => Err(unknown()),
+            };
         }
-        Err(Fault::Unknown) => return Err(unknown()),
-        Err(Fault::Failed(message)) => return error(500, &message),
     };
     let first = images.first().map(|image| image.metrics);
     let full = asked.strength >= 1.0;
@@ -255,30 +260,30 @@ fn progress(painter: Painter<'_>) -> Result<Answer, Raised> {
 }
 
 fn loras(painter: Painter<'_>) -> Result<Answer, Raised> {
-    let mut listings = painter.service.listings().into_iter();
-    let mut json = Json::default();
-    let mut result = Ok(());
-    json.array(|all| {
-        result = painter.adapters_in_use(|adapter, default_scale, active_scale| {
-            let Some(listing) = listings.next() else { return };
-            let name = bytes(&adapter.name);
+    let service = painter.service;
+    let active = painter.active_adapters()?;
+    let scale = |scales: &[(Vec<u8>, f32)], name: &[u8]| {
+        scales.iter().find(|(other, _)| other == name).map(|(_, scale)| decimal(*scale))
+    };
+    list(|all| {
+        let adapters = service.adapters().iter().zip(service.adapter_infos());
+        for ((adapter, info), listing) in adapters.zip(service.listings()) {
+            let name = &adapter.name[..];
             all.object(|item| {
                 item.key("name").string(name).key("alias").string(name);
                 item.key("path").string(&listing.path);
                 item.key("display_path").string(&listing.display_path);
                 item.key("metadata").object(|metadata| {
-                    let rank = format!("{}-{}", adapter.min_rank, adapter.max_rank);
-                    metadata.key("format").string(bytes(&adapter.format));
-                    metadata.key("targets").count(adapter.targets);
+                    let rank = format!("{}-{}", info.min_rank, info.max_rank);
+                    metadata.key("format").string(&info.format);
+                    metadata.key("targets").count(info.targets);
                     metadata.key("rank").string(rank.as_bytes());
                 });
-                optional(item.key("default_scale"), default_scale.map(decimal));
-                optional(item.key("active_scale"), active_scale.map(decimal));
+                optional(item.key("default_scale"), scale(service.default_adapters(), name));
+                optional(item.key("active_scale"), scale(&active, name));
             });
-        });
-    });
-    result?;
-    reply(200, json.into_bytes())
+        }
+    })
 }
 
 pub fn sdapi(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {

@@ -54,7 +54,7 @@ body:
     id: diagnose
     attributes:
       label: Diagnostics
-      description: Output of `gufo diagnose`. Remove anything you consider private.
+      description: Output of `gufo diagnose`. It names the models of running servers; remove anything you consider private.
       render: text
     validations:
       required: true

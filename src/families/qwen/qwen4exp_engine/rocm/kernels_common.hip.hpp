@@ -634,33 +634,6 @@ constexpr std::size_t kQ5KBlockBytes = 176;
 /// 8 n + 2 q + l / 16; the value is d * scale * (code - 32).
 constexpr std::size_t kQ6KBlockBytes = 210;
 
-/// The 16 codes (0-63, one per byte) of elements 16 `part` + 0..15 of K
-/// block `b` of a Q6_K superblock.
-__device__ __forceinline__ void Q6KCodes(const std::uint8_t* sb, int b,
-                                         int part, std::uint32_t (&codes)[4]) {
-  const int n = b / 4;
-  const int q = b % 4;
-  std::uint32_t ql[4];
-  std::uint32_t qh[4];
-  __builtin_memcpy(ql, sb + 64 * n + 32 * (q % 2) + 16 * part, 16);
-  __builtin_memcpy(qh, sb + 128 + 32 * n + 16 * part, 16);
-  const unsigned lo_shift = 4U * static_cast<unsigned>(q / 2);
-  const unsigned hi_shift = 2U * static_cast<unsigned>(q);
-#pragma unroll
-  for (int i = 0; i < 4; ++i) {
-    codes[i] = ((ql[i] >> lo_shift) & 0x0F0F0F0FU) |
-               (((qh[i] >> hi_shift) & 0x03030303U) << 4U);
-  }
-}
-
-/// d * scale of 16-element group `g` (0-15) of a Q6_K superblock.
-__device__ __forceinline__ float Q6KScale(const std::uint8_t* sb, int g) {
-  const auto sc = static_cast<std::int8_t>(sb[192 + g]);
-  std::uint16_t d;
-  __builtin_memcpy(&d, sb + 208, 2);
-  return __half2float(__ushort_as_half(d)) * static_cast<float>(sc);
-}
-
 /// Publishes the block's writes, then counts its item done.
 __device__ __forceinline__ void FusedDone(unsigned* counter) {
   __threadfence();

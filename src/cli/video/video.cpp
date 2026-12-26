@@ -31,7 +31,9 @@ namespace gufo::cli {
 
 namespace {
 
-volatile std::sig_atomic_t g_cancel_requested = 0;  // NOLINT
+// Set by the signal handler and read by the watcher thread and the runner.
+std::atomic<int> g_cancel_requested{0};  // NOLINT
+static_assert(std::atomic<int>::is_always_lock_free);
 
 void HandleInterrupt(int) {
   g_cancel_requested = 1;

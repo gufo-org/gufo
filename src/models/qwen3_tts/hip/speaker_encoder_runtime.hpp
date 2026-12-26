@@ -37,6 +37,8 @@ public:
                                     SpeakerEncoderOutput* output,
                                     std::string* error = nullptr,
                                     SpeakerEncoderTrace* trace = nullptr) = 0;
+  /// As SpeechEncoderBackend::Independent.
+  [[nodiscard]] virtual bool Independent() const noexcept { return false; }
 };
 
 class SpeakerEncoderHipRuntime : public SpeakerEncoderBackend {

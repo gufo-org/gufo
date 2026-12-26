@@ -4,11 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <string_view>
 #include <vector>
-
-#include "src/runtime/diagnostics/fingerprint.hpp"
-#include "src/runtime/diagnostics/system_inventory.hpp"
 
 namespace gufo::diagnostics {
 
@@ -31,10 +27,6 @@ struct AllocationPhaseResult {
   std::string status{"completed"};
   std::string reason;
   std::vector<double> raw_repetitions;
-  double median{0.0};
-  double p95{0.0};
-  double minimum{0.0};
-  double maximum{0.0};
   AllocationFaultDelta faults;
 };
 
@@ -56,38 +48,18 @@ struct AllocationPathResult {
   std::vector<AllocationPhaseResult> phases;
 };
 
-struct AllocationBenchmarkReport {
-  std::string schema_version{"1.0.0"};
-  std::string artifact_type{"hipAllocation"};
-  std::string fingerprint_id;
-  std::string engine_revision{"development"};
-  std::string timestamp;
-  AllocationBenchmarkOptions options;
-  SystemInventory inventory;
-  MachineFingerprint fingerprint;
+struct AllocationMeasurement {
   std::uint64_t page_size_bytes{0};
   std::uint64_t huge_pages_total{0};
   std::uint64_t huge_page_size_bytes{0};
   std::vector<AllocationPathResult> paths;
-  std::vector<std::string> limitations;
-  bool all_requested_paths_reported{false};
-  bool checksums_verified{false};
-  bool phases_separated{false};
-
-  [[nodiscard]] bool Success() const noexcept;
-  [[nodiscard]] std::string ToJson() const;
-  [[nodiscard]] std::string ToHuman() const;
 };
 
-[[nodiscard]] bool ParseWorkingSetSizes(std::string_view text,
-                                        std::vector<std::size_t>* sizes,
-                                        std::string* error = nullptr);
-
-void ComputeAllocationPhaseStatistics(AllocationPhaseResult* phase);
-
-[[nodiscard]] AllocationBenchmarkReport RunHipAllocationBenchmark(
-    const AllocationBenchmarkOptions& options, const SystemInventory& inventory,
-    const MachineFingerprint& fingerprint);
+// Measures the five kinds of HIP memory for each size; only in a build with
+// HIP. The statistics, the verdict and the report are in Rust
+// (`diagnostic_artifacts/`).
+[[nodiscard]] AllocationMeasurement MeasureHipAllocation(
+    const AllocationBenchmarkOptions& options);
 
 }  // namespace gufo::diagnostics
 

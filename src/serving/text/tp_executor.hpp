@@ -208,7 +208,8 @@ public:
   /// its request ended. The request then fails too.
   [[nodiscard]] bool AwaitDependencies(std::uint64_t sequence) const;
   /// How long an ended producer's verdict may take. For tests.
-  void SetDependencyGrace(std::chrono::milliseconds grace) noexcept {
+  void SetDependencyGrace(std::chrono::milliseconds grace) {
+    const std::lock_guard<std::mutex> lock(mutex_);
     dependency_grace_ = grace;
   }
   /// Why the instruction channel failed, or empty while it works.

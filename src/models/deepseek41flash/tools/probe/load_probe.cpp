@@ -13,6 +13,7 @@
 #include <cstring>
 #include <fstream>
 #include <gufo/ext/experimental/expert_stream.hpp>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -759,7 +760,7 @@ int main(int argc, char** argv) {
   bool dspark_sweep = false;
   uint32_t replay_check = 0;
   bool exact_prefill = false;
-  bool stream_experts = false;
+  std::optional<bool> stream_experts;
   uint64_t expert_cache_bytes = 0;
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--tokenize") == 0 && i + 1 < argc) {

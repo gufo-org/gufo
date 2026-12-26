@@ -5,9 +5,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/host.hpp>
 #include <gufo/ext/host_budget.hpp>
+#include <gufo/ext/memory_need.hpp>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -30,6 +32,7 @@
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
 #include "src/runtime/distributed/tp_all_reduce.hpp"
 #include "src/runtime/distributed/tp_communicator.hpp"
+#include "src/runtime/hip/managed_alloc.hpp"
 
 namespace gufo::models::qwen4exp {
 namespace {
@@ -58,6 +61,12 @@ constexpr std::uint32_t kGrammarVerifyRows = 8;
 // A prompt ending this close past a chunk finishes in that chunk: a separate
 // tail pass costs about as much as this many more chunk rows.
 constexpr std::uint32_t kPrefillTailTokens = 128;
+
+/// What the GPU runtime itself holds for this engine once it serves: queues,
+/// kernel code and its own pools. The difference between the process's GPU
+/// memory at ready and what every allocation takes (hip::DeviceHeapBytes).
+/// Traces found 428 MiB for Qwen4-35B-A3B and 473 MiB for Flash-Next.
+constexpr std::uint64_t kRuntimeBytes = std::uint64_t{430} << 20;
 
 void AssignError(std::string* error_msg, std::string_view message) {
   if (error_msg != nullptr) {
@@ -100,6 +109,10 @@ Model::Model(const ModelOptions& options)
               options.traits->mtp_costs())) {}
 
 Model::~Model() = default;
+
+struct Model::ExecutorSetup {
+  rocm::Executor::Options options;
+};
 
 std::shared_ptr<Model> Model::Load(const std::string& model_path,
                                    const ModelOptions& options,
@@ -229,9 +242,20 @@ std::shared_ptr<Model> Model::Load(
     if (!partition)
       return nullptr;
   }
-  m->device_ = rocm::DeviceModel::Upload(*m->weights_, m->mtp_weights_.get(),
-                                         *m->source_, error_msg,
-                                         partition ? &*partition : nullptr);
+  m->stage_hooks_ = m->stages_->Hooks();
+  m->text_lora_traversal_ =
+      m->builtin_traversal_ ||
+      (m->stage_hooks_ & ext::qwen::qwen4exp::kTextAdapters) != 0;
+  if (custom_weights && m->text_lora_traversal_)
+    m->weights_->hadamard_folded |=
+        HadamardFoldedOrUnreadable(model_path, m->base_metadata_unreadable_);
+  DraftVocabulary vocab;
+  if (!m->SelectDraftVocabulary(&vocab, error_msg))
+    return nullptr;
+  m->device_ = rocm::DeviceModel::Upload(
+      *m->weights_, m->mtp_weights_.get(), *m->source_, error_msg,
+      partition ? &*partition : nullptr,
+      [&](rocm::DeviceModel& planned) { m->Announce(planned, vocab); });
   if (!m->device_) {
     return nullptr;
   }
@@ -244,60 +268,10 @@ std::shared_ptr<Model> Model::Load(
          !m->device_->UseDraftSource(rocm::FromTensor(head), error_msg)))
       return nullptr;
   }
-  if ((m->mtp_weights_ || !options.dflash_model_path.empty()) &&
-      m->device_->output().rows > m->draft_prefix_) {
-    std::vector<std::int32_t> specials;
-    for (std::uint32_t id = m->draft_prefix_; id < m->device_->output().rows;
-         ++id)
-      if (m->tokenizer_->IsSpecialToken(id))
-        specials.push_back(static_cast<std::int32_t>(id));
-    // A vocabulary with more special tokens than table rows drafts over the
-    // full head.
-    if (specials.size() < speculative::kDraftVocabExtraRows &&
-        !m->mtp_weights_) {
-      // DFlash2 (Dflash2::Target::prefix): the drafter keeps the tables.
-      m->draft_specials_ = static_cast<std::uint32_t>(specials.size());
-      m->d2_specials_ = std::move(specials);
-      m->d2_subset_ = true;
-    } else if (specials.size() < speculative::kDraftVocabExtraRows) {
-      // MTP: a request's table also takes each draft vocabulary extension
-      // group (ModelTraits::DraftExtension) once the request commits one of
-      // the group's triggers.
-      auto extension = options.traits->DraftExtension(
-          *m->tokenizer_, m->draft_prefix_, m->device_->output().rows);
-      if (extension.groups.size() > speculative::kDraftExtensionGroups) {
-        if (error_msg != nullptr)
-          *error_msg = "too many draft extension groups";
-        return nullptr;
-      }
-      const auto vocab = static_cast<std::size_t>(m->device_->output().rows);
-      m->draft_extension_group_.assign(vocab, 0);
-      m->draft_extension_widens_.assign(vocab, 0);
-      std::vector<std::vector<std::int32_t>> groups;
-      for (std::size_t g = 0; g < extension.groups.size(); ++g) {
-        const auto bit = static_cast<std::uint16_t>(1U << g);
-        auto& group = extension.groups[g];
-        for (const auto id : group.triggers)
-          if (id >= 0 && static_cast<std::size_t>(id) < vocab)
-            m->draft_extension_widens_[static_cast<std::size_t>(id)] |= bit;
-        for (const auto id : group.ids) {
-          if (id < 0 || static_cast<std::size_t>(id) >= vocab ||
-              m->draft_extension_group_[static_cast<std::size_t>(id)] != 0) {
-            if (error_msg != nullptr)
-              *error_msg = "draft extension groups must be disjoint";
-            return nullptr;
-          }
-          m->draft_extension_group_[static_cast<std::size_t>(id)] = bit;
-        }
-        groups.push_back(std::move(group.ids));
-      }
-      m->draft_specials_ = static_cast<std::uint32_t>(specials.size());
-      if (!m->device_->SetDraftVocab(m->draft_prefix_, std::move(specials),
-                                     std::move(groups), error_msg))
-        return nullptr;
-      m->draft_subset_ = true;
-    }
-  }
+  if (vocab.used &&
+      !m->device_->SetDraftVocab(m->draft_prefix_, std::move(vocab.specials),
+                                 std::move(vocab.groups), error_msg))
+    return nullptr;
   // Decode steps (Session::DecodeStep, and Evaluate after ExpectSelection)
   // screen the output head for greedy and top-k selections
   // (Executor::Forward's `screen`): its planar layout, in its own bytes.
@@ -315,45 +289,7 @@ std::shared_ptr<Model> Model::Load(
     return nullptr;
   if (planar_head && !m->device_->MakeHeadPlanar(error_msg))
     return nullptr;
-  rocm::Executor::Options exec;
-  exec.narrow_batch = m->PrefillThroughCapacity();
-  // A TP=2 prompt pass is at most two narrow batches, whose exchanges
-  // overlap (Executor::ForwardPair). Both ranks size it alike; one host's
-  // wide passes depend on its free memory.
-  exec.max_batch = options.tp_communicator != nullptr
-                       ? std::min(2 * exec.narrow_batch, options.max_context)
-                       : std::min(kWidePrefillChunkTokens + kPrefillTailTokens,
-                                  options.max_context);
-  exec.max_logit_rows =
-      m->mtp_weights_ || m->dflash_
-          ? static_cast<std::uint32_t>(std::min<std::uint64_t>(
-                exec.max_batch, std::uint64_t{options.max_draft_tokens} + 1))
-          : 1;
-  exec.max_speculative = exec.max_logit_rows;
-  // Without a drafter, sessions still verify grammar forced tokens. Their
-  // snapshots, cache identity and hidden rows keep max_speculative == 1.
-  if (exec.max_logit_rows == 1) {
-    exec.max_logit_rows = std::min(exec.max_batch, kGrammarVerifyRows);
-    exec.max_verify = exec.max_logit_rows;
-  }
-  exec.max_context = options.max_context;
-  exec.stages = m->stages_.get();
-  exec.stage_hooks = exec.stages->Hooks();
-  m->text_lora_traversal_ =
-      m->builtin_traversal_ ||
-      (exec.stage_hooks & ext::qwen::qwen4exp::kTextAdapters);
-  if (custom_weights && m->text_lora_traversal_)
-    m->weights_->hadamard_folded |=
-        HadamardFoldedOrUnreadable(model_path, m->base_metadata_unreadable_);
-  if (m->dflash_) {
-    exec.dflash2_layers = m->dflash_->TargetLayers();
-    exec.dflash2_mixed = m->dflash_->feature() == Dflash2::Feature::kMixedRead;
-  }
-  exec.bf16_prefill_residual = options.traits->bf16_prefill_residual();
-  exec.ops = options.ops;
-  exec.text_lora = m->SupportsTextLora();
-  exec.mixed_lora = exec.text_lora && m->builtin_traversal_ &&
-                    options.traits->TextLoraSites().mixed_decode;
+  auto exec = m->SetUpExecutor().options;
   if (options.tp_communicator != nullptr) {
     auto reduce = gufo::distributed::MakeTpAllReduce(options.tp_communicator);
     exec.all_reduce = std::move(reduce.reduce);
@@ -367,6 +303,94 @@ std::shared_ptr<Model> Model::Load(
     return nullptr;
   }
   return m;
+}
+
+Model::ExecutorSetup Model::SetUpExecutor() const {
+  ExecutorSetup setup;
+  auto& exec = setup.options;
+  exec.narrow_batch = PrefillThroughCapacity();
+  // A TP=2 prompt pass is at most two narrow batches, whose exchanges
+  // overlap (Executor::ForwardPair). Both ranks size it alike; one host's
+  // wide passes depend on its free memory.
+  exec.max_batch = options_.tp_communicator != nullptr
+                       ? std::min(2 * exec.narrow_batch, options_.max_context)
+                       : std::min(kWidePrefillChunkTokens + kPrefillTailTokens,
+                                  options_.max_context);
+  exec.max_logit_rows =
+      mtp_weights_ || !options_.dflash_model_path.empty()
+          ? static_cast<std::uint32_t>(std::min<std::uint64_t>(
+                exec.max_batch, std::uint64_t{options_.max_draft_tokens} + 1))
+          : 1;
+  exec.max_speculative = exec.max_logit_rows;
+  // Without a drafter, sessions still verify grammar forced tokens. Their
+  // snapshots, cache identity and hidden rows keep max_speculative == 1.
+  if (exec.max_logit_rows == 1) {
+    exec.max_logit_rows = std::min(exec.max_batch, kGrammarVerifyRows);
+    exec.max_verify = exec.max_logit_rows;
+  }
+  exec.max_context = options_.max_context;
+  exec.stages = stages_.get();
+  exec.stage_hooks = stage_hooks_;
+  if (dflash_) {
+    exec.dflash2_layers = dflash_->TargetLayers();
+    exec.dflash2_mixed = dflash_->feature() == Dflash2::Feature::kMixedRead;
+  }
+  exec.bf16_prefill_residual = options_.traits->bf16_prefill_residual();
+  exec.ops = options_.ops;
+  exec.text_lora = SupportsTextLora();
+  exec.mixed_lora = exec.text_lora && builtin_traversal_ &&
+                    options_.traits->TextLoraSites().mixed_decode;
+  return setup;
+}
+
+void Model::Announce(rocm::DeviceModel& planned,
+                     const DraftVocabulary& vocab) const {
+  // Information only: whatever cannot be planned here is left to the load.
+  if (vocab.used)
+    (void)planned.SetDraftVocab(draft_prefix_, vocab.specials, vocab.groups,
+                                nullptr);
+  if (builtin_traversal_ && planned.PlanarHeadEligible(nullptr))
+    (void)planned.MakeHeadPlanar(nullptr);
+  auto exec = SetUpExecutor().options;
+  std::error_code none;
+  std::uint64_t drafter_bytes = 0;
+  if (const auto& path = options_.dflash_model_path; !path.empty()) {
+    exec.dflash2_layers.fill(1);  // the features' size, not their layers
+    const auto size = std::filesystem::file_size(path, none);
+    drafter_bytes = none ? 0 : size;
+  }
+  const bool drafts = mtp_weights_ || drafter_bytes != 0;
+  const auto need =
+      rocm::Executor::Count(planned, exec,
+                            drafts ? core::SessionMode::kSpeculative
+                                   : core::SessionMode::kAutoregressive);
+  const std::uint64_t sessions = std::max(1U, options_.sessions);
+  const std::uint64_t vision_bytes = vision_ ? vision_->WeightBytes() : 0;
+  ext::MemoryNeed announced{
+      .weight_bytes = planned.held_bytes() + drafter_bytes + vision_bytes,
+      .managed_bytes = planned.planned_managed_bytes(),
+      .buffer_bytes = need.buffer_bytes + kRuntimeBytes,
+      .state_bytes = sessions * need.session_bytes,
+      .host_bytes = need.host_bytes + sessions * need.session_host_bytes,
+      .growth_bytes = sessions * (need.session_growth_bytes +
+                                  VisionStateBytes(options_.max_context))};
+  // The upload allocates by the decision that is announced here. Whatever else
+  // finds the heap nearly full falls back to managed memory on its own, and
+  // ext::CorrectManaged() tells it at ready.
+  //
+  // The error of a measured setup holds for managed memory as well. It rests on
+  // loads into the heap, on managed memory being counted in the 4 KiB pages it
+  // takes, and on one managed load (Qwen4 UD-Q4_K_XL, 8,192 tokens), which held
+  // about 130 MiB less than announced.
+  if (builtin_traversal_ && options_.tp_communicator == nullptr &&
+      !options_.adapters)
+    announced.error_bytes = options_.traits->MemoryNeedError(
+        {.weight_bytes = planned.resident_bytes(),
+         .max_context = options_.max_context,
+         .sessions = options_.sessions,
+         .dflash = drafter_bytes != 0,
+         .vision = vision_ != nullptr});
+  ext::AnnounceNeed(announced);
 }
 
 std::unique_ptr<Session> Model::CreateSession(core::SessionMode mode,
@@ -397,6 +421,12 @@ std::unique_ptr<Session> Model::CreateSession(core::SessionMode mode,
       !dflash_->NewState(&session->d2_, error_msg))
     return nullptr;
   return session;
+}
+
+Model::AllocatedBytes Model::Allocated() const noexcept {
+  return {.weights = device_->held_bytes(),
+          .buffers = executor_->buffer_bytes() + kRuntimeBytes,
+          .host = executor_->host_bytes()};
 }
 
 std::uint32_t Model::VocabSize() const noexcept {
@@ -535,17 +565,20 @@ std::size_t Model::ResidentBytes() const noexcept {
   return device_->resident_bytes() + (vision_ ? vision_->ResidentBytes() : 0);
 }
 
+std::size_t Model::VisionStateBytes(std::uint32_t context) const noexcept {
+  return vision_
+             ? std::size_t{context} * (config().hidden_size * sizeof(float) +
+                                       3 * sizeof(std::int32_t)) +
+                   64
+             : 0;
+}
+
 std::size_t Model::SessionBytes(core::SessionMode mode,
                                 std::uint32_t context) const {
-  const std::size_t vision =
-      vision_ ? std::size_t{context} * (config().hidden_size * sizeof(float) +
-                                        3 * sizeof(std::int32_t)) +
-                    64
-              : 0;
   // Rollback rows for the longest verification: drafts in a speculative
   // session, grammar forced tokens in an autoregressive one.
   return executor_->SessionBytes(mode, context, executor_->max_verify() - 1) +
-         vision +
+         VisionStateBytes(context) +
          (mode == core::SessionMode::kSpeculative && dflash_
               ? dflash_->StateBytes()
               : 0);

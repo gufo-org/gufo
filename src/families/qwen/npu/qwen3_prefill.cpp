@@ -5,39 +5,39 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
-#include <map>
+#include <functional>
 #include <sstream>
 #include <string>
-#include <tuple>
+#include <string_view>
+#include <utility>
 #include <vector>
 
+#include "src/families/qwen/npu/dense_weights.hpp"
 #include "src/families/qwen/npu/instruction_file.hpp"
 #include "src/platform/npu/host_ops.hpp"
 
 // qwen3pre.py's layouts (kernels/qwen3pre/plan.py; offsets from
-// qwen3pre_<M>_plan.txt). B holds each GEMM's [K][N] weight in phase order,
+// qwen3pre_<M>_plan.txt). B holds each product's [K][N] weights in phase order,
 // column tile (128 outputs) by K tile (64 inputs), each tile the 1x2 8x8-block
 // shuffle of bfp16ebs8 blocks (8 consecutive inputs of one output). A token
 // record is [xn | x | o | pad] bf16 (REC elements); the input goes into x.
-// The attention runs in two passes of 4 KV heads: pass p's query head j is
-// query head 2 (j / 4 + 4 p) + j % 4 for j % 4 < 2 and a zero row otherwise;
-// its gates are zero (sigmoid(0) = 1/2, so o_proj doubles), and o_proj reads
-// pass 1's heads before pass 0's.
 namespace gufo::npu {
 namespace {
 
 constexpr int kRecordH = 2048;
-constexpr int kKTile = 64, kNTile = 128;
-constexpr std::size_t kBlockBytes = 9, kTileBlocks = 1024;
+constexpr int kAlign = 32;  // rows a sequence starts at a multiple of
 constexpr unsigned kArgA = 3, kArgB = 4, kArgC = 5;
-constexpr int kKOffset = 9216, kVOffset = 11264;  // within a K/V piece
+
+int Padded(int rows) {
+  return (rows + kAlign - 1) / kAlign * kAlign;
+}
 
 float FromBf16(std::uint16_t h) {
   return std::bit_cast<float>(std::uint32_t(h) << 16);
 }
 
 struct Gemm {
-  int layer, pass, K, N;
+  int layer, K, N;
   std::string name;
   std::size_t b;  // offset in bfp16 blocks
 };
@@ -46,11 +46,10 @@ struct Variant {
   int M{};
   std::size_t rec{}, qkv_row{}, piece{}, b_size{}, c_size{}, qs{};
   std::vector<Gemm> gemms;
-  std::vector<std::tuple<std::size_t, int, std::string>> ablocks;
-  std::map<std::pair<int, int>, std::size_t> pieces;
+  // Per layer: where its q/k norm weights, and its queries, keys and values go.
+  std::vector<std::size_t> norms, pieces;
   Program program;
   Instructions ins;
-  Buffer a, c;
 };
 
 Variant ReadPlan(const std::filesystem::path& file) {
@@ -79,94 +78,69 @@ Variant ReadPlan(const std::filesystem::path& file) {
       s >> v.qs;
     else if (key == "gemm") {
       Gemm g;
-      s >> g.layer >> g.name >> g.pass >> g.K >> g.N >> g.b;
+      s >> g.layer >> g.name >> g.K >> g.N >> g.b;
       v.gemms.push_back(g);
-    } else if (key == "ablock") {
-      std::size_t off;
+    } else if (key == "layer") {
       int l;
-      std::string name;
-      s >> off >> l >> name;
-      v.ablocks.emplace_back(off, l, name);
-    } else if (key == "piece") {
-      int l, p;
-      std::size_t off;
-      s >> l >> p >> off;
-      v.pieces[{l, p}] = off;
+      std::size_t norm, piece;
+      s >> l >> norm >> piece;
+      v.norms.push_back(norm);
+      v.pieces.push_back(piece);
     }
   }
-  if (v.M <= 0 || v.gemms.empty())
+  if (v.M <= 0 || v.gemms.empty() || v.pieces.size() != Qwen3Prefill::kLayers)
     throw Error("Qwen3Prefill: bad plan " + file.string());
   return v;
-}
-
-// A 128 x 512 A block whose first L1 objects hold vec linearly, 2048 values
-// each (object i: rows 32 i .. 32 i + 31 of columns 0..63, blocked
-// [m/r][k/s][r][s]); plan.ablock_put.
-void PutABlock(std::uint16_t* block, const std::vector<std::uint16_t>& vec) {
-  std::fill_n(block, 128 * 512, std::uint16_t(0));
-  for (std::size_t p = 0; p < vec.size(); ++p) {
-    const std::size_t obj = p / 2048, q = p % 2048;
-    const std::size_t row = obj * 32 + (q / 512) * 8 + (q / 8) % 8;
-    const std::size_t col = ((q / 64) % 8) * 8 + q % 8;
-    block[row * 512 + col] = vec[p];
-  }
 }
 
 }  // namespace
 
 struct Qwen3Prefill::Impl {
   std::vector<Variant> variants;  // by increasing M
-  Buffer b;                       // weights, shared by every variant
-  double theta{1e6};
-  Variant* last{};  // the variant of the last Run
+  // Shared by the variants, which agree on the weights' layout and on where
+  // the norm weights and the RoPE tables are.
+  Buffer a, b, c;
+  std::vector<std::uint16_t> rope;  // [position][cos 64, sin 64]
+  std::vector<int> position;        // of the RoPE table of each row in c
+  std::vector<int> start;           // per kAlign rows, as in c
+  // The last run's variant and its sequences' first rows, then their end.
+  Variant* last{};
+  std::vector<int> first;
 
-  // Packs one GEMM: col(n, out) writes column n's K inputs (zeros allowed).
-  template<typename Column>
-  void Pack(const Gemm& g, Column col) {
-    auto* base = reinterpret_cast<std::uint8_t*>(b.data()) + g.b * kBlockBytes;
-    const int kt = g.K / kKTile;
-    host::ParallelFor(
-        std::size_t(g.N / kNTile), 1, [&](std::size_t lo, std::size_t hi) {
-          std::vector<float> cols(std::size_t(kNTile) * std::size_t(g.K));
-          std::vector<float> blk(8 * kTileBlocks);
-          for (std::size_t lc = lo; lc < hi; ++lc) {
-            for (int c = 0; c < kNTile; ++c)
-              col(int(lc) * kNTile + c, cols.data() + std::size_t(c) * g.K);
-            for (int lr = 0; lr < kt; ++lr) {
-              float* d = blk.data();
-              // [superblock 8][block row 8][b 2][c 8] blocks of 8 consecutive k
-              for (int sb = 0; sb < 8; ++sb)
-                for (int br = 0; br < 8; ++br)
-                  for (int bb = 0; bb < 2; ++bb)
-                    for (int cc = 0; cc < 8; ++cc, d += 8)
-                      std::memcpy(d,
-                                  cols.data() +
-                                      std::size_t(sb * 16 + bb * 8 + cc) * g.K +
-                                      std::size_t(lr * kKTile + br * 8),
-                                  8 * sizeof(float));
-              host::EncodeBfp16Blocks(
-                  blk.data(), kTileBlocks,
-                  base + (lc * std::size_t(kt) + std::size_t(lr)) *
-                             kTileBlocks * kBlockBytes,
-                  kBlockBytes);
-            }
-          }
-        });
-    b.ToDevice(g.b * kBlockBytes,
-               std::size_t(g.K) * std::size_t(g.N) / 8 * kBlockBytes);
+  void Pack(const Gemm& g, const std::function<void(int, float*)>& column) {
+    const std::size_t at = g.b * kDenseBlockBytes;
+    PackDenseWeights(g.K, g.N, 0,
+                     reinterpret_cast<std::uint8_t*>(b.data()) + at, column);
+    b.ToDevice(at, std::size_t(g.K) * std::size_t(g.N) / 8 * kDenseBlockBytes);
   }
 
-  void WriteRope(Variant& v) {
-    auto* c = reinterpret_cast<std::uint16_t*>(v.c.data());
-    for (int r = 0; r < v.M; ++r) {
-      std::uint16_t* t = c + v.qs + std::size_t(r) * v.qkv_row + 4096;
-      for (int i = 0; i < 64; ++i) {
-        const double a = double(r) * std::pow(theta, -2.0 * i / kHeadDim);
-        t[i] = host::FloatToBf16(float(std::cos(a)));
-        t[64 + i] = host::FloatToBf16(float(std::sin(a)));
-      }
+  // Tells the cores where the sequences of `first` start and which position
+  // each row has.
+  void Place(int rows) {
+    const Variant& v = variants.back();
+    auto* data = reinterpret_cast<std::uint16_t*>(c.data());
+    std::vector<int> starts(start.size());
+    std::size_t s = 0;
+    for (int r = 0; r < rows; ++r) {
+      if (s + 2 < first.size() && r == first[s + 1])
+        ++s;
+      starts[std::size_t(r / kAlign)] = first[s] / kAlign;
+      const int p = r - first[s];
+      if (std::exchange(position[std::size_t(r)], p) == p)
+        continue;
+      const std::size_t at = v.qs + std::size_t(r) * v.qkv_row + 4096;
+      std::copy_n(rope.data() + std::size_t(p) * kHeadDim, kHeadDim, data + at);
+      c.ToDevice(at * 2, kHeadDim * 2);
     }
-    v.c.ToDevice(v.qs * 2, std::size_t(v.M) * v.qkv_row * 2);
+    if (starts == start)
+      return;
+    start = starts;
+    for (const std::size_t norm : v.norms) {
+      const std::size_t at = norm + 2 * kHeadDim;
+      for (std::size_t i = 0; i < start.size(); ++i)
+        data[at + i] = std::uint16_t(start[i]);
+      c.ToDevice(at * 2, start.size() * 2);
+    }
   }
 };
 
@@ -180,39 +154,33 @@ Qwen3Prefill Qwen3Prefill::Open(Device& device,
   Qwen3Prefill p;
   p.impl_ = std::make_unique<Impl>();
   auto& m = *p.impl_;
-  for (int M : {128, 256, 512, 1024, 2048}) {
-    const auto stem = dir / ("qwen3pre_" + std::to_string(M));
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(stem.string() + ".xclbin", ec))
+  std::error_code ec;
+  for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+    constexpr std::string_view kPrefix = "qwen3pre_";
+    if (entry.path().extension() != ".xclbin" ||
+        !entry.path().filename().string().starts_with(kPrefix))
       continue;
+    const auto stem = dir / entry.path().stem();
     Variant v = ReadPlan(stem.string() + "_plan.txt");
     v.program = Program::Load(device, stem.string() + ".xclbin");
-    // The stream is stored compressed (about 1/17 of 16 MB for the three
-    // variants): qwen3pre.py writes it at build time.
+    // The stream is stored compressed: qwen3pre.py writes it at build time.
     const auto words = ReadCompressedInstructions(stem.string() + ".bin.gz");
     v.ins = v.program.AllocateInstructions(words.size());
     v.ins.Assign(words);
-    v.a = v.program.Allocate(std::size_t(v.M) * v.rec * 2, kArgA);
-    v.c = v.program.Allocate(v.c_size * 2, kArgC);
-    if (!m.variants.empty() && (v.b_size != m.variants.front().b_size))
-      throw Error("Qwen3Prefill: variants disagree on the weight layout");
-    if (m.variants.empty())
-      m.b = v.program.Allocate(v.b_size * kBlockBytes, kArgB);
-    // A blocks: q/k norms come with the layers; the residual phases' weight
-    // is 1 (plain residual), the first phase's zero.
-    auto* c = reinterpret_cast<std::uint16_t*>(v.c.data());
-    const std::vector<std::uint16_t> ones(kHidden, host::FloatToBf16(1.0f));
-    for (const auto& [off, l, name] : v.ablocks)
-      if (name == "post" || name == "ffn_post")
-        PutABlock(c + off, ones);
-      else
-        PutABlock(c + off, {});
-    v.c.ToDevice();
-    m.WriteRope(v);
     m.variants.push_back(std::move(v));
   }
   if (m.variants.empty())
     throw Error("Qwen3Prefill: no qwen3pre program in " + dir.string());
+  std::ranges::sort(m.variants, {}, &Variant::M);
+  Variant& most = m.variants.back();
+  for (const Variant& v : m.variants)
+    if (v.b_size != most.b_size || v.norms != most.norms || v.qs != most.qs)
+      throw Error("Qwen3Prefill: variants disagree on the layout");
+  m.a = most.program.Allocate(std::size_t(most.M) * most.rec * 2, kArgA);
+  m.b = most.program.Allocate(most.b_size * kDenseBlockBytes, kArgB);
+  m.c = most.program.Allocate(most.c_size * 2, kArgC);
+  m.start.assign(std::size_t(most.M / kAlign), -1);
+  p.SetRopeTheta(1e6);
   return p;
 }
 
@@ -221,9 +189,19 @@ int Qwen3Prefill::max_rows() const noexcept {
 }
 
 void Qwen3Prefill::SetRopeTheta(double theta) {
-  impl_->theta = theta;
-  for (Variant& v : impl_->variants)
-    impl_->WriteRope(v);
+  auto& m = *impl_;
+  const int rows = max_rows();
+  m.rope.clear();
+  for (int p = 0; p < rows; ++p)
+    for (const bool sine : {false, true})
+      for (int i = 0; i < kHeadDim; i += 2) {
+        const double a = double(p) * std::pow(theta, -double(i) / kHeadDim);
+        m.rope.push_back(
+            host::FloatToBf16(float(sine ? std::sin(a) : std::cos(a))));
+      }
+  m.position.assign(std::size_t(rows), -1);
+  m.first = {0, rows};
+  m.Place(rows);
 }
 
 void Qwen3Prefill::SetLayer(int l, const Layer& w) {
@@ -235,41 +213,21 @@ void Qwen3Prefill::SetLayer(int l, const Layer& w) {
       continue;
     if (g.name == "qkv") {
       m.Pack(g, [&](int n, float* out) {
-        const std::uint16_t* row = nullptr;
-        if (n < 2048) {
-          const int j = n / kHeadDim, part = j / 4, hl = j % 4;
-          if (hl < 2) {
-            const int q = 2 * (part + 4 * g.pass) + hl;
-            row = w.q + (std::size_t(q) * kHeadDim + n % kHeadDim) * H;
-          }
-        } else if (n < 3072) {
-          const std::uint16_t* src = n < 2560 ? w.k : w.v;
-          const int j = (n - (n < 2560 ? 2048 : 2560)) / kHeadDim;
-          row =
-              src + (std::size_t(j + 4 * g.pass) * kHeadDim + n % kHeadDim) * H;
-        }
-        if (!row) {
-          std::fill_n(out, H, 0.0f);
-          return;
-        }
+        const std::uint16_t* row;
+        if (n < 2048)
+          row = w.q + std::size_t(n) * H;
+        else if (n < 3072)
+          row = w.k + std::size_t(n - 2048) * H;
+        else
+          row = w.v + std::size_t(n - 3072) * H;
         for (std::size_t i = 0; i < H; ++i)
           out[i] = FromBf16(row[i]) * w.input_norm[i];
       });
     } else if (g.name == "attn_out") {
       m.Pack(g, [&](int n, float* out) {
-        const std::uint16_t* row = w.o + std::size_t(n) * H;  // o_proj row n
-        for (int ps = 0; ps < 2; ++ps)
-          for (int j = 0; j < 16; ++j) {
-            float* d = out + (1 - ps) * 2048 + j * kHeadDim;  // pass 1 first
-            const int part = j / 4, hl = j % 4;
-            if (hl >= 2) {
-              std::fill_n(d, kHeadDim, 0.0f);
-              continue;
-            }
-            const int q = 2 * (part + 4 * ps) + hl;
-            for (int e = 0; e < kHeadDim; ++e)
-              d[e] = 2.0f * FromBf16(row[q * kHeadDim + e]);
-          }
+        const std::uint16_t* row = w.o + std::size_t(n) * H;
+        for (std::size_t i = 0; i < H; ++i)
+          out[i] = FromBf16(row[i]);
       });
     } else if (g.name == "gate_up") {
       m.Pack(g, [&](int n, float* out) {
@@ -290,78 +248,129 @@ void Qwen3Prefill::SetLayer(int l, const Layer& w) {
       throw Error("Qwen3Prefill: unknown GEMM " + g.name);
     }
   }
-  // q/k norm block: [q norm * log2(e) / sqrt(128) | k norm].
-  std::vector<std::uint16_t> qkn(2 * kHeadDim);
+  // [q norm * log2(e) / sqrt(128) | k norm]
+  const std::size_t at = v0.norms[std::size_t(l)];
+  auto* norms = reinterpret_cast<std::uint16_t*>(m.c.data()) + at;
   for (int i = 0; i < kHeadDim; ++i) {
-    qkn[std::size_t(i)] = host::FloatToBf16(
+    norms[i] = host::FloatToBf16(
         w.q_norm[i] * float(1.4426950408889634 / std::sqrt(double(kHeadDim))));
-    qkn[std::size_t(kHeadDim + i)] = host::FloatToBf16(w.k_norm[i]);
+    norms[kHeadDim + i] = host::FloatToBf16(w.k_norm[i]);
   }
-  for (Variant& v : m.variants) {
-    auto* c = reinterpret_cast<std::uint16_t*>(v.c.data());
-    for (const auto& [off, al, name] : v.ablocks)
-      if (al == l && name == "qkn") {
-        PutABlock(c + off, qkn);
-        v.c.ToDevice(off * 2, 128 * 512 * 2);
-      }
-  }
+  m.c.ToDevice(at * 2, 2 * kHeadDim * 2);
 }
 
-void Qwen3Prefill::Run(const float* x, int n) {
+std::size_t Qwen3Prefill::Together(std::span<const int> rows) noexcept {
+  std::size_t n = 0;
+  for (int all = 0; n < rows.size(); ++n) {
+    all += Padded(rows[n]);
+    if (n > 0 && all > kShared)
+      break;
+  }
+  return n;
+}
+
+int Qwen3Prefill::RunRows(std::span<const int> rows) const noexcept {
+  int all = 0;
+  for (const int n : rows)
+    all += Padded(n);
+  for (const Variant& v : impl_->variants)
+    if (v.M >= all)
+      return v.M;
+  return all;
+}
+
+void Qwen3Prefill::Run(std::span<const Sequence> sequences) {
   auto& m = *impl_;
+  m.last = nullptr;
+  m.first.assign(1, 0);
+  for (const Sequence& s : sequences) {
+    if (s.rows <= 0)
+      throw Error("Qwen3Prefill: empty sequence");
+    m.first.push_back(m.first.back() + Padded(s.rows));
+  }
+  const int n = m.first.back();
   Variant* v = nullptr;
   for (Variant& cand : m.variants)
     if (cand.M >= n) {
       v = &cand;
       break;
     }
-  if (!v || n <= 0)
+  if (!v || n == 0)
     throw Error("Qwen3Prefill: " + std::to_string(n) + " rows exceed " +
                 std::to_string(max_rows()));
-  auto* a = reinterpret_cast<std::uint16_t*>(v->a.data());
+  // Rows without a sequence belong to the last.
+  m.Place(v->M);
+  auto* a = reinterpret_cast<std::uint16_t*>(m.a.data());
   host::ParallelFor(std::size_t(v->M), 16, [&](std::size_t lo, std::size_t hi) {
+    std::size_t s = 0;
     for (std::size_t r = lo; r < hi; ++r) {
-      std::uint16_t* rec = a + r * v->rec;
-      std::fill_n(rec, v->rec, std::uint16_t(0));
-      if (int(r) < n)
-        host::FloatToBf16(x + r * kRecordH, rec + kRecordH, kRecordH);
+      std::uint16_t* row = a + r * v->rec + kRecordH;  // [x | o]
+      while (s < sequences.size() && int(r) >= m.first[s + 1])
+        ++s;
+      const int i = int(r) - m.first[s];
+      if (s < sequences.size() && i < sequences[s].rows)
+        host::FloatToBf16(sequences[s].x + std::size_t(i) * kRecordH, row,
+                          kRecordH);
+      else
+        std::fill_n(row, kRecordH, std::uint16_t(0));
+      std::fill_n(row + kRecordH, kRecordH, std::uint16_t(0));
     }
   });
-  v->a.ToDevice();
-  v->program.Start(v->ins, {&v->a, &m.b, &v->c}).Wait();
+  m.a.ToDevice(0, std::size_t(v->M) * v->rec * 2);
+  v->program.Start(v->ins, {&m.a, &m.b, &m.c}).Wait();
   m.last = v;
 }
 
-void Qwen3Prefill::Kv(int l, int n, float* k, float* v) const {
-  Variant* var = impl_->last;
-  if (!var || n > var->M)
+void Qwen3Prefill::Kv(std::size_t s, int layer, int head, int n,
+                      std::uint16_t* entries) const {
+  auto& c = impl_->c;
+  const Variant* var = impl_->last;
+  if (!var || s + 1 >= impl_->first.size() ||
+      impl_->first[s] + n > impl_->first[s + 1])
     throw Error("Qwen3Prefill: no run holds these positions");
-  // Piece of 16 tokens and core g (KV head 4 pass + g): K at 9216, V at 11264,
-  // each [key block 2][dim block 16][8 keys][8 dims].
-  const std::size_t blocks = (std::size_t(n) + 15) / 16;
-  for (int ps = 0; ps < 2; ++ps) {
-    const std::size_t off = var->pieces.at({l, ps});
-    var->c.FromDevice(off * 2, blocks * 4 * var->piece * 2);
-  }
-  const auto* c = reinterpret_cast<const std::uint16_t*>(var->c.data());
-  host::ParallelFor(std::size_t(n), 16, [&](std::size_t lo, std::size_t hi) {
-    for (std::size_t t = lo; t < hi; ++t) {
-      const std::size_t blk = t / 16, slot = t % 16;
-      for (int h = 0; h < kKvHeads; ++h) {
-        const int ps = h / 4, g = h % 4;
-        const std::uint16_t* piece = c + var->pieces.at({l, ps}) +
-                                     (blk * 4 + std::size_t(g)) * var->piece;
-        float* kd = k + (t * kKvHeads + std::size_t(h)) * kHeadDim;
-        float* vd = v + (t * kKvHeads + std::size_t(h)) * kHeadDim;
-        for (int d = 0; d < kHeadDim; ++d) {
-          const std::size_t at = ((slot >> 3) * 16 + std::size_t(d >> 3)) * 64 +
-                                 (slot & 7) * 8 + std::size_t(d & 7);
-          kd[d] = FromBf16(piece[kKOffset + at]);
-          vd[d] = FromBf16(piece[kVOffset + at]);
+  // A piece holds 16 rows of a core's K/V heads 2 q + j, after its queries: K,
+  // then V, each [16 blocks of 8 columns][2 halves of the rows][8 x 8] in
+  // bfp16, whose groups of eight are V's rows and K's columns.
+  constexpr std::size_t kGroup = 8 * kDenseBlockBytes, kHalf = 32 * kGroup;
+  const std::size_t first =
+      (var->pieces[std::size_t(layer)] + std::size_t(head / 2) * var->piece) *
+          2 +
+      std::size_t(2 + head % 2) * 2 * kHalf;
+  for (int t = 0; t < n; t += 16, entries += 16 * 256) {
+    const std::size_t at =
+        first + std::size_t((impl_->first[s] + t) / 16) * 8 * var->piece;
+    c.FromDevice(at, 2 * kHalf);
+    const auto* piece = reinterpret_cast<const std::uint8_t*>(c.data()) + at;
+    const int rows = std::min(16, n - t);
+    for (int half = 0; half < rows; half += 8)
+      for (int d = 0; d < 16; ++d) {
+        const std::uint8_t* k = piece + std::size_t(d * 2 + half / 8) * kGroup;
+        std::uint16_t block[2][64];
+        host::DecodeBfp16Blocks(k, 8, block[0]);
+        host::DecodeBfp16Blocks(k + kHalf, 8, block[1]);
+        for (int i = 0; i < std::min(8, rows - half); ++i) {
+          std::uint16_t* entry = entries + (half + i) * 256 + d * 8;
+          std::memcpy(entry, block[0] + i * 8, 16);
+          for (int j = 0; j < 8; ++j)
+            entry[128 + j] = block[1][j * 8 + i];
         }
       }
-    }
-  });
+  }
+}
+
+void Qwen3Prefill::Hidden(std::size_t s, int row, float* out) const {
+  auto& a = impl_->a;
+  const Variant* var = impl_->last;
+  if (!var || s + 1 >= impl_->first.size() || row < 0 ||
+      impl_->first[s] + row >= impl_->first[s + 1])
+    throw Error("Qwen3Prefill: no run holds this row");
+  // The last layer's residual and output.
+  const std::size_t at =
+      std::size_t(impl_->first[s] + row) * var->rec + kRecordH;
+  a.FromDevice(at * 2, 2 * kRecordH * 2);
+  const auto* x = reinterpret_cast<const std::uint16_t*>(a.data()) + at;
+  for (int i = 0; i < kRecordH; ++i)
+    out[i] = FromBf16(x[i]) + FromBf16(x[kRecordH + i]);
 }
 
 }  // namespace gufo::npu

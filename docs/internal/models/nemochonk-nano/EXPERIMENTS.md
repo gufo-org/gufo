@@ -1,6 +1,6 @@
 # NemoChonk-Nano-95B-A7B experiments
 
-As of December 24, 2026. Engine prefill rates are `nemochonk_nano_spec_check`
+As of December 25, 2026. Engine prefill rates are `nemochonk_nano_spec_check`
 on gfx1151; every retained change keeps the chunk-invariance dump identical.
 
 | Change | Outcome |
@@ -253,6 +253,14 @@ on gfx1151; every retained change keeps the chunk-invariance dump identical.
 | The next token of every session picked by the pass that makes its logits (argmax, coupled pick or candidate list queued before the only synchronization) | Rejected: HTTP without MTP, 1 user 0%, 4 users +0.2%, 8 users +0.1 to 0.4%, 16 users +0.2 to 0.6%, for 200 lines and a pick that must be dropped whenever the logits change |
 | Screened head for top-p without top-k | Rejected offline (96 inputs): the bounds of the rows ruled out must prove the nucleus. At p 0.95 with every logit within 8 of the maximum exact, they do for 0% of tokens at temperature 1, 50% at 0.8 and 88% at 0.6 |
 | More than 16 rows a pass, copies of 15 tokens, shorter lookup matches, a refit of the one-session planner | Rejected offline: at most +0.4% |
+| Indexer score lanes (`IdxScoreLanes`) for 16 sessions instead of 8 | **Retained, a crash fix.** Nine or more sessions past 2,048 tokens in one pass read past the lane table: a GPU memory fault in `IndexerScoreLanesKernel`, which aborted `gufo serve llm -j 16`. Static asserts now tie the limit to `kMaxDecodeBatch` and `kMaxVerifyBatch`. |
+| Wide decode passes (rows below), end to end: HTTP, 16 distinct prompts of about 1,500 tokens, 128 new tokens, rate while every user decodes, two alternated runs a build, greedy / default sampling | **Retained.** MTP: 8 users +2.5 / +2.5%, 12 +1.5 / +3.1%, 16 245 → 254 / 246 → 254 tok/s. No drafts: 8 users +0.9 / +0.4%, 12 +2.1 / +2.4%, 16 251 → 256 / 250 → 257. One to four users 0 to +1.7%. Same texts in every run. |
+| Expert grouping of passes of 5 rows or more: every wave finds its block's entries with ballots, instead of one thread reading up to 160 | **Retained for the 8-input kernels.** For 2 to 4 rows it cost 0.24 ms a 4-row pass (27.10 → 27.34; 27.28 with the scan cut to 40 entries), so those keep the one-thread scan. The group's size is hidden from the compiler: knowing its bound, it took 165 registers instead of 67 in `MoeUpGroupKernel<8>` (9 waves a SIMD instead of 16), 0.1 to 0.2 ms a pass of 12 or 16 rows. |
+| `GdpBatchKernel<8, 4>` with rows and tokens in pairs in neighbouring registers (`GemvQ8Rows`, `kPaired`) | **Retained at four rows a wave.** FMA pairs in the loop 92 → 244 (of 516 FMAs); 16-row pass −0.65 to −0.75 ms of 60. The same layout loses at two rows a wave (+3.0 ms) and in `GemvQ8` (`<8,2>` +1.2, `<8,4>` +0.4, `<16,2>` +3.4, `<16,4>` +3.6 ms). |
+| Head screen: 16 inputs a launch, and the inputs' upper four bits by `v_dot8_i32_iu4` instead of four bit planes | **Retained.** Two 683 µs launches → one of 975 µs at 16 rows. One input 445 → 453 µs. Without the inline assembly the scalar loads spill and 2 and 3 rows lose 1.5 ms. |
+| Head screen: listed rows in row order, not input by input | **Retained.** Rows that several inputs list are read from memory once: exact stage 14.7 → 12.1 ms over 16 passes of 16 rows, selection +0.3 ms. |
+| Batched accepts (`AcceptBatch`), one draft-head launch for all sessions, draft tokens as launch arguments | **Retained.** Part of the MTP gain above; every session's MTP rows and draws are unchanged. |
+| 16-row GDP and `GemvQ8` shapes: exact 16-token blocks; `<16,2>`, `<16,1>`; k fixed at 3,072; two stripes loaded ahead | Rejected: no gain; +2.0 to +7.4 ms; within 0.3 ms; +9.7 to +32.9 ms a pass. |
 
 ## Verify-4 gap
 

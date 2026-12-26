@@ -1,10 +1,14 @@
 """Exercise the installed CLI parser without loading model weights."""
 
 import os
+from pathlib import Path
 import stat
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "functional"))
+import own_runtime  # noqa: E402,F401
 
 
 def main():

@@ -86,6 +86,8 @@ typedef struct GufoChatDefaults {
      start from them. */
   GufoChatReasoning reasoning;
   size_t lora_count;
+  /* Responses and Messages: the token limit of a request without one. */
+  uint64_t max_tokens;
 } GufoChatDefaults;
 
 /* A rejection, valid during the reject callback only. status is 400 or 404;
@@ -109,7 +111,7 @@ typedef enum GufoChatOp {
   GUFO_CHAT_OP_INCLUDE_USAGE = 3, /* [int] */
   /* Appends one stop sequence. */
   GUFO_CHAT_OP_STOP = 4, /* [text] */
-  /* Chat: SamplingConfig::logprobs, [int] or GUFO_CHAT_UNSET. */
+  /* SamplingConfig::logprobs, [int] or GUFO_CHAT_UNSET. */
   GUFO_CHAT_OP_LOGPROBS = 5,
   /* ChatRequest fields, each assigned. */
   GUFO_CHAT_OP_CACHE_PROMPT = 10,    /* [int] */
@@ -169,22 +171,13 @@ typedef struct GufoChatEvent {
 } GufoChatEvent;
 
 /* The C++ helpers the decoder runs, each where its endpoint ran it. json is
-   one JSON value (numbers spelled as parsed), or absent when len is 0. A body
-   view is the request body with the values of "messages", "input", "tools",
-   "system" and "instructions" replaced by null (the helpers read only their
-   presence), or null when the body is not an object. */
+   one JSON value (numbers spelled as parsed), or absent when len is 0. */
 typedef enum GufoChatHostField {
   /* Chat: ParseResponseFormat(response_format) and its description. */
   GUFO_CHAT_FIELD_RESPONSE_FORMAT = 0,
-  /* Responses: ReadCompatibilityOptions, then ParseResponsesLogprobs, on the
-     body view; argument is the thinking mode (GUFO_CHAT_UNSET, 0 or 1). */
-  GUFO_CHAT_FIELD_RESPONSES_OPTIONS = 4,
   /* Responses: ParseResponseFormat(text.format, responses) and its
      description. */
   GUFO_CHAT_FIELD_TEXT_FORMAT = 5,
-  /* Messages: ReadCompatibilityOptions on the body view; argument is the
-     thinking mode. */
-  GUFO_CHAT_FIELD_MESSAGES_OPTIONS = 6,
 } GufoChatHostField;
 
 /* host_field results; any other value is a failure the caller recorded. */
@@ -239,7 +232,7 @@ typedef struct GufoChatHost {
                         const GufoChatMessage* error);
   int (*host_field)(void* context, GufoChatHostField field, int32_t argument,
                     const uint8_t* json, size_t len);
-  /* Chat: applies the options to the server's defaults for the thinking mode
+  /* Applies the options to the server's defaults for the thinking mode
      (GUFO_CHAT_UNSET, 0 or 1) and checks the result; returns as host_field. */
   int (*sampling)(void* context, int32_t thinking,
                   const GufoChatSampling* options);

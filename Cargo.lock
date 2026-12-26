@@ -323,6 +323,8 @@ dependencies = [
  "gufo-image-service",
  "gufo-json",
  "gufo-media-service",
+ "gufo-model-record",
+ "gufo-peers",
  "gufo-serve-host",
  "gufo-speech-request",
  "gufo-testing",
@@ -397,13 +399,18 @@ dependencies = [
  "gufo-api",
  "gufo-crypto",
  "gufo-decision",
+ "gufo-diagnostic-artifacts",
  "gufo-embed",
  "gufo-eval",
  "gufo-extension-manager",
  "gufo-ffi",
+ "gufo-image-service",
  "gufo-json",
+ "gufo-machine-inventory",
  "gufo-media-service",
+ "gufo-peers",
  "gufo-serve-host",
+ "gufo-video-jobs",
  "gufo-video-parameters",
 ]
 
@@ -421,6 +428,14 @@ version = "0.0.0"
 dependencies = [
  "gufo-ffi",
  "gufo-serve-host",
+]
+
+[[package]]
+name = "gufo-diagnostic-artifacts"
+version = "0.0.0"
+dependencies = [
+ "gufo-json",
+ "gufo-machine-inventory",
 ]
 
 [[package]]
@@ -549,6 +564,7 @@ version = "0.0.0"
 dependencies = [
  "gufo-crypto",
  "gufo-ffi",
+ "gufo-image-request",
  "gufo-png",
  "gufo-serve-host",
 ]
@@ -585,6 +601,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-machine-inventory"
+version = "0.0.0"
+dependencies = [
+ "gufo-crypto",
+ "gufo-ffi",
+]
+
+[[package]]
 name = "gufo-media-service"
 version = "0.0.0"
 dependencies = [
@@ -600,6 +624,25 @@ name = "gufo-metrics"
 version = "0.0.0"
 dependencies = [
  "gufo-ffi",
+]
+
+[[package]]
+name = "gufo-model-record"
+version = "0.0.0"
+dependencies = [
+ "gufo-chat-request",
+ "gufo-ffi",
+ "gufo-serve-host",
+]
+
+[[package]]
+name = "gufo-peers"
+version = "0.0.0"
+dependencies = [
+ "gufo-json",
+ "gufo-testing",
+ "libc",
+ "tokio",
 ]
 
 [[package]]
@@ -648,12 +691,15 @@ dependencies = [
  "gufo-json",
  "gufo-json-schema",
  "gufo-logit-sampler",
+ "gufo-machine-inventory",
  "gufo-media-service",
  "gufo-metrics",
+ "gufo-model-record",
  "gufo-png",
  "gufo-safetensors",
  "gufo-serve-host",
  "gufo-text-launch",
+ "gufo-text-scheduler",
  "gufo-tokenizer-json",
  "gufo-tp-pair",
  "gufo-tp-wire",
@@ -676,6 +722,7 @@ version = "0.0.0"
 dependencies = [
  "gufo-ffi",
  "gufo-http-server",
+ "gufo-peers",
 ]
 
 [[package]]
@@ -709,8 +756,17 @@ name = "gufo-text-launch"
 version = "0.0.0"
 dependencies = [
  "gufo-ffi",
+ "gufo-peers",
  "gufo-serve-host",
  "gufo-tp-pair",
+]
+
+[[package]]
+name = "gufo-text-scheduler"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
+ "gufo-metrics",
 ]
 
 [[package]]

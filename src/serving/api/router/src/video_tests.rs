@@ -4,17 +4,16 @@
 #![allow(unsafe_code)]
 
 use crate::app::{Call, answer_call};
-use crate::ffi::{GufoApiCancel, GufoApiHost, GufoApiVideoParametersFn, GufoApiVideoRunner};
-use crate::host::{Host, Raised, bytes};
+use crate::ffi::{GufoApiCancel, GufoApiHost};
+use crate::host::{Host, Raised};
 use crate::reply::Answer;
-use crate::tests::{NO_VIDEO, refuse_each, table};
+use crate::tests::{refuse_each, table};
 use crate::video::{byte_range, read_part};
 use gufo_ffi::testing::{pause_refusal, refuse_nth};
-use gufo_http_server::{GufoHttpBytesSink, GufoHttpSliceView};
 use gufo_video_jobs::{
-    Content, GufoVideoJobDuration, GufoVideoJobGeneration, GufoVideoJobLogLevel, GufoVideoJobs,
-    GufoVideoJobsBytesFn, GufoVideoJobsHost, GufoVideoJobsOptions, Status, gufo_video_jobs_free,
-    gufo_video_jobs_new,
+    Content, GufoVideoJobGeneration, GufoVideoJobLogLevel, GufoVideoJobs, GufoVideoJobsBytes,
+    GufoVideoJobsBytesFn, GufoVideoJobsHost, GufoVideoJobsOptions, GufoVideoParametersFn,
+    GufoVideoProvider, Status, gufo_video_jobs_free, gufo_video_jobs_new,
 };
 use gufo_video_parameters::{GufoVideoParameters, Parameters};
 use http::{HeaderMap, HeaderValue};
@@ -56,15 +55,8 @@ unsafe extern "C" fn new_id(
     true
 }
 
-unsafe extern "C" fn job_duration(
-    _: *mut c_void,
-    _: *const u8,
-    _: usize,
-    frames: *mut i32,
-) -> GufoVideoJobDuration {
-    // SAFETY: the store passes a valid count.
-    unsafe { *frames = 124 };
-    0 // GUFO_VIDEO_JOB_DURATION_KNOWN
+unsafe extern "C" fn device_lost(_: *mut c_void) -> bool {
+    false
 }
 
 unsafe extern "C" fn parameters_json(
@@ -104,19 +96,21 @@ unsafe extern "C" fn release(context: *mut c_void, _: *mut c_void) {
 unsafe extern "C" fn log(_: *mut c_void, _: GufoVideoJobLogLevel, _: *const u8, _: usize, _: bool) {
 }
 
-fn say(sink: GufoHttpBytesSink, out: *mut c_void, text: &[u8]) {
-    sink.unwrap()(out, text.as_ptr(), text.len());
+fn say(sink: GufoVideoJobsBytesFn, out: *mut c_void, text: &[u8]) {
+    // SAFETY: the service's writer and its context.
+    unsafe { sink(out, text.as_ptr(), text.len()) };
 }
 
-unsafe extern "C" fn serves(_: *mut c_void, model: GufoHttpSliceView) -> bool {
-    bytes(&model) == b"alias"
+fn bytes(lent: &GufoVideoJobsBytes) -> &[u8] {
+    // SAFETY: the callbacks use what they are lent during the call only.
+    unsafe { lent.get() }.unwrap()
 }
 
 /// What a preset whose name says so answers.
 unsafe extern "C" fn preset(
-    name: GufoHttpSliceView,
-    pass: GufoApiVideoParametersFn,
-    message: GufoHttpBytesSink,
+    name: GufoVideoJobsBytes,
+    pass: GufoVideoParametersFn,
+    message: GufoVideoJobsBytesFn,
     out: *mut c_void,
 ) -> c_int {
     let mut parameters = Parameters {
@@ -161,12 +155,11 @@ unsafe extern "C" fn preset(
 }
 
 unsafe extern "C" fn duration(
-    seconds: GufoHttpSliceView,
+    seconds: GufoVideoJobsBytes,
     frames: *mut i32,
-    message: GufoHttpBytesSink,
+    message: GufoVideoJobsBytesFn,
     out: *mut c_void,
 ) -> c_int {
-    pause_refusal(false);
     match bytes(&seconds) {
         b"9" => {
             say(message, out, b"the clock threw");
@@ -185,7 +178,7 @@ unsafe extern "C" fn duration(
 
 unsafe extern "C" fn validate(
     parameters: *const GufoVideoParameters,
-    message: GufoHttpBytesSink,
+    message: GufoVideoJobsBytesFn,
     out: *mut c_void,
 ) -> c_int {
     // SAFETY: the route passes valid parameters.
@@ -203,9 +196,9 @@ unsafe extern "C" fn validate(
 }
 
 unsafe extern "C" fn read_image_url(
-    url: GufoHttpSliceView,
-    pass: GufoHttpBytesSink,
-    error: GufoHttpBytesSink,
+    url: GufoVideoJobsBytes,
+    pass: GufoVideoJobsBytesFn,
+    error: GufoVideoJobsBytesFn,
     out: *mut c_void,
 ) -> c_int {
     match bytes(&url) {
@@ -225,7 +218,7 @@ unsafe extern "C" fn read_image_url(
     }
 }
 
-unsafe extern "C" fn is_image(bytes_: GufoHttpSliceView) -> bool {
+unsafe extern "C" fn is_image(bytes_: GufoVideoJobsBytes) -> bool {
     bytes(&bytes_) != b"no image"
 }
 
@@ -235,10 +228,10 @@ thread_local! {
 }
 
 unsafe extern "C" fn payload(
-    prompt: GufoHttpSliceView,
+    prompt: GufoVideoJobsBytes,
     _: *const GufoVideoParameters,
     _: u64,
-    error: GufoHttpBytesSink,
+    error: GufoVideoJobsBytesFn,
     out: *mut c_void,
 ) -> *mut c_void {
     if bytes(&prompt) == b"no payload" {
@@ -246,12 +239,21 @@ unsafe extern "C" fn payload(
         return std::ptr::null_mut();
     }
     // The store needs a few fixed blocks to keep an accepted job, whose prompt
-    // is not "p" here. The next request ends the pause.
+    // is not "p" here. `refuse_nth` ends the pause.
     pause_refusal(bytes(&prompt) != b"p");
     // SAFETY: the test's store is alive.
     unsafe { (*COUNTS.get()).payloads.fetch_add(1, SeqCst) };
     NonNull::<u8>::dangling().as_ptr().cast()
 }
+
+const PROVIDER: GufoVideoProvider = GufoVideoProvider {
+    preset: Some(preset),
+    duration_frames: Some(duration),
+    validate: Some(validate),
+    read_image_url: Some(read_image_url),
+    is_image: Some(is_image),
+    payload: Some(payload),
+};
 
 struct Store {
     jobs: *mut GufoVideoJobs,
@@ -261,16 +263,21 @@ struct Store {
 
 impl Store {
     fn new(name: &str) -> Self {
+        Self::with(name, PROVIDER)
+    }
+
+    fn with(name: &str, provider: GufoVideoProvider) -> Self {
         let root = std::env::temp_dir().join(format!("gufo-video-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let counts = Box::<Counts>::default();
         let host = GufoVideoJobsHost {
             context: (&raw const *counts).cast_mut().cast(),
+            provider,
             now: Some(now),
             new_id: Some(new_id),
-            duration_frames: Some(job_duration),
             parameters_json: Some(parameters_json),
             generate: Some(generate),
+            device_lost: Some(device_lost),
             release: Some(release),
             log: Some(log),
         };
@@ -278,6 +285,8 @@ impl Store {
             storage_root: gufo_ffi::Text::new(root.to_str().unwrap().as_bytes()),
             queue_capacity: 1000,
             artifact_ttl_seconds: 3600,
+            aliases: std::ptr::null(),
+            aliases_len: 0,
         };
         // SAFETY: both structs are valid, the callbacks are static, and
         // `counts` outlives the store.
@@ -287,20 +296,6 @@ impl Store {
         assert!(!jobs.is_null());
         COUNTS.set(&raw const *counts);
         Self { jobs, counts, root }
-    }
-
-    fn runner(&self) -> GufoApiVideoRunner {
-        GufoApiVideoRunner {
-            context: NonNull::<u8>::dangling().as_ptr().cast(),
-            jobs: self.jobs,
-            serves: Some(serves),
-            preset: Some(preset),
-            duration_frames: Some(duration),
-            validate: Some(validate),
-            read_image_url: Some(read_image_url),
-            is_image: Some(is_image),
-            payload: Some(payload),
-        }
     }
 
     /// Until every job is done.
@@ -329,7 +324,7 @@ impl Drop for Store {
     }
 }
 
-fn host(video: GufoApiVideoRunner) -> Host {
+fn host(video: *const GufoVideoJobs) -> Host {
     let host = GufoApiHost { video, ..table(std::ptr::null_mut()) };
     // SAFETY: the callbacks are static, and the tests keep the store.
     unsafe { Host::new(&host) }.unwrap()
@@ -364,7 +359,7 @@ fn post(host: &Host, members: &str) -> (u16, String) {
 #[test]
 fn what_the_model_answers() {
     let store = Store::new("answers");
-    let server = host(store.runner());
+    let server = host(store.jobs);
     let with = |members: &str| post(&server, &format!(r#""seconds":"5",{members}"#));
     let preset = |name: &str| with(&format!(r#""gufo":{{"preset":"{name}"}}"#));
     let raised = |text: &str| (0, text.to_owned());
@@ -398,24 +393,20 @@ fn what_the_model_answers() {
 
 #[test]
 fn a_model_without_a_callback_raises() {
-    let store = Store::new("absent");
-    let whole = store.runner();
-    for runner in [
-        GufoApiVideoRunner { preset: None, ..whole },
-        GufoApiVideoRunner { duration_frames: None, ..whole },
-        GufoApiVideoRunner { validate: None, ..whole },
-        GufoApiVideoRunner { read_image_url: None, ..whole },
-        GufoApiVideoRunner { payload: None, ..whole },
+    for provider in [
+        GufoVideoProvider { preset: None, ..PROVIDER },
+        GufoVideoProvider { duration_frames: None, ..PROVIDER },
+        GufoVideoProvider { validate: None, ..PROVIDER },
+        GufoVideoProvider { read_image_url: None, ..PROVIDER },
+        GufoVideoProvider { payload: None, ..PROVIDER },
     ] {
-        let reply = post(&host(runner), r#""seconds":5,"first_frame":"data:x""#);
+        let store = Store::with("absent", provider);
+        let reply = post(&host(store.jobs), r#""seconds":5,"first_frame":"data:x""#);
         assert_eq!(reply, (0, "the video model gave no answer".to_owned()));
     }
-    // Neither a model nor a store: no service.
-    for runner in [NO_VIDEO, GufoApiVideoRunner { jobs: std::ptr::null(), ..whole }] {
-        let (status, body) = ask(&host(runner), "GET", "/v1/videos/x", "", "");
-        assert_eq!(status, 503);
-        assert!(String::from_utf8(body).unwrap().contains("is not configured"));
-    }
+    let (status, body) = ask(&host(std::ptr::null()), "GET", "/v1/videos/x", "", "");
+    assert_eq!(status, 503);
+    assert!(String::from_utf8(body).unwrap().contains("is not configured"));
 }
 
 #[test]
@@ -449,7 +440,7 @@ fn ranges() {
 #[test]
 fn a_refused_allocation_raises_in_the_video_routes() {
     let store = Store::new("memory");
-    let server = host(store.runner());
+    let server = host(store.jobs);
     let long = "y".repeat(5_000);
     let request = |rest: &str| format!(r#"{{"model":"minimax-h3","prompt":"p",{rest}}}"#);
     let part = |name: &str, value: &str| {

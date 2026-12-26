@@ -1,0 +1,10 @@
+# Made: Windows values, no /proc and /sys.
+os Windows
+release 10.0.26200
+cpu AMD RYZEN AI MAX+ 395 w/ Radeon 8060S
+cpu_vendor AuthenticAMD
+cpu_logical 32
+cpu_physical 16
+mem_total 137000000000
+mem_available 90000000000
+hip 0000:c5:00.0|AMD Radeon 8060S Graphics|gfx1151|133143986176|20

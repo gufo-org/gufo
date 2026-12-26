@@ -547,14 +547,40 @@
       "category": "tts",
       "asset": "tts-custom",
       "service": "tts",
-      "variant": "custom"
+      "variant": "custom",
+      "ctest": [
+        {
+          "labels": [
+            "qwen3-tts-custom-gpu"
+          ],
+          "rules": [
+            "tts"
+          ],
+          "environment": {
+            "QWEN3_TTS_MODEL_ROOT": "asset"
+          }
+        }
+      ]
     },
     "qwen3-tts-design": {
       "title": "Qwen3-TTS design",
       "category": "tts",
       "asset": "tts-design",
       "service": "tts",
-      "variant": "design"
+      "variant": "design",
+      "ctest": [
+        {
+          "labels": [
+            "qwen3-tts-design-gpu"
+          ],
+          "rules": [
+            "tts"
+          ],
+          "environment": {
+            "QWEN3_TTS_VOICE_DESIGN_MODEL": "asset"
+          }
+        }
+      ]
     },
     "qwen-image-turbo": {
       "title": "Qwen-Image-2.1-Turbo",
@@ -1312,6 +1338,7 @@
         "tools/**",
         "schemas/**",
         "examples/**",
+        "src/serving/peers/**",
         "src/tooling/**",
         "include/gufo/ext/**",
         "assets/**",

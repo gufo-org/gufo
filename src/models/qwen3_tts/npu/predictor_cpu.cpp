@@ -6,25 +6,23 @@
 #include <immintrin.h>
 
 #include <algorithm>
-#include <atomic>
+#include <array>
 #include <cmath>
-#include <condition_variable>
-#include <cstdlib>
 #include <cstring>
-#include <exception>
-#include <mutex>
-#include <new>
 #include <stdexcept>
-#include <thread>
 #include <utility>
 #include <vector>
 
-#include "gufo/ext/experimental/cpu_topology.hpp"
+#include "gufo/ext/families/qwen/npu/cpu_avx512.hpp"
+#include "gufo/ext/families/qwen/npu/cpu_team.hpp"
 
 namespace gufo::models::qwen3_tts::npu {
+using namespace gufo::npu;
 namespace {
 
 constexpr int kBlock = 64;  // weights and inputs per scale
+// How far ahead to fetch weights: a core then waits on many lines at once.
+constexpr int kAhead = 8192;
 
 float FromBf16(std::uint16_t h) {
   const std::uint32_t bits = std::uint32_t(h) << 16;
@@ -32,22 +30,6 @@ float FromBf16(std::uint16_t h) {
   std::memcpy(&f, &bits, sizeof(f));
   return f;
 }
-
-// Cache-line aligned, for 512-bit loads. Huge-page advice measured no faster.
-template<typename T>
-struct AlignedArray {
-  T* data{};
-  explicit AlignedArray(std::size_t n) {
-    constexpr std::size_t kLine = 64;
-    const std::size_t bytes = (n * sizeof(T) + kLine - 1) / kLine * kLine;
-    data = static_cast<T*>(std::aligned_alloc(kLine, bytes));
-    if (!data)
-      throw std::bad_alloc();
-  }
-  ~AlignedArray() { std::free(data); }
-  AlignedArray(const AlignedArray&) = delete;
-  AlignedArray& operator=(const AlignedArray&) = delete;
-};
 
 // int8 rows, one scale per 64 weights.
 struct Matrix {
@@ -98,7 +80,7 @@ void Quantize(const float* x, int begin, int end, Input* out) {
   }
 }
 
-// y[j][r] = row r times x[j] for rows [begin, end) and 1 or 2 inputs.
+// y[j][r] = row r times x[j] for rows [begin, end) and kRows inputs.
 template<int kRows>
 void Multiply(const Matrix& m, const Input* x, float* const* y, int begin,
               int end) {
@@ -110,7 +92,7 @@ void Multiply(const Matrix& m, const Input* x, float* const* y, int begin,
     for (auto& v : sum)
       v = _mm512_setzero_ps();
     for (int b = 0; b < blocks; ++b, w += kBlock) {
-      _mm_prefetch(reinterpret_cast<const char*>(w + 2048), _MM_HINT_T0);
+      _mm_prefetch(reinterpret_cast<const char*>(w + kAhead), _MM_HINT_T0);
       const __m512i lo = _mm512_cvtepi8_epi16(
           _mm256_load_si256(reinterpret_cast<const __m256i*>(w)));
       const __m512i hi = _mm512_cvtepi8_epi16(
@@ -129,37 +111,6 @@ void Multiply(const Matrix& m, const Input* x, float* const* y, int begin,
   }
 }
 
-__m512 Exp(__m512 x) {
-  x = _mm512_min_ps(_mm512_max_ps(x, _mm512_set1_ps(-87.f)),
-                    _mm512_set1_ps(87.f));
-  const __m512 n =
-      _mm512_roundscale_ps(_mm512_mul_ps(x, _mm512_set1_ps(1.44269504f)),
-                           _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-  const __m512 r =
-      _mm512_fnmadd_ps(n, _mm512_set1_ps(1.42860677e-6f),
-                       _mm512_fnmadd_ps(n, _mm512_set1_ps(0.693145752f), x));
-  __m512 p = _mm512_set1_ps(1.98756912e-4f);
-  for (const float c : {1.39304355e-3f, 8.33345205e-3f, 4.16664124e-2f,
-                        1.66666672e-1f, 0.5f, 1.f, 1.f})
-    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(c));
-  return _mm512_scalef_ps(p, n);
-}
-
-// out = x / rms(x) * weight over n values (a multiple of 16).
-void Norm(const float* x, const float* weight, int n, float eps, float* out) {
-  __m512 sum = _mm512_setzero_ps();
-  for (int i = 0; i < n; i += 16) {
-    const __m512 v = _mm512_loadu_ps(x + i);
-    sum = _mm512_fmadd_ps(v, v, sum);
-  }
-  const __m512 inverse = _mm512_set1_ps(
-      1.f / std::sqrt(_mm512_reduce_add_ps(sum) / float(n) + eps));
-  for (int i = 0; i < n; i += 16)
-    _mm512_storeu_ps(
-        out + i, _mm512_mul_ps(_mm512_mul_ps(_mm512_loadu_ps(x + i), inverse),
-                               _mm512_loadu_ps(weight + i)));
-}
-
 }  // namespace
 
 struct CpuPredictor::Impl {
@@ -171,61 +122,44 @@ struct CpuPredictor::Impl {
     Matrix qkv{kQ + 2 * kKv, kHidden}, o{kHidden, kQ}, gate{kInner, kHidden},
         up{kInner, kHidden}, down{kHidden, kInner};
     std::vector<float> input_norm, post_norm, q_norm, k_norm;
-    std::vector<float> keys, values;  // [kv head][position][dim]
+    std::vector<float> keys, values;  // [kv head][sequence][position][dim]
   };
 
   std::vector<std::unique_ptr<Weights>> layers;
   std::vector<std::unique_ptr<Matrix>> heads;
   std::vector<float> final_norm, cos_sin;  // [position][cos, sin]
   float eps;
-  int vocabulary, threads;
+  int vocabulary;
+  CpuTeam few, many;
+  CpuTeam* team{&few};  // of the current frame
 
-  // Shared scratch, two rows each.
-  alignas(64) float qkv[2][kQ + 2 * kKv], mixed[2][kQ], product[2][kHidden],
-      act[2][kInner];
-  Input mixed_in[2], act_in[2];
+  Impl(int threads, int batch_threads) : few(threads), many(batch_threads) {}
 
-  // One Run, read by every thread.
+  static constexpr int kMaxRows = 2 * kSequences;
+  // Shared scratch.
+  alignas(64) float qkv[kMaxRows][kQ + 2 * kKv], mixed[kMaxRows][kQ],
+      product[kMaxRows][kHidden], act[kMaxRows][kInner];
+  Input mixed_in[kMaxRows], act_in[kMaxRows];
+
+  // One Run, read by every thread: `rows` in all, `each` of a sequence.
   const float* x{};
-  int rows{}, position{}, head{};
+  int rows{}, each{}, position{}, head{};
   float* logits{};
 
-  std::vector<std::thread> team;
-  std::mutex mutex;
-  std::condition_variable wake, ended;
-  const std::function<void()>* body{};
-  std::exception_ptr error;
-  bool stop{};
-  std::uint64_t frame{}, finished{};
-  alignas(64) std::atomic<std::uint64_t> job{0};
-  alignas(64) std::atomic<bool> asleep{true};
-  alignas(64) std::atomic<int> waiting{0};
-  alignas(64) std::atomic<std::uint64_t> phase{0};
-
-  void Barrier() {
-    const std::uint64_t now = phase.load(std::memory_order_relaxed);
-    if (waiting.fetch_add(1, std::memory_order_acq_rel) + 1 == threads) {
-      waiting.store(0, std::memory_order_relaxed);
-      phase.store(now + 1, std::memory_order_release);
-      return;
-    }
-    while (phase.load(std::memory_order_acquire) == now)
-      _mm_pause();
-  }
-
-  // This thread's part of n items, in steps of `unit`.
-  void Part(int t, int n, int unit, int* begin, int* end) const {
-    const int units = n / unit;
-    *begin = units * t / threads * unit;
-    *end = units * (t + 1) / threads * unit;
-  }
-
-  void Product(const Matrix& m, const Input* in, float* const* y, int begin,
-               int end) const {
-    if (rows == 2)
-      Multiply<2>(m, in, y, begin, end);
-    else
-      Multiply<1>(m, in, y, begin, end);
+  // Reads a part of the weights once for all inputs, which come from a cache.
+  static void Product(const Matrix& m, const Input* in, float* const* y,
+                      int count, int begin, int end) {
+    static constexpr auto kMultiply = [] {
+      return []<int... kI>(std::integer_sequence<int, kI...>) {
+        return std::array{&Multiply<kI + 1>...};
+      }(std::make_integer_sequence<int, 8>());
+    }();
+    // As many rows as the second-level cache holds beside the inputs.
+    const int part = count > 8 ? std::max(1, (256 << 10) / m.k) : end - begin;
+    for (int b = begin; b < end; b += part)
+      for (int j = 0; j < count; j += 8)
+        kMultiply[std::size_t(std::min(count - j, 8) - 1)](
+            m, in + j, y + j, b, std::min(end, b + part));
   }
 
   // Normalizes one head and rotates it by its position.
@@ -244,11 +178,16 @@ struct CpuPredictor::Impl {
     }
   }
 
-  // The kv head's two query heads of one row over the cache.
+  // Where a sequence's entries of a kv head begin.
+  static std::size_t CacheAt(int kv, int sequence) {
+    return std::size_t(kv * kSequences + sequence) * kCapacity * kHeadDim;
+  }
+
+  // The kv head's two query heads of one row over its sequence's cache.
   void Attend(Weights& w, int row, int kv) {
-    const int visible = position + row + 1;
-    const float* keys = w.keys.data() + kv * kCapacity * kHeadDim;
-    const float* values = w.values.data() + kv * kCapacity * kHeadDim;
+    const int visible = position + row % each + 1;
+    const float* keys = w.keys.data() + CacheAt(kv, row / each);
+    const float* values = w.values.data() + CacheAt(kv, row / each);
     for (int h = 2 * kv; h < 2 * kv + 2; ++h) {
       const float* q = qkv[row] + h * kHeadDim;
       alignas(64) float s[16] = {};
@@ -280,8 +219,12 @@ struct CpuPredictor::Impl {
   // Every thread runs the same layers on its own copy of the residual rows
   // and its own part of each product.
   void Step(int t) {
-    alignas(64) float residual[2][kHidden], normed[kHidden];
-    alignas(64) Input in[2];
+    alignas(64) float residual[kMaxRows][kHidden], normed[kHidden],
+        up[kMaxRows][kInner];
+    alignas(64) Input in[kMaxRows];
+    float *y[kMaxRows], *z[kMaxRows], *g[kMaxRows], *u[kMaxRows];
+    for (int r = 0; r < rows; ++r)
+      y[r] = qkv[r], z[r] = product[r], g[r] = act[r], u[r] = up[r];
     const int n = rows;
     for (int r = 0; r < n; ++r)
       std::memcpy(residual[r], x + r * kHidden, sizeof(residual[r]));
@@ -302,130 +245,61 @@ struct CpuPredictor::Impl {
     for (auto& layer : layers) {
       Weights& w = *layer;
       enter(w.input_norm);
-      Part(t, w.qkv.n, 16, &b, &e);
-      float* y[2] = {qkv[0], qkv[1]};
-      Product(w.qkv, in, y, b, e);
-      Barrier();
-      Part(t, kKvHeads, 1, &b, &e);
-      for (int kv = b; kv < e; ++kv)
-        for (int r = 0; r < n; ++r) {
-          const int at = position + r;
+      team->Part(t, w.qkv.n, 16, &b, &e);
+      Product(w.qkv, in, y, n, b, e);
+      team->Barrier();
+      // A head of a sequence is the unit of work.
+      team->Part(t, kKvHeads * (n / each), 1, &b, &e);
+      for (int unit = b; unit < e; ++unit)
+        for (int kv = unit % kKvHeads, r = unit / kKvHeads * each,
+                 end = r + each;
+             r < end; ++r) {
+          const int at = position + r % each;
           for (int h = 2 * kv; h < 2 * kv + 2; ++h)
             Rotate(qkv[r] + h * kHeadDim, w.q_norm.data(), at);
           float* key = qkv[r] + kQ + kv * kHeadDim;
           Rotate(key, w.k_norm.data(), at);
-          const std::size_t slot = std::size_t(kv * kCapacity + at) * kHeadDim;
+          const std::size_t slot =
+              CacheAt(kv, r / each) + std::size_t(at) * kHeadDim;
           std::memcpy(w.keys.data() + slot, key, kHeadDim * 4);
           std::memcpy(w.values.data() + slot, key + kKv, kHeadDim * 4);
           Attend(w, r, kv);
           Quantize(mixed[r], 2 * kv * kHeadDim, (2 * kv + 2) * kHeadDim,
                    &mixed_in[r]);
         }
-      Barrier();
-      Part(t, kHidden, 16, &b, &e);
-      float* z[2] = {product[0], product[1]};
-      Product(w.o, mixed_in, z, b, e);
-      Barrier();
+      team->Barrier();
+      team->Part(t, kHidden, 16, &b, &e);
+      Product(w.o, mixed_in, z, n, b, e);
+      team->Barrier();
       add();
       enter(w.post_norm);
-      Part(t, kInner, kBlock, &b, &e);
-      float up[2][kInner];
-      float *g[2] = {act[0], act[1]}, *u[2] = {up[0], up[1]};
-      Product(w.gate, in, g, b, e);
-      Product(w.up, in, u, b, e);
+      team->Part(t, kInner, kBlock, &b, &e);
+      Product(w.gate, in, g, n, b, e);
+      Product(w.up, in, u, n, b, e);
       for (int r = 0; r < n; ++r) {
-        for (int i = b; i < e; i += 16) {
-          const __m512 v = _mm512_load_ps(act[r] + i);
-          const __m512 d = _mm512_add_ps(
-              _mm512_set1_ps(1.f), Exp(_mm512_sub_ps(_mm512_setzero_ps(), v)));
-          _mm512_store_ps(
-              act[r] + i,
-              _mm512_div_ps(_mm512_mul_ps(v, _mm512_loadu_ps(up[r] + i)), d));
-        }
+        for (int i = b; i < e; i += 16)
+          _mm512_store_ps(act[r] + i,
+                          _mm512_mul_ps(Silu(_mm512_load_ps(act[r] + i)),
+                                        _mm512_loadu_ps(up[r] + i)));
         Quantize(act[r], b, e, &act_in[r]);
       }
-      Barrier();
-      Part(t, kHidden, 16, &b, &e);
-      Product(w.down, act_in, z, b, e);
-      Barrier();
+      team->Barrier();
+      team->Part(t, kHidden, 16, &b, &e);
+      Product(w.down, act_in, z, n, b, e);
+      team->Barrier();
       add();
     }
     if (logits) {
-      Norm(residual[n - 1], final_norm.data(), kHidden, eps, normed);
-      Quantize(normed, 0, kHidden, &in[0]);
-      Part(t, vocabulary, 16, &b, &e);
-      Multiply<1>(*heads[std::size_t(head)], in, &logits, b, e);
-    }
-    Barrier();
-  }
-
-  // Joins the threads started so far.
-  void Stop() noexcept {
-    {
-      std::lock_guard lock(mutex);
-      stop = true;
-    }
-    asleep.store(true);
-    wake.notify_all();
-    for (auto& t : team)
-      t.join();
-    team.clear();
-  }
-
-  void Start() {
-    std::vector<std::vector<int>> groups =
-        gufo::platform::LastLevelCacheGroups();
-    // Pin only when every group has a CPU for each thread placed in it: two
-    // spinning threads on one CPU wait a time slice at every barrier.
-    for (std::size_t g = 0; g < groups.size(); ++g) {
-      std::size_t placed = 0;
-      for (int t = 0; t < threads; ++t)
-        placed += std::size_t(t) * groups.size() / threads == g;
-      if (groups[g].size() < placed) {
-        groups.clear();
-        break;
+      const int last = n / each;
+      for (int q = 0; q < last; ++q) {
+        Norm(residual[(q + 1) * each - 1], final_norm.data(), kHidden, eps,
+             normed);
+        Quantize(normed, 0, kHidden, &in[q]);
+        y[q] = logits + std::size_t(q) * std::size_t(vocabulary);
       }
+      team->Part(t, vocabulary, 16, &b, &e);
+      Product(*heads[std::size_t(head)], in, y, last, b, e);
     }
-    for (int t = 0; t < threads; ++t)
-      team.emplace_back([this, t, groups] {
-        // Half of the threads on each CCD: each has its own path to memory.
-        if (!groups.empty())
-          gufo::platform::PinCurrentThread(
-              groups[std::size_t(t) * groups.size() / threads]);
-        std::uint64_t seen = 0, done = 0;
-        for (;;) {
-          {
-            std::unique_lock lock(mutex);
-            wake.wait(lock, [&] { return stop || frame != seen; });
-            if (stop)
-              return;
-            seen = frame;
-          }
-          if (t == 0) {
-            std::exception_ptr failure;
-            try {
-              (*body)();
-            } catch (...) {
-              failure = std::current_exception();
-            }
-            asleep.store(true, std::memory_order_release);
-            std::lock_guard lock(mutex);
-            error = failure;
-            finished = seen;
-            ended.notify_all();
-            continue;
-          }
-          while (!asleep.load(std::memory_order_acquire)) {
-            const std::uint64_t now = job.load(std::memory_order_acquire);
-            if (now == done) {
-              _mm_pause();
-              continue;
-            }
-            done = now;
-            Step(t);
-          }
-        }
-      });
   }
 };
 
@@ -435,12 +309,15 @@ bool CpuPredictor::Supported() {
          __builtin_cpu_supports("avx512dq") &&
          __builtin_cpu_supports("avx512vl") &&
          __builtin_cpu_supports("avx512vnni") &&
-         gufo::platform::AllowedCpus().size() >= std::size_t(kThreads);
+         CpuTeam::Allowed() >= kMinThreads;
 }
 
 CpuPredictor::CpuPredictor(int layers, int heads, int vocabulary, float eps,
                            float theta, int threads)
-    : impl_(std::make_unique<Impl>()) {
+    // Heads are the unit of work.
+    : impl_(std::make_unique<Impl>(
+          std::clamp(threads, 1, std::min(kKvHeads, CpuTeam::Allowed())),
+          std::clamp(kBatchThreads, 1, std::max(1, CpuTeam::Allowed() / 2)))) {
   // Products split their rows in blocks of 16.
   if (layers < 1 || heads < 1 || vocabulary < 16 || vocabulary % 16 != 0)
     throw std::invalid_argument(
@@ -448,7 +325,6 @@ CpuPredictor::CpuPredictor(int layers, int heads, int vocabulary, float eps,
   Impl& m = *impl_;
   m.eps = eps;
   m.vocabulary = vocabulary;
-  m.threads = std::clamp(threads, 1, kKvHeads);  // heads are the unit of work
   for (int l = 0; l < layers; ++l)
     m.layers.push_back(std::make_unique<Impl::Weights>());
   for (int h = 0; h < heads; ++h)
@@ -459,17 +335,9 @@ CpuPredictor::CpuPredictor(int layers, int heads, int vocabulary, float eps,
         const double a = p * std::pow(double(theta), -double(i) / kHeadDim);
         m.cos_sin.push_back(float(sine ? std::sin(a) : std::cos(a)));
       }
-  try {
-    m.Start();
-  } catch (...) {
-    m.Stop();  // a thread failed to start: joinable threads must not leak
-    throw;
-  }
 }
 
-CpuPredictor::~CpuPredictor() {
-  impl_->Stop();
-}
+CpuPredictor::~CpuPredictor() = default;
 
 void CpuPredictor::SetLayer(int layer, const Layer& s) {
   Impl::Weights& w = *impl_->layers.at(std::size_t(layer));
@@ -488,7 +356,7 @@ void CpuPredictor::SetLayer(int layer, const Layer& s) {
   w.post_norm.assign(s.post_norm, s.post_norm + kHidden);
   w.q_norm.assign(s.q_norm, s.q_norm + kHeadDim);
   w.k_norm.assign(s.k_norm, s.k_norm + kHeadDim);
-  w.keys.resize(std::size_t(kKvHeads) * kCapacity * kHeadDim);
+  w.keys.resize(Impl::CacheAt(kKvHeads, 0));
   w.values.resize(w.keys.size());
 }
 
@@ -502,33 +370,27 @@ void CpuPredictor::SetFinalNorm(const float* weights) {
   impl_->final_norm.assign(weights, weights + kHidden);
 }
 
-void CpuPredictor::Frame(const std::function<void()>& body) {
-  Impl& m = *impl_;
-  std::unique_lock lock(m.mutex);
-  m.body = &body;
-  m.asleep.store(false, std::memory_order_release);
-  const std::uint64_t id = ++m.frame;
-  m.wake.notify_all();
-  m.ended.wait(lock, [&] { return m.finished == id; });
-  if (m.error)
-    std::rethrow_exception(std::exchange(m.error, nullptr));
+void CpuPredictor::Frame(int sequences, const std::function<void()>& body) {
+  impl_->team = sequences < kMany ? &impl_->few : &impl_->many;
+  impl_->team->Session(body);
 }
 
-void CpuPredictor::Run(const float* x, int rows, int position, int head,
-                       float* logits) {
+void CpuPredictor::Run(const float* x, int sequences, int rows, int position,
+                       int head, float* logits) {
   Impl& m = *impl_;
   // Checked before the other threads see the job, so a throw leaves them
   // waiting for the next one.
-  if ((rows != 1 && rows != 2) || position < 0 || position + rows > kCapacity ||
-      head < 0 || head >= int(m.heads.size()))
+  if (sequences < 1 || sequences > kSequences || (rows != 1 && rows != 2) ||
+      position < 0 || position + rows > kCapacity || head < 0 ||
+      head >= int(m.heads.size()))
     throw std::out_of_range("CpuPredictor::Run: rows, position or head");
   m.x = x;
-  m.rows = rows;
+  m.rows = sequences * rows;
+  m.each = rows;
   m.position = position;
   m.head = head;
   m.logits = logits;
-  m.job.fetch_add(1, std::memory_order_release);
-  m.Step(0);
+  m.team->Run([&m](int t) { m.Step(t); });
 }
 
 }  // namespace gufo::models::qwen3_tts::npu
@@ -550,8 +412,8 @@ CpuPredictor::~CpuPredictor() = default;
 void CpuPredictor::SetLayer(int, const Layer&) {}
 void CpuPredictor::SetHead(int, const std::uint16_t*) {}
 void CpuPredictor::SetFinalNorm(const float*) {}
-void CpuPredictor::Frame(const std::function<void()>&) {}
-void CpuPredictor::Run(const float*, int, int, int, float*) {}
+void CpuPredictor::Frame(int, const std::function<void()>&) {}
+void CpuPredictor::Run(const float*, int, int, int, int, float*) {}
 
 }  // namespace gufo::models::qwen3_tts::npu
 

@@ -12,8 +12,6 @@
 #include "src/serving/audio/cpp/tts_service.hpp"
 #include "src/serving/text/generation_metrics.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
-#include "src/serving/vision/image_service/cpp/image_service.hpp"
-#include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 
 namespace gufo::server {
 namespace {
@@ -70,10 +68,7 @@ std::string LlamaMetrics(TextGenerationBackend& b) {
 
 }  // namespace
 
-/// Passes every served model to `add`, in listing order.
-void VisitModels(TextGenerationBackend* backend,
-                 const VideoJobService* video_jobs, const TtsService* tts,
-                 const AsrService* asr, const ImageService* images,
+void VisitModels(const TtsService* tts, const AsrService* asr,
                  const std::function<void(const GufoApiModel&)>& add) {
   const auto add_all =
       [&](const std::string& primary, const std::vector<std::string>& aliases,
@@ -87,75 +82,20 @@ void VisitModels(TextGenerationBackend* backend,
                .gufo = {},
                .modalities = 0});
       };
-  if (backend != nullptr) {
-    const std::uint32_t modalities =
-        GUFO_API_TEXT |
-        (backend->request_capabilities().images ? GUFO_API_IMAGE : 0U);
-    for (const auto& id : backend->model_ids())
-      add({.id = Slice(id),
-           .owned_by = Slice("gufo"),
-           .context_length = backend->max_context(),
-           .root = {},
-           .capability = {},
-           .gufo = {},
-           .modalities = modalities});
-  }
-  if (video_jobs != nullptr && video_jobs->ready()) {
-    const auto add_video = [&](std::string_view id, std::string_view root) {
-      add({.id = Slice(id),
-           .owned_by = Slice("operator-supplied-minimax"),
-           .context_length = 0,
-           .root = Slice(root),
-           .capability = Slice("video"),
-           .gufo = {},
-           .modalities = 0});
-    };
-    add_video("minimax-h3", {});
-    for (const std::string_view preset :
-         {"minimax-h3-exact", "minimax-h3-fast", "minimax-h3-aggressive",
-          "minimax-h3-dev", "minimax-h3-fullres"})
-      add_video(preset, "minimax-h3");
-    // Configured `--served-model-name` aliases of the root model (#957).
-    for (const auto& alias : video_jobs->model_aliases())
-      add_video(alias, "minimax-h3");
-  }
   if (tts != nullptr && tts->ready())
     add_all(tts->model_id(), tts->model_aliases(), "operator-supplied-qwen",
             "audio_tts");
   if (asr != nullptr && asr->ready())
     add_all(asr->model_id(), asr->model_aliases(), "operator-supplied-qwen",
             "audio_asr");
-  if (images != nullptr)
-    add_all(images->model_id(), images->model_aliases(),
-            "operator-supplied-qwen", "image");
 }
 
 void VisitProps(const TextGenerationBackend& b,
                 const std::function<void(const GufoApiProps&)>& visit) {
-  const std::string model = b.model_id();
-  const std::string path = b.model_path();
-  const std::string build = b.build_info();
   const auto shared = b.shared_state();
-  const auto defaults = b.sampling_defaults();
-  const auto sampling = defaults.Resolve(b.reasoning_defaults().enabled);
-  visit({.model = Slice(model),
-         .model_path = Slice(path),
-         .build_info = Slice(build),
-         .slots = b.session_states().size(),
+  visit({.slots = b.session_states().size(),
          .shared_state = shared.has_value(),
-         .max_prompt_tokens = shared ? shared->max_prompt_tokens : 0,
-         .context = b.max_context(),
-         .images = b.request_capabilities().images,
-         .temperature = sampling.temperature,
-         .top_k = static_cast<double>(static_cast<int>(sampling.top_k)),
-         .top_p = sampling.top_p,
-         .min_p = sampling.min_p,
-         .seed = static_cast<double>(static_cast<long long>(sampling.seed)),
-         .repeat_penalty = sampling.repeat_penalty,
-         .repeat_last_n = static_cast<double>(sampling.repeat_last_n),
-         .frequency_penalty = sampling.frequency_penalty,
-         .presence_penalty = sampling.presence_penalty,
-         .max_tokens = defaults.max_tokens});
+         .max_prompt_tokens = shared ? shared->max_prompt_tokens : 0});
 }
 
 void VisitSlots(const TextGenerationBackend& b,

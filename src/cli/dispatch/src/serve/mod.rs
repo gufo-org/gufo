@@ -27,11 +27,9 @@ pub(crate) use crate::values::{
     GufoCliSigned, GufoCliString, GufoCliUnsigned, signed, string, texts, unsigned,
 };
 
-pub(crate) use image::GufoCliServeImage;
 pub(crate) use model::GufoCliServeModel;
 pub(crate) use speech::GufoCliServeSpeech;
 pub(crate) use text::GufoCliServeLlm;
-pub(crate) use video::GufoCliServeVideo;
 
 /// `NAME=VALUE`, as `--voice` and `--lora` give it.
 #[repr(C)]
@@ -51,8 +49,6 @@ pub struct GufoCliServeRequest {
     pub provider_options: *const GufoCliBytes,
     pub provider_option_count: usize,
     pub llm: *const GufoCliServeLlm,
-    pub video: *const GufoCliServeVideo,
-    pub image: *const GufoCliServeImage,
     pub speech: *const GufoCliServeSpeech,
     /// A model whose service this command owns.
     pub model: *const GufoCliServeModel,
@@ -82,8 +78,6 @@ impl Request {
             provider_options: options.as_ptr(),
             provider_option_count: options.len(),
             llm: std::ptr::null(),
-            video: std::ptr::null(),
-            image: std::ptr::null(),
             speech: std::ptr::null(),
             model: std::ptr::null(),
             check_only: missing.is_some(),
@@ -97,16 +91,10 @@ impl Request {
                 request.llm = &config;
                 run(&request)
             }
-            Modality::Video(config) => {
-                let (config, _arrays) = config.ffi();
-                request.video = &config;
+            Modality::Video(config) => config.serve(|model| {
+                request.model = model;
                 run(&request)
-            }
-            Modality::Image(config) => {
-                let (config, _arrays) = config.ffi();
-                request.image = &config;
-                run(&request)
-            }
+            }),
             Modality::Speech(config) => {
                 let (config, _arrays) = config.ffi();
                 request.speech = &config;
@@ -121,6 +109,10 @@ impl Request {
                 run(&request)
             }),
             Modality::Rerank(config) => config.serve(|model| {
+                request.model = model;
+                run(&request)
+            }),
+            Modality::Image(config) => config.serve(|model| {
                 request.model = model;
                 run(&request)
             }),
@@ -233,6 +225,30 @@ impl Modality {
             Modality::Rerank(config) => &config.model,
             Modality::Media(config) => &config.model,
         }
+    }
+
+    /// The subcommand and the name other processes learn: the first served
+    /// name, or the last part of `--model`, never a path.
+    pub(crate) fn identity(&self) -> (&'static str, String) {
+        let (kind, names) = match self {
+            Modality::Text(config) => ("llm", &config.served_model_names),
+            Modality::Video(config) => ("video", &config.served_model_names),
+            Modality::Image(config) => ("image", &config.served_model_names),
+            Modality::Speech(config) => {
+                (if config.tts { "tts" } else { "asr" }, &config.served_model_names)
+            }
+            Modality::Embedding(config) => ("embedding", &config.served_model_names),
+            Modality::Decision(config) => ("decision", &config.served_model_names),
+            Modality::Rerank(config) => ("rerank", &config.served_model_names),
+            Modality::Media(config) => ("media", &config.served_model_names),
+        };
+        let path = os_string(self.model());
+        let last = || {
+            let name = std::path::Path::new(&path).file_name().unwrap_or_default();
+            name.to_string_lossy().into_owned()
+        };
+        let name = names.first().map(|name| String::from_utf8_lossy(name).into_owned());
+        (kind, name.unwrap_or_else(last))
     }
 }
 

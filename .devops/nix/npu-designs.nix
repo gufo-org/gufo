@@ -1,4 +1,4 @@
-# The in-tree NPU designs (src/platform/npu/kernels, src/families/*/npu/kernels),
+# The in-tree NPU designs (src/{platform,families/*,models/*}/npu/kernels),
 # compiled with IRON on their own (cmake/npu-designs), one derivation per
 # design. Changing one kernel preserves cached outputs for the others; Gufo
 # installs their combined result.

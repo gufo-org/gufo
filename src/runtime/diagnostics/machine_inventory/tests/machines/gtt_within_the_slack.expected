@@ -1,0 +1,203 @@
+=== gtt
+127734992896 45223235584 2147483648
+=== inventory text
+=== Hardware and Software Inventory ===
+
+CPU Model           : AMD RYZEN AI MAX+ 395 w/ Radeon 8060S (32 threads, x86_64)
+System Memory       : 123 GiB (LPDDR5X (Unified))
+GPU Model           : AMD Radeon 8060S Graphics [gfx1151, 40 CUs] (available)
+Linux Kernel        : 7.3.7
+ROCm Version        : 10.1.0
+=== inventory json
+{
+  "cpu": {
+    "modelName": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "vendor": "AuthenticAMD",
+    "architecture": "x86_64",
+    "logicalCores": 32,
+    "physicalCores": 16,
+    "numaNodes": 1,
+    "source": "/proc/cpuinfo"
+  },
+  "memory": {
+    "totalBytes": 132566831104,
+    "availableBytes": 81640239104,
+    "freeBytes": 27002093568,
+    "memoryType": "LPDDR5X (Unified)",
+    "isUnified": true,
+    "source": "/proc/meminfo"
+  },
+  "gpu": {
+    "name": "AMD Radeon 8060S Graphics",
+    "architecture": "gfx1151",
+    "rawArchName": "gfx1151",
+    "computeUnits": 40,
+    "totalMemoryBytes": 133143986176,
+    "driverName": "amdgpu",
+    "pciId": "1002:1587",
+    "pciSlot": "0000:c5:00.0",
+    "powerMode": "auto",
+    "clockState": "unavailable (sysfs unreadable or power-managed)",
+    "availability": "available",
+    "temperatures": {
+      "edge_temperature_c": "57.00"
+    },
+    "source": "HIP + /sys/class/drm"
+  },
+  "toolchain": {
+    "kernelRelease": "7.3.7",
+    "amdgpuStatus": "loaded",
+    "rocmVersion": "10.1.0",
+    "cxxCompiler": "GCC 16.2.0",
+    "cppStandard": "C++20",
+    "source": "Nix Toolchain Pins + Linux UAPI"
+  }
+}
+=== fingerprint text
+=== Machine Fingerprint ===
+Fingerprint ID      : 5bba08ade3c22d1e4f3dc5cd5c6a1e05f5e49da8ede3565d5bb10fde12312404
+Target Platform     : x86_64-linux (Linux 7.3.7)
+CPU Model           : AMD RYZEN AI MAX+ 395 w/ Radeon 8060S (32 threads)
+GPU Architecture    : AMD Radeon 8060S Graphics [gfx1151, 40 CUs]
+Pinned Toolchain    : ROCm 10.1.0
+=== fingerprint json
+{
+  "schemaVersion": "1.0.0",
+  "fingerprintId": "5bba08ade3c22d1e4f3dc5cd5c6a1e05f5e49da8ede3565d5bb10fde12312404",
+  "canonical": {
+  "cppStandard": "C++20",
+  "cpuArchitecture": "x86_64",
+  "cpuLogicalCores": 32,
+  "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+  "cpuPhysicalCores": 16,
+  "cxxCompiler": "GCC 16.2.0",
+  "gpuArchitecture": "gfx1151",
+  "gpuComputeUnits": 40,
+  "gpuDriver": "amdgpu",
+  "gpuName": "AMD Radeon 8060S Graphics",
+  "gpuPciId": "1002:1587",
+  "kernelRelease": "7.3.7",
+  "memoryTotalBytes": 132566831104,
+  "memoryType": "LPDDR5X (Unified)",
+  "rocmVersion": "10.1.0",
+  "schemaVersion": "1.0.0"
+}
+}
+=== facts
+fingerprint_id 5bba08ade3c22d1e4f3dc5cd5c6a1e05f5e49da8ede3565d5bb10fde12312404
+os_name Linux
+target_platform x86_64-linux
+kernel_release 7.3.7
+amdgpu_status loaded
+rocm_version 10.1.0
+engine_revision abc1234
+cpu_model AMD RYZEN AI MAX+ 395 w/ Radeon 8060S
+logical_cores 32
+physical_cores 16
+memory_total_bytes 132566831104
+memory_available_bytes 81640239104
+cgroup_limit_bytes 0
+memory_type LPDDR5X (Unified)
+gpu_name AMD Radeon 8060S Graphics
+gpu_architecture gfx1151
+compute_units 40
+gpu_driver amdgpu
+gpu_pci_id 1002:1587
+gpu_power_mode auto
+gpu_availability available
+hip_device_index 0
+gpu_supported 1
+gpu_product AMD Strix Halo GPU (gfx1151, Radeon 8060S/8050S)
+=== gtt advice
+127734992896,45223235584,2147483648,128271863808,0,1
+=== compatibility all supported=true text
+=== Compatibility Verdict: [supported] ===
+
+  - platform [supported]
+      Detected   : x86_64-linux
+      Required   : x86_64-linux or x86_64-windows
+  - gpu [supported]
+      Detected   : gfx1151
+      Required   : gfx1151 or gfx1150
+  - kernel_driver [supported]
+      Detected   : amdgpu: loaded
+      Required   : amdgpu: loaded
+=== compatibility all supported=true json
+{
+  "overallVerdict": "supported",
+  "items": [
+    {
+      "component": "platform",
+      "verdict": "supported",
+      "detectedValue": "x86_64-linux",
+      "requiredValue": "x86_64-linux or x86_64-windows",
+      "evidence": "CPU architecture / host OS",
+      "remediationHint": "None"
+    },
+    {
+      "component": "gpu",
+      "verdict": "supported",
+      "detectedValue": "gfx1151",
+      "requiredValue": "gfx1151 or gfx1150",
+      "evidence": "HIP + /sys/class/drm",
+      "remediationHint": "None"
+    },
+    {
+      "component": "kernel_driver",
+      "verdict": "supported",
+      "detectedValue": "amdgpu: loaded",
+      "requiredValue": "amdgpu: loaded",
+      "evidence": "/sys/class/drm",
+      "remediationHint": "None"
+    }
+  ]
+}
+=== compatibility platform supported=true text
+=== Compatibility Verdict: [supported] ===
+
+  - platform [supported]
+      Detected   : x86_64-linux
+      Required   : x86_64-linux or x86_64-windows
+=== compatibility platform supported=true json
+{
+  "overallVerdict": "supported",
+  "items": [
+    {
+      "component": "platform",
+      "verdict": "supported",
+      "detectedValue": "x86_64-linux",
+      "requiredValue": "x86_64-linux or x86_64-windows",
+      "evidence": "CPU architecture / host OS",
+      "remediationHint": "None"
+    }
+  ]
+}
+=== compatibility gpu supported=true text
+=== Compatibility Verdict: [supported] ===
+
+  - gpu [supported]
+      Detected   : gfx1151
+      Required   : gfx1151 or gfx1150
+=== compatibility gpu supported=true json
+{
+  "overallVerdict": "supported",
+  "items": [
+    {
+      "component": "gpu",
+      "verdict": "supported",
+      "detectedValue": "gfx1151",
+      "requiredValue": "gfx1151 or gfx1150",
+      "evidence": "HIP + /sys/class/drm",
+      "remediationHint": "None"
+    }
+  ]
+}
+=== compatibility npu supported=true text
+=== Compatibility Verdict: [supported] ===
+
+=== compatibility npu supported=true json
+{
+  "overallVerdict": "supported",
+  "items": [
+  ]
+}

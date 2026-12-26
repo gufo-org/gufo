@@ -6,12 +6,14 @@ use crate::ffi::{
     GufoApiCaller, GufoApiCancel, GufoApiCompleted, GufoApiCompletion, GufoApiLora,
     GufoApiLoraListing, GufoApiTextEnded, GufoApiTextEndedFn, GufoApiTextRunner,
 };
-use crate::host::{Raised, bytes, view};
+use crate::host::{Raised, ask, bytes, view};
 use crate::memory::{copy, no_memory};
 use gufo_chat_request::GufoChatSampling;
 use gufo_chat_request::completion::Completion;
 use gufo_ffi::guard;
+use gufo_model_record::ModelRecord;
 use std::ffi::c_void;
+use std::sync::Arc;
 
 /// Why the scheduler refused or stopped a request.
 #[derive(Debug)]
@@ -161,15 +163,20 @@ impl<'a> TextModel<'a> {
         Self::run(&mut no_value::<()>, &mut |_| Ok(()), call)
     }
 
-    pub fn lora_count(self) -> usize {
-        self.runner.lora_count
-    }
-
-    pub fn serves(self, name: &str) -> bool {
-        // SAFETY: `new` requires the context valid; the view outlives the call.
-        self.runner
-            .serves_model
-            .is_some_and(|call| unsafe { call(self.runner.context, view(name.as_bytes())) != 0 })
+    /// The record of the model as it is now.
+    pub fn served(self) -> Result<Arc<ModelRecord>, Raised> {
+        let mut record = std::ptr::null();
+        if let Some(call) = self.runner.served {
+            // The sink only reports errors here, so there is nothing to visit.
+            ask(&mut (), |error, out| {
+                // SAFETY: `new` requires the context valid; the sink matches
+                // `out`.
+                unsafe { call(self.runner.context, &raw mut record, error, out) }
+            })?;
+        }
+        // SAFETY: the callback gives this reference away.
+        unsafe { gufo_model_record::take(record) }
+            .ok_or_else(|| Raised(b"the text model has no record".to_vec()))
     }
 
     /// Runs a callback of the table. `read` makes the result while the views
@@ -187,14 +194,16 @@ impl<'a> TextModel<'a> {
     pub fn check_sampling(self, options: &GufoChatSampling) -> Result<(), Stop> {
         let call = self.runner.check_sampling.ok_or_else(silent)?;
         Self::run(&mut no_value::<()>, &mut |_| Ok(()), |ended, out| {
-            // SAFETY: as for `serves`; the options outlive the call.
+            // SAFETY: as for `served`; the options outlive the call.
             unsafe { call(self.runner.context, options, ended, out) };
         })
     }
 
-    /// Lends `request` to `call` as the C interface names it.
+    /// Lends `request` to `call` as the C interface names it. Without a limit
+    /// of its own it gets the server's.
     pub fn lend<T>(
         request: &Completion,
+        served: &ModelRecord,
         call: impl FnOnce(&GufoApiCompletion) -> Result<T, Stop>,
     ) -> Result<T, Stop> {
         // At most four, so not sized by the request.
@@ -203,7 +212,10 @@ impl<'a> TextModel<'a> {
         let streaming = &request.streaming;
         call(&GufoApiCompletion {
             prompt: view(request.prompt.as_bytes()),
-            max_tokens: request.max_tokens.unwrap_or(0),
+            max_tokens: match request.max_tokens {
+                None | Some(0) => served.settings.max_tokens,
+                Some(limit) => limit as usize,
+            },
             sampling: &raw const request.sampling,
             stops: stops.as_ptr(),
             stops_len: stops.len(),
@@ -225,11 +237,12 @@ impl<'a> TextModel<'a> {
         self,
         caller: Caller<'_>,
         request: &Completion,
+        served: &ModelRecord,
         cancel: GufoApiCancel,
         read: impl FnOnce(&GufoApiCompleted) -> Result<T, Raised>,
     ) -> Result<T, Stop> {
         let call = self.runner.complete.ok_or_else(silent)?;
-        Self::lend(request, |completion| {
+        Self::lend(request, served, |completion| {
             let caller = caller.views();
             let (mut read, mut answer) = (Some(read), None);
             let stopped = Self::run(
@@ -239,7 +252,7 @@ impl<'a> TextModel<'a> {
                 &mut |_| Ok(()),
                 |ended, out| {
                     let completed = on_value::<(), GufoApiCompleted>;
-                    // SAFETY: as for `serves`; the request and what it names
+                    // SAFETY: as for `served`; the request and what it names
                     // outlive the call.
                     unsafe {
                         call(
@@ -279,7 +292,7 @@ impl<'a> TextModel<'a> {
             },
             |ended, out| {
                 let (caller, text) = (caller.views(), view(text.as_bytes()));
-                // SAFETY: as for `serves`; the views outlive the call.
+                // SAFETY: as for `served`; the views outlive the call.
                 unsafe { call(self.runner.context, &raw const caller, text, ended, out) };
             },
         )
@@ -309,7 +322,7 @@ impl<'a> TextModel<'a> {
     pub fn list_lora(self, adapter: &mut dyn FnMut(&GufoApiLoraListing)) -> Result<(), Stop> {
         let call = self.runner.list_lora.ok_or_else(silent)?;
         Self::run(adapter, &mut |_| Ok(()), |ended, out| {
-            // SAFETY: as for `serves`.
+            // SAFETY: as for `served`.
             unsafe { call(self.runner.context, on_value::<(), GufoApiLoraListing>, ended, out) };
         })
     }
@@ -318,7 +331,7 @@ impl<'a> TextModel<'a> {
         let call = self.runner.replace_lora.ok_or_else(silent)?;
         let lora = adapters(entries)?;
         Self::run(&mut no_value::<()>, &mut |_| Ok(()), |ended, out| {
-            // SAFETY: as for `serves`; the list outlives the call.
+            // SAFETY: as for `served`; the list outlives the call.
             unsafe { call(self.runner.context, lora.as_ptr(), lora.len(), ended, out) };
         })
     }

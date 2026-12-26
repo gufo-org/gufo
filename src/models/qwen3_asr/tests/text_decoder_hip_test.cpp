@@ -25,6 +25,7 @@
 #include "src/models/qwen3_asr/prompt.hpp"
 #include "src/models/qwen3_asr/tokenizer.hpp"
 #include "tests/support/model_path.hpp"
+#include "tests/support/source_path.hpp"
 
 namespace qwen3_asr_hip = gufo::models::qwen3_asr::hip;
 namespace qwen3_asr = gufo::models::qwen3_asr;
@@ -544,6 +545,18 @@ Npy<Element> ReadNpy(const std::filesystem::path& path,
   return result;
 }
 
+// The model computes in bfloat16; the files hold the bits of its values.
+Npy<float> ReadBf16(const std::filesystem::path& path) {
+  const Npy<std::uint16_t> bits = ReadNpy<std::uint16_t>(path, "<u2");
+  Npy<float> result{.values = std::vector<float>(bits.values.size()),
+                    .shape = bits.shape};
+  std::ranges::transform(
+      bits.values, result.values.begin(), [](std::uint16_t value) {
+        return std::bit_cast<float>(static_cast<std::uint32_t>(value) << 16U);
+      });
+  return result;
+}
+
 struct Quality {
   double cosine;
   double relative_l2;
@@ -595,36 +608,29 @@ int main() {
   CheckBatchedOps();
   const std::filesystem::path model_root =
       gufo::testing::ModelPath("qwen3-asr", "QWEN3_ASR_MODEL_ROOT");
-  const char* configured_artifacts = std::getenv("QWEN3_ASR_ARTIFACTS");
-  // No default location: the test skips unless QWEN3_ASR_ARTIFACTS is set.
-  const std::filesystem::path artifacts =
-      configured_artifacts != nullptr ? configured_artifacts : "";
-  if (artifacts.empty() || model_root.empty() ||
-      !std::filesystem::is_regular_file(model_root / "config.json") ||
-      !std::filesystem::is_regular_file(artifacts / "prompt_ids.npy") ||
-      !std::filesystem::is_regular_file(artifacts / "audio_final.npy") ||
-      !std::filesystem::is_regular_file(artifacts /
-                                        "text_layer0_prefill.npy") ||
-      !std::filesystem::is_regular_file(artifacts / "prefill_logits.npy")) {
-    std::cerr << "SKIP qwen3_asr_text_decoder_hip_test: model or artifacts "
-                 "unavailable\n";
+  if (model_root.empty()) {
+    std::cerr << "SKIP qwen3_asr_text_decoder_hip_test: no model given\n";
     return 77;
   }
+  Check(std::filesystem::is_regular_file(model_root / "config.json"),
+        "no config.json in " + model_root.string());
+  const std::filesystem::path artifacts =
+      gufo::testing::SourcePath(GUFO_QWEN3_ASR_REFERENCE);
 
   const Npy<std::int32_t> prompt_i32 =
       ReadNpy<std::int32_t>(artifacts / "prompt_ids.npy", "<i4");
-  const Npy<float> audio = ReadNpy<float>(artifacts / "audio_final.npy", "<f4");
+  const Npy<float> audio = ReadBf16(artifacts / "audio_final_bf16.npy");
   const Npy<float> expected_layer0 =
-      ReadNpy<float>(artifacts / "text_layer0_prefill.npy", "<f4");
+      ReadBf16(artifacts / "text_layer0_prefill_bf16.npy");
   const Npy<float> expected_logits =
-      ReadNpy<float>(artifacts / "prefill_logits.npy", "<f4");
+      ReadBf16(artifacts / "prefill_logits_bf16.npy");
   const Npy<std::int32_t> expected_generated =
       ReadNpy<std::int32_t>(artifacts / "generated_ids.npy", "<i4");
-  Check(prompt_i32.shape == std::vector<std::size_t>({1, 211}),
+  Check(prompt_i32.shape == std::vector<std::size_t>({1, 145}),
         "prompt fixture shape changed");
-  Check(audio.shape == std::vector<std::size_t>({196, 2048}),
+  Check(audio.shape == std::vector<std::size_t>({130, 2048}),
         "audio fixture shape changed");
-  Check(expected_layer0.shape == std::vector<std::size_t>({1, 211, 2048}),
+  Check(expected_layer0.shape == std::vector<std::size_t>({1, 145, 2048}),
         "text layer-0 fixture shape changed");
   Check(expected_logits.shape == std::vector<std::size_t>({151936}),
         "prefill-logit fixture shape changed");
@@ -720,9 +726,8 @@ int main() {
   Check(transcription.language == "English",
         "native generated language differs from official reference");
   Check(transcription.text ==
-            "Uh huh. Oh yeah, yeah. He wasn't even that big when I started "
-            "listening to him, but and his solo music didn't do overly well, "
-            "but he did very well when he started writing for other people.",
+            "It is said with truth that every building is constructed stone by "
+            "stone, and the same may be said of knowledge. Extract.",
         "native decoded transcript differs from official reference");
 
   std::cout << "PASS qwen3_asr_text_decoder_hip_test load_s="

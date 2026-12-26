@@ -214,6 +214,25 @@ struct InferenceBackend::Impl {
     ReasoningOptions reasoning_defaults;
     std::string model_path;
     std::string build_info;
+    /// What the members above say, for the routes.
+    std::optional<ModelRecord> record;
+    [[nodiscard]] ModelRecord MakeRecord() const {
+      std::vector<std::string> names{model_id};
+      names.insert(names.end(), extra_model_ids.begin(), extra_model_ids.end());
+      return ModelRecord({
+          .names = std::move(names),
+          .path = model_path,
+          .version = build_info,
+          .context = max_context,
+          .images = supports_images,
+          .lora_count = registry ? registry->size() : 0,
+          .max_tokens = sampling_defaults.max_tokens,
+          .reasoning = reasoning_defaults,
+          .sampling = {sampling_defaults.Resolve({}),
+                       sampling_defaults.Resolve(false),
+                       sampling_defaults.Resolve(true)},
+      });
+    }
 #if defined(GUFO_HAS_TP2)
     /// Rank 0 of a TP2 pair: the runner that sends rank 1 each model call,
     /// the control channel and the broker of rank 1's responses.
@@ -638,6 +657,13 @@ struct InferenceBackend::Impl {
     return state;
   }
 
+  /// Makes `next` the state that readers get from now on. The caller holds
+  /// `state_mutex`.
+  void Publish(std::shared_ptr<State> next) {
+    next->record = next->MakeRecord();
+    state = std::move(next);
+  }
+
   static Result GenerateScheduled(
       std::shared_ptr<const State> current,
       std::vector<TextRunnerToken> prompt_tokens,
@@ -827,7 +853,7 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
             std::move(store), std::nullopt, /*peer_budget=*/true,
             pair->link.load_timeout);
         const std::lock_guard<std::mutex> lock(impl_->state_mutex);
-        impl_->state = std::move(new_state);
+        impl_->Publish(std::move(new_state));
         return true;
       }
       new_state->response_broker = std::make_shared<TpResponseBroker>(
@@ -891,7 +917,7 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
 #endif
     {
       const std::lock_guard<std::mutex> lock(impl_->state_mutex);
-      impl_->state = std::move(new_state);
+      impl_->Publish(std::move(new_state));
     }
     return true;
   } catch (const std::bad_alloc&) {
@@ -1256,6 +1282,11 @@ ReasoningOptions InferenceBackend::reasoning_defaults() const {
   return state != nullptr ? state->reasoning_defaults : ReasoningOptions{};
 }
 
+ModelRecord InferenceBackend::served() const {
+  const auto state = impl_->Snapshot();
+  return state != nullptr ? *state->record : TextGenerationBackend::served();
+}
+
 InferenceBackend::InitialOutputState InferenceBackend::initial_output_state(
     const ChatRequest& request) const {
   const auto state = impl_->Snapshot();
@@ -1283,7 +1314,7 @@ void InferenceBackend::set_served_artifact(const std::string& model_path,
   auto updated = std::make_shared<Impl::State>(*impl_->state);
   updated->model_path = model_path;
   updated->build_info = build_info;
-  impl_->state = std::move(updated);
+  impl_->Publish(std::move(updated));
 }
 
 void InferenceBackend::set_model_ids(std::vector<std::string> model_ids) {
@@ -1299,7 +1330,7 @@ void InferenceBackend::set_model_ids(std::vector<std::string> model_ids) {
   updated->extra_model_ids.assign(
       std::make_move_iterator(model_ids.begin() + 1),
       std::make_move_iterator(model_ids.end()));
-  impl_->state = std::move(updated);
+  impl_->Publish(std::move(updated));
 }
 
 void InferenceBackend::set_sampling_defaults(
@@ -1314,7 +1345,7 @@ void InferenceBackend::set_sampling_defaults(
   updated->sampling_defaults.max_tokens = max_tokens;
   updated->sampling_defaults.sampling = sampling_config;
   updated->sampling_defaults.supplied = supplied;
-  impl_->state = std::move(updated);
+  impl_->Publish(std::move(updated));
 }
 
 void InferenceBackend::set_reasoning_defaults(
@@ -1325,7 +1356,7 @@ void InferenceBackend::set_reasoning_defaults(
   }
   auto updated = std::make_shared<Impl::State>(*impl_->state);
   updated->reasoning_defaults = reasoning;
-  impl_->state = std::move(updated);
+  impl_->Publish(std::move(updated));
 }
 
 InferenceBackend::Result InferenceBackend::complete(

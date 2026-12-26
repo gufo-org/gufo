@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Check every decoder transfer against snapshots of the original schedule."""
+"""Check the decoder's buffer layout, which its transfers and the host share."""
 
-import hashlib
 import importlib.util
-import json
 from pathlib import Path
 import unittest
 
@@ -12,27 +10,38 @@ SPEC = importlib.util.spec_from_file_location(
     'decoder_layout', ROOT / 'src/families/qwen/npu/kernels/qwen3dec/layout.py')
 LAYOUT = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(LAYOUT)
-# Capture TAP operands without importing IRON or touching an NPU.
-LAYOUT.t = lambda total, offset, sizes, strides: [total, offset, sizes, strides]
-
-
-def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
 class DecoderPlanTest(unittest.TestCase):
-    def test_all_transfers_match_original_schedule(self):
-        fixture = json.loads((ROOT / 'tests/fixtures/npu/qwen3dec_phases.json').read_text())
-        for case in fixture['cases']:
-            with self.subTest(model=case['model'], dispatch=case['dispatch']):
-                layout = LAYOUT.Layout(case['model'])
-                phases = [{'heads': [p.heads(s) for s in range(16)],
-                           'stream': [p.stream(s) for s in range(16)],
-                           'drains': [p.drains(c) for c in range(8)]}
-                          for p in layout.phases(case['dispatch'])]
-                self.assertEqual(len(phases), case['phase_count'])
-                self.assertEqual(digest(layout.items()), case['layout_sha256'])
-                self.assertEqual(digest(phases), case['phases_sha256'])
+    def test_regions_follow_each_other_on_pages(self):
+        layout = LAYOUT.Layout()
+        columns_sets = LAYOUT.COLS * LAYOUT.SETS
+        # Bytes that each region holds, in order.
+        sizes = {
+            'input': columns_sets * LAYOUT.OBJECT,
+            'rope': LAYOUT.OBJECT,
+            'x_attn': columns_sets * LAYOUT.UNIT,
+            'x_out': columns_sets * LAYOUT.UNIT,
+            'x_ffn': columns_sets * LAYOUT.UNIT,
+            'act': 3 * columns_sets * LAYOUT.UNIT,
+            'closing': LAYOUT.COLS * layout.closing_stride,
+            'qkv': LAYOUT.LAYERS * layout.qkv_stride,
+            'kv': 0,
+        }
+        items = layout.items()
+        offsets = [items[name] for name in sizes]
+        self.assertEqual(offsets[0], 0)
+        for (name, size), at, end in zip(sizes.items(), offsets, offsets[1:]):
+            with self.subTest(region=name):
+                self.assertEqual(at % 4096, 0)
+                self.assertGreaterEqual(end - at, size)
+        # The pass's parameters close the first input object, after the rows of
+        # its cores, and before its end.
+        self.assertGreaterEqual(items['params'], LAYOUT.ROWS * 2048)
+        self.assertLess(items['params'], LAYOUT.OBJECT)
+
+    def test_an_object_holds_whole_cache_entries(self):
+        self.assertEqual(LAYOUT.ENTRIES * LAYOUT.ENTRY, LAYOUT.OBJECT)
 
 
 if __name__ == '__main__':

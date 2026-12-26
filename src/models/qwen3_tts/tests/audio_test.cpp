@@ -84,11 +84,29 @@ void TestDownsampleAntiAlias() {
         "above-Nyquist energy is filtered instead of aliased");
 }
 
+void TestSpeechFrames() {
+  // The encoder works its way down with a rounded up length per layer, which
+  // is one frame for every started 1920 samples at 24 kHz.
+  for (const std::uint32_t rate : {8000U, 16000U, 22050U, 24000U, 44100U}) {
+    for (const std::size_t samples :
+         {1U, 1279U, 1280U, 1281U, 1919U, 1920U, 1921U, 3528U, 3529U, 49999U}) {
+      const std::size_t resampled =
+          qwen3_tts::ResampleMono(MakeSine(rate, 200.0, samples), 24000).size();
+      Check(qwen3_tts::SpeechFrames(MakeSine(rate, 200.0, samples)) ==
+                (resampled + 1919) / 1920,
+            "frames of " + std::to_string(samples) + " samples at " +
+                std::to_string(rate) + " Hz");
+    }
+  }
+  Check(qwen3_tts::SpeechFrames({}) == 0, "no audio has no frames");
+}
+
 }  // namespace
 
 int main() {
   TestIdentityAndMonoMix();
   TestDownsampleAntiAlias();
+  TestSpeechFrames();
   std::cout << "PASS qwen3_tts_audio_test\n";
   return 0;
 }

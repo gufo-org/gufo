@@ -12,6 +12,7 @@
 #include "src/models/qwen3_tts/audio.hpp"
 #include "src/models/qwen3_tts/loader.hpp"
 #include "src/models/qwen3_tts/npu/cpu_conv.hpp"
+#include "src/models/qwen3_tts/npu/encoders_cpu.hpp"
 #include "src/models/qwen3_tts/npu/npu_common.hpp"
 #include "src/models/qwen3_tts/npu/npu_conv.hpp"
 
@@ -75,6 +76,8 @@ struct TransformerLayer {
 
 struct SpeechEncoderNpuRuntime::Impl {
   LoadResult model;
+  std::unique_ptr<CpuSpeechEncoder>
+      cpu;  // does it all; the rest is unused then
   std::vector<Conv> convolutions;
   std::vector<Residual> residuals;
   std::vector<TransformerLayer> transformers;
@@ -122,7 +125,33 @@ struct SpeechEncoderNpuRuntime::Impl {
     return embedding;
   }
 
+  // With AVX-512 BF16, as every CPU beside an XDNA2 NPU has it.
+  bool LoadCpu() {
+    const auto& c = model.config.speech_tokenizer;
+    if (!CpuEncodersSupported() ||
+        c.encoder_num_attention_heads != CpuSpeechEncoder::kHeads ||
+        c.encoder_head_dim != CpuSpeechEncoder::kHeadDim)
+      return false;
+    std::vector<std::vector<float>> codebooks;
+    codebooks.push_back(Codebook(
+        "encoder.quantizer.semantic_residual_vector_quantizer.layers.0."
+        "codebook."));
+    for (std::size_t g = 0; g + 1 < kCodeGroups; ++g)
+      codebooks.push_back(Codebook(
+          "encoder.quantizer.acoustic_residual_vector_quantizer.layers." +
+          std::to_string(g) + ".codebook."));
+    cpu = std::make_unique<CpuSpeechEncoder>(
+        [&](const std::string& name) { return Weight("encoder." + name); },
+        CpuSpeechEncoder::Transformer{int(c.encoder_sliding_window),
+                                      float(c.encoder_norm_eps),
+                                      float(c.encoder_rope_theta)},
+        std::move(codebooks));
+    return true;
+  }
+
   void Load() {
+    if (LoadCpu())
+      return;
     const std::array<const char*, 6> names{
         "encoder.encoder.layers.0.conv",  "encoder.encoder.layers.3.conv",
         "encoder.encoder.layers.6.conv",  "encoder.encoder.layers.9.conv",
@@ -239,6 +268,10 @@ std::unique_ptr<SpeechEncoderNpuRuntime> SpeechEncoderNpuRuntime::Create(
 }
 
 // As SpeechEncoderHipRuntime::Encode.
+bool SpeechEncoderNpuRuntime::Independent() const noexcept {
+  return impl_->cpu != nullptr;
+}
+
 bool SpeechEncoderNpuRuntime::Encode(const AudioBuffer& audio,
                                      hip::SpeechEncoderOutput* output,
                                      std::string* error,
@@ -258,6 +291,12 @@ bool SpeechEncoderNpuRuntime::Encode(const AudioBuffer& audio,
     if (x.empty())
       throw std::invalid_argument(
           "Qwen3-TTS speech encoder requires reference audio");
+    if (m.cpu) {
+      output->codes = m.cpu->Encode(x);
+      output->code_groups = kCodeGroups;
+      output->frames = output->codes.size() / kCodeGroups;
+      return true;
+    }
     RoundAll(x);
     std::size_t length = x.size();
     std::vector<float> current = m.convolutions[0].Run(x, length);

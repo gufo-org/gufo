@@ -15,8 +15,8 @@ namespace gufo::cache::testing {
 struct TieredDirectory {
   // Type-erased owner: TemporaryDirectory has internal linkage, which a
   // member of a header-defined type cannot name.
-  std::shared_ptr<const void> owner{
-      std::make_shared<const TemporaryDirectory>("gufo-tiered-test")};
+  std::shared_ptr<const void> owner{std::make_shared<const TemporaryDirectory>(
+      "gufo-tiered-test", MemoryDirectory())};
   std::filesystem::path path{
       static_cast<const TemporaryDirectory*>(owner.get())->path()};
 };

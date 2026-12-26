@@ -235,8 +235,8 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   if (speculative && !EnsureRollback(session, n - 1, error_msg))
     return false;
   PinnedInputGuard pinned_inputs{this, stream_};
-  // Start the disk rows before protecting checkpoint rows, which can commit
-  // device pages: layer 0 alone cannot hide the whole read.
+  // Start a prompt's disk rows before protecting checkpoint rows, which can
+  // commit device pages: layer 0 alone cannot hide the whole read.
   if (session.continuation_hooks_) {
     const auto end =
         session.position_ + static_cast<std::uint32_t>(tokens.size());
@@ -245,12 +245,17 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
         c.compress_ratio > 0 ? end / c.compress_ratio : session.blocks_);
   }
   const auto ngram = session.ngram_;
+  // The layers before PLE do not read the rows. A short verification queues
+  // them first: the GPU would otherwise wait for the host's row lookup, and
+  // its few reads finish beside those layers. Plain one-token passes gain
+  // nothing from that order.
+  const bool late_rows = speculative && n <= kVecBatch && c.ple_layer > 0;
   if (c.ple_layer >= 0) {
     if (ngram_ == nullptr) {
       AssignError(error_msg, "n-gram table is not open");
       return false;
     }
-    if (!PleFetch(session, tokens, speculative, error_msg)) {
+    if (!late_rows && !PleFetch(session, tokens, speculative, error_msg)) {
       return false;
     }
   }
@@ -411,6 +416,8 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
            (plan == nullptr || n_logits == 0 ||
             ReadLoraStatus(s_.logits, n_logits, error_msg));
   };
+  if (late_rows && !PleFetch(session, tokens, speculative, error_msg))
+    return false;
   // The prefix is already queued. Wait once before the suffix so recording
   // its graph can reuse these pinned rows while the eager pass executes.
   if (graph && ple_pending_ && !WaitPle(error_msg)) {
@@ -1006,14 +1013,15 @@ bool Executor::MixerInput(const DeviceLayer& l, std::uint32_t il,
       l.ssm_alpha_beta.type == GgmlType::kF16 &&
       l.ssm_alpha_beta.cols == l.ssm_in.cols && !HasMixerInputLora(l);
   mix_next_ = l.linear ? &l.ssm_in : &l.attn_qkv;
-  // The mixer's own small reads leave DRAM idle in one-token steps.
+  // The mixer's own small reads leave DRAM idle in decode passes.
   // A sparse layer's indexer then runs beside the input projection, which
   // reads DRAM at full rate: warm the indexer's weights instead.
-  if (rows == 1 && sparse && !l.linear)
+  if (sparse && !l.linear)
     Prefetch(rows, &l.indexer_k, kPrefetchInputBytes, &l.indexer_q,
              kPrefetchInputBytes);
-  else if (rows == 1)
-    Prefetch(rows, mix_next_, kPrefetchInputBytes);
+  else
+    Prefetch(rows, mix_next_,
+             rows == 1 ? kPrefetchInputBytes : kPrefetchRowsInputBytes);
   const bool ok = HcMix(l.hc_attn, s_.res, normed, s_.mixed, s_.inject, rows,
                         error_msg, half_only);
   mix_next_ = nullptr;

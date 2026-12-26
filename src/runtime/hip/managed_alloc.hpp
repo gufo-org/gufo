@@ -29,6 +29,7 @@ namespace gufo::hip {
     // The error is sticky; clear it so later calls do not see it.
     (void)hipGetLastError();
   }
+  CountManaged(bytes);
   return hipSuccess;
 }
 

@@ -1,7 +1,12 @@
 #include "src/cli/serve/serve_request.hpp"
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -10,10 +15,61 @@
 
 #include "src/cli/cli_host.hpp"
 #include "src/cli/video/video.hpp"
+#include "src/ext/host_budget.hpp"
+#include "src/ext/memory_need.hpp"
+#include "src/ext/memory_need_observer.hpp"
+#include "src/ext/process_gtt.hpp"
+#include "src/runtime/diagnostics/machine_inventory.hpp"
+#include "src/runtime/hip/heap_placement.hpp"
 #include "src/runtime/logging/logging.hpp"
+#include "src/runtime/mem/ledger.hpp"
+#include "src/runtime/mem/releasable.hpp"
+
+struct GufoCliServer : gufo::server::LoadedServer {
+  using LoadedServer::LoadedServer;
+};
 
 namespace gufo::cli {
 namespace {
+
+std::string ReadText(const char* path) {
+  std::ifstream file(path);
+  return {std::istreambuf_iterator<char>(file), {}};
+}
+
+/// What the machine has for GPU memory. Cgroup limits stay out: whether the
+/// kernel charges GPU memory to them shows only once it is taken. False when
+/// /proc/meminfo describes a container, when the GPU's use is unknown, and
+/// when its memory is what the BIOS reserves, which the host does not see.
+bool ReadMachine(GufoCliPeersMachine* found) {
+  if (ext::ProcMeminfoIsLxcfs(ReadText("/proc/self/mountinfo")))
+    return false;
+  const auto meminfo = ReadText("/proc/meminfo");
+  const auto available = ext::MeminfoAvailableBytes(meminfo);
+  const auto sample = ext::MeminfoSample(meminfo);
+  // The integrated GPU is the one with the most host memory. What a card
+  // beside it uses of that memory counts as well.
+  diagnostics::GttUsage largest;
+  std::uint64_t used = 0;
+  std::size_t card = 0;
+  while (const auto gtt = diagnostics::QueryGtt(card++)) {
+    used += gtt->used_bytes;
+    if (gtt->total_bytes > largest.total_bytes)
+      largest = *gtt;
+  }
+  if (!available || !sample || largest.vram_bytes >= largest.total_bytes)
+    return false;
+  *found = {.total_bytes = sample->total,
+            .available_bytes = *available,
+            .gpu_used_bytes = used,
+            .gpu_free_bytes = largest.total_bytes -
+                              std::min(largest.used_bytes, largest.total_bytes),
+            // The cache of ZFS.
+            .hidden_cache = !ReadText("/proc/spl/kstat/zfs/arcstats").empty()};
+  return true;
+}
+
+void (*need_announced)() = nullptr;
 
 std::span<const GufoCliServePair> Pairs(const GufoCliServePair* items,
                                         std::size_t count) {
@@ -106,34 +162,6 @@ server::TextServeConfig TextOf(const GufoCliServeLlm& options) {
   return text;
 }
 
-server::VideoServeConfig VideoOf(const GufoCliServeVideo& options) {
-  server::VideoServeConfig video;
-  video.model = PathOf(options.model);
-  Set(options.root, &video.root);
-  video.manifest = options.manifest.set ? PathOf(options.manifest.value)
-                                        : DefaultH3SourceManifest();
-  Set(options.ttl_seconds, &video.ttl_seconds);
-  video.served_model_names =
-      Strings(options.served_model_names, options.served_model_name_count);
-  return video;
-}
-
-server::ImageServeConfig ImageOf(const GufoCliServeImage& options) {
-  server::ImageServeConfig image;
-  image.model = PathOf(options.model);
-  image.served_model_names =
-      Strings(options.served_model_names, options.served_model_name_count);
-  for (const auto& lora : Pairs(options.loras, options.lora_count))
-    image.loras.files.emplace_back(Native(lora.name), PathOf(lora.value));
-  if (options.lora_default_count != 0) {
-    for (const auto& lora :
-         std::span(options.lora_defaults, options.lora_default_count))
-      image.loras.defaults.push_back({Native(lora.name), lora.scale});
-  }
-  Set(options.steps_default, &image.steps_default);
-  return image;
-}
-
 server::SpeechServeConfig SpeechOf(const GufoCliServeSpeech& options) {
   server::SpeechServeConfig speech;
   speech.tts = options.tts;
@@ -165,6 +193,10 @@ ext::Capability CapabilityOf(GufoCliModelKind kind) {
       return ext::Capability::kFramePostprocess;
     case GUFO_CLI_MODEL_OBJECT_GENERATION:
       return ext::Capability::kObjectGeneration;
+    case GUFO_CLI_MODEL_IMAGE:
+      return ext::Capability::kImageGeneration;
+    case GUFO_CLI_MODEL_VIDEO:
+      return ext::Capability::kVideoGeneration;
     case GUFO_CLI_MODEL_DECISION:
       break;
   }
@@ -172,19 +204,21 @@ ext::Capability CapabilityOf(GufoCliModelKind kind) {
 }
 
 server::ModelServeConfig ModelOf(const GufoCliServeModel& options) {
+  std::filesystem::path manifest;
+  if (options.manifest.set)
+    manifest = PathOf(options.manifest.value);
+  else if (options.kind == GUFO_CLI_MODEL_VIDEO)
+    manifest = DefaultH3SourceManifest();
   return {.capability = CapabilityOf(options.kind),
           .model = PathOf(options.model),
           .launch = &options.launch,
           .served_model_name = Native(options.served_model_name),
           .projector = Native(options.mmproj),
-          .context = options.context};
+          .context = options.context,
+          .manifest = std::move(manifest)};
 }
 
 server::ServeModalityConfig ModalityOf(const GufoCliServeRequest& request) {
-  if (request.video != nullptr)
-    return VideoOf(*request.video);
-  if (request.image != nullptr)
-    return ImageOf(*request.image);
   if (request.speech != nullptr)
     return SpeechOf(*request.speech);
   if (request.model != nullptr)
@@ -207,6 +241,81 @@ server::ServeConfig ServeConfigOf(const GufoCliServeRequest& request) {
         .provider = std::string(View(request.model_provider)),
         .extension = std::string(View(request.model_extension))};
   return config;
+}
+
+GufoCliServer* OpenServer(GufoCliRegistry* registry,
+                          const GufoCliServeRequest* request,
+                          GufoServedModel* served, std::int32_t* exit_code,
+                          bool* print_usage) noexcept {
+  auto server = std::make_unique<GufoCliServer>(registry->registry,
+                                                ServeConfigOf(*request));
+  const auto result = server->Load();
+  // Rust writes to the same streams after the callback returns.
+  FlushOutput();
+  if (!result) {
+    *served = server->Served();
+    return server.release();
+  }
+  server.reset();
+  FlushOutput();
+  *exit_code = result->exit_code;
+  *print_usage = result->print_usage;
+  return nullptr;
+}
+
+void CloseServer(GufoCliServer* server) noexcept {
+  delete server;
+  FlushOutput();
+}
+
+const GufoCliPeersHost& PeersHost() noexcept {
+  static constexpr GufoCliPeersHost kHost{
+      .beat_ms = 5000,
+      .log =
+          [](std::uint32_t level, GufoCliBytes component,
+             GufoCliBytes text) noexcept {
+            server::Logger::Log(static_cast<server::LogLevel>(level),
+                                View(component), View(text));
+          },
+      .memory =
+          [](GufoCliPeersMemory* found) noexcept {
+            found->held_bytes = ext::ReadProcessGttBytes();
+            const auto& ledger = mem::StateLedger::Process();
+            const auto totals = ledger.Totals();
+            const auto grant = ledger.LenderGrantBytes();
+            found->promised_bytes =
+                totals.outstanding_bytes + (grant > totals.lendable_bytes
+                                                ? grant - totals.lendable_bytes
+                                                : 0);
+            const auto need = ext::AnnouncedNeed();
+            found->need_bytes = need ? need->ready_bytes() : 0;
+            found->need_managed_bytes = need ? need->managed_bytes : 0;
+            found->managed_bytes = hip::ManagedBytes();
+            found->need_error_bytes =
+                need && need->error_bytes
+                    ? *need->error_bytes
+                    : std::numeric_limits<std::uint64_t>::max();
+            found->need_weight_bytes = need ? need->weight_bytes : 0;
+            found->need_state_bytes = need ? need->state_bytes : 0;
+            found->releasable_bytes = totals.pooled_bytes +
+                                      totals.lendable_bytes +
+                                      mem::ReleasableMemory::Process().bytes();
+          },
+      .machine =
+          [](GufoCliPeersMachine* found) noexcept {
+            try {
+              return ReadMachine(found);
+            } catch (...) {
+              return false;
+            }
+          },
+      .observe_need =
+          [](void (*announced)()) noexcept {
+            need_announced = announced;
+            ext::SetNeedObserver([]() noexcept { need_announced(); });
+          },
+  };
+  return kHost;
 }
 
 }  // namespace gufo::cli

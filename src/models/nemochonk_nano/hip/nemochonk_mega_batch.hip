@@ -7,6 +7,7 @@
 
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels_common.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_batch.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_waits.hpp"
 
 namespace gufo::models::nemochonk::hipk {
 
@@ -42,25 +43,12 @@ enum : int {
   kBSyncAb = 0,  // alpha/beta projection blocks done
   kBSyncPrep,    // GdpPrep rows done
   kBSyncExit = 3,
-  kBSyncErr = 4,  // a wait gave up (sticky; never expected)
   kBSyncPair = 8,
   kBSyncConv = kBSyncPair + kBPairs,
   kBSyncHead = kBSyncConv + kBPairs,
   kBSyncGate = kBSyncHead + kGdpHeads,
   kBSyncWords = kBSyncGate + kBStripes,
 };
-
-/// Waits (the whole wave, uniformly) until *w >= target. Bounded: after
-/// about a second it sets the error word and returns instead of hanging.
-__device__ inline void BatchWait(unsigned* w, unsigned target, unsigned* err) {
-  for (unsigned i = 0; i < (1u << 24); ++i) {
-    if (__hip_atomic_load(w, __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_AGENT) >=
-        target)
-      return;
-    __builtin_amdgcn_s_sleep(2);
-  }
-  __hip_atomic_store(err, 1u, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
-}
 
 /// GdpMegaKernel's PairProjRow: first output row of projection block lb of
 /// head pair p (its q rows, then its k and v rows of each step).
@@ -116,7 +104,7 @@ __global__ __launch_bounds__(kBThreads) __attribute__((
   __shared__ __attribute__((aligned(16))) float4 lds[kLds];
   auto* sx = reinterpret_cast<float4(*)[4][kWave]>(lds);
   unsigned* sync = A.sync;
-  unsigned* err = sync + kBSyncErr;
+  const WaitBound waits = A.waits;
   const int tid = static_cast<int>(threadIdx.x);
   const int lane = tid % kWave;
   // Uniform, so that a wave's rows and head address from scalar registers.
@@ -138,8 +126,7 @@ __global__ __launch_bounds__(kBThreads) __attribute__((
         sync + kBSyncExit, waves, __ATOMIC_ACQ_REL, __HIP_MEMORY_SCOPE_AGENT);
     if (old + waves == total_waves)
       for (int i = 0; i < kBSyncWords; ++i)
-        if (i != kBSyncErr)
-          sync[i] = 0;
+        sync[i] = 0;
   };
   const auto wave_signal = [&](unsigned* word) {
     __threadfence();
@@ -175,7 +162,7 @@ __global__ __launch_bounds__(kBThreads) __attribute__((
   }
   if (pb >= 0) {
     // Block-uniform: keep the GEMV's addressing in scalar registers.
-    GemvQ8Rows<kPT, kPR, kBWaves, kExact, 0, kTail>(
+    GemvQ8Rows<kPT, kPR, kBWaves, kExact, 0, kTail, 0, kPR == 4>(
         __builtin_amdgcn_readfirstlane(row_base),
         __builtin_amdgcn_readfirstlane((pb % nch) * kPT), lane, wave, sx,
         A.proj_w.qs, A.proj_w.d, A.proj_w.n, A.proj_w.k, A.proj_w.ldq, A.x,
@@ -192,7 +179,7 @@ __global__ __launch_bounds__(kBThreads) __attribute__((
   if (b0 < pairs_begin) {
     const int t = (b0 - ab_end) * kBWaves + wave;
     if (t < R) {
-      BatchWait(sync + kBSyncAb, static_cast<unsigned>(ab_end), err);
+      WaitAtLeast<2>(sync + kBSyncAb, static_cast<unsigned>(ab_end), waits);
       GdpPrepRow(t, lane, A.proj, A.ld_proj, A.alpha_off, A.beta_off, A.a,
                  A.dt_bias, A.beta, A.g);
       wave_signal(sync + kBSyncPrep);
@@ -207,7 +194,8 @@ __global__ __launch_bounds__(kBThreads) __attribute__((
     if (u < kBPairConv * nl) {
       const GdpBatchLane& L = A.lane[u / kBPairConv];
       const std::size_t t = static_cast<std::size_t>(L.row0);
-      BatchWait(sync + kBSyncPair + p, static_cast<unsigned>(pair_proj), err);
+      WaitAtLeast<2>(sync + kBSyncPair + p, static_cast<unsigned>(pair_proj),
+                     waits);
       GdpConvWave<kLog>(BatchPairConvGroup(p, u % kBPairConv), 0, lane, !kLog,
                         A.proj + t * A.ld_proj, A.ld_proj, L.hist, A.conv_w,
                         A.conv + t * kGdpChannels, kGdpChannels,
@@ -220,9 +208,9 @@ __global__ __launch_bounds__(kBThreads) __attribute__((
       const int h = 2 * p + rr / kRecurBlocksPerHead;
       const std::size_t t = static_cast<std::size_t>(L.row0);
       const auto ready = [&]() {
-        BatchWait(sync + kBSyncConv + p, static_cast<unsigned>(kBPairConv * nl),
-                  err);
-        BatchWait(sync + kBSyncPrep, static_cast<unsigned>(R), err);
+        WaitAtLeast<2>(sync + kBSyncConv + p,
+                       static_cast<unsigned>(kBPairConv * nl), waits);
+        WaitAtLeast<2>(sync + kBSyncPrep, static_cast<unsigned>(R), waits);
       };
       float* wl = reinterpret_cast<float*>(lds) + wave * kWave;
       const auto recur = [&](const auto& log) __attribute__((always_inline)) {
@@ -247,10 +235,10 @@ __global__ __launch_bounds__(kBThreads) __attribute__((
   const int n = (b0 - gate_end) * kBWaves + wave;
   if (n < R * kGdpHeads) {
     const int t = n / kGdpHeads, h = n % kGdpHeads;
-    BatchWait(sync + kBSyncHead + h,
-              static_cast<unsigned>(kRecurBlocksPerHead * nl), err);
-    BatchWait(sync + kBSyncGate + h / (kGdpHeads / kBStripes),
-              static_cast<unsigned>(P::kStripeGate * nch), err);
+    WaitAtLeast<2>(sync + kBSyncHead + h,
+                   static_cast<unsigned>(kRecurBlocksPerHead * nl), waits);
+    WaitAtLeast<2>(sync + kBSyncGate + h / (kGdpHeads / kBStripes),
+                   static_cast<unsigned>(P::kStripeGate * nch), waits);
     GdpGateNormHead(h, t, lane, A.out, A.ldo, A.gate, A.ld_gate, A.norm, A.eps,
                     nullptr);
   }
@@ -264,7 +252,8 @@ bool GdpBatchMega(hipStream_t s, const GdpBatchArgs& a) {
   const bool log = a.delta != nullptr;
   if (rows < (log ? 1 : 2) || rows > kBMaxRows || a.nlanes < 1 ||
       a.nlanes > kBatchMaxLanes || a.sync == nullptr ||
-      a.proj_w.n != kBProjRows || a.proj_w.k % 512 != 0)
+      a.waits.gave_up == nullptr || a.proj_w.n != kBProjRows ||
+      a.proj_w.k % 512 != 0)
     return false;
   bool one = true;
   int next = 0;

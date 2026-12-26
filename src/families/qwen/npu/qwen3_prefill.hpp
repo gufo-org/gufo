@@ -8,6 +8,8 @@
 // reads back the K/V cache entries, for handing the sequence over to
 // Qwen3Decoder.
 //
+// Several short prompts can share a dispatch.
+//
 // GEMMs run as bf16 x bfp16 (about 1% relative per product); the residual
 // stream and activations are bf16.
 
@@ -15,6 +17,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <span>
 
 #include "src/platform/npu/npu.hpp"
 
@@ -52,11 +55,29 @@ public:
   /// The most rows one Run takes.
   [[nodiscard]] int max_rows() const noexcept;
 
-  /// Runs rows x [n][2048] (f32, the embeddings) at positions [0, n).
-  void Run(const float* x, int n);
-  /// After Run: layer `l`'s cache entries of positions [0, n), K after its
-  /// norm and rotation and V, each [n][8][128] f32.
-  void Kv(int l, int n, float* k, float* v) const;
+  /// A sequence's first `rows` rows x [rows][2048] (f32, the embeddings).
+  struct Sequence {
+    const float* x{};
+    int rows{};
+  };
+  /// How many of the first sequences to run together, given their rows: one
+  /// that exceeds kShared alone, else those that fit it. Larger runs take as
+  /// long per row.
+  static constexpr int kShared = 512;
+  [[nodiscard]] static std::size_t Together(std::span<const int> rows) noexcept;
+  /// The rows a run of sequences with these rows computes, which its time goes
+  /// with: those of the smallest program that they fit.
+  [[nodiscard]] int RunRows(std::span<const int> rows) const noexcept;
+  /// Runs sequences side by side, each with the results it has alone in a run
+  /// of the same size up to the last bits: a run pads them to its size.
+  void Run(std::span<const Sequence> sequences);
+  /// After Run: the cache entries of a layer's K/V head at positions [0, n) of
+  /// sequence `s`, bf16 [n][k 128 | v 128], k after its norm and rotation.
+  void Kv(std::size_t s, int layer, int head, int n,
+          std::uint16_t* entries) const;
+  /// After Run: the final hidden state [2048] of a sequence's row, before the
+  /// final norm.
+  void Hidden(std::size_t s, int row, float* out) const;
 
   struct Impl;
 

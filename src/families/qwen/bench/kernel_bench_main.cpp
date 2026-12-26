@@ -24,8 +24,7 @@
 #include "src/families/qwen/hip_common/attention_policy.hpp"
 #include "src/families/qwen/hip_common/gemm_route.hpp"
 #include "src/families/qwen/kernels/ops.hpp"
-#include "src/runtime/diagnostics/fingerprint.hpp"
-#include "src/runtime/diagnostics/system_inventory.hpp"
+#include "src/runtime/diagnostics/machine_inventory.hpp"
 #include "src/runtime/hip/arch.hpp"
 #include "src/runtime/hip/hip_utils.hpp"
 #include "src/runtime/model/model_config.hpp"
@@ -1035,16 +1034,14 @@ int Run(std::span<const char* const> args) {
         "gufo-kernel-bench requires an RDNA 3.5 GPU (gfx1151 or gfx1150)");
   }
 
-  const auto inventory = gufo::diagnostics::CollectSystemInventory();
-  const auto fingerprint =
-      gufo::diagnostics::GenerateMachineFingerprint(inventory);
+  const auto machine = gufo::diagnostics::CollectMachineSummary();
 
   gufo::bench::KernelBenchReport report;
-  report.fingerprint_id = fingerprint.fingerprint_id;
+  report.fingerprint_id = machine.fingerprint_id;
   report.engine_revision = GUFO_REVISION;
   report.device_name = properties.name;
   report.gpu_architecture = properties.gcnArchName;
-  report.compute_units = inventory.gpu.compute_units;
+  report.compute_units = machine.compute_units;
   report.total_memory_bytes = properties.totalGlobalMem;
   report.options = {
       .warmup = options.warmup,

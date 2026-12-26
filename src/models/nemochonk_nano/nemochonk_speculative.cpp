@@ -44,11 +44,36 @@ NemoChonkVerifyShared::~NemoChonkVerifyShared() {
     (void)hipFree(verify_logits_);
 }
 
+void NemoChonkVerifyShared::Settle(
+    std::span<NemoChonkTargetExecutor* const> executors) {
+  std::vector<Engine::Kept> kept;
+  std::vector<Engine::Frontier> frontiers;
+  for (auto* x : executors) {
+    const auto p = *std::exchange(x->pending_, std::nullopt);
+    std::erase(pending_, x);
+    const int keep = p.keep > 0 ? p.keep : p.rows;
+    Session& s = x->session();
+    kept.push_back({&s, keep});
+    // The frontier's logits: SelectNext's and the cache's.
+    frontiers.push_back(
+        {&s,
+         verify_logits_ +
+             static_cast<std::size_t>(p.row0 + keep - 1) * kVocabRow,
+         p.screened});
+  }
+  if (kept.size() == 1)
+    engine_->Accept(*kept[0].s, kept[0].keep);
+  else
+    engine_->AcceptBatch(kept);
+  engine_->SetFrontierLogits(frontiers);
+  for (auto* x : executors)
+    x->slot_->has_logits = true;
+}
+
 void NemoChonkVerifyShared::SettleAll() {
-  // Settle removes the executor from pending_.
-  while (!pending_.empty())
-    pending_.back()->Settle();
-  Hip(hipStreamSynchronize(engine_->stream()), "accept");
+  if (!pending_.empty())
+    Settle(std::vector(pending_));
+  engine_->Synchronize("accept");
 }
 
 void NemoChonkVerifyShared::Abandon() noexcept {
@@ -198,7 +223,7 @@ sampling::TokenId NemoChonkTargetExecutor::ForwardToken(
   e.Decode(s, std::span<const std::int32_t>(&id, 1), nullptr);
   slot_->has_logits = true;
   if (!compute_logits) {
-    Hip(hipStreamSynchronize(e.stream()), "decode");
+    e.Synchronize("decode");
     return 0;
   }
   return RowPredictions(s.logits(), {&id, 1}, pos).front();
@@ -447,27 +472,18 @@ void NemoChonkTargetExecutor::CommitVerificationChunk(
       end > pending_->pos0 + static_cast<std::size_t>(pending_->rows))
     throw std::logic_error("NemoChonk commit outside its verification");
   pending_->keep = static_cast<int>(end - pending_->pos0);
-  Settle();
+  // The sessions of one pass settle together, after the last commit.
+  auto& all = shared_->pending_;
+  if (std::all_of(all.begin(), all.end(),
+                  [](const auto* x) { return x->pending_->keep > 0; }))
+    shared_->Settle(std::vector(all));
 }
 
 void NemoChonkTargetExecutor::Settle() {
   if (!pending_)
     return;
-  const Pending p = *pending_;
-  pending_.reset();
-  auto& list = shared_->pending_;
-  list.erase(std::remove(list.begin(), list.end(), this), list.end());
-  const int keep = p.keep > 0 ? p.keep : p.rows;
-  auto& e = shared_->engine();
-  Session& s = session();
-  e.Accept(s, keep);
-  // The frontier's logits: SelectNext's and the cache's.
-  e.SetFrontierLogits(
-      s,
-      shared_->verify_logits() +
-          static_cast<std::size_t>(p.row0 + keep - 1) * kVocabRow,
-      p.screened);
-  slot_->has_logits = true;
+  NemoChonkTargetExecutor* const one[1] = {this};
+  shared_->Settle(one);
 }
 
 sampling::TokenId NemoChonkTargetExecutor::GetEosTokenId() const noexcept {
@@ -584,7 +600,7 @@ NemoChonkTargetExecutor::TryVerifyGreedyTree(sampling::TokenId current_token,
                           static_cast<std::size_t>(tree.accept_row) * kVocabRow,
                       VerifyScreen().has_value());
   slot_->has_logits = true;
-  Hip(hipStreamSynchronize(e.stream()), "tree accept");
+  e.Synchronize("tree accept");
   return result;
 }
 

@@ -15,17 +15,20 @@
 
 namespace gufo::server {
 
-/// `gufo serve embedding`, `rerank` and `decision`, and the media servers.
+/// `gufo serve embedding`, `rerank`, `decision` and `image`, and the media
+/// servers.
 struct ModelServeConfig {
   ext::Capability capability;
   std::filesystem::path model;
-  /// Starts a GufoDecisionService, a GufoMediaService, or else a
-  /// GufoEmbedService. Outlives the server.
+  /// Starts a GufoDecisionService, a GufoImageService, a GufoMediaService, a
+  /// GufoVideoJobs, or else a GufoEmbedService. Outlives the server.
   const GufoServeLaunch* launch;
   std::string served_model_name;
   /// Of a decision model.
   std::string projector;
   std::size_t context = 0;
+  /// Of a video model.
+  std::filesystem::path manifest;
 };
 
 class ServeLaunchContext;

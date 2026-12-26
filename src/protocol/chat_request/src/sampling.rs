@@ -407,6 +407,21 @@ impl<'a> Members<'a> {
         Ok(enabled.then_some(count as u32))
     }
 
+    /// The same for Responses, whose 'include' asks for them.
+    pub fn responses_logprobs(&self, include: Option<&Value>) -> Outcome<Option<u32>> {
+        let refused = || bad_request("invalid_include", "'include' must be an array of strings");
+        let items = match include {
+            None | Some(Value::Null) => &[][..],
+            Some(include) => include.as_array().ok_or_else(refused)?,
+        };
+        let mut enabled = false;
+        for item in items {
+            enabled |= item.as_str().ok_or_else(refused)? == "message.output_text.logprobs";
+        }
+        let count = self.integer(Field::TopLogprobs, 0, MAX_LOGPROBS, true)?.unwrap_or(0);
+        Ok(enabled.then_some(count as u32))
+    }
+
     /// The same for raw Completions, whose 'logprobs' is the count.
     pub fn completion_logprobs(&self) -> Outcome<Option<u32>> {
         let count = self.integer(Field::Logprobs, 0, MAX_LOGPROBS, true)?;

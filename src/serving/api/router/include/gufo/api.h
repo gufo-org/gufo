@@ -15,8 +15,8 @@
 #include "gufo/http_server.h"
 #include "gufo/image_service.h"
 #include "gufo/media_service.h"
+#include "gufo/model_record.h"
 #include "gufo/video_jobs.h"
-#include "gufo/video_parameters.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,12 +29,6 @@ extern "C" {
    A callback that returns int and takes `error` gives 1 after passing its
    data, 0 when there is none, and -1 after passing a message to `error`,
    which the client receives with status 500. Bytes are valid for the call. */
-
-typedef struct GufoApiJobs {
-  bool counted; /* false when the server runs no jobs */
-  uint64_t queued;
-  uint64_t running;
-} GufoApiJobs;
 
 /* Bits of GufoApiModel.modalities. */
 #define GUFO_API_TEXT 1u
@@ -52,25 +46,11 @@ typedef struct GufoApiModel {
   uint32_t modalities;
 } GufoApiModel;
 
+/* What GET /props says of the text model besides its record. */
 typedef struct GufoApiProps {
-  GufoHttpSliceView model;
-  GufoHttpSliceView model_path; /* empty: left out */
-  GufoHttpSliceView build_info; /* empty: left out */
-  size_t slots;                 /* 0: left out */
+  size_t slots; /* 0: left out */
   bool shared_state;
   size_t max_prompt_tokens; /* with shared_state */
-  size_t context;           /* 0: left out */
-  bool images;
-  double temperature;
-  double top_k;
-  double top_p;
-  double min_p;
-  double seed;
-  double repeat_penalty;
-  double repeat_last_n;
-  double frequency_penalty;
-  double presence_penalty;
-  size_t max_tokens; /* 0: no limit */
 } GufoApiProps;
 
 typedef struct GufoApiSlot {
@@ -226,151 +206,6 @@ typedef struct GufoApiDecisionRunner {
                 GufoHttpBytesSink reply, GufoHttpBytesSink error, void* out);
 } GufoApiDecisionRunner;
 
-/* An image request: its images, and what the runner made of them. */
-typedef struct GufoApiImage GufoApiImage;
-
-/* RGBA pixels, or one byte per pixel for a mask; they belong to the
-   GufoApiImage and stay until it is freed or the next image runs. */
-typedef struct GufoApiPixels {
-  int32_t width;
-  int32_t height;
-  uint8_t* data;
-  size_t len;
-} GufoApiPixels;
-
-typedef struct GufoApiImageLora {
-  GufoHttpSliceView name;
-  float scale;
-} GufoApiImageLora;
-
-/* The values of a request besides its images. */
-typedef struct GufoApiImageOptions {
-  GufoHttpSliceView prompt;
-  GufoHttpSliceView negative_prompt;
-  int32_t width;
-  int32_t height;
-  int32_t steps;
-  /* 0 auto, 1 opaque, 2 transparent. */
-  uint32_t background;
-  double strength;
-  bool has_guidance;
-  float guidance_scale;
-  const GufoApiImageLora* loras;
-  size_t loras_len;
-} GufoApiImageOptions;
-
-typedef struct GufoApiImageMetrics {
-  double prompt_ms;
-  double denoise_ms;
-  double vae_ms;
-  double total_ms;
-  double lora_ms;
-  size_t resident_weight_bytes;
-  int32_t steps;
-  bool has_guidance;
-  float guidance_scale;
-} GufoApiImageMetrics;
-
-/* Why a call of the image runner has no result. */
-#define GUFO_API_IMAGE_OK 0u
-#define GUFO_API_IMAGE_INVALID 1u
-#define GUFO_API_IMAGE_NO_GPU_MEMORY 2u
-#define GUFO_API_IMAGE_FAILED 3u
-/* Inline text that is not base64; only from `load`. */
-#define GUFO_API_IMAGE_NOT_BASE64 4u
-/* The device is lost, whatever the runner said; only from `run`. */
-#define GUFO_API_IMAGE_DEVICE_LOST 5u
-/* An exception without a message. */
-#define GUFO_API_IMAGE_UNKNOWN 6u
-
-/* An adapter of the image service, for the list of adapters. */
-typedef struct GufoApiImageAdapter {
-  GufoHttpSliceView name;
-  GufoHttpSliceView format;
-  size_t targets;
-  int32_t min_rank;
-  int32_t max_rank;
-  /* NULL when the adapter is not in the set. */
-  const float* default_scale;
-  const float* active_scale;
-} GufoApiImageAdapter;
-
-typedef void (*GufoApiImageAdapterFn)(void* out,
-                                      const GufoApiImageAdapter* adapter);
-
-typedef enum GufoApiImageSource {
-  GUFO_API_IMAGE_UPLOAD = 0, /* raw form bytes; appended to the images */
-  GUFO_API_IMAGE_INLINE = 1, /* base64 or data URL text; the start image */
-  /* The mask of an edit (raw form bytes; transparent repaints) or of img2img
-     (base64 or data URL text; white repaints). */
-  GUFO_API_IMAGE_MASK_UPLOAD = 2,
-  GUFO_API_IMAGE_MASK_INLINE = 3,
-} GufoApiImageSource;
-
-/* The Rust image service and its runner. The calls return a
-   GUFO_API_IMAGE_* value and pass the message of a failure to `error`. */
-typedef struct GufoApiImageRunner {
-  /* NULL without an image model. */
-  const GufoImageService* service;
-  void* context;
-  /* The steps of a request that names none; 0 leaves them to the model. */
-  int32_t steps_default;
-  /* NULL when out of memory. */
-  GufoApiImage* (*image_new)(void);
-  void (*image_free)(GufoApiImage* image);
-  /* Decodes an image of a GufoApiImageSource kind and keeps it. */
-  uint32_t (*load)(GufoApiImage* image, int32_t source, GufoHttpSliceView bytes,
-                   GufoApiPixels* pixels, GufoHttpBytesSink error, void* out);
-  /* Makes the first upload the start image. False without an upload. */
-  bool (*start_from_upload)(GufoApiImage* image);
-  uint32_t (*set)(GufoApiImage* image, const GufoApiImageOptions* options,
-                  GufoHttpBytesSink error, void* out);
-  /* The provider's own check. */
-  uint32_t (*validate)(void* context, const GufoApiImage* image,
-                       GufoHttpBytesSink error, void* out);
-  /* One image. A `prompt` that is not empty replaces the request's. */
-  uint32_t (*run)(void* context, GufoApiImage* image, uint64_t seed,
-                  GufoHttpSliceView prompt, GufoApiCancel cancel,
-                  GufoApiPixels* pixels, GufoApiImageMetrics* metrics,
-                  GufoHttpBytesSink error, void* out);
-  /* Whether the device is lost. No later request may reach the runner then. */
-  bool (*lost)(void* context);
-  /* The registered adapters in their order. Returns 1, or -1 with `error`. */
-  int (*adapters)(void* context, GufoApiImageAdapterFn adapter,
-                  GufoHttpBytesSink error, void* out);
-} GufoApiImageRunner;
-
-/* The parameters of a preset, valid for the call. */
-typedef void (*GufoApiVideoParametersFn)(void* out,
-                                         const GufoVideoParameters* parameters);
-
-/* The video model. The calls that take `message` return 1 with their result,
-   0 after passing the provider's reason to refuse the request to `message`,
-   and -1 after passing the message of an exception to it. */
-typedef struct GufoApiVideoRunner {
-  /* NULL without a video service that started: the routes then answer 503. */
-  void* context;
-  const GufoVideoJobs* jobs;
-  /* Whether `model` is a name of this server or one of its aliases. */
-  bool (*serves)(void* context, GufoHttpSliceView model);
-  int (*preset)(GufoHttpSliceView name, GufoApiVideoParametersFn parameters,
-                GufoHttpBytesSink message, void* out);
-  int (*duration_frames)(GufoHttpSliceView seconds, int32_t* frames,
-                         GufoHttpBytesSink message, void* out);
-  int (*validate)(const GufoVideoParameters* parameters,
-                  GufoHttpBytesSink message, void* out);
-  /* Passes the bytes of an image data URL to `bytes`. Returns 1, 0 when it
-     cannot be read, or -1 after passing a message to `error`. */
-  int (*read_image_url)(GufoHttpSliceView url, GufoHttpBytesSink bytes,
-                        GufoHttpBytesSink error, void* out);
-  bool (*is_image)(GufoHttpSliceView bytes);
-  /* What the model needs to run a job, for the job store,
-     which owns it. NULL after passing a message to `error`. */
-  void* (*payload)(GufoHttpSliceView prompt,
-                   const GufoVideoParameters* parameters, uint64_t seed,
-                   GufoHttpBytesSink error, void* out);
-} GufoApiVideoRunner;
-
 /* Transcription, without a service unless the server hears. */
 typedef struct GufoApiTranscriptionRunner {
   const GufoAudioService* service;
@@ -441,8 +276,8 @@ typedef void (*GufoApiLoraFn)(void* out, const GufoApiLoraListing* adapter);
 /* A raw prompt to complete. */
 typedef struct GufoApiCompletion {
   GufoHttpSliceView prompt;
-  /* 0: the server's default. */
-  uint32_t max_tokens;
+  /* 0: no limit. */
+  size_t max_tokens;
   const GufoChatSampling* sampling;
   const GufoHttpSliceView* stops;
   size_t stops_len;
@@ -574,8 +409,10 @@ typedef struct GufoApiGenerated {
 typedef struct GufoApiTextRunner {
   /* NULL without a text model: the routes then do not exist. */
   void* context;
-  size_t lora_count;
-  int (*serves_model)(void* context, GufoHttpSliceView name);
+  /* The record of the model as it is now. 1 with a reference in `record`,
+     which the caller gives back, or -1 after passing a message to `error`. */
+  int (*served)(void* context, const GufoModelRecord** record,
+                GufoHttpBytesSink error, void* out);
   /* Checks the options together with the server's defaults. */
   void (*check_sampling)(void* context, const GufoChatSampling* options,
                          GufoApiTextEndedFn ended, void* out);
@@ -694,11 +531,9 @@ typedef struct GufoApiHost {
      service here; the first call that finds it so runs the shutdown hook.
      Called from the listener too, so it must not wait. */
   int (*device_lost)(void* context, bool lost);
-  /* Must not wait. */
-  void (*jobs)(void* context, GufoApiJobs* jobs);
-  /* These three leave out the embedding, rerank and decision models, whose
-     services tell the routes. `ready` is whether a model can serve; `model`
-     receives its ID. */
+  /* These two leave out the embedding, rerank and decision models, whose
+     services tell the routes, and `models` the text model, whose record does.
+     `ready` is whether a model can serve; `model` receives its ID. */
   int (*ready)(void* context, GufoHttpBytesSink model, GufoHttpBytesSink error,
                void* out);
   int (*models)(void* context, GufoApiModelFn model, GufoHttpBytesSink error,
@@ -715,9 +550,10 @@ typedef struct GufoApiHost {
   GufoApiModelRunner rerank;
   GufoEmbeddingOptions embedding_defaults;
   GufoApiDecisionRunner decisions;
-  GufoApiImageRunner images;
+  /* NULL without an image model. */
+  const GufoImageService* images;
   const GufoMediaService* media;
-  GufoApiVideoRunner video;
+  const GufoVideoJobs* video;
   GufoApiSpeechRunner speech;
   GufoApiTranscriptionRunner transcription;
   GufoApiTextRunner text;
@@ -746,6 +582,52 @@ GufoHttpServer* gufo_api_server_start(const GufoHttpServerConfig* config,
                                       const GufoApiHost* host,
                                       GufoHttpBytesSink error_sink,
                                       void* error_context);
+
+/* What a server needs of its process. The callbacks are valid until the
+   process ends, on any thread. */
+typedef struct GufoServerProcess {
+  /* Starts and stops the handling of shutdown signals; a start forgets an
+     earlier signal. NULL leaves signals to someone else. */
+  void (*handle_signals)(bool on);
+  /* The signal that came, or 0. */
+  int (*signal)(void);
+  /* Shuts the process down as a SIGTERM from outside does. */
+  void (*raise_signal)(void);
+  /* The server stopped taking requests after a signal. */
+  void (*signal_handled)(void);
+  int64_t (*monotonic_us)(void);
+  void (*log)(uint32_t level, GufoHttpSliceView component,
+              GufoHttpSliceView text);
+} GufoServerProcess;
+
+/* A loaded model and the routes that serve it. */
+typedef struct GufoServedModel {
+  GufoApiHost routes;
+  GufoHttpServerConfig config;
+  GufoServerProcess process;
+  void* context;
+  /* Whether the model knows of a lost device that no request reported. */
+  bool (*device_lost)(void* context);
+  /* The last request ended after a normal shutdown. Not called when the
+     listener did not start, the server failed or the device was lost. */
+  void (*stopped)(void* context);
+} GufoServedModel;
+
+/* Serves until a signal ended the last request, and returns the exit status: 0,
+   or 1 when the HTTP server failed. After a lost device it ends the process
+   with status 75 instead. */
+int gufo_api_serve(const GufoServedModel* served);
+
+/* The model of the running server lost its device: the server shuts down once
+   no request is being answered, after a second at the latest, and the process
+   ends with status 75 after ten seconds at the latest. */
+void gufo_api_device_lost(const GufoServerProcess* process);
+
+/* What `gufo_api_serve` does between the start of the listener and the end of
+   its last request. */
+void gufo_api_server_run(const GufoHttpServer* server,
+                         const GufoHttpServerConfig* config,
+                         const GufoServerProcess* process);
 
 /* The answer of a route, before the headers every reply carries. `headers`
    lists names and values by turns. */

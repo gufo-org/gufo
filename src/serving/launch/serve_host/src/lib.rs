@@ -14,7 +14,7 @@ mod server;
 
 pub use ffi::{
     GufoServeBytes, GufoServeHost, GufoServeOpen, GufoServeServerOptions, GufoServeWriteFn,
-    HostRef, gufo_serve_check_options, served_names,
+    HostRef, NO_MEMORY, copy, gufo_serve_check_options, served_names, written,
 };
 pub use launch::{Exit, LaunchHost, OpenFailure, prepare, require_model};
 pub use names::ServedNames;

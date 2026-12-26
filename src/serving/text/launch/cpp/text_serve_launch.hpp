@@ -2,7 +2,7 @@
 #define GUFO_SERVING_TEXT_TEXT_SERVE_LAUNCH_HPP_
 
 // `gufo serve` for the text modality: its configuration and launcher,
-// run by `RunServer` (src/serving/launch/serve_launch.hpp).
+// run by `LoadedServer` (src/serving/launch/serve_launch.hpp).
 #include <chrono>
 #include <cstddef>
 #include <cstdint>

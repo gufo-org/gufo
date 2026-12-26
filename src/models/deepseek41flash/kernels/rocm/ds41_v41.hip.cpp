@@ -1340,22 +1340,26 @@ __global__ void hc_sinkhorn_kernel(const float* all_mixes, const float* scale,
  * with 16-byte loads, unrolled so a thread's loads are in flight together.
  * Blocks leave partial sums in g_mix_dot and g_mix_ss; the last block to finish
  * a token (counted in g_mix_done, which it resets) reduces them and runs that
- * token's Sinkhorn. */
+ * token's Sinkhorn. Launches with the same set of slots must never overlap:
+ * that can also spoil the counts for the next launches. Set 0 serves the null
+ * stream, set 1 a side stream. */
 constexpr uint32_t kMixSmallTokens = 16;
 constexpr uint32_t kMixSmallThreads = 256;
 constexpr uint32_t kMixSlices = 8;
 constexpr uint32_t kMixMax = 24;
-__device__ uint32_t g_mix_done[kMixSmallTokens];
-__device__ float g_mix_dot[kMixSmallTokens][kMixMax * kMixSlices];
-__device__ float g_mix_ss[kMixSmallTokens][kMixMax * kMixSlices];
+constexpr uint32_t kMixSlots = DS41_V41_MIX_UNORDERED_ROWS;
+constexpr uint32_t kMixSets = 2;
+__device__ uint32_t g_mix_done[kMixSets][kMixSlots];
+__device__ float g_mix_dot[kMixSets][kMixSlots][kMixMax * kMixSlices];
+__device__ float g_mix_ss[kMixSets][kMixSlots][kMixMax * kMixSlices];
 
 template<uint32_t hc>
 __global__ void __launch_bounds__(kMixSmallThreads)
     hc_mix_small_kernel(const float* fn, const float* h, const float* scale,
                         const float* base, float* all_mixes, float* all_pre,
                         float* all_post, float* all_comb, uint32_t n, float eps,
-                        uint32_t iters, float hc_eps, const uint32_t* after,
-                        uint32_t count) {
+                        uint32_t iters, float hc_eps, uint32_t set,
+                        const uint32_t* after, uint32_t count) {
   if (after)
     ds41_ticket_wait(after, count);
   constexpr uint32_t kMix = 2 * hc + hc * hc;
@@ -1381,10 +1385,10 @@ __global__ void __launch_bounds__(kMixSmallThreads)
   ss = block_sum(ss);
   __shared__ bool last;
   if (threadIdx.x == 0) {
-    g_mix_dot[t][blockIdx.x] = dot;
-    g_mix_ss[t][blockIdx.x] = ss;
+    g_mix_dot[set][t][blockIdx.x] = dot;
+    g_mix_ss[set][t][blockIdx.x] = ss;
     __threadfence();
-    last = atomicAdd(&g_mix_done[t], 1u) == kMix * kMixSlices - 1;
+    last = atomicAdd(&g_mix_done[set][t], 1u) == kMix * kMixSlices - 1;
   }
   __syncthreads();
   if (!last)
@@ -1395,9 +1399,9 @@ __global__ void __launch_bounds__(kMixSmallThreads)
     float d = 0.0f, q = 0.0f;
 #pragma unroll
     for (uint32_t k = 0; k < kMixSlices; k++) {
-      d += __hip_atomic_load(&g_mix_dot[t][threadIdx.x * kMixSlices + k],
+      d += __hip_atomic_load(&g_mix_dot[set][t][threadIdx.x * kMixSlices + k],
                              __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
-      q += __hip_atomic_load(&g_mix_ss[t][k], __ATOMIC_RELAXED,
+      q += __hip_atomic_load(&g_mix_ss[set][t][k], __ATOMIC_RELAXED,
                              __HIP_MEMORY_SCOPE_AGENT);
     }
     mixes[threadIdx.x] = d * rsqrtf(q / (float)n + eps);
@@ -1406,7 +1410,7 @@ __global__ void __launch_bounds__(kMixSmallThreads)
   __syncthreads();
   if (threadIdx.x != 0)
     return;
-  g_mix_done[t] = 0;
+  g_mix_done[set][t] = 0;
   sinkhorn_token<hc>(mixes, scale, base, all_pre + (uint64_t)t * hc,
                      all_post + (uint64_t)t * hc,
                      all_comb + (uint64_t)t * hc * hc, iters, hc_eps);
@@ -4424,19 +4428,20 @@ extern "C" int ds41_v41_hc_mix(const float* fn, const float* h,
                                const ds41_v41_ticket* after) {
   if (after && (!unordered || stream || n > kMixSmallTokens))
     return 1;
-  if (n <= kMixSmallTokens && hc == 4 && (hc * dim) % 4 == 0) {
+  const uint32_t most = unordered && !stream ? kMixSlots : kMixSmallTokens;
+  if (n <= most && hc == 4 && (hc * dim) % 4 == 0) {
     if (unordered && !stream) {
       ds41_launch_unordered(
           hc_mix_small_kernel<4>, dim3((2 * hc + hc * hc) * kMixSlices, n),
           dim3(kMixSmallThreads), fn, h, scale, base, mixes, pre, post, comb,
-          hc * dim, eps, iters, hc_eps, after ? after->done : nullptr,
+          hc * dim, eps, iters, hc_eps, 0u, after ? after->done : nullptr,
           after ? after->count : 0);
       return launch_ok("hc mix");
     }
     hc_mix_small_kernel<4>
         <<<dim3((2 * hc + hc * hc) * kMixSlices, n), kMixSmallThreads, 0,
            stream>>>(fn, h, scale, base, mixes, pre, post, comb, hc * dim, eps,
-                     iters, hc_eps, nullptr, 0);
+                     iters, hc_eps, stream ? 1u : 0u, nullptr, 0);
     return launch_ok("hc mix");
   }
   if (stream || unordered)
@@ -4526,13 +4531,13 @@ extern "C" int ds41_v41_hc_state_pass_summed(const float* y, const float* post,
 extern "C" int ds41_v41_hc_collapse_norm(const float* h, const float* pre,
                                          const float* weight, float* out,
                                          uint32_t hc, uint32_t dim, float eps,
-                                         uint32_t n) {
+                                         uint32_t n, hipStream_t stream) {
   if (hc != 4 || dim > kCollapseThreads * kCollapsePer)
     return 1;
   if (n == 0)
     return 0;
   hc_collapse_norm_kernel<4>
-      <<<n, kCollapseThreads>>>(h, pre, weight, out, dim, eps);
+      <<<n, kCollapseThreads, 0, stream>>>(h, pre, weight, out, dim, eps);
   return launch_ok("hc collapse norm");
 }
 
@@ -5419,9 +5424,7 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
       for (uint32_t j = 0; j < kIters; j++)
         pre[j] = __builtin_nontemporal_load(r + lane + j * warpSize);
     }
-#pragma unroll 4
-    for (uint32_t i = lane; i < dim / 8; i += warpSize) {
-      const u32x4 packed = whole ? pre[(i - lane) / warpSize] : r[i];
+    const auto step = [&](u32x4 packed, uint32_t i) __device__ {
       const uint32_t words[4] = {packed[0], packed[1], packed[2], packed[3]};
       float wv[8];
 #pragma unroll
@@ -5434,6 +5437,16 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
         const float4 a = xt[bt][2 * i], b = xt[bt][2 * i + 1];
         acc[bt] = bf16_dot8_fma(acc[bt], wv, a, b);
       }
+    };
+    /* Constant indices: a computed one puts `pre` into scratch memory. */
+    if (whole) {
+#pragma unroll
+      for (uint32_t j = 0; j < kIters; j++)
+        step(pre[j], lane + j * warpSize);
+    } else {
+#pragma unroll 4
+      for (uint32_t i = lane; i < dim / 8; i += warpSize)
+        step(r[i], i);
     }
 #pragma unroll
     for (uint32_t bt = 0; bt < kBatch; bt++) {

@@ -61,8 +61,8 @@ External-model tests find weights with `gufo::testing::ModelPath`
 model's `extension.json`. A test's own variable, such as
 `QWEN3_TTS_BASE_MODEL`, names a path outside the store and wins; a variable
 that names nothing fails the test rather than skipping it. Generated
-reference artifacts (`QWEN3_ASR_ARTIFACTS`, `QWEN3_TTS_ARTIFACTS`) are not in
-the store and still need their variables.
+reference artifacts (`QWEN3_TTS_ARTIFACTS`) are not in the store and still need
+their variable.
 
 ```sh
 GUFO_MODELS_DIR=/var/lib/gufo/models \
@@ -279,12 +279,12 @@ keywords, a few languages and rejections, and the C ABI.
 chosen image URLs, rejects chosen schemas and logs every call. Chat
 Completions, Responses and Messages bodies with every field the decoder reads,
 and one rejection per kind (parse errors, models, messages, images, tools,
-tool choices, reasoning, limits, sampling, stop and format fields, and the
-compatibility check), must give the expected request or rejection (status,
+tool choices, reasoning, limits, sampling, stop and format fields, and
+unsupported options), must give the expected request or rejection (status,
 code and message) and log, under three server settings. A rejected fragment
 leaves its request unchanged, where the 0.35.0 C++ decoders, retired after
 the port shipped in v0.37.0, filled part of it. It runs in the CPU suite; the
-crate's Rust tests cover the check order, the body view the C++ helpers get,
+crate's Rust tests cover the check order, the options each endpoint refuses,
 the C ABI and, under a failing allocator, `NO_MEMORY` instead of an abort for
 copies of large values.
 
@@ -359,7 +359,7 @@ every backend. Both tests record and compare through
 
 `vision_scenario_test` pins what the image service
 (`src/serving/vision/image_service`) and the image and video launches do
-through the C++ API their callers use: request bounds, capabilities, adapters,
+through the routes and the launch their callers use: request bounds, capabilities, adapters,
 seeds, pixels, log lines, the order of overlapping and cancelled requests, the
 answers of both image APIs from a running server, and the log, error lines and
 exit status of each launch, with fake runners and providers.
@@ -385,7 +385,7 @@ record it with `--record` and list the changed lines in the pull request. `media
 programs.
 
 `text_generation_scheduler_scenario_test` records what the text scheduler
-(`src/serving/text/text_generation_scheduler`) does in scripted situations: the
+(`src/serving/text/scheduler`) does in scripted situations: the
 order of prefill passes and decode steps, refusals, results, times and metrics,
 with a fake runner and a clock the test moves.
 `tests/serving/text/text_generation_scheduler_scenarios.golden` holds today's
@@ -477,7 +477,7 @@ it runs in the CPU suite. Rust tests cover the decoder
 (`src/serving/vision/video_jobs`) with a fixed clock, IDs and runner
 outcomes: admission, lifecycle, runner outcomes, cancellation, expiry,
 recovery, storage faults and the clock. It asks over the HTTP routes, with the
-C++ model host behind them. Every status, error, job and stored file goes
+C++ model behind them. Every status, error, job and stored file goes
 into a transcript, which must equal the one in
 `tests/serving/vision/video_jobs_expected.inc`. The transcripts match those of
 the frozen C++ service the Rust one replaced, before it was retired. A completed job the C++ service stored,
@@ -588,9 +588,10 @@ for cancellation, thinking controls and disk restart.
 The dev shell carries the IRON toolchain (`.#iron`: mlir-aie and Peano) and
 sets `GUFO_IRON_PYTHON`. CMake then compiles the in-tree NPU designs
 (`src/platform/npu/kernels`, `src/families/qwen/npu/kernels`,
-`cmake/GufoNpuDesigns.cmake`) and adds
-`npu_device_test`, which runs `npu::Q8Gemm` against a double reference. It
-exits as skipped without an NPU. `gufo diagnose --section npu` reports the
+`src/models/qwen3_asr/npu/kernels`, `cmake/GufoNpuDesigns.cmake`) and adds
+the tests labelled `npu`, such as `npu_device_test`, which runs `npu::Q8Gemm`
+against a double reference. They exit as skipped without an NPU; the
+[NPU notes](npu.md#testing) list them. `gufo diagnose --section npu` reports the
 accel node, driver, firmware and whether XRT opens the device.
 
 ```sh

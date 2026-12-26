@@ -1,4 +1,5 @@
 use super::*;
+use gufo_machine_inventory::{Gtt, Host};
 
 const GIB: u64 = 1 << 30;
 
@@ -69,7 +70,7 @@ fn a_section_has_its_checks_in_order() {
     let mut machine = strix_halo();
     machine.npu = Some(Npu::default());
     machine.rdma = Some(Rdma::Devices(Vec::new()));
-    machine.gtt = Some(GufoCliGtt {
+    machine.gtt = Some(GttAdvice {
         total_bytes: 124 * GIB,
         used_bytes: 0,
         vram_bytes: 0,
@@ -85,6 +86,48 @@ fn a_section_has_its_checks_in_order() {
     // The host gives these for their sections only.
     let npu = Machine { npu: Some(Npu::default()), ..strix_halo() };
     assert_eq!(names(&npu, "npu"), ["npu"]);
+}
+
+#[test]
+fn the_servers_are_summed_beside_the_real_memory() {
+    let server = |model: &str, held: u64, expected: u64, responding: bool| {
+        let status = gufo_peers::Status {
+            id: model.to_owned(),
+            pid: 7,
+            version: String::new(),
+            kind: "llm".to_owned(),
+            model: model.to_owned(),
+            state: "ready".to_owned(),
+            held_bytes: held * GIB,
+            expected_bytes: expected * GIB,
+            need_bytes: 0,
+            managed_bytes: 0,
+            need_error_bytes: None,
+            releasable_bytes: responding.then_some(2 * GIB),
+        };
+        let mut peer = Peer::from(status);
+        peer.responding = responding;
+        peer
+    };
+    let servers = Ok(vec![server("a", 80, 3, true), server("b", 5, 9, false)]);
+    let machine = Machine { servers: Some(servers), ..strix_halo() };
+    let report = Report::new(&machine, b"all");
+    let check = report.checks.last().unwrap();
+    assert_eq!((check.name, check.status), ("servers", Status::Pass));
+    assert_eq!(
+        text(&check.message),
+        "2 gufo server(s) running, which report 85.0 GiB of GPU memory held and 3.0 GiB more \
+         expected; 100.0 of 128.0 GiB RAM are available"
+    );
+    let expected = [
+        ("expectedBytes", "3221225472"),
+        ("heldBytes", "91268055040"),
+        ("llm a (7)", "ready, 80.0 GiB held, 2.0 GiB in caches, 3.0 GiB expected"),
+        ("llm b (7)", "not responding, 5.0 GiB held, 9.0 GiB expected"),
+    ];
+    assert_eq!(details(check), expected.map(|(key, value)| (key.to_owned(), value.to_owned())));
+    let machine = Machine { servers: Some(Err("why".to_owned())), ..strix_halo() };
+    assert_eq!(Report::new(&machine, b"all").status, Status::Warn);
 }
 
 #[test]
@@ -211,7 +254,7 @@ fn the_gpu_check_names_another_hip_device() {
 #[test]
 fn the_gtt_check_asks_for_the_bios_setting_first() {
     // #2105: 30 GiB of RAM beside a 96 GiB reserve, and half of it as GTT.
-    let mut gtt = GufoCliGtt {
+    let mut gtt = GttAdvice {
         total_bytes: 15 * GIB,
         used_bytes: 7,
         vram_bytes: 96 * GIB,
@@ -327,16 +370,25 @@ fn the_rdma_check_lists_ports_and_unopened_devices() {
 
 #[test]
 #[allow(unsafe_code)]
-fn the_c_form_keeps_the_limit_and_the_npu_state() {
+fn a_section_gets_its_gtt_and_the_npu_state() {
+    let mut inventory = Inventory::collect(&Sysfs::new("none", "none"), &Host::default());
+    inventory.memory.cgroup_limit_bytes = 92 * GIB;
+    inventory.memory.total_bytes = 128 * GIB;
+    inventory.gpu.gtt = Some(Gtt { total_bytes: GIB, used_bytes: 0, vram_bytes: 0 });
+    let texts = Texts::new(&inventory, b"npu", false);
     // SAFETY: zeros are null pointers, empty ranges and false.
     let (mut machine, mut npu): (GufoCliMachine, GufoCliNpu) = unsafe { std::mem::zeroed() };
     npu.xrt_device = GufoCliBytes::new(b"NPU");
     npu.error = GufoCliBytes::new(b"no driver");
-    machine.cgroup_limit_bytes = 92 * GIB;
     // SAFETY: what `machine` points to is alive.
-    let read = unsafe { Machine::read(&machine) };
-    assert_eq!(read.cgroup_limit_bytes, 92 * GIB);
+    let read = unsafe { Machine::read(&machine, &inventory, &texts, b"npu") };
+    assert_eq!((read.cgroup_limit_bytes, read.hip_device_index), (92 * GIB, -1));
     assert!(read.npu.is_none() && read.gtt.is_none() && read.rdma.is_none());
+    for section in [&b"all"[..], b"inventory", b"gpu"] {
+        // SAFETY: as above.
+        let read = unsafe { Machine::read(&machine, &inventory, &texts, section) };
+        assert!(read.gtt.unwrap().below_recommended);
+    }
     for (devices, opens, opened) in [
         (0, false, None),
         (1, false, Some(Err(&b"no driver"[..]))),
@@ -345,6 +397,7 @@ fn the_c_form_keeps_the_limit_and_the_npu_state() {
         (npu.device_count, npu.opens) = (devices, opens);
         machine.npu = &raw const npu;
         // SAFETY: as above.
-        assert_eq!(unsafe { Machine::read(&machine) }.npu.unwrap().opened, opened);
+        let read = unsafe { Machine::read(&machine, &inventory, &texts, b"npu") };
+        assert_eq!(read.npu.unwrap().opened, opened);
     }
 }

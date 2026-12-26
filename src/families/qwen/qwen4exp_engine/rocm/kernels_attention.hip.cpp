@@ -70,8 +70,8 @@ __global__ void PrepareAttentionKernel(
     if (first < 128 / kWaves) {
       const auto slot = pos & (table.capacity - 1);
       SmallGemmRow<WeightType::kBF16, 1, true>(
-          table.weights, table.input + t * 2048,
-          table.ring + std::size_t{slot} * 128, 128, 2048,
+          table.weights, table.input + std::size_t{t} * table.cols,
+          table.ring + std::size_t{slot} * 128, 128, table.cols,
           first * kWaves + tid / 32, tid % 32);
       return;
     }
@@ -867,11 +867,11 @@ constexpr std::uint32_t kWmmaKStride = kWmmaHeadDim + 8;
 
 // The sparse window builds its union mask in passes of 256 threads x eight
 // words (one bit per 4-token block, 262,144 visible tokens per pass), so the
-// live extent is not bounded by the pass. A compact list entry keeps the block
-// index below its membership bits, which bounds the extent at 2^28 blocks.
+// live extent is not bounded by the pass. Key positions stay in 32 bits up to
+// 2^28 blocks.
 constexpr std::uint32_t kWmmaPassWords = 256 * 8;
 
-constexpr std::uint32_t kWmmaMemberShift = 28;
+constexpr std::uint32_t kWmmaBlockBits = 28;
 
 /// Two row layouts share the kernel. The dense window packs 16 queries x 2
 /// heads (a row block is 16 queries of one head, grid.y over head pairs).
@@ -972,6 +972,9 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
   // Rescale factors grouped as [row block][row parity][row / 2]: a lane of
   // the PV phase needs the eight rows of its parity, read as two float4.
   __shared__ __attribute__((aligned(16))) float row_scale[kRows];
+  // The last sweep step in which a row of each row block got a new maximum.
+  // Maxima settle early, and the factors of every other tile are exactly 1.
+  __shared__ std::uint32_t rescaled_at[kRowBlocks];
 
   const std::uint32_t s_tile = wave % kSTiles;
   const std::uint32_t s_kh = wave / kSTiles;
@@ -1024,23 +1027,38 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
   const std::uint32_t tail_block =
       ((start_pos + query_start + 1) / ratio);  // first always-visible block
   constexpr bool sparse = kPackHeads;
-  // Four 512-block selections plus their incomplete tail. The same LDS
-  // stores the union words of wider selections used by operator callers
-  // while they fit.
-  constexpr unsigned kListCapacity = 4 * 512 + 4;
   // A compact entry also carries which of the packed queries selected the
   // block, so the softmax reads its mask bits from the tile, not global.
   constexpr unsigned kMaskRows = kPackHeads ? kQueryRows : 1;
-  constexpr unsigned kMemberShift = kWmmaMemberShift;
-  static_assert(kMaskRows <= 32 - kMemberShift, "membership bits fit");
-  __shared__ unsigned union_words[kListCapacity];
+  // Every row's full selection and the always-visible tail, at most two blocks
+  // for four queries (rounded up to whole tiles): a model's union always fits.
+  // Wider selections of operator callers keep the union's words in the same
+  // LDS while those fit.
+  static_assert(kWmmaRatio == Config::kCompressRatio);
+  constexpr unsigned kListCapacity = kMaskRows * Config::kSelectedBlocks + 4;
+  // An entry keeps the low bits of its block; a page's first entry index gives
+  // the rest, so four selections fit half the LDS and leave room for a fourth
+  // block per WGP.
+  constexpr unsigned kPageBits = 12;
+  constexpr unsigned kListPages = 64;  // 1M tokens; wider extents use words
+  static_assert(kPageBits + kMaskRows <= 16, "entries fit 16 bits");
+  union UnionList {
+    std::uint16_t entries[kListCapacity];
+    unsigned words[kListCapacity / 2];
+  };
+  __shared__ UnionList union_list;
+  auto& union_entries = union_list.entries;
+  auto& union_words = union_list.words;
+  constexpr unsigned kWordCapacity = kListCapacity / 2;
+  __shared__ std::uint16_t page_first[kListPages];
   __shared__ unsigned wave_counts[8];
   bool compact = false;
   unsigned selected = 0;
   const unsigned word_count = (n_blocks + 31) / 32;
   // A non-compact union keeps its words in LDS while they fit; past that the
   // walk recomputes each word from the rows' masks.
-  const bool words_in_lds = word_count <= kListCapacity;
+  const bool words_in_lds = word_count <= kWordCapacity;
+  const unsigned page_count = (word_count + 127) / 128;
   const unsigned live_rows = min(kQueryRows, n_tokens - query_start);
   // Union word `w` once the always-visible tail and the live extent apply.
   const auto clip_word = [&](unsigned w, unsigned bits) {
@@ -1119,6 +1137,9 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
       for (unsigned j = 0; j < 8; ++j) {
         const unsigned word = pass_first + tid * words_per_thread + j;
         unsigned bits = local_words[j];
+        if (word % 128 == 0 && word < word_count && j < words_per_thread)
+          page_first[word / 128] =
+              static_cast<std::uint16_t>(min(index, kListCapacity));
         while (bits) {
           unsigned bit = __builtin_ctz(bits);
           unsigned members = 0;
@@ -1126,7 +1147,8 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
           for (unsigned r = 0; r < kMaskRows; ++r)
             members |= ((row_words[j][r] >> bit) & 1u) << r;
           if (!bounded || index < kListCapacity)
-            union_words[index] = (word * 32 + bit) | (members << kMemberShift);
+            union_entries[index] = static_cast<std::uint16_t>(
+                ((word % 128) * 32 + bit) | (members << kPageBits));
           ++index;
           bits &= bits - 1;
         }
@@ -1143,31 +1165,26 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
     if (word_count <= kWmmaPassWords) {
       unsigned prefix = 0;
       selected = scan_counts(load_pass(0), &prefix);
-      compact = selected <= kListCapacity;
+      compact = selected <= kListCapacity;  // one pass is under 64 pages
       if (compact)
         emit_entries(prefix, false);
-      else
+      else if (words_in_lds)
         store_words();
     } else {
       // Count and emit in one read of the masks. Entries keep block order
-      // across passes, so the first kListCapacity are exact; an overflowing
-      // union is rewritten as words when they fit LDS.
+      // across passes, so the first kListCapacity are exact; the words of
+      // such an extent never fit LDS.
+      static_assert(kWordCapacity <= kWmmaPassWords);
       for (unsigned first = 0; first < word_count; first += kWmmaPassWords) {
         if (first != 0)
           __syncthreads();  // every wave has read wave_counts
         unsigned prefix = 0;
         const unsigned total = scan_counts(load_pass(first), &prefix);
-        emit_entries(selected + prefix, true);
+        if (page_count <= kListPages)
+          emit_entries(selected + prefix, true);
         selected += total;
       }
-      compact = selected <= kListCapacity;
-      if (!compact && words_in_lds) {
-        __syncthreads();  // the dropped list is overwritten
-        for (unsigned first = 0; first < word_count; first += kWmmaPassWords) {
-          load_pass(first);
-          store_words();
-        }
-      }
+      compact = selected <= kListCapacity && page_count <= kListPages;
     }
     __syncthreads();
   }
@@ -1207,6 +1224,13 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
   };
   // Gathers the next tile starting the search at block `b`; returns the
   // block to continue from.
+  const auto page_start = [&](unsigned p) -> unsigned {
+    if (p >= page_count)
+      return selected;
+    return __builtin_amdgcn_readfirstlane(static_cast<unsigned>(page_first[p]));
+  };
+  unsigned page = 0;
+  unsigned page_end = compact ? page_start(1) : 0;  // first entry past `page`
   const auto gather_tile = [&](std::uint32_t b, Tile& tile) {
     if constexpr (!sparse) {
       // The dense window's tiles are four consecutive blocks.
@@ -1222,10 +1246,16 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
       tile.members = 0;
 #pragma unroll
       for (unsigned i = 0; i < kBlocksPerTile; ++i) {
-        const unsigned entry = b + i < selected ? union_words[b + i] : 0u;
-        tile.block[i] =
-            b + i < selected ? entry & ((1u << kMemberShift) - 1u) : n_blocks;
-        tile.members |= (entry >> kMemberShift) << (i * kMaskRows);
+        tile.block[i] = n_blocks;
+        if (b + i < selected) {
+          while (b + i >= page_end)
+            page_end = page_start(++page + 1);
+          const unsigned entry = __builtin_amdgcn_readfirstlane(
+              static_cast<unsigned>(union_entries[b + i]));
+          tile.block[i] =
+              (page << kPageBits) | (entry & ((1u << kPageBits) - 1u));
+          tile.members |= (entry >> kPageBits) << (i * kMaskRows);
+        }
       }
       return b + tile.count;
     }
@@ -1358,7 +1388,7 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
 
   // --- online softmax of the scores in s_lds: kSoftmaxLanes threads per
   // query row ---
-  const auto softmax = [&](const Tile& tile) {
+  const auto softmax = [&](const Tile& tile, std::uint32_t step) {
     const std::uint32_t rg = tid / kSoftmaxLanes;
     if (rg < kRows) {
       const std::uint32_t seg = tid % kSoftmaxLanes;
@@ -1464,6 +1494,9 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
       if (seg == 0) {
         row_scale[kVectorSoftmax ? (rb * 16) + ((row % 2) * 8) + (row / 2)
                                  : rg] = prior_scale;
+        // Before a row's first visible key its sums are zero.
+        if (isfinite(prev_max) && prior_scale != 1.0F)
+          rescaled_at[rb] = step;
       }
     }
   };
@@ -1471,9 +1504,11 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
   // --- rescale the running O by the tile's new maximum, then O += P V. A
   // lane touches only rows 2i + half_id, so the factors are read once per
   // row block.
-  const auto accumulate = [&](const Tile& tile) {
+  const auto accumulate = [&](const Tile& tile, std::uint32_t step) {
 #pragma unroll
     for (std::uint32_t rb = 0; rb < kRowBlocks; ++rb) {
+      if (__builtin_amdgcn_readfirstlane(rescaled_at[rb]) != step)
+        continue;
       float scale[8];
       if constexpr (kVectorSoftmax) {
         const auto* factors = reinterpret_cast<const float4*>(
@@ -1550,6 +1585,9 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
   // softmax while staging K for tile j + 2 and V for tile j + 1, whose
   // registers were loaded one step earlier. Every row sees the same S, P,
   // rescale and accumulation sequence as a sequential sweep.
+  std::uint32_t step = 1;
+  if (tid < kRowBlocks)
+    rescaled_at[tid] = 0;
   uint4 k_regs[kKRegs] = {};
   uint4 v_regs[kVRegs] = {};
   Tile cur;     // tile j: P in p_lds, V in v_lds
@@ -1573,7 +1611,7 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
     scores();
   SyncLds();
   if (cur.count != 0)
-    softmax(cur);
+    softmax(cur, step);
   stage_k(k_regs);
   v_tile = next;
   cursor = gather_tile(cursor, k_tile);
@@ -1585,7 +1623,8 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
     // Phase A: k_lds = K(j + 1), v_lds = V(j), p_lds = P(j).
     if (next.count != 0)
       scores();
-    accumulate(cur);
+    accumulate(cur, step);
+    ++step;
     // Finish PV before the barrier. Left alone, the compiler sinks these
     // WMMAs into phase B behind the softmax, which is the critical path.
 #pragma unroll
@@ -1596,7 +1635,7 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
     SyncLds();
     // Phase B.
     if (next.count != 0)
-      softmax(next);
+      softmax(next, step);
     stage_v(v_regs);
     stage_k(k_regs);
     cur = next;
@@ -1669,7 +1708,8 @@ bool PrepareAttention(const float* packed, std::uint32_t stride,
     return true;
   if (keys.ring) {
     if (prefill || n_tokens > 8 || keys.capacity < n_tokens ||
-        (keys.capacity & (keys.capacity - 1)) != 0)
+        (keys.capacity & (keys.capacity - 1)) != 0 || keys.cols == 0 ||
+        keys.cols % 512 != 0)
       return false;
     const auto launch = [&]<bool kYarn>() {
       hipLaunchKernelGGL(
@@ -1867,7 +1907,7 @@ std::uint32_t WmmaCausalAttentionContextLimit(std::uint32_t heads,
   const bool tp_rank = kv_heads == 1 && heads == 12;
   if (!(whole || tp_rank) || d != kWmmaHeadDim || ratio != kWmmaRatio)
     return 0;
-  return (std::uint32_t{1} << kWmmaMemberShift) * kWmmaRatio;
+  return (std::uint32_t{1} << kWmmaBlockBits) * kWmmaRatio;
 }
 
 template<std::uint32_t kQueryHeads, std::uint32_t kKvHeads = kWmmaKvHeads>
@@ -1921,7 +1961,7 @@ bool WmmaCausalAttention(const float* q, const float* gate,
     const std::uint64_t live_blocks =
         (std::uint64_t{start_pos} + n_tokens + kWmmaRatio - 1) / kWmmaRatio;
     const std::uint64_t live_words = (live_blocks + 31) / 32;
-    if (live_blocks > (std::uint64_t{1} << kWmmaMemberShift) ||
+    if (live_blocks > (std::uint64_t{1} << kWmmaBlockBits) ||
         live_words > mask_words)
       return false;
   }

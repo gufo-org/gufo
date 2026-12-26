@@ -25,6 +25,13 @@ pub fn path(bytes: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
+/// Seconds since the Unix epoch.
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
+}
+
 /// `std::filesystem::create_directories`: `fs::create_dir_all`, except that
 /// a path naming something other than a directory fails with ENOTDIR on
 /// POSIX, as libstdc++ reports it, rather than EEXIST. A dangling symlink

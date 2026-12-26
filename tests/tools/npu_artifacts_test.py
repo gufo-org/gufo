@@ -93,19 +93,19 @@ class NpuArtifactsTest(unittest.TestCase):
                 self.assertTrue(missing.is_file())
                 self.assertEqual(unchanged.stat().st_mtime_ns, before)
 
-    def test_deleted_decoder_layout_rebuilds_only_its_program(self):
+    def test_deleted_dispatch_library_rebuilds_only_its_program(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'aie').mkdir()
             (root / 'aie/__init__.py').touch()
             (root / 'aie/iron.py').touch()
-            kernels = root / 'kernels/qwen3dec'
+            kernels = root / 'kernels/bfpgemm'
             kernels.mkdir(parents=True)
-            (kernels / 'qwen3dec.py').write_text(
+            (kernels / 'bfpgemm.py').write_text(
                 'from pathlib import Path\nimport os, sys\n'
                 'assert os.path.samefile(os.environ["CXX"], sys.executable)\n'
                 'out = Path(sys.argv[1]); out.mkdir(parents=True, exist_ok=True)\n'
-                'for suffix in (".xclbin", "_dispatch.dll", "_layout.txt"):\n'
+                'for suffix in (".xclbin", "_dispatch.dll"):\n'
                 '    (out / (sys.argv[2] + suffix)).write_text("runtime")\n')
             (root / 'CMakeLists.txt').write_text(
                 'cmake_minimum_required(VERSION 3.25)\nproject(test NONE)\n'
@@ -115,14 +115,14 @@ class NpuArtifactsTest(unittest.TestCase):
             build = root / 'build'
             with patch.dict(os.environ, {'PEANO_INSTALL_DIR': str(root), 'PYTHONPATH': str(root)}):
                 subprocess.run(['cmake', '-S', str(root), '-B', str(build), '-G', 'Ninja',
-                                '-DGUFO_NPU_DESIGN=qwen3dec', '-DCMAKE_SYSTEM_NAME=Windows',
+                                '-DGUFO_NPU_DESIGN=bfpgemm', '-DCMAKE_SYSTEM_NAME=Windows',
                                 f'-DGUFO_NPU_HOST_CXX={sys.executable}',
                                 f'-DGUFO_IRON_PYTHON={sys.executable}'], check=True, capture_output=True)
-                command = ['cmake', '--build', str(build), '--target', 'npu_design_qwen3dec']
+                command = ['cmake', '--build', str(build), '--target', 'npu_design_bfpgemm']
                 subprocess.run(command, check=True, capture_output=True)
-                unchanged = build / 'npu/qwen3dec/qwen3dec_dispatch.dll'
+                unchanged = build / 'npu/bfpgemm/bfpgemm_dispatch.dll'
                 before = unchanged.stat().st_mtime_ns
-                missing = build / 'npu/qwen3dec/qwen3dec_p_layout.txt'
+                missing = build / 'npu/bfpgemm/bfpgemm_s_dispatch.dll'
                 missing.unlink()
                 subprocess.run(command, check=True, capture_output=True)
                 self.assertTrue(missing.is_file())
@@ -152,12 +152,20 @@ class NpuArtifactsTest(unittest.TestCase):
             with patch.dict(os.environ, {'PEANO_INSTALL_DIR': str(root), 'PYTHONPATH': str(root)}):
                 configure('-DCMAKE_SYSTEM_NAME=Linux', f'-DGUFO_IRON_PYTHON={sys.executable}')
             names = read_manifest(build / 'npu-artifacts.txt')
-            self.assertIn('qwen3dec/qwen3dec_p_layout.txt', names)
+            self.assertIn('qwen3dec/qwen3dec_layout.txt', names)
+            # The audio encoder's variants share two programs.
+            self.assertIn('qwen3aud/qwen3aud_256.xclbin', names)
+            self.assertIn('qwen3aud/qwen3aud_128_plan.txt', names)
+            self.assertNotIn('qwen3aud/qwen3aud_128.xclbin', names)
             # qwen3pre ships each stream compressed, with its recorded hash.
             self.assertIn('qwen3pre/qwen3pre_256.bin.gz', names)
             self.assertIn('qwen3pre/qwen3pre_256.bin.sha256', names)
             self.assertNotIn('qwen3pre/qwen3pre_256.bin', names)
-            self.assertEqual(len(names), 24)
+            # The text encoder's variants share one program.
+            self.assertIn('gemma2enc/gemma2enc_8192.xclbin', names)
+            self.assertIn('gemma2enc/gemma2enc_256_plan.txt', names)
+            self.assertNotIn('gemma2enc/gemma2enc_256.xclbin', names)
+            self.assertEqual(len(names), 103)
             for name in names:
                 path = designs / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -171,7 +179,8 @@ class NpuArtifactsTest(unittest.TestCase):
             check_artifacts(installed, names)
             self.assertEqual(read_manifest(installed / 'npu-artifacts.txt'), names)
             self.assertFalse((installed / 'qwen3dec/debug.mlir').exists())
-            # Windows names the dispatch libraries for what they are: DLLs.
+            # Windows names the dispatch libraries for what they are: DLLs. It has
+            # no host part for the text encoder's layers.
             build = root / 'windows-manifest'
             with patch.dict(os.environ, {'PEANO_INSTALL_DIR': str(root), 'PYTHONPATH': str(root)}):
                 # A Linux runner has no clang-cl or cl to find; nothing compiles here.
@@ -179,7 +188,8 @@ class NpuArtifactsTest(unittest.TestCase):
                           f'-DGUFO_IRON_PYTHON={sys.executable}')
             windows_names = read_manifest(build / 'npu-artifacts.txt')
             self.assertEqual(sorted(windows_names), sorted(
-                name.replace('_dispatch.so', '_dispatch.dll') for name in names))
+                name.replace('_dispatch.so', '_dispatch.dll') for name in names
+                if not name.startswith('gemma2enc/')))
             designs = root / 'windows-designs'
             for name in windows_names:
                 path = designs / name

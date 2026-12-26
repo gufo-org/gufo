@@ -593,6 +593,64 @@ fn a_starting_job_is_always_counted() {
 }
 
 #[test]
+fn a_job_counts_as_running_until_it_is_saved() {
+    let fixture = Fixture::new("saving", 1);
+    let host = &fixture.host;
+    let saved = |number: usize, outcome| {
+        fixture.create(video()).unwrap();
+        host.wait_calls(number);
+        host.release(outcome);
+        fixture.finish(&id(number)).status
+    };
+    assert_eq!(saved(1, Outcome::Succeed), Status::Completed);
+    assert_eq!(saved(2, Outcome::Fail), Status::Failed);
+    // A job that fails before its generation starts.
+    host.report_fails.store(true, Ordering::SeqCst);
+    fixture.create(video()).unwrap();
+    assert_eq!(fixture.finish(&id(3)).error_code, "storage_error");
+    let saving = fixture.service().shared.saving_counts.lock().unwrap().clone();
+    let ended: Vec<_> = saving
+        .iter()
+        .filter(|(status, _)| !matches!(status, Status::Queued | Status::InProgress))
+        .collect();
+    assert_eq!(ended.len(), 3, "{saving:?}");
+    assert!(ended.iter().all(|(_, counts)| *counts == (0, 1)), "{saving:?}");
+    assert_eq!(fixture.service().counts(), (0, 0));
+}
+
+#[test]
+fn a_job_that_cannot_be_saved_leaves_the_count() {
+    let fixture = Fixture::new("unsaved", 1);
+    fixture.create(video()).unwrap();
+    fixture.host.wait_calls(1);
+    // No file can replace a directory that is not empty.
+    let metadata = fixture.root.join(id(1)).join("job.json");
+    fs::remove_file(&metadata).unwrap();
+    fs::create_dir_all(metadata.join("taken")).unwrap();
+    fixture.host.release(Outcome::Succeed);
+    let failed = fixture.finish(&id(1));
+    assert_eq!((failed.status, &*failed.error_code), (Status::Failed, "storage_error"));
+    assert_eq!(fixture.service().counts(), (0, 0));
+}
+
+#[test]
+fn a_panic_while_a_job_ends_leaves_the_count() {
+    let fixture = Fixture::new("ending", 1);
+    let shared = &fixture.service().shared;
+    let mut state = shared.lock();
+    state.active = Some(id(9));
+    shared.publish_counts(&state);
+    assert_eq!(fixture.service().counts(), (0, 1));
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ending = shared.ending(&mut state);
+        std::panic::resume_unwind(Box::new("test"));
+    }));
+    assert!(ended.is_err());
+    assert_eq!(state.active, None);
+    assert_eq!(fixture.service().counts(), (0, 0));
+}
+
+#[test]
 fn a_queued_id_without_a_job_leaves_the_count() {
     let fixture = Fixture::new("missing", 1);
     let shared = &fixture.service().shared;

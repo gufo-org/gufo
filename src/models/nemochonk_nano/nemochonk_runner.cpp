@@ -751,8 +751,9 @@ public:
       auto& e = *access_->engine;
       e.Decode(session, std::span<const std::int32_t>(&id, 1), nullptr,
                st.decode_screen);
-      HipCheck(hipStreamSynchronize(e.stream()), "decode");
+      e.Synchronize("decode");
     } catch (...) {
+      SettleEngine();
       st.Invalidate();
       throw;
     }
@@ -806,8 +807,9 @@ public:
     try {
       const std::lock_guard lock(access_->mutex);
       e.DecodeBatch(sessions, ids, screen);
-      HipCheck(hipStreamSynchronize(e.stream()), "batched decode");
+      e.Synchronize("batched decode");
     } catch (...) {
+      SettleEngine();
       for (std::size_t i = 0; i < states.size(); ++i) {
         states[i]->Invalidate();
         if (failures[i] == nullptr)
@@ -903,6 +905,7 @@ public:
         spec_->SettleAll();
       } catch (...) {
         spec_->Abandon();
+        SettleEngine();
         for (const std::size_t i : group) {
           auto& st = Require(decodes[i].state.get());
           st.pending.reset();
@@ -990,6 +993,7 @@ public:
           }
         } catch (...) {
           spec_->Abandon();
+          SettleEngine();
           st.pending.reset();
           st.Invalidate();
           throw;
@@ -1003,6 +1007,13 @@ public:
 
 private:
   [[nodiscard]] const Engine& engine() const { return *access_->engine; }
+
+  /// After a failed step (the engine lock not held): nothing of it reaches
+  /// the next one.
+  void SettleEngine() const {
+    const std::lock_guard lock(access_->mutex);
+    access_->engine->Settle();
+  }
 
   /// The step's first token (SelectNext's), published. False at a stop.
   [[nodiscard]] bool Anchor(NemoChonkState& st, sampling::SamplerState& working,
@@ -1523,6 +1534,13 @@ std::shared_ptr<ext::TextModelRunner> CreateNemoChonkTextRunner(
           *error = "nemochonk: --expert-cache-bytes must be positive";
         return nullptr;
       }
+      if (streaming.stream == false) {
+        if (error)
+          *error =
+              "nemochonk: --expert-cache-bytes sizes the streamed expert "
+              "cache, which --stream-experts=false turns off: drop one";
+        return nullptr;
+      }
       streaming.cache_bytes = static_cast<std::uint64_t>(*bytes);
     }
     if (!options.vision_model_path.empty()) {
@@ -1540,17 +1558,21 @@ std::shared_ptr<ext::TextModelRunner> CreateNemoChonkTextRunner(
         *error = "nemochonk: " + why;
       return nullptr;
     }
+    server::Logger::Info(
+        "nemochonk",
+        access->engine->side_concurrent()
+            ? "event=side_stream concurrent=true"
+            : "event=side_stream concurrent=false: no separate hardware queue "
+              "found at load, decoding runs without weight prefetch");
     if (access->engine->expert_store()) {
-      const ExpertStreamingDecision& d = access->engine->streaming_decision();
+      const auto& d = access->engine->streaming_decision();
       const std::string resident =
           std::to_string(access->engine->weight_bytes() >> 20) +
           " MiB resident weights";
       server::Logger::Info(
           "nemochonk",
-          d.automatic
-              ? "the model needs " + std::to_string(d.needed_bytes >> 20) +
-                    " MiB and " + std::to_string(d.available_bytes >> 20) +
-                    " MiB is available: streaming routed experts, " + resident
+          d.needed_bytes != 0
+              ? expert_stream::DescribeResidency(d) + " (" + resident + ")"
               : "streaming routed experts: " + resident);
     }
     const core::GgufReader& reader = access->engine->reader();

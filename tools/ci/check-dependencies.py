@@ -31,6 +31,7 @@ REQUIRED_SHIPPED_COMPONENTS = {
     "hyper, hyper-util, http-body-util, http (Rust crates)",
     "axum, axum-core, matchit, tower, tower-layer, sync_wrapper, mime, serde_core (Rust crates)",
     "tokio, bytes, socket2 (Rust crates)",
+    "libc (Rust crate)",
     "rustls, rustls-webpki, ring, tokio-rustls, rustls-native-certs (Rust crates)",
     "png (Rust crate)",
     "Rust standard library and crates",

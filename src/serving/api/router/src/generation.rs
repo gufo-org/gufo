@@ -13,6 +13,7 @@ use gufo_ffi::guard;
 use gufo_generation_parse::config::Unsatisfied;
 use gufo_generation_parse::{Error, GufoGeneration, Sink, parse_whole};
 use gufo_http_server::GufoHttpSliceView;
+use gufo_model_record::ModelRecord;
 use std::ffi::c_void;
 
 /// How far the prompt is.
@@ -183,12 +184,13 @@ impl<'a> Generation<'a> {
         model: TextModel<'a>,
         caller: Caller<'_>,
         request: &Completion,
+        served: &ModelRecord,
         cancel: GufoApiCancel,
     ) -> Result<Self, Stop> {
         let runner = model.runner();
         let start = runner.start_completion.ok_or_else(silent)?;
         let mut started = GufoApiStarted::NONE;
-        TextModel::lend(request, |request| {
+        TextModel::lend(request, served, |request| {
             TextModel::ended(|ended, out| {
                 let caller = caller.views();
                 // SAFETY: as in `start_chat`.

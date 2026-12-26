@@ -1,19 +1,23 @@
 // `gufo serve embedding|rerank|decision` and `gufo decide` as a process, with
 // models that need no weights. services_program_test.py runs it. `main` comes
 // from gufo_rust, as in gufo.
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
+#include "gufo/ext/memory_need.hpp"
 #include "gufo/ext/registry.hpp"
 #include "src/cli/cli_host.hpp"
 #include "src/cli/program_host.hpp"
@@ -21,6 +25,7 @@
 #include "src/cli/text/text_model.hpp"
 #include "src/cli/video/video.hpp"
 #include "src/formats/json/cpp/json.hpp"
+#include "src/platform/os/fs.hpp"
 #include "src/serving/launch/serve_launch.hpp"
 #include "tests/cli/serve/fake_model.hpp"
 
@@ -136,6 +141,22 @@ std::unique_ptr<Base> Load(const Options& options, std::string* error) {
     *error = "weights are missing";
     return nullptr;
   }
+  // What the model says it needs, in GiB, and how much of it has no room on the
+  // GPU.
+  if (std::ifstream need(std::filesystem::path(options.model_root) / "need");
+      need) {
+    std::uint64_t gib = 0;
+    std::uint64_t managed = 0;
+    need >> gib >> managed;
+    ext::AnnounceNeed({.weight_bytes = gib << 30,
+                       .managed_bytes = managed << 30,
+                       .error_bytes = 0});
+  }
+  // Until the test adds the file.
+  while (name.starts_with("waits") &&
+         !std::filesystem::exists(std::filesystem::path(options.model_root) /
+                                  "go"))
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
   std::string details =
       " options=" + std::to_string(options.provider_options.size());
   if constexpr (std::is_same_v<Options, ext::DecisionRunnerOptions>)
@@ -172,6 +193,7 @@ const bool kRegistered = [] {
        .create =
            Load<Decider, ext::DecisionRunner, ext::DecisionRunnerOptions>});
   fake::RegisterMediaModels();
+  fake::RegisterVisionModels();
   return true;
 }();
 
@@ -191,17 +213,6 @@ GufoCliBytes Bytes(std::string_view text) {
   return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
 }
 
-// As src/cli/program_host.cpp: an exception ends the process.
-std::int32_t Serve(GufoCliRegistry* registry,
-                   const GufoCliServeRequest* request,
-                   bool* print_usage) noexcept {
-  const auto result =
-      server::RunServer(registry->registry, cli::ServeConfigOf(*request));
-  *print_usage = result.print_usage;
-  cli::FlushOutput();
-  return result.exit_code;
-}
-
 }  // namespace
 
 void gufo::ext::RegisterBuiltExtensions(gufo::ext::Registry& registry) {
@@ -217,12 +228,12 @@ void gufo::ext::RegisterBuiltExtensions(gufo::ext::Registry& registry) {
   add("fake-embedder", Capability::kEmbeddings, {"serve embedding"});
   add("fake-reranker", Capability::kRerank, {"serve rerank"});
   add("fake-decider", Capability::kDecision, {"serve decision", "decide"});
+  add("fake-illustrator", Capability::kImageGeneration, {"serve image"});
   fake::ListMediaModels(registry);
 }
 
-// Only video servers read it.
 std::filesystem::path gufo::cli::DefaultH3SourceManifest() {
-  std::abort();
+  return "pinned.json";
 }
 
 void GufoCliArgument(const char* argument, void* context,
@@ -232,7 +243,7 @@ void GufoCliArgument(const char* argument, void* context,
 }
 
 std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
-  const GufoExtensionConfig config{};
+  GufoExtensionConfig config{};
   const GufoExtensionHost extensions{};
   GufoCliTranscribeHost transcribe{};
   auto& t = transcribe;
@@ -257,14 +268,39 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
       .transcribe = &transcribe,
       .parse_float_chars = cli::ParseFloatChars,
       .prepare_serve_process = +[] { server::PrepareServeProcess(); },
-      .serve = Serve,
+      .open_server = cli::OpenServer,
+      .close_server = cli::CloseServer,
       .stderr_is_terminal = +[] { return false; },
       .decide = Decide,
       .flush_output = cli::FlushOutput,
   };
+  // Only for peers_program_test.py, which needs a short beat: other tests run
+  // beside each other and must not meet.
+  static GufoCliPeersHost peers = cli::PeersHost();
+  if (const char* beat = std::getenv("GUFO_TEST_PEERS_BEAT_MS")) {
+    peers.beat_ms = static_cast<std::uint32_t>(std::stoul(beat));
+    host.peers = &peers;
+    static const std::string data = platform::UserDataDirectory().string();
+    config.user_data_directory = {
+        reinterpret_cast<const std::uint8_t*>(data.data()), data.size()};
+    // A machine of its own, as nothing else is known of the real one.
+    if (std::getenv("GUFO_TEST_PEERS_AVAILABLE_GIB"))
+      peers.machine = [](GufoCliPeersMachine* found) noexcept {
+        const auto available =
+            std::stoull(std::getenv("GUFO_TEST_PEERS_AVAILABLE_GIB"));
+        *found = {.total_bytes = std::uint64_t{128} << 30,
+                  .available_bytes = available << 30,
+                  .gpu_used_bytes = 0,
+                  .gpu_free_bytes = available << 30,
+                  .hidden_cache =
+                      std::getenv("GUFO_TEST_PEERS_HIDDEN_CACHE") != nullptr};
+        return true;
+      };
+  }
   FillAll(host.disable_extension_modules, host.video_preset,
           host.video_describe, host.video_generate, host.exit_on_signal,
-          host.probe_hip, host.probe_speak, host.speak_driver,
-          host.diagnose_collect, host.diagnose_machine);
+          host.probe_hip, host.probe_speak, host.speak_driver, host.read_memory,
+          host.measure_bandwidth, host.measure_allocation,
+          host.diagnose_machine);
   return run(context, &host);
 }

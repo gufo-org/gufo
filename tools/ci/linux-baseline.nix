@@ -13,6 +13,11 @@ package.override {
         (builtins.readFile (source + "/CMakeLists.txt"))) > 1
     then package.gpuTargets
     else [ "gfx1151" ];
+  # The baseline brings its own scratch limits, measured with its own compiler.
+  # A candidate that updates the compiler cannot correct them, so skip the
+  # check then. With an equal lock the derivation stays main's own.
+  kernelResourceCheck =
+    builtins.readFile (source + "/flake.lock") == builtins.readFile ../../flake.lock;
   # A path, not a string: package.nix then copies the files it names (the
   # Cargo lock) into the store, exactly as main's own package build does.
   # The baseline is then that same derivation whenever the candidate leaves

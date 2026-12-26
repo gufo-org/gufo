@@ -1,6 +1,6 @@
 //! One generation at a time.
 
-use crate::generate::Raised;
+use crate::Failure;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -43,8 +43,8 @@ impl<'a> Waiter<'a> {
     /// lock.
     pub fn enter(
         &self,
-        cancelled: impl Fn() -> Result<bool, Raised>,
-    ) -> Result<Option<Turn<'a>>, Raised> {
+        cancelled: impl Fn() -> Result<bool, Failure>,
+    ) -> Result<Option<Turn<'a>>, Failure> {
         let gate = self.0;
         loop {
             let (mut busy, _) = gate

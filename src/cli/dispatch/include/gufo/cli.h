@@ -7,6 +7,7 @@
 
 #include "gufo/api.h"
 #include "gufo/extension_manager.h"
+#include "gufo/machine_inventory.h"
 #include "gufo/serve_host.h"
 #include "gufo/video_parameters.h"
 
@@ -378,34 +379,6 @@ typedef struct GufoCliServeLlm {
   bool tp_options_given;
 } GufoCliServeLlm;
 
-/* `gufo serve video`; without `manifest`, the pinned source manifest. */
-typedef struct GufoCliServeVideo {
-  GufoCliBytes model;
-  GufoCliString root;
-  GufoCliString manifest;
-  GufoCliUnsigned ttl_seconds;
-  const GufoCliBytes* served_model_names;
-  size_t served_model_name_count;
-} GufoCliServeVideo;
-
-/* `--lora-default NAME:SCALE`. */
-typedef struct GufoCliServeLoraDefault {
-  GufoCliBytes name;
-  float scale;
-} GufoCliServeLoraDefault;
-
-/* `gufo serve image`; `loras` in command-line order. */
-typedef struct GufoCliServeImage {
-  GufoCliBytes model;
-  const GufoCliBytes* served_model_names;
-  size_t served_model_name_count;
-  const GufoCliServePair* loras;
-  size_t lora_count;
-  const GufoCliServeLoraDefault* lora_defaults;
-  size_t lora_default_count;
-  GufoCliUnsigned steps_default;
-} GufoCliServeImage;
-
 /* `gufo serve tts` (`tts`) or `asr`. `voices` are in command-line order;
    the names of `voice_texts` and `voice_languages` are unique. */
 typedef struct GufoCliServeSpeech {
@@ -430,10 +403,13 @@ typedef enum GufoCliModelKind {
   GUFO_CLI_MODEL_AUDIO_GENERATION = 3,
   GUFO_CLI_MODEL_FRAME_POSTPROCESS = 4,
   GUFO_CLI_MODEL_OBJECT_GENERATION = 5,
+  GUFO_CLI_MODEL_IMAGE = 6,
+  GUFO_CLI_MODEL_VIDEO = 7,
 } GufoCliModelKind;
 
 /* A model whose service the command owns: a GufoEmbedService for the first
-   two kinds, a GufoDecisionService, or a GufoMediaService. */
+   two kinds, a GufoDecisionService, a GufoMediaService, a GufoImageService or
+   a GufoVideoJobs. */
 typedef struct GufoCliServeModel {
   GufoCliModelKind kind;
   GufoServeLaunch launch;
@@ -443,6 +419,8 @@ typedef struct GufoCliServeModel {
   /* Of a decision model. */
   GufoCliBytes mmproj;
   size_t context;
+  /* Of a video model; the pinned source manifest unless set. */
+  GufoCliString manifest;
 } GufoCliServeModel;
 
 /* The parsed `gufo serve` command line: exactly one modality is non-null.
@@ -454,8 +432,6 @@ typedef struct GufoCliServeRequest {
   const GufoCliBytes* provider_options;
   size_t provider_option_count;
   const GufoCliServeLlm* llm;
-  const GufoCliServeVideo* video;
-  const GufoCliServeImage* image;
   const GufoCliServeSpeech* speech;
   const GufoCliServeModel* model;
   /* Only check the request, before its model is downloaded: every error that
@@ -465,12 +441,16 @@ typedef struct GufoCliServeRequest {
   GufoCliBytes model_provider;
   GufoCliBytes model_extension;
 } GufoCliServeRequest;
-/* Validates the request, loads the model and serves until shutdown, over
-   the registry the command opened; sets `print_usage` when the usage
-   follows the error it printed. */
-typedef int32_t (*GufoCliServeFn)(GufoCliRegistry* registry,
-                                  const GufoCliServeRequest* request,
-                                  bool* print_usage);
+/* A server with its model loaded. */
+typedef struct GufoCliServer GufoCliServer;
+/* Validates the request and loads the model, over the registry the command
+   opened. Returns the server with what it serves, or NULL and the exit code
+   after printing why; sets `print_usage` when the usage follows that error. */
+typedef GufoCliServer* (*GufoCliOpenServerFn)(
+    GufoCliRegistry* registry, const GufoCliServeRequest* request,
+    GufoServedModel* served, int32_t* exit_code, bool* print_usage);
+/* Unloads the model. */
+typedef void (*GufoCliCloseServerFn)(GufoCliServer* server);
 
 /* The draft models given to `prompt`, `chat` or `bench`. */
 typedef struct GufoCliDraft {
@@ -664,37 +644,82 @@ typedef struct GufoCliHipProbe {
 typedef void (*GufoCliHipProbeFn)(void* context, GufoCliHipProbe* probe,
                                   GufoCliHipDeviceFn device);
 
-/* `gufo diagnose --benchmark`, `--fingerprint` and `--validate-artifact`:
-   every value is set, the defaults filled in. The first text set of the
-   artifact and the benchmark runs, else the fingerprint. */
-typedef struct GufoCliDiagnoseRequest {
-  bool json;
-  GufoCliBytes validate_artifact;
-  GufoCliBytes benchmark;
-  GufoCliBytes backends;
+/* What `gufo diagnose --benchmark` measures through HIP. The samples are what
+   counts; the statistics and the report are in Rust. */
+typedef struct GufoCliBenchmarkOptions {
   uint32_t warmup;
-  uint32_t repetitions;
-  uint32_t duration_ms;
-  GufoCliBytes working_set_mib;
-} GufoCliDiagnoseRequest;
-typedef void (*GufoCliDiagnoseCollectResultFn)(void* context,
-                                               GufoCliBytes content,
-                                               int32_t status);
-typedef void (*GufoCliDiagnoseCollectFn)(void* context,
-                                         const GufoCliDiagnoseRequest* request,
-                                         GufoCliDiagnoseCollectResultFn result);
+  uint32_t repetitions;        /* the least number of samples */
+  uint32_t duration_ms;        /* the least time of a bandwidth path */
+  size_t transfer_chunk_bytes; /* allocation only */
+  /* Bandwidth uses the first. */
+  const size_t* working_set_bytes;
+  size_t working_set_count;
+} GufoCliBenchmarkOptions;
 
-/* What `gufo diagnose` reports about the machine; the checks and their texts
-   are in dispatch/src/machine.rs. */
-typedef struct GufoCliGtt {
-  uint64_t total_bytes;
-  uint64_t used_bytes;
-  uint64_t vram_bytes; /* 0 when unknown */
-  uint64_t recommended_bytes;
-  bool below_recommended;
-  /* The BIOS reserves more than the minimum of an RDNA 3.5 APU's memory. */
-  bool bios_reserve;
-} GufoCliGtt;
+typedef struct GufoCliBandwidthPath {
+  GufoCliBytes path_name;
+  GufoCliBytes allocation_type;
+  uint64_t working_set_bytes;
+  uint32_t warmup_runs;
+  double elapsed_ms;
+  bool sentinel_verified;
+  GufoCliBytes status;
+  GufoCliBytes reason;
+  const double* samples; /* gigabytes per second */
+  size_t sample_count;
+} GufoCliBandwidthPath;
+typedef void (*GufoCliBandwidthPathFn)(void* context,
+                                       const GufoCliBandwidthPath* path);
+/* Calls `path` for each. */
+typedef void (*GufoCliBandwidthFn)(const GufoCliBenchmarkOptions* options,
+                                   void* context, GufoCliBandwidthPathFn path);
+
+/* The sum of `size` bytes, the loop that the path `cpu_read` times. */
+typedef uint64_t (*GufoCliReadMemoryFn)(const uint8_t* data, size_t size);
+
+typedef struct GufoCliAllocationPhase {
+  GufoCliBytes name;
+  GufoCliBytes operation;
+  GufoCliBytes unit;
+  GufoCliBytes status;
+  GufoCliBytes reason;
+  const double* samples; /* in `unit` */
+  size_t sample_count;
+  uint64_t minor_faults;
+  uint64_t major_faults;
+} GufoCliAllocationPhase;
+typedef struct GufoCliAllocationPath {
+  GufoCliBytes path_name;
+  GufoCliBytes allocation_api;
+  GufoCliBytes flags;
+  GufoCliBytes status;
+  GufoCliBytes reason;
+  GufoCliBytes pointer_memory_type;
+  GufoCliBytes residency_evidence;
+  GufoCliBytes placement_inference;
+  uint64_t working_set_bytes;
+  uint64_t expected_checksum;
+  uint64_t cpu_checksum;
+  uint64_t gpu_checksum;
+  bool checksum_verified;
+  bool managed;
+  const GufoCliAllocationPhase* phases;
+  size_t phase_count;
+} GufoCliAllocationPath;
+typedef void (*GufoCliAllocationPathFn)(void* context,
+                                        const GufoCliAllocationPath* path);
+typedef struct GufoCliPages {
+  uint64_t size_bytes;
+  uint64_t huge_total;
+  uint64_t huge_size_bytes;
+} GufoCliPages;
+/* Calls `path` for each and fills `pages`; false in a build without HIP. */
+typedef bool (*GufoCliAllocationFn)(const GufoCliBenchmarkOptions* options,
+                                    GufoCliPages* pages, void* context,
+                                    GufoCliAllocationPathFn path);
+
+/* What `gufo diagnose` cannot read from the kernel's files; the rest and the
+   report are in Rust. */
 typedef struct GufoCliNpu {
   size_t device_count;
   /* The first device. */
@@ -728,46 +753,16 @@ typedef struct GufoCliRdma {
   size_t device_count;
 } GufoCliRdma;
 typedef struct GufoCliMachine {
-  GufoCliBytes engine_revision;
   GufoCliBytes timestamp;
-  /* Rendered as JSON or as text, as asked. */
-  GufoCliBytes fingerprint;
-  GufoCliBytes inventory;
-  GufoCliBytes compatibility;
-  GufoCliBytes fingerprint_id;
-  bool compatible;
-  GufoCliBytes os_name;
-  GufoCliBytes target_platform;
-  GufoCliBytes kernel_release;
-  GufoCliBytes amdgpu_status;
-  GufoCliBytes rocm_version;
-  GufoCliBytes cpu_model;
-  uint32_t logical_cores;
-  uint32_t physical_cores;
-  uint64_t memory_total_bytes;
-  uint64_t memory_available_bytes;
-  uint64_t cgroup_limit_bytes; /* 0 without a limit */
-  GufoCliBytes memory_type;
-  GufoCliBytes gpu_name;
-  GufoCliBytes gpu_architecture;
-  uint32_t compute_units;
-  GufoCliBytes gpu_driver;
-  GufoCliBytes gpu_pci_id;
-  GufoCliBytes gpu_power_mode;
-  GufoCliBytes gpu_availability;
-  int32_t hip_device_index; /* -1 when no HIP device matches */
-  bool gpu_supported;
-  GufoCliBytes gpu_product;
-  /* Null when the driver does not report GTT or the section leaves the check
-     out. */
-  const GufoCliGtt* gtt;
+  const GufoMachineHost* host;
+  /* Null when the section leaves them out. */
   const GufoCliNpu* npu;
   const GufoCliRdma* rdma;
 } GufoCliMachine;
 typedef void (*GufoCliMachineResultFn)(void* context,
                                        const GufoCliMachine* machine);
 /* Calls `result` once, with values lent for the call. */
-typedef void (*GufoCliMachineFn)(GufoCliBytes section, bool json, void* context,
+typedef void (*GufoCliMachineFn)(GufoCliBytes section, void* context,
                                  GufoCliMachineResultFn result);
 
 /* What `gufo --version` and `gufo diagnose` report about the extensions; the
@@ -809,6 +804,55 @@ typedef void (*GufoCliExtensionListingFn)(
 typedef void (*GufoCliListExtensionsFn)(void* context,
                                         GufoCliExtensionListingFn result);
 
+/* The GPU memory of this process. */
+typedef struct GufoCliPeersMemory {
+  uint64_t held_bytes;
+  /* Managed memory it has taken, which the kernel does not count above. */
+  uint64_t managed_bytes;
+  /* Promised to its sessions and prompt cache but not taken yet. */
+  uint64_t promised_bytes;
+  /* What the model announced to hold once it is ready; 0 when it did not. */
+  uint64_t need_bytes;
+  /* The managed part of it. */
+  uint64_t need_managed_bytes;
+  /* The largest error of that number measured in this setup; UINT64_MAX when
+     it was never measured. */
+  uint64_t need_error_bytes;
+  /* The parts of it for weights and for session state. */
+  uint64_t need_weight_bytes;
+  uint64_t need_state_bytes;
+  /* The most its caches give back when the machine runs short of memory. */
+  uint64_t releasable_bytes;
+} GufoCliPeersMemory;
+
+/* The memory of the machine, which the GPU shares. */
+typedef struct GufoCliPeersMachine {
+  uint64_t total_bytes;
+  /* What new GPU memory can take without anything being given back. */
+  uint64_t available_bytes;
+  /* GPU memory of all processes. */
+  uint64_t gpu_used_bytes;
+  /* What is left of what the driver lets the GPU have. */
+  uint64_t gpu_free_bytes;
+  /* A file cache can be given back that available_bytes leaves out. */
+  bool hidden_cache;
+} GufoCliPeersMachine;
+
+/* What a server that tells the others on this machine about itself
+   (src/serving/peers) needs; valid on any thread until the process ends. */
+typedef struct GufoCliPeersHost {
+  /* How often a server is heard that has nothing to say. */
+  uint32_t beat_ms;
+  /* A log line at a level of `GufoServerProcess`. */
+  void (*log)(uint32_t level, GufoCliBytes component, GufoCliBytes text);
+  void (*memory)(GufoCliPeersMemory* found);
+  /* False, with `found` as it was, when the system does not tell. */
+  bool (*machine)(GufoCliPeersMachine* found);
+  /* Calls `announced` whenever the model has told its need, on the thread
+     that loads it. */
+  void (*observe_need)(void (*announced)(void));
+} GufoCliPeersHost;
+
 typedef struct GufoCliHost {
   GufoCliBytes release_version;
   GufoCliBytes revision;
@@ -836,7 +880,8 @@ typedef struct GufoCliHost {
   GufoCliParseFloatFn parse_float_chars;
   /* `PrepareServeProcess`, before `gufo serve` reads its command line. */
   GufoCliPrintFn prepare_serve_process;
-  GufoCliServeFn serve;
+  GufoCliOpenServerFn open_server;
+  GufoCliCloseServerFn close_server;
   /* While enabled, SIGINT or SIGTERM exits at once with a message that the
      download can resume. */
   GufoCliExitOnSignalFn exit_on_signal;
@@ -847,8 +892,12 @@ typedef struct GufoCliHost {
   GufoCliPrintFn flush_output;
   GufoCliSpeakProbeFn probe_speak;
   GufoCliSpeakDriverFn speak_driver;
-  GufoCliDiagnoseCollectFn diagnose_collect;
+  GufoCliReadMemoryFn read_memory;
+  GufoCliBandwidthFn measure_bandwidth;
+  GufoCliAllocationFn measure_allocation;
   GufoCliMachineFn diagnose_machine;
+  /* NULL when `gufo serve` tells the others nothing. */
+  const GufoCliPeersHost* peers;
 } GufoCliHost;
 
 /* Receives what gufo_cli_parse_command read: `status` 0 with the request

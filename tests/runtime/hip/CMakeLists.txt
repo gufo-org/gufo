@@ -3,9 +3,22 @@ gufo_add_test(heap_placement_test
   LIBS gufo_core
   LABELS cpu core)
 
+gufo_add_test(managed_alloc_test
+  SOURCES managed_alloc_test.cpp
+  LIBS gufo_ext_runtime gufo_mem
+  LABELS cpu core)
+target_compile_definitions(managed_alloc_test PRIVATE ENGINE_ENABLE_HIP=1)
+target_include_directories(managed_alloc_test BEFORE PRIVATE
+  ${PROJECT_SOURCE_DIR}/tests/runtime/cache/fake_hip)
+
 gufo_add_test(admission_memory_test
   SOURCES admission_memory_test.cpp
   LIBS gufo_core
+  LABELS cpu core)
+
+gufo_add_test(expert_residency_test
+  SOURCES expert_residency_test.cpp
+  LIBS gufo_ext_runtime
   LABELS cpu core)
 
 gufo_add_test(arch_product_test

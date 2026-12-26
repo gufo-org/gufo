@@ -27,6 +27,7 @@ import sys
 import time
 import traceback
 import zlib
+import own_runtime  # noqa: F401
 from metrics import compare, comparison_status, join_server_timings, timing_measurement
 from suites import INCLUDED_IN, MIN_CONTEXT, NEEDS_CACHE_RAM, NOT_IN_ALL, SUITES, VISION
 

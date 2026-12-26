@@ -28,6 +28,7 @@
 #include "src/families/qwen/eager/tiled_gemm.hpp"
 #include "src/models/qwen3_asr/hip/audio_ops.hpp"
 #include "src/models/qwen3_asr/hip/blas.hpp"
+#include "src/models/qwen3_asr/hip/mel_upload.hpp"
 #include "src/models/qwen3_asr/loader.hpp"
 
 namespace gufo::models::qwen3_asr::hip {
@@ -424,10 +425,8 @@ struct AudioEncoderHipRuntime::Impl {
     const std::size_t requested_chunks =
         (frames + kChunkFrames - 1U) / kChunkFrames;
     EnsureCapacity(requested_chunks);
-    RequireHip(hipMemcpyAsync(feature_input.get(), log_mel.data(),
-                              log_mel.size() * sizeof(float),
-                              hipMemcpyHostToDevice, stream),
-               "hipMemcpyAsync Qwen3-ASR log-mel");
+    RequireHip(mel_upload.Copy(feature_input.get(), log_mel, stream),
+               "Qwen3-ASR log-mel upload");
     LaunchChunkLogMel(feature_input.get(), input.get(), frames,
                       requested_chunks, stream);
     LaunchConvolution3x3(input.get(), conv1_weight.get(), conv1_bias.get(),
@@ -583,6 +582,7 @@ struct AudioEncoderHipRuntime::Impl {
   DeviceBuffer<hip_bfloat16> conv3_bias;
   DeviceBuffer<hip_bfloat16> conv_out;
   DeviceBuffer<float> feature_input;
+  MelUpload mel_upload;
   DeviceBuffer<hip_bfloat16> input;
   DeviceBuffer<hip_bfloat16> conv1;
   DeviceBuffer<hip_bfloat16> conv2;
@@ -669,16 +669,16 @@ bool AudioEncoderHipRuntime::Encode(std::span<const float> log_mel,
 }
 
 bool AudioEncoderHipRuntime::EncodeDevice(
-    std::span<const float> log_mel, std::size_t frames,
-    AudioEncoderDeviceOutput* output, std::string* error,
-    const std::function<bool()>& is_cancelled) {
+    const LogMelFeatures& features, AudioEncoderDeviceOutput* output,
+    std::string* error, const std::function<bool()>& is_cancelled) {
   if (output == nullptr) {
     SetError(error, "Qwen3-ASR device encoder output must not be null");
     return false;
   }
   *output = {};
   try {
-    *output = impl_->Encode(log_mel, frames, nullptr, is_cancelled);
+    *output =
+        impl_->Encode(features.values, features.frames, nullptr, is_cancelled);
     return true;
   } catch (const std::exception& exception) {
     (void)hipStreamSynchronize(impl_->stream);
@@ -720,7 +720,7 @@ bool AudioEncoderHipRuntime::Encode(std::span<const float>, std::size_t,
   return false;
 }
 
-bool AudioEncoderHipRuntime::EncodeDevice(std::span<const float>, std::size_t,
+bool AudioEncoderHipRuntime::EncodeDevice(const LogMelFeatures&,
                                           AudioEncoderDeviceOutput*,
                                           std::string* error,
                                           const std::function<bool()>&) {

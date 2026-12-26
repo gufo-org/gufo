@@ -121,9 +121,9 @@ class FunctionalRunnerTest(unittest.TestCase):
     def test_continuation_restore_reports_observed_equality(self):
         import continuation
 
-        def result(text, prefill=37, cached=672, disk=True):
+        def result(text, prefill=37, cached=672, disk=True, prompt=709):
             return {"choices": [{"message": {"role": "assistant", "content": text}}],
-                    "usage": {"cached_tokens": cached, "gufo": {
+                    "usage": {"prompt_tokens": prompt, "cached_tokens": cached, "gufo": {
                         "prefill_tokens": prefill, "ttft_ms": 1, "cache_disk_hit": disk}}}
 
         cases = [
@@ -134,6 +134,8 @@ class FunctionalRunnerTest(unittest.TestCase):
             ({"resume_equal": False, "followup_equal": None}, None),
             ({"temperature": 0}, None),
             ({"prefill": 0}, None),
+            # The third turn prefills in another shape than it did live.
+            ({"prefill": 0, "followup_equal": False, "followup_live_prefill": 21}, None),
             ({"followup_cached": 513}, None),
             ({"followup_cached": 512}, "disk-restored third turn differs"),
             ({"followup_cached": 0}, "disk-restored third turn differs"),
@@ -147,18 +149,19 @@ class FunctionalRunnerTest(unittest.TestCase):
         for changes, error in cases:
             settings = {"temperature": .8, "prefill": 37, "cached": 672, "disk": True,
                         "resume_equal": True, "followup_equal": True, "followup_cached": 672,
-                        "followup_live": 2560, **changes}
+                        "followup_live": 2560, "followup_live_prefill": 37, **changes}
             with self.subTest(changes=changes), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 output = root / "restored.json"
                 previous = {"case": "synthetic", "request": {
-                    "temperature": settings["temperature"]}, "sha256": continuation.digest(result("7"))}
+                    "temperature": settings["temperature"]}, "prompt": 709, "sha256": continuation.digest(result("7"))}
                 replies = [result("7" if settings["resume_equal"] else "8",
                                   settings["prefill"], settings["cached"], settings["disk"])]
                 if settings["followup_equal"] is not None:
                     previous["followup"] = {"request": {"temperature": settings["temperature"]},
                                             "sha256": continuation.digest(result("seven")),
-                                            "cached": settings["followup_live"]}
+                                            "prompt": 709, "cached": settings["followup_live"],
+                                            "prefill": settings["followup_live_prefill"]}
                     replies.append(result("seven" if settings["followup_equal"] else "eight",
                                           cached=settings["followup_cached"]))
                 source = root / "previous.json"
@@ -183,7 +186,67 @@ class FunctionalRunnerTest(unittest.TestCase):
                         self.assertEqual(report.get("status"), "passed")
                         self.assertEqual(report.get("exact_required"),
                                          settings["temperature"] == 0 or settings["prefill"] == 0)
+                        self.assertEqual(report["lost_tokens"], 0)
                     http.assert_not_called()
+
+    def test_a_shorter_restored_prompt_needs_cancelled_text_and_a_cold_answer(self):
+        import continuation
+
+        def result(text, prompt, cached=560):
+            return {"choices": [{"message": {"role": "assistant", "content": text}}],
+                    "usage": {"prompt_tokens": prompt, "cached_tokens": cached, "gufo": {
+                        "prefill_tokens": prompt - cached, "ttft_ms": 1, "cache_disk_hit": bool(cached)}}}
+
+        def turn(text, prompt, temperature):
+            return {"request": {"temperature": temperature, "prompt": prompt}, "prompt": prompt,
+                    "sha256": continuation.digest(result(text, prompt)), "cached": 580,
+                    "prefill": prompt - 580}
+
+        # The live turns had 601 and 624 tokens and answered "7" and "seven".
+        restored = [result("You", 600), result("The", 623)]
+        cold = [result("You", 600, 0), result("The", 623, 0)]
+        shorter = "600 tokens after the restart, 601 before"
+        for name, replies, changes, expected in (
+                ("both turns shorter", restored + cold, {}, (1, 1, True)),
+                ("same prompts", [result("7", 601), result("seven", 624)], {}, (0, 0, True)),
+                ("only the third shorter", [result("7", 601), result("The", 623), cold[1]], {}, (0, 1, True)),
+                ("no cancelled text", restored, {"cancelled_text": False}, shorter),
+                ("no flag", restored, {"cancelled_text": None}, shorter),
+                ("no text, sampled", restored, {"cancelled_text": False, "temperature": .8}, shorter),
+                ("third turn too short", [result("7", 601), result("The", 621)], {},
+                 "621 tokens after the restart, 624 before"),
+                ("too short", [result("You", 598)], {}, "598 tokens after the restart, 601 before"),
+                ("longer", [result("You", 602)], {}, "602 tokens after the restart, 601 before"),
+                ("wrong state", restored + [result("7", 600, 0)], {}, "changed seeded output"),
+                ("wrong third turn", restored + [cold[0], result("seven", 623, 0)], {}, "third turn differs"),
+                ("control reads the cache", restored + [result("You", 600, 512)], {}, "invalid cold control"),
+                ("control has another prompt", restored + [result("You", 599, 0)], {}, "invalid cold control"),
+                # A cold prefill has another chunk shape, which sampling may show.
+                ("sampled", restored, {"temperature": .8}, (1, 1, False))):
+            settings = {"temperature": 0, "cancelled_text": True, **changes}
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                source, output = Path(directory) / "live.json", Path(directory) / "restored.json"
+                item = {"case": "synthetic", **turn("7", 601, settings["temperature"]),
+                        "followup": turn("seven", 624, settings["temperature"])}
+                if settings["cancelled_text"] is not None:
+                    item["cancelled_text"] = settings["cancelled_text"]
+                source.write_text(json.dumps([item]))
+                with patch.object(sys, "argv", ["continuation.py", "--restore", str(source),
+                                                "--output", str(output)]), \
+                        patch.object(continuation.TRACE, "path", None), \
+                        patch.object(continuation, "call", side_effect=replies) as call, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    if isinstance(expected, str):
+                        with self.assertRaisesRegex(RuntimeError, expected):
+                            continuation.main()
+                        continue
+                    continuation.main()
+                self.assertEqual(call.call_count, len(replies))
+                for control in call.call_args_list[2:]:
+                    self.assertIs(control.args[1]["cache_prompt"], False)
+                report, = json.loads(output.read_text())
+                self.assertEqual((report["lost_tokens"], report["followup_lost_tokens"],
+                                  report["exact_required"]), expected)
 
     def test_continuation_drop_reasoning_omits_seeded_tool_thought(self):
         import continuation
@@ -868,9 +931,10 @@ class FunctionalRunnerTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.run_cache_growth(missing_reasoning=True)
 
-    def run_cache_concurrency(self, regress=None):
+    def run_cache_concurrency(self, regress=None, late=None):
         import re
         import threading
+        import time
         lock, seen, previous, requests = threading.Lock(), set(), {}, []
 
         def tokens(messages):
@@ -884,8 +948,12 @@ class FunctionalRunnerTest(unittest.TestCase):
             total = tokens(messages)
             cold = body.get("extra_body", {}).get("cache_prompt") is False
             key = json.dumps(messages)
+            if late and messages[-1]["content"].startswith(late):
+                time.sleep(.060)
             with lock:
                 requests.append(json.loads(json.dumps(body)))
+                with server_log.open("a") as log:
+                    log.write("event=received method=POST path=/v1/chat/completions body_bytes=1\n")
                 cached, wait = 0, 0.0
                 if cold:
                     pass
@@ -917,8 +985,11 @@ class FunctionalRunnerTest(unittest.TestCase):
                 super(Checks, inner).__setitem__(label, value)
 
         checks = Checks()
-        with contextlib.redirect_stderr(io.StringIO()):
-            check_cache_concurrency(None, "fixture", checks, chat_result, 4,
+        with tempfile.TemporaryDirectory() as directory, \
+                contextlib.redirect_stderr(io.StringIO()):
+            server_log = Path(directory) / "server.log"
+            server_log.touch()
+            check_cache_concurrency(None, "fixture", checks, chat_result, 4, server_log,
                                     abandon=lambda client, body, delay: None)
         return requests, checks
 
@@ -936,7 +1007,8 @@ class FunctionalRunnerTest(unittest.TestCase):
         self.assertTrue(cold and all(body["temperature"] == 0 for body in cold))
 
     def test_cache_concurrency_admits_distinct_tasks_in_a_fixed_order(self):
-        requests, _ = self.run_cache_concurrency()
+        # The first request reaches the server late, and the others still follow it.
+        requests, _ = self.run_cache_concurrency(late="Task 0.")
         tasks = [body["messages"][-1]["content"] for body in requests
                  if body["messages"][0]["content"].startswith("Session label: cache_concurrency_fanout\n")
                  and not body.get("extra_body", {}).get("cache_prompt") is False]

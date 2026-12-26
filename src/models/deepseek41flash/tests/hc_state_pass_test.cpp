@@ -210,7 +210,8 @@ bool MixCase(uint32_t n, std::mt19937& rng) {
                          want[0] + t * kMix, want[1] + t * kHc,
                          want[2] + t * kHc, want[3] + t * kHc * kHc, kHc, kDim,
                          eps, iters, hc_eps, 1, nullptr, 0) == 0;
-  ok = ok &&
+  /* The unordered launch shares its partial sums with the one before. */
+  ok = ok && hipDeviceSynchronize() == hipSuccess &&
        ds41_v41_hc_mix(fn, h, scale, base, got[0], got[1], got[2], got[3], kHc,
                        kDim, eps, iters, hc_eps, n, nullptr, 1) == 0 &&
        hipDeviceSynchronize() == hipSuccess;
@@ -231,6 +232,53 @@ bool MixCase(uint32_t n, std::mt19937& rng) {
     (void)hipFree(got[i]);
   }
   return ok && same;
+}
+
+/* Mixes on a side stream (a streamed decoder's expert prediction) overlapping
+ * the null stream's must leave both sides' outputs as they are alone. */
+bool OverlappedMixCase(uint32_t n, std::mt19937& rng) {
+  constexpr int kRounds = 400;
+  float* const fn =
+      Device(Random((std::size_t)kMix * kHc * kDim, -0.02f, 0.02f, rng));
+  float* const scale = Device(Random(3, 0.5f, 1.5f, rng));
+  float* const base = Device(Random(kMix, -1.0f, 1.0f, rng));
+  const std::size_t state = (std::size_t)n * kHc * kDim;
+  float* const h[2] = {Device(Random(state, -1.0f, 1.0f, rng)),
+                       Device(Random(state, -1.0f, 1.0f, rng))};
+  /* Per side: mixes, pre, post and comb of n tokens. */
+  const std::size_t rows = (std::size_t)n * 2 * kMix;
+  float* const out[2] = {Device(std::vector<float>(rows)),
+                         Device(std::vector<float>(rows))};
+  hipStream_t side = nullptr;
+  bool ok = fn && scale && base && h[0] && h[1] && out[0] && out[1] &&
+            hipStreamCreateWithFlags(&side, hipStreamNonBlocking) == hipSuccess;
+  const auto mix = [&](int i, hipStream_t stream) {
+    float* const pre = out[i] + (std::size_t)n * kMix;
+    float* const post = pre + (std::size_t)n * kHc;
+    return ds41_v41_hc_mix(fn, h[i], scale, base, out[i], pre, post,
+                           post + (std::size_t)n * kHc, kHc, kDim, 1e-6f, 20,
+                           1e-6f, n, stream, 0) == 0;
+  };
+  std::vector<float> want[2];
+  for (int i = 0; i < 2 && ok; ++i) {
+    ok = mix(i, nullptr) && hipDeviceSynchronize() == hipSuccess;
+    want[i] = Host(out[i], rows);
+  }
+  int wrong = 0;
+  for (int round = 0; round < kRounds && ok; ++round) {
+    for (int k = 0; k < 4 && ok; ++k)
+      ok = mix(0, nullptr) && mix(1, side);
+    ok = ok && hipDeviceSynchronize() == hipSuccess;
+    for (int i = 0; i < 2 && ok; ++i)
+      wrong += Host(out[i], rows) != want[i];
+  }
+  for (float* p : {fn, scale, base, h[0], h[1], out[0], out[1]})
+    (void)hipFree(p);
+  if (side)
+    (void)hipStreamDestroy(side);
+  std::printf("overlapped mixes n=%u: %d of %d outputs differ\n", n, wrong,
+              2 * kRounds);
+  return ok && wrong == 0;
 }
 
 bool ExpandCollapseCase(uint32_t n, int rows, std::mt19937& rng) {
@@ -528,8 +576,10 @@ int main(int argc, char** argv) {
       ok = Case(n, rows, rng) && ok;
   for (uint32_t n : {16u, 37u})
     ok = DeferredCase(n, rng) && ok;
-  for (uint32_t n : {2u, 5u, 6u, 9u, 16u})
+  for (uint32_t n : {2u, 5u, 6u, 9u, 16u, 17u, 20u, 40u})
     ok = MixCase(n, rng) && ok;
+  for (uint32_t n : {1u, 5u, 16u})
+    ok = OverlappedMixCase(n, rng) && ok;
   /* Up to 16 tokens take the split kernels, more the one-block form. */
   for (uint32_t n : {1u, 4u, 8u, 16u, 17u})
     for (int rows : {0, 6})

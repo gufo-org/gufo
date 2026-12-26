@@ -17,6 +17,7 @@
 #include "src/models/qwen3_asr/audio.hpp"
 #include "src/models/qwen3_asr/hip/transcription_runtime.hpp"
 #include "tests/support/model_path.hpp"
+#include "tests/support/source_path.hpp"
 
 namespace {
 
@@ -54,18 +55,15 @@ std::vector<std::byte> ReadBytes(const std::filesystem::path& path) {
 int main() {
   const std::filesystem::path model_root =
       gufo::testing::ModelPath("qwen3-asr", "QWEN3_ASR_MODEL_ROOT");
-  const char* configured_wav = std::getenv("QWEN3_ASR_TEST_WAV");
-  const std::filesystem::path wav_path =
-      configured_wav != nullptr ? configured_wav : "/tmp/qwen3-asr-en.wav";
-  if (model_root.empty() ||
-      !std::filesystem::is_regular_file(model_root / "config.json") ||
-      !std::filesystem::is_regular_file(wav_path)) {
-    std::cerr << "SKIP qwen3_asr_transcription_hip_test: "
-                 "model or WAV unavailable\n";
+  if (model_root.empty()) {
+    std::cerr << "SKIP qwen3_asr_transcription_hip_test: no model given\n";
     return 77;
   }
+  Check(std::filesystem::is_regular_file(model_root / "config.json"),
+        "no config.json in " + model_root.string());
 
-  const std::vector<std::byte> wav = ReadBytes(wav_path);
+  const std::vector<std::byte> wav =
+      ReadBytes(gufo::testing::SourcePath(GUFO_QWEN3_ASR_RECORDING));
   std::string error;
   auto runtime = qwen3_asr_hip::TranscriptionHipRuntime::Create(
       model_root.string(), 512U, &error);
@@ -81,15 +79,35 @@ int main() {
             {}, &result, &error),
         error);
   constexpr std::string_view kExpected =
-      "Uh huh. Oh yeah, yeah. He wasn't even that big when I started "
-      "listening to him, but and his solo music didn't do overly well, but he "
-      "did very well when he started writing for other people.";
+      "It is said with truth that every building is constructed stone by "
+      "stone, and the same may be said of knowledge. Extract.";
   Check(result.language == "English", "language must match official output");
   Check(result.text == kExpected, "transcript must match official output");
-  Check(result.generated_ids.size() == 49U,
+  Check(result.generated_ids.size() == 29U,
         "generated token count must match official output");
-  Check(result.audio_tokens == 196U && result.prompt_tokens == 211U,
+  Check(result.audio_tokens == 130U && result.prompt_tokens == 145U,
         "audio and prompt shape must match official output");
+  // Launches that stop at once change nothing but the time. When drafting gives
+  // up, normal decoding produces the same text.
+  const auto check_dispatch = [&](const qwen3_asr_hip::DraftDispatch& dispatch,
+                                  bool gives_up) {
+    const std::size_t stops = runtime->DraftStops();
+    const std::size_t failures = runtime->DraftFailures();
+    runtime->SetDraftDispatch(dispatch);
+    qwen3_asr::TranscriptionResult stopped;
+    Check(runtime->Transcribe({.wav = wav, .max_new_tokens = 128}, {}, &stopped,
+                              &error),
+          error);
+    runtime->SetDraftDispatch({});
+    Check(stopped.text == result.text &&
+              stopped.generated_ids == result.generated_ids,
+          "stopped drafting changes the transcript");
+    Check(runtime->DraftStops() > stops, "no launch was stopped");
+    Check(runtime->DraftFailures() - failures == (gives_up ? 1U : 0U),
+          "a request gives up drafting at most once, and only at the limit");
+  };
+  check_dispatch({.workgroups = 160, .polls = 0, .max_launches = ~0U}, false);
+  check_dispatch({.workgroups = 160, .polls = 0, .max_launches = 3}, true);
   qwen3_asr::AudioBuffer audio;
   Check(qwen3_asr::DecodeWav(wav, &audio, &error), error);
   const auto mono = qwen3_asr::ResampleMono16k(audio);
@@ -209,17 +227,35 @@ int main() {
         "8-way concurrent batching must execute batched decode steps (B > 1)");
 
   // Idle-release + mid-decode KV copy-on-growth parity: wait briefly so the
-  // worker frees extra slots on idle, then run two concurrent requests of the
-  // 15.05 s clip (211 prompt tokens -> starts at 256-token extra slot and grows
-  // to 512 mid-decode at token 45 of 49).
+  // worker frees extra slots on idle, then run two concurrent requests. The
+  // prompt for 15.5 s of audio, the 3 tokens that open a transcript and 32
+  // tokens of headroom fit a 256-token extra slot, which grows to 512
+  // mid-decode.
   {
+    std::vector<float> growing(mono.begin(), mono.end());
+    growing.insert(growing.end(), mono.begin(),
+                   mono.begin() + 11 * qwen3_asr::kAudioSampleRate / 2);
+    const auto transcribe = [&] {
+      qwen3_asr::TranscriptionResult output;
+      std::string failure;
+      Check(runtime->Transcribe({.max_new_tokens = 128, .pcm16k = growing}, {},
+                                &output, &failure),
+            "growing transcription: " + failure);
+      return output;
+    };
+    const auto lone = transcribe();
+    std::cout << "growing prompt " << lone.prompt_tokens << " generated "
+              << lone.generated_ids.size() << '\n';
+    Check(lone.prompt_tokens + 3U + 32U <= 256U &&
+              lone.prompt_tokens + lone.generated_ids.size() > 256U,
+          "the request must cross 256 tokens while it decodes");
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    auto g0 = std::async(std::launch::async, concurrent, "");
-    auto g1 = std::async(std::launch::async, concurrent, "");
+    auto g0 = std::async(std::launch::async, transcribe);
+    auto g1 = std::async(std::launch::async, transcribe);
     const auto out0 = g0.get();
     const auto out1 = g1.get();
-    Check(out0.generated_ids == result.generated_ids &&
-              out1.generated_ids == result.generated_ids,
+    Check(out0.generated_ids == lone.generated_ids &&
+              out1.generated_ids == lone.generated_ids,
           "idle-release and mid-decode KV growth must preserve exact tokens");
   }
 
@@ -290,9 +326,9 @@ int main() {
   // that dropped the language would decode the English of `result`. Greedy
   // ties in the translation may still resolve differently than in the
   // recording, so only the language is checked.
-  Check(recording(mono, "German").text != result.text,
+  Check(recording(mono, "Spanish").text != result.text,
         "a forced language changes the text");
-  Check(stream(mono, mono.size(), "de") != result.text,
+  Check(stream(mono, mono.size(), "es") != result.text,
         "a live stream decodes in the requested language");
 
   // Live max_new_tokens option limits each live piece's output budget.

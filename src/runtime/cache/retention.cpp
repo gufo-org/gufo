@@ -865,6 +865,12 @@ bool RetentionPolicy::Admit(const RetentionRequest& r, const Capture& capture) {
         Erase(exact, RetentionReason::kExactReplacement, Priority(exact, &r));
       } else if (size_ == limit_) {
         const auto victim = Victim(r, true);
+        if (victim == limit_) {
+          // A disk write can pin the last eligible record during the capture.
+          index_.DropResident(entry);
+          checkpoint.reset();
+          return refuse(RetentionReason::kRecordCapacity);
+        }
         const auto source = Find(r.source);
         const bool edited =
             source != limit_ &&

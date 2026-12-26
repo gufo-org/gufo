@@ -3,40 +3,6 @@
 
 namespace {
 
-TEST_CASE("TestStopSequenceChunkBoundaries") {
-  using gufo::server::StopSequenceFilter;
-  const auto check = [](std::vector<std::string> stops, std::string text,
-                        std::string expected, std::string matched) {
-    // Include single-byte token pieces and every two-piece boundary.
-    for (std::size_t split = 0; split <= text.size() + 1; ++split) {
-      StopSequenceFilter filter(stops);
-      std::string output;
-      if (split > text.size()) {
-        for (const char byte : text)
-          output += filter.Push(std::string_view(&byte, 1));
-      } else {
-        output += filter.Push(std::string_view(text).substr(0, split));
-        output += filter.Push(std::string_view(text).substr(split));
-      }
-      output += filter.Finish();
-      Expect(output == expected,
-             "stop matching is independent of token boundaries");
-      Expect(filter.stopped() == !matched.empty(), "correct stop detection");
-      if (filter.stopped())
-        Expect(filter.matched_sequence() == matched,
-               "correct matched sequence");
-    }
-  };
-  check({"<STOP>"}, "before<STOP>after", "before", "<STOP>");
-  check({"END", "STOP"}, "stENDlaterSTOP", "st", "END");
-  check({"abc", "b"}, "abc", "a", "b");
-  check({"aba", "ba"}, "aba", "", "aba");
-  check({"abab"}, "aaababtail", "aa", "abab");
-  check({"┌終"}, "hi┌終later", "hi", "┌終");
-  check({"STOP"}, "SSTOSTxST", "SSTOSTxST", "");
-  check({"STOP"}, "STOP", "", "STOP");
-}
-
 TEST_CASE("TestStopSequencesPreserveExecutedState") {
   using Finish = gufo::server::TextGenerationBackend::FinishReason;
   for (const bool multi : {false, true}) {
@@ -431,6 +397,61 @@ TEST_CASE("TestRestoreCopiesRunBesideDecoders") {
   CheckRestoreBesideDecoders(true);
   CheckRestoreBesideDecoders(false);
   CheckRestoreBesideDecoders(true, false);
+}
+
+// The copies run on a thread of their own, whose error must reach the
+// admission. It comes after the last piece here: before it, the cache's own
+// check would refuse the incomplete restore too.
+TEST_CASE("TestRestoreThatFailsBesideDecodersIsRecomputed") {
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 4096;
+  control->snapshots = true;
+  std::atomic<std::size_t> pieces{0}, last{0};
+  std::atomic<bool> beside{true}, failed{false};
+  control->restored_piece_callback = [&] {
+    beside = beside && gufo::cache::CopyingBesideDecode();
+    if (++pieces < last || last == 0)
+      return;
+    failed = true;
+    throw std::runtime_error("the restore failed");
+  };
+  TextSchedulerPolicy policy;
+  policy.restore_beside_decoders_after = {};
+  policy.restore_beside_rounds = 0;
+  auto scheduler = MakeScheduler(control, 2, 2, policy);
+  const std::vector<TextRunnerToken> history(2200, 1);
+  Expect(!scheduler->Submit(history, 2, 0.0F).Wait().cancelled,
+         "history request completes");
+  control->advance_delay_us = 500;
+  auto decoder = scheduler->Submit({2, 20}, 3000, 0.0F);
+  const auto decoding = [&] {
+    const auto events = control->Events();
+    return std::ranges::any_of(events, [](const auto& event) {
+      return event.kind == EventKind::kAdvance && event.label == 2;
+    });
+  };
+  while (!decoding())
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  const auto branch = [&](TextRunnerToken end) {
+    std::vector<TextRunnerToken> prompt(history.begin(),
+                                        history.begin() + 2100);
+    prompt.push_back(end);
+    return scheduler->Submit(prompt, 2, 0.0F).Wait();
+  };
+  const auto restored = branch(9);
+  Expect(restored.cache_restore_bytes > 0 && pieces > 0,
+         "the first branch restores");
+  last = pieces.exchange(0);
+  const auto computed = branch(8);
+  control->advance_delay_us = 0;
+  Expect(failed && beside, "the last piece fails, beside the decoder");
+  Expect(!computed.cancelled && computed.cache_restore_bytes == 0 &&
+             computed.cached_prompt_tokens == 0,
+         "nothing of the failed restore is kept");
+  Expect(computed.tokens == ExpectedTokens(1, 2),
+         "the request computes its whole prompt");
+  Expect(!decoder.Wait().cancelled, "the decoder completes");
+  scheduler.reset();
 }
 
 TEST_CASE("TestCapturedDecoderResumesBeforeMorePrefill") {

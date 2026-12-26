@@ -4,7 +4,7 @@
 use crate::numbers::general;
 use crate::{
     Adapter, AdapterInfo, Adapters, Background, Capabilities, Failure, Job, Label, Lora, Metrics,
-    Model, Pixels, Raised, Rendered, Request, Service, check, encode_png,
+    Model, Pixels, Rendered, Request, Service, check, encode_png,
 };
 use gufo_crypto::sha256::Sha256;
 use gufo_serve_host::ServedNames;
@@ -42,10 +42,10 @@ const METRICS: Metrics = Metrics {
 struct FakeModel(Option<Capabilities>);
 
 impl Model for FakeModel {
-    fn capabilities(&self) -> Result<Option<Capabilities>, Raised> {
-        Ok(self.0)
+    fn capabilities(&self) -> Option<Capabilities> {
+        self.0
     }
-    fn add_adapter(&self, _: usize) -> Result<AdapterInfo, Raised> {
+    fn add_adapter(&self, _: &Adapter) -> Result<AdapterInfo, Failure> {
         Ok(AdapterInfo { format: b"peft".to_vec(), targets: 12, min_rank: 4, max_rank: 16 })
     }
     fn log(&self, _: &[u8]) {}
@@ -111,8 +111,10 @@ fn text(bytes: &[u8]) -> String {
 fn outcome(failure: &Failure, raised: &str) -> String {
     match failure {
         Failure::Invalid(reason) => format!("invalid_argument: {}", text(reason)),
-        Failure::Failed(reason) => format!("runtime_error: {reason}"),
-        Failure::Raised => raised.to_owned(),
+        Failure::Failed(reason) => format!("runtime_error: {}", text(reason)),
+        Failure::Cancelled => "runtime_error: image request cancelled".to_owned(),
+        // Stands for whatever the runner raised.
+        _ => raised.to_owned(),
     }
 }
 
@@ -305,27 +307,27 @@ struct Traced<'a> {
 }
 
 impl Job for Traced<'_> {
-    fn cancelled(&self) -> Result<bool, Raised> {
+    fn cancelled(&self) -> Result<bool, Failure> {
         if self.poll_raises {
             self.raised.set("invalid_argument: poll threw");
-            return Err(Raised);
+            return Err(Failure::Unknown);
         }
         let Some(polls) = &self.polls else { return Ok(false) };
         let left = polls.get();
         polls.set(left.saturating_sub(1));
         Ok(left == 0)
     }
-    fn run(&self, seed: u64, prompt: Option<&[u8]>) -> Result<Rendered<'_>, Raised> {
+    fn run(&self, seed: u64, prompt: Option<&[u8]>) -> Result<Rendered<'_>, Failure> {
         let shown = show(self.request, seed, prompt.unwrap_or(self.request.prompt));
         let _ = writeln!(self.seen.borrow_mut(), "  runner {shown}");
         let rendered = (self.answer)(seed).map_err(|raised| {
             self.raised.set(raised);
-            Raised
+            Failure::Unknown
         })?;
         self.last.set(rendered.metrics);
         Ok(rendered)
     }
-    fn image(&self, seed: u64, png: &[u8]) -> Result<(), Raised> {
+    fn image(&self, seed: u64, png: &[u8]) -> Result<(), Failure> {
         let Metrics { steps, total_ms, .. } = self.last.get();
         self.images.borrow_mut().push(format!(
             " [seed={seed} png={}:{} steps={steps} total={}]",
@@ -407,11 +409,7 @@ impl Transcript {
 }
 
 fn adapters() -> Adapters<'static> {
-    let file = |name: &str, path: &str| Adapter {
-        name: name.into(),
-        file: path.rsplit('/').next().unwrap_or(path).into(),
-        path: path.into(),
-    };
+    let file = |name: &str, path: &str| Adapter::new(name.as_bytes(), path.as_bytes());
     Adapters {
         files: vec![
             file("style", "a/x.safetensors"),

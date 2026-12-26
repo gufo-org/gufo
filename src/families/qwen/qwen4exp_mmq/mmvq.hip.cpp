@@ -1026,6 +1026,8 @@ __launch_bounds__(256) static __global__
   }
 }
 
+constexpr int kMoeDownWidth = 512;  // K of the rows the runs take
+
 template<ggml_type type, int wave_rows, int waves, bool stage = false>
 static void launch_moe_down_runs(const void* weights, const block_q8_1* input,
                                  const int32_t* sorted_ids,
@@ -1039,31 +1041,23 @@ static void launch_moe_down_runs(const void* weights, const block_q8_1* input,
         sorted_ids, runs, slots);
   constexpr int qi = MoeDownFragment<type>::qi;
   constexpr int vdr = MoeDownFragment<type>::vdr;
-  constexpr int blocks_per_iter = vdr * 32 / qi;
-  const int iters = k / ggml_blck_size(type) / blocks_per_iter;
-  GGML_ASSERT(iters * blocks_per_iter * ggml_blck_size(type) == k);
+  // One width, so one pass count per type: two passes over Q5_K rows spill.
+  constexpr int iters = kMoeDownWidth / ggml_hip_type_traits<type>::qk /
+                        (vdr * 32 / qi);
+  static_assert(iters * (vdr * 32 / qi) * ggml_hip_type_traits<type>::qk ==
+                kMoeDownWidth);
+  GGML_ASSERT(k == kMoeDownWidth);
   const dim3 grid((rows + wave_rows * waves - 1) / (wave_rows * waves),
                   grid_y);
   const dim3 block(32, waves);
-  switch (iters) {
-    case 1:
-      mul_mat_vec_moe_down_runs<type, wave_rows, 1, stage ? waves : 0><<<grid, block, 0, stream>>>(
-          weights, input, sorted_ids, slot_of_rank, runs, output, k, rows,
-          input_stride);
-      break;
-    case 2:
-      mul_mat_vec_moe_down_runs<type, wave_rows, 2, stage ? waves : 0><<<grid, block, 0, stream>>>(
-          weights, input, sorted_ids, slot_of_rank, runs, output, k, rows,
-          input_stride);
-      break;
-    default:
-      GGML_ABORT("unsupported down run width");
-  }
+  mul_mat_vec_moe_down_runs<type, wave_rows, iters, stage ? waves : 0>
+      <<<grid, block, 0, stream>>>(weights, input, sorted_ids, slot_of_rank,
+                                   runs, output, k, rows, input_stride);
 }
 
 // Experiment knob (tests/benches): -1 picks the route, 0 forces the per-slot
 // kernel, otherwise (staged << 12) | (wave_rows << 8) | (waves << 4) |
-// grid_y_shift.
+// grid_y_shift. Eight-row waves are for Q6_K only: they spill on Q5_K.
 int g_moe_down_route = -1;
 
 bool mul_mat_vec_moe_down_runs_dispatch(
@@ -1071,8 +1065,8 @@ bool mul_mat_vec_moe_down_runs_dispatch(
     const int32_t* sorted_ids, const int32_t* slot_of_rank, int32_t* runs,
     float* output, int k, int rows, int slots, int input_stride,
     hipStream_t stream, bool runs_ready) {
-  if ((type != GGML_TYPE_Q5_K && type != GGML_TYPE_Q6_K) || k != 512 ||
-      slots > kMoeDownMaxSlots || slots >= (1 << 16))
+  if ((type != GGML_TYPE_Q5_K && type != GGML_TYPE_Q6_K) ||
+      k != kMoeDownWidth || slots > kMoeDownMaxSlots || slots >= (1 << 16))
     return false;
   int route = g_moe_down_route;
   if (route == 0)
@@ -1125,7 +1119,6 @@ bool mul_mat_vec_moe_down_runs_dispatch(
   MOE_DOWN_RUNS(GGML_TYPE_Q6_K, 8, 2)
   MOE_DOWN_RUNS(GGML_TYPE_Q5_K, 4, 2)
   MOE_DOWN_RUNS(GGML_TYPE_Q5_K, 4, 8)
-  MOE_DOWN_RUNS(GGML_TYPE_Q5_K, 8, 2)
 #undef MOE_DOWN_RUNS
   GGML_ABORT("unsupported down run route");
 }

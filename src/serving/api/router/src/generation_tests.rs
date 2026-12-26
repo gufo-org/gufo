@@ -9,7 +9,7 @@ use crate::ffi::{
 use crate::host::{Host, Raised, bytes, view};
 use crate::reply::Broken;
 use crate::tests::table;
-use crate::text_tests::{check, end, serves};
+use crate::text_tests::{check, end, served};
 use gufo_chat_response::{GufoChatFinishReason, GufoChatMetrics};
 use gufo_ffi::testing::{pause_refusal, refuse_nth};
 use gufo_generation_parse::{
@@ -217,7 +217,7 @@ fn host() -> Host {
     let mut table = table(std::ptr::null_mut());
     table.text = GufoApiTextRunner {
         context: std::ptr::NonNull::<u8>::dangling().as_ptr().cast(),
-        serves_model: Some(serves),
+        served: Some(served),
         check_sampling: Some(check),
         start_chat: Some(start_chat),
         start_completion: Some(start_completion),

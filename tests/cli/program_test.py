@@ -20,6 +20,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "functional"))
+import own_runtime  # noqa: E402,F401
+
 GOLDEN = Path(__file__).with_name("program.golden")
 POSIX = os.name == "posix"
 COMMANDS = ("serve", "prompt", "chat", "bench", "eval", "video", "transcribe",
@@ -114,6 +117,8 @@ def masked(data, directory):
     text = re.sub(r"\nProvider options:\n(?: .*\n)+", "", text)
     text = re.sub(r"(?m)^(Error (?:loading|enabling) [^:\n]+: ).*$", r"\1<...>",
                   text)
+    # Other processes' GPU queues can add this warning.
+    text = re.sub(r"(?m)^.*event=queue_budget_exceeded.*\n", "", text)
     # Of a log line the event and its kind.
     return re.sub(r"(?m)^[\d-]+ [\d:]+ (\[[A-Z]+\] \[\w+\] event=\w+(?: kind=\w+)?).*$",
                   r"<time> \1", text)
