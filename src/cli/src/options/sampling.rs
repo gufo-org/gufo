@@ -39,12 +39,13 @@ pub(crate) struct Sampling {
     /// 0 = disabled)
     #[arg(long, value_name = "N")]
     pub repeat_last_n: Option<u64>,
+    // `allow_negative_numbers` knows no `-.5` and no `-1e-5`.
     /// Penalty multiplied by each token's generated occurrence count (default: model preset,
     /// otherwise 0.0 = disabled)
-    #[arg(long, value_name = "N", allow_negative_numbers = true)]
+    #[arg(long, value_name = "N", allow_hyphen_values = true)]
     pub frequency_penalty: Option<f32>,
     /// Generated-token presence penalty (default: model/thinking preset)
-    #[arg(long, value_name = "N", allow_negative_numbers = true)]
+    #[arg(long, value_name = "N", allow_hyphen_values = true)]
     pub presence_penalty: Option<f32>,
 }
 

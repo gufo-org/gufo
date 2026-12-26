@@ -107,7 +107,9 @@ pub(crate) fn provider_args(own: &[Arg], declared: &[Declared]) -> Vec<Arg> {
             arg.value_name("BOOL").num_args(0..=1).require_equals(true).default_missing_value("")
         } else {
             arg.value_name(String::from_utf8_lossy(&option.hint).into_owned())
-                .allow_negative_numbers(matches!(&option.hint[..], b"N" | b"X"))
+                .allow_negative_numbers(option.hint == b"N")
+                // Also `-.5` and `-1e-5`, which are no negative numbers to clap.
+                .allow_hyphen_values(option.hint == b"X")
         });
     }
     args
