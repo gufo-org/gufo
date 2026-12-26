@@ -175,6 +175,13 @@ void CheckPlatformLeaves() {
          "platform os_info page size is positive");
   Expect(gufo::platform::AvailableMemoryBytes() > 0,
          "platform os_info available memory query is positive");
+#if defined(_WIN32)
+  Expect(gufo::platform::AvailableCommitBytes().value_or(0) > 0,
+         "platform os_info available commit query is positive on Windows");
+#else
+  Expect(!gufo::platform::AvailableCommitBytes(),
+         "platform os_info reports no commit limit on Linux");
+#endif
 }
 
 void CheckModalProviders() {

@@ -7,7 +7,6 @@
 #include <gufo/serve_host.h>
 
 #include <cstdint>
-#include <exception>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -53,8 +52,8 @@ public:
   /// was told about.
   void Rethrow() const { failure.Rethrow(); }
 
-  /// The result of a launcher that started no service. Rethrows what the
-  /// launcher left to the host.
+  /// The result of a launcher that started no service. Rethrows a callback's
+  /// exception.
   [[nodiscard]] ServeResult Stopped(std::int32_t exit_code) const;
 
   core::ffi::CallbackFailure failure;
@@ -65,7 +64,6 @@ private:
   ServeLaunchContext& context_;
   OpenServeRunner open_;
   std::function<std::uint32_t()> hardware_queues_;
-  std::exception_ptr load_error_;
   std::optional<ext::ParsedOptions> provider_options_;
   std::optional<ModelLoadLog> load_log_;
 };

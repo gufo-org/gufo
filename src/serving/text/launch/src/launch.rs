@@ -120,8 +120,7 @@ pub fn launch(
     text.stop_loading();
     let runner_name = match opened {
         Ok(name) => name,
-        Err(OpenFailure::Threw(_)) => return Err(Exit::RETHROW),
-        Err(OpenFailure::Refused(reason)) => {
+        Err(OpenFailure::Refused(reason) | OpenFailure::Threw(reason)) => {
             host.print_error(
                 &[b"Error loading model '", options.model, b"': ", &reason[..]].concat(),
             );

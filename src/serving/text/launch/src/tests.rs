@@ -190,20 +190,24 @@ fn a_server_loads_between_its_checks_and_its_defaults() {
 }
 
 #[test]
-fn a_failed_load_says_why_or_leaves_it_to_the_host() {
+fn a_failed_load_says_why() {
     let refused = || Some(OpenFailure::Refused(b"no memory".to_vec()));
     let (result, log) = run(&Server { open: refused(), ..Server::default() }, &options());
     assert_eq!(result, Err(Exit::FAILED));
     assert_eq!(log[log.len() - 2..], ["no 503", "Error loading model '/m': no memory"]);
 
-    let threw = Some(OpenFailure::Threw(b"bad_alloc".to_vec()));
-    let (result, log) = run(&Server { open: threw, ..Server::default() }, &options());
-    assert_eq!((result, log.last().map(String::as_str)), (Err(Exit::RETHROW), Some("no 503")));
+    // A load that threw is reported the same way.
+    let threw = || Some(OpenFailure::Threw(b"no host memory".to_vec()));
+    let (result, log) = run(&Server { open: threw(), ..Server::default() }, &options());
+    assert_eq!(result, Err(Exit::FAILED));
+    assert_eq!(log[log.len() - 2..], ["no 503", "Error loading model '/m': no host memory"]);
 
     // The peer of a rank that cannot load must not wait for it.
     let paired = Options { tp: pair(0), ..options() };
-    let (_, log) = run(&Server { open: refused(), ..Server::default() }, &paired);
-    assert_eq!(log[log.len() - 2..], ["Error loading model '/m': no memory", "end the rank"]);
+    for open in [refused(), threw()] {
+        let (_, log) = run(&Server { open, ..Server::default() }, &paired);
+        assert_eq!(log.last().map(String::as_str), Some("end the rank"));
+    }
 }
 
 #[test]
