@@ -3,35 +3,60 @@
 //! deprecated draft settings, which are read and then ignored.
 
 use crate::host::crt::error_text;
-use crate::options::parser::{Kind, Parsed, Value};
-use gufo_program_model::GufoCliBytes;
+use crate::options::command::{Bytes, path, text};
+use crate::options::values::bytes;
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use gufo_program_model::GufoCliDraft;
 
-pub(crate) const MTP_MODEL_HELP: &[u8] =
-    b"Path to the MTP draft GGUF (Qwen3.8-Flash-Next: mtp-...-shared-*.gguf). \
+pub(crate) const MTP_MODEL_HELP: &str = "Path to the MTP draft GGUF (Qwen3.8-Flash-Next: mtp-...-shared-*.gguf). \
 Omit it when the --model GGUF carries its own MTP block, as Qwen4-35B-A3B \
 does: the model then drafts from itself.";
 
-/// The draft options a command line set. `speculative` is empty for `none`
-/// and `off`; the deprecated `draft_*` values are only warned about.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// `--speculative`, empty for `none` and `off`.
+fn backend() -> impl TypedValueParser<Value = Bytes> {
+    PossibleValuesParser::new(["off", "none", "mtp", "dflash2", "dspark"]).map(|name| {
+        match &name[..] {
+            "none" | "off" => Bytes::new(),
+            _ => name.into_bytes(),
+        }
+    })
+}
+
+// A doc comment would lose its full stop.
+const SPECULATIVE_HELP: &str = "Omit to use --dflash-model, --dspark-model or the model default. \
+                                Use off or none to disable drafting.";
+
+/// The draft options a command line set. The deprecated `draft_*` values are
+/// only warned about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+#[command(next_help_heading = "Speculative")]
 pub(crate) struct Draft {
-    pub speculative: Option<Vec<u8>>,
-    pub mtp_model: Vec<u8>,
-    pub dflash_model: Vec<u8>,
-    pub dspark_model: Vec<u8>,
-    pub draft_policy: Option<Vec<u8>>,
-    pub draft_tokens: Option<u64>,
-    pub min_draft_tokens: Option<u64>,
+    #[arg(long, value_name = "off|none|mtp|dflash2|dspark", value_parser = backend())]
+    #[arg(hide_possible_values = true, help = SPECULATIVE_HELP)]
+    pub speculative: Option<Bytes>,
+    #[arg(long, value_name = "PATH", value_parser = path(), help = MTP_MODEL_HELP)]
+    pub mtp_model: Option<Bytes>,
+    /// Path to the DFlash2 drafter
+    #[arg(long, value_name = "PATH", value_parser = path())]
+    pub dflash_model: Option<Bytes>,
+    #[arg(long, value_name = "POLICY", value_parser = text(), help = DEPRECATED)]
+    pub draft_policy: Option<Bytes>,
+    /// Path to GGUF model containing DSpark support weights
+    #[arg(long, value_name = "PATH", value_parser = path())]
+    pub dspark_model: Option<Bytes>,
+    #[arg(long, value_name = "N", help = DEPRECATED)]
+    pub draft_tokens: Option<u32>,
+    #[arg(long, value_name = "N", help = DEPRECATED)]
+    pub min_draft_tokens: Option<u32>,
 }
 
 impl Draft {
     /// The C mirror, valid while `self` lives.
     pub(crate) fn ffi(&self) -> GufoCliDraft {
         GufoCliDraft {
-            mtp_model: GufoCliBytes::new(&self.mtp_model),
-            dflash_model: GufoCliBytes::new(&self.dflash_model),
-            dspark_model: GufoCliBytes::new(&self.dspark_model),
+            mtp_model: bytes(&self.mtp_model),
+            dflash_model: bytes(&self.dflash_model),
+            dspark_model: bytes(&self.dspark_model),
         }
     }
 
@@ -41,9 +66,9 @@ impl Draft {
         match &self.speculative {
             Some(backend) if backend.is_empty() => b"off",
             Some(backend) => backend,
-            None if !self.dspark_model.is_empty() => b"dspark",
-            None if !self.dflash_model.is_empty() => b"dflash2",
-            None if !self.mtp_model.is_empty() => b"mtp",
+            None if self.dspark_model.is_some() => b"dspark",
+            None if self.dflash_model.is_some() => b"dflash2",
+            None if self.mtp_model.is_some() => b"mtp",
             None => b"",
         }
     }
@@ -62,121 +87,4 @@ impl Draft {
     }
 }
 
-const DEPRECATED: &[u8] = b"Deprecated and ignored: each model sets its draft length";
-
-/// How `--speculative` reports a backend it does not know.
-#[derive(Clone, Copy)]
-pub(crate) enum Wording {
-    /// `gufo prompt` and `gufo chat`.
-    Prompt,
-    /// `gufo bench`.
-    Bench,
-}
-
-/// The indices of the draft options in a parser.
-pub(crate) struct DraftOptions {
-    speculative: usize,
-    mtp_model: usize,
-    dflash_model: usize,
-    draft_policy: usize,
-    dspark_model: usize,
-    draft_tokens: usize,
-    min_draft_tokens: usize,
-    wording: Wording,
-}
-
-impl DraftOptions {
-    /// Registers the options through `add` (`Parser::add`); `--speculative`
-    /// is a `Kind::Custom` option that `check` validates.
-    pub(crate) fn register(
-        add: &mut impl FnMut(&[u8], &[u8], &[u8], &[u8], &[u8], Kind) -> usize,
-        wording: Wording,
-    ) -> Self {
-        const GROUP: &[u8] = b"Speculative";
-        Self {
-            speculative: add(
-                b"",
-                b"--speculative",
-                b"off|none|mtp|dflash2|dspark",
-                b"Omit to use --dflash-model, --dspark-model or the model default. Use off or none to disable drafting.",
-                GROUP,
-                Kind::Custom,
-            ),
-            mtp_model: add(b"", b"--mtp-model", b"PATH", MTP_MODEL_HELP, GROUP, Kind::Bytes),
-            dflash_model: add(
-                b"",
-                b"--dflash-model",
-                b"PATH",
-                b"Path to the DFlash2 drafter",
-                GROUP,
-                Kind::Bytes,
-            ),
-            draft_policy: add(b"", b"--draft-policy", b"POLICY", DEPRECATED, GROUP, Kind::Bytes),
-            dspark_model: add(
-                b"",
-                b"--dspark-model",
-                b"PATH",
-                b"Path to GGUF model containing DSpark support weights",
-                GROUP,
-                Kind::Bytes,
-            ),
-            draft_tokens: add(b"", b"--draft-tokens", b"N", DEPRECATED, GROUP, Kind::Unsigned32),
-            min_draft_tokens: add(
-                b"",
-                b"--min-draft-tokens",
-                b"N",
-                DEPRECATED,
-                GROUP,
-                Kind::Unsigned32,
-            ),
-            wording,
-        }
-    }
-
-    /// The check of `Kind::Custom` option `index`, spelled `name`: `Some`
-    /// with the result for `--speculative`, `None` for other options.
-    pub(crate) fn check(
-        &self,
-        index: usize,
-        name: &[u8],
-        value: &[u8],
-    ) -> Option<Result<(), Vec<u8>>> {
-        if index != self.speculative {
-            return None;
-        }
-        if matches!(value, b"none" | b"off" | b"mtp" | b"dflash2" | b"dspark") {
-            return Some(Ok(()));
-        }
-        Some(Err(match self.wording {
-            Wording::Prompt => [
-                &b"Unknown speculative backend '"[..],
-                value,
-                b"' for ",
-                name,
-                b" (must be 'none', 'off', 'mtp', 'dflash2', or 'dspark')",
-            ]
-            .concat(),
-            Wording::Bench => [&b"Unknown speculative backend: "[..], value].concat(),
-        }))
-    }
-
-    pub(crate) fn values(&self, parsed: &Parsed) -> Draft {
-        let bytes = |index| parsed.bytes(index).unwrap_or_default();
-        let speculative = match parsed.last(self.speculative) {
-            Some(Value::Bytes(backend)) if backend == b"none" || backend == b"off" => {
-                Some(Vec::new())
-            }
-            Some(Value::Bytes(backend)) => Some(backend.clone()),
-            _ => None,
-        };
-        Draft {
-            speculative,
-            mtp_model: bytes(self.mtp_model),
-            dflash_model: bytes(self.dflash_model),
-            dspark_model: bytes(self.dspark_model),
-            draft_policy: parsed.bytes(self.draft_policy),
-            draft_tokens: parsed.unsigned(self.draft_tokens),
-            min_draft_tokens: parsed.unsigned(self.min_draft_tokens),
-        }
-    }
-}
+pub(crate) const DEPRECATED: &str = "Deprecated and ignored: each model sets its draft length";

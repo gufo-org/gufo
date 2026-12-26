@@ -576,20 +576,16 @@ Interactive conversation.
 Error: invalid value for --fixture-count: x
 === prompt -m driven.gguf --fixture-count=1 --fixture-count=2 hello
 exit 2
---- stdout
-Execute one prompt request and exit.
+--- stderr
+error: the argument '--fixture-count <N>' cannot be used multiple times
 
 <help>
---- stderr
-Error: duplicate option: --fixture-count
 === chat -m driven.gguf --fixture-count=1 --fixture-count=2
 exit 2
---- stdout
-Interactive conversation.
+--- stderr
+error: the argument '--fixture-count <N>' cannot be used multiple times
 
 <help>
---- stderr
-Error: duplicate option: --fixture-count
 === prompt -m driven.gguf --run-only x hello
 exit 2
 --- stderr

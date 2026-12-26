@@ -1,12 +1,45 @@
 //! Request-scoped text adapters and steering vectors. File order across all
 //! four flags defines adapter IDs.
-use crate::options::parser::{Kind, Parsed, Parser};
+use clap::ArgMatches;
+use clap::builder::{OsStringValueParser, TypedValueParser};
 use gufo_program_model::{GufoCliBytes, GufoCliLora, GufoCliLoraFile};
 
-#[derive(Clone, Debug, Default, PartialEq)]
+use crate::args::into_bytes;
+use crate::options::command::{Bytes, given};
+
+/// The adapters of one option: each path, its scale and its kind.
+type Files = Vec<(Bytes, f32, u8)>;
+
+/// Reads a CSV row of paths, with their scales if `scaled`.
+fn row(scaled: bool, kind: u8) -> impl TypedValueParser<Value = Files> {
+    OsStringValueParser::new().try_map(move |row| {
+        let mut files = Files::new();
+        read_row(&mut files, &into_bytes(row), scaled, kind).map(|()| files)
+    })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, clap::Args)]
+#[command(next_help_heading = "Text adapters")]
 pub(crate) struct Lora {
-    files: Vec<(Vec<u8>, f32, u8)>,
+    /// Register text GGUF adapters at scale 1, in CSV order
+    #[arg(long, value_name = "PATH", value_parser = row(false, 0))]
+    lora: Vec<Files>,
+    /// Register text GGUF adapters at their scales, in CSV order
+    #[arg(long, value_name = "PATH:SCALE", value_parser = row(true, 0))]
+    lora_scaled: Vec<Files>,
+    /// Register control-vector GGUFs that remove each layer's direction from its residual
+    /// writes, in CSV order
+    #[arg(long, value_name = "PATH:SCALE", value_parser = row(true, 1))]
+    steering_ablation: Vec<Files>,
+    /// Register control-vector GGUFs added to each layer's output write, in CSV order
+    #[arg(long, value_name = "PATH:SCALE", value_parser = row(true, 2))]
+    steering_addition: Vec<Files>,
+    /// Register adapters with all default scales zero
+    #[arg(long = "lora-init-without-apply")]
     init_without_apply: bool,
+    /// The adapters of the four options in the order of the command line.
+    #[arg(skip)]
+    files: Files,
 }
 
 impl Lora {
@@ -30,118 +63,42 @@ impl Lora {
         )
     }
 
+    /// Puts the adapters in the order `matches` read them.
+    pub(crate) fn order(&mut self, matches: &ArgMatches) {
+        let mut rows = Vec::new();
+        for (id, files) in [
+            ("lora", &mut self.lora),
+            ("lora_scaled", &mut self.lora_scaled),
+            ("steering_ablation", &mut self.steering_ablation),
+            ("steering_addition", &mut self.steering_addition),
+        ] {
+            rows.extend(matches.indices_of(id).into_iter().flatten().zip(files.drain(..)));
+        }
+        rows.sort_by_key(|(index, _)| *index);
+        self.files = rows.into_iter().flat_map(|(_, files)| files).collect();
+    }
+
     /// `--lora-init-without-apply` alone registers no adapter.
     pub(crate) fn requested(&self) -> bool {
         !self.files.is_empty()
     }
 
+    /// Refuses the first of `flags` the command line gave beside an adapter.
     pub(crate) fn reject(
         &self,
-        parser: &Parser,
-        parsed: &Parsed,
-        flags: &[&[u8]],
-        reason: &[u8],
-    ) -> Result<(), Vec<u8>> {
-        if self.requested() {
-            for &flag in flags {
-                if parser.find(flag).is_some_and(|i| parsed.last(i).is_some()) {
-                    return Err([flag, reason].concat());
-                }
-            }
+        matches: &ArgMatches,
+        flags: &[&str],
+        reason: &str,
+    ) -> Result<(), Bytes> {
+        let refused = |flag: &&&str| given(matches, &flag[2..].replace('-', "_"));
+        match flags.iter().find(refused).filter(|_| self.requested()) {
+            Some(flag) => Err([flag, reason].concat().into_bytes()),
+            None => Ok(()),
         }
-        Ok(())
     }
 }
 
-pub(crate) struct LoraOptions {
-    plain: usize,
-    scaled: usize,
-    ablation: usize,
-    addition: usize,
-    init: usize,
-}
-
-impl LoraOptions {
-    pub(crate) fn register(
-        add: &mut impl FnMut(&[u8], &[u8], &[u8], &[u8], &[u8], Kind) -> usize,
-    ) -> Self {
-        Self {
-            plain: add(
-                b"",
-                b"--lora",
-                b"PATH",
-                b"Register text GGUF adapters at scale 1, in CSV order",
-                b"Text adapters",
-                Kind::Custom,
-            ),
-            scaled: add(
-                b"",
-                b"--lora-scaled",
-                b"PATH:SCALE",
-                b"Register text GGUF adapters at their scales, in CSV order",
-                b"Text adapters",
-                Kind::Custom,
-            ),
-            ablation: add(
-                b"",
-                b"--steering-ablation",
-                b"PATH:SCALE",
-                b"Register control-vector GGUFs that remove each layer's direction from its residual writes, in CSV order",
-                b"Text adapters",
-                Kind::Custom,
-            ),
-            addition: add(
-                b"",
-                b"--steering-addition",
-                b"PATH:SCALE",
-                b"Register control-vector GGUFs added to each layer's output write, in CSV order",
-                b"Text adapters",
-                Kind::Custom,
-            ),
-            init: add(
-                b"",
-                b"--lora-init-without-apply",
-                b"",
-                b"Register adapters with all default scales zero",
-                b"Text adapters",
-                Kind::Flag,
-            ),
-        }
-    }
-
-    pub(crate) fn finish(&self, parsed: &Parsed, mut lora: Lora) -> Lora {
-        lora.init_without_apply = parsed.flag(self.init);
-        lora
-    }
-
-    pub(crate) fn read(
-        &self,
-        lora: &mut Lora,
-        index: usize,
-        name: &[u8],
-        row: &[u8],
-    ) -> Result<(), Vec<u8>> {
-        let kind = if index == self.ablation {
-            1
-        } else if index == self.addition {
-            2
-        } else {
-            0
-        };
-        if index == self.plain || index == self.scaled || kind != 0 {
-            read_row(&mut lora.files, row, index != self.plain, kind)
-                .map_err(|why| [name, b": ", why.as_bytes()].concat())?;
-        }
-        Ok(())
-    }
-}
-
-fn read_row(
-    files: &mut Vec<(Vec<u8>, f32, u8)>,
-    mut row: &[u8],
-    scaled: bool,
-    kind: u8,
-) -> Result<(), &'static str> {
+fn read_row(files: &mut Files, mut row: &[u8], scaled: bool, kind: u8) -> Result<(), &'static str> {
     loop {
         let mut path = Vec::new();
         if let Some(after_quote) = row.strip_prefix(b"\"") {

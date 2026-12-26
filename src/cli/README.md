@@ -6,7 +6,7 @@ This directory contains the unified `gufo` CLI.
 
 1. **One Binary**: All user-facing capabilities (`serve`, `prompt`, `chat`, `bench`, `video`, `diagnose`, `probe`) live under the single `gufo` executable.
 2. **Subcommands Over Flag Soup**: Model-specific or modality-specific options belong under explicit subcommands (e.g. `gufo serve ... llm ...`, `gufo serve ... video ...`), keeping global options clean and self-documenting.
-3. **Declarative Parsing**: Every command line is parsed with `clap`: commands register their flags with `Parser::add` (`src/options/parser.rs`, a thin layer over a clap `Command` that also takes the options providers declare at run time), `gufo eval`, `gufo extension` and `gufo model` build their clap commands directly. Help and usage errors are clap's; a usage error exits 2. Values are bound to typed request fields.
+3. **Declarative Parsing**: Every command line is parsed with `clap`: a command derives `clap::Parser` on its options struct, and `src/options/command.rs` adds the options providers declare at run time and those an installed model implies. `gufo eval`, `gufo extension` and `gufo model` build their clap commands directly. Help and usage errors are clap's; a usage error exits 2. Values are bound to typed request fields.
 4. **CLI Layer vs Engine Core**: Code in `src/cli/` handles argument parsing, terminal output, and daemon lifecycle. Heavy computational work and kernel dispatches belong in `src/models/` and `src/runtime/`.
 
 ## Directory Organization
@@ -31,15 +31,14 @@ src/cli/
     ├── video/            # video: command line, host model, report files
     ├── diagnose/         # diagnose and probe: machine, extensions, benchmarks
     ├── speak.rs, decide.rs
-    ├── options/          # the parser and the option groups commands share
+    ├── options/          # what every command line has, and the option groups commands share
     └── host/             # the C interface to the host program
 ```
 
 ## Adding a Command or Flag
 
 - **Adding a Flag**:
-  - Add a field to the command's options struct.
-  - Register it in the command's Rust module (`src/<command>/` or `src/<command>.rs`) with `Parser::add`, carry it in the command's request (`gufo/program_model.h`, or `gufo/cli.h` for text, and its Rust mirror; an unset value keeps the engine default) and apply it in the conversion of `src/serving/program/model/cpp/`.
+  - Add a field with its `#[arg]` to the command's options struct in its Rust module (`src/<command>/` or `src/<command>.rs`), carry it in the command's request (`gufo/program_model.h`, or `gufo/cli.h` for text, and its Rust mirror; an unset value keeps the engine default) and apply it in the conversion of `src/serving/program/model/cpp/`.
   - **Group Organization**: Place the flag in a logical group (e.g. `Model`, `Sampling`, `Hardware`, `Speculative`, `Diagnostics`). If no existing group fits, create a new meaningful group.
   - **Descriptions**: Keep descriptions concise yet explanatory (include defaults and expected value formats).
   - **Partial Implementation Notation**: If a flag is not yet supported for all models/backends, annotate the description with `(TODO: <model>)` (e.g., `(TODO: deepseek)` or `(TODO: qwen)`).

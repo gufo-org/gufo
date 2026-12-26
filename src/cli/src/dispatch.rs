@@ -14,7 +14,6 @@ use crate::args::os_string;
 use crate::diagnose::probe;
 use crate::help::{print_help, unknown_command, usage_error as top_level_error};
 use crate::options::command::{self, Implied};
-use crate::options::float;
 use crate::options::provider::Declared;
 use crate::text::prompt;
 use crate::text::prompt::TextCommand;
@@ -69,14 +68,6 @@ pub(crate) trait Host {
     fn close_registry(&self, registry: Registry);
     /// The options providers in `registry` declare for `command`.
     fn provider_options(&self, registry: &Registry, command: &[u8]) -> Vec<Declared>;
-    /// A `float` as `std::stof` reads the whole text, or `None`.
-    fn parse_float(&self, text: &[u8]) -> Option<f32> {
-        float::stof(text)
-    }
-    /// A `float` as `std::from_chars` reads the whole text, or `None`.
-    fn parse_float_chars(&self, text: &[u8]) -> Option<f32> {
-        float::from_chars(text)
-    }
     /// Loads the model and calls `run` with what answers one JSON request
     /// body; the exit code of `run`, or why the model did not load.
     fn decide(
@@ -236,11 +227,6 @@ pub(crate) fn error(parts: &[&[u8]]) {
         let _ = err.write_all(&stream_text(part, console));
     }
     let _ = err.flush();
-}
-
-/// Whether `message` is a clap usage error, printed as it is.
-pub(crate) fn usage_error(message: &[u8]) -> bool {
-    message.starts_with(b"error: ")
 }
 
 /// Writes `text` to standard output and flushes it.
@@ -455,6 +441,7 @@ fn help(program: &[u8], topics: &[&[u8]], host: &impl Host) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::options::values::or_empty;
     use std::cell::RefCell;
 
     #[derive(Default)]
@@ -626,21 +613,20 @@ mod tests {
         fn run_server(&self, _: &Registry, request: &serve::Request) -> (i32, bool) {
             let model = match &request.modality {
                 serve::Modality::Text(config)
-                    if !config.dflash_model_path.is_empty()
-                        || !config.mtp_model_path.is_empty() =>
+                    if config.dflash_model_path.is_some() || config.mtp_model_path.is_some() =>
                 {
                     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
                     format!(
                         "{} dflash={} mmproj={} mtp={} speculative={}",
-                        text(&config.model),
-                        text(&config.dflash_model_path),
-                        text(&config.vision_model_path),
-                        text(&config.mtp_model_path),
+                        text(or_empty(&config.model)),
+                        text(or_empty(&config.dflash_model_path)),
+                        text(or_empty(&config.vision_model_path)),
+                        text(or_empty(&config.mtp_model_path)),
                         text(&config.speculative_backend),
                     )
                 }
                 serve::Modality::Text(config) => {
-                    String::from_utf8_lossy(&config.model).into_owned()
+                    String::from_utf8_lossy(or_empty(&config.model)).into_owned()
                 }
                 other => format!("{other:?}"),
             };
@@ -654,7 +640,7 @@ mod tests {
             request: &prompt::Request,
         ) -> (i32, bool) {
             self.calls.borrow_mut().push(format!("{command:?} {request:?}"));
-            (16, request.model.is_empty())
+            (16, request.model.is_none())
         }
         fn bench(&self, _: &Registry, request: &bench::Request) -> (i32, bool) {
             self.calls.borrow_mut().push(format!("{request:?}"));
@@ -705,7 +691,7 @@ mod tests {
 
     #[test]
     fn routes_commands_after_the_banner() {
-        let (_, calls) = run(&["gufo", "serve", "--model", "--help"]);
+        let (_, calls) = run(&["gufo", "serve", "--model=--help"]);
         assert!(calls.iter().any(|c| c == "banner "));
         let (_, calls) = run(&["gufo", "serve", "--verbose", "--help"]);
         assert!(!calls.iter().any(|c| c.starts_with("banner ")));
@@ -794,7 +780,7 @@ mod tests {
         assert_eq!(&calls[1], "open");
         assert!(calls[2].starts_with("Prompt Request {"));
         assert!(calls[2].contains("provider_options: [[45, 45, 112, 114, 111, 109, 112, 116, 45, 108, 101, 118, 101, 108, 61, 49]]"));
-        assert_eq!(&calls[3..], ["open", "close", "close"]);
+        assert_eq!(&calls[3..], ["close"]);
         let (code, calls) = run(&["gufo", "chat", "-m", "m"]);
         assert_eq!((code, &calls[3..]), (16, &["close".to_string()][..]));
         let (code, calls) = run(&["gufo", "bench", "-m", "m", "-p", "0,8", "--bench-level", "2"]);
@@ -821,10 +807,7 @@ mod tests {
         assert_eq!(run(&["gufo", "help", "serve", "cache", "x"]).0, 2);
         assert_eq!(run(&["gufo", "help", "eval"]), (5, vec!["eval --help".into()]));
         assert_eq!(run(&["gufo", "help", "diagnose"]), (0, vec![]));
-        assert_eq!(
-            run(&["gufo", "help", "chat"]),
-            (0, vec!["open".into(), "open".into(), "close".into(), "close".into()])
-        );
+        assert_eq!(run(&["gufo", "help", "chat"]), (0, vec!["open".into(), "close".into()]));
         assert_eq!(run(&["gufo", "help", "probe"]), (0, vec![]));
     }
 
@@ -857,7 +840,7 @@ mod tests {
         };
         let (code, calls) = serve(&["llm", "--model=new"]);
         assert_eq!(calls.len(), 4, "{calls:?}");
-        let draft = format!("dflash_model_path: {:?}", b"/store/new/draft.gguf");
+        let draft = format!("dflash_model_path: Some({:?})", b"/store/new/draft.gguf");
         // The check sees the draft model the install will add.
         assert!(calls[0].starts_with("check new ") && calls[0].contains(&draft), "{calls:?}");
         assert_eq!(calls[1..3], ["install new -", "banner "]);
@@ -874,11 +857,9 @@ mod tests {
             assert_eq!(calls[1], format!("install new {draft}"), "{extra:?}");
         }
         // No download: refused, a wrong option, help, or a model not served.
-        for refused in
-            [&["--no-download", "llm", "--model=new"][..], &["llm", "--model=new", "-m", "x"]]
-        {
-            assert_eq!(serve(refused), (1, vec!["not installed".to_owned()]), "{refused:?}");
-        }
+        let refused = serve(&["--no-download", "llm", "--model=new"]);
+        assert_eq!(refused, (1, vec!["not installed".to_owned()]));
+        assert_eq!(serve(&["llm", "--model=new", "-m", "x"]), (2, vec![]));
         // A mistyped companion does not surface after the download.
         for option in ["--dflash-model=/no/such.gguf", "--mmproj=/no/such.gguf"] {
             assert_eq!(serve(&["llm", "--model=new", option]), (2, vec![]), "{option}");
@@ -916,9 +897,10 @@ mod tests {
             "Serve None d dflash=x.gguf mmproj=/store/d/mmproj.gguf mtp= speculative="
         );
         assert_eq!(
-            serve(&["gufo", "serve", "--mmproj=", "--dflash-model=y", "--model=d"]),
-            "Serve None d dflash=y mmproj= mtp= speculative="
+            serve(&["gufo", "serve", "--mmproj=x", "--dflash-model=y", "--model=d"]),
+            "Serve None d dflash=y mmproj=x mtp= speculative="
         );
+        assert_eq!(run(&["gufo", "serve", "--mmproj=", "--model=d"]).0, 2);
         // Another explicit drafter is not replaced.
         assert_eq!(
             serve(&["gufo", "serve", "--model=d", "--mtp-model", "m.gguf"]),
@@ -932,14 +914,14 @@ mod tests {
         }
         let (code, calls) = run(&["gufo", "prompt", "--model=d", "--speculative", "none", "hi"]);
         assert_eq!(code, 16);
-        assert!(calls[2].contains("dflash_model: []"), "{}", calls[2]);
+        assert!(calls[2].contains("dflash_model: None"), "{}", calls[2]);
         // A text prompt has no use for the projector; one with an image does.
-        let projector = format!("mmproj: {:?}", b"/store/d/mmproj.gguf");
+        let projector = format!("mmproj: Some({:?})", b"/store/d/mmproj.gguf");
         assert!(!calls[2].contains(&projector), "{}", calls[2]);
         let (_, calls) = run(&["gufo", "prompt", "--model=d", "--image", "a.png", "hi"]);
         assert!(calls[2].contains(&projector), "{}", calls[2]);
         // prompt, chat and bench accept the draft models.
-        let draft = format!("dflash_model: {:?}", b"/store/d/draft.gguf");
+        let draft = format!("dflash_model: Some({:?})", b"/store/d/draft.gguf");
         for args in
             [&["prompt", "--model=d", "hi"][..], &["chat", "--model=d"], &["bench", "--model=d"]]
         {

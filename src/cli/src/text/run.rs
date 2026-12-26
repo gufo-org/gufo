@@ -304,13 +304,10 @@ fn check(
 /// The prompt: `--file` before the text of the command line.
 fn prompt_text(model: &impl Model, request: &Request) -> Result<Vec<u8>, Vec<u8>> {
     let text = model.native(&request.prompt);
-    if request.file.is_empty() {
-        return Ok(text);
-    }
-    let failed = |what: &[u8]| {
-        [b"could not ", what, b" prompt file '", &model.native(&request.file), b"'"].concat()
-    };
-    let mut file = std::fs::File::open(os_string(&request.file)).map_err(|_| failed(b"open"))?;
+    let Some(path) = &request.file else { return Ok(text) };
+    let failed =
+        |what: &[u8]| [b"could not ", what, b" prompt file '", &model.native(path), b"'"].concat();
+    let mut file = std::fs::File::open(os_string(path)).map_err(|_| failed(b"open"))?;
     let mut content = Vec::new();
     file.read_to_end(&mut content).map_err(|_| failed(b"read"))?;
     if cfg!(windows) {
@@ -342,11 +339,11 @@ pub(crate) fn run(mut model: impl Model, command: TextCommand, request: &Request
                 return (1, false);
             }
         };
-        if prompt.is_empty() && request.model.is_empty() {
+        if prompt.is_empty() && request.model.is_none() {
             return (0, true);
         }
     }
-    if request.model.is_empty() {
+    let Some(path) = &request.model else {
         print_text(&match command {
             TextCommand::Prompt => [
                 b"gufo prompt: prompt received: \"",
@@ -359,9 +356,9 @@ pub(crate) fn run(mut model: impl Model, command: TextCommand, request: &Request
                 .to_vec(),
         });
         return (0, false);
-    }
+    };
     let start = Instant::now();
-    let path = model.native(&request.model);
+    let path = model.native(path);
     let adapted = request.lora.requested();
     let chosen =
         choose(&mut model, Command::Text(command), &path, adapted, &backend, &prompt, start);

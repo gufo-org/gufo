@@ -42,16 +42,12 @@ exit=1
   err| [ERROR] [loader] event=load_failed kind=fake_illustrator rss_mib=N host_available_mib=N
 serve image --model <dir>/model --steps-default 1
 exit=2
-  err| error: --steps-default must be an integer from 2 to 100
-  err| 
-  err| Usage: gufo serve image [OPTIONS]
+  err| error: invalid value '1' for '--steps-default <N>': 1 is not in 2..=100
   err| 
   err| For more information, try '--help'.
 serve image --model <dir>/model --lora style
 exit=2
-  err| error: --lora expects NAME=VALUE
-  err| 
-  err| Usage: gufo serve image [OPTIONS]
+  err| error: invalid value 'style' for '--lora <NAME=PATH>': must be NAME=VALUE
   err| 
   err| For more information, try '--help'.
 serve image --model <dir>/model --lora style=<dir>/none.safetensors

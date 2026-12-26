@@ -1,26 +1,19 @@
 use super::*;
 
-fn float(text: &[u8]) -> Option<f32> {
-    std::str::from_utf8(text).ok()?.parse().ok()
-}
-
-fn parse_args(args: &[&str]) -> CommandLine<Request> {
+fn parse_args(args: &[&str]) -> Result<Request, Refused> {
     let args: Vec<&[u8]> = args.iter().map(|arg| arg.as_bytes()).collect();
-    parse(&args, &[], &float)
+    parse(&args, &[])
 }
 
 fn request(args: &[&str]) -> Request {
-    match parse_args(args) {
-        CommandLine::Run(request) => request,
-        other => panic!("{args:?}: {other:?}"),
-    }
+    parse_args(args).unwrap()
 }
 
 /// The first line of clap's message, after `error: `.
 fn rejection(args: &[&str]) -> String {
     match parse_args(args) {
-        CommandLine::Error(message) => {
-            let text = String::from_utf8(message).unwrap();
+        Err(Refused::Usage(error)) => {
+            let text = error.to_string();
             text.lines().next().unwrap().strip_prefix("error: ").unwrap().to_owned()
         }
         other => panic!("{args:?}: {other:?}"),
@@ -37,31 +30,36 @@ fn reads_workloads() {
     assert_eq!(request.concurrency, Some(vec![1, 8]));
     assert_eq!(request.repetitions, Some(2));
     assert_eq!(self::request(&["-p", "0"]).n_prompt, Some(vec![]));
-    assert_eq!(self::request(&[]), Request::default());
+    let none = self::request(&[]);
+    assert_eq!((none.n_prompt, none.n_gen, none.n_depth), (None, None, None));
+    assert_eq!((none.repetitions, none.sampling), (None, Sampling::default()));
 }
 
 #[test]
 fn rejects_malformed_workloads() {
-    for (option, message) in [
-        ("-p", "Invalid token counts for -p"),
-        ("-n", "Invalid token counts for -n"),
-        ("--n-depth", "Invalid prefix lengths for --n-depth"),
-    ] {
-        for count in ["32x", "32,bad", "32,", ",32", "-1", ""] {
-            assert_eq!(rejection(&[option, count]), message, "{option} {count}");
+    for (option, name) in [("-p", "n-prompt"), ("-n", "n-gen"), ("--n-depth", "n-depth")] {
+        for count in ["32x", "32,bad", "32,", ",32", ""] {
+            let message = "must be whole numbers separated by commas";
+            let expected = format!("invalid value '{count}' for '--{name} <n,n,...>': {message}");
+            let actual = rejection(&[option, count]);
+            // clap has its own words for an empty value.
+            assert!(actual == expected || count.is_empty(), "{option} {count}: {actual}");
         }
+        assert!(rejection(&[option, "-1"]).starts_with("unexpected argument '-1' found"));
     }
-    for count in ["0", "9", "1,", "x", ""] {
+    for count in ["0", "9", "1,", "x"] {
         assert_eq!(
             rejection(&["-c", count]),
-            "--concurrency requires request counts between 1 and 8"
+            format!(
+                "invalid value '{count}' for '--concurrency <n,n,...>': must be request counts \
+                 between 1 and 8 separated by commas"
+            )
         );
     }
-    assert_eq!(rejection(&["--speculative", "eagle"]), "Unknown speculative backend: eagle");
-    assert_eq!(
-        rejection(&["-r", "-1"]),
-        "invalid value '-1' for '--repetitions <N>': not an unsigned integer"
-    );
+    let speculative = rejection(&["--speculative", "eagle"]);
+    assert!(speculative.starts_with("invalid value 'eagle' for '--speculative <"), "{speculative}");
+    assert!(rejection(&["-r=-1"]).starts_with("invalid value '-1' for '--repetitions <N>': "));
+    assert!(rejection(&["-r", "1", "-r", "2"]).contains("cannot be used multiple times"));
     // `bench` has no `-t` or `-s` aliases.
     assert_eq!(rejection(&["-t", "1"]), "unexpected argument '-t' found");
 }
@@ -84,7 +82,7 @@ fn reads_sampling_and_draft_values() {
         "--enable-yarn",
     ]);
     assert_eq!(request.draft.speculative, Some(b"mtp".to_vec()));
-    assert_eq!(request.draft.mtp_model, b"mtp.gguf");
+    assert_eq!(request.draft.mtp_model.as_deref(), Some(&b"mtp.gguf"[..]));
     assert_eq!(request.draft.draft_tokens, Some(3));
     assert_eq!(request.sampling.temperature, Some(0.8));
     assert_eq!(request.sampling.seed, Some(73));
@@ -94,12 +92,16 @@ fn reads_sampling_and_draft_values() {
 
 #[test]
 fn help_uses_the_plain_sampling_wording() {
-    let help = String::from_utf8(help(&[])).unwrap();
+    let help = String::from_utf8(command::help(command(&[]))).unwrap();
     assert!(help.starts_with(
         "Benchmark prompt processing (pp) and token generation (tg) throughput.\n\n\
          Usage: gufo bench [OPTIONS]\n"
     ));
     assert!(help.contains("\nModel:\n"));
     assert!(help.contains("Randomness scale; 0.0 selects greedy argmax"));
+    assert!(
+        help.contains("      --temperature <T>") && help.contains("      --seed <N>"),
+        "{help}"
+    );
     assert!(help.contains("--verbose") && help.contains("Print detailed timing"));
 }

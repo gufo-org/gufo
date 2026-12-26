@@ -1,62 +1,203 @@
 //! `gufo serve llm`, the default modality (`TextServeConfig`).
 
-use super::{Command, Outcome, ServedNames, parse_modality, signed, string, texts, unsigned};
-use crate::options::draft::MTP_MODEL_HELP;
-use crate::options::lora::{Lora, LoraOptions};
-use crate::options::parser::{self, Kind, Parsed, Parser};
-use crate::options::provider::Declared;
-use crate::options::sampling::{Sampling, SamplingOptions};
+use super::{Modality, signed, string, texts, unsigned};
+use crate::options::command::{Bytes, path, text};
+use crate::options::draft::{DEPRECATED, MTP_MODEL_HELP};
+use crate::options::lora::Lora;
+use crate::options::sampling::Sampling;
+use crate::options::values::bytes;
+use clap::{ArgMatches, Command};
 use gufo_program_model::{GufoCliBytes, GufoCliServeLlm};
 
 /// The parsed options; `None` keeps the default.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, clap::Args)]
 pub(crate) struct Config {
-    pub model: Vec<u8>,
-    pub lora: Lora,
-    pub vision_model_path: Vec<u8>,
-    pub served_model_names: Vec<Vec<u8>>,
-    pub max_context: Option<u64>,
+    /// Model ID, or path to a GGUF model file (required)
+    #[arg(short, long, value_name = "PATH", value_parser = path(), help_heading = "Model")]
+    pub model: Option<Bytes>,
+    /// Qwen BF16 vision sidecar (auto-discovered beside model)
+    #[arg(long = "mmproj", value_name = "PATH", value_parser = path(), help_heading = "Model")]
+    pub vision_model_path: Option<Bytes>,
+    /// Model identifier exposed by the OpenAI API (repeatable; the first is primary)
+    #[arg(long = "served-model-name", value_name = "ID", value_parser = text())]
+    #[arg(help_heading = "Model")]
+    pub served_model_names: Vec<Bytes>,
+    /// Context tokens per session (default: 0 = model native context)
+    #[arg(short = 'c', long = "context", value_name = "N", help_heading = "Model")]
+    pub max_context: Option<u32>,
+    /// Flash-Next: YaRN for --context above the native 262144; each session stays native until it
+    /// holds more than 262144 tokens
+    #[arg(long, help_heading = "Model")]
     pub enable_yarn: bool,
+    /// Default new-token limit (default: -1 = until EOS or context full)
+    #[arg(short = 'n', long, value_name = "N", allow_negative_numbers = true)]
+    #[arg(help_heading = "Sampling Defaults")]
     pub max_tokens: Option<i64>,
+    #[command(flatten)]
     pub sampling: Sampling,
-    pub reasoning_mode: Option<Vec<u8>>,
-    pub reasoning_effort: Option<Vec<u8>>,
-    pub preserve_thinking: Option<Vec<u8>>,
+    /// Default reasoning mode: on, off, or auto (default: model)
+    #[arg(long = "think", value_name = "MODE", value_parser = text())]
+    #[arg(help_heading = "Reasoning Defaults")]
+    pub reasoning_mode: Option<Bytes>,
+    /// Default effort: auto, minimal, low, medium, high, xhigh, or max
+    #[arg(long, value_name = "LEVEL", value_parser = text(), help_heading = "Reasoning Defaults")]
+    pub reasoning_effort: Option<Bytes>,
+    /// Replay prior reasoning: on, off, or auto
+    #[arg(long, value_name = "MODE", value_parser = text(), help_heading = "Reasoning Defaults")]
+    pub preserve_thinking: Option<Bytes>,
+    /// Reasoning tokens before </think> is forced: -1 unlimited, 0 none (default: -1)
+    #[arg(long, value_name = "N", allow_negative_numbers = true)]
+    #[arg(help_heading = "Reasoning Defaults")]
     pub reasoning_budget: Option<i64>,
-    pub speculative_backend: Vec<u8>,
-    pub dflash_model_path: Vec<u8>,
-    pub dspark_model_path: Vec<u8>,
-    pub mtp_model_path: Vec<u8>,
-    pub draft_policy_given: bool,
-    pub draft_tokens_given: bool,
-    pub min_draft_tokens_given: bool,
-    pub prefill_chunk_given: bool,
+    /// HTTP draft backend: dspark, dflash2, mtp, or off
+    #[arg(long = "speculative", value_name = "MODE", value_parser = text(), default_value = "")]
+    #[arg(help_heading = "Speculative")]
+    pub speculative_backend: Bytes,
+    /// Path to the DFlash2 drafter
+    #[arg(long = "dflash-model", value_name = "PATH", value_parser = path())]
+    #[arg(help_heading = "Speculative")]
+    pub dflash_model_path: Option<Bytes>,
+    #[arg(long, value_name = "POLICY", value_parser = text(), help = DEPRECATED)]
+    #[arg(help_heading = "Speculative")]
+    pub draft_policy: Option<Bytes>,
+    /// Path to DeepSeek V4.1 Flash DSpark draft GGUF file
+    #[arg(long = "dspark-model", value_name = "PATH", value_parser = path())]
+    #[arg(help_heading = "Speculative")]
+    pub dspark_model_path: Option<Bytes>,
+    #[arg(long = "mtp-model", value_name = "PATH", value_parser = path(), help = MTP_MODEL_HELP)]
+    #[arg(help_heading = "Speculative")]
+    pub mtp_model_path: Option<Bytes>,
+    #[arg(short = 'd', long, value_name = "N", help = DEPRECATED, help_heading = "Speculative")]
+    pub draft_tokens: Option<u64>,
+    #[arg(long, value_name = "N", help = DEPRECATED, help_heading = "Speculative")]
+    pub min_draft_tokens: Option<u64>,
+    /// Deprecated and ignored: prompts beside decoders are split by layers
+    #[arg(long = "prefill-chunk", value_name = "N", help_heading = "Scheduling")]
+    pub prefill_chunk: Option<u64>,
+    /// Maximum queued generation requests; 0 rejects when every session is busy (default: 16)
+    #[arg(long = "max-pending", value_name = "N", help_heading = "Scheduling")]
     pub max_pending_requests: Option<u64>,
+    /// Maximum queued requests per client IP (default: --max-pending)
+    #[arg(long = "max-pending-per-client", value_name = "N", help_heading = "Scheduling")]
     pub max_pending_requests_per_client: Option<u64>,
+    /// Queue plus generation timeout; 0 disables it (default: 0)
+    #[arg(long = "request-timeout-ms", value_name = "MS", help_heading = "Scheduling")]
     pub request_timeout_ms: Option<u64>,
+    /// Exit as device_lost when generation makes no progress for this long; at least 60000, 0
+    /// disables it (default: 0)
+    #[arg(long = "stall-timeout-ms", value_name = "MS", help_heading = "Scheduling")]
     pub stall_timeout_ms: Option<u64>,
+    /// Maximum generated bytes per request (default: 1048576)
+    #[arg(long = "max-output-bytes", value_name = "N", help_heading = "Scheduling")]
     pub max_output_bytes: Option<u64>,
+    /// Maximum queued stream bytes per request (default: 65536)
+    #[arg(long = "max-buffered-output-bytes", value_name = "N", help_heading = "Scheduling")]
     pub max_buffered_output_bytes: Option<u64>,
+    /// Maximum queued stream bytes across requests (default: 262144)
+    #[arg(long = "max-buffered-output-total", value_name = "N", help_heading = "Scheduling")]
     pub max_buffered_output_bytes_total: Option<u64>,
-    pub cache_ram: Option<Vec<u8>>,
-    pub cache_disk_directory: Vec<u8>,
+    /// Retained RAM-cache byte budget (default: 0 = auto: half of free RAM, at most 32 GiB;
+    /// explicit values may use free RAM minus 4 GiB). off keeps no RAM checkpoints and commits no
+    /// cache memory; sessions still reuse their own live state, and --cache-disk still works (Qwen
+    /// and Flash-Next then use up to 512 MiB of backing for disk captures)
+    #[arg(long = "cache-ram-bytes", value_name = "N|off", value_parser = cache_ram)]
+    #[arg(help_heading = "Cache")]
+    pub cache_ram: Option<CacheRam>,
+    /// RAM the cache leaves to the OS and other processes (default: 4294967296). When set, the
+    /// automatic RAM-cache budget uses all free RAM above it instead of half, without the 32 GiB
+    /// cap; the cache gives memory back when other processes push free RAM below it
+    #[arg(long = "cache-ram-reserve-bytes", value_name = "N", help_heading = "Cache")]
     pub cache_ram_reserve_bytes: Option<u64>,
+    /// Opt-in restart-safe continuation cache directory (Flash-Next: owned by one process)
+    #[arg(long = "cache-disk", value_name = "DIR", value_parser = path(), help_heading = "Cache")]
+    pub cache_disk_directory: Option<Bytes>,
+    /// Retained disk-cache byte budget (default: 8589934592)
+    #[arg(long = "cache-disk-bytes", value_name = "N", help_heading = "Cache")]
     pub cache_disk_bytes: Option<u64>,
+    /// Flash-Next: pinned disk transfer buffer allocated at startup within the RAM ceiling, not a
+    /// checkpoint size limit (default: 0 = 8 MiB). Other models: RAM limit for queued snapshots and
+    /// each disk read (default: 0 = auto, at most the disk budget and 1/8 available RAM)
+    #[arg(long = "cache-disk-staging-bytes", value_name = "N", help_heading = "Cache")]
     pub cache_disk_staging_bytes: Option<u64>,
+    /// Retire a disk checkpoint not stored or restored for DURATION: a whole number followed by s,
+    /// m, h or d, such as 24h (default: no limit)
+    #[arg(long = "cache-disk-max-age", value_name = "DURATION", value_parser = seconds)]
+    #[arg(help_heading = "Cache")]
     pub cache_disk_max_age_seconds: Option<u64>,
+    /// Serve the experimental GET /cache listing and GET /cache/events stream of retained
+    /// checkpoints
+    #[arg(long, help_heading = "Cache")]
     pub cache_events: bool,
+    /// Log live prefill and decode progress (needs --log-level=info or debug)
+    #[arg(long, help_heading = "Logging")]
     pub log_progress: bool,
-    pub trace_path: Vec<u8>,
-    pub tp_world_size: Option<u64>,
-    pub tp_rank: Option<u64>,
-    pub tp_bind: Vec<u8>,
-    pub tp_peer: Vec<u8>,
-    pub tp_token_file: Vec<u8>,
-    pub tp_transport: Vec<u8>,
-    pub tp_rdma_device: Vec<u8>,
-    pub tp_rdma_port: Option<u64>,
-    pub tp_gid_index: Option<u64>,
-    pub tp_options_given: bool,
+    /// Append text request bodies, rendered prompts, generated text and replies to PATH as JSON
+    /// Lines; the file holds client content
+    #[arg(long = "trace", value_name = "PATH", value_parser = path(), help_heading = "Logging")]
+    pub trace_path: Option<Bytes>,
+    #[command(flatten)]
+    pub tp: Tp,
+    #[command(flatten)]
+    pub lora: Lora,
+}
+
+/// The options of a tensor-parallel pair.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+#[command(next_help_heading = "Tensor Parallel (TP=2)")]
+pub(crate) struct Tp {
+    /// Hosts that split the model's weights: 1, or 2 for a TP=2 pair (Flash-Next; default: 1)
+    #[arg(long, value_name = "N")]
+    pub tp_world_size: Option<u32>,
+    /// This host's rank: 0 serves HTTP, 1 runs rank 0's model calls and serves nothing (default: 0)
+    #[arg(long, value_name = "N")]
+    pub tp_rank: Option<u32>,
+    /// Rank 0: address to accept rank 1 on, using PORT to PORT+2
+    #[arg(long, value_name = "ADDR:PORT", value_parser = text())]
+    pub tp_bind: Option<Bytes>,
+    /// Rank 1: rank 0's --tp-bind
+    #[arg(long, value_name = "HOST:PORT", value_parser = text())]
+    pub tp_peer: Option<Bytes>,
+    /// File holding the pair's shared secret, 32 to 4096 random bytes; both ranks read the same
+    /// contents. It must belong to the serving user and be private to it (mode 0600 or 0400)
+    #[arg(long, value_name = "PATH", value_parser = path())]
+    pub tp_token_file: Option<Bytes>,
+    /// How the pair's control and cache connections carry frames: tcp or rdma (default: rdma when
+    /// the ranks find an RDMA device pair, otherwise tcp)
+    #[arg(long, value_name = "MODE", value_parser = text())]
+    pub tp_transport: Option<Bytes>,
+    /// RDMA device of the tensor exchanges (default: a device on the same cable as the peer's, from
+    /// node_desc)
+    #[arg(long, value_name = "NAME", value_parser = text())]
+    pub tp_rdma_device: Option<Bytes>,
+    /// RDMA device port (default: 1)
+    #[arg(long, value_name = "N")]
+    pub tp_rdma_port: Option<u32>,
+    /// RDMA GID index (default: 0 on InfiniBand, the port's RoCE v2 GID on RoCE)
+    #[arg(long, value_name = "N")]
+    pub tp_gid_index: Option<u32>,
+}
+
+impl Tp {
+    /// Whether the command line gave one beside the world size.
+    pub(crate) fn given(&self) -> bool {
+        Self { tp_world_size: None, ..self.clone() } != Self::default()
+    }
+}
+
+/// `--cache-ram-bytes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CacheRam {
+    Off,
+    Bytes(u64),
+}
+
+fn cache_ram(text: &str) -> Result<CacheRam, &'static str> {
+    match text {
+        "off" => Ok(CacheRam::Off),
+        _ => {
+            text.parse().map(CacheRam::Bytes).map_err(|_| "must be off or a byte count (0 = auto)")
+        }
+    }
 }
 
 /// The arrays a `GufoCliServeLlm` points into.
@@ -69,7 +210,6 @@ impl Config {
     /// The C mirror, valid while `self` and the returned `Ffi` live.
     pub(crate) fn ffi(&self) -> (GufoCliServeLlm, Ffi) {
         let names = texts(&self.served_model_names);
-        let bytes = |value: &Vec<u8>| GufoCliBytes::new(value);
         let (lora, files) = self.lora.ffi();
         let config = GufoCliServeLlm {
             lora,
@@ -77,7 +217,7 @@ impl Config {
             vision_model_path: bytes(&self.vision_model_path),
             served_model_names: names.as_ptr(),
             served_model_name_count: names.len(),
-            max_context: unsigned(self.max_context),
+            max_context: unsigned(self.max_context.map(u64::from)),
             enable_yarn: self.enable_yarn,
             max_tokens: signed(self.max_tokens),
             sampling: self.sampling.ffi(),
@@ -85,14 +225,14 @@ impl Config {
             reasoning_effort: string(&self.reasoning_effort),
             preserve_thinking: string(&self.preserve_thinking),
             reasoning_budget: signed(self.reasoning_budget),
-            speculative_backend: bytes(&self.speculative_backend),
+            speculative_backend: GufoCliBytes::new(&self.speculative_backend),
             dflash_model_path: bytes(&self.dflash_model_path),
             dspark_model_path: bytes(&self.dspark_model_path),
             mtp_model_path: bytes(&self.mtp_model_path),
-            draft_policy_given: self.draft_policy_given,
-            draft_tokens_given: self.draft_tokens_given,
-            min_draft_tokens_given: self.min_draft_tokens_given,
-            prefill_chunk_given: self.prefill_chunk_given,
+            draft_policy_given: self.draft_policy.is_some(),
+            draft_tokens_given: self.draft_tokens.is_some(),
+            min_draft_tokens_given: self.min_draft_tokens.is_some(),
+            prefill_chunk_given: self.prefill_chunk.is_some(),
             max_pending_requests: unsigned(self.max_pending_requests),
             // As many as --max-pending unless given.
             max_pending_requests_per_client: unsigned(
@@ -103,8 +243,11 @@ impl Config {
             max_output_bytes: unsigned(self.max_output_bytes),
             max_buffered_output_bytes: unsigned(self.max_buffered_output_bytes),
             max_buffered_output_bytes_total: unsigned(self.max_buffered_output_bytes_total),
-            cache_ram_off: self.cache_ram.as_deref() == Some(b"off"),
-            cache_ram_bytes: unsigned(self.cache_ram.as_deref().and_then(parser::unsigned)),
+            cache_ram_off: self.cache_ram == Some(CacheRam::Off),
+            cache_ram_bytes: unsigned(match self.cache_ram {
+                Some(CacheRam::Bytes(bytes)) => Some(bytes),
+                _ => None,
+            }),
             cache_disk_directory: bytes(&self.cache_disk_directory),
             cache_ram_reserve_bytes: unsigned(self.cache_ram_reserve_bytes),
             cache_disk_bytes: unsigned(self.cache_disk_bytes),
@@ -113,481 +256,19 @@ impl Config {
             cache_events: self.cache_events,
             log_progress: self.log_progress,
             trace_path: bytes(&self.trace_path),
-            tp_world_size: unsigned(self.tp_world_size),
-            tp_rank: unsigned(self.tp_rank),
-            tp_bind: bytes(&self.tp_bind),
-            tp_peer: bytes(&self.tp_peer),
-            tp_token_file: bytes(&self.tp_token_file),
-            tp_transport: bytes(&self.tp_transport),
-            tp_rdma_device: bytes(&self.tp_rdma_device),
-            tp_rdma_port: unsigned(self.tp_rdma_port),
-            tp_gid_index: unsigned(self.tp_gid_index),
-            tp_options_given: self.tp_options_given,
+            tp_world_size: unsigned(self.tp.tp_world_size.map(u64::from)),
+            tp_rank: unsigned(self.tp.tp_rank.map(u64::from)),
+            tp_bind: bytes(&self.tp.tp_bind),
+            tp_peer: bytes(&self.tp.tp_peer),
+            tp_token_file: bytes(&self.tp.tp_token_file),
+            tp_transport: bytes(&self.tp.tp_transport),
+            tp_rdma_device: bytes(&self.tp.tp_rdma_device),
+            tp_rdma_port: unsigned(self.tp.tp_rdma_port.map(u64::from)),
+            tp_gid_index: unsigned(self.tp.tp_gid_index.map(u64::from)),
+            tp_options_given: self.tp.given(),
         };
         (config, Ffi { _names: names, _files: files })
     }
-}
-
-const DEPRECATED_DRAFT: &[u8] = b"Deprecated and ignored: each model sets its draft length";
-const TRACE_HELP: &[u8] = b"Append text request bodies, rendered prompts, generated text and \
-replies to PATH as JSON Lines; the file holds client content";
-
-/// Option indices in registration order.
-pub(crate) struct Options {
-    parser: Parser,
-    model: usize,
-    lora: LoraOptions,
-    mmproj: usize,
-    names: usize,
-    context: usize,
-    enable_yarn: usize,
-    max_tokens: usize,
-    sampling: SamplingOptions,
-    think: usize,
-    reasoning_effort: usize,
-    preserve_thinking: usize,
-    reasoning_budget: usize,
-    speculative: usize,
-    dflash_model: usize,
-    draft_policy: usize,
-    dspark_model: usize,
-    mtp_model: usize,
-    draft_tokens: usize,
-    min_draft_tokens: usize,
-    prefill_chunk: usize,
-    max_pending: usize,
-    max_pending_per_client: usize,
-    request_timeout: usize,
-    stall_timeout: usize,
-    max_output_bytes: usize,
-    max_buffered_output_bytes: usize,
-    max_buffered_output_total: usize,
-    cache_ram: usize,
-    cache_disk: usize,
-    cache_ram_reserve_bytes: usize,
-    cache_disk_bytes: usize,
-    cache_disk_staging_bytes: usize,
-    cache_disk_max_age: usize,
-    cache_events: usize,
-    log_progress: usize,
-    trace: usize,
-    tp: TpOptions,
-}
-
-/// The `--tp-*` option indices.
-struct TpOptions {
-    world_size: usize,
-    rank: usize,
-    bind: usize,
-    peer: usize,
-    token_file: usize,
-    transport: usize,
-    rdma_device: usize,
-    rdma_port: usize,
-    gid_index: usize,
-}
-
-impl Command for Options {
-    fn new(_: &[u8]) -> Self {
-        let mut parser = Parser::new(
-            b"gufo serve llm",
-            b"Start the OpenAI/Anthropic-compatible text LLM HTTP server.",
-        );
-        let mut add = |short: &[u8], long: &[u8], hint: &[u8], help: &[u8], group: &[u8], kind| {
-            parser.add(short, long, hint, help, group, kind)
-        };
-        const SAMPLING: &[u8] = b"Sampling Defaults";
-        const REASONING: &[u8] = b"Reasoning Defaults";
-        const SPECULATIVE: &[u8] = b"Speculative";
-        const SCHEDULING: &[u8] = b"Scheduling";
-        let model = add(
-            b"-m",
-            b"--model",
-            b"PATH",
-            b"Model ID, or path to a GGUF model file (required)",
-            b"Model",
-            Kind::Bytes,
-        );
-        let mmproj = add(
-            b"",
-            b"--mmproj",
-            b"PATH",
-            b"Qwen BF16 vision sidecar (auto-discovered beside model)",
-            b"Model",
-            Kind::Bytes,
-        );
-        let names = add(
-            b"",
-            b"--served-model-name",
-            b"ID",
-            b"Model identifier exposed by the OpenAI API (repeatable; the first is primary)",
-            b"Model",
-            Kind::Custom,
-        );
-        let context = add(
-            b"-c",
-            b"--context",
-            b"N",
-            b"Context tokens per session (default: 0 = model native context)",
-            b"Model",
-            Kind::Unsigned32,
-        );
-        let enable_yarn = add(
-            b"",
-            b"--enable-yarn",
-            b"",
-            b"Flash-Next: YaRN for --context above the native 262144; each session stays \
-native until it holds more than 262144 tokens",
-            b"Model",
-            Kind::Flag,
-        );
-        let max_tokens = add(
-            b"-n",
-            b"--max-tokens",
-            b"N",
-            b"Default new-token limit (default: -1 = until EOS or context full)",
-            SAMPLING,
-            Kind::Int64,
-        );
-        let sampling = SamplingOptions::register(&mut add, SAMPLING, true, true);
-        let think = add(
-            b"",
-            b"--think",
-            b"MODE",
-            b"Default reasoning mode: on, off, or auto (default: model)",
-            REASONING,
-            Kind::Bytes,
-        );
-        let reasoning_effort = add(
-            b"",
-            b"--reasoning-effort",
-            b"LEVEL",
-            b"Default effort: auto, minimal, low, medium, high, xhigh, or max",
-            REASONING,
-            Kind::Bytes,
-        );
-        let preserve_thinking = add(
-            b"",
-            b"--preserve-thinking",
-            b"MODE",
-            b"Replay prior reasoning: on, off, or auto",
-            REASONING,
-            Kind::Bytes,
-        );
-        let reasoning_budget = add(
-            b"",
-            b"--reasoning-budget",
-            b"N",
-            b"Reasoning tokens before </think> is forced: -1 unlimited, 0 none (default: -1)",
-            REASONING,
-            Kind::Int64,
-        );
-        let speculative = add(
-            b"",
-            b"--speculative",
-            b"MODE",
-            b"HTTP draft backend: dspark, dflash2, mtp, or off",
-            SPECULATIVE,
-            Kind::Bytes,
-        );
-        let dflash_model = add(
-            b"",
-            b"--dflash-model",
-            b"PATH",
-            b"Path to the DFlash2 drafter",
-            SPECULATIVE,
-            Kind::Bytes,
-        );
-        let draft_policy =
-            add(b"", b"--draft-policy", b"POLICY", DEPRECATED_DRAFT, SPECULATIVE, Kind::Bytes);
-        let dspark_model = add(
-            b"",
-            b"--dspark-model",
-            b"PATH",
-            b"Path to DeepSeek V4.1 Flash DSpark draft GGUF file",
-            SPECULATIVE,
-            Kind::Bytes,
-        );
-        let mtp_model = add(b"", b"--mtp-model", b"PATH", MTP_MODEL_HELP, SPECULATIVE, Kind::Bytes);
-        let draft_tokens =
-            add(b"-d", b"--draft-tokens", b"N", DEPRECATED_DRAFT, SPECULATIVE, Kind::Unsigned);
-        let min_draft_tokens =
-            add(b"", b"--min-draft-tokens", b"N", DEPRECATED_DRAFT, SPECULATIVE, Kind::Unsigned);
-        let prefill_chunk = add(
-            b"",
-            b"--prefill-chunk",
-            b"N",
-            b"Deprecated and ignored: prompts beside decoders are split by layers",
-            SCHEDULING,
-            Kind::Unsigned,
-        );
-        let max_pending = add(
-            b"",
-            b"--max-pending",
-            b"N",
-            b"Maximum queued generation requests; 0 rejects when every session is busy \
-(default: 16)",
-            SCHEDULING,
-            Kind::Unsigned,
-        );
-        let max_pending_per_client = add(
-            b"",
-            b"--max-pending-per-client",
-            b"N",
-            b"Maximum queued requests per client IP (default: --max-pending)",
-            SCHEDULING,
-            Kind::Unsigned,
-        );
-        let request_timeout = add(
-            b"",
-            b"--request-timeout-ms",
-            b"MS",
-            b"Queue plus generation timeout; 0 disables it (default: 0)",
-            SCHEDULING,
-            Kind::Unsigned,
-        );
-        let stall_timeout = add(
-            b"",
-            b"--stall-timeout-ms",
-            b"MS",
-            b"Exit as device_lost when generation makes no progress for this long; at least \
-60000, 0 disables it (default: 0)",
-            SCHEDULING,
-            Kind::Unsigned,
-        );
-        let max_output_bytes = add(
-            b"",
-            b"--max-output-bytes",
-            b"N",
-            b"Maximum generated bytes per request (default: 1048576)",
-            SCHEDULING,
-            Kind::Unsigned,
-        );
-        let max_buffered_output_bytes = add(
-            b"",
-            b"--max-buffered-output-bytes",
-            b"N",
-            b"Maximum queued stream bytes per request (default: 65536)",
-            SCHEDULING,
-            Kind::Unsigned,
-        );
-        let max_buffered_output_total = add(
-            b"",
-            b"--max-buffered-output-total",
-            b"N",
-            b"Maximum queued stream bytes across requests (default: 262144)",
-            SCHEDULING,
-            Kind::Unsigned,
-        );
-        let cache_ram = add(
-            b"",
-            b"--cache-ram-bytes",
-            b"N|off",
-            b"Retained RAM-cache byte budget (default: 0 = auto: half of free RAM, at most 32 \
-GiB; explicit values may use free RAM minus 4 GiB). off keeps no RAM checkpoints and commits no \
-cache memory; sessions still reuse their own live state, and --cache-disk still works (Qwen and \
-Flash-Next then use up to 512 MiB of backing for disk captures)",
-            b"Cache",
-            Kind::Custom,
-        );
-        let cache_ram_reserve_bytes = add(
-            b"",
-            b"--cache-ram-reserve-bytes",
-            b"N",
-            b"RAM the cache leaves to the OS and other processes (default: 4294967296). When set, \
-the automatic RAM-cache budget uses all free RAM above it instead of half, without the 32 GiB \
-cap; the cache gives memory back when other processes push free RAM below it",
-            b"Cache",
-            Kind::Unsigned,
-        );
-        let cache_disk = add(
-            b"",
-            b"--cache-disk",
-            b"DIR",
-            b"Opt-in restart-safe continuation cache directory (Flash-Next: owned by one \
-process)",
-            b"Cache",
-            Kind::Bytes,
-        );
-        let cache_disk_bytes = add(
-            b"",
-            b"--cache-disk-bytes",
-            b"N",
-            b"Retained disk-cache byte budget (default: 8589934592)",
-            b"Cache",
-            Kind::Unsigned,
-        );
-        let cache_disk_staging_bytes = add(
-            b"",
-            b"--cache-disk-staging-bytes",
-            b"N",
-            b"Flash-Next: pinned disk transfer buffer allocated at startup within the RAM \
-ceiling, not a checkpoint size limit (default: 0 = 8 MiB). Other models: RAM limit for queued \
-snapshots and each disk read (default: 0 = auto, at most the disk budget and 1/8 available RAM)",
-            b"Cache",
-            Kind::Unsigned,
-        );
-        let cache_disk_max_age = add(
-            b"",
-            b"--cache-disk-max-age",
-            b"DURATION",
-            b"Retire a disk checkpoint not stored or restored for DURATION: a whole number \
-followed by s, m, h or d, such as 24h (default: no limit)",
-            b"Cache",
-            Kind::Custom,
-        );
-        let cache_events = add(
-            b"",
-            b"--cache-events",
-            b"",
-            b"Serve the experimental GET /cache listing and GET /cache/events stream of \
-retained checkpoints",
-            b"Cache",
-            Kind::Flag,
-        );
-        let log_progress = add(
-            b"",
-            b"--log-progress",
-            b"",
-            b"Log live prefill and decode progress (needs --log-level=info or debug)",
-            b"Logging",
-            Kind::Flag,
-        );
-        let trace = add(b"", b"--trace", b"PATH", TRACE_HELP, b"Logging", Kind::Bytes);
-        const TP: &[u8] = b"Tensor Parallel (TP=2)";
-        let tp = TpOptions {
-            world_size: add(
-                b"",
-                b"--tp-world-size",
-                b"N",
-                b"Hosts that split the model's weights: 1, or 2 for a TP=2 pair (Flash-Next; \
-default: 1)",
-                TP,
-                Kind::Unsigned32,
-            ),
-            rank: add(
-                b"",
-                b"--tp-rank",
-                b"N",
-                b"This host's rank: 0 serves HTTP, 1 runs rank 0's model calls and serves \
-nothing (default: 0)",
-                TP,
-                Kind::Unsigned32,
-            ),
-            bind: add(
-                b"",
-                b"--tp-bind",
-                b"ADDR:PORT",
-                b"Rank 0: address to accept rank 1 on, using PORT to PORT+2",
-                TP,
-                Kind::Bytes,
-            ),
-            peer: add(
-                b"",
-                b"--tp-peer",
-                b"HOST:PORT",
-                b"Rank 1: rank 0's --tp-bind",
-                TP,
-                Kind::Bytes,
-            ),
-            token_file: add(
-                b"",
-                b"--tp-token-file",
-                b"PATH",
-                b"File holding the pair's shared secret, 32 to 4096 random bytes; both ranks \
-read the same contents. It must belong to the serving user and be private to it (mode 0600 \
-or 0400)",
-                TP,
-                Kind::Bytes,
-            ),
-            transport: add(
-                b"",
-                b"--tp-transport",
-                b"MODE",
-                b"How the pair's control and cache connections carry frames: tcp or rdma \
-(default: rdma when the ranks find an RDMA device pair, otherwise tcp)",
-                TP,
-                Kind::Bytes,
-            ),
-            rdma_device: add(
-                b"",
-                b"--tp-rdma-device",
-                b"NAME",
-                b"RDMA device of the tensor exchanges (default: a device on the same cable as the peer's, from node_desc)",
-                TP,
-                Kind::Bytes,
-            ),
-            rdma_port: add(
-                b"",
-                b"--tp-rdma-port",
-                b"N",
-                b"RDMA device port (default: 1)",
-                TP,
-                Kind::Unsigned32,
-            ),
-            gid_index: add(
-                b"",
-                b"--tp-gid-index",
-                b"N",
-                b"RDMA GID index (default: 0 on InfiniBand, the port's RoCE v2 GID on RoCE)",
-                TP,
-                Kind::Unsigned32,
-            ),
-        };
-        let lora = LoraOptions::register(&mut add);
-        Self {
-            parser,
-            model,
-            lora,
-            mmproj,
-            names,
-            context,
-            enable_yarn,
-            max_tokens,
-            sampling,
-            think,
-            reasoning_effort,
-            preserve_thinking,
-            reasoning_budget,
-            speculative,
-            dflash_model,
-            draft_policy,
-            dspark_model,
-            mtp_model,
-            draft_tokens,
-            min_draft_tokens,
-            prefill_chunk,
-            max_pending,
-            max_pending_per_client,
-            request_timeout,
-            stall_timeout,
-            max_output_bytes,
-            max_buffered_output_bytes,
-            max_buffered_output_total,
-            cache_ram,
-            cache_ram_reserve_bytes,
-            cache_disk,
-            cache_disk_bytes,
-            cache_disk_staging_bytes,
-            cache_disk_max_age,
-            cache_events,
-            log_progress,
-            trace,
-            tp,
-        }
-    }
-    fn parser(&mut self) -> &mut Parser {
-        &mut self.parser
-    }
-}
-
-/// `off` or a byte count.
-fn check_cache_ram(value: &[u8]) -> Result<(), Vec<u8>> {
-    if value == b"off" || parser::unsigned(value).is_some() {
-        return Ok(());
-    }
-    Err([&b"--cache-ram-bytes must be off or a byte count (0 = auto), not '"[..], value, b"'"]
-        .concat())
 }
 
 /// `--cache-disk-max-age`: a positive whole number of seconds, minutes, hours
@@ -609,117 +290,26 @@ pub(crate) fn duration_seconds(value: &[u8]) -> Option<u64> {
     count.checked_mul(scale).filter(|&seconds| seconds > 0 && seconds <= i64::MAX as u64)
 }
 
-fn check_cache_disk_max_age(value: &[u8]) -> Result<(), Vec<u8>> {
-    if duration_seconds(value).is_some() {
-        return Ok(());
-    }
-    Err([
-        &b"--cache-disk-max-age must be a positive whole number followed by s, m, h or d, \
-such as 24h, not '"[..],
-        value,
-        b"'",
-    ]
-    .concat())
+fn seconds(text: &str) -> Result<u64, &'static str> {
+    duration_seconds(text.as_bytes())
+        .ok_or("must be a positive whole number followed by s, m, h or d, such as 24h")
 }
 
-impl Options {
-    fn config(&self, parsed: &Parsed, names: Vec<Vec<u8>>, lora: Lora) -> Config {
-        let bytes = |index| parsed.bytes(index).unwrap_or_default();
-        Config {
-            model: bytes(self.model),
-            lora: self.lora.finish(parsed, lora),
-            vision_model_path: bytes(self.mmproj),
-            served_model_names: names,
-            max_context: parsed.unsigned(self.context),
-            enable_yarn: parsed.flag(self.enable_yarn),
-            max_tokens: parsed.int64(self.max_tokens),
-            sampling: self.sampling.values(parsed),
-            reasoning_mode: parsed.bytes(self.think),
-            reasoning_effort: parsed.bytes(self.reasoning_effort),
-            preserve_thinking: parsed.bytes(self.preserve_thinking),
-            reasoning_budget: parsed.int64(self.reasoning_budget),
-            speculative_backend: bytes(self.speculative),
-            dflash_model_path: bytes(self.dflash_model),
-            dspark_model_path: bytes(self.dspark_model),
-            mtp_model_path: bytes(self.mtp_model),
-            draft_policy_given: parsed.flag(self.draft_policy),
-            draft_tokens_given: parsed.flag(self.draft_tokens),
-            min_draft_tokens_given: parsed.flag(self.min_draft_tokens),
-            prefill_chunk_given: parsed.flag(self.prefill_chunk),
-            max_pending_requests: parsed.unsigned(self.max_pending),
-            max_pending_requests_per_client: parsed.unsigned(self.max_pending_per_client),
-            request_timeout_ms: parsed.unsigned(self.request_timeout),
-            stall_timeout_ms: parsed.unsigned(self.stall_timeout),
-            max_output_bytes: parsed.unsigned(self.max_output_bytes),
-            max_buffered_output_bytes: parsed.unsigned(self.max_buffered_output_bytes),
-            max_buffered_output_bytes_total: parsed.unsigned(self.max_buffered_output_total),
-            cache_ram: parsed.bytes(self.cache_ram),
-            cache_disk_directory: bytes(self.cache_disk),
-            cache_ram_reserve_bytes: parsed.unsigned(self.cache_ram_reserve_bytes),
-            cache_disk_bytes: parsed.unsigned(self.cache_disk_bytes),
-            cache_disk_staging_bytes: parsed.unsigned(self.cache_disk_staging_bytes),
-            cache_disk_max_age_seconds: parsed
-                .bytes(self.cache_disk_max_age)
-                .and_then(|value| duration_seconds(&value)),
-            cache_events: parsed.flag(self.cache_events),
-            log_progress: parsed.flag(self.log_progress),
-            trace_path: bytes(self.trace),
-            tp_world_size: parsed.unsigned(self.tp.world_size),
-            tp_rank: parsed.unsigned(self.tp.rank),
-            tp_bind: bytes(self.tp.bind),
-            tp_peer: bytes(self.tp.peer),
-            tp_token_file: bytes(self.tp.token_file),
-            tp_transport: bytes(self.tp.transport),
-            tp_rdma_device: bytes(self.tp.rdma_device),
-            tp_rdma_port: parsed.unsigned(self.tp.rdma_port),
-            tp_gid_index: parsed.unsigned(self.tp.gid_index),
-            tp_options_given: [
-                self.tp.rank,
-                self.tp.bind,
-                self.tp.peer,
-                self.tp.token_file,
-                self.tp.transport,
-                self.tp.rdma_device,
-                self.tp.rdma_port,
-                self.tp.gid_index,
-            ]
-            .into_iter()
-            .any(|index| parsed.last(index).is_some()),
-        }
+impl super::Config for Config {
+    fn names(&mut self) -> &mut Vec<Bytes> {
+        &mut self.served_model_names
     }
-}
-
-pub(crate) fn parse(
-    args: &[&[u8]],
-    declared: &[Declared],
-    float: &dyn Fn(&[u8]) -> Option<f32>,
-) -> Outcome<Config> {
-    let mut options = Options::new(b"llm");
-    let mut lora = Lora::default();
-    let mut names = ServedNames::default();
-    let (names_index, cache_ram_index, max_age_index) =
-        (options.names, options.cache_ram, options.cache_disk_max_age);
-    let parsed = parse_modality(
-        &mut options.parser,
-        true,
-        declared,
-        args,
-        float,
-        &mut |index, name, value| {
-            options.lora.read(&mut lora, index, name, value)?;
-            if index == names_index {
-                names.add(value)
-            } else if index == cache_ram_index {
-                check_cache_ram(value)
-            } else if index == max_age_index {
-                check_cache_disk_max_age(value)
-            } else {
-                Ok(())
-            }
-        },
-    )?;
-    Ok(parsed.map(|(server, tokens, parsed)| {
-        let config = options.config(&parsed, names.0, lora);
-        (server, tokens, config)
-    }))
+    fn describe(command: Command, _: &[u8]) -> Command {
+        command.mut_args(|arg| match arg.get_help_heading() {
+            Some("Sampling") => arg.help_heading("Sampling Defaults"),
+            _ => arg,
+        })
+    }
+    fn finish(&mut self, _: &[u8], matches: &ArgMatches) -> Result<(), String> {
+        self.lora.order(matches);
+        Ok(())
+    }
+    fn modality(self) -> Modality {
+        Modality::Text(Box::new(self))
+    }
 }

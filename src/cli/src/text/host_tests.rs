@@ -226,7 +226,7 @@ unsafe extern "C" fn no_flush() {}
 fn made(path: &[u8]) -> HostModel<'static> {
     // SAFETY: the table is complete and takes a null registry.
     let mut model = unsafe { HostModel::new(&TABLE, std::ptr::null_mut(), no_flush) };
-    let request = prompt::Request { model: path.to_vec(), ..prompt::Request::default() };
+    let request = prompt::Request { model: Some(path.to_vec()), ..prompt::Request::default() };
     model.create_text(TextCommand::Chat, &request).unwrap();
     model
 }

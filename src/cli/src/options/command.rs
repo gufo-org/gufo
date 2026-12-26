@@ -170,7 +170,7 @@ pub(crate) struct Implied {
 impl Implied {
     /// The line that tells the option is passed and how to leave it out, or
     /// that its file is missing.
-    pub(crate) fn report(&self) -> Bytes {
+    fn report(&self) -> Bytes {
         let (option, path) = (self.option.as_slice(), self.path.as_slice());
         if !self.present {
             let parts: [&[u8]; 5] = [
@@ -194,7 +194,7 @@ impl Implied {
 thread_local! {
     /// The implied options of the command line being run, with whether each
     /// was already reported.
-    pub(crate) static IMPLIED: RefCell<Vec<(Implied, bool)>> = const { RefCell::new(Vec::new()) };
+    static IMPLIED: RefCell<Vec<(Implied, bool)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Runs `run` with `implied` applying to the command lines it reads; `report`

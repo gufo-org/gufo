@@ -73,20 +73,20 @@ def main():
     check(["serve", "image", "--help"], 0, "Image model directory")
     check(["serve", "image", "--model", "/missing", "--not-declared", "x"], 2,
           "unexpected argument '--not-declared' found")
-    check(["serve", "image", "--served-model-name", "--not-declared"], 2,
+    check(["serve", "image", "--served-model-name=--not-declared"], 2,
           "--model <DIR> is required")
     check(["serve", "embedding"], 2, "--model <DIR> is required")
     text = check(["serve", "image", "--help"], 0, "--lora <NAME=PATH>")
     assert "--lora-default <NAME:SCALE>" in text
     check(["serve", "image", "--model", "x", "--lora", "bad"], 2,
-          "--lora expects NAME=VALUE")
+          "'--lora <NAME=PATH>': must be NAME=VALUE")
     for spec in ("x", "x:", ":1", "x:1y"):
         check(["serve", "image", "--model", "x", "--lora-default", spec], 2,
-              "--lora-default expects NAME:SCALE")
+              "'--lora-default <NAME:SCALE>': must be NAME:SCALE")
     assert "--steps-default <N>" in text
     for steps in ("1", "101", "x"):
         check(["serve", "image", "--model", "x", "--steps-default", steps], 2,
-              "--steps-default must be an integer from 2 to 100")
+              "for '--steps-default <N>'")
     # Adapter names and defaults are usage errors, checked before any file
     # is opened.
     check(["serve", "image", "--model", "/missing", "--lora", "a b=/x"], 2,
@@ -117,10 +117,16 @@ def main():
     # Values must stay attached to their options, including before a modality
     # was selected. All these deliberately fail at the named file lookup.
     for args in (["--model", "audio"], ["llm", "--model", "audio"],
-                 ["--served-model-name", "-v", "--model", "audio"],
-                 ["--port", "0", "llm", "--served-model-name", "-v", "--model", "audio"],
-                 ["llm", "--served-model-name", "--verbose", "--model", "audio"]):
+                 ["--served-model-name=-v", "--model", "audio"],
+                 ["--port", "0", "llm", "--served-model-name=-v", "--model", "audio"],
+                 ["llm", "--served-model-name=--verbose", "--model", "audio"]):
         check(["serve", *args], 1, "Error loading model 'audio'")
+    # A separate value that looks like an option is one, and an option that
+    # takes one value is given once.
+    check(["serve", "llm", "--served-model-name", "-v", "--model", "audio"], 2,
+          "a value is required for '--served-model-name")
+    check(["serve", "llm", "--model", "a", "--model", "b"], 2,
+          "cannot be used multiple times")
     # Repeated names parse and only fail at the missing model (#957).
     for modality in ("tts", "asr"):
         check(["serve", modality, "--served-model-name", "a",
@@ -140,8 +146,8 @@ def main():
                "--model", "missing.gguf"], 1,
               "Error loading model 'missing.gguf'")
     for value in ("OFF", "-1", "16G"):
-        check(["serve", "llm", "--cache-ram-bytes", value], 2,
-              "--cache-ram-bytes must be off or a byte count")
+        check(["serve", "llm", f"--cache-ram-bytes={value}"], 2,
+              "'--cache-ram-bytes <N|off>': must be off or a byte count")
     assert ("each session stays native until it holds more than 262144 tokens"
             in help_text)
     # The flag is a plain switch: it must not swallow the next argument.
@@ -197,7 +203,10 @@ def main():
            "--prepare-structured-output"], 2, "unexpected argument")
     for bad in ("trace", "Debug", "", "info,debug"):
         check(["serve", "llm", "--log-level", bad, "--model", "missing.gguf"],
-              2, "--log-level must be error, warn, info or debug")
+              2, "'--log-level <LEVEL>'")
+        # Before the modality too, the value is what is refused.
+        check(["serve", "--log-level", bad, "llm", "--model", "missing.gguf"],
+              2, "'--log-level <LEVEL>'")
     # --log-progress asks for INFO-tier lines. A quieter threshold would accept
     # the flag and discard every line it produces, so that pairing fails.
     for quiet in ("warn", "error"):
@@ -236,9 +245,10 @@ def main():
     check(["serve", "llm", "--log-level=debug", "--model", "missing.gguf"], 1,
           "Error loading model")
     check(["bench", "--help"], 0, "Model ID, or path to a GGUF model file (required)")
-    for args in (["serve"], ["serve", "llm"], ["bench"],
-                 ["serve", "llm", "--model", ""], ["bench", "--model", ""]):
+    for args in (["serve"], ["serve", "llm"], ["bench"]):
         check(args, 2, "--model <PATH> is required")
+    for args in (["serve", "llm", "--model", ""], ["bench", "--model", ""]):
+        check(args, 2, "a value is required for '--model <PATH>'")
     check(["bench", "--model", "missing.gguf"], 1,
           "Error loading GGUF model 'missing.gguf'")
     for limit in ("-1", "1", "16384"):

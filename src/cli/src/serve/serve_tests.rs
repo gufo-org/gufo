@@ -1,14 +1,6 @@
 use super::*;
 use crate::options::provider::Declared;
 
-fn args<'a>(args: &[&'a str]) -> Vec<&'a [u8]> {
-    args.iter().map(|arg| arg.as_bytes()).collect()
-}
-
-fn float(text: &[u8]) -> Option<f32> {
-    std::str::from_utf8(text).ok()?.parse().ok()
-}
-
 fn declared() -> Vec<Declared> {
     vec![Declared {
         name: b"--fast".to_vec(),
@@ -18,19 +10,44 @@ fn declared() -> Vec<Declared> {
     }]
 }
 
+/// The request of `gufo serve MODALITY ARGS`, or clap's message.
+fn parsed(modality: &str, args: &[&str]) -> Result<Request, String> {
+    let args: Vec<&[u8]> = args.iter().map(|arg| arg.as_bytes()).collect();
+    let modality = modality.as_bytes();
+    let read = reader(modality).read;
+    read(modality, &declared(), &args).map_err(|error| error.to_string())
+}
+
+fn llm(args: &[&str]) -> (Server, text::Config) {
+    let request = parsed("llm", args).unwrap();
+    match request.modality {
+        Modality::Text(config) => (request.server, *config),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn speech(modality: &str, args: &[&str]) -> speech::Config {
+    match parsed(modality, args).unwrap().modality {
+        Modality::Speech(config) => config,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn image(args: &[&str]) -> image::Config {
+    match parsed("image", args).unwrap().modality {
+        Modality::Image(config) => config,
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn text_options_keep_defaults_unless_given() {
-    let parsed = text::parse(
-        &args(&["-m", "a.gguf", "-t", "0.5", "--served-model-name", "x", "--fast", "-j", "2"]),
-        &declared(),
-        &float,
-    )
-    .unwrap()
-    .unwrap();
-    let (server, tokens, config) = parsed;
+    let line = ["-m", "a.gguf", "-t", "0.5", "--served-model-name", "x", "--fast", "-j", "2"];
+    let tokens = parsed("llm", &line).unwrap().provider_options;
+    let (server, config) = llm(&line);
     assert_eq!(server.session_count, Some(2));
     assert_eq!(tokens, [b"--fast".to_vec()]);
-    assert_eq!(config.model, b"a.gguf");
+    assert_eq!(config.model.as_deref(), Some(&b"a.gguf"[..]));
     assert_eq!(config.sampling.temperature, Some(0.5));
     assert_eq!(config.sampling.top_p, None);
     assert_eq!(config.served_model_names, [b"x".to_vec()]);
@@ -41,7 +58,7 @@ fn text_options_keep_defaults_unless_given() {
 fn the_ram_cache_is_off_or_a_byte_count() {
     let cache = |line: &[&str]| {
         let line = [&["-m", "a.gguf"], line].concat();
-        let (_, _, config) = text::parse(&args(&line), &declared(), &float).unwrap().unwrap();
+        let (_, config) = llm(&line);
         let (ffi, _arrays) = config.ffi();
         (ffi.cache_ram_off, ffi.cache_ram_bytes.set.then_some(ffi.cache_ram_bytes.value))
     };
@@ -55,7 +72,7 @@ fn the_ram_cache_is_off_or_a_byte_count() {
 fn log_levels_cross_as_the_log_counts_them() {
     let level = |line: &[&str]| {
         let line = [&["-m", "a.gguf"], line].concat();
-        let (server, _, _) = text::parse(&args(&line), &declared(), &float).unwrap().unwrap();
+        let (server, _) = llm(&line);
         let level = server.ffi().log_level;
         level.set.then_some(level.value)
     };
@@ -69,7 +86,7 @@ fn log_levels_cross_as_the_log_counts_them() {
 fn the_limit_per_client_follows_max_pending() {
     let limits = |line: &[&str]| {
         let line = [&["-m", "a.gguf"], line].concat();
-        let (_, _, config) = text::parse(&args(&line), &declared(), &float).unwrap().unwrap();
+        let (_, config) = llm(&line);
         let (ffi, _arrays) = config.ffi();
         let given = |value: gufo_program_model::GufoCliUnsigned| value.set.then_some(value.value);
         (given(ffi.max_pending_requests), given(ffi.max_pending_requests_per_client))
@@ -85,59 +102,52 @@ fn the_limit_per_client_follows_max_pending() {
 
 #[test]
 fn text_tp_options_reach_the_config() {
-    let (_, _, config) = text::parse(
-        &args(&[
-            "-m",
-            "a.gguf",
-            "--tp-world-size",
-            "2",
-            "--tp-rank",
-            "1",
-            "--tp-peer",
-            "10.0.0.1:29600",
-            "--tp-token-file",
-            "/run/tp.token",
-            "--tp-transport",
-            "rdma",
-            "--tp-rdma-device",
-            "rdma0",
-            "--tp-gid-index",
-            "3",
-        ]),
-        &[],
-        &float,
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(config.tp_world_size, Some(2));
-    assert_eq!(config.tp_rank, Some(1));
-    assert_eq!(config.tp_peer, b"10.0.0.1:29600");
-    assert!(config.tp_bind.is_empty());
-    assert_eq!(config.tp_token_file, b"/run/tp.token");
-    assert_eq!(config.tp_transport, b"rdma");
-    assert_eq!(config.tp_rdma_device, b"rdma0");
-    assert_eq!(config.tp_rdma_port, None);
-    assert_eq!(config.tp_gid_index, Some(3));
-    assert!(config.tp_options_given);
-    let (_, _, plain) = text::parse(&args(&["-m", "a.gguf"]), &[], &float).unwrap().unwrap();
-    assert_eq!((plain.tp_world_size, plain.tp_rank), (None, None));
-    assert!(!plain.tp_options_given);
+    let (_, config) = llm(&[
+        "-m",
+        "a.gguf",
+        "--tp-world-size",
+        "2",
+        "--tp-rank",
+        "1",
+        "--tp-peer",
+        "10.0.0.1:29600",
+        "--tp-token-file",
+        "/run/tp.token",
+        "--tp-transport",
+        "rdma",
+        "--tp-rdma-device",
+        "rdma0",
+        "--tp-gid-index",
+        "3",
+    ]);
+    let bytes = |text: &str| Some(text.as_bytes().to_vec());
+    let expected = text::Tp {
+        tp_world_size: Some(2),
+        tp_rank: Some(1),
+        tp_bind: None,
+        tp_peer: bytes("10.0.0.1:29600"),
+        tp_token_file: bytes("/run/tp.token"),
+        tp_transport: bytes("rdma"),
+        tp_rdma_device: bytes("rdma0"),
+        tp_rdma_port: None,
+        tp_gid_index: Some(3),
+    };
+    assert_eq!(config.tp, expected);
+    assert!(config.tp.given());
+    let (_, plain) = llm(&["-m", "a.gguf"]);
+    assert_eq!(plain.tp, text::Tp::default());
+    assert!(!plain.tp.given());
     // An option given with its default value is still given; the world size
     // alone is not a TP option.
     for given in [&["--tp-rank", "0"][..], &["--tp-transport", "tcp"], &["--tp-rdma-port", "1"]] {
-        let argv: Vec<&str> = ["-m", "a.gguf"].into_iter().chain(given.iter().copied()).collect();
-        let (_, _, config) = text::parse(&args(&argv), &[], &float).unwrap().unwrap();
-        assert!(config.tp_options_given, "{given:?}");
+        assert!(llm(given).1.tp.given(), "{given:?}");
     }
-    let (_, _, world) = text::parse(&args(&["-m", "a.gguf", "--tp-world-size", "1"]), &[], &float)
-        .unwrap()
-        .unwrap();
-    assert!(!world.tp_options_given);
+    assert!(!llm(&["-m", "a.gguf", "--tp-world-size", "1"]).1.tp.given());
 }
 
 #[test]
 fn cache_events_is_an_off_by_default_flag() {
-    let parse = |argv: &[&str]| text::parse(&args(argv), &[], &float).unwrap().unwrap().2;
+    let parse = |argv: &[&str]| llm(argv).1;
     assert!(!parse(&["-m", "a.gguf"]).cache_events);
     assert!(parse(&["-m", "a.gguf", "--cache-events"]).cache_events);
 }
@@ -145,27 +155,21 @@ fn cache_events_is_an_off_by_default_flag() {
 #[test]
 fn cache_disk_max_age_takes_a_unit() {
     let max_age = |value: &str| {
-        let (_, _, config) =
-            text::parse(&args(&["-m", "a.gguf", "--cache-disk-max-age", value]), &[], &float)
-                .unwrap()
-                .unwrap();
-        config.cache_disk_max_age_seconds
+        llm(&["-m", "a.gguf", "--cache-disk-max-age", value]).1.cache_disk_max_age_seconds
     };
     assert_eq!(max_age("45s"), Some(45));
     assert_eq!(max_age("90m"), Some(5400));
     assert_eq!(max_age("24h"), Some(86400));
     assert_eq!(max_age("7d"), Some(604800));
-    let (_, _, plain) = text::parse(&args(&["-m", "a.gguf"]), &[], &float).unwrap().unwrap();
+    let (_, plain) = llm(&["-m", "a.gguf"]);
     assert_eq!(plain.cache_disk_max_age_seconds, None);
     for invalid in ["", "24", "h", "0h", "-1h", "+1h", "1.5h", "1H", "1 h", "1w", "1hm"] {
         assert_eq!(text::duration_seconds(invalid.as_bytes()), None, "{invalid:?}");
-        assert_eq!(
-            error(text::parse(&args(&["--cache-disk-max-age", invalid]), &[], &float)),
-            format!(
-                "--cache-disk-max-age must be a positive whole number followed by s, m, h or \
-d, such as 24h, not '{invalid}'"
-            )
-        );
+        let line = format!("--cache-disk-max-age={invalid}");
+        let message = "must be a positive whole number followed by s, m, h or d, such as 24h";
+        let error = error("llm", &[&line]);
+        // clap has its own words for an empty value.
+        assert!(error.ends_with(message) || invalid.is_empty(), "{error}");
     }
     // Seconds that fit a signed 64-bit count, and no more.
     assert_eq!(text::duration_seconds(b"9223372036854775807s"), Some(i64::MAX as u64));
@@ -174,91 +178,137 @@ d, such as 24h, not '{invalid}'"
 }
 
 /// The first line of clap's message, after `error: `.
-fn error<T>(result: Result<T, Vec<u8>>) -> String {
-    let text = String::from_utf8(result.err().unwrap()).unwrap();
+fn error(modality: &str, args: &[&str]) -> String {
+    let text = parsed(modality, args).unwrap_err();
     text.lines().next().unwrap().strip_prefix("error: ").unwrap().to_owned()
 }
 
 #[test]
-fn custom_options_report_their_errors() {
-    assert_eq!(
-        error(text::parse(
-            &args(&["--served-model-name=a", "--served-model-name", "a"]),
-            &[],
-            &float
-        )),
-        "duplicate --served-model-name"
-    );
-    assert_eq!(
-        error(text::parse(&args(&["--cache-ram-bytes", "-1"]), &[], &float)),
-        "--cache-ram-bytes must be off or a byte count (0 = auto), not '-1'"
-    );
-    assert_eq!(
-        error(rerank::parse(&args(&["--log-level=loud"]), &[], &float)),
-        "--log-level must be error, warn, info or debug"
-    );
-    assert_eq!(
-        error(speech::parse(
-            b"tts",
-            &args(&["--voice-lang", "a=en", "--voice-lang=a=it"]),
-            &[],
-            &float
-        )),
-        "duplicate --voice-lang name"
-    );
-    assert_eq!(
-        error(speech::parse(b"tts", &args(&["--voice", "=x"]), &[], &float)),
-        "--voice expects NAME=VALUE"
-    );
-    assert_eq!(
-        error(image::parse(&args(&["--lora-default", "a:"]), &[], &float, &float)),
-        "--lora-default expects NAME:SCALE"
-    );
-    assert_eq!(
-        error(rerank::parse(&args(&["-j", "1"]), &[], &float)),
-        "unexpected argument '-j' found"
-    );
-    assert_eq!(
-        error(text::parse(&args(&["-c", "4294967296"]), &[], &float)),
-        "invalid value '4294967296' for '--context <N>': not an unsigned 32-bit integer"
-    );
+fn values_report_their_errors() {
+    for (modality, line, message) in [
+        (
+            "llm",
+            &["--served-model-name=a", "--served-model-name", "a"][..],
+            "duplicate --served-model-name",
+        ),
+        (
+            "llm",
+            &["--cache-ram-bytes=-1"],
+            "invalid value '-1' for '--cache-ram-bytes <N|off>': must be off or a byte count (0 = \
+             auto)",
+        ),
+        ("rerank", &["--log-level=loud"], "invalid value 'loud' for '--log-level <LEVEL>'"),
+        ("tts", &["--voice-lang", "a=en", "--voice-lang=a=it"], "duplicate --voice-lang name"),
+        (
+            "tts",
+            &["--voice", "ab"],
+            "invalid value 'ab' for '--voice <NAME=PATH>': must be NAME=VALUE",
+        ),
+        (
+            "tts",
+            &["--voice", "a="],
+            "invalid value 'a=' for '--voice <NAME=PATH>': must be NAME=VALUE",
+        ),
+        (
+            "tts",
+            &["--voice", "=x"],
+            "invalid value '=x' for '--voice <NAME=PATH>': must be NAME=VALUE",
+        ),
+        (
+            "image",
+            &["--lora-default", "a:"],
+            "invalid value 'a:' for '--lora-default <NAME:SCALE>': must be NAME:SCALE",
+        ),
+        ("rerank", &["-j", "1"], "unexpected argument '-j' found"),
+        ("asr", &["--voice", "a=b"], "unexpected argument '--voice' found"),
+        (
+            "llm",
+            &["-c", "4294967296"],
+            "invalid value '4294967296' for '--context <N>': 4294967296 is not in 0..=4294967295",
+        ),
+        ("llm", &["--mmproj="], "a value is required for '--mmproj <PATH>' but none was supplied"),
+        (
+            "llm",
+            &["-c", "1", "-c", "2"],
+            "the argument '--context <N>' cannot be used multiple times",
+        ),
+    ] {
+        assert_eq!(error(modality, line), message, "{line:?}");
+    }
+}
+
+#[test]
+fn names_and_values_keep_their_order_and_bytes() {
+    let tts = speech("tts", &["--voice", "b=x=y", "--voice=a=z", "--served-model-name="]);
+    let pair = |name: &str, value: &str| (name.as_bytes().to_vec(), value.as_bytes().to_vec());
+    assert_eq!(tts.voices, [pair("b", "x=y"), pair("a", "z")]);
+    assert!(tts.served_model_names.is_empty());
+    assert_eq!(tts.ffi().0.context, 4096);
+    assert_eq!(speech("asr", &[]).ffi().0.context, 1024);
+}
+
+#[test]
+fn negative_numbers_are_values() {
+    let (_, config) = llm(&[
+        "--seed",
+        "-1",
+        "--frequency-penalty",
+        "-0.5",
+        "--presence-penalty=-2",
+        "-n",
+        "-1",
+        "--reasoning-budget",
+        "-1",
+    ]);
+    assert_eq!((config.sampling.seed, config.max_tokens), (Some(-1), Some(-1)));
+    assert_eq!(config.sampling.frequency_penalty, Some(-0.5));
+    assert_eq!(config.sampling.presence_penalty, Some(-2.0));
+    assert_eq!(config.reasoning_budget, Some(-1));
 }
 
 #[test]
 fn modality_defaults_set_by_the_command_line() {
-    let (server, _, config) =
-        image::parse(&args(&["--lora-default=a:b:0.5"]), &[], &float, &float).unwrap().unwrap();
-    assert_eq!(server.max_request_bytes, None);
+    let request = parsed("image", &["--lora-default=a:b:0.5"]).unwrap();
+    assert_eq!(request.server.max_request_bytes, None);
+    let config = image(&["--lora-default=a:b:0.5"]);
     assert_eq!(config.lora_defaults, [(b"a:b".to_vec(), 0.5)]);
     assert_eq!(config.steps_default, None);
     for (value, steps) in [("2", 2), ("20", 20), ("100", 100)] {
-        let (_, _, config) =
-            image::parse(&args(&["--steps-default", value]), &[], &float, &float).unwrap().unwrap();
-        assert_eq!(config.steps_default, Some(steps));
+        assert_eq!(image(&["--steps-default", value]).steps_default, Some(steps));
     }
     for value in ["1", "101", "0", "x", "8.0", "", "18446744073709551617"] {
-        assert_eq!(
-            error(image::parse(&args(&[&format!("--steps-default={value}")]), &[], &float, &float)),
-            "--steps-default must be an integer from 2 to 100",
-            "{value}"
-        );
+        let error = error("image", &[&format!("--steps-default={value}")]);
+        assert!(error.contains("'--steps-default <N>'"), "{value}: {error}");
     }
-    let (_, _, config) = speech::parse(b"asr", &args(&[]), &[], &float).unwrap().unwrap();
-    assert_eq!(config.context, 1024);
-    assert!(speech::parse(b"asr", &args(&["--voice", "a=b"]), &[], &float).is_err());
-    assert!(video::parse(&args(&["--help"]), &float).unwrap().is_none());
+    assert!(parsed("video", &["--help"]).unwrap_err().starts_with("Start the MiniMax H3"));
+    assert_eq!(provider_command(b"video"), b"");
+    assert_eq!(provider_command(b"llm"), b"serve");
+}
+
+/// The IDs `asr` and the modalities without sessions leave out exist.
+#[test]
+fn each_modality_describes_its_own_options() {
+    let help = |modality: &[u8]| {
+        String::from_utf8(command::help((reader(modality).command)(modality, &[]))).unwrap()
+    };
+    let (tts, asr, llm) = (help(b"tts"), help(b"asr"), help(b"llm"));
+    assert!(tts.contains("--voice-text") && !asr.contains("--voice"), "{asr}");
+    assert!(asr.contains("Speech recognition model") && asr.contains("(default: 1024)"), "{asr}");
+    assert!(llm.contains("--sessions <N>") && !tts.contains("--sessions"), "{llm}");
+    assert!(llm.contains("\nSampling Defaults:\n") && !llm.contains("\nSampling:\n"), "{llm}");
+    for (modality, _, about) in MODALITIES {
+        let help = help(modality.as_bytes());
+        assert!(help.starts_with(about), "{help}");
+        assert!(help.contains(&format!("Usage: gufo serve {modality} [OPTIONS]\n")), "{help}");
+    }
 }
 
 #[test]
 fn the_identity_has_no_path() {
-    let identity = |kind: &[u8], given: &[&str]| {
-        speech::parse(kind, &args(given), &[], &float).unwrap().unwrap().2
-    };
     let model = ["--model", "/home/me/models/voice/"];
-    let named =
-        Modality::Speech(identity(b"tts", &[&model[..], &["--served-model-name", "x"]].concat()));
-    assert_eq!(named.identity(), ("tts", "x".to_owned()));
-    assert_eq!(Modality::Speech(identity(b"asr", &model)).identity(), ("asr", "voice".to_owned()));
+    let named = speech("tts", &[&model[..], &["--served-model-name", "x"]].concat());
+    assert_eq!(Modality::Speech(named).identity(), ("tts", "x".to_owned()));
+    assert_eq!(Modality::Speech(speech("asr", &model)).identity(), ("asr", "voice".to_owned()));
 }
 
 #[test]

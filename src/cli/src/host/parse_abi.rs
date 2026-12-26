@@ -8,9 +8,9 @@ use std::ffi::c_void;
 
 use crate::bench;
 use crate::host::abi::{list_provider_options, run_text_command};
-use crate::options::float::stof;
+use crate::options::command::Refused;
 use crate::text::prompt;
-use crate::text::prompt::{CommandLine, TextCommand};
+use crate::text::prompt::TextCommand;
 
 /// Receives the result: `status` 0 with the request, 1 with the help text,
 /// 2 with the parse error.
@@ -50,23 +50,28 @@ unsafe fn parse(
     let send = |status: i32, text: &[u8], request: *const c_void| unsafe {
         parsed(context, status, GufoCliBytes::new(text), request)
     };
+    let refuse = |refused: Refused| match refused {
+        Refused::Usage(error) => {
+            let status = if error.use_stderr() { 2 } else { 1 };
+            send(status, error.render().to_string().as_bytes(), std::ptr::null());
+        }
+        Refused::Reason(message) => send(2, &message, std::ptr::null()),
+    };
     match command {
         b"prompt" | b"chat" => {
             let text = if command == b"prompt" { TextCommand::Prompt } else { TextCommand::Chat };
-            match prompt::parse(text, &args, &declared, &stof) {
-                CommandLine::Run(request) => {
+            match prompt::parse(text, &args, &declared) {
+                Ok(request) => {
                     request.with_ffi(|request| send(0, b"", std::ptr::from_ref(request).cast()));
                 }
-                CommandLine::Help => send(1, &prompt::help(text, &declared), std::ptr::null()),
-                CommandLine::Error(message) => send(2, &message, std::ptr::null()),
+                Err(refused) => refuse(refused),
             }
         }
-        b"bench" => match bench::parse(&args, &declared, &stof) {
-            CommandLine::Run(request) => {
+        b"bench" => match bench::parse(&args, &declared) {
+            Ok(request) => {
                 request.with_ffi(|request| send(0, b"", std::ptr::from_ref(request).cast()));
             }
-            CommandLine::Help => send(1, &bench::help(&declared), std::ptr::null()),
-            CommandLine::Error(message) => send(2, &message, std::ptr::null()),
+            Err(refused) => refuse(refused),
         },
         _ => return None,
     }
@@ -207,10 +212,15 @@ mod tests {
 
     #[test]
     fn reports_requests_help_and_errors() {
-        assert_eq!(call("prompt", &[b"-t", b"0x1p-1", b"a", b"b"]), ["0 a b 0.5"]);
+        assert_eq!(call("prompt", &[b"-t", b"0.5", b"a", b"b"]), ["0 a b 0.5"]);
         assert_eq!(call("chat", &[b"--help"]), ["1 Interactive conversation."]);
         assert_eq!(call("bench", &[b"-n", b"1,2", b"--level=3"]), ["0 gen 2"]);
-        assert_eq!(call("bench", &[b"-p", b"x"]), ["2 error: Invalid token counts for -p"]);
+        assert_eq!(
+            call("bench", &[b"-p", b"x"]),
+            [
+                "2 error: invalid value 'x' for '--n-prompt <n,n,...>': must be whole numbers separated by commas"
+            ]
+        );
         assert_eq!(call("serve", &[]), ["invalid"]);
     }
 }

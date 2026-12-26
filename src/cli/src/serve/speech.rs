@@ -1,24 +1,47 @@
 //! `gufo serve tts` and `gufo serve asr` (`SpeechServeConfig`).
 
-use super::{
-    Command, Outcome, ServedNames, add_served_model_names, pairs, parse_modality, split_name_value,
-    texts,
-};
-use crate::options::parser::{Kind, Parser};
-use crate::options::provider::Declared;
+use super::{Modality, Pair, pair, pairs, texts};
+use crate::options::command::{Bytes, path, text};
+use crate::options::values::bytes;
+use clap::{ArgMatches, Command};
 use gufo_program_model::{GufoCliBytes, GufoCliServePair, GufoCliServeSpeech};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The options of both; the help is that of `tts`, and `asr` takes no
+/// `VOICES`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
 pub(crate) struct Config {
+    #[arg(skip)]
     pub tts: bool,
-    pub model: Vec<u8>,
-    pub mmproj: Vec<u8>,
-    pub context: u64,
-    pub served_model_names: Vec<Vec<u8>>,
-    pub voices: Vec<(Vec<u8>, Vec<u8>)>,
-    pub voice_texts: Vec<(Vec<u8>, Vec<u8>)>,
-    pub voice_languages: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Speech synthesis model (Qwen3-TTS 12Hz 1.7B directory, or an extension model's artifact)
+    #[arg(short, long, value_name = "PATH", value_parser = path(), help_heading = "Model")]
+    pub model: Option<Bytes>,
+    /// Audio projector sidecar of models that take one (default: the model's own lookup)
+    #[arg(long, value_name = "GGUF", value_parser = path(), help_heading = "Model")]
+    pub mmproj: Option<Bytes>,
+    /// Context capacity (default: 4096)
+    #[arg(short, long, value_name = "N", help_heading = "Model")]
+    pub context: Option<u64>,
+    /// Public API model ID (repeatable; the first is primary)
+    #[arg(long = "served-model-name", value_name = "NAME", value_parser = text())]
+    #[arg(help_heading = "Model")]
+    pub served_model_names: Vec<Bytes>,
+    /// Register a named Qwen3-TTS Base voice from a reference WAV (repeatable)
+    #[arg(long = "voice", value_name = "NAME=PATH", value_parser = pair())]
+    #[arg(help_heading = "Model")]
+    pub voices: Vec<Pair>,
+    /// Language a --voice speaks; used when a request omits 'language' (repeatable)
+    #[arg(long = "voice-lang", value_name = "NAME=LANGUAGE", value_parser = pair())]
+    #[arg(help_heading = "Model")]
+    pub voice_languages: Vec<Pair>,
+    /// Reference transcript for a --voice, given inline or as a file path; defaults to a .txt
+    /// sidecar beside the WAV (repeatable)
+    #[arg(long = "voice-text", value_name = "NAME=TEXT|PATH", value_parser = pair())]
+    #[arg(help_heading = "Model")]
+    pub voice_texts: Vec<Pair>,
 }
+
+/// The IDs of the options `gufo serve asr` does not take.
+pub(crate) const VOICES: &[&str] = &["voices", "voice_languages", "voice_texts"];
 
 /// The arrays a `GufoCliServeSpeech` points into.
 pub(crate) struct Ffi {
@@ -29,6 +52,10 @@ pub(crate) struct Ffi {
 }
 
 impl Config {
+    fn context_tokens(&self) -> u64 {
+        self.context.unwrap_or(if self.tts { 4096 } else { 1024 })
+    }
+
     /// The C mirror, valid while `self` and the returned `Ffi` live.
     pub(crate) fn ffi(&self) -> (GufoCliServeSpeech, Ffi) {
         let ffi = Ffi {
@@ -39,9 +66,9 @@ impl Config {
         };
         let config = GufoCliServeSpeech {
             tts: self.tts,
-            model: GufoCliBytes::new(&self.model),
-            mmproj: GufoCliBytes::new(&self.mmproj),
-            context: self.context,
+            model: bytes(&self.model),
+            mmproj: bytes(&self.mmproj),
+            context: self.context_tokens(),
             served_model_names: ffi.names.as_ptr(),
             served_model_name_count: ffi.names.len(),
             voices: ffi.voices.as_ptr(),
@@ -55,155 +82,38 @@ impl Config {
     }
 }
 
-pub(crate) struct Options {
-    parser: Parser,
-    tts: bool,
-    model: usize,
-    mmproj: usize,
-    context: usize,
-    names: usize,
-    voice: Option<usize>,
-    voice_language: Option<usize>,
-    voice_text: Option<usize>,
-}
-
-impl Command for Options {
-    fn new(modality: &[u8]) -> Self {
-        let tts = modality == b"tts";
-        let mut parser = Parser::new(
-            &[b"gufo serve ", modality].concat(),
-            if tts {
-                b"Serve Qwen3-TTS speech synthesis."
-            } else {
-                b"Serve Qwen3-ASR transcription."
-            },
-        );
-        let model = parser.add(
-            b"-m",
-            b"--model",
-            b"PATH",
-            if tts {
-                b"Speech synthesis model (Qwen3-TTS 12Hz 1.7B directory, or an extension model's artifact)"
-            } else {
-                b"Speech recognition model (Qwen3-ASR 1.7B directory, or an extension model's artifact)"
-            },
-            b"Model",
-            Kind::Bytes,
-        );
-        let mmproj = parser.add(
-            b"",
-            b"--mmproj",
-            b"GGUF",
-            b"Audio projector sidecar of models that take one (default: the model's own lookup)",
-            b"Model",
-            Kind::Bytes,
-        );
-        let context = parser.add(
-            b"-c",
-            b"--context",
-            b"N",
-            if tts {
-                &b"Context capacity (default: 4096)"[..]
-            } else {
-                b"Context capacity per audio chunk (default: 1024)"
-            },
-            b"Model",
-            Kind::Unsigned,
-        );
-        let names = add_served_model_names(&mut parser);
-        let (mut voice, mut voice_language, mut voice_text) = (None, None, None);
-        if tts {
-            voice = Some(parser.add(
-                b"",
-                b"--voice",
-                b"NAME=PATH",
-                b"Register a named Qwen3-TTS Base voice from a reference WAV (repeatable)",
-                b"Model",
-                Kind::Custom,
-            ));
-            voice_language = Some(parser.add(
-                b"",
-                b"--voice-lang",
-                b"NAME=LANGUAGE",
-                b"Language a --voice speaks; used when a request omits 'language' (repeatable)",
-                b"Model",
-                Kind::Custom,
-            ));
-            voice_text = Some(parser.add(
-                b"",
-                b"--voice-text",
-                b"NAME=TEXT|PATH",
-                b"Reference transcript for a --voice, given inline or as a file path; defaults \
-to a .txt sidecar beside the WAV (repeatable)",
-                b"Model",
-                Kind::Custom,
-            ));
+impl super::Config for Config {
+    fn names(&mut self) -> &mut Vec<Bytes> {
+        &mut self.served_model_names
+    }
+    fn describe(command: Command, modality: &[u8]) -> Command {
+        if modality == b"tts" {
+            return command;
         }
-        Self { parser, tts, model, mmproj, context, names, voice, voice_language, voice_text }
+        command.mut_args(|arg| match arg.get_id().as_str() {
+            "model" => arg.help(
+                "Speech recognition model (Qwen3-ASR 1.7B directory, or an extension model's \
+                 artifact)",
+            ),
+            "context" => arg.help("Context capacity per audio chunk (default: 1024)"),
+            _ => arg,
+        })
     }
-    fn parser(&mut self) -> &mut Parser {
-        &mut self.parser
-    }
-}
-
-/// Adds `NAME=VALUE` to `specs` unless `NAME` is there, as `std::map::emplace`.
-fn add_unique(
-    specs: &mut Vec<(Vec<u8>, Vec<u8>)>,
-    value: &[u8],
-    flag: &[u8],
-) -> Result<(), Vec<u8>> {
-    let (name, text) = split_name_value(value, flag)?;
-    if specs.iter().any(|(existing, _)| *existing == name) {
-        return Err([b"duplicate ", flag, b" name"].concat());
-    }
-    specs.push((name, text));
-    Ok(())
-}
-
-pub(crate) fn parse(
-    modality: &[u8],
-    args: &[&[u8]],
-    declared: &[Declared],
-    float: &dyn Fn(&[u8]) -> Option<f32>,
-) -> Outcome<Config> {
-    let mut options = Options::new(modality);
-    let mut names = ServedNames::default();
-    let (mut voices, mut voice_texts, mut voice_languages) = (Vec::new(), Vec::new(), Vec::new());
-    let (names_index, voice, voice_language, voice_text) =
-        (options.names, options.voice, options.voice_language, options.voice_text);
-    let parsed = parse_modality(
-        &mut options.parser,
-        false,
-        declared,
-        args,
-        float,
-        &mut |index, _, value| {
-            if index == names_index {
-                names.add(value)
-            } else if Some(index) == voice {
-                voices.push(split_name_value(value, b"--voice")?);
-                Ok(())
-            } else if Some(index) == voice_language {
-                add_unique(&mut voice_languages, value, b"--voice-lang")
-            } else if Some(index) == voice_text {
-                add_unique(&mut voice_texts, value, b"--voice-text")
-            } else {
-                Ok(())
+    fn finish(&mut self, modality: &[u8], _: &ArgMatches) -> Result<(), String> {
+        self.tts = modality == b"tts";
+        for (option, specs) in
+            [("--voice-lang", &self.voice_languages), ("--voice-text", &self.voice_texts)]
+        {
+            let repeated = |(at, (name, _)): (usize, &Pair)| {
+                specs[..at].iter().any(|(earlier, _)| earlier == name)
+            };
+            if specs.iter().enumerate().any(repeated) {
+                return Err(format!("duplicate {option} name"));
             }
-        },
-    )?;
-    let tts = options.tts;
-    Ok(parsed.map(|(server, tokens, parsed)| {
-        let config = Config {
-            tts,
-            model: parsed.bytes(options.model).unwrap_or_default(),
-            mmproj: parsed.bytes(options.mmproj).unwrap_or_default(),
-            context: parsed.unsigned(options.context).unwrap_or(if tts { 4096 } else { 1024 }),
-            served_model_names: names.0,
-            voices,
-            voice_texts,
-            voice_languages,
-        };
-        (server, tokens, config)
-    }))
+        }
+        Ok(())
+    }
+    fn modality(self) -> Modality {
+        Modality::Speech(self)
+    }
 }

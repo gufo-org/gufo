@@ -1,93 +1,33 @@
 //! `gufo serve video`; it takes no provider options.
 
-use super::{Command, ServedNames, Server, add_served_model_names, parse_modality};
-use crate::options::parser::{Kind, Parser};
+use super::Modality;
+use crate::options::command::{Bytes, path, text};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
 pub(crate) struct Config {
-    pub model: Vec<u8>,
-    pub root: Option<Vec<u8>>,
-    /// Without it, the pinned source manifest.
-    pub manifest: Option<Vec<u8>>,
+    /// Operator-supplied MiniMax H3 directory
+    #[arg(short, long, value_name = "DIR", value_parser = path(), help_heading = "Model")]
+    pub model: Option<Bytes>,
+    /// Storage root for persistent video jobs (default: video-jobs)
+    #[arg(long, value_name = "DIR", value_parser = path(), help_heading = "Storage")]
+    pub root: Option<Bytes>,
+    /// Pinned H3 manifest override
+    #[arg(long, value_name = "PATH", value_parser = path(), help_heading = "Storage")]
+    pub manifest: Option<Bytes>,
+    /// Completed-artifact TTL in seconds (default: 3600)
+    #[arg(long = "ttl", value_name = "SEC", help_heading = "Storage")]
     pub ttl_seconds: Option<u64>,
-    pub served_model_names: Vec<Vec<u8>>,
+    /// Public API model ID (repeatable; the first is primary)
+    #[arg(long = "served-model-name", value_name = "NAME", value_parser = text())]
+    #[arg(help_heading = "Model")]
+    pub served_model_names: Vec<Bytes>,
 }
 
-pub(crate) struct Options {
-    parser: Parser,
-    model: usize,
-    root: usize,
-    manifest: usize,
-    ttl: usize,
-    names: usize,
-}
-
-impl Command for Options {
-    fn new(_: &[u8]) -> Self {
-        let mut parser = Parser::new(
-            b"gufo serve video",
-            b"Start the MiniMax H3 text-to-video HTTP generation server.",
-        );
-        let model = parser.add(
-            b"-m",
-            b"--model",
-            b"DIR",
-            b"Operator-supplied MiniMax H3 directory",
-            b"Model",
-            Kind::Bytes,
-        );
-        let root = parser.add(
-            b"",
-            b"--root",
-            b"DIR",
-            b"Storage root for persistent video jobs (default: video-jobs)",
-            b"Storage",
-            Kind::Bytes,
-        );
-        let manifest = parser.add(
-            b"",
-            b"--manifest",
-            b"PATH",
-            b"Pinned H3 manifest override",
-            b"Storage",
-            Kind::Bytes,
-        );
-        let ttl = parser.add(
-            b"",
-            b"--ttl",
-            b"SEC",
-            b"Completed-artifact TTL in seconds (default: 3600)",
-            b"Storage",
-            Kind::Unsigned,
-        );
-        let names = add_served_model_names(&mut parser);
-        Self { parser, model, root, manifest, ttl, names }
+impl super::Config for Config {
+    fn names(&mut self) -> &mut Vec<Bytes> {
+        &mut self.served_model_names
     }
-    fn parser(&mut self) -> &mut Parser {
-        &mut self.parser
+    fn modality(self) -> Modality {
+        Modality::Video(self)
     }
-}
-
-/// `None` when help was requested.
-pub(crate) fn parse(
-    args: &[&[u8]],
-    float: &dyn Fn(&[u8]) -> Option<f32>,
-) -> Result<Option<(Server, Config)>, Vec<u8>> {
-    let mut options = Options::new(b"video");
-    let mut names = ServedNames::default();
-    let names_index = options.names;
-    let parsed =
-        parse_modality(&mut options.parser, true, &[], args, float, &mut |index, _, value| {
-            if index == names_index { names.add(value) } else { Ok(()) }
-        })?;
-    Ok(parsed.map(|(server, _, parsed)| {
-        let config = Config {
-            model: parsed.bytes(options.model).unwrap_or_default(),
-            root: parsed.bytes(options.root),
-            manifest: parsed.bytes(options.manifest),
-            ttl_seconds: parsed.unsigned(options.ttl),
-            served_model_names: names.0,
-        };
-        (server, config)
-    }))
 }

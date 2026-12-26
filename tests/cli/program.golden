@@ -1311,6 +1311,7 @@ Error: --port must be between 0 and 65535
 exit 2
 --- stderr
 error: a value is required for '--log-level <LEVEL>' but none was supplied
+  [possible values: error, warn, info, debug]
 
 For more information, try '--help'.
 === gufo prompt --model missing.gguf hello
@@ -1323,13 +1324,15 @@ as gufo prompt --model missing.gguf hello
 === gufo prompt --temperature x hello
 exit 2
 --- stderr
-error: invalid value 'x' for '--temperature <T>': not a number
-
-Usage: gufo prompt [OPTIONS] [PROMPT]...
+error: invalid value 'x' for '--temperature <T>': invalid float literal
 
 For more information, try '--help'.
 === gufo prompt --temperature 0x1p-1 --model missing.gguf a
-as gufo prompt --model missing.gguf hello
+exit 2
+--- stderr
+error: invalid value '0x1p-1' for '--temperature <T>': invalid float literal
+
+For more information, try '--help'.
 === gufo chat --model missing.gguf
 as gufo prompt --model missing.gguf hello
 === gufo bench --model missing.gguf
@@ -1337,9 +1340,7 @@ as gufo prompt --model missing.gguf hello
 === gufo bench -p x
 exit 2
 --- stderr
-error: Invalid token counts for -p
-
-Usage: gufo bench [OPTIONS]
+error: invalid value 'x' for '--n-prompt <n,n,...>': must be whole numbers separated by commas
 
 For more information, try '--help'.
 === gufo video --model missing a cat

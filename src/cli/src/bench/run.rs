@@ -38,12 +38,12 @@ pub(crate) fn run(mut model: impl Model, request: &Request) -> (i32, bool) {
             return (2, true);
         }
     };
-    if request.model.is_empty() {
+    let Some(path) = &request.model else {
         error_text(&[b"Error: --model <PATH> is required\n"]);
         return (2, false);
-    }
+    };
     let start = Instant::now();
-    let path = model.native(&request.model);
+    let path = model.native(path);
     let concurrent = request.concurrency.iter().flatten().any(|&count| count != 1);
     let adapted = request.lora.requested();
     let backend = request.draft.backend();

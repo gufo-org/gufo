@@ -17,13 +17,16 @@ mod video;
 use gufo_extension_manager::DRAFT_OPTIONS;
 use gufo_program_model::{GufoCliBytes, GufoCliServePair, GufoCliServeRequest, GufoCliServeServer};
 
-use crate::args::os_string;
-use crate::dispatch::{
-    Host, Missing, Registry, Resolved, error, last, named_draft, print, usage_error,
-};
-use crate::options::parser::{Kind, Parsed, Parser};
-use crate::options::provider::ProviderOptions;
+use crate::args::{into_bytes, os_string};
+use crate::dispatch::{Host, Missing, Registry, Resolved, error, last, named_draft, print};
+use crate::options::command::{self, Bytes, text};
+use crate::options::provider::{Declared, provider_tokens};
+use crate::options::values::or_empty;
 pub(crate) use crate::options::values::{signed, string, texts, unsigned};
+use clap::builder::{OsStringValueParser, PossibleValuesParser, TypedValueParser};
+use clap::error::ErrorKind;
+use clap::{ArgMatches, Command};
+use std::ffi::OsString;
 
 impl Request {
     /// Calls `run` with the C mirror of the request, valid for the call; with
@@ -91,7 +94,25 @@ impl Request {
     }
 }
 
-pub(crate) fn pairs(values: &[(Vec<u8>, Vec<u8>)]) -> Vec<GufoCliServePair> {
+/// A `NAME=VALUE`.
+pub(crate) type Pair = (Bytes, Bytes);
+
+/// Reads `NAME=VALUE` with both sides non-empty.
+pub(crate) fn pair() -> impl TypedValueParser<Value = Pair> {
+    OsStringValueParser::new().try_map(|spec| {
+        let mut name = into_bytes(spec);
+        let separator = name.iter().position(|&byte| byte == b'=');
+        let value = name.split_off(separator.map_or(name.len(), |at| at + 1));
+        name.pop();
+        if name.is_empty() || value.is_empty() {
+            Err("must be NAME=VALUE")
+        } else {
+            Ok((name, value))
+        }
+    })
+}
+
+pub(crate) fn pairs(values: &[Pair]) -> Vec<GufoCliServePair> {
     values
         .iter()
         .map(|(name, value)| GufoCliServePair {
@@ -101,24 +122,47 @@ pub(crate) fn pairs(values: &[(Vec<u8>, Vec<u8>)]) -> Vec<GufoCliServePair> {
         .collect()
 }
 
-/// The server options a command line set; `None` keeps the default.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The server options a command line set; `None` keeps the default. They are
+/// accepted on either side of the modality subcommand.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
 pub(crate) struct Server {
-    pub host: Option<Vec<u8>>,
+    /// Bind address
+    #[arg(short = 'i', long, value_name = "IP", value_parser = text(), help_heading = "Server")]
+    pub host: Option<Bytes>,
+    /// Port to listen on
+    #[arg(short, long, value_name = "N", help_heading = "Server")]
     pub port: Option<i32>,
+    /// Preallocated GPU request sessions
+    #[arg(short = 'j', long = "sessions", value_name = "N", help_heading = "Server")]
     pub session_count: Option<u64>,
+    /// Maximum simultaneous HTTP connections
+    #[arg(long, value_name = "N", help_heading = "Server")]
     pub max_connections: Option<u64>,
+    /// Maximum HTTP request body bytes
+    #[arg(long, value_name = "N", help_heading = "Server")]
     pub max_request_bytes: Option<u64>,
-    pub verbose: bool,
-    pub log_level: Option<Vec<u8>>,
-    /// Never download a missing model; the host does not see it.
+    /// Fail when the model is not installed instead of downloading it. The host does not see it.
+    #[arg(long, help_heading = "Server")]
+    #[arg(help = "Fail when the model is not installed instead of downloading it")]
     pub no_download: bool,
+    /// The level as `gufo::server::LogLevel` counts them.
+    #[arg(long, value_name = "LEVEL", value_parser = log_level(), help_heading = "Logging")]
+    #[arg(hide_possible_values = true)]
+    #[arg(help = "Log verbosity: error, warn, info or debug (default: info)")]
+    pub log_level: Option<u64>,
+    /// Shorthand for --log-level=debug
+    #[arg(short, long, help_heading = "Logging")]
+    pub verbose: bool,
 }
 
-/// The level of the log `name` is, as `gufo::server::LogLevel` counts them.
-fn log_level(name: &[u8]) -> Option<u64> {
-    const LEVELS: [&[u8]; 4] = [b"debug", b"info", b"warn", b"error"];
-    LEVELS.iter().position(|level| *level == name).map(|level| level as u64)
+/// Reads the name of a log level.
+fn log_level() -> impl TypedValueParser<Value = u64> {
+    PossibleValuesParser::new(["error", "warn", "info", "debug"]).map(|name| match &name[..] {
+        "debug" => 0,
+        "info" => 1,
+        "warn" => 2,
+        _ => 3,
+    })
 }
 
 /// The whole decimal integer `text`, at the end of the range it exceeds, so
@@ -152,7 +196,7 @@ impl Server {
             max_connections: unsigned(self.max_connections),
             max_request_bytes: unsigned(self.max_request_bytes),
             verbose: self.verbose,
-            log_level: unsigned(self.log_level.as_deref().and_then(log_level)),
+            log_level: unsigned(self.log_level),
         }
     }
 }
@@ -173,7 +217,7 @@ pub(crate) enum Modality {
 impl Modality {
     /// `--model`, as given.
     fn model(&self) -> &[u8] {
-        match self {
+        or_empty(match self {
             Modality::Text(config) => &config.model,
             Modality::Video(config) => &config.model,
             Modality::Image(config) => &config.model,
@@ -182,7 +226,7 @@ impl Modality {
             Modality::Decision(config) => &config.model,
             Modality::Rerank(config) => &config.model,
             Modality::Media(config) => &config.model,
-        }
+        })
     }
 
     /// The subcommand and the name other processes learn: the first served
@@ -221,237 +265,208 @@ pub(crate) struct Request {
     pub modality: Modality,
 }
 
-/// Help text of the options shared with `gufo serve --help`.
-const LOG_LEVEL_HELP: &[u8] = b"Log verbosity: error, warn, info or debug (default: info)";
-const VERBOSE_HELP: &[u8] = b"Shorthand for --log-level=debug";
-
-/// The modalities `gufo serve` takes as a subcommand.
-const MODALITIES: &[&[u8]] = &[
-    b"llm",
-    b"video",
-    b"tts",
-    b"asr",
-    b"image",
-    b"embedding",
-    b"decision",
-    b"rerank",
-    b"audio-generation",
-    b"frame-postprocess",
-    b"object-generation",
-];
-
-/// Indices of the server options in a parser.
-pub(crate) struct ServerOptions {
-    host: usize,
-    port: usize,
-    session_count: Option<usize>,
-    max_connections: usize,
-    max_request_bytes: usize,
-    no_download: usize,
-    log_level: usize,
-    verbose: usize,
+/// `gufo serve` before the modality: the server options.
+#[derive(clap::Parser)]
+#[command(
+    name = "gufo serve",
+    about = "Start the OpenAI-compatible HTTP server for a specific model modality."
+)]
+struct Overview {
+    #[command(flatten)]
+    _server: Server,
 }
 
-/// `AddServerOptions`: accepted on either side of the modality subcommand.
-pub(crate) fn add_server_options(parser: &mut Parser, sessions: bool) -> ServerOptions {
-    let host = parser.add(b"-i", b"--host", b"IP", b"Bind address", b"Server", Kind::Bytes);
-    let port = parser.add(b"-p", b"--port", b"N", b"Port to listen on", b"Server", Kind::Int);
-    let session_count = sessions.then(|| {
-        parser.add(
-            b"-j",
-            b"--sessions",
-            b"N",
-            b"Preallocated GPU request sessions",
-            b"Server",
-            Kind::Unsigned,
-        )
-    });
-    let max_connections = parser.add(
-        b"",
-        b"--max-connections",
-        b"N",
-        b"Maximum simultaneous HTTP connections",
-        b"Server",
-        Kind::Unsigned,
-    );
-    let max_request_bytes = parser.add(
-        b"",
-        b"--max-request-bytes",
-        b"N",
-        b"Maximum HTTP request body bytes",
-        b"Server",
-        Kind::Unsigned,
-    );
-    let no_download = parser.add(
-        b"",
-        b"--no-download",
-        b"",
-        b"Fail when the model is not installed instead of downloading it",
-        b"Server",
-        Kind::Flag,
-    );
-    let log_level =
-        parser.add(b"", b"--log-level", b"LEVEL", LOG_LEVEL_HELP, b"Logging", Kind::Custom);
-    let verbose = parser.add(b"-v", b"--verbose", b"", VERBOSE_HELP, b"Logging", Kind::Flag);
-    ServerOptions {
-        host,
-        port,
-        session_count,
-        max_connections,
-        max_request_bytes,
-        no_download,
-        log_level,
-        verbose,
-    }
+/// `gufo serve MODALITY`.
+#[derive(clap::Parser)]
+struct Line<C: clap::Args> {
+    #[command(flatten)]
+    config: C,
+    #[command(flatten)]
+    server: Server,
 }
 
-impl ServerOptions {
-    /// Checks a custom server option; `None` when `index` is not one.
-    pub(crate) fn check(
-        &self,
-        index: usize,
-        name: &[u8],
-        value: &[u8],
-    ) -> Option<Result<(), Vec<u8>>> {
-        if index != self.log_level {
-            return None;
-        }
-        Some(if log_level(value).is_some() {
-            Ok(())
-        } else {
-            Err([name, b" must be error, warn, info or debug"].concat())
-        })
+/// The options of a modality.
+pub(crate) trait Config: clap::Args {
+    /// `--served-model-name`: the first ID is primary and the rest are
+    /// accepted aliases (#957).
+    fn names(&mut self) -> &mut Vec<Bytes>;
+    /// Changes the texts of `modality`, when several share the options.
+    fn describe(command: Command, _modality: &[u8]) -> Command {
+        command
     }
-
-    pub(crate) fn values(&self, parsed: &Parsed) -> Server {
-        Server {
-            host: parsed.bytes(self.host),
-            port: parsed.int(self.port),
-            session_count: self.session_count.and_then(|index| parsed.unsigned(index)),
-            max_connections: parsed.unsigned(self.max_connections),
-            max_request_bytes: parsed.unsigned(self.max_request_bytes),
-            verbose: parsed.flag(self.verbose),
-            log_level: parsed.bytes(self.log_level),
-            no_download: parsed.flag(self.no_download),
-        }
-    }
-}
-
-/// `SplitNameValue`: a `NAME=VALUE` spec with both sides non-empty.
-pub(crate) fn split_name_value(spec: &[u8], flag: &[u8]) -> Result<(Vec<u8>, Vec<u8>), Vec<u8>> {
-    match spec.iter().position(|&byte| byte == b'=') {
-        Some(separator) if separator != 0 && separator + 1 < spec.len() => {
-            Ok((spec[..separator].to_vec(), spec[separator + 1..].to_vec()))
-        }
-        _ => Err([flag, b" expects NAME=VALUE"].concat()),
-    }
-}
-
-/// `--served-model-name`, repeatable for every modality: the first ID is
-/// primary and the rest are accepted aliases (#957).
-#[derive(Debug, Default)]
-pub(crate) struct ServedNames(pub Vec<Vec<u8>>);
-
-impl ServedNames {
-    pub(crate) fn add(&mut self, value: &[u8]) -> Result<(), Vec<u8>> {
-        if self.0.iter().any(|name| name == value) {
-            return Err(b"duplicate --served-model-name".to_vec());
-        }
-        if !value.is_empty() {
-            self.0.push(value.to_vec());
-        }
+    /// Completes and checks the values; the error is a usage error.
+    fn finish(&mut self, _modality: &[u8], _matches: &ArgMatches) -> Result<(), String> {
         Ok(())
     }
+    fn modality(self) -> Modality;
 }
 
-pub(crate) fn add_served_model_names(parser: &mut Parser) -> usize {
-    parser.add(
-        b"",
-        b"--served-model-name",
-        b"NAME",
-        b"Public API model ID (repeatable; the first is primary)",
-        b"Model",
-        Kind::Custom,
-    )
+type ReadFn = fn(&[u8], &[Declared], &[&[u8]]) -> Result<Request, clap::Error>;
+
+/// How the command line of a modality is described and read.
+struct Reader {
+    command: fn(&[u8], &[Declared]) -> Command,
+    read: ReadFn,
 }
 
-/// The provider-option command and capability of each modality, as its
-/// `ProviderOptions` named them.
+/// The reader of a subcommand in `MODALITIES`.
+fn reader(modality: &[u8]) -> Reader {
+    fn of<C: Config>() -> Reader {
+        Reader { command: line::<C>, read: read::<C> }
+    }
+    match modality {
+        b"llm" => of::<text::Config>(),
+        b"video" => of::<video::Config>(),
+        b"tts" | b"asr" => of::<speech::Config>(),
+        b"image" => of::<image::Config>(),
+        b"embedding" => of::<embedding::Config>(),
+        b"decision" => of::<decision::Config>(),
+        b"rerank" => of::<rerank::Config>(),
+        _ => of::<media::Config>(),
+    }
+}
+
+/// The clap command of `modality`: its options, the server options and those
+/// providers declare.
+fn line<C: Config>(modality: &[u8], declared: &[Declared]) -> Command {
+    let mut without = Vec::new();
+    if !matches!(modality, b"llm" | b"video") {
+        without.push("session_count");
+    }
+    if modality == b"asr" {
+        without.extend(speech::VOICES);
+    }
+    let modality_name = String::from_utf8_lossy(modality);
+    let name = format!("gufo serve {modality_name}");
+    let about = MODALITIES.iter().find(|(name, _, _)| *name == modality_name);
+    let command = command::command_without::<Line<C>>(declared, &without)
+        .name(name.clone())
+        .bin_name(name)
+        .about(about.map_or("", |(_, _, about)| about));
+    C::describe(command, modality)
+}
+
+/// Reads the arguments of `modality`.
+fn read<C: Config>(
+    modality: &[u8],
+    declared: &[Declared],
+    args: &[&[u8]],
+) -> Result<Request, clap::Error> {
+    let command = line::<C>(modality, declared);
+    let (mut line, matches) = command::parse::<Line<C>>(command.clone(), declared, args)?;
+    let names = line.config.names();
+    if (1..names.len()).any(|at| names[..at].contains(&names[at])) {
+        return Err(command::conflict(command, "duplicate --served-model-name"));
+    }
+    names.retain(|name| !name.is_empty());
+    if let Err(message) = line.config.finish(modality, &matches) {
+        return Err(command::conflict(command, message));
+    }
+    Ok(Request {
+        server: line.server,
+        provider_command: provider_command(modality),
+        provider_options: provider_tokens(&matches, declared),
+        modality: line.config.modality(),
+    })
+}
+
+/// The command providers declare the options of `modality` for; video takes
+/// none.
 fn provider_command(modality: &[u8]) -> Vec<u8> {
-    if modality == b"llm" { b"serve".to_vec() } else { [b"serve ", modality].concat() }
+    match modality {
+        b"llm" => b"serve".to_vec(),
+        b"video" => Vec::new(),
+        _ => [b"serve ", modality].concat(),
+    }
 }
 
-/// A modality's parser for help and for parsing, with its server and
-/// provider options registered in the C++ order.
-pub(crate) trait Command {
-    /// Registers the modality's own options.
-    fn new(modality: &[u8]) -> Self;
-    fn parser(&mut self) -> &mut Parser;
+fn declared(host: &impl Host, registry: &Registry, modality: &[u8]) -> Vec<Declared> {
+    match &provider_command(modality)[..] {
+        b"" => Vec::new(),
+        command => host.provider_options(registry, command),
+    }
 }
 
-/// `PrintServeHelp`: one modality's help, or the overview for any other
-/// topic. Modalities with provider options open a registry for them.
-fn print_help(host: &impl Host, topic: &[u8]) {
-    let text = match topic {
-        b"llm" => modality_help::<text::Options>(host, topic, true),
-        b"video" => {
-            let mut options = video::Options::new(topic);
-            add_server_options(options.parser(), true);
-            options.parser().help()
-        }
-        b"tts" | b"asr" => modality_help::<speech::Options>(host, topic, false),
-        b"image" => modality_help::<image::Options>(host, topic, false),
-        b"embedding" => modality_help::<embedding::Options>(host, topic, false),
-        b"decision" => modality_help::<decision::Options>(host, topic, false),
-        b"rerank" => modality_help::<rerank::Options>(host, topic, false),
-        b"audio-generation" | b"frame-postprocess" | b"object-generation" => {
-            modality_help::<media::Options>(host, topic, false)
-        }
-        _ => overview(),
-    };
-    print(&text);
-}
-
-fn modality_help<C: Command>(host: &impl Host, topic: &[u8], sessions: bool) -> Vec<u8> {
-    let mut options = C::new(topic);
-    add_server_options(options.parser(), sessions);
-    let registry = host.open_registry();
-    let declared = host.provider_options(&registry, &provider_command(topic));
-    ProviderOptions::register(options.parser(), &declared);
-    let text = options.parser().help();
-    host.close_registry(registry);
-    text
-}
-
-/// The modalities, for the overview: name and description.
-const MODALITY_HELP: &[(&str, &str)] = &[
-    ("llm", "Serve text LLM endpoints (/v1/chat/completions, /v1/completions) [default]"),
-    ("video", "Serve MiniMax H3 video generation endpoint (/v1/videos)"),
-    ("image", "Serve Qwen-Image-2.1 (/v1/images/generations, /v1/images/edits)"),
-    ("tts", "Serve Qwen3-TTS speech synthesis (/v1/audio/speech)"),
-    ("asr", "Serve Qwen3-ASR transcription (/v1/audio/transcriptions)"),
+/// The modalities `gufo serve` takes as a subcommand: the name, the line in
+/// the overview and that of its own help.
+const MODALITIES: &[(&str, &str, &str)] = &[
+    (
+        "llm",
+        "Serve text LLM endpoints (/v1/chat/completions, /v1/completions) [default]",
+        "Start the OpenAI/Anthropic-compatible text LLM HTTP server.",
+    ),
+    (
+        "video",
+        "Serve MiniMax H3 video generation endpoint (/v1/videos)",
+        "Start the MiniMax H3 text-to-video HTTP generation server.",
+    ),
+    (
+        "image",
+        "Serve Qwen-Image-2.1 (/v1/images/generations, /v1/images/edits)",
+        "Serve image generation and editing (Qwen-Image-2.1 or an image extension provider).",
+    ),
+    (
+        "tts",
+        "Serve Qwen3-TTS speech synthesis (/v1/audio/speech)",
+        "Serve Qwen3-TTS speech synthesis.",
+    ),
+    (
+        "asr",
+        "Serve Qwen3-ASR transcription (/v1/audio/transcriptions)",
+        "Serve Qwen3-ASR transcription.",
+    ),
     (
         "embedding",
         "Serve EmbeddingGemma 2 text, image, audio and video embeddings (/v1/embeddings)",
+        "Serve EmbeddingGemma 2 text, image, audio and video embeddings.",
     ),
-    ("decision", "Serve decision models (/v1/systemone)"),
+    ("decision", "Serve decision models (/v1/systemone)", "Serve decision models (/v1/systemone)."),
     (
         "rerank",
         "Serve reranking models (/v1/rerank, /v1/reranking, /rerank, /reranking, /v2/rerank)",
+        "Serve reranking models (/v1/rerank, /v1/reranking, /rerank, /reranking, /v2/rerank).",
     ),
-    ("audio-generation", "Serve music and sound effects (experimental: /v1/audio/music)"),
-    ("frame-postprocess", "Serve upscaling and frame interpolation (experimental)"),
-    ("object-generation", "Serve 3D object generation (experimental: /v1/3d/generations)"),
+    (
+        "audio-generation",
+        "Serve music and sound effects (experimental: /v1/audio/music)",
+        "Serve an audio generation model (experimental: /v1/audio/music, /v1/audio/sound-effects).",
+    ),
+    (
+        "frame-postprocess",
+        "Serve upscaling and frame interpolation (experimental)",
+        "Serve an upscaling or frame interpolation model (experimental: /v1/images/upscale, \
+         /v1/videos/upscale, /v1/videos/interpolate).",
+    ),
+    (
+        "object-generation",
+        "Serve 3D object generation (experimental: /v1/3d/generations)",
+        "Serve a 3D object generation model (experimental: /v1/3d/generations).",
+    ),
 ];
+
+fn is_modality(name: &[u8]) -> bool {
+    MODALITIES.iter().any(|(modality, _, _)| modality.as_bytes() == name)
+}
+
+/// The help of `modality`, or the overview without one.
+fn print_help(host: &impl Host, registry: &Registry, modality: &[u8]) {
+    print(&if modality.is_empty() {
+        overview()
+    } else {
+        let declared = declared(host, registry, modality);
+        command::help((reader(modality).command)(modality, &declared))
+    });
+}
 
 /// `gufo serve --help`: the server options and the modalities.
 fn overview() -> Vec<u8> {
-    let mut parser = Parser::new(
-        b"gufo serve",
-        b"Start the OpenAI-compatible HTTP server for a specific model modality.",
-    );
-    add_server_options(&mut parser, true);
-    parser.help_with(MODALITY_HELP)
+    let modalities = MODALITIES.iter().map(|(name, about, _)| Command::new(*name).about(*about));
+    let command = command::command::<Overview>(&[])
+        .disable_help_subcommand(true)
+        .subcommands(modalities)
+        .subcommand_value_name("COMMAND")
+        .subcommand_help_heading("Commands");
+    command::help(command)
 }
 
 /// Runs `gufo serve` with the arguments after its name.
@@ -530,165 +545,57 @@ fn run_with(
     args: &[&[u8]],
     launch: &mut dyn FnMut(Request) -> (i32, bool),
 ) -> i32 {
-    // Identify the modality only after leading server options. The selected
-    // parser consumes every option together, so --served-model-name -v and
-    // --model audio cannot be mistaken for server flags or subcommands.
-    let mut server_parser = Parser::new(b"gufo serve", b"");
-    add_server_options(&mut server_parser, true);
-    let mut subcommand: &[u8] = b"llm";
-    let mut sub_args: Vec<&[u8]> = args.to_vec();
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i];
-        let name = match arg.iter().position(|&byte| byte == b'=') {
-            Some(equals) => &arg[..equals],
-            None => arg,
-        };
-        if let Some(index) = server_parser.find(name) {
-            if !server_parser.is_flag(index) && name.len() == arg.len() {
-                i += 1;
-            }
-            i += 1;
-            continue;
+    // The modality follows the server options, if any; its own parser then
+    // reads every option together. The parser of the default modality reports
+    // an argument that this one does not know.
+    let mut leading = command::command::<Overview>(&[])
+        .disable_help_subcommand(true)
+        .allow_external_subcommands(true);
+    let words = args.iter().map(|arg| os_string(arg));
+    // Where the first word after the server options is.
+    let word = match leading.try_get_matches_from_mut(words) {
+        Err(error) if error.kind() == ErrorKind::DisplayHelp => {
+            print_help(host, registry, b"");
+            return 0;
         }
-        if MODALITIES.contains(&arg) {
-            subcommand = arg;
-            sub_args.remove(i);
-        } else if matches!(arg, b"--help" | b"-h" | b"help") {
-            let topic: &[u8] =
-                if arg == b"help" { args.get(i + 1).copied().unwrap_or(b"") } else { b"" };
-            if !topic.is_empty() && !MODALITIES.contains(&topic) {
+        // Not a server option: one of the modality, or a wrong one.
+        Err(error) if error.kind() == ErrorKind::UnknownArgument => None,
+        Err(error) => return command::refuse(&error),
+        Ok(matches) => matches.subcommand().map(|(_, rest)| {
+            let after = rest.get_many::<OsString>("").map_or(0, Iterator::count);
+            args.len() - after - 1
+        }),
+    };
+    let mut args = args.to_vec();
+    let mut modality: &[u8] = b"llm";
+    match word.map(|at| (at, args[at])) {
+        Some((at, b"help")) => {
+            let topic = args.get(at + 1).copied().unwrap_or_default();
+            if !topic.is_empty() && !is_modality(topic) {
                 error(&[b"Error: unknown serve command '", topic, b"'\n"]);
                 return 2;
             }
-            print_help(host, topic);
+            print_help(host, registry, topic);
             return 0;
         }
-        break;
-    }
-
-    let mut run = |request: Request| {
-        let (code, print_usage) = launch(request);
-        if print_usage {
-            print_help(host, subcommand);
+        Some((at, name)) if is_modality(name) => {
+            modality = name;
+            args.remove(at);
         }
-        code
-    };
-    let declared = |modality: &[u8]| host.provider_options(registry, &provider_command(modality));
-    let float = |text: &[u8]| host.parse_float(text);
-    let chars = |text: &[u8]| host.parse_float_chars(text);
-    match subcommand {
-        b"video" => match video::parse(&sub_args, &float) {
-            Err(message) if usage_error(&message) => {
-                error(&[&message]);
-                2
+        // The parser of the default modality refuses another word.
+        _ => {}
+    }
+    let declared = declared(host, registry, modality);
+    match (reader(modality).read)(modality, &declared, &args) {
+        Err(refused) => command::refuse(&refused),
+        Ok(request) => {
+            let (code, print_usage) = launch(request);
+            if print_usage {
+                print_help(host, registry, modality);
             }
-            Err(message) => {
-                error(&[b"Error: ", &message, b"\n"]);
-                print_help(host, b"video");
-                2
-            }
-            Ok(None) => {
-                print_help(host, b"video");
-                0
-            }
-            Ok(Some((server, config))) => run(Request {
-                server,
-                provider_command: Vec::new(),
-                provider_options: Vec::new(),
-                modality: Modality::Video(config),
-            }),
-        },
-        b"llm" => match text::parse(&sub_args, &declared(subcommand), &float) {
-            Err(message) if usage_error(&message) => {
-                error(&[&message]);
-                2
-            }
-            Err(message) => {
-                error(&[b"Error: ", &message, b"\n"]);
-                print_help(host, b"llm");
-                2
-            }
-            Ok(None) => {
-                print_help(host, b"llm");
-                0
-            }
-            Ok(Some((server, tokens, config))) => run(Request {
-                server,
-                provider_command: provider_command(subcommand),
-                provider_options: tokens,
-                modality: Modality::Text(Box::new(config)),
-            }),
-        },
-        _ => {
-            let parsed = match subcommand {
-                b"tts" | b"asr" => {
-                    speech::parse(subcommand, &sub_args, &declared(subcommand), &float)
-                        .map(|parsed| parsed.map(|(s, t, c)| (s, t, Modality::Speech(c))))
-                }
-                b"image" => image::parse(&sub_args, &declared(subcommand), &float, &chars)
-                    .map(|parsed| parsed.map(|(s, t, c)| (s, t, Modality::Image(c)))),
-                b"embedding" => embedding::parse(&sub_args, &declared(subcommand), &float)
-                    .map(|parsed| parsed.map(|(s, t, c)| (s, t, Modality::Embedding(c)))),
-                b"decision" => decision::parse(&sub_args, &declared(subcommand), &float)
-                    .map(|parsed| parsed.map(|(s, t, c)| (s, t, Modality::Decision(c)))),
-                b"audio-generation" | b"frame-postprocess" | b"object-generation" => {
-                    media::parse(subcommand, &sub_args, &declared(subcommand), &float)
-                        .map(|parsed| parsed.map(|(s, t, c)| (s, t, Modality::Media(c))))
-                }
-                _ => rerank::parse(&sub_args, &declared(subcommand), &float)
-                    .map(|parsed| parsed.map(|(s, t, c)| (s, t, Modality::Rerank(c)))),
-            };
-            match parsed {
-                Err(message) if usage_error(&message) => {
-                    error(&[&message]);
-                    2
-                }
-                Err(message) => {
-                    error(&[b"Error: ", &message, b"\n"]);
-                    2
-                }
-                Ok(None) => {
-                    print_help(host, subcommand);
-                    0
-                }
-                Ok(Some((server, tokens, modality))) => run(Request {
-                    server,
-                    provider_command: provider_command(subcommand),
-                    provider_options: tokens,
-                    modality,
-                }),
-            }
+            code
         }
     }
-}
-
-/// What a modality's parse returns: `None` when help was requested.
-pub(crate) type Outcome<C> = Result<Option<(Server, Vec<Vec<u8>>, C)>, Vec<u8>>;
-
-/// Parses `args` with a modality's parser after its server and provider
-/// options; `custom` checks the modality's own custom options.
-pub(crate) fn parse_modality(
-    parser: &mut Parser,
-    sessions: bool,
-    declared: &[crate::options::provider::Declared],
-    args: &[&[u8]],
-    float: &dyn Fn(&[u8]) -> Option<f32>,
-    custom: &mut crate::options::parser::Custom<'_>,
-) -> Outcome<Parsed> {
-    let server = add_server_options(parser, sessions);
-    let provider = ProviderOptions::register(parser, declared);
-    let parsed = parser.parse_with(args, float, &mut |index, name, value| match server
-        .check(index, name, value)
-    {
-        Some(result) => result,
-        None => custom(index, name, value),
-    })?;
-    if parsed.help {
-        return Ok(None);
-    }
-    let tokens = provider.tokens(&parsed);
-    Ok(Some((server.values(&parsed), tokens, parsed)))
 }
 
 #[cfg(test)]

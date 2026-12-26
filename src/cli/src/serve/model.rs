@@ -4,6 +4,7 @@
 
 use super::{decision, embedding, image, media, rerank, string, video};
 use crate::args::os_string;
+use crate::options::values::{bytes, or_empty};
 use gufo_decision::GufoDecisionService;
 use gufo_embed::{Capability, GufoEmbedService};
 use gufo_image_service::GufoImageService;
@@ -24,13 +25,15 @@ const VIDEO: GufoCliModelKind = 7;
 impl embedding::Config {
     fn launch(&self, host: &HostRef) -> Result<GufoEmbedService, Exit> {
         let names = &self.served_model_names;
-        embed(Capability::Embedding, host, &self.model, names, &self.default_prompt_name)
+        embed(Capability::Embedding, host, or_empty(&self.model), names, &self.default_prompt_name)
     }
 
     pub(super) fn serve<R>(&self, serve: impl FnOnce(&GufoCliServeModel) -> R) -> R {
         with_launch(
             |host| self.launch(host),
-            |launch| serve(&parts(EMBEDDING, launch, &self.model, &self.served_model_names)),
+            |launch| {
+                serve(&parts(EMBEDDING, launch, or_empty(&self.model), &self.served_model_names))
+            },
         )
     }
 }
@@ -38,8 +41,16 @@ impl embedding::Config {
 impl rerank::Config {
     pub(super) fn serve<R>(&self, serve: impl FnOnce(&GufoCliServeModel) -> R) -> R {
         with_launch(
-            |host| embed(Capability::Rerank, host, &self.model, &self.served_model_names, b""),
-            |launch| serve(&parts(RERANK, launch, &self.model, &self.served_model_names)),
+            |host| {
+                embed(
+                    Capability::Rerank,
+                    host,
+                    or_empty(&self.model),
+                    &self.served_model_names,
+                    b"",
+                )
+            },
+            |launch| serve(&parts(RERANK, launch, or_empty(&self.model), &self.served_model_names)),
         )
     }
 }
@@ -47,7 +58,7 @@ impl rerank::Config {
 impl decision::Config {
     fn launch(&self, host: &HostRef) -> Result<GufoDecisionService, Exit> {
         let config = gufo_decision::LaunchConfig {
-            model: &self.model,
+            model: or_empty(&self.model),
             served_model_names: ServedNames::new(self.served_model_names.iter().cloned()),
             context_tokens: self.context_tokens(),
         };
@@ -63,9 +74,9 @@ impl decision::Config {
             |host| self.launch(host),
             |launch| {
                 serve(&GufoCliServeModel {
-                    mmproj: GufoCliBytes::new(&self.mmproj),
+                    mmproj: bytes(&self.mmproj),
                     context: self.context_tokens(),
-                    ..parts(DECISION, launch, &self.model, &self.served_model_names)
+                    ..parts(DECISION, launch, or_empty(&self.model), &self.served_model_names)
                 })
             },
         )
@@ -81,7 +92,7 @@ impl media::Config {
     ) -> Result<GufoMediaService, Exit> {
         let config = gufo_media_service::ServeConfig {
             capability,
-            model: &self.model,
+            model: or_empty(&self.model),
             root: self.root.as_deref(),
             ttl_seconds: self.ttl_seconds,
             names: ServedNames::new(self.served_model_names.iter().cloned()),
@@ -100,7 +111,7 @@ impl media::Config {
         };
         with_launch(
             |host| self.launch(capability, host),
-            |launch| serve(&parts(kind, launch, &self.model, &self.served_model_names)),
+            |launch| serve(&parts(kind, launch, or_empty(&self.model), &self.served_model_names)),
         )
     }
 }
@@ -112,7 +123,7 @@ impl image::Config {
         let files = self.loras.iter().map(|(name, path)| Adapter::new(name, path));
         let defaults = self.lora_defaults.iter().map(|(name, scale)| Lora { name, scale: *scale });
         let config = LaunchConfig {
-            model: &self.model,
+            model: or_empty(&self.model),
             names: ServedNames::new(self.served_model_names.iter().cloned()),
             adapters: Adapters { files: files.collect(), defaults: defaults.collect() },
             // The parser accepts 2 to 100.
@@ -126,7 +137,7 @@ impl image::Config {
     pub(super) fn serve<R>(&self, serve: impl FnOnce(&GufoCliServeModel) -> R) -> R {
         with_launch(
             |host| self.launch(host),
-            |launch| serve(&parts(IMAGE, launch, &self.model, &self.served_model_names)),
+            |launch| serve(&parts(IMAGE, launch, or_empty(&self.model), &self.served_model_names)),
         )
     }
 }
@@ -135,7 +146,7 @@ impl video::Config {
     #[allow(unsafe_code)]
     fn launch(&self, host: &HostRef) -> Result<GufoVideoJobs, Exit> {
         let config = gufo_video_jobs::LaunchConfig {
-            model: &self.model,
+            model: or_empty(&self.model),
             root: self.root.as_deref(),
             ttl_seconds: self.ttl_seconds,
             aliases: self.served_model_names.clone(),
@@ -151,7 +162,7 @@ impl video::Config {
             |launch| {
                 serve(&GufoCliServeModel {
                     manifest: string(&self.manifest),
-                    ..parts(VIDEO, launch, &self.model, &self.served_model_names)
+                    ..parts(VIDEO, launch, or_empty(&self.model), &self.served_model_names)
                 })
             },
         )

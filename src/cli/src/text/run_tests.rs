@@ -228,8 +228,12 @@ fn the_provider_and_the_adapters_choose_who_runs() {
 #[test]
 fn a_command_ends_with_its_exit_code() {
     let runner = Provider { known: true, has_runner: true, ..Provider::default() };
-    let request =
-        Request { model: b"m".to_vec(), prompt: b"hi".to_vec(), raw: true, ..Request::default() };
+    let request = Request {
+        model: Some(b"m".to_vec()),
+        prompt: b"hi".to_vec(),
+        raw: true,
+        ..Request::default()
+    };
     for (fail, code) in [("", 0), ("engine", 1), ("load", 1), ("complete", 1)] {
         let fake = Fake { provider: runner.clone(), fail, ..Fake::default() };
         assert_eq!(run(fake, TextCommand::Prompt, &request), (code, false));
@@ -247,7 +251,7 @@ fn a_prompt_file_comes_before_the_text() {
     let file = directory.join("prompt.txt");
     std::fs::write(&file, b"a\nb\xff").unwrap();
     let request = |path: &std::path::Path, prompt: &[u8]| Request {
-        file: path.to_string_lossy().as_bytes().to_vec(),
+        file: Some(path.to_string_lossy().as_bytes().to_vec()),
         prompt: prompt.to_vec(),
         ..Request::default()
     };
