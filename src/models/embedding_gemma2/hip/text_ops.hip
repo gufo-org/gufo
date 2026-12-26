@@ -279,15 +279,47 @@ __global__ __launch_bounds__(HD / 2) void Attention(
   const std::uint16_t* k = key + start;
   const std::uint16_t* v = value + start;
   float base = -INFINITY, total = 0.0F;
-  for (int tile = begin; tile < stop; tile += 16, k += 16 * HD, v += 16 * HD) {
-    Sums score[kGroups] = {Sums{}, Sums{}};
+  // With four waves in a group, the keys and values of the next tile replace
+  // those of this one right after their last use, so that they arrive while the
+  // waves wait for each other. With eight waves that is slower.
+  constexpr bool kAhead = kWaves == 4;
+  // Registers of the queries, results, weights and scores.
+  constexpr int kFirst = kAhead ? 72 : 40;
+  Fragment keys[kColumns], values[kColumns];
+  const auto load = [&](Fragment& fragment, const std::uint16_t* from, int c) {
+    Barrier();
+    fragment = LoadFragment(from + c * 256, swizzled);
+    Barrier();
+  };
+  const auto load_all = [&](Fragment (&fragments)[kColumns],
+                            const std::uint16_t* from) {
 #pragma unroll
-    for (int c = 0; c < kColumns; ++c) {
-      const Fragment keys = LoadFragment(k + c * 256, swizzled);
-#pragma unroll
-      for (int g = 0; g < kGroups; ++g)
-        score[g] = Product(keys, q[g][c], score[g]);
+    for (int c = 0; c < kColumns; ++c)
+      fragments[c] = LoadFragment(from + c * 256, swizzled);
+  };
+  if (kAhead) {
+    load_all(keys, k);
+    load_all(values, v);
+  }
+  for (int tile = begin; tile < stop; tile += 16) {
+    if (!kAhead)
+      load_all(keys, k);
+    // The last tile reloads itself.
+    if (kAhead && tile + 16 < stop) {
+      k += 16 * HD;
+      v += 16 * HD;
     }
+    Sums score[kGroups] = {Sums{}, Sums{}};
+    // One register bank each for the three operands.
+    Repeat<kColumns>([&](auto c) {
+      Repeat<kGroups>([&](auto g) {
+        ProductIn<8 + c * 8, kFirst + 1 + (g * kColumns + c) * 8,
+                  kFirst + 134 + g * 8>(
+            keys[c], q[g][c], score[g]);
+      });
+      if (kAhead)
+        load(keys[c], k, c);
+    });
 #pragma unroll
     for (int g = 0; g < kGroups; ++g) {
       partial[wave][g][half * 2][slot] = score[g].s0123;
@@ -356,12 +388,20 @@ __global__ __launch_bounds__(HD / 2) void Attention(
           reinterpret_cast<const HalfFragment*>(weights[g * 16 + slot]);
       p[g] = __builtin_shufflevector(words[0], words[1], 0, 1, 2, 3, 4, 5, 6, 7);
     }
-#pragma unroll
-    for (int c = 0; c < kColumns; ++c) {
-      const Fragment values = LoadFragment(v + c * 256, swizzled);
-#pragma unroll
-      for (int g = 0; g < kGroups; ++g)
-        result[g][c] = Product(values, p[g], result[g][c]);
+    if (!kAhead)
+      load_all(values, v);
+    Repeat<kColumns>([&](auto c) {
+      Repeat<kGroups>([&](auto g) {
+        ProductIn<kFirst - 32 + c * 8, kFirst + 133 + g * 8,
+                  kFirst + 66 + (g * kColumns + c) * 8>(
+            values[c], p[g], result[g][c]);
+      });
+      if (kAhead)
+        load(values[c], v, c);
+    });
+    if (!kAhead) {
+      k += 16 * HD;
+      v += 16 * HD;
     }
   }
   SynchronizeShared();
