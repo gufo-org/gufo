@@ -1,0 +1,6 @@
+#ifndef GUFO_TESTS_CACHE_FAKE_HIPBLAS_H_
+#define GUFO_TESTS_CACHE_FAKE_HIPBLAS_H_
+
+enum hipblasStatus_t { HIPBLAS_STATUS_SUCCESS };
+
+#endif

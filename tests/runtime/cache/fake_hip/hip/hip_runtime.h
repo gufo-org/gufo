@@ -13,6 +13,7 @@ enum hipError_t {
   hipErrorInvalidValue,
   hipErrorOutOfMemory,
   hipErrorNotReady,
+  hipErrorUnknown,
   // Those that lose the device (IsDeviceLoss).
   hipErrorNoDevice,
   hipErrorDeinitialized,
@@ -23,7 +24,11 @@ enum hipError_t {
   hipErrorAssert,
   hipErrorContextIsDestroyed
 };
-enum hipMemcpyKind { hipMemcpyHostToDevice, hipMemcpyDeviceToHost };
+enum hipMemcpyKind {
+  hipMemcpyHostToDevice,
+  hipMemcpyDeviceToHost,
+  hipMemcpyDeviceToDevice
+};
 inline constexpr unsigned hipHostMallocDefault = 0;
 inline constexpr unsigned hipHostMallocCoherent = 1;
 inline constexpr unsigned hipHostRegisterDefault = 0;
@@ -43,6 +48,10 @@ hipError_t hipMalloc(void**, std::size_t);
 hipError_t hipFree(void*);
 hipError_t hipMemset(void*, int, std::size_t);
 hipError_t hipHostGetDevicePointer(void**, void*, unsigned);
+template<typename T>
+hipError_t hipMalloc(T** pointer, std::size_t bytes) {
+  return hipMalloc(reinterpret_cast<void**>(pointer), bytes);
+}
 hipError_t hipMallocManaged(void**, std::size_t, unsigned);
 hipError_t hipMemAdvise(const void*, std::size_t, hipMemoryAdvise, int);
 hipError_t hipGetLastError();
@@ -59,5 +68,9 @@ hipError_t hipEventSynchronize(hipEvent_t);
 hipError_t hipMemcpyAsync(void*, const void*, std::size_t, hipMemcpyKind,
                           hipStream_t);
 const char* hipGetErrorString(hipError_t);
+using hipGraph_t = void*;
+using hipGraphExec_t = void*;
+hipError_t hipGraphInstantiate(hipGraphExec_t*, hipGraph_t, void*, void*,
+                               unsigned long long);
 
 #endif
