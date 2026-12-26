@@ -871,6 +871,68 @@ void TestPlacement() {
                available, std::numeric_limits<std::uint64_t>::max()),
            false, "no_room"),
         "a saturated need reads on demand");
+  // Opt-in forced residency overrides storage medium but preserves the exact
+  // memory headroom guard (returning "no_room", never falling through to
+  // "solid_state").
+  Check(is(q::ChooseNgramPlacement(storage(StorageMedium::kSolidState), table,
+                                   available, needed,
+                                   q::kSlowNgramStorageLatency, true),
+           true, "env_forced"),
+        "forced residency promotes solid state when headroom fits");
+  Check(is(q::ChooseNgramPlacement(storage(StorageMedium::kUnknown), table,
+                                   available, needed,
+                                   q::kSlowNgramStorageLatency, true),
+           true, "env_forced"),
+        "forced residency promotes unknown storage when headroom fits");
+  Check(is(q::ChooseNgramPlacement(
+               storage(StorageMedium::kUnknown, microseconds(120)), table,
+               available, needed, q::kSlowNgramStorageLatency, true),
+           true, "env_forced"),
+        "forced residency promotes fast-probe storage when headroom fits");
+  Check(is(q::ChooseNgramPlacement(storage(StorageMedium::kSolidState), table,
+                                   needed + table, needed,
+                                   q::kSlowNgramStorageLatency, true),
+           true, "env_forced"),
+        "forced residency accepts exact headroom fit");
+  Check(is(q::ChooseNgramPlacement(storage(StorageMedium::kSolidState), table,
+                                   needed + table - 1, needed,
+                                   q::kSlowNgramStorageLatency, true),
+           false, "no_room"),
+        "forced residency refuses one byte short without solid_state fallback");
+  Check(is(q::ChooseNgramPlacement(storage(StorageMedium::kSolidState), table,
+                                   needed / 2, needed,
+                                   q::kSlowNgramStorageLatency, true),
+           false, "no_room"),
+        "forced residency refuses host below needed floor");
+  Check(is(q::ChooseNgramPlacement(storage(StorageMedium::kSolidState), table,
+                                   available,
+                                   std::numeric_limits<std::uint64_t>::max(),
+                                   q::kSlowNgramStorageLatency, true),
+           false, "no_room"),
+        "forced residency refuses saturated host_needed");
+  Check(is(q::ChooseNgramPlacement(storage(StorageMedium::kSolidState),
+                                   std::numeric_limits<std::uint64_t>::max(),
+                                   available, 0, q::kSlowNgramStorageLatency,
+                                   true),
+           false, "no_room"),
+        "forced residency refuses overflowing table_bytes");
+}
+
+void TestPleResidentEnvParsing() {
+  using q::PleResidentSetting;
+  Check(q::ParsePleResidentEnv(nullptr) == PleResidentSetting::kAuto,
+        "unset GUFO_PLE_RESIDENT selects auto");
+  Check(q::ParsePleResidentEnv("") == PleResidentSetting::kAuto,
+        "empty GUFO_PLE_RESIDENT selects auto");
+  Check(q::ParsePleResidentEnv("0") == PleResidentSetting::kAuto,
+        "GUFO_PLE_RESIDENT=0 selects auto");
+  Check(q::ParsePleResidentEnv("1") == PleResidentSetting::kForceResident,
+        "GUFO_PLE_RESIDENT=1 forces resident placement");
+  for (const char* bad :
+       {"10", "1abc", " 1", "1 ", "true", "yes", "-1", "2", "01"}) {
+    Check(q::ParsePleResidentEnv(bad) == PleResidentSetting::kInvalid,
+          "invalid GUFO_PLE_RESIDENT value is rejected");
+  }
 }
 
 // A table opened on demand becomes resident after load, keeps its values,
@@ -1098,6 +1160,7 @@ int main() {
   TestResidentTable();
   TestResidentReaderRows();
   TestPlacement();
+  TestPleResidentEnvParsing();
   TestPromoteAfterOpen();
   TestReaderRows();
   if (failures != 0) {

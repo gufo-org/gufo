@@ -10,6 +10,7 @@
 #include <bit>
 #include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <gufo/ext/experimental/ggml_dequant.hpp>
 #include <gufo/ext/platform/fs.hpp>
@@ -235,25 +236,48 @@ std::unique_ptr<NgramTable> NgramTable::OpenRows(
   return t;
 }
 
+PleResidentSetting ParsePleResidentEnv(const char* value) noexcept {
+  if (value == nullptr || *value == '\0') {
+    return PleResidentSetting::kAuto;
+  }
+  const std::string_view sv(value);
+  if (sv == "0") {
+    return PleResidentSetting::kAuto;
+  }
+  if (sv == "1") {
+    return PleResidentSetting::kForceResident;
+  }
+  return PleResidentSetting::kInvalid;
+}
+
+PleResidentSetting PleResidentFromEnv() noexcept {
+  return ParsePleResidentEnv(std::getenv("GUFO_PLE_RESIDENT"));
+}
+
 NgramPlacement ChooseNgramPlacement(const NgramStorage& storage,
                                     std::uint64_t table_bytes,
                                     std::uint64_t host_available,
                                     std::uint64_t host_needed,
-                                    std::chrono::microseconds slow) noexcept {
+                                    std::chrono::microseconds slow,
+                                    bool force_resident) noexcept {
   std::string_view slow_reason;
-  switch (storage.storage.medium) {
-    case platform::StorageMedium::kSolidState:
-      return {false, "solid_state"};
-    case platform::StorageMedium::kRotational:
-      slow_reason = "rotational";
-      break;
-    case platform::StorageMedium::kUnknown:
-      if (!storage.probe.has_value())
-        return {false, "unknown_storage"};
-      if (storage.probe->median < slow)
-        return {false, "probe_fast"};
-      slow_reason = "probe_slow";
-      break;
+  if (force_resident) {
+    slow_reason = "env_forced";
+  } else {
+    switch (storage.storage.medium) {
+      case platform::StorageMedium::kSolidState:
+        return {false, "solid_state"};
+      case platform::StorageMedium::kRotational:
+        slow_reason = "rotational";
+        break;
+      case platform::StorageMedium::kUnknown:
+        if (!storage.probe.has_value())
+          return {false, "unknown_storage"};
+        if (storage.probe->median < slow)
+          return {false, "probe_fast"};
+        slow_reason = "probe_slow";
+        break;
+    }
   }
   if (host_available < host_needed ||
       host_available - host_needed < table_bytes)

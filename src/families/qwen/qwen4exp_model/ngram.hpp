@@ -118,19 +118,34 @@ struct NgramStorage {
 struct NgramPlacement {
   bool resident{false};
   /// "solid_state", "unknown_storage", "probe_fast", "rotational",
-  /// "probe_slow", or "no_room" for slow storage the host cannot hold.
+  /// "probe_slow", "env_forced", or "no_room" when residency cannot fit.
   std::string_view reason;
 };
 
-/// Keeps the table resident when its storage is rotational or measured slow
-/// (median at or above `slow`) and `table_bytes` fit in `host_available`
-/// beyond `host_needed`, the memory the host keeps free plus what the
-/// server's sessions still claim. Anything else reads rows on demand, as on
-/// flash, where the page cache and the row cache serve repeated rows.
+/// Result of parsing `GUFO_PLE_RESIDENT`.
+/// Unset, empty or `"0"` selects default automatic placement; `"1"` requests
+/// resident placement subject to the host headroom guard; any other value is
+/// reported invalid and falls back to automatic placement.
+enum class PleResidentSetting { kAuto, kForceResident, kInvalid };
+
+/// Parses a `GUFO_PLE_RESIDENT` value string without reading the environment.
+[[nodiscard]] PleResidentSetting ParsePleResidentEnv(
+    const char* value) noexcept;
+
+/// Reads `GUFO_PLE_RESIDENT` from the process environment.
+[[nodiscard]] PleResidentSetting PleResidentFromEnv() noexcept;
+
+/// Keeps the table resident when `force_resident` is set, or when its storage
+/// is rotational or measured slow (median at or above `slow`), provided
+/// `table_bytes` fit in `host_available` beyond `host_needed`, the memory the
+/// host keeps free plus what the server's sessions still claim. Anything else
+/// reads rows on demand, as on flash, where the page cache and the row cache
+/// serve repeated rows.
 [[nodiscard]] NgramPlacement ChooseNgramPlacement(
     const NgramStorage& storage, std::uint64_t table_bytes,
     std::uint64_t host_available, std::uint64_t host_needed,
-    std::chrono::microseconds slow = kSlowNgramStorageLatency) noexcept;
+    std::chrono::microseconds slow = kSlowNgramStorageLatency,
+    bool force_resident = false) noexcept;
 
 /// Reads n-gram embedding rows from the model file through the OS cache, with
 /// a bounded cache of encoded rows; or, once resident, from a copy of every

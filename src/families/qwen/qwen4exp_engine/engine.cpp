@@ -522,8 +522,14 @@ void Model::PlaceNgramTable(std::uint64_t host_needed) {
   const auto storage = ngram_->DescribeStorage();
   const auto table_bytes = ngram_->EncodedBytes();
   const auto available = ext::HostAvailableBytes();
-  const auto placement =
-      ChooseNgramPlacement(storage, table_bytes, available, host_needed);
+  const auto env_setting = PleResidentFromEnv();
+  if (env_setting == PleResidentSetting::kInvalid)
+    server::Logger::Warn("loader",
+                         "event=ngram_table_env_ignored var=GUFO_PLE_RESIDENT "
+                         "reason=invalid_value expected=0|1");
+  const auto placement = ChooseNgramPlacement(
+      storage, table_bytes, available, host_needed, kSlowNgramStorageLatency,
+      env_setting == PleResidentSetting::kForceResident);
   std::string line =
       "event=ngram_table device=" + storage.storage.device + " medium=" +
       std::string(platform::StorageMediumName(storage.storage.medium));
