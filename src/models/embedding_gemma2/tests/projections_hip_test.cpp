@@ -310,6 +310,40 @@ void TestExactProjection(std::uint32_t rows, std::uint32_t channels,
   for (std::uint32_t c = 0; c < channels; ++c)
     Check(actual[std::size_t{rows} * channels + c] == 7.0F,
           "exact projection writes behind the last row");
+
+  // The other uses of the same sums, which are right as of here.
+  const hip::Range next{-0.25F, 1.0F};
+  const std::uint32_t padded = hip::PaddedRows(rows);
+  const Device<Bf16> gated(PackedWeights(weight, true)),
+      swish(std::vector<Bf16>(std::size_t{padded} * channels * 3, Round(kNan)));
+  const Device<float> glu(
+      std::vector<float>(std::size_t{rows + 1} * channels / 2, 7.0F));
+  hip::LaunchExactProjection(hip::ExactUse::kSwish, w.get(), parts.get(), rows,
+                             swish.get(), channels, inner, out, next, stream);
+  hip::LaunchExactProjection(hip::ExactUse::kGlu, gated.get(), parts.get(),
+                             rows, glu.get(), channels, inner, out, {}, stream);
+  const std::vector<Bf16> swished = swish.Read(stream);
+  const std::vector<float> glued = glu.Read(stream);
+  const auto close = [](double value, double expected) {
+    return std::abs(value - expected) <= 0x1p-21 * std::abs(expected);
+  };
+  for (std::uint32_t r = 0; r < rows; ++r) {
+    const float* const sums = actual.data() + std::size_t{r} * channels;
+    for (std::uint32_t c = 0; c < channels; ++c) {
+      double value = 0.0;
+      for (std::uint32_t p = 0; p < 3; ++p)
+        value += Load(swished[hip::PackedIndex(padded, r, p * channels + c)]);
+      const double x = sums[c];
+      Check(close(value, std::clamp<double>(x / (1.0 + std::exp(-x)), next.low,
+                                            next.high)),
+            "swish of an exact projection differs from the oracle");
+    }
+    for (std::uint32_t c = 0; c < channels / 2; ++c)
+      Check(close(glued[std::size_t{r} * channels / 2 + c],
+                  sums[c] / (1.0 + std::exp(-double{sums[channels / 2 + c]}))),
+            "gated exact projection differs from the oracle");
+  }
+  Check(glued.back() == 7.0F, "gated exact projection writes too much");
 }
 
 }  // namespace

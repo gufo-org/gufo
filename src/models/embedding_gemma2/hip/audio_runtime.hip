@@ -548,11 +548,10 @@ const float* AudioRuntime::Run(const AudioFeatures& features,
       last.range = a.Input(next + "ffw_layer_1");
     }
     a.Rows(last, n);
-    if (is_cancelled) {
-      HIP_CHECK(hipStreamSynchronize(a.stream));
-      if (is_cancelled())
-        throw std::runtime_error("audio encoding cancelled");
-    }
+    // Without waiting for the layer: the launches so far still run, but a whole
+    // clip takes at most some 50 ms.
+    if (is_cancelled && is_cancelled())
+      throw std::runtime_error("audio encoding cancelled");
   }
   a.Project(ExactUse::kStore, "audio_tower.output_proj.weight", a.parts,
             a.projected.data, n, 1536, 1024);

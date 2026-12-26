@@ -47,8 +47,8 @@ __device__ __forceinline__ void StoreExactLanes(std::uint16_t* parts, int rows,
     // Two lanes share a 32-bit store.
     const unsigned upper = SplitUpper(x);
     const unsigned next = __builtin_amdgcn_mov_dpp8(
-        upper, 1 | 0 << 3 | 3 << 6 | 2 << 9 | 5 << 12 | 4 << 15 | 7 << 18 |
-                   6 << 21);
+        upper,
+        1 | 0 << 3 | 3 << 6 | 2 << 9 | 5 << 12 | 4 << 15 | 7 << 18 | 6 << 21);
     if (threadIdx.x % 2 == 0)
       *reinterpret_cast<unsigned*>(
           parts + PackedIndex(PaddedRows(rows), row, p * width + column)) =

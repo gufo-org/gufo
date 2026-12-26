@@ -133,18 +133,20 @@ struct Complex {
 // algorithm for hypot(a,b)"), as glibc does.
 [[gnu::always_inline]] inline void Magnitude(const Complex& x,
                                              Lanes& magnitude) {
-  const Lanes real = x.real < 0.0 ? -x.real : x.real;
-  const Lanes imag = x.imag < 0.0 ? -x.imag : x.imag;
-  const Lanes a = real < imag ? imag : real, b = real < imag ? real : imag;
-  Lanes root = a * a + b * b;
-  for (std::size_t lane = 0; lane < kLanes; ++lane)
-    root[lane] = std::sqrt(root[lane]);
-  const Lanes near = root - b, far = root - a;
-  const Lanes error =
-      root <= 2.0 * b
-          ? a * (2.0 * near - a) + (near - 2.0 * (a - b)) * near
-          : 2.0 * far * (a - 2.0 * b) + ((4.0 * far - b) * b + far * far);
-  magnitude = b <= a * 0x1p-54 ? a + b : root - error / (2.0 * root);
+  for (std::size_t lane = 0; lane < kLanes; ++lane) {
+    const double real = std::abs(x.real[lane]), imag = std::abs(x.imag[lane]);
+    const double a = real < imag ? imag : real, b = real < imag ? real : imag;
+    const double root = std::sqrt(a * a + b * b);
+    const double near = root - b, far = root - a;
+    const double near_error =
+        a * (2.0 * near - a) + (near - 2.0 * (a - b)) * near;
+    const double far_error =
+        2.0 * far * (a - 2.0 * b) + ((4.0 * far - b) * b + far * far);
+    const double error = root <= 2.0 * b ? near_error : far_error;
+    // Only a root of zero has no quotient.
+    const double sum = a + b, corrected = root - error / (2.0 * root);
+    magnitude[lane] = b <= a * 0x1p-54 ? sum : corrected;
+  }
 }
 
 // The features of up to eight frames from `first` on.
