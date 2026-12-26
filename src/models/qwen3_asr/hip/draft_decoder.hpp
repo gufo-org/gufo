@@ -89,7 +89,9 @@ public:
 
   /// Makes the three-bit copy on `stream` and waits. Returns false and holds
   /// nothing for a shape it does not cover or without the device memory.
-  [[nodiscard]] bool Create(const DraftSource& source, hipStream_t stream);
+  /// With `counting` it only adds up the memory it would take.
+  [[nodiscard]] bool Create(const DraftSource& source, hipStream_t stream,
+                            gufo::hip::BufferSink* counting = nullptr);
 
   [[nodiscard]] explicit operator bool() const {
     return allocation_ != nullptr;

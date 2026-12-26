@@ -11,6 +11,10 @@
 #include "src/families/qwen/eager/eager_ops.hpp"
 #include "src/families/qwen/eager/packed_rows.hpp"
 
+namespace gufo::hip {
+class BufferSink;
+}
+
 namespace gufo::models::qwen3_tts::hip {
 
 inline constexpr std::size_t kPredictorProgramMaxFrames = 8;
@@ -57,8 +61,10 @@ public:
 
   /// Prepares the program on `stream` and waits. Returns false and holds
   /// nothing for a shape it does not cover or without the device memory.
+  /// With `counting` it only adds up the memory it would take.
   [[nodiscard]] bool Create(const PredictorProgramSource& source,
-                            hipStream_t stream);
+                            hipStream_t stream,
+                            gufo::hip::BufferSink* counting = nullptr);
 
   [[nodiscard]] explicit operator bool() const {
     return allocation_ != nullptr;

@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <limits>
 #include <memory>
@@ -70,7 +71,10 @@ template<typename Element>
 class DeviceBuffer {
 public:
   DeviceBuffer() = default;
-  explicit DeviceBuffer(std::size_t count) { Reset(count); }
+  explicit DeviceBuffer(std::size_t count,
+                        gufo::hip::BufferSink* counting = nullptr) {
+    Reset(count, counting);
+  }
   ~DeviceBuffer() {
     if (data_ != nullptr) {
       (void)hipFree(data_);
@@ -91,7 +95,8 @@ public:
     }
     return *this;
   }
-  void Reset(std::size_t count) {
+  /// With `counting` the request is only added up and there is no memory.
+  void Reset(std::size_t count, gufo::hip::BufferSink* counting = nullptr) {
     if (data_ != nullptr) {
       RequireHip(hipFree(data_), "hipFree Qwen3-ASR buffer");
       data_ = nullptr;
@@ -102,6 +107,11 @@ public:
     }
     if (count > std::numeric_limits<std::size_t>::max() / sizeof(Element)) {
       throw std::overflow_error("Qwen3-ASR HIP buffer size overflow");
+    }
+    if (counting != nullptr) {
+      (void)counting->Loose(&data_, count * sizeof(Element), "buffer");
+      count_ = count;
+      return;
     }
     RequireHip(
         hipMalloc(reinterpret_cast<void**>(&data_), count * sizeof(Element)),
@@ -129,20 +139,24 @@ const Tensor& RequireTensor(const TensorStore& store, std::string_view name,
 
 DeviceBuffer<hip_bfloat16> UploadBfloat16FromFile(
     const TensorStore& store, std::string_view name,
-    std::span<const std::uint64_t> shape, gufo::hip::WeightUpload& upload) {
+    std::span<const std::uint64_t> shape, gufo::hip::WeightUpload* upload,
+    gufo::hip::BufferSink* counting) {
   const Tensor& tensor = RequireTensor(store, name, shape);
   const auto elements = tensor.NumElements();
   if (!elements.has_value()) {
     throw std::runtime_error("invalid Qwen3-ASR tensor size: " +
                              std::string(name));
   }
-  DeviceBuffer<hip_bfloat16> result(*elements);
+  DeviceBuffer<hip_bfloat16> result(*elements, counting);
+  if (counting != nullptr) {
+    return result;
+  }
   std::string error;
   const bool copied =
-      upload.CopyMapped(tensor.data, tensor.byte_count, result.get(), &error);
+      upload->CopyMapped(tensor.data, tensor.byte_count, result.get(), &error);
   if (!copied) {
     // Drain earlier copies before this local destination can be destroyed.
-    (void)upload.Finish(&error);
+    (void)upload->Finish(&error);
     throw std::runtime_error(error);
   }
   return result;
@@ -184,7 +198,17 @@ struct EncoderLayerWeights {
 }  // namespace
 
 struct AudioEncoderHipRuntime::Impl {
-  explicit Impl(LoadResult loaded) : model(std::move(loaded)) {
+  /// With `load_count` it goes through the load without a device and adds up
+  /// what the load would take. Such an object serves nothing else.
+  explicit Impl(LoadResult loaded, gufo::hip::LoadCount* load_count = nullptr)
+      : count(load_count),
+        model(std::move(loaded)),
+        finite_flag(1U, count != nullptr ? &count->buffers : nullptr) {
+    if (count != nullptr) {
+      LoadWeights();
+      LoadEncoderWeights();
+      return;
+    }
     RequireHip(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking),
                "hipStreamCreate Qwen3-ASR audio encoder");
     RequireHipblas(hipblasCreate(&blas), "hipblasCreate Qwen3-ASR");
@@ -216,7 +240,8 @@ struct AudioEncoderHipRuntime::Impl {
   DeviceBuffer<hip_bfloat16> UploadBfloat16(
       const TensorStore& store, std::string_view name,
       std::span<const std::uint64_t> shape) {
-    return UploadBfloat16FromFile(store, name, shape, *weight_upload);
+    return UploadBfloat16FromFile(store, name, shape, weight_upload.get(),
+                                  count != nullptr ? &count->weights : nullptr);
   }
 
   void BeginWeightUpload() {
@@ -238,6 +263,9 @@ struct AudioEncoderHipRuntime::Impl {
                                                std::string_view name) {
     auto original = UploadBfloat16(
         store, name, std::array<std::uint64_t, 4>{480, 480, 3, 3});
+    if (count != nullptr) {
+      return original;  // the packed copy has its size and replaces it
+    }
     FinishWeightUpload();
     DeviceBuffer<hip_bfloat16> packed(original.size());
     LaunchPackConvolutionWeights(original.get(), packed.get(), stream);
@@ -568,6 +596,7 @@ struct AudioEncoderHipRuntime::Impl {
     };
   }
 
+  gufo::hip::LoadCount* count{nullptr};
   LoadResult model;
   hipStream_t stream{nullptr};
   hipblasHandle_t blas{nullptr};
@@ -607,7 +636,7 @@ struct AudioEncoderHipRuntime::Impl {
   DeviceBuffer<float> projection;
   DeviceBuffer<float> ffn;
   DeviceBuffer<hip_bfloat16> ffn_bfloat16;
-  DeviceBuffer<std::uint32_t> finite_flag{1U};
+  DeviceBuffer<std::uint32_t> finite_flag;
   std::unique_ptr<gufo::hip::WeightUpload> weight_upload;
 };
 
@@ -630,6 +659,16 @@ std::unique_ptr<AudioEncoderHipRuntime> AudioEncoderHipRuntime::Create(
     SetError(error, exception.what());
     return nullptr;
   }
+}
+
+bool AudioEncoderHipRuntime::Count(const std::string& model_root,
+                                   gufo::hip::LoadCount& count) {
+  LoadResult loaded = LoadModelDirectory(model_root);
+  if (!loaded.ok) {
+    return false;
+  }
+  const Impl planned(std::move(loaded), &count);
+  return true;
 }
 
 bool AudioEncoderHipRuntime::EncodeFrontend(std::span<const float> log_mel,

@@ -90,3 +90,14 @@ if(TARGET gufo_qwen3_tts_hip)
     ${GUFO_EXTENSION_BUILD_ROOT}/hip
   )
 endif()
+
+if(BUILD_TESTING)
+  # Every load-time buffer is counted by the announced memory need.
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME qwen3_tts.uncounted_allocations
+    COMMAND ${Python3_EXECUTABLE}
+      ${PROJECT_SOURCE_DIR}/tests/runtime/hip/uncounted_allocations_test.py
+      ${CMAKE_CURRENT_LIST_DIR}/tests/uncounted_allocations.json)
+  set_tests_properties(qwen3_tts.uncounted_allocations PROPERTIES
+    LABELS "cpu;repository;qwen3-tts" TIMEOUT 30)
+endif()

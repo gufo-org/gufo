@@ -8,6 +8,10 @@
 
 #include "src/models/qwen3_tts/audio.hpp"
 
+namespace gufo::hip {
+struct LoadCount;
+}
+
 namespace gufo::models::qwen3_tts::hip {
 
 struct SpeakerEncoderOutput {
@@ -52,6 +56,10 @@ public:
 
   [[nodiscard]] static std::unique_ptr<SpeakerEncoderHipRuntime> Create(
       const std::string& model_root, std::string* error = nullptr);
+  /// Adds what Create() would allocate to `count`, without a device. False
+  /// when the files cannot be read.
+  [[nodiscard]] static bool Count(const std::string& model_root,
+                                  gufo::hip::LoadCount& count);
 
   [[nodiscard]] bool Encode(const AudioBuffer& audio,
                             SpeakerEncoderOutput* output,

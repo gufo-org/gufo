@@ -14,6 +14,10 @@
 #include "src/models/qwen3_tts/prompt.hpp"
 #include "src/models/qwen3_tts/synthesis.hpp"
 
+namespace gufo::hip {
+struct LoadCount;
+}
+
 namespace gufo::models::qwen3_tts::hip {
 
 struct TalkerPrefillOutput {
@@ -163,6 +167,11 @@ public:
   [[nodiscard]] static std::unique_ptr<TalkerHipRuntime> Create(
       const std::string& model_root, std::size_t maximum_tokens,
       std::string* error = nullptr);
+  /// Adds what Create() would allocate to `count`, without a device. False
+  /// when the files cannot be read.
+  [[nodiscard]] static bool Count(const std::string& model_root,
+                                  std::size_t maximum_tokens,
+                                  gufo::hip::LoadCount& count);
 
   [[nodiscard]] bool Prefill(std::span<const float> input_embeddings,
                              std::size_t tokens, TalkerPrefillOutput* output,

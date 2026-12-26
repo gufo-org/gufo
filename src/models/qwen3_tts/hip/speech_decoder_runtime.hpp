@@ -8,6 +8,10 @@
 #include <string>
 #include <vector>
 
+namespace gufo::hip {
+struct LoadCount;
+}
+
 namespace gufo::models::qwen3_tts::hip {
 
 struct SpeechDecoderTrace {
@@ -79,6 +83,10 @@ public:
 
   [[nodiscard]] static std::unique_ptr<SpeechDecoderHipRuntime> Create(
       const std::string& model_root, std::string* error = nullptr);
+  /// Adds what Create() would allocate to `count`, without a device. False
+  /// when the files cannot be read.
+  [[nodiscard]] static bool Count(const std::string& model_root,
+                                  gufo::hip::LoadCount& count);
 
   [[nodiscard]] bool Decode(std::span<const std::uint32_t> codes,
                             std::size_t frames, SpeechDecoderOutput* output,

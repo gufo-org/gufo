@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -861,7 +862,8 @@ void PredictorProgram::Free() {
 }
 
 bool PredictorProgram::Create(const PredictorProgramSource& source,
-                              hipStream_t stream) {
+                              hipStream_t stream,
+                              gufo::hip::BufferSink* counting) {
   Free();
   const std::size_t layers = source.layers.size();
   const std::size_t passes = source.heads.size();
@@ -901,6 +903,8 @@ bool PredictorProgram::Create(const PredictorProgramSource& source,
       reserve(kMaxFrames * kSpareWeights * sizeof(double));
   const std::size_t keys_at = reserve(kCaches);
   const std::size_t values_at = reserve(kCaches);
+  if (counting != nullptr)
+    return counting->Loose(&allocation_, total, "program");
   if (hipMalloc(&allocation_, total) != hipSuccess) {
     allocation_ = nullptr;
     return false;
