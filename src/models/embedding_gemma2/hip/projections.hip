@@ -18,7 +18,9 @@ constexpr std::size_t kSmallRows = 256;
 __global__ __launch_bounds__(kTileThreads) void Projection(
     const std::uint16_t* weight, const std::uint16_t* input, int rows,
     float* output, int channels, int inner) {
-  const Tile tile = WaveTile();
+  Tile tile = WaveTile();
+  tile.channel = blockIdx.x * 64;
+  tile.row = blockIdx.y * 64;
   if (tile.row >= rows)
     return;
   Sums own[kTileFragments];
@@ -450,7 +452,7 @@ void LaunchProjection(const void* weight, const void* input, std::size_t rows,
         output, static_cast<int>(channels), static_cast<int>(inner));
     return;
   }
-  Projection<<<ProjectionGrid(rows, channels, inner), kTileThreads, 0,
+  Projection<<<dim3(channels / 64, PaddedRows(rows) / 64), kTileThreads, 0,
                stream>>>(static_cast<const std::uint16_t*>(weight),
                          static_cast<const std::uint16_t*>(input),
                          static_cast<int>(rows), output,
