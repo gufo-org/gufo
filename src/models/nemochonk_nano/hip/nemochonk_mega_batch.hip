@@ -77,11 +77,30 @@ __device__ inline int BatchPairConvGroup(int p, int u) {
   return 4 * kGdpHeads + (u - 8) * (kGdpHeads / 2) + p;
 }
 
+/// A block's head pair and its index among the pair's blocks: `proj`
+/// projection blocks, then `gdp` conv and recurrence blocks.
+struct BatchPairBlock {
+  int pair, lb;
+};
+
+/// Block b of the pairs' range: a pair's conv and recurrence blocks come after
+/// the next pair's projection. Right behind their own projection they fill the
+/// wave slots while they wait for it, and no block is left to read weights.
+__device__ inline BatchPairBlock BatchPairAt(int b, int proj, int gdp) {
+  if (b < proj)
+    return {0, b};
+  b -= proj;
+  const int p = b / (proj + gdp), r = b % (proj + gdp);
+  if (p + 1 == kBPairs)  // no next pair
+    return {p, proj + r};
+  return r < proj ? BatchPairBlock{p + 1, r} : BatchPairBlock{p, r};
+}
+
 /// Blocks in index order; a wave only waits for lower-indexed blocks (or
 /// earlier waves of its own block):
 ///   [P::kAb * nch]  projection rows alpha and beta (nch token chunks)
 ///   [prep]              GdpPrep, a wave per row
-///   per head pair p:
+///   per head pair p, ordered by BatchPairAt:
 ///     [P::kPair * nch]  the pair's q, k and v projection rows
 ///     [gdp]   per lane its 11 GdpConv waves, then per lane its 32 GdpRecur
 ///             waves
@@ -140,6 +159,9 @@ __global__ __launch_bounds__(kBThreads) __attribute__((
   };
   // The projection blocks first, through one call site.
   const int b0 = static_cast<int>(blockIdx.x);
+  BatchPairBlock at{};
+  if (b0 >= pairs_begin && b0 < pairs_end)
+    at = BatchPairAt(b0 - pairs_begin, pair_proj, pair_blocks - pair_proj);
   int pb = -1;  // projection block within its range
   int row_base = 0;
   unsigned* word = nullptr;
@@ -148,12 +170,10 @@ __global__ __launch_bounds__(kBThreads) __attribute__((
     row_base = kBAbOff + P::kRows * (pb / nch);
     word = sync + kBSyncAb;
   } else if (b0 >= pairs_begin && b0 < pairs_end) {
-    const int p = (b0 - pairs_begin) / pair_blocks;
-    const int lb = (b0 - pairs_begin) % pair_blocks;
-    if (lb < pair_proj) {
-      pb = lb;
-      row_base = BatchPairProjRow<kPR>(p, pb / nch);
-      word = sync + kBSyncPair + p;
+    if (at.lb < pair_proj) {
+      pb = at.lb;
+      row_base = BatchPairProjRow<kPR>(at.pair, pb / nch);
+      word = sync + kBSyncPair + at.pair;
     }
   } else if (b0 >= pairs_end && b0 < gate_end) {
     pb = b0 - pairs_end;
@@ -188,9 +208,8 @@ __global__ __launch_bounds__(kBThreads) __attribute__((
     return;
   }
   if (b0 < pairs_end) {
-    const int p = (b0 - pairs_begin) / pair_blocks;
-    const int u =
-        ((b0 - pairs_begin) % pair_blocks - pair_proj) * kBWaves + wave;
+    const int p = at.pair;
+    const int u = (at.lb - pair_proj) * kBWaves + wave;
     if (u < kBPairConv * nl) {
       const GdpBatchLane& L = A.lane[u / kBPairConv];
       const std::size_t t = static_cast<std::size_t>(L.row0);
