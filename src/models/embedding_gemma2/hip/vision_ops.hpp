@@ -10,12 +10,20 @@ namespace gufo::models::embedding_gemma2::hip {
 // row-major patches, no padded keys. Void buffers and weights are BF16;
 // the residual stream and GEMM outputs stay float32.
 
+/// Patches that the attention's queries, keys and values have memory for: the
+/// attention reads whole tiles of 16.
+__host__ __device__ constexpr std::uint32_t VisionPaddedPatches(
+    std::size_t patches) {
+  return static_cast<std::uint32_t>((patches + 15) / 16 * 16);
+}
+
 void LaunchVisionPixels(const float* pixels, void* bf16, std::size_t count,
                         hipStream_t stream);
 void LaunchVisionPositions(const float* projected, const void* table,
                            float* state, std::size_t patches,
                            std::uint32_t columns, hipStream_t stream);
 /// Head RMS normalization (unweighted for V) and independent x/y axial RoPE.
+/// Writes `query`, `key` and `value` in the order LaunchVisionAttention reads.
 void LaunchVisionQkv(const float* qkv, const void* query_norm,
                      const void* key_norm, void* query, void* key, void* value,
                      std::size_t patches, std::uint32_t columns,

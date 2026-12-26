@@ -378,9 +378,10 @@ void EncoderRuntime::Impl::ReserveVision(std::size_t soft_tokens) {
   v.state = DeviceBuffer(n * h * sizeof(float));
   v.normed = DeviceBuffer(n * h * 2);
   v.qkv = DeviceBuffer(n * h * 3 * sizeof(float));
-  v.query = DeviceBuffer(n * h * 2);
-  v.key = DeviceBuffer(n * h * 2);
-  v.value = DeviceBuffer(n * h * 2);
+  const std::size_t padded = VisionPaddedPatches(n);
+  v.query = DeviceBuffer(padded * h * 2);
+  v.key = DeviceBuffer(padded * h * 2);
+  v.value = DeviceBuffer(padded * h * 2);
   v.context = DeviceBuffer(n * h * 2);
   v.temp = DeviceBuffer(n * h * sizeof(float));
   v.gate_up = DeviceBuffer(std::min(n, kChunkTokens) * 6144 * sizeof(float));

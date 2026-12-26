@@ -31,6 +31,16 @@ if (ENGINE_ENABLE_HIP AND TARGET gufo_embedding_gemma2_hip)
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE)
 
+  add_executable(embedding_gemma2_vision_hip_test vision_hip_test.cpp)
+  target_link_libraries(embedding_gemma2_vision_hip_test PRIVATE
+    gufo_embedding_gemma2_hip hip::host)
+  add_test(NAME embedding_gemma2_vision_hip_test
+    COMMAND embedding_gemma2_vision_hip_test)
+  set_tests_properties(embedding_gemma2_vision_hip_test PROPERTIES
+    LABELS "hip;gpu;models;embedding-gemma2;vision;quality;embedding-gemma2-gpu"
+    SKIP_RETURN_CODE 77
+    RUN_SERIAL TRUE)
+
   add_executable(embedding_gemma2_encoder_hip_test encoder_hip_test.cpp)
   target_link_libraries(embedding_gemma2_encoder_hip_test PRIVATE
     gufo_embedding_gemma2_hip gufo_embedding_gemma2_reference hip::host)
