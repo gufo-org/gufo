@@ -1166,14 +1166,16 @@ TEST_CASE("TestRawCompletionStreaming") {
             std::pair{"/v1/responses", R"({"input":"hello","stream":true})"},
         }) {
       const auto failed = server.Post(path, body);
-      ExpectStatus(failed, failure == 6 ? 200 : 500);
+      // A prompt that does not fit is the client's error.
+      ExpectStatus(failed, failure == 6 ? 200 : failure == 1 ? 400 : 500);
       assert(failed.find("\"message\":\"" + message + "\"") !=
              std::string::npos);
       if (failure != 6) {
         assert(failed.find("Content-Type: application/json") !=
                std::string::npos);
         assert(failed.find("data: ") == std::string::npos);
-        assert(failed.find("\"code\":\"server_exception\"") !=
+        assert(failed.find(failure == 1 ? "\"code\":\"context_length_exceeded\""
+                                        : "\"code\":\"server_exception\"") !=
                std::string::npos);
         continue;
       }
@@ -1216,7 +1218,7 @@ TEST_CASE("TestGenerationFailureLogsCause") {
   auto* previous_sink = std::clog.rdbuf(output.rdbuf());
   {
     RunningServer server;
-    for (const int failure : {1, 6}) {
+    for (const int failure : {4, 6}) {
       server.backend->failure = failure;
       for (const auto* path :
            {"/v1/completions", "/v1/chat/completions", "/v1/responses"}) {
@@ -1240,7 +1242,8 @@ TEST_CASE("TestGenerationFailureLogsCause") {
     return found;
   };
   // Before streaming, the HTTP handler logs the cause with the request ID.
-  assert(count("event=server_exception reason=context exceeded") == 3);
+  assert(count("event=server_exception reason=unspecified launch failure") ==
+         3);
   // After streaming starts, each endpoint logs it once beside its stable code.
   assert(count("[ERROR] [chat] context exceeded") == 3);
 }

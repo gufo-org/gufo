@@ -1252,17 +1252,17 @@ Date: <date>\r\n
 \r\n
 {"error":{"message":"context exceeded","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- failure 1 stream: POST /v1/completions
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 X-Request-Id: r6111\r\n
-Content-Length: 90\r\n
+Content-Length: 104\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
-{"error":{"message":"context exceeded","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"context exceeded","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- failure 2: POST /v1/completions
 HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
@@ -1276,17 +1276,17 @@ Date: <date>\r\n
 \r\n
 {"error":{"message":"invalid prompt","type":"invalid_request_error","code":"invalid_prompt"}}
 --- failure 2 stream: POST /v1/completions
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 X-Request-Id: r6113\r\n
-Content-Length: 88\r\n
+Content-Length: 93\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
-{"error":{"message":"invalid prompt","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"invalid prompt","type":"invalid_request_error","code":"invalid_prompt"}}
 --- failure 4: POST /v1/completions
 HTTP/1.1 500 Internal Server Error\r\n
 Content-Type: application/json\r\n
@@ -1423,17 +1423,17 @@ Date: <date>\r\n
 \r\n
 {"error":{"message":"prompt exceeds the context","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- failure 9 stream: POST /v1/completions
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 X-Request-Id: r6123\r\n
-Content-Length: 100\r\n
+Content-Length: 114\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
-{"error":{"message":"prompt exceeds the context","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"prompt exceeds the context","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- no memory: POST /v1/completions
 HTTP/1.1 503 Service Unavailable\r\n
 Content-Type: application/json\r\n
@@ -1678,17 +1678,17 @@ Date: <date>\r\n
 \r\n
 {"error":{"message":"context exceeded","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- failure 1 stream: POST /v1/chat/completions
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 X-Request-Id: r6139\r\n
-Content-Length: 90\r\n
+Content-Length: 104\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
-{"error":{"message":"context exceeded","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"context exceeded","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- failure 2: POST /v1/chat/completions
 HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
@@ -1702,17 +1702,17 @@ Date: <date>\r\n
 \r\n
 {"error":{"message":"invalid prompt","type":"invalid_request_error","code":"invalid_prompt"}}
 --- failure 2 stream: POST /v1/chat/completions
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 X-Request-Id: r6141\r\n
-Content-Length: 88\r\n
+Content-Length: 93\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
-{"error":{"message":"invalid prompt","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"invalid prompt","type":"invalid_request_error","code":"invalid_prompt"}}
 --- failure 4: POST /v1/chat/completions
 HTTP/1.1 500 Internal Server Error\r\n
 Content-Type: application/json\r\n
@@ -1857,17 +1857,17 @@ Date: <date>\r\n
 \r\n
 {"error":{"message":"prompt exceeds the context","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- failure 9 stream: POST /v1/chat/completions
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 X-Request-Id: r6151\r\n
-Content-Length: 100\r\n
+Content-Length: 114\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
-{"error":{"message":"prompt exceeds the context","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"prompt exceeds the context","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- no memory: POST /v1/chat/completions
 HTTP/1.1 503 Service Unavailable\r\n
 Content-Type: application/json\r\n
@@ -2199,17 +2199,17 @@ Date: <date>\r\n
 \r\n
 {"error":{"message":"context exceeded","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- failure 1 stream: POST /v1/responses
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 X-Request-Id: r6167\r\n
-Content-Length: 90\r\n
+Content-Length: 104\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
-{"error":{"message":"context exceeded","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"context exceeded","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- failure 2: POST /v1/responses
 HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
@@ -2223,17 +2223,17 @@ Date: <date>\r\n
 \r\n
 {"error":{"message":"invalid prompt","type":"invalid_request_error","code":"invalid_prompt"}}
 --- failure 2 stream: POST /v1/responses
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 X-Request-Id: r6169\r\n
-Content-Length: 88\r\n
+Content-Length: 93\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
-{"error":{"message":"invalid prompt","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"invalid prompt","type":"invalid_request_error","code":"invalid_prompt"}}
 --- failure 4: POST /v1/responses
 HTTP/1.1 500 Internal Server Error\r\n
 Content-Type: application/json\r\n
@@ -2395,17 +2395,17 @@ Date: <date>\r\n
 \r\n
 {"error":{"message":"prompt exceeds the context","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- failure 9 stream: POST /v1/responses
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 X-Request-Id: r6179\r\n
-Content-Length: 100\r\n
+Content-Length: 114\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
-{"error":{"message":"prompt exceeds the context","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"prompt exceeds the context","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- no memory: POST /v1/responses
 HTTP/1.1 503 Service Unavailable\r\n
 Content-Type: application/json\r\n
@@ -2692,17 +2692,17 @@ Date: <date>\r\n
 \r\n
 {"error":{"message":"context exceeded","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- failure 1 stream: POST /v1/messages
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 X-Request-Id: r6195\r\n
-Content-Length: 90\r\n
+Content-Length: 104\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
-{"error":{"message":"context exceeded","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"context exceeded","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- failure 2: POST /v1/messages
 HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
@@ -2716,17 +2716,17 @@ Date: <date>\r\n
 \r\n
 {"error":{"message":"invalid prompt","type":"invalid_request_error","code":"invalid_prompt"}}
 --- failure 2 stream: POST /v1/messages
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 X-Request-Id: r6197\r\n
-Content-Length: 88\r\n
+Content-Length: 93\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
-{"error":{"message":"invalid prompt","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"invalid prompt","type":"invalid_request_error","code":"invalid_prompt"}}
 --- failure 4: POST /v1/messages
 HTTP/1.1 500 Internal Server Error\r\n
 Content-Type: application/json\r\n
@@ -2888,17 +2888,17 @@ Date: <date>\r\n
 \r\n
 {"error":{"message":"prompt is too long: 300000 tokens > 262143 maximum","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- failure 9 stream: POST /v1/messages
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 X-Request-Id: r6207\r\n
-Content-Length: 100\r\n
+Content-Length: 138\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
-{"error":{"message":"prompt exceeds the context","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"prompt is too long: 300000 tokens > 262143 maximum","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- no memory: POST /v1/messages
 HTTP/1.1 503 Service Unavailable\r\n
 Content-Type: application/json\r\n
@@ -15031,17 +15031,17 @@ Date: <date>\r\n
 {"input_tokens":70000}
 --- length: POST /tokenize
 tokenize: hi
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 X-Request-Id: r7679\r\n
-Content-Length: 100\r\n
+Content-Length: 114\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
-{"error":{"message":"the \"prompt\" is too long","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"the \"prompt\" is too long","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- ,"n_predict":3
 asked: prompt=hi tokens=3 client=127.0.0.1 cache=111 temperature=0 top_k=0 top_p=1 min_p=0 seed=-1 repeat=1/64 frequency=0 presence=0 stops=
 400 context_length_exceeded
@@ -15100,17 +15100,17 @@ Date: <date>\r\n
 {"error":{"message":"the \"prompt\" is too long","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- argument: POST /tokenize
 tokenize: hi
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 X-Request-Id: r7685\r\n
-Content-Length: 96\r\n
+Content-Length: 101\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
-{"error":{"message":"the prompt is\ninvalid","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"the prompt is\ninvalid","type":"invalid_request_error","code":"invalid_prompt"}}
 --- ,"n_predict":3
 asked: prompt=hi tokens=3 client=127.0.0.1 cache=111 temperature=0 top_k=0 top_p=1 min_p=0 seed=-1 repeat=1/64 frequency=0 presence=0 stops=
 400 invalid_prompt
@@ -15169,17 +15169,17 @@ Date: <date>\r\n
 {"error":{"message":"the prompt is\ninvalid","type":"invalid_request_error","code":"invalid_prompt"}}
 --- tokens: POST /tokenize
 tokenize: hi
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 X-Request-Id: r7691\r\n
-Content-Length: 90\r\n
+Content-Length: 104\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
-{"error":{"message":"over the context","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"over the context","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- ,"n_predict":3
 asked: prompt=hi tokens=3 client=127.0.0.1 cache=111 temperature=0 top_k=0 top_p=1 min_p=0 seed=-1 repeat=1/64 frequency=0 presence=0 stops=
 400 context_length_exceeded
@@ -15736,13 +15736,11 @@ ERROR] [http] request=r7786 event=completed method=POST path=/apply-template sta
 INFO] [http] request=r7787 event=received method=POST path=/v1/chat/completions body_bytes=45\n
 WARN] [http] request=r7787 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 INFO] [http] request=r7788 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-ERROR] [http] request=r7788 event=server_exception reason=context exceeded\n
-ERROR] [http] request=r7788 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+WARN] [http] request=r7788 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 INFO] [http] request=r7789 event=received method=POST path=/v1/chat/completions body_bytes=1\n
 WARN] [http] request=r7789 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed error_code=parse_error <memory>\n
 INFO] [http] request=r7790 event=received method=POST path=/v1/messages body_bytes=74\n
-ERROR] [http] request=r7790 event=server_exception reason=context exceeded\n
-ERROR] [http] request=r7790 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+WARN] [http] request=r7790 event=completed method=POST path=/v1/messages status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 INFO] [http] request=r7791 event=received method=POST path=/v1/responses body_bytes=14\n
 WARN] [http] request=r7791 event=completed method=POST path=/v1/responses status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 --- level info
@@ -15854,13 +15852,11 @@ ERROR] [http] request=r7846 event=completed method=POST path=/apply-template sta
 INFO] [http] request=r7847 event=received method=POST path=/v1/chat/completions body_bytes=45\n
 WARN] [http] request=r7847 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 INFO] [http] request=r7848 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-ERROR] [http] request=r7848 event=server_exception reason=context exceeded\n
-ERROR] [http] request=r7848 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+WARN] [http] request=r7848 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 INFO] [http] request=r7849 event=received method=POST path=/v1/chat/completions body_bytes=1\n
 WARN] [http] request=r7849 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed error_code=parse_error <memory>\n
 INFO] [http] request=r7850 event=received method=POST path=/v1/messages body_bytes=74\n
-ERROR] [http] request=r7850 event=server_exception reason=context exceeded\n
-ERROR] [http] request=r7850 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+WARN] [http] request=r7850 event=completed method=POST path=/v1/messages status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 INFO] [http] request=r7851 event=received method=POST path=/v1/responses body_bytes=14\n
 WARN] [http] request=r7851 event=completed method=POST path=/v1/responses status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 --- rerank: wrong methods, then a client that leaves
@@ -15953,8 +15949,7 @@ INFO] [http] request=r7863 event=completed method=POST path=/lora-adapters statu
 INFO] [http] request=r7864 event=received method=POST path=/completion body_bytes=20\n
 WARN] [http] request=r7864 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 INFO] [http] request=r7865 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r7865 event=server_exception reason=the "prompt" is too long\n
-ERROR] [http] request=r7865 event=completed method=POST path=/tokenize status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+WARN] [http] request=r7865 event=completed method=POST path=/tokenize status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 INFO] [http] request=r7866 event=received method=POST path=/apply-template body_bytes=45\n
 WARN] [http] request=r7866 event=completed method=POST path=/apply-template status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 INFO] [http] request=r7867 event=received method=POST path=/v1/chat/completions/input_tokens body_bytes=45\n
@@ -15968,8 +15963,7 @@ INFO] [http] request=r7870 event=completed method=POST path=/lora-adapters statu
 INFO] [http] request=r7871 event=received method=POST path=/completion body_bytes=20\n
 WARN] [http] request=r7871 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed error_code=invalid_prompt <memory>\n
 INFO] [http] request=r7872 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r7872 event=server_exception reason=the prompt is\x0ainvalid\n
-ERROR] [http] request=r7872 event=completed method=POST path=/tokenize status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+WARN] [http] request=r7872 event=completed method=POST path=/tokenize status=400 duration_ms=<time> outcome=completed error_code=invalid_prompt <memory>\n
 INFO] [http] request=r7873 event=received method=POST path=/apply-template body_bytes=45\n
 WARN] [http] request=r7873 event=completed method=POST path=/apply-template status=400 duration_ms=<time> outcome=completed error_code=invalid_prompt <memory>\n
 INFO] [http] request=r7874 event=received method=POST path=/v1/chat/completions/input_tokens body_bytes=45\n

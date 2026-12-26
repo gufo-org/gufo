@@ -26239,12 +26239,12 @@ Connection: close\r\n
 {"error":{"message":"not that","type":"invalid_request_error","code":"invalid_prompt"}}
 --- invalid argument before a piece stream: POST /v1/chat/completions
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=1
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
-Content-Length: 82\r\n
+Content-Length: 87\r\n
 Connection: close\r\n
 \r\n
-{"error":{"message":"not that","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"not that","type":"invalid_request_error","code":"invalid_prompt"}}
 --- invalid argument after a piece: POST /v1/chat/completions
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=0
 HTTP/1.1 400 Bad Request\r\n
@@ -26342,12 +26342,12 @@ Connection: close\r\n
 {"error":{"message":"not that","type":"invalid_request_error","code":"invalid_prompt"}}
 --- invalid argument before a piece stream: POST /v1/completions
 asked: prompt=hi tokens=0 logprobs=0 stream=1 ignore_eos=0 client=127.0.0.1 stops=0 progress=0 lora=0
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
-Content-Length: 82\r\n
+Content-Length: 87\r\n
 Connection: close\r\n
 \r\n
-{"error":{"message":"not that","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"not that","type":"invalid_request_error","code":"invalid_prompt"}}
 --- invalid argument after a piece: POST /v1/completions
 asked: prompt=hi tokens=0 logprobs=0 stream=0 ignore_eos=0 client=127.0.0.1 stops=0 progress=0 lora=0
 HTTP/1.1 400 Bad Request\r\n
@@ -26419,12 +26419,12 @@ Connection: close\r\n
 {"error":{"message":"not that","type":"invalid_request_error","code":"invalid_prompt"}}
 --- invalid argument before a piece stream: POST /v1/responses
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=1
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
-Content-Length: 82\r\n
+Content-Length: 87\r\n
 Connection: close\r\n
 \r\n
-{"error":{"message":"not that","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"not that","type":"invalid_request_error","code":"invalid_prompt"}}
 --- invalid argument after a piece: POST /v1/responses
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=0
 HTTP/1.1 400 Bad Request\r\n
@@ -26514,12 +26514,12 @@ Connection: close\r\n
 {"error":{"message":"not that","type":"invalid_request_error","code":"invalid_prompt"}}
 --- invalid argument before a piece stream: POST /v1/messages
 asked: messages=1 tools=0 tokens=16 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=1
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
-Content-Length: 82\r\n
+Content-Length: 87\r\n
 Connection: close\r\n
 \r\n
-{"error":{"message":"not that","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"not that","type":"invalid_request_error","code":"invalid_prompt"}}
 --- invalid argument after a piece: POST /v1/messages
 asked: messages=1 tools=0 tokens=16 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=0
 HTTP/1.1 400 Bad Request\r\n
@@ -26599,12 +26599,12 @@ Connection: close\r\n
 {"error":{"message":"prompt too long","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- too long before a piece stream: POST /v1/chat/completions
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=1
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
-Content-Length: 89\r\n
+Content-Length: 103\r\n
 Connection: close\r\n
 \r\n
-{"error":{"message":"prompt too long","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"prompt too long","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- too long after a piece: POST /v1/chat/completions
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=0
 HTTP/1.1 400 Bad Request\r\n
@@ -26702,12 +26702,12 @@ Connection: close\r\n
 {"error":{"message":"prompt too long","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- too long before a piece stream: POST /v1/completions
 asked: prompt=hi tokens=0 logprobs=0 stream=1 ignore_eos=0 client=127.0.0.1 stops=0 progress=0 lora=0
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
-Content-Length: 89\r\n
+Content-Length: 103\r\n
 Connection: close\r\n
 \r\n
-{"error":{"message":"prompt too long","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"prompt too long","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- too long after a piece: POST /v1/completions
 asked: prompt=hi tokens=0 logprobs=0 stream=0 ignore_eos=0 client=127.0.0.1 stops=0 progress=0 lora=0
 HTTP/1.1 400 Bad Request\r\n
@@ -26779,12 +26779,12 @@ Connection: close\r\n
 {"error":{"message":"prompt too long","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- too long before a piece stream: POST /v1/responses
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=1
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
-Content-Length: 89\r\n
+Content-Length: 103\r\n
 Connection: close\r\n
 \r\n
-{"error":{"message":"prompt too long","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"prompt too long","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- too long after a piece: POST /v1/responses
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=0
 HTTP/1.1 400 Bad Request\r\n
@@ -26874,12 +26874,12 @@ Connection: close\r\n
 {"error":{"message":"prompt too long","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- too long before a piece stream: POST /v1/messages
 asked: messages=1 tools=0 tokens=16 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=1
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
-Content-Length: 89\r\n
+Content-Length: 103\r\n
 Connection: close\r\n
 \r\n
-{"error":{"message":"prompt too long","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"prompt too long","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- too long after a piece: POST /v1/messages
 asked: messages=1 tools=0 tokens=16 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=0
 HTTP/1.1 400 Bad Request\r\n
@@ -26959,12 +26959,12 @@ Connection: close\r\n
 {"error":{"message":"prompt has 5000 tokens","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- over the context before a piece stream: POST /v1/chat/completions
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=1
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
-Content-Length: 96\r\n
+Content-Length: 110\r\n
 Connection: close\r\n
 \r\n
-{"error":{"message":"prompt has 5000 tokens","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"prompt has 5000 tokens","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- over the context after a piece: POST /v1/chat/completions
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=0
 HTTP/1.1 400 Bad Request\r\n
@@ -27062,12 +27062,12 @@ Connection: close\r\n
 {"error":{"message":"prompt has 5000 tokens","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- over the context before a piece stream: POST /v1/completions
 asked: prompt=hi tokens=0 logprobs=0 stream=1 ignore_eos=0 client=127.0.0.1 stops=0 progress=0 lora=0
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
-Content-Length: 96\r\n
+Content-Length: 110\r\n
 Connection: close\r\n
 \r\n
-{"error":{"message":"prompt has 5000 tokens","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"prompt has 5000 tokens","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- over the context after a piece: POST /v1/completions
 asked: prompt=hi tokens=0 logprobs=0 stream=0 ignore_eos=0 client=127.0.0.1 stops=0 progress=0 lora=0
 HTTP/1.1 400 Bad Request\r\n
@@ -27139,12 +27139,12 @@ Connection: close\r\n
 {"error":{"message":"prompt has 5000 tokens","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- over the context before a piece stream: POST /v1/responses
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=1
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
-Content-Length: 96\r\n
+Content-Length: 110\r\n
 Connection: close\r\n
 \r\n
-{"error":{"message":"prompt has 5000 tokens","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"prompt has 5000 tokens","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- over the context after a piece: POST /v1/responses
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=0
 HTTP/1.1 400 Bad Request\r\n
@@ -27234,12 +27234,12 @@ Connection: close\r\n
 {"error":{"message":"prompt is too long: 5000 tokens > 4096 maximum","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- over the context before a piece stream: POST /v1/messages
 asked: messages=1 tools=0 tokens=16 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=1
-HTTP/1.1 500 Internal Server Error\r\n
+HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
-Content-Length: 96\r\n
+Content-Length: 134\r\n
 Connection: close\r\n
 \r\n
-{"error":{"message":"prompt has 5000 tokens","type":"internal_error","code":"server_exception"}}
+{"error":{"message":"prompt is too long: 5000 tokens > 4096 maximum","type":"invalid_request_error","code":"context_length_exceeded"}}
 --- over the context after a piece: POST /v1/messages
 asked: messages=1 tools=0 tokens=16 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=0
 HTTP/1.1 400 Bad Request\r\n
@@ -27272,9 +27272,9 @@ event: content_block_delta\n
 data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hel"}}\n
 \n
 \r\n
-65\r\n
+7D\r\n
 event: error\n
-data: {"type":"error","error":{"type":"api_error","message":"prompt has 5000 tokens"}}\n
+data: {"type":"error","error":{"type":"api_error","message":"prompt is too long: 5000 tokens > 4096 maximum"}}\n
 \n
 \r\n
 0\r\n

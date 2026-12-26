@@ -78,22 +78,16 @@ TextGenerationError, final
   chat, chat stream, completions, completions stream, responses, responses stream, messages, messages stream, completion, count chat, count responses, count messages, tokenize
     502 {"message":"from the model","type":"server_error","code":"tool_choice_unsatisfied"}
 PromptTooLong
-  chat, chat stream, completions, completions stream, responses, responses stream, completion, count chat, count responses, count messages
+  chat, chat stream, completions, completions stream, responses, responses stream, completion, count chat, count responses, count messages, tokenize
     400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
   messages, messages stream
     400 {"message":"prompt is too long: 9 tokens > 8 maximum","type":"invalid_request_error","code":"context_length_exceeded"}
-  tokenize
-    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
 length_error
-  chat, chat stream, completions, completions stream, responses, responses stream, messages, messages stream, completion, count chat, count responses, count messages
+  chat, chat stream, completions, completions stream, responses, responses stream, messages, messages stream, completion, count chat, count responses, count messages, tokenize
     400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
-  tokenize
-    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
 invalid_argument
-  chat, chat stream, completions, completions stream, responses, responses stream, messages, messages stream, completion, count chat, count responses, count messages
+  chat, chat stream, completions, completions stream, responses, responses stream, messages, messages stream, completion, count chat, count responses, count messages, tokenize
     400 {"message":"from the model","type":"invalid_request_error","code":"invalid_prompt"}
-  tokenize
-    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
 runtime_error
   chat, chat stream, completions, completions stream, responses, responses stream, messages, messages stream, completion, count chat, count responses, count messages, tokenize
     500 {"message":"from the model","type":"internal_error","code":"server_exception"}
@@ -248,22 +242,16 @@ TextGenerationError, final
   chat, chat stream, responses, responses stream, messages, messages stream
     502 {"message":"from the model","type":"server_error","code":"tool_choice_unsatisfied"}
 PromptTooLong
-  chat, responses
+  chat, chat stream, responses, responses stream
     400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
-  chat stream, responses stream, messages stream
-    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
-  messages
+  messages, messages stream
     400 {"message":"prompt is too long: 9 tokens > 8 maximum","type":"invalid_request_error","code":"context_length_exceeded"}
 length_error
-  chat, responses, messages
+  chat, chat stream, responses, responses stream, messages, messages stream
     400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
-  chat stream, responses stream, messages stream
-    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
 invalid_argument
-  chat, responses, messages
+  chat, chat stream, responses, responses stream, messages, messages stream
     400 {"message":"from the model","type":"invalid_request_error","code":"invalid_prompt"}
-  chat stream, responses stream, messages stream
-    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
 runtime_error
   chat, chat stream, responses, responses stream, messages, messages stream
     500 {"message":"from the model","type":"internal_error","code":"server_exception"}
@@ -278,22 +266,16 @@ TextGenerationError, final
   chat, chat stream, responses, responses stream, messages, messages stream
     502 {"message":"from the model","type":"server_error","code":"tool_choice_unsatisfied"}
 PromptTooLong
-  chat, responses
+  chat, chat stream, responses, responses stream
     400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
-  chat stream, responses stream, messages stream
-    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
-  messages
+  messages, messages stream
     400 {"message":"prompt is too long: 9 tokens > 8 maximum","type":"invalid_request_error","code":"context_length_exceeded"}
 length_error
-  chat, responses, messages
+  chat, chat stream, responses, responses stream, messages, messages stream
     400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
-  chat stream, responses stream, messages stream
-    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
 invalid_argument
-  chat, responses, messages
+  chat, chat stream, responses, responses stream, messages, messages stream
     400 {"message":"from the model","type":"invalid_request_error","code":"invalid_prompt"}
-  chat stream, responses stream, messages stream
-    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
 runtime_error
   chat, chat stream, responses, responses stream, messages, messages stream
     500 {"message":"from the model","type":"internal_error","code":"server_exception"}
@@ -308,22 +290,16 @@ TextGenerationError, final
   chat, chat stream, responses, responses stream, messages, messages stream
     502 {"message":"from the model","type":"server_error","code":"tool_choice_unsatisfied"}
 PromptTooLong
-  chat, responses
+  chat, chat stream, responses, responses stream
     400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
-  chat stream, responses stream, messages stream
-    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
-  messages
+  messages, messages stream
     400 {"message":"prompt is too long: 9 tokens > 8 maximum","type":"invalid_request_error","code":"context_length_exceeded"}
 length_error
-  chat, responses, messages
+  chat, chat stream, responses, responses stream, messages, messages stream
     400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
-  chat stream, responses stream, messages stream
-    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
 invalid_argument
-  chat, responses, messages
+  chat, chat stream, responses, responses stream, messages, messages stream
     400 {"message":"from the model","type":"invalid_request_error","code":"invalid_prompt"}
-  chat stream, responses stream, messages stream
-    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
 runtime_error
   chat, chat stream, responses, responses stream, messages, messages stream
     500 {"message":"from the model","type":"internal_error","code":"server_exception"}
@@ -338,22 +314,16 @@ TextGenerationError, final
   chat, chat stream, messages, messages stream
     502 {"message":"from the model","type":"server_error","code":"tool_choice_unsatisfied"}
 PromptTooLong
-  chat
+  chat, chat stream
     400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
-  chat stream, messages stream
-    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
-  messages
+  messages, messages stream
     400 {"message":"prompt is too long: 9 tokens > 8 maximum","type":"invalid_request_error","code":"context_length_exceeded"}
 length_error
-  chat, messages
+  chat, chat stream, messages, messages stream
     400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
-  chat stream, messages stream
-    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
 invalid_argument
-  chat, messages
+  chat, chat stream, messages, messages stream
     400 {"message":"from the model","type":"invalid_request_error","code":"invalid_prompt"}
-  chat stream, messages stream
-    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
 runtime_error
   chat, chat stream, messages, messages stream
     500 {"message":"from the model","type":"internal_error","code":"server_exception"}
