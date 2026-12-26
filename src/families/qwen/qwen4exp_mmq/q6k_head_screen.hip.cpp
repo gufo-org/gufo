@@ -537,12 +537,16 @@ void LaunchScreen(const uint8_t* w, const void* sketch, const block_q8_1* x,
           w, x, out, scratch, selections, masks, kept, rows, kInputBlocks);
 }
 
-bool PlanarShape(const void* W, int M, int K) {
+bool Supported(int M, int K) {
   const auto& device = ggml_hip_info().devices[ggml_hip_get_device()];
-  return W != nullptr && M >= 256 && M % q6p::kGroupRows == 0 &&
-         K == q6p::kCols && reinterpret_cast<uintptr_t>(W) % 128 == 0 &&
+  return M >= 256 && M % q6p::kGroupRows == 0 && K == q6p::kCols &&
          device.cc == GGML_HIP_CC_OFFSET_AMD + 0x1151 &&
          device.warp_size == 32;
+}
+
+bool PlanarShape(const void* W, int M, int K) {
+  return W != nullptr && reinterpret_cast<uintptr_t>(W) % 128 == 0 &&
+         Supported(M, K);
 }
 
 }  // namespace
@@ -550,6 +554,10 @@ bool PlanarShape(const void* W, int M, int K) {
 
 using qwen4exp_mmq::block_q8_1;
 namespace screen = qwen4exp_mmq::qwen4exp_screen;
+
+extern "C" int qwen4exp_mmq_q6_Kp_supported(int M, int K) {
+  return qwen4exp_mmq::Supported(M, K) ? 1 : 0;
+}
 
 extern "C" int qwen4exp_mmq_q6_Kp_convertible(const void* W, int M, int K) {
   return qwen4exp_mmq::PlanarShape(W, M, K) ? 1 : 0;

@@ -183,6 +183,9 @@ int qwen4exp_mmq_q8_0p_head_rows_preq(const void* W, const void* X_q8, int M,
 // The planar Q6_K output head (q6k_planar.hpp, q6k_head_screen.hip.cpp): an
 // M x 2048 Q6_K head (M >= 256 a multiple of 8, 128-byte aligned, gfx1151)
 // in its own bytes, laid out so that its screen skips the codes' lower bits.
+// 1 when this GPU takes an aligned M x K head, else 0: what a load can plan
+// with before it has the rows.
+int qwen4exp_mmq_q6_Kp_supported(int M, int K);
 // 1 when qwen4exp_mmq_q6_Kp_convert takes such a head, else 0.
 int qwen4exp_mmq_q6_Kp_convertible(const void* W, int M, int K);
 // Rewrites W in place as a planar head; synchronizes `stream`.
