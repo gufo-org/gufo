@@ -292,10 +292,15 @@ Embeddings therefore differ from earlier Gufo versions, and greedy replies can
 too. On 200 rendered images with known answers (small text, counting, grids,
 tables, a label in noise), Qwen4 Q4 scores 0.889 against 0.876 on main, Qwen4
 Q8 0.889 against 0.882 and Flash-Next 0.902 against 0.900. Grids, tables and
-labels are at 100% on both sides, so that text and counting decide. One reply
-got worse: Qwen4 Q8 sees no pattern in the 3200x2400 pattern of
-gufo-org/gufo#2582, which main describes. With the embeddings of the official
-FP32 operators in the same server, Q8 sees none either.
+labels are at 100% on both sides, so that text and counting decide. On 60
+prompts with 4 to 9 images, all images are described correctly in 58 for Q4 and
+58 for Flash-Next, against 57 and 59 on main.
+
+Two other replies got worse. Qwen4 Q8 sees no pattern in the 3200x2400 pattern
+of gufo-org/gufo#2582, which main describes; with the embeddings of the official
+FP32 operators in the same server, Q8 sees none either. Flash-Next describes
+seven of eight low-detail images, and all eight on main and with the official
+embeddings. Each side skips an image in one of the 120 prompts above.
 
 `qwen_vision_kernels_hip_test` compares every kernel with FP64 loops, and
 `qwen_vision_prepare_test` checks that images encoded together or after a
