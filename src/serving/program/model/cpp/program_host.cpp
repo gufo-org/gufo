@@ -36,7 +36,7 @@
 
 // `main` and the dispatcher are Rust (src/cli/dispatch); this file gives them
 // the extension host and the C translation shims for engine-backed commands.
-// See include/gufo/cli.h.
+// See gufo/cli.h and gufo/program_model.h.
 
 // C translation shims for the Rust command implementations.
 void ProbeHip(void* context, GufoCliHipProbe* probe,
@@ -78,10 +78,6 @@ std::string EvalInstalledData() {
 GufoCliBytes Bytes(std::string_view text) {
   return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
 }
-
-using gufo::cli::Native;
-using gufo::cli::PathOf;
-using gufo::cli::Strings;
 
 // Rust writes to the same streams after the callback returns.
 void Flush() noexcept {

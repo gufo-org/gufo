@@ -482,6 +482,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-eval-client-testing"
+version = "0.0.0"
+dependencies = [
+ "gufo-eval",
+ "gufo-ffi",
+]
+
+[[package]]
 name = "gufo-extension-manager"
 version = "0.0.0"
 dependencies = [
@@ -534,7 +542,6 @@ name = "gufo-http-client"
 version = "0.0.0"
 dependencies = [
  "bytes",
- "gufo-ffi",
  "gufo-testing",
  "http",
  "http-body-util",
@@ -719,6 +726,7 @@ dependencies = [
  "gufo-crypto",
  "gufo-decision",
  "gufo-embed",
+ "gufo-eval-client-testing",
  "gufo-extension-manager",
  "gufo-generation-parse",
  "gufo-gguf",
