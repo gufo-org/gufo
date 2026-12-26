@@ -20,12 +20,14 @@
 #include <cstdlib>
 #include <gufo/ext/component_cache_resources.hpp>
 #include <gufo/ext/experimental/admission_query.hpp>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/gguf_identity.hpp>
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/host_budget.hpp>
 #include <gufo/ext/image.hpp>
+#include <gufo/ext/memory_need.hpp>
 #include <gufo/ext/prompt_lookup.hpp>
 #include <gufo/ext/sampling.hpp>
 #include <gufo/ext/sha256.hpp>
@@ -2618,6 +2620,39 @@ std::uint32_t NativeContext(const core::GgufReader& reader) {
       .value_or(1048576);
 }
 
+/// GPU memory the process holds beside the counted allocations: the runtime's
+/// queues, kernel code and pools (measured), without the transfer streams.
+constexpr std::uint64_t kRuntimeBytes = std::uint64_t{228} << 20;
+
+/// Reports what the load will hold. The engine counts by running its own load
+/// without a device. Information only: a file that cannot be read is left to
+/// the load, which gives the reason.
+void AnnounceNeed(Engine& engine, const std::string& draft_path,
+                  const ext::TextRunnerOptions& options) {
+  const std::uint64_t sessions =
+      std::max<std::uint64_t>(1, options.session_count);
+  ::gufo::hip::CountingSink weights;
+  ::gufo::hip::CountingSink buffers;
+  if (!engine.Count(draft_path, sessions, weights, buffers))
+    return;
+  std::string ignored;
+  if (!options.vision_model_path.empty() &&
+      !vision::VisionEncoder().Load(options.vision_model_path, &ignored,
+                                    /*exact_reference=*/false, &weights))
+    return;
+  const std::uint64_t growth = engine.demand_mapped_bytes();
+  ext::AnnounceNeed(
+      {.weight_bytes = weights.bytes(),
+       .buffer_bytes =
+           buffers.bytes() + kRuntimeBytes +
+           ::gufo::hip::PlanComponentTransfers(sessions).native_streams *
+               ::gufo::hip::kTransferStreamBytes,
+       .state_bytes = sessions * (engine.session_bytes() - growth),
+       .host_bytes = buffers.host_bytes(),
+       .growth_bytes = sessions * growth,
+       .error_bytes = ext::kCountedNeedErrorBytes});
+}
+
 }  // namespace
 
 std::shared_ptr<ext::TextModelRunner> CreateInkling2TextRunner(
@@ -2666,7 +2701,13 @@ std::shared_ptr<ext::TextModelRunner> CreateInkling2TextRunner(
         *error = "inkling2: tokenizer: " + why;
       return nullptr;
     }
-    auto engine = Engine::Create(reader, max_context, &why);
+    auto engine =
+        Engine::Create(reader, max_context, &why, [&](Engine& planned) {
+          AnnounceNeed(
+              planned,
+              dflash2 ? options.speculative.draft_model_path : std::string(),
+              options);
+        });
     if (!engine) {
       if (error)
         *error = why;

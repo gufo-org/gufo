@@ -38,6 +38,10 @@ class StateAccount;
 #include "src/models/inkling2/config.hpp"
 #include "src/models/inkling2/weights.hpp"
 
+namespace gufo::hip {
+class CountingSink;
+}  // namespace gufo::hip
+
 namespace gufo::models::inkling2 {
 
 /// incoai's DFlash2 drafter of Inkling 2 Mini (Inkling-2-Mini-DFlash2-*.gguf,
@@ -194,7 +198,15 @@ public:
   /// Engine).
   [[nodiscard]] static std::unique_ptr<Engine> Create(
       std::shared_ptr<const core::GgufReader> reader, std::uint32_t max_context,
-      std::string* error);
+      std::string* error, const std::function<void(Engine&)>& planned = {});
+  /// For Create's `planned`, before the first device allocation: adds what the
+  /// load will take to the sinks, with the drafter of `draft_path` (empty:
+  /// none), by running it without a device. session_bytes() and
+  /// demand_mapped_bytes() then answer for that setup. False: the drafter
+  /// cannot be counted (AttachDrafter gives the reason).
+  [[nodiscard]] bool Count(const std::string& draft_path, std::size_t sessions,
+                           ::gufo::hip::CountingSink& weights,
+                           ::gufo::hip::CountingSink& buffers);
   ~Engine();
   ext::TextLoraRegistration RegisterLora(const std::string& path);
   // Ablation projects each physical layer's attention and expert writes in
