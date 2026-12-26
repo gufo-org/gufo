@@ -1689,13 +1689,15 @@ bool DeviceModel::Keep(void** pointer, std::size_t bytes) {
 
 bool DeviceModel::PlanarHeadEligible(std::string* error_msg) const {
   const DeviceTensor& head = target_head();
-  // Without the rows to look at, the kind of head decides: the published
-  // files of one kind all convert.
+  // Without the rows to look at, the kind of head and the GPU decide: the
+  // published files of one kind all convert where the layout is supported.
   if (planned_)
     return !planned_tied_head_ && tp_world_size_ == 1 &&
            head.format_state == nullptr &&
            (head.type == core::GgmlType::kQ8_0 ||
-            head.type == core::GgmlType::kQ6_K);
+            (head.type == core::GgmlType::kQ6_K &&
+             qwen4exp_mmq_q6_Kp_supported(static_cast<int>(head.rows),
+                                          static_cast<int>(head.cols)) != 0));
   if (!head_planar_ && !output_q6k_.empty())
     return head.format_state == nullptr && head.experts == 1 &&
            tp_world_size_ == 1 && head.data != token_embd_.data &&
