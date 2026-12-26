@@ -345,19 +345,22 @@ TEST_CASE("EachSettingReachesTheRoutes") {
 TEST_CASE("SettingsMayChangeAtAnyTime") {
   Serve serve;
   serve.Start({.sessions = 2, .lora = {{{"a", 1}}, false}});
+  const auto change = [&serve](bool odd) {
+    serve.backend->set_model_ids(
+        odd ? std::vector<std::string>{"scripted", "odd", "odd-alias"}
+            : std::vector<std::string>{"scripted", "even", "even-alias"});
+    serve.backend->set_sampling_defaults(odd ? 1 : 2, {});
+    serve.backend->set_served_artifact(odd ? "/odd" : "/even", "build");
+    serve.backend->set_reasoning_defaults({.enabled = odd});
+    const gufo::ext::TextLoraScale scale{0, odd ? 1.0F : 0.0F};
+    serve.backend->replace_lora(std::span(&scale, 1));
+  };
+  // The clients may ask before the thread runs.
+  change(false);
   std::atomic<bool> done{false};
   std::thread settings([&] {
-    for (std::size_t round = 0; !done; ++round) {
-      const bool odd = round % 2 == 1;
-      serve.backend->set_model_ids(
-          odd ? std::vector<std::string>{"scripted", "odd", "odd-alias"}
-              : std::vector<std::string>{"scripted", "even", "even-alias"});
-      serve.backend->set_sampling_defaults(odd ? 1 : 2, {});
-      serve.backend->set_served_artifact(odd ? "/odd" : "/even", "build");
-      serve.backend->set_reasoning_defaults({.enabled = odd});
-      const gufo::ext::TextLoraScale scale{0, odd ? 1.0F : 0.0F};
-      serve.backend->replace_lora(std::span(&scale, 1));
-    }
+    for (bool odd = true; !done; odd = !odd)
+      change(odd);
   });
   std::vector<std::future<void>> clients;
   for (const auto& route : kTextRoutes) {

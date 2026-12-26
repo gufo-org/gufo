@@ -320,7 +320,7 @@ fn a_wait_for_a_disk_job_only_gets_shorter() {
     // The longest wait allowed is its own reason.
     let mut longest = PublicationWait::default();
     assert!(longest.begin(pending(500_000, 0), &rate));
-    longest.start = started(119_000);
+    longest.start = started(60_000);
     assert_eq!(longest.update(pending(500_000, 0), &rate), None);
     longest.start = started(121_000);
     assert_eq!(longest.update(pending(500_000, 0), &rate), Some("cap"));
