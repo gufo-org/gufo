@@ -165,8 +165,10 @@ struct LayerWeights {
   float layer_scalar{1.0F};
 };
 
-// A batch packs whole tiles of 16 rows, which a full-length text must fit.
-static_assert(kMaxSequenceTokens % 64 == 0);
+// Rows of the chunks that pass through a layer one after the other, except for
+// its attention. Their activations and the layer's weights fit in the cache.
+constexpr std::size_t kChunkRows = 2048;
+static_assert(kMaxSequenceTokens % kChunkRows == 0);
 
 /// Every sequence begins at a multiple of 16 rows. Its embedding is then the
 /// same, bit for bit, wherever it is in a batch.
@@ -202,9 +204,14 @@ struct EncoderRuntime::Impl {
 
   // Scratch, sized for kMaxSequenceTokens.
   DeviceBuffer token_ids, bounds, pool;
-  DeviceBuffer state, embeddings_bf16, normed_bf16, query_bf16, key_bf16,
-      value_bf16, context_bf16, temp_f32, act_bf16, ple_f32, projected_f32,
-      pooled_f32;
+  // Of the whole batch. The operands of one layer's attention are read while
+  // those of the next are written.
+  DeviceBuffer state, embeddings_bf16, projected_f32, sums_f32;
+  struct {
+    DeviceBuffer query, key, value;
+  } operands[2];
+  // Of one chunk.
+  DeviceBuffer normed_bf16, context_bf16, temp_f32, act_bf16, ple_f32;
   // Target of the device probe that runs after a failed batch.
   DeviceBuffer probe;
   std::atomic<bool> lost{false};
@@ -234,6 +241,9 @@ struct EncoderRuntime::Impl {
   void ReserveVision(std::size_t soft_tokens);
   void RunVision(const ImagePatches& image, std::size_t rows,
                  std::size_t first);
+  /// Replaces the embeddings of `count` rows of a batch of `rows` rows.
+  void InsertFeatures(const float* features, std::size_t rows,
+                      std::size_t first, std::size_t count);
   void Allocate(gufo::hip::BufferSink* counting = nullptr);
   // Mirrors the text server's probe: after a reset even a 4-byte memset
   // fails, while an ordinary kernel or library failure leaves it working.
@@ -431,6 +441,22 @@ void EncoderRuntime::Impl::ReserveVision(std::size_t soft_tokens) {
   v.capacity = tokens;
 }
 
+void EncoderRuntime::Impl::InsertFeatures(const float* features,
+                                          std::size_t rows, std::size_t first,
+                                          std::size_t count) {
+  const std::size_t hidden = loaded.config.text.hidden_size;
+  for (std::size_t done = 0; done < count;) {
+    const std::size_t row = first + done;
+    const std::size_t chunk = row / kChunkRows * kChunkRows;
+    const std::size_t part = std::min(count - done, chunk + kChunkRows - row);
+    LaunchVisionInsert(
+        features + done * hidden, state.get<float>() + chunk * hidden,
+        embeddings_bf16.get<std::uint16_t>() + chunk * hidden,
+        std::min(rows - chunk, kChunkRows), row - chunk, part, stream);
+    done += part;
+  }
+}
+
 void EncoderRuntime::Impl::RunVision(const ImagePatches& image,
                                      std::size_t rows, std::size_t first) {
   LoadVision();
@@ -475,9 +501,7 @@ void EncoderRuntime::Impl::RunVision(const ImagePatches& image,
   LaunchVisionPool(hidden, v.pooled.get(), image.rows, image.columns, stream);
   LaunchProjection(v.projection.get(), v.pooled.get(), image.soft_tokens(),
                    v.features.get<float>(), 512, kHidden, stream);
-  LaunchVisionInsert(v.features.get<float>(), state.get<float>(),
-                     embeddings_bf16.get(), rows, first, image.soft_tokens(),
-                     stream);
+  InsertFeatures(v.features.get<float>(), rows, first, image.soft_tokens());
   HIP_CHECK(hipGetLastError());
 }
 
@@ -502,16 +526,18 @@ void EncoderRuntime::Impl::Allocate(gufo::hip::BufferSink* counting) {
   pool = take(n * 2U * sizeof(std::uint32_t));
   state = take(n * hidden * sizeof(float));
   embeddings_bf16 = take(n * hidden * 2U);
-  normed_bf16 = take(n * hidden * 2U);
-  query_bf16 = take(n * query_width * 2U);
-  key_bf16 = take(n * key_width * 2U);
-  value_bf16 = take(n * key_width * 2U);
-  context_bf16 = take(n * query_width * 2U);
-  temp_f32 = take(n * hidden * sizeof(float));
-  act_bf16 = take(n * text.intermediate_size * 2U);
-  ple_f32 = take(n * per_layer * sizeof(float));
+  for (auto& set : operands) {
+    set.query = take(n * query_width * 2U);
+    set.key = take(n * key_width * 2U);
+    set.value = take(n * key_width * 2U);
+  }
   projected_f32 = take(n * text.embedding_dim * sizeof(float));
-  pooled_f32 = take(n / 16U * text.embedding_dim * sizeof(float));
+  sums_f32 = take(n / 16U * text.embedding_dim * sizeof(float));
+  normed_bf16 = take(kChunkRows * hidden * 2U);
+  context_bf16 = take(kChunkRows * query_width * 2U);
+  temp_f32 = take(kChunkRows * hidden * sizeof(float));
+  act_bf16 = take(kChunkRows * text.intermediate_size * 2U);
+  ple_f32 = take(kChunkRows * per_layer * sizeof(float));
   // Target of the device probe that runs after a failed batch.
   probe = take(sizeof(std::uint32_t));
 }
@@ -569,9 +595,20 @@ std::size_t EncoderRuntime::Impl::RunRows(
   pool.UploadAsync(0, host_pool.data(),
                    host_pool.size() * sizeof(std::uint32_t), stream);
 
-  LaunchEmbeddingLookup(embed_table.get(), token_ids.get<std::uint32_t>(),
-                        state.get<float>(), embeddings_bf16.get(), rows, hidden,
-                        kEmbedScale, stream);
+  const auto for_chunks = [&](const auto& run) {
+    for (std::size_t first = 0; first < rows; first += kChunkRows) {
+      run(Chunk{static_cast<std::uint32_t>(rows),
+                static_cast<std::uint32_t>(first),
+                static_cast<std::uint32_t>(std::min(rows - first, kChunkRows))},
+          state.get<float>() + first * hidden,
+          embeddings_bf16.get<std::uint16_t>() + first * hidden);
+    }
+  };
+  for_chunks([&](Chunk chunk, float* residual, std::uint16_t* packed) {
+    LaunchEmbeddingLookup(
+        embed_table.get(), token_ids.get<std::uint32_t>() + chunk.first,
+        residual, packed, chunk.count, hidden, kEmbedScale, stream);
+  });
 
   for (std::size_t s = begin; s < end; ++s) {
     const std::size_t first = host_pool[(s - begin) * 2];
@@ -580,9 +617,8 @@ std::size_t EncoderRuntime::Impl::RunRows(
         audio = std::make_unique<AudioRuntime>(model_dir, stream);
       const auto* features =
           audio->Run(clip.features, sequences[s]->is_cancelled);
-      LaunchVisionInsert(features, state.get<float>(), embeddings_bf16.get(),
-                         rows, first + clip.offset, clip.features.soft_tokens(),
-                         stream);
+      InsertFeatures(features, rows, first + clip.offset,
+                     clip.features.soft_tokens());
     }
     for (const auto& image : sequences[s]->images) {
       if (sequences[s]->is_cancelled && sequences[s]->is_cancelled())
@@ -596,78 +632,104 @@ std::size_t EncoderRuntime::Impl::RunRows(
   }
 
   const float ple_scale = 1.0F / std::sqrt(static_cast<float>(hidden));
-  float* const residual = state.get<float>();
   float* const temp = temp_f32.get<float>();
   void* const normed = normed_bf16.get();
   void* const act = act_bf16.get();
-  LaunchPackedNorm(residual, layers.front().input_norm.get(), normed, rows,
-                   hidden, epsilon, stream);
-  for (std::size_t index = 0; index < layers.size(); ++index) {
+  const auto layout_of = [&](const LayerGeometry& geometry) {
+    return QkvLayout{text.num_attention_heads, geometry.num_key_value_heads,
+                     geometry.head_dim};
+  };
+  // From the normalized activations to the operands of a layer's attention.
+  const auto project = [&](std::size_t index, Chunk chunk) {
     const LayerWeights& layer = layers[index];
     const LayerGeometry& geometry = text.layers[index];
-    const QkvLayout layout{text.num_attention_heads,
-                           geometry.num_key_value_heads, geometry.head_dim};
-    const bool full = geometry.type == LayerType::kFullAttention;
+    const auto& to = operands[index % 2];
     const DeviceBuffer& rotary =
         rope.at(std::make_pair(geometry.head_dim, geometry.rope_theta));
     if (!LaunchQkv(layer.qkv.get(), normed, layer.query_norm.get(),
                    layer.key_norm.get(), rotary.get<float>(),
-                   bounds.get<RowBounds>(), query_bf16.get(), key_bf16.get(),
-                   value_bf16.get(), rows, layout, hidden, epsilon, stream) ||
-        !LaunchAttention(query_bf16.get(), key_bf16.get(), value_bf16.get(),
-                         context_bf16.get(), bounds.get<RowBounds>(), rows,
-                         layout, full ? 0U : text.sliding_window, stream)) {
-      throw std::runtime_error("EmbeddingGemma 2 attention geometry");
+                   bounds.get<RowBounds>(), to.query.get(), to.key.get(),
+                   to.value.get(), chunk, layout_of(geometry), hidden, epsilon,
+                   stream)) {
+      throw std::runtime_error("EmbeddingGemma 2 projection geometry");
     }
-    LaunchProjection(layer.output.get(), context_bf16.get(), rows, temp, hidden,
-                     layout.num_heads * layout.head_dim, stream);
-    LaunchResidualNorm(temp, layer.post_attention_norm.get(), residual,
-                       layer.pre_feedforward_norm.get(), normed, rows, hidden,
-                       epsilon, stream);
-    LaunchGatedProjection(layer.gate_up.get(), normed, rows, act, ffn, hidden,
-                          stream);
-    LaunchProjection(layer.down.get(), act, rows, temp, hidden, ffn, stream);
-    LaunchResidualNorm(temp, layer.post_feedforward_norm.get(), residual,
-                       nullptr, normed, rows, hidden, epsilon, stream);
+  };
+  for_chunks([&](Chunk chunk, float* residual, const std::uint16_t*) {
+    LaunchPackedNorm(residual, layers.front().input_norm.get(), normed,
+                     chunk.count, hidden, epsilon, stream);
+    project(0, chunk);
+  });
+  for (std::size_t index = 0; index < layers.size(); ++index) {
+    const LayerWeights& layer = layers[index];
+    const LayerGeometry& geometry = text.layers[index];
+    const QkvLayout layout = layout_of(geometry);
+    const auto& from = operands[index % 2];
+    const bool full = geometry.type == LayerType::kFullAttention;
+    const bool last = index + 1 == layers.size();
+    for_chunks([&](Chunk chunk, float* residual, const std::uint16_t* packed) {
+      const std::size_t count = chunk.count;
+      if (!LaunchAttention(from.query.get(), from.key.get(), from.value.get(),
+                           context_bf16.get(), bounds.get<RowBounds>(), chunk,
+                           layout, full ? 0U : text.sliding_window, stream)) {
+        throw std::runtime_error("EmbeddingGemma 2 attention geometry");
+      }
+      LaunchProjection(layer.output.get(), context_bf16.get(), count, temp,
+                       hidden, layout.num_heads * layout.head_dim, stream);
+      LaunchResidualNorm(temp, layer.post_attention_norm.get(), residual,
+                         layer.pre_feedforward_norm.get(), normed, count,
+                         hidden, epsilon, stream);
+      LaunchGatedProjection(layer.gate_up.get(), normed, count, act, ffn,
+                            hidden, stream);
+      LaunchProjection(layer.down.get(), act, count, temp, hidden, ffn, stream);
+      LaunchResidualNorm(temp, layer.post_feedforward_norm.get(), residual,
+                         nullptr, normed, count, hidden, epsilon, stream);
 
-    // The per-layer input block projects the embeddings for this layer, then
-    // runs a gated bottleneck that mixes them into the residual stream.
-    LaunchProjection(layer.ple_input.get(), embeddings_bf16.get(), rows,
-                     ple_f32.get<float>(), per_layer, hidden, stream);
-    LaunchScaledNorm(ple_f32.get<float>(), ple_norm.get(), rows, per_layer,
-                     ple_scale, epsilon, stream);
-    LaunchGate(layer.ple_gate.get(), normed, ple_f32.get<float>(), rows, act,
-               per_layer, hidden, stream);
-    LaunchProjection(layer.ple_projection.get(), act, rows, temp, hidden,
-                     per_layer, stream);
-    const DeviceBuffer& next =
-        index + 1 < layers.size() ? layers[index + 1].input_norm : final_norm;
-    LaunchResidualNorm(temp, layer.ple_post_norm.get(), residual, next.get(),
-                       normed, rows, hidden, epsilon, stream,
-                       layer.layer_scalar);
+      // The per-layer input block projects the embeddings for this layer, then
+      // runs a gated bottleneck that mixes them into the residual stream.
+      LaunchProjection(layer.ple_input.get(), packed, count,
+                       ple_f32.get<float>(), per_layer, hidden, stream);
+      LaunchScaledNorm(ple_f32.get<float>(), ple_norm.get(), count, per_layer,
+                       ple_scale, epsilon, stream);
+      LaunchGate(layer.ple_gate.get(), normed, ple_f32.get<float>(), count, act,
+                 per_layer, hidden, stream);
+      LaunchProjection(layer.ple_projection.get(), act, count, temp, hidden,
+                       per_layer, stream);
+      LaunchResidualNorm(
+          temp, layer.ple_post_norm.get(), residual,
+          last ? final_norm.get() : layers[index + 1].input_norm.get(), normed,
+          count, hidden, epsilon, stream, layer.layer_scalar);
+      if (last) {
+        LaunchProjection(embedding_projection.get(), normed, count,
+                         projected_f32.get<float>() +
+                             std::size_t{chunk.first} * text.embedding_dim,
+                         text.embedding_dim, hidden, stream);
+      } else {
+        project(index + 1, chunk);
+      }
+    });
     HIP_CHECK(hipGetLastError());
   }
-
-  LaunchProjection(embedding_projection.get(), normed, rows,
-                   projected_f32.get<float>(), text.embedding_dim, hidden,
-                   stream);
-  if (!LaunchMeanPoolNormalize(
-          projected_f32.get<float>(), pool.get<std::uint32_t>(),
-          pooled_f32.get<float>(), count, text.embedding_dim, stream)) {
-    throw std::runtime_error("EmbeddingGemma 2 pooling width");
-  }
+  LaunchSumRows(projected_f32.get<float>(), pool.get<std::uint32_t>(),
+                sums_f32.get<float>(), count, text.embedding_dim, stream);
   HIP_CHECK(hipGetLastError());
 
   std::vector<float> host(count * text.embedding_dim);
-  HIP_CHECK(hipMemcpyAsync(host.data(), pooled_f32.get(),
+  HIP_CHECK(hipMemcpyAsync(host.data(), sums_f32.get(),
                            host.size() * sizeof(float), hipMemcpyDeviceToHost,
                            stream));
   HIP_CHECK(hipStreamSynchronize(stream));
+  // The mean of the rows, scaled to length one, is their sum scaled to it.
   for (std::size_t s = 0; s < count; ++s) {
-    embeddings->emplace_back(
-        host.begin() + static_cast<std::ptrdiff_t>(s * text.embedding_dim),
-        host.begin() +
-            static_cast<std::ptrdiff_t>((s + 1U) * text.embedding_dim));
+    const std::span<const float> sums(host.data() + s * text.embedding_dim,
+                                      text.embedding_dim);
+    double squares = 0.0;
+    for (const float x : sums)
+      squares += static_cast<double>(x) * x;
+    const double scale = squares > 0.0 ? 1.0 / std::sqrt(squares) : 0.0;
+    std::vector<float>& embedding =
+        embeddings->emplace_back(text.embedding_dim);
+    for (std::size_t i = 0; i < sums.size(); ++i)
+      embedding[i] = static_cast<float>(sums[i] * scale);
   }
   return end;
 }

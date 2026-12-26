@@ -50,8 +50,8 @@ __global__ __launch_bounds__(HD) void Qkv(
     const std::uint16_t* weight, const std::uint16_t* input,
     const std::uint16_t* query_norm, const std::uint16_t* key_norm,
     const float* rotary, const RowBounds* bounds, std::uint16_t* query,
-    std::uint16_t* key, std::uint16_t* value, int rows, int heads,
-    int key_value_heads, int inner, float epsilon) {
+    std::uint16_t* key, std::uint16_t* value, int rows, int batch_rows,
+    int heads, int key_value_heads, int inner, float epsilon) {
   constexpr int kTiles = HD / 64, kParts = 2, kN = kTileFragments;
   static_assert(kTiles * kParts * 32 == HD);
   // Two buffers save a barrier, where they leave room for other work groups.
@@ -104,7 +104,7 @@ __global__ __launch_bounds__(HD) void Qkv(
     }
   };
   const auto fragments = [&](std::uint16_t* matrix, int slot_head) {
-    return matrix + std::size_t(slot_head) * rows * HD;
+    return matrix + std::size_t(slot_head) * batch_rows * HD;
   };
   const int first = part * 32;
   if (transposed) {
@@ -205,7 +205,8 @@ template<int HD>
 __global__ __launch_bounds__(HD / 2) void Attention(
     const std::uint16_t* query, const std::uint16_t* key,
     const std::uint16_t* value, std::uint16_t* output, const RowBounds* bounds,
-    int rows, int heads, int key_value_heads, int window) {
+    int rows, int offset, int count, int heads, int key_value_heads,
+    int window) {
   constexpr int kColumns = 4, kGroups = 2, kWaves = HD / 64;
   constexpr float kLog2e = 1.4426950408889634F;
   // Queries of a wave, and the keys of a lane.
@@ -216,7 +217,7 @@ __global__ __launch_bounds__(HD / 2) void Attention(
   __shared__ float moved[kGroups * 16];
   const int lane = threadIdx.x % 32, slot = lane % 16, half = lane / 16;
   const int wave = __builtin_amdgcn_readfirstlane(threadIdx.x / 32);
-  const int first = blockIdx.x * 32, head = blockIdx.y;
+  const int first = offset + blockIdx.x * 32, head = blockIdx.y;
   const int kv_head = head / (heads / key_value_heads);
   const unsigned swizzled = Swizzle(slot);
 
@@ -243,9 +244,9 @@ __global__ __launch_bounds__(HD / 2) void Attention(
   // from all of its queries.
   int begin = low <= high ? low : INT_MAX, stop = low <= high ? high + 1 : 0;
 #pragma unroll
-  for (int offset = 16; offset > 0; offset >>= 1) {
-    begin = min(begin, __shfl_xor(begin, offset, 32));
-    stop = max(stop, __shfl_xor(stop, offset, 32));
+  for (int distance = 16; distance > 0; distance >>= 1) {
+    begin = min(begin, __shfl_xor(begin, distance, 32));
+    stop = max(stop, __shfl_xor(stop, distance, 32));
   }
   __shared__ int ends[kWaves][2];
   if (lane == 0) {
@@ -315,8 +316,8 @@ __global__ __launch_bounds__(HD / 2) void Attention(
       top = fmaxf(top, s[i]);
     }
 #pragma unroll
-    for (int offset = 16; offset >= kQueries; offset >>= 1)
-      top = fmaxf(top, __shfl_xor(top, offset, 32));
+    for (int distance = 16; distance >= kQueries; distance >>= 1)
+      top = fmaxf(top, __shfl_xor(top, distance, 32));
     float scale = 1.0F;
     if (base == -INFINITY) {
       base = top;
@@ -366,21 +367,21 @@ __global__ __launch_bounds__(HD / 2) void Attention(
   }
   SynchronizeShared();
 #pragma unroll
-  for (int offset = 16; offset >= kQueries; offset >>= 1)
-    total += __shfl_xor(total, offset, 32);
+  for (int distance = 16; distance >= kQueries; distance >>= 1)
+    total += __shfl_xor(total, distance, 32);
   if (quarter == 0)
     moved[mine] = 1.0F / total;
   SynchronizeShared();
 #pragma unroll
   for (int g = 0; g < kGroups; ++g) {
-    const int row = first + g * 16 + slot;
-    if (row >= rows)
+    const int row = first + g * 16 + slot - offset;
+    if (row >= count)
       continue;
     // A row between sequences attends to nothing. Its zeros are never read.
     const float scale = moved[g * 16 + slot];
 #pragma unroll
     for (int c = 0; c < kColumns; ++c)
-      StorePacked(output, PaddedRows(rows), row,
+      StorePacked(output, PaddedRows(count), row,
                   head * HD + (wave * kColumns + c) * 16 + half * 8,
                   scale < INFINITY ? result[g][c] * scale : Sums{});
   }
@@ -434,46 +435,43 @@ __global__ __launch_bounds__(kTileThreads) void Gate(
   }
 }
 
-constexpr unsigned kMaxPoolWidth = 1024;
-
-__global__ void MeanPoolNormalize(const float* projected,
-                                  const std::uint32_t* bounds, float* output,
-                                  std::size_t width) {
-  __shared__ float shared[kBlockThreads / 32];
-  const std::uint32_t begin = bounds[blockIdx.x * 2];
-  const std::uint32_t end = bounds[blockIdx.x * 2 + 1];
-  constexpr unsigned kSlots = kMaxPoolWidth / kBlockThreads;
-  float sums[kSlots];
-  float squares = 0.0F;
-  for (unsigned slot = 0; slot < kSlots; ++slot) {
-    const std::size_t d = threadIdx.x + slot * kBlockThreads;
-    float sum = 0.0F;
-    if (d < width) {
-      for (std::uint32_t t = begin; t < end; ++t)
-        sum += projected[std::size_t{t} * width + d];
-      sum /= static_cast<float>(end - begin);
-    }
-    sums[slot] = sum;
-    squares += sum * sum;
-  }
+// Sums 32 columns of a sequence. Each wave adds up every eighth row, counted
+// from the first one, and the waves' sums are added in order.
+__global__ __launch_bounds__(kBlockThreads) void SumRows(
+    const float* projected, const std::uint32_t* bounds, float* sums,
+    unsigned width) {
+  constexpr unsigned kWaves = kBlockThreads / 32;
+  __shared__ float shared[kWaves][32];
+  const unsigned lane = threadIdx.x % 32, wave = threadIdx.x / 32;
+  const unsigned column = blockIdx.y * 32 + lane;
+  const unsigned end = bounds[blockIdx.x * 2 + 1];
+  unsigned row = bounds[blockIdx.x * 2] + wave;
+  float sum = 0.0F;
+  for (; row + 3 * kWaves < end; row += 4 * kWaves) {
+    float x[4];
 #pragma unroll
-  for (int offset = 16; offset > 0; offset >>= 1)
-    squares += __shfl_xor(squares, offset, 32);
-  if (threadIdx.x % 32 == 0)
-    shared[threadIdx.x / 32] = squares;
-  __syncthreads();
-  float total = 0.0F;
-  for (const float share : shared)
-    total += share;
-  const float norm = sqrtf(total);
-  const float inverse = norm > 0.0F ? 1.0F / norm : 0.0F;
-  for (unsigned slot = 0; slot < kSlots; ++slot) {
-    const std::size_t d = threadIdx.x + slot * kBlockThreads;
-    if (d < width)
-      output[blockIdx.x * width + d] = sums[slot] * inverse;
+    for (unsigned i = 0; i < 4; ++i)
+      x[i] = projected[std::size_t{row + i * kWaves} * width + column];
+#pragma unroll
+    for (unsigned i = 0; i < 4; ++i)
+      sum += x[i];
   }
+  for (; row < end; row += kWaves)
+    sum += projected[std::size_t{row} * width + column];
+  shared[wave][lane] = sum;
+  __syncthreads();
+  if (wave != 0)
+    return;
+#pragma unroll
+  for (unsigned w = 1; w < kWaves; ++w)
+    sum += shared[w][lane];
+  sums[std::size_t{blockIdx.x} * width + column] = sum;
 }
 
+bool Supported(const Chunk& chunk) {
+  return chunk.count != 0 && chunk.rows % 16 == 0 && chunk.count % 16 == 0 &&
+         chunk.first % 16 == 0 && chunk.first + chunk.count <= chunk.rows;
+}
 bool Supported(const QkvLayout& layout) {
   return (layout.head_dim == 256 || layout.head_dim == 512) &&
          layout.num_key_value_heads != 0 &&
@@ -513,20 +511,24 @@ void PackQkvWeights(const std::uint16_t* weight, const QkvLayout& layout,
 bool LaunchQkv(const void* weight, const void* input, const void* query_norm,
                const void* key_norm, const float* rotary,
                const RowBounds* bounds, void* query, void* key, void* value,
-               std::size_t rows, const QkvLayout& layout, std::uint32_t inner,
+               Chunk chunk, const QkvLayout& layout, std::uint32_t inner,
                float epsilon, hipStream_t stream) {
-  if (!Supported(layout) || rows == 0 || rows % 16 != 0)
+  if (!Supported(layout) || !Supported(chunk))
     return false;
-  dim3 grid = ProjectionGrid(rows, 64, inner);
+  dim3 grid = ProjectionGrid(chunk.count, 64, inner);
+  const std::size_t offset = std::size_t{chunk.first} * layout.head_dim;
   grid.y = layout.num_heads + 2 * layout.num_key_value_heads;
   const auto launch = [&](auto width) {
     Qkv<width><<<grid, unsigned{width()}, 0, stream>>>(
         static_cast<const std::uint16_t*>(weight),
         static_cast<const std::uint16_t*>(input),
         static_cast<const std::uint16_t*>(query_norm),
-        static_cast<const std::uint16_t*>(key_norm), rotary, bounds,
-        static_cast<std::uint16_t*>(query), static_cast<std::uint16_t*>(key),
-        static_cast<std::uint16_t*>(value), static_cast<int>(rows),
+        static_cast<const std::uint16_t*>(key_norm), rotary,
+        bounds + chunk.first,
+        static_cast<std::uint16_t*>(query) + offset,
+        static_cast<std::uint16_t*>(key) + offset,
+        static_cast<std::uint16_t*>(value) + offset,
+        static_cast<int>(chunk.count), static_cast<int>(chunk.rows),
         static_cast<int>(layout.num_heads),
         static_cast<int>(layout.num_key_value_heads), static_cast<int>(inner),
         epsilon);
@@ -539,18 +541,20 @@ bool LaunchQkv(const void* weight, const void* input, const void* query_norm,
 }
 
 bool LaunchAttention(const void* query, const void* key, const void* value,
-                     void* output, const RowBounds* bounds, std::size_t rows,
+                     void* output, const RowBounds* bounds, Chunk chunk,
                      const QkvLayout& layout, std::uint32_t window,
                      hipStream_t stream) {
-  if (!Supported(layout) || rows == 0 || rows % 16 != 0)
+  if (!Supported(layout) || !Supported(chunk))
     return false;
-  const dim3 grid(static_cast<unsigned>((rows + 31) / 32), layout.num_heads);
+  const dim3 grid(static_cast<unsigned>((chunk.count + 31) / 32), layout.num_heads);
   const auto launch = [&](auto width) {
     Attention<width><<<grid, unsigned{width() / 2}, 0, stream>>>(
         static_cast<const std::uint16_t*>(query),
         static_cast<const std::uint16_t*>(key),
         static_cast<const std::uint16_t*>(value),
-        static_cast<std::uint16_t*>(output), bounds, static_cast<int>(rows),
+        static_cast<std::uint16_t*>(output), bounds,
+        static_cast<int>(chunk.rows), static_cast<int>(chunk.first),
+        static_cast<int>(chunk.count),
         static_cast<int>(layout.num_heads),
         static_cast<int>(layout.num_key_value_heads), static_cast<int>(window));
   };
@@ -581,15 +585,13 @@ void LaunchGate(const void* weight, const void* input, const float* factor,
       static_cast<int>(inner));
 }
 
-bool LaunchMeanPoolNormalize(const float* projected,
-                             const std::uint32_t* bounds, float* output,
-                             std::size_t sequences, std::size_t width,
-                             hipStream_t stream) {
-  if (width > kMaxPoolWidth)
-    return false;
-  MeanPoolNormalize<<<static_cast<unsigned>(sequences), kBlockThreads, 0,
-                      stream>>>(projected, bounds, output, width);
-  return true;
+void LaunchSumRows(const float* projected, const std::uint32_t* bounds,
+                   float* sums, std::size_t sequences, std::uint32_t width,
+                   hipStream_t stream) {
+  if (width % 32 != 0)
+    throw std::invalid_argument("EmbeddingGemma 2 embedding width");
+  const dim3 grid(static_cast<unsigned>(sequences), width / 32);
+  SumRows<<<grid, kBlockThreads, 0, stream>>>(projected, bounds, sums, width);
 }
 
 }  // namespace gufo::models::embedding_gemma2::hip

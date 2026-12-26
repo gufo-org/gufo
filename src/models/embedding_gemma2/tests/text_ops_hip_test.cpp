@@ -40,6 +40,14 @@ Batch Place(const std::vector<std::uint32_t>& lengths) {
   return b;
 }
 
+// Batches run in chunks of so many rows here.
+constexpr std::uint32_t kChunk = 192;
+
+Matrix Rows(const Matrix& m, std::uint32_t first, std::uint32_t count) {
+  const auto begin = m.data.begin() + std::size_t{first} * m.columns;
+  return {count, m.columns, {begin, begin + std::size_t{count} * m.columns}};
+}
+
 // Where the packed queries and keys have a channel of a head.
 std::uint32_t Paired(std::uint32_t channel, std::uint32_t head_dim) {
   const std::uint32_t pair = channel % (head_dim / 2);
@@ -70,17 +78,22 @@ void TestQkv(std::uint32_t head_dim, const std::vector<std::uint32_t>& lengths,
   }
   std::vector<Bf16> packed(weight.data.size());
   hip::PackQkvWeights(weight.data.data(), layout, kInner, packed.data());
-  const Device<Bf16> w(packed), x(Packed(input)), qn(query_norm.data),
-      kn(key_norm.data);
+  const Device<Bf16> w(packed), qn(query_norm.data), kn(key_norm.data);
   const Device<float> turn(rotary);
   const Device<hip::RowBounds> bounds(batch.bounds);
   const std::size_t head_size = std::size_t{rows} * head_dim;
   const Device<Bf16> q(std::vector<Bf16>(head_size * 4)),
       k(std::vector<Bf16>(head_size * 2)), v(std::vector<Bf16>(head_size * 2));
-  Check(hip::LaunchQkv(w.get(), x.get(), qn.get(), kn.get(), turn.get(),
-                       bounds.get(), q.get(), k.get(), v.get(), rows, layout,
-                       kInner, kEpsilon, stream),
+  for (std::uint32_t first = 0; first < rows; first += kChunk) {
+    const std::uint32_t count = std::min(rows - first, kChunk);
+    const Device<Bf16> x(Packed(Rows(input, first, count)));
+    Check(
+        hip::LaunchQkv(w.get(), x.get(), qn.get(), kn.get(), turn.get(),
+                       bounds.get(), q.get(), k.get(), v.get(),
+                       {rows, first, count}, layout, kInner, kEpsilon, stream),
         "supported geometry");
+    Ok(hipStreamSynchronize(stream));
+  }
   const std::vector<Bf16> query = q.Read(stream), key = k.Read(stream),
                           value = v.Read(stream);
   double worst = 0.0;
@@ -157,18 +170,22 @@ std::vector<Bf16> RunAttention(const Operands& o, const Batch& batch,
   }
   const Device<Bf16> dq(q), dk(k), dv(v);
   const Device<hip::RowBounds> bounds(batch.bounds);
-  const Device<Bf16> out(std::vector<Bf16>(
-      std::size_t{hip::PaddedRows(rows)} * 4 * head_dim, Bf16{0x7fc0}));
-  Check(hip::LaunchAttention(dq.get(), dk.get(), dv.get(), out.get(),
-                             bounds.get(), rows, {4, 2, head_dim}, window,
-                             stream),
-        "supported geometry");
-  const std::vector<Bf16> packed = out.Read(stream);
   std::vector<Bf16> plain(std::size_t{rows} * 4 * head_dim);
-  for (std::uint32_t r = 0; r < rows; ++r)
-    for (std::uint32_t c = 0; c < 4 * head_dim; ++c)
-      plain[std::size_t{r} * 4 * head_dim + c] =
-          packed[hip::PackedIndex(hip::PaddedRows(rows), r, c)];
+  for (std::uint32_t first = 0; first < rows; first += kChunk) {
+    const std::uint32_t count = std::min(rows - first, kChunk);
+    const std::uint32_t padded = hip::PaddedRows(count);
+    const Device<Bf16> out(
+        std::vector<Bf16>(std::size_t{padded} * 4 * head_dim, Bf16{0x7fc0}));
+    Check(hip::LaunchAttention(dq.get(), dk.get(), dv.get(), out.get(),
+                               bounds.get(), {rows, first, count},
+                               {4, 2, head_dim}, window, stream),
+          "supported geometry");
+    const std::vector<Bf16> packed = out.Read(stream);
+    for (std::uint32_t r = 0; r < count; ++r)
+      for (std::uint32_t c = 0; c < 4 * head_dim; ++c)
+        plain[std::size_t{first + r} * 4 * head_dim + c] =
+            packed[hip::PackedIndex(padded, r, c)];
+  }
   return plain;
 }
 
@@ -242,11 +259,7 @@ void TestAttention(std::uint32_t head_dim, std::uint32_t window, float scale,
   for (std::size_t s = 0; s < lengths.size(); ++s) {
     const Batch single = Place({lengths[s]});
     const auto part = [&](const Matrix& m) {
-      const auto begin =
-          m.data.begin() + std::size_t{batch.first[s]} * m.columns;
-      return Matrix{single.rows(),
-                    m.columns,
-                    {begin, begin + std::size_t{single.rows()} * m.columns}};
+      return Rows(m, batch.first[s], single.rows());
     };
     const std::vector<Bf16> alone =
         RunAttention({part(o.query), part(o.key), part(o.value)}, single,
@@ -285,6 +298,40 @@ void TestScaledNorm(std::uint32_t rows, hipStream_t stream) {
   for (std::uint32_t c = 0; c < kWidth; ++c)
     Check(actual[rows * kWidth + c] == 7.0F,
           "scaled norm writes behind the last row");
+}
+
+void TestSumRows(hipStream_t stream) {
+  constexpr std::uint32_t kWidth = 768;
+  const std::vector<std::uint32_t> lengths{1, 7, 16, 33, 1000, 40};
+  const Batch batch = Place(lengths);
+  std::mt19937 rng(5);
+  const Matrix input = Random(batch.rows(), kWidth, 1.0F, &rng);
+  std::vector<float> values(input.data.size());
+  std::vector<std::uint32_t> ranges;
+  for (std::size_t i = 0; i < values.size(); ++i)
+    values[i] = static_cast<float>(Load(input.data[i]));
+  for (std::size_t s = 0; s < lengths.size(); ++s) {
+    ranges.push_back(batch.first[s]);
+    ranges.push_back(batch.first[s] + lengths[s]);
+  }
+  const Device<float> x(values),
+      y(std::vector<float>(lengths.size() * kWidth, kNan));
+  const Device<std::uint32_t> bounds(ranges);
+  hip::LaunchSumRows(x.get(), bounds.get(), y.get(), lengths.size(), kWidth,
+                     stream);
+  const std::vector<float> actual = y.Read(stream);
+  for (std::size_t s = 0; s < lengths.size(); ++s) {
+    for (std::uint32_t c = 0; c < kWidth; ++c) {
+      double sum = 0.0, magnitude = 0.0;
+      for (std::uint32_t r = ranges[2 * s]; r < ranges[2 * s + 1]; ++r) {
+        sum += input.at(r, c);
+        magnitude += std::abs(input.at(r, c));
+      }
+      Check(std::abs(actual[s * kWidth + c] - sum) <=
+                8.0 * kFloatError * magnitude,
+            "row sums differ from the oracle");
+    }
+  }
 }
 
 void TestGate(std::uint32_t rows, hipStream_t stream) {
@@ -347,6 +394,7 @@ int main() {
       TestScaledNorm(rows, stream);
       TestGate(rows, stream);
     }
+    TestSumRows(stream);
     Ok(hipStreamDestroy(stream));
   } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << '\n';
