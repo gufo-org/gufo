@@ -13,11 +13,13 @@
 #include <system_error>
 
 #if defined(__linux__)
+#include <fcntl.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -73,8 +75,16 @@ void RefuseIoUring() {
          "the filter is set");
 }
 
+int LowestFreeDescriptor() {
+  const int fd = open("/dev/null", O_RDONLY);
+  Expect(fd >= 0, "a descriptor is free");
+  close(fd);
+  return fd;
+}
+
 void TestTrials() {
   using gufo::platform::TryPinHostPages;
+  const int free_descriptor = LowestFreeDescriptor();
   // Lower than any default, and allowed without privileges.
   rlimit limit{};
   Expect(getrlimit(RLIMIT_MEMLOCK, &limit) == 0, "the limit is read");
@@ -83,6 +93,7 @@ void TestTrials() {
   const auto small = TryPinHostPages(4096);
   const auto large = TryPinHostPages(kHostPinTrialBytes);
   Expect(small && large, "both trials ran");
+  Expect(LowestFreeDescriptor() == free_descriptor, "a trial keeps no ring");
   Expect(large->limit_bytes == limit.rlim_cur, "the trial reads the limit");
   if (!small->pinned || large->pinned) {
     // io_uring is blocked here, or CAP_IPC_LOCK lifts the limit.
@@ -123,8 +134,8 @@ int main() {
       "https://github.com/gufo-org/gufo/blob/main/docs/install/";
   const std::string raise = "Raise the limit: " + guide + "host.md";
   const std::string allow =
-      "In a container, the seccomp profile must allow io_uring_setup and"
-      " io_uring_register: " +
+      "A container's seccomp profile or kernel.io_uring_disabled can block"
+      " io_uring_setup and io_uring_register: " +
       guide + "container.md";
   const auto refuses = [](int error, std::string_view limit) {
     return "the system refuses it (" + std::generic_category().message(error) +

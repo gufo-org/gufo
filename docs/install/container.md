@@ -35,12 +35,13 @@ podman run --rm \
 - A module works only with the Gufo build it was built for. If you also use an
   installed Gufo, run `gufo extension update` in both after you install or
   update an extension in one of them.
-- If `gufo diagnose` says the system refuses to pin host memory, the
-  container's seccomp profile blocks `io_uring_setup` or `io_uring_register`.
-  Gufo works without them, but the kernel may move buffers the GPU uses and
-  pause GPU work meanwhile. To allow them, add both calls to a copy of your
-  runtime's default profile and pass it with
-  `--security-opt seccomp=<file>`.
+- If `gufo diagnose` says the system refuses to pin host memory, the usual cause
+  is the container's seccomp profile: it blocks `io_uring_setup` or
+  `io_uring_register`. Gufo works without them, but the kernel may move buffers
+  the GPU uses and pause GPU work meanwhile. To allow them, add both calls to a
+  copy of your runtime's default profile and pass it with
+  `--security-opt seccomp=<file>`. The host can block them too: check that
+  `sysctl kernel.io_uring_disabled` prints 0 there.
 - On Fedora and other SELinux hosts, a misleading "Memory critical" error from
   ROCm can mean SELinux blocked `/dev/kfd`; see
   [troubleshooting](../troubleshooting.md#the-gpu-isnt-found).

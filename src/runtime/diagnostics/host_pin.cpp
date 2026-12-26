@@ -38,8 +38,8 @@ std::string DescribeHostPinFailure(const platform::HostPinTrial& trial) {
     return text + "Raise the limit: " + guide + "host.md";
   if (trial.error == EPERM || trial.error == ENOSYS)
     return text +
-           "In a container, the seccomp profile must allow io_uring_setup and"
-           " io_uring_register: " +
+           "A container's seccomp profile or kernel.io_uring_disabled can block"
+           " io_uring_setup and io_uring_register: " +
            guide + "container.md";
   return text + "See " + guide + "host.md";
 }
