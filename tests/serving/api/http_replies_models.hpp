@@ -480,11 +480,16 @@ public:
   SamplingDefaults sampling_defaults() const override { return defaults; }
   SamplingDefaults defaults;
   std::vector<server::LoraListing> lora_adapters() const override {
+    if (lora_too_long)
+      throw std::length_error("vector::reserve");
     return listing;
   }
   std::vector<server::LoraListing> listing;
+  bool lora_too_long = false;
   void replace_lora(std::span<const ext::TextLoraScale> entries) override {
     Say("replace_lora", entries);
+    if (lora_too_long)
+      throw std::length_error("vector::reserve");
     if (entries.size() > 1)
       throw std::invalid_argument("only one \"adapter\"");
   }
