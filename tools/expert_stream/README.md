@@ -3,7 +3,7 @@
 The experimental expert store (`<gufo/ext/experimental/expert_stream.hpp>`)
 writes a binary routing trace when `Policy::trace_path` is set. Extensions
 expose it through their own switch (the deepseek41 extension:
-`DS41_EXPERT_TRACE=PATH`). These tools replay a trace offline, so
+`DS41_EXPERT_TRACE=PATH`; nemochonk_nano: `NEMOCHONK_EXPERT_TRACE=PATH`). These tools replay a trace offline, so
 cache and prefetch rules can be compared before a live A/B. They need Python 3
 and numpy; `trace_compare.py` needs only the standard library.
 
@@ -13,6 +13,7 @@ and numpy; `trace_compare.py` needs only the standard library.
 | `trace_compare.py` | Check that two traces record the same cache decisions |
 | `prefetch_sim.py` | Compare prefetch policies, and check the cache model against the recorded hits |
 | `evict_sim.py` | Compare eviction rules, LRU and Belady's offline optimum |
+| `rank_experts.py` | Rank experts by their uses in traces, as the C++ include that seeds a cache |
 
 ```sh
 python3 tools/expert_stream/trace_compare.py A.bin B.bin

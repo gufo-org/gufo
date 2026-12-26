@@ -143,7 +143,9 @@ the loader narrows back exactly).
 
 - With `--stream-experts`, `--expert-cache-bytes`, or, without either, when
   the resident model would leave less than 4 GiB of the memory its weights
-  come from (`expert_stream::DecideResidency`), `Engine::Load` uploads
+  come from (`expert_stream::DecideResidency`), or, where that is host memory
+  and the RAM prompt cache is on, less than the engine's scratch, the host
+  reserve and 256 MiB of cache (6.75 GiB), `Engine::Load` uploads
   everything but the trunk's routed experts (28 MoE blocks, 512 experts of
   3.2 MiB each, 48 GB) and creates a `gufo::expert_stream::Store` over the
   GGUF's `ffn_up_exps` / `ffn_down_exps` tensors (two pieces per expert).
@@ -163,7 +165,29 @@ the loader narrows back exactly).
   GEMM for prompt passes (down unpaired). Their results equal the resident
   kernels' bit for bit (`nemochonk_nano.stream_kernels`); the scale fold and
   the 2-bit exponent packing are off for streamed blocks.
-- Prompt passes stay at 4,096 rows: no wide scratch is reserved.
+- Decode prefetch (`Engine::OverlapExperts`): while a decode pass's misses are
+  read, the GPU runs the experts that are cached (the kernels skip slots whose
+  id is -1), adds their update and the shared expert's to a copy of the streams
+  (`HcPeek2Read`) and routes the next MoE block on it. That block's router
+  reads this block's output, not its own mixer's, so the prediction only lacks
+  the experts still being read and, one time in four, a block without experts
+  between the two. It names 90% of the next block's misses. The store reads
+  them behind this block's reads (`Policy::decode_prefetch_experts`). The
+  missed experts then run in a second launch; the combine is the same one, so
+  the results are too.
+- The cache starts with the experts of `expert_rank.inc`, ranked by their uses
+  on 19,700 tokens of chat (11 languages, code and mathematics)
+  and 17,500 of documentation. To regenerate it, record traces with
+  `NEMOCHONK_EXPERT_TRACE=PATH` and a cache that holds every expert, then run
+  `tools/expert_stream/rank_experts.py`.
+- A prompt pass reads nearly every uncached expert whatever its width, so
+  prompts over 4,096 tokens run in wider passes (`kStreamedWideRows`). The
+  expert cache gives back the memory their rows lack until the prompt ends
+  (`MapStreamedWide`). `PlanStreamedWidth` picks the width that reads the
+  fewest bytes, evicted experts included, or stays at 4,096 rows. Shared passes
+  have up to 8,192 rows. Without demand mapping passes stay at 4,096 rows.
+- Passes of 2,048 rows or more also read the next MoE block's uncached experts,
+  as many as half the prefetch stage holds (48), while the GPU runs this one.
 - Measurements: [BENCHMARKS.md](BENCHMARKS.md#streamed-experts) (speed) and
   [QUALITY.md](QUALITY.md#streamed-experts) (logits).
 

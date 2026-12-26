@@ -247,6 +247,10 @@ struct ExpertStreaming {
   /// Memory the host keeps resident beside the engine (the vision
   /// encoder), counted when Load decides whether the model fits.
   std::uint64_t other_resident_bytes{0};
+  /// Host memory that must still be free once the engine has loaded, or the
+  /// host refuses to serve (its RAM prompt cache). Only counted when Load
+  /// chooses by itself: with `stream` false the host says what to change.
+  std::uint64_t host_free_bytes{0};
 };
 
 class Engine {
@@ -254,8 +258,15 @@ public:
   /// Most rows one prefill pass runs; longer prompts take several passes.
   static constexpr int kPassRows = 32768;
   /// Rows of serving's shared prompt passes while the experts stream (another
-  /// request could join or decodes); also their cache's narrow_rows.
-  static constexpr int kStreamedSharedPassRows = 2048;
+  /// request could join or decodes): wider than with resident experts, since
+  /// most of a pass is reads that its width hardly changes.
+  static constexpr int kStreamedSharedPassRows = 8192;
+  /// The expert cache's Policy::narrow_rows, which scales what prompt passes
+  /// admit.
+  static constexpr int kStreamedNarrowRows = 2048;
+  /// Prompt passes of at least this many rows read the next MoE block's
+  /// uncached experts ahead: they route to about nine in ten of them.
+  static constexpr int kPrefetchPassRows = 2048;
   /// Pass widths of the prompt plan (nemochonk_pass_plan.hpp). kLastPassRows is
   /// also the resident scratch's rows (kNarrowPassRows while the experts
   /// stream); wider passes use a transient ScratchArena set (PrefillPassRows).
@@ -358,7 +369,7 @@ public:
   /// or a failed pass.
   [[nodiscard]] std::size_t PrefillPassRows(std::size_t wanted);
   /// Most rows one prompt pass runs: kPassRows, or kNarrowPassRows while
-  /// the experts stream.
+  /// the experts stream without demand mapping.
   [[nodiscard]] std::size_t PassLimit() const;
   /// Rows of the next pass of a prompt with `remaining` tokens left, at most
   /// `limit` and with the `cover` rows its captures need (PlanPassRows with
@@ -539,12 +550,23 @@ private:
   /// Waits, asleep, for everything a prompt pass queued on stream_.
   void FinishPrefill(const char* what);
   [[nodiscard]] bool WideFits() const;
+  /// With streamed experts: the stream_wide_ entry for the next passes of a
+  /// prompt (PlanStreamedWidth with what the host has free now), or -1.
+  [[nodiscard]] int StreamedWidthFor(std::size_t remaining, std::size_t limit,
+                                     std::size_t cover) const;
+  /// Bytes the expert cache gives back for stream_wide_[i].
+  [[nodiscard]] std::uint64_t StreamedEviction(std::size_t i) const;
+  /// Maps the narrowest stream_wide_ entry of `rows` rows, in memory the
+  /// expert cache gives back until ReleasePrefillScratch. False, with nothing
+  /// mapped, when it does not fit.
+  [[nodiscard]] bool MapStreamedWide(std::size_t rows);
   /// Without demand mapping: allocates and carves wide_block_ (false when
   /// the device refuses it).
   [[nodiscard]] bool AllocateWideScratch();
   /// Address space of the wide prefill scratch, and the memory a wide pass
   /// needs beyond it.
   static constexpr std::size_t kWideArenaBytes = std::size_t{24} << 30;
+  static constexpr std::size_t kStreamedArenaBytes = std::size_t{48} << 30;
   static constexpr std::size_t kWideSpare = std::size_t{512} << 20;
   /// Alignment of the wide scratch's buffers in wide_block_.
   static constexpr std::size_t kWideAlign = 256;
@@ -642,8 +664,19 @@ private:
   void RouteEarly(const DeviceBlock& b, Scratch& sc, int rows);
   /// The store's tables for the routes RouteEarly recorded, into the
   /// experts' `table`.
-  void PrepareExperts(const DeviceBlock& b, Scratch& sc, int rows,
-                      hipk::Mxfp4Experts* up, hipk::Mxfp4Experts* down);
+  /// In decode, while misses are read, the cached experts run and the next
+  /// MoE block's misses are predicted (OverlapExperts); returns the ids left
+  /// to run: sc.ids, or the read experts alone (the others' slots are -1).
+  const std::int32_t* PrepareExperts(const DeviceBlock& b, Scratch& sc,
+                                     int rows, hipk::Mxfp4Experts* up,
+                                     hipk::Mxfp4Experts* down);
+  /// Runs a decode pass's cached experts (`hit_ids`: the others are -1) and
+  /// routes the next MoE block on the streams they leave, whose misses the
+  /// store then reads behind this block's.
+  void OverlapExperts(const DeviceBlock& b, Scratch& sc, int rows,
+                      const hipk::Mxfp4Experts& up,
+                      const hipk::Mxfp4Experts& down,
+                      const std::int32_t* hit_ids);
   /// MTP head over `rows` rows from MTP row `mpos0`: tokens (device), trunk
   /// or MTP hidden `h` [rows][3072]. The last row's normed MTP hidden goes
   /// to `hidden_out` when non-null.
@@ -670,6 +703,16 @@ private:
   int last_moe_layer_{-1};  // the store's last prepared layer
   expert_stream::ResidencyDecision streaming_decision_;
   hipEvent_t route_ev_{};  // a streamed block's routes are written
+  /// Predicted routes (OverlapExperts): device scratch, and per MoE layer the
+  /// pinned ids and the event that signals them (the store's thread reads
+  /// them; both outlive it).
+  struct RoutePrediction {
+    float *latn{}, *upd{}, *xs{}, *logits{}, *wts{};
+    std::int32_t* ids{};
+    std::int32_t* host{};  // [moe_layers][kMaxBatchRows * 10]
+    std::vector<hipEvent_t> ready;
+  };
+  RoutePrediction predict_;
   hipk::Q8Matrix token_embd_{}, output_{};
   const float* output_norm_{};
   const float* hc_head_read_{};
@@ -698,6 +741,9 @@ private:
   std::unique_ptr<mem::ScratchArena> prefill_arena_;  // wide_scratch_'s rows
   std::unique_ptr<Scratch> wide_scratch_;             // kPassRows
   std::size_t wide_set_{0};                           // its ScratchArena set
+  // Streamed experts: one per kStreamedWideRows, in arena sets wide_set_ + i.
+  std::vector<std::unique_ptr<Scratch>> stream_wide_;
+  bool store_held_{false};  // the expert cache gave memory to the mapped one
   // Without demand mapping: wide_scratch_'s rows, from the first wide pass.
   void* wide_block_{nullptr};
   std::size_t wide_bytes_{0};  // its size (0: no wide passes)

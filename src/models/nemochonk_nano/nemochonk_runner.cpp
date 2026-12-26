@@ -22,6 +22,7 @@
 #include <gufo/ext/experimental/device_error.hpp>
 #include <gufo/ext/experimental/expert_stream.hpp>
 #include <gufo/ext/experimental/managed_alloc.hpp>
+#include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/gguf_identity.hpp>
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/host.hpp>
@@ -74,6 +75,8 @@ constexpr std::size_t kMaxLayerGroups = 8;
 /// the memory the cache grows into.
 constexpr std::size_t kExpertHeadroomBytes = std::size_t{2} << 30;
 constexpr std::size_t kStreamedPromptCacheShareBytes = std::size_t{1} << 30;
+// The least RAM prompt cache worth keeping the experts in memory for.
+constexpr std::size_t kMinPromptCacheBytes = std::size_t{256} << 20;
 
 void HipCheck(hipError_t e, const char* what) {
   if (e != hipSuccess) {
@@ -1550,6 +1553,10 @@ std::shared_ptr<ext::TextModelRunner> CreateNemoChonkTextRunner(
       if (!size_error)
         streaming.other_resident_bytes = bytes;
     }
+    // Serving refuses a RAM prompt cache without room above the host reserve.
+    if (options.ram_cache.enabled)
+      streaming.host_free_bytes =
+          ::gufo::mem::HostReserveBytes() + kMinPromptCacheBytes;
     auto access = std::make_shared<EngineAccess>();
     access->engine = Engine::Load(options.model_path, max_context, &why,
                                   mtp_path, options.reader, streaming);

@@ -122,18 +122,43 @@ AR, context capacity 133121 tokens on both servers.
 
 ## Streamed experts
 
-As of December 20, 2026, Gufo streaming experts on `b65e95db`, Strix Halo, UD-Q4_K_XL with
-the MTP sidecar, one session. Chat rows are greedy 300-token answers over
-HTTP to a 37-token prompt, one sample each, in order from a cold cache.
-Prompt rows are the oracle's 3,200 teacher-forced tokens in 4,096-row passes.
-With 38 GB available, as on a 64 GB system, serving granted a 22.8 GiB cache.
+As of December 26, 2026, UD-Q4_K_XL with the MTP sidecar on the Gorgon Halo host
+below, from a DRAM-less NVMe drive that reads about 2 GB/s at random. Greedy,
+low reasoning effort, one session, over HTTP, against `ab0b71cf6`. Both builds
+give the same text. Runs alternated, with rests: the drive halves its rate for
+minutes after sustained reads, and runs caught by that are left out.
 
-| Workload | Expert cache | tok/s |
-| --- | ---: | ---: |
-| Chat decode with MTP, requests 1, 2 and 3 | 22.8 GiB | 22.0, 28.2, 31.9 |
-| Chat decode with MTP, request 2 | 14.9 GiB | 17.0 |
-| Prompt, warm cache | 18.6 GiB | 562 |
-| Prompt, all experts resident | none | 2,176 |
+On a 64 GB system the size of the cache follows from `--context`: the memory a
+session's context may take is kept free, 11.3 GiB for the default 1M tokens. These
+rows ran with 57 to 59 GiB of the host's memory available before loading, of
+44.7 GiB of experts. Chat is three requests of 200 tokens on a new server.
+
+| Context | Expert cache | Workload | `ab0b71cf6` (tok/s) | Now (tok/s) |
+| ---: | ---: | --- | ---: | ---: |
+| 1M | 34.1 GiB | Chat decode | 30.0 | 40.3 |
+| 1M | 34.1 GiB | Prompt, 4,674 tokens | 584 | 669 |
+| 1M | 34.1 GiB | Prompt, 8,359 tokens | 755 | 880 |
+| 128K | 42 GiB | Chat decode | 33.0 | 62.3 |
+| 128K | 42 GiB | Prompt, 4,674 tokens | 1,153 | 1,873 |
+| 128K | 42 GiB | Prompt, 8,359 tokens | 1,439 | 1,977 |
+| 128K | 43.9 GiB | Chat decode | 58.3 | 68.2 |
+| 128K | 43.9 GiB | Prompt, 4,674 tokens | 2,009 | 2,284 |
+| 128K | 43.9 GiB | Prompt, 8,359 tokens | 2,159 | 2,333 |
+
+With less memory:
+
+| Workload | Expert cache | `ab0b71cf6` (tok/s) | Now (tok/s) |
+| --- | ---: | ---: | ---: |
+| Chat decode, 4 requests of 256 tokens, 2 rounds | 22.8 GiB | 19.0, 19.0 | 23.2, 23.2 |
+| Chat decode, first 160 tokens, requests 1 and 2 | 7.5 GiB | 5.3, 5.4 | 6.0, 5.9 |
+| Prompt, 4,687 tokens | 22.8 GiB | 268 | 415 |
+| Prompt, 8,372 tokens | 22.8 GiB | 328 | 591 |
+| Prompt, 8,372 tokens, cache lends 3.3 GiB | 18 GiB | 269, 271 | 512, 509, 516 |
+| Decode after it, 400 tokens | 18 GiB | 15.5, 15.5 | 18.2, 18.1, 18.0 |
+
+The 18 GiB rows ran with all but 43 GiB of the host's memory held by another
+process. With two sessions and a 22.8 GiB cache, an 8,372-token prompt that
+arrives while a chat decodes answers after 22.1 s instead of 44.8 s.
 
 ## Gorgon Halo (`gfx1151`, Radeon 8065S)
 

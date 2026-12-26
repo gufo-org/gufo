@@ -58,8 +58,16 @@ streams when the model exceeds the limit, because some kernels count GPU memory
 towards it. If yours does not, `--stream-experts=false` loads the whole model. If
 yours does, the kernel may stop Gufo: raise the limit instead.
 
-While experts stream, prompts are processed at most 4,096 tokens at a time, and the
-first requests run slower until the cache holds the experts they use.
+While experts stream, the first requests run slower until the cache holds the
+experts they use.
+
+A 64 GB system holds nearly every expert if the context is smaller than the default
+1M tokens, whose 11 GiB are kept free of the cache:
+
+```sh
+gufo serve llm --model NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf \
+  --stream-experts --context 131072
+```
 
 Measured speeds and the design are in
 [the internal notes](../internal/models/nemochonk-nano/README.md#streamed-experts).
