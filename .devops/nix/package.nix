@@ -92,7 +92,9 @@ let
   hasRustPng = builtins.pathExists (sourceRoot + "/src/formats/png/Cargo.toml");
   # Before the Rust HTTP client fetched image URLs, models and the registry,
   # every build linked libcurl.
-  hasRustHttp = builtins.pathExists (sourceRoot + "/src/formats/image/image_fetch.hpp");
+  hasRustHttp =
+    builtins.pathExists (sourceRoot + "/src/formats/media_url/Cargo.toml")
+    || builtins.pathExists (sourceRoot + "/src/formats/image/image_fetch.hpp");
   # A store path has no Git metadata. A flake input or fetcher result still
   # names its commit (`dirtyRev` ends in "-dirty") or at least the hash of its
   # tree; a plain path names nothing.

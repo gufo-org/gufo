@@ -128,8 +128,8 @@ pub(crate) trait Model {
         thought: &[u8],
         with_images: bool,
     ) -> Result<(), Vec<u8>>;
-    /// Answers the conversation, `streamed` as one of several turns.
-    fn chat(&mut self, streamed: bool, on_text: &mut dyn FnMut(&[u8])) -> Result<Answer, Vec<u8>>;
+    /// Answers the conversation.
+    fn chat(&mut self, on_text: &mut dyn FnMut(&[u8])) -> Result<Answer, Vec<u8>>;
     /// Continues `prompt` without a chat template.
     fn complete(
         &mut self,
@@ -415,7 +415,7 @@ fn answer(model: &mut impl Model, request: &Request, prompt: &[u8]) -> Result<()
     } else {
         system_message(model, request)?;
         model.message(Role::User, prompt, b"", true)?;
-        model.chat(false, &mut print_text)?
+        model.chat(&mut print_text)?
     };
     print_text(b"\n");
     if request.verbose {
@@ -451,7 +451,7 @@ fn converse(
         }
         model.message(Role::User, &line, b"", first)?;
         first = false;
-        let answer = model.chat(true, &mut print_text)?;
+        let answer = model.chat(&mut print_text)?;
         let (thought, content) = split_reasoning(&answer);
         model.message(Role::Assistant, content, thought, false)?;
         print_text(b"\n");

@@ -494,7 +494,7 @@ and supported modes.
 
 ## Process and State Ownership
 
-HTTP workers submit requests through `TextGenerationBackend`. The text
+HTTP workers submit requests through the `gufo-text-backend` crate. The text
 scheduler owns request state and serializes model execution. Model runners own
 weights, tokenization, prefill/decode, speculative verification and complete
 cache snapshots. HTTP handlers do not implement model kernels.
@@ -1019,7 +1019,7 @@ On both routes, `embd_normalize` is accepted only as `2`, the Euclidean default 
 ## Internal Request Model
 
 Text endpoints use `ChatRequest` and `SamplingConfig` at the
-[backend boundary](../../src/serving/text/text_generation_backend.hpp).
+[model boundary](../../src/serving/text/backend/include/gufo/text_model.h).
 Chat messages retain roles, reasoning, tool calls and image content until the
 model's tokenizer and template turn them into model input. The scheduler owns
 request limits, cancellation, cache accounting and completion state.
@@ -2273,14 +2273,14 @@ and service without a socket, and `TestRerankService` in
 `/metrics` renders a registry that lives in Rust (`src/serving/metrics`, wrapped
 for C++ by `src/serving/metrics/cpp/metrics.hpp`) in the Prometheus text format. A process
 serves one model class, and the server answers `GET /metrics` and
-`GET /v1/metrics` from that class's registry. `MetricsEndpoint` in
-`src/serving/api/model_facts_host.cpp` picks the registry once, from the text backend, then the
+`GET /v1/metrics` from that class's registry. `Host::metrics` in
+`src/serving/api/router/src/host.rs` picks the registry, from the text backend, then the
 embedding service, then the ASR service, then the rerank service. A server
 with none of them, such as the TTS, image, video and decision servers, answers
 404.
 
 The text server registers its families once, in `TextMetrics`
-(`src/serving/text/generation_metrics.hpp`), and the scheduler and request paths
+(`src/serving/text/scheduler/src/metrics.rs`), and the scheduler and request paths
 update them through typed handles. An embedding, ASR or rerank server never
 constructs `TextMetrics`, so no `llamacpp:*` family appears there. An update
 neither locks nor allocates. A text scrape sets the process-global gauges and

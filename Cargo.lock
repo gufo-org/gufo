@@ -309,6 +309,7 @@ dependencies = [
  "axum",
  "bytes",
  "gufo-audio",
+ "gufo-audio-model",
  "gufo-base64",
  "gufo-chat-request",
  "gufo-chat-response",
@@ -326,8 +327,9 @@ dependencies = [
  "gufo-model-record",
  "gufo-peers",
  "gufo-serve-host",
- "gufo-speech-request",
  "gufo-testing",
+ "gufo-text-backend",
+ "gufo-text-scheduler",
  "gufo-video-jobs",
  "gufo-video-parameters",
  "gufo-video-request",
@@ -341,6 +343,8 @@ dependencies = [
 name = "gufo-audio"
 version = "0.0.0"
 dependencies = [
+ "gufo-audio-decode",
+ "gufo-audio-model",
  "gufo-base64",
  "gufo-ffi",
  "gufo-http-server",
@@ -359,6 +363,14 @@ dependencies = [
  "gufo-resample",
  "gufo-wav-decode",
  "symphonia",
+]
+
+[[package]]
+name = "gufo-audio-model"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
+ "gufo-serve-host",
 ]
 
 [[package]]
@@ -409,7 +421,10 @@ dependencies = [
  "gufo-machine-inventory",
  "gufo-media-service",
  "gufo-peers",
+ "gufo-program-model",
  "gufo-serve-host",
+ "gufo-text-backend",
+ "gufo-text-scheduler",
  "gufo-video-jobs",
  "gufo-video-parameters",
 ]
@@ -467,6 +482,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-eval-client-testing"
+version = "0.0.0"
+dependencies = [
+ "gufo-eval",
+ "gufo-ffi",
+]
+
+[[package]]
 name = "gufo-extension-manager"
 version = "0.0.0"
 dependencies = [
@@ -519,7 +542,6 @@ name = "gufo-http-client"
 version = "0.0.0"
 dependencies = [
  "bytes",
- "gufo-ffi",
  "gufo-testing",
  "http",
  "http-body-util",
@@ -620,6 +642,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-media-url"
+version = "0.0.0"
+dependencies = [
+ "gufo-base64",
+ "gufo-ffi",
+ "gufo-http-client",
+ "gufo-testing",
+]
+
+[[package]]
 name = "gufo-metrics"
 version = "0.0.0"
 dependencies = [
@@ -640,6 +672,7 @@ name = "gufo-peers"
 version = "0.0.0"
 dependencies = [
  "gufo-json",
+ "gufo-machine-inventory",
  "gufo-testing",
  "libc",
  "tokio",
@@ -651,6 +684,19 @@ version = "0.0.0"
 dependencies = [
  "gufo-ffi",
  "png",
+]
+
+[[package]]
+name = "gufo-program-model"
+version = "0.0.0"
+dependencies = [
+ "gufo-api",
+ "gufo-extension-manager",
+ "gufo-ffi",
+ "gufo-machine-inventory",
+ "gufo-serve-host",
+ "gufo-text-backend",
+ "gufo-video-parameters",
 ]
 
 [[package]]
@@ -680,6 +726,7 @@ dependencies = [
  "gufo-crypto",
  "gufo-decision",
  "gufo-embed",
+ "gufo-eval-client-testing",
  "gufo-extension-manager",
  "gufo-generation-parse",
  "gufo-gguf",
@@ -693,11 +740,13 @@ dependencies = [
  "gufo-logit-sampler",
  "gufo-machine-inventory",
  "gufo-media-service",
+ "gufo-media-url",
  "gufo-metrics",
  "gufo-model-record",
  "gufo-png",
  "gufo-safetensors",
  "gufo-serve-host",
+ "gufo-text-backend",
  "gufo-text-launch",
  "gufo-text-scheduler",
  "gufo-tokenizer-json",
@@ -749,6 +798,19 @@ name = "gufo-testing"
 version = "0.0.0"
 dependencies = [
  "rustls",
+]
+
+[[package]]
+name = "gufo-text-backend"
+version = "0.0.0"
+dependencies = [
+ "gufo-chat-request",
+ "gufo-chat-response",
+ "gufo-ffi",
+ "gufo-generation-parse",
+ "gufo-json",
+ "gufo-model-record",
+ "gufo-text-scheduler",
 ]
 
 [[package]]

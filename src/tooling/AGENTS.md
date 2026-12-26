@@ -1,8 +1,7 @@
 # Tooling
 
 `src/tooling/` holds code that is not in the serving path: the evaluation
-harness (`eval/`, the Rust crate `gufo-eval` behind `gufo eval`) and the logit
-comparison helpers used by model tests (`logit_compare/`). Nothing in
+harness (`eval/`, the Rust crate `gufo-eval` behind `gufo eval`). Nothing in
 `src/runtime/`, `src/serving/` or the public extension API depends on it.
 
 ```sh

@@ -67,17 +67,17 @@ impl video::Host for Host {
     }
 }
 
-impl<'h> speech::Host<'h> for Host {
-    fn serves_model(&mut self, name: &str) -> speech::Outcome<'h, bool> {
+impl speech::Host for Host {
+    fn serves_model(&mut self, name: &str) -> speech::Outcome<bool> {
         Ok(name != "other")
     }
-    fn preset(&mut self, voice: &[u8]) -> speech::Outcome<'h, bool> {
+    fn preset(&mut self, voice: &[u8]) -> speech::Outcome<bool> {
         Ok(voice == b"alloy")
     }
-    fn reference_audio(&mut self, _: &str) -> speech::Outcome<'h, Result<(), &'h [u8]>> {
+    fn reference_audio(&mut self, _: &str) -> speech::Outcome<Result<(), Vec<u8>>> {
         Ok(Ok(()))
     }
-    fn accept(&mut self, _: &speech::GufoSpeechStrings) -> speech::Outcome<'h, ()> {
+    fn accept(&mut self, _: &speech::Strings<'_>) -> speech::Outcome<()> {
         Ok(())
     }
 }

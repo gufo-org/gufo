@@ -354,7 +354,7 @@
                 "tests/tools/check_rust_workspace_test.py"
                 "tools/ci/check-rust-abi.py"
                 "tests/tools/check_rust_abi_test.py"
-                "src/cli/program_host.hpp"
+                "src/serving/program/model/cpp/program_host.hpp"
                 # Read by the gufo-eval tests.
                 "tests/fixtures/eval/antirez-ds4.json"
                 "tests/tooling/eval/extractor-fixtures.json"
@@ -368,6 +368,13 @@
                 "tests/fixtures/tls/server.key"
                 "tests/fixtures/tls/server.pem"
                 "tests/ext/extension_manager/http_client_expected.json"
+                # Read by the gufo-text-scheduler tests.
+                "tests/fixtures/metrics/text_server.golden"
+                # Read by the gufo-audio tests.
+                "tests/fixtures/audio/aac-lc.m4a"
+                "tests/fixtures/audio/alac.m4a"
+                "tests/fixtures/audio/opus.mp4"
+                "tests/fixtures/audio/vorbis-first.ogg"
                 # Read by the gufo-media-service tests.
                 "tests/serving/media/media_jobs.golden"
               ] ++ builtins.concatMap (parent: map (name: "${parent}/${name}/Cargo.toml") (builtins.filter

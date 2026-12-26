@@ -16,7 +16,7 @@ use crate::parser::{self, Implied};
 use crate::prompt::TextCommand;
 use crate::provider::Declared;
 use crate::video_host::Generation;
-use crate::{bench, decide, diagnose, probe, prompt, serve, speak, transcribe, video};
+use crate::{bench, decide, diagnose, float, probe, prompt, serve, speak, transcribe, video};
 
 /// A command written in Rust over a typed host call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,9 +67,13 @@ pub(crate) trait Host {
     /// The options providers in `registry` declare for `command`.
     fn provider_options(&self, registry: &Registry, command: &[u8]) -> Vec<Declared>;
     /// A `float` as `std::stof` reads the whole text, or `None`.
-    fn parse_float(&self, text: &[u8]) -> Option<f32>;
+    fn parse_float(&self, text: &[u8]) -> Option<f32> {
+        float::stof(text)
+    }
     /// A `float` as `std::from_chars` reads the whole text, or `None`.
-    fn parse_float_chars(&self, text: &[u8]) -> Option<f32>;
+    fn parse_float_chars(&self, text: &[u8]) -> Option<f32> {
+        float::from_chars(text)
+    }
     /// Loads the model and calls `run` with what answers one JSON request
     /// body; the exit code of `run`, or why the model did not load.
     fn decide(
@@ -578,9 +582,6 @@ mod tests {
                 description: b"(p)".to_vec(),
             }]
         }
-        fn parse_float(&self, text: &[u8]) -> Option<f32> {
-            std::str::from_utf8(text).ok()?.parse().ok()
-        }
         fn decide(
             &self,
             _: &Registry,
@@ -615,9 +616,6 @@ mod tests {
         ) -> i32 {
             self.calls.borrow_mut().push(format!("{generation:?}"));
             handle(Err((14, b"stop".to_vec())))
-        }
-        fn parse_float_chars(&self, text: &[u8]) -> Option<f32> {
-            self.parse_float(text)
         }
         fn prepare_serve_process(&self) {
             self.calls.borrow_mut().push("prepare".into());

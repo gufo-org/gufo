@@ -31,10 +31,6 @@
       "ledger.hpp": [
         "src/runtime/cache/ledger.hpp",
         "src/runtime/mem/ledger.hpp"
-      ],
-      "video.hpp": [
-        "src/cli/video/video.hpp",
-        "src/ext/video.hpp"
       ]
     }
   },

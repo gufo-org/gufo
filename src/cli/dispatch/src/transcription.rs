@@ -21,7 +21,14 @@ pub(crate) type Failure = (i32, Vec<u8>);
 pub(crate) struct Loaded {
     pub default_new_tokens: u64,
     pub supports_live: bool,
-    pub load_ms: f64,
+}
+
+/// A provider that can hold the model, before it is opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Provider {
+    /// False for a provider this build registers without its model.
+    pub opens: bool,
+    pub takes_mmproj: bool,
 }
 
 /// What to transcribe, beside the audio. An empty language: the model
@@ -58,11 +65,16 @@ pub(crate) struct Transcript {
 }
 
 /// The speech recognition model of one command. The errors are the model's
-/// own texts, except those of `load`.
+/// own texts.
 pub(crate) trait Engine {
     /// Reads the provider options, before every other check.
     fn create(&mut self, provider_options: &[Vec<u8>]) -> Result<(), Vec<u8>>;
-    fn load(&mut self, model: &[u8], mmproj: &[u8], capacity: u64) -> Result<Loaded, Failure>;
+    /// Selects the provider that claims the model.
+    fn probe(&mut self, model: &[u8]) -> Option<Provider>;
+    /// Selects the provider with this ID.
+    fn find(&mut self, id: &[u8]) -> Option<Provider>;
+    /// Opens the model with the selected provider.
+    fn load(&mut self, model: &[u8], mmproj: &[u8], capacity: u64) -> Result<Loaded, Vec<u8>>;
     fn run(&mut self, file: &[u8], options: &Options) -> Result<Transcript, Vec<u8>>;
     /// The timestamps and other facts of the last run, as a JSON object.
     fn facts(&mut self) -> Result<Vec<u8>, Vec<u8>>;
@@ -102,11 +114,32 @@ fn failure(code: i32, prefix: &str, message: &[u8]) -> Failure {
     (code, [prefix.as_bytes(), message].concat())
 }
 
+/// The provider for a model that none claims: its own error says what is
+/// wrong with the path.
+const DEFAULT_PROVIDER: &[u8] = b"qwen3-asr";
+
+/// Opens the model: what it says about itself, and how long that took.
+fn load(engine: &mut impl Engine, request: &Request) -> Result<(Loaded, f64), Failure> {
+    let provider = engine
+        .probe(&request.model)
+        .or_else(|| engine.find(DEFAULT_PROVIDER))
+        .filter(|provider| provider.opens)
+        .ok_or_else(|| failure(1, "Error loading ASR: ", b"provider not available"))?;
+    if !request.mmproj.is_empty() && !provider.takes_mmproj {
+        return Err(failure(2, "Error: ", b"this model does not take --mmproj"));
+    }
+    let begin = Instant::now();
+    let loaded = engine
+        .load(&request.model, &request.mmproj, request.context)
+        .map_err(|e| failure(1, "Error loading ASR model: ", &e))?;
+    Ok((loaded, milliseconds(begin)))
+}
+
 fn transcribe(engine: &mut impl Engine, request: Request) -> Result<(), Failure> {
     engine.create(&request.provider_options).map_err(|e| failure(2, "Error: ", &e))?;
     let audio = check(&request).map_err(|message| failure(2, "Error: ", message))?;
     let file = read_audio(engine, &audio).map_err(|e| failure(1, "Error: ", &e))?;
-    let loaded = engine.load(&request.model, &request.mmproj, request.context)?;
+    let (loaded, load_ms) = load(engine, &request)?;
     let options = Options {
         // As over HTTP, the provider fits its own default to its capacity.
         maximum_new_tokens: request.max_tokens.unwrap_or(loaded.default_new_tokens),
@@ -130,7 +163,7 @@ fn transcribe(engine: &mut impl Engine, request: Request) -> Result<(), Failure>
         return Ok(());
     }
     let facts = engine.facts().map_err(|e| failure(1, "Error serializing transcription: ", &e))?;
-    print_text(&report(&transcript, &runs, loaded.load_ms, request.warmup, request.repeat, &facts));
+    print_text(&report(&transcript, &runs, load_ms, request.warmup, request.repeat, &facts));
     Ok(())
 }
 

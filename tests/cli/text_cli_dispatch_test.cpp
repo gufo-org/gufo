@@ -500,7 +500,8 @@ bool CheckSamplingDefaults(std::string_view command, const char* model) {
 // configuration `gufo serve` would give it: the backend, the draft model of
 // that backend's option and the provider's draft settings. The factory then
 // accepts or rejects the backend, so speculation is never dropped silently.
-// The load needs the GPU engine; tests/cli/text checks the settings without.
+// The load needs the GPU engine; tests/cli/dispatch/text checks the settings
+// without.
 bool CheckRunnerSpeculative(std::string_view command,
                             const std::string& model) {
   runner_error.clear();

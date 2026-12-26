@@ -2,18 +2,15 @@
 //! the launch and owns the service it starts, C++ opens the model and runs its
 //! requests.
 
-use super::{GufoCliString, decision, embedding, image, media, rerank, string, video};
-use crate::abi::GufoCliBytes;
+use super::{decision, embedding, image, media, rerank, string, video};
 use crate::args::os_string;
 use gufo_decision::GufoDecisionService;
 use gufo_embed::{Capability, GufoEmbedService};
 use gufo_image_service::GufoImageService;
 use gufo_media_service::GufoMediaService;
+use gufo_program_model::{GufoCliBytes, GufoCliModelKind, GufoCliServeModel};
 use gufo_serve_host::{Exit, GufoServeLaunch, HostRef, ServedNames, with_launch};
 use gufo_video_jobs::GufoVideoJobs;
-
-/// `GufoCliModelKind`, which C++ reads.
-pub type GufoCliModelKind = u32;
 
 const EMBEDDING: GufoCliModelKind = 0;
 const RERANK: GufoCliModelKind = 1;
@@ -23,18 +20,6 @@ const FRAME_POSTPROCESS: GufoCliModelKind = 4;
 const OBJECT_GENERATION: GufoCliModelKind = 5;
 const IMAGE: GufoCliModelKind = 6;
 const VIDEO: GufoCliModelKind = 7;
-
-/// What C++ needs to open the model of a [`GufoServeLaunch`].
-#[repr(C)]
-pub struct GufoCliServeModel {
-    pub kind: GufoCliModelKind,
-    pub launch: GufoServeLaunch,
-    pub model: GufoCliBytes,
-    pub served_model_name: GufoCliBytes,
-    pub mmproj: GufoCliBytes,
-    pub context: usize,
-    pub manifest: GufoCliString,
-}
 
 impl embedding::Config {
     fn launch(&self, host: &HostRef) -> Result<GufoEmbedService, Exit> {

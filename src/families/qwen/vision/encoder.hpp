@@ -59,8 +59,17 @@ public:
   [[nodiscard]] std::shared_ptr<const Embedding> Encode(
       const core::Image& image, const Observer& observer = {},
       const CancellationCheck& is_cancelled = {});
+  /// The embeddings of several images. Small ones share their passes through
+  /// the GPU, up to kBatchPatches at once.
+  [[nodiscard]] std::vector<std::shared_ptr<const Embedding>> Encode(
+      std::span<const core::Image* const> images,
+      const CancellationCheck& is_cancelled = {});
+  static constexpr std::size_t kBatchPatches = 8192;
 
 private:
+  [[nodiscard]] std::vector<std::shared_ptr<const Embedding>> EncodeBatch(
+      std::span<const core::Image* const> images, const Observer& observer,
+      const CancellationCheck& is_cancelled);
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };

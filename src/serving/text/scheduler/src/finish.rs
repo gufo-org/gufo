@@ -220,7 +220,7 @@ impl Core<'_> {
         self.finalize(job, FINISH_CANCELLED)?;
         self.shared.log_decode_progress(job, true);
         job.record_time();
-        host.record(job.lane(), &job.numbers, None);
+        job.record(None);
         Ok(())
     }
 
@@ -303,7 +303,7 @@ impl Core<'_> {
         // Recorded here rather than by the HTTP adapter, so a client that
         // leaves before reading the result still counts.
         job.record_time();
-        host.record(job.lane(), &job.numbers, Some(seconds));
+        job.record(Some(seconds));
         self.leave_runnable(job);
         job.publish_end(false, false);
         Ok(())

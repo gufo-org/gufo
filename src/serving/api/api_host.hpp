@@ -10,19 +10,16 @@
 #include <optional>
 #include <string>
 
-#include "src/serving/text/text_generation_backend.hpp"
-
 namespace gufo::server {
 
-class TtsService;
-class AsrService;
+class AudioService;
 
 /// The models one server answers for; the ones it does not serve are null.
 struct ServedModels {
-  std::shared_ptr<TextGenerationBackend> backend{};
-  std::shared_ptr<TtsService> tts{};
-  std::shared_ptr<AsrService> asr{};
-  /// What these six point to outlives the server.
+  /// It and what the ones after `asr` point to outlive the server.
+  const GufoTextBackend* text{};
+  std::shared_ptr<AudioService> tts{};
+  std::shared_ptr<AudioService> asr{};
   GufoApiModelRunner embeddings{};
   GufoApiModelRunner rerank{};
   GufoApiDecisionRunner decisions{};
@@ -38,7 +35,6 @@ struct ApiLimits {
 };
 
 class CacheEvents;
-struct TextHostContext;
 
 /// The C++ side of the Rust routes (router/include/gufo/api.h): the served
 /// models, their metrics, the log and the trace.
@@ -68,10 +64,9 @@ private:
 
   ServedModels models_;
   std::function<void()> on_device_lost_;
-  /// What the Rust text routes call; set with a text model.
-  std::unique_ptr<TextHostContext> text_host_;
   /// Set with --cache-events.
   std::unique_ptr<CacheEvents> cache_events_;
+  std::size_t image_budget_bytes_;
   std::function<std::string()> metrics_;
   std::atomic<bool> device_lost_reported_{false};
 };

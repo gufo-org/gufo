@@ -1,0 +1,362 @@
+=== UnsupportedReason
+TextGenerationError, retryable
+  chat, chat stream, completions, completions stream, responses, responses stream, messages, messages stream, completion, count chat, count responses, count messages, apply-template
+    503 retry 1 {"message":"from the model","type":"server_error","code":"memory_pressure"}
+TextGenerationError, final
+  chat, chat stream, completions, completions stream, responses, responses stream, messages, messages stream, completion, count chat, count responses, count messages, apply-template
+    502 {"message":"from the model","type":"server_error","code":"tool_choice_unsatisfied"}
+PromptTooLong
+  chat, chat stream, completions, completions stream, responses, responses stream, completion, count chat, count responses, count messages, apply-template
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+  messages, messages stream
+    400 {"message":"prompt is too long: 9 tokens > 8 maximum","type":"invalid_request_error","code":"context_length_exceeded"}
+length_error
+  chat, chat stream, completions, completions stream, responses, responses stream, messages, messages stream, completion, count chat, count responses, count messages, apply-template
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+invalid_argument
+  chat, chat stream, completions, completions stream, responses, responses stream, messages, messages stream, completion, count chat, count responses, count messages, apply-template
+    400 {"message":"from the model","type":"invalid_request_error","code":"invalid_prompt"}
+runtime_error
+  chat, chat stream, completions, completions stream, responses, responses stream, messages, messages stream, completion, count chat, count responses, count messages, apply-template
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+int
+  chat, chat stream, completions, completions stream, responses, responses stream, messages, messages stream, completion, count chat, count responses, count messages, apply-template
+    500 {"message":"unknown server error","type":"internal_error","code":"server_exception"}
+=== ToolFormat
+TextGenerationError, retryable
+  chat, chat stream, responses, responses stream, messages, messages stream, count chat, count responses, count messages, apply-template
+    503 retry 1 {"message":"from the model","type":"server_error","code":"memory_pressure"}
+TextGenerationError, final
+  chat, chat stream, responses, responses stream, messages, messages stream, count chat, count responses, count messages, apply-template
+    502 {"message":"from the model","type":"server_error","code":"tool_choice_unsatisfied"}
+PromptTooLong
+  chat, chat stream, responses, responses stream, count chat, count responses, count messages, apply-template
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+  messages, messages stream
+    400 {"message":"prompt is too long: 9 tokens > 8 maximum","type":"invalid_request_error","code":"context_length_exceeded"}
+length_error
+  chat, chat stream, responses, responses stream, messages, messages stream, count chat, count responses, count messages, apply-template
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+invalid_argument
+  chat, chat stream, responses, responses stream, messages, messages stream, count chat, count responses, count messages, apply-template
+    400 {"message":"from the model","type":"invalid_request_error","code":"invalid_prompt"}
+runtime_error
+  chat, chat stream, responses, responses stream, messages, messages stream, count chat, count responses, count messages, apply-template
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+int
+  chat, chat stream, responses, responses stream, messages, messages stream, count chat, count responses, count messages, apply-template
+    500 {"message":"unknown server error","type":"internal_error","code":"server_exception"}
+=== EnforcesToolArguments
+TextGenerationError, retryable
+  chat, chat stream, responses, responses stream, messages, messages stream
+    503 retry 1 {"message":"from the model","type":"server_error","code":"memory_pressure"}
+TextGenerationError, final
+  chat, chat stream, responses, responses stream, messages, messages stream
+    502 {"message":"from the model","type":"server_error","code":"tool_choice_unsatisfied"}
+PromptTooLong
+  chat, chat stream, responses, responses stream
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+  messages, messages stream
+    400 {"message":"prompt is too long: 9 tokens > 8 maximum","type":"invalid_request_error","code":"context_length_exceeded"}
+length_error
+  chat, chat stream, responses, responses stream, messages, messages stream
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+invalid_argument
+  chat, chat stream, responses, responses stream, messages, messages stream
+    400 {"message":"from the model","type":"invalid_request_error","code":"invalid_prompt"}
+runtime_error
+  chat, chat stream, responses, responses stream, messages, messages stream
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+int
+  chat, chat stream, responses, responses stream, messages, messages stream
+    500 {"message":"unknown server error","type":"internal_error","code":"server_exception"}
+=== Tokenize
+TextGenerationError, retryable
+  chat, chat stream, completions, completions stream, responses, responses stream, messages, messages stream, completion, count chat, count responses, count messages, tokenize
+    503 retry 1 {"message":"from the model","type":"server_error","code":"memory_pressure"}
+TextGenerationError, final
+  chat, chat stream, completions, completions stream, responses, responses stream, messages, messages stream, completion, count chat, count responses, count messages, tokenize
+    502 {"message":"from the model","type":"server_error","code":"tool_choice_unsatisfied"}
+PromptTooLong
+  chat, chat stream, completions, completions stream, responses, responses stream, completion, count chat, count responses, count messages
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+  messages, messages stream
+    400 {"message":"prompt is too long: 9 tokens > 8 maximum","type":"invalid_request_error","code":"context_length_exceeded"}
+  tokenize
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+length_error
+  chat, chat stream, completions, completions stream, responses, responses stream, messages, messages stream, completion, count chat, count responses, count messages
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+  tokenize
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+invalid_argument
+  chat, chat stream, completions, completions stream, responses, responses stream, messages, messages stream, completion, count chat, count responses, count messages
+    400 {"message":"from the model","type":"invalid_request_error","code":"invalid_prompt"}
+  tokenize
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+runtime_error
+  chat, chat stream, completions, completions stream, responses, responses stream, messages, messages stream, completion, count chat, count responses, count messages, tokenize
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+int
+  chat, chat stream, completions, completions stream, responses, responses stream, messages, messages stream, completion, count chat, count responses, count messages, tokenize
+    500 {"message":"unknown server error","type":"internal_error","code":"server_exception"}
+=== TokenizeControl
+TextGenerationError, retryable
+  chat, chat stream, messages, messages stream
+    503 retry 1 {"message":"from the model","type":"server_error","code":"memory_pressure"}
+TextGenerationError, final
+  chat, chat stream, messages, messages stream
+    502 {"message":"from the model","type":"server_error","code":"tool_choice_unsatisfied"}
+PromptTooLong
+  chat, chat stream
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+  messages, messages stream
+    400 {"message":"prompt is too long: 9 tokens > 8 maximum","type":"invalid_request_error","code":"context_length_exceeded"}
+length_error
+  chat, chat stream, messages, messages stream
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+invalid_argument
+  chat, chat stream, messages, messages stream
+    400 {"message":"from the model","type":"invalid_request_error","code":"invalid_prompt"}
+runtime_error
+  chat, chat stream, messages, messages stream
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+int
+  chat, chat stream, messages, messages stream
+    500 {"message":"unknown server error","type":"internal_error","code":"server_exception"}
+=== PreparePrompt
+TextGenerationError, retryable
+  chat, chat stream, responses, responses stream, messages, messages stream
+    503 retry 1 {"message":"from the model","type":"server_error","code":"memory_pressure"}
+TextGenerationError, final
+  chat, chat stream, responses, responses stream, messages, messages stream
+    502 {"message":"from the model","type":"server_error","code":"tool_choice_unsatisfied"}
+PromptTooLong
+  chat, chat stream, responses, responses stream
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+  messages, messages stream
+    400 {"message":"prompt is too long: 9 tokens > 8 maximum","type":"invalid_request_error","code":"context_length_exceeded"}
+length_error
+  chat, chat stream, responses, responses stream, messages, messages stream
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+invalid_argument
+  chat, chat stream, responses, responses stream, messages, messages stream
+    400 {"message":"from the model","type":"invalid_request_error","code":"invalid_prompt"}
+runtime_error
+  chat, chat stream, responses, responses stream, messages, messages stream
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+int
+  chat, chat stream, responses, responses stream, messages, messages stream
+    500 {"message":"unknown server error","type":"internal_error","code":"server_exception"}
+=== CountPromptTokens
+TextGenerationError, retryable
+  count chat, count responses, count messages
+    503 retry 1 {"message":"from the model","type":"server_error","code":"memory_pressure"}
+TextGenerationError, final
+  count chat, count responses, count messages
+    502 {"message":"from the model","type":"server_error","code":"tool_choice_unsatisfied"}
+PromptTooLong
+  count chat, count responses, count messages
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+length_error
+  count chat, count responses, count messages
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+invalid_argument
+  count chat, count responses, count messages
+    400 {"message":"from the model","type":"invalid_request_error","code":"invalid_prompt"}
+runtime_error
+  count chat, count responses, count messages
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+int
+  count chat, count responses, count messages
+    500 {"message":"unknown server error","type":"internal_error","code":"server_exception"}
+=== RenderPrompt
+TextGenerationError, retryable
+  apply-template
+    503 retry 1 {"message":"from the model","type":"server_error","code":"memory_pressure"}
+TextGenerationError, final
+  apply-template
+    502 {"message":"from the model","type":"server_error","code":"tool_choice_unsatisfied"}
+PromptTooLong
+  apply-template
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+length_error
+  apply-template
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+invalid_argument
+  apply-template
+    400 {"message":"from the model","type":"invalid_request_error","code":"invalid_prompt"}
+runtime_error
+  apply-template
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+int
+  apply-template
+    500 {"message":"unknown server error","type":"internal_error","code":"server_exception"}
+=== InitialOutputState
+TextGenerationError, retryable
+  chat, chat stream, responses, responses stream, messages, messages stream, count chat, count responses, count messages, apply-template
+    503 retry 1 {"message":"from the model","type":"server_error","code":"memory_pressure"}
+TextGenerationError, final
+  chat, chat stream, responses, responses stream, messages, messages stream, count chat, count responses, count messages, apply-template
+    502 {"message":"from the model","type":"server_error","code":"tool_choice_unsatisfied"}
+PromptTooLong
+  chat, chat stream, responses, responses stream, count chat, count responses, count messages, apply-template
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+  messages, messages stream
+    400 {"message":"prompt is too long: 9 tokens > 8 maximum","type":"invalid_request_error","code":"context_length_exceeded"}
+length_error
+  chat, chat stream, responses, responses stream, messages, messages stream, count chat, count responses, count messages, apply-template
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+invalid_argument
+  chat, chat stream, responses, responses stream, messages, messages stream, count chat, count responses, count messages, apply-template
+    400 {"message":"from the model","type":"invalid_request_error","code":"invalid_prompt"}
+runtime_error
+  chat, chat stream, responses, responses stream, messages, messages stream, count chat, count responses, count messages, apply-template
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+int
+  chat, chat stream, responses, responses stream, messages, messages stream, count chat, count responses, count messages, apply-template
+    500 {"message":"unknown server error","type":"internal_error","code":"server_exception"}
+=== InitialOutputState, second call
+TextGenerationError, retryable
+  chat, chat stream, responses, responses stream, messages, messages stream
+    503 retry 1 {"message":"from the model","type":"server_error","code":"memory_pressure"}
+TextGenerationError, final
+  chat, chat stream, responses, responses stream, messages, messages stream
+    502 {"message":"from the model","type":"server_error","code":"tool_choice_unsatisfied"}
+PromptTooLong
+  chat, chat stream, responses, responses stream
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+  messages, messages stream
+    400 {"message":"prompt is too long: 9 tokens > 8 maximum","type":"invalid_request_error","code":"context_length_exceeded"}
+length_error
+  chat, chat stream, responses, responses stream, messages, messages stream
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+invalid_argument
+  chat, chat stream, responses, responses stream, messages, messages stream
+    400 {"message":"from the model","type":"invalid_request_error","code":"invalid_prompt"}
+runtime_error
+  chat, chat stream, responses, responses stream, messages, messages stream
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+int
+  chat, chat stream, responses, responses stream, messages, messages stream
+    500 {"message":"unknown server error","type":"internal_error","code":"server_exception"}
+=== UnsupportedReason, second call, prompt prepared late
+TextGenerationError, retryable
+  chat, chat stream, responses, responses stream, messages, messages stream
+    503 retry 1 {"message":"from the model","type":"server_error","code":"memory_pressure"}
+TextGenerationError, final
+  chat, chat stream, responses, responses stream, messages, messages stream
+    502 {"message":"from the model","type":"server_error","code":"tool_choice_unsatisfied"}
+PromptTooLong
+  chat, responses
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+  chat stream, responses stream, messages stream
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+  messages
+    400 {"message":"prompt is too long: 9 tokens > 8 maximum","type":"invalid_request_error","code":"context_length_exceeded"}
+length_error
+  chat, responses, messages
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+  chat stream, responses stream, messages stream
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+invalid_argument
+  chat, responses, messages
+    400 {"message":"from the model","type":"invalid_request_error","code":"invalid_prompt"}
+  chat stream, responses stream, messages stream
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+runtime_error
+  chat, chat stream, responses, responses stream, messages, messages stream
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+int
+  chat, chat stream, responses, responses stream, messages, messages stream
+    500 {"message":"unknown server error","type":"internal_error","code":"server_exception"}
+=== PreparePrompt, second call, prompt prepared late
+TextGenerationError, retryable
+  chat, chat stream, responses, responses stream, messages, messages stream
+    503 retry 1 {"message":"from the model","type":"server_error","code":"memory_pressure"}
+TextGenerationError, final
+  chat, chat stream, responses, responses stream, messages, messages stream
+    502 {"message":"from the model","type":"server_error","code":"tool_choice_unsatisfied"}
+PromptTooLong
+  chat, responses
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+  chat stream, responses stream, messages stream
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+  messages
+    400 {"message":"prompt is too long: 9 tokens > 8 maximum","type":"invalid_request_error","code":"context_length_exceeded"}
+length_error
+  chat, responses, messages
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+  chat stream, responses stream, messages stream
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+invalid_argument
+  chat, responses, messages
+    400 {"message":"from the model","type":"invalid_request_error","code":"invalid_prompt"}
+  chat stream, responses stream, messages stream
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+runtime_error
+  chat, chat stream, responses, responses stream, messages, messages stream
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+int
+  chat, chat stream, responses, responses stream, messages, messages stream
+    500 {"message":"unknown server error","type":"internal_error","code":"server_exception"}
+=== InitialOutputState, third call, prompt prepared late
+TextGenerationError, retryable
+  chat, chat stream, responses, responses stream, messages, messages stream
+    503 retry 1 {"message":"from the model","type":"server_error","code":"memory_pressure"}
+TextGenerationError, final
+  chat, chat stream, responses, responses stream, messages, messages stream
+    502 {"message":"from the model","type":"server_error","code":"tool_choice_unsatisfied"}
+PromptTooLong
+  chat, responses
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+  chat stream, responses stream, messages stream
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+  messages
+    400 {"message":"prompt is too long: 9 tokens > 8 maximum","type":"invalid_request_error","code":"context_length_exceeded"}
+length_error
+  chat, responses, messages
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+  chat stream, responses stream, messages stream
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+invalid_argument
+  chat, responses, messages
+    400 {"message":"from the model","type":"invalid_request_error","code":"invalid_prompt"}
+  chat stream, responses stream, messages stream
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+runtime_error
+  chat, chat stream, responses, responses stream, messages, messages stream
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+int
+  chat, chat stream, responses, responses stream, messages, messages stream
+    500 {"message":"unknown server error","type":"internal_error","code":"server_exception"}
+=== TokenizeControl, prompt prepared late
+TextGenerationError, retryable
+  chat, chat stream, messages, messages stream
+    503 retry 1 {"message":"from the model","type":"server_error","code":"memory_pressure"}
+TextGenerationError, final
+  chat, chat stream, messages, messages stream
+    502 {"message":"from the model","type":"server_error","code":"tool_choice_unsatisfied"}
+PromptTooLong
+  chat
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+  chat stream, messages stream
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+  messages
+    400 {"message":"prompt is too long: 9 tokens > 8 maximum","type":"invalid_request_error","code":"context_length_exceeded"}
+length_error
+  chat, messages
+    400 {"message":"from the model","type":"invalid_request_error","code":"context_length_exceeded"}
+  chat stream, messages stream
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+invalid_argument
+  chat, messages
+    400 {"message":"from the model","type":"invalid_request_error","code":"invalid_prompt"}
+  chat stream, messages stream
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+runtime_error
+  chat, chat stream, messages, messages stream
+    500 {"message":"from the model","type":"internal_error","code":"server_exception"}
+int
+  chat, chat stream, messages, messages stream
+    500 {"message":"unknown server error","type":"internal_error","code":"server_exception"}

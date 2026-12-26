@@ -14,7 +14,7 @@
 #include "src/runtime/cache/streaming.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/ledger.hpp"
-#include "src/serving/text/generation_metrics.hpp"
+#include "src/serving/text/model/cpp/text_error.hpp"
 
 namespace gufo::server::detail {
 namespace {
@@ -521,11 +521,12 @@ std::int32_t KeepLogprobs(void* context, void* lane, const void* logprobs,
   auto& self = Lane(lane);
   return Status(self.failure, [&] {
     const auto& runner = Host(context).pool->runner();
-    self.logprobs.push_back(self.logprob_decoder.DecodeToken(
-        *static_cast<const sampling::TokenLogprobs*>(logprobs),
-        [&](auto token) { return runner.Decode(std::span(&token, 1)); }));
-    *kept = &self.logprobs.back();
-    *bytes = self.logprobs.back().StorageBytes();
+    const auto& token =
+        self.logprobs.emplace_back(self.logprob_decoder.DecodeToken(
+            *static_cast<const sampling::TokenLogprobs*>(logprobs),
+            [&](auto id) { return runner.Decode(std::span(&id, 1)); }));
+    *kept = static_cast<const GufoTextModelLogprobs*>(&token);
+    *bytes = token.decoded.StorageBytes();
   });
 }
 
@@ -584,39 +585,6 @@ std::int32_t Finish(void* lane, GufoSchedulerFinish finish,
     numbers->cache_disk_queued_bytes = retained.disk_queued_bytes;
     numbers->cache_disk_enqueue_ms = retained.disk_enqueue_ms;
   });
-}
-
-void Record(void* /*context*/, void* lane, const GufoSchedulerNumbers* numbers,
-            double seconds) noexcept {
-  TextGenerationBackend::Result result;
-  result.prompt_tokens = numbers->prompt_tokens;
-  result.cached_prompt_tokens = numbers->cached_prompt_tokens;
-  result.completion_tokens = numbers->completion_tokens;
-  result.prefill_tokens = numbers->prefill_tokens;
-  result.prefill_ms = numbers->prefill_ms;
-  result.decode_ms = numbers->decode_ms;
-  RecordRequestMetrics(result);
-  if (seconds < 0)
-    return;
-  const auto& metrics = Metrics();
-  metrics.e2e_request_seconds.Observe(seconds);
-  metrics.request_prefill_seconds.Observe(numbers->prefill_ms / 1e3);
-  metrics.request_decode_seconds.Observe(numbers->decode_ms / 1e3);
-  metrics.request_prompt_tokens.Observe(
-      static_cast<double>(numbers->prompt_tokens));
-  metrics.request_generation_tokens.Observe(
-      static_cast<double>(numbers->completion_tokens));
-  // The text API supports exactly one completion per request.
-  metrics.request_params_n.Observe(1);
-  if (const auto limit = Lane(lane).requested_max_tokens; limit > 0)
-    metrics.request_params_max_tokens.Observe(static_cast<double>(limit));
-  if (numbers->finish_reason == GUFO_SCHEDULER_FINISH_LENGTH)
-    metrics.requests_finished_length.Add(1);
-  else
-    metrics.requests_finished_stop.Add(1);
-  if (numbers->completion_tokens > 1)
-    metrics.time_per_output_token_seconds.Observe(numbers->mean_inter_token_ms /
-                                                  1e3);
 }
 
 bool SameAdapters(void* lane, void* other) noexcept {
@@ -689,6 +657,17 @@ void Log(std::uint32_t level, GufoSchedulerBytes component,
 
 }  // namespace
 
+KeptLogprobs::KeptLogprobs(DecodedLogprobs token)
+    : GufoTextModelLogprobs{}, decoded(std::move(token)) {
+  views_.reserve(decoded.entries.size());
+  for (const auto& entry : decoded.entries)
+    views_.push_back({.token = Bytes(entry.token),
+                      .logprob = entry.logprob,
+                      .id = entry.id});
+  entries = views_.data();
+  count = views_.size();
+}
+
 GufoSchedulerHost SchedulerHost::Table() {
   return {
       .context = this,
@@ -715,7 +694,6 @@ GufoSchedulerHost SchedulerHost::Table() {
       .held_text = HeldText,
       .decode_text = DecodeText,
       .finish = Finish,
-      .record = Record,
       .same_adapters = SameAdapters,
       .same_decode_group = SameDecodeGroup,
       .idle = Idle,

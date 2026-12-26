@@ -5,10 +5,9 @@ replaced, which an earlier version of this test compared it with.
 Each case runs http_client_parity once, with its own environment, against
 local HTTP, HTTPS, HTTP proxy and SOCKS5 proxy fixtures that record every
 request head: `eval` cases through the eval client, `image` cases through the
-image URL download (addresses limited to 127.0.0.1). Each must give its
-expected result, reach the proxies the expected number of times, keep the
-bearer token from them and, where a case names one, request the expected
-target from the origin."""
+image URL download, which reaches none of them. Each must give its
+expected result, reach the proxies the expected number of times and keep the
+bearer token from them."""
 
 import argparse
 import json
@@ -50,10 +49,8 @@ def origin(server, conn):
         "/close-before-head": b"",
         "/early-close": b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"partial\"",
         "/malformed": b"HTTP/1.1 200 OK\r\nNo colon\r\nContent-Length: 2\r\n\r\n{}",
-        "/redirect": b"HTTP/1.1 302 Found\r\nLocation: /status/200\r\nContent-Length: 0\r\n\r\n",
-        "/empty": b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
-        "/no-location": b"HTTP/1.1 302 Found\r\nContent-Length: 2\r\n\r\n{}"}
-    status, extra, body = 200, b"", json.dumps({"path": path}).encode()
+        "/redirect": b"HTTP/1.1 302 Found\r\nLocation: /status/200\r\nContent-Length: 0\r\n\r\n"}
+    status, body = 200, json.dumps({"path": path}).encode()
     if path in fixed:
         return conn.sendall(fixed[path])
     if path == "/stall":
@@ -72,17 +69,12 @@ def origin(server, conn):
             part = block[:BIG - sent]
             conn.sendall(b"%x\r\n%s\r\n" % (len(part), part) if chunked else part)
         return conn.sendall(b"0\r\n\r\n" if chunked else b"")
-    if path.startswith("/r/"):  # /r/<status>/<hex Location>
-        _, _, code, location = path.split("/", 3)
-        status, extra = int(code), b"Location: %s\r\n" % bytes.fromhex(location)
-    elif path.startswith("/hop/") and int(path[5:]) > 0:
-        status, extra = 302, b"Location: /hop/%d\r\n" % (int(path[5:]) - 1)
-    elif route.startswith("/status/"):
+    if route.startswith("/status/"):
         status = int(route.rsplit("/", 1)[1])
     elif path == "/echo":
         body = rest
-    conn.sendall(b"HTTP/1.1 %d X\r\nContent-Type: application/json\r\n%s"
-                 b"Content-Length: %d\r\n\r\n%s" % (status, extra, len(body), body))
+    conn.sendall(b"HTTP/1.1 %d X\r\nContent-Type: application/json\r\n"
+                 b"Content-Length: %d\r\n\r\n%s" % (status, len(body), body))
     return None
 
 
@@ -170,53 +162,14 @@ def eval_cases(case, http, https, p, socks, fx, secure_port):
     case("no_proxy over NO_PROXY", env={"http_proxy": p, "no_proxy": "127.0.0.1", "NO_PROXY": "x"})
 
 
-def image_cases(case, https, http, secure_port, p):
-    """Image URLs go to the TLS origin; the filter allows 127.0.0.1 only."""
-    def to(status, location):
-        return f"/r/{status}/{location.encode().hex()}"
-    ok = f"ok:{len(json.dumps({'path': '/status/200'}))}"
-    case("image 200", ok, "/status/200")
-    case("image 404", "error:" + IMAGE_FAILED, "/status/404")
-    case("image 500", "error:" + IMAGE_FAILED, "/status/500")
-    case("image empty body", "error:" + IMAGE_FAILED, "/empty")
-    case("image 302 without Location", "ok:2", "/no-location")
-    for status in (300, 301, 302, 303, 304, 307, 308):
-        case(f"image {status} followed", ok, to(status, "/status/200"))
-    for name, location, seen in (
-            ("absolute", f"{https}/status/200", "/status/200"),
-            ("relative", "../../status/200", "/status/200"),
-            ("dot segments", "/x/../status/./200", "/status/200"),
-            ("query", "/status/200?q=a b", "/status/200?q=a+b"),
-            ("authority", f"//127.0.0.1:{secure_port}/status/200", "/status/200"),
-            ("localhost", f"https://localhost:{secure_port}/status/200", "/status/200"),
-            ("space", "/sp ace", "/sp%20ace"), ("escapes", "/a%2fb?c=%2f+|{}", "/a%2Fb?c=%2F+|{}")):
-        case(f"image Location {name}", "ok", to(302, location), seen=seen)
-    case("image 3 redirects", "ok", "/hop/3")
-    case("image 4 redirects", "error:" + IMAGE_FAILED, "/hop/4")
-    case("image downgrade to http", "error:" + IMAGE_FAILED, to(302, f"{http}/status/200"))
-    case("image redirect to 127.0.0.2", "error:" + IMAGE_FAILED,
-         to(302, f"https://127.0.0.2:{secure_port}/status/200"))
-    case("image literal 127.0.0.2", "error:" + IMAGE_FAILED, "/",
-         base=f"https://127.0.0.2:{secure_port}")
-    case("image decimal 127.0.0.2", "error:" + IMAGE_FAILED, "/",
-         base=f"https://2130706434:{secure_port}")
-    case("image userinfo", "error:" + IMAGE_FAILED, "/status/200",
-         base=f"https://user@127.0.0.1:{secure_port}")
+def image_cases(case, http, secure_port):
+    """Image URLs that must not be read. `cargo test -p gufo-media-url` downloads
+    from the loopback addresses that the filter refuses here."""
     case("image http", "error:image URL must use HTTPS or a base64 data URL", "/", base=http)
-    # curl sent these bytes raw; they are percent-encoded as in a redirect.
-    # Windows passes argv in the ANSI code page, not UTF-8; servers get URLs from JSON.
-    if sys.platform != "win32":
-        case("image non-ASCII path", "ok", "/caf\u00e9 x", seen="/caf%C3%A9%20x")
-    case("image proxy ignored", ok, "/status/200", env={"https_proxy": p, "all_proxy": p})
-    size = int(ok[3:])
-    case("image budget exact", ok, "/status/200", budget=size)
-    case("image budget by length", "error:" + IMAGE_FAILED, "/status/200", budget=size - 1)
-    case("image budget chunked", "error:" + IMAGE_FAILED, "/big-chunked", budget=1 << 20)
-    case("image stall", "error:" + IMAGE_FAILED, "/stall", timeout=300)
-    # The real filter refuses every loopback form before connecting.
+    # The filter refuses every loopback form before connecting.
     for host in ("127.0.0.1", "localhost", "[::1]", "2130706433"):
         case(f"image public filter {host}", "error:" + IMAGE_FAILED, "/status/200",
-             base=f"https://{host}:{secure_port}", public=True)
+             base=f"https://{host}:{secure_port}")
 
 
 def main():
@@ -239,10 +192,9 @@ def main():
     def case(name, expected="status:200", path="/status/200", base=None, method="GET",
              body="", env=None, **opt):
         """opt: via (proxy requests), socks (SOCKS5 connections), mode (proxy
-        CONNECT reply), timeout (ms), token, budget (image bytes), seen (the
-        origin's last request target), public (ReadImageUrl's own filter)."""
+        CONNECT reply), timeout (ms), token."""
         image = name.startswith("image")
-        base = bases.get(base, base) or (https if image else http)
+        base = bases.get(base, base) or http
         env = env or {}
         if image:
             env = {"SSL_CERT_FILE": fx("ca.pem"), **env}
@@ -253,7 +205,7 @@ def main():
         eval_cases(case, http, https, f"127.0.0.1:{prox.port}", f"127.0.0.1:{sox.port}", fx,
                    secure.port)
     if "image" in profiles:
-        image_cases(case, https, http, secure.port, f"127.0.0.1:{prox.port}")
+        image_cases(case, http, secure.port)
     base_env = {k: v for k, v in os.environ.items() if k not in CLEARED}
     failures = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -267,8 +219,7 @@ def main():
             prox.mode = opt.get("mode", "ok")
             timeout = str(opt.get("timeout", 10000))
             if name.startswith("image"):
-                command = [args.driver, "image", base + path, str(opt.get("budget", 1 << 20)), timeout]
-                command += ["public"] if opt.get("public") else []
+                command = [args.driver, "image", base + path, str(1 << 20), timeout]
             else:
                 command = [args.driver, "eval", base, path, method, body_file, timeout,
                            opt.get("token", "")]
@@ -278,17 +229,15 @@ def main():
             seconds = time.monotonic() - started
             time.sleep(0.05)  # Let the fixtures record any late head.
             got, problems = outcome(json.loads(run.stdout)), []
-            if got != expected and not (expected == "ok" and got.startswith("ok:")):
+            if got != expected:
                 problems.append(f"{got} != {expected}")
             for server, count in ((prox, opt.get("via", 0)), (sox, opt.get("socks", 0))):
                 if len(server.records) != count:
                     problems.append(f"proxy saw {len(server.records)} requests")
                 if "secret-token" in str(server.records) and base.startswith("https"):
                     problems.append("the bearer token reached the proxy")
-            if opt.get("public") and secure.records:
+            if name.startswith("image") and (secure.records or web.records):
                 problems.append("the origin was reached")
-            if "seen" in opt and [r[0].split(" ")[1] for r in secure.records[-1:]] != [opt["seen"]]:
-                problems.append(f"origin saw {[r[0] for r in secure.records[-1:]]}")
             if "timeout" in opt and seconds > 5:
                 problems.append(f"took {seconds:.1f} s")
             print(f"{'FAIL' if problems else 'ok':4} {name}: {got} {'; '.join(problems)}")

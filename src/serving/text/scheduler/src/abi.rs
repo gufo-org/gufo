@@ -274,12 +274,6 @@ pub struct GufoSchedulerHost {
         finish: u32,
         numbers: *mut GufoSchedulerNumbers,
     ) -> i32,
-    pub record: unsafe extern "C" fn(
-        context: *mut c_void,
-        lane: *mut c_void,
-        numbers: *const GufoSchedulerNumbers,
-        seconds: f64,
-    ),
     pub same_adapters: unsafe extern "C" fn(lane: *mut c_void, other: *mut c_void) -> bool,
     pub same_decode_group: unsafe extern "C" fn(lane: *mut c_void, other: *mut c_void) -> bool,
     pub idle: unsafe extern "C" fn(context: *mut c_void),
@@ -292,39 +286,6 @@ pub struct GufoSchedulerHost {
         component: GufoSchedulerBytes,
         message: GufoSchedulerBytes,
     ),
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoSchedulerMetrics {
-    pub device_lost: *const c_void,
-    pub prompt_tokens: *const c_void,
-    pub generated_tokens: *const c_void,
-    pub draft_rounds: *const c_void,
-    pub draft_tokens: *const c_void,
-    pub draft_accepted_tokens: *const c_void,
-    pub lookup_tokens: *const c_void,
-    pub lookup_accepted_tokens: *const c_void,
-    pub requests_processing: *const c_void,
-    pub requests_deferred: *const c_void,
-    pub queue_seconds: *const c_void,
-    pub first_token_seconds: *const c_void,
-    pub inter_token_seconds: *const c_void,
-    pub logical_prompt_tokens: *const c_void,
-    pub prefix_cache_queries: *const c_void,
-    pub prefix_cache_hits: *const c_void,
-    pub request_preemptions: *const c_void,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoSchedulerSlotMetrics {
-    pub prompt_tokens: *const c_void,
-    pub prefill_seconds: *const c_void,
-    pub generated_tokens: *const c_void,
-    pub decode_seconds: *const c_void,
-    pub draft_tokens: *const c_void,
-    pub draft_accepted_tokens: *const c_void,
 }
 
 #[repr(C)]
@@ -348,8 +309,6 @@ pub struct GufoSchedulerProfile {
 #[derive(Debug, Clone, Copy)]
 pub struct GufoSchedulerOptions {
     pub host: *const GufoSchedulerHost,
-    pub metrics: *const GufoSchedulerMetrics,
-    pub slots: *const GufoSchedulerSlotMetrics,
     pub plans: *const GufoSchedulerPlan,
     pub profile: GufoSchedulerProfile,
     pub capacity: usize,
@@ -374,32 +333,6 @@ pub struct GufoSchedulerOptions {
     pub multi_token_decode: bool,
     pub constrained_multi_token_decode: bool,
     pub batched_multi_token_decode: bool,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoSchedulerSubmit {
-    pub lane: *mut c_void,
-    pub id: u64,
-    pub client_id: GufoSchedulerBytes,
-    pub stop_sequences: *const GufoSchedulerBytes,
-    pub stop_sequence_count: usize,
-    pub prompt_tokens: usize,
-    pub token_limit: usize,
-    pub prompt_state_bytes: usize,
-    pub prompt_budget_bytes: usize,
-    pub host_shortfall_bytes: usize,
-    pub age_ns: i64,
-    pub deadline_ns: i64,
-    pub stream_start_ns: i64,
-    pub host_short: bool,
-    pub cache_prompt: bool,
-    pub cache_capture: bool,
-    pub align_prompt: bool,
-    pub adapted: bool,
-    pub external_cancellation: bool,
-    pub publish_pieces: bool,
-    pub publish_progress: bool,
 }
 
 #[repr(C)]

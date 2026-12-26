@@ -1,19 +1,19 @@
 //! `/v1/completions`: a raw prompt, continued, whole and streamed.
 
-use crate::app::Call;
+use crate::app::{Call, text_cancel};
 use crate::chat::{Facts, broken_off, now, short_id, timing, unsent};
-use crate::ffi::GufoApiLogprob;
-use crate::generation::{Generated, Generation, Listener, Progress, entries};
+use crate::generation::{Generation, write_progress};
 use crate::host::{Host, Raised};
 use crate::json::{self, Json};
 use crate::logprobs::{self, characters};
-use crate::memory::{copy, no_memory};
+use crate::memory::no_memory;
 use crate::reply::{Answer, Answered, Broken, Ended, Stream, Write};
-use crate::text::{caller, missing, read_completion, stopped};
-use crate::text_model::{Stop, silent};
+use crate::text::{caller, missing, read_completion, record, served, stopped};
 use crate::utf8::Decoder;
 use gufo_chat_request::completion::{Api, Completion};
-use gufo_chat_response::{GufoChatFinishReason, Metrics};
+use gufo_chat_response::GufoChatFinishReason;
+use gufo_text_backend::{Generated, Listener, Logprob, Stop};
+use gufo_text_scheduler::Progress;
 
 /// What every chunk and the whole reply start with.
 struct Head<'r> {
@@ -43,8 +43,8 @@ fn choice(json: &mut Json, text: &[u8], logprobs: Option<&[u8]>, finish: Option<
     });
 }
 
-fn finish(generated: &Generated<'_>) -> &'static str {
-    if generated.finish_reason() == GufoChatFinishReason::Length { "length" } else { "stop" }
+fn finish(generated: &Generated) -> &'static str {
+    if generated.finish() == GufoChatFinishReason::Length { "length" } else { "stop" }
 }
 
 const DONE: &[u8] = b"data: [DONE]\n\n";
@@ -101,7 +101,7 @@ impl Chunks<'_, '_> {
         })
     }
 
-    fn add(&mut self, piece: &[u8], values: Option<&[GufoApiLogprob]>) -> Result<bool, Raised> {
+    fn add(&mut self, piece: &[u8], values: Option<&[Logprob]>) -> Result<bool, Raised> {
         if let Some(values) = values.filter(|_| self.logprobs) {
             self.pending = Some(logprobs::completion(std::iter::once(values), self.offset)?);
         }
@@ -126,14 +126,14 @@ impl Listener for Chunks<'_, '_> {
         self.connected
     }
 
-    fn piece(&mut self, text: &[u8], logprobs: Option<&[GufoApiLogprob]>) -> bool {
+    fn piece(&mut self, text: &[u8], logprobs: Option<&[Logprob]>) -> bool {
         let sent = self.add(text, logprobs);
         self.keep(sent)
     }
 
     fn progress(&mut self, progress: Progress) -> bool {
         let sent = self.text(b"", None, |json| {
-            json.key("prompt_progress").object(|json| progress.write(json));
+            json.key("prompt_progress").object(|json| write_progress(progress, json));
         });
         self.keep(sent)
     }
@@ -142,26 +142,25 @@ impl Listener for Chunks<'_, '_> {
 /// Runs the request and sends its chunks.
 fn follow(
     chunks: &mut Chunks<'_, '_>,
-    generation: &Generation<'_>,
+    generation: &Generation,
     include_usage: bool,
     details: &mut Vec<u8>,
 ) -> Result<(), Stop> {
     let generated = generation.run(Some(chunks));
     if let Some(raised) = chunks.failure.take() {
-        return Err(Stop::Threw(raised));
+        return Err(raised.into());
     }
     let generated = generated?;
-    let metrics = generated.metrics().ok_or_else(silent)?;
-    *details = copy(generated.log_details()).map_err(Stop::Threw)?;
-    generation.record();
+    *details = generated.log_details().into_bytes();
+    record(&generated);
     if !chunks.connected || generated.cancelled() {
         return Ok(());
     }
-    let persist = generation.started.cache_persist;
+    let persist = generation.wanted.cache_persist;
     let mut end = || -> Result<(), Raised> {
         let rest = chunks.decoder.text(b"", true)?;
         let timed = chunks.text(&rest, Some(finish(&generated)), |json| {
-            json.key("timings").raw(metrics.timings_json.as_bytes());
+            json.key("timings").raw(generated.timings_json().as_bytes());
             json.key("cache_persist").bool(persist);
         })?;
         if !timed {
@@ -170,7 +169,7 @@ fn follow(
         if include_usage
             && !chunks.send(|json| {
                 json.key("choices").array(|_| {});
-                json.key("usage").raw(generated.usage());
+                json.key("usage").raw(generated.usage_json().as_bytes());
                 json.key("cache_persist").bool(persist);
             })?
         {
@@ -179,12 +178,12 @@ fn follow(
         (chunks.write)(DONE);
         Ok(())
     };
-    end().map_err(Stop::Threw)
+    end().map_err(Stop::from)
 }
 
 fn streamed(
     host: &Host,
-    generation: &Generation<'_>,
+    generation: &Generation,
     request: &Completion,
     write: &mut Write<'_>,
 ) -> Result<Ended, Broken> {
@@ -223,18 +222,18 @@ fn streamed(
     }
 }
 
-fn head<'r>(generation: &'r Generation<'_>, request: &'r Completion) -> Head<'r> {
+fn head<'r>(generation: &'r Generation, request: &'r Completion) -> Head<'r> {
     let model = request.model.as_ref().map_or_else(|| generation.model(), String::as_bytes);
     Head { id: short_id("cmpl-"), created: now(), model }
 }
 
-fn whole(generation: &Generation<'_>, request: &Completion) -> Result<(Vec<u8>, Facts), Stop> {
+fn whole(generation: &Generation, request: &Completion) -> Result<(Vec<u8>, Facts), Stop> {
     let generated = generation.run(None)?;
-    let metrics: Metrics = generated.metrics().ok_or_else(silent)?;
+    let metrics = generated.metrics();
     let body = || {
-        let text = Decoder::default().text(generated.text(), true)?;
+        let text = Decoder::default().text(&generated.text, true)?;
         let logprobs = match request.streaming.logprobs {
-            Some(_) => Some(logprobs::completion(generated.logprobs().iter().map(entries), 0)?),
+            Some(_) => Some(logprobs::completion(generated.logprobs.iter().map(Vec::as_slice), 0)?),
             None => None,
         };
         json::object(|json| {
@@ -242,14 +241,14 @@ fn whole(generation: &Generation<'_>, request: &Completion) -> Result<(Vec<u8>, 
             json.key("choices").array(|json| {
                 choice(json, &text, logprobs.as_deref(), Some(finish(&generated)));
             });
-            json.key("usage").raw(generated.usage());
-            json.key("timings").raw(metrics.timings_json.as_bytes());
+            json.key("usage").raw(generated.usage_json().as_bytes());
+            json.key("timings").raw(generated.timings_json().as_bytes());
             json.key("cache_persist").bool(request.cache_persist);
         })
     };
-    let body = body().map_err(Stop::Threw)?;
-    generation.record();
-    let details = copy(generated.log_details()).map_err(Stop::Threw)?;
+    let body = body().map_err(Stop::from)?;
+    record(&generated);
+    let details = generated.log_details().into_bytes();
     Ok((body, Facts { details, timing: timing(&metrics) }))
 }
 
@@ -257,13 +256,16 @@ pub fn completions<'a>(host: &'a Host, call: &'a Call<'a>) -> Result<Answered<'a
     if host.device_lost() {
         return Ok(Answer::device_lost(host.device_lost_message()));
     }
-    let Some(model) = host.text() else { return Ok(missing()) };
-    let served = model.served()?;
-    let request = match read_completion(model, &served, Api::OpenAi, call.body) {
+    let Some(backend) = host.text() else { return Ok(missing()) };
+    let served = served(backend)?;
+    let request = match read_completion(backend, &served, Api::OpenAi, call.body) {
         Ok(request) => request,
         Err(refusal) => return *refusal,
     };
-    let started = Generation::start_completion(model, caller(call), &request, &served, call.cancel);
+    let started = {
+        let cancel = text_cancel(&call.cancel);
+        Generation::start_completion(backend, caller(call), &request, &served, cancel)
+    };
     let generation = match started {
         Ok(generation) => generation,
         Err(stop) => return stopped(stop),

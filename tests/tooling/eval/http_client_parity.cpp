@@ -1,16 +1,12 @@
-// Runs one request with the settings of the `gufo eval` client
+// Runs one request of the `gufo eval` client
 // (src/tooling/eval/src/client.rs) or through the image URL download and
 // prints the result as one JSON line for
 // tests/tooling/eval/http_client_parity.py.
 //
 // http_client_parity eval BASE_URL PATH GET|POST BODY_FILE TIMEOUT_MS TOKEN
 // http_client_parity image URL BUDGET_BYTES TIMEOUT_MS
-//   [public]
-//   Images may come only from 127.0.0.1, or with `public` only from public
-//   addresses.
-#include <gufo/http_client.h>
+#include <gufo/eval_client_testing.h>
 
-#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -18,16 +14,15 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 
-#include "src/formats/image/image_fetch.hpp"
+#include "src/formats/image/image.hpp"
 #include "src/platform/crypto/sha256.hpp"
-#include "src/platform/ffi/cpp/rust_callback.hpp"
 
 namespace {
 
@@ -60,82 +55,43 @@ struct EvalResult {
   std::string transport_code;
 };
 
-GufoHttpBytes Bytes(std::string_view text) {
+GufoEvalBytes Bytes(std::string_view text) {
   return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
 }
 
-// One request as the `gufo eval` client sends it: the base URL without
-// trailing slashes, its headers, a 30 s connect limit (also capping a whole
-// GET), no redirects and at most 64 MiB of body. Keep in step with
-// src/tooling/eval/src/client.rs.
-EvalResult Eval(std::string base_url, std::string_view method,
+std::string Text(GufoEvalBytes bytes) {
+  return {reinterpret_cast<const char*>(bytes.data), bytes.len};
+}
+
+// One request of the `gufo eval` client itself.
+EvalResult Eval(std::string_view base_url, std::string_view method,
                 std::string_view path, std::string_view body,
-                std::chrono::milliseconds timeout, const std::string& token) {
-  constexpr std::chrono::milliseconds kConnectAndGet{30000};
-  while (!base_url.empty() && base_url.back() == '/')
-    base_url.pop_back();
-  std::string url = base_url;
-  if (path.empty() || path.front() != '/')
-    url.push_back('/');
-  url.append(path);
-  const bool post = method == "POST";
-  std::vector<GufoHttpHeader> headers{
-      {Bytes("User-Agent"), Bytes("gufo-eval/1")},
-      {Bytes("Accept"), Bytes("application/json")}};
-  if (post)
-    headers.push_back({Bytes("Content-Type"), Bytes("application/json")});
-  const std::string authorization = "Bearer " + token;
-  if (!token.empty())
-    headers.push_back({Bytes("Authorization"), Bytes(authorization)});
-  const auto total = post ? timeout : std::min(timeout, kConnectAndGet);
-  const GufoHttpRequest request(post ? GUFO_HTTP_POST : GUFO_HTTP_GET,
-                                Bytes(url), headers.data(), headers.size(),
-                                Bytes(body), kConnectAndGet.count(),
-                                total.count(), std::uint64_t{64} << 20,
-                                /*flags=*/0, /*max_redirects=*/0,
-                                /*head=*/nullptr, /*allow_address=*/nullptr,
-                                /*low_speed_bytes=*/0,
-                                /*low_speed_seconds=*/0, /*cancelled=*/nullptr);
-  EvalResult result;
-  std::pair<std::string*, gufo::core::ffi::CallbackFailure> sink{&result.body,
-                                                                 {}};
-  const GufoHttpBodySink append = [](void* context, const std::uint8_t* data,
-                                     std::size_t len) noexcept {
-    auto& state = *static_cast<decltype(sink)*>(context);
-    return state.second.Guard(1, [&] {
-      state.first->append(reinterpret_cast<const char*>(data), len);
-      return 0;
-    });
-  };
-  std::uint16_t status = 0;
-  const char* error = nullptr;
-  const std::int32_t code =
-      gufo_http_fetch(&request, append, &sink, &status, &error);
-  sink.second.Rethrow();
-  result.transport_ok = code == GUFO_HTTP_OK;
-  result.status_code = status;
-  if (!result.transport_ok) {
-    result.body.clear();
-    result.transport_code = code == GUFO_HTTP_FAILED ? error : "internal_error";
-  }
-  return result;
+                std::chrono::milliseconds timeout, std::string_view token) {
+  const GufoEvalRequest request{
+      Bytes(base_url), Bytes(token),
+      Bytes(path),     method == "POST",
+      Bytes(body),     static_cast<std::uint64_t>(timeout.count())};
+  std::optional<EvalResult> result;
+  gufo_eval_client_request(
+      &request,
+      [](void* context, const GufoEvalResult* found) {
+        *static_cast<std::optional<EvalResult>*>(context) =
+            EvalResult{found->transport_ok, found->status_code,
+                       Text(found->body), Text(found->transport_code)};
+      },
+      &result);
+  if (!result)
+    throw std::runtime_error("the eval client refused the request");
+  return *std::move(result);
 }
 
-bool Loopback(std::span<const std::uint8_t> address) noexcept {
-  return address.size() == 4 && address[0] == 127 && address[1] == 0 &&
-         address[2] == 0 && address[3] == 1;
-}
-
-// `public` reads through ReadImageUrl, which allows public addresses only.
-std::string Image(char** argv, bool public_only) {
+std::string Image(char** argv) {
   gufo::core::ImageReadBudget budget;
   budget.remaining_bytes = std::stoull(argv[3]);
   budget.deadline = std::chrono::steady_clock::now() +
                     std::chrono::milliseconds(std::stoll(argv[4]));
   try {
-    const auto bytes =
-        public_only ? gufo::core::ReadImageUrl(argv[2], budget)
-                    : gufo::core::FetchMediaUrl(argv[2], budget, Loopback);
+    const auto bytes = gufo::core::ReadImageUrl(argv[2], budget);
     return "{\"ok\":true" + Body(bytes) +
            ",\"remaining\":" + std::to_string(budget.remaining_bytes) + "}";
   } catch (const std::exception& error) {
@@ -147,7 +103,7 @@ std::string Image(char** argv, bool public_only) {
 
 int main(int argc, char** argv) {
   const std::string_view profile = argc > 1 ? argv[1] : "";
-  const bool image = profile == "image" && (argc == 5 || argc == 6);
+  const bool image = profile == "image" && argc == 5;
   if (!(profile == "eval" && argc == 8) && !image) {
     std::cerr
         << "usage: http_client_parity eval BASE_URL PATH GET|POST "
@@ -156,8 +112,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   if (profile == "image") {
-    std::cout << Image(argv, argc == 6 && std::string_view(argv[5]) == "public")
-              << "\n";
+    std::cout << Image(argv) << "\n";
     return 0;
   }
   std::ifstream file(argv[5], std::ios::binary);

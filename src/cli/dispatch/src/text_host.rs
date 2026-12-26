@@ -1,253 +1,37 @@
 //! The model of `gufo prompt`, `gufo chat` and `gufo bench`, over the host's
-//! callbacks (`GufoCliTextHost`).
+//! callbacks (`GufoCliTextHost`) until it is loaded.
 
+use gufo_program_model::GufoCliBytes;
+use gufo_program_model::{
+    GufoCliTextEngine, GufoCliTextHost, GufoCliTextProvider, GufoCliTextWorkload,
+};
 use std::ffi::c_void;
 
-use crate::abi::{GufoCliBytes, flush};
-use crate::bench::{self, GufoCliBenchRequest};
-use crate::prompt::{self, GufoCliTextRequest, TextCommand};
+use crate::abi::flush;
+use crate::bench;
+use crate::prompt::{self, TextCommand};
+use crate::text_engine::{Engine, FlushOutput, no_facts};
 use crate::text_run::{Answer, Cache, Failure, Loading, Model, Provider, Role, Workload};
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliTextWorkload {
-    pub prompts: *const usize,
-    pub prompt_count: usize,
-    pub generations: *const usize,
-    pub generation_count: usize,
-    pub depths: *const usize,
-    pub depth_count: usize,
-    pub repetitions: usize,
-    pub prefill_unit: usize,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliTextProvider {
-    pub directory: bool,
-    pub known: bool,
-    pub id: GufoCliBytes,
-    pub has_runner: bool,
-    pub has_driver: bool,
-    pub measures_concurrency: bool,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliTextAnswer {
-    pub prompt_tokens: usize,
-    pub cached_prompt_tokens: usize,
-    pub completion_tokens: usize,
-    pub prefill_ms: f64,
-    pub decode_ms: f64,
-    pub draft_rounds: usize,
-    pub draft_tokens: usize,
-    pub draft_accepted_tokens: usize,
-    pub lookup_tokens: usize,
-    pub lookup_accepted_tokens: usize,
-    pub text: GufoCliBytes,
-    pub reasoning_open: GufoCliBytes,
-    pub reasoning_close: GufoCliBytes,
-}
-
-pub type GufoCliTextResultFn =
-    Option<unsafe extern "C" fn(context: *mut c_void, text: GufoCliBytes)>;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliTextHost {
-    pub create_text: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            GufoCliBytes,
-            *const GufoCliTextRequest,
-            *mut c_void,
-            GufoCliTextResultFn,
-        ) -> *mut c_void,
-    >,
-    pub create_bench: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            *const GufoCliBenchRequest,
-            *mut GufoCliTextWorkload,
-            *mut c_void,
-            GufoCliTextResultFn,
-        ) -> *mut c_void,
-    >,
-    pub open: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            *mut GufoCliTextProvider,
-            *mut c_void,
-            GufoCliTextResultFn,
-        ) -> bool,
-    >,
-    pub prepare: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            GufoCliBytes,
-            bool,
-            GufoCliBytes,
-            *mut c_void,
-            GufoCliTextResultFn,
-        ) -> i32,
-    >,
-    pub drive: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
-    pub has_engine: Option<unsafe extern "C" fn() -> bool>,
-    pub load: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, GufoCliTextResultFn) -> i32>,
-    pub message: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            i32,
-            GufoCliBytes,
-            GufoCliBytes,
-            bool,
-            *mut c_void,
-            GufoCliTextResultFn,
-        ) -> bool,
-    >,
-    pub chat: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            bool,
-            *mut GufoCliTextAnswer,
-            *mut c_void,
-            GufoCliTextResultFn,
-            GufoCliTextResultFn,
-        ) -> bool,
-    >,
-    pub complete: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            GufoCliBytes,
-            *mut GufoCliTextAnswer,
-            *mut c_void,
-            GufoCliTextResultFn,
-            GufoCliTextResultFn,
-        ) -> bool,
-    >,
-    pub measure: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            GufoCliBytes,
-            usize,
-            bool,
-            bool,
-            *mut GufoCliTextAnswer,
-            *mut c_void,
-            GufoCliTextResultFn,
-        ) -> bool,
-    >,
-    pub count_tokens: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            GufoCliBytes,
-            *mut usize,
-            *mut c_void,
-            GufoCliTextResultFn,
-        ) -> bool,
-    >,
-    pub free: Option<unsafe extern "C" fn(*mut c_void)>,
-    pub native: Option<unsafe extern "C" fn(GufoCliBytes, *mut c_void, GufoCliTextResultFn)>,
-}
-
-impl GufoCliTextHost {
-    pub(crate) fn complete(&self) -> bool {
-        self.create_text.is_some()
-            && self.create_bench.is_some()
-            && self.open.is_some()
-            && self.prepare.is_some()
-            && self.drive.is_some()
-            && self.has_engine.is_some()
-            && self.load.is_some()
-            && self.message.is_some()
-            && self.chat.is_some()
-            && self.complete.is_some()
-            && self.measure.is_some()
-            && self.count_tokens.is_some()
-            && self.free.is_some()
-            && self.native.is_some()
-    }
-}
-
-/// What a call reports: the pieces of an answer, then its result.
-struct Listener<'a> {
-    on_text: &'a mut dyn FnMut(&[u8]),
-    result: Vec<u8>,
-}
-
 /// # Safety
-/// `context` is the `Listener` the call lends; the text is readable for the
-/// call.
-#[allow(unsafe_code)]
-unsafe extern "C" fn hear(context: *mut c_void, text: GufoCliBytes) {
-    // SAFETY: as the caller guarantees.
-    let (listener, text) = unsafe { (&mut *context.cast::<Listener<'_>>(), text.get()) };
-    (listener.on_text)(text.unwrap_or_default());
-}
-
-/// # Safety
-/// As `hear`.
+/// `context` is the `Vec` the call lends; the text is readable for the call.
 #[allow(unsafe_code)]
 unsafe extern "C" fn keep(context: *mut c_void, text: GufoCliBytes) {
     // SAFETY: as the caller guarantees.
-    let (listener, text) = unsafe { (&mut *context.cast::<Listener<'_>>(), text.get()) };
-    listener.result = text.unwrap_or_default().to_vec();
-}
-
-fn listen<T>(on_text: &mut dyn FnMut(&[u8]), call: impl FnOnce(*mut c_void) -> T) -> (T, Vec<u8>) {
-    flush();
-    let mut listener = Listener { on_text, result: Vec::new() };
-    let value = call((&raw mut listener).cast());
-    (value, listener.result)
+    let (result, text) = unsafe { (&mut *context.cast::<Vec<u8>>(), text.get()) };
+    *result = text.unwrap_or_default().to_vec();
 }
 
 /// The value of `call`, and the result it gives `keep`.
 fn kept<T>(call: impl FnOnce(*mut c_void) -> T) -> (T, Vec<u8>) {
-    listen(&mut |_| {}, call)
+    flush();
+    let mut result = Vec::new();
+    let value = call((&raw mut result).cast());
+    (value, result)
 }
 
 fn checked((ok, message): (bool, Vec<u8>)) -> Result<(), Vec<u8>> {
     if ok { Ok(()) } else { Err(message) }
-}
-
-const NO_ANSWER: GufoCliTextAnswer = GufoCliTextAnswer {
-    prompt_tokens: 0,
-    cached_prompt_tokens: 0,
-    completion_tokens: 0,
-    prefill_ms: 0.0,
-    decode_ms: 0.0,
-    draft_rounds: 0,
-    draft_tokens: 0,
-    draft_accepted_tokens: 0,
-    lookup_tokens: 0,
-    lookup_accepted_tokens: 0,
-    text: GufoCliBytes::EMPTY,
-    reasoning_open: GufoCliBytes::EMPTY,
-    reasoning_close: GufoCliBytes::EMPTY,
-};
-
-/// # Safety
-/// The texts of `answer` are readable.
-#[allow(unsafe_code)]
-unsafe fn owned(answer: &GufoCliTextAnswer) -> Answer {
-    // SAFETY: as the caller guarantees.
-    let text = |text: GufoCliBytes| unsafe { text.get() }.unwrap_or_default().to_vec();
-    Answer {
-        prompt_tokens: answer.prompt_tokens,
-        cached_prompt_tokens: answer.cached_prompt_tokens,
-        completion_tokens: answer.completion_tokens,
-        prefill_ms: answer.prefill_ms,
-        decode_ms: answer.decode_ms,
-        draft_rounds: answer.draft_rounds,
-        draft_tokens: answer.draft_tokens,
-        draft_accepted_tokens: answer.draft_accepted_tokens,
-        lookup_tokens: answer.lookup_tokens,
-        lookup_accepted_tokens: answer.lookup_accepted_tokens,
-        text: text(answer.text),
-        reasoning_open: text(answer.reasoning_open),
-        reasoning_close: text(answer.reasoning_close),
-    }
 }
 
 /// The model over a complete table; owns what a `create` returned.
@@ -255,6 +39,9 @@ pub(crate) struct HostModel<'a> {
     table: &'a GufoCliTextHost,
     registry: *mut c_void,
     model: *mut c_void,
+    /// Set once the model is loaded.
+    engine: Option<Engine<'a>>,
+    flush_output: FlushOutput,
 }
 
 const COMPLETE: &str = "checked by run_command_line";
@@ -263,9 +50,17 @@ const COMPLETE: &str = "checked by run_command_line";
 impl<'a> HostModel<'a> {
     /// # Safety
     /// The table is complete; its functions may be called with `registry`,
-    /// which outlives the model.
-    pub(crate) unsafe fn new(table: &'a GufoCliTextHost, registry: *mut c_void) -> Self {
-        Self { table, registry, model: std::ptr::null_mut() }
+    /// which outlives the model, and `flush_output` may be called.
+    pub(crate) unsafe fn new(
+        table: &'a GufoCliTextHost,
+        registry: *mut c_void,
+        flush_output: FlushOutput,
+    ) -> Self {
+        Self { table, registry, model: std::ptr::null_mut(), engine: None, flush_output }
+    }
+
+    fn engine(&self) -> &Engine<'a> {
+        self.engine.as_ref().expect("the commands load the model first")
     }
 
     fn created(&mut self, (model, message): (*mut c_void, Vec<u8>)) -> Result<(), Vec<u8>> {
@@ -277,6 +72,7 @@ impl<'a> HostModel<'a> {
 #[allow(unsafe_code)]
 impl Drop for HostModel<'_> {
     fn drop(&mut self) {
+        self.engine = None;
         if !self.model.is_null() {
             flush();
             let free = self.table.free.expect(COMPLETE);
@@ -390,9 +186,19 @@ impl Model for HostModel<'_> {
 
     fn load(&mut self) -> Result<Vec<u8>, Loading> {
         let load = self.table.load.expect(COMPLETE);
+        let mut engine = GufoCliTextEngine {
+            backend: std::ptr::null(),
+            sampling: std::ptr::null(),
+            max_tokens: 0,
+        };
         // SAFETY: see above.
-        match kept(|context| unsafe { load(self.model, context, Some(keep)) }) {
-            (0, id) => Ok(id),
+        match kept(|context| unsafe { load(self.model, &raw mut engine, context, Some(keep)) }) {
+            (0, id) => {
+                // SAFETY: the engine lives until the model is freed, which
+                // drops this first.
+                self.engine = Some(unsafe { Engine::new(&engine, self.flush_output) });
+                Ok(id)
+            }
             (1, message) => Err(Loading::Refused(message)),
             (_, message) => Err(Loading::Failed(message)),
         }
@@ -413,15 +219,15 @@ impl Model for HostModel<'_> {
         }))
     }
 
-    fn chat(&mut self, streamed: bool, on_text: &mut dyn FnMut(&[u8])) -> Result<Answer, Vec<u8>> {
-        let chat = self.table.chat.expect(COMPLETE);
-        let mut answer = NO_ANSWER;
-        // SAFETY: see above.
-        checked(listen(on_text, |context| unsafe {
-            chat(self.model, streamed, &raw mut answer, context, Some(hear), Some(keep))
-        }))?;
-        // SAFETY: readable until the next call.
-        Ok(unsafe { owned(&answer) })
+    fn chat(&mut self, on_text: &mut dyn FnMut(&[u8])) -> Result<Answer, Vec<u8>> {
+        let conversation = self.table.conversation.expect(COMPLETE);
+        flush();
+        let mut facts = no_facts();
+        // SAFETY: see above; the engine releases the conversation.
+        unsafe {
+            let chat = conversation(self.model, &raw mut facts);
+            self.engine().chat(chat, facts, on_text)
+        }
     }
 
     fn complete(
@@ -429,46 +235,18 @@ impl Model for HostModel<'_> {
         prompt: &[u8],
         on_text: &mut dyn FnMut(&[u8]),
     ) -> Result<Answer, Vec<u8>> {
-        let complete = self.table.complete.expect(COMPLETE);
-        let (mut answer, prompt) = (NO_ANSWER, GufoCliBytes::new(prompt));
-        // SAFETY: see above.
-        checked(listen(on_text, |context| unsafe {
-            complete(self.model, prompt, &raw mut answer, context, Some(hear), Some(keep))
-        }))?;
-        // SAFETY: readable until the next call.
-        Ok(unsafe { owned(&answer) })
+        flush();
+        self.engine().complete(prompt, on_text)
     }
 
     fn measure(&mut self, prompt: &[u8], tokens: usize, cache: Cache) -> Result<Answer, Vec<u8>> {
-        let Cache { reuse, capture } = cache;
-        let measure = self.table.measure.expect(COMPLETE);
-        let (mut answer, prompt) = (NO_ANSWER, GufoCliBytes::new(prompt));
-        // SAFETY: see above.
-        checked(kept(|context| unsafe {
-            measure(
-                self.model,
-                prompt,
-                tokens,
-                reuse,
-                capture,
-                &raw mut answer,
-                context,
-                Some(keep),
-            )
-        }))?;
-        // SAFETY: readable until the next call.
-        Ok(unsafe { owned(&answer) })
+        flush();
+        self.engine().measure(prompt, tokens, cache)
     }
 
     fn count_tokens(&self, text: &[u8]) -> Result<usize, Vec<u8>> {
-        let count_tokens = self.table.count_tokens.expect(COMPLETE);
-        let mut count = 0;
-        // SAFETY: see above.
-        checked(kept(|context| unsafe {
-            let text = GufoCliBytes::new(text);
-            count_tokens(self.model, text, &raw mut count, context, Some(keep))
-        }))?;
-        Ok(count)
+        flush();
+        self.engine().count_tokens(text)
     }
 }
 

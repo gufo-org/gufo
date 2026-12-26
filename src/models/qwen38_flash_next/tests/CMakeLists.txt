@@ -48,7 +48,7 @@ if (ENGINE_ENABLE_HIP)
   target_link_libraries(qwen38_flash_next_host_pressure_probe PRIVATE
     gufo_serving qwen38_flash_next_test_hip)
   add_executable(qwen38_flash_next_session_test EXCLUDE_FROM_ALL session_test.cpp)
-  target_link_libraries(qwen38_flash_next_session_test PRIVATE gufo_serving
+  target_link_libraries(qwen38_flash_next_session_test PRIVATE gufo_test_text
     qwen38_flash_next_test_hip)
   add_executable(qwen38_flash_next_snapshot_test EXCLUDE_FROM_ALL snapshot_test.cpp
     device_headroom_fault.cpp)

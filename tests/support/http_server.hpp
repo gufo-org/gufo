@@ -17,11 +17,12 @@
 
 #include "src/formats/image/image.hpp"
 #include "src/serving/api/api_host.hpp"
-#include "src/serving/text/text_generation_backend.hpp"
 #include "tests/support/api_server.hpp"
 #include "tests/support/image_service.hpp"
 #include "tests/support/media_service.hpp"
 #include "tests/support/model_services.hpp"
+#include "tests/support/text/scripted_text.hpp"
+#include "tests/support/text/text_generation_backend.hpp"
 #include "tests/support/video_jobs.hpp"
 
 namespace gufo::server {
@@ -118,21 +119,22 @@ public:
   HttpServer(std::string host, int port,
              std::shared_ptr<TextGenerationBackend> backend,
              std::shared_ptr<VideoJobService> video = nullptr,
-             std::shared_ptr<TtsService> tts = nullptr,
-             std::shared_ptr<AsrService> asr = nullptr,
+             std::shared_ptr<AudioService> tts = nullptr,
+             std::shared_ptr<AudioService> asr = nullptr,
              HttpServerOptions options = {},
              std::shared_ptr<ImageService> images = nullptr,
              std::shared_ptr<EmbeddingService> embeddings = nullptr,
              std::shared_ptr<DecisionService> decisions = nullptr,
              std::shared_ptr<RerankService> rerank = nullptr,
              std::shared_ptr<MediaService> media = nullptr)
-      : embeddings_(std::move(embeddings)),
+      : text_(std::move(backend)),
+        embeddings_(std::move(embeddings)),
         decisions_(std::move(decisions)),
         rerank_(std::move(rerank)),
         media_(std::move(media)),
         images_(std::move(images)),
         video_(std::move(video)),
-        routes_({.backend = std::move(backend),
+        routes_({.text = text_.get(),
                  .tts = std::move(tts),
                  .asr = std::move(asr),
                  .embeddings = HostOf<GufoApiModelRunner>(embeddings_),
@@ -177,6 +179,7 @@ private:
   }
 
   // The server stops before what its routes use goes.
+  ScriptedText text_;
   std::shared_ptr<EmbeddingService> embeddings_;
   std::shared_ptr<DecisionService> decisions_;
   std::shared_ptr<RerankService> rerank_;

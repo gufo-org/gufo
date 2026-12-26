@@ -1,17 +1,21 @@
 //! llama-server's `/props` and `/slots`, on servers with a text model.
 
 use crate::app::Call;
-use crate::ffi::{GufoApiProps, GufoApiSlot};
-use crate::host::{Host, Raised, bytes};
+use crate::host::{Host, Raised};
 use crate::json::{self, Json};
 use crate::reply::Answer;
-use crate::text::missing;
+use crate::text::{missing, served};
 use gufo_http::request::{Lookup, query_param};
 use gufo_model_record::ModelRecord;
+use gufo_text_backend::Backend;
+use gufo_text_scheduler::{
+    Gauges, GufoSchedulerSession, PromptStateGauges, SharedStateGauges, TextMetrics,
+};
 
 fn props_body(
     served: &ModelRecord,
-    props: &GufoApiProps,
+    sessions: usize,
+    max_prompt_tokens: Option<usize>,
     requested: &[u8],
 ) -> Result<Vec<u8>, Raised> {
     let own = &served.names.primary;
@@ -26,13 +30,13 @@ fn props_body(
                 o.key(key).string(value);
             }
         }
-        if props.slots > 0 {
-            o.key("total_slots").count(props.slots);
+        if sessions > 0 {
+            o.key("total_slots").count(sessions);
         }
         // Sessions sharing their state (#715) hold prompts up to this length;
         // a longer one is refused with 507 insufficient_memory_permanent.
-        if props.shared_state {
-            o.key("max_prompt_tokens").count(props.max_prompt_tokens);
+        if let Some(most) = max_prompt_tokens {
+            o.key("max_prompt_tokens").count(most);
         }
         // What a request without sampling fields gets.
         o.key("default_generation_settings").object(|generation| {
@@ -87,22 +91,27 @@ pub fn props(host: &Host, request: &Call<'_>) -> Result<Answer, Raised> {
         Lookup::Missing => Vec::new(),
         Lookup::NoMemory => return Err(Raised(b"std::bad_alloc".to_vec())),
     };
-    let Some(model) = host.text() else { return Ok(missing()) };
-    let served = model.served()?;
-    let mut body = Ok(Vec::new());
-    host.props(|props| body = props_body(&served, props, &requested))?;
-    Ok(Answer::ok(body?))
+    let Some(backend) = host.text() else { return Ok(missing()) };
+    let served = served(backend)?;
+    let sessions = backend.source().sessions().len();
+    let most = backend.model.shared_state().map(|shared| shared.max_prompt_tokens);
+    props_body(&served, sessions, most, &requested).map(Answer::ok)
 }
 
 /// `task_id`, `state` and an always-empty `prompt` remain for older clients;
 /// prompt text is not exposed.
 #[allow(clippy::cast_possible_truncation)]
-fn slot_entry(list: &mut Json, id: usize, slot: &GufoApiSlot) {
-    let task = |json: &mut Json| limit(json, slot.processing, slot.request as usize);
+fn slot_entry(
+    list: &mut Json,
+    (id, slot): (usize, &GufoSchedulerSession),
+    served: &ModelRecord,
+    speculative: bool,
+) {
+    let task = |json: &mut Json| limit(json, slot.processing, slot.request_id as usize);
     list.object(|o| {
         o.key("id").count(id);
-        o.key("n_ctx").count(slot.context);
-        o.key("speculative").bool(slot.speculative);
+        o.key("n_ctx").count(served.settings.context);
+        o.key("speculative").bool(speculative);
         o.key("is_processing").bool(slot.processing);
         task(o.key("id_task"));
         task(o.key("task_id"));
@@ -124,21 +133,50 @@ fn slot_entry(list: &mut Json, id: usize, slot: &GufoApiSlot) {
                 token.key("n_decoded").count(slot.generated_tokens);
             });
         });
-        o.key("model").string(bytes(&slot.model));
+        o.key("model").string(&served.names.primary);
     });
 }
 
 /// One entry per execution session.
 pub fn slots(host: &Host, _request: &Call<'_>) -> Result<Answer, Raised> {
-    let mut outcome = Ok(true);
+    let Some(backend) = host.text() else { return Ok(missing()) };
+    let served = served(backend)?;
+    let mut sessions = backend.source().sessions();
+    let speculative = !sessions.is_empty() && backend.source().speculative();
+    if sessions.is_empty() {
+        sessions.push(GufoSchedulerSession::default());
+    }
     let mut body = Json::default();
     body.array(|list| {
-        let mut id = 0;
-        outcome = host.slots(|slot| {
-            slot_entry(list, id, slot);
-            id += 1;
-        });
+        for entry in sessions.iter().enumerate() {
+            slot_entry(list, entry, &served, speculative);
+        }
     });
-    outcome?;
     Ok(Answer::ok(body.into_bytes()?))
+}
+
+/// The Prometheus text of the text model.
+pub fn metrics_text(backend: &Backend) -> Result<String, Raised> {
+    let sessions = backend.source().sessions();
+    let context = served(backend)?.settings.context;
+    let stats = backend.source().stats();
+    let used = sessions.iter().map(|session| session.prompt_tokens + session.generated_tokens);
+    Ok(TextMetrics::get().render(&Gauges {
+        used_tokens: used.sum(),
+        capacity_tokens: sessions.len().saturating_mul(context),
+        shared: backend.model.shared_state().map(|shared| SharedStateGauges {
+            shared_bytes: shared.shared_bytes as u64,
+            charged_bytes: shared.charged_bytes as u64,
+            reclaimable_bytes: shared.reclaimable_bytes as u64,
+            max_prompt_tokens: shared.max_prompt_tokens as u64,
+            waits: stats.state_waits,
+            pauses: stats.state_pauses,
+            preemptions: stats.state_preemptions,
+        }),
+        budget: backend.source().prompt_budget().map(|budget| PromptStateGauges {
+            budget_bytes: budget.budget_bytes as u64,
+            used_bytes: budget.used_bytes as u64,
+            available_bytes: budget.available_bytes() as u64,
+        }),
+    }))
 }

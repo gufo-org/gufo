@@ -20,7 +20,6 @@
 #include "src/platform/os/shutdown_signal.hpp"
 #include "src/platform/os/watched_process.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
-#include "src/serving/text/inference_backend.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
 #include "tests/serving/text/text_generation_scheduler_test_support.hpp"
 #include "tests/support/doctest.hpp"
@@ -28,6 +27,7 @@
 #include "tests/support/image_service.hpp"
 #include "tests/support/model_services.hpp"
 #include "tests/support/test_main.hpp"
+#include "tests/support/text/inference_backend.hpp"
 #include "tests/support/video_jobs.hpp"
 
 namespace {
@@ -185,7 +185,7 @@ int Serve(int argc, char** argv) {
     if (!backend->load(std::make_shared<FakeRunner>(control), &error, 1,
                        {.device_probe_interval = 10ms}))
       return 5;
-    context.services().backend = backend;
+    context.services().backend = backend->model();
     loss = std::jthread([&, backend, port = server.port] {
       LoseIdle(port, *backend, *control);
     });

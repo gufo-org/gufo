@@ -1,3 +1,4 @@
+#include "src/serving/api/api_host.hpp"
 #include "tests/support/chat_decode_support.hpp"
 #include "tests/support/doctest.hpp"
 #include "tests/support/openai_chat_test_support.hpp"
@@ -236,10 +237,13 @@ TEST_CASE("TestImageCountAndByteBudget") {
 }
 
 TEST_CASE("TestRequestImageBudget") {
-  Expect(gufo::server::RequestImageBudgetBytes(std::size_t{8} << 20) ==
-                 gufo::core::kMaxEncodedImageBytes &&
-             gufo::server::RequestImageBudgetBytes(std::size_t{128} << 20) ==
-                 std::size_t{96} << 20,
+  const auto budget_of = [](std::size_t max_body_bytes) {
+    const gufo::server::ApiHost host(
+        {}, {.max_request_body_bytes = max_body_bytes}, [] {});
+    return host.Table().image_budget_bytes;
+  };
+  Expect(budget_of(std::size_t{8} << 20) == gufo::core::kMaxEncodedImageBytes &&
+             budget_of(std::size_t{128} << 20) == std::size_t{96} << 20,
          "requests read 3/4 of the body limit as images, at least 20 MiB");
   const std::string body =
       R"({"model":"test-model","messages":[{"role":"user","content":[)"

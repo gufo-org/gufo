@@ -18,12 +18,12 @@
 #include <vector>
 
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/text/inference_backend.hpp"
 #include "tests/serving/api/http_server_test_support.hpp"
 #include "tests/serving/metrics/metrics_values.hpp"
 #include "tests/serving/text/text_generation_scheduler_test_support.hpp"
 #include "tests/serving/text/text_reply_test_support.hpp"
 #include "tests/support/doctest.hpp"
+#include "tests/support/text/inference_backend.hpp"
 
 namespace {
 
@@ -32,7 +32,7 @@ using Phase = gufo::ext::InitialOutputState;
 
 /// A prompt is its decimal numbers, one token each. The first is the request's
 /// label, which FakeControl's gates and events name.
-class ScriptedRunner final : public AdapterRunner {
+class ScriptedRunner : public AdapterRunner {
 public:
   explicit ScriptedRunner(std::shared_ptr<FakeControl> control)
       : AdapterRunner(control), control_(std::move(control)) {}

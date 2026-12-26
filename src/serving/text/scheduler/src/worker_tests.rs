@@ -45,17 +45,17 @@ fn with_model(
 
 fn run(fault: Fault, options: GufoSchedulerOptions, test: impl FnOnce(&mut Worker, &Model)) {
     let model = Model::new(fault);
-    let (metrics, slot) = metrics();
+    let metrics = metrics();
     let plans = (1..=3).map(|width| GufoSchedulerPlan { width, batched: width > 1 }).collect();
     let host = Host::new(host(&model));
-    let shared = Shared::new(host, Settings::new(options), metrics, vec![slot; 3], plans).unwrap();
+    let shared = Shared::new(host, Settings::new(options), metrics, plans).unwrap();
     let mut worker = Worker::new(&shared);
     test(&mut worker, &model);
     worker.cancel_all();
     drop(worker);
     drop(std::mem::take(&mut *lock(&shared.common.retained)));
     assert_eq!(model.live.load(SeqCst), 0, "every lane is released");
-    assert_eq!(gauge(metrics.requests_processing), 0);
+    assert_eq!(gauge(&metrics.requests_processing), 0);
 }
 
 /// The client's side of a request, which keeps its lane.
@@ -82,6 +82,7 @@ fn admit(worker: &mut Worker, model: &Model, name: char, adapters: u32) -> Clien
         id: shared.next_id(),
         options: RequestOptions {
             client_id: String::new(),
+            requested_max_tokens: 0,
             start: Instant::now(),
             stream_start: None,
             deadline: None,

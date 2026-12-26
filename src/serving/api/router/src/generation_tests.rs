@@ -1,22 +1,20 @@
 //! The text routes that can stream on a small runner, with refused allocations.
 
 use crate::app::{Call, route_of};
-use crate::ffi::{
-    GUFO_API_BODY_RESPONSES, GUFO_API_END_OK, GufoApiCaller, GufoApiCancel, GufoApiCompletion,
-    GufoApiGenerated, GufoApiGeneration, GufoApiGenerationEvents, GufoApiLogprob, GufoApiStarted,
-    GufoApiTextEndedFn, GufoApiTextRunner, GufoApiTokenLogprobs, GufoApiToolNamespace,
-};
-use crate::host::{Host, Raised, bytes, view};
+use crate::ffi::GufoApiCancel;
+use crate::host::{Host, Raised};
 use crate::reply::Broken;
 use crate::tests::table;
-use crate::text_tests::{check, end, served};
-use gufo_chat_response::{GufoChatFinishReason, GufoChatMetrics};
+use crate::text_fake::{self, CONVERSATION, Conversation, Fake, NO_FACTS};
 use gufo_ffi::testing::{pause_refusal, refuse_nth};
 use gufo_generation_parse::{
     GUFO_GENERATION_QWEN_CALLS, GUFO_GENERATION_TRACK_SPANS, GufoGenerationBytes,
     GufoGenerationConfig, GufoGenerationTool, GufoQwenScan,
 };
-use gufo_http_server::GufoHttpSliceView;
+use gufo_text_backend::{
+    Generated, GufoTextModelChatFacts, GufoTextModelNamespace, Listener, Logprob, Run, Start, Stop,
+};
+use gufo_text_scheduler::Progress;
 use http::HeaderMap;
 use std::ffi::{c_int, c_void};
 
@@ -27,17 +25,16 @@ fn text(bytes: &[u8]) -> GufoGenerationBytes {
     GufoGenerationBytes { data: bytes.as_ptr(), len: bytes.len() }
 }
 
-/// What the runner keeps for its one request, whose views the router reads.
+/// What the model keeps for its one request, whose views the router reads.
 struct Kept {
     model: Vec<u8>,
     long: Vec<u8>,
     call: Vec<u8>,
     markers: [GufoGenerationBytes; 1],
     tools: [GufoGenerationTool; 1],
-    definitions: [GufoHttpSliceView; 1],
-    namespaces: [GufoApiToolNamespace; 1],
+    definitions: [GufoGenerationBytes; 1],
+    namespaces: [GufoTextModelNamespace; 1],
     parse: GufoGenerationConfig,
-    metrics: GufoChatMetrics,
 }
 
 /// Lives as long as the test's thread.
@@ -61,9 +58,7 @@ fn make() -> &'static Kept {
     ));
     let tools = [GufoGenerationTool { name: text(b"f"), parameters_json: text(parameters) }];
     // SAFETY: numbers, null pointers and absent functions.
-    let (parse, metrics) = unsafe {
-        (std::mem::zeroed::<GufoGenerationConfig>(), std::mem::zeroed::<GufoChatMetrics>())
-    };
+    let parse = unsafe { std::mem::zeroed::<GufoGenerationConfig>() };
     let kept: &'static mut Kept = Box::leak(Box::new(Kept {
         model: vec![b'm'; 1_500],
         call: format!(r#"<tool_call>{{"name":"f","arguments":{{"a":"{long}"}}}}</tool_call>"#)
@@ -71,10 +66,9 @@ fn make() -> &'static Kept {
         long: long.into_bytes(),
         markers: [text(OPEN)],
         tools,
-        definitions: [view(definition)],
-        namespaces: [GufoApiToolNamespace { tool: view(b"f"), name: view(b"n") }],
+        definitions: [text(definition)],
+        namespaces: [GufoTextModelNamespace { tool: text(b"f"), name: text(b"n") }],
         parse,
-        metrics: GufoChatMetrics { prompt_tokens: 5, completion_tokens: 4, ..metrics },
     }));
     kept.parse = GufoGenerationConfig {
         flags: GUFO_GENERATION_QWEN_CALLS | GUFO_GENERATION_TRACK_SPANS,
@@ -114,116 +108,71 @@ extern "C" fn scan(
 }
 
 /// The body names what is asked for: `s`tream, `l`ogprobs, `p`rogress, `t`ools.
-fn begin(asked: &[u8], started: &mut GufoApiStarted) {
+fn facts(asked: &[u8]) -> GufoTextModelChatFacts {
     let kept = kept();
     let asks = |what| asked.contains(&what);
-    started.generation = std::ptr::NonNull::dangling().as_ptr();
-    started.model = view(&kept.model);
-    started.stream = asks(b's');
-    started.include_usage = true;
-    started.return_progress = asks(b'p');
-    started.has_logprobs = asks(b'l');
-    started.top_logprobs = 1;
+    let mut facts = GufoTextModelChatFacts {
+        model: text(&kept.model),
+        has_model: true,
+        stream: asks(b's'),
+        include_usage: true,
+        return_progress: asks(b'p'),
+        has_logprobs: asks(b'l'),
+        top_logprobs: 1,
+        ..NO_FACTS
+    };
     if asks(b't') {
-        (started.tools, started.tools_len) = (kept.definitions.as_ptr(), 1);
-        (started.namespaces, started.namespaces_len) = (kept.namespaces.as_ptr(), 1);
+        (facts.tools, facts.tool_count) = (kept.definitions.as_ptr(), 1);
+        (facts.namespaces, facts.namespace_count) = (kept.namespaces.as_ptr(), 1);
     }
-    started.parse = &raw const kept.parse;
+    facts
 }
 
-#[allow(unsafe_code)]
-extern "C" fn start_chat(
-    _: *mut c_void,
-    _: *const GufoApiCaller,
-    api: u32,
-    body: GufoHttpSliceView,
-    _: GufoApiCancel,
-    started: *mut GufoApiStarted,
-    ended: GufoApiTextEndedFn,
-    out: *mut c_void,
-) {
-    assert!(api <= GUFO_API_BODY_RESPONSES + 1);
-    // SAFETY: the router's own value.
-    begin(bytes(&body), unsafe { &mut *started });
-    ended(out, &end(GUFO_API_END_OK, b""));
+/// The one request; the model's own memory is not what this test refuses.
+struct Script {
+    return_progress: bool,
 }
 
-#[allow(unsafe_code)]
-extern "C" fn start_completion(
-    _: *mut c_void,
-    _: *const GufoApiCaller,
-    request: *const GufoApiCompletion,
-    _: GufoApiCancel,
-    started: *mut GufoApiStarted,
-    ended: GufoApiTextEndedFn,
-    out: *mut c_void,
-) {
-    // SAFETY: the router's own values.
-    let (request, started) = unsafe { (&*request, &mut *started) };
-    begin(bytes(&request.prompt), started);
-    started.parse = std::ptr::null();
-    ended(out, &end(GUFO_API_END_OK, b""));
-}
-
-#[allow(unsafe_code)]
-extern "C" fn run(
-    _: *mut GufoApiGeneration,
-    events: *const GufoApiGenerationEvents,
-    generated: *mut GufoApiGenerated,
-    ended: GufoApiTextEndedFn,
-    out: *mut c_void,
-) {
-    let kept = kept();
-    let pieces: [&[u8]; 5] = [b"<think>", &kept.long, b"</think>", &kept.long, &kept.call];
-    let entries = pieces.map(|piece| [GufoApiLogprob { token: view(piece), logprob: -0.5 }; 2]);
-    let tokens =
-        entries.each_ref().map(|two| GufoApiTokenLogprobs { entries: two.as_ptr(), len: 2 });
-    // SAFETY: the router's own values, which outlive the call.
-    let (events, generated) = unsafe { (events.as_ref(), &mut *generated) };
-    if let Some(events) = events {
-        let (start, piece) = (events.start.unwrap(), events.piece.unwrap());
-        // SAFETY: called as the interface tells.
-        let heard = unsafe {
-            start(events.call)
-                && events.progress.is_none_or(|progress| progress(events.call, 5, 1, 3, 7))
+impl Run for Script {
+    fn run(&self, listener: Option<&mut dyn Listener>) -> Result<Generated, Stop> {
+        let kept = kept();
+        let pieces: [&[u8]; 5] = [b"<think>", &kept.long, b"</think>", &kept.long, &kept.call];
+        pause_refusal(true);
+        let logprobs: Vec<_> = pieces
+            .iter()
+            .map(|piece| vec![Logprob { token: piece.to_vec(), logprob: -0.5, id: 0 }; 2])
+            .collect();
+        let mut generated =
+            Generated { text: pieces.concat(), recorded: true, ..Generated::default() };
+        pause_refusal(false);
+        generated.numbers.prompt_tokens = 5;
+        generated.numbers.completion_tokens = 4;
+        if let Some(listener) = listener {
+            let progress = Progress { total: 5, cached: 1, processed: 3, time_ms: 7 };
+            let heard = listener.start()
+                && (!self.return_progress || listener.progress(progress))
                 && pieces
                     .iter()
-                    .zip(&tokens)
-                    .all(|(text, token)| piece(events.call, view(text), token))
-        };
-        generated.cancelled = !heard;
+                    .zip(&logprobs)
+                    .all(|(text, token)| listener.piece(text, Some(token)));
+            generated.numbers.cancelled = !heard;
+        }
+        generated.logprobs = logprobs;
+        Ok(generated)
     }
-    // The runner's own memory, in C++, is not what this test refuses.
-    pause_refusal(true);
-    generated.text = view(pieces.concat().leak());
-    generated.logprobs = Vec::from(tokens_kept(&pieces)).leak().as_ptr();
-    pause_refusal(false);
-    generated.logprobs_len = pieces.len();
-    generated.finish_reason = GufoChatFinishReason::Stop;
-    generated.metrics = &raw const kept.metrics;
-    generated.log_details = view(&kept.long);
-    generated.usage = view(b"{}");
-    ended(out, &end(GUFO_API_END_OK, b""));
+
+    fn cancel(&self) {}
 }
 
-fn tokens_kept(pieces: &[&'static [u8]; 5]) -> [GufoApiTokenLogprobs; 5] {
-    pieces.map(|piece| {
-        let two = vec![GufoApiLogprob { token: view(piece), logprob: -0.5 }; 2].leak();
-        GufoApiTokenLogprobs { entries: two.as_ptr(), len: 2 }
-    })
+fn start(_: &[u8], start: Start) -> Result<Box<dyn Run>, Stop> {
+    Ok(Box::new(Script { return_progress: start.return_progress }))
 }
 
 fn host() -> Host {
+    CONVERSATION.set(Conversation { facts, parse: || &raw const kept().parse });
+    let source = Fake { start, complete: |_, _| Err(Stop::Unknown) };
     let mut table = table(std::ptr::null_mut());
-    table.text = GufoApiTextRunner {
-        context: std::ptr::NonNull::<u8>::dangling().as_ptr().cast(),
-        served: Some(served),
-        check_sampling: Some(check),
-        start_chat: Some(start_chat),
-        start_completion: Some(start_completion),
-        run: Some(run),
-        ..GufoApiTextRunner::NONE
-    };
+    table.text = text_fake::backend(text_fake::table(), source);
     // SAFETY: the callbacks are static and do not use their context.
     #[allow(unsafe_code)]
     unsafe { Host::new(&table) }.unwrap()

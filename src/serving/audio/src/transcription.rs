@@ -4,6 +4,7 @@ use crate::core::Core;
 use crate::gate::Gate;
 use crate::metrics::{Metrics, RequestScope, Session, SessionKind};
 use crate::request::{Outcome, Raised, Request};
+use gufo_audio_model::{AsrModel, GufoAsrModel};
 use gufo_serve_host::ServedNames;
 use std::sync::Arc;
 
@@ -20,6 +21,14 @@ pub struct Limits {
 }
 
 impl Limits {
+    /// Those of a service whose model has none of its own.
+    const DEFAULT: Self = Self {
+        maximum_audio_seconds: 1800,
+        default_new_tokens: 256,
+        maximum_new_tokens: 512,
+        input_sample_rate: 16_000,
+    };
+
     fn check(&self) -> Result<(), String> {
         if self.maximum_audio_seconds == 0 {
             return Err("ASR provider maximum audio duration must be positive".into());
@@ -45,12 +54,35 @@ pub struct TranscriptionRunner {
     /// chunk, so that one can prepare its audio while another has the GPU.
     /// Without them requests run one at a time.
     pub limits: Option<Limits>,
+    /// Absent when a caller brings its own requests.
+    pub model: Option<Arc<AsrModel>>,
+}
+
+impl TranscriptionRunner {
+    /// What `model` says of itself; `None` when it breaks its contract.
+    #[allow(unsafe_code)]
+    pub fn new(model: AsrModel) -> Option<Self> {
+        // SAFETY: the name is valid as long as the model.
+        let name = unsafe { model.name.get() }?.to_vec();
+        let limits = model.native.then(|| limits(&model));
+        Some(Self { name, limits, model: Some(Arc::new(model)) })
+    }
+}
+
+fn limits(model: &GufoAsrModel) -> Limits {
+    Limits {
+        maximum_audio_seconds: model.maximum_audio_seconds,
+        default_new_tokens: model.default_new_tokens,
+        maximum_new_tokens: model.maximum_new_tokens,
+        input_sample_rate: model.input_sample_rate,
+    }
 }
 
 /// Requests run on their callers' threads and may overlap.
 pub struct Transcription {
     pub(crate) core: Core,
     metrics: Arc<Metrics>,
+    model: Option<Arc<AsrModel>>,
 }
 
 impl Transcription {
@@ -73,7 +105,32 @@ impl Transcription {
         Self {
             core: Core { names, builtin: BUILTIN, ready, gate },
             metrics: Arc::new(Metrics::new()),
+            model: runner.model,
         }
+    }
+
+    pub(crate) fn model(&self) -> Option<&GufoAsrModel> {
+        self.model.as_ref().map(|model| &***model)
+    }
+
+    pub(crate) fn limits(&self) -> Limits {
+        self.model().map_or(Limits::DEFAULT, limits)
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn backend(&self) -> &[u8] {
+        // SAFETY: the name is valid as long as the model, which this holds.
+        self.model().and_then(|model| unsafe { model.backend.get() }).unwrap_or(b"native-hip")
+    }
+
+    /// Whether it transcribes audio while that arrives.
+    pub(crate) fn supports_live(&self) -> bool {
+        self.core.ready().is_ok() && self.model().is_some_and(|model| model.supports_live)
+    }
+
+    /// Whether the model holds spoken conversations.
+    pub(crate) fn supports_voice(&self) -> bool {
+        self.core.ready().is_ok() && self.model().is_some_and(|model| model.supports_voice)
     }
 
     pub fn render_metrics(&self) -> String {

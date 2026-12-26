@@ -4,12 +4,12 @@
 use crate::abi::*;
 use crate::host::{Host, Settings};
 use crate::log::Level;
-use crate::metrics::{Metrics, SlotMetrics};
+use crate::metrics::TextMetrics;
 use crate::output::Consumer;
 use crate::request::RequestOptions;
 use crate::scheduler::{PromptMemory, Scheduler, Submission};
 use crate::stops::StopFilter;
-use gufo_metrics::{Kind, Registry, Value};
+use gufo_metrics::Value;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, mpsc};
@@ -370,13 +370,6 @@ mod table {
     pub unsafe extern "C" fn finish(_: *mut c_void, _: u32, _: *mut GufoSchedulerNumbers) -> i32 {
         YES
     }
-    pub unsafe extern "C" fn record(
-        _: *mut c_void,
-        _: *mut c_void,
-        _: *const GufoSchedulerNumbers,
-        _: f64,
-    ) {
-    }
     pub unsafe extern "C" fn same(a: *mut c_void, b: *mut c_void) -> bool {
         lane(a).adapters == lane(b).adapters
     }
@@ -419,7 +412,6 @@ pub fn host(model: &Model) -> GufoSchedulerHost {
         held_text: table::held_text,
         decode_text: table::decode_text,
         finish: table::finish,
-        record: table::record,
         same_adapters: table::same,
         same_decode_group: table::same,
         idle: table::idle,
@@ -430,46 +422,9 @@ pub fn host(model: &Model) -> GufoSchedulerHost {
     }
 }
 
-/// Series that nothing renders, one of each name.
-fn series(registry: &Registry, kind: Kind, name: &str) -> &'static Value {
-    let bounds: &[f64] = if kind == Kind::Histogram { &[1.0] } else { &[] };
-    let family = registry.add_family(kind, name, name, bounds).ok().unwrap();
-    let series: &'static _ = Box::leak(Box::new(family.add_series(&[]).ok().unwrap()));
-    &series.value
-}
-
-pub fn metrics() -> (Metrics, SlotMetrics) {
-    let registry = Registry::new();
-    let count = |name| series(&registry, Kind::CounterU64, name);
-    let seconds = |name| series(&registry, Kind::Histogram, name);
-    let metrics = Metrics {
-        device_lost: count("a"),
-        prompt_tokens: count("b"),
-        generated_tokens: count("c"),
-        draft_rounds: count("d"),
-        draft_tokens: count("e"),
-        draft_accepted_tokens: count("f"),
-        lookup_tokens: count("g"),
-        lookup_accepted_tokens: count("h"),
-        requests_processing: series(&registry, Kind::GaugeI64, "i"),
-        requests_deferred: series(&registry, Kind::GaugeI64, "j"),
-        queue_seconds: seconds("k"),
-        first_token_seconds: seconds("l"),
-        inter_token_seconds: seconds("m"),
-        logical_prompt_tokens: count("n"),
-        prefix_cache_queries: count("o"),
-        prefix_cache_hits: count("p"),
-        request_preemptions: count("q"),
-    };
-    let slot = SlotMetrics {
-        prompt_tokens: count("r"),
-        prefill_seconds: series(&registry, Kind::CounterF64, "s"),
-        generated_tokens: count("t"),
-        decode_seconds: series(&registry, Kind::CounterF64, "u"),
-        draft_tokens: count("v"),
-        draft_accepted_tokens: count("w"),
-    };
-    (metrics, slot)
+/// Series of its own for each test, as tests run at the same time.
+pub fn metrics() -> &'static TextMetrics {
+    Box::leak(Box::new(TextMetrics::new()))
 }
 
 pub fn gauge(value: &Value) -> i64 {
@@ -511,8 +466,6 @@ pub fn options() -> GufoSchedulerOptions {
     let hour = 3_600_000;
     GufoSchedulerOptions {
         host: std::ptr::null(),
-        metrics: std::ptr::null(),
-        slots: std::ptr::null(),
         plans: std::ptr::null(),
         // A prompt of 8 tokens beside decoders runs in two groups.
         profile: GufoSchedulerProfile {
@@ -549,7 +502,7 @@ pub fn options() -> GufoSchedulerOptions {
 
 struct Run {
     scheduler: Option<Scheduler>,
-    metrics: Metrics,
+    metrics: &'static TextMetrics,
     model: Box<Model>,
     live: Arc<AtomicUsize>,
 }
@@ -557,15 +510,14 @@ struct Run {
 impl Run {
     fn new(fault: Fault) -> Self {
         let model = Model::new(fault);
-        let (metrics, slot) = metrics();
+        let metrics = metrics();
         // Rounds step one request at a time, other steps all of them.
         let batched = fault == Fault::Decode;
         let plans = (1..=3)
             .map(|rows| GufoSchedulerPlan { width: if batched { rows } else { 1 }, batched })
             .collect();
         let host = Host::new(host(&model));
-        let scheduler =
-            Scheduler::start(host, Settings::new(options()), metrics, vec![slot; 3], plans);
+        let scheduler = Scheduler::start(host, Settings::new(options()), metrics, plans);
         let live = Arc::clone(&model.live);
         Self { scheduler, metrics, model, live }
     }
@@ -587,6 +539,7 @@ impl Run {
             id: shared.next_id(),
             options: RequestOptions {
                 client_id: String::new(),
+                requested_max_tokens: 0,
                 start: now,
                 stream_start: None,
                 deadline: deadline.map(|deadline| now + deadline),
@@ -618,8 +571,8 @@ impl Run {
     fn end(mut self) {
         drop(self.scheduler.take());
         assert_eq!(self.live.load(SeqCst), 0, "every lane is released");
-        assert_eq!(gauge(self.metrics.requests_processing), 0);
-        assert_eq!(gauge(self.metrics.requests_deferred), 0);
+        assert_eq!(gauge(&self.metrics.requests_processing), 0);
+        assert_eq!(gauge(&self.metrics.requests_deferred), 0);
     }
 }
 
