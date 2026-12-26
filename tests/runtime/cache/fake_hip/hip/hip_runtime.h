@@ -12,7 +12,16 @@ enum hipError_t {
   hipSuccess,
   hipErrorInvalidValue,
   hipErrorOutOfMemory,
-  hipErrorNotReady
+  hipErrorNotReady,
+  // Those that lose the device (IsDeviceLoss).
+  hipErrorNoDevice,
+  hipErrorDeinitialized,
+  hipErrorECCNotCorrectable,
+  hipErrorIllegalAddress,
+  hipErrorLaunchFailure,
+  hipErrorLaunchTimeOut,
+  hipErrorAssert,
+  hipErrorContextIsDestroyed
 };
 enum hipMemcpyKind { hipMemcpyHostToDevice, hipMemcpyDeviceToHost };
 inline constexpr unsigned hipHostMallocDefault = 0;

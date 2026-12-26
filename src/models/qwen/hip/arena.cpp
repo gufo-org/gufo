@@ -803,7 +803,7 @@ void QwenGpuArena::TakeBuffers(gufo::hip::BufferSink& sink) {
     if (!sink.Loose(pointer, bytes, "Qwen session buffer", /*heap=*/true))
       throw gufo::hip::DeviceError("allocation of " + std::to_string(bytes) +
                                        " bytes for a Qwen session failed",
-                                   false);
+                                   sink.lost());
   };
   const std::size_t hidden_size = config_.hidden_size;
   const std::size_t intermediate_size = config_.intermediate_size;

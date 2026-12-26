@@ -2612,8 +2612,10 @@ others learn nothing new.
 
 A server warns before it loads a model that does not fit (`Not enough memory for
 this model`), and goes on loading it. Such a load may fail, as the prompt cache
-has to leave 4 GiB free. Once the model has announced its need, the server adds
-what other servers still load, and compares that with the available memory and
+has to leave 4 GiB free. When the model announces its need, before it takes any
+memory, the server reads the machine. The load waits for that, under 1 ms and at
+most 1 second. The server adds what other servers still loaded at that time, and
+compares that with the available memory and
 all that the caches of the other servers could give back. GPU memory that no
 listed server holds counts as if it could come back, as it may belong to a
 server of another user. The warning names what is missing, who uses the memory

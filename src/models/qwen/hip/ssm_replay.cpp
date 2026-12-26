@@ -33,7 +33,8 @@ void QwenGpuArena::AllocateRecurrentSnapshot() {
     if (conv != nullptr)
       LogCleanupError(hipFree(conv));
     throw DeviceError(
-        "allocation of the recurrent rollback pair failed: " + why, false);
+        "allocation of the recurrent rollback pair failed: " + why,
+        sink.lost());
   }
   d_ssm_conv_buffers_[1] = conv;
   d_ssm_deltanet_buffers_[1] = deltanet;

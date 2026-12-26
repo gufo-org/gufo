@@ -13,6 +13,7 @@ namespace {
 
 constexpr std::size_t kMiB = std::size_t{1} << 20;
 std::uint64_t device_bytes = 0;
+hipError_t next_error = hipSuccess;  // what hipMalloc answers
 int failures = 0;
 
 void Expect(bool condition, const char* what) {
@@ -66,6 +67,20 @@ bool Equal(bool forgotten) {
   return device_bytes == counter.bytes();
 }
 
+/// Whether a failed request says that the device is lost.
+bool Lost(hipError_t error, bool loose) {
+  std::vector<void*> owned;
+  gufo::hip::HostAllocations host;
+  gufo::hip::AllocatingSink sink(owned, host, nullptr);
+  void* p = nullptr;
+  next_error = error;
+  const bool done = loose ? sink.Loose(&p, kMiB, "loose", /*heap=*/true)
+                          : sink.Take<std::byte>(kMiB) != nullptr;
+  next_error = hipSuccess;
+  Expect(!done && !sink.ok(), "a failed request fails the walk");
+  return sink.lost();
+}
+
 }  // namespace
 
 hipError_t hipMemGetInfo(std::size_t* free, std::size_t* total) {
@@ -73,6 +88,8 @@ hipError_t hipMemGetInfo(std::size_t* free, std::size_t* total) {
   return hipSuccess;
 }
 hipError_t hipMalloc(void** pointer, std::size_t bytes) {
+  if (next_error != hipSuccess)
+    return next_error;
   device_bytes += gufo::hip::DeviceHeapBytes(bytes);
   *pointer = std::malloc(bytes);
   return hipSuccess;
@@ -121,5 +138,9 @@ void HostAllocations::Reset() noexcept {
 int main() {
   Expect(Equal(false), "the count is what the load allocates");
   Expect(!Equal(true), "a buffer past the walk is found");
+  for (const bool loose : {false, true}) {
+    Expect(Lost(hipErrorLaunchFailure, loose), "a lost device is told");
+    Expect(!Lost(hipErrorOutOfMemory, loose), "full memory loses no device");
+  }
   return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

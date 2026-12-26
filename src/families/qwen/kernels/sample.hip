@@ -1170,7 +1170,7 @@ void TakeGpuSamplingWorkspace(GpuSamplingWorkspace* workspace,
     if (!sink.Loose(pointer, bytes, "sampling workspace", /*heap=*/true))
       throw DeviceError("allocation of " + std::to_string(bytes) +
                             " bytes for the GPU sampling workspace failed",
-                        false);
+                        sink.lost());
   };
   workspace->vocab_size = vocab_size;
   workspace->penalty_capacity = penalty_capacity;

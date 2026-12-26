@@ -2650,7 +2650,11 @@ void AnnounceNeed(Engine& engine, const std::string& draft_path,
        .state_bytes = sessions * (engine.session_bytes() - growth),
        .host_bytes = buffers.host_bytes(),
        .growth_bytes = sessions * growth,
-       .error_bytes = ext::kCountedNeedErrorBytes});
+       // The memory of adapters is not counted.
+       .error_bytes =
+           options.lora.Requested()
+               ? std::nullopt
+               : std::optional<std::uint64_t>(ext::kCountedNeedErrorBytes)});
 }
 
 }  // namespace

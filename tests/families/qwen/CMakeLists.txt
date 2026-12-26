@@ -86,3 +86,13 @@ if(ENGINE_ENABLE_HIP AND TARGET gufo_qwen_vision)
     LABELS "families;qwen;vision;hip;gpu;rdna35;quality"
     SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 300)
 endif()
+
+# What several engines share is in the memory need each of them announces.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME qwen_shared_uncounted_allocations_test
+  COMMAND ${Python3_EXECUTABLE}
+    ${PROJECT_SOURCE_DIR}/tests/runtime/hip/uncounted_allocations_test.py
+    ${CMAKE_CURRENT_SOURCE_DIR}/vision_uncounted_allocations.json
+    ${CMAKE_CURRENT_SOURCE_DIR}/kernels_uncounted_allocations.json)
+set_tests_properties(qwen_shared_uncounted_allocations_test PROPERTIES
+  LABELS "cpu;repository;families;qwen" TIMEOUT 30)

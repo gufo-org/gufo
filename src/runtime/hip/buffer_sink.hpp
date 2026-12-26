@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "src/runtime/hip/device_error.hpp"
 #include "src/runtime/hip/heap_placement.hpp"
 #include "src/runtime/hip/host_allocations.hpp"
 #include "src/runtime/hip/managed_alloc.hpp"
@@ -50,6 +51,8 @@ public:
   }
 
   [[nodiscard]] bool ok() const noexcept { return ok_; }
+  /// A failure lost the device, not only this request (DeviceError::lost).
+  [[nodiscard]] bool lost() const noexcept { return lost_; }
   /// GPU memory taken so far, with the runtime's rounding.
   [[nodiscard]] std::size_t bytes() const noexcept { return bytes_; }
   /// Pinned host memory taken so far.
@@ -64,6 +67,7 @@ protected:
   [[nodiscard]] virtual bool LooseBytes(void** pointer, std::size_t bytes,
                                         const char* what, bool heap) = 0;
   bool ok_{true};
+  bool lost_{false};
   std::size_t bytes_{0};
   std::size_t host_bytes_{0};
 };
@@ -77,7 +81,9 @@ public:
 private:
   void* Device(std::size_t bytes) override {
     void* p = nullptr;
-    if (Count(AllocateDevice(&p, bytes) == hipSuccess, bytes)) {
+    const hipError_t status = AllocateDevice(&p, bytes);
+    lost_ = lost_ || IsDeviceLoss(status);
+    if (Count(status == hipSuccess, bytes)) {
       (void)hipMemset(p, 0, bytes);
     } else {
       p = nullptr;
@@ -107,6 +113,7 @@ private:
   bool Check(hipError_t status, const char* what) {
     if (status == hipSuccess)
       return true;
+    lost_ = lost_ || IsDeviceLoss(status);
     if (error_ != nullptr)
       *error_ = std::string(what) + ": " + hipGetErrorString(status);
     return false;

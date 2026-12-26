@@ -638,13 +638,13 @@ public:
       std::span<const float> draft_candidate_probabilities,
       double draft_token_probability, sampling::SamplerState& sampler);
 
-  /// Pins the prompt-capture bound for `layer_count` captured layers up front,
-  /// so no request pays for the pinned allocation. A ledger is charged for
-  /// the pinned bytes while the executor holds them.
   /// Floats the prompt capture reserves for a context: pinned host memory.
   [[nodiscard]] static std::size_t PromptHiddenFloats(
       const core::ModelConfig& config, std::uint32_t max_context,
       std::size_t layer_count) noexcept;
+  /// Pins the prompt-capture bound for `layer_count` captured layers up front,
+  /// so no request pays for the pinned allocation. A ledger is charged for
+  /// the pinned bytes while the executor holds them.
   void ReservePromptHiddenCapture(std::size_t layer_count,
                                   cache::ResourceLedger* ledger = nullptr);
   [[nodiscard]] std::size_t PromptHiddenChargedBytes() const noexcept {
