@@ -62,10 +62,10 @@ struct ds41_engine_options {
    * streams. */
   uint64_t expert_cache_bytes;
   /* Runs the engine as rank tp->rank() of a TP2 pair: it loads that rank's
-   * rows of the split weights (ds41_tp_split), streams its routed expert
-   * rows through the store, and every evaluation exchanges split outputs
-   * with the peer, which must run the same evaluations in the same order.
-   * Null runs the whole model on this GPU. */
+   * rows of the split weights (ds41_tp_split), streams its rows of the
+   * routed experts when they do not fit, and exchanges split outputs with
+   * the peer, which must run the same evaluations in the same order. Null
+   * runs the whole model on this GPU. */
   std::shared_ptr<gufo::distributed::TpCommunicator> tp;
   /* Sessions the caller will create (0: one). Their state counts against the
    * batch scratch on a GPU heap smaller than host memory. */
