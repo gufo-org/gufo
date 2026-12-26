@@ -93,6 +93,7 @@ add_test(NAME qwen_shared_uncounted_allocations_test
   COMMAND ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/runtime/hip/uncounted_allocations_test.py
     ${CMAKE_CURRENT_SOURCE_DIR}/vision_uncounted_allocations.json
-    ${CMAKE_CURRENT_SOURCE_DIR}/kernels_uncounted_allocations.json)
+    ${CMAKE_CURRENT_SOURCE_DIR}/kernels_uncounted_allocations.json
+    ${CMAKE_CURRENT_SOURCE_DIR}/eager_uncounted_allocations.json)
 set_tests_properties(qwen_shared_uncounted_allocations_test PROPERTIES
   LABELS "cpu;repository;families;qwen" TIMEOUT 30)

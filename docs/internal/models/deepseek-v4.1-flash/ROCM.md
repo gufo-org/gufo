@@ -237,7 +237,8 @@ read rate once while loading (`plan_tp_ranks`), so both compute the same plan
 
 - *Experts.* While a rank lacks room for its half, routed gate and up rows move
   to the other in blocks of 128 (10 GiB of `UD-Q4_K_XL` each), at most 384, and
-  only while that one keeps 10 GiB beside its weights. Shared gate and up rows
+  only while that one keeps room for its counted pass buffers and sessions
+  (`ds41_decoder_count`) and 6 GiB for the host. Shared gate and up rows
   move back so that both ranks read about the same bytes per decoded token. For
   a 128 and a 192 GiB host with `UD-Q4_K_XL` that gives 768 + 1,536 routed and
   2,176 + 128 shared rows, or 896 + 1,408 and 1,920 + 384 with the drafter on

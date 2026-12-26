@@ -84,27 +84,13 @@ bool histogram_ranking(const ds41_expert_store& store, const char* path,
       path, "DS41_EXPERT_HISTOGRAM_V1", DS41_N_LAYER, store.n_expert, out);
 }
 
-}  // namespace
-
-uint64_t ds41_expert_available_memory() {
-  return gufo::ext::HostAvailableBytes();
-}
-
-ds41_expert_store* ds41_expert_store_create(const ds41_model* model,
-                                            const ds41_weights* weights,
-                                            uint64_t cache_limit_bytes,
-                                            uint32_t prefill_batch,
-                                            const char* histogram_path) {
-  if (!model || !weights || model->n_shards > DS41_MAX_SHARDS ||
-      weights->n_expert < DS41_N_EXPERT_USED ||
-      weights->n_expert > DS41_MAX_EXPERT)
-    return nullptr;
-  auto owner = std::make_unique<ds41_expert_store>();
-  owner->n_expert = weights->n_expert;
-  /* Each layer's gate, up and down expert tensors, found in the shard that
-   * holds them. A TP2 rank's rows are a part of every expert. */
-  gufo::expert_stream::Layout layout;
-  layout.experts = owner->n_expert;
+/* Each layer's gate, up and down expert tensors, found in the shard that holds
+ * them. A TP2 rank's rows are a part of every expert. False when one is
+ * missing. */
+bool expert_layout(const ds41_model* model, const ds41_weights* weights,
+                   gufo::expert_stream::Layout* out) {
+  gufo::expert_stream::Layout& layout = *out;
+  layout.experts = weights->n_expert;
   layout.top_k = DS41_N_EXPERT_USED;
   layout.pieces = 3;
   layout.max_batch_tokens = DS41_WIDE_PREFILL_BATCH;
@@ -122,12 +108,43 @@ ds41_expert_store* ds41_expert_store_create(const ds41_model* model,
       gufo::expert_stream::Piece piece;
       if (!t || !gufo::expert_stream::FindPiece(
                     shards.data(), model->n_shards, t->abs_offset, t->bytes,
-                    owner->n_expert, &piece,
+                    weights->n_expert, &piece,
                     ds41_tensor_is_slice(t) ? ds41_tensor_expert_stride(t) : 0))
-        return nullptr;
+        return false;
       layout.layers[layer].push_back(piece);
     }
   }
+  return true;
+}
+
+}  // namespace
+
+uint64_t ds41_expert_available_memory() {
+  return gufo::ext::HostAvailableBytes();
+}
+
+uint64_t ds41_expert_store_stage_bytes(const ds41_model* model,
+                                       const ds41_weights* weights) {
+  gufo::expert_stream::Layout layout;
+  return expert_layout(model, weights, &layout)
+             ? gufo::expert_stream::StageBytes(layout, {})
+             : 0;
+}
+
+ds41_expert_store* ds41_expert_store_create(const ds41_model* model,
+                                            const ds41_weights* weights,
+                                            uint64_t cache_limit_bytes,
+                                            uint32_t prefill_batch,
+                                            const char* histogram_path) {
+  if (!model || !weights || model->n_shards > DS41_MAX_SHARDS ||
+      weights->n_expert < DS41_N_EXPERT_USED ||
+      weights->n_expert > DS41_MAX_EXPERT)
+    return nullptr;
+  auto owner = std::make_unique<ds41_expert_store>();
+  owner->n_expert = weights->n_expert;
+  gufo::expert_stream::Layout layout;
+  if (!expert_layout(model, weights, &layout))
+    return nullptr;
   gufo::expert_stream::Policy policy;
   policy.cache_limit_bytes = cache_limit_bytes;
   /* The default prompt passes feed the narrow counters wide prefill

@@ -115,6 +115,14 @@ private:
   std::byte nothing_{};
 };
 
+/// What a load would take, by the parts of ext::MemoryNeed. A loader that gets
+/// one walks its load, adds up its requests and touches no device.
+struct LoadCount {
+  CountingSink weights;
+  CountingSink buffers;
+  CountingSink state;
+};
+
 }  // namespace gufo::hip
 
 #endif  // GUFO_CORE_HIP_BUFFER_SINK_HPP_

@@ -170,6 +170,10 @@ struct Overlap {
   const void* const* table = nullptr;  // [pieces] device tables
 };
 
+/* Device memory a store holds beside its cache: the rows its reads land in, of
+ * the demand stage and of the prefetch stage. Small tables are left out. */
+uint64_t StageBytes(const Layout& layout, const Policy& policy);
+
 class Store {
 public:
   struct Impl;

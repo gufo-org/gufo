@@ -13,7 +13,17 @@
 #include "src/models/yue2/config.hpp"
 #include "src/models/yue2/sampler.hpp"
 
+namespace gufo::hip {
+struct LoadCount;
+}
+
 namespace gufo::models::yue2::hip {
+
+/// The song a memory need is counted for.
+struct SongSize {
+  std::size_t score_tokens{0};
+  std::size_t frames{0};
+};
 
 /// BF16 key/value rows of one AR token stream, head-major per layer.
 class KvCache {
@@ -50,6 +60,18 @@ public:
   [[nodiscard]] static std::unique_ptr<Backbone> Create(
       const std::filesystem::path& model_root, const BackboneConfig& config,
       std::string* error);
+
+  /// What a song takes beside the loaded backbone.
+  struct SongBytes {
+    std::uint64_t cache{0};  // while the backbone works on the song
+    std::uint64_t kept{0};   // buffers that stay for the next song
+  };
+  /// Adds what Create() would allocate to `count` and returns what `song`
+  /// takes on top, without a device. Throws when the files cannot be used.
+  [[nodiscard]] static SongBytes Count(const std::filesystem::path& model_root,
+                                       const BackboneConfig& config,
+                                       const SongSize& song,
+                                       gufo::hip::LoadCount& count);
 
   [[nodiscard]] std::unique_ptr<KvCache> NewCache(std::size_t capacity);
 

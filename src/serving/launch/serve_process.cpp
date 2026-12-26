@@ -50,11 +50,12 @@ std::string GpuMemoryStatus() {
 /// kernel counts the process alone, so servers beside it do not matter. Pages
 /// that follow the free memory and not the model are taken out: the state
 /// pool's and the ones the prompt cache can lend back. Empty when the model
-/// announced nothing or the kernel does not say.
+/// announced nothing or the kernel does not say. A model that loads on demand
+/// may hold nothing yet.
 std::string ModelNeedLine(std::string_view kind) {
   const auto need = ext::AnnouncedNeed();
   const std::uint64_t held = ext::ReadProcessGttBytes();
-  if (!need || held == 0)
+  if (!need || (held == 0 && need->later_bytes == 0))
     return {};
   const auto state = mem::StateLedger::Process().Totals();
   const std::uint64_t flexible =
@@ -74,6 +75,7 @@ std::string ModelNeedLine(std::string_view kind) {
       << " state_mib=" << mib(need->state_bytes)
       << " host_mib=" << mib(need->host_bytes)
       << " growth_mib=" << mib(need->growth_bytes)
+      << " later_mib=" << mib(need->later_bytes)
       << " flexible_mib=" << mib(flexible);
   if (need->error_bytes) {
     out << " error_mib=" << mib(*need->error_bytes);

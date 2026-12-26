@@ -10,6 +10,7 @@
 #include "src/families/qwen/eager/decode_stages.hpp"
 #include "src/families/qwen/eager/eager_ops.hpp"
 #include "src/families/qwen/eager/prompt_program.hpp"
+#include "src/runtime/hip/buffer_sink.hpp"
 
 namespace gufo::qwen::eager {
 namespace {
@@ -719,7 +720,8 @@ void PromptProgram::Free() {
 }
 
 bool PromptProgram::Create(const DecodeProgramSource& source,
-                           hipStream_t stream) {
+                           hipStream_t stream,
+                           gufo::hip::BufferSink* counting) {
   Free();
   const std::size_t layers = source.layers.size();
   if (layers == 0 || layers > kMaxLayers || source.hidden_size != kHidden ||
@@ -752,6 +754,8 @@ bool PromptProgram::Create(const DecodeProgramSource& source,
                                        kFlagWords * sizeof(std::uint32_t));
   const std::size_t inputs_at =
       reserve(layers * kLayerColumns * kInputWords * sizeof(std::uint32_t));
+  if (counting != nullptr)
+    return counting->Loose(&allocation_, total, "program");
   if (hipMalloc(&allocation_, total) != hipSuccess) {
     allocation_ = nullptr;
     return false;

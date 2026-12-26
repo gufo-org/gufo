@@ -38,9 +38,11 @@
 #include "native_internal.h"
 #include "tp.h"
 #include "v41_dspark.h"
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/experimental/expert_stream.hpp>
 #include <gufo/ext/host.hpp>
 #include <gufo/ext/mapped_prefetch.hpp>
+#include <gufo/ext/memory_need.hpp>
 #include <gufo/ext/platform/publish.hpp>
 
 static uint32_t g_ds41_compress_ratios[DS41_N_LAYER] = {0};
@@ -811,12 +813,12 @@ static uint64_t router_elements(const ds41_weights* w) {
   return (uint64_t)DS41_N_EMBD * w->n_expert;
 }
 
-/* Narrows F32 routers to BF16 on the device when that is exact, so they run
- * the BF16 router kernels at half the bytes. Leaves router_bf16 NULL (the
- * F32 path) for BF16 routers or any value BF16 cannot hold. */
-static bool narrow_f32_routers(ds41_weights* w, const ds41_model* m) {
+/* Narrows F32 routers to BF16 when that is exact, so they run the BF16 router
+ * kernels at half the bytes. Empty (the F32 path) for BF16 routers or any value
+ * BF16 cannot hold. */
+static std::vector<uint16_t> narrow_f32_routers(const ds41_weights* w, const ds41_model* m) {
   for (uint32_t il = 0; il < DS41_N_LAYER; il++)
-    if (w->layer[il].ffn_gate_inp->type != DS41_TENSOR_F32) return true;
+    if (w->layer[il].ffn_gate_inp->type != DS41_TENSOR_F32) return {};
   const uint64_t elements = router_elements(w);
   std::vector<uint16_t> narrow((uint64_t)DS41_N_LAYER * elements);
   for (uint32_t il = 0; il < DS41_N_LAYER; il++) {
@@ -825,10 +827,15 @@ static bool narrow_f32_routers(ds41_weights* w, const ds41_model* m) {
     for (uint64_t i = 0; i < elements; i++) {
       uint32_t bits;
       memcpy(&bits, src + 4 * i, 4);
-      if (bits & 0xffffu) return true;
+      if (bits & 0xffffu) return {};
       dst[i] = (uint16_t)(bits >> 16);
     }
   }
+  return narrow;
+}
+
+static bool upload_routers(ds41_weights* w, const std::vector<uint16_t>& narrow) {
+  if (narrow.empty()) return true;
   const uint64_t bytes = narrow.size() * sizeof(uint16_t);
   void* p = NULL;
   if (hipMalloc(&p, bytes) != hipSuccess) return false;
@@ -1917,12 +1924,52 @@ static uint64_t dspark_resident_bytes(const ds41_dspark_model* dspark) {
   return total;
 }
 
+/* GPU memory at ready beside the counted buffers and the expert cache: the
+ * runtime's own, the transfer streams, the page tables of the store and small
+ * tables. Measured: 580 and 587 MiB with two builds on two machines. */
+static constexpr uint64_t kRuntimeBytes = 585ull << 20;
+
+/* Reports what the load will hold beside the streamed experts, before the
+ * first weight is on the device. `resident`: the model's weights. The expert
+ * cache takes what is free then and makes itself fit, and a whole model is
+ * loaded only where it fits. So the need has no error, nothing warns, and the
+ * cache is the difference between this and the memory held. */
+static void announce_need(ds41_engine* e, const ds41_engine_options& opt,
+                          uint64_t resident, bool streaming) {
+  if (opt.context == 0) return;
+  gufo::hip::LoadCount count;
+  if (!ds41_decoder_count(e, opt.context, streaming, count)) return;
+  uint64_t weights = resident + opt.beside_bytes;
+  if (e->dspark) {
+    weights += dspark_resident_bytes(e->dspark) + (e->tp ? ds41_dspark_head_bytes(e) : 0);
+    ds41_dspark_count(count);
+  }
+  const uint64_t sessions = std::max(1u, opt.sessions);
+  const uint64_t stages = streaming ? ds41_expert_store_stage_bytes(e->model, e->weights) : 0;
+  gufo::ext::AnnounceNeed(
+      {.weight_bytes = weights,
+       .buffer_bytes = count.buffers.bytes() + stages + kRuntimeBytes,
+       .state_bytes = sessions * count.state.bytes(),
+       .host_bytes = count.buffers.host_bytes() + sessions * count.state.host_bytes()});
+}
+
 /* Free memory every load leaves beside the weights. */
 constexpr uint64_t kSessionReserve = 2ull << 30;
-/* What a TP2 rank needs beyond that for its 8,192-row passes, its sessions,
- * the link's windows and the process itself: 7.4 GiB in all with one session
- * of 65,536 tokens, and the host keeps the rest. */
-constexpr uint64_t kTpRankReserve = 8ull << 30;
+/* What a TP2 rank holds beside its counted buffers: its process, the least
+ * prompt cache and the link's windows (3.7 GiB measured). */
+constexpr uint64_t kTpHostBytes = 4ull << 30;
+
+/* What a TP2 rank needs beside its weights and kSessionReserve: its 8,192-row
+ * passes, its sessions and kTpHostBytes. */
+static uint64_t tp_rank_reserve(ds41_engine* e, const ds41_engine_options& opt) {
+  gufo::hip::LoadCount count;
+  uint64_t bytes = kTpHostBytes + kRuntimeBytes + opt.beside_bytes;
+  if (opt.context != 0 && ds41_decoder_count(e, opt.context, false, count))
+    bytes += count.buffers.bytes() + count.buffers.host_bytes() +
+             std::max(1u, opt.sessions) *
+                 (count.state.bytes() + count.state.host_bytes());
+  return bytes;
+}
 
 /* Random Engram rows this host's drive reads per second, with a prompt's
  * parallel reads (as EngramPool's). Rows picked at random from the table are
@@ -1956,6 +2003,8 @@ static uint64_t engram_read_rate(const ds41_engram_tables* e) {
 /* What a rank tells its peer while loading. */
 struct ds41_tp_offer {
   ds41_tp_rank_room room;
+  /* tp_rank_reserve: what the experts must leave beside the room. */
+  uint64_t reserve = 0;
   uint64_t engram_reads = 0;
 };
 
@@ -1988,6 +2037,7 @@ static bool plan_tp_ranks(ds41_engine* e, const ds41_engine_options* opt,
   ds41_tp_offer own{
       .room = {beside(resident),
                opt->stream_experts == false ? 0 : beside(dense)},
+      .reserve = tp_rank_reserve(e, *opt),
       .engram_reads = engram_read_rate(e->engram)};
   if (opt->expert_cache_bytes)
     own.room.headroom =
@@ -2030,8 +2080,8 @@ static bool plan_tp_ranks(ds41_engine* e, const ds41_engine_options* opt,
   }
 
   e->tp->rows = ds41_tp_split_rows(
-      room[0].headroom - (int64_t)kTpRankReserve,
-      room[1].headroom - (int64_t)kTpRankReserve,
+      room[0].headroom - (int64_t)offer0.reserve,
+      room[1].headroom - (int64_t)offer1.reserve,
       {.routed_memory = routed / ds41_tp_split::kFfRows,
        .routed_token = routed_token / ds41_tp_split::kFfRows,
        .shared_token = shared / ds41_tp_split::kFfRows});
@@ -2042,14 +2092,16 @@ static bool plan_tp_ranks(ds41_engine* e, const ds41_engine_options* opt,
       "event=tp_rank_weights rank=%u heads=%u..%u routed_rows=%" PRIu64
       "+%" PRIu64 " shared_rows=%" PRIu64 "+%" PRIu64
       " engram_columns=%u+%u headroom_rank0=%" PRId64
-      " headroom_rank1=%" PRId64 " engram_reads_rank0=%" PRIu64
+      " headroom_rank1=%" PRId64 " reserve_rank0=%" PRIu64
+      " reserve_rank1=%" PRIu64 " engram_reads_rank0=%" PRIu64
       " engram_reads_rank1=%" PRIu64,
       e->tp->rank, ds41_tp_head0(e->tp),
       ds41_tp_head0(e->tp) + ds41_tp_split::kHeads - 1, rows.routed,
       ds41_tp_split::kFfRows - rows.routed, rows.shared,
       ds41_tp_split::kFfRows - rows.shared, e->tp->engram_columns,
       DS41_ENGRAM_COLS - e->tp->engram_columns, room[0].headroom,
-      room[1].headroom, offer0.engram_reads, offer1.engram_reads);
+      room[1].headroom, offer0.reserve, offer1.reserve, offer0.engram_reads,
+      offer1.engram_reads);
   return true;
 }
 
@@ -2177,18 +2229,11 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
     /* Stream when asked to, or when the whole model does not fit. A TP2
      * rank decides for its own rows of the experts: its peer may differ. */
     bool streaming = opt->stream_experts == true || opt->expert_cache_bytes != 0;
-    if (!narrow_f32_routers(e->weights, e->model)) {
-      fprintf(stderr, "ds41: failed to upload the BF16 routers\n");
-      ds41_engine_close(e);
-      *out = NULL;
-      return 1;
-    }
+    const std::vector<uint16_t> routers = narrow_f32_routers(e->weights, e->model);
     uint64_t available = ds41_expert_available_memory();
-    const uint64_t router_bytes =
-        e->weights->router_bf16
-            ? (uint64_t)DS41_N_LAYER * router_elements(e->weights) * sizeof(uint16_t)
-            : 0;
+    const uint64_t router_bytes = routers.size() * sizeof(uint16_t);
     const uint64_t other_bytes = router_bytes + ds41_engine_head_sketch_bytes(e);
+    if (e->tp) e->prefill_batch = DS41_TP_PREFILL_BATCH;
     if (e->tp && !plan_tp_ranks(e, opt, available, other_bytes)) {
       ds41_engine_close(e);
       *out = NULL;
@@ -2200,7 +2245,7 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
      * stream them keeps room for its wide passes too. */
     const uint64_t reserve =
         kSessionReserve +
-        (e->tp && !opt->stream_experts.has_value() ? kTpRankReserve : 0);
+        (e->tp && !opt->stream_experts.has_value() ? tp_rank_reserve(e, *opt) : 0);
     uint64_t needed = resident + dspark_resident_bytes(e->dspark) +
                             (e->tp && e->dspark ? ds41_dspark_head_bytes(e) : 0) +
                             reserve;
@@ -2226,10 +2271,15 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
           "streaming routed experts: %.2f GiB dense weights, %.2f GiB available unified memory",
           (double)resident / 1073741824.0, (double)available / 1073741824.0);
     }
-    if (e->tp) {
-      e->prefill_batch = DS41_TP_PREFILL_BATCH;
-    } else if (!streaming && opt->prefill_batch == 0) {
+    if (!e->tp && !streaming && opt->prefill_batch == 0) {
       e->prefill_batch = ds41_resident_prefill_batch(available, needed);
+    }
+    announce_need(e, *opt, resident, streaming);
+    if (!upload_routers(e->weights, routers)) {
+      fprintf(stderr, "ds41: failed to upload the BF16 routers\n");
+      ds41_engine_close(e);
+      *out = NULL;
+      return 1;
     }
     ds41_gpu_set_resident_weight_bytes(resident);
     (void)ds41_gpu_set_model_shards(e->model->shard_fd, e->model->shard_data,

@@ -14,6 +14,7 @@
 #include <string>
 #include <utility>
 
+#include "src/platform/os/os_info.hpp"
 #include "src/runtime/cache/streaming.hpp"
 #include "src/runtime/hip/committed_backing.hpp"
 #include "src/runtime/hip/copy_engine.hpp"
@@ -32,6 +33,8 @@ std::unique_ptr<cache::ComponentCacheResources>
 CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
                                  cache::ResourceLedger& ledger,
                                  ComponentCacheHooks hooks) {
+  if (!hooks.available_commit)
+    hooks.available_commit = platform::AvailableCommitBytes;
   struct Backing {
     Backing(std::size_t streams, std::size_t leases)
         : streams(leases ? leases : streams, streams) {}
@@ -218,6 +221,17 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
                     state_kind ? state_kind : "host_reserve",
                     "segment_bytes=" + std::to_string(bytes) +
                         " host_headroom_bytes=" + std::to_string(ceiling));
+              // On Windows commit can run out before RAM does, as GPU memory
+              // counts against it. Taking the last of it would fail the
+              // server's own allocations and the GPU driver's (#2500).
+              const auto reserve = mem::HostReserveBytes();
+              if (const auto commit = hooks.available_commit();
+                  commit && (*commit < reserve || *commit - reserve < bytes))
+                return refuse(
+                    "commit_reserve",
+                    "segment_bytes=" + std::to_string(bytes) +
+                        " commit_available_bytes=" + std::to_string(*commit) +
+                        " host_reserve_bytes=" + std::to_string(reserve));
               // Pinned host pages beside state pages: within the cache's own
               // share, as without state pages. Only state pages borrow.
               if (const auto owner = weak.lock();

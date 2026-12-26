@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdint>
 #include <exception>
+#include <gufo/ext/experimental/buffer_sink.hpp>
+#include <gufo/ext/memory_need.hpp>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -233,10 +235,27 @@ private:
   std::atomic<bool> lost_{false};
 };
 
+/// GPU memory the process holds at ready beside the counted weights: the
+/// runtime's queues, kernel code and pools (measured).
+constexpr std::uint64_t kRuntimeBytes = std::uint64_t{235} << 20;
+
+/// Reports what the load will hold. The scratch of a batch comes with the
+/// requests and grows with them, so it is not part of the need. Files that
+/// cannot be read are left to the load, which gives the reason.
+void AnnounceNeed(const std::string& model_root) {
+  gufo::hip::CountingSink weights;
+  if (!Engine::Count(model_root, weights))
+    return;
+  gufo::ext::AnnounceNeed({.weight_bytes = weights.bytes(),
+                           .buffer_bytes = kRuntimeBytes,
+                           .error_bytes = gufo::ext::kCountedNeedErrorBytes});
+}
+
 }  // namespace
 
 std::unique_ptr<gufo::ext::RerankRunner> CreateRunner(
     const gufo::ext::RerankRunnerOptions& options, std::string* error) {
+  AnnounceNeed(options.model_root);
   auto engine = Engine::Create(options.model_root, EngineOptions{}, error);
   if (!engine)
     return nullptr;

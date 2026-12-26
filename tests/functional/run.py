@@ -24,6 +24,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import zlib
@@ -143,9 +144,95 @@ def write_json(path, value):
 MEMORY_NEED_FILES = (
     (r"nemochonk", "src/models/nemochonk_nano/nemochonk_runner.cpp"),
     (r"inkling", "src/models/inkling2/runner.cpp"),
+    (r"deepseek", "src/models/deepseek41flash/runtime/model_data.cpp"),
     (r"qwen3\.8-27b", "src/models/qwen/runner.cpp"),
     (r"qwen(4|3\.8)", "src/families/qwen/qwen4exp_engine/engine.cpp"),
+    # Services log no model name, so the kind of the server stands for it.
+    (r"^kind:embedding_gemma2$", "src/models/embedding_gemma2/hip/encoder_runtime.cpp"),
+    (r"^kind:rerank$", "src/models/qwen3_reranker/runner.cpp"),
+    (r"^kind:asr$", "src/models/qwen3_asr/hip/transcription_runtime.cpp"),
+    (r"^kind:tts$", "src/models/qwen3_tts/hip/synthesis_runtime.cpp"),
+    (r"^kind:qwen_image_21$", "src/models/qwen_image_21/hip/pipeline.cpp"),
+    (r"^kind:video_inventory$", "src/models/minimax_h3/generation.cpp"),
+    (r"^kind:audio_generation$", "src/models/yue2/provider.cpp"),
 )
+
+
+def memory_need_fields(line):
+    return {key: int(value) for key, value in
+            re.findall(r"\b(\w+)_mib=(-?\d+)", line)}
+
+
+def drm_bytes(pid, driver="amdgpu", figure="drm-total-gtt"):
+    """What a DRM driver holds for a process, each client counted once."""
+    clients = {}
+    for path in Path(f"/proc/{pid}/fdinfo").glob("*"):
+        try:
+            text = path.read_text()
+        except OSError:
+            continue  # Closed since the listing.
+        fields = dict(line.split(":", 1) for line in text.splitlines() if ":" in line)
+        if fields.get("drm-driver", "").strip() == driver:
+            clients[fields.get("drm-client-id", path.name).strip()] = (
+                int(fields.get(figure, "0").split()[0]) * 1024)
+    return sum(clients.values())
+
+
+class PeakMemory:
+    """The most GPU memory a server holds while the block runs, in MiB."""
+
+    def __init__(self, pid):
+        self.pid, self.mib = pid, 0
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._watch, daemon=True)
+
+    def _watch(self):
+        while not self._stop.wait(.02):
+            self.mib = max(self.mib, drm_bytes(self.pid) >> 20)
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self._stop.set()
+        self._thread.join()
+
+
+def check_memory_peak(name, lines, peak_mib, at_most=False, optional_mib=0):
+    """The announced peak of a default request against the one of the first.
+
+    For a model that loads on demand (later_mib). Its first request holds
+    nothing yet that an earlier one left, so the peak is the request's own.
+    `at_most`: the need is for the longest output of a default request, which
+    this one did not have. `optional_mib`: a part the need leaves out, because it
+    is held beside the peak only while memory is free. The peak shows whether
+    it was.
+    """
+    need = next((memory_need_fields(line) for line in lines
+                 if "event=model_need" in line), {})
+    if not need.get("later") or "error" not in need:
+        raise ValueError(f"{name}: no announced peak of a request")
+    announced = need["announced"] + need["later"]
+    held_mib = min(peak_mib, peak_mib - optional_mib, key=lambda held: abs(held - announced))
+    beyond = held_mib - announced
+    if 2 * (beyond if at_most else abs(beyond)) > need["error"]:
+        raise ValueError(
+            f"{name}: announced a peak of {announced} MiB for a default request, "
+            f"which held {held_mib} MiB. The difference may be {need['error'] // 2} MiB")
+    return {"announced_peak_mib": announced, "held_peak_mib": held_mib}
+
+
+def check_no_memory_need(name, lines):
+    """A server that cannot count all it takes must not announce a part of it.
+
+    The NPU driver's memory is no GPU memory and nobody counts it, so a server
+    with --npu announces nothing, and the others go by the size of its files.
+    """
+    if not any("event=load_completed" in line for line in lines):
+        raise ValueError(f"{name}: no completed load")
+    if any("event=model_need" in line for line in lines):
+        raise ValueError(f"{name}: announced a need that leaves its NPU memory out")
 
 
 def check_memory_need(name, lines):
@@ -164,8 +251,9 @@ def check_memory_need(name, lines):
             model = (re.findall(r"\bmodel=(\S+)", line) or [""])[0]
         if "event=model_need" not in line:
             continue
-        need = {key: int(value) for key, value in
-                re.findall(r"\b(\w+)_mib=(-?\d+)", line)}
+        need = memory_need_fields(line)
+        if "kind=text" not in line:
+            model = "kind:" + (re.findall(r"\bkind=(\S+)", line) or [""])[0]
         if "error" in need and 2 * abs(need["difference"]) > need["error"]:
             source = next((path for pattern, path in MEMORY_NEED_FILES
                            if re.search(pattern, model, re.IGNORECASE)),

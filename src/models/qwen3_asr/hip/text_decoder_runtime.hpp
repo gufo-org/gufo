@@ -13,6 +13,10 @@
 #include "src/models/qwen3_asr/runtime.hpp"
 #include "src/models/qwen3_asr/transcription.hpp"
 
+namespace gufo::hip {
+struct LoadCount;
+}
+
 namespace gufo::models::qwen3_asr::hip {
 
 struct TextDecoderTrace {
@@ -34,6 +38,11 @@ public:
   [[nodiscard]] static std::unique_ptr<TextDecoderHipRuntime> Create(
       const std::string& model_root, std::size_t maximum_tokens = 1024,
       std::string* error = nullptr);
+  /// Adds what Create() would allocate to `count`, without a device. False
+  /// when the files cannot be read.
+  [[nodiscard]] static bool Count(const std::string& model_root,
+                                  std::size_t maximum_tokens,
+                                  gufo::hip::LoadCount& count);
 
   /// Embeds the prompt, replaces every audio-pad row with the supplied audio
   /// embeddings, and fills the causal KV cache.

@@ -9,6 +9,10 @@
 
 #include "src/families/qwen/eager/packed_rows.hpp"
 
+namespace gufo::hip {
+class BufferSink;
+}
+
 namespace gufo::qwen::eager {
 
 /// The packed matrices and the norms of a decoder layer.
@@ -71,8 +75,10 @@ public:
 
   /// Prepares the program on `stream` and waits. Returns false for a shape it
   /// does not cover or when there is no memory for it.
+  /// With `counting` it only adds up the memory it would take.
   [[nodiscard]] bool Create(const DecodeProgramSource& source,
-                            hipStream_t stream);
+                            hipStream_t stream,
+                            gufo::hip::BufferSink* counting = nullptr);
 
   [[nodiscard]] explicit operator bool() const { return program_ != nullptr; }
 

@@ -5,6 +5,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 
@@ -58,6 +59,10 @@ struct ComponentCacheHooks {
   // native resources on acquisition. Unsupported/unsized providers retain
   // their existing exclusive pool by leaving this zero.
   std::size_t transfer_leases{0};
+  // Memory the OS can still let processes commit, of which the cache leaves
+  // mem::HostReserveBytes(); nullopt where the OS sets no such limit. Empty
+  // means platform::AvailableCommitBytes().
+  std::function<std::optional<std::uint64_t>()> available_commit;
 };
 
 // HIP component-cache backing for any adapter: pinned committed pages, a

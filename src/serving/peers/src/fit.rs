@@ -34,8 +34,9 @@ pub(crate) struct Shortage {
 pub(crate) struct User {
     pub name: String,
     pub held_bytes: u64,
-    /// What it still loads.
+    /// What it still loads, or a request to it takes.
     pub rest_bytes: u64,
+    pub ready: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +49,8 @@ pub(crate) enum Step {
     SmallerFile,
 }
 
-/// What a server that loads will still take, and how far that may be off. A
+/// What a server will still take, as it loads or for a request when its model
+/// loads on demand, and how far that may be off. A
 /// need that was never measured counts as nothing: that can only hide a
 /// shortage. The need has the pinned host buffers and the held memory does not,
 /// so those it made already count twice, here and as no longer available. They
@@ -59,8 +61,15 @@ pub(crate) enum Step {
 fn rest(peer: &Peer) -> (u64, u64) {
     let status = &peer.status;
     match status.need_error_bytes {
-        Some(error) if status.state == "loading" && peer.responding => {
-            let counted = status.need_bytes.saturating_sub(status.managed_bytes);
+        Some(error)
+            if peer.responding
+                && (status.state == "loading"
+                    || (status.state == "ready" && status.later_bytes != 0)) =>
+        {
+            let counted = status
+                .need_bytes
+                .saturating_sub(status.managed_bytes)
+                .saturating_add(status.later_bytes);
             (counted.saturating_sub(status.held_bytes), error)
         }
         _ => (0, 0),
@@ -109,7 +118,8 @@ pub(crate) fn shortage<'a>(
     let mut error = need.error_bytes?;
     // It knows its own managed memory, which others cannot see.
     let mine = own.held_bytes.saturating_add(own.managed_bytes);
-    let mut wanted = need.bytes.saturating_sub(mine);
+    let peak = need.bytes.saturating_add(need.later_bytes);
+    let mut wanted = peak.saturating_sub(mine);
     let mut returned = 0u64;
     // By the kernel's count, to compare with its count for the machine.
     let mut held = own.held_bytes;
@@ -126,7 +136,7 @@ pub(crate) fn shortage<'a>(
         // held bytes; the others then count twice, which can only hide a
         // shortage. Without a need, managed memory could come back unseen.
         let returns = if status.state == "stopping" {
-            if status.need_bytes == 0 {
+            if !status.has_need() {
                 return None;
             }
             taken.saturating_add(caches)
@@ -143,7 +153,7 @@ pub(crate) fn shortage<'a>(
         let gain = taken.saturating_sub(returns).saturating_add(rest_bytes);
         // The GPU gets only what the kernel counts.
         gains.push((name.clone(), gain, status.held_bytes.saturating_sub(returns)));
-        users.push(User { name, held_bytes: taken, rest_bytes });
+        users.push(User { name, held_bytes: taken, rest_bytes, ready: status.state == "ready" });
     }
     // GPU memory of processes that are not on the bus. One may be a server of
     // another user, whose caches nobody tells. This also evens out what a
@@ -156,7 +166,7 @@ pub(crate) fn shortage<'a>(
     let on_gpu = if need.managed_bytes == 0 {
         0
     } else {
-        let rest = need.bytes.saturating_sub(need.managed_bytes).saturating_sub(own.held_bytes);
+        let rest = peak.saturating_sub(need.managed_bytes).saturating_sub(own.held_bytes);
         rest.saturating_sub(machine.gpu_free_bytes.saturating_add(returned))
     };
     let missing = in_machine.max(on_gpu);
@@ -178,7 +188,7 @@ pub(crate) fn shortage<'a>(
         steps.push(Step::SmallerFile);
     }
     Some(Shortage {
-        need_bytes: need.bytes,
+        need_bytes: peak,
         missing_bytes: missing,
         gpu,
         users,
@@ -224,11 +234,12 @@ impl Shortage {
 
 impl User {
     fn text(&self) -> String {
-        let Self { name, held_bytes, rest_bytes } = self;
+        let Self { name, held_bytes, rest_bytes, ready } = self;
         if *rest_bytes == 0 {
             return format!("{name} {}", gib(*held_bytes));
         }
-        format!("{name} {} and {} more as it loads", gib(*held_bytes), gib(*rest_bytes))
+        let when = if *ready { "for a request" } else { "as it loads" };
+        format!("{name} {} and {} more {when}", gib(*held_bytes), gib(*rest_bytes))
     }
 }
 

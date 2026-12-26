@@ -10,6 +10,8 @@
 #include <deque>
 #include <functional>
 #include <future>
+#include <gufo/ext/experimental/buffer_sink.hpp>
+#include <gufo/ext/memory_need.hpp>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -33,6 +35,7 @@
 #include "src/models/qwen3_tts/npu/talker_npu.hpp"
 #include "src/models/qwen3_tts/prefix_cache.hpp"
 #include "src/models/qwen3_tts/sampling.hpp"
+#include "src/models/qwen3_tts/stream_chunks.hpp"
 #include "src/models/qwen3_tts/text_wait.hpp"
 #include "src/models/qwen3_tts/tokenizer.hpp"
 
@@ -49,18 +52,6 @@ bool SameAudio(const AudioBuffer& left, const AudioBuffer& right) {
   return left.sample_rate == right.sample_rate &&
          left.channels == right.channels && left.samples == right.samples;
 }
-
-/// Frames of the next streamed chunk: 1, 1, 2, 3, 4, 6, 9, 14, then 16.
-///
-/// The first frame plays as soon as it exists. Every later chunk adds one frame
-/// to half of the audio already sent, so it arrives before that audio ends when
-/// speech is generated at 1.5x real time or faster. Longer chunks cost the
-/// waveform decoder less per frame.
-std::size_t NextStreamChunkFrames(std::size_t emitted_frames) noexcept {
-  return std::min<std::size_t>((emitted_frames / 2) + 1, 16);
-}
-
-constexpr std::chrono::milliseconds kFrameAudio{80};
 
 /// What a pass over prompts costs besides their tokens, in tokens.
 constexpr std::size_t kPromptPassRows = 32;
@@ -379,6 +370,7 @@ private:
       talker_ = npu::TalkerNpuRuntime::Create(model_root,
                                               maximum_context_tokens_, error);
     } else {
+      AnnounceNeed(model_root);
       talker_ =
           TalkerHipRuntime::Create(model_root, maximum_context_tokens_, error);
     }
@@ -399,6 +391,36 @@ private:
     }
     worker_thread_ = std::thread([this] { WorkerLoop(); });
     return true;
+  }
+
+  /// GPU memory the process holds at ready beside the counted buffers: the
+  /// runtime's queues, kernel code and pools (measured).
+  static constexpr std::uint64_t kRuntimeBytes = std::uint64_t{341} << 20;
+
+  /// Reports what the load will hold. The caches of further slots, the voices
+  /// and the encoders' scratch come with the requests and are not part of the
+  /// need. Files that cannot be read are left to the load, which gives the
+  /// reason.
+  void AnnounceNeed(const std::string& model_root) const {
+    gufo::hip::LoadCount count;
+    try {
+      if (!TalkerHipRuntime::Count(model_root, maximum_context_tokens_,
+                                   count) ||
+          !SpeechDecoderHipRuntime::Count(model_root, count) ||
+          (variant_ == ModelVariant::kBase &&
+           (!SpeechEncoderHipRuntime::Count(model_root, count) ||
+            !SpeakerEncoderHipRuntime::Count(model_root, count)))) {
+        return;
+      }
+    } catch (const std::exception&) {
+      return;
+    }
+    gufo::ext::AnnounceNeed(
+        {.weight_bytes = count.weights.bytes(),
+         .buffer_bytes = count.buffers.bytes() + kRuntimeBytes,
+         .state_bytes = count.state.bytes(),
+         .host_bytes = count.buffers.host_bytes(),
+         .error_bytes = gufo::ext::kCountedNeedErrorBytes});
   }
 
   [[nodiscard]] bool SelectPromptBuilder(std::string* error) {
@@ -1488,10 +1510,8 @@ private:
           std::string stream_err;
           const std::size_t emitted_frames = slot.emitted_frames;
           const auto chunk_begin = Clock::now();
-          // The next frame may be too late for one that has little audio left.
-          const bool flush =
-              emitted_frames != 0 &&
-              slot.audio_end - chunk_begin < frame_time() * 5 / 4;
+          const bool flush = SendsChunkEarly(
+              emitted_frames, slot.audio_end - chunk_begin, frame_time());
           if (!EmitStreamChunk(slot, flush, &stream_err)) {
             decoder_->ReleaseSlot(slot.slot_idx);
             release_slot(slot);

@@ -1,0 +1,9 @@
+{
+  "root": "src/models/qwen3_reranker",
+  "counted_by": "the engine through DeviceArray",
+  "allowed": {
+    "engine.cpp": {
+      "": [1, "the counted path itself: it adds up instead when asked to count"]
+    }
+  }
+}

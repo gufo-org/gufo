@@ -10,6 +10,10 @@
 
 #include "src/models/yue2/config.hpp"
 
+namespace gufo::hip {
+struct LoadCount;
+}
+
 namespace gufo::models::yue2::hip {
 
 /// Called after each decoded tile; returning false cancels.
@@ -25,6 +29,13 @@ public:
 
   [[nodiscard]] static std::unique_ptr<VaeDecoder> Create(
       const std::filesystem::path& vae_root, std::string* error);
+
+  /// Adds what Create() would allocate to `count` and returns what decoding
+  /// `frames` frames takes on top, without a device. Throws when the files
+  /// cannot be used.
+  [[nodiscard]] static std::uint64_t Count(
+      const std::filesystem::path& vae_root, std::size_t frames,
+      gufo::hip::LoadCount& count);
 
   /// `latents` is `[frames][64]`; `audio` receives frame-interleaved stereo,
   /// `1920 * frames - 64` frames, not clamped.

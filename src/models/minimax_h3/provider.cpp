@@ -179,6 +179,7 @@ private:
 #if defined(ENGINE_ENABLE_HIP)
 std::unique_ptr<ext::VideoRunner> CreateMinimaxH3Runner(
     const std::string& model_root, std::string*) {
+  gufo::minimax_h3::AnnounceNeed();
   return std::make_unique<MinimaxH3RunnerImpl>(model_root);
 }
 #endif

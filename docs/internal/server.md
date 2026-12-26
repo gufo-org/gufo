@@ -2634,7 +2634,9 @@ whose cache is missing in the available memory, or GPU memory reserved by the
 BIOS. Memory cgroup limits are not part of it. The 4 GiB at which servers begin
 to give back their caches are not asked for on top; they cover the
 error of the needs, and a larger error raises the threshold. The need is that of
-the moment at which a model is ready. The buffers of the first passes and
+the moment at which a model is ready. For a model that loads on demand it also
+has the peak of a default request (`later_mib`), and what such a server does not
+hold yet counts as taken for the others. The buffers of the first passes and
 conversations (`growth_mib`) take more later, so two servers that fit now can
 still run short.
 
@@ -2651,8 +2653,16 @@ anything, `held_mib` what the process holds once it is loaded, and
 follows the free memory. `host_mib` is pinned host memory, which the kernel does
 not count as GPU memory, so neither number includes it. An n-gram table kept in
 RAM is in none of them. `growth_mib` is session state that is mapped only as
-conversations grow. `error_mib` is how far the need may be off: 1 GiB for every
-engine that counts its need with the code that allocates. It is absent where the
+conversations grow. `later_mib` is what a default request takes at its peak
+beside the ready model, for image, video and music models, which load or
+allocate on demand; 0 for the others. A larger image or more inputs take more.
+It stands for one image of the default size, for the longest song of the default
+limits, and for a MiniMax H3 video of five seconds at 512x512 with the `exact`
+preset. A video request has to name its duration, and a longer or larger one
+needs more. The 9.2 GiB of the video decoder are not in it: the server keeps them
+beside the transformer only while memory is free.
+`error_mib` is how far the need may be off: 1 GiB for every engine that counts
+its need with the code that allocates. It is absent where the
 need cannot be relied on, for example with adapters, whose memory it does not
 count, and for a load that streams its experts, which makes itself fit. If the
 difference is larger, the line ends with a `note`; the model serves as usual.
@@ -2660,6 +2670,10 @@ difference is larger, the line ends with a `note`; the model serves as usual.
 device heap has no room for it. The kernel does not count it for the process:
 `announced_mib` and `held_mib` leave it out, `weights_mib` includes it. The line is
 information, however large the difference.
+
+A server with `--npu` has no such line. The NPU driver holds most of its memory,
+which is no GPU memory and which nothing counts before the load, so a need would
+leave it out. The other servers go by the size of its model files.
 
 The `debug` tier adds:
 

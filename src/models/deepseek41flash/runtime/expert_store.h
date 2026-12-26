@@ -34,6 +34,9 @@ ds41_expert_store* ds41_expert_store_create(
     uint64_t cache_limit_bytes = 0, uint32_t prefill_batch = 0,
     const char* histogram_path = nullptr);
 void ds41_expert_store_destroy(ds41_expert_store* store);
+/* Device memory such a store holds beside its cache. */
+uint64_t ds41_expert_store_stage_bytes(const ds41_model* model,
+                                       const ds41_weights* weights);
 
 /* Splits every expert read between the model's GGUF and a tails file built by
  * tools/models/deepseek41flash/pack_expert_tails.py, normally on a second

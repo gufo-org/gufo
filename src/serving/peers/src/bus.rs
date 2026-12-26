@@ -96,6 +96,7 @@ impl Bus {
             need_bytes: 0,
             managed_bytes: 0,
             need_error_bytes: None,
+            later_bytes: 0,
             releasable_bytes: Some(0),
         };
         let bus = Self {
@@ -149,8 +150,8 @@ impl Bus {
         // Once ready, the need has been corrected, and what is taken beside it
         // comes and goes.
         let taken = if state == State::Loading { memory.managed_bytes } else { 0 };
-        let (need, managed) = memory.need.map_or(((0, None), 0), |need| {
-            ((need.bytes, need.error_bytes), need.managed_bytes.max(taken))
+        let (need, managed) = memory.need.map_or(((0, None, 0), 0), |need| {
+            ((need.bytes, need.error_bytes, need.later_bytes), need.managed_bytes.max(taken))
         });
         self.own.send_if_modified(|own| {
             let moved = own.held_bytes.abs_diff(memory.held_bytes) >= STEP_BYTES
@@ -158,13 +159,13 @@ impl Bus {
                 || own.managed_bytes.abs_diff(managed) >= STEP_BYTES
                 || own.releasable_bytes.unwrap_or(0).abs_diff(memory.releasable_bytes)
                     >= STEP_BYTES;
-            let known = (own.need_bytes, own.need_error_bytes) == need;
+            let known = (own.need_bytes, own.need_error_bytes, own.later_bytes) == need;
             if own.state == state.name() && !moved && known {
                 return false;
             }
             state.name().clone_into(&mut own.state);
             (own.held_bytes, own.expected_bytes) = (memory.held_bytes, expected);
-            (own.need_bytes, own.need_error_bytes) = need;
+            (own.need_bytes, own.need_error_bytes, own.later_bytes) = need;
             own.managed_bytes = managed;
             own.releasable_bytes = Some(memory.releasable_bytes);
             true
@@ -215,7 +216,7 @@ impl Bus {
         }
         *others = list;
         drop(others);
-        if taken.as_ref().is_some_and(|own| own.status.need_bytes != 0)
+        if taken.as_ref().is_some_and(|own| own.status.has_need())
             && !self.need_heard.swap(true, Ordering::AcqRel)
         {
             self.wake.notify_one();
@@ -265,15 +266,20 @@ pub(crate) async fn run(bus: &Arc<Bus>) {
     }
 }
 
-/// Reads the memory while somebody listens, and at every new state. The driver
-/// can hold up a reading, so another thread does it.
+/// Reads the memory while somebody listens, at every new state, and always for a
+/// model that loads on demand. The driver can hold up a reading, so another
+/// thread does it.
 async fn measure(bus: &Bus) {
     let mut last = Memory::default();
     let mut checked = false;
+    // The wait at the end took a wake: the need or a new state came during the
+    // last reading, which did not have it.
+    let mut woken = false;
     loop {
-        // The wait at the end may have taken the wake that came with the need.
-        let due = !checked && bus.need_heard.load(Ordering::Acquire);
-        if !due && locked(&bus.others).peers.is_empty() {
+        // What a request takes of `later_bytes` is held from then on. The next
+        // server would count it twice if it heard an old reading.
+        let on_demand = last.need.is_some_and(|need| need.later_bytes > 0);
+        if !woken && !on_demand && locked(&bus.others).peers.is_empty() {
             bus.wake.notified().await;
         }
         let state = *locked(&bus.state);
@@ -292,11 +298,23 @@ async fn measure(bus: &Bus) {
         if *locked(&bus.state) == state {
             bus.tell(state, last);
         }
-        if !checked && state == State::Loading && bus.need_heard.load(Ordering::Acquire) {
+        // A model that loads on demand is ready at once, and most of what it
+        // needs is still to come.
+        let to_come = match state {
+            State::Loading => true,
+            State::Ready => last.need.is_some_and(|need| need.later_bytes > 0),
+            State::Stopping => false,
+        };
+        // The need can be heard before the machine is read for it; that wakes
+        // this task again. A need that was never measured is no reason to warn.
+        let known = bus.before_load.get().is_some()
+            && bus.need_heard.load(Ordering::Acquire)
+            && last.need.is_some_and(|need| need.error_bytes.is_some());
+        if !checked && to_come && known {
             checked = true;
             bus.check_fit(last);
         }
-        let _ = timeout(bus.config.beat / 2, bus.wake.notified()).await;
+        woken = timeout(bus.config.beat / 2, bus.wake.notified()).await.is_ok();
     }
 }
 

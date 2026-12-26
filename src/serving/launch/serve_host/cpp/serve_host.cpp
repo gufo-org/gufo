@@ -1,6 +1,7 @@
 #include "src/serving/launch/serve_host/cpp/serve_host.hpp"
 
 #include <iostream>
+#include <new>
 #include <stdexcept>
 #include <utility>
 
@@ -75,20 +76,18 @@ GufoServeOpen ServeHost::Open(GufoServeBytes model, std::string* text) {
         open_(ServePathOf(model),
               options ? std::move(*options) : ext::ParsedOptions{}, text);
     return opened ? GUFO_SERVE_OPENED : GUFO_SERVE_REFUSED;
+  } catch (const std::bad_alloc&) {
+    *text = "out of host memory while loading the model";
   } catch (const std::exception& error) {
-    load_error_ = std::current_exception();
     *text = error.what();
-    return GUFO_SERVE_THREW;
   }
+  return GUFO_SERVE_THREW;
 }
 
 ServeResult ServeHost::Stopped(std::int32_t exit_code) const {
   Rethrow();
-  if (exit_code == GUFO_SERVE_EXIT_RETHROW) {
-    if (load_error_)
-      std::rethrow_exception(load_error_);
+  if (exit_code == GUFO_SERVE_EXIT_RETHROW)
     throw std::logic_error("Rust serve launch failed internally");
-  }
   if (exit_code == GUFO_SERVE_EXIT_USAGE_HELP)
     return ServeResult{.exit_code = 2, .print_usage = true};
   return ServeResult{.exit_code = exit_code};

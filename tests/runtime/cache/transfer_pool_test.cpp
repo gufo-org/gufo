@@ -8,6 +8,7 @@
 #include <barrier>
 #include <cassert>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,6 +22,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -28,6 +30,7 @@
 #include "src/runtime/cache/streaming.hpp"
 #include "src/runtime/hip/component_cache_resources.hpp"
 #include "src/runtime/hip/copy_engine.hpp"
+#include "src/runtime/mem/ledger.hpp"
 #include "tests/runtime/cache/fake_adapter.hpp"
 
 namespace {
@@ -575,6 +578,56 @@ bool ComponentDiagnosticCallbacks() {
   return true;
 }
 
+// With RAM to spare, the cache still leaves the host reserve below the commit
+// limit, at load and while serving, and grows once commit frees (#2500).
+void ComponentCommitReserve() {
+  using namespace gufo;
+  const std::uint64_t reserve = mem::HostReserveBytes();
+  struct Case {
+    std::optional<std::uint64_t> available;
+    bool grows;
+  };
+  // The plan is one segment of four 4096-byte blocks.
+  constexpr std::uint64_t kSegment = 4 * 4096;
+  for (const auto [available, grows] : {
+           Case{std::nullopt, true},
+           Case{reserve + kSegment, true},
+           Case{reserve + kSegment - 1, false},
+           Case{reserve - 1, false},
+           Case{0, false},
+       }) {
+    cache::ResourceLedger ledger(
+        {kBudgetBytes, kBudgetBytes, kBudgetBytes, kBudgetBytes});
+    auto commit = available;
+    std::vector<std::string> warnings;
+    hip::ComponentCacheHooks hooks;
+    hooks.transfer_streams = 1;
+    hooks.host_ceiling = [] { return kBudgetBytes; };
+    hooks.available_commit = [&] { return commit; };
+    hooks.warn = [&](std::string_view message) {
+      warnings.emplace_back(message);
+    };
+    auto resources = hip::CreateHipComponentCacheResources(
+        std::make_unique<Adapter>(), ledger, std::move(hooks));
+    resources->commit_backing(kBudgetBytes);
+    assert((resources->committed_backing_bytes() != 0) == grows);
+    assert(warnings.empty() == grows);
+    const cache::PayloadRequest request{cache::testing::kRecurrent,
+                                        cache::ResourceCategory::kPrivateState,
+                                        0, 0, 32};
+    if (!grows) {
+      assert(std::string_view(resources->backing_load_limit()) ==
+             "commit_reserve");
+      assert(warnings.back().find("reason=commit_reserve") !=
+             std::string::npos);
+      commit = reserve + kSegment;
+    }
+    assert(resources->allocate(request).bytes.size() >= request.bytes);
+    assert(resources->backing_limit() == nullptr);
+  }
+  assert(registered.empty() && registered_bytes == 0);
+}
+
 void SharedTransferFences() {
   using namespace gufo;
   hip::TransferPool pool(3, 1);
@@ -1031,6 +1084,7 @@ int main() {
     std::fputs("omitted cache diagnostic callback was invoked\n", stderr);
     return 1;
   }
+  ComponentCommitReserve();
   SharedTransferFences();
   SharedCachedNativeCleanup();
   SharedTransferServingBound();

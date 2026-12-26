@@ -1,0 +1,18 @@
+{
+  "root": "src/models/qwen3_asr",
+  "counted_by": "TextDecoderRuntime::Count, AudioEncoderRuntime::Count and DraftDecoder::Create",
+  "allowed": {
+    "hip/audio_encoder_runtime.cpp": {
+      "RequireHipblas": [1, "the counted path itself: it adds up instead when asked to count"]
+    },
+    "hip/blas.cpp": {
+      "GemmLt": [1, "never made: the workspace has no bytes"]
+    },
+    "hip/draft_decoder.hip": {
+      "Create": [1, "the counted path itself: it adds up instead when asked to count"]
+    },
+    "hip/text_decoder_runtime.cpp": {
+      "RequireHipblas": [3, "DeviceArray and the weight buffer, the counted path itself: it adds up instead when asked to count; and the mapping registered instead when that buffer does not fit"]
+    }
+  }
+}
