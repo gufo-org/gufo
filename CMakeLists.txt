@@ -682,13 +682,11 @@ endif()
 # object files of gufo_core are separate targets now. They are added here,
 # after the warning/sanitizer block, so their sources keep the compile
 # environment they had inside gufo_core.
-add_subdirectory(src/tooling/logit_compare)
-
 add_library(gufo_llm_cli STATIC
   src/cli/text/text_engine.cpp
   src/cli/provider_options.cpp)
 # text_engine.cpp loads the server's model for `prompt`, `chat` and `bench`.
-target_link_libraries(gufo_llm_cli PUBLIC gufo_core gufo_compare gufo_ext_runtime
+target_link_libraries(gufo_llm_cli PUBLIC gufo_core gufo_ext_runtime
   gufo_serving)
 # The C++ side of the Rust dispatcher's typed requests (include/gufo/cli.h):
 # the registry and provider option callbacks and the request conversions
