@@ -55,11 +55,13 @@ systemctl --user start gufo
 ```
 
 Edit its `Exec=` line for your model first, and put the model in
-`~/.local/share/gufo/models`: the container can't download into a read-only
-folder. The unit:
+`~/.local/share/gufo/models`, which is
+`/home/gufo/.local/share/gufo/models` in the container. The unit:
 
-- mounts the models read-only and keeps the disk cache in
-  `~/.local/state/gufo`, outside `~/.cache`, which cleanup tools empty;
+- mounts the data folder `~/.local/share/gufo`, with the models and extension
+  modules of an installed Gufo and the [list of your servers](several-servers.md),
+  and keeps the disk cache in `~/.local/state/gufo`, outside `~/.cache`, which
+  cleanup tools empty;
 - publishes the port on `127.0.0.1` only;
 - reports ready only once `/ready` passes, so `systemctl --user start gufo`
   waits for the model to load, and stops a container whose check keeps
