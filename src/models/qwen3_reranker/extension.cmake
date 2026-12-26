@@ -85,3 +85,14 @@ if(TARGET qwen3_reranker_engine_test)
     RESOURCE_LOCK qwen3_reranker_model
     SKIP_RETURN_CODE 77)
 endif()
+
+if(BUILD_TESTING)
+  # Every load-time buffer is counted by the announced memory need.
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME qwen3_reranker.uncounted_allocations
+    COMMAND ${Python3_EXECUTABLE}
+      ${PROJECT_SOURCE_DIR}/tests/runtime/hip/uncounted_allocations_test.py
+      ${CMAKE_CURRENT_LIST_DIR}/tests/uncounted_allocations.json)
+  set_tests_properties(qwen3_reranker.uncounted_allocations PROPERTIES
+    LABELS "cpu;repository;qwen3-reranker" TIMEOUT 30)
+endif()

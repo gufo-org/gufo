@@ -8,7 +8,9 @@
 #include <cmath>
 #include <cstring>
 #include <exception>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/experimental/hip_utils.hpp>
+#include <gufo/ext/memory_need.hpp>
 #include <map>
 #include <string>
 #include <utility>
@@ -28,8 +30,14 @@ namespace {
 class DeviceBuffer {
 public:
   DeviceBuffer() = default;
-  explicit DeviceBuffer(std::size_t bytes) : bytes_(bytes) {
-    HIP_CHECK(hipMalloc(&data_, bytes));
+  /// With `counting` the request is only added up and there is no memory.
+  explicit DeviceBuffer(std::size_t bytes,
+                        gufo::hip::BufferSink* counting = nullptr)
+      : bytes_(bytes) {
+    if (counting != nullptr)
+      (void)counting->Loose(&data_, bytes, "buffer");
+    else
+      HIP_CHECK(hipMalloc(&data_, bytes));
   }
   ~DeviceBuffer() {
     if (data_ != nullptr) {
@@ -79,12 +87,15 @@ private:
 /// Concatenates BF16 tensors row-wise into one device buffer. The tensors
 /// must share a column count.
 DeviceBuffer UploadConcatenated(const TensorStore& store,
-                                const std::vector<std::string>& names) {
+                                const std::vector<std::string>& names,
+                                gufo::hip::BufferSink* counting = nullptr) {
   std::size_t total = 0;
   for (const std::string& name : names) {
     total += store.Find(name)->byte_count;
   }
-  DeviceBuffer buffer(total);
+  DeviceBuffer buffer(total, counting);
+  if (counting != nullptr)
+    return buffer;
   std::size_t offset = 0;
   for (const std::string& name : names) {
     const Tensor* tensor = store.Find(name);
@@ -111,8 +122,13 @@ struct RopeTable {
 };
 
 RopeTable BuildRopeTable(std::uint32_t head_dim, double theta,
-                         std::size_t positions) {
+                         std::size_t positions,
+                         gufo::hip::BufferSink* counting) {
   const std::size_t half = head_dim / 2U;
+  const std::size_t bytes = positions * half * sizeof(float);
+  RopeTable table{DeviceBuffer(bytes, counting), DeviceBuffer(bytes, counting)};
+  if (counting != nullptr)
+    return table;
   std::vector<float> cosines(positions * half);
   std::vector<float> sines(positions * half);
   for (std::size_t i = 0; i < half; ++i) {
@@ -124,10 +140,8 @@ RopeTable BuildRopeTable(std::uint32_t head_dim, double theta,
       sines[p * half + i] = static_cast<float>(std::sin(angle));
     }
   }
-  RopeTable table{DeviceBuffer(cosines.size() * sizeof(float)),
-                  DeviceBuffer(sines.size() * sizeof(float))};
-  table.cos.Upload(0, cosines.data(), cosines.size() * sizeof(float));
-  table.sin.Upload(0, sines.data(), sines.size() * sizeof(float));
+  table.cos.Upload(0, cosines.data(), bytes);
+  table.sin.Upload(0, sines.data(), bytes);
   return table;
 }
 
@@ -196,11 +210,15 @@ struct EncoderRuntime::Impl {
     }
   }
 
-  void Upload();
+  /// Reports what the load will hold, by running Upload() and Allocate()
+  /// without the device.
+  void AnnounceNeed();
+  // With `counting` these two only add up what they would take.
+  void Upload(gufo::hip::BufferSink* counting = nullptr);
   void LoadVision();
   void ReserveVision(std::size_t soft_tokens);
   void RunVision(const ImagePatches& image, std::size_t offset);
-  void Allocate();
+  void Allocate(gufo::hip::BufferSink* counting = nullptr);
   // Mirrors the text server's probe: after a reset even a 4-byte memset
   // fails, while an ordinary kernel or library failure leaves it working.
   [[nodiscard]] bool DeviceUsable();
@@ -226,13 +244,28 @@ struct EncoderRuntime::Impl {
   bool OnDevice(const std::function<void()>& work, std::string* error);
 };
 
-void EncoderRuntime::Impl::Upload() {
+void EncoderRuntime::Impl::AnnounceNeed() {
+  // Beside the counted buffers: the runtime's queues, kernel code and pools,
+  // and the library's plans after the warm-up (measured).
+  constexpr std::uint64_t kRuntimeBytes = std::uint64_t{310} << 20;
+  gufo::hip::CountingSink weights;
+  gufo::hip::CountingSink buffers;
+  Upload(&weights);
+  Allocate(&buffers);
+  rope.clear();
+  ext::AnnounceNeed({.weight_bytes = weights.bytes(),
+                     .buffer_bytes = buffers.bytes() + kRuntimeBytes,
+                     .error_bytes = ext::kCountedNeedErrorBytes});
+}
+
+void EncoderRuntime::Impl::Upload(gufo::hip::BufferSink* counting) {
   const TensorStore& store = *loaded.store;
   const std::string prefix = kTextTensorPrefix;
   const auto upload = [&](const std::string& name) {
     const Tensor* tensor = store.Find(name);
-    DeviceBuffer buffer(tensor->byte_count);
-    buffer.Upload(0, tensor->data, tensor->byte_count);
+    DeviceBuffer buffer(tensor->byte_count, counting);
+    if (counting == nullptr)
+      buffer.Upload(0, tensor->data, tensor->byte_count);
     return buffer;
   };
   embed_table = upload(prefix + "embed_tokens.weight");
@@ -246,7 +279,7 @@ void EncoderRuntime::Impl::Upload() {
     const auto key = std::make_pair(geometry.head_dim, geometry.rope_theta);
     if (!rope.contains(key)) {
       rope.emplace(key, BuildRopeTable(geometry.head_dim, geometry.rope_theta,
-                                       kMaxSequenceTokens));
+                                       kMaxSequenceTokens, counting));
     }
   }
   layers.resize(text.num_hidden_layers);
@@ -260,13 +293,16 @@ void EncoderRuntime::Impl::Upload() {
         upload(p + "post_feedforward_layernorm.weight");
     layer.layer_scalar = upload(p + "layer_scalar");
     layer.qkv = UploadConcatenated(
-        store, {p + "self_attn.q_proj.weight", p + "self_attn.k_proj.weight",
-                p + "self_attn.v_proj.weight"});
+        store,
+        {p + "self_attn.q_proj.weight", p + "self_attn.k_proj.weight",
+         p + "self_attn.v_proj.weight"},
+        counting);
     layer.output = upload(p + "self_attn.o_proj.weight");
     layer.query_norm = upload(p + "self_attn.q_norm.weight");
     layer.key_norm = upload(p + "self_attn.k_norm.weight");
     layer.gate_up = UploadConcatenated(
-        store, {p + "mlp.gate_proj.weight", p + "mlp.up_proj.weight"});
+        store, {p + "mlp.gate_proj.weight", p + "mlp.up_proj.weight"},
+        counting);
     layer.down = upload(p + "mlp.down_proj.weight");
     layer.ple_gate = upload(p + "ple_block.per_layer_input_gate.weight");
     layer.ple_projection = upload(p + "ple_block.per_layer_projection.weight");
@@ -409,7 +445,7 @@ void EncoderRuntime::Impl::RunVision(const ImagePatches& image,
   HIP_CHECK(hipGetLastError());
 }
 
-void EncoderRuntime::Impl::Allocate() {
+void EncoderRuntime::Impl::Allocate(gufo::hip::BufferSink* counting) {
   const TextConfig& text = loaded.config.text;
   std::size_t qkv_width = 0;
   std::size_t query_width = 0;
@@ -424,31 +460,36 @@ void EncoderRuntime::Impl::Allocate() {
   const std::size_t n = kMaxSequenceTokens;
   const std::size_t hidden = text.hidden_size;
   const std::size_t per_layer = text.hidden_size_per_layer_input;
-  token_ids = DeviceBuffer(n * sizeof(std::uint32_t));
-  positions = DeviceBuffer(n * sizeof(std::uint32_t));
-  sequence_begin = DeviceBuffer(n * sizeof(std::uint32_t));
-  sequence_end = DeviceBuffer(n * sizeof(std::uint32_t));
-  offsets = DeviceBuffer((n + 1U) * sizeof(std::uint32_t));
-  state = DeviceBuffer(n * hidden * sizeof(float));
-  embeddings_bf16 = DeviceBuffer(n * hidden * 2U);
-  normed_bf16 = DeviceBuffer(n * hidden * 2U);
+  const auto take = [counting](std::size_t bytes) {
+    return DeviceBuffer(bytes, counting);
+  };
+  token_ids = take(n * sizeof(std::uint32_t));
+  positions = take(n * sizeof(std::uint32_t));
+  sequence_begin = take(n * sizeof(std::uint32_t));
+  sequence_end = take(n * sizeof(std::uint32_t));
+  offsets = take((n + 1U) * sizeof(std::uint32_t));
+  state = take(n * hidden * sizeof(float));
+  embeddings_bf16 = take(n * hidden * 2U);
+  normed_bf16 = take(n * hidden * 2U);
   // Only one chunk of rows is live at a time.
-  qkv_f32 = DeviceBuffer(std::min(n, kChunkTokens) * qkv_width * sizeof(float));
-  query_bf16 = DeviceBuffer(n * query_width * 2U);
-  key_bf16 = DeviceBuffer(n * key_width * 2U);
+  qkv_f32 = take(std::min(n, kChunkTokens) * qkv_width * sizeof(float));
+  query_bf16 = take(n * query_width * 2U);
+  key_bf16 = take(n * key_width * 2U);
   // The transposed copy the attention kernel reads has a stride that is a
   // multiple of 32 tokens. The transpose zero-fills the tail of each column.
-  value_bf16 = DeviceBuffer(n * key_width * 2U);
-  value_t_bf16 = DeviceBuffer(ValueStride(n) * key_width * 2U);
-  context_bf16 = DeviceBuffer(n * query_width * 2U);
-  temp_f32 = DeviceBuffer(n * hidden * sizeof(float));
-  gate_up_f32 = DeviceBuffer(std::min(n, kChunkTokens) * 2U *
-                             text.intermediate_size * sizeof(float));
-  act_bf16 = DeviceBuffer(n * text.intermediate_size * 2U);
-  ple_f32 = DeviceBuffer(n * per_layer * sizeof(float));
-  gate_f32 = DeviceBuffer(n * per_layer * sizeof(float));
-  projected_f32 = DeviceBuffer(n * text.embedding_dim * sizeof(float));
-  pooled_f32 = DeviceBuffer(n * text.embedding_dim * sizeof(float));
+  value_bf16 = take(n * key_width * 2U);
+  value_t_bf16 = take(ValueStride(n) * key_width * 2U);
+  context_bf16 = take(n * query_width * 2U);
+  temp_f32 = take(n * hidden * sizeof(float));
+  gate_up_f32 = take(std::min(n, kChunkTokens) * 2U * text.intermediate_size *
+                     sizeof(float));
+  act_bf16 = take(n * text.intermediate_size * 2U);
+  ple_f32 = take(n * per_layer * sizeof(float));
+  gate_f32 = take(n * per_layer * sizeof(float));
+  projected_f32 = take(n * text.embedding_dim * sizeof(float));
+  pooled_f32 = take(n * text.embedding_dim * sizeof(float));
+  // Target of the device probe that runs after a failed batch.
+  probe = take(sizeof(std::uint32_t));
 }
 
 void EncoderRuntime::Impl::Warmup() {
@@ -701,11 +742,11 @@ std::unique_ptr<EncoderRuntime> EncoderRuntime::Create(
     if (!impl->loaded.ok) {
       return fail(impl->loaded.error);
     }
+    impl->AnnounceNeed();
     HIP_CHECK(hipStreamCreateWithFlags(&impl->stream, hipStreamNonBlocking));
     HIPBLAS_CHECK(hipblasCreate(&impl->blas));
     impl->Upload();
     impl->Allocate();
-    impl->probe = DeviceBuffer(sizeof(std::uint32_t));
     // The device now holds every weight. Unmapping the checkpoint releases
     // its page-cache residency, about 650 MB of host memory.
     impl->loaded.store.reset();

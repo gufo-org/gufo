@@ -114,3 +114,14 @@ if(TARGET gufo_embedding_gemma2_hip)
         "-mavx2;-mfma;-mavx512f;-mavx512bw;-mavx512dq;-mavx512vl;-mavx512bf16;-O3")
   endif()
 endif()
+
+if(BUILD_TESTING)
+  # Every load-time buffer is counted by the announced memory need.
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME embedding_gemma2.uncounted_allocations
+    COMMAND ${Python3_EXECUTABLE}
+      ${PROJECT_SOURCE_DIR}/tests/runtime/hip/uncounted_allocations_test.py
+      ${CMAKE_CURRENT_LIST_DIR}/tests/uncounted_allocations.json)
+  set_tests_properties(embedding_gemma2.uncounted_allocations PROPERTIES
+    LABELS "cpu;repository;embedding-gemma2" TIMEOUT 30)
+endif()

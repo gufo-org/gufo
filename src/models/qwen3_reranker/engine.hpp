@@ -11,6 +11,10 @@
 
 #include "src/models/qwen3_reranker/config.hpp"
 
+namespace gufo::hip {
+class BufferSink;
+}
+
 namespace gufo::models::qwen3_reranker {
 
 // The runner uses the defaults. The tests and the bench change them to check
@@ -52,6 +56,10 @@ public:
   static std::unique_ptr<Engine> Create(const std::string& model_dir,
                                         const EngineOptions& opts,
                                         std::string* err);
+  // Adds the device memory Create() would take to `sink`, by the same walk but
+  // without the device. False when the files cannot be loaded; Create() gives
+  // the reason.
+  static bool Count(const std::string& model_dir, gufo::hip::BufferSink& sink);
   ~Engine();
   Engine(const Engine&) = delete;
   Engine& operator=(const Engine&) = delete;
