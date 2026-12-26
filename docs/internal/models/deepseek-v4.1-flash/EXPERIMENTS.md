@@ -175,7 +175,9 @@ setup is in [ROCM.md](ROCM.md#tp2-pair).
 | --- | --- | --- |
 | Split | Exact row split: each rank computes its rows of every split tensor and the ranks join their column blocks, so both hold one host's output bit for bit | No precision gate needed; hashes equal on every run |
 | Experts | Each rank whose half fits keeps its rows of every routed expert resident, read once at load; one that does not fit streams its rows | Decode per prompt: one host 9.2-12.2, streamed TP 10-13, resident TP 17.7-19.2 tok/s (alternated, 6 prompts) |
-| Experts | A rank whose half does not fit streams its own rows: one contiguous range per expert and tensor, spaced by the whole expert. Each rank decides alone; the exchanges are the same either way, and the shared-row gather leaves before the rank waits for missing experts | December 26, `UD-Q4_K_XL`, a 192 GiB host (half resident) and a 128 GiB host (11,922 of 15,360 half experts cached), against the 192 GiB host alone ([numbers](BENCHMARKS.md#unequal-pair)). An uneven split was not tried: the streaming rank waits 2-7 ms for reads in an AR token of about 48 ms (up to 15 ms in a reply's first 128 tokens) |
+| Experts | A rank whose half does not fit streams its own rows: one contiguous range per expert and tensor, spaced by the whole expert. Each rank decides alone; the exchanges are the same either way, and the shared-row gather leaves before the rank waits for missing experts | December 26, `UD-Q4_K_XL`, a 192 GiB host (half resident) and a 128 GiB host (11,922 of 15,360 half experts cached), against the 192 GiB host alone ([numbers](BENCHMARKS.md#unequal-pair)) |
+| Experts | Routed gate and up rows move to the rank with more memory, and shared rows back to keep decode even (`ds41_tp_split_rows`) | December 26, same pair, AR: 78% → 99.7% of the smaller host's experts cached, no expert reads left; decode 18.9-20.5 → 22.5-23.7 tok/s with the next row, a 51-token prompt's prefill 12 → 117 tok/s. Hashes equal one host's, both role assignments |
+| Engram | Each rank reads some of a token's 24 Engram columns, in proportion to its drive's random read rate, and the pair gathers them (`ds41_tp_engram_columns`) | The pair's drives read 154,000-169,000 and 16,000-34,000 random rows/s, so the slow one limited new prompts to about 800 tok/s. Table dropped from the page cache, both rows against the equal split: 3,331 tokens 445 → 1,479, 12,152 tokens 624 → 1,804, 38,896 tokens 559 → 1,982 tok/s |
 | Experts | One lock around each expert copy's submission (`hipMemcpyAsync` and its event) in the read pool. ROCr publishes copies in the order they were reserved, so parallel submitters spin until their turn; a pair keeps its threads off the link's interrupt CPUs, which left 31 of 32 read workers spinning on fewer CPUs than workers | Filling a 102 GiB cache on one host: 32 CPUs 17.3-17.7 → 16.8-17.0 s (with blocking events), 12 CPUs over 100 s → 18.3-19.0 s. Blocking events alone did not help, nor add to the lock |
 | Link | Each connection sends one 64 KiB message each way before the ranks load. The USB4 driver allocates 2 MiB of contiguous memory per cable and direction at the first message that needs it, and a message up to 4 KiB uses one cable only | Without it, a streaming rank 0 broke the pair at its first 3,331-token prompt (`page allocation failure: order:9` in `tbv_dmabuf_tx_work`, then `Work Request Flushed Error`); with it, the same prompts up to 38,896 tokens ran on both role assignments |
 | Prefill | A prompt's first pass keeps the pair's full 8,192 rows. A cap of 2,048 rows, meant for one host waiting for Engram rows, split a 2,821-token prompt into 2,048 + 773 rows and a 7,943-token one into 2,048 + 5,895, and a pass costs about the same whatever its rows | With the cap (another pair, warm repeats): 1.64 → 1.78 s and 3.79 → 3.91 s, so 120-140 ms at either length. The cap is gone for a pair, not yet timed on one. The dense FP16 kernels of the same change are not slower at a rank's halved shapes: 5-8% less time per layer at 2,821, 7,943 and 8,192 rows on one GPU, `Q8_0` and `Q6_K`, same hashes |
@@ -235,9 +237,13 @@ Rejected or not taken:
   its width, so any width policy change alters seeded sampled output against
   one host; not done.
 - **An uneven row split** to offset the slower rank 0 host: splits must stay
-  at kernel row granularity (256 rows for the shared expert and vocabulary,
+  at kernel row granularity (256 rows for the vocabulary, 128 for the experts,
   whole heads), coarser than the ~8% difference, and tied to one pair's
-  power settings.
+  power settings. Unequal memory is another matter (above).
+- **Engram rows read past the OS cache, without the 256 MiB row cache**: one
+  AR run each on the unequal pair, the 12,152- and 38,896-token prompts
+  prefilled about 7% slower (1,804 → 1,675, 1,982 → 1,831 tok/s). Reading a
+  pass's repeated rows once won back about 2%.
 - **K-split of `o_b` and the down projections** (each rank sums its K half,
   one reduce instead of the oa and mid gathers): skipping those two gathers
   measured 25.6-26.2 against 23.7-24.5 tok/s, so ~25.5 at best. It changes

@@ -1,7 +1,8 @@
 // The TP2 drafter placement: the rank with more headroom hosts the DSpark
 // drafter, rank 0 on a tie, streaming experts to make room if it may, and no
 // rank when neither can hold it. Both ranks compute it from the same exchanged
-// pair, in either order of arrival, so they agree.
+// pair, in either order of arrival, so they agree. The same holds for the split
+// of the experts' rows, which follows the ranks' memory.
 
 #include "runtime/tp_plan.h"
 
@@ -105,6 +106,43 @@ int main() {
                   .find(" headroom_rank0=-" + std::to_string(kGiB)) !=
               std::string::npos,
           "the event shows what a rank lacks");
+  }
+  {
+    // 80 MiB of routed experts a row, so 10 GiB a block of 128; a token reads
+    // three times as much of a routed row as of a shared one.
+    const ds41_tp_row_bytes bytes{
+        .routed_memory = 80ULL << 20, .routed_token = 3, .shared_token = 1};
+    const auto rows = [&](std::int64_t rank0, std::int64_t rank1) {
+      return ds41_tp_split_rows(rank0 * kGiB, rank1 * kGiB, bytes);
+    };
+    const auto is = [](const ds41_tp_rows& r, std::uint64_t routed,
+                       std::uint64_t shared) {
+      return r.routed == routed && r.shared == shared;
+    };
+    Check(is(rows(5, 60), 1152, 1152),
+          "ranks that hold their halves keep them");
+    Check(is(rows(-5, 60), 1024, 1536), "one block covers 5 GiB");
+    Check(is(rows(60, -5), 1280, 768), "and the other way round");
+    Check(is(rows(-15, 60), 896, 1920), "two blocks cover 15 GiB");
+    Check(is(rows(-29, 34), 768, 2176), "three blocks at most");
+    Check(is(rows(-90, 90), 768, 2176), "a third of the rows stays");
+    Check(is(rows(-29, 28), 896, 1920), "the larger rank keeps its own share");
+    Check(is(rows(-30, 5), 1024, 1536),
+          "it may lack less than the smaller one");
+    Check(is(rows(-10, -5), 1152, 1152), "no move that only swaps the ranks");
+    Check(is(rows(-20, -20), 1152, 1152), "equal ranks keep halves");
+    const ds41_tp_rows wide = rows(-29, 34);
+    Check(wide.widest_routed() == 1536 && wide.widest_shared() == 2176,
+          "exchange blocks take the wider rank's rows");
+  }
+  {
+    Check(ds41_tp_engram_columns(100, 100, 24) == 12, "equal drives read half");
+    Check(ds41_tp_engram_columns(175000, 19500, 24) == 22,
+          "a slow rank 1 reads its share");
+    Check(ds41_tp_engram_columns(1, 1000000, 24) == 1 &&
+              ds41_tp_engram_columns(1000000, 1, 24) == 23,
+          "each rank reads some");
+    Check(ds41_tp_engram_columns(0, 500, 24) == 12, "an unmeasured drive");
   }
   if (failures == 0) {
     std::printf("tp_plan_test: ok\n");

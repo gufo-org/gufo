@@ -9,11 +9,15 @@
 #include "tp_plan.h"
 
 /* An engine that runs as one rank of a TP2 pair (ds41_engine_options::tp):
- * it holds rank `rank`'s rows of every split weight (ds41_tp_split) and the
- * decoder gathers each split output from both ranks. */
+ * it holds rank `rank`'s rows of every split weight (ds41_tp_split, `rows`) and
+ * the decoder gathers each split output from both ranks. */
 struct ds41_tp {
   std::shared_ptr<gufo::distributed::TpCommunicator> communicator;
   uint32_t rank = 0;
+  /* The split of the experts' gate and up rows, chosen while loading. */
+  ds41_tp_rows rows;
+  /* Rank 0's columns of each token's Engram rows (ds41_tp_engram_columns). */
+  uint32_t engram_columns = 0;
   /* The rank that holds the pair's DSpark drafter
    * (ds41_tp_place_drafter), -1 without one. The other rank's sessions
    * verify the blocks it drafts. */

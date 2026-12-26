@@ -19,12 +19,15 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../kernels/rocm/resident_api.h"
@@ -1092,7 +1095,9 @@ void ds41_tensor_take_rank_rows(ds41_tensor* t, uint32_t rank,
   t->bytes = taken * row_bytes * experts;
 }
 
-/* Narrows every split weight (ds41_tp_split) to TP2 rank `rank`'s rows. */
+/* Narrows the split weights (ds41_tp_split) to TP2 rank `rank`'s rows, but for
+ * the experts' gate and up, which wait for the ranks' memory
+ * (weights_take_ff_rows). */
 static void weights_take_rank(ds41_weights* w, uint32_t rank) {
   using split = ds41_tp_split;
   for (ds41_layer_weights& l : w->layer) {
@@ -1100,14 +1105,20 @@ static void weights_take_rank(ds41_weights* w, uint32_t rank) {
                                (uint64_t)split::kHeads * DS41_N_HEAD_DIM);
     ds41_tensor_take_rank_rows(l.attn_output_a, rank, split::kOutputARows);
     ds41_tensor_take_rank_rows(l.attn_output_b, rank, split::kDimRows);
-    ds41_tensor_take_rank_rows(l.ffn_gate_exps, rank, split::kRoutedRows);
-    ds41_tensor_take_rank_rows(l.ffn_up_exps, rank, split::kRoutedRows);
     ds41_tensor_take_rank_rows(l.ffn_down_exps, rank, split::kDimRows);
-    ds41_tensor_take_rank_rows(l.ffn_gate_shexp, rank, split::kSharedRows);
-    ds41_tensor_take_rank_rows(l.ffn_up_shexp, rank, split::kSharedRows);
     ds41_tensor_take_rank_rows(l.ffn_down_shexp, rank, split::kDimRows);
   }
   ds41_tensor_take_rank_rows(w->output, rank, split::kVocabRows);
+}
+
+static void weights_take_ff_rows(ds41_weights* w, uint32_t rank,
+                                 const ds41_tp_rows& rows) {
+  for (ds41_layer_weights& l : w->layer) {
+    ds41_tensor_take_rank_rows(l.ffn_gate_exps, rank, rows.routed);
+    ds41_tensor_take_rank_rows(l.ffn_up_exps, rank, rows.routed);
+    ds41_tensor_take_rank_rows(l.ffn_gate_shexp, rank, rows.shared);
+    ds41_tensor_take_rank_rows(l.ffn_up_shexp, rank, rows.shared);
+  }
 }
 
 [[noreturn]] static void tensor_reject(const ds41_tensor* t, const char* what) {
@@ -1906,48 +1917,139 @@ static uint64_t dspark_resident_bytes(const ds41_dspark_model* dspark) {
   return total;
 }
 
-/* A TP2 pair holds one DSpark drafter, on the rank with more headroom for it
- * (ds41_tp_place_drafter): the ranks trade their room once, so both place it
- * alike, and the other rank drops it. `resident` counts this rank's whole
- * share, `dense` the same without the routed experts, which it may stream
- * unless `keep_experts`. False when the drafter fits neither rank or the
- * trade fails. */
-static bool place_tp_drafter(ds41_engine* e, uint64_t available,
-                             uint64_t resident, uint64_t dense,
-                             bool keep_experts, uint64_t session_reserve) {
-  const uint64_t drafter =
-      dspark_resident_bytes(e->dspark) + ds41_dspark_head_bytes(e);
+/* Free memory every load leaves beside the weights. */
+constexpr uint64_t kSessionReserve = 2ull << 30;
+/* What a TP2 rank needs beyond that for its 8,192-row passes, its sessions,
+ * the link's windows and the process itself: 7.4 GiB in all with one session
+ * of 65,536 tokens, and the host keeps the rest. */
+constexpr uint64_t kTpRankReserve = 8ull << 30;
+
+/* Random Engram rows this host's drive reads per second, with a prompt's
+ * parallel reads (as EngramPool's). Rows picked at random from the table are
+ * not in the page cache, whatever ran before. */
+static uint64_t engram_read_rate(const ds41_engram_tables* e) {
+  constexpr uint32_t kReaders = 32;
+  constexpr auto kTime = std::chrono::milliseconds(200);
+  const uint64_t base = e->table->abs_offset - e->file.shard_offset[0];
+  const uint64_t rows = e->table->bytes / e->row_bytes;
+  std::atomic<uint64_t> done{0};
+  const auto start = std::chrono::steady_clock::now();
+  std::random_device seed;
+  std::vector<std::thread> readers;
+  for (uint32_t i = 0; i < kReaders; i++)
+    readers.emplace_back([&, first = seed()] {
+      std::mt19937_64 random(first);
+      std::vector<uint8_t> raw(e->row_bytes);
+      while (std::chrono::steady_clock::now() - start < kTime &&
+             gufo::platform::ReadFileAt(
+                 e->file.shard_fd[0], raw.data(), raw.size(),
+                 base + random() % rows * e->row_bytes) == raw.size())
+        done.fetch_add(1, std::memory_order_relaxed);
+    });
+  for (std::thread& t : readers)
+    t.join();
+  const std::chrono::duration<double> took =
+      std::chrono::steady_clock::now() - start;
+  return (uint64_t)((double)done.load() / took.count());
+}
+
+/* What a rank tells its peer while loading. */
+struct ds41_tp_offer {
+  ds41_tp_rank_room room;
+  uint64_t engram_reads = 0;
+};
+
+/* The ranks of a TP2 pair trade their free memory once, so both decide alike
+ * which one holds the DSpark drafter (ds41_tp_place_drafter; the other drops
+ * it) and how they split the experts' gate and up rows (ds41_tp_split_rows)
+ * and the Engram reads (ds41_tp_engram_columns).
+ * This rank's rows are then taken. `other` counts what a rank uploads beside
+ * its tensors. False when the drafter fits neither rank or the trade fails. */
+static bool plan_tp_ranks(ds41_engine* e, const ds41_engine_options* opt,
+                          uint64_t available, uint64_t other) {
+  ds41_weights* w = e->weights;
+  uint64_t routed = 0, routed_token = 0, shared = 0;
+  for (const ds41_layer_weights& l : w->layer) {
+    routed += l.ffn_gate_exps->bytes + l.ffn_up_exps->bytes;
+    routed_token += (l.ffn_gate_exps->bytes + l.ffn_up_exps->bytes) /
+                    w->n_expert * DS41_N_EXPERT_USED;
+    shared += l.ffn_gate_shexp->bytes + l.ffn_up_shexp->bytes;
+  }
+  /* Both ranks' halves, before either took its rows. */
+  const uint64_t resident =
+      model_resident_bytes(e->model, w) - (routed + shared) / 2 + other;
+  const uint64_t dense =
+      model_resident_bytes(e->model, w, true) - shared / 2 + other;
   const auto beside = [&](uint64_t weights) {
     return available == 0 ? INT64_MAX / 2
                           : (int64_t)available -
-                                (int64_t)(weights + session_reserve);
+                                (int64_t)(weights + kSessionReserve);
   };
-  ds41_tp_rank_room own{beside(resident), keep_experts ? 0 : beside(dense)};
-  ds41_tp_rank_room peer;
+  ds41_tp_offer own{
+      .room = {beside(resident),
+               opt->stream_experts == false ? 0 : beside(dense)},
+      .engram_reads = engram_read_rate(e->engram)};
+  if (opt->expert_cache_bytes)
+    own.room.headroom =
+        std::min(own.room.headroom, (int64_t)opt->expert_cache_bytes -
+                                        (int64_t)(resident - dense));
+  ds41_tp_offer peer;
   std::string error;
   if (!e->tp->communicator->TransferBulk(&own, sizeof own, false, &peer,
                                          sizeof peer, false, nullptr,
                                          &error)) {
-    fprintf(stderr, "ds41: TP drafter placement failed: %s\n", error.c_str());
+    fprintf(stderr, "ds41: the TP ranks could not plan their shares: %s\n",
+            error.c_str());
     return false;
   }
-  const ds41_tp_rank_room& room0 = e->tp->rank == 0 ? own : peer;
-  const ds41_tp_rank_room& room1 = e->tp->rank == 0 ? peer : own;
-  const ds41_tp_drafter_placement placement =
-      ds41_tp_place_drafter(room0, room1, drafter);
+  const ds41_tp_offer& offer0 = e->tp->rank == 0 ? own : peer;
+  const ds41_tp_offer& offer1 = e->tp->rank == 0 ? peer : own;
+  ds41_tp_rank_room room[2] = {offer0.room, offer1.room};
+  e->tp->engram_columns = ds41_tp_engram_columns(
+      offer0.engram_reads, offer1.engram_reads, DS41_ENGRAM_COLS);
+
+  if (e->dspark) {
+    const uint64_t drafter =
+        dspark_resident_bytes(e->dspark) + ds41_dspark_head_bytes(e);
+    const ds41_tp_drafter_placement placement =
+        ds41_tp_place_drafter(room[0], room[1], drafter);
+    gufo::server::Logger::LogFormatted(
+        gufo::server::LogLevel::kInfo, "tp", "%s",
+        ds41_tp_drafter_event(placement, room[0], room[1], drafter).c_str());
+    if (!placement.fits) {
+      fprintf(stderr, "ds41: the DSpark drafter fits neither TP rank\n");
+      return false;
+    }
+    room[placement.rank].headroom -= (int64_t)drafter;
+      e->tp->drafter_rank = (int)placement.rank;
+    if (placement.rank != e->tp->rank) {
+      model_close(&e->dspark->file);
+      delete e->dspark;
+      e->dspark = nullptr;
+    }
+  }
+
+  e->tp->rows = ds41_tp_split_rows(
+      room[0].headroom - (int64_t)kTpRankReserve,
+      room[1].headroom - (int64_t)kTpRankReserve,
+      {.routed_memory = routed / ds41_tp_split::kFfRows,
+       .routed_token = routed_token / ds41_tp_split::kFfRows,
+       .shared_token = shared / ds41_tp_split::kFfRows});
+  const ds41_tp_rows& rows = e->tp->rows;
+  weights_take_ff_rows(w, e->tp->rank, rows);
   gufo::server::Logger::LogFormatted(
-      gufo::server::LogLevel::kInfo, "tp", "%s",
-      ds41_tp_drafter_event(placement, room0, room1, drafter).c_str());
-  if (!placement.fits) {
-    fprintf(stderr, "ds41: the DSpark drafter fits neither TP rank\n");
-    return false;
-  }
-  e->tp->drafter_rank = (int)placement.rank;
-  if (placement.rank != e->tp->rank) {
-    model_close(&e->dspark->file);
-    delete e->dspark;
-    e->dspark = nullptr;
-  }
+      gufo::server::LogLevel::kInfo, "ds41",
+      "event=tp_rank_weights rank=%u heads=%u..%u routed_rows=%" PRIu64
+      "+%" PRIu64 " shared_rows=%" PRIu64 "+%" PRIu64
+      " engram_columns=%u+%u headroom_rank0=%" PRId64
+      " headroom_rank1=%" PRId64 " engram_reads_rank0=%" PRIu64
+      " engram_reads_rank1=%" PRIu64,
+      e->tp->rank, ds41_tp_head0(e->tp),
+      ds41_tp_head0(e->tp) + ds41_tp_split::kHeads - 1, rows.routed,
+      ds41_tp_split::kFfRows - rows.routed, rows.shared,
+      ds41_tp_split::kFfRows - rows.shared, e->tp->engram_columns,
+      DS41_ENGRAM_COLS - e->tp->engram_columns, room[0].headroom,
+      room[1].headroom, offer0.engram_reads, offer1.engram_reads);
   return true;
 }
 
@@ -2037,10 +2139,6 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
       e->tp->communicator = opt->tp;
       e->tp->rank = opt->tp->rank();
       weights_take_rank(e->weights, e->tp->rank);
-      gufo::server::Logger::LogFormatted(
-          gufo::server::LogLevel::kInfo, "ds41",
-          "event=tp_rank_weights rank=%u heads=%u..%u", e->tp->rank,
-          ds41_tp_head0(e->tp), ds41_tp_head0(e->tp) + ds41_tp_split::kHeads - 1);
     }
     {
       e->engram = static_cast<ds41_engram_tables*>(
@@ -2091,24 +2189,24 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
             ? (uint64_t)DS41_N_LAYER * router_elements(e->weights) * sizeof(uint16_t)
             : 0;
     const uint64_t other_bytes = router_bytes + ds41_engine_head_sketch_bytes(e);
-    uint64_t resident =
-        model_resident_bytes(e->model, e->weights, streaming) + other_bytes;
-    if (e->tp && e->dspark &&
-        !place_tp_drafter(
-            e, available,
-            model_resident_bytes(e->model, e->weights, false) + other_bytes,
-            model_resident_bytes(e->model, e->weights, true) + other_bytes,
-            opt->stream_experts == false, 2ull << 30)) {
+    if (e->tp && !plan_tp_ranks(e, opt, available, other_bytes)) {
       ds41_engine_close(e);
       *out = NULL;
       return 1;
     }
+    uint64_t resident =
+        model_resident_bytes(e->model, e->weights, streaming) + other_bytes;
+    /* Experts loaded resident cannot be given back, so a rank that may
+     * stream them keeps room for its wide passes too. */
+    const uint64_t reserve =
+        kSessionReserve +
+        (e->tp && !opt->stream_experts.has_value() ? kTpRankReserve : 0);
     uint64_t needed = resident + dspark_resident_bytes(e->dspark) +
                             (e->tp && e->dspark ? ds41_dspark_head_bytes(e) : 0) +
-                            (2ull << 30);
+                            reserve;
     if (!streaming) {
       const auto decision = gufo::expert_stream::DecideResidency(
-          opt->stream_experts, needed - (2ull << 30), 2ull << 30);
+          opt->stream_experts, needed - reserve, reserve);
       needed = decision.needed_bytes;
       available = decision.available_bytes;
       if (decision.residency == gufo::expert_stream::Residency::kRefused)

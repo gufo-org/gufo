@@ -1,6 +1,7 @@
 #ifndef GUFO_MODELS_DEEPSEEK_V41_FLASH_RUNTIME_TP_PLAN_H_
 #define GUFO_MODELS_DEEPSEEK_V41_FLASH_RUNTIME_TP_PLAN_H_
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 
@@ -9,8 +10,8 @@
  * rank's output columns are those the whole tensor would give, and the
  * pair gathers them (never sums partials). A split keeps a kernel's choice
  * of path: halves stay multiples of 256 rows where the batched FP16 matrix
- * cores need it, hence the uneven shared expert and vocabulary. Every other
- * weight is whole on both ranks. */
+ * cores need it, hence the uneven vocabulary. Every other weight is whole on
+ * both ranks. */
 struct ds41_tp_split {
   /* Attention heads per rank (q_b rows of 512 per head, and their sinks). */
   static constexpr uint32_t kHeads = 32;
@@ -18,12 +19,10 @@ struct ds41_tp_split {
   static constexpr uint64_t kOutputARows = 4096;
   /* attn_output_b and both down projections: model-dim output rows. */
   static constexpr uint64_t kDimRows = 2560;
-  /* Routed experts' gate and up: intermediate rows of each expert. */
-  static constexpr uint64_t kRoutedRows = 1152;
-  /* The shared expert's gate and up (2304 rows): 1152 + 1152, so both ranks'
-   * decode GEMVs take the same time (the dense FP16 kernel runs a 128-row
-   * last block for them in prefill). */
-  static constexpr uint64_t kSharedRows = 1152;
+  /* The intermediate rows (2304) of the routed and of the shared expert's
+   * gate and up when both ranks take half (ds41_tp_rows may move some). */
+  static constexpr uint64_t kFfRows = 2304;
+  static constexpr uint64_t kHalfFfRows = kFfRows / 2;
   /* The output head: 129280 = 64768 + 64512 vocabulary rows, 256-aligned. */
   static constexpr uint64_t kVocabRows = 64768;
 };
@@ -36,6 +35,45 @@ inline uint64_t ds41_tp_first(uint64_t rank0, uint32_t rank) {
 inline uint64_t ds41_tp_count(uint64_t rank0, uint64_t rows, uint32_t rank) {
   return rank == 0 ? rank0 : rows - rank0;
 }
+
+/* The gate and up rows rank 0 computes. The routed experts are nearly all of
+ * the model, so a pair with unequal memory moves their rows to the larger
+ * rank instead of reading them from the smaller one's SSD, and shared expert
+ * rows the other way, which keeps both ranks' decode work even. */
+struct ds41_tp_rows {
+  uint64_t routed = ds41_tp_split::kHalfFfRows;
+  uint64_t shared = ds41_tp_split::kHalfFfRows;
+
+  /* The wider rank's rows: an exchange's blocks have its size. */
+  uint64_t widest_routed() const {
+    return std::max(routed, ds41_tp_split::kFfRows - routed);
+  }
+  uint64_t widest_shared() const {
+    return std::max(shared, ds41_tp_split::kFfRows - shared);
+  }
+};
+
+/* Rank 0's columns of a token's `columns` Engram rows, for the random reads per
+ * second each rank's drive did while loading. Both hold the whole table, so
+ * each reads some columns and the pair gathers them: a slow drive then delays
+ * a new prompt by its share of the reads only. Each rank reads at least one. */
+inline uint32_t ds41_tp_engram_columns(uint64_t reads0, uint64_t reads1,
+                                       uint32_t columns) {
+  if (reads0 == 0 || reads1 == 0)
+    return columns / 2;
+  const double share = (double)reads0 / ((double)reads0 + (double)reads1);
+  return std::clamp<uint32_t>((uint32_t)(share * columns + 0.5), 1,
+                              columns - 1);
+}
+
+/* What one intermediate row of gate and up costs. */
+struct ds41_tp_row_bytes {
+  /* Of every routed expert of every layer: the memory a row takes. */
+  uint64_t routed_memory = 0;
+  /* Read for one token: its routed experts' rows, and the shared expert's. */
+  uint64_t routed_token = 0;
+  uint64_t shared_token = 0;
+};
 
 /* The free memory a rank offers the drafter, exchanged as these bytes. */
 struct ds41_tp_rank_room {
@@ -78,6 +116,38 @@ inline ds41_tp_drafter_placement ds41_tp_place_drafter(
     placement.fits = true;
   }
   return placement;
+}
+
+/* The row split for ranks with this headroom beside their equal shares (and
+ * the drafter, on its rank). While a rank lacks memory for its experts, rows
+ * move to the other in the kernels' blocks of 128, as long as that one keeps
+ * room or at least lacks less. No rank goes below a third of the routed rows:
+ * past that the shared expert cannot even out the decode work. Both ranks
+ * compute it from the same numbers. */
+inline ds41_tp_rows ds41_tp_split_rows(int64_t headroom0, int64_t headroom1,
+                                       const ds41_tp_row_bytes& bytes) {
+  constexpr uint64_t kBlock = 128;
+  constexpr uint64_t kHalf = ds41_tp_split::kHalfFfRows;
+  constexpr uint64_t kMostMoved = kHalf - ds41_tp_split::kFfRows / 3;
+  const bool to_rank0 = headroom1 < headroom0;
+  int64_t giver = to_rank0 ? headroom1 : headroom0;
+  int64_t taker = to_rank0 ? headroom0 : headroom1;
+  const int64_t block = (int64_t)(kBlock * bytes.routed_memory);
+  uint64_t moved = 0;
+  while (giver < 0 && moved < kMostMoved &&
+         taker - block >= std::min<int64_t>(0, giver + block)) {
+    giver += block;
+    taker -= block;
+    moved += kBlock;
+  }
+  if (moved == 0 || bytes.shared_token == 0)
+    return {};
+  const uint64_t back = std::min<uint64_t>(
+      kHalf - kBlock,
+      (moved * bytes.routed_token / bytes.shared_token + kBlock / 2) / kBlock *
+          kBlock);
+  return to_rank0 ? ds41_tp_rows{kHalf + moved, kHalf - back}
+                  : ds41_tp_rows{kHalf - moved, kHalf + back};
 }
 
 /* The placement as a log event's fields, for both ranks to log the same. */

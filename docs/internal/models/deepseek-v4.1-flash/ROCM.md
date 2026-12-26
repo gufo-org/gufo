@@ -210,9 +210,9 @@ take every token in every call, so their exchanges pair one for one.
 
 **Split.** Each rank computes 32 of the 64 query heads; half of `o_a`'s rows
 (4,096); `o_b`, the shared and routed down projections 2,560 of 5,120; routed
-gate and up 1,152 of 2,304 per expert; shared gate and up 1,280 and 1,024; the
-head 64,768 and 64,512 of the vocabulary. The rest (embeddings, `q_a`, KV,
-router, HC mix, Engram) is replicated. After each split product the ranks
+and shared gate and up 1,152 of 2,304 rows; the head 64,768 and 64,512 of the
+vocabulary. The rest (embeddings, `q_a`, KV, router, HC mix, Engram) is
+replicated. After each split product the ranks
 exchange their column blocks (`GatherColumns`), so both hold the full result
 with the same arithmetic as one host. A decode layer has four exchanges (oa,
 attention output, shared and routed mid in one region, sd): 161 per token, about
@@ -231,11 +231,26 @@ once its sessions exist, and rank 0's automatic prompt cache stays within it:
 on December 19, 2026 rank 0's own automatic size of 10.85 GB became rank 1's
 4.98 GB.
 
+**Uneven split.** The ranks trade their free memory and their drives' random
+read rate once while loading (`plan_tp_ranks`), so both compute the same plan
+(`tp_plan.h`) and log it as `tp_rank_weights`:
+
+- *Experts.* While a rank lacks room for its half, routed gate and up rows move
+  to the other in blocks of 128 (10 GiB of `UD-Q4_K_XL` each), at most 384, and
+  only while that one keeps 10 GiB beside its weights. Shared gate and up rows
+  move back so that both ranks read about the same bytes per decoded token. For
+  a 128 and a 192 GiB host with `UD-Q4_K_XL` that gives 768 + 1,536 routed and
+  2,176 + 128 shared rows, or 896 + 1,408 and 1,920 + 384 with the drafter on
+  the larger host.
+- *Engram.* Both hosts hold the table, and each reads only some of a token's 24
+  columns, in proportion to its drive's rate; the pair gathers them like any
+  other split. The rows come from the SSD as on one host.
+
 **Streamed experts.** Each rank decides from its own memory
 (`DecideResidency`), so one can stream while the other is resident. A
 streaming rank's store reads its own rows only: each expert's gate, up and
 down rows are one contiguous range each, a whole expert apart in the file
-(`Source::stride`), so an expert costs half the bytes to read and to keep, and
+(`Source::stride`), so an expert costs only the rank's part of its bytes to read and to keep, and
 such a cache has no tails file. The exchanges don't depend on residency: both ranks
 issue the same gathers in the same order, and the shared-row gather leaves
 before the rank waits for its missing experts.

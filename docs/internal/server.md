@@ -1662,11 +1662,12 @@ and keeps its half of rank 0's checkpoints. Other models refuse
   and MoE block.
 - DeepSeek V4.1 Flash: each host holds its half of the rows of every split
   tensor, routed experts included (about 93 GiB per host for `UD-Q2_K_XL`; the
-  Engram tables stay on disk). Each rank decides alone whether its half fits
-  in memory: one that doesn't fit streams its half of the routed experts from
-  its own SSD through an expert cache, so the hosts may differ in memory size.
-  The ranks exchange
-  their halves of each split output over the link, so each one sees the full
+  Engram tables stay on disk). The hosts may differ in memory size: while they
+  load, rows of the routed experts move to the one with more room, and a rank
+  whose share still doesn't fit streams it from its own SSD through an expert
+  cache. Each rank reads the share of the Engram rows its drive's measured
+  speed allows. The log line `tp_rank_weights` has the split. The ranks exchange
+  their parts of each split output over the link, so each one sees the full
   result one host computes, and greedy output matches one host's. With
   `--speculative dspark` the drafter loads on the rank with more memory left,
   which logs `tp_drafter_placement`; the pair fails to start when it fits

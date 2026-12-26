@@ -362,15 +362,32 @@ struct EngramAhead {
 };
 
 /* Pinned host rows of a batch's Engram layer: rows below split in lo, the
- * rest in hi (a wide batch's extra rows, allocated while it runs). */
+ * rest in hi (a wide batch's extra rows, allocated while it runs). A TP2 rank
+ * packs the columns it reads. */
 struct HostRows {
   float* lo = nullptr;
   float* hi = nullptr;
   uint64_t split = UINT64_MAX;
-  float* row(uint64_t t) const {
-    return t < split ? lo + t * kEngramIn : hi + (t - split) * kEngramIn;
+  float* row(uint64_t t, uint64_t width) const {
+    return t < split ? lo + t * width : hi + (t - split) * width;
   }
 };
+
+/* The columns of each token's Engram rows this GPU's host reads: all of them,
+ * or a TP2 rank's share. */
+struct EngramColumns {
+  uint32_t first = 0;
+  uint32_t count = DS41_ENGRAM_COLS;
+  uint64_t width() const { return (uint64_t)count * DS41_ENGRAM_HEAD_DIM; }
+};
+EngramColumns engram_columns(const ds41_engine* engine) {
+  const ds41_tp* tp = engine->tp;
+  if (!tp)
+    return {};
+  return tp->rank == 0 ? EngramColumns{0, tp->engram_columns}
+                       : EngramColumns{tp->engram_columns,
+                                       DS41_ENGRAM_COLS - tp->engram_columns};
+}
 
 /* Persistent worker pool for parallel Engram row reads + dequant jobs. Jobs run
  * strictly in FIFO submission order (layer 1 before layer 14, current batch
@@ -384,7 +401,8 @@ public:
 
   uint64_t Submit(const ds41_engine* engine, const int64_t* rows, uint32_t n,
                   HostRows out) {
-    const uint64_t count = (uint64_t)n * DS41_ENGRAM_COLS;
+    const EngramColumns columns = engram_columns(engine);
+    const uint64_t count = (uint64_t)n * columns.count;
     if (!engine->expert_store)
       keeper_.Touch(engine->engram->file.shard_fd[0]);
     std::unique_lock<std::mutex> lock(mu_);
@@ -394,6 +412,7 @@ public:
     Job& j = ring_[(ticket - 1) % kRing];
     j.engine = engine;
     j.rows = rows;
+    j.columns = columns;
     j.out = out;
     j.count = count;
     j.chunk = Chunk(count);
@@ -437,7 +456,8 @@ public:
 private:
   struct Job {
     const ds41_engine* engine = nullptr;
-    const int64_t* rows = nullptr;
+    const int64_t* rows = nullptr;  // [token][DS41_ENGRAM_COLS]
+    EngramColumns columns;
     HostRows out;
     uint64_t count = 0;
     uint64_t chunk = kEngramRowsPerThread;
@@ -508,6 +528,7 @@ private:
       EngramRowCache* const cache = e->rows;
       const uint32_t type = table->type;
       const int64_t* rows = job->rows;
+      const EngramColumns columns = job->columns;
       const HostRows out = job->out;
       const uint64_t count = job->count;
       const uint64_t chunk = job->chunk;
@@ -524,19 +545,22 @@ private:
         for (uint64_t i = i0; i < end; ++i) {
           if (!job->ok.load(std::memory_order_relaxed))
             break;
-          float* dst = out.row(i / DS41_ENGRAM_COLS) +
-                       (i % DS41_ENGRAM_COLS) * DS41_ENGRAM_HEAD_DIM;
-          if (rows[i] < 0) {
+          const uint64_t t = i / columns.count, column = i % columns.count;
+          float* dst =
+              out.row(t, columns.width()) + column * DS41_ENGRAM_HEAD_DIM;
+          const int64_t row =
+              rows[t * DS41_ENGRAM_COLS + columns.first + column];
+          if (row < 0) {
             std::fill_n(dst, DS41_ENGRAM_HEAD_DIM, 0.0f);
             continue;
           }
-          const uint64_t at = base + (uint64_t)rows[i] * row_bytes;
-          bool ok = cache && cache->Get(rows[i], raw.data());
+          const uint64_t at = base + (uint64_t)row * row_bytes;
+          bool ok = cache && cache->Get(row, raw.data());
           if (!ok) {
             ok = gufo::platform::ReadFileAt(fd, raw.data(), row_bytes, at) ==
                  row_bytes;
             if (ok && cache)
-              cache->Put(rows[i], raw.data());
+              cache->Put(row, raw.data());
           }
           if (!ok || !dequant_row(type, raw.data(), dst, DS41_ENGRAM_HEAD_DIM))
             job->ok.store(false, std::memory_order_relaxed);
@@ -1329,16 +1353,22 @@ bool engram_tail_matches(const int64_t* tail,
   return std::equal(now, now + DS41_ENGRAM_MAX_NGRAM - 1, tail);
 }
 
-/* Adds layer il's Engram term from rows read by engram_pool. */
+/* Adds layer il's Engram term from rows read by engram_pool; a TP2 pair
+ * gathers the columns its ranks read. */
 bool engram(ds41_decoder* d, uint32_t il, HostRows rows, uint32_t n) {
   const ds41_layer_weights* l = &d->engine->weights->layer[il];
   const uint64_t lo = std::min<uint64_t>(n, rows.split),
-                 row_bytes = (uint64_t)kEngramIn * sizeof(float);
-  if (hipMemcpyAsync(d->engram_in, rows.lo, lo * row_bytes,
-                     hipMemcpyHostToDevice, 0) != hipSuccess ||
-      (n > lo && hipMemcpyAsync(d->engram_in + lo * kEngramIn, rows.hi,
-                                (n - lo) * row_bytes, hipMemcpyHostToDevice,
-                                0) != hipSuccess))
+                 width = engram_columns(d->engine).width(),
+                 row_bytes = width * sizeof(float);
+  const ds41_tp* tp = d->engine->tp;
+  float* in = tp ? static_cast<float*>(tp_own(d)) : d->engram_in;
+  if (hipMemcpyAsync(in, rows.lo, lo * row_bytes, hipMemcpyHostToDevice, 0) !=
+          hipSuccess ||
+      (n > lo && hipMemcpyAsync(in + lo * width, rows.hi, (n - lo) * row_bytes,
+                                hipMemcpyHostToDevice, 0) != hipSuccess) ||
+      (tp && !tp_gather(d, in, d->engram_in, n, kEngramIn,
+                        (uint64_t)tp->engram_columns * DS41_ENGRAM_HEAD_DIM,
+                        sizeof(float))))
     return false;
   if (!linear(d, l->engram_kv, d->engram_in, d->engram_kv, n) ||
       !lora_add(d, il, DS41_LORA_ENGRAM_KV, d->engram_in, false, d->engram_kv,
@@ -2171,8 +2201,8 @@ bool shared_moe(ds41_decoder* d, const ds41_layer_weights* l, uint32_t n,
     return false;
   if (act_only)
     return true;
-  if (tp && !tp_gather(d, sm, d->sm, n, DS41_N_FF_EXP,
-                       ds41_tp_split::kSharedRows, sizeof(float)))
+  if (tp && !tp_gather(d, sm, d->sm, n, DS41_N_FF_EXP, tp->rows.shared,
+                       sizeof(float)))
     return false;
   return linear(d, l->ffn_down_shexp, d->sm, d->sd, n) &&
          lora_add(d, (uint32_t)(l - d->engine->weights->layer),
@@ -2386,9 +2416,9 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   /* The shared expert's SwiGLU rows lead the scratch; the routed rows
    * follow, so one exchange gathers both. */
   const uint64_t mid_offset =
-      tp ? gufo::distributed::GatherBlockBytes(
-               n, ds41_tp_split::kSharedRows,
-               DS41_N_FF_EXP - ds41_tp_split::kSharedRows, sizeof(float))
+      tp ? gufo::distributed::GatherBlockBytes(n, tp->rows.shared,
+                                               DS41_N_FF_EXP - tp->rows.shared,
+                                               sizeof(float))
          : 0;
   float* mid =
       tp ? reinterpret_cast<float*>(static_cast<char*>(tp_own(d)) + mid_offset)
@@ -2513,17 +2543,33 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
    * Whether a rank streams its experts must not change this: one may while
    * its peer holds them all, and both make the same exchanges. */
   const bool overlap = tp && n >= kOverlapRows && f16_gate && f16_down;
-  gufo::distributed::StartedGather sm_gather;
+  /* The shared rows leave in two parts when an uneven split makes them
+   * larger than one exchange. */
+  gufo::distributed::StartedGather sm_gather[2];
+  const uint32_t sm_parts =
+      overlap && gufo::distributed::GatherBlockBytes(
+                     n, tp->rows.widest_shared(), 0, sizeof(float)) >
+                     tp->communicator->MaxPartialBytes()
+          ? 2
+          : 1;
   const auto start_shared_gather = [&] {
-    return gufo::distributed::StartGather(
-        *tp->communicator, tp_own(d),
-        {.offset = 0,
-         .out = d->sm,
-         .rows = n,
-         .cols0 = ds41_tp_split::kSharedRows,
-         .cols1 = DS41_N_FF_EXP - ds41_tp_split::kSharedRows,
-         .element_bytes = sizeof(float)},
-        nullptr, &sm_gather, &tp->error);
+    const uint32_t cols = (uint32_t)(l->ffn_gate_shexp->dim[1]);
+    for (uint32_t i = 0; i < sm_parts; i++) {
+      const uint64_t r = (uint64_t)n * i / sm_parts;
+      const uint64_t end = (uint64_t)n * (i + 1) / sm_parts;
+      if (!gufo::distributed::StartGather(
+              *tp->communicator,
+              static_cast<const float*>(tp_own(d)) + r * cols,
+              {.offset = 0,
+               .out = d->sm + r * DS41_N_FF_EXP,
+               .rows = end - r,
+               .cols0 = tp->rows.shared,
+               .cols1 = DS41_N_FF_EXP - tp->rows.shared,
+               .element_bytes = sizeof(float)},
+              nullptr, &sm_gather[i], &tp->error))
+        return false;
+    }
+    return true;
   };
   const void* gate = nullptr;
   const void* up = nullptr;
@@ -2859,10 +2905,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
      * after the first part. At most two gathers are started and unfinished.
      * Every row's products are the unsplit call's (the kernel's tiles do not
      * change), so results are unchanged. */
-    const uint64_t row_bytes =
-        std::max<uint64_t>(ds41_tp_split::kRoutedRows,
-                           DS41_N_FF_EXP - ds41_tp_split::kRoutedRows) *
-        sizeof(uint16_t);
+    const uint64_t row_bytes = tp->rows.widest_routed() * sizeof(uint16_t);
     const uint64_t per = std::max<uint64_t>(
         1, (tp->communicator->MaxPartialBytes() - 16) / row_bytes);
     constexpr uint32_t kMaxParts = 16;
@@ -2891,20 +2934,22 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       if (i >= 2) {
         gufo::distributed::FinishGather(chunk[i - 2], nullptr);
         finished[i - 2] = true;
+      } else if (i == 0 && sm_parts == 2) {
+        gufo::distributed::FinishGather(sm_gather[0], nullptr);
       }
       const uint64_t r = bound[i], m = bound[i + 1] - bound[i];
       if (!gufo::distributed::StartGather(
-              *tp->communicator, mid16_own + r * ds41_tp_split::kRoutedRows,
+              *tp->communicator, mid16_own + r * ff,
               {.offset = 0,
                .out = mid16 + r * DS41_N_FF_EXP,
                .rows = m,
-               .cols0 = ds41_tp_split::kRoutedRows,
-               .cols1 = DS41_N_FF_EXP - ds41_tp_split::kRoutedRows,
+               .cols0 = tp->rows.routed,
+               .cols1 = DS41_N_FF_EXP - tp->rows.routed,
                .element_bytes = sizeof(uint16_t)},
               nullptr, &chunk[i], &tp->error))
         return false;
       if (i == 0) {
-        gufo::distributed::FinishGather(sm_gather, nullptr);
+        gufo::distributed::FinishGather(sm_gather[sm_parts - 1], nullptr);
         if (!linear(d, l->ffn_down_shexp, d->sm, d->sd, n))
           return false;
       }
@@ -2926,14 +2971,14 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
         {.offset = 0,
          .out = d->sm,
          .rows = n,
-         .cols0 = ds41_tp_split::kSharedRows,
-         .cols1 = DS41_N_FF_EXP - ds41_tp_split::kSharedRows,
+         .cols0 = tp->rows.shared,
+         .cols1 = DS41_N_FF_EXP - tp->rows.shared,
          .element_bytes = sizeof(float)},
         {.offset = mid_offset,
          .out = mid_out,
          .rows = (size_t)rows,
-         .cols0 = ds41_tp_split::kRoutedRows,
-         .cols1 = DS41_N_FF_EXP - ds41_tp_split::kRoutedRows,
+         .cols0 = tp->rows.routed,
+         .cols1 = DS41_N_FF_EXP - tp->rows.routed,
          .element_bytes = mid_bytes}};
     const uint64_t region =
         mid_offset + gufo::distributed::GatherBlockBytes(
@@ -2942,10 +2987,10 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
         region <= tp->communicator->MaxPartialBytes()
             ? gufo::distributed::QueueGather(*tp->communicator, tp_own(d),
                                              blocks, nullptr, &tp->error)
-            : tp_gather(d, tp_own(d), d->sm, n, DS41_N_FF_EXP,
-                        ds41_tp_split::kSharedRows, sizeof(float)) &&
+            : tp_gather(d, tp_own(d), d->sm, n, DS41_N_FF_EXP, tp->rows.shared,
+                        sizeof(float)) &&
                   tp_gather(d, mid, mid_out, rows, DS41_N_FF_EXP,
-                            ds41_tp_split::kRoutedRows, mid_bytes);
+                            tp->rows.routed, mid_bytes);
     if (!gathered || !linear(d, l->ffn_down_shexp, d->sm, d->sd, n))
       return false;
   }
@@ -3299,18 +3344,22 @@ std::shared_ptr<SharedActivations> make_activations(ds41_engine* engine,
                               DS41_N_HEAD * DS41_V41_ATTN_PARTIAL_PER_HEAD},
     };
     /* A TP2 rank's largest block before its gather: its o_a rows, its
-     * SwiGLU rows or its logits. */
+     * SwiGLU rows, its Engram columns or its logits. */
     if (engine->tp) {
       /* Its shared expert's SwiGLU rows, then its routed rows: FP16 in
        * batches, FP32 in decode batches. */
-      const uint64_t shared = cap * ds41_tp_split::kSharedRows + 4;
-      const uint64_t routed =
-          std::max(cap * DS41_N_EXPERT_USED * ds41_tp_split::kRoutedRows / 2,
-                   (uint64_t)DS41_V41_GEMV_MAX_TOKENS * DS41_N_EXPERT_USED *
-                       ds41_tp_split::kRoutedRows);
+      const uint64_t shared = cap * engine->tp->rows.widest_shared() + 4;
+      const uint64_t widest = engine->tp->rows.widest_routed();
+      const uint64_t widest_columns =
+          std::max(engine->tp->engram_columns,
+                   DS41_ENGRAM_COLS - engine->tp->engram_columns);
+      const uint64_t routed = std::max(
+          cap * DS41_N_EXPERT_USED * widest / 2,
+          (uint64_t)DS41_V41_GEMV_MAX_TOKENS * DS41_N_EXPERT_USED * widest);
       buffers.push_back(
           {&a.tp_own,
            std::max({cap * ds41_tp_split::kOutputARows, shared + routed,
+                     cap * widest_columns * DS41_ENGRAM_HEAD_DIM,
                      (uint64_t)kLogitRows * ds41_tp_split::kVocabRows})});
     }
     return buffers;
