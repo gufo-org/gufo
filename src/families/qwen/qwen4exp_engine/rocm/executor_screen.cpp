@@ -7,9 +7,9 @@
 #include <gufo/ext/experimental/hip_utils.hpp>
 #include <mutex>
 
-#include "src/families/qwen/qwen4exp_engine/rocm/buffer_sink.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
+#include "src/runtime/hip/buffer_sink.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
 namespace {
@@ -33,7 +33,7 @@ struct Executor::ScreenList {
   std::array<float, kKeptEntries> logits;
 };
 
-bool Executor::AllocateScreen(BufferSink& sink) {
+bool Executor::AllocateScreen(hip::BufferSink& sink) {
   const std::size_t vocab = config().vocab_size;
   // Zeroed once; every screened head leaves the words zero again.
   screen_scratch_ =

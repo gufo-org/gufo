@@ -74,8 +74,14 @@ std::string ModelNeedLine(std::string_view kind) {
       << " host_mib=" << mib(need->host_bytes)
       << " growth_mib=" << mib(need->growth_bytes)
       << " flexible_mib=" << mib(flexible);
-  if (need->error_bytes)
+  if (need->error_bytes) {
     out << " error_mib=" << mib(*need->error_bytes);
+    const std::uint64_t announced = need->gpu_bytes();
+    if ((fixed > announced ? fixed - announced : announced - fixed) >
+        *need->error_bytes)
+      out << " note=\"the count is further off than its error allows; the "
+             "model serves as usual\"";
+  }
   return out.str();
 }
 

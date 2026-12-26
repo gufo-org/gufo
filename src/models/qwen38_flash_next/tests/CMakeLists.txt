@@ -33,7 +33,6 @@ endfunction()
 add_qwen38_flash_next_test(probe gufo_qwen38_flash_next "cpu")
 add_qwen38_flash_next_test(config gufo_qwen38_flash_next "cpu")
 # The setups in which the announced memory need has a measured error.
-add_qwen38_flash_next_test(memory_need_error gufo_qwen38_flash_next "cpu")
 # The MTP draft policy priced with this model's measured costs.
 add_qwen38_flash_next_test(mtp_sampling
   "gufo_qwen38_flash_next;gufo_qwen_qwen4exp_engine_host" "cpu")

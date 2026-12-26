@@ -1,5 +1,5 @@
-#ifndef GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_ROCM_BUFFER_SINK_HPP_
-#define GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_ROCM_BUFFER_SINK_HPP_
+#ifndef GUFO_CORE_HIP_BUFFER_SINK_HPP_
+#define GUFO_CORE_HIP_BUFFER_SINK_HPP_
 
 #include <hip/hip_runtime.h>
 
@@ -8,16 +8,15 @@
 #include <string>
 #include <vector>
 
-#include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 #include "src/runtime/hip/heap_placement.hpp"
 #include "src/runtime/hip/host_allocations.hpp"
 #include "src/runtime/hip/managed_alloc.hpp"
 
-namespace gufo::models::qwen4exp::rocm {
+namespace gufo::hip {
 
-/// Where the executor's load-time buffers come from (Executor::TakeBuffers):
-/// the allocator, or a counter that adds up the same requests. One walk serves
-/// both, so the announced need cannot miss a buffer the load makes.
+/// Where an engine's load-time buffers come from: the allocator, or a counter
+/// that adds up the same requests. One walk serves both, so the announced need
+/// cannot miss a buffer the load makes.
 class BufferSink {
 public:
   BufferSink() = default;
@@ -71,42 +70,55 @@ protected:
 
 class AllocatingSink final : public BufferSink {
 public:
-  AllocatingSink(std::vector<void*>& device, hip::HostAllocations& host,
+  AllocatingSink(std::vector<void*>& device, HostAllocations& host,
                  std::string* error)
       : device_(device), host_(host), error_(error) {}
 
 private:
   void* Device(std::size_t bytes) override {
-    void* p = Alloc<std::byte>(device_, bytes, error_);
-    Count(p != nullptr, bytes);
+    void* p = nullptr;
+    if (Count(AllocateDevice(&p, bytes) == hipSuccess, bytes)) {
+      (void)hipMemset(p, 0, bytes);
+    } else {
+      p = nullptr;
+      if (error_ != nullptr)
+        *error_ = "allocation of " + std::to_string(bytes) + " bytes failed";
+    }
+    device_.push_back(p);
     return p;
   }
   bool PinnedBytes(void** pointer, std::size_t bytes, const char* what,
                    unsigned flags) override {
     const bool done =
-        Count(Check(host_.Allocate(pointer, bytes, flags), what, error_), 0);
+        Count(Check(host_.Allocate(pointer, bytes, flags), what), 0);
     host_bytes_ += done ? bytes : 0;
     return done;
   }
   bool MappedView(void** pointer, void* pinned, const char* what) override {
-    return Count(
-        Check(hipHostGetDevicePointer(pointer, pinned, 0), what, error_), 0);
+    return Count(Check(hipHostGetDevicePointer(pointer, pinned, 0), what), 0);
   }
   bool LooseBytes(void** pointer, std::size_t bytes, const char* what,
                   bool heap) override {
-    return Count(Check(heap ? hipMalloc(pointer, bytes)
-                            : hip::AllocateDevice(pointer, bytes),
-                       what, error_),
-                 bytes);
+    return Count(
+        Check(heap ? hipMalloc(pointer, bytes) : AllocateDevice(pointer, bytes),
+              what),
+        bytes);
+  }
+  bool Check(hipError_t status, const char* what) {
+    if (status == hipSuccess)
+      return true;
+    if (error_ != nullptr)
+      *error_ = std::string(what) + ": " + hipGetErrorString(status);
+    return false;
   }
   bool Count(bool done, std::size_t bytes) noexcept {
     ok_ = ok_ && done;
-    bytes_ += done ? hip::DeviceHeapBytes(bytes) : 0;
+    bytes_ += done ? DeviceHeapBytes(bytes) : 0;
     return done;
   }
 
   std::vector<void*>& device_;
-  hip::HostAllocations& host_;
+  HostAllocations& host_;
   std::string* error_;
 };
 
@@ -116,7 +128,7 @@ private:
 class CountingSink final : public BufferSink {
 private:
   void* Device(std::size_t bytes) override {
-    bytes_ += hip::DeviceHeapBytes(bytes);
+    bytes_ += DeviceHeapBytes(bytes);
     return &nothing_;
   }
   bool PinnedBytes(void**, std::size_t bytes, const char*, unsigned) override {
@@ -125,13 +137,13 @@ private:
   }
   bool MappedView(void**, void*, const char*) override { return true; }
   bool LooseBytes(void**, std::size_t bytes, const char*, bool) override {
-    bytes_ += hip::DeviceHeapBytes(bytes);
+    bytes_ += DeviceHeapBytes(bytes);
     return true;
   }
 
   std::byte nothing_{};
 };
 
-}  // namespace gufo::models::qwen4exp::rocm
+}  // namespace gufo::hip
 
-#endif  // GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_ROCM_BUFFER_SINK_HPP_
+#endif  // GUFO_CORE_HIP_BUFFER_SINK_HPP_
