@@ -1180,7 +1180,7 @@ std::size_t Runtime::MissingBytes(std::string_view prefix) const {
   std::size_t bytes = 0;
   for (const auto& [name, w] : weights_.Group(prefix))
     if (!device_weights_.contains(name))
-      bytes += w->bytes / (w->bf16 ? 1 : 2);
+      bytes += w->DeviceBytes();
   return bytes;
 }
 

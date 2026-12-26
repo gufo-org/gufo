@@ -7,6 +7,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <initializer_list>
 #include <limits>
@@ -57,10 +58,16 @@ public:
   DeviceArray(const DeviceArray&) = delete;
   DeviceArray& operator=(const DeviceArray&) = delete;
 
-  /// Grows to at least `count` elements; contents are not kept.
-  void Reserve(std::size_t count) {
+  /// Grows to at least `count` elements; contents are not kept. With
+  /// `counting` the request is only added up and there is no memory.
+  void Reserve(std::size_t count, gufo::hip::BufferSink* counting = nullptr) {
     if (count <= count_)
       return;
+    if (counting != nullptr) {
+      (void)counting->Loose(&data_, count * sizeof(T), "buffer");
+      count_ = count;
+      return;
+    }
     Free();
     RequireHip(hipMalloc(reinterpret_cast<void**>(&data_), count * sizeof(T)),
                "hipMalloc");
@@ -119,7 +126,15 @@ KvCache::~KvCache() {
     (void)hipFree(values_);
 }
 
+/// Bytes of the keys, and of the values, of a cache.
+std::size_t CacheBytes(const BackboneConfig& c, std::size_t capacity) {
+  return c.layers * c.kv_heads * capacity * c.head_dim * sizeof(std::uint16_t);
+}
+
 struct Backbone::Impl {
+  /// Set in an object that only adds up what the load and a song would take:
+  /// it has no device and serves nothing else.
+  gufo::hip::BufferSink* counting{nullptr};
   BackboneConfig config;
   std::unique_ptr<SafetensorsFile> file;
   void* weights_allocation{nullptr};
@@ -182,9 +197,13 @@ struct Backbone::Impl {
   }
   float* Norm(std::string_view name, std::uint64_t size) {
     const std::array<std::uint64_t, 1> shape{size};
-    const std::vector<float> host =
-        file->ReadFloat(file->Require(name, "BF16", shape));
+    const TensorInfo& tensor = file->Require(name, "BF16", shape);
     float* device = nullptr;
+    if (counting != nullptr) {
+      (void)counting->Loose(&device, size * sizeof(float), "norm");
+      return nullptr;
+    }
+    const std::vector<float> host = file->ReadFloat(tensor);
     RequireHip(hipMalloc(reinterpret_cast<void**>(&device),
                          host.size() * sizeof(float)),
                "hipMalloc norm");
@@ -208,6 +227,13 @@ struct Backbone::Impl {
     const std::size_t common = static_cast<std::size_t>(
         std::ranges::max_element(residues) - residues.begin());
     const std::size_t shift = (256 - common) % 256;
+    if (counting != nullptr) {
+      (void)counting->Loose(&weights_allocation, file->payload_size() + shift,
+                            "weights");
+      // The addresses in the file tell the tensors apart.
+      weights = file->payload();
+      return;
+    }
     RequireHip(hipMalloc(&weights_allocation, file->payload_size() + shift),
                "hipMalloc weights");
     auto* device = static_cast<std::uint8_t*>(weights_allocation) + shift;
@@ -289,7 +315,7 @@ struct Backbone::Impl {
                                      {w.down, c.hidden, c.intermediate}});
     }
     sources.push_back({lm_head, c.vocabulary, c.hidden});
-    if (!packed_weights.Pack(sources, stream))
+    if (!packed_weights.Pack(sources, stream, counting))
       throw std::runtime_error("no memory for the YuE2 packed decode weights");
   }
 
@@ -311,19 +337,19 @@ struct Backbone::Impl {
     if (rows <= rows_reserved)
       return;
     const auto& c = config;
-    hidden.Reserve(rows * c.hidden);
-    q.Reserve(rows * c.heads * c.head_dim);
-    k.Reserve(rows * c.kv_heads * c.head_dim);
-    v.Reserve(rows * c.kv_heads * c.head_dim);
-    o.Reserve(rows * c.hidden);
-    gate.Reserve(rows * c.intermediate);
-    up.Reserve(rows * c.intermediate);
-    ffn.Reserve(rows * c.hidden);
-    query_heads.Reserve(rows * c.heads * c.head_dim);
-    attention.Reserve(rows * c.heads * c.head_dim);
-    scratch.Reserve(rows * std::max(c.hidden, c.intermediate));
-    ids.Reserve(rows);
-    limits.Reserve(rows);
+    hidden.Reserve(rows * c.hidden, counting);
+    q.Reserve(rows * c.heads * c.head_dim, counting);
+    k.Reserve(rows * c.kv_heads * c.head_dim, counting);
+    v.Reserve(rows * c.kv_heads * c.head_dim, counting);
+    o.Reserve(rows * c.hidden, counting);
+    gate.Reserve(rows * c.intermediate, counting);
+    up.Reserve(rows * c.intermediate, counting);
+    ffn.Reserve(rows * c.hidden, counting);
+    query_heads.Reserve(rows * c.heads * c.head_dim, counting);
+    attention.Reserve(rows * c.heads * c.head_dim, counting);
+    scratch.Reserve(rows * std::max(c.hidden, c.intermediate), counting);
+    ids.Reserve(rows, counting);
+    limits.Reserve(rows, counting);
     rows_reserved = rows;
   }
 
@@ -392,7 +418,8 @@ struct Backbone::Impl {
   void EnsureDecodeScratch(std::size_t keys) {
     if (keys <= decode_scratch_capacity)
       return;
-    decode_scratch.Reserve(eager::DecodeAttentionScratch(keys, config.heads));
+    decode_scratch.Reserve(eager::DecodeAttentionScratch(keys, config.heads),
+                           counting);
     decode_scratch_capacity = keys;
   }
 
@@ -684,28 +711,42 @@ struct Backbone::Impl {
     LaunchVelocityOutput(projected.get(), llm2vae_bias, frames, out, stream);
   }
 
+  /// The buffers of an acoustic chunk after a prefix of `prefix_tokens`.
+  void ReserveAcoustic(std::size_t prefix_tokens, std::size_t frames) {
+    const auto& c = config;
+    const std::size_t rows = frames + 2;
+    ReserveRows(rows);
+    nar_keys.Reserve(c.kv_heads * rows * c.head_dim, counting);
+    nar_values.Reserve(c.kv_heads * rows * c.head_dim, counting);
+    const std::size_t elements = frames * c.latent_dim;
+    state.Reserve(elements, counting);
+    midpoint.Reserve(elements, counting);
+    first.Reserve(elements, counting);
+    second.Reserve(elements, counting);
+    projected.Reserve(rows * c.latent_dim, counting);
+    nar_values_t.Reserve(c.kv_heads * c.head_dim * NarValuePitch(rows),
+                         counting);
+    prefix_values_t.Reserve(c.layers * PrefixValuesLayer(prefix_tokens),
+                            counting);
+  }
+
+  /// Elements of one layer in `prefix_values_t`.
+  [[nodiscard]] std::size_t PrefixValuesLayer(std::size_t tokens) const {
+    return config.kv_heads * config.head_dim *
+           NarValuePitch(static_cast<std::uint32_t>(tokens));
+  }
+
   void PrepareAcoustic(const KvCache& prefix, std::size_t frames) {
     const auto& c = config;
     const std::size_t rows = frames + 2;
     if (frames == 0 || rows > c.max_latent_frames ||
         prefix.length_ + rows > c.context)
       throw std::length_error("YuE2 acoustic chunk exceeds the model context");
-    ReserveRows(rows);
-    nar_keys.Reserve(c.kv_heads * rows * c.head_dim);
-    nar_values.Reserve(c.kv_heads * rows * c.head_dim);
-    const std::size_t elements = frames * c.latent_dim;
-    state.Reserve(elements);
-    midpoint.Reserve(elements);
-    first.Reserve(elements);
-    second.Reserve(elements);
-    projected.Reserve(rows * c.latent_dim);
-    nar_values_t.Reserve(c.kv_heads * c.head_dim * NarValuePitch(rows));
+    ReserveAcoustic(prefix.length_, frames);
     // The prefix is frozen for every velocity evaluation: transpose its
     // values once.
     const auto count = static_cast<std::uint32_t>(prefix.length_);
-    const std::size_t pitch = NarValuePitch(count);
-    const std::size_t layer = c.kv_heads * c.head_dim * pitch;
-    prefix_values_t.Reserve(c.layers * layer);
+    const std::size_t layer = PrefixValuesLayer(prefix.length_);
     for (std::size_t l = 0; l < c.layers; ++l)
       LaunchTransposeValues(
           prefix.values_ + l * c.kv_heads * prefix.capacity_ * c.head_dim,
@@ -752,6 +793,41 @@ std::unique_ptr<Backbone> Backbone::Create(
   }
 }
 
+Backbone::SongBytes Backbone::Count(const std::filesystem::path& model_root,
+                                    const BackboneConfig& config,
+                                    const SongSize& song,
+                                    gufo::hip::LoadCount& count) {
+  std::string error;
+  Impl load;
+  load.config = config;
+  load.file = SafetensorsFile::Open(model_root / "model.safetensors", &error);
+  if (!load.file)
+    throw std::runtime_error(error);
+  load.counting = &count.weights;
+  load.Upload();
+  load.Resolve();
+  load.PackDecode();
+  load.counting = &count.buffers;
+  const std::size_t before = count.buffers.bytes();
+  load.ReserveRows(kPrefillRows);
+  const std::size_t rows = count.buffers.bytes() - before;
+  load.rotary.Reserve(config.context * config.head_dim, load.counting);
+
+  // The rows of an acoustic chunk replace the ones of the load.
+  const std::size_t tokens = song.score_tokens + song.frames;
+  gufo::hip::CountingSink cache;
+  void* none = nullptr;
+  for (int part = 0; part < 2; ++part)
+    (void)cache.Loose(&none, CacheBytes(config, tokens), "cache");
+  gufo::hip::CountingSink buffers;
+  Impl work;
+  work.config = config;
+  work.counting = &buffers;
+  work.EnsureDecodeScratch(tokens);
+  work.ReserveAcoustic(tokens, std::max(song.frames, kPrefillRows));
+  return {.cache = cache.bytes(), .kept = buffers.bytes() - rows};
+}
+
 const BackboneConfig& Backbone::config() const {
   return impl_->config;
 }
@@ -761,8 +837,7 @@ std::unique_ptr<KvCache> Backbone::NewCache(std::size_t capacity) {
   if (capacity == 0 || capacity > c.context)
     throw std::length_error("YuE2 KV cache capacity exceeds the model context");
   auto cache = std::unique_ptr<KvCache>(new KvCache());
-  const std::size_t bytes =
-      c.layers * c.kv_heads * capacity * c.head_dim * sizeof(std::uint16_t);
+  const std::size_t bytes = CacheBytes(c, capacity);
   RequireHip(hipMalloc(reinterpret_cast<void**>(&cache->keys_), bytes),
              "hipMalloc key cache");
   RequireHip(hipMalloc(reinterpret_cast<void**>(&cache->values_), bytes),

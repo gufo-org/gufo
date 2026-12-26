@@ -24,6 +24,10 @@ struct Weight {
   /// Index into Weights::Files() and byte offset of `data` in that file.
   std::uint32_t file{0};
   std::uint64_t offset{0};
+  /// Its size on the device, which holds every weight in BF16.
+  [[nodiscard]] std::size_t DeviceBytes() const {
+    return bf16 ? bytes : bytes / 2;
+  }
 };
 
 json::Value ReadJson(const std::filesystem::path& path);
