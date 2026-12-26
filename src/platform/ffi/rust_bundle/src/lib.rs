@@ -33,6 +33,7 @@ extern crate gufo_json_schema;
 extern crate gufo_logit_sampler;
 extern crate gufo_machine_inventory;
 extern crate gufo_media_service;
+extern crate gufo_media_url;
 extern crate gufo_metrics;
 extern crate gufo_model_record;
 extern crate gufo_png;

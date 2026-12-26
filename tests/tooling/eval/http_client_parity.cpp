@@ -5,9 +5,6 @@
 //
 // http_client_parity eval BASE_URL PATH GET|POST BODY_FILE TIMEOUT_MS TOKEN
 // http_client_parity image URL BUDGET_BYTES TIMEOUT_MS
-//   [public]
-//   Images may come only from 127.0.0.1, or with `public` only from public
-//   addresses.
 #include <gufo/http_client.h>
 
 #include <algorithm>
@@ -25,7 +22,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/formats/image/image_fetch.hpp"
+#include "src/formats/image/image.hpp"
 #include "src/platform/crypto/sha256.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 
@@ -121,21 +118,13 @@ EvalResult Eval(std::string base_url, std::string_view method,
   return result;
 }
 
-bool Loopback(std::span<const std::uint8_t> address) noexcept {
-  return address.size() == 4 && address[0] == 127 && address[1] == 0 &&
-         address[2] == 0 && address[3] == 1;
-}
-
-// `public` reads through ReadImageUrl, which allows public addresses only.
-std::string Image(char** argv, bool public_only) {
+std::string Image(char** argv) {
   gufo::core::ImageReadBudget budget;
   budget.remaining_bytes = std::stoull(argv[3]);
   budget.deadline = std::chrono::steady_clock::now() +
                     std::chrono::milliseconds(std::stoll(argv[4]));
   try {
-    const auto bytes =
-        public_only ? gufo::core::ReadImageUrl(argv[2], budget)
-                    : gufo::core::FetchMediaUrl(argv[2], budget, Loopback);
+    const auto bytes = gufo::core::ReadImageUrl(argv[2], budget);
     return "{\"ok\":true" + Body(bytes) +
            ",\"remaining\":" + std::to_string(budget.remaining_bytes) + "}";
   } catch (const std::exception& error) {
@@ -147,7 +136,7 @@ std::string Image(char** argv, bool public_only) {
 
 int main(int argc, char** argv) {
   const std::string_view profile = argc > 1 ? argv[1] : "";
-  const bool image = profile == "image" && (argc == 5 || argc == 6);
+  const bool image = profile == "image" && argc == 5;
   if (!(profile == "eval" && argc == 8) && !image) {
     std::cerr
         << "usage: http_client_parity eval BASE_URL PATH GET|POST "
@@ -156,8 +145,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   if (profile == "image") {
-    std::cout << Image(argv, argc == 6 && std::string_view(argv[5]) == "public")
-              << "\n";
+    std::cout << Image(argv) << "\n";
     return 0;
   }
   std::ifstream file(argv[5], std::ios::binary);

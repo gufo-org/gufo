@@ -1406,6 +1406,8 @@ endfunction()
 
   add_subdirectory(tests/formats/base64)
 
+  add_subdirectory(tests/formats/media_url)
+
   add_subdirectory(tests/serving/metrics)
 
   add_subdirectory(tests/serving/audio)

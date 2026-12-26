@@ -15,6 +15,8 @@
      "check": "Audio: ASR and TTS functional suites on the affected models."},
     {"paths": ["src/formats/image/**", "src/formats/png/**", "src/formats/jpeg_decode/**", "src/formats/base64/**"],
      "check": "Images: vision and image-generation suites on the affected models."},
+    {"paths": ["src/formats/media_url/**"],
+     "check": "Media URLs: no request reaches a local or special-use address, directly or by redirect; messages and the remaining byte budget are unchanged; `cargo test -p gufo-media-url`, `media_url_test` and `http_client_parity_test` pass."},
     {"paths": ["src/formats/json/**"],
      "check": "JSON: every request and response shape test passes; check escaping and number formatting."},
     {"paths": ["src/runtime/cache/**"],
