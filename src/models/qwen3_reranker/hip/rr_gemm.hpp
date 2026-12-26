@@ -33,7 +33,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
-#include <type_traits>
 
 #include "src/models/qwen3_reranker/hip/rr_rope.hpp"
 namespace gufo::models::qwen3_reranker::rr {
@@ -511,10 +510,9 @@ __launch_bounds__(WF * WT * 32) __global__
   const char* xb = reinterpret_cast<const char*>(x);
   const char* wb = reinterpret_cast<const char*>(w);
   const size_t xs = (size_t)16 * ldx * 2;
-  const size_t ws = (size_t)rmap(NT / CPR) * ldw * 2;
-  static_assert(
-      PW == 1 || NT / CPR % 32 == 0 || std::is_same_v<RowMap, RowMapId>,
-      "a staging part must start at a multiple of 32 rows");
+  // Staging part p starts p * NT / CPR logical rows after the first one. Every
+  // row map adds up over that (f_base is a multiple of 32, a part of 16).
+  static_assert(PW == 1 || NT / CPR % 16 == 0);
   constexpr int KP = KB / 2;  // pairs of K steps per stage
   v16s ra[KP][TT];
   uint4 rw[PW];
@@ -524,11 +522,11 @@ __launch_bounds__(WF * WT * 32) __global__
     _Pragma("unroll") for (int i = 0; i < TT; ++i) ra[SLOT][i] = \
         LoadPair(xb + ko_ + i * xs, xo);                         \
   } while (0)
-#define RR2_BGLOAD(S)                              \
-  do {                                             \
-    const size_t ko_ = (size_t)(S) * KST * 2;      \
-    _Pragma("unroll") for (int p = 0; p < PW; ++p) \
-        LoadAt<1>(wb + ko_ + p * ws, wo, &rw[p]);  \
+#define RR2_BGLOAD(S)                                                   \
+  do {                                                                  \
+    const size_t ko_ = (size_t)(S) * KST * 2;                           \
+    _Pragma("unroll") for (int p = 0; p < PW; ++p) LoadAt<1>(           \
+        wb + ko_ + (size_t)rmap(p * (NT / CPR)) * ldw * 2, wo, &rw[p]); \
   } while (0)
 #define RR2_BSTORE(B)                                              \
   do {                                                             \
@@ -677,6 +675,15 @@ inline void GemmGateUpSilu(const uint16_t* w, const uint16_t* x, uint16_t* out,
   GemmEpi(w, x, tokens, 2 * inter, k, ldw, ldx,
           gemm_detail::EpiSiluMul{out, ldo}, st,
           gemm_detail::RowMapGateUp{inter});
+}
+// GemmGateUpSilu in blocks of 64 features x 256 tokens, as GemmResidShort: the
+// same bits, k % 64 == 0.
+inline void GemmGateUpSiluShort(const uint16_t* w, const uint16_t* x,
+                                uint16_t* out, int tokens, int inter, int k,
+                                int ldw, int ldx, int ldo, hipStream_t st = 0) {
+  gemm_detail::LaunchCfg<1, 4, 4, 4, 4>(w, x, tokens, 2 * inter, k, ldw, ldx,
+                                        gemm_detail::EpiSiluMul{out, ldo}, st,
+                                        gemm_detail::RowMapGateUp{inter});
 }
 inline void GemmQkvPrep(const uint16_t* w, const uint16_t* x, int tokens, int k,
                         int ldw, int ldx, const gemm_detail::EpiQkvPrep& epi,

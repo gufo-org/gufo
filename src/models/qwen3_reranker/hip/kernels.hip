@@ -82,8 +82,9 @@ __global__ __launch_bounds__(256) void AddNormK(
     s = fmaf(a, a, s);
   }
   s = BlockSum256(s, sh);
-  // fmaf, not a*b+c: the same rounding in every kernel that normalizes, whatever
-  // the compiler would contract (the bit-exactness guarantees depend on it).
+  // fmaf, not a*b+c: the same rounding in every kernel that normalizes,
+  // whatever the compiler would contract (the bit-exactness guarantees depend
+  // on it).
   const float inv = 1.0F / sqrtf(fmaf(s, 1.0F / kHidden, eps));
 #pragma unroll
   for (int i = 0; i < 4; ++i) {
@@ -123,8 +124,9 @@ __global__ __launch_bounds__(256) void HeadK(
     s = fmaf(a, a, s);
   }
   s = BlockSum256(s, sh);
-  // fmaf, not a*b+c: the same rounding in every kernel that normalizes, whatever
-  // the compiler would contract (the bit-exactness guarantees depend on it).
+  // fmaf, not a*b+c: the same rounding in every kernel that normalizes,
+  // whatever the compiler would contract (the bit-exactness guarantees depend
+  // on it).
   const float inv = 1.0F / sqrtf(fmaf(s, 1.0F / kHidden, eps));
   float dy = 0.0F;
   float dn = 0.0F;
@@ -182,8 +184,8 @@ void GemmResidNorm(const std::uint16_t* w, const std::uint16_t* x, float* resid,
                    std::uint16_t* xn_out, int ldn, float eps,
                    hipStream_t stream) {
   // The fused norm of a token tile runs in the one block that finishes last. In
-  // a short batch no other block is left to run beside it, so a norm kernel over
-  // the whole GPU is faster, and so are smaller GEMM blocks. Same bits.
+  // a short batch no other block is left to run beside it, so a norm kernel
+  // over the whole GPU is faster, and so are smaller GEMM blocks. Same bits.
   if (tokens <= ShortBatchTokens()) {
     rr::GemmResidShort(w, x, resid, tokens, n, k, ldw, ldx, ldr, stream);
     AddNorm(resid, nullptr, nullptr, norm_w, xn_out, ldn, tokens, eps, stream);
@@ -196,6 +198,12 @@ void GemmResidNorm(const std::uint16_t* w, const std::uint16_t* x, float* resid,
 void GemmGateUpSilu(const std::uint16_t* w, const std::uint16_t* x,
                     std::uint16_t* out, int tokens, int inter, int k, int ldw,
                     int ldx, int ldo, hipStream_t stream) {
+  // One token tile (256 rows) is 48 blocks for 20 WGPs: twice as many of half
+  // the size share the work better. Same bits.
+  if (tokens <= 256 && k % 64 == 0) {
+    rr::GemmGateUpSiluShort(w, x, out, tokens, inter, k, ldw, ldx, ldo, stream);
+    return;
+  }
   rr::GemmGateUpSilu(w, x, out, tokens, inter, k, ldw, ldx, ldo, stream);
 }
 

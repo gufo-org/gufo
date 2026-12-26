@@ -120,6 +120,13 @@ Decisions behind the current engine, made on the extension before the port
   (HTTP, two alternating pairs, attention change included): 40 documents of 600
   words 4.2% faster, 8 of them 5.0 to 5.4%, documents of 60 words 4.7 to 7.2%.
 
+- **Gate/up in blocks of half the features up to 256 tokens (December 26,
+  2026).** One token tile is only 48 blocks for 20 WGPs. Byte-identical; the
+  stage takes 2.5 instead of 2.8 ms on one document of 130 tokens, the whole
+  request 5% less in the engine. Served, below 256 tokens in all: one document
+  0 to 2% faster, two documents 6 to 7%, four one-document requests at once 4 to
+  5%. The same blocks are slower from 512 tokens on.
+
 ## Not taken
 
 - **hipBLASLt.** About 15% faster at some shapes, but its algorithm choice

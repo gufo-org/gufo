@@ -208,6 +208,22 @@ void CheckShape(int n, int kk, int tokens) {
   for (std::size_t i = half; i < g.size(); ++i)
     silu = silu && g[i] == 0x1234;
   Expect(silu, name + ": SiLU product");
+  // Up to 256 tokens another kernel runs: a row alone has the same bits.
+  for (const int t : {tokens - 1, tokens / 2}) {
+    std::vector<std::uint16_t> one(static_cast<std::size_t>(k::kRowPad) * ld,
+                                   kNanBf16);
+    std::memcpy(one.data(), &x[static_cast<std::size_t>(t) * ld],
+                static_cast<std::size_t>(kk) * 2);
+    const Device<std::uint16_t> done(one);
+    const Device<std::uint16_t> dalone(
+        std::vector<std::uint16_t>(guard, 0x1234));
+    k::GemmGateUpSilu(dw.get(), done.get(), dalone.get(), 1, inter, kk, ld, ld,
+                      inter, nullptr);
+    Expect(std::memcmp(dalone.Read().data(),
+                       &g[static_cast<std::size_t>(t) * inter],
+                       static_cast<std::size_t>(inter) * 2) == 0,
+           name + ": SiLU row " + std::to_string(t) + " alone == batched");
+  }
   std::printf("%-28s worst error %.3f of the bound\n", name.c_str(), worst);
 }
 
