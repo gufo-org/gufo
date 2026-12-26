@@ -33,7 +33,8 @@ struct TextEngine {
 
 /// The server's model with one session for `model_path`, or no backend and
 /// `error` set. These two functions have a source file of their own, so the
-/// test program of tests/cli/text can put a model without weights there.
+/// test program of tests/cli/dispatch/text can put a model without weights
+/// there.
 [[nodiscard]] TextEngine LoadTextEngine(const std::string& model_path,
                                         std::uint32_t max_context,
                                         const std::string& vision_model,

@@ -18,7 +18,7 @@ namespace gufo::test {
 
 /// The options the model of `gufo prompt` is created with for `args`, or
 /// nullopt with the parse, provider option or sampling error in `error`. The
-/// checks that Rust makes are tested there and in tests/cli/text.
+/// checks that Rust makes are tested there and in tests/cli/dispatch/text.
 std::optional<ext::TextPromptOptions> ParsePromptOptions(
     std::span<const char* const> args, std::string* error = nullptr);
 

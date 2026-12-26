@@ -1360,7 +1360,7 @@ endfunction()
   endif()
 
   add_subdirectory(tests/cli/dispatch/transcribe)
-  add_subdirectory(tests/cli/text)
+  add_subdirectory(tests/cli/dispatch/text)
 
   add_subdirectory(tests/runtime/constraint)
 
@@ -1607,7 +1607,7 @@ endfunction()
   endif()
 
   gufo_add_test(prompt_cli_test
-    SOURCES ${PROJECT_SOURCE_DIR}/tests/cli/text/prompt_test.cpp
+    SOURCES ${PROJECT_SOURCE_DIR}/tests/cli/dispatch/text/prompt_test.cpp
       ${PROJECT_SOURCE_DIR}/tests/support/cli_command_line.cpp
     LIBS gufo_llm_cli gufo_cli_host
     LABELS cpu server cli)
@@ -1616,7 +1616,7 @@ endfunction()
   # The bench options test also checks Flash-Next's YaRN rule.
   if (TARGET gufo_qwen38_flash_next)
     add_executable(bench_cli_test
-      tests/cli/text/bench_test.cpp
+      tests/cli/dispatch/text/bench_test.cpp
       tests/support/cli_command_line.cpp
     )
     target_link_libraries(bench_cli_test PRIVATE gufo_llm_cli gufo_cli_host

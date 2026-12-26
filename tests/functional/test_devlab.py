@@ -211,8 +211,8 @@ class PlanTest(unittest.TestCase):
 
     def test_hosted_check_list_selects_no_model(self):
         # Hosted CPU test sources, which CI runs itself, select no model.
-        self.assertEqual(self.models('tests/cli/text/bench_test.cpp'), set())
-        self.assertEqual(self.models('tests/cli/text/bench_test.cpp', 'src/models/embedding_gemma2/hip/ops.hip'),
+        self.assertEqual(self.models('tests/cli/dispatch/text/bench_test.cpp'), set())
+        self.assertEqual(self.models('tests/cli/dispatch/text/bench_test.cpp', 'src/models/embedding_gemma2/hip/ops.hip'),
                          {'embedding-gemma2', 'embedding-gemma2-npu'})
         self.assertEqual(self.models('cmake/toolchains/windows-therock.cmake'), self.models('CMakeLists.txt'))
         # Other hosted test sources select none either; the code they test still does.
@@ -271,6 +271,7 @@ class PlanTest(unittest.TestCase):
         shims = 'src/cli/dispatch/'
         host = 'src/serving/program/model/cpp/'
         other = {host + 'decide_host.cpp', host + 'speak_host.cpp',
+                 host + 'transcribe_host.cpp', host + 'transcribe_host.hpp',
                  host + 'video_host.cpp', host + 'video_host.hpp',
                  *(f'{shims}src/serve/{name}.rs' for name in
                    ('decision', 'embedding', 'image', 'media', 'rerank', 'speech', 'video'))}
