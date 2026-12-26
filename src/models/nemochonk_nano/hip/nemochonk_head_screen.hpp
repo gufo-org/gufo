@@ -53,6 +53,8 @@ struct ScreenMatrix {
 [[nodiscard]] ScreenMatrix BuildScreen(hipStream_t s, const Q8Matrix& src,
                                        void* memory);
 
+/// Most rows of one ScreenHead.
+inline constexpr int kScreenRows = 16;
 /// Scratch of ScreenHead for up to `rows` rows of an n-row head.
 [[nodiscard]] std::size_t ScreenScratchBytes(int n, int rows);
 

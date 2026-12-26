@@ -189,15 +189,14 @@ __global__ __launch_bounds__(256) void MtpInputKernel(
     const std::int32_t* __restrict__ ids, float* __restrict__ emb,
     const float* __restrict__ h, const float* __restrict__ enorm,
     const float* __restrict__ hnorm, float* __restrict__ hid, int ld_hid,
-    float eps, std::int32_t id0) {
+    float eps, MtpIds args) {
   __shared__ float red[32];
   const int t = blockIdx.y;
   float* o = hid + static_cast<std::size_t>(t) * ld_hid;
   float xv[kMtpPer];
   if (blockIdx.x == 0) {
-    // One row of id0 when there are no ids (a draft's token).
     const std::size_t row =
-        static_cast<std::size_t>(ids != nullptr ? ids[t] : id0);
+        static_cast<std::size_t>(ids != nullptr ? ids[t] : args.id[t]);
     float* e = emb + static_cast<std::size_t>(t) * kMtpDim;
 #pragma unroll
     for (int j = 0; j < kMtpPer; ++j) {
@@ -1085,15 +1084,15 @@ bool EmbedRows(hipStream_t s, const std::int8_t* qs, const __half* d, int k,
 void MtpInput(hipStream_t s, const std::int8_t* qs, const __half* d, int k,
               int ldq, const std::int32_t* ids, int rows, float* emb,
               const float* h, const float* enorm, const float* hnorm,
-              float* hid, int ld_hid, float eps, std::int32_t id0) {
+              float* hid, int ld_hid, float eps, const MtpIds& args) {
   if (rows <= 0)
     return;
   if (k != kMtpDim)
     throw std::invalid_argument("nemochonk: MTP input width");
-  if (ids == nullptr && rows != 1)
+  if (ids == nullptr && rows > MtpIds::kMax)
     throw std::invalid_argument("nemochonk: MTP input ids");
   MtpInputKernel<<<dim3(2, rows), 256, 0, s>>>(qs, d, ldq, ids, emb, h, enorm,
-                                               hnorm, hid, ld_hid, eps, id0);
+                                               hnorm, hid, ld_hid, eps, args);
 }
 
 void MtpResidualNorm(hipStream_t s, const float* mx, const float* upd,

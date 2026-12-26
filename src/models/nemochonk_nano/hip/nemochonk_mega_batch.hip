@@ -162,7 +162,7 @@ __global__ __launch_bounds__(kBThreads) __attribute__((
   }
   if (pb >= 0) {
     // Block-uniform: keep the GEMV's addressing in scalar registers.
-    GemvQ8Rows<kPT, kPR, kBWaves, kExact, 0, kTail>(
+    GemvQ8Rows<kPT, kPR, kBWaves, kExact, 0, kTail, 0, kPR == 4>(
         __builtin_amdgcn_readfirstlane(row_base),
         __builtin_amdgcn_readfirstlane((pb % nch) * kPT), lane, wave, sx,
         A.proj_w.qs, A.proj_w.d, A.proj_w.n, A.proj_w.k, A.proj_w.ldq, A.x,

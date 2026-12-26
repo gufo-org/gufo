@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <utility>
 
 #include "src/models/nemochonk_nano/hip/nemochonk_head_screen.hpp"
 
@@ -14,7 +15,7 @@ namespace {
 
 constexpr int kWave = 32;
 constexpr int kThreads = 256;
-constexpr int kScreenTokens = 8;  // rows of one screen (verification rows)
+constexpr int kScreenTokens = kScreenRows;
 constexpr int kExactBlocks = 256;
 constexpr int kScreenBlockRows = kThreads;  // a lane a row
 /// Screen blocks per shard: each shard's best screened row is computed
@@ -148,6 +149,10 @@ struct Query {
   float delta;
   int sum;       // of k
   float add[2];  // slack of the one-bit and the two-bit estimate
+  // The same values for the first bits' sums, k = 2 h + l: of word 4 j + c,
+  // [j][0][c] the bits l and [j][1 + g][c] the four-bit h of values g, g + 4,
+  // ..., g + 28.
+  std::uint32_t halves[kSteps][5][4];
 };
 
 struct Scratch {
@@ -327,16 +332,22 @@ __global__ __launch_bounds__(kThreads) void ScreenPrepareKernel(
   Query& q = sc->query[t];
   if (tid < kWords) {
     std::uint32_t planes[kPlanes] = {};
+    std::uint32_t high[4] = {};
 #pragma unroll 4
     for (int i = 0; i < 32; ++i) {
       const int k = Dither(a[32 * tid + i] * inv, 32 * tid + i);
 #pragma unroll
       for (int b = 0; b < kPlanes; ++b)
         planes[b] |= (static_cast<std::uint32_t>(k >> b) & 1u) << i;
+      high[i % 4] |= (static_cast<std::uint32_t>(k >> 1) & 15u) << (i / 4 * 4);
     }
 #pragma unroll
     for (int b = 0; b < kPlanes; ++b)
       q.planes[tid / 4][b][tid % 4] = planes[b];
+    q.halves[tid / 4][0][tid % 4] = planes[0];
+#pragma unroll
+    for (int g = 0; g < 4; ++g)
+      q.halves[tid / 4][1 + g][tid % 4] = high[g];
   }
   if (tid == 0) {
     sum = 0;
@@ -377,10 +388,19 @@ __device__ __forceinline__ void CountBits(std::uint32_t x, std::uint32_t plane,
       : "s"(plane), "v"(x));
 }
 
+/// n += the products of x's eight four-bit values (unsigned) and y's
+/// (signed). One unit, as CountBits.
+__device__ __forceinline__ void DotNibbles(std::uint32_t x, std::uint32_t y,
+                                           int& n) {
+  asm("v_dot8_i32_iu4 %0, %1, %2, %0 neg_lo:[0,1,0]"
+      : "+v"(n)
+      : "v"(x), "s"(y));
+}
+
 /// Upper bounds y[t] of the block's rows for every input from the sign bits
-/// (a lane a row: AND with each of the input's bit planes, which are the
-/// same for the whole wave, and count), and the block's best row of each
-/// input by its estimate (best[t][b]).
+/// (a lane a row: the input's low bits are counted, its high halves summed by
+/// four-bit dot products; both are the same for the whole wave), and the
+/// block's best row of each input by its estimate (best[t][b]).
 template<int kT>
 __global__ __launch_bounds__(kThreads) void ScreenKernel(
     const uint4* __restrict__ first, const float2* __restrict__ scales,
@@ -394,11 +414,14 @@ __global__ __launch_bounds__(kThreads) void ScreenKernel(
                     static_cast<std::size_t>(blockIdx.x) * kSteps * kThreads +
                     threadIdx.x;
   const float f = scales[row].x;
-  // The loop's body stays below the 32 KB instruction cache (12 bytes a
-  // plane word).
-  constexpr int kChunk = kT <= 3 ? kSteps : kT == 4 ? kSteps / 2 : kSteps / 3;
+  // The loop's body stays below the 32 KB instruction cache (44 bytes a word
+  // and input).
+  constexpr int kChunk = kT <= 3   ? kSteps
+                         : kT == 4 ? kSteps / 2
+                         : kT <= 8 ? kSteps / 3
+                                   : kSteps / 6;
   static_assert(kSteps % kChunk == 0);
-  int count[kT][kPlanes] = {};
+  int low[kT] = {}, high[kT] = {};
 #pragma nounroll
   for (int from = 0; from < kSteps; from += kChunk) {
     uint4 c[kChunk];
@@ -407,28 +430,34 @@ __global__ __launch_bounds__(kThreads) void ScreenKernel(
       c[j] = at[(from + j) * kThreads];
 #pragma unroll
     for (int j = 0; j < kChunk; ++j) {
+      const std::uint32_t bits[4] = {c[j].x, c[j].y, c[j].z, c[j].w};
+      // Bits g, g + 4, ... of each word as eight four-bit values.
+      std::uint32_t ones[4][4];
+#pragma unroll
+      for (int g = 0; g < 4; ++g)
+#pragma unroll
+        for (int w = 0; w < 4; ++w)
+          ones[g][w] = (bits[w] >> g) & 0x11111111u;
 #pragma unroll
       for (int t = 0; t < kT; ++t) {
         // Constant for the launch: scalar loads.
-        const auto* planes =
+        const auto* half =
             (const __attribute__((address_space(4))) std::uint32_t*)sc->query[t]
-                .planes[from + j];
+                .halves[from + j];
 #pragma unroll
-        for (int b = 0; b < kPlanes; ++b) {
-          CountBits(c[j].x, planes[4 * b], count[t][b]);
-          CountBits(c[j].y, planes[4 * b + 1], count[t][b]);
-          CountBits(c[j].z, planes[4 * b + 2], count[t][b]);
-          CountBits(c[j].w, planes[4 * b + 3], count[t][b]);
-        }
+        for (int w = 0; w < 4; ++w)
+          CountBits(bits[w], half[w], low[t]);
+#pragma unroll
+        for (int g = 0; g < 4; ++g)
+#pragma unroll
+          for (int w = 0; w < 4; ++w)
+            DotNibbles(ones[g][w], half[4 * (1 + g) + w], high[t]);
       }
     }
   }
 #pragma unroll
   for (int t = 0; t < kT; ++t) {
-    int s = -sc->query[t].sum;
-#pragma unroll
-    for (int b = 0; b < kPlanes; ++b)
-      s += 2 * PlaneWeight(b) * count[t][b];
+    const int s = 2 * (2 * high[t] + low[t]) - sc->query[t].sum;
     const float dot = sc->query[t].delta * static_cast<float>(s);
     y[static_cast<std::size_t>(t) * ldy + row] =
         f * (dot + sc->query[t].add[0]);
@@ -496,13 +525,14 @@ __global__ __launch_bounds__(256) void ScreenPeakKernel(
 /// Rows whose one-bit upper bound reaches their input's threshold go to the
 /// list; every other logit is -inf. The threshold is an exact logit: the
 /// input's maximum is at least that, and a row whose upper bound stays below
-/// it cannot win.
+/// it cannot win. The inputs' blocks of the same rows run next to each other:
+/// a row that several inputs list is read once from memory.
 __global__ __launch_bounds__(256) void ScreenSelectKernel(
     int n, float* __restrict__ y, int ldy, Scratch* __restrict__ sc,
     std::int32_t* __restrict__ list, float margin) {
   const int lane = threadIdx.x % kWave;
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  const int t = blockIdx.y;
+  const int i = blockIdx.y * blockDim.x + threadIdx.x;
+  const int t = blockIdx.x;
   float* p = y + static_cast<std::size_t>(t) * ldy + i;
   const bool keep = i < n && *p >= Unkey(sc->lmax[t]) + margin;
   if (i < n && !keep)
@@ -633,40 +663,18 @@ void ScreenHead(hipStream_t s, const Q8Matrix& w, const ScreenMatrix& screen,
                                                   kScreenTokens);
   const int blocks = Blocks(w.n, kScreenBlockRows);
   ScreenPrepareKernel<<<rows, kThreads, 0, s>>>(x, ldx, screen.slack, sc);
-  const auto screen_rows = [&](auto kernel) {
-    kernel<<<blocks, kThreads, 0, s>>>(screen.first, screen.scales, logits, ldy,
-                                       sc, best);
+  const auto screen_rows = [&]<int kT>() {
+    ScreenKernel<kT><<<blocks, kThreads, 0, s>>>(screen.first, screen.scales,
+                                                 logits, ldy, sc, best);
   };
-  switch (rows) {
-    case 1:
-      screen_rows(ScreenKernel<1>);
-      break;
-    case 2:
-      screen_rows(ScreenKernel<2>);
-      break;
-    case 3:
-      screen_rows(ScreenKernel<3>);
-      break;
-    case 4:
-      screen_rows(ScreenKernel<4>);
-      break;
-    case 5:
-      screen_rows(ScreenKernel<5>);
-      break;
-    case 6:
-      screen_rows(ScreenKernel<6>);
-      break;
-    case 7:
-      screen_rows(ScreenKernel<7>);
-      break;
-    default:
-      screen_rows(ScreenKernel<8>);
-      break;
-  }
+  [&]<int... kI>(std::integer_sequence<int, kI...>) {
+    ((rows == kI + 1 ? screen_rows.template operator()<kI + 1>() : void()),
+     ...);
+  }(std::make_integer_sequence<int, kScreenTokens>());
   const int shards = Blocks(blocks, kShardBlocks);
   ScreenPeakKernel<<<dim3(Blocks(shards, 256 / kWave), rows), 256, 0, s>>>(
       w.qs, w.d, w.k, w.ldq, x, ldx, best, blocks, sc);
-  ScreenSelectKernel<<<dim3(Blocks(w.n, 256), rows), 256, 0, s>>>(
+  ScreenSelectKernel<<<dim3(rows, Blocks(w.n, 256)), 256, 0, s>>>(
       w.n, logits, ldy, sc, list, margin);
   ScreenExactKernel<<<kExactBlocks, 256, 0, s>>>(
       w.qs, w.d, w.n, w.k, w.ldq, screen.second, screen.scales, x, ldx, logits,
