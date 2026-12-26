@@ -23,13 +23,13 @@ std::vector<Value> Frames(const gufo::server::HttpResponse& response,
 TEST_CASE("TestResponseCarriesTheMembersStrictClientsRequire") {
   FakeBackend backend;
   backend.pieces = {"hel", "lo"};
-  const auto response = gufo::server::HandleOpenAiChat(Request(R"({
+  const auto response = gufo::test::HandleOpenAiChat(Request(R"({
         "model":"test-model",
         "messages":[{"role":"user","content":"hi"}],
         "stream":false,
         "max_completion_tokens":16
       })"),
-                                                       backend);
+                                                     backend);
   Expect(response.status == 200, "request is accepted");
   Expect(backend.last_max_tokens == 16,
          "max_completion_tokens reaches the backend as the token limit");
@@ -58,14 +58,14 @@ TEST_CASE("TestResponseCarriesTheMembersStrictClientsRequire") {
 TEST_CASE("TestStreamEndsWithUsageChunkThenDone") {
   FakeBackend backend;
   backend.pieces = {"hel", "lo"};
-  const auto response = gufo::server::HandleOpenAiChat(Request(R"({
+  const auto response = gufo::test::HandleOpenAiChat(Request(R"({
         "model":"test-model",
         "messages":[{"role":"user","content":"hi"}],
         "stream":true,
         "stream_options":{"include_usage":true},
         "max_completion_tokens":16
       })"),
-                                                       backend);
+                                                     backend);
   Expect(response.status == 200 && response.streaming_body,
          "a stream is returned");
   std::string wire;
@@ -136,7 +136,7 @@ TEST_CASE("TestRequestMembersTheAdapterSendsAreAccepted") {
     for (const auto& [key, value] : extra.members())
       body[key] = value;
     const auto response =
-        gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+        gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
     Expect(response.status == 200, "the adapter's request is accepted");
     Expect(backend.last_max_tokens == 256 && backend.last_temperature == 0.3F &&
                backend.last_request.messages.size() == 4 &&
