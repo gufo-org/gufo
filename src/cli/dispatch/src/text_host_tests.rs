@@ -1,4 +1,12 @@
 use super::*;
+use gufo_program_model::GufoCliBytes;
+use gufo_program_model::{
+    GufoCliBenchRequest, GufoCliTextEngine, GufoCliTextHost, GufoCliTextProvider,
+    GufoCliTextRequest, GufoCliTextResultFn, GufoCliTextWorkload,
+};
+use gufo_text_backend::{Backend, GufoTextModelChat, GufoTextModelChatFacts};
+
+use crate::text_engine::{self, tests::echo};
 
 /// The path of the model, and what its driver answers.
 struct Toy {
@@ -7,6 +15,7 @@ struct Toy {
     /// What the workload points to.
     _lengths: Vec<usize>,
     text: Vec<u8>,
+    backend: Backend,
 }
 
 /// # Safety
@@ -50,7 +59,7 @@ unsafe extern "C" fn create_text(
     }
     // SAFETY: as above.
     let path = unsafe { bytes(request.model) };
-    boxed(Toy { path, code: 0, _lengths: Vec::new(), text: Vec::new() })
+    boxed(Toy { path, code: 0, _lengths: Vec::new(), text: Vec::new(), backend: echo() })
 }
 
 unsafe extern "C" fn create_bench(
@@ -81,7 +90,7 @@ unsafe extern "C" fn create_bench(
         };
     }
     let code = i32::try_from(lengths.iter().sum::<usize>()).unwrap();
-    boxed(Toy { path, code, _lengths: lengths, text: Vec::new() })
+    boxed(Toy { path, code, _lengths: lengths, text: Vec::new(), backend: echo() })
 }
 
 unsafe extern "C" fn open(
@@ -143,13 +152,20 @@ unsafe extern "C" fn has_engine() -> bool {
 
 unsafe extern "C" fn load(
     model: *mut c_void,
+    engine: *mut GufoCliTextEngine,
     context: *mut c_void,
     result: GufoCliTextResultFn,
 ) -> i32 {
-    // SAFETY: the model, callback and context of this call.
+    // SAFETY: the model, callback, context and out parameter of this call.
     unsafe {
         give(context, result, b"toy");
-        toy(model).code
+        let toy = toy(model);
+        *engine = GufoCliTextEngine {
+            backend: &raw const toy.backend,
+            sampling: std::ptr::null(),
+            max_tokens: 12,
+        };
+        toy.code
     }
 }
 
@@ -173,110 +189,12 @@ unsafe extern "C" fn message(
     !with_images
 }
 
-/// # Safety
-/// The arguments of a table call.
-unsafe fn answer(
-    model: *mut c_void,
-    answer: *mut GufoCliTextAnswer,
-    text: &[u8],
-    context: *mut c_void,
-    result: GufoCliTextResultFn,
-) -> bool {
-    if text == b"fail" {
-        // SAFETY: as the caller guarantees.
-        unsafe { give(context, result, b"failed") };
-        return false;
-    }
-    // SAFETY: as the caller guarantees.
-    unsafe {
-        let toy = toy(model);
-        toy.text = text.to_vec();
-        *answer = GufoCliTextAnswer {
-            prompt_tokens: 1,
-            cached_prompt_tokens: 14,
-            completion_tokens: 2,
-            prefill_ms: 3.0,
-            decode_ms: 4.0,
-            draft_rounds: 5,
-            draft_tokens: 6,
-            draft_accepted_tokens: 7,
-            lookup_tokens: 8,
-            lookup_accepted_tokens: 9,
-            text: GufoCliBytes::new(&toy.text),
-            reasoning_open: GufoCliBytes::new(b"("),
-            reasoning_close: GufoCliBytes::new(b")"),
-        };
-    }
-    true
-}
-
-unsafe extern "C" fn chat(
-    model: *mut c_void,
-    streamed: bool,
-    out: *mut GufoCliTextAnswer,
-    context: *mut c_void,
-    on_text: GufoCliTextResultFn,
-    result: GufoCliTextResultFn,
-) -> bool {
-    // SAFETY: the arguments are lent for the call.
-    unsafe {
-        let text = toy(model).text.clone();
-        give(context, on_text, if streamed { b"streamed " } else { b"whole " });
-        give(context, on_text, &text);
-        answer(model, out, &text, context, result)
-    }
-}
-
-unsafe extern "C" fn complete(
-    model: *mut c_void,
-    prompt: GufoCliBytes,
-    out: *mut GufoCliTextAnswer,
-    context: *mut c_void,
-    on_text: GufoCliTextResultFn,
-    result: GufoCliTextResultFn,
-) -> bool {
-    // SAFETY: the arguments are lent for the call.
-    unsafe {
-        give(context, on_text, b"raw");
-        answer(model, out, &bytes(prompt), context, result)
-    }
-}
-
-unsafe extern "C" fn measure(
-    model: *mut c_void,
-    prompt: GufoCliBytes,
-    tokens: usize,
-    reuse: bool,
-    capture: bool,
-    out: *mut GufoCliTextAnswer,
-    context: *mut c_void,
-    result: GufoCliTextResultFn,
-) -> bool {
-    // SAFETY: the arguments are lent for the call.
-    unsafe {
-        let done = answer(model, out, &bytes(prompt), context, result);
-        (*out).completion_tokens = tokens;
-        (*out).cached_prompt_tokens = usize::from(reuse) * 2 + usize::from(capture);
-        done
-    }
-}
-
-unsafe extern "C" fn count_tokens(
-    _: *mut c_void,
-    text: GufoCliBytes,
-    count: *mut usize,
-    context: *mut c_void,
-    result: GufoCliTextResultFn,
-) -> bool {
-    // SAFETY: the arguments are lent for the call.
-    unsafe {
-        let text = bytes(text);
-        *count = text.len();
-        if text == b"fail" {
-            give(context, result, b"no count");
-        }
-        text != b"fail"
-    }
+unsafe extern "C" fn conversation(
+    model: *const c_void,
+    _: *mut GufoTextModelChatFacts,
+) -> *mut GufoTextModelChat {
+    // SAFETY: the model is lent for the call.
+    text_engine::tests::conversation(unsafe { &(*model.cast::<Toy>()).text })
 }
 
 unsafe extern "C" fn free(model: *mut c_void) {
@@ -298,17 +216,16 @@ pub(crate) static TABLE: GufoCliTextHost = GufoCliTextHost {
     has_engine: Some(has_engine),
     load: Some(load),
     message: Some(message),
-    chat: Some(chat),
-    complete: Some(complete),
-    measure: Some(measure),
-    count_tokens: Some(count_tokens),
+    conversation: Some(conversation),
     free: Some(free),
     native: Some(native),
 };
 
+unsafe extern "C" fn no_flush() {}
+
 fn made(path: &[u8]) -> HostModel<'static> {
     // SAFETY: the table is complete and takes a null registry.
-    let mut model = unsafe { HostModel::new(&TABLE, std::ptr::null_mut()) };
+    let mut model = unsafe { HostModel::new(&TABLE, std::ptr::null_mut(), no_flush) };
     let request = prompt::Request { model: path.to_vec(), ..prompt::Request::default() };
     model.create_text(TextCommand::Chat, &request).unwrap();
     model
@@ -324,7 +241,7 @@ fn a_table_needs_every_function() {
 #[test]
 fn a_model_is_created_opened_and_prepared() {
     // SAFETY: as in `made`.
-    let mut model = unsafe { HostModel::new(&TABLE, std::ptr::null_mut()) };
+    let mut model = unsafe { HostModel::new(&TABLE, std::ptr::null_mut(), no_flush) };
     let refused = prompt::Request { verbose: true, ..prompt::Request::default() };
     assert_eq!(model.create_text(TextCommand::Chat, &refused), Err(b"chat".to_vec()));
     assert_eq!(made(b"missing").open(), Err(b"no file".to_vec()));
@@ -344,7 +261,7 @@ fn a_model_is_created_opened_and_prepared() {
     assert_eq!(model.native(b"\xff"), b"\xff");
 
     // SAFETY: as in `made`.
-    let mut model = unsafe { HostModel::new(&TABLE, std::ptr::null_mut()) };
+    let mut model = unsafe { HostModel::new(&TABLE, std::ptr::null_mut(), no_flush) };
     let request = bench::Request { n_gen: Some(vec![3, 4]), ..bench::Request::default() };
     let workload = Workload {
         prompts: vec![],
@@ -376,32 +293,17 @@ fn a_loaded_model_answers() {
     assert_eq!(model.message(Role::User, b"a", b"", true), Err(b"no image".to_vec()));
     assert_eq!(model.message(Role::Assistant, b"b", b"c", false), Ok(()));
     let mut heard: Vec<u8> = Vec::new();
-    let answer = model.chat(true, &mut |text| heard.extend(text)).unwrap();
-    let expected = Answer {
-        prompt_tokens: 1,
-        cached_prompt_tokens: 14,
-        completion_tokens: 2,
-        prefill_ms: 3.0,
-        decode_ms: 4.0,
-        draft_rounds: 5,
-        draft_tokens: 6,
-        draft_accepted_tokens: 7,
-        lookup_tokens: 8,
-        lookup_accepted_tokens: 9,
-        text: b"3b/c".to_vec(),
-        reasoning_open: b"(".to_vec(),
-        reasoning_close: b")".to_vec(),
-    };
-    assert_eq!(answer, expected);
-    model.chat(false, &mut |text| heard.extend(text)).unwrap();
-    model.complete(b"p", &mut |text| heard.extend(text)).unwrap();
-    assert_eq!(heard, b"streamed 3b/cwhole 3b/craw");
-    assert_eq!(model.complete(b"fail", &mut |_| {}), Err(b"failed".to_vec()));
-    for (reuse, capture, cached) in [(false, true, 1), (true, false, 2)] {
-        let run = model.measure(b"p", 12, Cache { reuse, capture }).unwrap();
-        assert_eq!((run.completion_tokens, run.cached_prompt_tokens), (12, cached));
-    }
-    assert_eq!(model.measure(b"fail", 1, Cache::default()), Err(b"failed".to_vec()));
-    assert_eq!(model.count_tokens(b"four"), Ok(4));
-    assert_eq!(model.count_tokens(b"fail"), Err(b"no count".to_vec()));
+    let answer = model.chat(&mut |text| heard.extend(text)).unwrap();
+    assert_eq!(answer.text, b"3b/c by anonymous up to 12");
+    assert_eq!(
+        (&answer.reasoning_open[..], &answer.reasoning_close[..]),
+        (&b"3b/c"[..], &b")"[..])
+    );
+    let answer = model.complete(b"p", &mut |text| heard.extend(text)).unwrap();
+    assert!(answer.text.starts_with(b"p by anonymous up to 12"));
+    assert_eq!(heard, b"half \xffhalf \xff");
+    assert_eq!(model.complete(b"fail", &mut |_| {}), Err(b"lost".to_vec()));
+    let run = model.measure(b"p", 7, Cache { reuse: true, capture: false }).unwrap();
+    assert_eq!(run.text, b"p by bench up to 7 cache endless");
+    assert_eq!(model.count_tokens(b"x"), Err(b"the text model did not answer".to_vec()));
 }

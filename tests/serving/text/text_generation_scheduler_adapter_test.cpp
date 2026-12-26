@@ -1,6 +1,6 @@
-#include "src/cli/text/measure_run.hpp"
 #include "tests/serving/text/text_generation_scheduler_test_support.hpp"
 #include "tests/support/doctest.hpp"
+#include "tests/support/text/measure_run.hpp"
 
 namespace {
 

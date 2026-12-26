@@ -15,10 +15,7 @@
 #include "src/formats/json/cpp/json.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/model_service_host.hpp"
-#include "src/serving/audio/cpp/asr_service.hpp"
-#include "src/serving/audio/cpp/speech_runner.hpp"
-#include "src/serving/audio/cpp/transcription_runner.hpp"
-#include "src/serving/audio/cpp/tts_service.hpp"
+#include "tests/support/audio_services.hpp"
 #include "tests/support/http_server.hpp"
 #include "tests/support/image_service.hpp"
 #include "tests/support/media_service.hpp"
@@ -197,16 +194,14 @@ inline server::HttpResponse HandleRerankApiRequest(
 inline server::HttpResponse HandleAudioAsrApiRequest(
     const server::HttpRequest& request, server::AsrService& service) {
   GufoApiHost host{};
-  host.transcription = {.service = service.rust_service(),
-                        .runner = server::TranscriptionRunner(service)};
+  host.transcription = service.get();
   return RouteAnswer(host, request);
 }
 
 inline server::HttpResponse HandleAudioTtsApiRequest(
     const server::HttpRequest& request, server::TtsService& service) {
   GufoApiHost host{};
-  host.speech = {.service = service.rust_service(),
-                 .runner = server::SpeechRunner(service)};
+  host.speech = service.get();
   return RouteAnswer(host, request);
 }
 

@@ -1,7 +1,8 @@
 // Runs fixed scenarios through the decision service and its HTTP route with an
 // injected provider, and compares the transcript with
-// decision_scenarios.golden. tests/cli/serve has the launches. The golden was
-// first recorded from the C++ service that the gufo-decision crate replaced.
+// decision_scenarios.golden. tests/cli/dispatch/serve has the launches. The
+// golden was first recorded from the C++ service that the gufo-decision crate
+// replaced.
 // `--record` prints a new one.
 #include <atomic>
 #include <chrono>

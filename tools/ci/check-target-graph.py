@@ -2,7 +2,7 @@
 """Check the CMake link graph written by cmake/TargetGraph.cmake.
 
 gufo_serving holds the scheduler, runner pool, component text cache and
-InferenceBackend in gufo_serving, and gufo_http stays a separate consumer.
+TextModel in gufo_serving, and gufo_http stays a separate consumer.
 Extensions, the runtime and the cache reach execution through neutral
 contracts, so no target at or below gufo_ext_runtime may depend on gufo_serving
 or gufo_http, directly or through an intermediate library.

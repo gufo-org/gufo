@@ -268,7 +268,7 @@ public:
       const TextPromptContext& context) const override;
   [[nodiscard]] std::shared_ptr<const TextPromptContext> DecodePromptContext(
       std::span<const std::uint8_t> bytes) const override;
-  [[nodiscard]] TextGenerationBackend::InitialOutputState InitialOutputState(
+  [[nodiscard]] ext::InitialOutputState InitialOutputState(
       const ChatRequest& request) const override;
   [[nodiscard]] std::string Decode(
       std::span<const TextRunnerToken> tokens) const override;

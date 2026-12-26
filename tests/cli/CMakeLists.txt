@@ -95,7 +95,7 @@ endif()
 if (ENGINE_ENABLE_HIP)
   gufo_add_test(serve_provider_options_test
     SOURCES serve_provider_options_test.cpp
-    LIBS gufo_serving gufo_llm_cli
+    LIBS gufo_test_text gufo_llm_cli
     LABELS hip gpu server cli extensions core-gpu)
 endif()
 
@@ -113,6 +113,6 @@ endforeach()
 
 gufo_add_test(extension_diagnostics_test
   SOURCES extension_diagnostics_test.cpp
-    ${PROJECT_SOURCE_DIR}/src/cli/extension_diagnostics.cpp
+    ${PROJECT_SOURCE_DIR}/src/serving/program/model/cpp/extension_diagnostics.cpp
   LIBS gufo_ext_runtime gufo_rust
   LABELS cpu cli extensions)

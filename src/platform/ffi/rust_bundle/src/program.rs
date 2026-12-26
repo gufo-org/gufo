@@ -6,7 +6,7 @@ use std::ffi::{c_char, c_int, c_void};
 
 use gufo_cli::{GufoCliArgumentFn, GufoCliRunFn, Program, run_program};
 
-// tools/ci/check-rust-abi.py compares these with src/cli/program_host.hpp.
+// tools/ci/check-rust-abi.py compares these with src/serving/program/model/cpp/program_host.hpp.
 #[allow(unsafe_code)]
 unsafe extern "C" {
     fn GufoCliArgument(argument: *const c_char, context: *mut c_void, add: GufoCliArgumentFn);

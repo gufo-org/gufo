@@ -210,20 +210,6 @@ mod tests {
 }
 
 /// # Safety
-/// `session` must be null or valid.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_ws_session_is_closed(session: *const GufoWsSession) -> c_int {
-    guard(1, || {
-        if session.is_null() {
-            return 1;
-        }
-        // SAFETY: caller guarantees `session` is valid.
-        c_int::from(unsafe { &*session }.is_closed())
-    })
-}
-
-/// # Safety
 /// `host` must be valid for `host_len` bytes.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]

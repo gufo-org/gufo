@@ -203,28 +203,28 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(self.models('src/models/qwen38_flash_next/engine.cpp'), {'flash-next-q4'})
 
     def test_global_changes_cover_every_model_but_one_image_representative(self):
-        self.assertEqual(self.models('src/cli/serve/serve_request.cpp'),
+        self.assertEqual(self.models('src/serving/program/model/cpp/serve_request.cpp'),
                          {'flash-next-q4', 'qwen27-q4', 'inkling-2-mini', 'nemochonk-nano', 'qwen4-35b-a3b-q4'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'} | NPU_MODELS |
                          {'embedding-gemma2', 'qwen3-asr', 'qwen-image-turbo'})
-        self.assertIn('qwen-image', self.models('src/cli/serve/serve_request.cpp', tier='full'))
+        self.assertIn('qwen-image', self.models('src/serving/program/model/cpp/serve_request.cpp', tier='full'))
         self.assertEqual(self.models('new-unclassified-file'), self.models('CMakeLists.txt'))
 
     def test_hosted_check_list_selects_no_model(self):
         # Hosted CPU test sources, which CI runs itself, select no model.
-        self.assertEqual(self.models('tests/cli/text/bench_test.cpp'), set())
-        self.assertEqual(self.models('tests/cli/text/bench_test.cpp', 'src/models/embedding_gemma2/hip/ops.hip'),
+        self.assertEqual(self.models('tests/cli/dispatch/text/bench_test.cpp'), set())
+        self.assertEqual(self.models('tests/cli/dispatch/text/bench_test.cpp', 'src/models/embedding_gemma2/hip/ops.hip'),
                          {'embedding-gemma2', 'embedding-gemma2-npu'})
         self.assertEqual(self.models('cmake/toolchains/windows-therock.cmake'), self.models('CMakeLists.txt'))
         # Other hosted test sources select none either; the code they test still does.
         self.assertEqual(self.models('tests/serving/api/openai_chat_test.cpp', 'tests/serving/api/http_server_test.cpp'), set())
         for path in ('src/serving/api/router/src/chat.rs', 'src/serving/api/router/src/completions.rs',
                      'src/serving/api/router/src/generation.rs', 'src/serving/api/router/src/logprobs.rs',
-                     'src/serving/api/generation_host.cpp'):
+                     'src/serving/text/backend/src/scheduled.rs'):
             with self.subTest(path=path):
                 self.assertEqual(self.models('tests/serving/api/openai_chat_test.cpp', path),
                                  {'flash-next-q4', 'qwen27-q4', 'inkling-2-mini', 'nemochonk-nano', 'qwen4-35b-a3b-q4'})
         for path in ('tests/serving/audio/audio_websocket_test.cpp', 'src/serving/api/router/src/socket.rs',
-                     'src/serving/api/socket_models_host.cpp', 'src/serving/audio/cpp/socket_models.hpp'):
+                     'src/serving/audio/src/transcription_socket.rs', 'src/serving/audio/src/voice_socket.rs'):
             with self.subTest(path=path):
                 self.assertEqual(self.models(path),
                                  {'qwen3-asr', 'qwen3-asr-npu'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'})
@@ -252,8 +252,8 @@ class PlanTest(unittest.TestCase):
         for path, category in [
             (shims + 'src/serve/image.rs', {'image'}),
             (shims + 'src/serve/speech.rs', {'asr', 'tts'}),
-            (shims + 'cpp/speak_shim.cpp', {'tts'}),
-            (shims + 'cpp/decision_shim.cpp', set()),
+            ('src/serving/program/model/cpp/speak_host.cpp', {'tts'}),
+            ('src/serving/program/model/cpp/decide_host.cpp', set()),
             (shims + 'src/serve/decision.rs', set()),
             (shims + 'src/serve/video.rs', set()),
             # Only the services' hosted tests include it, no GPU test.
@@ -269,12 +269,15 @@ class PlanTest(unittest.TestCase):
         everything = self.models('CMakeLists.txt')
         # Files of one modality other than text, which no LLM command line or launch runs.
         shims = 'src/cli/dispatch/'
-        other = {shims + 'cpp/decision_shim.cpp', shims + 'cpp/speak_shim.cpp',
+        host = 'src/serving/program/model/cpp/'
+        other = {host + 'decide_host.cpp', host + 'speak_host.cpp',
+                 host + 'transcribe_host.cpp', host + 'transcribe_host.hpp',
+                 host + 'video_host.cpp', host + 'video_host.hpp',
                  *(f'{shims}src/serve/{name}.rs' for name in
                    ('decision', 'embedding', 'image', 'media', 'rerank', 'speech', 'video'))}
         # Sampling options run on Flash-Next alone (text-optional-features).
         narrowed = other | {shims + 'src/sampling.rs'}
-        files = {path.relative_to(root).as_posix() for folder in ('src/serving/launch', shims)
+        files = {path.relative_to(root).as_posix() for folder in ('src/serving/launch', host, shims)
                  for path in (root / folder).rglob('*') if path.is_file()}
         self.assertLessEqual(narrowed, files)
         for path in sorted(files - narrowed):
@@ -360,7 +363,7 @@ class PlanTest(unittest.TestCase):
         embedding = {'embedding-gemma2', 'embedding-gemma2-npu'}
         rerank = {'qwen3-reranker-0.6b'}
         for path, expected in [
-            ('src/serving/text/inference_backend.cpp', llms),
+            ('src/serving/text/model/cpp/text_model.cpp', llms),
             ('src/ext/text.hpp', llms),
             # Two-machine serving and the cache event routes never run on one
             # Devlab device; one LLM covers the single-machine path beside them.

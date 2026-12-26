@@ -30,16 +30,13 @@
 #include "gufo/ext/registry.hpp"
 #include "src/platform/os/env.hpp"
 #include "src/platform/os/os_info.hpp"
-#include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/audio_buffer.hpp"
-#include "src/serving/audio/cpp/speech_runner.hpp"
 #include "src/serving/audio/cpp/speech_serve_launch.hpp"
-#include "src/serving/audio/cpp/tts_service.hpp"
-#include "src/serving/launch/serve_host/cpp/serve_bytes.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
 #include "tests/serving/api/route_answer.hpp"
 #include "tests/serving/audio/synthesize.hpp"
+#include "tests/support/audio_services.hpp"
 #include "tests/support/serve_scenario.hpp"
 
 namespace {
@@ -460,8 +457,7 @@ void Describe(const server::TtsService& service) {
   const auto& cond = service.conditioning();
   transcript << "  ready=" << service.ready() << " error='"
              << service.initialization_error() << "' id='" << service.model_id()
-             << "' backend="
-             << server::ServeText(server::SpeechRunner(service).backend)
+             << "' backend=" << service.backend_name()
              << " rate=" << service.sample_rate()
              << " variant=" << static_cast<int>(service.variant())
              << " text_streaming=" << service.supports_text_streaming()
@@ -1357,9 +1353,9 @@ void Serve(std::string_view name, server::SpeechServeConfig config,
         std::swap(transcript, outer);
         auto& services = context.services();
         if (services.asr)
-          Describe(*services.asr);
+          Describe(server::AsrService(services.asr));
         if (services.tts)
-          Describe(*services.tts);
+          Describe(server::TtsService(services.tts));
         if (use)
           use(services);
         std::swap(transcript, outer);
@@ -1503,12 +1499,13 @@ void AsrLaunches(const fs::path& base) {
   provider.seconds = 1;
   Serve("a provider's own values", config, base, {},
         [](server::ServeServices& services) {
+          server::AsrService service(services.asr);
           const auto post = [&](std::string_view name, Fields fields,
                                 std::size_t samples = 1600) {
             fields.emplace_back("file", Wav(samples));
             Answer(name,
                    gufo::test::HandleAudioAsrApiRequest(Upload(fields, {}),
-                                                        *services.asr),
+                                                        service),
                    1000);
           };
           post("json", {});
@@ -1523,7 +1520,7 @@ void AsrLaunches(const fs::path& base) {
   provider = {};
   provider.sessions = true;
   Serve("sessions", config, base, {}, [](server::ServeServices& services) {
-    auto& service = *services.asr;
+    server::AsrService service(services.asr);
     Hears("a call", service);
     // A native runner admits its requests itself.
     std::vector<std::future<bool>> calls;

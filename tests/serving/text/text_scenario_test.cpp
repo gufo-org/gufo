@@ -37,13 +37,13 @@
 #include "src/runtime/logging/trace.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
-#include "src/serving/text/inference_backend.hpp"
 #include "src/serving/text/launch/cpp/text_serve_launch.hpp"
 #include "tests/fixtures/gguf_builder.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
 #include "tests/serving/text/component_text_cache_test_support.hpp"
 #include "tests/support/http_server.hpp"
 #include "tests/support/serve_scenario.hpp"
+#include "tests/support/text/inference_backend.hpp"
 #if defined(GUFO_HAS_TP2)
 #include "src/ext/text_tp.hpp"
 #endif
@@ -369,9 +369,10 @@ void Launch(std::string_view name, const fs::path& base,
                << " backend=" << (context.services().backend != nullptr)
                << '\n';
     if (result == "serves") {
-      Defaults(*context.services().backend);
+      server::InferenceBackend backend(context.services().backend);
+      Defaults(backend);
       if (use)
-        use(*context.services().backend);
+        use(backend);
     }
     std::swap(transcript, after);
   }

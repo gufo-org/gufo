@@ -1,22 +1,20 @@
 #include "src/formats/image/image.hpp"
 
-#include <gufo/http_client.h>
 #include <gufo/jpeg_decode.h>
+#include <gufo/media_url.h>
 #include <webp/decode.h>
 
 #include <algorithm>
-#include <array>
 #include <cstring>
 #include <fstream>
-#include <limits>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <utility>
 
-#include "src/formats/base64/cpp/base64.hpp"
-#include "src/formats/image/image_fetch.hpp"
 #include "src/formats/png/cpp/png.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
 
 namespace gufo::core {
 namespace {
@@ -157,30 +155,6 @@ Image Orient(Image image, unsigned orientation) {
   return result;
 }
 
-std::vector<std::uint8_t> DecodeBase64(std::string_view input) {
-  if (input.empty() || input.size() % 4 != 0 ||
-      input.size() > ((kMaxEncodedImageBytes + 2) / 3) * 4) {
-    throw std::invalid_argument("invalid or oversized base64 image");
-  }
-  std::vector<std::uint8_t> output;
-  switch (core::DecodeBase64(input, {.max_decoded = kMaxEncodedImageBytes},
-                             output)) {
-    case core::Base64Status::kOk:
-      return output;
-    case core::Base64Status::kPadding:
-      throw std::invalid_argument("invalid base64 image padding");
-    case core::Base64Status::kNonCanonical:
-      throw std::invalid_argument("noncanonical base64 image");
-    case core::Base64Status::kTooLong:
-      throw std::invalid_argument("image exceeds encoded byte limit");
-    case core::Base64Status::kLength:
-    case core::Base64Status::kAfterPadding:
-    case core::Base64Status::kCharacter:
-      break;
-  }
-  throw std::invalid_argument("invalid base64 image character");
-}
-
 // WebP, lossy or lossless; like PNG, alpha is dropped rather than blended.
 Image DecodeWebp(std::span<const std::uint8_t> bytes) {
   int width = 0;
@@ -238,32 +212,53 @@ std::vector<std::uint8_t> ReadImageFile(const std::filesystem::path& path) {
   return bytes;
 }
 
-enum class MediaKind { kImage, kAudio, kVideo };
+static_assert(kMaxEncodedImageBytes == GUFO_MEDIA_URL_MAX_BYTES);
 
-static std::vector<std::uint8_t> ReadMediaUrl(std::string_view url,
-                                              ImageReadBudget& budget,
-                                              MediaKind media_kind);
+static std::vector<std::uint8_t> ReadMediaUrl(GufoMediaUrlKind kind,
+                                              std::string_view url,
+                                              ImageReadBudget& budget) {
+  GufoMediaUrlBudget left{
+      budget.accepts_images, budget.remaining_bytes,
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          budget.deadline - std::chrono::steady_clock::now())
+          .count()};
+  struct Result {
+    std::vector<std::uint8_t> bytes;
+    ffi::CallbackFailure failure;
+  } result;
+  const GufoMediaUrlStatus status = gufo_media_url_read(
+      kind, {reinterpret_cast<const std::uint8_t*>(url.data()), url.size()},
+      &left,
+      [](void* context, GufoMediaUrlBytes bytes) noexcept {
+        ffi::Call<Result>(context, [&](Result& out) {
+          out.bytes.assign(bytes.data, bytes.data + bytes.len);
+        });
+      },
+      &result);
+  // Also after a failure: downloaded bytes count.
+  budget.remaining_bytes = left.remaining_bytes;
+  result.failure.Rethrow();
+  if (status == GUFO_MEDIA_URL_OK)
+    return std::move(result.bytes);
+  if (status == GUFO_MEDIA_URL_NO_MEMORY)
+    throw std::bad_alloc();
+  const std::string message(result.bytes.begin(), result.bytes.end());
+  if (status == GUFO_MEDIA_URL_INVALID)
+    throw std::invalid_argument(message);
+  throw std::runtime_error(message);
+}
 
 std::vector<std::uint8_t> ReadImageUrl(std::string_view url,
                                        ImageReadBudget& budget) {
-  return ReadMediaUrl(url, budget, MediaKind::kImage);
+  return ReadMediaUrl(GUFO_MEDIA_URL_IMAGE, url, budget);
 }
 std::vector<std::uint8_t> ReadAudioUrl(std::string_view url,
                                        ImageReadBudget& budget) {
-  if (url.starts_with("data:") || url.starts_with("https://") ||
-      url.starts_with("http://") || url.starts_with("file:"))
-    return ReadMediaUrl(url, budget, MediaKind::kAudio);
-  // Raw base64 has no scheme. The strict decoder rejects paths and bad padding.
-  return ReadMediaUrl("data:audio/wav;base64," + std::string(url), budget,
-                      MediaKind::kAudio);
+  return ReadMediaUrl(GUFO_MEDIA_URL_AUDIO, url, budget);
 }
 std::vector<std::uint8_t> ReadVideoUrl(std::string_view url,
                                        ImageReadBudget& budget) {
-  if (url.starts_with("data:") || url.starts_with("https://") ||
-      url.starts_with("http://") || url.starts_with("file:"))
-    return ReadMediaUrl(url, budget, MediaKind::kVideo);
-  return ReadMediaUrl("data:video/mp4;base64," + std::string(url), budget,
-                      MediaKind::kVideo);
+  return ReadMediaUrl(GUFO_MEDIA_URL_VIDEO, url, budget);
 }
 std::vector<std::uint8_t> ReadImageUrl(std::string_view url) {
   ImageReadBudget budget;
@@ -271,145 +266,7 @@ std::vector<std::uint8_t> ReadImageUrl(std::string_view url) {
 }
 
 bool IsPublicImageAddress(std::span<const std::uint8_t> address) noexcept {
-  if (address.size() == 4) {
-    const auto a = address[0], b = address[1], c = address[2];
-    return a != 0 && a != 10 && a != 127 && a < 224 &&
-           !(a == 100 && b >= 64 && b <= 127) && !(a == 169 && b == 254) &&
-           !(a == 172 && b >= 16 && b <= 31) &&
-           !(a == 192 && (b == 168 || (b == 0 && (c == 0 || c == 2)) ||
-                          (b == 88 && c == 99))) &&
-           !(a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100))) &&
-           !(a == 203 && b == 0 && c == 113);
-  }
-  if (address.size() != 16 || (address[0] & 0xe0) != 0x20)
-    return false;
-  // Only native global unicast; no mapped IPv4, NAT64, Teredo or 6to4
-  // tunnelling, which could otherwise reach an embedded private IPv4 address.
-  if (address[0] == 0x20 &&
-      ((address[1] == 0x01 &&
-        (address[2] < 2 || (address[2] == 0x0d && address[3] == 0xb8))) ||
-       address[1] == 0x02))
-    return false;
-  return !(address[0] == 0x3f && address[1] == 0xff &&
-           (address[2] & 0xf0) == 0);
-}
-
-static std::vector<std::uint8_t> ReadMediaUrl(std::string_view url,
-                                              ImageReadBudget& budget,
-                                              MediaKind media_kind) {
-  if (!budget.accepts_images)
-    throw std::invalid_argument("model does not support image input");
-  const auto remaining_ms =
-      std::chrono::duration_cast<std::chrono::milliseconds>(
-          budget.deadline - std::chrono::steady_clock::now())
-          .count();
-  if (budget.remaining_bytes == 0 || remaining_ms <= 0)
-    throw std::invalid_argument("request image byte or time budget exceeded");
-  if (url.starts_with("data:")) {
-    const auto comma = url.find(',');
-    if (comma == std::string_view::npos || comma > 256)
-      throw std::invalid_argument("image data URL has no data");
-    // A media type, parameters and ";base64", case-insensitive (RFC 2397).
-    // Clients differ in case, "image/jpg" and parameters such as a file
-    // name; the decoder tells the formats apart by their bytes anyway.
-    std::string header(url.substr(5, comma - 5));
-    std::ranges::transform(header, header.begin(), [](unsigned char c) {
-      return static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
-    });
-    if (!header.ends_with(";base64"))
-      throw std::invalid_argument("image data URL must be base64-encoded");
-    const std::string media = header.substr(0, header.find(';'));
-    if (media_kind == MediaKind::kVideo
-            ? (media != "video/mp4" && media != "video/webm" &&
-               media != "video/x-matroska" && media != "video/quicktime")
-        : media_kind == MediaKind::kAudio
-            ? (media != "audio/wav" && media != "audio/x-wav" &&
-               media != "audio/mpeg" && media != "audio/mp3" &&
-               media != "audio/flac" && media != "audio/ogg")
-            : (media != "image/png" && media != "image/jpeg" &&
-               media != "image/jpg" && media != "image/webp"))
-      throw std::invalid_argument(
-          media_kind != MediaKind::kImage
-              ? "unsupported media data URL type"
-              : "image data URL type \"" + media +
-                    "\" is not supported; use PNG, JPEG or WebP");
-    const auto encoded = url.substr(comma + 1);
-    // Check the decoded size before allocating, including base64 padding.
-    const auto padding = encoded.ends_with("==")  ? 2U
-                         : encoded.ends_with("=") ? 1U
-                                                  : 0U;
-    if (encoded.size() / 4 * 3 < padding ||
-        encoded.size() / 4 * 3 - padding > budget.remaining_bytes)
-      throw std::invalid_argument("request image byte budget exceeded");
-    auto bytes = DecodeBase64(encoded);
-    budget.remaining_bytes -= bytes.size();
-    return bytes;
-  }
-  return FetchMediaUrl(url, budget, IsPublicImageAddress);
-}
-
-std::vector<std::uint8_t> FetchMediaUrl(std::string_view url,
-                                        ImageReadBudget& budget,
-                                        AddressFilter allow) {
-  if (!url.starts_with("https://") || url.size() > 8192) {
-    throw std::invalid_argument(
-        "image URL must use HTTPS or a base64 data URL");
-  }
-  const auto remaining_ms =
-      std::chrono::duration_cast<std::chrono::milliseconds>(
-          budget.deadline - std::chrono::steady_clock::now())
-          .count();
-  if (budget.remaining_bytes == 0 || remaining_ms <= 0)
-    throw std::invalid_argument("request image byte or time budget exceeded");
-  struct Download {
-    std::vector<std::uint8_t> bytes;
-    ImageReadBudget& budget;
-    AddressFilter allow;
-  } download{{}, budget, allow};
-  GufoHttpRequest request{};
-  request.method = GUFO_HTTP_GET;
-  request.url = {reinterpret_cast<const std::uint8_t*>(url.data()), url.size()};
-  request.connect_timeout_ms =
-      static_cast<std::uint64_t>(std::min<std::int64_t>(5000, remaining_ms));
-  request.total_timeout_ms = static_cast<std::uint64_t>(remaining_ms);
-  request.max_body_bytes =
-      std::min(budget.remaining_bytes, kMaxEncodedImageBytes);
-  // A proxy would hide the destination address from the filter.
-  request.flags = GUFO_HTTP_DIRECT | GUFO_HTTP_HTTPS_ONLY;
-  request.max_redirects = 3;
-  // Statuses from 400 fail before any body is delivered.
-  request.head = [](void*, const GufoHttpResponse* response) noexcept {
-    return response->status >= 400 ? 1 : 0;
-  };
-  request.allow_address = [](void* context, const std::uint8_t* address,
-                             std::size_t len, std::uint32_t scope) noexcept {
-    const auto& state = *static_cast<Download*>(context);
-    return scope == 0 && state.allow({address, len}) ? 1 : 0;
-  };
-  const GufoHttpBodySink sink = [](void* context, const std::uint8_t* data,
-                                   std::size_t len) noexcept {
-    auto& state = *static_cast<Download*>(context);
-    if (len > state.budget.remaining_bytes)
-      return 1;
-    state.budget.remaining_bytes -= len;
-    try {
-      state.bytes.insert(state.bytes.end(), data, data + len);
-    } catch (...) {
-      return 1;
-    }
-    return 0;
-  };
-  std::uint16_t status = 0;
-  const char* error = nullptr;
-  const auto code = gufo_http_fetch(&request, sink, &download, &status, &error);
-  // A bug in the client, not a refused or unreachable image.
-  if (code == GUFO_HTTP_FAILED && std::string_view(error) == "internal_error")
-    throw std::runtime_error("image download failed: internal_error");
-  if (code != GUFO_HTTP_OK || download.bytes.empty()) {
-    throw std::invalid_argument(
-        "cannot download image within size/time limits");
-  }
-  return std::move(download.bytes);
+  return gufo_media_url_is_public_address({address.data(), address.size()});
 }
 
 }  // namespace gufo::core

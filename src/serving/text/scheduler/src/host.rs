@@ -41,6 +41,11 @@ impl Lane {
     pub fn new(host: &GufoSchedulerHost, raw: *mut c_void) -> Self {
         Self { raw, release: host.release }
     }
+
+    /// The host's own pointer, valid as long as this value.
+    pub fn raw(&self) -> *mut c_void {
+        self.raw
+    }
 }
 
 impl Drop for Lane {
@@ -323,7 +328,7 @@ impl Host {
     }
 
     /// Keeps a token's logprobs; the bytes a queued piece with them costs.
-    pub fn keep_logprobs(
+    pub(crate) fn keep_logprobs(
         &self,
         lane: &Lane,
         logprobs: *const c_void,
@@ -380,13 +385,6 @@ impl Host {
     ) -> Result<(), Failure> {
         // SAFETY: as above.
         status(unsafe { (self.0.finish)(lane.raw, finish, numbers) }).map(drop)
-    }
-
-    /// Adds a request to `/metrics`; `seconds` since it arrived when it
-    /// succeeded.
-    pub fn record(&self, lane: &Lane, numbers: &GufoSchedulerNumbers, seconds: Option<f64>) {
-        // SAFETY: as above.
-        unsafe { (self.0.record)(self.0.context, lane.raw, numbers, seconds.unwrap_or(-1.0)) }
     }
 
     pub fn same_adapters(&self, lane: &Lane, other: &Lane) -> bool {

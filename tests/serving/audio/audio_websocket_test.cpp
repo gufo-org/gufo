@@ -26,10 +26,8 @@
 
 #include "src/formats/json/cpp/json.hpp"
 #include "src/platform/os/net.hpp"
-#include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/audio_buffer.hpp"
-#include "src/serving/audio/cpp/realtime_audio.hpp"
-#include "src/serving/audio/cpp/tts_service.hpp"
+#include "tests/support/audio_services.hpp"
 #include "tests/support/audio_stream.hpp"
 #include "tests/support/http_server.hpp"
 #include "tests/support/websocket_client.hpp"
@@ -2393,6 +2391,10 @@ void TranscriptionSocketRequests() {
   server.stop();
   worker.join();
   assert(FakeLive::open == 0);
+  // Two live turns of 100 ms each; the buffered ones count as requests.
+  assert(asr->RenderMetrics().find(
+             "gufo_asr_audio_seconds_total{kind=\"live\"} 0.20") !=
+         std::string::npos);
   const std::vector<std::string> expected = {
       "live rate=24000 language=none", "live rate=24000 language=en",
       "buffered language=it prompt=Names: Gufo. samples=1600 wav=0", "stopped"};

@@ -5,13 +5,10 @@ use crate::app::{Api, Call, Entry, Methods, answer_call, route_of, routes};
 use crate::ffi::{
     GUFO_API_RUN_INVALID, GUFO_API_RUN_OK, GufoApiCacheEvents, GufoApiCancel,
     GufoApiDecisionRunner, GufoApiFloats, GufoApiHost, GufoApiInputs, GufoApiModelFn,
-    GufoApiModelRunner, GufoApiReport, GufoApiRequestLog, GufoApiSocketModels, GufoApiSpeechRunner,
-    GufoApiTextRunner, GufoApiTranscriptionRunner,
+    GufoApiModelRunner, GufoApiReport, GufoApiRequestLog,
 };
 use crate::host::{Host, Raised, bytes, view};
 use crate::reply::{Answer, Answered};
-use gufo_audio::clip::GufoTranscriptionRunner;
-use gufo_audio::speech::GufoSpeechRunner;
 use gufo_decision::GufoDecisionService;
 use gufo_embed::{Capability, GufoEmbedService, Prompts, Service};
 use gufo_embedding_request::GufoEmbeddingOptions;
@@ -162,9 +159,6 @@ extern "C" fn gate_record(context: *mut c_void, _: *const GufoApiRequestLog) {
     }
 }
 
-pub const NO_SPEECH: GufoApiSpeechRunner =
-    GufoApiSpeechRunner { service: std::ptr::null(), runner: GufoSpeechRunner::NONE };
-
 const NO_MODEL: GufoApiModelRunner = GufoApiModelRunner {
     service: std::ptr::null(),
     context: std::ptr::null_mut(),
@@ -198,8 +192,6 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
         device_lost: Some(device_lost),
         ready: Some(ready),
         models: Some(models),
-        props: None,
-        slots: None,
         metrics: None,
         embeddings: NO_MODEL,
         rerank: NO_MODEL,
@@ -215,12 +207,10 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
         },
         media: std::ptr::null(),
         video: std::ptr::null(),
-        speech: NO_SPEECH,
-        transcription: GufoApiTranscriptionRunner {
-            service: std::ptr::null(),
-            runner: GufoTranscriptionRunner::NONE,
-        },
-        text: GufoApiTextRunner::NONE,
+        speech: std::ptr::null(),
+        transcription: std::ptr::null(),
+        text: std::ptr::null(),
+        image_budget_bytes: 0,
         trace_enabled: None,
         trace_request: None,
         trace_response: None,
@@ -229,14 +219,6 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
         log: Some(log),
         log_request: Some(log_request),
         cache_events: NO_CACHE_EVENTS,
-        voice_page: false,
-        sockets: GufoApiSocketModels {
-            context: std::ptr::null_mut(),
-            converses: false,
-            open_transcriber: None,
-            open_conversation: None,
-            close: None,
-        },
     }
 }
 

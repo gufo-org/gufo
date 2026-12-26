@@ -169,6 +169,40 @@ TEST_CASE("PromptsLongerThanTheContextAreTheClientsError") {
   }
 }
 
+TEST_CASE("ABackendRefusesOptionsThatNoRouteChecked") {
+  Serve serve;
+  serve.control->max_context = 4;
+  serve.Start();
+  struct Case {
+    gufo::sampling::SamplingConfig sampling;
+    std::vector<std::string> stops;
+    std::string message;
+  };
+  const std::vector<Case> cases{
+      {{.top_p = 2.0F}, {}, "sampling top-p must be in [0, 1]"},
+      {{.logprobs = 21}, {}, "logprobs must be between 0 and 20"},
+      {{}, {""}, "stop sequences must contain 1 to 4096 UTF-8 bytes"},
+      {{},
+       std::vector<std::string>(65, "x"),
+       "too many stop sequences (maximum 64)"},
+  };
+  for (const auto& [sampling, stops, message] : cases) {
+    CAPTURE(message);
+    const auto start = [&](std::string_view prompt) {
+      (void)serve.backend->start_complete(prompt, 1, sampling, {}, false, false,
+                                          "anonymous", stops);
+    };
+    CHECK_THROWS_WITH_AS(start("1"), message.c_str(), std::invalid_argument);
+    CHECK_THROWS_WITH_AS((void)serve.backend->complete("1", 1, sampling, {}, {},
+                                                       "anonymous", stops),
+                         message.c_str(), std::invalid_argument);
+    // A prompt that does not fit is refused for that alone.
+    CHECK_THROWS_AS(start("1 2 3 4"), gufo::core::PromptTooLong);
+  }
+  CHECK(!Prefilled(*serve.control, 1));
+  CHECK(Complete(serve, "1", 1).status == 200);
+}
+
 TEST_CASE("FullQueuesRefuseByServerAndByClient") {
   Serve serve;
   serve.control->block_advance_label = 1;

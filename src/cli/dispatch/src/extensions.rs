@@ -1,51 +1,14 @@
 //! The extensions `gufo --version` and `gufo diagnose` report, as text and as
 //! JSON.
 
+use gufo_program_model::{
+    GufoCliBytes, GufoCliCapability, GufoCliExtension, GufoCliExtensionListing,
+    GufoCliExtensionListingFn,
+};
 use std::ffi::c_void;
 
-use crate::abi::GufoCliBytes;
+use crate::capability::{self, TEXT_GENERATION_CAPABILITY};
 use crate::machine::quote;
-
-#[repr(C)]
-pub struct GufoCliExtension {
-    pub name: GufoCliBytes,
-    pub version: GufoCliBytes,
-    pub source: GufoCliBytes,
-    pub revision: GufoCliBytes,
-    pub dirty: bool,
-    pub reason: GufoCliBytes,
-    pub keys: *const GufoCliBytes,
-    pub key_count: usize,
-}
-
-#[repr(C)]
-pub struct GufoCliProvider {
-    pub id: GufoCliBytes,
-    pub extension: GufoCliBytes,
-    pub capability: GufoCliBytes,
-    pub available: bool,
-    pub unavailable_reason: GufoCliBytes,
-    pub accepts_unsized_tensors: bool,
-    pub keys: *const GufoCliBytes,
-    pub key_count: usize,
-}
-
-#[repr(C)]
-pub struct GufoCliExtensionListing {
-    pub api_version: GufoCliBytes,
-    pub selection_mode: GufoCliBytes,
-    pub built: *const GufoCliExtension,
-    pub built_count: usize,
-    pub excluded: *const GufoCliExtension,
-    pub excluded_count: usize,
-    pub providers: *const GufoCliProvider,
-    pub provider_count: usize,
-}
-
-pub type GufoCliExtensionListingFn =
-    Option<unsafe extern "C" fn(*mut c_void, *const GufoCliExtensionListing)>;
-pub type GufoCliListExtensionsFn =
-    Option<unsafe extern "C" fn(*mut c_void, GufoCliExtensionListingFn)>;
 
 #[derive(Debug, Clone, Default)]
 struct Extension<'a> {
@@ -63,7 +26,7 @@ struct Extension<'a> {
 struct Provider<'a> {
     id: &'a [u8],
     extension: &'a [u8],
-    capability: &'a [u8],
+    capability: GufoCliCapability,
     available: bool,
     reason: &'a [u8],
     accepts_unsized_tensors: bool,
@@ -85,11 +48,9 @@ struct Listing<'a> {
 /// registration order and the first to accept a file serves it.
 struct SharedKey<'a> {
     key: &'a [u8],
-    capability: &'a [u8],
+    capability: GufoCliCapability,
     providers: Vec<&'a Provider<'a>>,
 }
-
-const TEXT_GENERATION: &[u8] = b"text_generation";
 
 impl<'a> Listing<'a> {
     /// # Safety
@@ -132,7 +93,7 @@ impl<'a> Listing<'a> {
                 .map(|item| Provider {
                     id: bytes(item.id),
                     extension: bytes(item.extension),
-                    capability: bytes(item.capability),
+                    capability: item.capability,
                     available: item.available,
                     reason: bytes(item.unavailable_reason),
                     accepts_unsized_tensors: item.accepts_unsized_tensors,
@@ -182,7 +143,7 @@ impl<'a> Listing<'a> {
             put(&[b"  excluded ", &extension.title(), b": ", extension.reason, b"\n"]);
         }
         for shared in self.shared_keys() {
-            put(&[b"  shared key ", shared.key, b" (", shared.capability]);
+            put(&[b"  shared key ", shared.key, b" (", capability::name(shared.capability)]);
             put(&[b"): the first probe to accept a file serves it, asked in this order\n"]);
             let mut order = 0;
             for provider in shared.providers {
@@ -193,7 +154,7 @@ impl<'a> Listing<'a> {
                 }
                 order += 1;
                 put(&[format!("    {order}. ").as_bytes(), &name]);
-                if shared.capability == TEXT_GENERATION {
+                if shared.capability == TEXT_GENERATION_CAPABILITY {
                     put(&[if provider.accepts_unsized_tensors {
                         b", also asked for files with unsized tensors"
                     } else {
@@ -222,7 +183,7 @@ impl<'a> Listing<'a> {
                     ("extension", Json::Text(provider.extension)),
                     ("available", Json::Bool(provider.available)),
                 ];
-                if shared.capability == TEXT_GENERATION {
+                if shared.capability == TEXT_GENERATION_CAPABILITY {
                     candidate.push((
                         "acceptsUnsizedTensors",
                         Json::Bool(provider.accepts_unsized_tensors),
@@ -232,7 +193,7 @@ impl<'a> Listing<'a> {
             });
             Json::object([
                 ("key", Json::Text(shared.key)),
-                ("capability", Json::Text(shared.capability)),
+                ("capability", Json::Text(capability::name(shared.capability))),
                 ("probeOrder", Json::Array(order.collect())),
             ])
         });
@@ -376,13 +337,13 @@ mod tests {
         let text = |id, extension, keys: &[&'static [u8]]| Provider {
             id,
             extension,
-            capability: TEXT_GENERATION,
+            capability: TEXT_GENERATION_CAPABILITY,
             available: true,
             keys: keys.to_vec(),
             ..Provider::default()
         };
         let embedding = |id, extension, keys| Provider {
-            capability: b"embeddings",
+            capability: capability::EMBEDDINGS_CAPABILITY,
             ..text(id, extension, keys)
         };
         Listing {

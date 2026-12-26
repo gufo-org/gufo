@@ -2,146 +2,124 @@
 
 #include <gufo/audio.h>
 
-#include <bit>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <functional>
-#include <limits>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-#include "src/formats/audio_decode/cpp/audio.hpp"
-#include "src/formats/base64/cpp/base64.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
 
 namespace gufo::server {
 namespace {
 
-constexpr std::size_t kMaximumEncodedBytes = 12U << 20U;
-
-void SetError(std::string* error, std::string message) {
-  if (error != nullptr) {
-    *error = std::move(message);
-  }
-}
-
-std::vector<std::byte> DecodeBase64(std::string_view encoded) {
-  constexpr std::string_view prefix = "data:audio/wav;base64,";
-  if (encoded.starts_with(prefix)) {
-    encoded.remove_prefix(prefix.size());
-  }
-  if (encoded.empty() || encoded.size() > kMaximumEncodedBytes ||
-      encoded.size() % 4 != 0) {
-    throw std::invalid_argument("reference audio base64 is invalid");
-  }
-  // Nonzero bits under the padding are accepted here.
-  std::vector<std::byte> output;
-  switch (core::DecodeBase64(encoded, {.canonical = false}, output)) {
-    case core::Base64Status::kOk:
-      return output;
-    case core::Base64Status::kPadding:
-    case core::Base64Status::kAfterPadding:
-      throw std::invalid_argument("reference audio base64 padding is invalid");
-    case core::Base64Status::kLength:
-    case core::Base64Status::kCharacter:
-    case core::Base64Status::kNonCanonical:
-    case core::Base64Status::kTooLong:
-      break;
-  }
-  throw std::invalid_argument("reference audio base64 is invalid");
-}
-
-std::string_view WavMessage(core::AudioStatus status) {
-  switch (status) {
-    case core::AudioStatus::kUnrecognized:
-      return "reference audio must be a RIFF WAV";
-    case core::AudioStatus::kMalformedHeader:
-      return "reference WAV fmt is invalid";
-    case core::AudioStatus::kUnsupportedCodec:
-    case core::AudioStatus::kOutOfBounds:
-    case core::AudioStatus::kNoAudio:
-      return "reference WAV format is unsupported";
-    case core::AudioStatus::kUnsupportedLayout:
-      return "supports PCM16 or float32 interleaved WAV";
-    case core::AudioStatus::kTooLong:
-      return "reference WAV must be at most 30 seconds";
-    case core::AudioStatus::kTruncated:
-      return "reference WAV is truncated";
-    case core::AudioStatus::kNonFinite:
-      return "reference WAV contains non-finite samples";
-    case core::AudioStatus::kStopped:
-      break;
-  }
-  return "reference WAV could not be decoded";
-}
-
-AudioBuffer DecodeWavBytes(std::span<const std::byte> bytes) {
-  try {
-    core::DecodedAudio wav = core::DecodeAudio(bytes, core::AudioLimits{});
-    return AudioBuffer{
-        .sample_rate = wav.sample_rate,
-        .channels = wav.channels,
-        .samples = std::move(wav.samples),
-    };
-  } catch (const core::AudioError& error) {
-    throw std::invalid_argument(std::string(WavMessage(error.status())));
-  }
-}
-
-// The strict reader Qwen3-ASR has always used for PCM and float WAV, so the
-// samples of those files, and therefore their transcripts, do not change.
-constexpr std::uint64_t kMaximumTranscriptionSeconds =
-    static_cast<std::uint64_t>(30U) * 60U;
-constexpr core::AudioLimits kTranscriptionWavLimits{
-    .max_channels = 8,
-    .max_sample_rate = 192000,
-    .max_seconds = kMaximumTranscriptionSeconds,
-    .max_pcm_bits = 32,
-};
-// Everything else the shared decoder reads. Transcription only needs mono,
-// so the channels are mixed down while decoding.
-constexpr core::AudioLimits kTranscriptionEncodedLimits{
-    .formats = core::AudioFormats::kAll,
-    .max_channels = kTranscriptionWavLimits.max_channels,
-    .max_sample_rate = kTranscriptionWavLimits.max_sample_rate,
-    .max_seconds = kTranscriptionWavLimits.max_seconds,
-    .downmix_mono = true,
+// What one call into Rust yields.
+struct Result {
+  AudioBuffer audio;
+  std::vector<std::byte> file;
+  std::size_t file_samples{0};
+  std::string error;
+  const std::function<bool()>* should_stop{nullptr};
+  // An exception from should_stop or a copy, rethrown once Rust returns.
+  core::ffi::CallbackFailure failure;
 };
 
-std::string_view TranscriptionMessage(core::AudioStatus status) {
-  switch (status) {
-    case core::AudioStatus::kUnrecognized:
-    case core::AudioStatus::kUnsupportedCodec:
-    case core::AudioStatus::kUnsupportedLayout:
-      return "audio must be WAV, FLAC, MP3, Ogg Vorbis, Ogg Opus, WebM or M4A";
-    case core::AudioStatus::kMalformedHeader:
-      return "audio header is invalid";
-    case core::AudioStatus::kOutOfBounds:
-      return "audio must have 1 to 8 channels and at most 192 kHz";
-    case core::AudioStatus::kNoAudio:
-      return "audio contains no samples";
-    case core::AudioStatus::kTooLong:
-      return "audio must be at most 30 minutes";
-    case core::AudioStatus::kTruncated:
-      return "audio is truncated";
-    case core::AudioStatus::kNonFinite:
-      return "audio contains non-finite samples";
-    case core::AudioStatus::kStopped:
-      return "audio decoding was cancelled";
-  }
-  return "audio could not be decoded";
+void OnSamples(void* context, const GufoAudioSamples* audio) noexcept {
+  core::ffi::Call<Result>(context, [&](Result& result) {
+    result.audio.samples.assign(audio->samples,
+                                audio->samples + audio->sample_count);
+    result.audio.sample_rate = audio->sample_rate;
+    result.audio.channels = audio->channels;
+  });
 }
 
-AudioBuffer ToBuffer(core::DecodedAudio audio) {
-  return AudioBuffer{
+void OnFile(void* context, GufoServeBytes file, std::size_t samples) noexcept {
+  core::ffi::Call<Result>(context, [&](Result& result) {
+    const auto* bytes = reinterpret_cast<const std::byte*>(file.data);
+    result.file.assign(bytes, bytes + file.len);
+    result.file_samples = samples;
+  });
+}
+
+void OnError(void* context, GufoServeBytes message) noexcept {
+  core::ffi::Call<Result>(context, [&](Result& result) {
+    result.error.assign(reinterpret_cast<const char*>(message.data),
+                        message.len);
+  });
+}
+
+bool ShouldStop(void* context) noexcept {
+  return core::ffi::Call<Result>(context, true, [](Result& result) {
+    return *result.should_stop && (*result.should_stop)();
+  });
+}
+
+// Runs `call` with a sink into `result`. False when the input is at fault, for
+// the reason in `result.error`.
+template<class F>
+bool Run(Result& result, const char* internal_error, F&& call) {
+  const GufoAudioFileSink sink{
+      .context = &result,
+      .on_samples = OnSamples,
+      .on_file = OnFile,
+      .on_error = OnError,
+  };
+  const GufoAudioFileStatus status = std::forward<F>(call)(&sink);
+  result.failure.Rethrow();
+  switch (status) {
+    case GUFO_AUDIO_FILE_OK:
+      return true;
+    case GUFO_AUDIO_FILE_INVALID:
+      return false;
+    case GUFO_AUDIO_FILE_NO_MEMORY:
+      throw std::bad_alloc();
+    case GUFO_AUDIO_FILE_INTERNAL:
+      break;
+  }
+  throw std::logic_error(internal_error);
+}
+
+GufoServeBytes Bytes(const void* data, std::size_t size) {
+  return {static_cast<const std::uint8_t*>(data), size};
+}
+
+GufoAudioSamples Samples(const AudioBuffer& audio) {
+  return {
       .sample_rate = audio.sample_rate,
       .channels = audio.channels,
-      .samples = std::move(audio.samples),
+      .samples = audio.samples.data(),
+      .sample_count = audio.samples.size(),
   };
+}
+
+void SetError(std::string* error, std::string message) {
+  if (error != nullptr)
+    *error = std::move(message);
+}
+
+constexpr const char* kDecoderFailed = "Rust audio decoder failed internally";
+constexpr const char* kResamplerFailed = "Rust resampler failed internally";
+
+bool ReadWav(GufoServeBytes bytes, bool base64, AudioBuffer* output,
+             std::string* error) {
+  *output = {};
+  try {
+    Result result;
+    if (Run(result, kDecoderFailed, [&](const GufoAudioFileSink* sink) {
+          return gufo_audio_file_read_wav(bytes, base64, sink);
+        })) {
+      *output = std::move(result.audio);
+      return true;
+    }
+    SetError(error, std::move(result.error));
+  } catch (const std::exception& exception) {
+    SetError(error, exception.what());
+  }
+  return false;
 }
 
 }  // namespace
@@ -151,42 +129,18 @@ bool DecodeTranscriptionAudio(std::span<const std::byte> bytes,
                               AudioBuffer* output, std::string* error,
                               std::uint64_t maximum_seconds) {
   *output = {};
-  if (maximum_seconds == 0) {
-    SetError(error, "maximum transcription duration must be positive");
+  Result result;
+  result.should_stop = &should_stop;
+  if (!Run(result, kDecoderFailed, [&](const GufoAudioFileSink* sink) {
+        return gufo_audio_file_read_transcription(
+            Bytes(bytes.data(), bytes.size()), maximum_seconds, ShouldStop,
+            sink);
+      })) {
+    SetError(error, std::move(result.error));
     return false;
   }
-  const auto fail = [&](core::AudioStatus status) {
-    if (status == core::AudioStatus::kTooLong &&
-        maximum_seconds != kMaximumTranscriptionSeconds)
-      SetError(error, "audio must be at most " +
-                          std::to_string(maximum_seconds) + " seconds");
-    else
-      SetError(error, std::string(TranscriptionMessage(status)));
-    return false;
-  };
-  auto wav_limits = kTranscriptionWavLimits;
-  auto encoded_limits = kTranscriptionEncodedLimits;
-  wav_limits.max_seconds = maximum_seconds;
-  encoded_limits.max_seconds = maximum_seconds;
-  try {
-    *output = ToBuffer(core::DecodeAudio(bytes, wav_limits, should_stop));
-    return true;
-  } catch (const core::AudioError& audio_error) {
-    // Only a container, codec or sample width the strict reader does not
-    // take goes on to the shared decoder; a WAV it rejected for any other
-    // reason, such as its length, would be rejected there too.
-    if (audio_error.status() != core::AudioStatus::kUnrecognized &&
-        audio_error.status() != core::AudioStatus::kUnsupportedCodec &&
-        audio_error.status() != core::AudioStatus::kUnsupportedLayout) {
-      return fail(audio_error.status());
-    }
-  }
-  try {
-    *output = ToBuffer(core::DecodeAudio(bytes, encoded_limits, should_stop));
-    return true;
-  } catch (const core::AudioError& audio_error) {
-    return fail(audio_error.status());
-  }
+  *output = std::move(result.audio);
+  return true;
 }
 
 bool DecodeWav(std::span<const std::byte> bytes, AudioBuffer* output,
@@ -195,14 +149,7 @@ bool DecodeWav(std::span<const std::byte> bytes, AudioBuffer* output,
     SetError(error, "audio output must not be null");
     return false;
   }
-  *output = {};
-  try {
-    *output = DecodeWavBytes(bytes);
-    return true;
-  } catch (const std::exception& exception) {
-    SetError(error, exception.what());
-    return false;
-  }
+  return ReadWav(Bytes(bytes.data(), bytes.size()), false, output, error);
 }
 
 bool DecodeBase64Wav(std::string_view encoded, AudioBuffer* output,
@@ -211,81 +158,30 @@ bool DecodeBase64Wav(std::string_view encoded, AudioBuffer* output,
     SetError(error, "reference audio output must not be null");
     return false;
   }
-  *output = {};
-  try {
-    const std::vector<std::byte> bytes = DecodeBase64(encoded);
-    *output = DecodeWavBytes(bytes);
-    return true;
-  } catch (const std::exception& exception) {
-    SetError(error, exception.what());
-    return false;
-  }
+  return ReadWav(Bytes(encoded.data(), encoded.size()), true, output, error);
 }
 
 std::vector<float> ResampleMono(const AudioBuffer& audio,
                                 std::uint32_t output_sample_rate) {
-  if (audio.sample_rate == 0 || audio.channels == 0 || audio.samples.empty() ||
-      audio.samples.size() % audio.channels != 0 || output_sample_rate == 0) {
-    throw std::invalid_argument("audio buffer is invalid");
-  }
-  const std::size_t input_frames = audio.samples.size() / audio.channels;
-  std::vector<float> mono(input_frames, 0.0F);
-  for (std::size_t frame = 0; frame < input_frames; ++frame) {
-    double sum = 0.0;
-    for (std::uint32_t channel = 0; channel < audio.channels; ++channel) {
-      sum += audio.samples[frame * audio.channels + channel];
-    }
-    mono[frame] = static_cast<float>(sum / static_cast<double>(audio.channels));
-  }
-  if (audio.sample_rate == output_sample_rate) {
-    return mono;
-  }
-  std::vector<float> result(static_cast<std::size_t>(
-      (static_cast<std::uint64_t>(input_frames) * output_sample_rate +
-       audio.sample_rate - 1) /
-      audio.sample_rate));
-  if (!gufo_audio_transcription_resample(mono.data(), mono.size(),
-                                         audio.sample_rate, output_sample_rate,
-                                         result.data(), result.size()))
-    throw std::logic_error("Rust resampler failed internally");
-  return result;
+  Result result;
+  const GufoAudioSamples samples = Samples(audio);
+  if (!Run(result, kResamplerFailed, [&](const GufoAudioFileSink* sink) {
+        return gufo_audio_file_mono(&samples, output_sample_rate, sink);
+      }))
+    throw std::invalid_argument(result.error);
+  return std::move(result.audio.samples);
 }
 
 std::vector<std::byte> EncodeMonoFloatWav(std::span<const float> samples,
                                           std::uint32_t sample_rate) {
-  if (sample_rate < 8000 || sample_rate > 192000 || samples.empty() ||
-      samples.size() > (std::numeric_limits<std::uint32_t>::max() - 36U) / 4U) {
-    throw std::invalid_argument("invalid mono float WAV dimensions");
-  }
-  std::vector<std::byte> bytes(44U + samples.size() * 4U);
-  const auto tag = [&](std::size_t offset, std::string_view text) {
-    for (std::size_t i = 0; i < text.size(); ++i)
-      bytes[offset + i] = static_cast<std::byte>(text[i]);
-  };
-  const auto put = [&](std::size_t offset, std::uint32_t value,
-                       unsigned width) {
-    for (unsigned i = 0; i < width; ++i)
-      bytes[offset + i] = static_cast<std::byte>((value >> (8U * i)) & 0xFFU);
-  };
-  const auto payload = static_cast<std::uint32_t>(samples.size() * 4U);
-  tag(0, "RIFF");
-  put(4, 36U + payload, 4);
-  tag(8, "WAVEfmt ");
-  put(16, 16, 4);
-  put(20, 3, 2);  // WAVE_FORMAT_IEEE_FLOAT
-  put(22, 1, 2);
-  put(24, sample_rate, 4);
-  put(28, sample_rate * 4U, 4);
-  put(32, 4, 2);
-  put(34, 32, 2);
-  tag(36, "data");
-  put(40, payload, 4);
-  for (std::size_t i = 0; i < samples.size(); ++i) {
-    if (!std::isfinite(samples[i]))
-      throw std::invalid_argument("mono float WAV sample is not finite");
-    put(44U + i * 4U, std::bit_cast<std::uint32_t>(samples[i]), 4);
-  }
-  return bytes;
+  Result result;
+  if (!Run(result, "Rust WAV encoder failed internally",
+           [&](const GufoAudioFileSink* sink) {
+             return gufo_audio_file_encode(samples.data(), samples.size(),
+                                           sample_rate, sink);
+           }))
+    throw std::invalid_argument(result.error);
+  return std::move(result.file);
 }
 
 std::vector<float> ResampleMono16k(const AudioBuffer& audio) {
@@ -294,14 +190,20 @@ std::vector<float> ResampleMono16k(const AudioBuffer& audio) {
 
 TranscriptionAudio ResampleForTranscription(const AudioBuffer& audio,
                                             std::uint32_t input_sample_rate) {
-  TranscriptionAudio result;
-  result.pcm16k = ResampleMono(audio, input_sample_rate);
-  result.samples = result.pcm16k.size();
-  if (input_sample_rate != 16000) {
-    result.wav = EncodeMonoFloatWav(result.pcm16k, input_sample_rate);
-    result.pcm16k = {};
-  }
-  return result;
+  Result result;
+  const GufoAudioSamples samples = Samples(audio);
+  if (!Run(result, kResamplerFailed, [&](const GufoAudioFileSink* sink) {
+        return gufo_audio_file_for_model(&samples, input_sample_rate, sink);
+      }))
+    throw std::invalid_argument(result.error);
+  const std::size_t count = input_sample_rate == 16000
+                                ? result.audio.samples.size()
+                                : result.file_samples;
+  return TranscriptionAudio{
+      .pcm16k = std::move(result.audio.samples),
+      .wav = std::move(result.file),
+      .samples = count,
+  };
 }
 
 }  // namespace gufo::server

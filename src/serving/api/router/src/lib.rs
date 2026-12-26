@@ -35,7 +35,6 @@ mod socket;
 mod speech;
 mod stod;
 mod text;
-mod text_model;
 mod transcription;
 mod unavailable;
 mod utf8;
@@ -59,6 +58,8 @@ mod speech_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod text_fake;
+#[cfg(test)]
 mod text_tests;
 #[cfg(test)]
 mod transcription_tests;
@@ -66,3 +67,10 @@ mod transcription_tests;
 mod transport_tests;
 #[cfg(test)]
 mod video_tests;
+
+// MSVC leaves libopus, which `gufo-audio-decode` calls, to CMake; Cargo's test
+// binary of this crate has to name it.
+#[cfg(all(test, target_env = "msvc"))]
+#[allow(unsafe_code)]
+#[link(name = "opus")]
+unsafe extern "C" {}

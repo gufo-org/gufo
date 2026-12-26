@@ -1,7 +1,7 @@
-#include "src/serving/text/generation_metrics.hpp"
 #include "tests/support/chat_decode_support.hpp"
 #include "tests/support/doctest.hpp"
 #include "tests/support/openai_chat_test_support.hpp"
+#include "tests/support/text/generation_metrics.hpp"
 
 namespace {
 

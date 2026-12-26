@@ -3,9 +3,10 @@
 //! line with it. Rust's own startup does not run, so signals, SIGPIPE and
 //! closed standard streams stay as the C runtime found them.
 
+use gufo_program_model::GufoCliHost;
 use std::ffi::{c_char, c_int, c_void};
 
-use crate::abi::{GufoCliHost, run_command_line};
+use crate::abi::run_command_line;
 
 /// Receives the bytes of one argument; `context` is the caller's.
 pub type GufoCliArgumentFn =
@@ -14,7 +15,7 @@ pub type GufoCliArgumentFn =
 pub type GufoCliRunFn =
     Option<unsafe extern "C" fn(context: *mut c_void, host: *const GufoCliHost) -> i32>;
 
-/// The C++ side of the program (src/cli/program_host.hpp).
+/// The C++ side of the program (src/serving/program/model/cpp/program_host.hpp).
 pub struct Program {
     /// Reports an argument of the C runtime as UTF-8 on Windows and
     /// unchanged elsewhere.

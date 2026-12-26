@@ -3,7 +3,7 @@
 //! socket. An utterance whose text arrives while it is
 //! spoken has a thread of its own, which sends the audio.
 
-use crate::callback::model_thread;
+use crate::model_thread;
 use crate::pcm;
 use crate::speech::{Fault, Format, Listener, Reply, Speaker, Speech, Streamed};
 use crate::text_queue::{Input, TextQueue, has_words};
@@ -21,15 +21,6 @@ use std::time::Duration;
 const INVALID_AUDIO: &str = "invalid_audio";
 const GENERATION_FAILED: &str = "generation_failed";
 const UNREAD_TEXT: &str = "speech ended before its text input";
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GufoAudioInput {
-    Text = 0,
-    Waiting = 1,
-    End = 2,
-    Cancelled = 3,
-}
 
 /// What the session and the thread that speaks an utterance share.
 #[derive(Default)]

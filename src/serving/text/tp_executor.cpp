@@ -1700,7 +1700,7 @@ std::shared_ptr<const TextPromptContext> TpMirroredRunner::DecodePromptContext(
                         : TpTextRunner::DecodePromptContext(bytes);
 }
 
-TextGenerationBackend::InitialOutputState TpMirroredRunner::InitialOutputState(
+ext::InitialOutputState TpMirroredRunner::InitialOutputState(
     const ChatRequest& request) const {
   return inner_->InitialOutputState(request);
 }

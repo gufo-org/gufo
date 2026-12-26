@@ -10,8 +10,8 @@
 #include <vector>
 
 #include "gufo/cli.h"
-#include "src/cli/cli_host.hpp"
-#include "src/cli/text/text_model.hpp"
+#include "src/serving/program/model/cpp/cli_host.hpp"
+#include "src/serving/program/model/cpp/loaded_text.hpp"
 
 namespace gufo::test {
 namespace {
@@ -60,9 +60,9 @@ void Receive(void* raw, std::int32_t, GufoCliBytes text, const void* request) {
 void Parse(std::span<const char* const> args, Parsed* parsed) {
   ext::RegisterBuiltExtensions(parsed->registry.registry);
   const auto bytes = Bytes(args);
-  if (!gufo_cli_parse_command(
-          Bytes(parsed->command), bytes.data(), bytes.size(), &parsed->registry,
-          cli::ListProviderOptions, cli::ParseFloat, parsed, Receive)) {
+  if (!gufo_cli_parse_command(Bytes(parsed->command), bytes.data(),
+                              bytes.size(), &parsed->registry,
+                              cli::ListProviderOptions, parsed, Receive)) {
     throw std::runtime_error("gufo_cli_parse_command rejected the input");
   }
 }
@@ -102,10 +102,13 @@ int RunTextCommand(std::string_view command,
                    std::span<const char* const> args) {
   const GufoCliHost host{
       .text = &cli::kTextHost,
-      .open_registry = cli::OpenRegistry,
-      .close_registry = cli::CloseRegistry,
-      .provider_options = cli::ListProviderOptions,
-      .parse_float = cli::ParseFloat,
+      .model =
+          {
+              .open_registry = cli::OpenRegistry,
+              .close_registry = cli::CloseRegistry,
+              .provider_options = cli::ListProviderOptions,
+              .flush_output = cli::FlushOutput,
+          },
   };
   const auto bytes = Bytes(args);
   cli::FlushOutput();

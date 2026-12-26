@@ -3,7 +3,9 @@
 //! Its response differs from the one in `src/formats/resample`, and another
 //! response would change transcripts.
 
-use std::collections::HashMap;
+use std::alloc::{Layout, handle_alloc_error};
+use std::collections::TryReserveError;
+use std::collections::hash_map::{Entry, HashMap};
 use std::f64::consts::PI;
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -21,21 +23,22 @@ struct Phase {
 
 impl Phase {
     /// For an output `fraction` of a sample past an input sample.
-    fn new(fraction: f64, cutoff: f64) -> Self {
+    fn new(fraction: f64, cutoff: f64) -> Result<Self, TryReserveError> {
         // The last sample is at the window's edge when the output lies on an
         // input sample.
-        let weights: Vec<f64> = (FIRST..=RADIUS)
+        let distances = (FIRST..=RADIUS)
             .map(|tap| fraction - tap as f64)
-            .take_while(|distance| distance.abs() < RADIUS as f64)
-            .map(|distance| {
-                let angle = PI * cutoff * distance;
-                let sinc = if angle == 0.0 { 1.0 } else { angle.sin() / angle };
-                let window = 0.5 + 0.5 * (PI * (distance.abs() / RADIUS as f64)).cos();
-                cutoff * sinc * window
-            })
-            .collect();
+            .take_while(|distance| distance.abs() < RADIUS as f64);
+        let mut weights = Vec::new();
+        weights.try_reserve_exact((FIRST..=RADIUS).count())?;
+        weights.extend(distances.map(|distance| {
+            let angle = PI * cutoff * distance;
+            let sinc = if angle == 0.0 { 1.0 } else { angle.sin() / angle };
+            let window = 0.5 + 0.5 * (PI * (distance.abs() / RADIUS as f64)).cos();
+            cutoff * sinc * window
+        }));
         let normalization = weights.iter().fold(0.0, |sum, weight| sum + weight);
-        Self { weights, normalization }
+        Ok(Self { weights, normalization })
     }
 
     fn apply(&self, input: &[f32], center: i64) -> f32 {
@@ -92,31 +95,38 @@ fn reflect(mut index: i64, len: usize) -> usize {
 }
 
 /// The length of `input` samples at `from` Hz once they are at `to` Hz.
-pub fn resampled_len(input: usize, from: u32, to: u32) -> usize {
+fn resampled_len(input: usize, from: u32, to: u32) -> usize {
     (input as u64 * u64::from(to)).div_ceil(u64::from(from)) as usize
 }
 
-/// One channel at `to` Hz from `from` Hz; neither rate is 0.
+/// One channel at `to` Hz from `from` Hz; neither rate is 0. Aborts without
+/// memory, as `Vec` does.
 pub fn resample(input: Vec<f32>, from: u32, to: u32) -> Vec<f32> {
-    if from == to || input.is_empty() {
-        return input;
-    }
-    let mut output = vec![0.0; resampled_len(input.len(), from, to)];
-    resample_into(&input, from, to, &mut output);
-    output
+    try_resample(input, from, to).unwrap_or_else(|_| handle_alloc_error(Layout::new::<f32>()))
 }
 
-/// Fills `output`, which holds at most `resampled_len` samples.
-pub fn resample_into(input: &[f32], from: u32, to: u32, output: &mut [f32]) {
+/// [`resample`] that reports missing memory.
+pub fn try_resample(input: Vec<f32>, from: u32, to: u32) -> Result<Vec<f32>, TryReserveError> {
+    if from == to || input.is_empty() {
+        return Ok(input);
+    }
+    let len = resampled_len(input.len(), from, to);
+    let mut output = Vec::new();
+    output.try_reserve_exact(len)?;
     let scale = f64::from(from) / f64::from(to);
     let cutoff = (f64::from(to) / f64::from(from)).min(1.0);
+    // Rounding can give every output sample a phase of its own.
     let mut phases = HashMap::<u64, Phase, BuildHasherDefault<FractionHasher>>::default();
-    for (frame, output) in output.iter_mut().enumerate() {
+    for frame in 0..len {
         let position = frame as f64 * scale;
         let center = position.floor();
         let fraction = position - center;
-        let phase =
-            phases.entry(fraction.to_bits()).or_insert_with(|| Phase::new(fraction, cutoff));
-        *output = phase.apply(input, center as i64);
+        phases.try_reserve(1)?;
+        let phase = match phases.entry(fraction.to_bits()) {
+            Entry::Occupied(phase) => phase.into_mut(),
+            Entry::Vacant(entry) => entry.insert(Phase::new(fraction, cutoff)?),
+        };
+        output.push(phase.apply(&input, center as i64));
     }
+    Ok(output)
 }

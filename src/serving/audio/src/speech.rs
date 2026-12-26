@@ -1,145 +1,33 @@
 //! One speech request of the audio API, for the HTTP route and the WebSocket.
-//! The caller's runner holds the request with its reference audio.
 
-use crate::callback::{Failure, GufoAudioCall, GufoAudioSink, run};
-use crate::ffi::{GufoAudioReport, GufoAudioService};
+use crate::audio_file::{Audio, Unread, decode_base64_wav};
+use crate::ffi::GufoAudioService;
 use crate::pcm::{self, Refused};
 use crate::request::{Outcome, Raised, Report, Request};
-use crate::speech_socket::GufoAudioInput;
 use crate::synthesis::{Mode, Synthesis};
 use crate::text_queue::Input;
+use crate::voices::Preset;
+use gufo_audio_model::{
+    Failure, GufoAudioInput, GufoSpeechAudio, GufoSpeechEvents, GufoTtsInput, GufoTtsSampling,
+    TtsModel, run, set,
+};
 use gufo_ffi::{guard_or, input};
 use gufo_serve_host::{GufoServeBytes, GufoServeWriteFn};
-use gufo_speech_request::{
-    self as speech_request, Conditioning, GufoSpeechConditioning, GufoSpeechOptions,
-    GufoSpeechStrings, GufoSpeechText, Rejection, Voices,
-};
+use gufo_speech_request::{self as speech_request, Conditioning, Options, Rejection};
 use gufo_speech_stream::Service;
 use std::borrow::Cow;
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::Cell;
 use std::ffi::c_void;
-use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 const WRONG_RATE: &str = "TTS provider returned an invalid synthesis result";
 /// As a C++ exception calls it.
 const NO_MEMORY: &str = "std::bad_alloc";
 const INVALID_AUDIO: &str = "Qwen3-TTS produced invalid audio";
-
-/// Audio of one `run`, valid during the callback.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoSpeechAudio {
-    pub samples: *const f32,
-    pub sample_count: usize,
-    pub sample_rate: u32,
-    pub codec_steps: usize,
-}
-
-/// What one `run` asks and reports.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoSpeechEvents {
-    pub call: *mut c_void,
-    pub cancelled: unsafe extern "C" fn(call: *mut c_void) -> bool,
-    /// Absent when only the whole audio is wanted.
-    pub on_audio: Option<
-        unsafe extern "C" fn(call: *mut c_void, samples: *const f32, sample_count: usize) -> bool,
-    >,
-    /// Absent when the request has its whole text.
-    pub next_text: Option<NextTextFn>,
-    pub on_result: unsafe extern "C" fn(call: *mut c_void, audio: *const GufoSpeechAudio),
-}
-
-type NextTextFn = unsafe extern "C" fn(
-    call: *mut c_void,
-    wait_ms: u64,
-    write: GufoServeWriteFn,
-    write_ctx: *mut c_void,
-) -> GufoAudioInput;
-
-type AskFn = unsafe extern "C" fn(
-    context: *mut c_void,
-    request: *mut c_void,
-    text: GufoServeBytes,
-    sink: *const GufoAudioSink,
-) -> GufoAudioCall;
-
-/// The speech model behind the audio API.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoSpeechRunner {
-    pub context: *mut c_void,
-    pub backend: GufoServeBytes,
-    /// Without voices, which the service has.
-    pub conditioning: GufoSpeechConditioning,
-    pub defaults: GufoSpeechOptions,
-    pub request_new: Option<unsafe extern "C" fn() -> *mut c_void>,
-    pub request_free: Option<unsafe extern "C" fn(request: *mut c_void)>,
-    /// Takes the reference of a registered voice; fails for any other name.
-    pub preset: Option<AskFn>,
-    /// Takes a reference WAV as base64.
-    pub reference: Option<AskFn>,
-    pub accept: Option<
-        unsafe extern "C" fn(
-            request: *mut c_void,
-            strings: *const GufoSpeechStrings,
-            options: *const GufoSpeechOptions,
-            sink: *const GufoAudioSink,
-        ) -> GufoAudioCall,
-    >,
-    pub run: Option<
-        unsafe extern "C" fn(
-            context: *mut c_void,
-            request: *mut c_void,
-            events: *const GufoSpeechEvents,
-            report: *mut GufoAudioReport,
-            sink: *const GufoAudioSink,
-        ) -> GufoAudioCall,
-    >,
-}
-
-impl GufoSpeechRunner {
-    /// A runner that speaks for nobody.
-    pub const NONE: Self = Self {
-        context: std::ptr::null_mut(),
-        backend: GufoServeBytes::new(&[]),
-        conditioning: GufoSpeechConditioning {
-            voices: std::ptr::null(),
-            voice_count: 0,
-            default_voice: GufoSpeechText::new(&[]),
-            unconditioned: 0,
-            require_voice: 0,
-            reference_presets: 0,
-            reference_audio: 0,
-            instructions: 0,
-        },
-        defaults: GufoSpeechOptions {
-            pcm: 0,
-            sse: 0,
-            speaker_embedding_only: 0,
-            sample: 0,
-            predictor_sample: 0,
-            seed: 0,
-            max_new_tokens: 0,
-            top_k: 0,
-            predictor_top_k: 0,
-            temperature: 0.0,
-            top_p: 0.0,
-            predictor_temperature: 0.0,
-            predictor_top_p: 0.0,
-            repetition_penalty: 0.0,
-        },
-        request_new: None,
-        request_free: None,
-        preset: None,
-        reference: None,
-        accept: None,
-        run: None,
-    };
-}
+/// The language of a request and a preset that name none.
+const LANGUAGE: &[u8] = b"english";
 
 /// Why a request has no speech.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,7 +45,7 @@ pub enum Fault {
     },
     /// An exception with its message.
     Threw(String),
-    /// Any other exception, which the runner's context keeps.
+    /// Any other exception.
     Raised,
 }
 
@@ -223,25 +111,21 @@ pub struct Streamed {
     pub told: bool,
 }
 
-/// A speech service with the runner that speaks for it.
+/// A speech service with the model that speaks for it.
 #[derive(Clone, Copy)]
 pub struct Speaker<'a> {
     service: &'a Synthesis,
-    runner: &'a GufoSpeechRunner,
+    model: &'a TtsModel,
 }
 
-// SAFETY (every call below): `Speaker::new` requires a valid runner whose
-// callbacks may run on any thread, and every range and pointer passed outlives
-// the call it is passed to.
-#[allow(unsafe_code)]
 impl<'a> Speaker<'a> {
-    /// `None` for a service that does not speak.
-    ///
-    /// # Safety
-    /// `runner`, its callbacks and its context are valid during `'a`, from any
-    /// thread.
-    pub unsafe fn new(service: &'a GufoAudioService, runner: &'a GufoSpeechRunner) -> Option<Self> {
-        Some(Self { service: service.synthesis()?, runner })
+    /// `None` for a service that does not speak or has no model.
+    pub fn new(service: &'a GufoAudioService) -> Option<Self> {
+        Self::of(service.synthesis()?)
+    }
+
+    fn of(service: &'a Synthesis) -> Option<Self> {
+        Some(Self { service, model: service.model()? })
     }
 
     pub fn model_id(self) -> &'a [u8] {
@@ -252,198 +136,177 @@ impl<'a> Speaker<'a> {
         self.service.voices()
     }
 
+    #[allow(unsafe_code)]
     pub fn backend(self) -> &'a [u8] {
-        // SAFETY: see above.
-        unsafe { self.runner.backend.get() }.unwrap_or_default()
+        // SAFETY: the texts of a model's table live as long as the model.
+        unsafe { self.model.backend.get() }.unwrap_or_default()
     }
 
     /// What a speech socket tells its client and checks.
     pub(crate) fn facts(self) -> Service {
-        let given = &self.runner.conditioning;
-        let describes = given.instructions == Mode::Required as u8;
+        let given = self.service.conditioning();
+        let describes = given.instructions == Mode::Required;
         Service {
             model_id: String::from_utf8_lossy(self.model_id()).into_owned(),
             sample_rate: self.service.sample_rate(),
-            task_base: given.reference_audio != Mode::Unsupported as u8
-                || given.reference_presets != 0,
+            task_base: given.reference_audio != Mode::Unsupported || given.reference_presets,
             task_voice_design: describes,
-            task_custom_voice: given.unconditioned != 0 && !describes,
+            task_custom_voice: given.unconditioned && !describes,
             supports_text_streaming: self.service.text_streaming(),
         }
     }
 
     /// Reads the JSON `body` of a request.
     pub fn read(self, body: &[u8]) -> Result<Speech<'a>, Fault> {
-        let (speech, strings) = self.decode(body)?;
-        speech.accept(&strings)?;
-        Ok(speech)
+        let given = self.service.conditioning();
+        let conditioning = Conditioning {
+            voices: self.voices(),
+            default_voice: &given.default_voice,
+            unconditioned: given.unconditioned,
+            require_voice: given.require_voice,
+            reference_presets: given.reference_presets,
+            reference_audio: given.reference_audio,
+            instructions: given.instructions,
+        };
+        let mut reader = Reader {
+            service: self.service,
+            reference: Reference::None,
+            strings: Strings::default(),
+        };
+        let defaults = options(&self.model.defaults);
+        match speech_request::decode(body, &conditioning, defaults, &mut reader) {
+            Ok(options) => {
+                let Reader { reference, strings, .. } = reader;
+                Ok(Speech { speaker: self, options, strings, reference })
+            }
+            Err(speech_request::Failure::Rejected(Rejection { status, code, message })) => {
+                let message = match message {
+                    Cow::Owned(message) => message,
+                    Cow::Borrowed(message) => {
+                        copy(message).ok_or_else(|| Fault::Threw(NO_MEMORY.into()))?
+                    }
+                };
+                Err(Fault::Rejected { status, code, message })
+            }
+            // The reader stops for nothing else.
+            Err(speech_request::Failure::Stopped) => Err(Fault::Threw(NO_MEMORY.into())),
+        }
     }
 
     /// Whether `read` would take `body`.
     pub(crate) fn check(self, body: &[u8]) -> Result<(), Fault> {
-        self.decode(body).map(drop)
+        self.read(body).map(drop)
     }
 
     /// Reads a request whose text is still to come; that of `body` stands in.
     pub(crate) fn read_live(self, body: &[u8]) -> Result<Speech<'a>, Fault> {
-        let (speech, mut strings) = self.decode(body)?;
-        strings[0].clear();
-        speech.accept(&strings)?;
+        let mut speech = self.read(body)?;
+        speech.strings.text.clear();
         Ok(speech)
     }
+}
 
-    fn decode(self, body: &[u8]) -> Result<(Speech<'a>, Strings), Fault> {
-        let internal = || Fault::Threw("speech decoder failed".into());
-        let given = &self.runner.conditioning;
-        // SAFETY: see above.
-        let default_voice = unsafe { given.default_voice.get() }.ok_or_else(internal)?;
-        let names: Vec<_> = self.voices().iter().map(|name| GufoSpeechText::new(name)).collect();
-        // SAFETY: the service keeps its voices.
-        let voices = unsafe { Voices::new(&names) }.ok_or_else(internal)?;
-        let conditioning = Conditioning {
-            voices,
-            default_voice,
-            unconditioned: given.unconditioned != 0,
-            require_voice: given.require_voice != 0,
-            reference_presets: given.reference_presets != 0,
-            reference_audio: given.reference_audio,
-            instructions: given.instructions,
-        };
-        let mut speech = Speech {
-            speaker: self,
-            request: Handle::new(self.runner).ok_or_else(|| Fault::Threw(NO_MEMORY.into()))?,
-            options: self.runner.defaults,
-        };
-        let (failed, refusal) = (Cell::new(None), OnceCell::new());
-        let strings = RefCell::new(None);
-        let mut host =
-            Reader { speech: &speech, failed: &failed, refusal: &refusal, strings: &strings };
-        let decoded = speech_request::decode(body, &conditioning, speech.options, &mut host);
-        match decoded {
-            Ok(options) => speech.options = options,
-            Err(speech_request::Failure::Rejected(Rejection { status, code, message })) => {
-                let status = u16::try_from(status).map_err(|_| internal())?;
-                let mut owned = Vec::new();
-                if owned.try_reserve_exact(message.len()).is_err() {
-                    return Err(Fault::Threw(NO_MEMORY.into()));
-                }
-                owned.extend_from_slice(&message);
-                return Err(Fault::Rejected { status, code, message: owned });
-            }
-            Err(speech_request::Failure::Stopped) => {
-                return Err(failed.take().map_or_else(internal, Fault::from));
-            }
-            Err(speech_request::Failure::Internal) => return Err(internal()),
-        }
-        let strings = strings.take().ok_or_else(internal)?;
-        Ok((speech, strings))
+/// What a request starts from.
+fn options(defaults: &GufoTtsSampling) -> Options {
+    Options {
+        pcm: false,
+        sse: false,
+        speaker_embedding_only: false,
+        sample: defaults.sample,
+        predictor_sample: defaults.predictor_sample,
+        seed: defaults.seed,
+        max_new_tokens: defaults.max_new_tokens,
+        top_k: defaults.top_k,
+        predictor_top_k: defaults.predictor_top_k,
+        temperature: defaults.temperature,
+        top_p: defaults.top_p,
+        predictor_temperature: defaults.predictor_temperature,
+        predictor_top_p: defaults.predictor_top_p,
+        repetition_penalty: defaults.repetition_penalty,
     }
 }
 
-// SAFETY: `Speaker::new` requires a runner whose callbacks and context may be
-// used from any thread; the service is shared between threads as it is.
-#[allow(unsafe_code)]
-unsafe impl Send for Speaker<'_> {}
-
-/// The caller's request object.
-struct Handle {
-    request: NonNull<c_void>,
-    free: unsafe extern "C" fn(*mut c_void),
-}
-
-// SAFETY: the C contract lets another thread run and free the request, and one
-// thread at a time has it.
-#[allow(unsafe_code)]
-unsafe impl Send for Handle {}
-
-#[allow(unsafe_code)]
-impl Handle {
-    fn new(runner: &GufoSpeechRunner) -> Option<Self> {
-        let (new, free) = (runner.request_new?, runner.request_free?);
-        // SAFETY: as for `Speaker`.
-        Some(Self { request: NonNull::new(unsafe { new() })?, free })
+fn sampling(options: &Options) -> GufoTtsSampling {
+    GufoTtsSampling {
+        max_new_tokens: options.max_new_tokens,
+        sample: options.sample,
+        predictor_sample: options.predictor_sample,
+        seed: options.seed,
+        top_k: options.top_k,
+        predictor_top_k: options.predictor_top_k,
+        temperature: options.temperature,
+        top_p: options.top_p,
+        predictor_temperature: options.predictor_temperature,
+        predictor_top_p: options.predictor_top_p,
+        repetition_penalty: options.repetition_penalty,
     }
 }
 
-#[allow(unsafe_code)]
-impl Drop for Handle {
-    fn drop(&mut self) {
-        // SAFETY: `request_new` gave the request to this value alone.
-        unsafe { (self.free)(self.request.as_ptr()) }
-    }
+/// `None` without memory.
+fn copy(text: &[u8]) -> Option<Vec<u8>> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(text.len()).ok()?;
+    copy.extend_from_slice(text);
+    Some(copy)
 }
 
-/// The strings of a request: text, speaker, language, instructions and the
-/// words of the reference.
-type Strings = [Vec<u8>; 5];
+/// The strings of a request, as its body has them.
+#[derive(Default)]
+struct Strings {
+    text: Vec<u8>,
+    speaker: Vec<u8>,
+    language: Vec<u8>,
+    instruct: Vec<u8>,
+    reference_text: Vec<u8>,
+}
+
+/// The recording whose voice a request takes.
+enum Reference<'a> {
+    None,
+    /// That of a registered voice, which has its own text.
+    Preset(&'a Preset),
+    /// The body's.
+    Body(Audio),
+}
 
 /// Answers what the decoder asks.
-struct Reader<'h, 'a> {
-    speech: &'h Speech<'a>,
-    failed: &'h Cell<Option<Failure>>,
-    refusal: &'h OnceCell<String>,
-    strings: &'h RefCell<Option<Strings>>,
+struct Reader<'a> {
+    service: &'a Synthesis,
+    reference: Reference<'a>,
+    strings: Strings,
 }
 
-impl<'h> Reader<'h, '_> {
-    /// Whether the runner took `text`, with its reason when it did not.
-    #[allow(unsafe_code)]
-    fn ask(
-        &self,
-        ask: Option<AskFn>,
-        text: &[u8],
-    ) -> speech_request::Outcome<'h, Result<(), String>> {
-        let Some(ask) = ask else { return Err(speech_request::Failure::Internal) };
-        let (context, request) =
-            (self.speech.speaker.runner.context, self.speech.request.request.as_ptr());
-        // SAFETY: as for `Speaker`.
-        match run(&mut |_| false, |sink| unsafe {
-            ask(context, request, GufoServeBytes::new(text), sink)
-        }) {
-            Ok(_) => Ok(Ok(())),
-            Err(Failure::Failed(reason)) => Ok(Err(reason)),
-            Err(failure) => {
-                self.failed.set(Some(failure));
-                Err(speech_request::Failure::Stopped)
+impl speech_request::Host for Reader<'_> {
+    fn serves_model(&mut self, name: &str) -> speech_request::Outcome<bool> {
+        Ok(self.service.core.serves(name.as_bytes()))
+    }
+
+    fn preset(&mut self, voice: &[u8]) -> speech_request::Outcome<bool> {
+        let Some(preset) = self.service.presets().get(voice) else { return Ok(false) };
+        self.reference = Reference::Preset(preset);
+        Ok(true)
+    }
+
+    fn reference_audio(&mut self, base64: &str) -> speech_request::Outcome<Result<(), Vec<u8>>> {
+        match decode_base64_wav(base64.as_bytes()) {
+            Ok(audio) => {
+                self.reference = Reference::Body(audio);
+                Ok(Ok(()))
             }
+            Err(Unread::Invalid(reason)) => Ok(Err(reason.into_bytes())),
+            Err(Unread::NoMemory) => Err(speech_request::Failure::Stopped),
         }
     }
-}
 
-impl<'h> speech_request::Host<'h> for Reader<'h, '_> {
-    fn serves_model(&mut self, name: &str) -> speech_request::Outcome<'h, bool> {
-        Ok(self.speech.speaker.service.core.serves(name.as_bytes()))
-    }
-
-    fn preset(&mut self, voice: &[u8]) -> speech_request::Outcome<'h, bool> {
-        Ok(self.ask(self.speech.speaker.runner.preset, voice)?.is_ok())
-    }
-
-    fn reference_audio(
-        &mut self,
-        base64: &str,
-    ) -> speech_request::Outcome<'h, Result<(), &'h [u8]>> {
-        let taken = self.ask(self.speech.speaker.runner.reference, base64.as_bytes())?;
-        Ok(taken.map_err(|reason| self.refusal.get_or_init(|| reason).as_bytes()))
-    }
-
-    #[allow(unsafe_code)]
-    fn accept(&mut self, strings: &GufoSpeechStrings) -> speech_request::Outcome<'h, ()> {
-        let GufoSpeechStrings { text, speaker, language, instruct, reference_text } = strings;
-        // SAFETY: the decoder lends the strings for this call.
-        let text_of = |text: &GufoSpeechText| unsafe { text.get() }.unwrap_or_default();
-        let mut strings = Strings::default();
-        for (copy, text) in
-            strings.iter_mut().zip([text, speaker, language, instruct, reference_text])
-        {
-            let text = text_of(text);
-            if copy.try_reserve_exact(text.len()).is_err() {
-                self.failed.set(Some(Failure::Threw(NO_MEMORY.into())));
-                return Err(speech_request::Failure::Stopped);
-            }
-            copy.extend_from_slice(text);
-        }
-        self.strings.replace(Some(strings));
+    fn accept(&mut self, strings: &speech_request::Strings<'_>) -> speech_request::Outcome<()> {
+        let copy = |text| copy(text).ok_or(speech_request::Failure::Stopped);
+        self.strings = Strings {
+            text: copy(strings.text)?,
+            speaker: copy(strings.speaker)?,
+            language: copy(strings.language)?,
+            instruct: copy(strings.instruct)?,
+            reference_text: copy(strings.reference_text)?,
+        };
         Ok(())
     }
 }
@@ -451,26 +314,52 @@ impl<'h> speech_request::Host<'h> for Reader<'h, '_> {
 /// A request that was read and may speak.
 pub struct Speech<'a> {
     speaker: Speaker<'a>,
-    request: Handle,
-    options: GufoSpeechOptions,
+    options: Options,
+    strings: Strings,
+    reference: Reference<'a>,
 }
 
 impl Speech<'_> {
-    #[allow(unsafe_code)]
-    fn accept(&self, strings: &Strings) -> Result<(), Fault> {
-        let accept = self.speaker.runner.accept.ok_or(Fault::Raised)?;
-        let [text, speaker, language, instruct, reference_text] =
-            strings.each_ref().map(|text| GufoSpeechText::new(text));
-        let strings = GufoSpeechStrings { text, speaker, language, instruct, reference_text };
-        // SAFETY: as for `Speaker`.
-        run(&mut |_| false, |sink| unsafe {
-            accept(self.request.request.as_ptr(), &raw const strings, &raw const self.options, sink)
-        })?;
-        Ok(())
+    /// The request as the model takes it, which borrows from this one.
+    fn input(&self) -> GufoTtsInput {
+        let Strings { text, speaker, language, instruct, reference_text } = &self.strings;
+        // A preset carries its reference; otherwise it is the body's.
+        let (audio, preset) = match &self.reference {
+            Reference::None => (None, None),
+            Reference::Preset(preset) => (Some(&preset.audio), Some(*preset)),
+            Reference::Body(audio) => (Some(audio), None),
+        };
+        let (reference_text, speaker_embedding_only) = preset
+            .map_or((reference_text, self.options.speaker_embedding_only), |preset| {
+                (&preset.text, preset.speaker_embedding_only)
+            });
+        // A registered voice may declare the language it speaks, which spares
+        // callers from repeating it: an Italian voice named without a language
+        // would otherwise speak English. The request's own language still
+        // wins, so one voice can speak another language on purpose.
+        let language = [Some(language), preset.map(|preset| &preset.language)]
+            .into_iter()
+            .flatten()
+            .find(|language| !language.is_empty())
+            .map_or(LANGUAGE, Vec::as_slice);
+        let samples = audio.map_or(&[][..], |audio| &audio.samples);
+        GufoTtsInput {
+            text: GufoServeBytes::new(text),
+            speaker: GufoServeBytes::new(speaker),
+            language: GufoServeBytes::new(language),
+            instruct: GufoServeBytes::new(instruct),
+            reference_samples: samples.as_ptr(),
+            reference_sample_count: samples.len(),
+            reference_sample_rate: audio.map_or(0, |audio| audio.sample_rate),
+            reference_channels: audio.map_or(0, |audio| audio.channels),
+            reference_text: GufoServeBytes::new(reference_text),
+            speaker_embedding_only,
+            sampling: sampling(&self.options),
+        }
     }
 
     pub fn format(&self) -> Format {
-        match (self.options.pcm != 0, self.options.sse != 0) {
+        match (self.options.pcm, self.options.sse) {
             (false, _) => Format::Wav,
             (true, false) => Format::Pcm,
             (true, true) => Format::Events,
@@ -707,38 +596,41 @@ impl Request for Running<'_, '_> {
 
     #[allow(unsafe_code)]
     fn run(&self) -> Result<Report, Raised> {
-        let runner = self.speech.speaker.runner;
-        let speak = runner.run.ok_or(Raised)?;
-        let mut report = GufoAudioReport::default();
+        let Speech { speaker: Speaker { model, .. }, .. } = self.speech;
+        let hearing = Hearing { listener: self.listener, rate: OnceLock::new() };
         let events = GufoSpeechEvents {
-            call: (&raw const self.listener).cast_mut().cast(),
+            call: (&raw const hearing).cast_mut().cast(),
             cancelled,
             on_audio: self.streamed.then_some(on_audio),
             next_text: self.live.then_some(next_text),
             on_result,
         };
-        // SAFETY: as for `Speaker`; `events` and `report` outlive the call.
-        let ended = run(&mut |_| false, |sink| unsafe {
-            speak(
-                runner.context,
-                self.speech.request.request.as_ptr(),
-                &raw const events,
-                &raw mut report,
-                sink,
-            )
+        let input = self.speech.input();
+        let ended = set(model.speak).and_then(|speak| {
+            // SAFETY: the table's own context, which any thread may use; the
+            // input, what it borrows, and the events outlive the call.
+            run(&mut |_| false, |out| unsafe {
+                speak(model.context, &raw const input, &raw const events, out)
+            })
         });
-        match ended {
-            Ok(_) => {}
-            Err(failure @ Failure::Failed(_)) => {
-                self.failure.set(Some(failure));
-                report.ok = false;
-            }
-            Err(failure) => {
-                self.failure.set(Some(failure));
+        let ok = ended.is_ok();
+        if let Err(failure) = ended {
+            let failed = matches!(failure, Failure::Failed(_));
+            self.failure.set(Some(failure));
+            if !failed {
                 return Err(Raised);
             }
         }
-        Ok(report.into())
+        let rate = hearing.rate.get();
+        Ok(Report {
+            ok,
+            invalid: false,
+            has_result: rate.is_some(),
+            queue_ms: -1.0,
+            total_ms: 0.0,
+            audio_samples: 0,
+            sample_rate: rate.copied().unwrap_or_default(),
+        })
     }
 
     fn set_error(&self, message: &[u8]) {
@@ -747,21 +639,28 @@ impl Request for Running<'_, '_> {
     }
 }
 
-// SAFETY (the four callbacks): `call` is the listener of the running call, and
-// the runner lends the audio.
+/// What the callbacks of a running call reach.
+struct Hearing<'c> {
+    listener: &'c dyn Listener,
+    /// That of the finished audio.
+    rate: OnceLock<u32>,
+}
+
+// SAFETY (the four callbacks): `call` is the `Hearing` of the running call,
+// which any thread may use, and the model lends the audio.
 #[allow(unsafe_code)]
 unsafe extern "C" fn cancelled(call: *mut c_void) -> bool {
     // SAFETY: see above.
-    guard_or(true, || Some(unsafe { call.cast::<&dyn Listener>().as_ref()? }.cancelled()))
+    guard_or(true, || Some(unsafe { call.cast::<Hearing>().as_ref()? }.listener.cancelled()))
 }
 
 #[allow(unsafe_code)]
 unsafe extern "C" fn on_audio(call: *mut c_void, samples: *const f32, sample_count: usize) -> bool {
     guard_or(false, || {
         // SAFETY: see above.
-        let (listener, samples) =
-            unsafe { (call.cast::<&dyn Listener>().as_ref()?, input(samples, sample_count)?) };
-        Some(listener.on_audio(samples))
+        let (hearing, samples) =
+            unsafe { (call.cast::<Hearing>().as_ref()?, input(samples, sample_count)?) };
+        Some(hearing.listener.on_audio(samples))
     })
 }
 
@@ -774,10 +673,10 @@ unsafe extern "C" fn next_text(
 ) -> GufoAudioInput {
     guard_or(GufoAudioInput::Cancelled, || {
         // SAFETY: see above.
-        let listener = unsafe { call.cast::<&dyn Listener>().as_ref()? };
-        Some(match listener.next_text(Duration::from_millis(wait_ms)) {
+        let hearing = unsafe { call.cast::<Hearing>().as_ref()? };
+        Some(match hearing.listener.next_text(Duration::from_millis(wait_ms)) {
             Input::Text(text) => {
-                // SAFETY: the runner's callback, valid with its context during
+                // SAFETY: the model's callback, valid with its context during
                 // the call; the range outlives it.
                 unsafe { write(write_ctx, text.as_ptr(), text.len()) };
                 GufoAudioInput::Text
@@ -793,11 +692,14 @@ unsafe extern "C" fn next_text(
 unsafe extern "C" fn on_result(call: *mut c_void, audio: *const GufoSpeechAudio) {
     guard_or((), || {
         // SAFETY: see above.
-        let (listener, audio) =
-            unsafe { (call.cast::<&dyn Listener>().as_ref()?, audio.as_ref()?) };
+        let (hearing, audio) = unsafe { (call.cast::<Hearing>().as_ref()?, audio.as_ref()?) };
+        let _ = hearing.rate.set(audio.sample_rate);
         // SAFETY: see above.
         let samples = unsafe { input(audio.samples, audio.sample_count) }?;
-        listener.on_result(samples, audio.sample_rate, audio.codec_steps);
+        hearing.listener.on_result(samples, audio.sample_rate, audio.codec_steps);
         Some(())
     });
 }
+
+#[cfg(test)]
+mod tests;

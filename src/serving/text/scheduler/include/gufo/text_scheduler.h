@@ -19,8 +19,6 @@
 extern "C" {
 #endif
 
-typedef struct GufoScheduler GufoScheduler;
-typedef struct GufoSchedulerRequest GufoSchedulerRequest;
 typedef struct GufoSchedulerWatch GufoSchedulerWatch;
 
 typedef struct GufoSchedulerBytes {
@@ -44,7 +42,7 @@ typedef enum GufoSchedulerReason {
   GUFO_SCHEDULER_REASON_INTERNAL = 7,
 } GufoSchedulerReason;
 
-/* Why gufo_scheduler_submit refuses a request. */
+/* Why the scheduler refuses a request. */
 typedef enum GufoSchedulerRefusalKind {
   GUFO_SCHEDULER_REFUSED_INTERNAL = 0,
   GUFO_SCHEDULER_REFUSED_STOPPING = 1,
@@ -265,10 +263,6 @@ typedef struct GufoSchedulerHost {
                          size_t count, GufoSchedulerBytes* text);
   int32_t (*finish)(void* lane, GufoSchedulerFinish finish,
                     GufoSchedulerNumbers* numbers);
-  /* Adds an ended request to `/metrics`: one that succeeded after `seconds`,
-   * or a cancelled one, with negative `seconds`. */
-  void (*record)(void* context, void* lane, const GufoSchedulerNumbers* numbers,
-                 double seconds);
   /* Whether two lanes run the same adapters, or may share a decode pass. */
   bool (*same_adapters)(void* lane, void* other);
   bool (*same_decode_group)(void* lane, void* other);
@@ -282,37 +276,6 @@ typedef struct GufoSchedulerHost {
   void (*log)(uint32_t level, GufoSchedulerBytes component,
               GufoSchedulerBytes message);
 } GufoSchedulerHost;
-
-/* Series the scheduler updates itself, as GufoMetricsCell pointers of a
- * registry that is never destroyed. */
-typedef struct GufoSchedulerMetrics {
-  const void* device_lost;
-  const void* prompt_tokens;
-  const void* generated_tokens;
-  const void* draft_rounds;
-  const void* draft_tokens;
-  const void* draft_accepted_tokens;
-  const void* lookup_tokens;
-  const void* lookup_accepted_tokens;
-  const void* requests_processing;
-  const void* requests_deferred;
-  const void* queue_seconds;
-  const void* first_token_seconds;
-  const void* inter_token_seconds;
-  const void* logical_prompt_tokens;
-  const void* prefix_cache_queries;
-  const void* prefix_cache_hits;
-  const void* request_preemptions;
-} GufoSchedulerMetrics;
-
-typedef struct GufoSchedulerSlotMetrics {
-  const void* prompt_tokens;
-  const void* prefill_seconds;
-  const void* generated_tokens;
-  const void* decode_seconds;
-  const void* draft_tokens;
-  const void* draft_accepted_tokens;
-} GufoSchedulerSlotMetrics;
 
 /* The plan for `n` ready requests, at index n - 1. */
 typedef struct GufoSchedulerPlan {
@@ -333,9 +296,7 @@ typedef struct GufoSchedulerProfile {
 
 typedef struct GufoSchedulerOptions {
   const GufoSchedulerHost* host;
-  const GufoSchedulerMetrics* metrics;
   /* One entry per session. */
-  const GufoSchedulerSlotMetrics* slots;
   const GufoSchedulerPlan* plans;
   GufoSchedulerProfile profile;
   size_t capacity;
@@ -366,36 +327,6 @@ typedef struct GufoSchedulerOptions {
 
 /* No time limit. */
 #define GUFO_SCHEDULER_NEVER INT64_MAX
-
-typedef struct GufoSchedulerSubmit {
-  /* Owned by the scheduler from this call on, also when it refuses. */
-  void* lane;
-  uint64_t id;
-  GufoSchedulerBytes client_id;
-  const GufoSchedulerBytes* stop_sequences;
-  size_t stop_sequence_count;
-  size_t prompt_tokens;
-  size_t token_limit;
-  /* Host bytes the prompt's state takes, and the budget they come from;
-   * both 0 without one. */
-  size_t prompt_state_bytes;
-  size_t prompt_budget_bytes;
-  /* Bytes the host is short of its reserve. */
-  size_t host_shortfall_bytes;
-  /* Nanoseconds since the request arrived, and until its deadline and the
-   * latest start of its stream. */
-  int64_t age_ns;
-  int64_t deadline_ns;
-  int64_t stream_start_ns;
-  bool host_short;
-  bool cache_prompt;
-  bool cache_capture;
-  bool align_prompt;
-  bool adapted;
-  bool external_cancellation;
-  bool publish_pieces;
-  bool publish_progress;
-} GufoSchedulerSubmit;
 
 typedef struct GufoSchedulerRefusal {
   GufoSchedulerRefusalKind kind;
@@ -458,37 +389,16 @@ typedef struct GufoSchedulerStats {
   bool device_lost;
 } GufoSchedulerStats;
 
-/* Starts the worker; null after an internal failure. The host outlives the
- * scheduler. */
-GufoScheduler* gufo_scheduler_new(const GufoSchedulerOptions* options);
-/* Cancels every request and joins the threads. Requests may outlive it. */
-void gufo_scheduler_free(GufoScheduler* scheduler);
-uint64_t gufo_scheduler_next_id(const GufoScheduler* scheduler);
-/* Queues a request; null and `refusal` when it is refused. */
-GufoSchedulerRequest* gufo_scheduler_submit(const GufoScheduler* scheduler,
-                                            const GufoSchedulerSubmit* submit,
-                                            GufoSchedulerRefusal* refusal);
-/* `sessions` has one entry per session. */
-void gufo_scheduler_sessions(const GufoScheduler* scheduler,
-                             GufoSchedulerSession* sessions, size_t count);
-void gufo_scheduler_stats(const GufoScheduler* scheduler,
-                          GufoSchedulerStats* stats);
-
-/* Waits for the request's next event. `await_start`: the consumer has not
- * seen START and wants it. One thread at a time. */
-void gufo_scheduler_request_next(GufoSchedulerRequest* request,
-                                 bool await_start, GufoSchedulerEvent* event);
-void gufo_scheduler_request_cancel(const GufoSchedulerRequest* request);
-/* Mirrors TextRequestPhase. */
-uint32_t gufo_scheduler_request_phase(const GufoSchedulerRequest* request);
-/* Cancels a request that still runs. */
-void gufo_scheduler_request_free(GufoSchedulerRequest* request);
-
 /* For the runner's cancellation check, on any thread: whether the request is
  * cancelled, past its deadline or gone, or its scheduler stops. FAILED when the
  * client's check threw. Counts as progress for the stall monitor. */
 int32_t gufo_scheduler_watch_stopped(const GufoSchedulerWatch* watch);
 void gufo_scheduler_watch_free(GufoSchedulerWatch* watch);
+
+/* The text model's `/metrics`, for the whole process. */
+
+/* Counts the rows of one decode call of a runner. */
+void gufo_text_metrics_decode_rows(double rows);
 
 #ifdef __cplusplus
 }

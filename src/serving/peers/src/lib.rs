@@ -15,6 +15,7 @@ mod bus;
 mod fit;
 #[cfg(all(test, target_os = "linux"))]
 mod fit_tests;
+mod machine;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod message;
 #[cfg(target_os = "linux")]
@@ -29,6 +30,7 @@ mod server;
 #[cfg(target_os = "linux")]
 mod weights;
 
+pub use machine::read_machine;
 pub use message::{Peer, Status};
 pub use server::{Running, list, need_announced, prepare, set_state, start};
 

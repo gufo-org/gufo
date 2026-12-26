@@ -14,7 +14,8 @@
 #include "src/runtime/sampling/sampling.hpp"
 #include "src/runtime/sampling/text_sampling_defaults.hpp"
 #include "src/serving/launch/serve_config.hpp"
-#include "src/serving/text/inference_backend.hpp"
+#include "src/serving/text/model/cpp/scheduler_policy.hpp"
+#include "src/serving/text/model/cpp/text_model.hpp"
 
 namespace gufo::server {
 

@@ -45,15 +45,15 @@
 #include "src/runtime/mem/account.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/runtime/model/prompt_too_long.hpp"
-#include "src/serving/text/generation_metrics.hpp"
-#include "src/serving/text/inference_backend.hpp"
 #include "src/serving/text/stop_sequences.hpp"
-#include "src/serving/text/text_generation_scheduler.hpp"
 #include "tests/runtime/cache/fake_adapter.hpp"
 #include "tests/serving/api/http_server_test_support.hpp"
 #include "tests/serving/metrics/metrics_values.hpp"
 #include "tests/serving/text/fake_cache_resources.hpp"
 #include "tests/support/http_server.hpp"
+#include "tests/support/text/generation_metrics.hpp"
+#include "tests/support/text/inference_backend.hpp"
+#include "tests/support/text/text_generation_scheduler.hpp"
 namespace {
 
 using gufo::server::ChatRequest;

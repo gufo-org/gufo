@@ -2,7 +2,7 @@
 //! command line it replaces (src/cli/serve/serve.cpp at gufo-org/gufo#1587).
 //! Each modality's options and configuration live in its own module; the
 //! host validates the parsed values, loads the model and serves
-//! (src/serving/launch through src/cli/serve/serve_request.cpp).
+//! (src/serving/launch through src/serving/program/model/cpp/serve_request.cpp).
 
 mod decision;
 mod embedding;
@@ -15,50 +15,15 @@ mod text;
 mod video;
 
 use gufo_extension_manager::DRAFT_OPTIONS;
+use gufo_program_model::{GufoCliBytes, GufoCliServePair, GufoCliServeRequest, GufoCliServeServer};
 
-use crate::abi::GufoCliBytes;
 use crate::args::os_string;
 use crate::dispatch::{
     Host, Missing, Registry, Resolved, error, last, named_draft, print, usage_error,
 };
 use crate::parser::{Kind, Parsed, Parser};
 use crate::provider::ProviderOptions;
-pub(crate) use crate::values::{
-    GufoCliSigned, GufoCliString, GufoCliUnsigned, signed, string, texts, unsigned,
-};
-
-pub(crate) use model::GufoCliServeModel;
-pub(crate) use speech::GufoCliServeSpeech;
-pub(crate) use text::GufoCliServeLlm;
-
-/// `NAME=VALUE`, as `--voice` and `--lora` give it.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliServePair {
-    pub name: GufoCliBytes,
-    pub value: GufoCliBytes,
-}
-
-/// The parsed `gufo serve` command line: the server options, the provider
-/// options and exactly one non-null modality.
-#[repr(C)]
-pub struct GufoCliServeRequest {
-    pub server: GufoCliServeServer,
-    /// The command provider options were declared for; empty for video.
-    pub provider_command: GufoCliBytes,
-    pub provider_options: *const GufoCliBytes,
-    pub provider_option_count: usize,
-    pub llm: *const GufoCliServeLlm,
-    pub speech: *const GufoCliServeSpeech,
-    /// A model whose service this command owns.
-    pub model: *const GufoCliServeModel,
-    /// Only check the request, before its model is downloaded.
-    pub check_only: bool,
-    /// With `check_only`, what runs the model: its provider, or only the
-    /// extension when the provider is not known yet.
-    pub model_provider: GufoCliBytes,
-    pub model_extension: GufoCliBytes,
-}
+pub(crate) use crate::values::{signed, string, texts, unsigned};
 
 impl Request {
     /// Calls `run` with the C mirror of the request, valid for the call; with
@@ -66,6 +31,7 @@ impl Request {
     pub(crate) fn with_ffi<R>(
         &self,
         missing: Option<&Missing>,
+        version: &[u8],
         run: impl FnOnce(&GufoCliServeRequest) -> R,
     ) -> R {
         let options = texts(&self.provider_options);
@@ -73,6 +39,7 @@ impl Request {
             .server
             .resolved(|name| std::env::var_os(name).map(|value| value.as_encoded_bytes().to_vec()));
         let mut request = GufoCliServeRequest {
+            version: GufoCliBytes::new(version),
             server: server.ffi(),
             provider_command: GufoCliBytes::new(&self.provider_command),
             provider_options: options.as_ptr(),
@@ -124,21 +91,6 @@ impl Request {
     }
 }
 
-/// The options every modality shares (`ServeServerConfig`). Without `--host`
-/// or `--port`, the host applies `HOST` and `PORT` as before.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliServeServer {
-    pub host: GufoCliString,
-    pub port: GufoCliSigned,
-    pub session_count: GufoCliUnsigned,
-    pub max_connections: GufoCliUnsigned,
-    pub max_request_bytes: GufoCliUnsigned,
-    pub verbose: bool,
-    /// `--log-level`, already checked.
-    pub log_level: GufoCliString,
-}
-
 pub(crate) fn pairs(values: &[(Vec<u8>, Vec<u8>)]) -> Vec<GufoCliServePair> {
     values
         .iter()
@@ -161,6 +113,12 @@ pub(crate) struct Server {
     pub log_level: Option<Vec<u8>>,
     /// Never download a missing model; the host does not see it.
     pub no_download: bool,
+}
+
+/// The level of the log `name` is, as `gufo::server::LogLevel` counts them.
+fn log_level(name: &[u8]) -> Option<u64> {
+    const LEVELS: [&[u8]; 4] = [b"debug", b"info", b"warn", b"error"];
+    LEVELS.iter().position(|level| *level == name).map(|level| level as u64)
 }
 
 /// The whole decimal integer `text`, at the end of the range it exceeds, so
@@ -194,7 +152,7 @@ impl Server {
             max_connections: unsigned(self.max_connections),
             max_request_bytes: unsigned(self.max_request_bytes),
             verbose: self.verbose,
-            log_level: string(&self.log_level),
+            log_level: unsigned(self.log_level.as_deref().and_then(log_level)),
         }
     }
 }
@@ -358,7 +316,7 @@ impl ServerOptions {
         if index != self.log_level {
             return None;
         }
-        Some(if matches!(value, b"debug" | b"info" | b"warn" | b"error") {
+        Some(if log_level(value).is_some() {
             Ok(())
         } else {
             Err([name, b" must be error, warn, info or debug"].concat())

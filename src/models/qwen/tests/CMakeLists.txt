@@ -61,7 +61,7 @@ add_qwen_cpu_test(qwen_l1_ssm_module_test
   "cpu;models;qwen;module;ssm")
 
 # These four report candidate logits through the shared comparison support
-# (src/tooling/logit_compare) via tests/support/test_common.hpp.
+# (src/families/qwen/logit_compare) via tests/support/test_common.hpp.
 target_link_libraries(qwen_oracle_test PRIVATE gufo_compare)
 target_link_libraries(qwen_l1_norm_module_test PRIVATE gufo_compare)
 target_link_libraries(qwen_l1_ffn_module_test PRIVATE gufo_compare)

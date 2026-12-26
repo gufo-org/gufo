@@ -78,12 +78,12 @@ if (ENGINE_ENABLE_HIP)
   # The serving tier is one library now (RFC step 6); these tests keep naming
   # the models they drive directly.
   add_executable(inference_backend_gpu_test serving_test.cpp)
-  target_link_libraries(inference_backend_gpu_test PRIVATE gufo_serving
+  target_link_libraries(inference_backend_gpu_test PRIVATE gufo_test_text
     gufo_core ${GUFO_QWEN_LIBRARIES})
   # Drives both Qwen vision models, so it needs Flash-Next too.
   if (TARGET gufo_qwen38_flash_next_hip)
     add_executable(qwen_vision_serving_test ../vision_serving_test.cpp)
-    target_link_libraries(qwen_vision_serving_test PRIVATE gufo_serving
+    target_link_libraries(qwen_vision_serving_test PRIVATE gufo_test_text
       gufo_qwen_hip gufo_qwen38_flash_next_hip gufo_qwen_vision)
     add_test(NAME qwen_vision_serving_test COMMAND qwen_vision_serving_test)
     set_tests_properties(qwen_vision_serving_test PROPERTIES

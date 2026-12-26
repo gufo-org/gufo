@@ -35,7 +35,7 @@ EXEMPT = {
 
 # C++ header of functions that Rust calls -> the Rust file that declares them.
 IMPORTS = {
-    'src/cli/program_host.hpp': 'src/platform/ffi/rust_bundle/src/program.rs',
+    'src/serving/program/model/cpp/program_host.hpp': 'src/platform/ffi/rust_bundle/src/program.rs',
 }
 
 C_TYPES = {

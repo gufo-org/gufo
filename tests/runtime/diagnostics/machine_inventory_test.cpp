@@ -5,8 +5,8 @@
 #include <string>
 #include <string_view>
 
-#include "src/cli/diagnose/diagnose.h"
 #include "src/runtime/hip/arch.hpp"
+#include "src/serving/program/model/cpp/diagnose.hpp"
 
 namespace {
 
@@ -95,8 +95,7 @@ void TestSections() {
     Seen seen;
     gufo::cli::CollectMachine(
         section, &seen, [](void* context, const GufoCliMachine* machine) {
-          Expect(machine->host != nullptr && machine->timestamp.len == 20,
-                 "a collected machine has a host and a time");
+          Expect(machine->host != nullptr, "a collected machine has a host");
           // This machine's NPU, if any: it opens, or there is a reason why not.
           if (machine->npu != nullptr && machine->npu->device_count != 0)
             Expect(machine->npu->opens != (machine->npu->error.len != 0),
