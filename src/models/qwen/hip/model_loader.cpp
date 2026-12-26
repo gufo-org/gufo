@@ -325,9 +325,31 @@ std::size_t QwenGpuModel::GetResidentBytes() const noexcept {
   return total;
 }
 
+QwenGpuModel::WeightPlan QwenGpuModel::PlanWeights(
+    const core::GgufReader& reader) {
+  // As CreateWeightRegions decides: into the heap while it keeps its reserve,
+  // else a registered copy in host memory.
+  WeightPlan plan;
+  std::size_t free_bytes = 0;
+  std::size_t total_bytes = 0;
+  if (mem::MemGetInfo(&free_bytes, &total_bytes) != hipSuccess)
+    free_bytes = 0;
+  for (const auto& region : reader.GetMappedRegions()) {
+    if (HeapFitsAboveReserve(free_bytes, region.size)) {
+      const auto taken = DeviceHeapBytes(region.size);
+      plan.device_bytes += taken;
+      free_bytes -= std::min<std::size_t>(free_bytes, taken);
+    } else {
+      plan.host_bytes += region.size;
+    }
+  }
+  return plan;
+}
+
 std::shared_ptr<const QwenGpuModel> QwenGpuModel::CreateFromGguf(
     std::shared_ptr<const core::GgufReader> reader, std::string* error_msg,
-    std::shared_ptr<models::qwen::vision::Encoder> vision) {
+    std::shared_ptr<models::qwen::vision::Encoder> vision,
+    const PlannedConsumer& planned) {
   if (reader == nullptr) {
     if (error_msg != nullptr) {
       *error_msg = "GGUF reader must not be null";
@@ -349,6 +371,13 @@ std::shared_ptr<const QwenGpuModel> QwenGpuModel::CreateFromGguf(
       tokenization::QwenTokenizer::CreateFromGguf(*reader, error_msg);
   if (!tokenizer)
     return nullptr;
+
+  std::shared_ptr<const tokenization::QwenTokenizer> shared_tokenizer(
+      std::move(tokenizer));
+  if (planned)
+    planned(std::make_shared<const QwenGpuModel>(
+        reader, *weights_opt, shared_tokenizer,
+        std::vector<QwenGpuWeightRegion>{}, vision));
 
   std::vector<QwenGpuWeightRegion> weight_regions;
   if (!CreateWeightRegions(*reader, weight_regions, error_msg)) {
@@ -380,8 +409,6 @@ std::shared_ptr<const QwenGpuModel> QwenGpuModel::CreateFromGguf(
     return nullptr;
   }
 
-  std::shared_ptr<const tokenization::QwenTokenizer> shared_tokenizer(
-      std::move(tokenizer));
   return std::make_shared<const QwenGpuModel>(
       std::move(reader), std::move(*weights_opt), std::move(shared_tokenizer),
       std::move(weight_regions), std::move(vision));

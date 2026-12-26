@@ -30,7 +30,7 @@
         "src/models/minimax_h3/**",
         "tools/h3/**",
         "tools/gufo/h3*",
-        "tests/cli/dispatch/video/**",
+        "tests/cli/src/video/**",
         "tests/serving/vision/video_*",
         "src/protocol/video_request/**",
         "src/serving/*/video*",
@@ -42,8 +42,8 @@
         "src/serving/decision/**",
         "src/ext/decision.hpp",
         "src/serving/program/model/cpp/decide_host.cpp",
-        "src/cli/dispatch/src/serve/decision.rs",
-        "src/cli/dispatch/src/serve/video.rs"
+        "src/cli/src/serve/decision.rs",
+        "src/cli/src/serve/video.rs"
       ],
       "owners": []
     },
@@ -56,7 +56,7 @@
         "src/serving/audio/src/voice_socket.rs",
         "tests/serving/audio/audio_websocket*",
         "tests/functional/fixtures/audio/**",
-        "src/cli/dispatch/src/serve/speech.rs"
+        "src/cli/src/serve/speech.rs"
       ],
       "owners": [
         "asr",
@@ -119,7 +119,7 @@
       "paths": [
         "src/serving/launch/serve_host/**",
         "src/serving/launch/model_serve_launch.*",
-        "src/cli/dispatch/src/serve/model.rs"
+        "src/cli/src/serve/model.rs"
       ],
       "owners": [
         "qwen3-reranker-0.6b",
@@ -210,7 +210,7 @@
         "src/serving/*/stop_sequences*",
         "src/serving/*/generation_parse*",
         "src/serving/text/generation_parse/**",
-        "src/cli/dispatch/src/sampling.rs",
+        "src/cli/src/options/sampling.rs",
         "src/serving/text/sampling_request.*",
         "src/serving/*/chat*",
         "src/serving/*/tool*",
@@ -236,7 +236,7 @@
       "id": "hosted-checks",
       "priority": 20,
       "paths": [
-        "tests/cli/dispatch/text/bench_test.cpp",
+        "tests/cli/src/text/bench_test.cpp",
         "tests/serving/text/component_text_cache_*",
         "tests/protocol/http_server/http_server_signals_test.cpp",
         "tests/serving/api/http_replies*",
@@ -244,8 +244,8 @@
         "tests/runtime/sampling/logit_sampler_test.cpp",
         "tests/serving/text/generation_parse_*",
         "tests/serving/api/openai_chat_*",
-        "tests/cli/dispatch/text/prompt_test.cpp",
-        "tests/cli/dispatch/serve/serve_test.py",
+        "tests/cli/src/text/prompt_test.cpp",
+        "tests/cli/src/serve/serve_test.py",
         "tests/serving/text/text_generation_scheduler_*",
         "tests/serving/text/text_model_runner_test.cpp",
         "tests/runtime/logging/trace_test.cpp",

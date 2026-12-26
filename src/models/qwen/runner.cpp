@@ -30,6 +30,7 @@
 #include "gufo/ext/families/qwen/vision/prompt.hpp"
 #include "gufo/ext/gguf_identity.hpp"
 #include "gufo/ext/host_budget.hpp"
+#include "gufo/ext/memory_need.hpp"
 #include "gufo/ext/speculative_verifier.hpp"
 #include "src/families/qwen/config/qwen_config.hpp"
 #include "src/families/qwen/hip_common/attention_policy.hpp"
@@ -1527,6 +1528,66 @@ std::shared_ptr<ext::TextModelRunner> CreateQwenTextRunner(
       std::move(draft_artifact_fingerprint));
 }
 
+namespace {
+
+/// GPU memory the process holds beside the counted allocations: the runtime's
+/// queues, kernel code and pools (measured), without the transfer streams.
+constexpr std::uint64_t kRuntimeBytes = std::uint64_t{267} << 20;
+/// The same for one session: its streams and its BLAS handle's workspace.
+constexpr std::uint64_t kSessionRuntimeBytes = std::uint64_t{82} << 20;
+
+/// Reports what the load of `planned` will hold, from the walks that allocate
+/// it, and returns the weights planned for host memory. Information only: what
+/// cannot be read here is left to the load.
+std::uint64_t AnnounceNeed(
+    const std::shared_ptr<const hip::QwenGpuModel>& planned,
+    const ext::TextRunnerOptions& options) {
+  const auto& config = planned->GetConfig();
+  const auto policy = hip::QwenExecutionPolicy::Production();
+  const std::uint32_t context =
+      options.max_context == 0 ? config.context_length : options.max_context;
+  gufo::hip::CountingSink session;
+  hip::QwenGpuExecutor::Count(config, context, policy, session);
+  gufo::hip::CountingSink drafter;
+  std::uint64_t capture = 0;
+  if (options.speculative.backend == ext::TextSpeculativeBackend::kDFlash) {
+    std::string error;
+    std::shared_ptr<const core::GgufReader> reader = core::GgufReader::OpenFile(
+        options.speculative.draft_model_path, &error);
+    const auto model = reader ? hip::QwenDFlashGpuModel::Create(
+                                    reader, planned, &error, &drafter)
+                              : nullptr;
+    if (!model)
+      return 0;  // the load fails with the reason
+    hip::QwenDFlashGpuExecutor::Count(model, context, session);
+    capture =
+        hip::QwenGpuExecutor::PromptHiddenFloats(
+            config, context, model->GetDFlashConfig().target_layer_ids.size()) *
+        sizeof(float);
+  }
+  const auto shards = hip::QwenGpuModel::PlanWeights(planned->Reader());
+  const auto& vision = planned->VisionEncoder();
+  const std::uint64_t sessions =
+      std::max<std::uint64_t>(1, options.session_count);
+  const std::uint64_t rows =
+      hip::QwenGpuArena::KvBytes(config, context, policy);
+  const bool grows = mem::DemandMapped();
+  ext::AnnounceNeed(
+      {.weight_bytes = shards.device_bytes + drafter.bytes() +
+                       (vision ? vision->WeightBytes() : 0),
+       .buffer_bytes = kRuntimeBytes + sessions * kSessionRuntimeBytes +
+                       hip::ComponentCacheHooks{}.transfer_streams *
+                           hip::kTransferStreamBytes,
+       .state_bytes = sessions * (session.bytes() + (grows ? 0 : rows)),
+       .host_bytes =
+           shards.host_bytes + sessions * (session.host_bytes() + capture),
+       .growth_bytes = grows ? sessions * rows : 0,
+       .error_bytes = ext::kCountedNeedErrorBytes});
+  return shards.host_bytes;
+}
+
+}  // namespace
+
 std::shared_ptr<ext::TextModelRunner> CreateQwenTextRunner(
     const ext::TextRunnerOptions& options, std::string* error) {
   std::shared_ptr<const core::GgufReader> reader = options.reader;
@@ -1557,12 +1618,23 @@ std::shared_ptr<ext::TextModelRunner> CreateQwenTextRunner(
     return nullptr;
   }
   std::string load_error;
-  auto model =
-      hip::QwenGpuModel::CreateFromGguf(reader, &load_error, std::move(vision));
+  std::uint64_t planned_host_bytes = 0;
+  auto model = hip::QwenGpuModel::CreateFromGguf(
+      reader, &load_error, std::move(vision),
+      [&](const std::shared_ptr<const hip::QwenGpuModel>& planned) {
+        planned_host_bytes = AnnounceNeed(planned, options);
+      });
   if (!model) {
     if (error)
       *error = "Failed to create GPU model: " + load_error;
     return nullptr;
+  }
+  // Another process took the heap in between, so a shard went elsewhere than
+  // announced: the need has no known error any more.
+  if (auto need = ext::AnnouncedNeed();
+      need && model->HostWeightBytes() != planned_host_bytes) {
+    need->error_bytes.reset();
+    ext::AnnounceNeed(*need);
   }
   try {
     models::qwen::vision::PrepareForServing(model->VisionEncoder());

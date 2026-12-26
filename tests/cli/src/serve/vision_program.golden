@@ -1,0 +1,1021 @@
+=== image loads ===
+serve image
+exit=2
+  err| Error: --model <DIR> is required for image server
+serve image --model <dir>/refused
+exit=1
+  err| [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| [ERROR] [model] options=0
+  err| Error loading image model fake-illustrator: failed to create runner for <dir>/refused: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=fake_illustrator rss_mib=N host_available_mib=N
+serve image --model <dir>/broken
+exit=1
+  err| [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/broken rss_mib=N host_available_mib=N
+  err| [ERROR] [model] options=0
+  err| Error loading image model fake-illustrator: the load threw
+  err| [ERROR] [loader] event=load_failed kind=fake_illustrator rss_mib=N host_available_mib=N
+serve image --model <dir>/odd
+exit=1
+  err| [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/odd rss_mib=N host_available_mib=N
+  err| [ERROR] [model] options=0
+  err| Error loading image model fake-illustrator: unknown failure
+  err| [ERROR] [loader] event=load_failed kind=fake_illustrator rss_mib=N host_available_mib=N
+serve image --model <dir>/unknown
+exit=1
+  err| Error loading image model: extension 'qwen_image_21' is not registered
+serve image --model <dir>/model --host bad
+exit=2
+  err| Error: --host must be an IPv4 or IPv6 address
+serve image --model <dir>/model --host 192.0.2.1
+exit=1
+  err| [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/model rss_mib=N host_available_mib=N
+  err| [ERROR] [model] options=0
+  err| [ERROR] [model] loaded model
+  err| [INFO] [loader] event=load_completed kind=fake_illustrator elapsed_ms=N monotonic_us=N model=fake-illustrator provider=fake-illustrator weights=mapped upload=on_demand rss_mib=N host_available_mib=N
+  err| Error starting HTTP server: bind() failed on 192.0.2.1:8080 (Cannot assign requested address (os error 99))
+  err| [ERROR] [model] unloaded
+serve image --model <dir>/refused --fake-size 3
+exit=1
+  err| [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/refused rss_mib=N host_available_mib=N
+  err| [ERROR] [model] options=1
+  err| Error loading image model fake-illustrator: failed to create runner for <dir>/refused: weights are missing
+  err| [ERROR] [loader] event=load_failed kind=fake_illustrator rss_mib=N host_available_mib=N
+serve image --model <dir>/model --steps-default 1
+exit=2
+  err| error: invalid value '1' for '--steps-default <N>': 1 is not in 2..=100
+  err| 
+  err| For more information, try '--help'.
+serve image --model <dir>/model --lora style
+exit=2
+  err| error: invalid value 'style' for '--lora <NAME=PATH>': must be NAME=VALUE
+  err| 
+  err| For more information, try '--help'.
+serve image --model <dir>/model --lora style=<dir>/none.safetensors
+exit=1
+  err| [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/model rss_mib=N host_available_mib=N
+  err| [ERROR] [model] options=0
+  err| [ERROR] [model] loaded model
+  err| [ERROR] [model] adapter style from none.safetensors
+  err| [ERROR] [model] unloaded
+  err| Error loading image model fake-illustrator: cannot open the adapter none.safetensors
+  err| [ERROR] [loader] event=load_failed kind=fake_illustrator rss_mib=N host_available_mib=N
+serve image --model <dir>/model --lora style=<dir>/style.safetensors --lora style=<dir>/style.safetensors
+exit=2
+  err| Error: duplicate --lora name 'style'
+serve image --model <dir>/model --lora style=<dir>/style.safetensors --lora refused=<dir>/refused.safetensors
+exit=1
+  err| [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/model rss_mib=N host_available_mib=N
+  err| [ERROR] [model] options=0
+  err| [ERROR] [model] loaded model
+  err| [ERROR] [model] adapter style from style.safetensors
+  err| [INFO] [image] event=lora_registered name=style file=style.safetensors format=peft targets=3 rank=4-16
+  err| [ERROR] [model] adapter refused from refused.safetensors
+  err| [ERROR] [model] unloaded
+  err| Error loading image model fake-illustrator: the adapter fits no weight: refused
+  err| [ERROR] [loader] event=load_failed kind=fake_illustrator rss_mib=N host_available_mib=N
+serve image --model <dir>/model --lora broken=<dir>/broken.safetensors
+exit=1
+  err| [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/model rss_mib=N host_available_mib=N
+  err| [ERROR] [model] options=0
+  err| [ERROR] [model] loaded model
+  err| [ERROR] [model] adapter broken from broken.safetensors
+  err| [ERROR] [model] unloaded
+  err| Error loading image model fake-illustrator: the adapter threw
+  err| [ERROR] [loader] event=load_failed kind=fake_illustrator rss_mib=N host_available_mib=N
+serve image --model <dir>/model --lora-default style:1
+exit=2
+  err| Error: --lora-default names unknown adapter 'style'
+serve image --model <dir>/model --lora style=<dir>/style.safetensors --lora-default style:nan
+exit=2
+  err| Error: LoRA scale must be finite and at most 10 in magnitude
+serve image --model <dir>/model --lora style=<dir>/style.safetensors --lora-default style:11
+exit=2
+  err| Error: LoRA scale must be finite and at most 10 in magnitude
+=== video loads (CPU) ===
+serve video --root <dir>/root
+exit=2
+  out| Start the MiniMax H3 text-to-video HTTP generation server.
+  out| 
+  out| Usage: gufo serve video [OPTIONS]
+  out| 
+  out| Options:
+  out|   -h, --help  Print help
+  out| 
+  out| Model:
+  out|   -m, --model <DIR>               Operator-supplied MiniMax H3 directory
+  out|       --served-model-name <NAME>  Public API model ID (repeatable; the first is primary)
+  out| 
+  out| Storage:
+  out|       --root <DIR>       Storage root for persistent video jobs (default: video-jobs)
+  out|       --manifest <PATH>  Pinned H3 manifest override
+  out|       --ttl <SEC>        Completed-artifact TTL in seconds (default: 3600)
+  out| 
+  out| Server:
+  out|   -i, --host <IP>              Bind address
+  out|   -p, --port <N>               Port to listen on
+  out|   -j, --sessions <N>           Preallocated GPU request sessions
+  out|       --max-connections <N>    Maximum simultaneous HTTP connections
+  out|       --max-request-bytes <N>  Maximum HTTP request body bytes
+  out|       --no-download            Fail when the model is not installed instead of downloading it
+  out| 
+  out| Logging:
+  out|       --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
+  out|   -v, --verbose            Shorthand for --log-level=debug
+  err| Error: --model <DIR> is required for video server
+serve video --root <dir>/root --model <dir>/model --ttl 0
+exit=2
+  err| Error: --ttl must be a positive duration
+serve video --root <dir>/root --model <dir>/model --ttl 9223372036854775808
+exit=2
+  err| Error: --ttl must be a positive duration
+serve video --root <dir>/root --model <dir>/model --host bad
+exit=2
+  err| Error: --host must be an IPv4 or IPv6 address
+serve video --root <dir>/root --model <dir>/model
+exit=1
+  err| [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/model rss_mib=N host_available_mib=N
+  err| [ERROR] [model] loaded model
+  err| Error enabling MiniMax H3 video service: MiniMax H3 video serving requires a ROCm HIP-enabled build; no CPU inference fallback is provided
+  err| [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+  err| [ERROR] [model] unloaded
+serve video --root <dir>/root --model <dir>/broken
+exit=1
+  err| [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/broken rss_mib=N host_available_mib=N
+  err| Error enabling MiniMax H3 video service: the load threw
+  err| [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+=== video loads (HIP) ===
+serve video --root <dir>/root
+exit=2
+  out| Start the MiniMax H3 text-to-video HTTP generation server.
+  out| 
+  out| Usage: gufo serve video [OPTIONS]
+  out| 
+  out| Options:
+  out|   -h, --help  Print help
+  out| 
+  out| Model:
+  out|   -m, --model <DIR>               Operator-supplied MiniMax H3 directory
+  out|       --served-model-name <NAME>  Public API model ID (repeatable; the first is primary)
+  out| 
+  out| Storage:
+  out|       --root <DIR>       Storage root for persistent video jobs (default: video-jobs)
+  out|       --manifest <PATH>  Pinned H3 manifest override
+  out|       --ttl <SEC>        Completed-artifact TTL in seconds (default: 3600)
+  out| 
+  out| Server:
+  out|   -i, --host <IP>              Bind address
+  out|   -p, --port <N>               Port to listen on
+  out|   -j, --sessions <N>           Preallocated GPU request sessions
+  out|       --max-connections <N>    Maximum simultaneous HTTP connections
+  out|       --max-request-bytes <N>  Maximum HTTP request body bytes
+  out|       --no-download            Fail when the model is not installed instead of downloading it
+  out| 
+  out| Logging:
+  out|       --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
+  out|   -v, --verbose            Shorthand for --log-level=debug
+  err| Error: --model <DIR> is required for video server
+serve video --root <dir>/root --model <dir>/model --ttl 0
+exit=2
+  err| Error: --ttl must be a positive duration
+serve video --root <dir>/root --model <dir>/model --ttl 9223372036854775808
+exit=2
+  err| Error: --ttl must be a positive duration
+serve video --root <dir>/root --model <dir>/model --host bad
+exit=2
+  err| Error: --host must be an IPv4 or IPv6 address
+serve video --root <dir>/root --model <dir>/incomplete
+exit=1
+  err| [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/incomplete rss_mib=N host_available_mib=N
+  err| [ERROR] [model] loaded incomplete
+  err| Error enabling MiniMax H3 video service: transformer is missing
+  err| [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+  err| [ERROR] [model] unloaded
+serve video --root <dir>/root --model <dir>/silent
+exit=1
+  err| [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/silent rss_mib=N host_available_mib=N
+  err| [ERROR] [model] loaded silent
+  err| Error enabling MiniMax H3 video service: MiniMax H3 model not resolved
+  err| [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+  err| [ERROR] [model] unloaded
+serve video --root <dir>/root --model <dir>/odd
+exit=1
+  err| [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/odd rss_mib=N host_available_mib=N
+  err| Error enabling MiniMax H3 video service: unknown failure
+  err| [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+serve video --root <dir>/root --model <dir>/model --host 192.0.2.1
+exit=1
+  err| [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/model rss_mib=N host_available_mib=N
+  err| [ERROR] [model] loaded model
+  err| [INFO] [loader] event=load_completed kind=video_inventory elapsed_ms=N monotonic_us=N model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy rss_mib=N host_available_mib=N
+  err| Error starting HTTP server: bind() failed on 192.0.2.1:8080 (Cannot assign requested address (os error 99))
+  err| [ERROR] [model] unloaded
+serve video --model <dir>/model --root <dir>/a file
+exit=1
+  err| [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/model rss_mib=N host_available_mib=N
+  err| [ERROR] [model] loaded model
+  err| Error enabling MiniMax H3 video service: cannot create video job storage: Not a directory
+  err| [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+  err| [ERROR] [model] unloaded
+=== image starts ===
+--- model 0 options
+/v1/models: 200 {"object":"list","data":[{"id":"fake-illustrator","object":"model","created":N,"owned_by":"operator-supplied-qwen","capability":"image"}]}
+/health: 200 {"status":"ok"}
+/sdapi/v1/loras: 200 []
+/sdapi/v1/options: 200 {"samples_format":"png","sd_model_checkpoint":"fake-illustrator"}
+/sdapi/v1/sd-models: 200 [{"title":"fake-illustrator","model_name":"fake-illustrator","filename":"fake-illustrator","hash":null,"sha256":null,"config":null}]
+answer: 200 {"created":N,"data":[{"b64_json":"<1164 characters, 30b0cb6e6ebe>"}]}
+by its alias: 404 {"error":{"message":"requested image model is not loaded","type":"invalid_request_error","code":"model_not_found","param":null}}
+edit: 200 {"created":N,"data":[{"b64_json":"<1160 characters, 99cdd0f8ba70>"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] options=0
+  | [ERROR] [model] loaded model
+  | [INFO] [loader] event=load_completed kind=fake_illustrator elapsed_ms=N monotonic_us=N model=fake-illustrator provider=fake-illustrator weights=mapped upload=on_demand rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r6 event=received method=POST path=/v1/images/generations body_bytes=50
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r6 event=generated mode=generate seed=7 size=256x256 references=0 steps=4 prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r6 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r7 event=received method=POST path=/v1/images/generations body_bytes=69
+  | [WARN] [http] request=r7 event=completed method=POST path=/v1/images/generations status=404 duration_ms=N outcome=completed  error_code=model_not_found rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r8 event=received method=POST path=/v1/images/edits body_bytes=328
+  | [ERROR] [model] image 256x256 steps=0 seed=1 background=0 images=1 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r8 event=generated mode=edit seed=1 size=256x256 references=1 steps=4 prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r8 event=completed method=POST path=/v1/images/edits status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+--- undeclared 0 options
+/v1/models: 200 {"object":"list","data":[{"id":"fake-illustrator","object":"model","created":N,"owned_by":"operator-supplied-qwen","capability":"image"}]}
+/health: 200 {"status":"ok"}
+/sdapi/v1/loras: 200 []
+/sdapi/v1/options: 200 {"samples_format":"png","sd_model_checkpoint":"fake-illustrator"}
+/sdapi/v1/sd-models: 200 [{"title":"fake-illustrator","model_name":"fake-illustrator","filename":"fake-illustrator","hash":null,"sha256":null,"config":null}]
+answer: 200 {"created":N,"data":[{"b64_json":"<1164 characters, 30b0cb6e6ebe>"}]}
+by its alias: 404 {"error":{"message":"requested image model is not loaded","type":"invalid_request_error","code":"model_not_found","param":null}}
+edit: 200 {"created":N,"data":[{"b64_json":"<1160 characters, 99cdd0f8ba70>"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/undeclared rss_mib=N host_available_mib=N
+  | [ERROR] [model] options=0
+  | [ERROR] [model] loaded undeclared
+  | [INFO] [loader] event=load_completed kind=fake_illustrator elapsed_ms=N monotonic_us=N model=fake-illustrator provider=fake-illustrator weights=mapped upload=on_demand rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r6 event=received method=POST path=/v1/images/generations body_bytes=50
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r6 event=generated mode=generate seed=7 size=256x256 references=0 steps=4 prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r6 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r7 event=received method=POST path=/v1/images/generations body_bytes=69
+  | [WARN] [http] request=r7 event=completed method=POST path=/v1/images/generations status=404 duration_ms=N outcome=completed  error_code=model_not_found rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r8 event=received method=POST path=/v1/images/edits body_bytes=328
+  | [ERROR] [model] image 256x256 steps=0 seed=1 background=0 images=1 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r8 event=generated mode=edit seed=1 size=256x256 references=1 steps=4 prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r8 event=completed method=POST path=/v1/images/edits status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+--- no edits 0 options
+/v1/models: 200 {"object":"list","data":[{"id":"fake-illustrator","object":"model","created":N,"owned_by":"operator-supplied-qwen","capability":"image"}]}
+/health: 200 {"status":"ok"}
+/sdapi/v1/loras: 200 []
+/sdapi/v1/options: 200 {"samples_format":"png","sd_model_checkpoint":"fake-illustrator"}
+/sdapi/v1/sd-models: 200 [{"title":"fake-illustrator","model_name":"fake-illustrator","filename":"fake-illustrator","hash":null,"sha256":null,"config":null}]
+answer: 200 {"created":N,"data":[{"b64_json":"<1164 characters, 30b0cb6e6ebe>"}]}
+by its alias: 404 {"error":{"message":"requested image model is not loaded","type":"invalid_request_error","code":"model_not_found","param":null}}
+edit: 400 {"error":{"message":"model fake-illustrator does not support image edits","type":"invalid_request_error","code":"invalid_request","param":null}}
+exit=0
+  | [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/no edits rss_mib=N host_available_mib=N
+  | [ERROR] [model] options=0
+  | [ERROR] [model] loaded no edits
+  | [INFO] [loader] event=load_completed kind=fake_illustrator elapsed_ms=N monotonic_us=N model=fake-illustrator provider=fake-illustrator weights=mapped upload=on_demand rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r6 event=received method=POST path=/v1/images/generations body_bytes=50
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r6 event=generated mode=generate seed=7 size=256x256 references=0 steps=4 prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r6 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r7 event=received method=POST path=/v1/images/generations body_bytes=69
+  | [WARN] [http] request=r7 event=completed method=POST path=/v1/images/generations status=404 duration_ms=N outcome=completed  error_code=model_not_found rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r8 event=received method=POST path=/v1/images/edits body_bytes=328
+  | [WARN] [http] request=r8 event=completed method=POST path=/v1/images/edits status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+--- model 6 options
+/v1/models: 200 {"object":"list","data":[{"id":"a-served-name-longer-than-an-inline-buffer","object":"model","created":N,"owned_by":"operator-supplied-qwen","capability":"image"},{"id":"second","object":"model","created":N,"owned_by":"operator-supplied-qwen","capability":"image"}]}
+/health: 200 {"status":"ok"}
+/sdapi/v1/loras: 200 []
+/sdapi/v1/options: 200 {"samples_format":"png","sd_model_checkpoint":"a-served-name-longer-than-an-inline-buffer"}
+/sdapi/v1/sd-models: 200 [{"title":"a-served-name-longer-than-an-inline-buffer","model_name":"a-served-name-longer-than-an-inline-buffer","filename":"a-served-name-longer-than-an-inline-buffer","hash":null,"sha256":null,"config":null}]
+answer: 200 {"created":N,"data":[{"b64_json":"<1164 characters, 30b0cb6e6ebe>"}]}
+by its alias: 200 {"created":N,"data":[{"b64_json":"<1164 characters, 30b0cb6e6ebe>"}]}
+edit: 200 {"created":N,"data":[{"b64_json":"<1160 characters, 99cdd0f8ba70>"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] options=1
+  | [ERROR] [model] loaded model
+  | [INFO] [loader] event=load_completed kind=fake_illustrator elapsed_ms=N monotonic_us=N model=a-served-name-longer-than-an-inline-buffer provider=fake-illustrator weights=mapped upload=on_demand rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r6 event=received method=POST path=/v1/images/generations body_bytes=50
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r6 event=generated mode=generate seed=7 size=256x256 references=0 steps=4 prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r6 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r7 event=received method=POST path=/v1/images/generations body_bytes=69
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r7 event=generated mode=generate seed=7 size=256x256 references=0 steps=4 prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r7 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r8 event=received method=POST path=/v1/images/edits body_bytes=328
+  | [ERROR] [model] image 256x256 steps=0 seed=1 background=0 images=1 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r8 event=generated mode=edit seed=1 size=256x256 references=1 steps=4 prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r8 event=completed method=POST path=/v1/images/edits status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+--- model 8 options
+/v1/models: 200 {"object":"list","data":[{"id":"fake-illustrator","object":"model","created":N,"owned_by":"operator-supplied-qwen","capability":"image"}]}
+/health: 200 {"status":"ok"}
+/sdapi/v1/loras: 200 [{"name":"style","alias":"style","path":"style.safetensors","display_path":"style.safetensors","metadata":{"format":"peft","targets":3,"rank":"4-16"},"default_scale":null,"active_scale":null},{"name":"detail","alias":"detail","path":"detail.safetensors","display_path":"detail.safetensors","metadata":{"format":"peft","targets":3,"rank":"4-16"},"default_scale":0.5,"active_scale":null}]
+/sdapi/v1/options: 200 {"samples_format":"png","sd_model_checkpoint":"fake-illustrator"}
+/sdapi/v1/sd-models: 200 [{"title":"fake-illustrator","model_name":"fake-illustrator","filename":"fake-illustrator","hash":null,"sha256":null,"config":null}]
+answer: 200 {"created":N,"data":[{"b64_json":"<1164 characters, 30b0cb6e6ebe>"}]}
+by its alias: 404 {"error":{"message":"requested image model is not loaded","type":"invalid_request_error","code":"model_not_found","param":null}}
+edit: 200 {"created":N,"data":[{"b64_json":"<1160 characters, 99cdd0f8ba70>"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] options=0
+  | [ERROR] [model] loaded model
+  | [ERROR] [model] adapter style from style.safetensors
+  | [INFO] [image] event=lora_registered name=style file=style.safetensors format=peft targets=3 rank=4-16
+  | [ERROR] [model] adapter detail from detail.safetensors
+  | [INFO] [image] event=lora_registered name=detail file=detail.safetensors format=peft targets=3 rank=4-16
+  | [INFO] [loader] event=load_completed kind=fake_illustrator elapsed_ms=N monotonic_us=N model=fake-illustrator provider=fake-illustrator weights=mapped upload=on_demand loras=2 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=GET path=/v1/models body_bytes=0
+  | [INFO] [http] request=r1 event=completed method=GET path=/v1/models status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r6 event=received method=POST path=/v1/images/generations body_bytes=50
+  | [ERROR] [model] image 256x256 steps=6 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r6 event=generated mode=generate seed=7 size=256x256 references=0 steps=6 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r6 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r7 event=received method=POST path=/v1/images/generations body_bytes=69
+  | [WARN] [http] request=r7 event=completed method=POST path=/v1/images/generations status=404 duration_ms=N outcome=completed  error_code=model_not_found rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r8 event=received method=POST path=/v1/images/edits body_bytes=328
+  | [ERROR] [model] image 256x256 steps=6 seed=1 background=0 images=1 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r8 event=generated mode=edit seed=1 size=256x256 references=1 steps=6 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r8 event=completed method=POST path=/v1/images/edits status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== image requests ===
+two: 200 {"created":N,"data":[{"b64_json":"<1164 characters, 30b0cb6e6ebe>"},{"b64_json":"<1164 characters, 2ffafcf886a9>"}]}
+steps: 200 {"created":N,"data":[{"b64_json":"<1164 characters, 30b0cb6e6ebe>"}]}
+wrong size: 400 {"error":{"message":"image size must be multiples of 32, at most 4096 per side and 4.5 megapixels","type":"invalid_request_error","code":"invalid_request","param":null}}
+wrong steps: 400 {"error":{"message":"invalid steps","type":"invalid_request_error","code":"invalid_request","param":null}}
+guided: 200 {"created":N,"data":[{"b64_json":"<1164 characters, 30b0cb6e6ebe>"}]}
+transparent: 200 {"created":N,"data":[{"b64_json":"<1164 characters, 30b0cb6e6ebe>"}]}
+one adapter: 200 {"created":N,"data":[{"b64_json":"<1164 characters, 30b0cb6e6ebe>"}]}
+no adapter: 200 {"created":N,"data":[{"b64_json":"<1164 characters, 30b0cb6e6ebe>"}]}
+no such adapter: 400 {"error":{"message":"unknown LoRA adapter: none","type":"invalid_request_error","code":"invalid_request","param":null}}
+adapter twice: 400 {"error":{"message":"duplicate LoRA style","type":"invalid_request_error","code":"invalid_request","param":null}}
+wrong scale: 400 {"error":{"message":"LoRA scale must be finite and at most 10 in magnitude","type":"invalid_request_error","code":"invalid_request","param":null}}
+no such model: 404 {"error":{"message":"requested image model is not loaded","type":"invalid_request_error","code":"model_not_found","param":null}}
+'invalid': 400 {"error":{"message":"the model refuses the request","type":"invalid_request_error","code":"invalid_request","param":null}}
+'throw': 500 {"error":{"message":"the runner threw","type":"server_error","code":"image_generation_failed","param":null}}
+'memory': 503 {"error":{"message":"the graph does not fit","type":"server_error","code":"insufficient_gpu_memory","param":null}}
+'answer': 200 {"created":N,"data":[{"b64_json":"<1164 characters, 30b0cb6e6ebe>"}]}
+'': 200 {"created":N,"data":[{"b64_json":"<1164 characters, 30b0cb6e6ebe>"}]}
+edit with mask: 200 {"created":N,"data":[{"b64_json":"<1160 characters, 99cdd0f8ba70>"}]}
+edit with mask of nothing: 400 {"error":{"message":"mask selects no pixels to repaint (transparent pixels on /v1/images/edits; white pixels on img2img, black with inpainting_mask_invert)","type":"invalid_request_error","code":"invalid_request","param":null}}
+edit with two images: 200 {"created":N,"data":[{"b64_json":"<1160 characters, 99cdd0f8ba70>"}]}
+edit with strength: 200 {"created":N,"data":[{"b64_json":"<1160 characters, 99cdd0f8ba70>"}]}
+edit with no picture: 400 {"error":{"message":"invalid or oversized input image","type":"invalid_request_error","code":"invalid_request","param":null}}
+edit with no image: 400 {"error":{"message":"image edit requires an image","type":"invalid_request_error","code":"invalid_request","param":null}}
+txt2img plain: 200 {"images":["<1164 characters, 30b0cb6e6ebe>"],"parameters":{"prompt":"answer","width":256,"height":256,"seed":7},"info":"{\"prompt\":\"answer\",\"negative_prompt\":\"\",\"seed\":7,\"cfg_scale\":null,\"width\":256,\"height\":256,\"steps\":4,\"sampler_name\":\"Euler\",\"version\":\"gufo\",\"infotexts\":[\"answer\\nSteps: 4, Sampler: Euler, Seed: 7, Size: 256x256, Model: fake-illustrator, Version: gufo\"],\"all_prompts\":[\"answer\"],\"all_negative_prompts\":[\"\"],\"all_seeds\":[7],\"generation_info\":[{\"seed\":7,\"steps_run\":4,\"loras\":[{\"name\":\"detail\",\"multiplier\":0.5}],\"total_ms\":6}]}"}
+txt2img two: 200 {"images":["<1164 characters, 30b0cb6e6ebe>","<1164 characters, 2ffafcf886a9>"],"parameters":{"prompt":"answer","width":256,"height":256,"seed":7,"batch_size":2},"info":"{\"prompt\":\"answer\",\"negative_prompt\":\"\",\"seed\":7,\"cfg_scale\":null,\"width\":256,\"height\":256,\"steps\":4,\"sampler_name\":\"Euler\",\"version\":\"gufo\",\"infotexts\":[\"answer\\nSteps: 4, Sampler: Euler, Seed: 7, Size: 256x256, Model: fake-illustrator, Version: gufo\",\"answer\\nSteps: 4, Sampler: Euler, Seed: 8, Size: 256x256, Model: fake-illustrator, Version: gufo\"],\"all_prompts\":[\"answer\",\"answer\"],\"all_negative_prompts\":[\"\",\"\"],\"all_seeds\":[7,8],\"generation_info\":[{\"seed\":7,\"steps_run\":4,\"loras\":[{\"name\":\"detail\",\"multiplier\":0.5}],\"total_ms\":6},{\"seed\":8,\"steps_run\":4,\"loras\":[{\"name\":\"detail\",\"multiplier\":0.5}],\"total_ms\":6}]}"}
+txt2img adapter: 200 {"images":["<1164 characters, 30b0cb6e6ebe>"],"parameters":{"prompt":"answer","width":256,"height":256,"seed":7,"lora":[{"path":"style.safetensors","multiplier":0.5}]},"info":"{\"prompt\":\"answer\",\"negative_prompt\":\"\",\"seed\":7,\"cfg_scale\":null,\"width\":256,\"height\":256,\"steps\":4,\"sampler_name\":\"Euler\",\"version\":\"gufo\",\"infotexts\":[\"answer\\nSteps: 4, Sampler: Euler, Seed: 7, Size: 256x256, Model: fake-illustrator, Version: gufo\"],\"all_prompts\":[\"answer\"],\"all_negative_prompts\":[\"\"],\"all_seeds\":[7],\"generation_info\":[{\"seed\":7,\"steps_run\":4,\"loras\":[{\"name\":\"style\",\"multiplier\":0.5}],\"total_ms\":6}]}"}
+txt2img no such adapter: 400 {"error":"invalid lora path: none"}
+txt2img invalid: 400 {"error":"the model refuses the request"}
+txt2img throw: 500 {"error":"the runner threw"}
+txt2img memory: 503 {"error":"the graph does not fit"}
+img2img plain: 200 {"images":["<1164 characters, 30b0cb6e6ebe>"],"parameters":{"prompt":"answer","width":256,"height":256,"seed":7,"init_images":["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGPg5GAHIgAAswAxmzV5WgAAAABJRU5ErkJggg=="]},"info":"{\"prompt\":\"answer\",\"negative_prompt\":\"\",\"seed\":7,\"cfg_scale\":null,\"width\":256,\"height\":256,\"steps\":null,\"sampler_name\":\"Euler\",\"version\":\"gufo\",\"denoising_strength\":0.75,\"infotexts\":[\"answer\\nSampler: Euler, Seed: 7, Size: 256x256, Model: fake-illustrator, Denoising strength: 0.75, Version: gufo\"],\"all_prompts\":[\"answer\"],\"all_negative_prompts\":[\"\"],\"all_seeds\":[7],\"generation_info\":[{\"seed\":7,\"steps_run\":4,\"loras\":[{\"name\":\"detail\",\"multiplier\":0.5}],\"total_ms\":6}]}"}
+img2img without an image: 400 {"error":"init_images required"}
+img2img mask: 200 {"images":["<1164 characters, 30b0cb6e6ebe>"],"parameters":{"prompt":"answer","width":256,"height":256,"seed":7,"init_images":["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGPg5GAHIgAAswAxmzV5WgAAAABJRU5ErkJggg=="],"mask":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGPg5GAHIgAAswAxmzV5WgAAAABJRU5ErkJggg==","inpainting_mask_invert":1},"info":"{\"prompt\":\"answer\",\"negative_prompt\":\"\",\"seed\":7,\"cfg_scale\":null,\"width\":256,\"height\":256,\"steps\":null,\"sampler_name\":\"Euler\",\"version\":\"gufo\",\"denoising_strength\":0.75,\"infotexts\":[\"answer\\nSampler: Euler, Seed: 7, Size: 256x256, Model: fake-illustrator, Denoising strength: 0.75, Version: gufo\"],\"all_prompts\":[\"answer\"],\"all_negative_prompts\":[\"\"],\"all_seeds\":[7],\"generation_info\":[{\"seed\":7,\"steps_run\":4,\"loras\":[{\"name\":\"detail\",\"multiplier\":0.5}],\"total_ms\":6}]}"}
+img2img wrong base64: 400 {"error":"init_images entries must be base64 images or data URLs"}
+progress: 200 {"progress":0,"eta_relative":N,"state":{"skipped":false,"interrupted":false,"job":"","job_count":0,"job_no":0,"job_timestamp":"N","sampling_step":0,"sampling_steps":0},"current_image":null,"textinfo":null}
+exit=0
+  | [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] options=0
+  | [ERROR] [model] loaded model
+  | [ERROR] [model] adapter style from style.safetensors
+  | [INFO] [image] event=lora_registered name=style file=style.safetensors format=peft targets=3 rank=4-16
+  | [ERROR] [model] adapter detail from detail.safetensors
+  | [INFO] [image] event=lora_registered name=detail file=detail.safetensors format=peft targets=3 rank=4-16
+  | [INFO] [loader] event=load_completed kind=fake_illustrator elapsed_ms=N monotonic_us=N model=fake-illustrator provider=fake-illustrator weights=mapped upload=on_demand loras=2 rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/images/generations body_bytes=58
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r1 event=generated mode=generate seed=7 size=256x256 references=0 steps=4 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [ERROR] [model] image 256x256 steps=0 seed=8 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r1 event=generated mode=generate seed=8 size=256x256 references=0 steps=4 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r1 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r2 event=received method=POST path=/v1/images/generations body_bytes=62
+  | [ERROR] [model] image 256x256 steps=9 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r2 event=generated mode=generate seed=7 size=256x256 references=0 steps=9 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r2 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r3 event=received method=POST path=/v1/images/generations body_bytes=46
+  | [WARN] [http] request=r3 event=completed method=POST path=/v1/images/generations status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r4 event=received method=POST path=/v1/images/generations body_bytes=62
+  | [WARN] [http] request=r4 event=completed method=POST path=/v1/images/generations status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r5 event=received method=POST path=/v1/images/generations body_bytes=98
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=3 negative='blur' loras=detail:0.5,
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r5 event=generated mode=generate seed=7 size=256x256 references=0 steps=4 guidance_scale=3 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r5 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r6 event=received method=POST path=/v1/images/generations body_bytes=79
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=2 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r6 event=generated mode=generate seed=7 size=256x256 references=0 steps=4 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r6 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r7 event=received method=POST path=/v1/images/generations body_bytes=95
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=style:0.25,
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r7 event=generated mode=generate seed=7 size=256x256 references=0 steps=4 loras=style:0.25 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r7 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r8 event=received method=POST path=/v1/images/generations body_bytes=63
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r8 event=generated mode=generate seed=7 size=256x256 references=0 steps=4 loras=none lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r8 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r9 event=received method=POST path=/v1/images/generations body_bytes=79
+  | [WARN] [http] request=r9 event=completed method=POST path=/v1/images/generations status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r10 event=received method=POST path=/v1/images/generations body_bytes=99
+  | [WARN] [http] request=r10 event=completed method=POST path=/v1/images/generations status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r11 event=received method=POST path=/v1/images/generations body_bytes=103
+  | [WARN] [http] request=r11 event=completed method=POST path=/v1/images/generations status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r12 event=received method=POST path=/v1/images/generations body_bytes=68
+  | [WARN] [http] request=r12 event=completed method=POST path=/v1/images/generations status=404 duration_ms=N outcome=completed  error_code=model_not_found rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r13 event=received method=POST path=/v1/images/generations body_bytes=51
+  | [WARN] [http] request=r13 event=completed method=POST path=/v1/images/generations status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r14 event=received method=POST path=/v1/images/generations body_bytes=49
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
+  | [ERROR] [model] began throw
+  | [ERROR] [http] request=r14 event=completed method=POST path=/v1/images/generations status=500 duration_ms=N outcome=completed  error_code=image_generation_failed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r15 event=received method=POST path=/v1/images/generations body_bytes=50
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
+  | [ERROR] [http] request=r15 event=completed method=POST path=/v1/images/generations status=503 duration_ms=N outcome=completed  error_code=insufficient_gpu_memory rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r16 event=received method=POST path=/v1/images/generations body_bytes=50
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r16 event=generated mode=generate seed=7 size=256x256 references=0 steps=4 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r16 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r17 event=received method=POST path=/v1/images/generations body_bytes=44
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
+  | [ERROR] [model] began 
+  | [ERROR] [model] finished 
+  | [INFO] [image] request=r17 event=generated mode=generate seed=7 size=256x256 references=0 steps=4 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r17 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r18 event=received method=POST path=/v1/images/edits body_bytes=471
+  | [ERROR] [model] image 256x256 steps=0 seed=1 background=0 images=0 init=1 mask=1 strength=1 guidance=-1 negative='' loras=detail:0.5,
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r18 event=generated mode=edit seed=1 size=256x256 references=0 steps=4 init_image=2x1 strength=1 mask=1 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r18 event=completed method=POST path=/v1/images/edits status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r19 event=received method=POST path=/v1/images/edits body_bytes=470
+  | [WARN] [http] request=r19 event=completed method=POST path=/v1/images/edits status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r20 event=received method=POST path=/v1/images/edits body_bytes=475
+  | [ERROR] [model] image 256x256 steps=0 seed=1 background=0 images=2 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r20 event=generated mode=edit seed=1 size=256x256 references=2 steps=4 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r20 event=completed method=POST path=/v1/images/edits status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r21 event=received method=POST path=/v1/images/edits body_bytes=389
+  | [ERROR] [model] image 256x256 steps=0 seed=1 background=0 images=0 init=1 mask=0 strength=0.5 guidance=-1 negative='' loras=detail:0.5,
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r21 event=generated mode=edit seed=1 size=256x256 references=0 steps=4 init_image=2x1 strength=0.5 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r21 event=completed method=POST path=/v1/images/edits status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r22 event=received method=POST path=/v1/images/edits body_bytes=262
+  | [WARN] [http] request=r22 event=completed method=POST path=/v1/images/edits status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r23 event=received method=POST path=/v1/images/edits body_bytes=185
+  | [WARN] [http] request=r23 event=completed method=POST path=/v1/images/edits status=400 duration_ms=N outcome=completed  error_code=invalid_request rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r25 event=received method=POST path=/sdapi/v1/txt2img body_bytes=60
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r25 event=generated mode=txt2img seed=7 size=256x256 references=0 steps=4 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r25 event=completed method=POST path=/sdapi/v1/txt2img status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r26 event=received method=POST path=/sdapi/v1/txt2img body_bytes=77
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r26 event=generated mode=txt2img seed=7 size=256x256 references=0 steps=4 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [ERROR] [model] image 256x256 steps=0 seed=8 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r26 event=generated mode=txt2img seed=8 size=256x256 references=0 steps=4 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r26 event=completed method=POST path=/sdapi/v1/txt2img status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r27 event=received method=POST path=/sdapi/v1/txt2img body_bytes=120
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=style:0.5,
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r27 event=generated mode=txt2img seed=7 size=256x256 references=0 steps=4 loras=style:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r27 event=completed method=POST path=/sdapi/v1/txt2img status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r28 event=received method=POST path=/sdapi/v1/txt2img body_bytes=88
+  | [WARN] [http] request=r28 event=completed method=POST path=/sdapi/v1/txt2img status=400 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r29 event=received method=POST path=/sdapi/v1/txt2img body_bytes=61
+  | [WARN] [http] request=r29 event=completed method=POST path=/sdapi/v1/txt2img status=400 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r30 event=received method=POST path=/sdapi/v1/txt2img body_bytes=59
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
+  | [ERROR] [model] began throw
+  | [ERROR] [http] request=r30 event=completed method=POST path=/sdapi/v1/txt2img status=500 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r31 event=received method=POST path=/sdapi/v1/txt2img body_bytes=60
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=detail:0.5,
+  | [ERROR] [http] request=r31 event=completed method=POST path=/sdapi/v1/txt2img status=503 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r32 event=received method=POST path=/sdapi/v1/img2img body_bytes=199
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=1 mask=0 strength=0.75 guidance=-1 negative='' loras=detail:0.5,
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r32 event=generated mode=img2img seed=7 size=256x256 references=0 steps=4 init_image=2x1 strength=0.75 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r32 event=completed method=POST path=/sdapi/v1/img2img status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r33 event=received method=POST path=/sdapi/v1/img2img body_bytes=60
+  | [WARN] [http] request=r33 event=completed method=POST path=/sdapi/v1/img2img status=400 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r34 event=received method=POST path=/sdapi/v1/img2img body_bytes=358
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=1 mask=1 strength=0.75 guidance=-1 negative='' loras=detail:0.5,
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r34 event=generated mode=img2img seed=7 size=256x256 references=0 steps=4 init_image=2x1 strength=0.75 mask=1 loras=detail:0.5 lora_ms=N prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r34 event=completed method=POST path=/sdapi/v1/img2img status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r35 event=received method=POST path=/sdapi/v1/img2img body_bytes=82
+  | [WARN] [http] request=r35 event=completed method=POST path=/sdapi/v1/img2img status=400 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== image cancel /v1/images/generations ===
+after: 200 {"created":N,"data":[{"b64_json":"<1164 characters, 30b0cb6e6ebe>"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] options=0
+  | [ERROR] [model] loaded model
+  | [INFO] [loader] event=load_completed kind=fake_illustrator elapsed_ms=N monotonic_us=N model=fake-illustrator provider=fake-illustrator weights=mapped upload=on_demand rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/images/generations body_bytes=48
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
+  | [ERROR] [model] began wait
+  | [INFO] [http] request=r2 event=received method=POST path=/v1/images/generations body_bytes=49
+  | [WARN] [http] request=r2 event=completed method=POST path=/v1/images/generations status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
+  | [ERROR] [model] cancelled wait
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/images/generations status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r3 event=received method=POST path=/v1/images/generations body_bytes=50
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r3 event=generated mode=generate seed=7 size=256x256 references=0 steps=4 prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r3 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== image device lost /v1/images/generations ===
+lose: 503 {"error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost","param":null}}
+exit=75
+  | [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] options=0
+  | [ERROR] [model] loaded model
+  | [INFO] [loader] event=load_completed kind=fake_illustrator elapsed_ms=N monotonic_us=N model=fake-illustrator provider=fake-illustrator weights=mapped upload=on_demand rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/images/generations body_bytes=48
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
+  | [ERROR] [model] began lose
+  | [ERROR] [model] finished lose
+  | [ERROR] [image] event=device_lost remedy=restart reason=the device is lost
+  | [ERROR] [server] event=device_lost_shutdown exit_status=75 timeout_s=10
+  | [ERROR] [http] request=r1 event=completed method=POST path=/v1/images/generations status=503 duration_ms=N outcome=completed  error_code=device_lost rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+=== image cancel /sdapi/v1/txt2img ===
+after: 200 {"created":N,"data":[{"b64_json":"<1164 characters, 30b0cb6e6ebe>"}]}
+exit=0
+  | [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] options=0
+  | [ERROR] [model] loaded model
+  | [INFO] [loader] event=load_completed kind=fake_illustrator elapsed_ms=N monotonic_us=N model=fake-illustrator provider=fake-illustrator weights=mapped upload=on_demand rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/sdapi/v1/txt2img body_bytes=58
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
+  | [ERROR] [model] began wait
+  | [INFO] [http] request=r2 event=received method=POST path=/sdapi/v1/txt2img body_bytes=59
+  | [WARN] [http] request=r2 event=completed method=POST path=/sdapi/v1/txt2img status=499 duration_ms=N outcome=disconnected rss_mib=N host_available_mib=N
+  | [ERROR] [model] cancelled wait
+  | [WARN] [http] request=r1 event=completed method=POST path=/sdapi/v1/txt2img status=499 duration_ms=N outcome=disconnected rss_mib=N host_available_mib=N
+  | [INFO] [http] request=r3 event=received method=POST path=/v1/images/generations body_bytes=50
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [image] request=r3 event=generated mode=generate seed=7 size=256x256 references=0 steps=4 prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [INFO] [http] request=r3 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== image device lost /sdapi/v1/txt2img ===
+lose: 503 {"status":"device_lost","error":"GPU context lost; restart required"}
+exit=75
+  | [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] options=0
+  | [ERROR] [model] loaded model
+  | [INFO] [loader] event=load_completed kind=fake_illustrator elapsed_ms=N monotonic_us=N model=fake-illustrator provider=fake-illustrator weights=mapped upload=on_demand rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/sdapi/v1/txt2img body_bytes=58
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
+  | [ERROR] [model] began lose
+  | [ERROR] [model] finished lose
+  | [ERROR] [image] event=device_lost remedy=restart reason=the device is lost
+  | [ERROR] [server] event=device_lost_shutdown exit_status=75 timeout_s=10
+  | [ERROR] [http] request=r1 event=completed method=POST path=/sdapi/v1/txt2img status=503 duration_ms=N outcome=completed rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+=== image full ===
+while one works: ['waits', 'waits', 'waits', 'waits', 'waits', 'waits', 'waits', 'waits', 'waits', 'waits', 'waits', 'waits', 'waits', 'waits', 'waits', 'HTTP/1.1 503 Service Unavailable']
+then: ['HTTP/1.1 200 OK', 'HTTP/1.1 200 OK', 'HTTP/1.1 200 OK', 'HTTP/1.1 200 OK', 'HTTP/1.1 200 OK', 'HTTP/1.1 200 OK', 'HTTP/1.1 200 OK', 'HTTP/1.1 200 OK', 'HTTP/1.1 200 OK', 'HTTP/1.1 200 OK', 'HTTP/1.1 200 OK', 'HTTP/1.1 200 OK', 'HTTP/1.1 200 OK', 'HTTP/1.1 200 OK', 'HTTP/1.1 200 OK']
+exit=0
+=== image stop during 'wait' ===
+the client reads: ''
+exit=0
+  | [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] options=0
+  | [ERROR] [model] loaded model
+  | [INFO] [loader] event=load_completed kind=fake_illustrator elapsed_ms=N monotonic_us=N model=fake-illustrator provider=fake-illustrator weights=mapped upload=on_demand rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/images/generations body_bytes=48
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
+  | [ERROR] [model] began wait
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] cancelled wait
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/images/generations status=499 duration_ms=N outcome=disconnected  error_code=cancelled rss_mib=N host_available_mib=N
+  | [ERROR] [model] unloaded
+=== image stop during 'hold' ===
+the client reads: ''
+exit=0
+  | [INFO] [loader] event=load_started kind=fake_illustrator artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] options=0
+  | [ERROR] [model] loaded model
+  | [INFO] [loader] event=load_completed kind=fake_illustrator elapsed_ms=N monotonic_us=N model=fake-illustrator provider=fake-illustrator weights=mapped upload=on_demand rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [http] request=r1 event=received method=POST path=/v1/images/generations body_bytes=48
+  | [ERROR] [model] image 256x256 steps=0 seed=7 background=0 images=0 init=0 mask=0 strength=1 guidance=-1 negative='' loras=
+  | [ERROR] [model] began hold
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] finished hold
+  | [INFO] [image] request=r1 event=generated mode=generate seed=7 size=256x256 references=0 steps=4 prompt_ms=N denoise_ms=N vae_ms=N total_ms=N resident_weight_mib=N
+  | [WARN] [http] request=r1 event=completed method=POST path=/v1/images/generations status=200 duration_ms=N outcome=disconnected rss_mib=N host_available_mib=N
+  | [ERROR] [model] unloaded
+=== video jobs ===
+health: 200 {"status":"ok","jobs_queued":0,"jobs_running":0}
+models: 200 {"object":"list","data":[{"id":"minimax-h3","object":"model","created":N,"owned_by":"operator-supplied-minimax","capability":"video"},{"id":"minimax-h3-exact","object":"model","created":N,"owned_by":"operator-supplied-minimax","root":"minimax-h3","capability":"video"},{"id":"minimax-h3-fast","object":"model","created":N,"owned_by":"operator-supplied-minimax","root":"minimax-h3","capability":"video"},{"id":"minimax-h3-aggressive","object":"model","created":N,"owned_by":"operator-supplied-minimax","root":"minimax-h3","capability":"video"},{"id":"minimax-h3-dev","object":"model","created":N,"owned_by":"operator-supplied-minimax","root":"minimax-h3","capability":"video"},{"id":"minimax-h3-fullres","object":"model","created":N,"owned_by":"operator-supplied-minimax","root":"minimax-h3","capability":"video"}]}
+answer: 202 Location=/v1/videos/video_<job> {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"queued","progress":0,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":null,"expires_at":null,"error":null}
+  ended: 200 {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"completed","progress":100,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":N,"expires_at":N,"error":null}
+  content: 200 0123456789
+job.json: {"schema":"gufo.video-job.v2","id":"video_<job>","status":"completed","progress":100,"created_at":N,"completed_at":N,"expires_at":N,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","error":null}
+
+parameters.json: {"preset":"exact-512","seed":7,"prompt_sha256":"0db52f4076c082518412afd3dd3576e2cb0c63703fd7fed5e23ade60efef31d9"}
+telemetry.json: {"prompt_tokens":6}
+fail: 202 Location=/v1/videos/video_<job> {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"queued","progress":0,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":null,"expires_at":null,"error":null}
+  ended: 200 {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"failed","progress":45,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":N,"expires_at":N,"error":{"code":"generation_failed","message":"video generation failed"}}
+  content: 409 {"error":{"message":"video content is not ready","type":"invalid_request_error","code":"video_not_ready"}}
+job.json: {"schema":"gufo.video-job.v2","id":"video_<job>","status":"failed","progress":45,"created_at":N,"completed_at":N,"expires_at":N,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","error":{"code":"generation_failed","message":"video generation failed"}}
+
+parameters.json: {"preset":"exact-512","seed":7,"prompt_sha256":"51280dabfbc880cdc5f92cc2f4f22c8032de5aba401c3268250a11eeb2df1f73"}
+silent: 202 Location=/v1/videos/video_<job> {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"queued","progress":0,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":null,"expires_at":null,"error":null}
+  ended: 200 {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"failed","progress":45,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":N,"expires_at":N,"error":{"code":"generation_failed","message":"video generation failed"}}
+  content: 409 {"error":{"message":"video content is not ready","type":"invalid_request_error","code":"video_not_ready"}}
+job.json: {"schema":"gufo.video-job.v2","id":"video_<job>","status":"failed","progress":45,"created_at":N,"completed_at":N,"expires_at":N,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","error":{"code":"generation_failed","message":"video generation failed"}}
+
+parameters.json: {"preset":"exact-512","seed":7,"prompt_sha256":"5a9b9fc8e986cc2fc9439778b39f965ea4b55fa030548123d951986d386d4c70"}
+throw: 202 Location=/v1/videos/video_<job> {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"queued","progress":0,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":null,"expires_at":null,"error":null}
+  ended: 200 {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"failed","progress":45,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":N,"expires_at":N,"error":{"code":"generation_failed","message":"video generation failed"}}
+  content: 409 {"error":{"message":"video content is not ready","type":"invalid_request_error","code":"video_not_ready"}}
+job.json: {"schema":"gufo.video-job.v2","id":"video_<job>","status":"failed","progress":45,"created_at":N,"completed_at":N,"expires_at":N,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","error":{"code":"generation_failed","message":"video generation failed"}}
+
+parameters.json: {"preset":"exact-512","seed":7,"prompt_sha256":"7b0456581bef4cb1f0e2c9c52ab9a3d80989f8aabe74e609d3cc183c365363de"}
+lose: 202 Location=/v1/videos/video_<job> {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"queued","progress":0,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":null,"expires_at":null,"error":null}
+  ended: 200 {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"failed","progress":45,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":N,"expires_at":N,"error":{"code":"generation_failed","message":"video generation failed"}}
+  content: 409 {"error":{"message":"video content is not ready","type":"invalid_request_error","code":"video_not_ready"}}
+job.json: {"schema":"gufo.video-job.v2","id":"video_<job>","status":"failed","progress":45,"created_at":N,"completed_at":N,"expires_at":N,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","error":{"code":"generation_failed","message":"video generation failed"}}
+
+parameters.json: {"preset":"exact-512","seed":7,"prompt_sha256":"a57cf9eaf908c5ce5ca03f54e0afc1180adf2f417c60221eb588de917c06f3ea"}
+empty: 202 Location=/v1/videos/video_<job> {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"queued","progress":0,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":null,"expires_at":null,"error":null}
+  ended: 200 {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"failed","progress":45,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":N,"expires_at":N,"error":{"code":"generation_failed","message":"video generation failed"}}
+  content: 409 {"error":{"message":"video content is not ready","type":"invalid_request_error","code":"video_not_ready"}}
+job.json: {"schema":"gufo.video-job.v2","id":"video_<job>","status":"failed","progress":45,"created_at":N,"completed_at":N,"expires_at":N,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","error":{"code":"generation_failed","message":"video generation failed"}}
+
+parameters.json: {"preset":"exact-512","seed":7,"prompt_sha256":"2e1cfa82b035c26cbbbdae632cea070514eb8b773f616aaeaf668e2f0be8f10d"}
+frames: 202 Location=/v1/videos/video_<job> {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"queued","progress":0,"model":"minimax-h3","size":"256x256","seconds":"5","output_format":"ppm","completed_at":null,"expires_at":null,"error":null}
+  ended: 200 {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"completed","progress":100,"model":"minimax-h3","size":"256x256","seconds":"5","output_format":"ppm","completed_at":N,"expires_at":N,"error":null}
+  content: 200 P6
+1 1
+255
+abc
+job.json: {"schema":"gufo.video-job.v2","id":"video_<job>","status":"completed","progress":100,"created_at":N,"completed_at":N,"expires_at":N,"model":"minimax-h3","size":"256x256","seconds":"5","output_format":"ppm","error":null}
+
+parameters.json: {"preset":"development-256","seed":7,"prompt_sha256":"0db52f4076c082518412afd3dd3576e2cb0c63703fd7fed5e23ade60efef31d9"}
+telemetry.json: {"prompt_tokens":6}
+keyframes: 202 Location=/v1/videos/video_<job> {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"queued","progress":0,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":null,"expires_at":null,"error":null}
+  ended: 200 {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"completed","progress":100,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":N,"expires_at":N,"error":null}
+  content: 200 0123456789
+job.json: {"schema":"gufo.video-job.v2","id":"video_<job>","status":"completed","progress":100,"created_at":N,"completed_at":N,"expires_at":N,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","error":null,"keyframes":{"first_frame":{"file":"first_frame.img","sha256":"b840973d3ca4f5631685f3ef023a5a6adbeeba403acfa4439b3e6e8244127967"},"last_frame":{"file":"last_frame.img","sha256":"b840973d3ca4f5631685f3ef023a5a6adbeeba403acfa4439b3e6e8244127967"}}}
+
+parameters.json: {"preset":"exact-512","seed":7,"prompt_sha256":"0db52f4076c082518412afd3dd3576e2cb0c63703fd7fed5e23ade60efef31d9",
+  "keyframes": {"first_frame":{"file":"first_frame.img","sha256":"b840973d3ca4f5631685f3ef023a5a6adbeeba403acfa4439b3e6e8244127967"},"last_frame":{"file":"last_frame.img","sha256":"b840973d3ca4f5631685f3ef023a5a6adbeeba403acfa4439b3e6e8244127967"}}
+}
+telemetry.json: {"prompt_tokens":6}
+bytes=2-4: 206 Content-Range=bytes 2-4/10 Content-Type=video/mp4 234
+bytes=-3: 206 Content-Range=bytes 7-9/10 Content-Type=video/mp4 789
+bytes=20-: 416 Content-Range=bytes */10 Content-Type=application/json {"error":{"message":"invalid byte range","type":"invalid_request_error","code":"invalid_range"}}
+refused: 400 {"error":{"message":"unknown preset 'none'","type":"invalid_request_error","code":"invalid_preset"}}
+too long: 400 {"error":{"message":"frames are out of range","type":"invalid_request_error","code":"invalid_frames"}}
+no video: 404 {"error":{"message":"video job not found","type":"invalid_request_error","code":"video_not_found"}}
+files: video first_frame.img job.json last_frame.img output.mp4 parameters.json telemetry.json; video job.json output.mp4 parameters.json telemetry.json; video job.json output.ppm parameters.json telemetry.json; video job.json parameters.json; video job.json parameters.json; video job.json parameters.json; video job.json parameters.json; video job.json parameters.json
+delete: 200 {"id":"video_<job>","object":"video.deleted","deleted":true}
+again: 404 {"error":{"message":"video job not found","type":"invalid_request_error","code":"video_not_found"}}
+files: video first_frame.img job.json last_frame.img output.mp4 parameters.json telemetry.json; video job.json output.ppm parameters.json telemetry.json; video job.json parameters.json; video job.json parameters.json; video job.json parameters.json; video job.json parameters.json; video job.json parameters.json
+--- the next server
+exit=0
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model
+  | [INFO] [loader] event=load_completed kind=video_inventory elapsed_ms=N monotonic_us=N model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [video] job=video_<job> event=queued preset=exact-512
+  | [INFO] [video] job=video_<job> event=started preset=exact-512 size=512x512 frames=124 steps=8 seed=7 rss_mib=N host_available_mib=N
+  | [ERROR] [model] video exact-512 512x512 frames=124 steps=8 mux=1 selected=0 seed=7 first= last= manifest=pinned.json
+  | [INFO] [video] job=video_<job> event=progress phase=prompt completed=1 total=1 rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=progress phase=denoiser completed=1 total=2 rss_mib=N host_available_mib=N
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [video] job=video_<job> event=finished state=completed elapsed_ms=N error_code= rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=queued preset=exact-512
+  | [INFO] [video] job=video_<job> event=started preset=exact-512 size=512x512 frames=124 steps=8 seed=7 rss_mib=N host_available_mib=N
+  | [ERROR] [model] video exact-512 512x512 frames=124 steps=8 mux=1 selected=0 seed=7 first= last= manifest=pinned.json
+  | [INFO] [video] job=video_<job> event=progress phase=prompt completed=1 total=1 rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=progress phase=denoiser completed=1 total=2 rss_mib=N host_available_mib=N
+  | [ERROR] [model] began fail
+  | [ERROR] [model] finished fail
+  | [ERROR] [video] job=video_<job> event=backend_failed detail=the graph failed
+  | [ERROR] [video] job=video_<job> event=finished state=failed elapsed_ms=N error_code=generation_failed rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=queued preset=exact-512
+  | [INFO] [video] job=video_<job> event=started preset=exact-512 size=512x512 frames=124 steps=8 seed=7 rss_mib=N host_available_mib=N
+  | [ERROR] [model] video exact-512 512x512 frames=124 steps=8 mux=1 selected=0 seed=7 first= last= manifest=pinned.json
+  | [INFO] [video] job=video_<job> event=progress phase=prompt completed=1 total=1 rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=progress phase=denoiser completed=1 total=2 rss_mib=N host_available_mib=N
+  | [ERROR] [model] began silent
+  | [ERROR] [model] finished silent
+  | [ERROR] [video] job=video_<job> event=backend_failed detail=
+  | [ERROR] [video] job=video_<job> event=finished state=failed elapsed_ms=N error_code=generation_failed rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=queued preset=exact-512
+  | [INFO] [video] job=video_<job> event=started preset=exact-512 size=512x512 frames=124 steps=8 seed=7 rss_mib=N host_available_mib=N
+  | [ERROR] [model] video exact-512 512x512 frames=124 steps=8 mux=1 selected=0 seed=7 first= last= manifest=pinned.json
+  | [INFO] [video] job=video_<job> event=progress phase=prompt completed=1 total=1 rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=progress phase=denoiser completed=1 total=2 rss_mib=N host_available_mib=N
+  | [ERROR] [model] began throw
+  | [ERROR] [video] job=video_<job> event=backend_failed detail=the runner threw
+  | [ERROR] [video] job=video_<job> event=finished state=failed elapsed_ms=N error_code=generation_failed rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=queued preset=exact-512
+  | [INFO] [video] job=video_<job> event=started preset=exact-512 size=512x512 frames=124 steps=8 seed=7 rss_mib=N host_available_mib=N
+  | [ERROR] [model] video exact-512 512x512 frames=124 steps=8 mux=1 selected=0 seed=7 first= last= manifest=pinned.json
+  | [INFO] [video] job=video_<job> event=progress phase=prompt completed=1 total=1 rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=progress phase=denoiser completed=1 total=2 rss_mib=N host_available_mib=N
+  | [ERROR] [model] began lose
+  | [ERROR] [model] finished lose
+  | [ERROR] [video] job=video_<job> event=backend_failed detail=the device is lost
+  | [ERROR] [video] job=video_<job> event=finished state=failed elapsed_ms=N error_code=generation_failed rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=queued preset=exact-512
+  | [INFO] [video] job=video_<job> event=started preset=exact-512 size=512x512 frames=124 steps=8 seed=7 rss_mib=N host_available_mib=N
+  | [ERROR] [model] video exact-512 512x512 frames=124 steps=8 mux=1 selected=0 seed=7 first= last= manifest=pinned.json
+  | [INFO] [video] job=video_<job> event=progress phase=prompt completed=1 total=1 rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=progress phase=denoiser completed=1 total=2 rss_mib=N host_available_mib=N
+  | [ERROR] [model] began empty
+  | [ERROR] [model] finished empty
+  | [ERROR] [video] job=video_<job> event=finished state=failed elapsed_ms=N error_code=generation_failed rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=queued preset=development-256
+  | [INFO] [video] job=video_<job> event=started preset=development-256 size=256x256 frames=124 steps=4 seed=7 rss_mib=N host_available_mib=N
+  | [ERROR] [model] video development-256 256x256 frames=124 steps=4 mux=0 selected=1 seed=7 first= last= manifest=pinned.json
+  | [INFO] [video] job=video_<job> event=progress phase=prompt completed=1 total=1 rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=progress phase=denoiser completed=1 total=2 rss_mib=N host_available_mib=N
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [video] job=video_<job> event=finished state=completed elapsed_ms=N error_code= rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=queued preset=exact-512
+  | [INFO] [video] job=video_<job> event=started preset=exact-512 size=512x512 frames=124 steps=8 seed=7 rss_mib=N host_available_mib=N
+  | [ERROR] [model] video exact-512 512x512 frames=124 steps=8 mux=1 selected=0 seed=7 first=first_frame.img last=last_frame.img manifest=pinned.json
+  | [INFO] [video] job=video_<job> event=progress phase=prompt completed=1 total=1 rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=progress phase=denoiser completed=1 total=2 rss_mib=N host_available_mib=N
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [video] job=video_<job> event=finished state=completed elapsed_ms=N error_code= rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+answer: 404 {"error":{"message":"video job not found","type":"invalid_request_error","code":"video_not_found"}}
+fail: 404 {"error":{"message":"video job not found","type":"invalid_request_error","code":"video_not_found"}}
+silent: 404 {"error":{"message":"video job not found","type":"invalid_request_error","code":"video_not_found"}}
+throw: 404 {"error":{"message":"video job not found","type":"invalid_request_error","code":"video_not_found"}}
+lose: 404 {"error":{"message":"video job not found","type":"invalid_request_error","code":"video_not_found"}}
+empty: 404 {"error":{"message":"video job not found","type":"invalid_request_error","code":"video_not_found"}}
+frames: 200 {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"completed","progress":100,"model":"minimax-h3","size":"256x256","seconds":"5","output_format":"ppm","completed_at":N,"expires_at":N,"error":null}
+keyframes: 200 {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"completed","progress":100,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":N,"expires_at":N,"error":null}
+files: video first_frame.img job.json last_frame.img output.mp4 parameters.json telemetry.json; video job.json output.ppm parameters.json telemetry.json
+exit=0
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model
+  | [INFO] [loader] event=load_completed kind=video_inventory elapsed_ms=N monotonic_us=N model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== video device lost ===
+exit=75
+  | [ERROR] [server] event=device_lost_shutdown exit_status=75 timeout_s=10
+  | [ERROR] [video] event=device_lost remedy=restart reason=the device is lost
+=== video queue ===
+running: 200 {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"in_progress","progress":45,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":null,"expires_at":null,"error":null}
+queued: 200 {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"queued","progress":0,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":null,"expires_at":null,"error":null}
+its content: 409 {"error":{"message":"video content is not ready","type":"invalid_request_error","code":"video_not_ready"}}
+full: 429 {"error":{"message":"MiniMax H3 video queue is full","type":"invalid_request_error","code":"video_queue_full"}}
+health: 200 {"status":"ok","jobs_queued":1,"jobs_running":1}
+files: video job.json; video job.json parameters.json
+drop it: 200 {"id":"video_<job>","object":"video.deleted","deleted":true}
+stop the first: 200 {"id":"video_<job>","object":"video.deleted","deleted":true}
+then: 200 {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"completed","progress":100,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":N,"expires_at":N,"error":null}
+the first: 404 {"error":{"message":"video job not found","type":"invalid_request_error","code":"video_not_found"}}
+files: video job.json output.mp4 parameters.json telemetry.json
+exit=0
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model
+  | [INFO] [loader] event=load_completed kind=video_inventory elapsed_ms=N monotonic_us=N model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [video] job=video_<job> event=queued preset=exact-512
+  | [INFO] [video] job=video_<job> event=started preset=exact-512 size=512x512 frames=124 steps=8 seed=7 rss_mib=N host_available_mib=N
+  | [ERROR] [model] video exact-512 512x512 frames=124 steps=8 mux=1 selected=0 seed=7 first= last= manifest=pinned.json
+  | [INFO] [video] job=video_<job> event=progress phase=prompt completed=1 total=1 rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=progress phase=denoiser completed=1 total=2 rss_mib=N host_available_mib=N
+  | [ERROR] [model] began wait
+  | [INFO] [video] job=video_<job> event=queued preset=exact-512
+  | [INFO] [video] job=video_<job> event=queued preset=exact-512
+  | [ERROR] [model] cancelled wait
+  | [INFO] [video] job=video_<job> event=finished state=deleted elapsed_ms=N error_code= rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=started preset=exact-512 size=512x512 frames=124 steps=8 seed=7 rss_mib=N host_available_mib=N
+  | [ERROR] [model] video exact-512 512x512 frames=124 steps=8 mux=1 selected=0 seed=7 first= last= manifest=pinned.json
+  | [INFO] [video] job=video_<job> event=progress phase=prompt completed=1 total=1 rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=progress phase=denoiser completed=1 total=2 rss_mib=N host_available_mib=N
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [video] job=video_<job> event=finished state=completed elapsed_ms=N error_code= rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== video stop during 'wait' ===
+files: video job.json; video job.json output.mp4 parameters.json telemetry.json; video job.json parameters.json
+exit=0
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model
+  | [INFO] [loader] event=load_completed kind=video_inventory elapsed_ms=N monotonic_us=N model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [video] job=video_<job> event=queued preset=exact-512
+  | [INFO] [video] job=video_<job> event=started preset=exact-512 size=512x512 frames=124 steps=8 seed=7 rss_mib=N host_available_mib=N
+  | [ERROR] [model] video exact-512 512x512 frames=124 steps=8 mux=1 selected=0 seed=7 first= last= manifest=pinned.json
+  | [INFO] [video] job=video_<job> event=progress phase=prompt completed=1 total=1 rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=progress phase=denoiser completed=1 total=2 rss_mib=N host_available_mib=N
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [video] job=video_<job> event=finished state=completed elapsed_ms=N error_code= rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=queued preset=exact-512
+  | [INFO] [video] job=video_<job> event=started preset=exact-512 size=512x512 frames=124 steps=8 seed=7 rss_mib=N host_available_mib=N
+  | [ERROR] [model] video exact-512 512x512 frames=124 steps=8 mux=1 selected=0 seed=7 first= last= manifest=pinned.json
+  | [INFO] [video] job=video_<job> event=progress phase=prompt completed=1 total=1 rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=progress phase=denoiser completed=1 total=2 rss_mib=N host_available_mib=N
+  | [ERROR] [model] began wait
+  | [INFO] [video] job=video_<job> event=queued preset=exact-512
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] cancelled wait
+  | [INFO] [video] job=video_<job> event=progress phase=denoiser completed=2 total=2 rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=finished state=cancelled elapsed_ms=N error_code=cancelled rss_mib=N host_available_mib=N
+  | [ERROR] [model] unloaded
+done: 200 {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"completed","progress":100,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":N,"expires_at":N,"error":null}
+at work: 404 {"error":{"message":"video job not found","type":"invalid_request_error","code":"video_not_found"}}
+waiting: 404 {"error":{"message":"video job not found","type":"invalid_request_error","code":"video_not_found"}}
+files: video job.json output.mp4 parameters.json telemetry.json
+exit=0
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model
+  | [INFO] [loader] event=load_completed kind=video_inventory elapsed_ms=N monotonic_us=N model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== video stop during 'hold' ===
+files: video job.json; video job.json output.mp4 parameters.json telemetry.json; video job.json parameters.json
+exit=0
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model
+  | [INFO] [loader] event=load_completed kind=video_inventory elapsed_ms=N monotonic_us=N model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [video] job=video_<job> event=queued preset=exact-512
+  | [INFO] [video] job=video_<job> event=started preset=exact-512 size=512x512 frames=124 steps=8 seed=7 rss_mib=N host_available_mib=N
+  | [ERROR] [model] video exact-512 512x512 frames=124 steps=8 mux=1 selected=0 seed=7 first= last= manifest=pinned.json
+  | [INFO] [video] job=video_<job> event=progress phase=prompt completed=1 total=1 rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=progress phase=denoiser completed=1 total=2 rss_mib=N host_available_mib=N
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [video] job=video_<job> event=finished state=completed elapsed_ms=N error_code= rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=queued preset=exact-512
+  | [INFO] [video] job=video_<job> event=started preset=exact-512 size=512x512 frames=124 steps=8 seed=7 rss_mib=N host_available_mib=N
+  | [ERROR] [model] video exact-512 512x512 frames=124 steps=8 mux=1 selected=0 seed=7 first= last= manifest=pinned.json
+  | [INFO] [video] job=video_<job> event=progress phase=prompt completed=1 total=1 rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=progress phase=denoiser completed=1 total=2 rss_mib=N host_available_mib=N
+  | [ERROR] [model] began hold
+  | [INFO] [video] job=video_<job> event=queued preset=exact-512
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] finished hold
+  | [INFO] [video] job=video_<job> event=finished state=cancelled elapsed_ms=N error_code=cancelled rss_mib=N host_available_mib=N
+  | [ERROR] [model] unloaded
+done: 200 {"id":"video_<job>","object":"video","schema":"gufo.video-api.v1","created_at":N,"status":"completed","progress":100,"model":"minimax-h3","size":"512x512","seconds":"5","output_format":"mp4","completed_at":N,"expires_at":N,"error":null}
+at work: 404 {"error":{"message":"video job not found","type":"invalid_request_error","code":"video_not_found"}}
+waiting: 404 {"error":{"message":"video job not found","type":"invalid_request_error","code":"video_not_found"}}
+files: video job.json output.mp4 parameters.json telemetry.json
+exit=0
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model
+  | [INFO] [loader] event=load_completed kind=video_inventory elapsed_ms=N monotonic_us=N model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== video kept ===
+later: 404 {"error":{"message":"video job not found","type":"invalid_request_error","code":"video_not_found"}}
+files: nothing
+exit=0
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model
+  | [INFO] [loader] event=load_completed kind=video_inventory elapsed_ms=N monotonic_us=N model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [video] job=video_<job> event=queued preset=exact-512
+  | [INFO] [video] job=video_<job> event=started preset=exact-512 size=512x512 frames=124 steps=8 seed=7 rss_mib=N host_available_mib=N
+  | [ERROR] [model] video exact-512 512x512 frames=124 steps=8 mux=1 selected=0 seed=7 first= last= manifest=pinned.json
+  | [INFO] [video] job=video_<job> event=progress phase=prompt completed=1 total=1 rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=progress phase=denoiser completed=1 total=2 rss_mib=N host_available_mib=N
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [video] job=video_<job> event=finished state=completed elapsed_ms=N error_code= rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+files: other job.json
+a second server: 404 {"error":{"message":"video job not found","type":"invalid_request_error","code":"video_not_found"}} files: other job.json
+exit=0
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model
+  | [INFO] [loader] event=load_completed kind=video_inventory elapsed_ms=N monotonic_us=N model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+--- the second
+exit=0
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model
+  | [INFO] [loader] event=load_completed kind=video_inventory elapsed_ms=N monotonic_us=N model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded
+=== video manifest ===
+exit=0
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<dir>/model rss_mib=N host_available_mib=N
+  | [ERROR] [model] loaded model
+  | [INFO] [loader] event=load_completed kind=video_inventory elapsed_ms=N monotonic_us=N model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy rss_mib=N host_available_mib=N
+  | [INFO] [server] event=listening monotonic_us=N address=http://<address> max_connections=16 max_body_bytes=134217728
+  | [INFO] [video] job=video_<job> event=queued preset=exact-512
+  | [INFO] [video] job=video_<job> event=started preset=exact-512 size=512x512 frames=124 steps=8 seed=7 rss_mib=N host_available_mib=N
+  | [ERROR] [model] video exact-512 512x512 frames=124 steps=8 mux=1 selected=0 seed=7 first= last= manifest=a file
+  | [INFO] [video] job=video_<job> event=progress phase=prompt completed=1 total=1 rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_<job> event=progress phase=denoiser completed=1 total=2 rss_mib=N host_available_mib=N
+  | [ERROR] [model] began answer
+  | [ERROR] [model] finished answer
+  | [INFO] [video] job=video_<job> event=finished state=completed elapsed_ms=N error_code= rss_mib=N host_available_mib=N
+  | [INFO] [server] event=shutdown_requested signal=15
+  | [ERROR] [model] unloaded

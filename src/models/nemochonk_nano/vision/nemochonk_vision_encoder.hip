@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "gufo/ext/experimental/device_error.hpp"
+#include "gufo/ext/experimental/heap_placement.hpp"
 #include "gufo/ext/experimental/host_allocations.hpp"
 #include "gufo/ext/experimental/managed_alloc.hpp"
 #include "gufo/ext/experimental/weight_upload.hpp"
@@ -454,6 +455,11 @@ const std::string& VisionEncoder::identity() const {
     impl_->identity = core::GgufIdentityHex(*impl_->reader);
   });
   return impl_->identity;
+}
+
+std::size_t VisionEncoder::HeapBytes() const {
+  // One allocation, `memory`. The staging buffers go before Upload() returns.
+  return gufo::hip::DeviceHeapBytes(impl_->WeightBytes());
 }
 
 std::size_t VisionEncoder::weight_bytes() const {

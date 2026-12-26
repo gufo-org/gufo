@@ -12,6 +12,7 @@
 #include <cstring>
 #include <exception>
 #include <functional>
+#include <gufo/ext/experimental/buffer_sink.hpp>
 #include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
@@ -132,27 +133,37 @@ public:
   /// file resident in the process (on Windows in its working set), which the
   /// RAM prompt cache, sized from free host memory, then lacks.
   void Upload(const core::GgufReader& reader, const Inkling2Weights& weights,
-              std::size_t* total) {
+              std::size_t* total, ::gufo::hip::CountingSink* counter) {
     std::size_t sum = 0;
     for (const auto& v : weights.widened) {  // F32 copies of BF16 small tensors
                                              // (not in the file mapping)
       const std::size_t bytes = v->size() * sizeof(float);
+      sum += bytes;
+      if (counter != nullptr) {
+        (void)counter->Take<std::byte>(bytes);
+        continue;
+      }
       void* dev = AllocDevice(bytes, "widened weights");
       regions_.push_back(
           {reinterpret_cast<std::uintptr_t>(v->data()), bytes, dev});
       Check(hipMemcpy(dev, v->data(), bytes, hipMemcpyHostToDevice),
             "weight upload");
-      sum += bytes;
     }
     std::string error;
-    auto upload =
-        ::gufo::hip::WeightUpload::Create(reader.GetMappedRegions(), &error);
-    if (!upload)
+    auto upload = counter != nullptr ? nullptr
+                                     : ::gufo::hip::WeightUpload::Create(
+                                           reader.GetMappedRegions(), &error);
+    if (!upload && counter == nullptr)
       throw std::runtime_error("inkling2: weight upload: " + error);
     bool ok = true;
     for (const auto& t : reader.GetTensors()) {
       if (t.size_bytes == 0)
         continue;
+      if (counter != nullptr) {
+        (void)counter->Take<std::byte>(t.size_bytes);
+        sum += t.size_bytes;
+        continue;
+      }
       void* dev = nullptr;
       try {
         dev = AllocDevice(t.size_bytes, std::string(t.name).c_str());
@@ -168,12 +179,14 @@ public:
         break;
       }
     }
+    *total = sum;
+    if (counter != nullptr)
+      return;
     // Finish waits for every queued copy, also after a failed one.
     if (!upload->Finish(&error) || !ok)
       throw std::runtime_error("inkling2: weight upload: " + error);
     std::sort(regions_.begin(), regions_.end(),
               [](const Region& a, const Region& b) { return a.base < b.base; });
-    *total = sum;
   }
   [[nodiscard]] const void* Ptr(const TensorRef& t) const {
     const auto a = reinterpret_cast<std::uintptr_t>(t.data);
@@ -374,9 +387,9 @@ struct Engine::Impl {
   void MakeK4(const TensorRef& t) {
     if (t.size_bytes == 0 || k4_of.count(t.data))
       return;
-    void* d = AllocDevice(t.size_bytes / 2, "ctl k4 weights");
-    scratch_allocs.push_back(d);
-    fs::CtlWeightsK4(s, DF(t), d, static_cast<int>(t.ne[1]));
+    void* d = NewRaw(t.size_bytes / 2, "ctl k4 weights");
+    if (counter == nullptr)
+      fs::CtlWeightsK4(s, DF(t), d, static_cast<int>(t.ne[1]));
     k4_of[t.data] = d;
   }
   /// BF16 copy of a BF16-exact F32 tensor on the device: the same values in
@@ -385,9 +398,9 @@ struct Engine::Impl {
     if (t.size_bytes == 0 || half_of.count(t.data))
       return;
     const std::size_t n = t.size_bytes / 4;
-    void* d = AllocDevice(n * 2, "f16 weights");
-    scratch_allocs.push_back(d);
-    fs::F32ToBf16(s, DF(t), d, n);
+    void* d = NewRaw(n * 2, "f16 weights");
+    if (counter == nullptr)
+      fs::F32ToBf16(s, DF(t), d, n);
     half_of[t.data] = d;
   }
   std::map<int, hipGraphExec_t> graphs;
@@ -656,20 +669,30 @@ struct Engine::Impl {
   }
   // ---- end layered prefill ----
 
+  /// Set: every buffer is only requested from it and no device work runs; the
+  /// pointers must not be used.
+  ::gufo::hip::CountingSink* counter = nullptr;
+
+  void* NewRaw(std::size_t bytes, const char* what = "scratch") {
+    if (counter != nullptr)
+      return counter->Take<std::byte>(bytes);
+    void* p = AllocDevice(bytes, what);
+    scratch_allocs.push_back(p);
+    return p;
+  }
   float* NewBuf(std::size_t floats) {
-    auto* p = static_cast<float*>(AllocDevice(floats * 4, "scratch"));
-    scratch_allocs.push_back(p);
-    return p;
+    return static_cast<float*>(NewRaw(floats * 4));
   }
-  void* NewRaw(std::size_t bytes) {
-    void* p = AllocDevice(bytes, "scratch");
-    scratch_allocs.push_back(p);
-    return p;
-  }
-  int* NewInts(std::size_t n) {
-    auto* p = static_cast<int*>(AllocDevice(n * 4, "scratch"));
-    scratch_allocs.push_back(p);
-    return p;
+  int* NewInts(std::size_t n) { return static_cast<int*>(NewRaw(n * 4)); }
+  template<class T>
+  void NewPinned(T** p, std::size_t count) {
+    if (counter != nullptr) {
+      void* unused = nullptr;
+      (void)counter->Pinned(&unused, count * sizeof(T), "pinned");
+    } else {
+      Check(hipHostMalloc(reinterpret_cast<void**>(p), count * sizeof(T)),
+            "pinned");
+    }
   }
 
   /// Destroys every captured decode and verification graph; later steps
@@ -785,7 +808,7 @@ struct Engine::Impl {
       float* q =
           msgq_all + static_cast<std::size_t>(il - cfg->core_start) * 4 * kEmbd;
       msgq[il] = q;
-      for (int st = 0; st < kStreams; ++st)
+      for (int st = 0; st < kStreams && counter == nullptr; ++st)
         Check(hipMemcpy(q + st * kEmbd, dw.Ptr(w->layers[il].msg_query[st]),
                         kEmbd * 4, hipMemcpyDeviceToDevice),
               "msg query copy");
@@ -838,7 +861,8 @@ struct Engine::Impl {
     // faulted back in.
     {
       unsigned* d_non_exact = reinterpret_cast<unsigned*>(NewInts(1));
-      Check(hipMemsetAsync(d_non_exact, 0, sizeof(unsigned), s), "bf16 flag");
+      if (counter == nullptr)
+        Check(hipMemsetAsync(d_non_exact, 0, sizeof(unsigned), s), "bf16 flag");
       auto check_t = [&](const TensorRef& t) {
         if (t.size_bytes == 0)
           return;
@@ -846,7 +870,8 @@ struct Engine::Impl {
           ctl_half = false;
           return;
         }
-        fs::CheckBf16Exact(s, DF(t), t.size_bytes / 4, d_non_exact);
+        if (counter == nullptr)
+          fs::CheckBf16Exact(s, DF(t), t.size_bytes / 4, d_non_exact);
       };
       for (std::uint32_t il = 0; il < 24 && ctl_half; ++il) {
         const LayerWeights& L = w->layers[il];
@@ -857,7 +882,8 @@ struct Engine::Impl {
           check_t(c.forget);
         }
       }
-      if (ctl_half) {
+      // A count takes F32 weights as exact, as the known checkpoints are.
+      if (ctl_half && counter == nullptr) {
         unsigned non_exact = 0;
         Check(hipMemcpyAsync(&non_exact, d_non_exact, sizeof(unsigned),
                              hipMemcpyDeviceToHost, s),
@@ -880,16 +906,19 @@ struct Engine::Impl {
         }
       }
     }
-    Check(hipStreamCreateWithFlags(&ds, hipStreamNonBlocking), "decode stream");
-    Check(hipStreamCreateWithFlags(&ps, hipStreamNonBlocking), "side stream");
-    Check(hipEventCreateWithFlags(&ev_fork, hipEventDisableTiming), "event");
-    Check(hipStreamCreateWithFlags(&dps, hipStreamNonBlocking), "prefetch");
-    Check(hipEventCreateWithFlags(&ev_pf, hipEventDisableTiming), "event");
-    Check(hipEventCreateWithFlags(&ev_pfj, hipEventDisableTiming), "event");
-    Check(hipEventCreateWithFlags(&ev_join, hipEventDisableTiming), "event");
-    for (hipEvent_t* e :
-         {&ev_bank, &ev_msg[0], &ev_msg[1], &ev_visit[0], &ev_visit[1]})
-      Check(hipEventCreateWithFlags(e, hipEventDisableTiming), "event");
+    if (counter == nullptr) {
+      Check(hipStreamCreateWithFlags(&ds, hipStreamNonBlocking),
+            "decode stream");
+      Check(hipStreamCreateWithFlags(&ps, hipStreamNonBlocking), "side stream");
+      Check(hipEventCreateWithFlags(&ev_fork, hipEventDisableTiming), "event");
+      Check(hipStreamCreateWithFlags(&dps, hipStreamNonBlocking), "prefetch");
+      Check(hipEventCreateWithFlags(&ev_pf, hipEventDisableTiming), "event");
+      Check(hipEventCreateWithFlags(&ev_pfj, hipEventDisableTiming), "event");
+      Check(hipEventCreateWithFlags(&ev_join, hipEventDisableTiming), "event");
+      for (hipEvent_t* e :
+           {&ev_bank, &ev_msg[0], &ev_msg[1], &ev_visit[0], &ev_visit[1]})
+        Check(hipEventCreateWithFlags(e, hipEventDisableTiming), "event");
+    }
     // Decode buffers are kMaxB tokens wide ([token][...]); a step of nb tokens
     // uses the first nb rows.
     constexpr std::size_t B = kMaxB;
@@ -936,41 +965,28 @@ struct Engine::Impl {
     d_feat = NewBuf(B * kDraftFeatureFloats);
     d_amax_ws = NewBuf(B * 64 * 2);
     d_amax = NewInts(B);
-    Check(hipHostMalloc(reinterpret_cast<void**>(&h_amax), B * sizeof(int)),
-          "pinned");
-    Check(hipHostMalloc(reinterpret_cast<void**>(&h_lora_status),
-                        B * sizeof(std::uint32_t)),
-          "pinned");
-    Check(hipHostMalloc(reinterpret_cast<void**>(&h_rows),
-                        B * cfg->n_vocab_text * sizeof(float)),
-          "pinned");
+    NewPinned(&h_amax, B);
+    NewPinned(&h_lora_status, B);
+    NewPinned(&h_rows, B * cfg->n_vocab_text);
     d_ls_temp = NewBuf(B);
     d_ls_minp = NewBuf(B);
-    d_ls_u = static_cast<double*>(AllocDevice(B * sizeof(double), "ls u"));
-    scratch_allocs.push_back(d_ls_u);
-    d_ls_ws =
-        static_cast<double*>(AllocDevice(B * 129 * sizeof(double), "ls ws"));
-    scratch_allocs.push_back(d_ls_ws);
+    d_ls_u = static_cast<double*>(NewRaw(B * sizeof(double), "ls u"));
+    d_ls_ws = static_cast<double*>(NewRaw(B * 129 * sizeof(double), "ls ws"));
     d_ls_out = NewInts(B);
-    Check(
-        hipHostMalloc(reinterpret_cast<void**>(&h_ls_temp), B * sizeof(float)),
-        "pinned");
-    Check(
-        hipHostMalloc(reinterpret_cast<void**>(&h_ls_minp), B * sizeof(float)),
-        "pinned");
-    Check(hipHostMalloc(reinterpret_cast<void**>(&h_ls_u), B * sizeof(double)),
-          "pinned");
-    Check(hipHostMalloc(reinterpret_cast<void**>(&h_ls_out), B * sizeof(int)),
-          "pinned");
+    NewPinned(&h_ls_temp, B);
+    NewPinned(&h_ls_minp, B);
+    NewPinned(&h_ls_u, B);
+    NewPinned(&h_ls_out, B);
     d_counter = reinterpret_cast<unsigned*>(NewInts(B));
-    Check(hipMemset(d_counter, 0, B * 4), "counter");
     d_ccnt = reinterpret_cast<unsigned*>(NewInts(B * 4));
-    Check(hipMemset(d_ccnt, 0, B * 4 * 4), "controller counters");
     d_moe_cnt = reinterpret_cast<unsigned*>(NewInts(2 * B * 8));
-    Check(hipMemset(d_moe_cnt, 0, 2 * B * 8 * 4), "expert counters");
+    if (counter == nullptr) {
+      Check(hipMemset(d_counter, 0, B * 4), "counter");
+      Check(hipMemset(d_ccnt, 0, B * 4 * 4), "controller counters");
+      Check(hipMemset(d_moe_cnt, 0, 2 * B * 8 * 4), "expert counters");
+    }
     d_tbl = static_cast<fs::SlotEntry*>(
-        AllocDevice(B * 48 * sizeof(fs::SlotEntry), "slot table"));
-    scratch_allocs.push_back(d_tbl);
+        NewRaw(B * 48 * sizeof(fs::SlotEntry), "slot table"));
     const int ff = static_cast<int>(cfg->n_ff_expert);
     for (std::uint32_t il = 0; il < 24; ++il) {
       const LayerWeights& L = w->layers[il];
@@ -992,9 +1008,9 @@ struct Engine::Impl {
           f.moe = fs::kFmtNvfp4;
       }
       // relative bias table: F32 [1024][16] -> f16 on device
-      f.bt = AllocDevice(1024 * 16 * 2, "bias table");
-      scratch_allocs.push_back(f.bt);
-      fs::CvtF16(s, DF(L.attn_rel_bias), f.bt, 1024 * 16);
+      f.bt = NewRaw(1024 * 16 * 2, "bias table");
+      if (counter == nullptr)
+        fs::CvtF16(s, DF(L.attn_rel_bias), f.bt, 1024 * 16);
     }
     for (std::uint32_t il = 0; il < 24; ++il) {
       const LayerWeights& L = w->layers[il];
@@ -1003,9 +1019,10 @@ struct Engine::Impl {
         continue;
       auto make = [&](const TensorRef& t, int rows) {
         auto* d = static_cast<float*>(
-            AllocDevice(64 * 2304 * sizeof(float), "padded weights"));
-        scratch_allocs.push_back(d);
-        fs::PadRowsToF32(s, D(t), static_cast<int>(t.type), rows, 64, 2304, d);
+            NewRaw(64 * 2304 * sizeof(float), "padded weights"));
+        if (counter == nullptr)
+          fs::PadRowsToF32(s, D(t), static_cast<int>(t.type), rows, 64, 2304,
+                           d);
         return d;
       };
       f.sink_f = make(L.attn_sink_proj, 24);
@@ -1015,7 +1032,8 @@ struct Engine::Impl {
       }
       f.tiny_pad = true;
     }
-    Check(hipStreamSynchronize(s), "init decode weights");
+    if (counter == nullptr)
+      Check(hipStreamSynchronize(s), "init decode weights");
     head_fast = IsType(w->output, kk::kTQ8_0);
     // The generic expert kernels stage F32 gate/up and activation rows: a whole
     // ubatch of pairs when a layer's prefill takes them, else only a decode
@@ -1029,9 +1047,11 @@ struct Engine::Impl {
   }
 
   // ---- helpers ----
-  const void* D(const TensorRef& t) const { return dw.Ptr(t); }
+  const void* D(const TensorRef& t) const {
+    return counter == nullptr ? dw.Ptr(t) : nullptr;
+  }
   const float* DF(const TensorRef& t) const {
-    return static_cast<const float*>(dw.Ptr(t));
+    return static_cast<const float*>(D(t));
   }
 
   void G(const TensorRef& wt, const float* x, int ldx, float* out, int ldo,
@@ -3192,9 +3212,24 @@ bool Engine::InstallLora(
   return changed;
 }
 
+bool Engine::Count(const std::string& draft_path, std::size_t sessions,
+                   ::gufo::hip::CountingSink& weights,
+                   ::gufo::hip::CountingSink& buffers) {
+  impl_ = std::make_unique<Impl>();
+  impl_->counter = &buffers;
+  impl_->dw.Upload(*reader_, weights_, &weight_bytes_, &weights);
+  impl_->Init(this);
+  std::string ignored;
+  const bool counted =
+      draft_path.empty() || AttachDrafter(draft_path, &ignored);
+  if (sessions > 1)
+    ReserveYieldSpill();
+  return counted;
+}
+
 std::unique_ptr<Engine> Engine::Create(
     std::shared_ptr<const core::GgufReader> reader, std::uint32_t max_context,
-    std::string* error) {
+    std::string* error, const std::function<void(Engine&)>& planned) {
   try {
     auto e = std::unique_ptr<Engine>(new Engine());
     std::string why;
@@ -3213,9 +3248,15 @@ std::unique_ptr<Engine> Engine::Create(
     Check(hipGetDeviceProperties(&prop, dev), "device properties");
     if (prop.warpSize != 32)
       throw std::runtime_error("inkling2: wave32 device required");
+    if (planned) {
+      const auto ring = e->ring_window_;
+      planned(*e);
+      e->ring_window_ = ring;  // a counted drafter widened it
+      e->impl_.reset();
+    }
     e->impl_ = std::make_unique<Impl>();
     e->impl_->s = nullptr;
-    e->impl_->dw.Upload(*e->reader_, e->weights_, &e->weight_bytes_);
+    e->impl_->dw.Upload(*e->reader_, e->weights_, &e->weight_bytes_, nullptr);
     e->impl_->Init(e.get());
     // Init read the small tensors it converts (router, loop controllers, bias
     // tables) through the mapping; nothing reads it again. Drop those pages
@@ -3657,7 +3698,7 @@ bool Engine::AttachDrafter(const std::string& path, std::string* error) {
   t.output = I.D(w.output);
   t.vocab = static_cast<int>(w.config.n_vocab_text);
   t.softcap = w.config.logit_softcap;
-  auto d = Drafter::Open(path, t, error);
+  auto d = Drafter::Open(path, t, error, I.counter);
   if (!d)
     return false;
   // the engine captures the inputs of visits 5, 23 and 41 and the final

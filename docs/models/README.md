@@ -159,9 +159,10 @@ path to `--model`. `--json` reports `extensionStatus` and `downloadable`.
 Commands given an installed model's ID also load its installed draft model and
 image projector where they have an option for them, and print each one: the
 draft model turns on [speculative decoding](../speculative.md#run-it), the
-projector accepts images. An option you give wins, `--speculative off` leaves
-out the draft model and `--mmproj=` the projector, except for Qwen models, which
-load the projector they find beside the weights.
+projector accepts images. An option you give wins, and `--speculative off`
+leaves out the draft model. To leave out the projector, give `--model` the path
+of the weights instead of the ID; Qwen models still load the projector they find
+beside the weights.
 `gufo model install ID --component ROLE` adds an optional component. A path to
 `--model` still works for weights you download yourself, and adds no option.
 

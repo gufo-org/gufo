@@ -11,7 +11,8 @@ add_custom_target(qwen4exp_tests)
 # Every load-time buffer is counted by the announced memory need.
 add_test(NAME qwen4exp_uncounted_allocations_test
   COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/uncounted_allocations_test.py)
+    ${PROJECT_SOURCE_DIR}/tests/runtime/hip/uncounted_allocations_test.py
+    ${CMAKE_CURRENT_SOURCE_DIR}/uncounted_allocations.json)
 set_tests_properties(qwen4exp_uncounted_allocations_test PROPERTIES
   LABELS "cpu;repository;qwen4exp" TIMEOUT 30)
 

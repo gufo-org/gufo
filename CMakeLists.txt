@@ -420,7 +420,10 @@ if (ENGINE_ENABLE_HIP)
   if (BUILD_TESTING)
     target_compile_options(gufo_mem_hip PRIVATE -UNDEBUG)
   endif()
-  add_library(gufo_hip_host STATIC src/runtime/hip/host_allocations.cpp)
+  add_library(gufo_hip_host STATIC src/runtime/hip/buffer_sink.cpp
+    src/runtime/hip/host_allocations.cpp)
+  # buffer_sink.cpp allocates through managed_alloc.hpp (HIP builds only).
+  target_compile_definitions(gufo_hip_host PRIVATE ENGINE_ENABLE_HIP=1)
   target_link_libraries(gufo_hip_host PUBLIC hip::host gufo_platform gufo_mem_hip)
   # HIP loads ROCr through libamdhip64's own RUNPATH, so a build tree runs
   # the unpatched runtime unless LD_LIBRARY_PATH names the patched one (the
@@ -826,7 +829,7 @@ endif()
 target_link_libraries(gufo_serve_launch PUBLIC gufo_http gufo_serving
   gufo_diagnostics gufo_logging gufo_core)
 
-# `main` is in gufo_rust (src/platform/ffi/rust_bundle/src/program.rs).
+# `main` is in gufo_rust (src/cli/main).
 add_executable(gufo
   src/serving/program/model/cpp/program_host.cpp
   src/serving/program/model/cpp/decide_host.cpp
@@ -1360,8 +1363,8 @@ endfunction()
     PROPERTIES TIMEOUT 60)
   endif()
 
-  add_subdirectory(tests/cli/dispatch/transcribe)
-  add_subdirectory(tests/cli/dispatch/text)
+  add_subdirectory(tests/cli/src/transcribe)
+  add_subdirectory(tests/cli/src/text)
 
   add_subdirectory(tests/runtime/constraint)
 
@@ -1571,10 +1574,10 @@ endfunction()
   set_tests_properties(voice_clear_desync_test PROPERTIES
     LABELS "cpu;server;audio" TIMEOUT 120)
 
-  add_subdirectory(tests/cli/dispatch/serve)
+  add_subdirectory(tests/cli/src/serve)
 
   # Banner glyph choice vs glibc-accepted UTF-8 locale spellings
-  # (src/cli/dispatch/src/banner.rs); drives the binary on a pty, so POSIX only.
+  # (src/cli/src/banner.rs); drives the binary on a pty, so POSIX only.
   if (NOT WIN32)
     add_test(NAME banner_locale_test
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli/banner_locale_test.py
@@ -1609,7 +1612,7 @@ endfunction()
   endif()
 
   gufo_add_test(prompt_cli_test
-    SOURCES ${PROJECT_SOURCE_DIR}/tests/cli/dispatch/text/prompt_test.cpp
+    SOURCES ${PROJECT_SOURCE_DIR}/tests/cli/src/text/prompt_test.cpp
       ${PROJECT_SOURCE_DIR}/tests/support/cli_command_line.cpp
     LIBS gufo_llm_cli gufo_cli_host
     LABELS cpu server cli)
@@ -1618,7 +1621,7 @@ endfunction()
   # The bench options test also checks Flash-Next's YaRN rule.
   if (TARGET gufo_qwen38_flash_next)
     add_executable(bench_cli_test
-      tests/cli/dispatch/text/bench_test.cpp
+      tests/cli/src/text/bench_test.cpp
       tests/support/cli_command_line.cpp
     )
     target_link_libraries(bench_cli_test PRIVATE gufo_llm_cli gufo_cli_host
@@ -1638,7 +1641,7 @@ endfunction()
 
   if (TARGET gufo_minimax_h3)
     add_executable(video_cli_test
-      tests/cli/dispatch/video/video_test.cpp
+      tests/cli/src/video/video_test.cpp
       src/serving/program/model/cpp/video_host.cpp
     )
     target_link_libraries(video_cli_test PRIVATE gufo_cli_host gufo_core

@@ -1686,7 +1686,7 @@
       "paths": [
         "src/runtime/sampling/sampling.*",
         "src/runtime/sampling/text_sampling_defaults.hpp",
-        "src/cli/dispatch/src/sampling.rs",
+        "src/cli/src/options/sampling.rs",
         "src/serving/text/sampling_request.*"
       ],
       "priority": 20,

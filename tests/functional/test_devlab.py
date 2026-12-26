@@ -211,8 +211,8 @@ class PlanTest(unittest.TestCase):
 
     def test_hosted_check_list_selects_no_model(self):
         # Hosted CPU test sources, which CI runs itself, select no model.
-        self.assertEqual(self.models('tests/cli/dispatch/text/bench_test.cpp'), set())
-        self.assertEqual(self.models('tests/cli/dispatch/text/bench_test.cpp', 'src/models/embedding_gemma2/hip/ops.hip'),
+        self.assertEqual(self.models('tests/cli/src/text/bench_test.cpp'), set())
+        self.assertEqual(self.models('tests/cli/src/text/bench_test.cpp', 'src/models/embedding_gemma2/hip/ops.hip'),
                          {'embedding-gemma2', 'embedding-gemma2-npu'})
         self.assertEqual(self.models('cmake/toolchains/windows-therock.cmake'), self.models('CMakeLists.txt'))
         # Other hosted test sources select none either; the code they test still does.
@@ -248,14 +248,14 @@ class PlanTest(unittest.TestCase):
                 self.assertTrue(all(model['timing_checks'] for model in plan['models']))
 
     def test_service_changes_select_no_llm(self):
-        shims = 'src/cli/dispatch/'
+        shims = 'src/cli/src/'
         for path, category in [
-            (shims + 'src/serve/image.rs', {'image'}),
-            (shims + 'src/serve/speech.rs', {'asr', 'tts'}),
+            (shims + 'serve/image.rs', {'image'}),
+            (shims + 'serve/speech.rs', {'asr', 'tts'}),
             ('src/serving/program/model/cpp/speak_host.cpp', {'tts'}),
             ('src/serving/program/model/cpp/decide_host.cpp', set()),
-            (shims + 'src/serve/decision.rs', set()),
-            (shims + 'src/serve/video.rs', set()),
+            (shims + 'serve/decision.rs', set()),
+            (shims + 'serve/video.rs', set()),
             # Only the services' hosted tests include it, no GPU test.
             ('tests/support/serve_scenario.hpp', set()),
             # The hosted jobs and the plan job run the planner's own tests.
@@ -268,15 +268,15 @@ class PlanTest(unittest.TestCase):
         llms = self.models('src/runtime/sampling/sampling.cpp')
         everything = self.models('CMakeLists.txt')
         # Files of one modality other than text, which no LLM command line or launch runs.
-        shims = 'src/cli/dispatch/'
+        shims = 'src/cli/src/'
         host = 'src/serving/program/model/cpp/'
         other = {host + 'decide_host.cpp', host + 'speak_host.cpp',
                  host + 'transcribe_host.cpp', host + 'transcribe_host.hpp',
                  host + 'video_host.cpp', host + 'video_host.hpp',
-                 *(f'{shims}src/serve/{name}.rs' for name in
+                 *(f'{shims}serve/{name}.rs' for name in
                    ('decision', 'embedding', 'image', 'media', 'rerank', 'speech', 'video'))}
         # Sampling options run on Flash-Next alone (text-optional-features).
-        narrowed = other | {shims + 'src/sampling.rs'}
+        narrowed = other | {shims + 'options/sampling.rs'}
         files = {path.relative_to(root).as_posix() for folder in ('src/serving/launch', host, shims)
                  for path in (root / folder).rglob('*') if path.is_file()}
         self.assertLessEqual(narrowed, files)
@@ -288,12 +288,12 @@ class PlanTest(unittest.TestCase):
                 self.assertFalse(llms & self.models(path))
         # Other code an LLM routes, builds or is tested through.
         for path in ('src/serving/api/api_host.cpp', 'src/formats/png/src/lib.rs', 'Cargo.toml', 'Cargo.lock',
-                     'src/platform/ffi/rust_bundle/src/lib.rs', 'tests/functional/runner.py'):
+                     'src/cli/Cargo.toml', 'src/platform/ffi/rust_bundle/src/lib.rs', 'tests/functional/runner.py'):
             with self.subTest(path=path):
                 self.assertLessEqual(llms, self.models(path))
         # The reranker launches through these files, and so does each service that moves to Rust.
         for path in ('src/serving/launch/serve_host/src/launch.rs', 'src/serving/launch/model_serve_launch.cpp',
-                     shims + 'src/serve/model.rs'):
+                     shims + 'serve/model.rs'):
             with self.subTest(path=path):
                 self.assertEqual(self.models(path), everything | {'qwen3-reranker-0.6b', 'yue2-3b'})
 

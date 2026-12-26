@@ -12,7 +12,16 @@ enum hipError_t {
   hipSuccess,
   hipErrorInvalidValue,
   hipErrorOutOfMemory,
-  hipErrorNotReady
+  hipErrorNotReady,
+  // Those that lose the device (IsDeviceLoss).
+  hipErrorNoDevice,
+  hipErrorDeinitialized,
+  hipErrorECCNotCorrectable,
+  hipErrorIllegalAddress,
+  hipErrorLaunchFailure,
+  hipErrorLaunchTimeOut,
+  hipErrorAssert,
+  hipErrorContextIsDestroyed
 };
 enum hipMemcpyKind { hipMemcpyHostToDevice, hipMemcpyDeviceToHost };
 inline constexpr unsigned hipHostMallocDefault = 0;
@@ -31,6 +40,9 @@ hipError_t hipMemGetInfo(std::size_t*, std::size_t*);
 inline constexpr unsigned hipMemAttachGlobal = 1;
 enum hipMemoryAdvise { hipMemAdviseSetCoarseGrain };
 hipError_t hipMalloc(void**, std::size_t);
+hipError_t hipFree(void*);
+hipError_t hipMemset(void*, int, std::size_t);
+hipError_t hipHostGetDevicePointer(void**, void*, unsigned);
 hipError_t hipMallocManaged(void**, std::size_t, unsigned);
 hipError_t hipMemAdvise(const void*, std::size_t, hipMemoryAdvise, int);
 hipError_t hipGetLastError();

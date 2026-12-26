@@ -796,7 +796,7 @@ public:
 };
 
 // The runs of `gufo bench` on the shared engine; Rust makes the table of them
-// (src/cli/dispatch/src/bench_run.rs).
+// (src/cli/src/bench/run.rs).
 TEST_CASE("TestSharedBenchWithAndWithoutAdapters") {
   using namespace gufo;
   for (bool adapted : {false, true}) {

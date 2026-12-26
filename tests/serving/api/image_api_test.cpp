@@ -174,7 +174,7 @@ void RegisterProviders(ext::Registry& registry) {
 }
 
 // The options providers declare for `gufo serve image`, and their values
-// from the tokens the Rust command line (src/cli/dispatch/src/serve) hands
+// from the tokens the Rust command line (src/cli/src/serve) hands
 // back: a bare boolean is `--name`, every other value `--name=value`.
 void TestCommandOptions(const ext::Registry& registry,
                         const std::string& encoder_arg) {

@@ -171,3 +171,12 @@ gufo_add_test(exact_token_test
   SOURCES exact_token_test.cpp
   LIBS gufo_core ${GUFO_QWEN_LIBRARIES}
   LABELS cpu quality tokens)
+
+# Every load-time buffer is counted by the announced memory need.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME qwen_uncounted_allocations_test
+  COMMAND ${Python3_EXECUTABLE}
+    ${PROJECT_SOURCE_DIR}/tests/runtime/hip/uncounted_allocations_test.py
+    ${CMAKE_CURRENT_LIST_DIR}/uncounted_allocations.json)
+set_tests_properties(qwen_uncounted_allocations_test PROPERTIES
+  LABELS "cpu;repository;qwen" TIMEOUT 30)

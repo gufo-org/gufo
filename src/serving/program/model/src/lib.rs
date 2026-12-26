@@ -1,5 +1,5 @@
 //! The C ABI of what the commands need from C++ (gufo/program_model.h and gufo/cli.h). The
-//! C++ side is in cpp/; the commands that call it are in src/cli/dispatch.
+//! C++ side is in cpp/; the commands that call it are in src/cli.
 
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]

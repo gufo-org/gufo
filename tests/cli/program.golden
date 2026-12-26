@@ -387,7 +387,7 @@ exit 0
 --- stdout
 Transcribe a recording with native speech recognition.
 
-Usage: gufo transcribe [OPTIONS] [AUDIO] [OPTIONS] [AUDIO]...
+Usage: gufo transcribe [OPTIONS] [AUDIO]...
 
 Arguments:
   [AUDIO]...  The WAV file to transcribe, when --audio is not given
@@ -420,7 +420,7 @@ exit 0
 --- stdout
 Synthesize speech, or answer a spoken or written message in interleaved text and speech or in text, with a speech model that supports it.
 
-Usage: gufo speak [OPTIONS] [TEXT] [OPTIONS] [TEXT]...
+Usage: gufo speak [OPTIONS] [TEXT]...
 
 Arguments:
   [TEXT]...  The text to speak, when --text is not given
@@ -459,7 +459,7 @@ exit 0
 --- stdout
 Answer typed decision questions about text, images and audio with a decision model.
 
-Usage: gufo decide [OPTIONS] [OPTIONS]
+Usage: gufo decide [OPTIONS]
 
 Options:
   -h, --help  Print help
@@ -644,7 +644,7 @@ error: unexpected argument '--no-such-option' found
 
   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
 
-Usage: gufo transcribe [OPTIONS] [AUDIO] [OPTIONS] [AUDIO]...
+Usage: gufo transcribe [OPTIONS] [AUDIO]...
 
 For more information, try '--help'.
 === gufo speak --no-such-option
@@ -654,7 +654,7 @@ error: unexpected argument '--no-such-option' found
 
   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
 
-Usage: gufo speak [OPTIONS] [TEXT] [OPTIONS] [TEXT]...
+Usage: gufo speak [OPTIONS] [TEXT]...
 
 For more information, try '--help'.
 === gufo decide --no-such-option
@@ -662,7 +662,7 @@ exit 2
 --- stderr
 error: unexpected argument '--no-such-option' found
 
-Usage: gufo decide [OPTIONS] [OPTIONS]
+Usage: gufo decide [OPTIONS]
 
 For more information, try '--help'.
 === gufo diagnose --no-such-option
@@ -1311,6 +1311,7 @@ Error: --port must be between 0 and 65535
 exit 2
 --- stderr
 error: a value is required for '--log-level <LEVEL>' but none was supplied
+  [possible values: error, warn, info, debug]
 
 For more information, try '--help'.
 === gufo prompt --model missing.gguf hello
@@ -1323,13 +1324,15 @@ as gufo prompt --model missing.gguf hello
 === gufo prompt --temperature x hello
 exit 2
 --- stderr
-error: invalid value 'x' for '--temperature <T>': not a number
-
-Usage: gufo prompt [OPTIONS] [PROMPT]...
+error: invalid value 'x' for '--temperature <T>': invalid float literal
 
 For more information, try '--help'.
 === gufo prompt --temperature 0x1p-1 --model missing.gguf a
-as gufo prompt --model missing.gguf hello
+exit 2
+--- stderr
+error: invalid value '0x1p-1' for '--temperature <T>': invalid float literal
+
+For more information, try '--help'.
 === gufo chat --model missing.gguf
 as gufo prompt --model missing.gguf hello
 === gufo bench --model missing.gguf
@@ -1337,9 +1340,7 @@ as gufo prompt --model missing.gguf hello
 === gufo bench -p x
 exit 2
 --- stderr
-error: Invalid token counts for -p
-
-Usage: gufo bench [OPTIONS]
+error: invalid value 'x' for '--n-prompt <n,n,...>': must be whole numbers separated by commas
 
 For more information, try '--help'.
 === gufo video --model missing a cat
@@ -1391,9 +1392,7 @@ Error: the selected H3 preset requires --output
 === gufo video --frames x
 exit 2
 --- stderr
-error: invalid value 'x' for '--frames <N>': not a 32-bit integer
-
-Usage: gufo video [OPTIONS] [PROMPT]...
+error: invalid value 'x' for '--frames <N>': invalid digit found in string
 
 For more information, try '--help'.
 === gufo transcribe missing.wav

@@ -140,7 +140,8 @@ earlier tensors are packed or used, within a bounded staging buffer.
    F32 projection scratch.
    F32 sample and velocity buffers implement Diffusers' two-stage Euler
    operation order. Reuse retains the previous video/audio velocities.
-   Cancellation is checked at block and step boundaries.
+   At most two blocks, or two batches of short blocks, are queued on the GPU.
+   A cancellation, checked before each block, takes effect once they end.
 4. **VisualVAE:** the weights load during denoising if they fit next to the
    transformer. Fixed 256-pixel spatial tiles and seven-latent/22-frame
    temporal chunks preserve decoder context. Selected-frame decoding skips

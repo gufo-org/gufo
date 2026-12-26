@@ -42,6 +42,8 @@ public:
   [[nodiscard]] const std::string& identity() const;
   /// Device bytes of the weights.
   [[nodiscard]] std::size_t weight_bytes() const;
+  /// The device memory Upload() takes, with the GPU runtime's rounding.
+  [[nodiscard]] std::size_t HeapBytes() const;
   /// Bytes one Encode of `grid` allocates beside the weights and the output.
   [[nodiscard]] static std::size_t ScratchBytes(const ImageGrid& grid);
 

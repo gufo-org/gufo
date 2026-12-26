@@ -143,6 +143,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "52fa72306bb30daf11bc97773431628e5b4916e97aaa74b7d3f625d4d495da02"
 dependencies = [
  "clap_builder",
+ "clap_derive",
 ]
 
 [[package]]
@@ -153,6 +154,18 @@ checksum = "2071365c5c56eae7d77414029dde2f4f4ba151cf68d5a3261c9a40de428ace93"
 dependencies = [
  "anstyle",
  "clap_lex",
+]
+
+[[package]]
+name = "clap_derive"
+version = "4.5.61"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dec5be1eea072311774b7b84ded287adbd9f293f9d23456817605c6042f4f5e0"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn",
 ]
 
 [[package]]
@@ -631,6 +644,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-main"
+version = "0.0.0"
+dependencies = [
+ "gufo-cli",
+]
+
+[[package]]
 name = "gufo-media-service"
 version = "0.0.0"
 dependencies = [
@@ -739,6 +759,7 @@ dependencies = [
  "gufo-json-schema",
  "gufo-logit-sampler",
  "gufo-machine-inventory",
+ "gufo-main",
  "gufo-media-service",
  "gufo-media-url",
  "gufo-metrics",
@@ -893,6 +914,12 @@ dependencies = [
  "gufo-base64",
  "gufo-sha1",
 ]
+
+[[package]]
+name = "heck"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "http"

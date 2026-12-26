@@ -1,0 +1,15 @@
+[package]
+name = "gufo-main"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+# It holds no tests, and its `main` would clash with a test binary's own.
+test = false
+doctest = false
+
+[dependencies]
+gufo-cli = { path = ".." }

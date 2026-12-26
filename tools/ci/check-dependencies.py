@@ -39,6 +39,7 @@ REQUIRED_SHIPPED_COMPONENTS = {
     "zune-jpeg, zune-core (Rust crates)",
     "sha2, digest, cpufeatures (Rust crates)",
     "clap, clap_builder, clap_lex, anstyle (Rust crates)",
+    "clap_derive, heck (Rust crates)",
     "DS4",
     "h3.c",
     "ccv TensorOps ancestry",

@@ -101,10 +101,12 @@ public:
   QwenDFlashGpuModel(QwenDFlashGpuModel&&) = delete;
   QwenDFlashGpuModel& operator=(QwenDFlashGpuModel&&) = delete;
 
+  /// With `counter`, the weights are only requested from it: such a model has
+  /// its shapes and must not be run.
   [[nodiscard]] static std::shared_ptr<const QwenDFlashGpuModel> Create(
       std::shared_ptr<const core::GgufReader> dflash_reader,
       std::shared_ptr<const QwenGpuModel> target_model,
-      std::string* error_msg = nullptr);
+      std::string* error_msg = nullptr, CountingSink* counter = nullptr);
 
   [[nodiscard]] const speculative::QwenDFlashWeights& GetWeights()
       const noexcept {
@@ -170,6 +172,9 @@ public:
   [[nodiscard]] static std::unique_ptr<QwenDFlashGpuExecutor> Create(
       std::shared_ptr<const QwenDFlashGpuModel> model,
       std::uint32_t max_context = 4096, std::string* error_msg = nullptr);
+  /// Adds the buffers of one executor to `sink`, without allocating.
+  static void Count(std::shared_ptr<const QwenDFlashGpuModel> model,
+                    std::uint32_t max_context, CountingSink& sink);
 
   void Reset() noexcept;
 
@@ -234,6 +239,12 @@ private:
       const sampling::SamplerState* sampler, hipStream_t stream);
   QwenDFlashGpuExecutor(std::shared_ptr<const QwenDFlashGpuModel> model,
                         std::uint32_t max_context);
+  struct Unallocated {};
+  QwenDFlashGpuExecutor(Unallocated,
+                        std::shared_ptr<const QwenDFlashGpuModel> model,
+                        std::uint32_t max_context);
+  /// Every buffer of a session, from `sink`.
+  void TakeBuffers(BufferSink& sink);
   friend class models::qwen::ContinuationAdapter;
   void CheckContinuation() const {
     if (continuation_hooks_)

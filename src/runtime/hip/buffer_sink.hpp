@@ -1,0 +1,120 @@
+#ifndef GUFO_CORE_HIP_BUFFER_SINK_HPP_
+#define GUFO_CORE_HIP_BUFFER_SINK_HPP_
+
+#include <hip/hip_runtime.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <string>
+#include <vector>
+
+#include "src/runtime/hip/heap_placement.hpp"
+#include "src/runtime/hip/host_allocations.hpp"
+
+namespace gufo::hip {
+
+/// Where an engine's load-time buffers come from: the allocator, or a counter
+/// that adds up the same requests. One walk serves both, so the announced need
+/// cannot miss a buffer the load makes.
+class BufferSink {
+public:
+  BufferSink() = default;
+  BufferSink(const BufferSink&) = delete;
+  BufferSink& operator=(const BufferSink&) = delete;
+  virtual ~BufferSink() = default;
+
+  /// `count` zeroed elements on the device, owned by the sink's owner; null
+  /// on failure, which ok() then reports too.
+  template<typename T>
+  [[nodiscard]] T* Take(std::size_t count) {
+    return static_cast<T*>(Device(std::max<std::size_t>(1, count) * sizeof(T)));
+  }
+  /// Pinned host memory, owned by the sink's owner.
+  template<typename T>
+  [[nodiscard]] bool Pinned(T** pointer, std::size_t bytes, const char* what,
+                            unsigned flags = hipHostMallocDefault) {
+    return PinnedBytes(reinterpret_cast<void**>(pointer), bytes, what, flags);
+  }
+  /// The device's view of Pinned() memory; allocates nothing.
+  template<typename T>
+  [[nodiscard]] bool Mapped(T** pointer, void* pinned, const char* what) {
+    return MappedView(reinterpret_cast<void**>(pointer), pinned, what);
+  }
+  /// Device memory the caller frees itself, not zeroed. `heap`: from the
+  /// device heap only.
+  template<typename T>
+  [[nodiscard]] bool Loose(T** pointer, std::size_t bytes, const char* what,
+                           bool heap = false) {
+    return LooseBytes(reinterpret_cast<void**>(pointer), bytes, what, heap);
+  }
+
+  [[nodiscard]] bool ok() const noexcept { return ok_; }
+  /// A failure lost the device, not only this request (DeviceError::lost).
+  [[nodiscard]] bool lost() const noexcept { return lost_; }
+  /// GPU memory taken so far, with the runtime's rounding.
+  [[nodiscard]] std::size_t bytes() const noexcept { return bytes_; }
+  /// Pinned host memory taken so far.
+  [[nodiscard]] std::size_t host_bytes() const noexcept { return host_bytes_; }
+
+protected:
+  [[nodiscard]] virtual void* Device(std::size_t bytes) = 0;
+  [[nodiscard]] virtual bool PinnedBytes(void** pointer, std::size_t bytes,
+                                         const char* what, unsigned flags) = 0;
+  [[nodiscard]] virtual bool MappedView(void** pointer, void* pinned,
+                                        const char* what) = 0;
+  [[nodiscard]] virtual bool LooseBytes(void** pointer, std::size_t bytes,
+                                        const char* what, bool heap) = 0;
+  bool ok_{true};
+  bool lost_{false};
+  std::size_t bytes_{0};
+  std::size_t host_bytes_{0};
+};
+
+/// The allocator. Its code is in buffer_sink.cpp, so that a user of this
+/// header needs neither managed_alloc.hpp nor its ENGINE_ENABLE_HIP.
+class AllocatingSink final : public BufferSink {
+public:
+  AllocatingSink(std::vector<void*>& device, HostAllocations& host,
+                 std::string* error)
+      : device_(device), host_(host), error_(error) {}
+
+private:
+  void* Device(std::size_t bytes) override;
+  bool PinnedBytes(void** pointer, std::size_t bytes, const char* what,
+                   unsigned flags) override;
+  bool MappedView(void** pointer, void* pinned, const char* what) override;
+  bool LooseBytes(void** pointer, std::size_t bytes, const char* what,
+                  bool heap) override;
+  bool Check(hipError_t status, const char* what);
+  bool Count(bool done, std::size_t bytes) noexcept;
+
+  std::vector<void*>& device_;
+  HostAllocations& host_;
+  std::string* error_;
+};
+
+/// Adds up the requests. It never calls the HIP runtime and hands out no
+/// memory: Device() returns the address of a byte nobody may touch, so that
+/// "is there such a buffer" reads the same as in a load.
+class CountingSink final : public BufferSink {
+private:
+  void* Device(std::size_t bytes) override {
+    bytes_ += DeviceHeapBytes(bytes);
+    return &nothing_;
+  }
+  bool PinnedBytes(void**, std::size_t bytes, const char*, unsigned) override {
+    host_bytes_ += bytes;
+    return true;
+  }
+  bool MappedView(void**, void*, const char*) override { return true; }
+  bool LooseBytes(void**, std::size_t bytes, const char*, bool) override {
+    bytes_ += DeviceHeapBytes(bytes);
+    return true;
+  }
+
+  std::byte nothing_{};
+};
+
+}  // namespace gufo::hip
+
+#endif  // GUFO_CORE_HIP_BUFFER_SINK_HPP_

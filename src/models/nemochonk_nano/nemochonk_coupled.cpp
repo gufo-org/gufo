@@ -44,33 +44,33 @@ CoupledSampling MakeCoupledSampling(std::uint64_t key, float t, float min_p,
 }
 
 CoupledPicker::CoupledPicker() {
-  Hip(hipMalloc(reinterpret_cast<void**>(&scratch_),
-                hipk::CoupledScratchBytes()),
-      "scratch");
+  std::vector<void*> none;
+  std::string why;
+  hip::AllocatingSink sink(none, host_storage_, &why);
+  if (!TakeBuffers(sink))
+    throw std::runtime_error("nemochonk coupled sampling: " + why);
   Hip(hipMemset(scratch_, 0, hipk::CoupledScratchBytes()), "scratch");
-  Hip(host_storage_.Allocate(&host_ids_,
-                             hipk::kCoupledMaxRows * sizeof(std::int32_t)),
-      "results");
-  Hip(host_storage_.Allocate(&host_values_,
-                             hipk::kCoupledMaxRows * sizeof(float)),
-      "results");
-  Hip(hipHostGetDevicePointer(reinterpret_cast<void**>(&dev_ids_), host_ids_,
-                              0),
-      "results");
-  Hip(hipHostGetDevicePointer(reinterpret_cast<void**>(&dev_values_),
-                              host_values_, 0),
-      "results");
-  Hip(host_storage_.Allocate(&host_near_,
-                             hipk::kCoupledMaxRows * sizeof(hipk::NearRow)),
-      "candidates");
-  Hip(hipHostGetDevicePointer(reinterpret_cast<void**>(&dev_near_), host_near_,
-                              0),
-      "candidates");
-  Hip(host_storage_.Allocate(&host_row_,
-                             std::size_t{Config::kVocab} * sizeof(float),
-                             hipHostMallocNonCoherent),
-      "logits staging");
   Hip(hipDeviceSynchronize(), "scratch");
+}
+
+void CoupledPicker::Count(hip::CountingSink& sink) {
+  CoupledPicker counter{Unallocated{}};
+  (void)counter.TakeBuffers(sink);
+}
+
+bool CoupledPicker::TakeBuffers(hip::BufferSink& sink) {
+  constexpr std::size_t kRows = hipk::kCoupledMaxRows;
+  return sink.Loose(&scratch_, hipk::CoupledScratchBytes(), "scratch",
+                    /*heap=*/true) &&
+         sink.Pinned(&host_ids_, kRows * sizeof(std::int32_t), "results") &&
+         sink.Pinned(&host_values_, kRows * sizeof(float), "results") &&
+         sink.Mapped(&dev_ids_, host_ids_, "results") &&
+         sink.Mapped(&dev_values_, host_values_, "results") &&
+         sink.Pinned(&host_near_, kRows * sizeof(hipk::NearRow),
+                     "candidates") &&
+         sink.Mapped(&dev_near_, host_near_, "candidates") &&
+         sink.Pinned(&host_row_, std::size_t{Config::kVocab} * sizeof(float),
+                     "logits staging", hipHostMallocNonCoherent);
 }
 
 CoupledPicker::~CoupledPicker() {
