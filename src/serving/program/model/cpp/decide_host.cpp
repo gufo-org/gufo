@@ -1,5 +1,5 @@
 // The model behind `gufo decide`: Rust reads the requests, keeps the decision
-// service and answers (src/cli/dispatch/src/decide.rs).
+// service and answers (src/cli/src/decide.rs).
 #include <cstdint>
 #include <exception>
 #include <stdexcept>

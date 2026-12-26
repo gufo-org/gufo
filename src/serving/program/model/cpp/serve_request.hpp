@@ -6,7 +6,7 @@
 #include "gufo/cli.h"
 #include "src/serving/launch/serve_launch.hpp"
 
-// `gufo serve` after the Rust command line (src/cli/dispatch/src/serve)
+// `gufo serve` after the Rust command line (src/cli/src/serve)
 // parsed it: the request becomes the src/serving/launch configuration.
 
 namespace gufo::cli {

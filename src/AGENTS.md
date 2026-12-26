@@ -56,7 +56,7 @@ its own `AGENTS.md`.
   HIP resources): `runtime/<area>/`.
 - Talks to the OS or a device: `platform/<leaf>/`.
 - Handles a request or runs a service: `serving/<context>/`.
-- Parses a command line: `cli/<command>/`.
+- Parses a command line: `cli/src/<command>/`.
 - Belongs to one model: `src/models/<model>/`; shared by a family:
   `src/families/<family>/`.
 - Not in the serving path (evaluation, comparison helpers): `tooling/`.

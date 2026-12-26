@@ -1,6 +1,6 @@
 // Runs fixed scenarios through the embedding and rerank services and their
 // HTTP handlers with injected runners, and compares the transcript with
-// embed_scenarios.golden. tests/cli/dispatch/serve has the launches. The golden
+// embed_scenarios.golden. tests/cli/src/serve has the launches. The golden
 // was recorded from the C++ services that the gufo-embed crate replaced.
 // `--record` prints a new one.
 #include <cstddef>

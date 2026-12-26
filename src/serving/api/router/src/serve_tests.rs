@@ -1,5 +1,5 @@
 //! The order in which a server listens, stops and ends, with a process of the
-//! test's own. The real process is in tests/cli/dispatch/serve/server_program_test.py.
+//! test's own. The real process is in tests/cli/src/serve/server_program_test.py.
 #![allow(unsafe_code)]
 
 use crate::serve::{GufoServedModel, GufoServerProcess, serve, serve_on};

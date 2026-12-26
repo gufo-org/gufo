@@ -13,7 +13,7 @@
 #include "src/serving/program/model/cpp/provider_options.hpp"
 
 /// The model of one `gufo prompt`, `gufo chat` or `gufo bench`, which run in
-/// Rust (src/cli/dispatch/src/text_run.rs, bench_run.rs).
+/// Rust (src/cli/src/text/run.rs, bench/run.rs).
 struct GufoCliTextModel {
   gufo::cli::ProviderOptions provider_options;
   std::variant<gufo::ext::TextPromptOptions, gufo::ext::TextBenchOptions>

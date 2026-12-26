@@ -35,7 +35,7 @@
 #define GUFO_EVAL_INSTALLED_DATA ""
 #endif
 
-// `main` and the dispatcher are Rust (src/cli/dispatch); this file gives them
+// `main` and the dispatcher are Rust (src/cli); this file gives them
 // the extension host and the C translation shims for engine-backed commands.
 // See gufo/cli.h and gufo/program_model.h.
 

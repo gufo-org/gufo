@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-/* The C interface of the Rust `gufo` command dispatcher (src/cli/dispatch).
+/* The C interface of the Rust `gufo` command dispatcher (src/cli).
    The program's `main` is Rust too;
    src/serving/program/model/cpp/program_host.cpp gives it a GufoCliHost. The
    dispatcher replaces `--model` values, prints the top-level help and version,

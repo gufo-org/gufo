@@ -5,7 +5,7 @@
 
 namespace gufo::cli {
 
-/// The model side of `gufo transcribe`, which src/cli/dispatch runs.
+/// The model side of `gufo transcribe`, which src/cli runs.
 extern const GufoCliTranscribeHost kTranscribeHost;
 
 }  // namespace gufo::cli
