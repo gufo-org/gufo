@@ -43,9 +43,10 @@ void VisitModels(const AudioService* tts, const AudioService* asr,
 }
 
 std::function<std::string()> MetricsEndpoint(
+    const std::shared_ptr<AudioService>& tts,
     const std::shared_ptr<AudioService>& asr) {
-  if (asr != nullptr)
-    return [asr] { return asr->RenderMetrics(); };
+  if (const auto& audio = asr != nullptr ? asr : tts; audio != nullptr)
+    return [audio] { return audio->RenderMetrics(); };
   return {};
 }
 

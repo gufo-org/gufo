@@ -170,12 +170,12 @@ fn a_cancelled_stream_has_no_error_event() {
             let left = AtomicBool::new(false);
             let mut events = Vec::new();
             FAILS.store(true, Ordering::SeqCst);
-            let end = speech.stream(&|| left.load(Ordering::SeqCst), &mut |piece| {
-                events.push(String::from_utf8_lossy(piece).into_owned());
-                // Its last audio arrives before it leaves.
-                left.store(leaves && events.len() == 2, Ordering::SeqCst);
-                true
-            });
+            let end =
+                speech.stream(&speech.admit(), &|| left.load(Ordering::SeqCst), &mut |piece| {
+                    events.push(String::from_utf8_lossy(piece).into_owned());
+                    left.store(leaves && events.len() == 2, Ordering::SeqCst);
+                    true
+                });
             FAILS.store(false, Ordering::SeqCst);
             let end = end.unwrap();
             assert_eq!((end.error, end.told), (Some(code), told));
@@ -195,7 +195,7 @@ fn stream_without_memory(host: &Host) {
             let speech = speaker.read(body.as_bytes()).unwrap();
             let mut sent = 0;
             let (end, refused) = refuse_nth(nth, || {
-                speech.stream(&|| cancel.is_cancelled(), &mut |piece| {
+                speech.stream(&speech.admit(), &|| cancel.is_cancelled(), &mut |piece| {
                     sent += piece.len();
                     true
                 })

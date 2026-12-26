@@ -496,7 +496,13 @@ fn answer(
             }
         }
     };
-    match route(host, &call) {
+    let routed = route(host, &call).map(|mut answer| {
+        if let Some(delivered) = answer.delivered.take() {
+            responder.on_delivered(delivered);
+        }
+        answer
+    });
+    match routed {
         Ok(mut answer) if answer.socket.is_some() => {
             let headers = wire::header_list(&answer, &id);
             if let Some(socket) = answer.socket.take() {

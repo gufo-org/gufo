@@ -21,6 +21,7 @@ pub mod pcm;
 mod request;
 pub mod resample;
 pub mod speech;
+mod speech_metrics;
 mod speech_socket;
 mod synthesis;
 #[cfg(any(test, feature = "test-interface"))]
