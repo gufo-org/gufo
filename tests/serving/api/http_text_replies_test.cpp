@@ -20,8 +20,8 @@
 
 #include "src/runtime/model/prompt_too_long.hpp"
 #include "src/serving/text/logprobs.hpp"
-#include "src/serving/text/text_generation_backend.hpp"
 #include "tests/serving/api/http_replies_server.hpp"
+#include "tests/support/text/text_generation_backend.hpp"
 
 namespace {
 

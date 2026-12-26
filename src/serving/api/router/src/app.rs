@@ -20,6 +20,7 @@ use gufo_http_server::{
     Application, Exchange, GufoHttpResponder, HandlerRequest, Reply, ReplyFuture, SentCallback,
     gufo_http_cancel_is_cancelled, gufo_http_cancel_release, gufo_http_cancel_retain,
 };
+use gufo_text_backend::GufoTextModelCancel;
 use http::header::{AsHeaderName, CONTENT_TYPE};
 use http::request::Parts;
 use http::{HeaderMap, HeaderValue, Method};
@@ -303,6 +304,19 @@ fn request_cancel(request: &HandlerRequest) -> GufoApiCancel {
         context: request.cancel().cast(),
         retain: Some(retain),
         release: Some(release),
+    }
+}
+
+/// The same check as the text model takes it.
+pub fn text_cancel(cancel: &GufoApiCancel) -> GufoTextModelCancel {
+    type Check = unsafe extern "C" fn(*const c_void) -> c_int;
+    type Retain = unsafe extern "C" fn(*const c_void) -> *const c_void;
+    type Release = unsafe extern "C" fn(*const c_void);
+    GufoTextModelCancel {
+        check: cancel.cancelled.map(|check| check as Check),
+        context: cancel.context,
+        retain: cancel.retain.map(|retain| retain as Retain),
+        release: cancel.release.map(|release| release as Release),
     }
 }
 

@@ -11,7 +11,7 @@
 
 #include "gufo/cli.h"
 #include "src/cli/cli_host.hpp"
-#include "src/cli/text/text_model.hpp"
+#include "src/cli/text/loaded_text.hpp"
 
 namespace gufo::test {
 namespace {
@@ -106,6 +106,7 @@ int RunTextCommand(std::string_view command,
       .close_registry = cli::CloseRegistry,
       .provider_options = cli::ListProviderOptions,
       .parse_float = cli::ParseFloat,
+      .flush_output = cli::FlushOutput,
   };
   const auto bytes = Bytes(args);
   cli::FlushOutput();

@@ -328,6 +328,8 @@ dependencies = [
  "gufo-peers",
  "gufo-serve-host",
  "gufo-testing",
+ "gufo-text-backend",
+ "gufo-text-scheduler",
  "gufo-video-jobs",
  "gufo-video-parameters",
  "gufo-video-request",
@@ -420,6 +422,8 @@ dependencies = [
  "gufo-media-service",
  "gufo-peers",
  "gufo-serve-host",
+ "gufo-text-backend",
+ "gufo-text-scheduler",
  "gufo-video-jobs",
  "gufo-video-parameters",
 ]
@@ -718,6 +722,7 @@ dependencies = [
  "gufo-png",
  "gufo-safetensors",
  "gufo-serve-host",
+ "gufo-text-backend",
  "gufo-text-launch",
  "gufo-text-scheduler",
  "gufo-tokenizer-json",
@@ -769,6 +774,19 @@ name = "gufo-testing"
 version = "0.0.0"
 dependencies = [
  "rustls",
+]
+
+[[package]]
+name = "gufo-text-backend"
+version = "0.0.0"
+dependencies = [
+ "gufo-chat-request",
+ "gufo-chat-response",
+ "gufo-ffi",
+ "gufo-generation-parse",
+ "gufo-json",
+ "gufo-model-record",
+ "gufo-text-scheduler",
 ]
 
 [[package]]

@@ -10,7 +10,7 @@
 #include "src/cli/cli_host.hpp"
 #include "src/cli/extension_diagnostics.hpp"
 #include "src/cli/serve/serve_request.hpp"
-#include "src/cli/text/text_model.hpp"
+#include "src/cli/text/loaded_text.hpp"
 #include "src/cli/transcribe/transcribe.hpp"
 #include "src/cli/video/video.hpp"
 #include "src/ext/extension_host/extension_host.hpp"

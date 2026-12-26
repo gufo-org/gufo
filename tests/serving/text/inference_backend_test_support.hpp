@@ -18,12 +18,12 @@
 #include <vector>
 
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/text/inference_backend.hpp"
 #include "tests/serving/api/http_server_test_support.hpp"
 #include "tests/serving/metrics/metrics_values.hpp"
 #include "tests/serving/text/text_generation_scheduler_test_support.hpp"
 #include "tests/serving/text/text_reply_test_support.hpp"
 #include "tests/support/doctest.hpp"
+#include "tests/support/text/inference_backend.hpp"
 
 namespace {
 

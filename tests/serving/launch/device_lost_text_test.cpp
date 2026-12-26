@@ -16,7 +16,6 @@
 #include "src/platform/os/os_info.hpp"
 #include "src/platform/os/watched_process.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
-#include "src/serving/text/inference_backend.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
 #include "tests/serving/metrics/metrics_values.hpp"
 #include "tests/serving/text/text_generation_scheduler_test_support.hpp"
@@ -24,6 +23,7 @@
 #include "tests/support/doctest.hpp"
 #include "tests/support/http_server.hpp"
 #include "tests/support/test_main.hpp"
+#include "tests/support/text/inference_backend.hpp"
 
 namespace {
 
@@ -62,7 +62,7 @@ int ServeText(int argc, char** argv) {
     return 5;
   // The name TextBody asks for.
   backend->set_model_ids({"scripted"});
-  context.services().backend = backend;
+  context.services().backend = backend->model();
   auto served = context.Served();
   return gufo_api_serve(&served);
 }

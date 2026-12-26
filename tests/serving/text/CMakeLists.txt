@@ -37,7 +37,7 @@ gufo_add_test(chat_request_test
 # sequences, over loopback HTTP with a fake backend.
 gufo_add_test(sampling_request_golden_test
   SOURCES sampling_request_golden_test.cpp
-  LIBS gufo_http
+  LIBS gufo_test_text
   LABELS cpu server api openai correctness
   TIMEOUT 60)
 target_compile_definitions(sampling_request_golden_test PRIVATE
@@ -84,7 +84,7 @@ gufo_add_test(text_generation_scheduler_test
     text_generation_scheduler_admission_test.cpp
     text_generation_scheduler_output_test.cpp
     text_generation_scheduler_state_test.cpp
-  LIBS gufo_cache_fake gufo_http gufo_llm_cli gufo_serving
+  LIBS gufo_cache_fake gufo_test_text gufo_llm_cli
   LABELS cpu server scheduler queue state lifecycle cancellation
   DISCOVER)
 
@@ -98,7 +98,7 @@ gufo_add_test(inference_backend_test
     inference_backend_log_test.cpp
     inference_backend_raise_test.cpp
     inference_backend_reply_test.cpp
-  LIBS gufo_cache_fake gufo_http gufo_llm_cli gufo_serving
+  LIBS gufo_cache_fake gufo_test_text gufo_llm_cli
   LABELS cpu server scheduler lifecycle cancellation
   TIMEOUT 60
   DISCOVER)
@@ -110,7 +110,7 @@ target_compile_definitions(inference_backend_test PRIVATE
 if(NOT WIN32)
   gufo_add_test(text_generation_scheduler_scenario_test
     SOURCES text_generation_scheduler_scenario_test.cpp
-    LIBS gufo_cache_fake gufo_http gufo_llm_cli gufo_serving
+    LIBS gufo_cache_fake gufo_test_text gufo_llm_cli
     LABELS cpu server scheduler queue state lifecycle cancellation
     TIMEOUT 30)
   target_compile_definitions(text_generation_scheduler_scenario_test PRIVATE

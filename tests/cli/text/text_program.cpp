@@ -25,10 +25,11 @@
 #include "gufo/extension_manager.h"
 #include "src/cli/cli_host.hpp"
 #include "src/cli/program_host.hpp"
+#include "src/cli/text/loaded_text.hpp"
 #include "src/cli/text/text_engine.hpp"
-#include "src/cli/text/text_model.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/runtime/logging/logging.hpp"
+#include "tests/support/text/scripted_text.hpp"
 
 namespace {
 
@@ -206,6 +207,9 @@ std::optional<sampling::TextSamplingDefaults> Defaults(
   return defaults;
 }
 
+// `prompt` or `chat`, from the program's arguments.
+std::string command;
+
 /// The model the engine loads. It logs every request and answers with a text
 /// the request selects; its times are fixed.
 class Toy final : public TextGenerationBackend {
@@ -225,32 +229,34 @@ public:
       throw std::runtime_error("too many token counts");
     return 1 + (text.size() + 3) / 4;
   }
-
-  Result complete(std::string_view prompt, std::size_t max_tokens,
-                  const sampling::SamplingConfig& sampling,
-                  const CancellationCheck&, const TokenCallback& print,
-                  std::string_view client, const std::vector<std::string>&,
-                  bool cache, bool persist, bool) override {
-    Log("complete ") << Quoted{prompt} << " max_tokens=" << max_tokens
-                     << " client=" << client << " cache=" << cache << persist
-                     << "\n";
-    Print(sampling);
-    return Answer(prompt, print);
+  std::optional<std::vector<std::uint32_t>> tokenize(
+      std::string_view text) const override {
+    return std::vector<std::uint32_t>(count_tokens(text));
   }
 
-  Result chat(const ext::ChatRequest& request, std::size_t max_tokens,
-              const sampling::SamplingConfig& sampling,
-              const CancellationCheck&, const TokenCallback& print) override {
-    LogChat("chat", request, max_tokens, sampling);
-    return Answer(request.messages.back().content, print);
+  Result complete(std::string_view, std::size_t,
+                  const sampling::SamplingConfig&, const CancellationCheck&,
+                  const TokenCallback&, std::string_view,
+                  const std::vector<std::string>&, bool, bool, bool) override {
+    // The commands start their requests.
+    std::abort();
+  }
+
+  Result chat(const ext::ChatRequest&, std::size_t,
+              const sampling::SamplingConfig&, const CancellationCheck&,
+              const TokenCallback&) override {
+    std::abort();
   }
 
   std::shared_ptr<GenerationRequest> start_chat(
       const ext::ChatRequest& request, std::size_t max_tokens,
       const sampling::SamplingConfig& sampling, const CancellationCheck&,
       bool stream) override {
-    LogChat(stream ? "streamed chat" : "buffered chat", request, max_tokens,
-            sampling);
+    // `gufo prompt` asks for one answer, `gufo chat` for each turn's.
+    LogChat(!stream               ? "buffered chat"
+            : command == "prompt" ? "chat"
+                                  : "streamed chat",
+            request, max_tokens, sampling);
     if (request.messages.back().content == "refuse")
       throw std::runtime_error("the toy model refused the request");
     return std::make_shared<Turn>(*this, request.messages.back().content);
@@ -262,6 +268,13 @@ public:
       bool stream, bool ignore_eos, std::string_view client,
       const std::vector<std::string>&, bool progress, bool cache, bool persist,
       bool capture, std::span<const ext::TextLoraScale>) override {
+    if (stream && !ignore_eos) {
+      Log("complete ") << Quoted{prompt} << " max_tokens=" << max_tokens
+                       << " client=" << client << " cache=" << cache << persist
+                       << "\n";
+      Print(sampling);
+      return std::make_shared<Turn>(*this, std::string(prompt));
+    }
     Log("run ") << Quoted{prompt} << " max_tokens=" << max_tokens
                 << " stream=" << stream << " ignore_eos=" << ignore_eos
                 << " client=" << client << " progress=" << progress
@@ -452,7 +465,7 @@ bool gufo::cli::HasTextEngine() {
   return std::getenv("FIXTURE_NO_ENGINE") == nullptr;
 }
 
-std::unique_ptr<TextGenerationBackend> gufo::cli::LoadTextEngine(
+gufo::cli::TextEngine gufo::cli::LoadTextEngine(
     const std::string& model_path, std::uint32_t max_context,
     const std::string& vision_model, const PrepareTextRunner& prepare,
     std::string* error) {
@@ -469,7 +482,7 @@ std::unique_ptr<TextGenerationBackend> gufo::cli::LoadTextEngine(
                                  .session_count = 1,
                                  .vision_model_path = vision_model};
   if (!prepare(*provider, &options, error))
-    return nullptr;
+    return {};
   const auto& draft = options.speculative;
   Log("load ") << model_path << " with " << provider->id
                << " context=" << max_context
@@ -488,13 +501,17 @@ std::unique_ptr<TextGenerationBackend> gufo::cli::LoadTextEngine(
   Print(options.lora);
   if (reader && reader->GetMetadataUint32("fixture.refused")) {
     *error = "the toy model has no room";
-    return nullptr;
+    return {};
   }
   if (reader && reader->GetMetadataUint32("fixture.broken"))
     throw std::runtime_error("the toy model broke");
-  return std::make_unique<Toy>(
+  const auto toy = std::make_shared<Toy>(
       reader && reader->GetMetadataUint32("fixture.capped").has_value(),
       reader ? reader->GetMetadataUint32("fixture.lost").value_or(0) : 0);
+  const auto text = std::make_shared<server::ScriptedText>(toy);
+  return {.backend = {text, text->get()},
+          .new_chat = server::ScriptedText::NewChat,
+          .model_id = toy->model_id()};
 }
 
 void gufo::ext::RegisterBuiltExtensions(gufo::ext::Registry& registry) {
@@ -570,6 +587,9 @@ void gufo::ext::RegisterBuiltExtensions(gufo::ext::Registry& registry) {
 
 void GufoCliArgument(const char* argument, void* context,
                      GufoCliArgumentFn add) noexcept {
+  const std::string_view given = argument;
+  if (command.empty() && (given == "prompt" || given == "chat"))
+    command = given;
   add(context, reinterpret_cast<const std::uint8_t*>(argument),
       std::string_view(argument).size());
 }
@@ -602,12 +622,13 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
       .transcribe = &transcribe,
       .parse_float_chars = cli::ParseFloatChars,
       .stderr_is_terminal = +[] { return false; },
+      .flush_output = cli::FlushOutput,
   };
   FillAll(host.disable_extension_modules, host.video_preset,
           host.video_describe, host.video_generate, host.prepare_serve_process,
           host.open_server, host.close_server, host.exit_on_signal,
-          host.probe_hip, host.decide, host.flush_output, host.probe_speak,
-          host.speak_driver, host.read_memory, host.measure_bandwidth,
-          host.measure_allocation, host.diagnose_machine);
+          host.probe_hip, host.decide, host.probe_speak, host.speak_driver,
+          host.read_memory, host.measure_bandwidth, host.measure_allocation,
+          host.diagnose_machine);
   return run(context, &host);
 }

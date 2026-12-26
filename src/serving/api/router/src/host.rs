@@ -3,14 +3,12 @@
 use crate::cache_events::Log;
 use crate::decision::Decider;
 use crate::ffi::{
-    GUFO_API_AUDIO, GUFO_API_IMAGE, GUFO_API_TEXT, GufoApiHost, GufoApiModel, GufoApiProps,
-    GufoApiRequestLog, GufoApiSlot,
+    GUFO_API_AUDIO, GUFO_API_IMAGE, GUFO_API_TEXT, GufoApiHost, GufoApiModel, GufoApiRequestLog,
 };
 use crate::memory::copy;
 use crate::painter::Painter;
 use crate::reply::Answer;
 use crate::service::Model;
-use crate::text_model::TextModel;
 use gufo_audio::clip::Transcriber;
 use gufo_audio::speech::Speaker;
 use gufo_embedding_request::GufoEmbeddingOptions;
@@ -19,6 +17,7 @@ use gufo_http_server::{GufoHttpBytesSink, GufoHttpSliceView};
 use gufo_image_service::GufoImageService;
 use gufo_media_service::GufoMediaService;
 use gufo_serve_host::ServedNames;
+use gufo_text_backend::Backend;
 use gufo_video_jobs::GufoVideoJobs;
 use std::ffi::c_void;
 
@@ -173,11 +172,14 @@ impl Host {
     }
 
     pub fn has_text(&self) -> bool {
-        self.table.props.is_some() && self.table.slots.is_some()
+        !self.table.text.is_null()
     }
 
     pub fn has_metrics(&self) -> bool {
-        self.table.metrics.is_some() || self.embeddings().is_some() || self.rerank().is_some()
+        self.has_text()
+            || self.table.metrics.is_some()
+            || self.embeddings().is_some()
+            || self.rerank().is_some()
     }
 
     /// Whether a model beside the text model lost its device. Reports nothing.
@@ -191,7 +193,8 @@ impl Host {
 
     /// Whether a model lost its device; the first time starts the shutdown.
     pub fn device_lost(&self) -> bool {
-        let lost = self.models_lost();
+        let text_lost = || self.text().is_some_and(|text| text.source().device_lost());
+        let lost = self.models_lost() || text_lost();
         // SAFETY: `new` requires valid callbacks; so for every call below.
         self.table.device_lost.is_some_and(|call| unsafe { call(self.table.context, lost) } != 0)
     }
@@ -226,6 +229,9 @@ impl Host {
 
     /// The ID of the model that serves, when one is ready.
     pub fn ready(&self) -> Result<Option<Vec<u8>>, Raised> {
+        if let Some(text) = self.text().filter(|text| text.model.ready()) {
+            return copy(&crate::text::served(text)?.names.primary).map(Some);
+        }
         let mut model = Vec::new();
         if self.ask_bytes(self.table.ready, |id| model = bytes(id).to_vec())? {
             return Ok(Some(model));
@@ -244,8 +250,11 @@ impl Host {
 
     /// The metrics of the text model, or else of another model that has some.
     pub fn metrics(&self) -> Result<Vec<u8>, Raised> {
+        if let Some(text) = self.text() {
+            return Ok(crate::llama::metrics_text(text)?.into_bytes());
+        }
         let other = self.table.metrics.is_none().then(|| self.rerank()).flatten();
-        if let Some(model) = self.embeddings().filter(|_| !self.has_text()).or(other) {
+        if let Some(model) = self.embeddings().or(other) {
             return Ok(model.service.render_metrics().into_bytes());
         }
         let mut text = Vec::new();
@@ -256,7 +265,7 @@ impl Host {
     /// Passes every served model to `visitor`, in listing order.
     pub fn models<F: FnMut(&GufoApiModel)>(&self, mut visitor: F) -> Result<(), Raised> {
         if let Some(text) = self.text() {
-            let served = text.served()?;
+            let served = crate::text::served(text)?;
             let settings = &served.settings;
             for id in std::iter::once(&served.names.primary).chain(&served.names.aliases) {
                 visitor(&GufoApiModel {
@@ -327,22 +336,6 @@ impl Host {
         Ok(())
     }
 
-    pub fn props<F: FnMut(&GufoApiProps)>(&self, mut visitor: F) -> Result<bool, Raised> {
-        let Some(call) = self.table.props else { return Ok(false) };
-        ask(&mut visitor, |error, out| {
-            // SAFETY: the sinks match `out`.
-            unsafe { call(self.table.context, Some(value_visitor::<GufoApiProps, F>), error, out) }
-        })
-    }
-
-    pub fn slots<F: FnMut(&GufoApiSlot)>(&self, mut visitor: F) -> Result<bool, Raised> {
-        let Some(call) = self.table.slots else { return Ok(false) };
-        ask(&mut visitor, |error, out| {
-            // SAFETY: the sinks match `out`.
-            unsafe { call(self.table.context, Some(value_visitor::<GufoApiSlot, F>), error, out) }
-        })
-    }
-
     pub fn embeddings(&self) -> Option<Model<'_>> {
         // SAFETY: `new` requires a valid table.
         unsafe { Model::new(&self.table.embeddings) }
@@ -377,9 +370,14 @@ impl Host {
         unsafe { self.table.video.as_ref() }
     }
 
-    pub fn text(&self) -> Option<TextModel<'_>> {
+    pub fn text(&self) -> Option<&Backend> {
         // SAFETY: as above.
-        unsafe { TextModel::new(&self.table.text) }
+        unsafe { self.table.text.as_ref() }
+    }
+
+    /// The encoded bytes that all images of one chat body may read.
+    pub fn image_budget_bytes(&self) -> usize {
+        self.table.image_budget_bytes
     }
 
     pub fn transcriber(&self) -> Option<Transcriber<'_>> {

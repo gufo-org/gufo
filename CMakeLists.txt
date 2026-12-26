@@ -685,17 +685,16 @@ endif()
 add_subdirectory(src/tooling/logit_compare)
 
 add_library(gufo_llm_cli STATIC
-  src/cli/text/measure_run.cpp
   src/cli/text/text_engine.cpp
   src/cli/provider_options.cpp)
-# text_engine.cpp loads the server backend for `prompt`, `chat` and `bench`.
+# text_engine.cpp loads the server's model for `prompt`, `chat` and `bench`.
 target_link_libraries(gufo_llm_cli PUBLIC gufo_core gufo_compare gufo_ext_runtime
   gufo_serving)
 # The C++ side of the Rust dispatcher's typed requests (include/gufo/cli.h):
 # the registry and provider option callbacks and the request conversions
 # that the gufo binary and the text command tests share.
 add_library(gufo_cli_host STATIC src/cli/cli_host.cpp
-  src/cli/text/text_model.cpp)
+  src/cli/text/loaded_text.cpp)
 target_link_libraries(gufo_cli_host PUBLIC gufo_llm_cli gufo_ext_runtime
   gufo_rust)
 
@@ -722,6 +721,15 @@ target_link_libraries(gufo_tp_control PUBLIC gufo_core gufo_platform
 add_library(gufo_model_record STATIC
   src/serving/text/model_record/cpp/model_record.cpp)
 target_link_libraries(gufo_model_record PUBLIC gufo_core gufo_rust)
+# The C++ side of reading a text request and of parsing its reply, over the
+# Rust chat_request and generation_parse components.
+add_library(gufo_text_request STATIC
+  src/serving/text/chat_request.cpp
+  src/serving/text/sampling_request.cpp
+  src/serving/text/generation_parse/cpp/generation_parse.cpp
+  src/serving/text/model/cpp/generation_markup.cpp)
+target_link_libraries(gufo_text_request PUBLIC gufo_logging gufo_ext_runtime
+  gufo_core gufo_qwen_text gufo_model_record)
 # The text-serving tier the gufo executable used to compile into
 # itself. Scheduler, runner pool, component text cache and InferenceBackend
 # live here; queueing, retention/admission and API policy stay on this core
@@ -734,11 +742,18 @@ add_library(gufo_serving STATIC
   src/serving/text/frontier_text.cpp
   src/serving/text/text_model_runner.cpp
   src/serving/text/scheduler/cpp/scheduler_host.cpp
-  src/serving/text/text_generation_scheduler.cpp
-  src/serving/text/inference_backend.cpp
-  src/serving/text/speculative_settings.cpp)
+  src/serving/text/speculative_settings.cpp
+  src/serving/text/model/cpp/generation_trace.cpp
+  src/serving/text/model/cpp/reasoning_tokens.cpp
+  src/serving/text/model/cpp/scheduler_setup.cpp
+  src/serving/text/model/cpp/text_model.cpp
+  src/serving/text/model/cpp/text_model_calls.cpp
+  src/serving/text/model/cpp/text_model_lanes.cpp
+  src/serving/text/model/cpp/text_model_prompts.cpp
+  src/serving/text/model/cpp/text_model_state.cpp
+  src/serving/text/model/cpp/text_model_tp.cpp)
 target_link_libraries(gufo_serving PUBLIC gufo_ext_runtime gufo_logging
-  gufo_core gufo_cache gufo_mem gufo_model_record)
+  gufo_core gufo_cache gufo_mem gufo_model_record gufo_text_request)
 target_link_libraries(gufo_serving PRIVATE gufo_diagnostics)
 # Rank 1's store of rank 0's cache entries, mirrored over the bulk connection,
 # and the executor that replays rank 0's model calls on rank 1's runner.
@@ -774,8 +789,6 @@ add_library(gufo_http STATIC
   src/serving/audio/cpp/audio_service.cpp
   src/serving/audio/model/cpp/asr_model.cpp
   src/serving/audio/model/cpp/tts_model.cpp
-  src/serving/api/generation_host.cpp
-  src/serving/api/text_runner_host.cpp
   src/serving/api/model_service_host.cpp
   src/serving/embed/cpp/embed_runner.cpp
   src/serving/media/media_service/cpp/media_description.cpp
@@ -785,17 +798,13 @@ add_library(gufo_http STATIC
   src/serving/vision/video_jobs/cpp/video_provider.cpp
   src/serving/api/api_host.cpp
   src/serving/api/server_process.cpp
-  src/serving/api/chat_decode_host.cpp
   src/serving/api/model_facts_host.cpp
   src/serving/launch/loading_responder.cpp
   src/serving/api/cache_events_host.cpp
   src/serving/decision/cpp/decision_runner.cpp
-  src/serving/text/chat_request.cpp
-  src/serving/text/sampling_request.cpp
-  src/serving/text/generation_parse/cpp/generation_parse.cpp
 )
 target_link_libraries(gufo_http PUBLIC gufo_logging gufo_ext_runtime gufo_core gufo_qwen_text
-  gufo_model_record)
+  gufo_model_record gufo_text_request)
 
 # `gufo serve` after parsing: validates a ServeConfig, loads the modality's
 # services and runs the HTTP server (src/serving/launch). Each modality's
@@ -955,6 +964,17 @@ if (BUILD_TESTING)
   add_library(gufo_test_audio STATIC tests/support/audio_services.cpp)
   target_include_directories(gufo_test_audio PUBLIC ${CMAKE_SOURCE_DIR})
   target_link_libraries(gufo_test_audio PUBLIC gufo_http)
+  # The C++ interface the older text cases are written on, over the product's
+  # Rust requests (tests/support/text). Test programs alone link it: it needs
+  # the exports of gufo-rust's `test-interface` feature.
+  add_library(gufo_test_text STATIC
+    tests/support/text/inference_backend.cpp
+    tests/support/text/scripted_text.cpp
+    tests/support/text/text_bridge.cpp
+    tests/support/text/text_generation_scheduler.cpp)
+  target_include_directories(gufo_test_text PUBLIC ${CMAKE_SOURCE_DIR})
+  target_link_libraries(gufo_test_text PUBLIC gufo_test_audio gufo_http
+    gufo_serving)
 
   # In-tree test support for model API tests.
   # Wraps HTTP and serving fixtures so tests stop reaching src/cli/ directly.
@@ -962,8 +982,7 @@ if (BUILD_TESTING)
   add_library(gufo_test_support STATIC tests/support/test_support.cpp
     tests/support/layered_prefill_conformance.cpp)
   target_include_directories(gufo_test_support PUBLIC ${CMAKE_SOURCE_DIR})
-  target_link_libraries(gufo_test_support PUBLIC gufo_test_audio gufo_http
-    gufo_serving)
+  target_link_libraries(gufo_test_support PUBLIC gufo_test_text)
 
   # The main of the doctest suites, which `gufo_add_test(... DISCOVER)`
   # links; tests include tests/support/doctest.hpp.
@@ -1320,7 +1339,7 @@ endfunction()
   gufo_add_test(tp_executor_test
     SOURCES tests/serving/text/tp_executor_test.cpp
       tests/serving/text/tp_executor_requests_test.cpp
-    LIBS gufo_cache_fake gufo_serving
+    LIBS gufo_cache_fake gufo_test_text
     LABELS cpu tp2
     TIMEOUT 60
     DISCOVER)
@@ -1328,7 +1347,7 @@ endfunction()
   gufo_add_test(tp_backend_test
     SOURCES tests/serving/text/tp_backend_test.cpp
       tests/serving/text/tp_begin_test.cpp
-    LIBS gufo_cache_fake gufo_http gufo_serving
+    LIBS gufo_cache_fake gufo_test_text
     LABELS cpu tp2 server
     TIMEOUT 60
     DISCOVER)
@@ -1374,7 +1393,7 @@ endfunction()
       tests/serving/api/openai_chat_native_tools_test.cpp
       tests/serving/api/openai_chat_responses_test.cpp
       tests/serving/api/openai_chat_streaming_test.cpp
-    LIBS gufo_core gufo_logging gufo_http ${GUFO_QWEN_FAMILY_LIBRARIES}
+    LIBS gufo_core gufo_logging gufo_test_text ${GUFO_QWEN_FAMILY_LIBRARIES}
     LABELS cpu server api openai streaming tools
     DISCOVER)
   if (TARGET gufo_deepseek41flash)
@@ -1383,7 +1402,7 @@ endfunction()
     # which extensions cannot link, so it is registered here.
     gufo_add_test(deepseek41flash_openai_chat_test
       SOURCES src/models/deepseek41flash/tests/openai_chat_test.cpp
-      LIBS gufo_core gufo_logging gufo_http gufo_deepseek41flash
+      LIBS gufo_core gufo_logging gufo_test_text gufo_deepseek41flash
         ${GUFO_QWEN_FAMILY_LIBRARIES}
       LABELS cpu server api openai tools deepseek41flash
       DISCOVER)
@@ -1418,7 +1437,7 @@ endfunction()
   add_subdirectory(tests/serving/media)
 
   add_executable(cache_events_api_test tests/serving/api/cache_events_api_test.cpp)
-  target_link_libraries(cache_events_api_test PRIVATE gufo_http)
+  target_link_libraries(cache_events_api_test PRIVATE gufo_test_text)
   target_compile_options(cache_events_api_test PRIVATE -UNDEBUG)
   add_test(NAME cache_events_api_test COMMAND cache_events_api_test)
   set_tests_properties(cache_events_api_test PROPERTIES LABELS "cpu;server;http;cache" TIMEOUT 30)
@@ -1429,7 +1448,7 @@ endfunction()
       tests/serving/api/http_server_connection_test.cpp
       tests/serving/api/http_server_streaming_test.cpp
       tests/serving/api/http_server_services_test.cpp
-    LIBS gufo_http
+    LIBS gufo_test_text
     LABELS cpu server http
     TIMEOUT 30
     DISCOVER)
@@ -1440,20 +1459,20 @@ endfunction()
     TIMEOUT 60)
 
   add_executable(asr_metrics_test tests/serving/audio/asr_metrics_test.cpp)
-  target_link_libraries(asr_metrics_test PRIVATE gufo_test_audio)
+  target_link_libraries(asr_metrics_test PRIVATE gufo_test_text)
   add_test(NAME asr_metrics_test COMMAND asr_metrics_test)
   set_tests_properties(asr_metrics_test PROPERTIES
     LABELS "cpu;server;http;correctness" TIMEOUT 30)
 
   add_executable(embedding_metrics_test tests/serving/embed/embedding_metrics_test.cpp)
-  target_link_libraries(embedding_metrics_test PRIVATE gufo_http)
+  target_link_libraries(embedding_metrics_test PRIVATE gufo_test_text)
   add_test(NAME embedding_metrics_test COMMAND embedding_metrics_test)
   set_tests_properties(embedding_metrics_test PROPERTIES
     LABELS "cpu;server;http;correctness" TIMEOUT 30)
 
   gufo_add_test(embed_scenario_test
     SOURCES tests/serving/embed/embed_scenario_test.cpp
-    LIBS gufo_serve_launch
+    LIBS gufo_serve_launch gufo_test_text
     LABELS cpu server http correctness
     TIMEOUT 30)
   target_compile_definitions(embed_scenario_test PRIVATE
@@ -1461,7 +1480,7 @@ endfunction()
 
   gufo_add_test(decision_scenario_test
     SOURCES tests/serving/decision/decision_scenario_test.cpp
-    LIBS gufo_serve_launch
+    LIBS gufo_serve_launch gufo_test_text
     LABELS cpu server http correctness
     TIMEOUT 30)
   target_compile_definitions(decision_scenario_test PRIVATE
@@ -1469,7 +1488,7 @@ endfunction()
 
   gufo_add_test(vision_scenario_test
     SOURCES tests/serving/vision/vision_scenario_test.cpp
-    LIBS gufo_serve_launch
+    LIBS gufo_serve_launch gufo_test_text
     LABELS cpu server http image video correctness
     TIMEOUT 60)
   target_compile_definitions(vision_scenario_test PRIVATE
@@ -1477,7 +1496,7 @@ endfunction()
 
   gufo_add_test(media_scenario_test
     SOURCES tests/serving/media/media_scenario_test.cpp
-    LIBS gufo_serve_launch
+    LIBS gufo_serve_launch gufo_test_text
     LABELS cpu server http correctness
     TIMEOUT 60)
   target_compile_definitions(media_scenario_test PRIVATE
@@ -1485,7 +1504,7 @@ endfunction()
 
   gufo_add_test(audio_scenario_test
     SOURCES tests/serving/audio/audio_scenario_test.cpp
-    LIBS gufo_test_audio gufo_serve_launch
+    LIBS gufo_serve_launch gufo_test_text
     LABELS cpu server http audio correctness
     TIMEOUT 60)
   target_compile_definitions(audio_scenario_test PRIVATE
@@ -1493,14 +1512,14 @@ endfunction()
 
   gufo_add_test(text_scenario_test
     SOURCES tests/serving/text/text_scenario_test.cpp
-    LIBS gufo_serve_launch gufo_cache_fake
+    LIBS gufo_serve_launch gufo_test_text gufo_cache_fake
     LABELS cpu server http correctness
     TIMEOUT 90)
   target_compile_definitions(text_scenario_test PRIVATE
     GUFO_TEXT_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/text/text_scenarios.golden")
 
   add_executable(metrics_golden_test tests/serving/metrics/metrics_golden_test.cpp)
-  target_link_libraries(metrics_golden_test PRIVATE gufo_http)
+  target_link_libraries(metrics_golden_test PRIVATE gufo_test_text)
   target_compile_definitions(metrics_golden_test PRIVATE
     GUFO_METRICS_FIXTURES="${PROJECT_SOURCE_DIR}/tests/fixtures/metrics")
   add_test(NAME metrics_golden_test COMMAND metrics_golden_test)
@@ -1510,14 +1529,14 @@ endfunction()
   # the signals suite forks and signals the serving process
   if (NOT WIN32)
   add_executable(http_server_signals_test tests/protocol/http_server/http_server_signals_test.cpp)
-  target_link_libraries(http_server_signals_test PRIVATE gufo_http)
+  target_link_libraries(http_server_signals_test PRIVATE gufo_test_text)
   add_test(NAME http_server_signals_test COMMAND http_server_signals_test)
   set_tests_properties(http_server_signals_test
     PROPERTIES LABELS "cpu;server;http" TIMEOUT 60)
   endif()
 
   add_executable(audio_websocket_test tests/serving/audio/audio_websocket_test.cpp)
-  target_link_libraries(audio_websocket_test PRIVATE gufo_test_audio)
+  target_link_libraries(audio_websocket_test PRIVATE gufo_test_text)
   target_compile_definitions(audio_websocket_test PRIVATE
     GUFO_VOICE_PAGE="${PROJECT_SOURCE_DIR}/src/serving/audio/src/voice.html"
     GUFO_AUDIO_WEBSOCKET_GOLDEN="${PROJECT_SOURCE_DIR}/tests/serving/audio/audio_websocket_golden.jsonl")
@@ -1526,27 +1545,27 @@ endfunction()
 
   add_executable(speech_segmenter_test
     tests/serving/audio/speech_segmenter_test.cpp)
-  target_link_libraries(speech_segmenter_test PRIVATE gufo_test_audio)
+  target_link_libraries(speech_segmenter_test PRIVATE gufo_test_text)
   add_test(NAME speech_segmenter_test COMMAND speech_segmenter_test)
   set_tests_properties(speech_segmenter_test PROPERTIES
     LABELS "cpu;server;audio" TIMEOUT 30)
   add_executable(websocket_queue_test
     tests/serving/audio/websocket_queue_test.cpp)
-  target_link_libraries(websocket_queue_test PRIVATE gufo_test_audio)
+  target_link_libraries(websocket_queue_test PRIVATE gufo_test_text)
   add_test(NAME websocket_queue_test COMMAND websocket_queue_test)
   set_tests_properties(websocket_queue_test PROPERTIES
     LABELS "cpu;server;audio" TIMEOUT 30)
 
   add_executable(late_cancellation_test
     tests/serving/audio/late_cancellation_test.cpp)
-  target_link_libraries(late_cancellation_test PRIVATE gufo_test_audio)
+  target_link_libraries(late_cancellation_test PRIVATE gufo_test_text)
   add_test(NAME late_cancellation_test COMMAND late_cancellation_test)
   set_tests_properties(late_cancellation_test PROPERTIES
     LABELS "cpu;server;audio" TIMEOUT 30)
 
   add_executable(voice_clear_desync_test
     tests/serving/audio/voice_clear_desync_test.cpp)
-  target_link_libraries(voice_clear_desync_test PRIVATE gufo_test_audio)
+  target_link_libraries(voice_clear_desync_test PRIVATE gufo_test_text)
   add_test(NAME voice_clear_desync_test COMMAND voice_clear_desync_test)
   set_tests_properties(voice_clear_desync_test PROPERTIES
     LABELS "cpu;server;audio" TIMEOUT 120)
@@ -1630,21 +1649,21 @@ endfunction()
 
     gufo_add_test(video_jobs_test
       SOURCES tests/serving/vision/video_jobs_test.cpp
-      LIBS gufo_http ${gufo_minimax_h3_test_libraries}
+      LIBS gufo_test_text ${gufo_minimax_h3_test_libraries}
       LABELS cpu server video minimax-h3 queue cancellation quality
       TIMEOUT 60)
 
     # Video job scenarios with expected transcripts.
     gufo_add_test(video_jobs_scenario_test
       SOURCES tests/serving/vision/video_jobs_scenario_test.cpp
-      LIBS gufo_http ${gufo_minimax_h3_test_libraries}
+      LIBS gufo_test_text ${gufo_minimax_h3_test_libraries}
       LABELS cpu server video minimax-h3 queue cancellation correctness
       TIMEOUT 60)
 
     # Its video server needs the MiniMax H3 provider.
     gufo_add_test(http_replies_test
       SOURCES tests/serving/api/http_replies_test.cpp
-      LIBS gufo_test_audio gufo_http ${gufo_minimax_h3_test_libraries}
+      LIBS gufo_test_text ${gufo_minimax_h3_test_libraries}
       LABELS cpu server http correctness
       TIMEOUT 60)
     target_compile_definitions(http_replies_test PRIVATE
@@ -1652,7 +1671,7 @@ endfunction()
 
     gufo_add_test(http_video_replies_test
       SOURCES tests/serving/api/http_video_replies_test.cpp
-      LIBS gufo_http ${gufo_minimax_h3_test_libraries}
+      LIBS gufo_test_text ${gufo_minimax_h3_test_libraries}
       LABELS cpu server http video minimax-h3 correctness
       TIMEOUT 60)
     target_compile_definitions(http_video_replies_test PRIVATE

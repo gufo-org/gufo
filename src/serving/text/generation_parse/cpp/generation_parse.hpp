@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "src/serving/api/responses_logprobs.hpp"
-#include "src/serving/text/text_generation_backend.hpp"
+#include "src/serving/text/model/cpp/text_defaults.hpp"
 
 struct GufoGeneration;
 struct GufoGenerationConfig;
@@ -46,13 +46,12 @@ struct GenerationMarkup {
 };
 
 /// The markup of the dialect the request admitted, from
-/// `serving/api/generation_host.cpp`.
+/// `serving/text/model/cpp/generation_markup.cpp`.
 GenerationMarkup SelectGenerationMarkup(const std::optional<std::string>& id);
 
 /// What one response is parsed with. `tools` must outlive the parser.
 struct GenerationSetup {
-  TextGenerationBackend::InitialOutputState initial{
-      TextGenerationBackend::InitialOutputState::kContent};
+  ext::InitialOutputState initial{ext::InitialOutputState::kContent};
   ext::ReasoningMarkup reasoning;
   GenerationMarkup markup;
   bool response_format{false};

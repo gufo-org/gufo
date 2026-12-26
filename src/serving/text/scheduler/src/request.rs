@@ -27,6 +27,8 @@ pub enum Phase {
 
 pub struct RequestOptions {
     pub client_id: String,
+    /// The client's limit before any other, 0 without one.
+    pub requested_max_tokens: usize,
     pub start: Instant,
     /// A request still queued then starts its stream all the same.
     pub stream_start: Option<Instant>,
@@ -272,7 +274,7 @@ pub struct Job {
     pub memory_start: Option<Instant>,
 
     session: Option<usize>,
-    pub slot: Option<SlotMetrics>,
+    pub slot: Option<&'static SlotMetrics>,
     processing: bool,
     pub done: bool,
 }
@@ -352,7 +354,7 @@ impl Job {
 
     /// Reserves a session, visible in `/slots` before a potentially slow
     /// admission. The worker holds fewer requests than sessions here.
-    pub fn take_session(&mut self, slots: &[SlotMetrics]) {
+    pub fn take_session(&mut self, slots: &[&'static SlotMetrics]) {
         let common = &self.request.common;
         let mut sessions = lock(&common.sessions);
         if let Some(index) = sessions.iter().position(Option::is_none) {
@@ -372,10 +374,13 @@ impl Job {
     /// both token counters.
     pub fn record_time(&self) {
         let live = &self.request.live;
-        let slot = self.slot.as_ref();
         for (recorded, total, series) in [
-            (&live.prefill_ms, self.numbers.prefill_ms, slot.map(|slot| slot.prefill_seconds)),
-            (&live.decode_ms, self.numbers.decode_ms, slot.map(|slot| slot.decode_seconds)),
+            (
+                &live.prefill_ms,
+                self.numbers.prefill_ms,
+                self.slot.map(|slot| &slot.prefill_seconds),
+            ),
+            (&live.decode_ms, self.numbers.decode_ms, self.slot.map(|slot| &slot.decode_seconds)),
         ] {
             let delta = total - recorded.get();
             if delta > 0.0 {
@@ -385,6 +390,14 @@ impl Job {
                 recorded.set(total);
             }
         }
+    }
+
+    /// Adds the ended request to `/metrics`; `seconds` since it arrived when it
+    /// succeeded.
+    pub fn record(&self, seconds: Option<f64>) {
+        let request = &self.request;
+        let requested = request.options.requested_max_tokens;
+        request.common.metrics.record_ended(&self.numbers, requested, seconds);
     }
 
     /// Hands the result to the client and gives the session back. `failed`:

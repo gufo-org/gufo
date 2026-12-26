@@ -33,6 +33,24 @@ pub struct End {
     pub stop_sequence: Vec<u8>,
 }
 
+impl End {
+    /// As the C interface names it, valid as long as this value.
+    pub fn event(&self) -> GufoSchedulerEvent {
+        GufoSchedulerEvent {
+            kind: EVENT_END,
+            failed: self.failed,
+            numbers: self.numbers,
+            text: Text::within(&self.text),
+            tokens: self.tokens.as_ptr(),
+            token_count: self.tokens.len(),
+            piece_ends: self.piece_ends.as_ptr(),
+            piece_end_count: self.piece_ends.len(),
+            stop_sequence: Text::within(&self.stop_sequence),
+            ..GufoSchedulerEvent::empty()
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Output {
     pub pieces: VecDeque<Piece>,
@@ -122,7 +140,8 @@ impl Job {
     }
 }
 
-enum Next {
+/// What a request's consumer hears next.
+pub enum Event {
     Start,
     Progress(Progress),
     Piece(Piece),
@@ -142,7 +161,9 @@ impl Consumer {
         Self { request, piece: Vec::new(), end: None }
     }
 
-    fn wait(&self, await_start: bool) -> Next {
+    /// Waits for what comes next. Nothing follows the end: a further call never
+    /// returns.
+    pub fn wait(&self, await_start: bool) -> Event {
         let request = &self.request;
         let ready = |output: &Output| {
             output.end.is_some()
@@ -165,18 +186,18 @@ impl Consumer {
             // Admission precedes progress and output, even when the request
             // also ended before the consumer woke.
             if await_start && (due || output.admitted) {
-                return Next::Start;
+                return Event::Start;
             }
             if let Some(progress) = output.progress.take() {
-                return Next::Progress(progress);
+                return Event::Progress(progress);
             }
             if let Some(piece) = output.pieces.pop_front() {
                 output.buffered -= piece.cost;
                 request.common.output_budget.release(piece.cost);
-                return Next::Piece(piece);
+                return Event::Piece(piece);
             }
             if let Some(end) = output.end.take() {
-                return Next::End(end);
+                return Event::End(end);
             }
         }
     }
@@ -188,31 +209,22 @@ impl Consumer {
             return event;
         }
         match self.wait(await_start) {
-            Next::Start => event.kind = EVENT_START,
-            Next::Progress(progress) => {
+            Event::Start => event.kind = EVENT_START,
+            Event::Progress(progress) => {
                 event.kind = EVENT_PROGRESS;
                 event.total = progress.total;
                 event.cached = progress.cached;
                 event.processed = progress.processed;
                 event.time_ms = progress.time_ms;
             }
-            Next::Piece(piece) => {
+            Event::Piece(piece) => {
                 self.piece = piece.text;
                 event.kind = EVENT_PIECE;
                 event.text = Text::within(&self.piece);
                 event.logprobs = piece.logprobs.0;
             }
-            Next::End(end) => {
-                let end = self.end.insert(end);
-                event.kind = EVENT_END;
-                event.failed = end.failed;
-                event.numbers = end.numbers;
-                event.text = Text::within(&end.text);
-                event.tokens = end.tokens.as_ptr();
-                event.token_count = end.tokens.len();
-                event.piece_ends = end.piece_ends.as_ptr();
-                event.piece_end_count = end.piece_ends.len();
-                event.stop_sequence = Text::within(&end.stop_sequence);
+            Event::End(end) => {
+                event = self.end.insert(end).event();
             }
         }
         event

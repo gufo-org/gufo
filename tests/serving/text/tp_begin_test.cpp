@@ -5,12 +5,12 @@
 // and keeps the commands it receives.
 
 #include "src/platform/crypto/sha256.hpp"
-#include "src/serving/text/inference_backend.hpp"
 #include "src/serving/text/tp_serve.hpp"
 #include "tests/serving/api/http_server_test_support.hpp"
 #include "tests/serving/text/text_reply_test_support.hpp"
 #include "tests/serving/text/tp_executor_test_support.hpp"
 #include "tests/support/doctest.hpp"
+#include "tests/support/text/inference_backend.hpp"
 
 namespace {
 

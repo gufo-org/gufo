@@ -249,6 +249,10 @@ struct CheckedHost<'a> {
 
 #[allow(unsafe_code)]
 impl CheckedHost<'_> {
+    fn flush_output(&self) -> unsafe extern "C" fn() {
+        self.host.flush_output.expect("checked by run_command_line")
+    }
+
     /// Writes `text` to standard error through the extension host, as
     /// `std::cerr`, which flushes the commands' `std::cout` output first.
     fn error(&self, text: &[u8]) {
@@ -691,12 +695,12 @@ impl Host for CheckedHost<'_> {
     ) -> (i32, bool) {
         // SAFETY: run_command_line checked the table, which stays valid for
         // the call, as the registry does.
-        let model = unsafe { HostModel::new(&*self.host.text, registry.0) };
+        let model = unsafe { HostModel::new(&*self.host.text, registry.0, self.flush_output()) };
         text_run::run(model, command, request)
     }
     fn bench(&self, registry: &Registry, request: &bench::Request) -> (i32, bool) {
         // SAFETY: as in `prompt`.
-        let model = unsafe { HostModel::new(&*self.host.text, registry.0) };
+        let model = unsafe { HostModel::new(&*self.host.text, registry.0, self.flush_output()) };
         bench_run::run(model, request)
     }
     fn probe(&self) -> i32 {
@@ -759,7 +763,7 @@ impl Host for CheckedHost<'_> {
         let decide = self.host.decide.expect("checked by run_command_line");
         let mut call = DecideCall {
             run,
-            flush_output: self.host.flush_output.expect("checked by run_command_line"),
+            flush_output: self.flush_output(),
             result: Err(decide::DecisionError {
                 message: b"internal error in gufo decide".to_vec(),
                 code: 1,
@@ -998,7 +1002,8 @@ pub(crate) unsafe fn run_text_command(
         && host.open_registry.is_some()
         && host.close_registry.is_some()
         && host.provider_options.is_some()
-        && host.parse_float.is_some())
+        && host.parse_float.is_some()
+        && host.flush_output.is_some())
     {
         return None;
     }

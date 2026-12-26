@@ -11,7 +11,7 @@
 
 namespace gufo::server {
 
-class InferenceBackend;
+class TextModel;
 struct TextServeConfig;
 struct TpServePair;
 
@@ -44,11 +44,11 @@ void StopTpWorker(int signal) noexcept;
 /// failed get a moment to deliver their errors. The watch holds the backend
 /// only while it checks it; the server stops and joins it (the returned
 /// thread) before it releases the backend (`ServeServices::tp_watch`).
-[[nodiscard]] std::jthread WatchTpPair(std::weak_ptr<InferenceBackend> watched);
+[[nodiscard]] std::jthread WatchTpPair(std::weak_ptr<TextModel> watched);
 
 /// Rank 1: runs rank 0's model calls until rank 0 stops, the pair breaks or a
 /// signal arrives, writes its disk halves and ends the process.
-[[noreturn]] void RunTpWorker(InferenceBackend& backend);
+[[noreturn]] void RunTpWorker(TextModel& backend);
 
 }  // namespace gufo::server
 

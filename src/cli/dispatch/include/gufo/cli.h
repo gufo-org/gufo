@@ -9,6 +9,7 @@
 #include "gufo/extension_manager.h"
 #include "gufo/machine_inventory.h"
 #include "gufo/serve_host.h"
+#include "gufo/text_model.h"
 #include "gufo/video_parameters.h"
 
 #ifdef __cplusplus
@@ -542,24 +543,14 @@ typedef struct GufoCliTextProvider {
   bool measures_concurrency;
 } GufoCliTextProvider;
 
-/* The texts are readable until the next call with the model. */
-typedef struct GufoCliTextAnswer {
-  size_t prompt_tokens;
-  /* Of these, taken from the prompt cache. */
-  size_t cached_prompt_tokens;
-  size_t completion_tokens;
-  double prefill_ms;
-  double decode_ms;
-  size_t draft_rounds;
-  size_t draft_tokens;
-  size_t draft_accepted_tokens;
-  size_t lookup_tokens;
-  size_t lookup_accepted_tokens;
-  GufoCliBytes text;
-  /* What encloses the reasoning in `text`; empty without one. */
-  GufoCliBytes reasoning_open;
-  GufoCliBytes reasoning_close;
-} GufoCliTextAnswer;
+/* A loaded runner; readable until `free`. */
+typedef struct GufoCliTextEngine {
+  const GufoTextBackend* backend;
+  /* The command's sampling::SamplingConfig. */
+  const void* sampling;
+  /* What an answer of `prompt` or `chat` generates at most. */
+  size_t max_tokens;
+} GufoCliTextEngine;
 
 typedef void (*GufoCliTextResultFn)(void* context, GufoCliBytes text);
 
@@ -591,33 +582,20 @@ typedef struct GufoCliTextHost {
   bool (*has_engine)(void);
   /* Loads the runner. Returns 0 after giving `result` the model's name, or
      the reason with 1 when it was refused and 2 after an exception. */
-  int32_t (*load)(GufoCliTextModel* model, void* context,
-                  GufoCliTextResultFn result);
+  int32_t (*load)(GufoCliTextModel* model, GufoCliTextEngine* engine,
+                  void* context, GufoCliTextResultFn result);
   /* Adds a message of `role` (`ext::ChatRole`) to the conversation, with the
      images of the command line if asked. */
   bool (*message)(GufoCliTextModel* model, int32_t role, GufoCliBytes content,
                   GufoCliBytes thought, bool with_images, void* context,
                   GufoCliTextResultFn result);
-  /* Answers the conversation, `streamed` as one of several turns; gives
-     `on_text` each piece. */
-  bool (*chat)(GufoCliTextModel* model, bool streamed,
-               GufoCliTextAnswer* answer, void* context,
-               GufoCliTextResultFn on_text, GufoCliTextResultFn result);
-  /* Continues `prompt` without a chat template. */
-  bool (*complete)(GufoCliTextModel* model, GufoCliBytes prompt,
-                   GufoCliTextAnswer* answer, void* context,
-                   GufoCliTextResultFn on_text, GufoCliTextResultFn result);
-  /* One benchmark run, which generates `tokens` tokens: `reuse` what the
-     prompt cache holds, `capture` the prompt for later runs. */
-  bool (*measure)(GufoCliTextModel* model, GufoCliBytes prompt, size_t tokens,
-                  bool reuse, bool capture, GufoCliTextAnswer* answer,
-                  void* context, GufoCliTextResultFn result);
-  bool (*count_tokens)(GufoCliTextModel* model, GufoCliBytes text,
-                       size_t* count, void* context,
-                       GufoCliTextResultFn result);
+  /* The conversation so far with the command's sampling options, for one
+     answer; the caller gives it to `GufoTextModel::release_chat`. */
+  GufoTextModelChat* (*conversation)(const GufoCliTextModel* model,
+                                     GufoTextModelChatFacts* facts);
   void (*free)(GufoCliTextModel* model);
-  /* Gives `result` a text in the encoding of the C++ code; `message`,
-     `prepare`, `complete` and `measure` take texts as they are. */
+  /* Gives `result` a text in the encoding of the C++ code; `message`
+     and `prepare` take texts as they are. */
   void (*native)(GufoCliBytes text, void* context, GufoCliTextResultFn result);
 } GufoCliTextHost;
 

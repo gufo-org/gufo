@@ -5,7 +5,7 @@ use crate::app::{Api, Call, Entry, Methods, answer_call, route_of, routes};
 use crate::ffi::{
     GUFO_API_RUN_INVALID, GUFO_API_RUN_OK, GufoApiCacheEvents, GufoApiCancel,
     GufoApiDecisionRunner, GufoApiFloats, GufoApiHost, GufoApiInputs, GufoApiModelFn,
-    GufoApiModelRunner, GufoApiReport, GufoApiRequestLog, GufoApiTextRunner,
+    GufoApiModelRunner, GufoApiReport, GufoApiRequestLog,
 };
 use crate::host::{Host, Raised, bytes, view};
 use crate::reply::{Answer, Answered};
@@ -192,8 +192,6 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
         device_lost: Some(device_lost),
         ready: Some(ready),
         models: Some(models),
-        props: None,
-        slots: None,
         metrics: None,
         embeddings: NO_MODEL,
         rerank: NO_MODEL,
@@ -211,7 +209,8 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
         video: std::ptr::null(),
         speech: std::ptr::null(),
         transcription: std::ptr::null(),
-        text: GufoApiTextRunner::NONE,
+        text: std::ptr::null(),
+        image_budget_bytes: 0,
         trace_enabled: None,
         trace_request: None,
         trace_response: None,

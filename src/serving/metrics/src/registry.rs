@@ -288,6 +288,19 @@ impl Registry {
         Ok(family)
     }
 
+    /// The series of `family` whose only label has the value `label`, or the
+    /// one without labels for an empty `label`.
+    pub fn series(&self, family: &str, label: &str) -> Option<Arc<Series>> {
+        let families = lock(&self.families);
+        let family = families.iter().find(|candidate| candidate.name == family)?;
+        let labelled = |series: &&Arc<Series>| match series.sorted_labels.as_slice() {
+            [] => label.is_empty(),
+            [(_, value)] => value == label,
+            _ => false,
+        };
+        lock(&family.series).iter().find(labelled).cloned()
+    }
+
     pub fn render(&self) -> String {
         let families: Vec<Arc<Family>> = lock(&self.families).clone();
         let mut out = String::new();

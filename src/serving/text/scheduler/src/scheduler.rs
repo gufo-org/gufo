@@ -4,7 +4,8 @@ use crate::abi::*;
 use crate::budget::{OutputBudget, PromptBudget};
 use crate::host::{Host, Lane, Settings};
 use crate::log::Level;
-use crate::metrics::{Metrics, SlotMetrics};
+use crate::metrics::{SlotMetrics, TextMetrics};
+use crate::output::Consumer;
 use crate::policy::Policy;
 use crate::queue::Queue;
 use crate::request::{Job, Request, RequestOptions};
@@ -12,6 +13,7 @@ use crate::stall::{Stop, monitor};
 use crate::stops::StopFilter;
 use crate::sync::lock;
 use crate::worker::Worker;
+use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -23,7 +25,7 @@ use std::time::Duration;
 pub struct Common {
     pub host: Host,
     pub options: Settings,
-    pub metrics: Metrics,
+    pub metrics: &'static TextMetrics,
     pub output_budget: OutputBudget,
     pub prompt_budget: PromptBudget,
     /// The request on each session. No other lock is taken under this one.
@@ -63,7 +65,7 @@ impl Common {
 
 pub struct Shared {
     pub common: Arc<Common>,
-    pub slots: Vec<SlotMetrics>,
+    pub slots: Vec<&'static SlotMetrics>,
     pub plans: Vec<GufoSchedulerPlan>,
     pub policy: Policy,
     pub queue: Mutex<Queue>,
@@ -83,8 +85,7 @@ impl Shared {
     pub fn new(
         host: Host,
         options: Settings,
-        metrics: Metrics,
-        slots: Vec<SlotMetrics>,
+        metrics: &'static TextMetrics,
         plans: Vec<GufoSchedulerPlan>,
     ) -> Option<Self> {
         let policy = Policy::new(options.profile, options.incremental_prefill)?;
@@ -102,10 +103,10 @@ impl Shared {
                 progress: AtomicU64::new(0),
                 stop: AtomicBool::new(false),
             }),
-            slots,
+            slots: metrics.slots(capacity),
             plans,
             policy,
-            queue: Mutex::new(Queue::new(Arc::clone(&queued), metrics.requests_deferred)),
+            queue: Mutex::new(Queue::new(Arc::clone(&queued), &metrics.requests_deferred)),
             queued,
             arrived: Condvar::new(),
             loop_working: AtomicBool::new(false),
@@ -309,12 +310,11 @@ impl Scheduler {
     pub fn start(
         host: Host,
         options: Settings,
-        metrics: Metrics,
-        slots: Vec<SlotMetrics>,
+        metrics: &'static TextMetrics,
         plans: Vec<GufoSchedulerPlan>,
     ) -> Option<Self> {
         let stall_timeout = Duration::from_millis(options.stall_timeout_ms);
-        let shared = Arc::new(Shared::new(host, options, metrics, slots, plans)?);
+        let shared = Arc::new(Shared::new(host, options, metrics, plans)?);
         // Dropped on a failure below, which ends the threads that did start.
         let mut scheduler = Self { shared, stall: Arc::default(), threads: Vec::new() };
         let shared = Arc::clone(&scheduler.shared);
@@ -329,6 +329,32 @@ impl Scheduler {
             scheduler.threads.push(spawn(Box::new(run))?);
         }
         Some(scheduler)
+    }
+
+    /// Takes over a lane of the host, which goes back with the value.
+    pub fn lane(&self, raw: *mut c_void) -> Lane {
+        self.shared.common.host.lane(raw)
+    }
+
+    pub fn options(&self) -> &GufoSchedulerOptions {
+        &self.shared.common.options
+    }
+
+    pub fn next_id(&self) -> u64 {
+        self.shared.next_id()
+    }
+
+    /// Queues a request, or returns why not.
+    pub fn submit(&self, submission: Submission) -> Result<Consumer, GufoSchedulerRefusal> {
+        self.shared.submit(submission).map(Consumer::new)
+    }
+
+    /// How much of `budget_bytes` prompts may take now, and what queued and
+    /// running requests hold of it.
+    pub fn prompt_budget(&self, budget_bytes: usize) -> (usize, usize) {
+        let common = &self.shared.common;
+        let available = common.host.prompt_bytes_available().unwrap_or(usize::MAX);
+        (budget_bytes.min(available), common.prompt_budget.reserved())
     }
 
     pub fn stats(&self) -> GufoSchedulerStats {

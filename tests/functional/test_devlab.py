@@ -219,7 +219,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(self.models('tests/serving/api/openai_chat_test.cpp', 'tests/serving/api/http_server_test.cpp'), set())
         for path in ('src/serving/api/router/src/chat.rs', 'src/serving/api/router/src/completions.rs',
                      'src/serving/api/router/src/generation.rs', 'src/serving/api/router/src/logprobs.rs',
-                     'src/serving/api/generation_host.cpp'):
+                     'src/serving/text/backend/src/scheduled.rs'):
             with self.subTest(path=path):
                 self.assertEqual(self.models('tests/serving/api/openai_chat_test.cpp', path),
                                  {'flash-next-q4', 'qwen27-q4', 'inkling-2-mini', 'nemochonk-nano', 'qwen4-35b-a3b-q4'})
@@ -360,7 +360,7 @@ class PlanTest(unittest.TestCase):
         embedding = {'embedding-gemma2', 'embedding-gemma2-npu'}
         rerank = {'qwen3-reranker-0.6b'}
         for path, expected in [
-            ('src/serving/text/inference_backend.cpp', llms),
+            ('src/serving/text/model/cpp/text_model.cpp', llms),
             ('src/ext/text.hpp', llms),
             # Two-machine serving and the cache event routes never run on one
             # Devlab device; one LLM covers the single-machine path beside them.

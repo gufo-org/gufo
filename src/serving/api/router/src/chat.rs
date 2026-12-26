@@ -1,18 +1,14 @@
 //! The replies the text model writes to a conversation: Chat Completions,
 //! Responses and Messages, whole and streamed.
 
-use crate::app::Call;
-use crate::ffi::{
-    GUFO_API_BODY_CHAT, GUFO_API_BODY_MESSAGES, GUFO_API_BODY_RESPONSES, GUFO_API_LOG_ERROR,
-    GufoApiLogprob,
-};
-use crate::generation::{Generated, Generation, Listener, Output, Parser, Progress};
-use crate::host::{Host, Raised, bytes};
+use crate::app::{Call, text_cancel};
+use crate::ffi::GUFO_API_LOG_ERROR;
+use crate::generation::{Generation, write_progress};
+use crate::host::{Host, Raised};
 use crate::logprobs::{self, Places};
 use crate::memory::{copy, no_memory};
 use crate::reply::{Answer, Answered, Broken, Ended, Stream, Write};
-use crate::text::{caller, lossy, missing, refused, stopped, stopped_openai};
-use crate::text_model::{Stop, silent};
+use crate::text::{caller, lossy, missing, record, refused, stopped, stopped_openai};
 use gufo_chat_response::Metrics;
 use gufo_chat_response::anthropic::AnthropicOutput;
 use gufo_chat_response::chat::{
@@ -20,6 +16,8 @@ use gufo_chat_response::chat::{
 };
 use gufo_chat_response::responses::{ResponsesConfig, ResponsesOutput};
 use gufo_generation_parse::{Event, Sink, Span};
+use gufo_text_backend::{ChatApi, Generated, Listener, Logprob, Output, Parser, Stop};
+use gufo_text_scheduler::Progress;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -67,21 +65,22 @@ enum Form {
 }
 
 impl Form {
-    fn new(generation: &Generation<'_>, api: u32, streaming: bool) -> Result<Self, Raised> {
+    fn new(generation: &Generation, api: ChatApi, streaming: bool) -> Result<Self, Stop> {
         let model = lossy(generation.model())?;
         Ok(match api {
-            GUFO_API_BODY_RESPONSES => {
+            ChatApi::Responses => {
                 let mut tools = Vec::new();
-                for tool in generation.tools() {
-                    let tool = lossy(bytes(tool))?;
+                let chat = generation.chat()?;
+                for tool in chat.tools() {
+                    let tool = lossy(tool)?;
                     tools.try_reserve(1).map_err(|_| no_memory())?;
                     tools.push(tool);
                 }
                 let mut namespaces = std::collections::BTreeMap::new();
-                for entry in generation.namespaces() {
-                    namespaces.insert(lossy(bytes(&entry.tool))?, lossy(bytes(&entry.name))?);
+                for (tool, name) in chat.namespaces() {
+                    namespaces.insert(lossy(tool)?, lossy(name)?);
                 }
-                let choice = match generation.started.tool_choice {
+                let choice = match generation.wanted.tool_choice {
                     _ if tools.is_empty() => "none",
                     NONE => "none",
                     REQUIRED => "required",
@@ -91,26 +90,26 @@ impl Form {
                     id: random_id("resp_"),
                     created_at: now(),
                     model,
-                    parallel_tool_calls: !tools.is_empty()
-                        && generation.started.parallel_tool_calls,
+                    parallel_tool_calls: !tools.is_empty() && generation.wanted.parallel_tool_calls,
                     tool_choice: choice.to_owned(),
-                    forced_tool_name: lossy(generation.forced_tool())?,
+                    forced_tool_name: lossy(chat.forced_tool())?,
                     tool_definitions_json: tools,
                     namespaces,
-                    cache_persist: generation.started.cache_persist,
-                    top_logprobs: generation.logprobs(),
+                    cache_persist: generation.wanted.cache_persist,
+                    top_logprobs: generation.wanted.logprobs,
                 };
                 Self::Responses {
-                    output: ResponsesOutput::new(config, streaming)?,
+                    output: ResponsesOutput::new(config, streaming).map_err(Raised::from)?,
                     open: None,
-                    places: generation.logprobs().map(Places::new),
+                    places: generation.wanted.logprobs.map(Places::new),
                 }
             }
-            GUFO_API_BODY_MESSAGES => {
-                Self::Messages(AnthropicOutput::new(random_id("msg_"), model, streaming)?)
-            }
+            ChatApi::Messages => Self::Messages(
+                AnthropicOutput::new(random_id("msg_"), model, streaming).map_err(Raised::from)?,
+            ),
             _ => Self::Chat {
-                stream: ChatStream::new(random_id("chatcmpl-"), now(), model)?,
+                stream: ChatStream::new(random_id("chatcmpl-"), now(), model)
+                    .map_err(Raised::from)?,
                 pending: String::new(),
             },
         })
@@ -123,7 +122,7 @@ const REQUIRED: u32 = 2;
 
 /// Takes the parser's events and sends them on.
 struct Reply<'r, 'w> {
-    generation: &'r Generation<'r>,
+    generation: &'r Generation,
     form: Form,
     /// `None` for a whole reply.
     write: Option<&'r mut Write<'w>>,
@@ -151,7 +150,7 @@ impl Reply<'_, '_> {
         match sent {
             Ok(true) => return true,
             Ok(false) => self.connected = false,
-            Err(raised) => self.failure = Some(Stop::Threw(raised)),
+            Err(raised) => self.failure = Some(raised.into()),
         }
         self.generation.cancel();
         false
@@ -244,7 +243,7 @@ impl Reply<'_, '_> {
     }
 
     fn progress(&mut self, progress: Progress) -> Result<bool, Raised> {
-        let json = crate::json::object(|json| progress.write(json))?;
+        let json = crate::json::object(|json| write_progress(progress, json))?;
         let json = lossy(&json)?;
         let write = sender!(self);
         Ok(match &mut self.form {
@@ -255,10 +254,10 @@ impl Reply<'_, '_> {
     }
 
     /// Notes a piece's probabilities before its text is parsed.
-    fn note(&mut self, text: &[u8], values: Option<&[GufoApiLogprob]>) -> Result<(), Raised> {
+    fn note(&mut self, text: &[u8], values: Option<&[Logprob]>) -> Result<(), Raised> {
         match &mut self.form {
             Form::Chat { pending, .. } => {
-                if let (Some(count), Some(values)) = (self.generation.logprobs(), values) {
+                if let (Some(count), Some(values)) = (self.generation.wanted.logprobs, values) {
                     *pending = lossy(&logprobs::chat(values, count)?)?;
                 }
             }
@@ -281,10 +280,10 @@ impl Reply<'_, '_> {
     }
 
     /// Ends the reply; the body of a whole one.
-    fn complete(&mut self, generated: &Generated<'_>, metrics: &Metrics) -> Result<String, Raised> {
-        let finish = generated.finish_reason().into();
-        let stop = lossy(generated.stop_sequence())?;
-        let started = self.generation.started;
+    fn complete(&mut self, generated: &Generated, metrics: &Metrics) -> Result<String, Raised> {
+        let finish = generated.finish().into();
+        let stop = lossy(&generated.stop_sequence)?;
+        let started = self.generation.wanted;
         let calls = self.calls > 0;
         let write = sender!(self);
         Ok(match &mut self.form {
@@ -355,7 +354,7 @@ impl Listener for Follow<'_, '_, '_> {
         self.reply.begin()
     }
 
-    fn piece(&mut self, text: &[u8], logprobs: Option<&[GufoApiLogprob]>) -> bool {
+    fn piece(&mut self, text: &[u8], logprobs: Option<&[Logprob]>) -> bool {
         if let Err(raised) = self.reply.note(text, logprobs) {
             return self.reply.sent(Err(raised));
         }
@@ -408,9 +407,9 @@ fn follow(reply: &mut Reply<'_, '_>, facts: &mut Facts) -> Result<String, Stop> 
         return Err(failure);
     }
     let generated = generated?;
-    let metrics = generated.metrics().ok_or_else(silent)?;
-    facts.details = copy(generated.log_details()).map_err(Stop::Threw)?;
-    generation.record();
+    let metrics = generated.metrics();
+    facts.details = generated.log_details().into_bytes();
+    record(&generated);
     facts.timing = timing(&metrics);
     if generated.cancelled() || !follow.reply.begin() {
         return follow.reply.failure.take().map_or(Ok(String::new()), Err);
@@ -419,26 +418,26 @@ fn follow(reply: &mut Reply<'_, '_>, facts: &mut Facts) -> Result<String, Stop> 
         follow.reply.failure.take().map_or(ended, Err)
     };
     if !heard {
-        let fed = follow.parser.feed(generated.text(), follow.reply);
+        let fed = follow.parser.feed(&generated.text, follow.reply);
         if !end(&mut follow, fed)? {
             return Ok(String::new());
         }
     }
     if let Form::Responses { places: Some(places), .. } = &mut follow.reply.form {
-        places.push(b"", None, true).map_err(Stop::Threw)?;
+        places.push(b"", None, true).map_err(Stop::from)?;
     }
-    let interrupted = generated.finish_reason() != gufo_chat_response::GufoChatFinishReason::Stop;
+    let interrupted = generated.finish() != gufo_chat_response::GufoChatFinishReason::Stop;
     let finished = follow.parser.finish(interrupted, follow.reply);
     if !end(&mut follow, finished)? {
         return Ok(String::new());
     }
-    follow.reply.complete(&generated, &metrics).map_err(Stop::Threw)
+    follow.reply.complete(&generated, &metrics).map_err(Stop::from)
 }
 
 /// The words of an exception; `None` for one without any.
 fn words(stop: &Stop) -> Option<&[u8]> {
     match stop {
-        Stop::TooLong(message) | Stop::Invalid(message) | Stop::Threw(Raised(message)) => {
+        Stop::TooLong { message, .. } | Stop::Invalid(message) | Stop::Threw(message) => {
             Some(message)
         }
         Stop::Generation(refusal) => Some(&refusal.message),
@@ -449,7 +448,7 @@ fn words(stop: &Stop) -> Option<&[u8]> {
 /// An error that nothing of the reply precedes.
 pub fn unsent(stop: Stop) -> Broken {
     match stop {
-        Stop::TooLong(message) | Stop::Invalid(message) => Broken::Raised(Raised(message)),
+        Stop::TooLong { message, .. } | Stop::Invalid(message) => Broken::Raised(Raised(message)),
         stop => {
             stopped(stop).map_or_else(Broken::Raised, |answer| Broken::Instead(Box::new(answer)))
         }
@@ -461,7 +460,7 @@ pub fn unsent(stop: Stop) -> Broken {
 pub fn broken_off(host: &Host, stop: Stop) -> Result<(Vec<u8>, String), Broken> {
     let Some(message) = words(&stop) else { return Err(unsent(stop)) };
     let code = match &stop {
-        Stop::Generation(refusal) => refusal.code.clone(),
+        Stop::Generation(refusal) => refusal.code.name().to_owned(),
         _ => {
             host.log(GUFO_API_LOG_ERROR, "chat", message);
             "generation_failed".to_owned()
@@ -473,13 +472,13 @@ pub fn broken_off(host: &Host, stop: Stop) -> Result<(Vec<u8>, String), Broken> 
 
 fn streamed(
     host: &Host,
-    generation: &Generation<'_>,
-    api: u32,
+    generation: &Generation,
+    api: ChatApi,
     write: &mut Write<'_>,
 ) -> Result<Ended, Broken> {
     let mut reply = Reply {
         generation,
-        form: Form::new(generation, api, true)?,
+        form: Form::new(generation, api, true).map_err(unsent)?,
         write: Some(write),
         started: false,
         connected: true,
@@ -487,7 +486,7 @@ fn streamed(
         failure: None,
     };
     let mut facts = Facts::default();
-    let ended = if generation.started.return_progress && !reply.begin() {
+    let ended = if generation.wanted.return_progress && !reply.begin() {
         reply.failure.take().map_or(Ok(String::new()), Err)
     } else {
         follow(&mut reply, &mut facts)
@@ -541,44 +540,44 @@ impl Sink for Parsed {
     }
 }
 
-fn whole_chat(generation: &Generation<'_>) -> Result<(String, Facts), Stop> {
+fn whole_chat(generation: &Generation) -> Result<(String, Facts), Stop> {
     let generated = generation.run(None)?;
-    let metrics = generated.metrics().ok_or_else(silent)?;
+    let metrics = generated.metrics();
     // A cancelled reply has only the text so far; a stream ends before this.
     let enforce = !generated.cancelled()
-        && generated.finish_reason() == gufo_chat_response::GufoChatFinishReason::Stop;
+        && generated.finish() == gufo_chat_response::GufoChatFinishReason::Stop;
     let mut parsed = Parsed::default();
-    let ended = generation.parse(generated.text(), enforce, &mut parsed);
+    let ended = generation.chat()?.parse(&generated.text, enforce, &mut parsed);
     if let Some(raised) = parsed.failure {
-        return Err(Stop::Threw(raised));
+        return Err(raised.into());
     }
     ended?;
-    let logprobs = match generation.logprobs() {
-        Some(count) => logprobs::chat_whole(generated.logprobs(), count).and_then(|l| lossy(&l)),
+    let logprobs = match generation.wanted.logprobs {
+        Some(count) => logprobs::chat_whole(&generated.logprobs, count).and_then(|l| lossy(&l)),
         None => Ok(String::new()),
     };
     let body = non_streaming_response(&NonStreamingInput {
         id: &random_id("chatcmpl-"),
         created: now(),
-        model: &lossy(generation.model()).map_err(Stop::Threw)?,
+        model: &lossy(generation.model()).map_err(Stop::from)?,
         reasoning: &parsed.reasoning,
         text: &parsed.text,
         calls: &parsed.calls,
-        logprobs_json: &logprobs.map_err(Stop::Threw)?,
-        finish_reason: generated.finish_reason().into(),
-        cache_persist: generation.started.cache_persist,
+        logprobs_json: &logprobs.map_err(Stop::from)?,
+        finish_reason: generated.finish().into(),
+        cache_persist: generation.wanted.cache_persist,
         metrics: &metrics,
     })
-    .map_err(|error| Stop::Threw(error.into()))?;
-    generation.record();
-    let details = copy(generated.log_details()).map_err(Stop::Threw)?;
+    .map_err(|error| Stop::from(Raised::from(error)))?;
+    record(&generated);
+    let details = generated.log_details().into_bytes();
     Ok((body, Facts { details, timing: timing(&metrics) }))
 }
 
-fn whole_reply(generation: &Generation<'_>, api: u32) -> Result<(String, Facts), Stop> {
+fn whole_reply(generation: &Generation, api: ChatApi) -> Result<(String, Facts), Stop> {
     let mut reply = Reply {
         generation,
-        form: Form::new(generation, api, false).map_err(Stop::Threw)?,
+        form: Form::new(generation, api, false)?,
         write: None,
         started: false,
         connected: true,
@@ -591,35 +590,36 @@ fn whole_reply(generation: &Generation<'_>, api: u32) -> Result<(String, Facts),
 }
 
 /// The answer to a request that ended without a reply.
-fn unanswered(api: u32, stop: Stop) -> Result<Answer, Raised> {
+fn unanswered(api: ChatApi, stop: Stop) -> Result<Answer, Raised> {
     match stop {
         // Chat Completions calls the scheduler's refusal an answer.
-        Stop::Generation(refusal) if api == GUFO_API_BODY_CHAT => refused(&refusal),
-        stop if api == GUFO_API_BODY_CHAT => stopped_openai(stop),
+        Stop::Generation(refusal) if api == ChatApi::Chat => refused(&refusal),
+        stop if api == ChatApi::Chat => stopped_openai(stop),
         stop => stopped(stop),
     }
 }
 
-fn answer<'a>(host: &'a Host, call: &'a Call<'a>, api: u32) -> Result<Answered<'a>, Raised> {
+fn answer<'a>(host: &'a Host, call: &'a Call<'a>, api: ChatApi) -> Result<Answered<'a>, Raised> {
     if host.device_lost() {
         return Ok(Answer::device_lost(host.device_lost_message()));
     }
-    let Some(model) = host.text() else { return Ok(missing()) };
-    let started = Generation::start_chat(model, caller(call), api, call.body, call.cancel);
+    let Some(backend) = host.text() else { return Ok(missing()) };
+    let started = {
+        let cancel = text_cancel(&call.cancel);
+        let budget = host.image_budget_bytes();
+        Generation::start_chat(backend, caller(call), (api, call.body), budget, cancel)
+    };
     let generation = match started {
         Ok(generation) => generation,
         Err(stop) => return unanswered(api, stop),
     };
-    if generation.started.stream {
-        let defer = !generation.started.return_progress;
+    if generation.wanted.stream {
+        let defer = !generation.wanted.return_progress;
         let run = move |write: &mut Write<'_>| streamed(host, &generation, api, write);
         return Ok(Stream { events: true, defer, run: Box::new(run) }.answer());
     }
-    let whole = if api == GUFO_API_BODY_CHAT {
-        whole_chat(&generation)
-    } else {
-        whole_reply(&generation, api)
-    };
+    let whole =
+        if api == ChatApi::Chat { whole_chat(&generation) } else { whole_reply(&generation, api) };
     match whole {
         Ok((body, facts)) => Ok(facts.answer(body.into_bytes())),
         Err(stop) => unanswered(api, stop),
@@ -627,13 +627,13 @@ fn answer<'a>(host: &'a Host, call: &'a Call<'a>, api: u32) -> Result<Answered<'
 }
 
 pub fn completions<'a>(host: &'a Host, call: &'a Call<'a>) -> Result<Answered<'a>, Raised> {
-    answer(host, call, GUFO_API_BODY_CHAT)
+    answer(host, call, ChatApi::Chat)
 }
 
 pub fn responses<'a>(host: &'a Host, call: &'a Call<'a>) -> Result<Answered<'a>, Raised> {
-    answer(host, call, GUFO_API_BODY_RESPONSES)
+    answer(host, call, ChatApi::Responses)
 }
 
 pub fn messages<'a>(host: &'a Host, call: &'a Call<'a>) -> Result<Answered<'a>, Raised> {
-    answer(host, call, GUFO_API_BODY_MESSAGES)
+    answer(host, call, ChatApi::Messages)
 }

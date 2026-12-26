@@ -10,21 +10,13 @@
 namespace gufo::server {
 
 class AudioService;
-class TextGenerationBackend;
 
 /// What /v1/models lists of the services that are set, in listing order. The
 /// routes add the text model and the models whose Rust service they ask.
 void VisitModels(const AudioService* tts, const AudioService* asr,
                  const std::function<void(const GufoApiModel&)>& add);
-/// What /props and /slots say of the text model; the routes read its record.
-void VisitProps(const TextGenerationBackend& b,
-                const std::function<void(const GufoApiProps&)>& visit);
-void VisitSlots(const TextGenerationBackend& b,
-                const std::function<void(const GufoApiSlot&)>& visit);
-
-/// Renders /metrics of the first of these that is set; empty without one.
+/// Renders /metrics of the speech recognition model; empty without one.
 std::function<std::string()> MetricsEndpoint(
-    const std::shared_ptr<TextGenerationBackend>& text,
     const std::shared_ptr<AudioService>& asr);
 
 }  // namespace gufo::server

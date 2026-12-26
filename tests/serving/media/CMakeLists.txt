@@ -1,6 +1,6 @@
 gufo_add_test(media_video_test
   SOURCES media_video_test.cpp
-  LIBS gufo_http
+  LIBS gufo_test_text
   LABELS cpu server correctness
   TIMEOUT 60
   SKIP_RETURN_CODE 77)

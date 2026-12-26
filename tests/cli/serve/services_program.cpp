@@ -22,7 +22,7 @@
 #include "src/cli/cli_host.hpp"
 #include "src/cli/program_host.hpp"
 #include "src/cli/serve/serve_request.hpp"
-#include "src/cli/text/text_model.hpp"
+#include "src/cli/text/loaded_text.hpp"
 #include "src/cli/video/video.hpp"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/serving/launch/serve_launch.hpp"

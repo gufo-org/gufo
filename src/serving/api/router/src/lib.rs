@@ -35,7 +35,6 @@ mod socket;
 mod speech;
 mod stod;
 mod text;
-mod text_model;
 mod transcription;
 mod unavailable;
 mod utf8;
@@ -58,6 +57,8 @@ mod serve_tests;
 mod speech_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod text_fake;
 #[cfg(test)]
 mod text_tests;
 #[cfg(test)]

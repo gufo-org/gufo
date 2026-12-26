@@ -65,8 +65,8 @@ impl Model for Fake {
     ) -> Result<(), Vec<u8>> {
         self.log(format!("{role:?} {} ({}) {with_images}", text(content), text(thought)))
     }
-    fn chat(&mut self, streamed: bool, _: &mut dyn FnMut(&[u8])) -> Result<Answer, Vec<u8>> {
-        self.log(format!("chat {streamed}"))?;
+    fn chat(&mut self, _: &mut dyn FnMut(&[u8])) -> Result<Answer, Vec<u8>> {
+        self.log("chat".into())?;
         Ok(self.next())
     }
     fn complete(&mut self, prompt: &[u8], _: &mut dyn FnMut(&[u8])) -> Result<Answer, Vec<u8>> {
@@ -148,7 +148,7 @@ fn ctrl_d_after_an_unfinished_line_ends_the_conversation() {
     let mut fake = Fake::default();
     let mut typed = Terminal([&b"last"[..], b"", b"never\n"].into());
     converse(&mut fake, &Request::default(), &mut typed).unwrap();
-    let expected = ["User last () true", "chat true", "Assistant  () false"];
+    let expected = ["User last () true", "chat", "Assistant  () false"];
     assert_eq!(*fake.calls.borrow(), expected);
 }
 
@@ -164,10 +164,10 @@ fn a_conversation_keeps_its_history() {
     let expected = [
         "System brief () false",
         "User first () true",
-        "chat true",
+        "chat",
         "Assistant one (why) false",
         "User second () false",
-        "chat true",
+        "chat",
         "Assistant two () false",
     ];
     assert_eq!(*fake.calls.borrow(), expected);

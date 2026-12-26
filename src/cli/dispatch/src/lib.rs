@@ -32,6 +32,7 @@ mod report_file;
 mod sampling;
 mod serve;
 mod speak;
+mod text_engine;
 mod text_host;
 mod text_run;
 mod transcribe;

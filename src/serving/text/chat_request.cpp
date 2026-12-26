@@ -489,14 +489,15 @@ RefusedRequest ChatRejection(int status, std::string message,
   return rejection;
 }
 
-ChatDecodeEnvironment ChatEnvironment(const TextGenerationBackend& backend) {
-  const auto served = backend.served();
+ChatDecodeEnvironment ChatEnvironment(const ModelRecord& served,
+                                      const ReasoningOptions& reasoning,
+                                      const SamplingDefaults& sampling) {
   return {
       .model_id = std::string(served.name()),
       .accepts_images = served.settings().images,
       .lora_count = served.settings().lora_count,
-      .reasoning_defaults = backend.reasoning_defaults(),
-      .sampling_defaults = backend.sampling_defaults(),
+      .reasoning_defaults = reasoning,
+      .sampling_defaults = sampling,
       .serves_model =
           [served](std::string_view name) { return served.Serves(name); },
       .read_image =

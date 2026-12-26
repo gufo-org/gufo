@@ -24,7 +24,7 @@ namespace gufo::server {
 
 class ApiHost;
 class AudioService;
-class InferenceBackend;
+class TextModel;
 
 /// A model whose Rust service belongs to the serve command; its kind has the
 /// service.
@@ -48,7 +48,7 @@ struct OwnedModel {
 
 /// The services one modality loads; the server answers for whichever are set.
 struct ServeServices {
-  std::shared_ptr<InferenceBackend> backend;
+  std::shared_ptr<TextModel> backend;
   std::shared_ptr<AudioService> tts;
   std::shared_ptr<AudioService> asr;
   OwnedModel model;

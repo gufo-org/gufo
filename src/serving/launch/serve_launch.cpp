@@ -23,7 +23,7 @@
 #include "src/serving/launch/serve_host/cpp/serve_bytes.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "src/serving/launch/serve_process.hpp"
-#include "src/serving/text/inference_backend.hpp"
+#include "src/serving/text/model/cpp/text_model.hpp"
 
 namespace gufo::server {
 namespace {
@@ -210,15 +210,16 @@ ServeLaunchContext::~ServeLaunchContext() = default;
 
 GufoServedModel ServeLaunchContext::Served() {
   routes_ = std::make_unique<ApiHost>(
-      ServedModels{.backend = services_.backend,
-                   .tts = services_.tts,
-                   .asr = services_.asr,
-                   .embeddings = services_.model.embeddings,
-                   .rerank = services_.model.rerank,
-                   .decisions = services_.model.decisions,
-                   .media = services_.model.media,
-                   .images = services_.model.images,
-                   .video = services_.model.video},
+      ServedModels{
+          .text = services_.backend ? services_.backend->backend() : nullptr,
+          .tts = services_.tts,
+          .asr = services_.asr,
+          .embeddings = services_.model.embeddings,
+          .rerank = services_.model.rerank,
+          .decisions = services_.model.decisions,
+          .media = services_.model.media,
+          .images = services_.model.images,
+          .video = services_.model.video},
       ApiLimits{.max_request_body_bytes = server_.max_request_body_bytes,
                 .max_connections = server_.max_connections},
       [] { gufo_api_device_lost(&ServerProcess()); });

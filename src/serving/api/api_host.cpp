@@ -2,32 +2,45 @@
 
 #include <gufo/api.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <string_view>
 #include <utility>
 
+#include "src/formats/image/image.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/logging/trace.hpp"
 #include "src/serving/api/cache_events_host.hpp"
 #include "src/serving/api/model_facts_host.hpp"
 #include "src/serving/api/model_service_host.hpp"
-#include "src/serving/api/text_runner_host.hpp"
 #include "src/serving/audio/cpp/audio_service.hpp"
+#include "src/serving/text/model/cpp/text_error.hpp"
 
 namespace gufo::server {
+namespace {
+
+/// Encoded bytes all images of one request may read under a request body
+/// limit of `max_body_bytes`: what the body can carry as base64, and at least
+/// core::kMaxEncodedImageBytes, which also bounds each image.
+constexpr std::size_t RequestImageBudgetBytes(
+    std::size_t max_body_bytes) noexcept {
+  return std::max(core::kMaxEncodedImageBytes, max_body_bytes / 4 * 3);
+}
+
+}  // namespace
 
 ApiHost::ApiHost(ServedModels models, const ApiLimits& limits,
                  std::function<void()> on_device_lost)
     : models_(std::move(models)),
       on_device_lost_(std::move(on_device_lost)),
-      metrics_(MetricsEndpoint(models_.backend, models_.asr)) {
-  if (models_.backend != nullptr)
-    text_host_ = std::make_unique<TextHostContext>(
-        models_.backend.get(),
-        RequestImageBudgetBytes(limits.max_request_body_bytes));
+      image_budget_bytes_(
+          RequestImageBudgetBytes(limits.max_request_body_bytes)),
+      metrics_(MetricsEndpoint(models_.asr)) {
   // Experimental (--cache-events).
-  if (auto log = cache::CheckpointEventLog::Active(); models_.backend && log)
+  if (auto log = cache::CheckpointEventLog::Active();
+      models_.text != nullptr && log)
     cache_events_ =
         std::make_unique<CacheEvents>(std::move(log), limits.max_connections);
 }
@@ -88,26 +101,6 @@ GufoApiHost ApiHost::Table() const {
       return true;
     });
   };
-  if (models_.backend != nullptr) {
-    host.props = [](void* context, GufoApiPropsFn visit,
-                    GufoHttpBytesSink error, void* out) noexcept -> int {
-      const auto& self = *static_cast<const ApiHost*>(context);
-      return Ask(error, out, [&] {
-        VisitProps(*self.models_.backend,
-                   [&](const GufoApiProps& props) { visit(out, &props); });
-        return true;
-      });
-    };
-    host.slots = [](void* context, GufoApiSlotFn visit, GufoHttpBytesSink error,
-                    void* out) noexcept -> int {
-      const auto& self = *static_cast<const ApiHost*>(context);
-      return Ask(error, out, [&] {
-        VisitSlots(*self.models_.backend,
-                   [&](const GufoApiSlot& slot) { visit(out, &slot); });
-        return true;
-      });
-    };
-  }
   if (metrics_) {
     host.metrics = [](void* context, GufoHttpBytesSink text,
                       GufoHttpBytesSink error, void* out) noexcept -> int {
@@ -123,8 +116,8 @@ GufoApiHost ApiHost::Table() const {
   host.rerank = models_.rerank;
   host.decisions = models_.decisions;
   host.media = models_.media;
-  if (text_host_)
-    host.text = TextHost(*text_host_);
+  host.text = models_.text;
+  host.image_budget_bytes = image_budget_bytes_;
   host.images = models_.images;
   host.video = models_.video;
   if (models_.asr != nullptr && models_.asr->ready())
@@ -173,8 +166,6 @@ GufoApiHost ApiHost::Table() const {
 }
 
 std::optional<std::string> ApiHost::ready_model() const {
-  if (models_.backend != nullptr && models_.backend->ready())
-    return models_.backend->model_id();
   if (models_.asr != nullptr && models_.asr->ready())
     return models_.asr->model_id();
   if (models_.tts != nullptr && models_.tts->ready())
@@ -183,7 +174,6 @@ std::optional<std::string> ApiHost::ready_model() const {
 }
 
 bool ApiHost::device_lost(bool lost) {
-  lost = lost || (models_.backend != nullptr && models_.backend->device_lost());
   if (!lost)
     return false;
   if (on_device_lost_ &&

@@ -95,7 +95,7 @@ endif()
 if (ENGINE_ENABLE_HIP)
   gufo_add_test(serve_provider_options_test
     SOURCES serve_provider_options_test.cpp
-    LIBS gufo_serving gufo_llm_cli
+    LIBS gufo_test_text gufo_llm_cli
     LABELS hip gpu server cli extensions core-gpu)
 endif()
 
