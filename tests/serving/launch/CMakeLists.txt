@@ -11,3 +11,9 @@ gufo_add_test(device_lost_shutdown_test
   LABELS cpu server http correctness
   TIMEOUT 60
   DISCOVER)
+gufo_add_test(device_lost_text_test
+  SOURCES device_lost_text_test.cpp
+  LIBS gufo_serve_launch gufo_cache_fake
+  LABELS cpu server http correctness
+  TIMEOUT 60
+  DISCOVER)
