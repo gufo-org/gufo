@@ -12,11 +12,12 @@
 # XDomain is unregistered by a workqueue that can wait on verbs users (no
 # disassociate_ucontext in thunderbolt_ibverbs), and an unbind then blocks in
 # flush_workqueue with the NHI device lock held. It runs on one host of the pair only
-# (linkKick), so the two hosts never kick at the same moment.
+# (linkKick), so the two hosts never kick at the same moment. Other Thunderbolt
+# controllers in the host are never touched.
 
 min_uptime=300 # the peer may still be booting
 dead_for=240   # a cable must have had no link this long
-max_kicks=3    # per domain and boot
+max_kicks=3    # per router and boot
 
 drv=/sys/bus/pci/drivers/thunderbolt
 devs=/sys/bus/thunderbolt/devices
@@ -28,13 +29,19 @@ grep -q '^thunderbolt ' /proc/modules || exit 0
 now=$(date +%s)
 mkdir -p "$state_dir"
 
-# Whatever happens below, every Strix Halo NHI ends up bound again.
+# Whether a PCI device is a Strix Halo USB4 host router: AMD 1022:158d or 1022:158e.
+is_strix_halo_nhi() {
+  [ "$(cat "$1/vendor")" = 0x1022 ] || return 1
+  case $(cat "$1/device") in 0x158d | 0x158e) ;; *) return 1 ;; esac
+}
+
+# Whatever happens below, every Strix Halo NHI ends up bound again: the loop must unbind
+# no other.
 # shellcheck disable=SC2329 # called from the EXIT trap
 rebind() {
   local d
   for d in /sys/bus/pci/devices/*; do
-    [ "$(cat "$d/vendor")" = 0x1022 ] || continue
-    case $(cat "$d/device") in 0x158d | 0x158e) ;; *) continue ;; esac
+    is_strix_halo_nhi "$d" || continue
     if [ ! -e "$d/driver" ]; then
       basename "$d" >"$drv/bind" 2>/dev/null || log "could not bind $(basename "$d")"
     fi
@@ -46,7 +53,10 @@ for dom in "$devs"/domain[0-9]*; do
   [ -e "$dom" ] || continue
   n=${dom##*domain}
   nhi=$(basename "$(dirname "$(readlink -f "$dom")")")
-  down=$state_dir/domain$n-down-since
+  d=/sys/bus/pci/devices/$nhi
+  is_strix_halo_nhi "$d" || continue
+  # By PCI address: a rebound NHI can come back under another domain number.
+  down=$state_dir/$nhi-down-since
 
   # Leftovers of an earlier unbind with a peer connected: only a reboot clears them.
   # Any other XDomain entry (live, or still being torn down): not idle, leave it.
@@ -105,14 +115,17 @@ for dom in "$devs"/domain[0-9]*; do
     continue
   fi
 
-  kicks=$(cat "$state_dir/domain$n-kicks" 2>/dev/null || echo 0)
+  kicks=$(cat "$state_dir/$nhi-kicks" 2>/dev/null || echo 0)
   if [ "$kicks" -ge "$max_kicks" ]; then
     log "domain$n ($nhi): still no link after $kicks resets this boot; leaving it"
     continue
   fi
-  echo $((kicks + 1)) >"$state_dir/domain$n-kicks"
+  if ! grep -qw acpi "$d/reset_method"; then
+    log "domain$n ($nhi): no link, but no ACPI reset either; leaving it"
+    continue
+  fi
+  echo $((kicks + 1)) >"$state_dir/$nhi-kicks"
   log "domain$n ($nhi): no link for $((now - since)) s; resetting its router ($((kicks + 1))/$max_kicks)"
-  d=/sys/bus/pci/devices/$nhi
   echo "$nhi" >"$drv/unbind"
   saved=$(cat "$d/reset_method")
   echo acpi >"$d/reset_method"

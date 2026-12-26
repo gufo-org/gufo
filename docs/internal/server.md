@@ -1810,10 +1810,11 @@ reference. What it configures, and why:
 - **Link kick** (`linkKick`, one host of the pair). When both hosts reset
   their routers at nearly the same time, a cable can stay down. Five minutes
   after boot, once a cable has had no XDomain for 4 min, the timer resets that
-  router alone, up to three times per boot. It never touches a cable that is up,
-  slow or stale, or a domain with any XDomain entry or `usb4_rdma` device: an
-  unbind while the XDomain is being torn down can block with the NHI device
-  lock held.
+  router alone, up to three times per boot. It only resets the Strix Halo NHIs
+  (1022:158d/158e), never another Thunderbolt controller in the host. It never
+  touches a cable that is up, slow or stale, or a domain with any XDomain entry
+  or `usb4_rdma` device: an unbind while the XDomain is being torn down can
+  block with the NHI device lock held.
 - **Tools.** `gufo-usb4-status` is read-only: partners, lane speed and lanes,
   stale XDomains, port link state and this boot's H2H and link-kick lines.
   `gufo-usb4-tune` sets the three run-time DMA-BUF parameters (range-checked)
