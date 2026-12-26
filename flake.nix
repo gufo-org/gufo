@@ -368,6 +368,13 @@
                 "tests/fixtures/tls/server.key"
                 "tests/fixtures/tls/server.pem"
                 "tests/ext/extension_manager/http_client_expected.json"
+                # Read by the gufo-text-scheduler tests.
+                "tests/fixtures/metrics/text_server.golden"
+                # Read by the gufo-audio tests.
+                "tests/fixtures/audio/aac-lc.m4a"
+                "tests/fixtures/audio/alac.m4a"
+                "tests/fixtures/audio/opus.mp4"
+                "tests/fixtures/audio/vorbis-first.ogg"
                 # Read by the gufo-media-service tests.
                 "tests/serving/media/media_jobs.golden"
               ] ++ builtins.concatMap (parent: map (name: "${parent}/${name}/Cargo.toml") (builtins.filter
