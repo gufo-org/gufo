@@ -29,7 +29,7 @@ impl Exit {
     pub const CHECKED: Self = Self(0);
     pub const FAILED: Self = Self(1);
     pub const USAGE: Self = Self(2);
-    /// The host rethrows what `open_runner` threw.
+    /// The host rethrows a callback's exception, or reports a launcher bug.
     pub const RETHROW: Self = Self(-1);
     /// [`Exit::USAGE`], after which the front end prints the usage.
     pub const USAGE_HELP: Self = Self(-2);

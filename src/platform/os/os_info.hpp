@@ -21,6 +21,15 @@ std::size_t PageSizeBytes();
 /// when the OS cannot answer.
 std::uint64_t AvailableMemoryBytes();
 
+/// Memory in bytes that Windows can still let processes commit: RAM plus page
+/// files, less what every process has committed. GPU memory counts against
+/// it. Past this limit allocations fail in every process, the GPU driver's
+/// included, however much RAM is free. Windows grows a page file only once the
+/// current limit is reached, so what the files can still grow by counts too.
+/// Nullopt on Linux, which has no such limit by default, and when Windows
+/// cannot answer.
+std::optional<std::uint64_t> AvailableCommitBytes();
+
 /// Id of the running process. Used to make temporary output names
 /// collision-free between concurrent processes.
 int ProcessId() noexcept;
