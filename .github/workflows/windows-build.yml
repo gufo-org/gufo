@@ -70,6 +70,11 @@ jobs:
       SDK_TARBALL: therock-dist-windows-gfx1151-10.1.0.tar.gz
       SDK_URL: https://stable.repo.amd.com/rocm/core/tarball/therock-dist-windows-gfx1151-10.1.0.tar.gz
       SDK_SHA256: 42698635d66eee273fd0ef580b68494aa2363a4fa6cf733db7806438863a8136
+      # ROCm 10.2.0's HIP runtime for the bundle. Only the DLL: compiler,
+      # headers and device code stay at SDK_TARBALL's release.
+      HIP_RUNTIME_WHEEL: rocm_sdk_core-10.2.0-py3-none-win_amd64.whl
+      HIP_RUNTIME_URL: https://stable.repo.amd.com/rocm/whl-next/rocm-sdk-core/rocm_sdk_core-10.2.0-py3-none-win_amd64.whl
+      HIP_RUNTIME_SHA256: 29bee175603f9fee6824027adf227a994be77e34d398f1700a817cbd17aa722f
       # Forward slashes: CMake reads backslashes in -D values as escapes.
       SDK_ROOT: C:/TheRock/build
       # Xilinx's Windows XRT SDK: headers and import library for the NPU
@@ -147,6 +152,21 @@ jobs:
           # CMake cannot find HIP by itself in TheRock's layout.
           "HIP_PATH=$env:SDK_ROOT" >> $env:GITHUB_ENV
           ($env:SDK_ROOT -replace '/', '\') + '\bin' >> $env:GITHUB_PATH
+
+      # The 10.1.0 runtime creates Gufo's session state several times slower on
+      # Windows. Replacing it in the SDK stages it like any other SDK DLL. The
+      # CPU checks ship no runtime.
+      - name: Replace the HIP runtime with ROCm 10.2.0's
+        if: inputs.part != 'checks'
+        run: |
+          $archive = "$env:RUNNER_TEMP\$env:HIP_RUNTIME_WHEEL"
+          curl.exe --fail --location --retry 5 --retry-all-errors --retry-delay 10 --no-progress-meter --output $archive $env:HIP_RUNTIME_URL
+          if ($LASTEXITCODE -ne 0) { throw "cannot download $env:HIP_RUNTIME_WHEEL" }
+          $sha = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+          if ($sha -ne $env:HIP_RUNTIME_SHA256) { throw "$env:HIP_RUNTIME_WHEEL has sha256 $sha, expected $env:HIP_RUNTIME_SHA256" }
+          tar -xf $archive -C $env:SDK_ROOT --strip-components 1 _rocm_sdk_core/bin/amdhip64_7.dll
+          if ($LASTEXITCODE -ne 0) { throw "cannot unpack $env:HIP_RUNTIME_WHEEL" }
+          Remove-Item $archive
 
       # MSVC 14.40+ clashes with clang's HIP math headers; idempotent.
       - name: Patch the HIP SDK math headers
