@@ -1,4 +1,3 @@
-#include <rocblas/rocblas.h>
 
 #include <algorithm>
 #include <bit>
@@ -11,8 +10,8 @@
 #include <vector>
 
 #include <gufo/ext/experimental/hip_utils.hpp>
-#include <gufo/ext/experimental/rocblas_gemm.hpp>
 #include "audio_runtime.hpp"
+#include "projections.hpp"
 #include "loader.hpp"
 
 namespace gufo::models::embedding_gemma2::hip {
@@ -185,56 +184,39 @@ __global__ void Bias(float* x, const float* bias, int rows) {
   if (i < rows * 1536)
     x[i] += bias[i % 1536];
 }
-void BlasCheck(rocblas_status status) {
-  if (status != rocblas_status_success)
-    throw std::runtime_error("embedding_gemma2: audio rocBLAS failed: " +
-                             std::to_string(status));
-}
 }  // namespace
 
 struct AudioRuntime::Impl {
   hipStream_t stream;
-  rocblas_handle blas{nullptr};
   std::map<std::string, Buffer> weights;
   std::map<std::string, float> scalars;
   Buffer input{kMaxFrames * 128}, conv0{1500 * 64 * 128},
       conv1{kMaxTokens * 32 * 32};
+  // Three BF16 numbers for each of up to 4,096 inputs of a row.
+  Buffer parts{(kMaxTokens + 63) / 64 * 64 * 4096 * 3 / 2};
   Buffer state{kMaxTokens * 1024}, normed{kMaxTokens * 4096},
       temp{kMaxTokens * 4096};
   Buffer update{kMaxTokens * 2048}, q{kMaxTokens * 1024}, k{kMaxTokens * 1024},
       v{kMaxTokens * 1024};
   Buffer context{kMaxTokens * 1024}, relative{13 * 1024}, positions{13 * 1024};
   Buffer projected{kMaxTokens * 1536}, features{kMaxTokens * 512};
-  ~Impl() {
-    if (blas)
-      (void)rocblas_destroy_handle(blas);
-  }
   explicit Impl(hipStream_t supplied) : stream(supplied) {}
   const float* W(const std::string& name) const {
     return weights.at(name).data;
   }
-  void Gemm(const std::string& name, const float* x, float* y, int n, int m,
-            int width) {
-    // rocBLAS rather than hipBLAS, whose GEMMs always run in place: a
-    // one-token clip needs a separate C (BetaZeroGemmC) on Windows.
-    constexpr float alpha = 1, beta = 0;
-    BlasCheck(rocblas_gemm_ex(
-        blas, rocblas_operation_transpose, rocblas_operation_none, m, n, width,
-        &alpha, W(name), rocblas_datatype_f32_r, width, x,
-        rocblas_datatype_f32_r, width, &beta,
-        gufo::hip::BetaZeroGemmC<float>(y, m, n), rocblas_datatype_f32_r, m, y,
-        rocblas_datatype_f32_r, m, rocblas_datatype_f32_r,
-        rocblas_gemm_algo_standard, 0, 0));
+  void Project(const std::string& name, const float* x, float* y, int n, int m,
+               int width, Range input = {}, Range output = {}) {
+    LaunchExactProjection(W(name), x, parts.data, n, y, m, width, input, output,
+                          stream);
   }
   void Linear(const std::string& name, const float* x, float* y, int n, int m,
               int width) {
-    Clip<<<(n * width + 255) / 256, 256, 0, stream>>>(
-        x, normed.data, n * width, scalars.at(name + ".input_min"),
-        scalars.at(name + ".input_max"));
-    Gemm(name + ".linear.weight", normed.data, y, n, m, width);
-    Clip<<<(n * m + 255) / 256, 256, 0, stream>>>(
-        y, y, n * m, scalars.at(name + ".output_min"),
-        scalars.at(name + ".output_max"));
+    const auto range = [&](const char* side) {
+      return Range{scalars.at(name + side + "_min"),
+                   scalars.at(name + side + "_max")};
+    };
+    Project(name + ".linear.weight", x, y, n, m, width, range(".input"),
+            range(".output"));
   }
   void Normalize(const float* x, const std::string& weight, float* y, int n,
                  int width = 1024, bool clipped = false) {
@@ -263,8 +245,6 @@ AudioRuntime::AudioRuntime(const std::string& model_dir, hipStream_t stream)
   if (!loaded.ok)
     throw std::runtime_error(loaded.error);
   auto& a = *impl_;
-  BlasCheck(rocblas_create_handle(&a.blas));
-  BlasCheck(rocblas_set_stream(a.blas, stream));
   for (const auto& expected : ExpectedAudioTensors()) {
     const auto* tensor = loaded.store->Find(expected.name);
     const auto count = *tensor->NumElements();
@@ -277,9 +257,26 @@ AudioRuntime::AudioRuntime(const std::string& model_dir, hipStream_t stream)
     if (expected.shape.empty()) {
       a.scalars.emplace(expected.name, values[0]);
     } else {
-      auto [it, inserted] = a.weights.try_emplace(expected.name, count);
-      (void)inserted;
-      HIP_CHECK(hipMemcpy(it->second.data, values.data(), count * sizeof(float),
+      // The matrices stay BF16, packed for the matrix cores.
+      const bool matrix = expected.shape.size() == 2;
+      std::vector<std::uint16_t> packed(matrix ? count : 0);
+      if (matrix) {
+        std::vector<std::uint16_t> plain(count);
+        std::memcpy(plain.data(), tensor->data, count * sizeof(std::uint16_t));
+        PackWeights(plain.data(), static_cast<std::uint32_t>(expected.shape[0]),
+                    static_cast<std::uint32_t>(expected.shape[1]), false,
+                    packed.data());
+      }
+      const std::size_t bytes =
+          count * (matrix ? sizeof(std::uint16_t) : sizeof(float));
+      const auto it =
+          a.weights
+              .try_emplace(expected.name,
+                           (bytes + sizeof(float) - 1) / sizeof(float))
+              .first;
+      const void* source = matrix ? static_cast<const void*>(packed.data())
+                                  : static_cast<const void*>(values.data());
+      HIP_CHECK(hipMemcpy(it->second.data, source, bytes,
                           hipMemcpyHostToDevice));
     }
   }
@@ -327,7 +324,7 @@ const float* AudioRuntime::Run(const AudioFeatures& features,
   Norm<<<n * 32, 32, 0, a.stream>>>(a.conv1.data,
                                     a.W(std::string(s) + "layer1.norm.weight"),
                                     a.conv1.data, 32, true);
-  a.Gemm(std::string(s) + "input_proj_linear.weight", a.conv1.data,
+  a.Project(std::string(s) + "input_proj_linear.weight", a.conv1.data,
          a.state.data, n, 1024, 1024);
   for (int layer = 0; layer < 12; ++layer) {
     const std::string p = "audio_tower.layers." + std::to_string(layer) + ".";
@@ -337,7 +334,7 @@ const float* AudioRuntime::Run(const AudioFeatures& features,
     a.Linear(p + "self_attn.q_proj", a.update.data, a.q.data, n, 1024, 1024);
     a.Linear(p + "self_attn.k_proj", a.update.data, a.k.data, n, 1024, 1024);
     a.Linear(p + "self_attn.v_proj", a.update.data, a.v.data, n, 1024, 1024);
-    a.Gemm(p + "self_attn.relative_k_proj.weight", a.positions.data,
+    a.Project(p + "self_attn.relative_k_proj.weight", a.positions.data,
            a.relative.data, 13, 1024, 1024);
     Attention<<<dim3(n, 8), 32, 0, a.stream>>>(
         a.q.data, a.k.data, a.v.data, a.relative.data,
@@ -372,12 +369,12 @@ const float* AudioRuntime::Run(const AudioFeatures& features,
         throw std::runtime_error("audio encoding cancelled");
     }
   }
-  a.Gemm("audio_tower.output_proj.weight", a.state.data, a.projected.data, n,
+  a.Project("audio_tower.output_proj.weight", a.state.data, a.projected.data, n,
          1536, 1024);
   Bias<<<(n * 1536 + 255) / 256, 256, 0, a.stream>>>(
       a.projected.data, a.W("audio_tower.output_proj.bias"), n);
   a.Normalize(a.projected.data, "", a.normed.data, valid, 1536);
-  a.Gemm("embed_audio.embedding_projection.weight", a.normed.data,
+  a.Project("embed_audio.embedding_projection.weight", a.normed.data,
          a.features.data, valid, 512, 1536);
   HIP_CHECK(hipGetLastError());
   return a.features.data;

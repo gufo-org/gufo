@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 #include "packed.hpp"
 
@@ -38,6 +39,22 @@ void LaunchGatedProjection(const void* gate_up, const void* input,
 void LaunchPackedNorm(const float* state, const void* weight, void* output,
                       std::size_t rows, std::uint32_t width, float epsilon,
                       hipStream_t stream);
+
+/// Bounds that a number is clamped to.
+struct Range {
+  float low{-std::numeric_limits<float>::infinity()};
+  float high{std::numeric_limits<float>::infinity()};
+};
+
+/// output = input * weight^T for a float32 `input` of [rows][inner], without
+/// rounding it: `parts` gets three BF16 matrices that add up to it exactly. It
+/// needs 3 * PaddedRows(rows) * inner numbers.
+/// A single row is added up in float64 instead and leaves `parts` alone.
+void LaunchExactProjection(const void* weight, const float* input, void* parts,
+                           std::size_t rows, float* output,
+                           std::uint32_t channels, std::uint32_t inner,
+                           Range input_range, Range output_range,
+                           hipStream_t stream);
 
 /// state = (state + RMS norm of `update` times `weight`) * scalar. Then, unless
 /// `output` is null, it gets the RMS norm of `state` times `next_weight`, or

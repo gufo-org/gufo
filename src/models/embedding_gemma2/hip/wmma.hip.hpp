@@ -235,6 +235,7 @@ __device__ __forceinline__ Tile WaveTile() {
 }
 
 // Sums `own` fragments of 16 rows over the four parts of the inner dimension.
+template<bool Add = false>
 __device__ __forceinline__ void Combine(int part, TileSums& sum,
                                         Sums (&own)[kTileFragments]) {
   __shared__ Values shared[kTileWaves][kTileFragments][2][32];
@@ -252,16 +253,17 @@ __device__ __forceinline__ void Combine(int part, TileSums& sum,
     if (j == part) {
 #pragma unroll
       for (int i = 0; i < kTileFragments; ++i) {
-        own[i] = sum[i][j];
         // (0 + 1) + (2 + 3) for every part, so that a row's result does not
         // depend on its place in the tile.
         const auto& peer = shared[part ^ 1][i];
         const auto& third = shared[part ^ 2][i];
         const auto& fourth = shared[part ^ 3][i];
-        own[i].s0123 =
-            own[i].s0123 + peer[0][lane] + (third[0][lane] + fourth[0][lane]);
-        own[i].s4567 =
-            own[i].s4567 + peer[1][lane] + (third[1][lane] + fourth[1][lane]);
+        Sums total = sum[i][j];
+        total.s0123 =
+            total.s0123 + peer[0][lane] + (third[0][lane] + fourth[0][lane]);
+        total.s4567 =
+            total.s4567 + peer[1][lane] + (third[1][lane] + fourth[1][lane]);
+        own[i] = Add ? own[i] + total : total;
       }
     }
     if (j + 1 < kTileFragments)

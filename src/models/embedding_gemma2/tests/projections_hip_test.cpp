@@ -216,6 +216,100 @@ void TestVisionQkv(std::uint32_t rows, std::uint32_t columns,
   Check(worst < 4e-6, "vision q, k or v differs from the oracle");
 }
 
+// The three BF16 parts of a float32 number add up to it, for every exponent.
+// The last bits of a number below 2^-102 are less than the smallest normal
+// number, 2^-126, and the matrix cores take less than that for zero.
+void TestExactParts(hipStream_t stream) {
+  constexpr std::uint32_t kWidth = 1024;
+  std::vector<float> input;
+  std::mt19937 rng(3);
+  for (std::uint32_t exponent = 0; exponent < 255; ++exponent) {
+    std::vector<std::uint32_t> mantissas{
+        0x000000, 0x000001, 0x007fff, 0x008000, 0x008001, 0x00ffff, 0x010000,
+        0x3fffff, 0x400000, 0x7f0000, 0x7f7fff, 0x7f8000, 0x7fffff, 0x7ffffe};
+    while (mantissas.size() < 64)
+      mantissas.push_back(rng() & 0x7fffffU);
+    for (const std::uint32_t mantissa : mantissas)
+      for (const std::uint32_t sign : {0U, 1U})
+        input.push_back(
+            std::bit_cast<float>(sign << 31 | exponent << 23 | mantissa));
+  }
+  input.resize((input.size() + kWidth - 1) / kWidth * kWidth, 0.0F);
+  const auto rows = static_cast<std::uint32_t>(input.size() / kWidth);
+  const std::uint32_t padded = hip::PaddedRows(rows);
+  Matrix identity{kWidth, kWidth,
+                  std::vector<Bf16>(std::size_t{kWidth} * kWidth, 0)};
+  for (std::uint32_t i = 0; i < kWidth; ++i)
+    identity.data[std::size_t{i} * kWidth + i] = Round(1.0F);
+  const Device<float> x(input), y(std::vector<float>(input.size(), kNan));
+  const Device<Bf16> w(PackedWeights(identity)),
+      parts(std::vector<Bf16>(std::size_t{padded} * kWidth * 3));
+  hip::LaunchExactProjection(w.get(), x.get(), parts.get(), rows, y.get(),
+                             kWidth, kWidth, {}, {}, stream);
+  const std::vector<float> product = y.Read(stream);
+  const std::vector<Bf16> split = parts.Read(stream);
+  for (std::size_t i = 0; i < input.size(); ++i) {
+    const auto row = static_cast<std::uint32_t>(i / kWidth);
+    const auto c = static_cast<std::uint32_t>(i % kWidth);
+    double sum = 0.0;
+    for (std::uint32_t p = 0; p < 3; ++p)
+      sum += Load(split[hip::PackedIndex(padded, row, p * kWidth + c)]);
+    const double expected = input[i];
+    const double allowed = std::abs(expected) >= 0x1p-102 ? 0.0 : 0x1p-125;
+    Check(std::abs(sum - expected) <= allowed,
+          "the parts do not add up to " + std::to_string(expected));
+    // One unit in the last place, for the sum of the products of the parts.
+    Check(std::abs(product[i] - expected) <=
+              allowed + std::abs(expected) * 0x1p-23,
+          "the product with one is wrong for " + std::to_string(expected));
+  }
+  std::cout << "exact parts: " << input.size() << " numbers ok\n";
+}
+
+void TestExactProjection(std::uint32_t rows, std::uint32_t channels,
+                         std::uint32_t inner, hipStream_t stream) {
+  std::mt19937 rng(rows + channels + inner);
+  std::normal_distribution<float> normal;
+  const Matrix weight = Random(channels, inner, 0.05F, &rng);
+  std::vector<float> input(std::size_t{rows} * inner);
+  for (float& v : input)
+    v = normal(rng);
+  const Device<Bf16> w(PackedWeights(weight)),
+      parts(std::vector<Bf16>(std::size_t{hip::PaddedRows(rows)} * inner * 3,
+                              Round(kNan)));
+  const Device<float> x(input),
+      y(std::vector<float>(std::size_t{rows + 1} * channels, 7.0F));
+  // Both ranges cut some of the numbers off.
+  const hip::Range in{-1.5F, 2.0F}, out{-2.0F, 1.5F};
+  hip::LaunchExactProjection(w.get(), x.get(), parts.get(), rows, y.get(),
+                             channels, inner, in, out, stream);
+  const std::vector<float> actual = y.Read(stream);
+  double worst = 0.0;
+  for (std::uint32_t r = 0; r < rows; r += Step(rows)) {
+    for (std::uint32_t c = 0; c < channels; c += 7) {
+      double sum = 0.0, magnitude = 0.0;
+      for (std::uint32_t k = 0; k < inner; ++k) {
+        const double product =
+            std::clamp(input[std::size_t{r} * inner + k], in.low, in.high) *
+            weight.at(c, k);
+        sum += product;
+        magnitude += std::abs(product);
+      }
+      const double expected = std::clamp<double>(sum, out.low, out.high);
+      const double error =
+          std::abs(actual[std::size_t{r} * channels + c] - expected);
+      Check(std::isfinite(error), "exact projection is not finite");
+      worst = std::max(worst, error / (magnitude * kFloatError));
+    }
+  }
+  std::cout << "exact projection " << rows << "x" << channels << "x" << inner
+            << ": error " << worst << '\n';
+  Check(worst < 8.0, "exact projection differs from the oracle");
+  for (std::uint32_t c = 0; c < channels; ++c)
+    Check(actual[std::size_t{rows} * channels + c] == 7.0F,
+          "exact projection writes behind the last row");
+}
+
 }  // namespace
 
 int main() {
@@ -227,6 +321,12 @@ int main() {
   try {
     hipStream_t stream = nullptr;
     Ok(hipStreamCreate(&stream));
+    TestExactParts(stream);
+    for (const std::uint32_t rows : {1U, 2U, 13U, 65U, 250U}) {
+      TestExactProjection(rows, 1024, 4096, stream);
+      TestExactProjection(rows, 2048, 1024, stream);
+      TestExactProjection(rows, 512, 1536, stream);
+    }
     for (const std::uint32_t rows : {1U, 16U, 17U, 63U, 65U, 1500U}) {
       TestProjection(rows, 768, 768, stream);
       TestProjection(rows, 512, 2048, stream);

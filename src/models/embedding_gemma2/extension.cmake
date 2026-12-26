@@ -86,7 +86,6 @@ gufo_extension_target(
     gufo_qwen_npu
     hip::host
     roc::hipblas
-    roc::rocblas
 )
 
 if(TARGET gufo_embedding_gemma2_hip)

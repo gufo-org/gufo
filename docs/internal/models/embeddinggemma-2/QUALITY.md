@@ -11,6 +11,7 @@
 | GPU versus Gufo float32 CPU reference | Cosine 0.999992 or better on four sequences |
 | Same, 600 excerpts of prose, code and data (December 26, 2026) | Cosine 0.999978 worst, 0.9999957 mean.  The hipBLASLt encoder before it had 0.999967 and 0.9999957 |
 | GPU vision tower versus the same graph in float64, 120 images of 48 to 950 pixels a side | Relative L2 error 0.0135 mean, 0.0273 worst.  The tower before December 2026 had 0.0135 and 0.0270 |
+| GPU audio tower versus the same graph in float64, 120 clips of 161 samples to 25 s | Relative L2 error 2.1e-6 mean, 21e-6 worst (near silence).  The tower before December 2026 had 3.2e-6 and 19e-6 |
 | Text in a batch, or among other requests, versus alone | Bit-identical (16 to 512 words).  Every text begins at a multiple of 16 rows, and the kernels add up in an order that does not depend on the row |
 | Windowed attention beyond the 512-token radius | A 2,349-token probe matches the reference at cosine 0.999990 |
 | NPU (`--npu`, December 25, 2026) versus sentence-transformers float32 | Cosine 0.999656 worst of the probes, 0.999962 mean.  The layers' products run in bfp16 |
@@ -128,7 +129,7 @@ and the official float32 model. Its decoder explicitly selects the official
 | Eight WAV/FLAC/MP3/Ogg decoder probes, mono/stereo and 8/16/24/44.1/48 kHz | 16 kHz waveforms within 2.7e-7; resampled waveforms within 5.5e-4 and -57 dB of error energy after the first sample, which differs by up to 0.012 where soxr starts a two-stage stream on an abrupt onset |
 | Fifteen frontend probes, including 1/160/161 samples, odd lengths, partial frames and longer batch padding | Maximum absolute feature error 4.77e-7; every frame mask and valid-token count exact |
 | Audio encoder and projector versus independent float32 states | Pass relative L2 < 5e-4; projector maximum observed relative L2 3.75e-6 |
-| Ten final-vector probes: short clips, tone, silence, synthetic music/environmental bursts, packaged English speech, audio/text, two clips and audio/image/text | Worst cosine 0.9999687, above the retained 0.999 threshold |
+| Ten final-vector probes: short clips, tone, silence, synthetic music/environmental bursts, packaged English speech, audio/text, two clips and audio/image/text | Worst cosine 0.999952 since December 26, 2026 (one second of silence; 0.9999687 before), above the retained 0.999 threshold |
 | Native cancellation between audio layers and valid inference afterward | Pass |
 | Real HTTP audio suite | 39 requests pass, including mixed text/audio batching, ordering, concurrency, dimensions/base64, expanded context, whole-media truncation, malformed data, refused destinations, server-observed cancellation and recovery |
 | Existing text/image HTTP suites and generated-audio family smoke | Pass |
