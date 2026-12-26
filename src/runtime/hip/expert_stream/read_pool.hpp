@@ -448,11 +448,20 @@ private:
       // Device work of this thread's own: a remap barrier elsewhere waits
       // for it and holds the next upload back (RemapBarrier).
       const mem::DeviceWorkScope device_work;
-      if (hipMemcpyAsync(task.destination, buffer + skip, task.bytes,
-                         hipMemcpyHostToDevice,
-                         streams_[index]) != hipSuccess ||
-          hipEventRecord(events_[index], streams_[index]) != hipSuccess ||
-          hipEventSynchronize(events_[index]) != hipSuccess)
+      {
+        /* The GPU runtime publishes copies in the order threads reserved
+         * them and spins until a thread's turn. With fewer CPUs than workers
+         * (a TP2 rank keeps off the link's interrupt CPUs) the thread whose
+         * turn it was did not run while 31 spun: on 12 CPUs a 102 GiB fill
+         * read 0.3 GB/s instead of 6. */
+        const std::lock_guard lock(submit_mutex_);
+        if (hipMemcpyAsync(task.destination, buffer + skip, task.bytes,
+                           hipMemcpyHostToDevice,
+                           streams_[index]) != hipSuccess ||
+            hipEventRecord(events_[index], streams_[index]) != hipSuccess)
+          return false;
+      }
+      if (hipEventSynchronize(events_[index]) != hipSuccess)
         return false;
     }
     if (task.job_bytes)
@@ -534,6 +543,7 @@ private:
   std::vector<std::thread> threads_;
   std::array<hipStream_t, kReadWorkers> streams_{};
   std::array<hipEvent_t, kReadWorkers> events_{};
+  std::mutex submit_mutex_;  // one worker submits its copy at a time
   std::mutex mutex_;
   std::condition_variable start_, done_, pf_idle_;
   const std::vector<ReadTask>* demand_ = nullptr;
