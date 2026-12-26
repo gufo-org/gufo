@@ -11,6 +11,9 @@ namespace {
 
 constexpr unsigned kNormThreads = 256;
 
+// Above this many rows the waves of Projection fill the compute units.
+constexpr std::size_t kSmallRows = 256;
+
 __global__ __launch_bounds__(kTileThreads) void Projection(
     const std::uint16_t* weight, const std::uint16_t* input, int rows,
     float* output, int channels, int inner) {
@@ -27,6 +30,74 @@ __global__ __launch_bounds__(kTileThreads) void Projection(
     Store(output + std::size_t(row) * channels + tile.channel + i * 16 +
               threadIdx.x % 32 / 16 * 8,
           own[i]);
+}
+
+// Brings the weights of 32 channels into the cache for up to 32 steps with one
+// wait for memory, which the products would else have in every step.
+__device__ __forceinline__ void Touch(Bytes weight, int stride, int steps) {
+  constexpr int kLine = 128, kLines = 2 * kFragmentBytes / kLine;
+  constexpr int kLoads = 8, kSteps = 32 / kLines;
+  const int lane = threadIdx.x % 32;
+  for (int first = 0; first < steps; first += kLoads * kSteps) {
+    unsigned loaded = 0;
+    unsigned values[kLoads];
+#pragma unroll
+    for (int i = 0; i < kLoads; ++i) {
+      const int step = min(first + i * kSteps + lane / kLines, steps - 1);
+      values[i] = static_cast<unsigned char>(
+          weight[std::size_t(step) * stride + lane % kLines * kLine]);
+    }
+#pragma unroll
+    for (int i = 0; i < kLoads; ++i)
+      loaded |= values[i];
+    Keep(loaded);
+  }
+}
+
+// Projection for few rows, with the same bits: tiles of 32 channels and rows.
+// A wave alone leaves its unit's matrix cores idle between its products, so
+// more waves with less work each finish sooner.
+__global__ __launch_bounds__(kTileThreads) void SmallProjection(
+    const std::uint16_t* weight, const std::uint16_t* input, int rows,
+    float* output, int channels, int inner) {
+  __shared__ Values shared[kTileWaves][kTileWaves][2][32];
+  const int lane = threadIdx.x % 32;
+  const int part = __builtin_amdgcn_readfirstlane(threadIdx.x / 32);
+  const int channel0 = blockIdx.y * 32, row0 = blockIdx.x * 32;
+  const int steps = inner / 16;
+  const int begin = steps * part / kTileWaves;
+  const int end = steps * (part + 1) / kTileWaves;
+  const int weight_stride = channels * 32;
+  const int input_stride = PaddedRows(rows) * 32;
+  const Bytes w =
+      (Bytes)weight + std::size_t(begin) * weight_stride + channel0 * 32;
+  Touch(w, weight_stride, end - begin);
+  Sums sum[2][2]{};
+  MultiplySteps<false, 2, 2>(
+      w,
+      (Bytes)input + std::size_t(begin) * input_stride + row0 * 32,
+      weight_stride, input_stride, end - begin, sum);
+  // Every wave stores one of the four fragments.
+#pragma unroll
+  for (int f = 0; f < kTileWaves; ++f) {
+    shared[part][f][0][lane] = sum[f / 2][f % 2].s0123;
+    shared[part][f][1][lane] = sum[f / 2][f % 2].s4567;
+  }
+  SynchronizeShared();
+  const int row = row0 + part % 2 * 16 + lane % 16;
+  if (row >= rows)
+    return;
+  Sums total;
+  const auto from = [&](int p, int h) {
+    return shared[p][part][h][lane];
+  };
+  total.s0123 = from(part, 0) + from(part ^ 1, 0) +
+                (from(part ^ 2, 0) + from(part ^ 3, 0));
+  total.s4567 = from(part, 1) + from(part ^ 1, 1) +
+                (from(part ^ 2, 1) + from(part ^ 3, 1));
+  Store(output + std::size_t(row) * channels + channel0 + part / 2 * 16 +
+            lane / 16 * 8,
+        total);
 }
 
 // A float32 number is the sum of three BF16 ones: the first has its upper eight
@@ -238,6 +309,14 @@ void PackWeights(const std::uint16_t* weight, std::uint32_t channels,
 void LaunchProjection(const void* weight, const void* input, std::size_t rows,
                       float* output, std::uint32_t channels,
                       std::uint32_t inner, hipStream_t stream) {
+  if (rows <= kSmallRows) {
+    const dim3 grid(static_cast<unsigned>(rows + 31) / 32, channels / 32);
+    SmallProjection<<<grid, kTileThreads, 0, stream>>>(
+        static_cast<const std::uint16_t*>(weight),
+        static_cast<const std::uint16_t*>(input), static_cast<int>(rows),
+        output, static_cast<int>(channels), static_cast<int>(inner));
+    return;
+  }
   Projection<<<ProjectionGrid(rows, channels, inner), kTileThreads, 0,
                stream>>>(static_cast<const std::uint16_t*>(weight),
                          static_cast<const std::uint16_t*>(input),

@@ -111,6 +111,12 @@ __device__ __forceinline__ void OpaqueVector([[maybe_unused]] T& x) {
   asm("" : "+v"(x));
 #endif
 }
+// Makes the compiler compute a value that nothing reads.
+__device__ __forceinline__ void Keep([[maybe_unused]] unsigned x) {
+#if defined(__HIP_DEVICE_COMPILE__)
+  asm volatile("" : : "v"(x));
+#endif
+}
 template<class T>
 __device__ __forceinline__ void OpaqueScalar([[maybe_unused]] T& x) {
 #if defined(__HIP_DEVICE_COMPILE__)
@@ -275,16 +281,17 @@ __device__ __forceinline__ void Combine(int part, TileSums& sum,
 // columns of fragments. A lane gets eight adjacent channels of one row or,
 // transposed, eight adjacent rows of one channel. A wave refills every operand
 // register right after its last use, so that loads run ahead of the products.
-template<bool Transposed>
+template<bool Transposed, int Outputs = kTileFragments,
+         int Inputs = kTileFragments>
 __device__ __forceinline__ void MultiplySteps(Bytes w, Bytes x,
                                               int weight_stride,
                                               int input_stride, int steps,
-                                              TileSums& sum) {
+                                              Sums (&sum)[Outputs][Inputs]) {
   constexpr int kN = kTileFragments;
   const unsigned slot = threadIdx.x % 16;
   unsigned weight_offset = (Transposed ? slot : Swizzle(slot)) * 16;
   unsigned input_offset = (Transposed ? Swizzle(slot) : slot) * 16;
-  Fragment a[kN], b[kN];
+  Fragment a[Outputs], b[Inputs];
   const auto load_weight = [&](int i) {
     Barrier();
     OpaqueVector(weight_offset);
@@ -300,10 +307,10 @@ __device__ __forceinline__ void MultiplySteps(Bytes w, Bytes x,
     Barrier();
   };
 #pragma unroll
-  for (int i = 0; i < kN; ++i)
+  for (int i = 0; i < Outputs; ++i)
     load_weight(i);
 #pragma unroll
-  for (int j = 0; j < kN; ++j)
+  for (int j = 0; j < Inputs; ++j)
     load_input(j);
   for (int step = 0; step < steps; ++step) {
     // The last step reloads itself.
@@ -312,8 +319,8 @@ __device__ __forceinline__ void MultiplySteps(Bytes w, Bytes x,
       x += input_stride;
     }
     OpaqueScalar(w);
-    Repeat<kN>([&](auto j) {
-      Repeat<kN>([&](auto i) {
+    Repeat<Inputs>([&](auto j) {
+      Repeat<Outputs>([&](auto i) {
         // One bank each for the weights, the input and the sums.
         constexpr int kWeights = 16 + i * 8;
         constexpr int kInputs = 17 + (kN + j) * 8;
@@ -322,7 +329,7 @@ __device__ __forceinline__ void MultiplySteps(Bytes w, Bytes x,
           ProductIn<kInputs, kWeights, kSums>(b[j], a[i], sum[i][j]);
         else
           ProductIn<kWeights, kInputs, kSums>(a[i], b[j], sum[i][j]);
-        if (j == kN - 1)
+        if (j == Inputs - 1)
           load_weight(i);
       });
       load_input(j);
