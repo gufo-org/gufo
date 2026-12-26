@@ -225,5 +225,27 @@ fn establish(
     let mut ready = [1u8];
     io.send(&ready)?;
     io.receive(&mut ready)?;
+    link.set_receive_timeout(settings.proof_timeout);
+    stage(&*link, rank).map_err(|error| error + " (first RDMA messages)")?;
+    link.set_receive_timeout(Duration::ZERO);
     Ok(Pairing { link, sealer, opener, port })
+}
+
+/// Longer than a page for every cable, and not a whole number of pages: the
+/// driver copies such a message through a buffer of each cable.
+const STAGED_BYTES: usize = (64 << 10) - 32;
+
+/// Sends one long message each way before the ranks load. The USB4 driver
+/// allocates 2 MiB of contiguous memory per cable and direction for the first
+/// message that needs it, and keeps it. A rank that streams experts fills its
+/// memory, so a first long prompt would find none and break the connection.
+fn stage(link: &dyn Link, rank: u8) -> Result<()> {
+    let mut bytes = vec![0u8; STAGED_BYTES];
+    if rank == 0 {
+        link.receive(&mut bytes)?;
+        link.send(&bytes)
+    } else {
+        link.send(&bytes)?;
+        link.receive(&mut bytes)
+    }
 }
