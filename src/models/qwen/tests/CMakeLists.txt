@@ -112,6 +112,9 @@ if (ENGINE_ENABLE_HIP)
   add_qwen_hip_test(qwen_attention_decode_ops_test
     src/models/qwen/tests/hip/attention/backend_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;decode;backend")
+  add_qwen_hip_test(qwen_reduction_barrier_ops_test
+    src/models/qwen/tests/hip/reduction_barrier_ops_test.hip
+    "hip;gpu;kernels;qwen;attention;sampling;qwen27b-gpu")
   add_qwen_hip_test(qwen_attention_long_context_ops_test
     src/models/qwen/tests/hip/attention/long_context_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;decode;long-context")

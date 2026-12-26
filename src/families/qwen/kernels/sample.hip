@@ -453,6 +453,9 @@ __global__ void LinearSpeculativeSamplingKernel(
   }
 
   const float maximum = shared_max[0];
+  // Every wave must read the maximum before the first one stores a weight
+  // in the same slot.
+  __syncthreads();
   if (!isfinite(maximum)) {
     if (tid == 0) {
       *out_token = kInvalidSampleToken;
