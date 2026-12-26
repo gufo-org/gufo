@@ -62,9 +62,22 @@ constexpr std::string_view kStateAbi = "deepseek-v4.1-flash-gfx1151-state-v1";
 constexpr std::size_t kRamFloorBytes = std::size_t{1} << 30;
 // Free memory the expert cache leaves once serving sizes it after the
 // sessions: buffers the first prompt still allocates (~0.8 GiB measured at 1,
-// 2 and 4 sessions), transient prefill peaks (~0.3-0.6 GiB) and margin
-// against swap.
-constexpr std::size_t kExpertHeadroomBytes = std::size_t{2} << 30;
+// 2 and 4 sessions), transient prefill peaks (~0.3-0.6 GiB), 1.4 GiB in all,
+// and margin against swap, which makes it 2 GiB.
+constexpr std::size_t kExpertOwnHeadroomBytes = std::size_t{1434} << 20;
+constexpr std::size_t kExpertSwapMarginBytes = std::size_t{614} << 20;
+
+// The headroom with the swap margin that CMA pages (free, and holding page
+// cache: KHO scratch on Ubuntu 26.04) do not already leave the OS and other
+// processes. Only GPU memory and pins cannot use those pages, so the margin
+// overlaps them, as the host reserve does (#1198). With 8.6 GB of KHO
+// scratch the headroom is the runner's own 1.4 GiB.
+std::size_t ExpertHeadroomBytes() {
+  const HostMemorySample sample = SampleHostMemory();
+  const std::uint64_t cma = sample.cma_free + CmaPageCacheBytes(sample);
+  return kExpertOwnHeadroomBytes +
+         (cma < kExpertSwapMarginBytes ? kExpertSwapMarginBytes - cma : 0);
+}
 // Free memory a wide prefill keeps beside its rows and the expert store's
 // floor: the routed kernels' per-pass temporaries, which double with the
 // batch, and the dense kernels' scratch growing to the wide batch.
@@ -691,7 +704,7 @@ public:
     TextRunnerExpertCacheClaim experts{};
     if (auto* store = model_->ExpertStore()) {
       experts.store = store;
-      experts.headroom_bytes = kExpertHeadroomBytes;
+      experts.headroom_bytes = ExpertHeadroomBytes();
       experts.prompt_cache_share_per_session_bytes = ram_share_bytes_;
     }
     return {
