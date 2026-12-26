@@ -50,7 +50,8 @@ struct Completion {
     for (const auto& stop : stop_sequences)
       stops.push_back(Bytes(stop));
     for (const auto& adapter : adapters)
-      lora.push_back({.id = adapter.id, .scale = adapter.scale});
+      lora.push_back({.id = static_cast<std::uint32_t>(adapter.id),
+                      .scale = adapter.scale});
     view.prompt = Bytes(prompt);
     view.own_sampling = &sampling;
     view.stops = stops.data();
@@ -219,7 +220,8 @@ void InferenceBackend::replace_lora(
   std::vector<GufoTextModelLora> lora;
   lora.reserve(entries.size());
   for (const auto& entry : entries)
-    lora.push_back({.id = entry.id, .scale = entry.scale});
+    lora.push_back(
+        {.id = static_cast<std::uint32_t>(entry.id), .scale = entry.scale});
   const auto calls = model_->Table();
   Received received;
   calls.replace_lora(calls.context, lora.data(), lora.size(), received.out());
