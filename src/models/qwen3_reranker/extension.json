@@ -83,6 +83,13 @@
       ],
       "role": "test"
     },
+    "qwen3_reranker_gemm_ops_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
     "qwen3_reranker_bench": {
       "requires": [
         "hip",

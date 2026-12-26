@@ -93,6 +93,7 @@ new baseline.
 | --- | --- |
 | `qwen3_reranker_probe_test` | Probe and resolve on synthetic model directories (CPU, CTest `qwen3_reranker.probe`) |
 | `qwen3_reranker_prompt_test [--model DIR]` | Rendered template text against `tests/goldens/render.json` (CPU, CTest `qwen3_reranker.prompt`); with a model (`--model` or `GUFO_QWEN3_RERANKER_MODEL`, as in the `qwen3-reranker-gpu` run) also the token IDs of all 447 golden pairs against the HF tokenizer, including the 705-token NFD pair, truncation and special tokens in documents |
+| `qwen3_reranker_gemm_ops_test` | GPU, no model: the BF16 GEMMs and their fused epilogues against an fp64 sum at ragged token counts ([QUALITY.md](QUALITY.md#gemm-operator-check)); CTest `qwen3_reranker.gemm_ops` |
 | `qwen3_reranker_engine_test --model DIR [--full] [--max-tokens N]` | GPU: accuracy and rank rules against the fp32 reference on the three golden sets, and every guarantee in [QUALITY.md](QUALITY.md#exactness-guarantees) bit for bit; `--full` adds the 8,192-token pairs. CTest `qwen3_reranker.engine` (label `qwen3-reranker-gpu`) runs it with `--full` and the model directory in `GUFO_QWEN3_RERANKER_MODEL`, and skips without one |
 | `qwen3_reranker_bench --model DIR --ids IDS` | GPU: timing (`--repeat`, `--replicate`, `--profile` per stage), margin dumps (`--out`) for the byte gate, and the variations the guarantees cover (`--batch`, `--no-trim`, `--order`, `--shared-prefix`) |
 | `tests/oracle/bytecmp.py A B` | Byte gate between two dumps or two directories of dumps |

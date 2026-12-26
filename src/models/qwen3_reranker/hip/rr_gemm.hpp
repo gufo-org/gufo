@@ -6,10 +6,12 @@
 //   rr::Gemm(w, x, y, tokens, n, k, ldw, ldx, ldy, stream)
 //
 // Requirements: n % 128 == 0, k % 32 == 0, ldw and ldx >= k and multiples of
-// 8 elements (16 B rows), ldy >= n. Row pitch matters for speed: a pitch that
-// is an exact multiple of 2 KB (k = 1024/2048/3072 with ld == k) aliases in
-// the memory system and costs ~20%; use ldx = k + 64 for activations the
-// caller produces and ldw = k + 64 for repacked weights.
+// 8 elements (16 B rows), ldy >= n, x readable up to the next multiple of 64
+// rows (kRowPad; what those rows hold does not matter), w and x under 4 GiB.
+// Row pitch matters for speed: a pitch that is an exact multiple of 2 KB (k =
+// 1024/2048/3072 with ld == k) aliases in the memory system and costs ~20%; use
+// ldx = k + 64 for activations the caller produces and ldw = k + 64 for
+// repacked weights.
 //
 // Exactness: every output element is accumulated over k in strictly
 // increasing 16-wide WMMA steps from zero, in fp32, with no split-K,
@@ -17,12 +19,13 @@
 // Speed changes are checked with the byte gate (internal README, "Numerical
 // contract").
 //
-// Structure: token operand direct from global memory to VGPRs (prefetch depth
-// D), weights through an LDS double buffer (one barrier per K stage),
-// fragments exchanged across the half-waves with lane^16, grouped raster so
-// concurrent blocks share operand tiles in L2/MALL. Derived from Gufo's
-// BlockedBf16Wmma (tools/bench/bf16_gemm_bench.hip): same WMMA math and
-// fragment-order staging; the pipeline and the epilogues are new.
+// Structure: token operand direct from global memory to VGPRs, one K stage
+// ahead, two K steps per operand register block with one exchange across the
+// half-waves (LoadPair); weights through an LDS double buffer (one barrier per
+// K stage), read whole by both half-waves; grouped raster so concurrent blocks
+// share operand tiles in L2/MALL. Derived from Gufo's BlockedBf16Wmma
+// (tools/bench/bf16_gemm_bench.hip): same WMMA math and fragment-order staging;
+// the pipeline and the epilogues are new.
 #pragma once
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
@@ -36,29 +39,26 @@ namespace gufo::models::qwen3_reranker::rr {
 namespace gemm_detail {
 using v16s = __attribute__((__vector_size__(16 * sizeof(short)))) short;
 using v8f = __attribute__((__vector_size__(8 * sizeof(float)))) float;
+using v4u = __attribute__((__vector_size__(16))) uint32_t;
 __device__ __forceinline__ v8f Wmma(v16s a, v16s b, v8f c) {
   return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a, b, c);
 }
-// Fragment = 16 contiguous bf16 of one staged row. Each lane reads its
-// half-wave's 16 B and gets the other 16 B from lane^16 (WMMA wants the same 32
-// B in both half-waves).
-__device__ __forceinline__ v16s LoadFragH(const short* p, int hi) {
-  const uint4 own = *reinterpret_cast<const uint4*>(p + hi * 8);
-  uint4 peer;
-  peer.x = __builtin_amdgcn_permlanex16(own.x, own.x, 0x76543210u, 0xfedcba98u,
-                                        false, false);
-  peer.y = __builtin_amdgcn_permlanex16(own.y, own.y, 0x76543210u, 0xfedcba98u,
-                                        false, false);
-  peer.z = __builtin_amdgcn_permlanex16(own.z, own.z, 0x76543210u, 0xfedcba98u,
-                                        false, false);
-  peer.w = __builtin_amdgcn_permlanex16(own.w, own.w, 0x76543210u, 0xfedcba98u,
-                                        false, false);
+// The value of lane ^ 16. Every lane is active at each use; `fi` saves a copy
+// of the unused old value.
+__device__ __forceinline__ uint32_t Peer16(uint32_t v) {
+  return __builtin_amdgcn_permlanex16(0U, v, 0x76543210u, 0xfedcba98u, true,
+                                      false);
+}
+// Fragment = 16 contiguous bf16 of one staged row, whole in both half-waves
+// (the WMMA reads its B operand from both). Two LDS loads are cheaper than one
+// load with an exchange and eight selects.
+__device__ __forceinline__ v16s LoadFrag(const short* p) {
   union {
     v16s f;
     uint4 u[2];
   } c;
-  c.u[0] = hi ? peer : own;
-  c.u[1] = hi ? own : peer;
+  c.u[0] = *reinterpret_cast<const uint4*>(p);
+  c.u[1] = *reinterpret_cast<const uint4*>(p + 8);
   return c.f;
 }
 // C fragment: element l of lane (sl = lane % 16, hi = lane / 16) is token
@@ -410,29 +410,53 @@ struct EpiQkvPrep {
 // Every output element is still one fp32 chain over k in increasing 16-wide
 // WMMA steps from zero (same as rr::Gemm).
 // ============================================================================
-// SKIPIDLE (template flag): waves whose tokens are all >= M skip their A loads
-// and WMMAs (used when there are few token tiles).
-__device__ __forceinline__ v16s FragFromReg(uint4 own, int hi) {
-  uint4 peer;
-  peer.x = __builtin_amdgcn_permlanex16(own.x, own.x, 0x76543210u, 0xfedcba98u,
-                                        false, false);
-  peer.y = __builtin_amdgcn_permlanex16(own.y, own.y, 0x76543210u, 0xfedcba98u,
-                                        false, false);
-  peer.z = __builtin_amdgcn_permlanex16(own.z, own.z, 0x76543210u, 0xfedcba98u,
-                                        false, false);
-  peer.w = __builtin_amdgcn_permlanex16(own.w, own.w, 0x76543210u, 0xfedcba98u,
-                                        false, false);
+// N x 16 B at a uniform base plus a lane's byte offset. The empty asms keep the
+// base in scalar registers and the 32-bit offset unwidened, so the load takes
+// both as they are; folded together, every operand row would hold a 64-bit
+// pointer per lane.
+template<int N>
+__device__ __forceinline__ void LoadAt(const char* base, uint32_t offset,
+                                       uint4* out) {
+  using Global = const __attribute__((address_space(1))) char*;
+  using GlobalQuad = const __attribute__((address_space(1))) v4u*;
+  Global g = (Global)base;
+  asm("" : "+s"(g));
+  asm("" : "+v"(offset));
+#pragma unroll
+  for (int i = 0; i < N; ++i) {
+    const v4u v = *(GlobalQuad)(g + offset + 16 * i);
+    out[i] = make_uint4(v[0], v[1], v[2], v[3]);
+  }
+}
+// A WMMA reads row r of its A operand from one half-wave only: an even row from
+// lane r, an odd row from lane r + 16 (the golden margins move if that does not
+// hold). So a pair of K steps shares one operand register block: the lane that
+// is read holds the row's 32 B of the first step, its partner lane^16 those of
+// the second, and one exchange in place moves the second step into position.
+__device__ __forceinline__ int TokenStep(int sl, int hi) {
+  return (sl ^ hi) & 1;
+}
+__device__ __forceinline__ v16s LoadPair(const char* base, uint32_t offset) {
   union {
     v16s f;
     uint4 u[2];
   } c;
-  c.u[0] = hi ? peer : own;
-  c.u[1] = hi ? own : peer;
+  LoadAt<2>(base, offset, c.u);
+  return c.f;
+}
+__device__ __forceinline__ v16s SwapPair(v16s v) {
+  union {
+    v16s f;
+    uint32_t u[8];
+  } c;
+  c.f = v;
+#pragma unroll
+  for (int i = 0; i < 8; ++i)
+    c.u[i] = Peer16(c.u[i]);
   return c.f;
 }
 
-template<class Epi, class RowMap, int WF, int WT, int TF, int TT, int KB, int D,
-         bool SKIPIDLE>
+template<class Epi, class RowMap, int WF, int WT, int TF, int TT, int KB>
 __launch_bounds__(WF * WT * 32) __global__
     void Gemm2Kernel(const short* __restrict__ w, const short* __restrict__ x,
                      int M, int N, int K, int ldw, int ldx, Epi epi,
@@ -441,7 +465,7 @@ __launch_bounds__(WF * WT * 32) __global__
                 RF = WF * TF, CPR = KB * 2, KST = 16 * KB;
   constexpr int PW = BM * CPR / NT;
   static_assert((BM * CPR) % NT == 0, "staging must divide evenly");
-  static_assert(D >= 1 && D < KB, "prefetch depth must be in [1, KB-1]");
+  static_assert(KB % 2 == 0, "K steps come in pairs");
   __shared__ __align__(16) short s_w[2][KB][RF][16][16];
   const int tid = threadIdx.x, wave = tid >> 5, lane = tid & 31, sl = lane & 15,
             hi = lane >> 4;
@@ -452,31 +476,34 @@ __launch_bounds__(WF * WT * 32) __global__
   const int f_base = (ff + loc % gsz) * BM, t_base = (loc / gsz) * BN;
   const int nst = K / KST;
   const int tok_w = t_base + wt * TT * 16;
-  const bool active = !SKIPIDLE || tok_w < M;  // wave-uniform
-  const short* xr[TT];
-#pragma unroll
-  for (int i = 0; i < TT; ++i) {
-    const int t = tok_w + i * 16 + sl;
-    xr[i] = x + (size_t)(t < M ? t : M - 1) * ldx + hi * 8;
-  }
-  const short* wp[PW];
-#pragma unroll
-  for (int p = 0; p < PW; ++p) {
-    const int c = p * NT + tid;
-    wp[p] = w + (size_t)rmap(f_base + c / CPR) * ldw + (c % CPR) * 8;
-  }
-  uint4 ra[KB][TT], rw[PW];
-#define RR2_AISSUE(ST, KSV, SLOT)                                \
+  const bool active = tok_w < M;  // wave-uniform
+  // One 32-bit byte offset per lane and operand; what is uniform (the K step,
+  // the tile row i, the staging part p) stays in the scalar base. A pointer per
+  // row costs 14 more VGPRs, which the residual-norm and qkv kernels spill.
+  const uint32_t xo =
+      2 * ((uint32_t)(tok_w + sl) * ldx + TokenStep(sl, hi) * 16);
+  const uint32_t wo =
+      2 * ((uint32_t)rmap(f_base + tid / CPR) * ldw + (tid % CPR) * 8);
+  const char* xb = reinterpret_cast<const char*>(x);
+  const char* wb = reinterpret_cast<const char*>(w);
+  const size_t xs = (size_t)16 * ldx * 2;
+  const size_t ws = (size_t)rmap(NT / CPR) * ldw * 2;
+  static_assert(PW == 1 || NT / CPR % 32 == 0,
+                "a staging part must start at a multiple of 32 rows");
+  constexpr int KP = KB / 2;  // pairs of K steps per stage
+  v16s ra[KP][TT];
+  uint4 rw[PW];
+#define RR2_AISSUE(ST, KPV, SLOT)                                \
   do {                                                           \
-    const size_t ko_ = (size_t)(ST) * KST + (size_t)(KSV) * 16;  \
+    const size_t ko_ = ((size_t)(ST) * KST + (KPV) * 32) * 2;    \
     _Pragma("unroll") for (int i = 0; i < TT; ++i) ra[SLOT][i] = \
-        *reinterpret_cast<const uint4*>(xr[i] + ko_);            \
+        LoadPair(xb + ko_ + i * xs, xo);                         \
   } while (0)
-#define RR2_BGLOAD(S)                                      \
-  do {                                                     \
-    const size_t ko_ = (size_t)(S) * KST;                  \
-    _Pragma("unroll") for (int p = 0; p < PW; ++p) rw[p] = \
-        *reinterpret_cast<const uint4*>(wp[p] + ko_);      \
+#define RR2_BGLOAD(S)                              \
+  do {                                             \
+    const size_t ko_ = (size_t)(S) * KST * 2;      \
+    _Pragma("unroll") for (int p = 0; p < PW; ++p) \
+        LoadAt<1>(wb + ko_ + p * ws, wo, &rw[p]);  \
   } while (0)
 #define RR2_BSTORE(B)                                              \
   do {                                                             \
@@ -492,8 +519,8 @@ __launch_bounds__(WF * WT * 32) __global__
   __syncthreads();
   if (active) {
 #pragma unroll
-    for (int d = 0; d < D; ++d)
-      RR2_AISSUE(0, d, d);
+    for (int kp = 0; kp < KP; ++kp)
+      RR2_AISSUE(0, kp, kp);
   }
   for (int s = 0; s < nst; ++s) {
     RR2_BGLOAD(min(
@@ -503,19 +530,25 @@ __launch_bounds__(WF * WT * 32) __global__
     if (active) {
 #pragma unroll
       for (int ks = 0; ks < KB; ++ks) {
-        RR2_AISSUE(min(s + ((ks + D) >= KB ? 1 : 0), nst - 1), (ks + D) % KB,
-                   (ks + D) % KB);
-        v16s a[TT];
+        const int kp = ks / 2;
+        if (ks & 1) {
 #pragma unroll
-        for (int i = 0; i < TT; ++i)
-          a[i] = FragFromReg(ra[ks][i], hi);
+          for (int i = 0; i < TT; ++i)
+            ra[kp][i] = SwapPair(ra[kp][i]);
+        }
 #pragma unroll
         for (int j = 0; j < TF; ++j) {
           const v16s bj =
-              LoadFragH(sb + ((ks * RF + wf * TF + j) * 16 + sl) * 16, hi);
+              LoadFrag(sb + ((ks * RF + wf * TF + j) * 16 + sl) * 16);
 #pragma unroll
           for (int i = 0; i < TT; ++i)
-            acc[i][j] = Wmma(a[i], bj, acc[i][j]);
+            acc[i][j] = Wmma(ra[kp][i], bj, acc[i][j]);
+        }
+        if (ks & 1) {  // the pair is used up: the same registers take that
+                       // pair of the next stage
+          RR2_AISSUE(min(s + 1, nst - 1), kp, kp);
+          // Without the fence the compiler sinks these loads to their use.
+          __builtin_amdgcn_sched_barrier(0);
         }
       }
     }
@@ -552,8 +585,8 @@ inline int GemmGroup(int k) {
   const int g = (8 << 20) / (256 * (k > 0 ? k : 1));
   return g < 8 ? 8 : (g > 48 ? 48 : g);
 }
-template<int WF, int WT, int TF, int TT, int KB, int D, bool SKIPIDLE,
-         class Epi, class RowMap = RowMapId>
+template<int WF, int WT, int TF, int TT, int KB, class Epi,
+         class RowMap = RowMapId>
 inline void LaunchCfg(const uint16_t* w, const uint16_t* x, int tokens, int n,
                       int k, int ldw, int ldx, Epi epi, hipStream_t st = 0,
                       RowMap rmap = RowMap{}) {
@@ -561,26 +594,16 @@ inline void LaunchCfg(const uint16_t* w, const uint16_t* x, int tokens, int n,
   if (tokens <= 0)
     return;
   const int blocks = ((tokens + BN - 1) / BN) * (n / BM);
-  Gemm2Kernel<Epi, RowMap, WF, WT, TF, TT, KB, D, SKIPIDLE>
-      <<<blocks, WF * WT * 32, 0, st>>>(
-          reinterpret_cast<const short*>(w), reinterpret_cast<const short*>(x),
-          tokens, n, k, ldw, ldx, epi, rmap, GemmGroup(k));
+  Gemm2Kernel<Epi, RowMap, WF, WT, TF, TT, KB><<<blocks, WF * WT * 32, 0, st>>>(
+      reinterpret_cast<const short*>(w), reinterpret_cast<const short*>(x),
+      tokens, n, k, ldw, ldx, epi, rmap, GemmGroup(k));
 }
 // Default config (all epilogues, all shapes, all M): 128 features x 256 tokens,
-// 2 x 4 waves, 64 x 64 wave tile (16 accumulators), K stage 64, A direct from
-// global (prefetch depth D), weights through a 32 KB LDS double buffer.
-// Requirements: n % 128 == 0, k % 32 == 0 (k % 64 == 0 takes the K-stage-64
-// path, otherwise a 128 x 128 / K-stage-32 fallback), ldw / ldx multiples of 8
-// elements. The prefetch depth is picked per (k, tokens) on the host; it never
-// changes a bit of the output (invariance tests).
-// The qkv block and residual-norm epilogues (kBlock, kPost) take D = 3 and skip
-// idle waves at every M: without the idle-wave skip they keep registers in
-// scratch, and D = 2 is slower for them. The other epilogues take D = 2: with
-// D = 3 they keep registers in scratch.
-template<class Epi>
-constexpr int Depth() {
-  return (Epi::kBlock || Epi::kPost) ? 3 : 2;
-}
+// 2 x 4 waves, 64 x 64 wave tile (16 accumulators), K stage 64, tokens direct
+// from global memory one stage ahead, weights through a 32 KB LDS double
+// buffer. Requirements: n % 128 == 0, k % 32 == 0 (k % 64 == 0 takes the
+// K-stage-64 path, otherwise a 128 x 128 / K-stage-32 fallback), ldw / ldx
+// multiples of 8 elements.
 }  // namespace gemm_detail
 
 template<class Epi, class RowMap = gemm_detail::RowMapId>
@@ -588,22 +611,10 @@ inline void GemmEpi(const uint16_t* w, const uint16_t* x, int tokens, int n,
                     int k, int ldw, int ldx, Epi epi, hipStream_t st = 0,
                     RowMap rmap = RowMap{}) {
   using namespace gemm_detail;
-  constexpr int kD = Depth<Epi>();
-  const bool small = tokens < 1024;  // few token tiles: let waves whose tokens
-                                     // are all >= M skip their loads and WMMAs
   if (k % 64 == 0) {
-    if constexpr (Epi::kBlock || Epi::kPost)
-      LaunchCfg<2, 4, 4, 4, 4, kD, true>(w, x, tokens, n, k, ldw, ldx, epi, st,
-                                         rmap);
-    else if (small)
-      LaunchCfg<2, 4, 4, 4, 4, kD, true>(w, x, tokens, n, k, ldw, ldx, epi, st,
-                                         rmap);
-    else
-      LaunchCfg<2, 4, 4, 4, 4, kD, false>(w, x, tokens, n, k, ldw, ldx, epi, st,
-                                          rmap);
+    LaunchCfg<2, 4, 4, 4, 4>(w, x, tokens, n, k, ldw, ldx, epi, st, rmap);
   } else if constexpr (!Epi::kPost) {
-    LaunchCfg<2, 4, 4, 2, 2, 1, true>(w, x, tokens, n, k, ldw, ldx, epi, st,
-                                      rmap);
+    LaunchCfg<2, 4, 4, 2, 2>(w, x, tokens, n, k, ldw, ldx, epi, st, rmap);
   } else {
     // A post epilogue (residual add and norm) has no kernel for this k:
     // skipping it would silently drop the residual. SupportedShape pins k

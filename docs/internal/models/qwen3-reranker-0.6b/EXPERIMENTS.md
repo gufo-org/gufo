@@ -51,6 +51,31 @@ Decisions behind the current engine, made on the extension before the port
   prefetch after the fragment build changed nothing; storing the next weight
   stage after the first K step made the spills larger.
 
+- **GEMM operands without selects (December 26, 2026).** For every 64 WMMAs the
+  GEMM loop ran about 530 other vector instructions, most of them exchanges,
+  copies and selects that built the operands from half-wave halves. It now runs
+  about 66, in three steps, each byte-identical (0 of 447 margins changed):
+  - Weights are read whole from LDS: two loads in place of one load, four
+    exchanges and eight selects.
+  - A WMMA reads a token row from one half-wave only, so the partner lane holds
+    the same row of the next K step, and one exchange in place brings it over.
+    With one 16-byte half per register block instead, the qkv and residual-norm
+    kernels spilled 60 to 540 bytes and gained at most 5%.
+  - Loads take a scalar base and one 32-bit offset per lane, not a 64-bit
+    pointer per row (another 2 to 4%).
+
+  No GEMM spills, all use at most 232 VGPRs, and one kernel per epilogue serves
+  every token count. Four GEMM stages of the 40 × 1,070 request, same machine
+  and build: 1,213 ms to 982 ms.
+
+  | Served request (HTTP, two alternating pairs) | Before | After |
+  | --- | ---: | ---: |
+  | 40 documents of 600 words | 1.376 s | 1.174 s |
+  | 8 documents of 600 words | 0.292 s | 0.248 s |
+  | 8 documents of 600 words, 4 requests at once | 0.745 s | 0.633 s |
+  | 40 documents of 60 words | 0.153 s | 0.129 s |
+  | 8 documents of 60 words | 0.047 s | 0.041 s |
+
 ## Not taken
 
 - **hipBLASLt.** About 15% faster at some shapes, but its algorithm choice

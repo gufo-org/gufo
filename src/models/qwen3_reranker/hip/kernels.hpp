@@ -19,6 +19,9 @@ constexpr int kKvWidth = kKvHeads * kHeadDim;  // 1024
 // Row pitch of the fp32 residual stream (floats). A pitch that is a multiple of
 // 4 KB aliases in the memory system (like the GEMM operands).
 constexpr int kLdR = kHidden + 32;
+// A GEMM reads its input rows in tiles of this many; the input buffer must
+// reach the end of the last tile. What the extra rows hold does not matter.
+constexpr int kRowPad = 64;
 
 // y[tok][n] = sum_k x[tok][k] * w[n][k], fp32 accumulate, bf16 inputs (raw
 // uint16 bits), fp32 output (row pitch ldy). Batch-invariant: strictly

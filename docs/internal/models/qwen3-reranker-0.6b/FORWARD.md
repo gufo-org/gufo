@@ -86,7 +86,8 @@ one row; its lanes carry the same 256 chains.
 
 **GEMM schedule.** A block is 128 features × 256 tokens; blocks run in groups
 of feature tiles over all token tiles, the group sized by the weights it keeps
-resident (8 MiB, 32 tiles at k = 1,024). Group, prefetch depth and the
+resident (8 MiB, 32 tiles at k = 1,024). Token rows are read in tiles of 64, so
+the input buffers reach the end of the last tile. Group, prefetch and the
 micro-batch budget change which block runs when and what is packed together,
 never what one output element sums.
 

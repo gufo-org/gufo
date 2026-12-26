@@ -357,10 +357,14 @@ void Engine::Impl::Capacity(int T, int P, const k::AttnPlan& full,
   grow(kf, nkt * 8 * 8 * 256);
   grow(vf, nkt * 8 * 8 * 256);
   grow(qf, ntiles * 16 * 8 * 256);
-  grow(xn, t * kLdH);
-  grow(xq, p * kLdH);
-  grow(ctx, t * kLdQ);
-  grow(hbuf, t * kLdI);
+  // GEMM inputs: the kernels read whole tiles of rows.
+  const auto tiled = [](std::size_t rows) {
+    return (rows + k::kRowPad - 1) / k::kRowPad * k::kRowPad;
+  };
+  grow(xn, tiled(t) * kLdH);
+  grow(xq, tiled(p) * kLdH);
+  grow(ctx, tiled(t) * kLdQ);
+  grow(hbuf, tiled(t) * kLdI);
   grow(d_lyes, p);
   grow(d_lno, p);
   grow(d_margin, p);

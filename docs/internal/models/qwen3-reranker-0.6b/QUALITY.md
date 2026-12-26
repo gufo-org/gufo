@@ -110,6 +110,16 @@ Bit for bit, in the default configuration, by `qwen3_reranker_engine_test`:
 | Cancellation reports cancelled and leaves the next request unchanged | `cancelled request reports kCancelled`, `request after a cancelled one is unchanged` |
 | The same 8,192 tokens score identically wherever they sit in the pack | `packing/determinism ...` (`--full` only) |
 
+## GEMM operator check
+
+`qwen3_reranker_gemm_ops_test` needs a GPU but no model. It compares the BF16
+GEMMs with an fp64 sum over the same operands (within √k fp32 roundings) at
+ragged token counts from 1 to 1,025 and K of 1,024, 1,056, 2,048 and 3,072. It
+also checks that a row has the same bits alone and in a batch, that the fused
+residual add and SiLU product equal the plain output put through the same
+arithmetic, that the padding rows of the input (NaN in the test) do not matter,
+and that nothing is written after the last row.
+
 ## Against other rerankers
 
 Reference implementations in fp32 on CPU, each input capped at 1,024 tokens,
