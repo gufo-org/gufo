@@ -1597,10 +1597,9 @@ struct TalkerHipRuntime::Impl {
                         .values = slot.value_cache,
                         .capacity = static_cast<std::uint32_t>(slot.capacity),
                         .position = static_cast<std::uint32_t>(position)};
-    if (talker_program.Launch(hidden.get(), std::span(&row, 1), stream)) {
-      LaunchTalkerHead(
-          static_cast<const hip_bfloat16*>(talker_program.normalized()), 1);
-    } else {
+    const bool programmed =
+        talker_program.Launch(hidden.get(), std::span(&row, 1), stream);
+    if (!programmed) {
       constexpr std::size_t tokens = 1;
       RmsNormToBfloat16(hidden.get(), layers.front().input_norm.values.get(),
                         tokens, config.hidden_size, config.rms_norm_eps);
@@ -1663,21 +1662,26 @@ struct TalkerHipRuntime::Impl {
                             config.hidden_size, stream);
     }
 
-    if (copy_hidden) {
-      output->last_hidden.resize(config.hidden_size);
-      RequireHip(
-          hipMemcpyAsync(output->last_hidden.data(), attention_output.get(),
-                         config.hidden_size * sizeof(float),
-                         hipMemcpyDeviceToHost, stream),
-          "hipMemcpyAsync talker hidden");
-    }
-    output->logits.resize(config.vocab_size);
-    RequireHip(hipMemcpyAsync(output->logits.data(), logits.get(),
-                              config.vocab_size * sizeof(float),
-                              hipMemcpyDeviceToHost, stream),
-               "hipMemcpyAsync talker logits");
-    RequireHip(hipStreamSynchronize(stream), "hipStreamSynchronize talker");
-    RequireHip(hipGetLastError(), "Qwen3-TTS cached talker step");
+    do {
+      if (programmed)
+        LaunchTalkerHead(
+            static_cast<const hip_bfloat16*>(talker_program.normalized()), 1);
+      if (copy_hidden) {
+        output->last_hidden.resize(config.hidden_size);
+        RequireHip(
+            hipMemcpyAsync(output->last_hidden.data(), attention_output.get(),
+                           config.hidden_size * sizeof(float),
+                           hipMemcpyDeviceToHost, stream),
+            "hipMemcpyAsync talker hidden");
+      }
+      output->logits.resize(config.vocab_size);
+      RequireHip(hipMemcpyAsync(output->logits.data(), logits.get(),
+                                config.vocab_size * sizeof(float),
+                                hipMemcpyDeviceToHost, stream),
+                 "hipMemcpyAsync talker logits");
+      RequireHip(hipStreamSynchronize(stream), "hipStreamSynchronize talker");
+      RequireHip(hipGetLastError(), "Qwen3-TTS cached talker step");
+    } while (programmed && talker_program.Continue(stream));
     *slot.cache_tokens = position + 1;
   }
 
@@ -3757,26 +3761,29 @@ bool TalkerHipRuntime::DecodeCodeFramesBatch(
           batch, config.hidden_size, config.rms_norm_eps);
     }
 
-    impl_->LaunchTalkerHead(programmed ? static_cast<const hip_bfloat16*>(
-                                             impl_->talker_program.normalized())
-                                       : impl_->bfloat16_scratch.get(),
-                            batch);
+    do {
+      impl_->LaunchTalkerHead(programmed
+                                  ? static_cast<const hip_bfloat16*>(
+                                        impl_->talker_program.normalized())
+                                  : impl_->bfloat16_scratch.get(),
+                              batch);
 
-    impl_->batch_host_scratch.resize(batch * config.hidden_size);
-    impl_->predictor_logit_scratch.resize(batch * config.vocab_size);
-    RequireHip(hipMemcpyAsync(impl_->batch_host_scratch.data(),
-                              impl_->attention_output.get(),
-                              batch * config.hidden_size * sizeof(float),
-                              hipMemcpyDeviceToHost, impl_->stream),
-               "hipMemcpyAsync batched talker hidden");
-    RequireHip(hipMemcpyAsync(impl_->predictor_logit_scratch.data(),
-                              impl_->logits.get(),
-                              batch * config.vocab_size * sizeof(float),
-                              hipMemcpyDeviceToHost, impl_->stream),
-               "hipMemcpyAsync batched talker logits");
-    RequireHip(hipStreamSynchronize(impl_->stream),
-               "hipStreamSynchronize batched talker");
-    RequireHip(hipGetLastError(), "Qwen3-TTS batched talker step");
+      impl_->batch_host_scratch.resize(batch * config.hidden_size);
+      impl_->predictor_logit_scratch.resize(batch * config.vocab_size);
+      RequireHip(hipMemcpyAsync(impl_->batch_host_scratch.data(),
+                                impl_->attention_output.get(),
+                                batch * config.hidden_size * sizeof(float),
+                                hipMemcpyDeviceToHost, impl_->stream),
+                 "hipMemcpyAsync batched talker hidden");
+      RequireHip(hipMemcpyAsync(impl_->predictor_logit_scratch.data(),
+                                impl_->logits.get(),
+                                batch * config.vocab_size * sizeof(float),
+                                hipMemcpyDeviceToHost, impl_->stream),
+                 "hipMemcpyAsync batched talker logits");
+      RequireHip(hipStreamSynchronize(impl_->stream),
+                 "hipStreamSynchronize batched talker");
+      RequireHip(hipGetLastError(), "Qwen3-TTS batched talker step");
+    } while (programmed && impl_->talker_program.Continue(impl_->stream));
 
     outputs->resize(batch);
     for (std::size_t b = 0; b < batch; ++b) {

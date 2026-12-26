@@ -7,6 +7,7 @@ add_library(gufo_qwen_eager STATIC
   decode_program.hip
   eager_ops.hip
   packed_rows.hip
+  program_run.cpp
   prompt_program.hip
   tiled_gemm.hip)
 set_source_files_properties(eager_attention.hip blas.cpp causal_attention.hip decode_program.hip eager_ops.hip packed_rows.hip prompt_program.hip tiled_gemm.hip PROPERTIES LANGUAGE HIP)
