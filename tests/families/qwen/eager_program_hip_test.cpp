@@ -1,4 +1,4 @@
-// The decode program with random weights, no model needed. A
+// The decode and the prompt program with random weights, no model needed. A
 // launch whose workgroups wait too long stops and the next one continues;
 // wherever that happens, the results are those of one undisturbed launch.
 
@@ -21,6 +21,7 @@
 #include "src/families/qwen/eager/decode_program.hpp"
 #include "src/families/qwen/eager/packed_rows.hpp"
 #include "src/families/qwen/eager/program_run.hpp"
+#include "src/families/qwen/eager/prompt_program.hpp"
 
 namespace {
 
@@ -132,6 +133,16 @@ bool Start(Program& program, const Buffers& buffers, std::uint32_t rows) {
                         .values = buffers.values.get() + (s * kCacheValues),
                         .capacity = kCapacity,
                         .position = kPosition + t});
+    return program.Launch(buffers.hidden.get(), list, nullptr);
+  } else {
+    std::vector<eager::PromptSpan> list;
+    for (std::size_t s = 0; s < tokens.size(); ++s)
+      if (tokens[s] != 0)
+        list.push_back({.keys = buffers.keys.get() + (s * kCacheValues),
+                        .values = buffers.values.get() + (s * kCacheValues),
+                        .capacity = kCapacity,
+                        .position = kPosition,
+                        .tokens = tokens[s]});
     return program.Launch(buffers.hidden.get(), list, nullptr);
   }
 }
@@ -256,6 +267,9 @@ int main() {
   // One of each kernel.
   CheckProgram<eager::DecodeProgram>(
       source, std::array<std::uint32_t, 6>{1, 2, 3, 4, 5, 8}, "decode program");
+  CheckProgram<eager::PromptProgram>(
+      source, std::array<std::uint32_t, 5>{7, 12, 16, 20, 24},
+      "prompt program");
   std::cout << "PASS qwen_eager_program_hip_test\n";
   return 0;
 }

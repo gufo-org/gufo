@@ -72,21 +72,6 @@ __device__ __forceinline__ float Rounded(float value) {
   return static_cast<float>(hip_bfloat16(value));
 }
 
-/// Waits until `items` items of a stage are complete and their results visible
-/// to the workgroup.
-__device__ __forceinline__ void WaitFor(const std::uint32_t* done,
-                                        std::uint32_t items) {
-  // An acquire invalidates the caches, so only the poll that ends the wait has
-  // one.
-  if (threadIdx.x == 0) {
-    while (__hip_atomic_load(done, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT) <
-           items)
-      __builtin_amdgcn_s_sleep(1);
-    __scoped_atomic_thread_fence(__ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE);
-  }
-  __syncthreads();
-}
-
 /// Holds back the first workgroup at some of its items, for tests.
 __device__ __forceinline__ void Delay(const ProgramWait& wait,
                                       std::uint32_t item) {

@@ -2073,7 +2073,7 @@ struct TalkerHipRuntime::Impl {
 
   /// Runs all layers for short prompts at once, if there is a program for them.
   [[nodiscard]] bool LaunchPromptProgram(
-      std::span<const PackedPrompt> prompts) const {
+      std::span<const PackedPrompt> prompts) {
     std::array<PromptSpan, kPromptProgramMaxSpans> spans{};
     if (prompts.size() > spans.size()) {
       return false;
@@ -2232,43 +2232,46 @@ struct TalkerHipRuntime::Impl {
             ? static_cast<const hip_bfloat16*>(prompt_program.normalized())
             : bfloat16_scratch.get();
     PendingKvSnapshot pending_snapshot;
-    for (std::size_t i = 0; i < prompts.size(); ++i) {
-      if (!prompts[i].Finishes()) {
-        continue;
-      }
-      const TalkerPrefillRequest& request = *prompts[i].request;
-      const hip_bfloat16* last_hidden =
-          normalized +
-          ((prompts[i].first_row + prompts[i].rows - 1) * hidden_size);
-      float* const prompt_logits = logits.get() + (i * config.vocab_size);
-      float* const prompt_hidden = attention_output.get() + (i * hidden_size);
-      Gemm(codec_head, last_hidden, prompt_logits, 1, config.vocab_size,
-           hidden_size);
-      LaunchRoundBfloat16InPlace(prompt_logits, config.vocab_size, stream);
-      LaunchBfloat16ToFloat(last_hidden, prompt_hidden, hidden_size, stream);
-      request.output->last_hidden.resize(hidden_size);
-      request.output->logits.resize(config.vocab_size);
-      RequireHip(hipMemcpyAsync(request.output->last_hidden.data(),
-                                prompt_hidden, hidden_size * sizeof(float),
-                                hipMemcpyDeviceToHost, stream),
-                 "hipMemcpyAsync final hidden");
-      RequireHip(hipMemcpyAsync(request.output->logits.data(), prompt_logits,
-                                config.vocab_size * sizeof(float),
-                                hipMemcpyDeviceToHost, stream),
-                 "hipMemcpyAsync logits");
-      if (keep_snapshot && request.slot == 0) {
-        // The snapshot is an optimization: when it cannot be stored (for
-        // example the allocation fails), the request still succeeds uncached.
-        try {
-          pending_snapshot =
-              QueueKvSnapshot(request.input_embeddings, request.tokens);
-        } catch (const std::exception&) {
-          pending_snapshot = {};
+    do {
+      for (std::size_t i = 0; i < prompts.size(); ++i) {
+        if (!prompts[i].Finishes()) {
+          continue;
+        }
+        const TalkerPrefillRequest& request = *prompts[i].request;
+        const hip_bfloat16* last_hidden =
+            normalized +
+            ((prompts[i].first_row + prompts[i].rows - 1) * hidden_size);
+        float* const prompt_logits = logits.get() + (i * config.vocab_size);
+        float* const prompt_hidden = attention_output.get() + (i * hidden_size);
+        Gemm(codec_head, last_hidden, prompt_logits, 1, config.vocab_size,
+             hidden_size);
+        LaunchRoundBfloat16InPlace(prompt_logits, config.vocab_size, stream);
+        LaunchBfloat16ToFloat(last_hidden, prompt_hidden, hidden_size, stream);
+        request.output->last_hidden.resize(hidden_size);
+        request.output->logits.resize(config.vocab_size);
+        RequireHip(hipMemcpyAsync(request.output->last_hidden.data(),
+                                  prompt_hidden, hidden_size * sizeof(float),
+                                  hipMemcpyDeviceToHost, stream),
+                   "hipMemcpyAsync final hidden");
+        RequireHip(hipMemcpyAsync(request.output->logits.data(), prompt_logits,
+                                  config.vocab_size * sizeof(float),
+                                  hipMemcpyDeviceToHost, stream),
+                   "hipMemcpyAsync logits");
+        if (keep_snapshot && request.slot == 0) {
+          // A program that continues replaces the snapshot of its first launch.
+          // The snapshot is an optimization: when it cannot be stored (for
+          // example the allocation fails), the request still succeeds uncached.
+          try {
+            pending_snapshot =
+                QueueKvSnapshot(request.input_embeddings, request.tokens);
+          } catch (const std::exception&) {
+            pending_snapshot = {};
+          }
         }
       }
-    }
-    RequireHip(hipStreamSynchronize(stream), "hipStreamSynchronize");
-    RequireHip(hipGetLastError(), "Qwen3-TTS HIP prefill");
+      RequireHip(hipStreamSynchronize(stream), "hipStreamSynchronize");
+      RequireHip(hipGetLastError(), "Qwen3-TTS HIP prefill");
+    } while (programmed && prompt_program.Continue(stream));
     for (const PackedPrompt& prompt : prompts) {
       const TalkerPrefillRequest& request = *prompt.request;
       *prompt.slot.cache_tokens = prompt.PrefilledTokens();
