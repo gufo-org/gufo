@@ -176,8 +176,9 @@ class Plan:
         return -(-ROWS * self.tile // (32 * COLS))
 
     def schedule(self, loop):
-        """The phases of every layer in runs of one; `loop(n)` yields its integer
-        or staged indices. Only what the host writes advances between layers."""
+        """The phases of every layer in runs of one, or of a period: nothing is
+        under way between two runs. `loop(n)` yields its integer or staged
+        indices. Only what the host writes advances between layers."""
         def run(layers, count):
             # layers: (first, the next one's index) for each loop around it
             for base, *nexts in zip(*(self.layers[l] for l in layers)):
@@ -189,9 +190,13 @@ class Plan:
                 yield ph
 
         for period in loop(LAYERS // PERIOD):
+            full = run((PERIOD - 1, 2 * PERIOD - 1), (period,))
+            if self.M < 2048:  # where the end of a run costs more than 1%
+                yield [ph for layer in range(PERIOD - 1) for ph in run((0, PERIOD, 1), (period, layer))] + list(full)
+                continue
             for layer in loop(PERIOD - 1):
                 yield run((0, PERIOD, 1), (period, layer))
-            yield run((PERIOD - 1, 2 * PERIOD - 1), (period,))
+            yield full
 
     def codes(self):
         """What enc_plan reads: a code per phase, first the initial one, then

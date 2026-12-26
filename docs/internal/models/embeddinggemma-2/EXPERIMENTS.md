@@ -50,5 +50,6 @@ dispatch with all of its rows in use.
 | Scratch apart from what the host writes | Retained. The rows after a text are computed too. Where another length's scratch lay in their place, it could read as NaN, which reached the text, as no weight is quite zero. |
 | Residuals and norms inside the products | Rejected. Folding the norm's factor into the weights leaves their channels so uneven that bfp16 loses bits; fused sums between cores gained nothing. |
 | Float32 sums of the residual stream | Rejected. 9% slower, with the same distance to the reference. |
+| Six layers without a stop between them, up to 1,536 rows | Retained. The instruction stream waited at the end of each layer: 13.95 to 13.77 ms at 256 rows, 32.5 to 32.3 at 1,024. From 2,048 rows on it gains nothing. |
 | Deeper queues, buffers in other memory banks, one completion for all columns | Rejected. Under 2% each. |
 | The audio tower on the CPU | Rejected. Slower than its products on the NPU. |
