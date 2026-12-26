@@ -76,25 +76,20 @@ Decisions behind the current engine, made on the extension before the port
   | 40 documents of 60 words | 0.153 s | 0.129 s |
   | 8 documents of 60 words | 0.047 s | 0.041 s |
 
-- **Attention operands without duplicate loads (December 26, 2026).** K and V
-  fragments are WMMA A operands, read from one half-wave only. Two fragments now
-  share one register block and one LDS load, with an exchange in place between
-  them. The diagonal group moved to a loop of its own, so it no longer splits
-  the P·V steps. Byte-identical, no spills; attention takes about 14% less time
-  on 40 × 1,070 tokens (228 ms to 194 ms).
-
 - **Attention: K and V staged in turn, loaded in one half-wave (December 26,
   2026).** Three changes, byte-identical (0 of 447 margins, packed and one by
   one), no spills. A chunk now has a K phase and a V phase, so LDS holds one
   chunk of each (16 KiB, was 32) and the kernel needs 226 VGPRs (was 251). Only
-  the 16 lanes that a WMMA reads load a fragment, in place of an exchange across
-  the half-waves after every second WMMA. The output rounding is a select, not
-  a branch per value. In an isolated kernel the turns alone gain nothing (at
-  most 1%), the turns with the half-wave loads 4 to 5%, the rounding about 1%.
-  In the engine attention goes from 192 to 174 ms on 40 × 1,070 tokens and from
-  467 to 441 ms on 8 × 4,000. Served (HTTP, two alternating pairs): 40 documents
-  of 600 words 1.147 s to 1.122 s, 8 of them 1.4 to 1.9% faster, documents of 60
-  words unchanged.
+  the 16 lanes that a WMMA reads load a fragment: a K or V fragment is its A
+  operand, read from one half-wave only. (One load for two fragments with an
+  exchange between them came first: 228 to 194 ms.) The diagonal group has a
+  loop of its own, so it does not split the P·V steps. The output rounding is a
+  select, not a branch per value. In an isolated kernel the turns alone gain
+  nothing (at most 1%), the turns with the half-wave loads 4 to 5%, the rounding
+  about 1%. In the engine attention goes from 192 to 174 ms on 40 × 1,070 tokens
+  and from 467 to 441 ms on 8 × 4,000. Served (HTTP, two alternating pairs): 40
+  documents of 600 words 1.147 s to 1.122 s, 8 of them 1.4 to 1.9% faster,
+  documents of 60 words unchanged.
 
 - **O and down in short batches (December 26, 2026).** The fused norm of a
   256-token tile runs in the one block that finishes last. Up to 1,280 tokens
