@@ -8,6 +8,9 @@
     "packed_rows.hip": {
       "Pack": [2, "the rows, the counted path itself: it adds up instead when asked to count; and the escapes, whose number only the packed weights tell and which are a few KiB"]
     },
+    "program_run.cpp": {
+      "Create": [1, "four bytes of host memory: the flag with which a launch tells that it stopped"]
+    },
     "prompt_program.hip": {
       "Create": [1, "the counted path itself: it adds up instead when asked to count"]
     },

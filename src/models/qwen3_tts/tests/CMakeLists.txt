@@ -81,6 +81,12 @@ gufo_add_test(qwen3_tts_encoder_ops_hip_test
   LABELS hip gpu models qwen3-tts quality qwen3-tts-gpu
   SKIP_RETURN_CODE 77)
 
+gufo_add_test(qwen3_tts_predictor_program_hip_test
+  SOURCES predictor_program_hip_test.cpp
+  LIBS gufo_qwen3_tts gufo_qwen3_tts_hip hip::host
+  LABELS hip gpu models qwen3-tts quality exact qwen3-tts-gpu
+  SKIP_RETURN_CODE 77)
+
 gufo_add_test(qwen3_tts_synthesis_hip_test
   SOURCES synthesis_hip_test.cpp
   LIBS gufo_qwen3_tts gufo_qwen3_tts_hip gufo_test_source_path

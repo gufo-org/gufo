@@ -8,6 +8,7 @@
 #include <span>
 
 #include "src/families/qwen/eager/decode_program.hpp"
+#include "src/families/qwen/eager/program_run.hpp"
 
 namespace gufo::hip {
 class BufferSink;
@@ -56,7 +57,18 @@ public:
   /// the spans in order. They end as the last layer's output. Returns false,
   /// without a launch, when there is no program or it does not cover `spans`.
   [[nodiscard]] bool Launch(float* hidden, std::span<const PromptSpan> spans,
-                            hipStream_t stream) const;
+                            hipStream_t stream);
+
+  /// Once `stream` has completed the last launch: whether it ended before its
+  /// last item (see `ProgramRun`). If so, launches the rest, and whatever used
+  /// the results must run again.
+  [[nodiscard]] bool Continue(hipStream_t stream) {
+    return run_.Continue(stream);
+  }
+
+  /// For tests: how launches wait, and how many the last run took.
+  void set_limits(const ProgramLimits& limits) { run_.set_limits(limits); }
+  [[nodiscard]] std::uint32_t launches() const { return run_.launches(); }
 
   /// The final norm of the rows of the last launch, `[row][hidden size]` in
   /// BF16.
@@ -67,7 +79,7 @@ private:
 
   void* allocation_{nullptr};
   const void* program_{nullptr};
-  void* state_{nullptr};
+  ProgramRun run_;
   const void* normalized_{nullptr};
 };
 
