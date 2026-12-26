@@ -32,7 +32,7 @@ using Phase = gufo::ext::InitialOutputState;
 
 /// A prompt is its decimal numbers, one token each. The first is the request's
 /// label, which FakeControl's gates and events name.
-class ScriptedRunner final : public AdapterRunner {
+class ScriptedRunner : public AdapterRunner {
 public:
   explicit ScriptedRunner(std::shared_ptr<FakeControl> control)
       : AdapterRunner(control), control_(std::move(control)) {}

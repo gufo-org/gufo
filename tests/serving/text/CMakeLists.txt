@@ -92,13 +92,18 @@ gufo_add_test(text_generation_scheduler_test
 # scripted runner.
 gufo_add_test(inference_backend_test
   SOURCES inference_backend_test.cpp
+    inference_backend_cancel_test.cpp
     inference_backend_errors_test.cpp
     inference_backend_lifecycle_test.cpp
+    inference_backend_log_test.cpp
+    inference_backend_raise_test.cpp
     inference_backend_reply_test.cpp
   LIBS gufo_cache_fake gufo_http gufo_llm_cli gufo_serving
   LABELS cpu server scheduler lifecycle cancellation
   TIMEOUT 60
   DISCOVER)
+target_compile_definitions(inference_backend_test PRIVATE
+  GUFO_TEXT_GOLDENS="${CMAKE_CURRENT_SOURCE_DIR}")
 
 # Defines steady_clock::now() and pthread_cond_clockwait() of its own, so it
 # is an executable of its own and runs with libstdc++ only.
