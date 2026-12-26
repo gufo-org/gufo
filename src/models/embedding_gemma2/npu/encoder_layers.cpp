@@ -232,15 +232,21 @@ EncoderLayers EncoderLayers::Open(gufo::npu::Device& device,
         v.plan != most.plan || v.first_norm != most.first_norm ||
         v.vectors != most.vectors)
       throw Error("EncoderLayers: variants disagree on the layout");
-  std::vector<std::future<std::vector<std::uint32_t>>> streams;
-  for (const Variant& v : m.variants)
-    streams.push_back(std::async(std::launch::async,
-                                 gufo::npu::ReadCompressedInstructions,
-                                 file(v, ".bin.gz")));
-  for (std::size_t i = 0; i < streams.size(); ++i) {
-    const std::vector<std::uint32_t> words = streams[i].get();
-    m.variants[i].ins = m.program.AllocateInstructions(words.size());
-    m.variants[i].ins.Assign(words);
+  if (device.counting()) {
+    for (Variant& v : m.variants)
+      v.ins = gufo::npu::LoadCompressedInstructions(device, m.program,
+                                                    file(v, ".bin.gz"));
+  } else {
+    std::vector<std::future<std::vector<std::uint32_t>>> streams;
+    for (const Variant& v : m.variants)
+      streams.push_back(std::async(std::launch::async,
+                                   gufo::npu::ReadCompressedInstructions,
+                                   file(v, ".bin.gz")));
+    for (std::size_t i = 0; i < streams.size(); ++i) {
+      const std::vector<std::uint32_t> words = streams[i].get();
+      m.variants[i].ins = m.program.AllocateInstructions(words.size());
+      m.variants[i].ins.Assign(words);
+    }
   }
   m.b = m.program.Allocate(most.b_size * kDenseBlockBytes, kArgB);
   for (Impl::Set& set : m.sets) {
@@ -252,12 +258,15 @@ EncoderLayers EncoderLayers::Open(gufo::npu::Device& device,
     set.a = m.program.Allocate(largest->a_size * 2, kArgA);
     set.c = m.program.Allocate(largest->c_size * 2, kArgC);
     set.d = m.program.Allocate(largest->d_size * 2, kArgD);
+    if (device.counting())
+      continue;
     // The first phase adds nothing to the rows.
     std::memset(set.C(most.first_norm), 0, kHidden * 2);
     set.c.ToDevice(most.first_norm * 2, kHidden * 2);
     set.positions.assign(std::size_t(most.M), -1);
   }
-  m.SetRotations(window_theta, full_theta);
+  if (!device.counting())
+    m.SetRotations(window_theta, full_theta);
   return e;
 }
 

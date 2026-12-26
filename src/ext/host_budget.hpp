@@ -52,17 +52,20 @@ struct CgroupMemory {
 [[nodiscard]] CgroupMemory ReadCgroupMemory(const std::filesystem::path& root,
                                             std::string_view membership_text);
 
-/// The GTT of one amdgpu DRM client, from /proc/<pid>/fdinfo text.
+/// The memory of one DRM client, from /proc/<pid>/fdinfo text.
 struct DrmClientGtt {
   /// `drm-pdev` and `drm-client-id`: descriptors duplicated from one DRM file
   /// share them and are counted once. Empty when the file names no client.
   std::string client;
-  /// `drm-total-gtt`, in bytes.
+  /// `drm-total-gtt` (amdgpu), or `drm-total-memory` without what it counts
+  /// twice (amdxdna), in bytes.
   std::uint64_t bytes{};
 };
 /// The GTT the amdgpu DRM file of /proc/<pid>/fdinfo text holds; nullopt for
 /// other files and drivers.
 [[nodiscard]] std::optional<DrmClientGtt> DrmFdinfoGtt(std::string_view fdinfo);
+/// The same for the buffers of the amdxdna driver.
+[[nodiscard]] std::optional<DrmClientGtt> DrmFdinfoNpu(std::string_view fdinfo);
 
 /// The process's GTT and its cgroup's other memory at one moment.
 struct GttChargeReading {

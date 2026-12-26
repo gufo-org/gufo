@@ -5,6 +5,8 @@
 #include <filesystem>
 #include <vector>
 
+#include "src/platform/npu/npu.hpp"
+
 namespace gufo::npu {
 
 // The words of a gzip-compressed mlir-aie instruction stream (`.bin.gz`:
@@ -12,6 +14,12 @@ namespace gufo::npu {
 // built). Throws Error naming the file when it is missing, truncated,
 // corrupt or not a whole number of words.
 [[nodiscard]] std::vector<std::uint32_t> ReadCompressedInstructions(
+    const std::filesystem::path& file);
+
+// A stream of `program`, on `device`, with those words. On a counting device
+// it only has their size, which the file records.
+[[nodiscard]] Instructions LoadCompressedInstructions(
+    const Device& device, const Program& program,
     const std::filesystem::path& file);
 
 }  // namespace gufo::npu

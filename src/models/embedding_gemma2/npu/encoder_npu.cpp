@@ -18,6 +18,7 @@
 #include <utility>
 
 #include "gufo/ext/experimental/npu.hpp"
+#include "gufo/ext/memory_need.hpp"
 #include "src/models/embedding_gemma2/config.hpp"
 #include "src/models/embedding_gemma2/loader.hpp"
 #include "src/models/embedding_gemma2/npu/audio_npu.hpp"
@@ -234,18 +235,32 @@ struct Encoder::Impl {
       return with_cpu ? std::make_unique<CpuEncoder>(*config, *loaded.store)
                       : nullptr;
     });
+    const bool with_layers = with_cpu && FitsLayers(*config);
+    auto counting = gufo::npu::Device::Counting();
+    if (with_layers)
+      (void)OpenLayers(counting);
+    else
+      (void)OpenGemm(counting, kTowerBytes + kTextBytes);
+    gufo::ext::AnnounceNeed(
+        {.npu_bytes = counting.counted_bytes() + gufo::npu::kDriverBytes,
+         .error_bytes = gufo::ext::kCountedNeedErrorBytes});
     device = gufo::npu::Device::Open();
-    if (with_cpu && FitsLayers(*config))
+    if (with_layers)
       LoadLayers();
     else
       LoadProducts();
     cpu = for_cpu.get();
   }
 
+  static gufo::npu::BfpGemm OpenGemm(gufo::npu::Device& on,
+                                     std::size_t arena_bytes) {
+    return gufo::npu::BfpGemm::Open(on, gufo::npu::FindDesign("bfpgemm"),
+                                    arena_bytes);
+  }
+
   void OpenProducts(std::size_t arena_bytes) {
     if (!has_products)
-      gemm = gufo::npu::BfpGemm::Open(device, gufo::npu::FindDesign("bfpgemm"),
-                                      arena_bytes);
+      gemm = OpenGemm(device, arena_bytes);
     has_products = true;
   }
 
@@ -303,11 +318,14 @@ struct Encoder::Impl {
     return fits;
   }
 
+  [[nodiscard]] EncoderLayers OpenLayers(gufo::npu::Device& on) const {
+    return EncoderLayers::Open(
+        on, gufo::npu::FindDesign("gemma2enc"), config->layers[0].rope_theta,
+        config->layers[EncoderLayers::kPeriod - 1].rope_theta);
+  }
+
   void LoadLayers() {
-    whole = std::make_unique<EncoderLayers>(EncoderLayers::Open(
-        device, gufo::npu::FindDesign("gemma2enc"),
-        config->layers[0].rope_theta,
-        config->layers[EncoderLayers::kPeriod - 1].rope_theta));
+    whole = std::make_unique<EncoderLayers>(OpenLayers(device));
     if (std::size_t(whole->max_rows()) < kMaxTokens)
       throw std::runtime_error("the design's rows are fewer than a text's");
     for (int l = 0; l < EncoderLayers::kLayers; ++l) {

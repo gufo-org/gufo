@@ -1,10 +1,11 @@
 use crate::GufoCliBytes;
 
-/// The GPU memory of this process.
+/// The GPU and NPU memory of this process.
 #[repr(C)]
 #[derive(Default)]
 pub struct GufoCliPeersMemory {
     pub held_bytes: u64,
+    pub npu_bytes: u64,
     pub managed_bytes: u64,
     pub outstanding_bytes: u64,
     pub pooled_bytes: u64,
@@ -12,6 +13,7 @@ pub struct GufoCliPeersMemory {
     pub lender_grant_bytes: u64,
     pub need_bytes: u64,
     pub need_managed_bytes: u64,
+    pub need_npu_bytes: u64,
     /// `u64::MAX` when it was never measured.
     pub need_error_bytes: u64,
     pub need_weight_bytes: u64,

@@ -233,7 +233,6 @@ const GufoCliPeersHost& PeersHost() noexcept {
           },
       .memory =
           [](GufoCliPeersMemory* found) noexcept {
-            found->held_bytes = ext::ReadProcessGttBytes();
             const auto& ledger = mem::StateLedger::Process();
             const auto totals = ledger.Totals();
             found->outstanding_bytes = totals.outstanding_bytes;
@@ -241,8 +240,13 @@ const GufoCliPeersHost& PeersHost() noexcept {
             found->lendable_bytes = totals.lendable_bytes;
             found->lender_grant_bytes = ledger.LenderGrantBytes();
             const auto need = ext::AnnouncedNeed();
+            // Without it, the 64 MiB that ROCm has there.
+            found->npu_bytes =
+                need && need->npu_bytes ? ext::ReadProcessNpuBytes() : 0;
+            found->held_bytes = ext::ReadProcessGttBytes() + found->npu_bytes;
             found->need_bytes = need ? need->ready_bytes() : 0;
             found->need_managed_bytes = need ? need->managed_bytes : 0;
+            found->need_npu_bytes = need ? need->npu_bytes : 0;
             found->managed_bytes = hip::ManagedBytes();
             found->need_error_bytes =
                 need && need->error_bytes

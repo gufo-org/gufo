@@ -142,11 +142,13 @@ impl CheckedHost<'_> {
                 unsafe { memory(&raw mut found) };
                 gufo_peers::Memory {
                     held_bytes: found.held_bytes,
+                    npu_bytes: found.npu_bytes,
                     managed_bytes: found.managed_bytes,
                     promised_bytes: found.promised_bytes(),
                     need: found.has_need().then_some(gufo_peers::Need {
                         bytes: found.need_bytes,
                         managed_bytes: found.need_managed_bytes,
+                        npu_bytes: found.need_npu_bytes,
                         error_bytes: (found.need_error_bytes != u64::MAX)
                             .then_some(found.need_error_bytes),
                         weight_bytes: found.need_weight_bytes,

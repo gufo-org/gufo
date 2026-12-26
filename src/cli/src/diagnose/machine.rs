@@ -503,7 +503,7 @@ fn servers_check(servers: &Result<Vec<Peer>, String>, machine: &Machine<'_>) -> 
     // A server that does not respond holds its memory, but takes no more.
     let expected = sum(|peer| if peer.responding { peer.status.expected_bytes } else { 0 });
     let message = format!(
-        "{} gufo server(s) running, which report {} GiB of GPU memory held and {} GiB more \
+        "{} gufo server(s) running, which report {} GiB of GPU and NPU memory held and {} GiB more \
          expected; {} of {} GiB RAM are available",
         peers.len(),
         gib(held),

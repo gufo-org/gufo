@@ -71,6 +71,11 @@ void CheckErrors() {
   Expect(
       words.size() == 4 && words[0] == 0x03020100u && words[3] == 0x0f0e0d0cu,
       "little-endian words");
+  auto counting = gufo::npu::Device::Counting();
+  const auto program = gufo::npu::Program::Load(counting, dir / "none.xclbin");
+  Expect(gufo::npu::LoadCompressedInstructions(counting, program, good)
+                 .capacity() == words.size(),
+         "a counting device takes the recorded size");
 
   ExpectError(dir / "missing.bin.gz", "cannot open");
 

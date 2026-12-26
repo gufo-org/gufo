@@ -92,6 +92,8 @@ impl Bus {
             model: config.model.chars().take(128).collect(),
             state: String::new(),
             held_bytes: 0,
+            npu_bytes: 0,
+            need_npu_bytes: 0,
             expected_bytes: 0,
             need_bytes: 0,
             managed_bytes: 0,
@@ -167,6 +169,8 @@ impl Bus {
             (own.held_bytes, own.expected_bytes) = (memory.held_bytes, expected);
             (own.need_bytes, own.need_error_bytes, own.later_bytes) = need;
             own.managed_bytes = managed;
+            own.npu_bytes = memory.npu_bytes;
+            own.need_npu_bytes = memory.need.map_or(0, |need| need.npu_bytes);
             own.releasable_bytes = Some(memory.releasable_bytes);
             true
         });
@@ -228,7 +232,7 @@ impl Bus {
     fn check_fit(&self, own: Memory) {
         let Some(Some((machine, before))) = self.before_load.get() else { return };
         // As at that time: nothing of the model was taken yet.
-        let own = Memory { held_bytes: 0, managed_bytes: 0, ..own };
+        let own = Memory { held_bytes: 0, npu_bytes: 0, managed_bytes: 0, ..own };
         let others = as_before(before, &locked(&self.others));
         let found = shortage(self.config.kind, &own, machine, others.values());
         if let Some(found) = found {
@@ -240,13 +244,14 @@ impl Bus {
 /// The others with the memory they had `before`, to go with the machine as it
 /// was then. What they need and who joined is taken from `now`, as they may have
 /// told it since. Whoever left or stops since then returns what it had. A server
-/// that still takes memory and was not known then counts with nothing held: what it had
-/// already is in the machine's GPU memory, which makes up for it.
+/// that still takes memory and was not known then counts with no GPU memory held: what it had
+/// already is in the machine's GPU memory, which makes up for it. Its NPU memory
+/// is not in there and stays held.
 fn as_before(before: &List, now: &List) -> Peers {
     let mut others = now.peers.clone();
     for (id, peer) in &mut others {
         if !before.peers.contains_key(id) && peer.status.takes_more() {
-            peer.status.held_bytes = 0;
+            peer.status.held_bytes = peer.status.npu_bytes;
         }
     }
     for (id, then) in &before.peers {
@@ -256,6 +261,7 @@ fn as_before(before: &List, now: &List) -> Peers {
             gone
         });
         peer.status.held_bytes = then.status.held_bytes;
+        peer.status.npu_bytes = then.status.npu_bytes;
         peer.status.releasable_bytes = then.status.releasable_bytes;
         if peer.status.state != State::Stopping.name() {
             peer.status.state.clone_from(&then.status.state);

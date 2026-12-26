@@ -2585,7 +2585,7 @@ On Linux the servers of one user find each other through a socket in
 they learn: `event=peer_joined`, `peer_changed` and `peer_left` with
 the other server's kind, model, state, PID and memory. A change of the memory
 alone is DEBUG-tier, the rest INFO. `held_mib` is the
-GPU memory the kernel counts for it. `expected_mib` is what it will probably
+GPU memory the kernel counts for it, and with `--npu` its NPU memory. `expected_mib` is what it will probably
 take on top: while it loads, the need its model announced or, for a model that
 announces none, the size of its weight files; then what is promised to sessions
 and the prompt cache. `state=not_responding` means
@@ -2622,6 +2622,8 @@ server of another user. While another server loads, or loads for a request, this
 leaves out what the driver has booked and not yet filled with pages (`GPUActive`
 in `/proc/meminfo`, from Linux 7.1 on). An older kernel does not tell, and a
 shortage can then go unnoticed while another server takes a very large buffer.
+What another server still takes on the NPU as it loads is left out, as no number
+of the machine tells how much of it is there already.
 The warning names what is missing, who uses the memory
 and only the steps that would make enough room. It stays silent when a number is
 missing: a need without an error, a server of an older version on the
@@ -2667,9 +2669,16 @@ device heap has no room for it. The kernel does not count it for the process:
 `announced_mib` and `held_mib` leave it out, `weights_mib` includes it. The line is
 information, however large the difference.
 
-A server with `--npu` has no such line. The NPU driver holds most of its memory,
-which is no GPU memory and which nothing counts before the load, so a need would
-leave it out. The other servers go by the size of its model files.
+A server with `--npu` holds its memory in buffers of the NPU driver. The kernel
+counts them as shared memory of the process (`RssShmem`, and `Shmem` in
+`/proc/meminfo`) and not as GPU memory. `npu_mib` is that part of the need;
+`announced_mib` includes it, and `held_mib` then includes what the driver says it
+holds for the process (in `/proc/<pid>/fdinfo`, `drm-total-memory` without
+`amdxdna_accel_driver-heap-alloc`, which that total counts twice). For every other
+server `npu_mib` is 0, and `held_mib` leaves out the 64 MiB that ROCm has on the
+NPU. The need covers the default path: image and audio towers of the embedding
+model, further speeches at once and voice registration take their memory with the
+first request that uses them.
 
 The `debug` tier adds:
 

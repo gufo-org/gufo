@@ -54,8 +54,11 @@ std::string GpuMemoryStatus() {
 /// may hold nothing yet.
 std::string ModelNeedLine(std::string_view kind) {
   const auto need = ext::AnnouncedNeed();
-  const std::uint64_t held = ext::ReadProcessGttBytes();
-  if (!need || (held == 0 && need->later_bytes == 0))
+  const std::uint64_t npu =
+      need && need->npu_bytes ? ext::ReadProcessNpuBytes() : 0;
+  const std::uint64_t held = ext::ReadProcessGttBytes() + npu;
+  if (!need || (need->npu_bytes && npu == 0) ||
+      (held == 0 && need->later_bytes == 0))
     return {};
   const auto state = mem::StateLedger::Process().Totals();
   const std::uint64_t flexible =
@@ -64,22 +67,22 @@ std::string ModelNeedLine(std::string_view kind) {
   const auto mib = [](std::uint64_t bytes) {
     return static_cast<std::int64_t>(bytes / (1024 * 1024));
   };
+  const std::uint64_t announced = need->gpu_bytes() + need->npu_bytes;
   std::ostringstream out;
-  out << "event=model_need kind=" << kind
-      << " announced_mib=" << mib(need->gpu_bytes())
+  out << "event=model_need kind=" << kind << " announced_mib=" << mib(announced)
       << " held_mib=" << mib(fixed)
-      << " difference_mib=" << mib(fixed) - mib(need->gpu_bytes())
+      << " difference_mib=" << mib(fixed) - mib(announced)
       << " weights_mib=" << mib(need->weight_bytes)
       << " managed_mib=" << mib(need->managed_bytes)
       << " buffers_mib=" << mib(need->buffer_bytes)
       << " state_mib=" << mib(need->state_bytes)
       << " host_mib=" << mib(need->host_bytes)
+      << " npu_mib=" << mib(need->npu_bytes)
       << " growth_mib=" << mib(need->growth_bytes)
       << " later_mib=" << mib(need->later_bytes)
       << " flexible_mib=" << mib(flexible);
   if (need->error_bytes) {
     out << " error_mib=" << mib(*need->error_bytes);
-    const std::uint64_t announced = need->gpu_bytes();
     if ((fixed > announced ? fixed - announced : announced - fixed) >
         *need->error_bytes)
       out << " note=\"the count is further off than its error allows; the "

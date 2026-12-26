@@ -164,9 +164,8 @@ Qwen3Prefill Qwen3Prefill::Open(Device& device,
     Variant v = ReadPlan(stem.string() + "_plan.txt");
     v.program = Program::Load(device, stem.string() + ".xclbin");
     // The stream is stored compressed: qwen3pre.py writes it at build time.
-    const auto words = ReadCompressedInstructions(stem.string() + ".bin.gz");
-    v.ins = v.program.AllocateInstructions(words.size());
-    v.ins.Assign(words);
+    v.ins = LoadCompressedInstructions(device, v.program,
+                                       stem.string() + ".bin.gz");
     m.variants.push_back(std::move(v));
   }
   if (m.variants.empty())
@@ -179,6 +178,8 @@ Qwen3Prefill Qwen3Prefill::Open(Device& device,
   m.a = most.program.Allocate(std::size_t(most.M) * most.rec * 2, kArgA);
   m.b = most.program.Allocate(most.b_size * kDenseBlockBytes, kArgB);
   m.c = most.program.Allocate(most.c_size * 2, kArgC);
+  if (device.counting())
+    return p;
   m.start.assign(std::size_t(most.M / kAlign), -1);
   p.SetRopeTheta(1e6);
   return p;

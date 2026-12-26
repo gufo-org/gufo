@@ -33,6 +33,16 @@ The Nix package builds them as a derivation of their own
 Windows CI keeps the IRON venv and IRON's design cache (`GUFO_NPU_CACHE_HOME`)
 between runs (BUILD-WINDOWS.md).
 
+## Memory
+
+Every NPU buffer is allocated through `Program::Allocate`. `Device::Counting()` is
+a device whose programs load without an xclbin and whose buffers have a size and
+no memory; it adds the sizes up. An engine opens its programs on it, announces the
+sum (`MemoryNeed::npu_bytes`) and then opens them on the NPU with the same code, so
+there is no second list of buffers. An `Open` allocates everything and writes
+nothing before `if (device.counting()) return`; the weights are packed afterwards,
+by `SetLayer`, `SetHead` and `Upload`. A new buffer belongs before that line.
+
 ## Decode passes
 
 A pass of `qwen3dec` streams every weight from memory once, and that takes

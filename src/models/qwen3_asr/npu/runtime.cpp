@@ -16,6 +16,7 @@
 #include "gufo/ext/experimental/npu.hpp"
 #include "gufo/ext/families/qwen/npu/qwen3_decoder.hpp"
 #include "gufo/ext/families/qwen/npu/qwen3_prefill.hpp"
+#include "gufo/ext/memory_need.hpp"
 #include "src/models/qwen3_asr/config.hpp"
 #include "src/models/qwen3_asr/loader.hpp"
 #include "src/models/qwen3_asr/npu/audio_encoder.hpp"
@@ -82,11 +83,42 @@ struct Runtime::Impl {
                       out.data(), out.size());
     return out;
   }
+  // Everything the load takes on the NPU. The weights are packed into it after.
+  void OpenPrograms(gufo::npu::Device& on) {
+    layers = AudioEncoderLayers::Open(on, gufo::npu::FindDesign("qwen3aud"));
+    decoder = Decoder::Open(on, gufo::npu::FindDesign("qwen3dec"),
+                            {.head_rows = vocabulary,
+                             .draft = true,
+                             .capacity = int(capacity),
+                             .sequences = int(lengths.size())});
+    prefill =
+        gufo::npu::Qwen3Prefill::Open(on, gufo::npu::FindDesign("qwen3pre"));
+  }
   void Load(const std::string& root, std::size_t capacity_tokens) {
     model = LoadModelDirectory(root);
     if (!model.ok)
       throw std::runtime_error(model.error);
+    const TextConfig& text = model.config.text;
+    if (text.num_hidden_layers != std::uint32_t(Decoder::kLayers) ||
+        text.hidden_size != std::uint32_t(Decoder::kHidden) ||
+        text.num_attention_heads != std::uint32_t(Decoder::kHeads) ||
+        text.num_key_value_heads != std::uint32_t(Decoder::kKvHeads) ||
+        text.head_dim != std::uint32_t(Decoder::kHeadDim) ||
+        text.intermediate_size != std::uint32_t(Decoder::kFfn) ||
+        text.vocab_size > std::uint32_t(Decoder::kMaxHeadRows))
+      throw std::runtime_error("Qwen3-ASR NPU: unsupported text decoder");
+    vocabulary = int(text.vocab_size);
+    capacity = std::min(capacity_tokens, std::size_t(Decoder::kMaxCapacity));
+    lengths.assign(std::clamp<std::size_t>(kPositions / capacity, 1,
+                                           std::size_t(Decoder::kSequences)),
+                   0);
+    auto counting = gufo::npu::Device::Counting();
+    OpenPrograms(counting);
+    gufo::ext::AnnounceNeed(
+        {.npu_bytes = counting.counted_bytes() + gufo::npu::kDriverBytes,
+         .error_bytes = gufo::ext::kCountedNeedErrorBytes});
     device = gufo::npu::Device::Open();
+    OpenPrograms(device);
     const std::string a = "thinker.audio_tower.";
     for (std::size_t i = 0; i < kConvTime * kHidden; ++i) {
       const std::size_t half = kHidden / 2, f = i % half;
@@ -108,7 +140,6 @@ struct Runtime::Impl {
     front = std::make_unique<AudioFront>(
         pair(kConvolution, "conv2d1"), pair(kConvolution, "conv2d2"),
         pair(kConvolution, "conv2d3"), bf(a + "conv_out.weight"));
-    layers = Layers::Open(device, gufo::npu::FindDesign("qwen3aud"));
     for (int l = 0; l < Layers::kLayers; ++l) {
       const std::string p = "layers." + std::to_string(l) + ".";
       layers.SetLayer(l, {pair(kNorm, p + "self_attn_layer_norm"),
@@ -122,28 +153,7 @@ struct Runtime::Impl {
     layers.SetProjections(pair(kNorm, "ln_post"), pair(kLinear, "proj1"),
                           pair(kLinear, "proj2"));
 
-    const TextConfig& text = model.config.text;
-    if (text.num_hidden_layers != std::uint32_t(Decoder::kLayers) ||
-        text.hidden_size != std::uint32_t(Decoder::kHidden) ||
-        text.num_attention_heads != std::uint32_t(Decoder::kHeads) ||
-        text.num_key_value_heads != std::uint32_t(Decoder::kKvHeads) ||
-        text.head_dim != std::uint32_t(Decoder::kHeadDim) ||
-        text.intermediate_size != std::uint32_t(Decoder::kFfn) ||
-        text.vocab_size > std::uint32_t(Decoder::kMaxHeadRows))
-      throw std::runtime_error("Qwen3-ASR NPU: unsupported text decoder");
     embed = bf("thinker.model.embed_tokens.weight");
-    vocabulary = int(text.vocab_size);
-    capacity = std::min(capacity_tokens, std::size_t(Decoder::kMaxCapacity));
-    lengths.assign(std::clamp<std::size_t>(kPositions / capacity, 1,
-                                           std::size_t(Decoder::kSequences)),
-                   0);
-    decoder = Decoder::Open(device, gufo::npu::FindDesign("qwen3dec"),
-                            {.head_rows = vocabulary,
-                             .draft = true,
-                             .capacity = int(capacity),
-                             .sequences = int(lengths.size())});
-    prefill = gufo::npu::Qwen3Prefill::Open(device,
-                                            gufo::npu::FindDesign("qwen3pre"));
     for (int l = 0; l < Decoder::kLayers; ++l) {
       const std::string p = "thinker.model.layers." + std::to_string(l) + ".";
       const auto n1 = Vector(p + "input_layernorm.weight"),

@@ -31,6 +31,8 @@ fn status(id: &str) -> Status {
         model: "m".to_owned(),
         state: "ready".to_owned(),
         held_bytes: 84 * GIB + 1,
+        npu_bytes: 4 * GIB,
+        need_npu_bytes: 6 * GIB,
         expected_bytes: 3,
         need_bytes: 80 * GIB,
         managed_bytes: 30 * GIB,
@@ -77,7 +79,7 @@ fn other_versions_are_understood() {
     // An older or odd one: what is missing or has another type is empty.
     let old = peer(r#"{"type":"status","id":"a","pid":"x","held_bytes":-5}"#).status;
     assert_eq!((old.pid, old.held_bytes, old.model.as_str()), (0, 0, ""));
-    assert_eq!(old.later_bytes, 0);
+    assert_eq!((old.later_bytes, old.npu_bytes, old.need_npu_bytes), (0, 0, 0));
     // That its caches give nothing back is another answer than none.
     assert_eq!(old.releasable_bytes, None);
     let odd = peer(r#"{"type":"status","id":"a","releasable_bytes":"x"}"#).status;
@@ -165,6 +167,7 @@ fn need(gib: u64) -> Need {
         weight_bytes: bytes,
         state_bytes: 0,
         managed_bytes: 0,
+        npu_bytes: 0,
         later_bytes: 0,
     }
 }
@@ -174,6 +177,8 @@ struct Process {
     started: Started,
     log: Receiver<String>,
     held: Arc<AtomicU64>,
+    /// The part of `held` on the NPU.
+    npu: Arc<AtomicU64>,
     managed: Arc<AtomicU64>,
     available: Arc<AtomicU64>,
     promised: Arc<AtomicU64>,
@@ -202,6 +207,8 @@ impl Process {
         let announced = need.clone();
         let managed = Arc::new(AtomicU64::new(0));
         let taken = managed.clone();
+        let npu = Arc::new(AtomicU64::new(0));
+        let on_npu = npu.clone();
         let booked = held.clone();
         let available = Arc::new(AtomicU64::new(120 * GIB));
         let left = available.clone();
@@ -218,6 +225,7 @@ impl Process {
             memory: Arc::new(move || {
                 let found = Memory {
                     held_bytes: memory.0.load(Ordering::Relaxed),
+                    npu_bytes: on_npu.load(Ordering::Relaxed),
                     managed_bytes: taken.load(Ordering::Relaxed),
                     promised_bytes: memory.1.load(Ordering::Relaxed),
                     need: *announced.lock().unwrap(),
@@ -244,6 +252,7 @@ impl Process {
             started,
             log,
             held,
+            npu,
             managed,
             available,
             promised,
@@ -663,6 +672,43 @@ fn a_server_that_joins_after_the_machine_was_read_hides_nothing() {
         drop(stuck);
         let warning = own.warning();
         assert!(warning.contains("needs 60.0 GiB, about 10.0 GiB more"), "{warning}");
+    }
+}
+
+/// The same with a model on the NPU. What it has is gone from the available
+/// memory and in no number of the machine, so it counts as held and only once.
+#[test]
+fn npu_memory_of_a_server_that_joins_late_counts_once() {
+    for (own_need, missing) in [(60, None), (70, Some("about 10.0 GiB more"))] {
+        let base = TempDir::new("peers");
+        let own = Process::new(&base, "own", LONG);
+        models(&base, 1);
+        own.available.store(60 * GIB, Ordering::Relaxed);
+        let stuck = own.driver.lock().unwrap();
+        own.announce(need(own_need));
+        let late = Process::new(&base, "late", LONG);
+        late.held.store(5 * GIB, Ordering::Relaxed);
+        late.npu.store(5 * GIB, Ordering::Relaxed);
+        late.announce(Need { npu_bytes: 5 * GIB, ..need(5) });
+        late.set_state(State::Loading);
+        until(&base, |list| list.peers.values().any(|peer| peer.status.npu_bytes == 5 * GIB));
+        let readings = own.readings.load(Ordering::SeqCst);
+        drop(stuck);
+        if let Some(missing) = missing {
+            let warning = own.warning();
+            assert!(warning.contains(missing), "{warning}");
+            assert!(warning.contains(") 5.0 GiB"), "{warning}");
+            continue;
+        }
+        // The check ran before the next reading.
+        own.set_state(State::Loading);
+        let deadline = Instant::now() + SOON;
+        while own.readings.load(Ordering::SeqCst) == readings {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let lines: Vec<_> = own.log.try_iter().collect();
+        assert!(!lines.iter().any(|line| line.starts_with("level=2 ")), "{lines:?}");
     }
 }
 

@@ -20,9 +20,11 @@
 #include "gufo/ext/experimental/npu.hpp"
 #include "gufo/ext/families/qwen/npu/qwen3_decoder.hpp"
 #include "gufo/ext/families/qwen/npu/qwen3_prefill.hpp"
+#include "gufo/ext/memory_need.hpp"
 #include "src/models/qwen3_tts/loader.hpp"
 #include "src/models/qwen3_tts/npu/npu_common.hpp"
 #include "src/models/qwen3_tts/npu/predictor_cpu.hpp"
+#include "src/models/qwen3_tts/npu/speech_decoder_npu.hpp"
 #include "src/models/qwen3_tts/prefix_cache.hpp"
 #include "src/models/qwen3_tts/prompt.hpp"
 #include "src/models/qwen3_tts/sampling.hpp"
@@ -417,7 +419,7 @@ struct TalkerNpuRuntime::Impl {
   }
 
   template<typename Config>
-  void OpenFused(const Config& tc) {
+  void OpenFused(gufo::npu::Device& on, const Config& tc) {
     using Fused = gufo::npu::Qwen3Decoder;
     if (tc.num_hidden_layers != std::uint32_t(Fused::kLayers) ||
         tc.hidden_size != std::uint32_t(Fused::kHidden) ||
@@ -427,25 +429,36 @@ struct TalkerNpuRuntime::Impl {
         tc.intermediate_size != std::uint32_t(Fused::kFfn))
       return;
     if (maximum_tokens > std::size_t(Fused::kMaxCapacity)) {
-      std::fprintf(stderr,
-                   "qwen3-tts npu: %zu tokens exceed the fused talker's %d "
-                   "positions; decoding on the NPU and the CPU\n",
-                   maximum_tokens, Fused::kMaxCapacity);
+      if (!on.counting())
+        std::fprintf(stderr,
+                     "qwen3-tts npu: %zu tokens exceed the fused talker's %d "
+                     "positions; decoding on the NPU and the CPU\n",
+                     maximum_tokens, Fused::kMaxCapacity);
       return;
     }
     try {
-      prefill = gufo::npu::Qwen3Prefill::Open(
-          engine.device, gufo::npu::FindDesign("qwen3pre"));
+      prefill =
+          gufo::npu::Qwen3Prefill::Open(on, gufo::npu::FindDesign("qwen3pre"));
       fused = Fused::Open(
-          engine.device, gufo::npu::FindDesign("qwen3dec"),
+          on, gufo::npu::FindDesign("qwen3dec"),
           {.capacity = std::min(int(maximum_tokens), kFirstCapacity),
            .sequences = int(kMaxSlots)});
     } catch (const gufo::npu::Error& e) {
-      std::fprintf(stderr, "qwen3-tts npu: fused talker unavailable (%s)\n",
-                   e.what());
+      if (!on.counting())
+        std::fprintf(stderr, "qwen3-tts npu: fused talker unavailable (%s)\n",
+                     e.what());
       fused = Fused();
       prefill = gufo::npu::Qwen3Prefill();
     }
+  }
+
+  // Everything the load takes on the NPU. The weights are packed into it after.
+  template<typename Config>
+  void OpenPrograms(gufo::npu::Device& on, const Config& tc) {
+    OpenFused(on, tc);
+    if (!fused)
+      engine.bfp = gufo::npu::BfpGemm::Open(
+          on, gufo::npu::FindDesign("bfpgemm"), std::size_t(1900) << 20);
   }
 
   template<typename Config>
@@ -533,7 +546,14 @@ struct TalkerNpuRuntime::Impl {
       throw std::runtime_error(model.error);
     const auto& tc = model.config.talker;
     const auto& pc = model.config.code_predictor;
+    auto counting = gufo::npu::Device::Counting();
+    OpenPrograms(counting, tc);
+    gufo::ext::AnnounceNeed({.npu_bytes = counting.counted_bytes() +
+                                          SpeechDecoderNpuRuntime::NpuBytes() +
+                                          gufo::npu::kDriverBytes,
+                             .error_bytes = gufo::ext::kCountedNeedErrorBytes});
     engine.device = gufo::npu::Device::Open();
+    engine.bfp = {};
     talker.hidden = tc.hidden_size;
     talker.inner = tc.intermediate_size;
     talker.heads = tc.num_attention_heads;
@@ -543,13 +563,10 @@ struct TalkerNpuRuntime::Impl {
     talker.eps = tc.rms_norm_eps;
     talker.theta = tc.rope_theta;
     talker.final_norm = Vector("talker.model.norm.weight");
-    OpenFused(tc);
+    OpenPrograms(engine.device, tc);
     if (fused) {
       LoadFused(tc);
     } else {
-      engine.bfp = gufo::npu::BfpGemm::Open(engine.device,
-                                            gufo::npu::FindDesign("bfpgemm"),
-                                            std::size_t(1900) << 20);
       LoadStack(&talker, "talker.model.layers.", tc.num_hidden_layers, true);
     }
     LoadCpuPredictor(pc, tc.num_code_groups);
