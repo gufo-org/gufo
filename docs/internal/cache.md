@@ -906,8 +906,9 @@ still applies.
 
 ### Native transfer resources
 
-Flash-Next preallocates `sessions + 1` native HIP streams and
-`18 * sessions + 1` independent event leases. Each exclusively leased session
+Flash-Next, Inkling 2 Mini, NemoChonk Nano and Qwen 27B preallocate
+`sessions + 1` native HIP streams and `18 * sessions + 1` independent event
+leases. Each exclusively leased session
 can hold a preservation lease, a foreground batch of up to 16 transfers and
 one submitted idle piece; the serialized disk staging transfer adds one lease.
 For four sessions this is five native streams and 73 event leases.
