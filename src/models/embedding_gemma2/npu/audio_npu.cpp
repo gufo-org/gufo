@@ -384,6 +384,7 @@ struct AudioTower::Impl {
     Grow(temp, rows * kFfn);
     Grow(projected, rows * kOut);
 
+    gemm.Enter(n);
     Conv(features.values.data(), conv0_w.data(), conv0_norm.data(),
          conv0.data(), frames, int(kBins), 1, 128, valid_frames);
     Conv(conv0.data(), conv1_w.data(), conv1_norm.data(), conv1.data(), n0, 64,

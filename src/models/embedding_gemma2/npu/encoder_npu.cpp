@@ -91,7 +91,7 @@ struct Encoder::Impl {
   // A dispatch per product: the towers', from the first media on, and those of
   // the text where not all of its layers share one.
   gufo::npu::BfpGemm gemm;
-  bool has_products{};
+  std::atomic<bool> has_products{};
   // One per concurrent half batch (attention keys and values).
   gufo::npu::BfpGemm::Scratch scratches[kParts];
   // Per part: attention queries and scores (bf16), kept across layers and
@@ -359,6 +359,26 @@ struct Encoder::Impl {
     }
   }
 
+  // Switching the NPU between the program of all layers and that of the
+  // products takes 2.3 ms, so the next one's starts beside CPU work. Before a
+  // tower's request is ready that is a guess: only while the NPU is idle with
+  // nothing queued for it, and not where texts have used it lately, as one that
+  // comes would switch back.
+  static constexpr auto kTextsAlone = std::chrono::seconds(1);
+  std::atomic<std::chrono::steady_clock::rep> last_text{
+      std::chrono::steady_clock::time_point::min().time_since_epoch().count()};
+  std::atomic<int> media_waiting{};  // batches with media before their towers
+
+  void ExpectProducts(std::size_t rows) {
+    const std::unique_lock lock(npu, std::try_to_lock);
+    if (!lock || !whole || !has_products || on_npu.queued() != 0)
+      return;
+    const std::chrono::steady_clock::time_point text{
+        std::chrono::steady_clock::duration(last_text.load())};
+    if (std::chrono::steady_clock::now() - kTextsAlone > text)
+      gemm.Enter(int(std::min(rows, kMaxTokens)));
+  }
+
   // A sequence's own length decides where it runs, so its embedding is the
   // same alone and in any batch.
   [[nodiscard]] bool OnCpu(const EncoderSequence& s) const {
@@ -516,8 +536,14 @@ struct Encoder::Impl {
     if (std::ranges::any_of(part, [](const EncoderSequence* s) {
           return !s->images.empty() || !s->audio.empty();
         })) {
+      ++media_waiting;
       const std::lock_guard lock(npu);
+      --media_waiting;
       media = EncodeMedia(part, starts, cancelled);
+      if (media_waiting == 0)
+        whole->Enter();
+    } else {
+      last_text = begin.time_since_epoch().count();
     }
     std::vector<const float*> soft(rows.size());  // rows that no token embeds
     for (const Media& m : media)
@@ -1029,6 +1055,7 @@ struct Encoder::Impl {
       return media;
     if (!vision)
       vision = std::make_unique<VisionTower>(gemm, model_root);
+    gemm.Enter(int(kMaxTokens));
     auto values = vision->Run(images);
     for (std::size_t i = 0; i < images.size(); ++i)
       media[of_image[i]].values = std::move(values[i]);
@@ -1346,6 +1373,10 @@ std::unique_ptr<Encoder> Encoder::Create(const std::string& model_dir,
 
 void Encoder::Wake() const {
   impl_->device.Wake();
+}
+
+void Encoder::ExpectMedia(std::size_t rows) const {
+  impl_->ExpectProducts(rows);
 }
 
 bool Encoder::EmbedMultimodal(const std::vector<EncoderSequence>& sequences,

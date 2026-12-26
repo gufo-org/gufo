@@ -61,6 +61,8 @@ public:
   /// of a layer's own input, [8][512], zeros after a text. From any threads.
   void SetInput(int set, int row, const std::uint16_t* x);
   void SetOwnInput(int set, int layer, int row, const std::uint16_t* x);
+  /// gufo::npu::Program::Enter.
+  void Enter() const;
   /// One set at a time.
   void Run(int set);
   /// Eight rows of the last layer's output, up to a factor. From any threads.

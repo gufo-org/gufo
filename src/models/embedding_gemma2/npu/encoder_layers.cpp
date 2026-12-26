@@ -395,6 +395,10 @@ void EncoderLayers::SetOwnInput(int index, int layer, int row,
   }
 }
 
+void EncoderLayers::Enter() const {
+  impl_->program.Enter();
+}
+
 void EncoderLayers::Run(int index) {
   auto& m = *impl_;
   Impl::Set& set = m.sets[index];
