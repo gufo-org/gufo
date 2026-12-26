@@ -10,5 +10,8 @@ license.workspace = true
 gufo-json = { path = "../../formats/json" }
 tokio = { version = "=1.45.1", default-features = false, features = ["rt", "net", "time", "sync", "io-util", "macros"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "=0.2.191", default-features = false }
+
 [dev-dependencies]
 gufo-testing = { path = "../../../tests/support/rust" }

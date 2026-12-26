@@ -98,17 +98,17 @@ license.
 This is the short form of the [quickstart](docs/quickstart.md): it runs Gufo in
 its container and serves Qwen4 35B-A3B, which needs about 40 GiB of free memory.
 
-Define `gufo` to run in the container, with the GPU and a writable models folder:
+Define `gufo` to run in the container, with the GPU and the folder that
+keeps models and extensions:
 
 ```sh
-mkdir -p models
+mkdir -p ~/.local/share/gufo
 gufo() {
   podman run --rm -it --network host \
     --userns=keep-id:uid=1000,gid=1000 --group-add keep-groups \
     --device /dev/kfd --device /dev/dri --device /dev/accel/accel0 \
     --ulimit memlock=-1 \
-    -e GUFO_MODELS_DIR=/models -v ./models:/models \
-    -v gufo-extensions:/home/gufo/.local/share/gufo/extensions \
+    -v ~/.local/share/gufo:/home/gufo/.local/share/gufo \
     ghcr.io/gufo-org/toolboxes/gufo-runtime:latest gufo "$@"
 }
 ```

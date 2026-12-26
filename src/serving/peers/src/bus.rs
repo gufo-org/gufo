@@ -1,9 +1,18 @@
-//! The bus itself. `bus.lock` decides who hosts it: the process that holds
-//! the lock, which the kernel frees when it ends in any way. Only the host
-//! touches `bus.sock`, always with the lock held, so no process can take away
-//! the socket of another: it replaces a stale one, and removes its own when it
-//! ends as the last one on the bus. The lock file stays, as a new one could be
-//! locked beside the old.
+//! The bus itself. The file `bus-<boot ID>.lock` decides who hosts it: the
+//! process that holds the lock, which the kernel frees when it ends in any way.
+//! Only the host touches `bus-<boot ID>.sock`, always with the lock held, so no
+//! process can take away the socket of another: it replaces a stale one, and
+//! removes its own when it ends as the last one on the bus. The lock file stays,
+//! as a new one could be locked beside the old.
+//!
+//! The boot ID gives each machine a bus of its own on a drive that several
+//! share, where a socket reaches nobody on another machine and a lock may not
+//! either. The host keeps the modification time of its lock file recent, and
+//! whoever becomes a host removes the files of boots without a recent one
+//! ([`clean`]). Should they still be in use, as on a machine that was suspended
+//! or whose clock is wrong, their host sees that its socket is gone and starts
+//! again. It looks every beat, but a network drive may answer from a cache that
+//! is about a minute old.
 //!
 //! Every process runs [`meet`]: it connects to the host, or hosts itself when
 //! nobody does. The host passes everybody's status on ([`Host`]); all it knows
@@ -16,14 +25,15 @@ use crate::message::{
 use crate::{Config, Memory, State};
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Read as _};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream, unix::OwnedReadHalf};
 use tokio::sync::{Notify, watch};
@@ -49,8 +59,7 @@ fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 /// This process on the bus.
 pub(crate) struct Bus {
     config: Config,
-    /// The runtime directory of the user.
-    base: PathBuf,
+    place: Place,
     weight_bytes: u64,
     state: Mutex<State>,
     own: watch::Sender<Status>,
@@ -66,7 +75,7 @@ pub(crate) struct Bus {
 }
 
 impl Bus {
-    pub(crate) fn new(config: Config, base: PathBuf, weight_bytes: u64) -> io::Result<Self> {
+    pub(crate) fn new(config: Config, boot: String, weight_bytes: u64) -> io::Result<Self> {
         let mut random = [0; 16];
         File::open("/dev/urandom")?.read_exact(&mut random)?;
         let own = Status {
@@ -84,8 +93,8 @@ impl Bus {
             releasable_bytes: Some(0),
         };
         let bus = Self {
+            place: Place { data: config.data.clone(), boot },
             config,
-            base,
             weight_bytes,
             state: Mutex::new(State::Loading),
             own: watch::Sender::new(own),
@@ -283,15 +292,16 @@ async fn meet(bus: &Arc<Bus>) {
 
 /// Is a member or the host until that ends, or fails to become either.
 async fn attend(bus: &Arc<Bus>) -> io::Result<()> {
-    if let Ok(stream) = connect(&bus.base).await {
+    if let Ok(stream) = connect(&bus.place).await {
         return member(bus, stream).await;
     }
-    let directory = open_directory(&bus.base)?;
-    host(bus, &directory, take_lock(&directory)?).await
+    let directory = Directory::make(&bus.place)?;
+    let lock = take_lock(&directory)?;
+    host(bus, directory, lock).await
 }
 
 /// The user of this process.
-pub(crate) fn user() -> io::Result<u32> {
+fn user() -> io::Result<u32> {
     fs::metadata("/proc/self").map(|data| data.uid())
 }
 
@@ -302,61 +312,202 @@ fn same_user(stream: &UnixStream) -> io::Result<()> {
     Err(io::Error::other("the other process has another user"))
 }
 
-async fn connect(base: &Path) -> io::Result<UnixStream> {
-    let stream = UnixStream::connect(base.join("gufo/peers/bus.sock")).await?;
+/// Where a bus is.
+pub(crate) struct Place {
+    /// As in [`Config`].
+    pub(crate) data: PathBuf,
+    pub(crate) boot: String,
+}
+
+/// How old the lock file of a running host gets.
+const REFRESH: Duration = Duration::from_secs(60 * 60);
+/// A lock file this old belongs to a boot that is over.
+const ABANDONED: Duration = Duration::from_secs(2 * 24 * 60 * 60);
+
+/// The ID of this boot of the machine, the same in its Podman and Docker
+/// containers. A container with an ID of its own has a bus of its own.
+pub(crate) fn boot_id() -> io::Result<String> {
+    let id = fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .map_err(|error| io::Error::new(error.kind(), format!("no boot ID: {error}")))?;
+    let id = id.trim_end();
+    // It becomes part of file names.
+    if is_boot_id(id) {
+        return Ok(id.to_owned());
+    }
+    Err(io::Error::other("the boot ID is malformed"))
+}
+
+fn is_boot_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(at, byte)| match at {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+}
+
+/// `path` for a message, without what could end its quotes or its line.
+fn shown(path: &Path) -> String {
+    path.display().to_string().escape_debug().to_string()
+}
+
+/// An error unless `path`, which `found` is about, belongs to this user.
+fn own(path: &Path, found: &fs::Metadata) -> io::Result<()> {
+    if found.uid() == user()? {
+        return Ok(());
+    }
+    let (path, owner) = (shown(path), found.uid());
+    Err(io::Error::other(format!("{path} belongs to another user, with the ID {owner}")))
+}
+
+async fn connect(place: &Place) -> io::Result<UnixStream> {
+    let directory = Directory::open(place)?;
+    let stream = UnixStream::connect(directory.entry("sock")).await?;
     same_user(&stream)?;
     Ok(stream)
 }
 
-/// The directory of the bus, made if need be, but never `base`: that is up to
-/// the system. All from `base` on must be real directories of this user, so that
-/// nobody else can exchange one.
-fn open_directory(base: &Path) -> io::Result<PathBuf> {
-    let directory = base.join("gufo/peers");
-    for path in [base, &base.join("gufo"), &directory] {
-        if path != base {
-            match DirBuilder::new().mode(0o700).create(path) {
-                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
-                _ => {}
-            }
+/// The directory of the bus, held open.
+struct Directory {
+    path: PathBuf,
+    file: File,
+    boot: String,
+}
+
+impl Directory {
+    /// The data directory and `gufo` in it may be links, as to a larger disk.
+    /// `peers` must be a real directory of this user.
+    fn open(place: &Place) -> io::Result<Self> {
+        if place.data.as_os_str().is_empty() {
+            return Err(io::Error::other("the user data directory is unknown"));
         }
-        let found = fs::symlink_metadata(path)?;
-        if !found.is_dir() || found.uid() != user()? {
-            return Err(io::Error::other("the runtime directory is a link or of another user"));
-        }
+        let path = place.data.join("gufo/peers");
+        // These flags also refuse a pipe, which would block, without opening it.
+        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let file =
+            OpenOptions::new().read(true).custom_flags(flags).open(&path).map_err(|error| {
+                io::Error::new(error.kind(), format!("cannot open {}: {error}", shown(&path)))
+            })?;
+        own(&path, &file.metadata()?)?;
+        Ok(Self { path, file, boot: place.boot.clone() })
     }
-    fs::set_permissions(&directory, Permissions::from_mode(0o700))?;
-    Ok(directory)
+
+    /// Opens it and makes what is missing, but nothing in a directory of another
+    /// user: the server of root would lock out those of the user, for good.
+    fn make(place: &Place) -> io::Result<Self> {
+        let directory = match Self::open(place) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let gufo = place.data.join("gufo");
+                // What `gufo` will be made in may belong to the system.
+                let parent =
+                    gufo.ancestors().find_map(|path| Some((path, fs::metadata(path).ok()?)));
+                if let Some((path, found)) = parent
+                    && (path == gufo || found.uid() != 0)
+                {
+                    own(path, &found)?;
+                }
+                fs::create_dir_all(&gufo)?;
+                match DirBuilder::new().mode(0o700).create(gufo.join("peers")) {
+                    Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+                    _ => Self::open(place),
+                }
+            }
+            found => found,
+        }?;
+        directory.file.set_permissions(Permissions::from_mode(0o700))?;
+        Ok(directory)
+    }
+
+    fn name(&self, kind: &str) -> String {
+        format!("bus-{}.{kind}", self.boot)
+    }
+
+    /// The path of `name` in the open directory.
+    fn at(&self, name: &str) -> PathBuf {
+        format!("/proc/self/fd/{}/{name}", self.file.as_raw_fd()).into()
+    }
+
+    /// The path of a file of the bus that is the same whatever happens to the
+    /// directory's own path, and that is short: a socket's has at most 107 bytes.
+    fn entry(&self, kind: &str) -> PathBuf {
+        self.at(&self.name(kind))
+    }
 }
 
 /// The lock of the host; an error when another process has it.
-fn take_lock(directory: &Path) -> io::Result<File> {
-    let path = directory.join("bus.lock");
+fn take_lock(directory: &Directory) -> io::Result<File> {
+    let path = directory.entry("lock");
     // Opening a pipe would block, and a link leads elsewhere.
     if fs::symlink_metadata(&path).is_ok_and(|found| !found.is_file()) {
-        return Err(io::Error::other("bus.lock is not a file"));
+        return Err(io::Error::other("the lock is not a file"));
     }
     let file =
         OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(path)?;
-    file.try_lock()?;
-    Ok(file)
+    match file.try_lock() {
+        Err(TryLockError::WouldBlock) => {
+            Err(io::Error::other("the server that keeps the list does not answer"))
+        }
+        locked => locked.map(|()| file).map_err(io::Error::from),
+    }
 }
+
+/// Tells other machines that the host with this lock file runs.
+fn refresh(lock: &File) {
+    let modified = lock.metadata().and_then(|data| data.modified());
+    // A time in the future is no better than an old one.
+    let recent = |time: SystemTime| time.elapsed().is_ok_and(|age| age < REFRESH);
+    if !modified.is_ok_and(recent) {
+        let _ = lock.set_modified(SystemTime::now());
+    }
+}
+
+/// Removes what other boots left, of this machine or of another that shares the
+/// directory. The lock file goes last, so that a clean-up that was cut short is
+/// finished by the next.
+fn clean(directory: &Directory) -> io::Result<()> {
+    for entry in fs::read_dir(directory.at(""))?.flatten() {
+        let name = entry.file_name();
+        let boot = name.to_str().and_then(|name| name.strip_prefix("bus-")?.strip_suffix(".lock"));
+        let Some(boot) = boot.filter(|boot| is_boot_id(boot) && *boot != directory.boot) else {
+            continue;
+        };
+        // Neither this nor the removal follows a link.
+        let abandoned = entry.metadata().is_ok_and(|found| {
+            let age = found.modified().ok().and_then(|time| time.elapsed().ok());
+            found.is_file() && age.is_some_and(|age| age >= ABANDONED)
+        });
+        if !abandoned {
+            continue;
+        }
+        for kind in ["sock", "new"] {
+            let path = directory.at(&format!("bus-{boot}.{kind}"));
+            if fs::symlink_metadata(&path).is_ok_and(|found| found.file_type().is_socket()) {
+                let _ = fs::remove_file(path);
+            }
+        }
+        let _ = fs::remove_file(entry.path());
+    }
+    Ok(())
+}
+
+/// Device, inode number and modification time of a file. The next file may get
+/// the inode number of a removed one.
+type Identity = (u64, u64, i64, i64);
 
 /// Which file is at `path`.
-fn identity(path: &Path) -> io::Result<(u64, u64)> {
-    fs::symlink_metadata(path).map(|data| (data.dev(), data.ino()))
+fn identity(path: &Path) -> io::Result<Identity> {
+    fs::symlink_metadata(path).map(|data| (data.dev(), data.ino(), data.mtime(), data.mtime_nsec()))
 }
 
-/// Listens at `bus.sock`, for the holder of the lock. The socket takes its
+/// Listens at the socket, for the holder of the lock. The socket takes its
 /// name when it already listens: until then others find none, or a stale one.
-fn bind(directory: &Path) -> io::Result<(UnixListener, (u64, u64))> {
-    let new = directory.join("bus.new");
+fn bind(directory: &Directory) -> io::Result<(UnixListener, Identity)> {
+    let new = directory.entry("new");
     // A process killed right here may have left it.
     let _ = fs::remove_file(&new);
     let listener = UnixListener::bind(&new)?;
     fs::set_permissions(&new, Permissions::from_mode(0o600))?;
     let socket = identity(&new)?;
-    fs::rename(&new, directory.join("bus.sock"))?;
+    fs::rename(&new, directory.entry("sock"))?;
     Ok((listener, socket))
 }
 
@@ -541,15 +692,16 @@ impl Host {
 /// Dropped before the lock, so no other host has put its own there by then.
 struct Socket {
     host: Arc<Host>,
-    path: PathBuf,
-    socket: (u64, u64),
+    directory: Directory,
+    socket: Identity,
 }
 
 impl Drop for Socket {
     fn drop(&mut self) {
         let alone = locked(&self.host.seats).len() <= 1;
-        if alone && identity(&self.path).ok() == Some(self.socket) {
-            let _ = std::fs::remove_file(&self.path);
+        let path = self.directory.entry("sock");
+        if alone && identity(&path).ok() == Some(self.socket) {
+            let _ = fs::remove_file(&path);
         }
     }
 }
@@ -557,9 +709,12 @@ impl Drop for Socket {
 /// Hosts the bus until somebody took the socket away, as with the directory.
 /// Starts from the list of the last host without that host; who does not come
 /// back within a beat leaves it.
-async fn host(bus: &Arc<Bus>, directory: &Path, _lock: File) -> io::Result<()> {
-    let path = directory.join("bus.sock");
-    let (listener, socket) = bind(directory)?;
+async fn host(bus: &Arc<Bus>, directory: Directory, lock: File) -> io::Result<()> {
+    // Where others look for it, also when the directory was moved.
+    let path = directory.path.join(directory.name("sock"));
+    refresh(&lock);
+    let (listener, socket) = bind(&directory)?;
+    let _ = clean(&directory);
     let mut last = locked(&bus.others).clone();
     last.peers.remove(&last.host);
     let seats = last.peers.into_iter().map(|(id, peer)| (id, Seat { peer, connection: None }));
@@ -568,7 +723,7 @@ async fn host(bus: &Arc<Bus>, directory: &Path, _lock: File) -> io::Result<()> {
         seats: Mutex::new(seats.collect()),
         list: watch::Sender::default(),
     });
-    let _socket = Socket { host: host.clone(), path: path.clone(), socket };
+    let _socket = Socket { host: host.clone(), directory, socket };
     let mut own = bus.own.subscribe();
     own.mark_changed();
     let mut connections = JoinSet::new();
@@ -587,6 +742,7 @@ async fn host(bus: &Arc<Bus>, directory: &Path, _lock: File) -> io::Result<()> {
                 if identity(&path).ok() != Some(socket) {
                     return Ok(());
                 }
+                refresh(&lock);
             }
             Some(_) = connections.join_next() => {}
             accepted = listener.accept() => match accepted {
@@ -608,10 +764,10 @@ async fn host(bus: &Arc<Bus>, directory: &Path, _lock: File) -> io::Result<()> {
 /// as `handover`; a socket that refuses even then is a stale one. Without a
 /// socket nobody runs, except after a failure: a process that took over and
 /// ended at once takes the socket along, though others still come back.
-pub(crate) async fn list(base: &Path, handover: Duration) -> io::Result<Vec<Peer>> {
+pub(crate) async fn list(place: &Place, handover: Duration) -> io::Result<Vec<Peer>> {
     let mut failing = None;
     loop {
-        let error = match ask(base).await {
+        let error = match ask(place).await {
             Err(error) => error,
             answer => return answer,
         };
@@ -628,8 +784,8 @@ pub(crate) async fn list(base: &Path, handover: Duration) -> io::Result<Vec<Peer
 }
 
 /// The list as the host sends it to a new connection.
-async fn ask(base: &Path) -> io::Result<Vec<Peer>> {
-    let (from, _to) = connect(base).await?.into_split();
+async fn ask(place: &Place) -> io::Result<Vec<Peer>> {
+    let (from, _to) = connect(place).await?.into_split();
     let mut reader = BufReader::new(from);
     while let Some(line) = read_line(&mut reader, LIST_BYTES).await {
         match message::read(&line, true) {

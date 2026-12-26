@@ -44,9 +44,9 @@ other commands do.
 
 `gufo diagnose` checks your setup; `--section` limits it to `inventory`,
 `platform`, `gpu`, `npu`, `rdma` or `extensions`, `--json` prints JSON and
-`--output FILE` writes to a file. On Linux it also lists the Gufo servers you
-are running, with their model, state and GPU memory, beside the memory the
-kernel reports as available. It runs a few measurements too:
+`--output FILE` writes to a file. On Linux it also lists the
+[Gufo servers you are running](../several-servers.md). It runs a few
+measurements too:
 
 - `--fingerprint`: print the machine's fingerprint, the hardware and software
   versions that matter for results, with its SHA-256 ID.

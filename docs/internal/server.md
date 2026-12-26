@@ -2581,8 +2581,8 @@ signal that asked for a stop) are INFO-tier, so `--log-level=warn` and
 with `GET /health` or `GET /ready`.
 
 On Linux the servers of one user find each other through a socket in
-`$XDG_RUNTIME_DIR/gufo/peers`, with `/run/user/<uid>` for a missing variable, and
-log what they learn: `event=peer_joined`, `peer_changed` and `peer_left` with
+`$XDG_DATA_HOME/gufo/peers`, by default `~/.local/share/gufo/peers`, and log what
+they learn: `event=peer_joined`, `peer_changed` and `peer_left` with
 the other server's kind, model, state, PID and memory. A change of the memory
 alone is DEBUG-tier, the rest INFO. `held_mib` is the
 GPU memory the kernel counts for it. `expected_mib` is what it will probably
@@ -2593,8 +2593,20 @@ that its connection is open but was silent for 15 seconds. The servers also
 tell each other the most their caches give back when the machine runs short of
 memory, which `gufo diagnose` lists. This is information only: budgets and requests do not depend on it, and a server alone logs nothing.
 Up to 65 servers meet. `event=peers_unavailable` says once why a server does not
-take part, for example because it has no runtime directory, as many system
-services; it keeps trying. Servers of different users do not meet. While the
+take part, for example because the data directory belongs to another user; it
+keeps trying. With a data directory it can't write to, a server joins one that is
+already there, but can't be the first. Servers of different users do not meet.
+
+The names of the socket and its lock file carry the boot ID of the machine, so
+machines that share the data directory over a network drive each have their own
+list. A boot leaves its empty lock file, and its socket when the last server was
+killed. The server that keeps the list refreshes the time of its lock file every
+hour. The next one to keep a list removes the files of other boots whose lock file
+is older than two days. If a machine was suspended for longer, its server sees
+within 5 seconds of waking up that the files are gone and makes them again; on a
+network drive with cached file attributes this can take about a minute.
+
+While the
 server that hosts the socket is stopped but not ended (`event=peers_silent`), the
 others learn nothing new.
 
