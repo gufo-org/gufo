@@ -297,7 +297,9 @@ pub fn tokenize(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {
     })
 }
 
-/// For the adapter routes, which read no prompt that could be a bad one.
+/// For the adapter routes, which read no prompt that could be a bad one. The
+/// body is checked before the model call, so a length error in it is Gufo's own
+/// fault: 500.
 fn raised_lora(stop: Stop) -> Result<Answer, Raised> {
     match stop {
         Stop::TooLong { message, .. } | Stop::Invalid(message) => Err(Raised(message)),

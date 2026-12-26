@@ -2464,6 +2464,22 @@ void LogsAndTrace(const fs::path& base) {
 
 void minimax_h3_register(gufo::ext::Registry&);
 
+/// The route has checked the length of the list, so a length error of the model
+/// call is Gufo's own fault: 500. What the model refuses is the client's: 400.
+void AdapterFaults() {
+  Section("adapter calls that fail");
+  const auto backend = std::make_shared<PlainBackend>();
+  const Served served(Make({.text = backend}));
+  const std::string one = R"([{"id":1,"scale":0.5}])";
+  served.Post("refused", "/lora-adapters",
+              R"([{"id":0,"scale":1},{"id":1,"scale":-1}])");
+  served.Post("too many", "/lora-adapters",
+              R"([{"id":0,"scale":1},{"id":1,"scale":1},{"id":1,"scale":1}])");
+  backend->lora_too_long = true;
+  served.Get("/lora-adapters");
+  served.Post("length error", "/lora-adapters", one);
+}
+
 int main(int argc, char** argv) {
   gufo::ext::Registry registry;
   minimax_h3_register(registry);
@@ -2502,6 +2518,7 @@ int main(int argc, char** argv) {
   WholeTextReplies();
   std::clog.rdbuf(sink);
   LogsAndTrace(base);
+  AdapterFaults();
   std::error_code ignored;
   fs::remove_all(base, ignored);
   if (argc > 1 && std::string_view(argv[1]) == "--record") {
