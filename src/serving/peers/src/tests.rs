@@ -569,6 +569,28 @@ fn what_comes_during_a_reading_is_not_lost() {
     process.logs(&["level=2", "needs 130.0 GiB, about 10.0 GiB more"]);
 }
 
+/// The next server hears at once what a request took, also from a server that
+/// was alone at that time.
+#[test]
+fn a_model_that_loads_on_demand_is_read_while_alone() {
+    let base = TempDir::new("peers");
+    let process = Process::new(&base, "demand", BEAT);
+    process.announce(Need { later_bytes: 80 * GIB, ..need(0) });
+    process.set_state(State::Ready);
+    let held = |gib: u64| {
+        until(&base, |list| {
+            list.peers.values().any(|peer| {
+                peer.status.later_bytes == 80 * GIB && peer.status.held_bytes == gib * GIB
+            })
+        });
+    };
+    held(0);
+    for gib in [80, 0] {
+        process.held.store(gib * GIB, Ordering::Relaxed);
+        held(gib);
+    }
+}
+
 /// The driver books a large allocation at once, before its pages are taken.
 /// Memory booked right after the announcement is not memory to get back.
 #[test]

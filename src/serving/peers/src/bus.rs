@@ -266,8 +266,9 @@ pub(crate) async fn run(bus: &Arc<Bus>) {
     }
 }
 
-/// Reads the memory while somebody listens, and at every new state. The driver
-/// can hold up a reading, so another thread does it.
+/// Reads the memory while somebody listens, at every new state, and always for a
+/// model that loads on demand. The driver can hold up a reading, so another
+/// thread does it.
 async fn measure(bus: &Bus) {
     let mut last = Memory::default();
     let mut checked = false;
@@ -275,7 +276,10 @@ async fn measure(bus: &Bus) {
     // last reading, which did not have it.
     let mut woken = false;
     loop {
-        if !woken && locked(&bus.others).peers.is_empty() {
+        // What a request takes of `later_bytes` is held from then on. The next
+        // server would count it twice if it heard an old reading.
+        let on_demand = last.need.is_some_and(|need| need.later_bytes > 0);
+        if !woken && !on_demand && locked(&bus.others).peers.is_empty() {
             bus.wake.notified().await;
         }
         let state = *locked(&bus.state);
@@ -302,8 +306,10 @@ async fn measure(bus: &Bus) {
             State::Stopping => false,
         };
         // The need can be heard before the machine is read for it; that wakes
-        // this task again.
-        let known = bus.before_load.get().is_some() && bus.need_heard.load(Ordering::Acquire);
+        // this task again. A need that was never measured is no reason to warn.
+        let known = bus.before_load.get().is_some()
+            && bus.need_heard.load(Ordering::Acquire)
+            && last.need.is_some_and(|need| need.error_bytes.is_some());
         if !checked && to_come && known {
             checked = true;
             bus.check_fit(last);
