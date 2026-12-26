@@ -205,10 +205,8 @@ Decisions behind the current engine, made on the extension before the port
 
 ## Open
 
-GEMM 74% and attention 54% of their ceilings, the whole request 67% (target
-80% per path). The bounds named so far: the GEMM main loop's LDS fragment
-reads, one barrier per 16 WMMAs and the 256-VGPR cap on the wave tile, plus
-about 20 µs per block of epilogue work that one block per CU cannot hide (qkv
-288 ms, O 156 ms and down 217 ms on the 40 × 1,070 request);
-attention's register file (4 waves per SIMD), LDS reads and lane exchanges,
-the diagonal VALU step (16 ms) and one barrier per 32-key chunk.
+GEMM 83% and attention 62% of their ceilings, the whole request 77% (target 80%
+per path). What bounds them: in qkv the epilogue (18% of the stage, no part
+above 3%); in attention the diagonal group on the vector units (8% at 1,070
+tokens), moving chunks from memory to LDS (7%) and the barriers (4%). Not tried:
+batches above 1,280 tokens whose last 256-token tile is nearly empty.

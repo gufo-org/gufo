@@ -21,7 +21,7 @@ Time is the HTTP round trip of the whole request. The GPU is dedicated to the
 run.
 
 The served-request, loading and memory tables are from 2026-12-26, Linux
-gfx1151 (Strix Halo), the Nix `release` build of `6c13f8b1`, measured with
+gfx1151 (Strix Halo), the Nix `release` build of `252a582c`, measured with
 `nix develop -c tools/bench/bench-model.py qwen3-reranker-0.6b` (see
 [benchmark methodology](../../benchmarks.md#model-benchmark-driver)).
 
@@ -30,9 +30,9 @@ gfx1151 (Strix Halo), the Nix `release` build of `6c13f8b1`, measured with
 <!-- bench:requests -->
 | Documents per request | Concurrent requests | Gufo Total (s) | llama.cpp Total (s) | Gain | Gufo Input throughput (ktok/s) | llama.cpp Input throughput (ktok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 8 | 1 | 0.246 | TODO | TODO | 36 | TODO | TODO |
-| 8 | 4 | 0.618 | TODO | TODO | 36 | TODO | TODO |
-| 40 | 1 | 1.115 | N/A | N/A | 38 | N/A | N/A |
+| 8 | 1 | 0.233 | TODO | TODO | 38 | TODO | TODO |
+| 8 | 4 | 0.591 | TODO | TODO | 37 | TODO | TODO |
+| 40 | 1 | 1.065 | N/A | N/A | 40 | N/A | N/A |
 <!-- /bench -->
 
 Gufo runs the BF16 weights, llama.cpp Q8_0. The reference is to run with the
@@ -57,15 +57,15 @@ timings (`qwen3_reranker_bench --profile`), summed over the 28 layers:
 
 | Path | Time (s) | Share of ceiling |
 | --- | ---: | ---: |
-| GEMM (norms fused into the O and down GEMMs) | 0.928 | 81% |
-| GEMM and elementwise together | 0.934 | 86% of 0.804 s |
-| Attention | 0.193 | 54% |
-| Whole request | 1.13 | 73% of 0.83 s |
+| GEMM (norms fused into the O and down GEMMs) | 0.904 | 83% |
+| GEMM and elementwise together | 0.910 | 88% of 0.804 s |
+| Attention | 0.169 | 62% |
+| Whole request | 1.08 | 77% of 0.83 s |
 
-Per stage (ms per request, the second of three warm repetitions on the
-payload's token IDs, shared prefix 76 tokens as the server computes it):
-`gemm_qkv` 268.4, `qkv_prep` 3.5, `attention` 193.0, `gemm_o` 136.5, `norm`
-1.3, `gemm_gate_up` 339.3, `gemm_down` 183.9, `embed` 1.0 (December 26, 2026). `gemm_qkv`
+Per stage (ms per request, medians of five repetitions, averaged over two runs, on
+the payload's token IDs, shared prefix 76 tokens as the server computes it): `gemm_qkv` 259.7,
+`qkv_prep` 3.5, `attention` 169.2, `gemm_o` 122.8, `norm` 1.3, `gemm_gate_up`
+337.2, `gemm_down` 184.6, `embed` 1.0 (December 26, 2026). `gemm_qkv`
 includes qk-norm, RoPE and the K/V/Q fragment writes; `gemm_gate_up` the SiLU
 product; `gemm_o` and `gemm_down` the residual add and the following row norm,
 so `norm` is layer 0's input norm only.
@@ -83,7 +83,7 @@ free, every 100 ms) over three requests of the 40-document workload, minus the u
 <!-- bench:loading -->
 | Variant | Ready (s) |
 | --- | ---: |
-| BF16 | 1.52 |
+| BF16 | 1.57 |
 <!-- /bench -->
 
 <!-- bench:memory -->

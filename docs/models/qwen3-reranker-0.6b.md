@@ -85,7 +85,7 @@ A request for another model ID returns 404 `model_not_found`;
 ## Performance
 
 As of December 2026, on Strix Halo, one request of 40 documents of about 1,070
-tokens each (42,780 tokens) takes **1.12 s** over HTTP, **38.3k tokens/s**.
+tokens each (42,780 tokens) takes **1.07 s** over HTTP, **40.2k tokens/s**.
 Scores stay within 0.10 of an FP32 reference on the test sets (mean 0.015 to
 0.018), with the same top result on every query, and a document gets the same
 score bit for bit however you batch, order or split the request. On 100 SciFact
