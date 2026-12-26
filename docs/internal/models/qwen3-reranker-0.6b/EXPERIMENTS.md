@@ -76,6 +76,13 @@ Decisions behind the current engine, made on the extension before the port
   | 40 documents of 60 words | 0.153 s | 0.129 s |
   | 8 documents of 60 words | 0.047 s | 0.041 s |
 
+- **Attention operands without duplicate loads (December 26, 2026).** K and V
+  fragments are WMMA A operands, read from one half-wave only. Two fragments now
+  share one register block and one LDS load, with an exchange in place between
+  them. The diagonal group moved to a loop of its own, so it no longer splits
+  the P·V steps. Byte-identical, no spills; attention takes about 14% less time
+  on 40 × 1,070 tokens (228 ms to 194 ms).
+
 ## Not taken
 
 - **hipBLASLt.** About 15% faster at some shapes, but its algorithm choice
@@ -88,6 +95,12 @@ Decisions behind the current engine, made on the extension before the port
   and no compute gain.
 - **Q as plain f16 rows** instead of the tile fragment layout: exact but
   slower attention (14.2 against 18.7 TFLOPS).
+- **Attention with K and V straight from global memory**, without LDS and
+  barriers: exact, about 5% less attention time on 1,070-token pairs (under 1%
+  of the request), but 12 to 17% more on pairs of 130 and 300 tokens. Neither a
+  prefetch of the first V chunk nor a diagonal step that loads one fragment
+  ahead (which spills) recovers that. K alone from memory gains at most 2%, with
+  a spill. Four query tiles per block instead of two: 4% slower.
 - **A bigger GEMM wave tile:** needs more than 256 VGPRs and spills.
 - **Transposing V store, interleaved qk-norm + RoPE chains** in the qkv
   epilogue: exact but slower (342 and 341 ms against 333 ms).

@@ -63,14 +63,14 @@ __device__ __forceinline__ uint16_t F2Bf(float f) {
     return (uint16_t)((u >> 16) | 0x40u);
   return (uint16_t)((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
 }
-__device__ __forceinline__ float Swap16(float v) {
-  return __uint_as_float(
-      __builtin_amdgcn_permlanex16(__float_as_uint(v), __float_as_uint(v),
-                                   0x76543210u, 0xfedcba98u, false, false));
-}
+// The value of lane ^ 16. Every lane is active at each use; `fi` saves a copy
+// of the unused old value.
 __device__ __forceinline__ uint32_t Swap16u(uint32_t v) {
-  return __builtin_amdgcn_permlanex16(v, v, 0x76543210u, 0xfedcba98u, false,
+  return __builtin_amdgcn_permlanex16(0U, v, 0x76543210u, 0xfedcba98u, true,
                                       false);
+}
+__device__ __forceinline__ float Swap16(float v) {
+  return __uint_as_float(Swap16u(__float_as_uint(v)));
 }
 constexpr float kLog2e = 1.4426950408889634f;
 
@@ -79,25 +79,24 @@ constexpr float kLog2e = 1.4426950408889634f;
 // -> registers -> LDS with a double buffer (one barrier per chunk), so no wave
 // ever waits on a global load that was issued just before its use. Tiles come
 // in pairs inside one sequence (BuildPlan pads odd counts with q_count == 0).
-__device__ __forceinline__ v16h
-LoadFH(const uint16_t* p,
-       int hi) {  // 16 B per lane + lane^16 exchange (half the LDS traffic)
-  const uint4 own = *reinterpret_cast<const uint4*>(p + hi * 8);
-  uint4 peer;
-  peer.x = __builtin_amdgcn_permlanex16(own.x, own.x, 0x76543210u, 0xfedcba98u,
-                                        false, false);
-  peer.y = __builtin_amdgcn_permlanex16(own.y, own.y, 0x76543210u, 0xfedcba98u,
-                                        false, false);
-  peer.z = __builtin_amdgcn_permlanex16(own.z, own.z, 0x76543210u, 0xfedcba98u,
-                                        false, false);
-  peer.w = __builtin_amdgcn_permlanex16(own.w, own.w, 0x76543210u, 0xfedcba98u,
-                                        false, false);
+// K and V fragments are WMMA A operands, and a WMMA reads row r of A from one
+// half-wave only: an even row from lane r, an odd row from lane r + 16. So two
+// fragments share one register block: the lane that is read loads its row of
+// fragment 0, its partner lane^16 the same row of fragment 1 (a fragment is 256
+// elements), and one exchange in place brings the second over. Half the LDS
+// reads of loading both fragments in every lane.
+__device__ __forceinline__ v16h LoadPair(const uint16_t* p, int sl, int hi) {
+  return LoadF(p + ((sl ^ hi) & 1) * 256 + sl * 16);
+}
+__device__ __forceinline__ v16h SwapPair(v16h v) {
   union {
     v16h f;
-    uint4 u[2];
+    uint32_t u[8];
   } c;
-  c.u[0] = hi ? peer : own;
-  c.u[1] = hi ? own : peer;
+  c.f = v;
+#pragma unroll
+  for (int i = 0; i < 8; ++i)
+    c.u[i] = Swap16u(c.u[i]);
   return c.f;
 }
 template<int TPB, int QM>  // QM 0: fp32 Q rows, 1: f16 pre-scaled Q rows, 2:
@@ -206,12 +205,13 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
 #pragma unroll
       for (int h = 0; h < 2; ++h)
 #pragma unroll
-        for (int c = 0; c < 8; ++c)
-          s[h] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
-              ((c & 1) == 0)
-                  ? LoadF(&sk[cur][(h * 8 + c) * 256 + sl * 16])
-                  : LoadFH(&sk[cur][(h * 8 + c) * 256 + sl * 16], hi),
-              qf[c], s[h]);
+        for (int c = 0; c < 8; c += 2) {
+          v16h kk = LoadPair(&sk[cur][(h * 8 + c) * 256], sl, hi);
+          s[h] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(kk, qf[c], s[h]);
+          kk = SwapPair(kk);
+          s[h] =
+              __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(kk, qf[c + 1], s[h]);
+        }
       float tot[16], nmx = mx;
       // wave-uniform (scalar) condition: only the chunks that reach the tile's
       // diagonal, or a partial tile, need the mask
@@ -301,14 +301,18 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
       }
 #pragma unroll
       for (int dt = 0; dt < 8; ++dt) {
+        v16h vv = LoadPair(&sv[cur][dt * 2 * 256], sl, hi);
+        o[dt] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(vv, pf[0], o[dt]);
+        vv = SwapPair(vv);
+        o[dt] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(vv, pf[1], o[dt]);
+      }
+      // Diagonal group on the VALU: O[d] += sum_kk P[kk] * V[kk][d] in fixed kk
+      // order (pd is zero for lanes without one). A loop of its own: a branch
+      // between two WMMA steps keeps the loads of the next one behind it.
+      if (anyd) {
+        const int hd = (qpos >> 4) & 1;
 #pragma unroll
-        for (int h = 0; h < 2; ++h)
-          o[dt] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
-              LoadF(&sv[cur][(dt * 2 + h) * 256 + sl * 16]), pf[h], o[dt]);
-        if (anyd) {  // diagonal group on the VALU: O[d] += sum_kk P[kk] *
-                     // V[kk][d] in fixed kk order (pd is zero for lanes without
-                     // one)
-          const int hd = (qpos >> 4) & 1;
+        for (int dt = 0; dt < 8; ++dt)
 #pragma unroll
           for (int e = 0; e < 8; ++e) {
             const uint4* vp = reinterpret_cast<const uint4*>(
@@ -325,7 +329,6 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
               acc = __builtin_fmaf((float)pd[kk], (float)vv.f[kk], acc);
             o[dt][e] = acc;
           }
-        }
       }
     }
     if (cur)
