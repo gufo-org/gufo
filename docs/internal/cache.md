@@ -874,9 +874,10 @@ If `io_uring` or the process's memory-lock limit refuses the pin, the existing
 registered base-page path remains available with the same cache capacity.
 `event=backing_prepared` and `event=backing_grown` report
 `long_term_pinned_bytes` alongside committed bytes. It counts only host pages the
-cache pinned itself: state pages (`backing=state_pages`) are GPU driver memory and
-take no such pin, so it is 0 there under any limit. With `backing=host_pages`, 0
-means the pin was refused.
+cache pinned itself. State pages are GPU driver memory and take no such pin, so
+with `backing=state_pages` it is 0 under any limit until the cache falls back to
+host pages (`event=backing_host_pages`). With `backing=host_pages`, 0 beside
+committed bytes means the pin was refused.
 
 Container seccomp profiles may block `io_uring_setup` and `io_uring_register`.
 An unlimited `memlock` setting alone does not enable them. Run `gufo diagnose`
