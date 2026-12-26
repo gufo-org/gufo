@@ -29,6 +29,9 @@ struct StateMemoryTotals {
   std::size_t mapped_bytes{0};
   /// Physical pages created ahead of use and not mapped yet.
   std::size_t pooled_bytes{0};
+  /// Pages off the pool that the driver does not have back yet. The process
+  /// still holds them; no budget counts them.
+  std::size_t releasing_bytes{0};
   /// Promised bytes the host has not committed yet: reserved minus mapped
   /// minus pooled, less what the RAM cache borrowed; never negative.
   std::size_t outstanding_bytes{0};
@@ -69,6 +72,13 @@ public:
   void RemoveMapped(std::size_t bytes) noexcept { Sub(mapped_, bytes); }
   void AddPooled(std::size_t bytes) noexcept { Add(pooled_, bytes); }
   void RemovePooled(std::size_t bytes) noexcept { Sub(pooled_, bytes); }
+  /// Takes pages off the pool on their way to the driver; EndRelease once it
+  /// has them.
+  void BeginRelease(std::size_t bytes) noexcept {
+    Add(releasing_, bytes);
+    Sub(pooled_, bytes);
+  }
+  void EndRelease(std::size_t bytes) noexcept { Sub(releasing_, bytes); }
   void AddLendable(std::size_t bytes) noexcept { Add(lendable_, bytes); }
   void RemoveLendable(std::size_t bytes) noexcept { Sub(lendable_, bytes); }
   /// The RAM cache's own grant: lendable bytes up to it are not borrowed.
@@ -133,6 +143,7 @@ public:
         .reserved_bytes = cap != 0 ? std::min(reserved, cap) : reserved,
         .mapped_bytes = mapped_.load(std::memory_order_relaxed),
         .pooled_bytes = pooled_.load(std::memory_order_relaxed),
+        .releasing_bytes = releasing_.load(std::memory_order_relaxed),
         .lendable_bytes = lendable_.load(std::memory_order_relaxed),
     };
     const std::size_t committed = totals.mapped_bytes + totals.pooled_bytes;
@@ -175,6 +186,7 @@ private:
   std::atomic<std::size_t> reserved_{0};
   std::atomic<std::size_t> mapped_{0};
   std::atomic<std::size_t> pooled_{0};
+  std::atomic<std::size_t> releasing_{0};
   std::atomic<std::size_t> lendable_{0};
   std::atomic<std::size_t> lender_grant_{0};
   std::atomic<std::size_t> cap_{0};

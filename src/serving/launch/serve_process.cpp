@@ -57,7 +57,8 @@ std::string ModelNeedLine(std::string_view kind) {
   if (!need || held == 0)
     return {};
   const auto state = mem::StateLedger::Process().Totals();
-  const std::uint64_t flexible = state.pooled_bytes + state.lendable_bytes;
+  const std::uint64_t flexible =
+      state.pooled_bytes + state.releasing_bytes + state.lendable_bytes;
   const std::uint64_t fixed = held > flexible ? held - flexible : 0;
   const auto mib = [](std::uint64_t bytes) {
     return static_cast<std::int64_t>(bytes / (1024 * 1024));
