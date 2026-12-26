@@ -95,6 +95,8 @@ struct DiskHold {
 // Never destroyed: a failing scenario exits while a call may still be held.
 DiskHold& disk_hold = *new DiskHold;
 std::atomic<bool> disk_watched{false};
+// The cache's syncs that this executable answered itself.
+std::atomic<int> skipped_syncs{0};
 
 void Pass(double milliseconds) {
   fake_now += static_cast<std::int64_t>(milliseconds * kMillisecond);
@@ -126,6 +128,19 @@ extern "C" ssize_t write(int file, const void* data, size_t bytes) {
   if (disk_watched)
     disk_hold.Pass(DiskCall::kWrite, file);
   return real(file, data, bytes);
+}
+
+// No scenario needs its files to outlive a power loss. A real syncfs() waits
+// for every dirty page of the filesystem, those of other processes included:
+// beside a build that took longer than Until() waits.
+extern "C" int syncfs(int /*file*/) noexcept {
+  ++skipped_syncs;
+  return 0;
+}
+
+extern "C" int fsync(int /*file*/) {
+  ++skipped_syncs;
+  return 0;
 }
 
 namespace {
@@ -278,7 +293,9 @@ void Until(const Ready& ready, std::string_view what) {
   for (int spin = 0; !ready(); ++spin) {
     if (spin == 100'000) {
       std::cerr << transcript.str() << "timed out: " << what << '\n';
-      std::exit(1);
+      // Not std::exit(): it destroys the globals here, which the threads of
+      // the scheduler and the cache still use.
+      std::_Exit(1);
     }
     std::this_thread::sleep_for(std::chrono::microseconds(100));
   }
@@ -2000,6 +2017,10 @@ int main(int argc, char** argv) {
   Prefixes();
   DiskWaits();
   SharedState();
+  if (skipped_syncs == 0) {
+    std::cerr << "the cache syncs in a way that this test does not replace\n";
+    return 1;
+  }
   return gufo::test::Finish(argc, argv,
                             "text_generation_scheduler_scenario_test",
                             GUFO_TEXT_SCHEDULER_SCENARIOS);
