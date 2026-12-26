@@ -239,9 +239,16 @@ impl Bus {
 
 /// The others with the memory they had `before`, to go with the machine as it
 /// was then. What they need and who joined is taken from `now`, as they may have
-/// told it since. Whoever left or stops since then returns what it had.
+/// told it since. Whoever left or stops since then returns what it had. A server
+/// that still takes memory and was not known then counts with nothing held: what it had
+/// already is in the machine's GPU memory, which makes up for it.
 fn as_before(before: &List, now: &List) -> Peers {
     let mut others = now.peers.clone();
+    for (id, peer) in &mut others {
+        if !before.peers.contains_key(id) && peer.status.takes_more() {
+            peer.status.held_bytes = 0;
+        }
+    }
     for (id, then) in &before.peers {
         let peer = others.entry(id.clone()).or_insert_with(|| {
             let mut gone = then.clone();

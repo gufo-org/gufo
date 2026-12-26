@@ -268,6 +268,16 @@ impl Process {
         let line = self.log.recv_timeout(SOON).unwrap_or_else(|_| panic!("no line for {parts:?}"));
         assert!(parts.iter().all(|part| line.contains(part)), "{line} without {parts:?}");
     }
+
+    /// The next warning, whatever else is told before it.
+    fn warning(&self) -> String {
+        loop {
+            let line = self.log.recv_timeout(SOON).expect("a warning");
+            if line.starts_with("level=2 ") {
+                return line;
+            }
+        }
+    }
 }
 
 /// Nothing happens by itself between two such beats.
@@ -625,13 +635,35 @@ fn others_count_as_when_the_machine_was_read() {
     loading.set_state(State::Loading);
     until(&base, |list| list.peers.values().any(|peer| peer.status.held_bytes == 60 * GIB));
     drop(stuck);
-    let warning = loop {
-        let line = own.log.recv_timeout(SOON).expect("a warning");
-        if line.starts_with("level=2 ") {
-            break line;
-        }
-    };
+    let warning = own.warning();
     assert!(warning.contains("needs 60.0 GiB, about 10.0 GiB more"), "{warning}");
+}
+
+/// A server that nobody knew when the machine was read, and that took most of
+/// its need before the check: as it loads, or for a request.
+#[test]
+fn a_server_that_joins_after_the_machine_was_read_hides_nothing() {
+    let on_demand = Need { later_bytes: 69 * GIB, ..need(1) };
+    for (state, needed) in [(State::Loading, need(70)), (State::Ready, on_demand)] {
+        let base = TempDir::new("peers");
+        let own = Process::new(&base, "own", LONG);
+        models(&base, 1);
+        let stuck = own.driver.lock().unwrap();
+        own.announce(need(60));
+        let late = Process::new(&base, "late", LONG);
+        late.held.store(60 * GIB, Ordering::Relaxed);
+        late.announce(needed);
+        late.set_state(state);
+        until(&base, |list| {
+            list.peers.values().any(|peer| {
+                let told = &peer.status;
+                told.held_bytes == 60 * GIB && told.has_need() && told.state == state.name()
+            })
+        });
+        drop(stuck);
+        let warning = own.warning();
+        assert!(warning.contains("needs 60.0 GiB, about 10.0 GiB more"), "{warning}");
+    }
 }
 
 /// The kernel counts no managed memory for a process, so what a server had
