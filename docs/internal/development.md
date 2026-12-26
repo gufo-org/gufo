@@ -24,7 +24,6 @@ contributors are in [AGENTS.md](../../AGENTS.md).
 | `src/families/<family>` | Libraries shared by several models of one family, such as Qwen |
 | `src/platform` | OS leaves, the NPU runtime, hashing and the Rust FFI layer |
 | `src/tooling/eval` | HTTP capability evaluation |
-| `src/tooling/logit_compare` | Test-only logit comparison helpers |
 | `tests` | Maintained fixtures and focused checks, mirroring `src` |
 | `tools` | CI entrypoints, profiling, microbenchmarks, offline evaluation and reference runners |
 | `cmake` | Shared CMake modules |

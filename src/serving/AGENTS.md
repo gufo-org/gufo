@@ -3,7 +3,7 @@
 `src/serving/` is the application layer between the HTTP and CLI front ends and
 the engine: request handling, per-capability services and the text generation
 pipeline. The `gufo serve` command line (its options, help and subcommands) is
-Rust in `src/cli/dispatch/src/serve/`; `src/cli/serve/serve_request.cpp` turns
+Rust in `src/cli/dispatch/src/serve/`; `src/serving/program/model/cpp/serve_request.cpp` turns
 what it parsed into the `ServeConfig` that `launch/` runs.
 
 ## Contexts
@@ -19,6 +19,7 @@ what it parsed into the `ServeConfig` that `launch/` runs.
 | `decision/` | The `gufo-decision` crate: the decision service, which gives requests their turns over the one loaded model, and its launch. The serve and decide commands own their service. `decision/cpp/` opens the model runner |
 | `launch/` | `gufo serve` after parsing: `LoadedServer` dispatches a `ServeConfig` to its modality's launcher, which loads the model, and hands the command its routes (`ServeLaunchContext::Served`); `PrepareServeProcess` and `serve_process` hold the process handlers and the model load log. Each modality's launcher and configuration live with its context (`text/launch/cpp/text_serve_launch`, `audio/speech_serve_launch`, `vision/image_service/cpp/image_serve_launch`, `vision/video_jobs/cpp/video_model`, `media/media_service/cpp/media_serve_launch`) and are compiled into `gufo_serve_launch`. `launch/model_serve_launch` runs the launches whose service the Rust command owns (embedding, rerank, decision, media, image, video): it opens the model, and drops the service before the model unloads. A launcher written in Rust reaches the launch context through the `gufo-serve-host` crate (`launch/serve_host/`) |
 | `peers/` | The `gufo-peers` crate: the bus on which the servers of one user tell each other their model, state and memory, for the log and `gufo diagnose` only. `bus.rs` has the host and its takeover, `message.rs` the protocol, `fit.rs` the warning before a load that does not fit; the dispatcher names the server, `serve_host` announces it when its load starts, `api/router/src/serve.rs` reports ready and stopping. Linux only |
+| `program/model/` | The one bridge from the commands (`src/cli/dispatch`, Rust) to C++: the callback tables of `gufo/program_model.h` and `gufo/cli.h` (the host, and the text commands), whose Rust mirror is the `gufo-program-model` crate. In `cpp/`, `program_host.cpp` fills the tables and one file per command opens models or measures the machine. Parsing, checks and messages stay in Rust |
 | `metrics/` | The `gufo-metrics` crate and its C++ facade (`metrics/cpp/`) |
 
 Name a new file after its context and concept (`image_service.cpp`, not

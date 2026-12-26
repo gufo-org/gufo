@@ -931,7 +931,7 @@
         "src/models/minimax_h3/**",
         "tools/h3/**",
         "tools/gufo/h3*",
-        "tests/cli/video/**",
+        "tests/cli/dispatch/video/**",
         "tests/serving/vision/video_*",
         "src/protocol/video_request/**",
         "src/serving/*/video*",
@@ -942,7 +942,7 @@
         "tests/ext/video_parameters/**",
         "src/serving/decision/**",
         "src/ext/decision.hpp",
-        "src/cli/dispatch/cpp/decision_shim.cpp",
+        "src/serving/program/model/cpp/decide_host.cpp",
         "src/cli/dispatch/src/serve/decision.rs",
         "src/cli/dispatch/src/serve/video.rs"
       ],
@@ -997,7 +997,7 @@
         "src/serving/*/transcription*",
         "src/serving/audio/src/clip.rs",
         "src/serving/*/voice_*",
-        "src/cli/transcribe*",
+        "src/serving/program/model/cpp/transcribe_host.*",
         "src/protocol/realtime_voice/**",
         "tests/functional/asr_service.py",
         "src/ext/asr.hpp",
@@ -1019,7 +1019,7 @@
         "src/protocol/speech_stream/**",
         "tests/functional/tts_service.py",
         "src/ext/tts.hpp",
-        "src/cli/dispatch/cpp/speak_shim.cpp"
+        "src/serving/program/model/cpp/speak_host.cpp"
       ],
       "owners": [
         "tts",
@@ -1180,7 +1180,7 @@
         "tests/serving/text/generation_parse_*",
         "tests/serving/api/openai_chat_*",
         "tests/cli/text/prompt_test.cpp",
-        "tests/cli/serve/serve_test.py",
+        "tests/cli/dispatch/serve/serve_test.py",
         "tests/serving/text/text_generation_scheduler_*",
         "tests/serving/text/text_model_runner_test.cpp",
         "tests/runtime/logging/trace_test.cpp",
@@ -1199,6 +1199,7 @@
         "src/runtime/**",
         "src/platform/**",
         "src/cli/**",
+        "src/serving/program/model/**",
         "CMakeLists.txt",
         "CMakePresets.json",
         "cmake/**",

@@ -203,10 +203,10 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(self.models('src/models/qwen38_flash_next/engine.cpp'), {'flash-next-q4'})
 
     def test_global_changes_cover_every_model_but_one_image_representative(self):
-        self.assertEqual(self.models('src/cli/serve/serve_request.cpp'),
+        self.assertEqual(self.models('src/serving/program/model/cpp/serve_request.cpp'),
                          {'flash-next-q4', 'qwen27-q4', 'inkling-2-mini', 'nemochonk-nano', 'qwen4-35b-a3b-q4'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'} | NPU_MODELS |
                          {'embedding-gemma2', 'qwen3-asr', 'qwen-image-turbo'})
-        self.assertIn('qwen-image', self.models('src/cli/serve/serve_request.cpp', tier='full'))
+        self.assertIn('qwen-image', self.models('src/serving/program/model/cpp/serve_request.cpp', tier='full'))
         self.assertEqual(self.models('new-unclassified-file'), self.models('CMakeLists.txt'))
 
     def test_hosted_check_list_selects_no_model(self):
@@ -252,8 +252,8 @@ class PlanTest(unittest.TestCase):
         for path, category in [
             (shims + 'src/serve/image.rs', {'image'}),
             (shims + 'src/serve/speech.rs', {'asr', 'tts'}),
-            (shims + 'cpp/speak_shim.cpp', {'tts'}),
-            (shims + 'cpp/decision_shim.cpp', set()),
+            ('src/serving/program/model/cpp/speak_host.cpp', {'tts'}),
+            ('src/serving/program/model/cpp/decide_host.cpp', set()),
             (shims + 'src/serve/decision.rs', set()),
             (shims + 'src/serve/video.rs', set()),
             # Only the services' hosted tests include it, no GPU test.
@@ -269,12 +269,14 @@ class PlanTest(unittest.TestCase):
         everything = self.models('CMakeLists.txt')
         # Files of one modality other than text, which no LLM command line or launch runs.
         shims = 'src/cli/dispatch/'
-        other = {shims + 'cpp/decision_shim.cpp', shims + 'cpp/speak_shim.cpp',
+        host = 'src/serving/program/model/cpp/'
+        other = {host + 'decide_host.cpp', host + 'speak_host.cpp',
+                 host + 'video_host.cpp', host + 'video_host.hpp',
                  *(f'{shims}src/serve/{name}.rs' for name in
                    ('decision', 'embedding', 'image', 'media', 'rerank', 'speech', 'video'))}
         # Sampling options run on Flash-Next alone (text-optional-features).
         narrowed = other | {shims + 'src/sampling.rs'}
-        files = {path.relative_to(root).as_posix() for folder in ('src/serving/launch', shims)
+        files = {path.relative_to(root).as_posix() for folder in ('src/serving/launch', host, shims)
                  for path in (root / folder).rglob('*') if path.is_file()}
         self.assertLessEqual(narrowed, files)
         for path in sorted(files - narrowed):

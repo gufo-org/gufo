@@ -59,7 +59,7 @@
         "src/serving/*/transcription*",
         "src/serving/audio/src/clip.rs",
         "src/serving/*/voice_*",
-        "src/cli/transcribe*",
+        "src/serving/program/model/cpp/transcribe_host.*",
         "src/protocol/realtime_voice/**",
         "tests/functional/asr_service.py",
         "src/ext/asr.hpp",

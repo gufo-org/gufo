@@ -21,7 +21,7 @@ decoders. Users should remove the option; no replacement flag is needed.
 
 At the breaking release, remove both option registrations and their unused
 storage from `src/cli/dispatch/src/serve/text.rs`, their `GufoCliServeLlm` fields
-in `src/cli/dispatch/include/gufo/cli.h` and `src/cli/serve/serve_request.cpp`,
+in `src/serving/program/model/include/gufo/cli.h` and `src/serving/program/model/cpp/serve_request.cpp`,
 and the `deprecated_option` warning
 and its `TextServeConfig` field from `src/serving/text/launch/cpp/text_serve_launch.{hpp,cpp}`.
 Update any remaining CLI fixtures and documentation that mention the option.
