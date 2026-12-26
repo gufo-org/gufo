@@ -667,11 +667,16 @@ public:
   }
   /// A new request on a reused prefix: a selection the last request made
   /// (with its own sampler) is not this one's, and the draft policy starts
-  /// over.
+  /// over. A restore leaves the session's token history as its last request
+  /// left it, and a whole restored prompt runs no prefill that would set it:
+  /// the prefix is the history, so that a restored session finds the draft
+  /// lookups of one that never left the prompt.
   void PreparePrefixReuse(
       g::TextRunnerState& state,
-      std::span<const g::TextRunnerToken> /*prefix*/) const override {
+      std::span<const g::TextRunnerToken> prefix) const override {
     auto& st = Require(state);
+    st.session().SetHistory(
+        std::vector<std::int32_t>(prefix.begin(), prefix.end()));
     st.pending.reset();
     if (st.verifier)
       st.verifier->BeginRequest();

@@ -171,6 +171,16 @@ gufo_extension_target(
   LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
 )
 
+# GPU test of a whole prompt restored into a session that held another one:
+# the reply, its drafts included, is that of the session that ran the prompt.
+# Needs the model, so not a ctest:
+#   nemochonk_nano_restore_test --model GGUF --mtp MTP_GGUF
+gufo_extension_target(
+  NAME nemochonk_nano_restore_test
+  SOURCES tests/cache/nemochonk_restore_test.cpp
+  LINK_LIBRARIES gufo_nemochonk_nano_hip gufo_ext_runtime hip::host
+)
+
 # GPU tool: the vision path (decode, preprocessing, encoder) against the CPU
 # reference tests/oracle/nemochonk_vision_reference.py (official checkpoint,
 # mistral-common), and the encoder's speed. Needs the mmproj, so not a ctest.
