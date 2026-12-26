@@ -166,6 +166,7 @@ struct Process {
     log: Receiver<String>,
     held: Arc<AtomicU64>,
     managed: Arc<AtomicU64>,
+    available: Arc<AtomicU64>,
     promised: Arc<AtomicU64>,
     releasable: Arc<AtomicU64>,
     need: Arc<Mutex<Option<Need>>>,
@@ -193,6 +194,8 @@ impl Process {
         let managed = Arc::new(AtomicU64::new(0));
         let taken = managed.clone();
         let booked = held.clone();
+        let available = Arc::new(AtomicU64::new(120 * GIB));
+        let left = available.clone();
         let config = Config {
             data: base.to_owned(),
             version: "test".to_owned(),
@@ -219,7 +222,7 @@ impl Process {
             machine: Arc::new(move || {
                 Some(Machine {
                     total_bytes: 128 * GIB,
-                    available_bytes: 120 * GIB,
+                    available_bytes: left.load(Ordering::Relaxed),
                     gpu_used_bytes: booked.load(Ordering::Relaxed),
                     gpu_free_bytes: 20 * GIB,
                     hidden_cache: false,
@@ -227,7 +230,18 @@ impl Process {
             }),
         };
         let started = launch(config, boot.to_owned(), 10 * GIB).unwrap();
-        Self { started, log, held, managed, promised, releasable, need, driver, readings }
+        Self {
+            started,
+            log,
+            held,
+            managed,
+            available,
+            promised,
+            releasable,
+            need,
+            driver,
+            readings,
+        }
     }
 
     fn announce(&self, need: Need) {
@@ -509,6 +523,51 @@ fn what_is_booked_after_the_announcement_hides_no_shortage() {
     process.held.store(60 * GIB, Ordering::Relaxed);
     drop(stuck);
     process.logs(&["level=2", "needs 130.0 GiB, about 10.0 GiB more"]);
+}
+
+/// The other servers count as they were when the machine was read, however
+/// long the check has to wait for the driver.
+#[test]
+fn others_count_as_when_the_machine_was_read() {
+    let base = TempDir::new("peers");
+    let own = Process::new(&base, "own", LONG);
+    models(&base, 1);
+    // Takes most of its need while the check waits.
+    let loading = Process::new(&base, "loading", LONG);
+    own.logs(&["peer_joined", "model=loading"]);
+    loading.announce(need(70));
+    own.logs(&["peer_changed", "model=loading"]);
+    let stuck = own.driver.lock().unwrap();
+    own.announce(need(60));
+    loading.held.store(60 * GIB, Ordering::Relaxed);
+    loading.set_state(State::Loading);
+    until(&base, |list| list.peers.values().any(|peer| peer.status.held_bytes == 60 * GIB));
+    drop(stuck);
+    let line = own.log.iter().find(|line| line.starts_with("level=2 ")).unwrap();
+    assert!(line.contains("needs 60.0 GiB, about 10.0 GiB more"), "{line}");
+}
+
+/// The kernel counts no managed memory for a process, so what a server had
+/// that ended since the machine was read is known from the bus alone.
+#[test]
+fn what_a_server_had_that_ends_meanwhile_is_free() {
+    let base = TempDir::new("peers");
+    let own = Process::new(&base, "own", LONG);
+    models(&base, 1);
+    let ending = Process::new(&base, "ending", LONG);
+    own.logs(&["peer_joined", "model=ending"]);
+    ending.announce(Need { managed_bytes: 70 * GIB, ..need(70) });
+    own.logs(&["peer_changed", "model=ending"]);
+    ending.set_state(State::Ready);
+    own.logs(&["peer_changed", "state=ready"]);
+    own.available.store(50 * GIB, Ordering::Relaxed);
+    let stuck = own.driver.lock().unwrap();
+    own.announce(need(125));
+    drop(ending);
+    own.logs(&["peer_left", "model=ending"]);
+    drop(stuck);
+    // Without the 70 GiB that came back it would miss 75.
+    own.logs(&["level=2", "needs 125.0 GiB, about 5.0 GiB more"]);
 }
 
 /// Of two that load together at least one counts the other.

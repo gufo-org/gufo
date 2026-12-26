@@ -20,8 +20,9 @@
 
 use crate::fit::shortage;
 use crate::message::{
-    self, ALIVE, LIST_BYTES, List, MAX_CONNECTIONS, Message, Peer, STATUS_BYTES, Status,
+    self, ALIVE, LIST_BYTES, List, MAX_CONNECTIONS, Message, Peer, Peers, STATUS_BYTES, Status,
 };
+use crate::server::within;
 use crate::{Config, Machine, Memory, State};
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -32,7 +33,7 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt,
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream, unix::OwnedReadHalf};
@@ -69,10 +70,11 @@ pub(crate) struct Bus {
     /// theirs before is in the list by then, so of two servers that start
     /// together at least one counts the other.
     need_heard: AtomicBool,
-    /// The machine when the model told its need, before it allocated. The
-    /// driver books a large allocation at once and takes its pages over
-    /// seconds: read in between, it looks like memory that others can return.
-    before_load: Mutex<Option<Machine>>,
+    /// The machine and the others when the model first told its need, before it
+    /// allocated. The driver books a large allocation at once and takes its
+    /// pages over seconds: read in between, it looks like memory that others
+    /// can return.
+    before_load: OnceLock<Option<(Machine, List)>>,
     /// The memory should be read now.
     wake: Notify,
     stop: Notify,
@@ -104,7 +106,7 @@ impl Bus {
             own: watch::Sender::new(own),
             others: Mutex::default(),
             need_heard: AtomicBool::new(false),
-            before_load: Mutex::default(),
+            before_load: OnceLock::new(),
             wake: Notify::new(),
             stop: Notify::new(),
         };
@@ -120,10 +122,11 @@ impl Bus {
 
     /// The load waits for this, but no longer than a stuck driver may take.
     pub(crate) fn need_announced(&self) {
-        let machine = self.config.machine.clone();
-        let (send, found) = mpsc::channel();
-        std::thread::spawn(move || send.send(machine()));
-        *locked(&self.before_load) = found.recv_timeout(STUCK).ok().flatten();
+        self.before_load.get_or_init(|| {
+            let machine = self.config.machine.clone();
+            let machine = within(STUCK, move || Ok(machine())).ok().flatten()?;
+            Some((machine, locked(&self.others).clone()))
+        });
         self.wake.notify_one();
     }
 
@@ -222,14 +225,35 @@ impl Bus {
 
     /// Warns when the model that this process loads does not fit.
     fn check_fit(&self, own: Memory) {
-        let Some(machine) = *locked(&self.before_load) else { return };
+        let Some(Some((machine, before))) = self.before_load.get() else { return };
         // As at that time: nothing of the model was taken yet.
         let own = Memory { held_bytes: 0, managed_bytes: 0, ..own };
-        let found = shortage(self.config.kind, &own, &machine, locked(&self.others).peers.values());
+        let others = as_before(before, &locked(&self.others));
+        let found = shortage(self.config.kind, &own, machine, others.values());
         if let Some(found) = found {
             (self.config.log)(WARN, found.text().as_bytes());
         }
     }
+}
+
+/// The others with the memory they had `before`, to go with the machine as it
+/// was then. What they need and who joined is taken from `now`, as they may have
+/// told it since. Whoever left or stops since then returns what it had.
+fn as_before(before: &List, now: &List) -> Peers {
+    let mut others = now.peers.clone();
+    for (id, then) in &before.peers {
+        let peer = others.entry(id.clone()).or_insert_with(|| {
+            let mut gone = then.clone();
+            State::Stopping.name().clone_into(&mut gone.status.state);
+            gone
+        });
+        peer.status.held_bytes = then.status.held_bytes;
+        peer.status.releasable_bytes = then.status.releasable_bytes;
+        if peer.status.state != State::Stopping.name() {
+            peer.status.state.clone_from(&then.status.state);
+        }
+    }
+    others
 }
 
 /// Runs until [`Bus::stop`].
