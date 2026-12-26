@@ -15,8 +15,6 @@
 
 namespace gufo::server {
 
-class AsrService;
-
 inline GufoHttpSliceView Slice(std::string_view text) {
   return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
 }
@@ -58,10 +56,6 @@ GufoApiModelRunner EmbeddingHost(ext::EmbeddingRunner* runner,
 GufoApiModelRunner RerankHost(ext::RerankRunner* runner,
                               std::string_view backend);
 GufoApiDecisionRunner DecisionHost(ext::DecisionRunner* runner);
-/// The same for a model's C++ service and what it owns; the service must
-/// outlive them.
-/// The models behind /v1/realtime; the service must outlive them.
-GufoApiSocketModels SocketModelsHost(AsrService& service);
 /// What a request without options gets.
 GufoEmbeddingOptions EmbeddingDefaults();
 

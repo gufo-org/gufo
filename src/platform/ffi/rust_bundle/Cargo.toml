@@ -12,6 +12,10 @@ crate-type = ["staticlib"]
 # library the components use (CMake links them into the real binaries).
 test = false
 
+[features]
+# What include/gufo/audio_test.h of gufo-audio declares; test builds only.
+test-interface = ["gufo-audio/test-interface"]
+
 [dependencies]
 gufo-api = { path = "../../../serving/api/router" }
 gufo-audio = { path = "../../../serving/audio" }

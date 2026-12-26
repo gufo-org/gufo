@@ -3,7 +3,11 @@
 use crate::core::Core;
 use crate::gate::Gate;
 use crate::request::{Outcome, Raised, Request};
+use crate::voices::Presets;
+use gufo_audio_model::TtsModel;
 use gufo_serve_host::ServedNames;
+pub use gufo_speech_request::Mode;
+use std::sync::Arc;
 
 const BUILTIN: &[&str] = &["qwen3-tts"];
 const MAXIMUM_SAMPLE_RATE: u32 = 192_000;
@@ -27,18 +31,12 @@ impl Variant {
     }
 }
 
-/// Whether a request may, or must, bring a kind of conditioning.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    Unsupported,
-    Optional,
-    Required,
-}
-
 /// What a model can be told about the voice.
 #[derive(Debug, Clone)]
 pub struct Conditioning {
     pub unconditioned: bool,
+    /// A request must name its voice.
+    pub require_voice: bool,
     pub default_voice: Vec<u8>,
     pub reference_audio: Mode,
     pub reference_presets: bool,
@@ -83,12 +81,14 @@ pub struct SynthesisRunner {
     pub conditioning: Conditioning,
     pub voices: Vec<Vec<u8>>,
     /// Voices the operator registered with a reference recording.
-    pub presets: Vec<Vec<u8>>,
+    pub presets: Presets,
     /// The runner admits overlapping requests itself, for example by
     /// batching them.
     pub concurrent: bool,
     /// The runner reads a request's text while it speaks.
     pub text_streaming: bool,
+    /// Absent when it did not open.
+    pub model: Option<Arc<TtsModel>>,
 }
 
 /// Requests run on their callers' threads and may overlap.
@@ -97,6 +97,9 @@ pub struct Synthesis {
     sample_rate: u32,
     voices: Vec<Vec<u8>>,
     text_streaming: bool,
+    conditioning: Conditioning,
+    presets: Presets,
+    model: Option<Arc<TtsModel>>,
 }
 
 impl Synthesis {
@@ -118,6 +121,9 @@ impl Synthesis {
             // A live request waits for text while it runs; one at a time,
             // that wait would hold every other request.
             text_streaming: runner.text_streaming && runner.concurrent,
+            conditioning: runner.conditioning,
+            presets: runner.presets,
+            model: runner.model,
         }
     }
 
@@ -133,6 +139,18 @@ impl Synthesis {
     /// Whether a request's text may arrive while its speech plays.
     pub fn text_streaming(&self) -> bool {
         self.text_streaming
+    }
+
+    pub(crate) fn conditioning(&self) -> &Conditioning {
+        &self.conditioning
+    }
+
+    pub(crate) fn presets(&self) -> &Presets {
+        &self.presets
+    }
+
+    pub(crate) fn model(&self) -> Option<&TtsModel> {
+        self.model.as_deref()
     }
 
     /// Runs one request and checks the rate of its audio.
@@ -169,7 +187,7 @@ fn check(names: &mut ServedNames, runner: &mut SynthesisRunner) -> Result<(), &'
     if !runner.presets.is_empty() && !runner.conditioning.reference_presets {
         return Err("voice presets require a TTS model that supports reference presets");
     }
-    for preset in &runner.presets {
+    for preset in runner.presets.keys() {
         if !runner.voices.contains(preset) {
             runner.voices.push(preset.clone());
         }

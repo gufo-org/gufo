@@ -52,8 +52,8 @@
       "priority": 20,
       "paths": [
         "src/serving/api/router/src/socket.rs",
-        "src/serving/api/socket_models_host.cpp",
-        "src/serving/audio/cpp/socket_models.hpp",
+        "src/serving/audio/src/transcription_socket.rs",
+        "src/serving/audio/src/voice_socket.rs",
         "tests/serving/audio/audio_websocket*",
         "tests/functional/fixtures/audio/**",
         "src/cli/dispatch/src/serve/speech.rs"

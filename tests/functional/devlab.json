@@ -992,7 +992,7 @@
       "priority": 20,
       "paths": [
         "src/models/qwen3_asr/**",
-        "src/serving/*/asr*",
+        "src/serving/audio/model/cpp/asr*",
         "src/serving/*/audio_asr*",
         "src/serving/*/transcription*",
         "src/serving/audio/src/clip.rs",
@@ -1014,7 +1014,7 @@
       "paths": [
         "src/models/qwen3_tts/**",
         "src/serving/*/speech*",
-        "src/serving/*/tts*",
+        "src/serving/audio/model/cpp/tts*",
         "src/protocol/speech_request/**",
         "src/protocol/speech_stream/**",
         "tests/functional/tts_service.py",
@@ -1049,8 +1049,8 @@
       "priority": 20,
       "paths": [
         "src/serving/api/router/src/socket.rs",
-        "src/serving/api/socket_models_host.cpp",
-        "src/serving/audio/cpp/socket_models.hpp",
+        "src/serving/audio/src/transcription_socket.rs",
+        "src/serving/audio/src/voice_socket.rs",
         "tests/serving/audio/audio_websocket*",
         "tests/functional/fixtures/audio/**",
         "src/cli/dispatch/src/serve/speech.rs"

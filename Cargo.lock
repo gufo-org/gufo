@@ -309,6 +309,7 @@ dependencies = [
  "axum",
  "bytes",
  "gufo-audio",
+ "gufo-audio-model",
  "gufo-base64",
  "gufo-chat-request",
  "gufo-chat-response",
@@ -326,7 +327,6 @@ dependencies = [
  "gufo-model-record",
  "gufo-peers",
  "gufo-serve-host",
- "gufo-speech-request",
  "gufo-testing",
  "gufo-video-jobs",
  "gufo-video-parameters",
@@ -342,6 +342,7 @@ name = "gufo-audio"
 version = "0.0.0"
 dependencies = [
  "gufo-audio-decode",
+ "gufo-audio-model",
  "gufo-base64",
  "gufo-ffi",
  "gufo-http-server",
@@ -360,6 +361,14 @@ dependencies = [
  "gufo-resample",
  "gufo-wav-decode",
  "symphonia",
+]
+
+[[package]]
+name = "gufo-audio-model"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
+ "gufo-serve-host",
 ]
 
 [[package]]

@@ -29,7 +29,7 @@ gufo_add_test(image_request_test
 # device or model.
 gufo_add_test(speech_request_test
   SOURCES speech_request_test.cpp
-  LIBS gufo_http
+  LIBS gufo_test_audio gufo_http
   LABELS cpu server api audio correctness)
 
 gufo_add_test(media_api_test
@@ -52,13 +52,13 @@ gufo_add_test(text_request_test
 
 gufo_add_test(transcription_request_test
   SOURCES transcription_request_test.cpp
-  LIBS gufo_http
+  LIBS gufo_test_audio gufo_http
   LABELS cpu server audio asr
   TIMEOUT 30)
 
 gufo_add_test(audio_asr_result_test
   SOURCES audio_asr_result_test.cpp
-  LIBS gufo_http
+  LIBS gufo_test_audio gufo_http
   LABELS cpu server audio asr
   TIMEOUT 10)
 

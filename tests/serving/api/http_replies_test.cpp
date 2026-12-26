@@ -30,12 +30,11 @@
 
 #include "src/ext/image.hpp"
 #include "src/formats/base64/cpp/base64.hpp"
-#include "src/serving/audio/cpp/asr_service.hpp"
-#include "src/serving/audio/cpp/tts_service.hpp"
 #include "tests/serving/api/http_replies_models.hpp"
 #include "tests/serving/api/http_replies_server.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
 #include "tests/serving/api/route_answer.hpp"
+#include "tests/support/audio_services.hpp"
 #include "tests/support/image_service.hpp"
 #include "tests/support/media_service.hpp"
 #include "tests/support/video_jobs.hpp"

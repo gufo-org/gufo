@@ -14,14 +14,13 @@
 
 namespace gufo::server {
 
-class TtsService;
-class AsrService;
+class AudioService;
 
 /// The models one server answers for; the ones it does not serve are null.
 struct ServedModels {
   std::shared_ptr<TextGenerationBackend> backend{};
-  std::shared_ptr<TtsService> tts{};
-  std::shared_ptr<AsrService> asr{};
+  std::shared_ptr<AudioService> tts{};
+  std::shared_ptr<AudioService> asr{};
   /// What these six point to outlives the server.
   GufoApiModelRunner embeddings{};
   GufoApiModelRunner rerank{};

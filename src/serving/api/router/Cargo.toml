@@ -38,6 +38,6 @@ http-body-util = { version = "=0.1.3", default-features = false }
 tower-service = { version = "=0.3.3", default-features = false }
 
 [dev-dependencies]
+gufo-audio-model = { path = "../../audio/model" }
 gufo-ffi = { path = "../../../platform/ffi", features = ["testing"] }
-gufo-speech-request = { path = "../../../protocol/speech_request" }
 gufo-testing = { path = "../../../../tests/support/rust" }

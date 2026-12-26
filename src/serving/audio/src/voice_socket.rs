@@ -4,13 +4,17 @@
 //! thread works on everything else in order: it owns the model's
 //! conversation and sends the replies.
 
-use crate::callback::{self, Failure, GufoAudioCall, GufoAudioSink};
-use crate::ffi::GufoAudioService;
+use crate::clip::{Listener, Transcriber, Wanted, transcribe};
+use crate::metrics::{self, SessionKind};
 use crate::transcription::Transcription;
-use crate::transcription_socket::GufoAudioClip;
+use crate::transcription_socket::socket_audio;
 use crate::voice_activity::{EventKind, MINIMUM_SPEECH_MS, VoiceActivity};
 use crate::{pcm, resample};
-use gufo_ffi::{guard, guard_or, input};
+use gufo_audio_model::{self as callback, Failure, GufoAudioModelOut};
+use gufo_audio_model::{
+    GufoAsrModel, GufoAudioConversationSettings, GufoAudioReply, GufoAudioReplyEvents, set,
+};
+use gufo_ffi::{guard, guard_or, input, try_lossy};
 use gufo_http_server::GufoWsSession;
 use gufo_realtime_voice::session::{
     self, ClientDecision, FunctionCall, Host, ResponseOutcome, Session, Settings, VadSettings,
@@ -18,6 +22,7 @@ use gufo_realtime_voice::session::{
 use gufo_serve_host::GufoServeBytes;
 use std::collections::VecDeque;
 use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::SeqCst};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
@@ -39,132 +44,6 @@ const CONFIRMING_MS: i32 = 60;
 const QUEUE_FULL: &str = "too many events queued during a response";
 const UNAVAILABLE: u16 = 1013;
 const INTERNAL_ERROR: u16 = 1011;
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoAudioConversationSettings {
-    pub instructions: GufoServeBytes,
-    pub tools: *const GufoServeBytes,
-    pub tool_count: usize,
-    pub audio_output: bool,
-    pub reasoning: bool,
-    pub max_output_tokens: usize,
-    pub voice: GufoServeBytes,
-    pub response_instructions: GufoServeBytes,
-    pub call_tools: bool,
-    pub out_of_band: bool,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct GufoAudioReply {
-    pub cancelled: bool,
-    pub incomplete: bool,
-    pub input_tokens: usize,
-    pub output_tokens: usize,
-    pub audio_samples: usize,
-    pub first_text_ms: f64,
-    pub first_audio_ms: f64,
-    pub total_ms: f64,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoAudioReplyEvents {
-    pub call: *mut c_void,
-    pub on_reasoning: unsafe extern "C" fn(call: *mut c_void, text: GufoServeBytes) -> bool,
-    pub on_text: unsafe extern "C" fn(call: *mut c_void, text: GufoServeBytes) -> bool,
-    pub on_audio:
-        unsafe extern "C" fn(call: *mut c_void, samples: *const f32, sample_count: usize) -> bool,
-    pub cancelled: unsafe extern "C" fn(call: *mut c_void) -> bool,
-    pub on_tool_call:
-        unsafe extern "C" fn(call: *mut c_void, name: GufoServeBytes, arguments: GufoServeBytes),
-}
-
-type SimpleFn = unsafe extern "C" fn(*mut c_void, *const GufoAudioSink) -> GufoAudioCall;
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoAudioConversation {
-    pub context: *mut c_void,
-    pub input_sample_rate: u32,
-    pub log_info: Option<unsafe extern "C" fn(context: *mut c_void, line: GufoServeBytes)>,
-    pub open: Option<
-        unsafe extern "C" fn(
-            context: *mut c_void,
-            rate: u32,
-            sink: *const GufoAudioSink,
-        ) -> GufoAudioCall,
-    >,
-    pub audio_open: Option<unsafe extern "C" fn(context: *mut c_void) -> bool>,
-    pub supports_response_options: Option<unsafe extern "C" fn(context: *mut c_void) -> bool>,
-    pub voices: Option<SimpleFn>,
-    pub configure: Option<
-        unsafe extern "C" fn(
-            context: *mut c_void,
-            settings: *const GufoAudioConversationSettings,
-            sink: *const GufoAudioSink,
-        ) -> GufoAudioCall,
-    >,
-    pub append_audio: Option<
-        unsafe extern "C" fn(
-            context: *mut c_void,
-            samples: *const f32,
-            sample_count: usize,
-            sink: *const GufoAudioSink,
-        ) -> GufoAudioCall,
-    >,
-    pub commit_audio: Option<
-        unsafe extern "C" fn(
-            context: *mut c_void,
-            committed: *mut bool,
-            sink: *const GufoAudioSink,
-        ) -> GufoAudioCall,
-    >,
-    pub clear_audio: Option<SimpleFn>,
-    pub truncate_reply: Option<
-        unsafe extern "C" fn(
-            context: *mut c_void,
-            samples: usize,
-            sink: *const GufoAudioSink,
-        ) -> GufoAudioCall,
-    >,
-    pub add_user_text: Option<
-        unsafe extern "C" fn(
-            context: *mut c_void,
-            text: GufoServeBytes,
-            sink: *const GufoAudioSink,
-        ) -> GufoAudioCall,
-    >,
-    pub add_tool_outputs: Option<
-        unsafe extern "C" fn(
-            context: *mut c_void,
-            outputs: *const GufoServeBytes,
-            output_count: usize,
-            sink: *const GufoAudioSink,
-        ) -> GufoAudioCall,
-    >,
-    pub delete_user_turn: Option<SimpleFn>,
-    pub transcribe: Option<
-        unsafe extern "C" fn(
-            context: *mut c_void,
-            clip: *const GufoAudioClip,
-            max_new_tokens: usize,
-            cancelled: unsafe extern "C" fn(call: *mut c_void) -> bool,
-            call: *mut c_void,
-            sink: *const GufoAudioSink,
-        ) -> GufoAudioCall,
-    >,
-    pub respond: Option<
-        unsafe extern "C" fn(
-            context: *mut c_void,
-            settings: *const GufoAudioConversationSettings,
-            events: *const GufoAudioReplyEvents,
-            reply: *mut GufoAudioReply,
-            sink: *const GufoAudioSink,
-        ) -> GufoAudioCall,
-    >,
-}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -430,57 +309,109 @@ fn reason(failure: Failure) -> String {
     }
 }
 
-/// The model's conversation behind the caller's callbacks.
-///
-/// They and their context are valid during the session, which
-/// `serve_conversation`'s caller guarantees; every range and
-/// pointer passed to one outlives the call.
-#[derive(Clone, Copy)]
-struct Model<'a>(&'a GufoAudioConversation);
+/// The conversation of one session, counted until it is gone.
+struct Conversation<'a> {
+    model: &'a GufoAsrModel,
+    handle: NonNull<c_void>,
+    log: &'a (dyn Fn(&str) + Sync),
+    _session: metrics::Session,
+}
 
-// SAFETY: the C contract has one thread at a time call the callbacks, which
-// need not be the thread that serves the socket.
+impl<'a> Conversation<'a> {
+    /// Fails with the model's reason, or with what it raised.
+    #[allow(unsafe_code)]
+    fn open(service: &'a Transcription, log: &'a (dyn Fn(&str) + Sync)) -> Result<Self, Failure> {
+        let Some(model) = service.model().filter(|_| service.supports_voice()) else {
+            let reason = "spoken conversations are not supported by this model";
+            return Err(Failure::Failed(reason.into()));
+        };
+        let open = set(model.conversation_open)?;
+        let mut handle = std::ptr::null_mut();
+        // SAFETY: as `Model` says; `handle` outlives the call.
+        let opened = callback::run(&mut |_| false, |out| unsafe {
+            open(model.context, RATE, &raw mut handle, out)
+        });
+        // Taken first, so that a conversation never leaks.
+        let handle = NonNull::new(handle).map(|handle| Self {
+            model,
+            handle,
+            log,
+            _session: service.open_session(SessionKind::Voice),
+        });
+        let reason = opened?;
+        let conversation = handle.ok_or(Failure::Failed(reason))?;
+        log("event=conversation_open");
+        Ok(conversation)
+    }
+
+    /// Ends it, and says so.
+    fn close(self) {
+        let log = self.log;
+        drop(self);
+        log("event=conversation_closed");
+    }
+}
+
+#[allow(unsafe_code)]
+impl Drop for Conversation<'_> {
+    fn drop(&mut self) {
+        if let Some(free) = self.model.conversation_free {
+            // SAFETY: `open` gave the handle to this value alone.
+            unsafe { free(self.handle.as_ptr()) }
+        }
+    }
+}
+
+/// The conversation as the second thread uses it.
+///
+/// The owner of the model promised that its functions are valid from any
+/// thread; every range and pointer passed to one outlives the call.
+#[derive(Clone, Copy)]
+struct Model<'a>(&'a Conversation<'a>);
+
+// SAFETY: one thread at a time uses a conversation, which need not be the
+// thread that opened it.
 #[allow(unsafe_code)]
 unsafe impl Send for Model<'_> {}
 
 #[allow(unsafe_code)]
-impl Model<'_> {
-    /// Runs a callback whose sink takes nothing but the result.
+impl<'a> Model<'a> {
+    fn table(self) -> &'a GufoAsrModel {
+        self.0.model
+    }
+
+    fn handle(self) -> *mut c_void {
+        self.0.handle.as_ptr()
+    }
+
+    /// Runs a function that gives nothing but its end.
     fn run<F>(
         self,
-        callback: Option<F>,
-        call: impl FnOnce(F, *mut c_void, *const GufoAudioSink) -> GufoAudioCall,
+        function: Option<F>,
+        call: impl FnOnce(F, *mut c_void, *const GufoAudioModelOut) -> bool,
     ) -> Result<(), Failure> {
-        let callback = callback.ok_or(Failure::Raised)?;
-        callback::run(&mut |_| false, |sink| call(callback, self.0.context, sink)).map(drop)
+        let function = set(function)?;
+        callback::run(&mut |_| false, |out| call(function, self.handle(), out)).map(drop)
     }
 
     fn log_info(self, line: &str) {
-        if let Some(log_info) = self.0.log_info {
-            // SAFETY: as the type says.
-            unsafe { log_info(self.0.context, GufoServeBytes::new(line.as_bytes())) }
-        }
-    }
-
-    fn open(self) -> Result<(), Failure> {
-        // SAFETY: as the type says.
-        self.run(self.0.open, |open, context, sink| unsafe { open(context, RATE, sink) })
+        (self.0.log)(line);
     }
 
     fn audio_open(self) -> bool {
         // SAFETY: as the type says.
-        self.0.audio_open.is_some_and(|audio_open| unsafe { audio_open(self.0.context) })
+        self.table().audio_open.is_some_and(|audio_open| unsafe { audio_open(self.handle()) })
     }
 
     fn voices(self) -> Result<Vec<String>, Failure> {
-        let list = self.0.voices.ok_or(Failure::Raised)?;
+        let list = set(self.table().voices)?;
         let mut voices = Vec::new();
         let mut add = |voice: &[u8]| {
             voices.push(String::from_utf8_lossy(voice).into_owned());
             true
         };
         // SAFETY: as the type says.
-        callback::run(&mut add, |sink| unsafe { list(self.0.context, sink) })?;
+        callback::run(&mut add, |out| unsafe { list(self.handle(), out) })?;
         Ok(voices)
     }
 }
@@ -579,8 +510,8 @@ impl Worker<'_> {
         let result = with_settings(&settings, |settings| {
             // SAFETY: as `Model` says; the events and the reply outlive the call.
             #[allow(unsafe_code)]
-            model.run(model.0.respond, |respond, context, sink| unsafe {
-                respond(context, settings, &raw const events, &raw mut reply, sink)
+            model.run(model.table().respond, |respond, conversation, out| unsafe {
+                respond(conversation, settings, &raw const events, &raw mut reply, out)
             })
         });
         shared.responding.store(false, SeqCst);
@@ -648,8 +579,8 @@ impl Host for Worker<'_> {
         }
         with_settings(settings, |settings| {
             // SAFETY: as `Model` says.
-            model.run(model.0.configure, |configure, context, sink| unsafe {
-                configure(context, settings, sink)
+            model.run(model.table().configure, |configure, conversation, out| unsafe {
+                configure(conversation, settings, out)
             })
         })
         .map_err(reason)
@@ -665,8 +596,8 @@ impl Host for Worker<'_> {
         let samples = pcm::decode(pcm);
         self.model
             // SAFETY: as `Model` says.
-            .run(self.model.0.append_audio, |append, context, sink| unsafe {
-                append(context, samples.as_ptr(), samples.len(), sink)
+            .run(self.model.table().append_audio, |append, conversation, out| unsafe {
+                append(conversation, samples.as_ptr(), samples.len(), out)
             })
             .map_err(reason)?;
         if record {
@@ -680,8 +611,8 @@ impl Host for Worker<'_> {
         // After a failure the turn stays open, with its audio.
         self.model
             // SAFETY: as `Model` says.
-            .run(self.model.0.commit_audio, |commit, context, sink| unsafe {
-                commit(context, &raw mut committed, sink)
+            .run(self.model.table().commit_audio, |commit, conversation, out| unsafe {
+                commit(conversation, &raw mut committed, out)
             })
             .map_err(reason)?;
         let turn = std::mem::take(&mut self.turn);
@@ -694,7 +625,9 @@ impl Host for Worker<'_> {
     fn clear_audio(&mut self) -> Result<(), String> {
         self.model
             // SAFETY: as `Model` says.
-            .run(self.model.0.clear_audio, |clear, context, sink| unsafe { clear(context, sink) })
+            .run(self.model.table().clear_audio, |clear, conversation, out| unsafe {
+                clear(conversation, out)
+            })
             .map_err(reason)?;
         self.turn.clear();
         Ok(())
@@ -703,8 +636,8 @@ impl Host for Worker<'_> {
     fn truncate_reply(&mut self, samples: usize) -> Result<(), String> {
         self.model
             // SAFETY: as `Model` says.
-            .run(self.model.0.truncate_reply, |truncate, context, sink| unsafe {
-                truncate(context, samples, sink)
+            .run(self.model.table().truncate_reply, |truncate, conversation, out| unsafe {
+                truncate(conversation, samples, out)
             })
             .map_err(reason)?;
         // The client stopped playing.
@@ -716,8 +649,8 @@ impl Host for Worker<'_> {
         let text = GufoServeBytes::new(text.as_bytes());
         self.model
             // SAFETY: as `Model` says.
-            .run(self.model.0.add_user_text, |add, context, sink| unsafe {
-                add(context, text, sink)
+            .run(self.model.table().add_user_text, |add, conversation, out| unsafe {
+                add(conversation, text, out)
             })
             .map_err(reason)
     }
@@ -727,8 +660,8 @@ impl Host for Worker<'_> {
             outputs.iter().map(|output| GufoServeBytes::new(output.as_bytes())).collect();
         self.model
             // SAFETY: as `Model` says.
-            .run(self.model.0.add_tool_outputs, |add, context, sink| unsafe {
-                add(context, outputs.as_ptr(), outputs.len(), sink)
+            .run(self.model.table().add_tool_outputs, |add, conversation, out| unsafe {
+                add(conversation, outputs.as_ptr(), outputs.len(), out)
             })
             .map_err(reason)
     }
@@ -743,34 +676,26 @@ impl Host for Worker<'_> {
     ) -> Result<String, String> {
         let model = self.model;
         let pcm = std::mem::take(&mut self.committed);
-        let samples = resample::resample(pcm::decode(&pcm), RATE, model.0.input_sample_rate);
-        let clip = GufoAudioClip {
-            samples: samples.as_ptr(),
-            sample_count: samples.len(),
-            language: GufoServeBytes::new(transcription.language.as_bytes()),
-            prompt: GufoServeBytes::new(transcription.prompt.as_bytes()),
-        };
-        let transcribe = model.0.transcribe.ok_or("internal error")?;
-        let call = (&raw const *self.shared).cast_mut().cast();
-        // SAFETY: as `Model` says.
-        let result = callback::run(&mut |_| false, |sink| unsafe {
-            transcribe(
-                model.0.context,
-                &raw const clip,
-                TRANSCRIPT_TOKENS,
-                session_ended,
-                call,
-                sink,
-            )
+        let rate = self.service.limits().input_sample_rate;
+        let samples = resample::resample(pcm::decode(&pcm), RATE, rate);
+        let count = samples.len();
+        let result = socket_audio(samples, rate).and_then(|audio| {
+            let wanted = Wanted {
+                prompt: transcription.prompt.as_bytes(),
+                language: transcription.language.as_bytes(),
+                maximum_new_tokens: TRANSCRIPT_TOKENS,
+            };
+            let (ended, heard) = transcribe(self.service, &audio, wanted, self.shared);
+            ended?;
+            let text = heard.as_ref().map_or(&[][..], |heard| heard.transcript().text);
+            try_lossy(text).map_err(|_| Failure::no_memory())
         });
-        if let Err(Failure::Threw(reason)) = result {
-            return Err(reason);
+        if let Err(failure @ (Failure::Threw(_) | Failure::Raised)) = result {
+            return Err(reason(failure));
         }
         let outcome = if result.is_ok() { "completed" } else { "failed" };
-        model.log_info(&format!(
-            "event=turn_transcribed audio_samples={} outcome={outcome}",
-            samples.len()
-        ));
+        model
+            .log_info(&format!("event=turn_transcribed audio_samples={} outcome={outcome}", count));
         result.map_err(|failure| match reason(failure) {
             reason if reason.is_empty() => "transcription failed".into(),
             reason => reason,
@@ -780,16 +705,19 @@ impl Host for Worker<'_> {
     fn delete_user_turn(&mut self) -> Result<(), String> {
         self.model
             // SAFETY: as `Model` says.
-            .run(self.model.0.delete_user_turn, |delete, context, sink| unsafe {
-                delete(context, sink)
+            .run(self.model.table().delete_user_turn, |delete, conversation, out| unsafe {
+                delete(conversation, out)
             })
             .map_err(reason)
     }
 
     fn supports_response_options(&mut self) -> bool {
-        let model = self.model.0;
+        let model = self.model;
         // SAFETY: as `Model` says.
-        model.supports_response_options.is_some_and(|supports| unsafe { supports(model.context) })
+        model
+            .table()
+            .supports_response_options
+            .is_some_and(|supports| unsafe { supports(model.handle()) })
     }
 }
 
@@ -888,40 +816,34 @@ unsafe extern "C" fn on_tool_call(
     });
 }
 
-/// Whether a transcript is still wanted.
-#[allow(unsafe_code)]
-unsafe extern "C" fn session_ended(call: *mut c_void) -> bool {
-    guard_or(true, || {
-        // SAFETY: `call` is the session's `Shared`, which outlives the call.
-        let shared = unsafe { call.cast::<Shared>().as_ref()? };
-        Some(shared.stopping.load(SeqCst) || shared.socket.is_closed())
-    })
+/// The session waits for the transcript of a turn.
+impl Listener for Shared<'_> {
+    fn cancelled(&self) -> bool {
+        self.stopping.load(SeqCst) || self.socket.is_closed()
+    }
 }
 
 /// Serves one spoken conversation until its socket closes, and ends the thread
-/// it started; false after an internal failure.
-///
-/// # Safety
-/// The callbacks of `conversation` and its context are valid during the call.
-#[allow(unsafe_code)]
-pub unsafe fn serve_conversation(
-    service: &GufoAudioService,
+/// it started; false after an internal failure. Fails with what the model
+/// raised while it opened the conversation.
+pub fn serve_conversation(
+    transcriber: Transcriber<'_>,
     socket: &GufoWsSession,
     id: &str,
-    conversation: &GufoAudioConversation,
-) -> bool {
-    guard_or(false, || {
-        let service = service.transcription()?;
-        let model = Model(conversation);
-        match model.open() {
-            Ok(()) => {}
-            Err(Failure::Failed(reason) | Failure::Threw(reason)) => {
-                let refusal = Session::session_unavailable(&reason);
-                socket.send_text_and_close(refusal.as_bytes(), UNAVAILABLE);
-                return Some(true);
-            }
-            Err(Failure::Raised) => return None,
+    log: &(dyn Fn(&str) + Sync),
+) -> Result<bool, Failure> {
+    let service = transcriber.service;
+    let conversation = match Conversation::open(service, log) {
+        Ok(conversation) => conversation,
+        Err(Failure::Failed(reason)) => {
+            let refusal = Session::session_unavailable(&reason);
+            socket.send_text_and_close(refusal.as_bytes(), UNAVAILABLE);
+            return Ok(true);
         }
+        Err(raised) => return Err(raised),
+    };
+    let model = Model(&conversation);
+    let served = guard_or(false, || {
         let name = String::from_utf8_lossy(&service.core.names.primary).into_owned();
         let shared = Shared::new(socket, Session::new(id.to_owned(), name));
         let shared = &shared;
@@ -937,7 +859,7 @@ pub unsafe fn serve_conversation(
                     socket.close(INTERNAL_ERROR);
                 }
             };
-            callback::model_thread().spawn_scoped(threads, work).ok()?;
+            crate::model_thread().spawn_scoped(threads, work).ok()?;
             if shared.send(&shared.session.session_created()) {
                 let mut reader = Reader {
                     shared,
@@ -950,7 +872,9 @@ pub unsafe fn serve_conversation(
             }
             Some(true)
         })
-    })
+    });
+    conversation.close();
+    Ok(served)
 }
 
 /// A browser client of the conversation socket, served at `/voice`.

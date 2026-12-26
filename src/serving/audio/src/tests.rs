@@ -1,3 +1,4 @@
+use crate::audio_file::{Audio, encode_mono_float_wav};
 use crate::gate::{Gate, Refusal};
 use crate::launch::{Launch, LaunchConfig, Started, launch};
 use crate::metrics::SessionKind;
@@ -7,13 +8,13 @@ use crate::resample::resample;
 use crate::synthesis::{Conditioning, Mode, Synthesis, SynthesisRunner, Variant};
 use crate::transcription::{Limits, Transcription, TranscriptionRunner};
 use crate::voice_activity::{Event, EventKind, MINIMUM_SPEECH_MS, VoiceActivity};
-use crate::voices::{Named, Voice, VoiceSpecs};
+use crate::voices::{Named, Preset, Presets, VoiceSpecs};
 use gufo_serve_host::{Exit, LaunchHost, OpenFailure, ServedNames};
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Barrier, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -76,6 +77,15 @@ const LIMITS: Limits = Limits {
     input_sample_rate: 8_000,
 };
 
+fn silence() -> Arc<Preset> {
+    Arc::new(Preset {
+        audio: Audio { sample_rate: 24_000, channels: 1, samples: vec![0.0] },
+        text: Vec::new(),
+        language: Vec::new(),
+        speaker_embedding_only: true,
+    })
+}
+
 fn voiced() -> SynthesisRunner {
     SynthesisRunner {
         name: Vec::new(),
@@ -83,15 +93,17 @@ fn voiced() -> SynthesisRunner {
         variant: Variant::Base,
         conditioning: Conditioning {
             unconditioned: false,
+            require_voice: false,
             default_voice: Vec::new(),
             reference_audio: Mode::Optional,
             reference_presets: true,
             instructions: Mode::Unsupported,
         },
         voices: Vec::new(),
-        presets: Vec::new(),
+        presets: Presets::new(),
         concurrent: false,
         text_streaming: false,
+        model: None,
     }
 }
 
@@ -169,7 +181,8 @@ fn a_cancellation_check_holds_no_lock() {
 #[test]
 fn a_provider_admits_overlapping_requests_and_others_run_alone() {
     let both = Barrier::new(2);
-    let service = transcription(TranscriptionRunner { name: Vec::new(), limits: Some(LIMITS) });
+    let service =
+        transcription(TranscriptionRunner { name: Vec::new(), limits: Some(LIMITS), model: None });
     let meet = || {
         both.wait();
         Ok(REPORT)
@@ -260,7 +273,7 @@ fn sessions_count_beyond_their_service() {
 #[test]
 fn a_provider_has_limits_that_make_sense() {
     let ready = |limits| {
-        let runner = TranscriptionRunner { name: Vec::new(), limits: Some(limits) };
+        let runner = TranscriptionRunner { name: Vec::new(), limits: Some(limits), model: None };
         transcription(runner).core.ready().is_ok()
     };
     assert!(ready(LIMITS));
@@ -296,7 +309,7 @@ fn a_speech_service_lists_its_voices_and_presets() {
         service.voices().to_vec()
     };
     let bytes = |names: &[&str]| names.iter().map(|name| name.as_bytes().to_vec()).collect();
-    let presets: Vec<Vec<u8>> = bytes(&["zoe", "ada"]);
+    let presets: Presets = ["zoe", "ada"].map(|name| (name.into(), silence())).into();
     assert_eq!(list(voiced()), [b"voice-clone"]);
     assert_eq!(
         list(SynthesisRunner { presets: presets.clone(), ..voiced() }),
@@ -461,6 +474,8 @@ struct Host {
     check_only: bool,
     opens: Result<Vec<u8>, OpenFailure>,
     describes: bool,
+    /// The file of the voice holds a recording.
+    recorded: bool,
 }
 
 impl Host {
@@ -498,17 +513,17 @@ impl LaunchHost for Host {
 }
 
 impl Launch for Host {
-    fn add_voice(&self, voice: &Voice<'_>) -> Result<(), Vec<u8>> {
-        assert!(self.speech);
-        self.say(format!("voice {}", String::from_utf8_lossy(voice.name)));
-        Ok(())
-    }
     fn transcription_runner(&self) -> Option<TranscriptionRunner> {
         assert!(!self.speech);
-        self.describes.then(|| TranscriptionRunner { name: b"heard".into(), limits: Some(LIMITS) })
+        self.describes.then(|| TranscriptionRunner {
+            name: b"heard".into(),
+            limits: Some(LIMITS),
+            model: None,
+        })
     }
-    fn synthesis_runner(&self) -> Option<SynthesisRunner> {
+    fn synthesis_runner(&self, presets: Presets) -> Option<SynthesisRunner> {
         assert!(self.speech);
+        assert!(presets.keys().eq([b"a"]));
         self.describes.then(|| SynthesisRunner { sample_rate: 0, ..voiced() })
     }
 }
@@ -522,13 +537,15 @@ fn host(speech: bool) -> Host {
         check_only: false,
         opens: Ok(Vec::new()),
         describes: true,
+        recorded: true,
     }
 }
 
 /// How a launch ended, and what it asked for, in order.
 fn run(host: &Host, model: &[u8], context_tokens: usize) -> (Result<(), Exit>, Vec<String>) {
     let folder = Folder::new(&format!("launch-{:?}", thread::current().id()));
-    let wav = folder.write("a.wav", b"");
+    let recording = encode_mono_float_wav(&[0.5; 240], 24_000).unwrap();
+    let wav = folder.write("a.wav", if host.recorded { &recording } else { b"RIFF" });
     let config = LaunchConfig {
         speech: host.speech,
         model,
@@ -591,14 +608,19 @@ fn a_speech_launch_reads_its_voices_before_the_model() {
         [
             "parse",
             "prepare tts",
-            "voice a",
             "load tts",
             "open",
             "Error enabling Qwen3-TTS service: invalid TTS output sample rate"
         ]
     );
     let check = Host { check_only: true, ..host(true) };
-    assert_eq!(run(&check, b"m", 1).1, ["parse", "prepare tts", "voice a"]);
+    assert_eq!(run(&check, b"m", 1).1, ["parse", "prepare tts"]);
+    // A wrong recording ends the launch before the model loads.
+    let garbled = run(&Host { recorded: false, ..host(true) }, b"m", 1);
+    assert_eq!(garbled.0, Err(Exit::USAGE));
+    assert_eq!(garbled.1.len(), 3, "{:?}", garbled.1);
+    let error = garbled.1.last().unwrap();
+    assert!(error.starts_with("Error: ") && error.contains("a.wav: "), "{error}");
     let threw = Host { opens: Err(OpenFailure::Threw(b"what".into())), ..host(true) };
     assert_eq!(run(&threw, b"m", 1).1.last().unwrap(), "Error loading Qwen3-TTS: what");
 }

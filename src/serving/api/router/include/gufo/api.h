@@ -206,18 +206,6 @@ typedef struct GufoApiDecisionRunner {
                 GufoHttpBytesSink reply, GufoHttpBytesSink error, void* out);
 } GufoApiDecisionRunner;
 
-/* Transcription, without a service unless the server hears. */
-typedef struct GufoApiTranscriptionRunner {
-  const GufoAudioService* service;
-  GufoTranscriptionRunner runner;
-} GufoApiTranscriptionRunner;
-
-/* Speech, without a service unless the server speaks. */
-typedef struct GufoApiSpeechRunner {
-  const GufoAudioService* service;
-  GufoSpeechRunner runner;
-} GufoApiSpeechRunner;
-
 /* How a call of the text model ended. */
 #define GUFO_API_END_OK 0u
 /* The model cannot do this. */
@@ -505,24 +493,6 @@ typedef struct GufoApiCacheEvents {
   void (*wait)(void* log, uint64_t after, uint32_t milliseconds);
 } GufoApiCacheEvents;
 
-/* The models behind the sockets of /v1/realtime. */
-typedef struct GufoApiSocketModels {
-  /* NULL without a transcription service. */
-  void* context;
-  /* A client that names no intent gets a spoken conversation. */
-  bool converses;
-  /* Open the model of one socket and write its callbacks, which are valid
-     until `close`. NULL when memory is refused. */
-  void* (*open_transcriber)(void* context, const struct GufoWsSession* session,
-                            GufoHttpSliceView id,
-                            GufoAudioTranscriber* transcriber);
-  void* (*open_conversation)(void* context, GufoHttpSliceView id,
-                             GufoAudioConversation* conversation);
-  /* Frees the model. 1, or what one of its callbacks raised: -1 after passing
-     the message to `error`, and -2 for an exception without one. */
-  int (*close)(void* model, GufoHttpBytesSink error, void* out);
-} GufoApiSocketModels;
-
 typedef struct GufoApiHost {
   void* context;
   /* What a lost device answers. */
@@ -554,8 +524,9 @@ typedef struct GufoApiHost {
   const GufoImageService* images;
   const GufoMediaService* media;
   const GufoVideoJobs* video;
-  GufoApiSpeechRunner speech;
-  GufoApiTranscriptionRunner transcription;
+  /* NULL without a model that speaks, or that hears. */
+  const GufoAudioService* speech;
+  const GufoAudioService* transcription;
   GufoApiTextRunner text;
   /* Whether requests are recorded, and their two records. */
   int (*trace_enabled)(void* context);
@@ -570,9 +541,6 @@ typedef struct GufoApiHost {
               GufoHttpSliceView message);
   void (*log_request)(void* context, const GufoApiRequestLog* request);
   GufoApiCacheEvents cache_events;
-  /* Whether the speech model holds conversations, for which /voice is. */
-  bool voice_page;
-  GufoApiSocketModels sockets;
 } GufoApiHost;
 
 /* Binds and listens; gufo_http_server_* run, stop and free the server, and

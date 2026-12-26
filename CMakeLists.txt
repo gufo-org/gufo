@@ -772,7 +772,8 @@ add_library(gufo_http STATIC
   src/serving/audio/cpp/audio_buffer.cpp
   src/serving/vision/image_service/cpp/image_model.cpp
   src/serving/audio/cpp/audio_service.cpp
-  src/serving/audio/cpp/asr_service.cpp
+  src/serving/audio/model/cpp/asr_model.cpp
+  src/serving/audio/model/cpp/tts_model.cpp
   src/serving/api/generation_host.cpp
   src/serving/api/text_runner_host.cpp
   src/serving/api/model_service_host.cpp
@@ -780,9 +781,6 @@ add_library(gufo_http STATIC
   src/serving/media/media_service/cpp/media_description.cpp
   src/serving/media/media_service/cpp/media_host.cpp
   src/serving/media/media_service/cpp/media_model.cpp
-  src/serving/audio/cpp/speech_runner.cpp
-  src/serving/audio/cpp/transcription_runner.cpp
-  src/serving/audio/cpp/tts_service.cpp
   src/serving/vision/video_jobs/cpp/video_model.cpp
   src/serving/vision/video_jobs/cpp/video_provider.cpp
   src/serving/api/api_host.cpp
@@ -791,10 +789,7 @@ add_library(gufo_http STATIC
   src/serving/api/model_facts_host.cpp
   src/serving/launch/loading_responder.cpp
   src/serving/api/cache_events_host.cpp
-  src/serving/audio/cpp/asr_websocket.cpp
-  src/serving/audio/cpp/voice_websocket.cpp
   src/serving/decision/cpp/decision_runner.cpp
-  src/serving/api/socket_models_host.cpp
   src/serving/text/chat_request.cpp
   src/serving/text/sampling_request.cpp
   src/serving/text/generation_parse/cpp/generation_parse.cpp
@@ -955,13 +950,20 @@ if (BUILD_TESTING)
   # Only tests that diff Gufo's hashes against OpenSSL link it.
   find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
+  # Speech and transcription services without a launch
+  # (tests/support/audio_services.hpp).
+  add_library(gufo_test_audio STATIC tests/support/audio_services.cpp)
+  target_include_directories(gufo_test_audio PUBLIC ${CMAKE_SOURCE_DIR})
+  target_link_libraries(gufo_test_audio PUBLIC gufo_http)
+
   # In-tree test support for model API tests.
   # Wraps HTTP and serving fixtures so tests stop reaching src/cli/ directly.
   # Excluded from production, external extensions, and installation.
   add_library(gufo_test_support STATIC tests/support/test_support.cpp
     tests/support/layered_prefill_conformance.cpp)
   target_include_directories(gufo_test_support PUBLIC ${CMAKE_SOURCE_DIR})
-  target_link_libraries(gufo_test_support PUBLIC gufo_http gufo_serving)
+  target_link_libraries(gufo_test_support PUBLIC gufo_test_audio gufo_http
+    gufo_serving)
 
   # The main of the doctest suites, which `gufo_add_test(... DISCOVER)`
   # links; tests include tests/support/doctest.hpp.
@@ -1438,7 +1440,7 @@ endfunction()
     TIMEOUT 60)
 
   add_executable(asr_metrics_test tests/serving/audio/asr_metrics_test.cpp)
-  target_link_libraries(asr_metrics_test PRIVATE gufo_http)
+  target_link_libraries(asr_metrics_test PRIVATE gufo_test_audio)
   add_test(NAME asr_metrics_test COMMAND asr_metrics_test)
   set_tests_properties(asr_metrics_test PROPERTIES
     LABELS "cpu;server;http;correctness" TIMEOUT 30)
@@ -1483,7 +1485,7 @@ endfunction()
 
   gufo_add_test(audio_scenario_test
     SOURCES tests/serving/audio/audio_scenario_test.cpp
-    LIBS gufo_serve_launch
+    LIBS gufo_test_audio gufo_serve_launch
     LABELS cpu server http audio correctness
     TIMEOUT 60)
   target_compile_definitions(audio_scenario_test PRIVATE
@@ -1515,7 +1517,7 @@ endfunction()
   endif()
 
   add_executable(audio_websocket_test tests/serving/audio/audio_websocket_test.cpp)
-  target_link_libraries(audio_websocket_test PRIVATE gufo_http)
+  target_link_libraries(audio_websocket_test PRIVATE gufo_test_audio)
   target_compile_definitions(audio_websocket_test PRIVATE
     GUFO_VOICE_PAGE="${PROJECT_SOURCE_DIR}/src/serving/audio/src/voice.html"
     GUFO_AUDIO_WEBSOCKET_GOLDEN="${PROJECT_SOURCE_DIR}/tests/serving/audio/audio_websocket_golden.jsonl")
@@ -1524,27 +1526,27 @@ endfunction()
 
   add_executable(speech_segmenter_test
     tests/serving/audio/speech_segmenter_test.cpp)
-  target_link_libraries(speech_segmenter_test PRIVATE gufo_http)
+  target_link_libraries(speech_segmenter_test PRIVATE gufo_test_audio)
   add_test(NAME speech_segmenter_test COMMAND speech_segmenter_test)
   set_tests_properties(speech_segmenter_test PROPERTIES
     LABELS "cpu;server;audio" TIMEOUT 30)
   add_executable(websocket_queue_test
     tests/serving/audio/websocket_queue_test.cpp)
-  target_link_libraries(websocket_queue_test PRIVATE gufo_http)
+  target_link_libraries(websocket_queue_test PRIVATE gufo_test_audio)
   add_test(NAME websocket_queue_test COMMAND websocket_queue_test)
   set_tests_properties(websocket_queue_test PROPERTIES
     LABELS "cpu;server;audio" TIMEOUT 30)
 
   add_executable(late_cancellation_test
     tests/serving/audio/late_cancellation_test.cpp)
-  target_link_libraries(late_cancellation_test PRIVATE gufo_http)
+  target_link_libraries(late_cancellation_test PRIVATE gufo_test_audio)
   add_test(NAME late_cancellation_test COMMAND late_cancellation_test)
   set_tests_properties(late_cancellation_test PROPERTIES
     LABELS "cpu;server;audio" TIMEOUT 30)
 
   add_executable(voice_clear_desync_test
     tests/serving/audio/voice_clear_desync_test.cpp)
-  target_link_libraries(voice_clear_desync_test PRIVATE gufo_http)
+  target_link_libraries(voice_clear_desync_test PRIVATE gufo_test_audio)
   add_test(NAME voice_clear_desync_test COMMAND voice_clear_desync_test)
   set_tests_properties(voice_clear_desync_test PROPERTIES
     LABELS "cpu;server;audio" TIMEOUT 120)
@@ -1642,7 +1644,7 @@ endfunction()
     # Its video server needs the MiniMax H3 provider.
     gufo_add_test(http_replies_test
       SOURCES tests/serving/api/http_replies_test.cpp
-      LIBS gufo_http ${gufo_minimax_h3_test_libraries}
+      LIBS gufo_test_audio gufo_http ${gufo_minimax_h3_test_libraries}
       LABELS cpu server http correctness
       TIMEOUT 60)
     target_compile_definitions(http_replies_test PRIVATE

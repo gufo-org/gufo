@@ -4,13 +4,12 @@ use crate::cache_events::Log;
 use crate::decision::Decider;
 use crate::ffi::{
     GUFO_API_AUDIO, GUFO_API_IMAGE, GUFO_API_TEXT, GufoApiHost, GufoApiModel, GufoApiProps,
-    GufoApiRequestLog, GufoApiSlot, GufoApiTranscriptionRunner,
+    GufoApiRequestLog, GufoApiSlot,
 };
 use crate::memory::copy;
 use crate::painter::Painter;
 use crate::reply::Answer;
 use crate::service::Model;
-use crate::socket::Realtime;
 use crate::text_model::TextModel;
 use gufo_audio::clip::Transcriber;
 use gufo_audio::speech::Speaker;
@@ -384,14 +383,13 @@ impl Host {
     }
 
     pub fn transcriber(&self) -> Option<Transcriber<'_>> {
-        let GufoApiTranscriptionRunner { service, runner } = &self.table.transcription;
         // SAFETY: as above.
-        unsafe { Transcriber::new(service.as_ref()?, runner) }
+        Transcriber::new(unsafe { self.table.transcription.as_ref()? })
     }
 
     pub fn speech(&self) -> Option<Speaker<'_>> {
         // SAFETY: as above.
-        unsafe { Speaker::new(self.table.speech.service.as_ref()?, &self.table.speech.runner) }
+        Speaker::new(unsafe { self.table.speech.as_ref()? })
     }
 
     /// The event log of the prompt cache, with `--cache-events`.
@@ -400,18 +398,9 @@ impl Host {
         unsafe { Log::new(&self.table.cache_events) }
     }
 
-    /// The service behind the realtime socket, with its models.
-    pub fn realtime(&self) -> Option<Realtime<'_>> {
-        let models = &self.table.sockets;
-        (!models.context.is_null()).then_some(())?;
-        // SAFETY: as above.
-        let service = unsafe { self.table.transcription.service.as_ref()? };
-        Some(Realtime { service, models })
-    }
-
     /// Whether the speech model holds the conversations of the voice page.
     pub fn has_voice_page(&self) -> bool {
-        self.table.voice_page
+        self.transcriber().is_some_and(Transcriber::converses)
     }
 
     pub fn embedding_defaults(&self) -> GufoEmbeddingOptions {

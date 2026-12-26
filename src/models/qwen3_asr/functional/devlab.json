@@ -54,7 +54,7 @@
       "priority": 20,
       "paths": [
         "src/models/qwen3_asr/**",
-        "src/serving/*/asr*",
+        "src/serving/audio/model/cpp/asr*",
         "src/serving/*/audio_asr*",
         "src/serving/*/transcription*",
         "src/serving/audio/src/clip.rs",

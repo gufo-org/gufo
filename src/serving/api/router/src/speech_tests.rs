@@ -1,80 +1,62 @@
-//! The speech route with a runner that hears no model. The C++ tests cover the
+//! The speech route with a model that speaks silence. The C++ tests cover the
 //! replies.
 
-use crate::ffi::{GufoApiCancel, GufoApiSpeechRunner};
+use crate::ffi::GufoApiCancel;
 use crate::host::Host;
 use crate::tests::{refuse_each, table};
-use gufo_audio::speech::{Fault, GufoSpeechAudio, GufoSpeechEvents, GufoSpeechRunner};
+use gufo_audio::speech::Fault;
 use gufo_audio::{
-    Conditioning, GufoAudioCall, GufoAudioReport, GufoAudioService, GufoAudioSink, Mode, Started,
-    Synthesis, SynthesisRunner, Variant,
+    Conditioning, GufoAudioService, Mode, Presets, Started, Synthesis, SynthesisRunner, Variant,
+};
+use gufo_audio_model::{
+    GufoAudioModelFailure, GufoAudioModelOut, GufoSpeechAudio, GufoSpeechEvents, GufoTtsInput,
+    GufoTtsModel, GufoTtsSampling, REFUSED, TtsModel,
 };
 use gufo_ffi::testing::refuse_nth;
 use gufo_serve_host::{GufoServeBytes, ServedNames};
-use gufo_speech_request::{GufoSpeechOptions, GufoSpeechStrings};
 use std::ffi::c_void;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 const RATE: u32 = 24_000;
 static AUDIO: [f32; 2_000] = [0.25; 2_000];
-/// Requests that the route has not freed.
+/// Models that the service has not freed.
 static OPEN: AtomicUsize = AtomicUsize::new(0);
-/// The runner fails after its audio.
+/// The model fails after its audio.
 static FAILS: AtomicBool = AtomicBool::new(false);
-/// The tests count the open requests.
+/// The tests share the model's switches.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-extern "C" fn request_new() -> *mut c_void {
-    static REQUEST: u8 = 0;
-    OPEN.fetch_add(1, Ordering::SeqCst);
-    (&raw const REQUEST).cast_mut().cast()
-}
-
-extern "C" fn request_free(_: *mut c_void) {
+extern "C" fn free(_: *mut c_void) {
     OPEN.fetch_sub(1, Ordering::SeqCst);
-}
-
-/// No voice has a reference, and no reference is a WAV.
-extern "C" fn refuse(
-    _: *mut c_void,
-    _: *mut c_void,
-    _: GufoServeBytes,
-    _: *const GufoAudioSink,
-) -> GufoAudioCall {
-    1
-}
-
-extern "C" fn accept(
-    _: *mut c_void,
-    _: *const GufoSpeechStrings,
-    _: *const GufoSpeechOptions,
-    _: *const GufoAudioSink,
-) -> GufoAudioCall {
-    0
 }
 
 /// Speaks in two pieces, or once as a whole.
 #[allow(unsafe_code)]
 unsafe extern "C" fn speak(
     _: *mut c_void,
-    _: *mut c_void,
+    _: *const GufoTtsInput,
     events: *const GufoSpeechEvents,
-    report: *mut GufoAudioReport,
-    _: *const GufoAudioSink,
-) -> GufoAudioCall {
+    out: *const GufoAudioModelOut,
+) -> bool {
     // SAFETY: the route lends both for the call.
-    let (events, report) = unsafe { (&*events, &mut *report) };
+    let (events, out) = unsafe { (&*events, &*out) };
+    let failed = || {
+        let failure = GufoAudioModelFailure { kind: REFUSED, message: GufoServeBytes::EMPTY };
+        // SAFETY: as above.
+        unsafe { (out.failed)(out.out, &raw const failure) };
+        false
+    };
     if let Some(on_audio) = events.on_audio {
         for half in AUDIO.chunks(1_000) {
             // SAFETY: as above, with samples that live on.
             if !unsafe { on_audio(events.call, half.as_ptr(), half.len()) } {
-                return 1;
+                return failed();
             }
         }
     }
     if FAILS.load(Ordering::SeqCst) {
-        return 1;
+        return failed();
     }
     let audio = GufoSpeechAudio {
         samples: AUDIO.as_ptr(),
@@ -84,8 +66,44 @@ unsafe extern "C" fn speak(
     };
     // SAFETY: as above.
     unsafe { (events.on_result)(events.call, &raw const audio) };
-    (report.ok, report.has_result, report.sample_rate) = (true, true, RATE);
-    0
+    true
+}
+
+fn model() -> TtsModel {
+    let table = GufoTtsModel {
+        context: std::ptr::null_mut(),
+        free: Some(free),
+        name: GufoServeBytes::new(b"tts"),
+        backend: GufoServeBytes::new(b"fake"),
+        sample_rate: RATE,
+        variant: 2,
+        unconditioned: true,
+        require_voice: false,
+        reference_presets: false,
+        reference_audio: 1,
+        instructions: 1,
+        default_voice: GufoServeBytes::EMPTY,
+        voices: std::ptr::null(),
+        voice_count: 0,
+        concurrent: true,
+        text_streaming: false,
+        defaults: GufoTtsSampling {
+            max_new_tokens: 3_000,
+            temperature: 1.0,
+            top_p: 1.0,
+            predictor_temperature: 1.0,
+            predictor_top_p: 1.0,
+            repetition_penalty: 1.0,
+            ..GufoTtsSampling::default()
+        },
+        speak: Some(speak),
+    };
+    OPEN.fetch_add(1, Ordering::SeqCst);
+    // SAFETY: the texts are static, and the functions take any context.
+    #[allow(unsafe_code)]
+    unsafe {
+        TtsModel::new(table)
+    }
 }
 
 fn service() -> GufoAudioService {
@@ -95,61 +113,37 @@ fn service() -> GufoAudioService {
         variant: Variant::CustomVoice,
         conditioning: Conditioning {
             unconditioned: true,
+            require_voice: false,
             default_voice: Vec::new(),
             reference_audio: Mode::Optional,
             reference_presets: false,
             instructions: Mode::Optional,
         },
         voices: vec![b"ada".to_vec()],
-        presets: Vec::new(),
+        presets: Presets::new(),
         concurrent: true,
         text_streaming: false,
+        model: Some(Arc::new(model())),
     };
     let names = ServedNames::new(std::iter::empty());
     GufoAudioService::new(Started::Synthesis(Synthesis::new(names, runner, Ok(()))))
 }
 
-fn runner() -> GufoSpeechRunner {
-    let mut runner = GufoSpeechRunner {
-        backend: GufoServeBytes::new(b"fake"),
-        request_new: Some(request_new),
-        request_free: Some(request_free),
-        preset: Some(refuse),
-        reference: Some(refuse),
-        accept: Some(accept),
-        run: Some(speak),
-        ..GufoSpeechRunner::NONE
-    };
-    runner.conditioning.unconditioned = 1;
-    runner.conditioning.reference_audio = 1;
-    runner.conditioning.instructions = 1;
-    runner.defaults = GufoSpeechOptions {
-        max_new_tokens: 3_000,
-        temperature: 1.0,
-        top_p: 1.0,
-        predictor_temperature: 1.0,
-        predictor_top_p: 1.0,
-        repetition_penalty: 1.0,
-        ..GufoSpeechOptions::default()
-    };
-    runner
-}
-
 fn with_host<R>(test: impl FnOnce(&Host) -> R) -> R {
     let service = service();
     let mut table = table(std::ptr::null_mut());
-    table.speech = GufoApiSpeechRunner { service: &raw const service, runner: runner() };
+    table.speech = &raw const service;
     // SAFETY: the table's callbacks are functions, and the service outlives
     // the host.
     #[allow(unsafe_code)]
-    let host = unsafe { Host::new(&table) }.unwrap();
-    let result = test(&host);
-    assert_eq!(OPEN.load(Ordering::SeqCst), 0, "a request leaked");
+    let result = test(&unsafe { Host::new(&table) }.unwrap());
+    drop(service);
+    assert_eq!(OPEN.load(Ordering::SeqCst), 0, "a request kept the model");
     result
 }
 
 #[test]
-fn a_refused_allocation_raises_and_frees_the_request() {
+fn a_refused_allocation_raises() {
     let _one = ONE_AT_A_TIME.lock().unwrap();
     let long = "y".repeat(20_000);
     with_host(|host| {
@@ -164,7 +158,7 @@ fn a_refused_allocation_raises_and_frees_the_request() {
     });
 }
 
-/// A client that has left before the runner fails gets no error event.
+/// A client that has left before the model fails gets no error event.
 #[test]
 fn a_cancelled_stream_has_no_error_event() {
     let _one = ONE_AT_A_TIME.lock().unwrap();

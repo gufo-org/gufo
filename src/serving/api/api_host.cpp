@@ -13,10 +13,7 @@
 #include "src/serving/api/model_facts_host.hpp"
 #include "src/serving/api/model_service_host.hpp"
 #include "src/serving/api/text_runner_host.hpp"
-#include "src/serving/audio/cpp/asr_service.hpp"
-#include "src/serving/audio/cpp/speech_runner.hpp"
-#include "src/serving/audio/cpp/transcription_runner.hpp"
-#include "src/serving/audio/cpp/tts_service.hpp"
+#include "src/serving/audio/cpp/audio_service.hpp"
 
 namespace gufo::server {
 
@@ -130,14 +127,10 @@ GufoApiHost ApiHost::Table() const {
     host.text = TextHost(*text_host_);
   host.images = models_.images;
   host.video = models_.video;
-  if (models_.asr != nullptr && models_.asr->ready()) {
-    host.transcription = {.service = models_.asr->rust_service(),
-                          .runner = TranscriptionRunner(*models_.asr)};
-    host.sockets = SocketModelsHost(*models_.asr);
-  }
+  if (models_.asr != nullptr && models_.asr->ready())
+    host.transcription = models_.asr->get();
   if (models_.tts != nullptr && models_.tts->ready())
-    host.speech = {.service = models_.tts->rust_service(),
-                   .runner = SpeechRunner(*models_.tts)};
+    host.speech = models_.tts->get();
   host.log_enabled = [](void*, std::uint32_t level) noexcept -> int {
     return Logger::Enabled(static_cast<LogLevel>(level)) ? 1 : 0;
   };
@@ -176,7 +169,6 @@ GufoApiHost ApiHost::Table() const {
   };
   if (cache_events_)
     host.cache_events = cache_events_->Table();
-  host.voice_page = models_.asr != nullptr && models_.asr->supports_voice();
   return host;
 }
 

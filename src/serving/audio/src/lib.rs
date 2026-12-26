@@ -1,18 +1,16 @@
 //! The transcription and speech services of `gufo serve`: readiness, the
-//! names a server answers to, one request at a time where the runner needs
-//! it, the result checks, metrics, voice presets and the launch.
+//! names a server answers to, one request at a time where the model needs it,
+//! audio files, results, metrics, voice presets, the socket sessions and the
+//! launch.
 //!
-//! The model runner stays in C++, and so do a request's audio, text and
-//! results: the service asks a [`Request`] to run, on the thread it was asked
-//! on, and reads the [`Report`]. Audio and text a runner streams go from the
-//! runner to its caller without passing here, and no lock is held while a
-//! request runs. `include/gufo/audio.h` is the C interface and `cpp/` the C++
-//! side.
+//! Only the models are in C++, behind the one table of `model/`
+//! (`gufo/audio_model.h`): the service calls it on the thread of the request
+//! and holds no lock meanwhile. `include/gufo/audio.h` is what C++ sees of the
+//! services.
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 pub mod audio_file;
-mod callback;
 pub mod clip;
 mod core;
 mod ffi;
@@ -25,6 +23,8 @@ pub mod resample;
 pub mod speech;
 mod speech_socket;
 mod synthesis;
+#[cfg(any(test, feature = "test-interface"))]
+mod test_interface;
 mod text_queue;
 mod transcription;
 mod transcription_socket;
@@ -32,20 +32,24 @@ pub mod voice_activity;
 mod voice_socket;
 mod voices;
 
-pub use callback::{Failure, GufoAudioCall, GufoAudioSink};
-pub use ffi::{
-    GufoAudioFileSink, GufoAudioFileStatus, GufoAudioReport, GufoAudioSamples, GufoAudioService,
-};
+pub use ffi::{GufoAudioFileSink, GufoAudioFileStatus, GufoAudioSamples, GufoAudioService};
 pub use gate::{Gate, Refusal, Turn};
+pub use gufo_audio_model::{AsrModel, Failure, GufoTranscript, TtsModel};
 pub use launch::{Launch, LaunchConfig, Started, launch};
 pub use metrics::{Session, SessionKind};
 pub use request::{Outcome, Raised, Report, Request};
 pub use speech_socket::{SocketEnd, serve_speech};
 pub use synthesis::{Conditioning, Mode, Synthesis, SynthesisRunner, Variant};
 pub use transcription::{Limits, Transcription, TranscriptionRunner};
-pub use transcription_socket::{GufoAudioTranscriber, serve_transcription};
-pub use voice_socket::{GufoAudioConversation, VOICE_PAGE, serve_conversation};
-pub use voices::{Named, Voice, VoiceSpecs};
+pub use transcription_socket::serve_transcription;
+pub use voice_socket::{VOICE_PAGE, serve_conversation};
+pub use voices::{Named, Preset, Presets, Voice, VoiceSpecs};
+
+/// A thread that runs the model. It gets the stack of a C++ thread, which is
+/// four times the default of a Rust one.
+fn model_thread() -> std::thread::Builder {
+    std::thread::Builder::new().stack_size(8 << 20)
+}
 
 #[cfg(test)]
 mod tests;

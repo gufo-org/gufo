@@ -8,8 +8,7 @@
 #include <vector>
 
 #include "src/serving/api/model_service_host.hpp"
-#include "src/serving/audio/cpp/asr_service.hpp"
-#include "src/serving/audio/cpp/tts_service.hpp"
+#include "src/serving/audio/cpp/audio_service.hpp"
 #include "src/serving/text/generation_metrics.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
 
@@ -68,7 +67,7 @@ std::string LlamaMetrics(TextGenerationBackend& b) {
 
 }  // namespace
 
-void VisitModels(const TtsService* tts, const AsrService* asr,
+void VisitModels(const AudioService* tts, const AudioService* asr,
                  const std::function<void(const GufoApiModel&)>& add) {
   const auto add_all =
       [&](const std::string& primary, const std::vector<std::string>& aliases,
@@ -124,7 +123,7 @@ void VisitSlots(const TextGenerationBackend& b,
 
 std::function<std::string()> MetricsEndpoint(
     const std::shared_ptr<TextGenerationBackend>& text,
-    const std::shared_ptr<AsrService>& asr) {
+    const std::shared_ptr<AudioService>& asr) {
   if (text != nullptr)
     return [text] { return LlamaMetrics(*text); };
   if (asr != nullptr)

@@ -1,7 +1,7 @@
 //! The voice and its conditioning: the speaker, the instructions, and the
 //! preset or the reference audio.
 
-use crate::{Conditioning, Host, Outcome, REQUIRED, UNSUPPORTED, bad_request, reject};
+use crate::{Conditioning, Host, Mode, Outcome, bad_request, reject};
 use gufo_json::Value;
 use gufo_json::access::member_str;
 
@@ -22,18 +22,18 @@ fn listed(conditioning: &Conditioning<'_>, name: &[u8]) -> bool {
 }
 
 /// The voice named by `voice`, or the default one, with its conditioning.
-pub fn select<'a, 'h: 'a>(
+pub fn select<'a>(
     root: &'a Value,
     voice: Option<&'a str>,
     conditioning: &Conditioning<'a>,
-    host: &mut impl Host<'h>,
-) -> Outcome<'h, Voice<'a>> {
+    host: &mut impl Host,
+) -> Outcome<Voice<'a>> {
     if conditioning.require_voice && voice.is_none() {
         return bad_request("missing_voice", "this TTS model requires a 'voice' speaker");
     }
     // The default voice if it is listed, else the first one.
     let default_voice = conditioning.default_voice;
-    let fallback = match conditioning.voices.iter().next() {
+    let fallback = match conditioning.voices.first() {
         Some(first) if default_voice.is_empty() || !listed(conditioning, default_voice) => first,
         _ => default_voice,
     };
@@ -48,11 +48,11 @@ pub fn select<'a, 'h: 'a>(
         return bad_request("invalid_parameter_type", "'instructions' must be a string");
     }
     let instruct = member_str(root, "instructions");
-    if conditioning.instructions == REQUIRED && instruct.is_empty() {
+    if conditioning.instructions == Mode::Required && instruct.is_empty() {
         let message = "VoiceDesign requests require non-empty 'instructions'";
         return bad_request("missing_instruction", message);
     }
-    if conditioning.instructions == UNSUPPORTED && !instruct.is_empty() {
+    if conditioning.instructions == Mode::Unsupported && !instruct.is_empty() {
         let message = "instructions are not supported by this TTS model";
         return bad_request("unsupported_field", message);
     }
@@ -74,7 +74,7 @@ pub fn select<'a, 'h: 'a>(
             return reject(400, "unsupported_field", message.concat());
         }
     } else if has_reference_fields
-        || conditioning.reference_audio == REQUIRED
+        || conditioning.reference_audio == Mode::Required
         || !conditioning.unconditioned
     {
         reference(root, conditioning, host, &mut voice)?;
@@ -83,13 +83,13 @@ pub fn select<'a, 'h: 'a>(
 }
 
 /// The body's reference audio, text and clone mode.
-fn reference<'a, 'h: 'a>(
+fn reference<'a>(
     root: &'a Value,
     conditioning: &Conditioning<'_>,
-    host: &mut impl Host<'h>,
+    host: &mut impl Host,
     voice: &mut Voice<'a>,
-) -> Outcome<'h, ()> {
-    if conditioning.reference_audio == UNSUPPORTED {
+) -> Outcome<()> {
+    if conditioning.reference_audio == Mode::Unsupported {
         let message = "reference audio fields are not supported by this TTS model";
         return bad_request("unsupported_field", message);
     }

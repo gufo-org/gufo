@@ -14,7 +14,6 @@
 #include <vector>
 
 #include "src/ext/asr.hpp"
-#include "src/serving/audio/cpp/asr_service.hpp"
 #include "tests/serving/api/pinned_outcomes.hpp"
 #include "tests/serving/api/route_answer.hpp"
 
@@ -275,6 +274,7 @@ std::string SilentWav() {
 }
 
 #include "tests/serving/api/transcription_request_expected.inc"
+#include "tests/support/audio_services.hpp"
 
 }  // namespace
 

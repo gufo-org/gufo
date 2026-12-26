@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/audio/cpp/tts_service.hpp"
+#include "tests/support/audio_services.hpp"
 #include "tests/support/http_server.hpp"
 #include "tests/support/websocket_client.hpp"
 
