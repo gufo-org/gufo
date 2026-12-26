@@ -1194,6 +1194,16 @@ void BfpGemm::Run(std::span<const Call> calls) {
   impl_->Run(calls);
 }
 
+void BfpGemm::Enter(int rows) const {
+  int mode = 0;
+  {
+    const std::lock_guard lock(impl_->mode_mutex);
+    if (rows <= kSmallRows)
+      mode = impl_->current_mode;
+  }
+  impl_->modes[mode].program.Enter();
+}
+
 double BfpGemm::TakeBusyMs() {
   std::lock_guard lock(impl_->busy_mutex);
   const double ms = impl_->busy_us / 1e3;

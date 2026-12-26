@@ -228,7 +228,8 @@ arrives, before its CPU work. Awake with programs loaded, the machine takes
   and a stride is at most 2^20 words.
 - Offsets are int32 words: buffers stay under 2 GiB.
 - Switching hardware contexts (xclbins) costs about 2-3 ms each way, so keep a
-  phase of work inside one program.
+  phase of work inside one program. Where a switch is due, `Program::Enter`
+  starts it beside CPU work.
 
 ## Testing
 

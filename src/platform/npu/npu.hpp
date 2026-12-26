@@ -210,6 +210,11 @@ public:
   [[nodiscard]] Instructions LoadInstructions(
       const std::filesystem::path& file) const;
 
+  /// Starts to make this the program on the array, as a run would, so that the
+  /// switch passes beside other work. Changes no result. A run that follows
+  /// reports what is wrong. From any thread.
+  void Enter() const;
+
   /// Starts `instructions` with `arguments` as kernel arguments 3, 4, ...
   /// A null entry passes no buffer for that argument.
   [[nodiscard]] Run Start(const Instructions& instructions,
