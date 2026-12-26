@@ -216,7 +216,7 @@ impl Bus {
         }
         *others = list;
         drop(others);
-        if taken.as_ref().is_some_and(|own| own.status.need_bytes != 0)
+        if taken.as_ref().is_some_and(|own| own.status.has_need())
             && !self.need_heard.swap(true, Ordering::AcqRel)
         {
             self.wake.notify_one();

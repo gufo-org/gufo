@@ -123,6 +123,11 @@ fn text(value: &str) -> Value {
 }
 
 impl Status {
+    /// Its model told its need. One that loads on demand may need nothing yet.
+    pub(crate) fn has_need(&self) -> bool {
+        self.need_bytes != 0 || self.later_bytes != 0
+    }
+
     /// The message, without the end of its line.
     pub(crate) fn json(&self) -> String {
         let value = object(vec![

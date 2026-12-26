@@ -140,15 +140,17 @@ std::unique_ptr<Base> Load(const Options& options, std::string* error) {
     *error = "weights are missing";
     return nullptr;
   }
-  // What the model says it needs, in GiB, and how much of it has no room on the
-  // GPU.
+  // What the model says it needs, in GiB, how much of it has no room on the
+  // GPU, and what its first request takes on top.
   if (std::ifstream need(std::filesystem::path(options.model_root) / "need");
       need) {
     std::uint64_t gib = 0;
     std::uint64_t managed = 0;
-    need >> gib >> managed;
+    std::uint64_t later = 0;
+    need >> gib >> managed >> later;
     ext::AnnounceNeed({.weight_bytes = gib << 30,
                        .managed_bytes = managed << 30,
+                       .later_bytes = later << 30,
                        .error_bytes = 0});
   }
   // Until the test adds the file.

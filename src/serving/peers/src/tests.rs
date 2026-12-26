@@ -509,6 +509,13 @@ fn a_load_that_does_not_fit_is_warned_about_once() {
     demand.set_state(State::Ready);
     demand.announce(Need { later_bytes: 129 * GIB, ..need(1) });
     demand.logs(&["level=2", "needs 130.0 GiB, about 10.0 GiB more"]);
+    // Also when it needs nothing before the first request.
+    let alone = TempDir::new("peers");
+    let empty = Process::new(&alone, "empty", LONG);
+    models(&alone, 1);
+    empty.set_state(State::Ready);
+    empty.announce(Need { later_bytes: 130 * GIB, ..need(0) });
+    empty.logs(&["level=2", "needs 130.0 GiB, about 10.0 GiB more"]);
     // A third one, too large for the machine whatever the others do.
     let third = Process::new(&base, "third", LONG);
     models(&base, 4);

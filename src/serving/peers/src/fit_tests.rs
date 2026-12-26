@@ -125,6 +125,10 @@ fn managed_weights_are_judged_by_the_memory_of_the_machine() {
     assert_eq!((found.missing_bytes, found.gpu), (7 * GIB, true));
     assert_eq!(found.steps, [Step::StopOne(vec!["a (PID 7)".to_owned()])]);
     assert!(found.text().contains("about 7.0 GiB more GPU memory than can be made free."));
+    // Nor has the GPU for what a request takes later: 3 and 20, and 10 are free.
+    let demand = with(model(68, 65), |need| need.later_bytes = 20 * GIB);
+    let found = check(&demand, &limited(120, 10, 0), &[]).unwrap();
+    assert_eq!((found.missing_bytes, found.gpu), (13 * GIB, true));
     // A need that was never measured is no reason, managed or not.
     let unproven = with(model(68, 65), |need| need.error_bytes = None);
     assert_eq!(check(&unproven, &limited(60, 62, 0), &[]), None);
@@ -141,7 +145,6 @@ fn a_machine_with_a_hidden_file_cache_is_never_judged() {
     assert_eq!(check(&own(45), &hidden, &[]), None);
 }
 
-/// What is missing, 0 for silence.
 #[test]
 fn a_model_that_loads_on_demand_counts_with_the_peak_of_a_request() {
     let demand = with(own(1), |need| need.later_bytes = 44 * GIB);
@@ -166,8 +169,16 @@ fn a_model_that_loads_on_demand_counts_with_the_peak_of_a_request() {
     idle.status.need_error_bytes = Some(0);
     idle.responding = false;
     assert_eq!(missing(&own(60), &machine(70, 1), &[idle]), 0);
+
+    // One that needs nothing before the first request told its need as well:
+    // when it ends, it gives back what it holds.
+    let mut ends = server("video", "stopping", 30, 0, Some(0));
+    assert_eq!(missing(&own(60), &machine(10, 30), &[ends.clone()]), 0);
+    ends.status.later_bytes = 44 * GIB;
+    assert_eq!(missing(&own(60), &machine(10, 30), &[ends]), 20);
 }
 
+/// What is missing, 0 for silence.
 #[test]
 fn the_rule() {
     let unproven = with(own(90), |need| need.error_bytes = None);

@@ -43,6 +43,11 @@ pub struct GufoCliPeersHost {
 }
 
 impl GufoCliPeersMemory {
+    /// The model told its need. One that loads on demand may need nothing yet.
+    pub fn has_need(&self) -> bool {
+        self.need_bytes != 0 || self.need_later_bytes != 0
+    }
+
     /// Promised to sessions and the prompt cache, and not taken yet.
     pub fn promised_bytes(&self) -> u64 {
         self.outstanding_bytes

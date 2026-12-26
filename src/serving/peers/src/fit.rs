@@ -136,7 +136,7 @@ pub(crate) fn shortage<'a>(
         // held bytes; the others then count twice, which can only hide a
         // shortage. Without a need, managed memory could come back unseen.
         let returns = if status.state == "stopping" {
-            if status.need_bytes == 0 {
+            if !status.has_need() {
                 return None;
             }
             taken.saturating_add(caches)
