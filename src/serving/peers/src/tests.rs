@@ -192,6 +192,7 @@ impl Process {
         let announced = need.clone();
         let managed = Arc::new(AtomicU64::new(0));
         let taken = managed.clone();
+        let booked = held.clone();
         let config = Config {
             data: base.to_owned(),
             version: "test".to_owned(),
@@ -214,11 +215,12 @@ impl Process {
                 drop(memory.2.lock());
                 found
             }),
-            machine: Arc::new(|| {
+            // Books what this process takes; the pages have not followed yet.
+            machine: Arc::new(move || {
                 Some(Machine {
                     total_bytes: 128 * GIB,
                     available_bytes: 120 * GIB,
-                    gpu_used_bytes: 0,
+                    gpu_used_bytes: booked.load(Ordering::Relaxed),
                     gpu_free_bytes: 20 * GIB,
                     hidden_cache: false,
                 })
@@ -493,6 +495,20 @@ fn a_load_that_does_not_fit_is_warned_about_once() {
     assert!(!warned(&first, Duration::ZERO));
     assert!(!warned(&second, Duration::ZERO));
     assert!(!warned(&late, Duration::ZERO));
+}
+
+/// The driver books a large allocation at once, before its pages are taken.
+/// Memory booked right after the announcement is not memory to get back.
+#[test]
+fn what_is_booked_after_the_announcement_hides_no_shortage() {
+    let base = TempDir::new("peers");
+    let process = Process::new(&base, "huge", LONG);
+    models(&base, 1);
+    let stuck = process.driver.lock().unwrap();
+    process.announce(need(130));
+    process.held.store(60 * GIB, Ordering::Relaxed);
+    drop(stuck);
+    process.logs(&["level=2", "needs 130.0 GiB, about 10.0 GiB more"]);
 }
 
 /// Of two that load together at least one counts the other.

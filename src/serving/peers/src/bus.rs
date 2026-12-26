@@ -22,7 +22,7 @@ use crate::fit::shortage;
 use crate::message::{
     self, ALIVE, LIST_BYTES, List, MAX_CONNECTIONS, Message, Peer, STATUS_BYTES, Status,
 };
-use crate::{Config, Memory, State};
+use crate::{Config, Machine, Memory, State};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
@@ -32,7 +32,7 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt,
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream, unix::OwnedReadHalf};
@@ -69,6 +69,10 @@ pub(crate) struct Bus {
     /// theirs before is in the list by then, so of two servers that start
     /// together at least one counts the other.
     need_heard: AtomicBool,
+    /// The machine when the model told its need, before it allocated. The
+    /// driver books a large allocation at once and takes its pages over
+    /// seconds: read in between, it looks like memory that others can return.
+    before_load: Mutex<Option<Machine>>,
     /// The memory should be read now.
     wake: Notify,
     stop: Notify,
@@ -100,6 +104,7 @@ impl Bus {
             own: watch::Sender::new(own),
             others: Mutex::default(),
             need_heard: AtomicBool::new(false),
+            before_load: Mutex::default(),
             wake: Notify::new(),
             stop: Notify::new(),
         };
@@ -113,7 +118,12 @@ impl Bus {
         self.wake.notify_one();
     }
 
+    /// The load waits for this, but no longer than a stuck driver may take.
     pub(crate) fn need_announced(&self) {
+        let machine = self.config.machine.clone();
+        let (send, found) = mpsc::channel();
+        std::thread::spawn(move || send.send(machine()));
+        *locked(&self.before_load) = found.recv_timeout(STUCK).ok().flatten();
         self.wake.notify_one();
     }
 
@@ -211,10 +221,10 @@ impl Bus {
     }
 
     /// Warns when the model that this process loads does not fit.
-    async fn check_fit(&self, own: Memory) {
-        let machine = self.config.machine.clone();
-        let reading = tokio::task::spawn_blocking(move || machine());
-        let Ok(Ok(Some(machine))) = timeout(STUCK, reading).await else { return };
+    fn check_fit(&self, own: Memory) {
+        let Some(machine) = *locked(&self.before_load) else { return };
+        // As at that time: nothing of the model was taken yet.
+        let own = Memory { held_bytes: 0, managed_bytes: 0, ..own };
         let found = shortage(self.config.kind, &own, &machine, locked(&self.others).peers.values());
         if let Some(found) = found {
             (self.config.log)(WARN, found.text().as_bytes());
@@ -260,7 +270,7 @@ async fn measure(bus: &Bus) {
         }
         if !checked && state == State::Loading && bus.need_heard.load(Ordering::Acquire) {
             checked = true;
-            bus.check_fit(last).await;
+            bus.check_fit(last);
         }
         let _ = timeout(bus.config.beat / 2, bus.wake.notified()).await;
     }
