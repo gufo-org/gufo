@@ -1,0 +1,11 @@
+# A path that did not complete gives no reason.
+options 1|5|0
+sizes 67108864
+pages 4096|0|2097152
+limit First limit.
+limit Second "limit".
+path b|hipMalloc|0|unavailable|no HIP device found|device|HIP says "device"|No claim.|67108864|18446744073709551615|0|7|0|0
+path c|hipMalloc|0|unavailable|no HIP device found|device|HIP says "device"|No claim.|67108864|18446744073709551615|0|7|0|0
+path d|hipMalloc|0|unavailable|no HIP device found|device|HIP says "device"|No claim.|67108864|18446744073709551615|0|7|0|0
+path e|hipMalloc|0|unavailable|no HIP device found|device|HIP says "device"|No claim.|67108864|18446744073709551615|0|7|0|0
+path a|hipMalloc|0|unsupported||device|HIP says "device"|No claim.|67108864|18446744073709551615|0|7|0|0

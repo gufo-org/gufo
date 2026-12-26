@@ -12,6 +12,7 @@ mod args;
 mod banner;
 mod bench;
 mod bench_run;
+mod benchmark;
 mod crt;
 mod decide;
 mod diagnose;

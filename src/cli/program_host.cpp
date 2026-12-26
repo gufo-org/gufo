@@ -17,6 +17,7 @@
 #include "src/platform/os/os_info.hpp"
 #include "src/platform/os/program_path.hpp"
 #include "src/platform/os/shutdown_signal.hpp"
+#include "src/runtime/diagnostics/bandwidth.hpp"
 #include "src/serving/launch/serve_launch.hpp"
 
 #ifndef GUFO_RELEASE_VERSION
@@ -39,8 +40,11 @@
 // C translation shims for the Rust command implementations.
 void ProbeHip(void* context, GufoCliHipProbe* probe,
               GufoCliHipDeviceFn device) noexcept;
-void DiagnoseCollect(void* context, const GufoCliDiagnoseRequest* request,
-                     GufoCliDiagnoseCollectResultFn result) noexcept;
+void MeasureBandwidth(const GufoCliBenchmarkOptions* options, void* context,
+                      GufoCliBandwidthPathFn path) noexcept;
+bool MeasureAllocation(const GufoCliBenchmarkOptions* options,
+                       GufoCliPages* pages, void* context,
+                       GufoCliAllocationPathFn path) noexcept;
 void DiagnoseMachine(GufoCliBytes section, void* context,
                      GufoCliMachineResultFn result) noexcept;
 bool ProbeSpeak(GufoCliBytes model, void* context,
@@ -152,7 +156,9 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
       .flush_output = Flush,
       .probe_speak = ProbeSpeak,
       .speak_driver = SpeakDriver,
-      .diagnose_collect = DiagnoseCollect,
+      .read_memory = gufo::diagnostics::ReadMemory,
+      .measure_bandwidth = MeasureBandwidth,
+      .measure_allocation = MeasureAllocation,
       .diagnose_machine = DiagnoseMachine,
       .peers = &gufo::cli::PeersHost(),
   };

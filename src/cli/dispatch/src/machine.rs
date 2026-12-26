@@ -721,7 +721,7 @@ pub(crate) fn quote(text: &[u8], out: &mut Vec<u8>) {
     out.push(b'"');
 }
 
-type MeasureFn = unsafe extern "C" fn(GufoCliBytes, *mut c_void, GufoCliMachineResultFn);
+pub(crate) type MeasureFn = unsafe extern "C" fn(GufoCliBytes, *mut c_void, GufoCliMachineResultFn);
 
 /// What one call of the host's `measure` lends its result to.
 struct Measurement<F, T> {
@@ -757,7 +757,7 @@ where
 /// # Safety
 /// `measure` may be called.
 #[allow(unsafe_code)]
-unsafe fn measured<F, T>(measure: MeasureFn, section: &[u8], receive: F) -> Option<T>
+pub(crate) unsafe fn measured<F, T>(measure: MeasureFn, section: &[u8], receive: F) -> Option<T>
 where
     F: FnOnce(&GufoCliMachine, &Inventory) -> T,
 {
@@ -780,13 +780,14 @@ pub(crate) unsafe fn report(
     section: &[u8],
     json: bool,
 ) -> Option<(Vec<u8>, bool)> {
+    // Asks for the running servers while the host measures the machine.
+    let servers =
+        matches!(section, b"all" | b"inventory").then(|| std::thread::spawn(gufo_peers::list));
     let render = |machine: &GufoCliMachine, inventory: &Inventory| {
         let texts = Texts::new(inventory, section, json);
         // SAFETY: the host lends the machine for this call.
         let mut machine = unsafe { Machine::read(machine, inventory, &texts, section) };
-        if matches!(section, b"all" | b"inventory") {
-            machine.servers = gufo_peers::list();
-        }
+        machine.servers = servers.and_then(|servers| servers.join().ok().flatten());
         let report = Report::new(&machine, section);
         let text = if json { report.json() } else { report.human() };
         (text, report.status != Status::Fail)

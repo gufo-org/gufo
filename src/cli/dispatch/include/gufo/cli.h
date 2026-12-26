@@ -644,25 +644,79 @@ typedef struct GufoCliHipProbe {
 typedef void (*GufoCliHipProbeFn)(void* context, GufoCliHipProbe* probe,
                                   GufoCliHipDeviceFn device);
 
-/* `gufo diagnose --benchmark`, `--fingerprint` and `--validate-artifact`:
-   every value is set, the defaults filled in. The first text set of the
-   artifact and the benchmark runs, else the fingerprint. */
-typedef struct GufoCliDiagnoseRequest {
-  bool json;
-  GufoCliBytes validate_artifact;
-  GufoCliBytes benchmark;
-  GufoCliBytes backends;
+/* What `gufo diagnose --benchmark` measures through HIP. The samples are what
+   counts; the statistics and the report are in Rust. */
+typedef struct GufoCliBenchmarkOptions {
   uint32_t warmup;
-  uint32_t repetitions;
-  uint32_t duration_ms;
-  GufoCliBytes working_set_mib;
-} GufoCliDiagnoseRequest;
-typedef void (*GufoCliDiagnoseCollectResultFn)(void* context,
-                                               GufoCliBytes content,
-                                               int32_t status);
-typedef void (*GufoCliDiagnoseCollectFn)(void* context,
-                                         const GufoCliDiagnoseRequest* request,
-                                         GufoCliDiagnoseCollectResultFn result);
+  uint32_t repetitions;        /* the least number of samples */
+  uint32_t duration_ms;        /* the least time of a bandwidth path */
+  size_t transfer_chunk_bytes; /* allocation only */
+  /* Bandwidth uses the first. */
+  const size_t* working_set_bytes;
+  size_t working_set_count;
+} GufoCliBenchmarkOptions;
+
+typedef struct GufoCliBandwidthPath {
+  GufoCliBytes path_name;
+  GufoCliBytes allocation_type;
+  uint64_t working_set_bytes;
+  uint32_t warmup_runs;
+  double elapsed_ms;
+  bool sentinel_verified;
+  GufoCliBytes status;
+  GufoCliBytes reason;
+  const double* samples; /* gigabytes per second */
+  size_t sample_count;
+} GufoCliBandwidthPath;
+typedef void (*GufoCliBandwidthPathFn)(void* context,
+                                       const GufoCliBandwidthPath* path);
+/* Calls `path` for each. */
+typedef void (*GufoCliBandwidthFn)(const GufoCliBenchmarkOptions* options,
+                                   void* context, GufoCliBandwidthPathFn path);
+
+/* The sum of `size` bytes, the loop that the path `cpu_read` times. */
+typedef uint64_t (*GufoCliReadMemoryFn)(const uint8_t* data, size_t size);
+
+typedef struct GufoCliAllocationPhase {
+  GufoCliBytes name;
+  GufoCliBytes operation;
+  GufoCliBytes unit;
+  GufoCliBytes status;
+  GufoCliBytes reason;
+  const double* samples; /* in `unit` */
+  size_t sample_count;
+  uint64_t minor_faults;
+  uint64_t major_faults;
+} GufoCliAllocationPhase;
+typedef struct GufoCliAllocationPath {
+  GufoCliBytes path_name;
+  GufoCliBytes allocation_api;
+  GufoCliBytes flags;
+  GufoCliBytes status;
+  GufoCliBytes reason;
+  GufoCliBytes pointer_memory_type;
+  GufoCliBytes residency_evidence;
+  GufoCliBytes placement_inference;
+  uint64_t working_set_bytes;
+  uint64_t expected_checksum;
+  uint64_t cpu_checksum;
+  uint64_t gpu_checksum;
+  bool checksum_verified;
+  bool managed;
+  const GufoCliAllocationPhase* phases;
+  size_t phase_count;
+} GufoCliAllocationPath;
+typedef void (*GufoCliAllocationPathFn)(void* context,
+                                        const GufoCliAllocationPath* path);
+typedef struct GufoCliPages {
+  uint64_t size_bytes;
+  uint64_t huge_total;
+  uint64_t huge_size_bytes;
+} GufoCliPages;
+/* Calls `path` for each and fills `pages`; false in a build without HIP. */
+typedef bool (*GufoCliAllocationFn)(const GufoCliBenchmarkOptions* options,
+                                    GufoCliPages* pages, void* context,
+                                    GufoCliAllocationPathFn path);
 
 /* What `gufo diagnose` cannot read from the kernel's files; the rest and the
    report are in Rust. */
@@ -838,7 +892,9 @@ typedef struct GufoCliHost {
   GufoCliPrintFn flush_output;
   GufoCliSpeakProbeFn probe_speak;
   GufoCliSpeakDriverFn speak_driver;
-  GufoCliDiagnoseCollectFn diagnose_collect;
+  GufoCliReadMemoryFn read_memory;
+  GufoCliBandwidthFn measure_bandwidth;
+  GufoCliAllocationFn measure_allocation;
   GufoCliMachineFn diagnose_machine;
   /* NULL when `gufo serve` tells the others nothing. */
   const GufoCliPeersHost* peers;

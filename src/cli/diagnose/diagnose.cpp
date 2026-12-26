@@ -6,7 +6,6 @@
 #include <ctime>
 #include <exception>
 #include <iomanip>
-#include <iostream>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -16,33 +15,11 @@
 #include "src/platform/npu/npu.hpp"
 #include "src/platform/os/os_info.hpp"
 #include "src/platform/os/rdma.hpp"
-#include "src/runtime/diagnostics/allocation_benchmark.hpp"
-#include "src/runtime/diagnostics/artifact_validator.hpp"
-#include "src/runtime/diagnostics/bandwidth.hpp"
 #include "src/runtime/diagnostics/machine_inventory.hpp"
 
 namespace gufo::cli {
 
 namespace {
-
-std::vector<std::string> SplitCommaSeparated(std::string_view csv) {
-  std::vector<std::string> result;
-  std::size_t start = 0;
-  while (start < csv.size()) {
-    const auto end = csv.find(',', start);
-    if (end == std::string_view::npos) {
-      result.emplace_back(csv.substr(start));
-      break;
-    }
-    result.emplace_back(csv.substr(start, end - start));
-    start = end + 1;
-  }
-  return result;
-}
-
-GufoCliBytes Bytes(std::string_view text) {
-  return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
-}
 
 std::string CurrentIso8601Utc() {
   std::tm utc{};
@@ -50,6 +27,10 @@ std::string CurrentIso8601Utc() {
   std::ostringstream out;
   out << std::put_time(&utc, "%Y-%m-%dT%H:%M:%SZ");
   return out.str();
+}
+
+GufoCliBytes Bytes(std::string_view text) {
+  return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
 }
 
 // XDNA accel nodes (sysfs) and whether XRT opens the first.
@@ -161,47 +142,6 @@ void CollectMachine(std::string_view section, void* context,
       .rdma = rdma_view ? &*rdma_view : nullptr,
   };
   result(context, &machine);
-}
-
-int RunDiagnose(const DiagnoseOptions& options, std::string* output) {
-  const auto render = [&options](const auto& report) {
-    return options.json ? report.ToJson() : report.ToHuman();
-  };
-
-  if (!options.validate_artifact.empty()) {
-    const auto result =
-        diagnostics::ValidateArtifactFile(options.validate_artifact);
-    *output = render(result);
-    return result.is_valid ? 0 : 1;
-  }
-
-  const auto machine = diagnostics::CollectMachineSummary();
-
-  if (options.benchmark == "bandwidth") {
-    diagnostics::BandwidthOptions bandwidth;
-    bandwidth.backends = SplitCommaSeparated(options.backends);
-    bandwidth.warmup = options.warmup;
-    bandwidth.repetitions = options.repetitions;
-    bandwidth.duration_ms = options.duration_ms;
-    *output = render(
-        diagnostics::RunBandwidthBenchmark(bandwidth, machine.fingerprint_id));
-    return 0;
-  }
-
-  diagnostics::AllocationBenchmarkOptions allocation;
-  allocation.warmup = options.warmup;
-  allocation.repetitions = options.repetitions;
-  std::string size_error;
-  if (!diagnostics::ParseWorkingSetSizes(options.working_set_mib,
-                                         &allocation.working_set_bytes,
-                                         &size_error)) {
-    std::cerr << "Error: " << size_error << "\n";
-    return 2;
-  }
-  const auto report =
-      diagnostics::RunHipAllocationBenchmark(allocation, machine);
-  *output = render(report);
-  return report.Success() ? 0 : 1;
 }
 
 }  // namespace gufo::cli

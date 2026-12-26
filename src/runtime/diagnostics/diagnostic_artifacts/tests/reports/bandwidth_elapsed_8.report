@@ -1,0 +1,4 @@
+# A first elapsed time of 1234.565 ms.
+options 1|1|1
+bandwidth cpu|a_name_longer_than_its_column_of_26|t|1048576|1|1234.565|1|completed|
+samples 1

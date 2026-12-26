@@ -2,10 +2,8 @@
 
 #include <stdexcept>
 #include <string_view>
-#include <utility>
 #include <vector>
 
-#include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/platform/os/os_info.hpp"
 
 #if defined(ENGINE_ENABLE_HIP)
@@ -18,10 +16,6 @@ namespace {
 
 GufoMachineBytes Bytes(std::string_view text) {
   return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
-}
-
-std::string Copy(GufoMachineBytes bytes) {
-  return {reinterpret_cast<const char*>(bytes.data), bytes.len};
 }
 
 #if defined(ENGINE_ENABLE_HIP)
@@ -136,34 +130,14 @@ const GufoMachineHost& MachineHost::View() const noexcept {
 }
 
 MachineSummary CollectMachineSummary() {
-  struct Collected {
-    MachineSummary summary;
-    core::ffi::CallbackFailure failure;
-  } collected;
   const MachineHost host;
-  const bool ok = gufo_machine_summary(
-      &host.View(), &collected,
-      [](void* context, const GufoMachineSummary* found) noexcept {
-        core::ffi::Call<Collected>(context, [&](Collected& state) {
-          state.summary = {
-              .fingerprint_id = Copy(found->fingerprint_id),
-              .fingerprint_json = Copy(found->fingerprint_json),
-              .kernel_release = Copy(found->kernel_release),
-              .rocm_version = Copy(found->rocm_version),
-              .gpu_architecture = Copy(found->gpu_architecture),
-              .compute_units = found->compute_units,
-              .gpu_power_mode = Copy(found->gpu_power_mode),
-              .gpu_clock_state = Copy(found->gpu_clock_state),
-              .memory_total_bytes = found->memory_total_bytes,
-              .memory_available_bytes = found->memory_available_bytes,
-              .memory_type = Copy(found->memory_type),
-          };
-        });
-      });
-  collected.failure.Rethrow();
-  if (!ok)
+  MachineSummary summary{.fingerprint_id = std::string(64, '0')};
+  if (!gufo_machine_fingerprint(
+          &host.View(),
+          reinterpret_cast<std::uint8_t*>(summary.fingerprint_id.data()),
+          &summary.compute_units))
     throw std::runtime_error("cannot read the machine inventory");
-  return std::move(collected.summary);
+  return summary;
 }
 
 std::optional<GttUsage> QueryGtt(std::size_t index) {

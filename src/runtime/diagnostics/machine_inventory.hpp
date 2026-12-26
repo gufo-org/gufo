@@ -31,19 +31,10 @@ private:
   std::unique_ptr<State> state_;
 };
 
-/// What the benchmarks record about the machine.
+/// What a benchmark records about the machine.
 struct MachineSummary {
   std::string fingerprint_id;
-  std::string fingerprint_json;
-  std::string kernel_release;
-  std::string rocm_version;
-  std::string gpu_architecture;
   std::uint32_t compute_units{0};
-  std::string gpu_power_mode;
-  std::string gpu_clock_state;
-  std::uint64_t memory_total_bytes{0};
-  std::uint64_t memory_available_bytes{0};
-  std::string memory_type;
 };
 
 [[nodiscard]] MachineSummary CollectMachineSummary();

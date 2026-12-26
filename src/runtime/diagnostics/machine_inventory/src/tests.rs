@@ -206,3 +206,23 @@ fn every_machine_is_reported_as_recorded() {
         assert_eq!(got, want, "{name}.expected has another length");
     }
 }
+
+/// A cgroup's name can be any bytes; its limit and its ancestors' count.
+#[cfg(unix)]
+#[test]
+fn a_cgroup_that_is_not_utf8_has_its_limits() {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::OsStr::from_bytes(b"job-\xff");
+    let tree = Tree::new();
+    let group = tree.0.join("sys/fs/cgroup/user").join(name);
+    fs::create_dir_all(&group).unwrap();
+    fs::create_dir_all(tree.0.join("proc/self")).unwrap();
+    fs::write(tree.0.join("proc/self/cgroup"), b"0::/user/job-\xff\n").unwrap();
+    let sysfs = Sysfs::new(tree.0.join("sys"), tree.0.join("proc"));
+    assert_eq!(sysfs.cgroup_memory_limit(), None);
+    fs::write(group.parent().unwrap().join("memory.max"), "4096\n").unwrap();
+    fs::write(group.join("memory.max"), "max\n").unwrap();
+    assert_eq!(sysfs.cgroup_memory_limit(), Some(4096));
+    fs::write(group.join("memory.max"), "1024\n").unwrap();
+    assert_eq!(sysfs.cgroup_memory_limit(), Some(1024));
+}

@@ -834,7 +834,7 @@ fn who_does_not_take_part_can_read_the_list() {
     let base = TempDir::new("peers");
     let list = || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        runtime.block_on(bus::list(&base))
+        runtime.block_on(bus::list(&base, Duration::ZERO))
     };
     assert_eq!(list().unwrap(), []);
     let host = Process::new(&base, "host", LONG);
@@ -846,9 +846,44 @@ fn who_does_not_take_part_can_read_the_list() {
     assert_eq!(names, ["host", "member"]);
     // Reading it left no trace.
     assert!(host.log.try_iter().next().is_none());
-    drop((member, host));
-    std::fs::remove_file(directory(&base).join("bus.sock")).unwrap();
+    drop(member);
+    models(&base, 1);
+    // The last one takes its socket along.
+    assert!(directory(&base).join("bus.sock").exists());
+    drop(host);
+    // On a slow machine it ends only after `drop` stopped waiting for it.
+    let deadline = Instant::now() + SOON;
+    while directory(&base).join("bus.sock").exists() {
+        assert!(Instant::now() < deadline, "the last one left its socket");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert_eq!(list().unwrap(), []);
     drop(UnixListener::bind(directory(&base).join("bus.sock")).unwrap());
     assert_eq!(list().unwrap(), []);
+}
+
+/// Between two hosts the socket breaks a connection off and then refuses all.
+/// Who asks then gets the list of the next host, not an empty one.
+#[test]
+fn the_list_survives_a_change_of_the_host() {
+    let base = TempDir::new("peers");
+    let socket = directory(&base).join("bus.sock");
+    let ending = UnixListener::bind(&socket).unwrap();
+    std::thread::scope(|scope| {
+        let asking = scope.spawn(|| {
+            let runtime =
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(bus::list(&base, SOON))
+        });
+        let asked = ending.accept().unwrap();
+        drop((ending, asked));
+        // Time for it to be refused as well, and then to find no socket: a
+        // server that ends right after it took over takes the socket along.
+        std::thread::sleep(Duration::from_millis(60));
+        std::fs::remove_file(&socket).unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        let _next = Process::new(&base, "next", LONG);
+        let list = asking.join().unwrap().unwrap();
+        assert_eq!(list.len(), 1);
+    });
 }

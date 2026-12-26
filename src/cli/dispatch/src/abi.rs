@@ -13,7 +13,7 @@ use gufo_extension_manager::{
     extension_run, model_ensure, model_resolve_arguments, model_run,
 };
 
-use crate::diagnose::GufoCliDiagnoseRequest;
+use crate::benchmark::{GufoCliAllocationFn, GufoCliBandwidthFn, GufoCliReadMemoryFn};
 use crate::dispatch::{Host, Missing, Registry, Resolved, dispatch};
 use crate::extensions::GufoCliListExtensionsFn;
 use crate::machine::GufoCliMachineFn;
@@ -26,7 +26,10 @@ use crate::transcribe_host::{GufoCliTranscribeHost, HostEngine};
 use crate::video_host::{
     self, Generation, GufoCliVideoDescribeFn, GufoCliVideoGenerateFn, GufoCliVideoPresetFn,
 };
-use crate::{bench, bench_run, decide, prompt, serve, speak, text_run, transcribe, transcription};
+use crate::{
+    bench, bench_run, benchmark, decide, prompt, serve, speak, text_run, transcribe, transcription,
+};
+use gufo_diagnostic_artifacts::validator::Validation;
 use gufo_serve_host::ServedNames;
 use gufo_video_parameters::Parameters;
 
@@ -160,15 +163,6 @@ pub struct GufoCliHipProbe {
 pub type GufoCliHipDeviceFn = Option<unsafe extern "C" fn(*mut c_void, *const GufoCliHipDevice)>;
 pub type GufoCliHipProbeFn =
     Option<unsafe extern "C" fn(*mut c_void, *mut GufoCliHipProbe, GufoCliHipDeviceFn)>;
-pub type GufoCliDiagnoseCollectResultFn =
-    Option<unsafe extern "C" fn(*mut c_void, GufoCliBytes, i32)>;
-pub type GufoCliDiagnoseCollectFn = Option<
-    unsafe extern "C" fn(
-        *mut c_void,
-        *const GufoCliDiagnoseRequest,
-        GufoCliDiagnoseCollectResultFn,
-    ),
->;
 
 /// The GPU memory of this process.
 #[repr(C)]
@@ -237,7 +231,9 @@ pub struct GufoCliHost {
     pub flush_output: Option<unsafe extern "C" fn()>,
     pub probe_speak: GufoCliSpeakProbeFn,
     pub speak_driver: GufoCliSpeakDriverFn,
-    pub diagnose_collect: GufoCliDiagnoseCollectFn,
+    pub read_memory: GufoCliReadMemoryFn,
+    pub measure_bandwidth: GufoCliBandwidthFn,
+    pub measure_allocation: GufoCliAllocationFn,
     pub diagnose_machine: GufoCliMachineFn,
     pub peers: *const GufoCliPeersHost,
 }
@@ -612,16 +608,30 @@ impl Host for CheckedHost<'_> {
                 diagnose::write_output(&text, &request.output);
                 0
             }
-            Mode::ValidateArtifact | Mode::Benchmark => {
+            Mode::ValidateArtifact => {
+                let path = crate::args::os_string(&request.validate_artifact);
+                let found = Validation::of_file(path.as_ref());
+                let text = if request.json { found.json() } else { found.human() };
+                diagnose::write_output(&text, &request.output);
+                i32::from(!found.is_valid())
+            }
+            Mode::Benchmark => {
                 flush();
-                match diagnose::run_collection(self.host.diagnose_collect, request) {
-                    Ok(collection) => {
-                        diagnose::write_collection_output(&collection, &request.output);
-                        diagnose::exit_code(&collection)
+                let host = benchmark::Host {
+                    machine: self.host.diagnose_machine.expect("checked by run_command_line"),
+                    read_memory: self.host.read_memory,
+                    bandwidth: self.host.measure_bandwidth,
+                    allocation: self.host.measure_allocation,
+                };
+                // SAFETY: the host's callbacks.
+                match unsafe { benchmark::run(&host, request) } {
+                    Ok((text, success)) => {
+                        diagnose::write_output(&text, &request.output);
+                        i32::from(!success)
                     }
-                    Err(message) => {
+                    Err((message, code)) => {
                         crate::dispatch::error(&[&message]);
-                        1
+                        code
                     }
                 }
             }
@@ -921,7 +931,9 @@ unsafe fn complete(host: &GufoCliHost) -> bool {
         && host.exit_on_signal.is_some()
         // SAFETY: as the caller guarantees.
         && unsafe { host.text.as_ref() }.is_some_and(GufoCliTextHost::complete)
-        && host.diagnose_collect.is_some()
+        && host.read_memory.is_some()
+        && host.measure_bandwidth.is_some()
+        && host.measure_allocation.is_some()
         && host.diagnose_machine.is_some()
         && host.probe_hip.is_some()
 }
@@ -1011,16 +1023,50 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use crate::benchmark::{
+        GufoCliAllocationPathFn, GufoCliBandwidthPathFn, GufoCliBenchmarkOptions, GufoCliPages,
+    };
+
     static CALLS: AtomicUsize = AtomicUsize::new(0);
 
-    unsafe extern "C" fn diagnose_collect(
+    unsafe extern "C" fn read_memory(_: *const u8, _: usize) -> u64 {
+        1
+    }
+    unsafe extern "C" fn measure_bandwidth(
+        options: *const GufoCliBenchmarkOptions,
         context: *mut c_void,
-        _: *const GufoCliDiagnoseRequest,
-        result: GufoCliDiagnoseCollectResultFn,
+        path: GufoCliBandwidthPathFn,
     ) {
         CALLS.fetch_add(1, Ordering::SeqCst);
-        // SAFETY: the result callback and context are valid for this test call.
-        unsafe { result.unwrap()(context, GufoCliBytes::EMPTY, 0) };
+        // SAFETY: the options are lent for the call.
+        let options = unsafe { &*options };
+        assert_eq!((options.warmup, options.repetitions, options.duration_ms), (2, 10, 2000));
+        // SAFETY: zeros are null pointers, empty ranges and false.
+        let result = unsafe { std::mem::zeroed() };
+        // SAFETY: the callback and context are valid for this test call.
+        unsafe { path.unwrap()(context, &raw const result) };
+    }
+    unsafe extern "C" fn measure_allocation(
+        options: *const GufoCliBenchmarkOptions,
+        pages: *mut GufoCliPages,
+        context: *mut c_void,
+        path: GufoCliAllocationPathFn,
+    ) -> bool {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: the options, their sizes and `pages` are lent for the call.
+        let sizes = unsafe {
+            *pages = GufoCliPages { size_bytes: 4096, ..GufoCliPages::default() };
+            std::slice::from_raw_parts((*options).working_set_bytes, (*options).working_set_count)
+        };
+        if sizes == [1 << 20] {
+            return false; // as a build without HIP
+        }
+        assert_eq!(sizes, [2 << 20, 3 << 20]);
+        // SAFETY: zeros are null pointers, empty ranges and false.
+        let result = unsafe { std::mem::zeroed() };
+        // SAFETY: the callback and context are valid for this test call.
+        unsafe { path.unwrap()(context, &raw const result) };
+        true
     }
     unsafe extern "C" fn diagnose_machine(
         section: GufoCliBytes,
@@ -1260,7 +1306,9 @@ mod tests {
             stderr_is_terminal: Some(terminal),
             list_extensions: Some(list_extensions),
             text: &raw const crate::text_host::tests::TABLE,
-            diagnose_collect: Some(diagnose_collect),
+            read_memory: Some(read_memory),
+            measure_bandwidth: Some(measure_bandwidth),
+            measure_allocation: Some(measure_allocation),
             diagnose_machine: Some(diagnose_machine),
             probe_hip: Some(probe),
             extension_config: config(),
@@ -1301,7 +1349,15 @@ mod tests {
             (code, CALLS.load(Ordering::SeqCst) - before)
         };
         assert_eq!(run(&[b"diagnose", b"--fingerprint"]), (0, 10));
-        assert_eq!(run(&[b"diagnose", b"--benchmark", b"bandwidth", b"--warmup=2"]), (0, 1));
+        let hip: [&[u8]; 6] =
+            [b"diagnose", b"--benchmark", b"bandwidth", b"--warmup=2", b"--backends", b"hip"];
+        assert_eq!(run(&hip), (0, 11));
+        let allocation = |sizes| run(&[b"diagnose", b"--benchmark=allocation", sizes]);
+        // One path of ten and without a reason; a build without HIP; no size.
+        assert_eq!(allocation(b"--working-set-mib=2,3"), (1, 11));
+        assert_eq!(allocation(b"--working-set-mib=1"), (0, 11));
+        assert_eq!(allocation(b"--working-set-mib=0"), (2, 10));
+        assert_eq!(run(&[b"diagnose", b"--validate-artifact", b"does-not-exist"]), (1, 0));
         // This host gives no result.
         assert_eq!(run(&[b"diagnose", b"--section", b"gpu", b"--json"]), (1, 10));
         // An unsupported machine; the text report names the extensions too.
