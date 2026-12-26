@@ -235,8 +235,8 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   if (speculative && !EnsureRollback(session, n - 1, error_msg))
     return false;
   PinnedInputGuard pinned_inputs{this, stream_};
-  // Start the disk rows before protecting checkpoint rows, which can commit
-  // device pages: layer 0 alone cannot hide the whole read.
+  // Start a prompt's disk rows before protecting checkpoint rows, which can
+  // commit device pages: layer 0 alone cannot hide the whole read.
   if (session.continuation_hooks_) {
     const auto end =
         session.position_ + static_cast<std::uint32_t>(tokens.size());
@@ -245,12 +245,17 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
         c.compress_ratio > 0 ? end / c.compress_ratio : session.blocks_);
   }
   const auto ngram = session.ngram_;
+  // The layers before PLE do not read the rows. A short verification queues
+  // them first: the GPU would otherwise wait for the host's row lookup, and
+  // its few reads finish beside those layers. Plain one-token passes gain
+  // nothing from that order.
+  const bool late_rows = speculative && n <= kVecBatch && c.ple_layer > 0;
   if (c.ple_layer >= 0) {
     if (ngram_ == nullptr) {
       AssignError(error_msg, "n-gram table is not open");
       return false;
     }
-    if (!PleFetch(session, tokens, speculative, error_msg)) {
+    if (!late_rows && !PleFetch(session, tokens, speculative, error_msg)) {
       return false;
     }
   }
@@ -411,6 +416,8 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
            (plan == nullptr || n_logits == 0 ||
             ReadLoraStatus(s_.logits, n_logits, error_msg));
   };
+  if (late_rows && !PleFetch(session, tokens, speculative, error_msg))
+    return false;
   // The prefix is already queued. Wait once before the suffix so recording
   // its graph can reuse these pinned rows while the eager pass executes.
   if (graph && ple_pending_ && !WaitPle(error_msg)) {
