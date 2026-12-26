@@ -1079,8 +1079,8 @@ functions are rejected. Mid-conversation `system` and `developer` message
 items are accepted as in Chat Completions. Standard Responses request fields
 with
 no native effect are accepted and ignored so conforming clients interoperate
-(for example Codex): `reasoning.summary`, `text.verbosity`,
-`client_metadata` and `prompt_cache_key`.
+(for example Codex): `reasoning.summary`, `reasoning.context`,
+`text.verbosity`, `client_metadata` and `prompt_cache_key`.
 `include: ["message.output_text.logprobs"]` enables generated-token scores;
 other string entries in `include` are accepted without native effect.
 `store` and `background` must be false when present; server-side conversations

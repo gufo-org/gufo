@@ -709,17 +709,19 @@ TEST_CASE("TestResponsesClientCompatTolerances") {
         "Responses still rejects a malformed function tool");
   }
 
-  // reasoning.summary is accepted and ignored; effort still applies; a
-  // genuinely unknown reasoning member still fails.
+  // reasoning.summary and reasoning.context are accepted and ignored; effort
+  // still applies; a genuinely unknown reasoning member still fails.
   {
     gufo::server::ChatRequest chat;
-    Expect(!gufo::test::DecodeResponseControls(
-               gufo::json::parse(
-                   R"({"reasoning":{"effort":"low","summary":"auto"}})"),
-               &chat) &&
-               chat.reasoning.enabled == true &&
-               chat.reasoning.effort == gufo::ReasoningEffort::kLow,
-           "reasoning.summary is accepted while effort still applies");
+    Expect(
+        !gufo::test::DecodeResponseControls(
+            gufo::json::parse(
+                R"({"reasoning":{"effort":"low","summary":"auto","context":"current_turn"}})"),
+            &chat) &&
+            chat.reasoning.enabled == true &&
+            chat.reasoning.effort == gufo::ReasoningEffort::kLow &&
+            !chat.reasoning.preserve_thinking.has_value(),
+        "reasoning.summary and context are accepted while effort applies");
     Expect(gufo::test::DecodeResponseControls(
                gufo::json::parse(R"({"reasoning":{"effort":"low","bogus":1}})"),
                &chat)
