@@ -122,79 +122,142 @@ __device__ __forceinline__ Sums Clip(Sums x, Range range) {
   return x;
 }
 
-// What becomes of the 64 channels of a tile, of which a lane has eight of each
-// 16.
+// What becomes of a lane's sums of eight channels from `channel` on, and of the
+// eight that are 32 channels further.
 template<ExactUse Use>
-__device__ __forceinline__ void Finish(Sums (&own)[kTileFragments], int row,
-                                       int channel, int rows, int channels,
-                                       void* output, Range range, Range next) {
+__device__ __forceinline__ void Finish(Sums (&x)[2], int row, int channel,
+                                       int rows, int channels, void* output,
+                                       Range range, Range next) {
+  x[0] = Clip(x[0], range);
+  x[1] = Clip(x[1], range);
+  if constexpr (Use == ExactUse::kGlu) {
 #pragma unroll
-  for (int i = 0; i < kTileFragments; ++i)
-    own[i] = Clip(own[i], range);
-  if constexpr (Use == ExactUse::kStore) {
+    for (int z = 0; z < 8; ++z)
+      x[0][z] = x[0][z] / (1 + expf(-x[1][z]));
+    Store(static_cast<float*>(output) + std::size_t(row) * (channels / 2) +
+              channel / 64 * 32 + channel % 64,
+          x[0]);
+    return;
+  }
 #pragma unroll
-    for (int i = 0; i < kTileFragments; ++i)
+  for (int i = 0; i < 2; ++i) {
+    if constexpr (Use == ExactUse::kStore) {
       Store(static_cast<float*>(output) + std::size_t(row) * channels +
-                channel + i * 16,
-            own[i]);
-  } else if constexpr (Use == ExactUse::kSwish) {
-#pragma unroll
-    for (int i = 0; i < kTileFragments; ++i) {
+                channel + i * 32,
+            x[i]);
+    } else {
 #pragma unroll
       for (int z = 0; z < 8; ++z)
-        own[i][z] = own[i][z] / (1 + expf(-own[i][z]));
+        x[i][z] = x[i][z] / (1 + expf(-x[i][z]));
       StoreExact(static_cast<std::uint16_t*>(output), rows, row, channels,
-                 channel + i * 16, Clip(own[i], next));
-    }
-  } else {
-#pragma unroll
-    for (int i = 0; i < kTileFragments / 2; ++i) {
-      const Sums gate = own[i + kTileFragments / 2];
-#pragma unroll
-      for (int z = 0; z < 8; ++z)
-        own[i][z] = own[i][z] / (1 + expf(-gate[z]));
-      Store(static_cast<float*>(output) + std::size_t(row) * (channels / 2) +
-                (channel & ~63) / 2 + channel % 64 + i * 16,
-            own[i]);
+                 channel + i * 32, Clip(x[i], next));
     }
   }
 }
 
+// Tiles of 64 channels by 32 rows. The four waves split the inner dimension.
 template<ExactUse Use>
 __global__ __launch_bounds__(kTileThreads) void ExactProjection(
     const std::uint16_t* weight, const std::uint16_t* parts, int rows,
     void* output, int channels, int inner, Range range, Range next) {
-  const Tile tile = WaveTile();
-  if (tile.row >= rows)
-    return;
-  Sums own[kTileFragments];
+  constexpr int kSegment = kExactColumns / 16;
+  constexpr int kSteps = kSegment / kTileWaves;
+  constexpr int kOutputs = 4, kInputs = 2;
+  __shared__ Values shared[kTileWaves][kTileWaves][2][2][32];
+  const int lane = threadIdx.x % 32;
+  const int wave = __builtin_amdgcn_readfirstlane(threadIdx.x / 32);
+  const int channel0 = blockIdx.y * 64, row0 = blockIdx.x * 32;
+  const int steps = inner / 16;
+  const int weight_stride = channels * 32, stride = PaddedRows(rows) * 32;
+  Bytes w = (Bytes)weight + std::size_t(wave * kSteps) * weight_stride +
+            channel0 * 32;
+  Bytes x =
+      (Bytes)parts +
+      std::size_t((kExactParts - 1) * steps + wave * kSteps) * stride +
+      row0 * 32;
+  unsigned weight_offset = Swizzle(lane % 16) * 16, offset = lane % 16 * 16;
+  Fragment weights[kSteps][kOutputs], inputs[kInputs];
+  const auto load_weight = [&](int step, int i) {
+    Barrier();
+    OpaqueVector(weight_offset);
+    weights[step][i] = LoadFragment(
+        w + step * weight_stride + i * kFragmentBytes, weight_offset);
+    Barrier();
+  };
+  const auto load_input = [&](int j) {
+    Barrier();
+    if (j == 0)
+      OpaqueScalar(x);
+    OpaqueVector(offset);
+    inputs[j] = LoadFragment(x + j * kFragmentBytes, offset);
+    Barrier();
+  };
+  Repeat<kSteps>([&](auto step) {
+    Repeat<kOutputs>([&](auto i) { load_weight(step, i); });
+  });
+  Repeat<kInputs>([&](auto j) { load_input(j); });
+  Sums own[2]{};
   // The matrix cores drop the last bits of a product that is much smaller than
   // the sum. So the small parts are added up before the large one, and every
   // wave has several short sums, which are then added as float32.
-  const int steps = inner / 16;
-  const int weight_stride = channels * 32, stride = PaddedRows(rows) * 32;
+#pragma nounroll
+  for (int segment = 0; segment < steps; segment += kSegment) {
+    const bool last = segment + kSegment >= steps;
+    if (!last)
+      w += kSegment * weight_stride;
+    OpaqueScalar(w);
+    Sums sum[kOutputs][kInputs]{};
+    // The weights stay in registers for all parts. As in MultiplySteps(), every
+    // register is refilled right after its last use.
+    Repeat<kExactParts>([&](auto part) {
+      Repeat<kSteps>([&](auto step) {
+        if (step < kSteps - 1)
+          x += stride;
+        else if (part < kExactParts - 1)
+          x -= (steps + kSteps - 1) * stride;
+        else if (!last)
+          x += ((kExactParts - 1) * steps + kSegment - kSteps + 1) * stride;
+        Repeat<kInputs>([&](auto j) {
+          Repeat<kOutputs>([&](auto i) {
+            // One register bank each for the weights, the input and the sums.
+            constexpr int kWeight = step * kOutputs + i;
+            constexpr int kInput = kSteps * kOutputs + j;
+            constexpr int kSum = kSteps * kOutputs + kInputs + j * kOutputs + i;
+            ProductIn<16 + kWeight * 8, 17 + kInput * 8, 18 + kSum * 8>(
+                weights[step][i], inputs[j], sum[i][j]);
+            if (part == kExactParts - 1 && j == kInputs - 1)
+              load_weight(step, i);
+          });
+          load_input(j);
+        });
+      });
+    });
+    // Every wave adds up 16 rows of two of the four fragments of channels.
 #pragma unroll
-  for (int i = 0; i < kTileFragments; ++i)
-    own[i] = Sums{};
-#pragma nounroll
-  for (int segment = 0; segment < steps; segment += kExactColumns / 16) {
-    constexpr int kSteps = kExactColumns / 16 / kTileWaves;
-    const int begin = segment + tile.part * kSteps;
-    TileSums sum{};
-#pragma nounroll
-    for (int p = kExactParts - 1; p >= 0; --p)
-      MultiplySteps<false>(
-          (Bytes)weight + std::size_t(begin) * weight_stride +
-              tile.channel * 32,
-          (Bytes)parts + std::size_t(p * steps + begin) * stride +
-              tile.row * 32,
-          weight_stride, stride, kSteps, sum);
-    Combine<true>(tile.part, sum, own);
+    for (int to = 0; to < kTileWaves; ++to) {
+#pragma unroll
+      for (int i = 0; i < 2; ++i) {
+        const Sums& value = sum[to / 2 + i * 2][to % 2];
+        shared[wave][to][i][0][lane] = value.s0123;
+        shared[wave][to][i][1][lane] = value.s4567;
+      }
+    }
+    SynchronizeShared();
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+      const auto from = [&](int p, int half) {
+        return shared[p][wave][i][half][lane];
+      };
+      own[i].s0123 += from(wave, 0) + from(wave ^ 1, 0) +
+                      (from(wave ^ 2, 0) + from(wave ^ 3, 0));
+      own[i].s4567 += from(wave, 1) + from(wave ^ 1, 1) +
+                      (from(wave ^ 2, 1) + from(wave ^ 3, 1));
+    }
     SynchronizeShared();
   }
-  const int row = tile.row + tile.part * 16 + threadIdx.x % 16;
+  const int row = row0 + wave % 2 * 16 + lane % 16;
   if (row < rows)
-    Finish<Use>(own, row, tile.channel + threadIdx.x % 32 / 16 * 8, rows,
+    Finish<Use>(own, row, channel0 + wave / 2 * 16 + lane / 16 * 8, rows,
                 channels, output, range, next);
 }
 
@@ -208,7 +271,6 @@ __global__ __launch_bounds__(256) void SingleRowProjection(
   __shared__ double shared[kWaves][32];
   __shared__ float totals[64];
   const int lane = threadIdx.x % 32, wave = threadIdx.x / 32;
-  Sums own[kTileFragments];
 #pragma nounroll
   for (int fragment = 0; fragment < kTileFragments; ++fragment) {
     const int channel = blockIdx.x * 64 + fragment * 16 + lane % 16;
@@ -234,14 +296,16 @@ __global__ __launch_bounds__(256) void SingleRowProjection(
     }
     __syncthreads();
   }
-  if (threadIdx.x >= 32 || lane % 16 != 0)
+  // Four lanes have eight channels of each half.
+  if (threadIdx.x >= 4)
     return;
+  Sums own[2];
 #pragma unroll
-  for (int i = 0; i < kTileFragments; ++i)
+  for (int i = 0; i < 2; ++i)
 #pragma unroll
     for (int z = 0; z < 8; ++z)
-      own[i][z] = totals[i * 16 + lane / 2 + z];
-  Finish<Use>(own, 0, blockIdx.x * 64 + lane / 2, 1, channels, output, range,
+      own[i][z] = totals[i * 32 + lane * 8 + z];
+  Finish<Use>(own, 0, blockIdx.x * 64 + lane * 8, 1, channels, output, range,
               next);
 }
 
@@ -258,10 +322,11 @@ void LaunchExact(const void* weight, const void* parts, std::size_t rows,
         w, x, output, static_cast<int>(channels), static_cast<int>(inner),
         range, next);
   else
-    ExactProjection<Use><<<ProjectionGrid(rows, channels, inner), kTileThreads,
-                           0, stream>>>(w, x, static_cast<int>(rows), output,
-                                        static_cast<int>(channels),
-                                        static_cast<int>(inner), range, next);
+    ExactProjection<Use>
+        <<<dim3(static_cast<unsigned>(rows + 31) / 32, channels / 64),
+           kTileThreads, 0, stream>>>(w, x, static_cast<int>(rows), output,
+                                      static_cast<int>(channels),
+                                      static_cast<int>(inner), range, next);
 }
 
 // The first 32 channels of a tile gate the last 32.
