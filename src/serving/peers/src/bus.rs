@@ -271,10 +271,11 @@ pub(crate) async fn run(bus: &Arc<Bus>) {
 async fn measure(bus: &Bus) {
     let mut last = Memory::default();
     let mut checked = false;
+    // The wait at the end took a wake: the need or a new state came during the
+    // last reading, which did not have it.
+    let mut woken = false;
     loop {
-        // The wait at the end may have taken the wake that came with the need.
-        let due = !checked && bus.need_heard.load(Ordering::Acquire);
-        if !due && locked(&bus.others).peers.is_empty() {
+        if !woken && locked(&bus.others).peers.is_empty() {
             bus.wake.notified().await;
         }
         let state = *locked(&bus.state);
@@ -300,11 +301,14 @@ async fn measure(bus: &Bus) {
             State::Ready => last.need.is_some_and(|need| need.later_bytes > 0),
             State::Stopping => false,
         };
-        if !checked && to_come && bus.need_heard.load(Ordering::Acquire) {
+        // The need can be heard before the machine is read for it; that wakes
+        // this task again.
+        let known = bus.before_load.get().is_some() && bus.need_heard.load(Ordering::Acquire);
+        if !checked && to_come && known {
             checked = true;
             bus.check_fit(last);
         }
-        let _ = timeout(bus.config.beat / 2, bus.wake.notified()).await;
+        woken = timeout(bus.config.beat / 2, bus.wake.notified()).await.is_ok();
     }
 }
 

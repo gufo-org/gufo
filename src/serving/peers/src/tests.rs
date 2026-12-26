@@ -534,6 +534,41 @@ fn a_load_that_does_not_fit_is_warned_about_once() {
     assert!(!warned(&late, Duration::ZERO));
 }
 
+/// A server that is alone hears nothing from others, so what comes during a
+/// reading has to start the next one.
+#[test]
+fn what_comes_during_a_reading_is_not_lost() {
+    let base = TempDir::new("peers");
+    let process = Process::new(&base, "demand", LONG);
+    models(&base, 1);
+    let reads = |process: &Process, count| {
+        let deadline = Instant::now() + SOON;
+        while process.readings.load(Ordering::SeqCst) < count {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    };
+    let stuck = process.driver.lock().unwrap();
+    process.set_state(State::Ready);
+    reads(&process, 1);
+    process.announce(Need { later_bytes: 130 * GIB, ..need(0) });
+    drop(stuck);
+    process.logs(&["level=2", "needs 130.0 GiB, about 10.0 GiB more"]);
+
+    // The others hear the need before the machine is read for it.
+    let base = TempDir::new("peers");
+    let process = Process::new(&base, "early", LONG);
+    models(&base, 1);
+    *process.need.lock().unwrap() = Some(need(130));
+    process.set_state(State::Loading);
+    until(&base, |list| list.peers.values().any(|peer| peer.status.need_bytes == 130 * GIB));
+    reads(&process, 2);
+    process.set_state(State::Loading);
+    reads(&process, 3);
+    process.started.bus.need_announced();
+    process.logs(&["level=2", "needs 130.0 GiB, about 10.0 GiB more"]);
+}
+
 /// The driver books a large allocation at once, before its pages are taken.
 /// Memory booked right after the announcement is not memory to get back.
 #[test]
