@@ -27,7 +27,12 @@ struct Frontend {
   };
   std::array<Bands, kFft / 2 + 1> bands{};
   std::array<std::complex<double>, kFft / 2> roots{};
+  // The place of each sample in the bit-reversed input of the transform.
+  std::array<std::uint16_t, kFft> places{};
   Frontend() {
+    for (std::size_t i = 0; i < kFft; ++i)
+      for (std::size_t bit = 1; bit < kFft; bit *= 2)
+        places[i] = static_cast<std::uint16_t>(places[i] * 2 + (i / bit) % 2);
     for (std::size_t i = 0; i < kFrame; ++i)
       window[i] = static_cast<float>(
           0.5 - 0.5 * std::cos(2 * std::numbers::pi * i / kFrame));
@@ -54,28 +59,140 @@ struct Frontend {
                     static_cast<std::size_t>(last - row.begin())};
     }
   }
-  void Fft(std::array<std::complex<double>, kFft>* data) const {
-    auto& x = *data;
-    for (std::size_t i = 1, j = 0; i < kFft; ++i) {
-      std::size_t bit = kFft >> 1;
-      for (; j & bit; bit >>= 1)
-        j ^= bit;
-      j ^= bit;
-      if (i < j)
-        std::swap(x[i], x[j]);
-    }
-    for (std::size_t length = 2; length <= kFft; length *= 2) {
-      for (std::size_t begin = 0; begin < kFft; begin += length) {
-        for (std::size_t j = 0; j < length / 2; ++j) {
-          const auto even = x[begin + j];
-          const auto odd = x[begin + j + length / 2] * roots[j * kFft / length];
-          x[begin + j] = even + odd;
-          x[begin + j + length / 2] = even - odd;
-        }
+};
+
+// Eight frames are transformed side by side, one in each lane.
+constexpr std::size_t kLanes = 8;
+using Lanes = double __attribute__((vector_size(kLanes * sizeof(double))));
+
+struct Complex {
+  Lanes real, imag;
+};
+
+[[gnu::always_inline]] inline void Rotate(Complex& x,
+                                          std::complex<double> root) {
+  const Lanes real = x.real * root.real() - x.imag * root.imag();
+  x.imag = x.real * root.imag() + x.imag * root.real();
+  x.real = real;
+}
+// a, b = a + b, a - b
+[[gnu::always_inline]] inline void Butterfly(Complex& a, Complex& b) {
+  const Complex sum{a.real + b.real, a.imag + b.imag};
+  b = {a.real - b.real, a.imag - b.imag};
+  a = sum;
+}
+
+// The radix-2 transform of real samples, which are in bit-reversed order. Two
+// rounds share a pass over the data, and the last one leaves out the upper half
+// of the spectrum; neither changes a bit of the rest.
+[[gnu::always_inline]] inline void Transform(
+    const std::array<std::complex<double>, kFft / 2>& roots, Complex* x) {
+  for (std::size_t i = 0; i < kFft; i += 4) {
+    const Lanes a = x[i].real + x[i + 1].real, b = x[i].real - x[i + 1].real;
+    const Lanes c = x[i + 2].real + x[i + 3].real;
+    Complex d{x[i + 2].real - x[i + 3].real, Lanes{}};
+    d.imag = d.real * roots[kFft / 4].imag();
+    d.real = d.real * roots[kFft / 4].real();
+    x[i] = {a + c, Lanes{}};
+    x[i + 1] = {b + d.real, d.imag};
+    x[i + 2] = {a - c, Lanes{}};
+    x[i + 3] = {b - d.real, -d.imag};
+  }
+  for (std::size_t half = 4; half < kFft / 2; half *= 4) {
+    for (std::size_t begin = 0; begin < kFft; begin += 4 * half) {
+      for (std::size_t j = 0; j < half; ++j) {
+        Complex* const at = x + begin + j;
+        Complex a = at[0], b = at[half], c = at[2 * half], d = at[3 * half];
+        const std::size_t step = kFft / (4 * half);
+        Rotate(b, roots[2 * j * step]);
+        Rotate(d, roots[2 * j * step]);
+        Butterfly(a, b);
+        Butterfly(c, d);
+        Rotate(c, roots[j * step]);
+        Rotate(d, roots[(j + half) * step]);
+        Butterfly(a, c);
+        Butterfly(b, d);
+        at[0] = a;
+        at[half] = b;
+        at[2 * half] = c;
+        at[3 * half] = d;
       }
     }
   }
-};
+  for (std::size_t j = 0; j < kFft / 2; ++j) {
+    Complex odd = x[j + kFft / 2];
+    Rotate(odd, roots[j]);
+    if (j == 0)
+      x[kFft / 2] = {x[0].real - odd.real, x[0].imag - odd.imag};
+    x[j] = {x[j].real + odd.real, x[j].imag + odd.imag};
+  }
+}
+
+// |x| without the scaling that std::hypot() has for extreme numbers. The root
+// of the rounded squares is corrected by its own error (Borges, "An improved
+// algorithm for hypot(a,b)"), as glibc does.
+[[gnu::always_inline]] inline void Magnitude(const Complex& x,
+                                             Lanes& magnitude) {
+  const Lanes real = x.real < 0.0 ? -x.real : x.real;
+  const Lanes imag = x.imag < 0.0 ? -x.imag : x.imag;
+  const Lanes a = real < imag ? imag : real, b = real < imag ? real : imag;
+  Lanes root = a * a + b * b;
+  for (std::size_t lane = 0; lane < kLanes; ++lane)
+    root[lane] = std::sqrt(root[lane]);
+  const Lanes near = root - b, far = root - a;
+  const Lanes error =
+      root <= 2.0 * b
+          ? a * (2.0 * near - a) + (near - 2.0 * (a - b)) * near
+          : 2.0 * far * (a - 2.0 * b) + ((4.0 * far - b) * b + far * far);
+  magnitude = b <= a * 0x1p-54 ? a + b : root - error / (2.0 * root);
+}
+
+// The features of up to eight frames from `first` on.
+[[gnu::always_inline]] inline void Analyze(const Frontend& frontend,
+                                           std::span<const float> waveform,
+                                           std::size_t first,
+                                           std::size_t frames,
+                                           float* features) {
+  std::array<Complex, kFft> spectrum;
+  for (std::size_t j = 0; j < kFft; ++j) {
+    Lanes& samples = spectrum[frontend.places[j]].real;
+    samples = Lanes{};
+    for (std::size_t lane = 0; j < kFrame && lane < frames; ++lane) {
+      // The first frame begins half a window before the waveform.
+      const std::size_t sample = (first + lane) * kHop + j - kFrame / 2;
+      // NumPy multiplies two float32 arrays before its float64 FFT.
+      if (sample < waveform.size())
+        samples[lane] =
+            static_cast<double>(waveform[sample] * frontend.window[j]);
+    }
+  }
+  Transform(frontend.roots, spectrum.data());
+  std::array<Lanes, kAudioMelBins> mel{};
+  for (std::size_t f = 0; f <= kFft / 2; ++f) {
+    Lanes magnitude;
+    Magnitude(spectrum[f], magnitude);
+    const auto [begin, end] = frontend.bands[f];
+    for (std::size_t m = begin; m < end; ++m)
+      mel[m] += magnitude * frontend.filters[f][m];
+  }
+  for (std::size_t lane = 0; lane < frames; ++lane)
+    for (std::size_t m = 0; m < kAudioMelBins; ++m)
+      features[lane * kAudioMelBins + m] =
+          static_cast<float>(std::log(mel[m][lane] + 0.001));
+}
+
+#if defined(__x86_64__)
+// The same operations, and so the same features, in fewer instructions.
+__attribute__((target("avx512f"))) void AnalyzeAvx512(
+    const Frontend& frontend, std::span<const float> waveform,
+    std::size_t first, std::size_t frames, float* features) {
+  Analyze(frontend, waveform, first, frames, features);
+}
+#endif
+void AnalyzeAny(const Frontend& frontend, std::span<const float> waveform,
+                std::size_t first, std::size_t frames, float* features) {
+  Analyze(frontend, waveform, first, frames, features);
+}
 }  // namespace
 
 std::size_t AudioFeatures::soft_tokens() const noexcept {
@@ -151,32 +268,20 @@ AudioFeatures ProcessAudio(std::span<const float> waveform,
   result.values.resize(frames * kAudioMelBins, 0);
   result.mask.resize(frames, 0);
   static const Frontend frontend;
-  for (std::size_t frame = 0; frame < frames; ++frame) {
+  auto* analyze = AnalyzeAny;
+#if defined(__x86_64__)
+  if (__builtin_cpu_supports("avx512f"))
+    analyze = AnalyzeAvx512;
+#endif
+  // Frames whose centre lies in the waveform; the others stay zero.
+  const std::size_t valid =
+      std::min(frames, (waveform.size() + kHop - 1 - kFrame / 2) / kHop);
+  std::fill_n(result.mask.begin(), valid, 1);
+  for (std::size_t first = 0; first < valid; first += kLanes) {
     if (is_cancelled && is_cancelled())
       throw std::runtime_error("embedding audio preprocessing cancelled");
-    if (frame * kHop + kFrame / 2 >= waveform.size())
-      continue;
-    result.mask[frame] = 1;
-    std::array<std::complex<double>, kFft> fft{};
-    for (std::size_t j = 0; j < kFrame; ++j) {
-      const auto sample = static_cast<std::ptrdiff_t>(frame * kHop + j) -
-                          static_cast<std::ptrdiff_t>(kFrame / 2);
-      if (sample >= 0 && static_cast<std::size_t>(sample) < waveform.size()) {
-        // NumPy multiplies two float32 arrays before its float64 FFT.
-        fft[j] = static_cast<double>(waveform[sample] * frontend.window[j]);
-      }
-    }
-    frontend.Fft(&fft);
-    std::array<double, kAudioMelBins> mel{};
-    for (std::size_t f = 0; f <= kFft / 2; ++f) {
-      const double magnitude = std::abs(fft[f]);
-      const auto [first, last] = frontend.bands[f];
-      for (std::size_t m = first; m < last; ++m)
-        mel[m] += magnitude * frontend.filters[f][m];
-    }
-    for (std::size_t m = 0; m < kAudioMelBins; ++m)
-      result.values[frame * kAudioMelBins + m] =
-          static_cast<float>(std::log(mel[m] + 0.001));
+    analyze(frontend, waveform, first, std::min(kLanes, valid - first),
+            result.values.data() + first * kAudioMelBins);
   }
   return result;
 }

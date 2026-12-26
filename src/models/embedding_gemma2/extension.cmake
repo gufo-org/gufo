@@ -27,6 +27,13 @@ if(TARGET gufo_embedding_gemma2)
     ${GUFO_EXTENSION_BUILD_ROOT}
   )
 
+  # The features stay the same bits with every instruction set, and roots need
+  # no errno to run side by side.
+  set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/audio_processor.cpp
+    TARGET_DIRECTORY gufo_embedding_gemma2
+    PROPERTIES COMPILE_OPTIONS
+      "${GUFO_CLANG_OPTION}-ffp-contract=off;${GUFO_CLANG_OPTION}-fno-math-errno")
+
   # Video libraries load on the first video request; the manifest's packages
   # provide their headers and locations.
   set(video_libraries "")
