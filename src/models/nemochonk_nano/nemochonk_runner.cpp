@@ -675,11 +675,15 @@ public:
   }
   /// A new request on a reused prefix: a selection the last request made
   /// (with its own sampler) is not this one's, and the draft policy starts
-  /// over.
+  /// over. The context that draft lookups search is this prefix, not what the
+  /// slot ran before a restore: a fully cached prompt runs no prefill that
+  /// would set it.
   void PreparePrefixReuse(
       g::TextRunnerState& state,
-      std::span<const g::TextRunnerToken> /*prefix*/) const override {
+      std::span<const g::TextRunnerToken> prefix) const override {
     auto& st = Require(state);
+    st.session().SetHistory(
+        std::vector<std::int32_t>(prefix.begin(), prefix.end()));
     st.pending.reset();
     if (st.verifier)
       st.verifier->BeginRequest();
