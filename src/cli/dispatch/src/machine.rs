@@ -4,6 +4,7 @@
 use gufo_program_model::{GufoCliBytes, GufoCliMachine, GufoCliMachineResultFn, GufoCliRdmaPort};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
+use std::path::PathBuf;
 
 use crate::clock::utc_now;
 use gufo_machine_inventory::{Compatibility, Fingerprint, GttAdvice, Inventory, Sysfs};
@@ -728,10 +729,11 @@ pub(crate) unsafe fn report(
     measure: MeasureFn,
     section: &[u8],
     json: bool,
+    data: PathBuf,
 ) -> Option<(Vec<u8>, bool)> {
     // Asks for the running servers while the host measures the machine.
-    let servers =
-        matches!(section, b"all" | b"inventory").then(|| std::thread::spawn(gufo_peers::list));
+    let servers = matches!(section, b"all" | b"inventory")
+        .then(|| std::thread::spawn(move || gufo_peers::list(&data)));
     let timestamp = utc_now();
     let render = |machine: &GufoCliMachine, inventory: &Inventory| {
         let texts = Texts::new(inventory, section, json);

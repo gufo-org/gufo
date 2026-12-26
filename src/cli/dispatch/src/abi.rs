@@ -107,6 +107,15 @@ impl CheckedHost<'_> {
         unsafe { crate::extensions::report(list, json) }
     }
 
+    /// The directory for the data of the user, as models and extensions use it;
+    /// empty when unknown.
+    fn user_data_directory(&self) -> std::path::PathBuf {
+        // SAFETY: run_command_line checked the host, whose caller keeps the
+        // table and its texts valid.
+        let found = unsafe { (*self.host.extension_config).user_data_directory.get() };
+        crate::args::os_string(found.unwrap_or_default()).into()
+    }
+
     /// Names the server of `request` to the others on this machine, which it
     /// joins once its model loads.
     fn join_peers(&self, request: &serve::Request) -> Option<gufo_peers::Running> {
@@ -116,6 +125,7 @@ impl CheckedHost<'_> {
         let observe_need = host.observe_need?;
         let (kind, model) = request.modality.identity();
         let running = gufo_peers::prepare(gufo_peers::Config {
+            data: self.user_data_directory(),
             version: String::from_utf8_lossy(self.release_version).into_owned(),
             kind,
             model,
@@ -377,8 +387,14 @@ impl Host for CheckedHost<'_> {
                 let measure =
                     self.host.model.diagnose_machine.expect("checked by run_command_line");
                 // SAFETY: the host's callback.
-                let report =
-                    unsafe { crate::machine::report(measure, &request.section, request.json) };
+                let report = unsafe {
+                    crate::machine::report(
+                        measure,
+                        &request.section,
+                        request.json,
+                        self.user_data_directory(),
+                    )
+                };
                 let Some((mut text, healthy)) = report else {
                     crate::dispatch::error(&[b"diagnose: missing collection result\n"]);
                     return 1;

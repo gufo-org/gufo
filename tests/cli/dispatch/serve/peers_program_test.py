@@ -2,7 +2,7 @@
 """How `gufo serve` processes find each other (src/serving/peers).
 
 Real servers with models that need no weights (services_program.cpp) start,
-end, are killed and are stopped, each scenario with a runtime directory of its
+end, are killed and are stopped, each scenario with a data directory of its
 own. The protocol itself is tested in the crate.
 
 Usage: peers_program_test.py <program>
@@ -28,19 +28,21 @@ LIMIT = 30
 
 
 class Bus:
-    """The servers of one runtime directory."""
+    """The servers of one data directory."""
 
     def __init__(self, program, root):
         self.program = program
         self.root = root
         self.directory = Path(root, "gufo", "peers")
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        self.socket = self.directory / f"bus-{boot}.sock"
         for model in ("model", "waits"):
             Path(root, model).mkdir()
 
     def start(self, name, model="model", **environment):
         server = Server(
             self.program, "rerank", self.root, "--served-model-name", name,
-            model=model, environment={"XDG_RUNTIME_DIR": self.root,
+            model=model, environment={"XDG_DATA_HOME": self.root,
                                       "GUFO_TEST_PEERS_BEAT_MS": str(BEAT_MS),
                                       **environment})
         server.name = name
@@ -50,7 +52,7 @@ class Bus:
         """What the host tells: its ID, and state and PID by name."""
         with contextlib.closing(socket.socket(socket.AF_UNIX)) as client:
             client.settimeout(1)
-            client.connect(str(self.directory / "bus.sock"))
+            client.connect(str(self.socket))
             line = json.loads(client.makefile().readline())
         members = [(member["status"], member["responding"])
                    for member in line["members"]]
@@ -260,16 +262,34 @@ def at_once(bus):
         bus.until(servers)
         for server in servers:
             kill(server)
-        assert (bus.directory / "bus.sock").exists()
+        assert bus.socket.exists()
+
+
+def replaced_socket(bus):
+    """A host whose socket became another file binds again, even if that file
+    got the same inode number."""
+    servers = [bus.start(name) for name in "ab"]
+    bus.until(servers)
+    before = bus.socket.stat()
+    os.utime(bus.socket, (0, 0))
+    deadline = time.monotonic() + LIMIT
+    while True:
+        with contextlib.suppress(FileNotFoundError):
+            if bus.socket.stat().st_mtime > 0:
+                break
+        assert time.monotonic() < deadline, before
+        time.sleep(0.005)
+    bus.until(servers)
+    end(*servers)
 
 
 def mute_host(bus):
     """A host that takes connections and never answers slows down nobody."""
     bus.directory.mkdir(parents=True, mode=0o700)
-    with (open(bus.directory / "bus.lock", "w") as lock,
+    with (open(bus.socket.with_suffix(".lock"), "w") as lock,
           contextlib.closing(socket.socket(socket.AF_UNIX)) as listener):
         fcntl.flock(lock, fcntl.LOCK_EX)
-        listener.bind(str(bus.directory / "bus.sock"))
+        listener.bind(str(bus.socket))
         listener.listen()
         servers = [bus.start(name) for name in "ab"]
         for server in servers:
@@ -301,7 +321,7 @@ def run(program, scenario):
 
 def main():
     scenarios = (three, killed_host, stopped_host, stopped_member, loading,
-                 too_large, at_once, mute_host, no_directory)
+                 too_large, at_once, replaced_socket, mute_host, no_directory)
     try:
         with ThreadPoolExecutor(4) as pool:
             for result in [pool.submit(run, sys.argv[1], scenario)

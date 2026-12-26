@@ -667,6 +667,7 @@ dependencies = [
  "gufo-json",
  "gufo-machine-inventory",
  "gufo-testing",
+ "libc",
  "tokio",
 ]
 

@@ -20,6 +20,7 @@
 #include "gufo/ext/memory_need.hpp"
 #include "gufo/ext/registry.hpp"
 #include "src/formats/json/cpp/json.hpp"
+#include "src/platform/os/fs.hpp"
 #include "src/serving/launch/serve_launch.hpp"
 #include "src/serving/program/model/cpp/cli_host.hpp"
 #include "src/serving/program/model/cpp/loaded_text.hpp"
@@ -241,7 +242,7 @@ void GufoCliArgument(const char* argument, void* context,
 }
 
 std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
-  const GufoExtensionConfig config{};
+  GufoExtensionConfig config{};
   const GufoExtensionHost extensions{};
   GufoCliTranscribeHost transcribe{};
   auto& t = transcribe;
@@ -278,6 +279,9 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
   if (const char* beat = std::getenv("GUFO_TEST_PEERS_BEAT_MS")) {
     peers.beat_ms = static_cast<std::uint32_t>(std::stoul(beat));
     host.model.peers = &peers;
+    static const std::string data = platform::UserDataDirectory().string();
+    config.user_data_directory = {
+        reinterpret_cast<const std::uint8_t*>(data.data()), data.size()};
     // A machine of its own, as nothing else is known of the real one.
     if (std::getenv("GUFO_TEST_PEERS_AVAILABLE_GIB"))
       peers.machine = [](GufoCliPeersMachine* found) noexcept {

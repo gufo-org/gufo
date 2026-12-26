@@ -77,7 +77,7 @@ COMMAND_LINES = [
 def environment(directory):
     """Nothing from the user's: no installed modules, models or settings."""
     keep = ("PATH", "LD_LIBRARY_PATH", "SYSTEMROOT", "SystemRoot", "TEMP",
-            "TMP", "XDG_RUNTIME_DIR", "ASAN_OPTIONS", "LSAN_OPTIONS", "UBSAN_OPTIONS")
+            "TMP", "ASAN_OPTIONS", "LSAN_OPTIONS", "UBSAN_OPTIONS")
     env = {name: os.environ[name] for name in keep if name in os.environ}
     env.update(HOME=directory, USERPROFILE=directory, LOCALAPPDATA=directory,
                XDG_DATA_HOME=directory, XDG_CACHE_HOME=directory,
