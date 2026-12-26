@@ -16,6 +16,7 @@
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/platform/os/shutdown_signal.hpp"
 #include "src/runtime/diagnostics/gpu_queues.hpp"
+#include "src/runtime/diagnostics/host_pin.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/api_host.hpp"
 #include "src/serving/api/server_process.hpp"
@@ -40,6 +41,18 @@ std::optional<ServeResult> Launch(ServeLaunchContext& context,
 std::optional<ServeResult> Launch(ServeLaunchContext& context,
                                   ModelServeConfig& config) {
   return LaunchModelServer(context, config);
+}
+
+/// A refusal is no warning: container profiles often refuse, and only the
+/// limit is the user's to raise.
+void LogHostPinFailure(const platform::HostPinTrial& trial) noexcept {
+  try {
+    Logger::Log(diagnostics::HostPinHitsLimit(trial) ? LogLevel::kWarn
+                                                     : LogLevel::kInfo,
+                "memory", diagnostics::DescribeHostPinFailure(trial));
+  } catch (const std::exception&) {
+    // A log line never stops a load.
+  }
 }
 
 ext::Capability CapabilityOf(const TextServeConfig& /*config*/) {
@@ -187,6 +200,13 @@ bool ServeLaunchContext::PrepareServerOptions(
   if (plan.may_exceed_budget) {
     Logger::Warn("gpu", diagnostics::DescribeQueuePressure(plan));
   }
+  // One line at most: when the trial passes, the first buffer that cannot be
+  // pinned still tells.
+  const auto pin = platform::TryPinHostPages(diagnostics::kHostPinTrialBytes);
+  if (pin && !pin->pinned)
+    LogHostPinFailure(*pin);
+  else if (pin)
+    platform::ReportNextPinFailure(LogHostPinFailure);
   // Deliberately emitted before the model opens: a load that fails or hangs
   // never reaches the INFO `event=listening` banner of the server, so
   // this is the only record of the resolved options and the armed threshold.

@@ -119,6 +119,8 @@ def masked(data, directory):
                   text)
     # Other processes' GPU queues can add this warning.
     text = re.sub(r"(?m)^.*event=queue_budget_exceeded.*\n", "", text)
+    # Depends on the locked-memory limit of the machine.
+    text = re.sub(r"(?m)^.*cannot pin host memory.*\n", "", text)
     # Of a log line the event and its kind.
     return re.sub(r"(?m)^[\d-]+ [\d:]+ (\[[A-Z]+\] \[\w+\] event=\w+(?: kind=\w+)?).*$",
                   r"<time> \1", text)

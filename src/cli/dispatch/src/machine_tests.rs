@@ -1,6 +1,8 @@
 use super::*;
 use gufo_machine_inventory::{Gtt, Host};
-use gufo_program_model::{GufoCliBytes, GufoCliMachine, GufoCliNpu, GufoCliRdmaPort};
+use gufo_program_model::{
+    GufoCliBytes, GufoCliHostPin, GufoCliMachine, GufoCliNpu, GufoCliRdmaPort,
+};
 
 const GIB: u64 = 1 << 30;
 
@@ -71,6 +73,7 @@ fn a_section_has_its_checks_in_order() {
     let mut machine = strix_halo();
     machine.npu = Some(Npu::default());
     machine.rdma = Some(Rdma::Devices(Vec::new()));
+    machine.host_pin = Some(HostPin::default());
     machine.gtt = Some(GttAdvice {
         total_bytes: 124 * GIB,
         used_bytes: 0,
@@ -79,7 +82,18 @@ fn a_section_has_its_checks_in_order() {
         below_recommended: false,
         bios_reserve: false,
     });
-    let all = ["platform", "system", "cpu", "memory", "gpu", "gtt", "npu", "rdma", "toolchain"];
+    let all = [
+        "platform",
+        "system",
+        "cpu",
+        "memory",
+        "gpu",
+        "gtt",
+        "pinning",
+        "npu",
+        "rdma",
+        "toolchain",
+    ];
     assert_eq!(names(&machine, "all"), all);
     assert_eq!(names(&machine, "inventory"), all);
     assert_eq!(names(&strix_halo(), "platform"), ["platform"]);
@@ -402,4 +416,50 @@ fn a_section_gets_its_gtt_and_the_npu_state() {
         let read = unsafe { Machine::read(&machine, &inventory, &texts, "", b"npu") };
         assert_eq!(read.npu.unwrap().opened, opened);
     }
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn memory_that_cannot_be_pinned_warns_and_does_not_fail() {
+    let mut machine = strix_halo();
+    machine.host_pin = Some(HostPin { trial_bytes: 16 << 20, limit_bytes: None, failure: None });
+    let report = Report::new(&machine, b"gpu");
+    let check = report.checks.last().unwrap();
+    assert_eq!((check.name, check.status), ("pinning", Status::Pass));
+    assert_eq!(text(&check.message), "Host memory can be pinned (a 16 MiB trial)");
+    let pair = |key: &str, value: &str| (key.to_owned(), value.to_owned());
+    assert_eq!(
+        details(check),
+        [pair("lockedMemoryLimitBytes", "unlimited"), pair("trialBytes", "16777216")]
+    );
+
+    let inventory = Inventory::collect(&Sysfs::new("none", "none"), &Host::default());
+    let texts = Texts::new(&inventory, b"gpu", false);
+    let mut pin = GufoCliHostPin {
+        pinned: false,
+        trial_bytes: 16 << 20,
+        limit_bytes: 8 << 20,
+        failure: GufoCliBytes::new(b"cannot pin"),
+    };
+    // SAFETY: zeros are null pointers.
+    let mut host: GufoCliMachine = unsafe { std::mem::zeroed() };
+    host.host_pin = &raw const pin;
+    // SAFETY: what `host` points to is alive.
+    let read = unsafe { Machine::read(&host, &inventory, &texts, "", b"gpu") };
+    machine.host_pin = read.host_pin;
+    let report = Report::new(&machine, b"gpu");
+    assert_eq!(report.status, Status::Warn);
+    assert!(report.errors.is_empty());
+    let check = report.checks.last().unwrap();
+    assert_eq!((check.name, check.status), ("pinning", Status::Warn));
+    assert_eq!(text(&check.message), "cannot pin");
+    assert_eq!(details(check)[0], pair("lockedMemoryLimitBytes", "8388608"));
+    let json = text(&report.json());
+    assert!(json.contains("\"name\": \"pinning\",\n      \"status\": \"WARN\""), "{json}");
+
+    (pin.pinned, pin.limit_bytes) = (true, u64::MAX);
+    host.host_pin = &raw const pin;
+    // SAFETY: as above.
+    let read = unsafe { Machine::read(&host, &inventory, &texts, "", b"gpu") }.host_pin.unwrap();
+    assert!(read.failure.is_none() && read.limit_bytes.is_none());
 }

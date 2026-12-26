@@ -156,10 +156,19 @@ pub struct GufoCliRdma {
 }
 
 #[repr(C)]
+pub struct GufoCliHostPin {
+    pub pinned: bool,
+    pub trial_bytes: u64,
+    pub limit_bytes: u64,
+    pub failure: GufoCliBytes,
+}
+
+#[repr(C)]
 pub struct GufoCliMachine {
     pub host: *const GufoMachineHost,
     pub npu: *const GufoCliNpu,
     pub rdma: *const GufoCliRdma,
+    pub host_pin: *const GufoCliHostPin,
 }
 
 pub type GufoCliMachineResultFn = Option<unsafe extern "C" fn(*mut c_void, *const GufoCliMachine)>;

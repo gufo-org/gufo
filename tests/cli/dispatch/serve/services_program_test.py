@@ -60,6 +60,7 @@ def masked(text, directory):
             (directory, "<dir>"),
             (r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d ", ""),
             (r"[^\n]*event=queue_budget[^\n]*\n", ""),
+            (r"[^\n]*cannot pin host memory[^\n]*\n", ""),
             (r"127\.0\.0\.1:\d+", "<address>"), (r"port=\d+", "port=N"),
             (r"req[-_][0-9a-f-]+", "<id>"),
             (r" (?:gpu|gtt)_\w+=\d+", ""),

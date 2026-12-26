@@ -39,6 +39,9 @@ inline void RecordLog(std::string log, const fs::path& base) {
   // Other processes' queues can add a warning.
   log = std::regex_replace(
       log, std::regex(R"([^\n]*event=queue_budget_exceeded[^\n]*\n)"), "");
+  // Depends on the locked-memory limit of the machine.
+  log = std::regex_replace(
+      log, std::regex(R"([^\n]*cannot pin host memory[^\n]*\n)"), "");
   log = std::regex_replace(log, std::regex(R"(event=queue_budget[^\n]*)"),
                            "event=queue_budget ...");
   // GPU memory fields depend on the build and the driver.

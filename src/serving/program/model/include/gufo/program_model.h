@@ -630,11 +630,22 @@ typedef struct GufoCliRdma {
   size_t device_count;
 } GufoCliRdma;
 
+/* Whether host memory can be pinned for the GPU, by a trial. */
+typedef struct GufoCliHostPin {
+  bool pinned;
+  uint64_t trial_bytes;
+  /* The locked-memory limit; UINT64_MAX when there is none. */
+  uint64_t limit_bytes;
+  GufoCliBytes failure; /* empty when pinned */
+} GufoCliHostPin;
+
 typedef struct GufoCliMachine {
   const GufoMachineHost* host;
   /* Null when the section leaves them out. */
   const GufoCliNpu* npu;
   const GufoCliRdma* rdma;
+  /* Also null where nothing can be tried, as on Windows. */
+  const GufoCliHostPin* host_pin;
 } GufoCliMachine;
 
 typedef void (*GufoCliMachineResultFn)(void* context,
