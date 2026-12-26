@@ -30,6 +30,10 @@ gufo_add_test(qwen3_tts_prefix_cache_test
   SOURCES prefix_cache_test.cpp
   LABELS cpu models qwen3-tts)
 
+gufo_add_test(qwen3_tts_stream_chunks_test
+  SOURCES stream_chunks_test.cpp
+  LABELS cpu models qwen3-tts)
+
 gufo_add_test(qwen3_tts_text_wait_test
   SOURCES text_wait_test.cpp
   LABELS cpu models qwen3-tts)
