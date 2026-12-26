@@ -65,7 +65,7 @@ Decisions behind the current engine, made on the extension before the port
     pointer per row (another 2 to 4%).
 
   No GEMM spills, all use at most 232 VGPRs, and one kernel per epilogue serves
-  every token count. Four GEMM stages of the 40 × 1,070 request, same machine
+  every token count (short batches: see below). Four GEMM stages of the 40 × 1,070 request, same machine
   and build: 1,213 ms to 982 ms.
 
   | Served request (HTTP, two alternating pairs) | Before | After |
@@ -114,6 +114,12 @@ Decisions behind the current engine, made on the extension before the port
   or by tokens: up to 60% slower for down, because every block reads its token
   rows again. Between 1,300 and 2,600 tokens the split with full-size blocks
   gains at most 2% of a request and would add a second limit.
+- **qkv epilogue without the shared LDS stage.** The epilogue (qk-norm, RoPE,
+  fragment writes) takes about 60 of the 275 ms of qkv at 40 × 1,070; without
+  its sine and cosine about 10 ms less. Two waves that exchange their halves of
+  a row, with a 4 MiB cos/sin table, are byte-identical but slower: 301 ms, 296
+  ms with positions, slots and table rows loaded ahead, 348 ms as one loop over
+  the rows. The table alone in the present epilogue was not tried.
 - **A bigger GEMM wave tile:** needs more than 256 VGPRs and spills.
 - **Transposing V store, interleaved qk-norm + RoPE chains** in the qkv
   epilogue: exact but slower (342 and 341 ms against 333 ms).
