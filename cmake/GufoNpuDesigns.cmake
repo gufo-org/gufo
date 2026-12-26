@@ -16,7 +16,8 @@ include_guard(GLOBAL)
 set(GUFO_NPU_KERNELS
   "${CMAKE_CURRENT_LIST_DIR}/../src/platform/npu/kernels"
   "${CMAKE_CURRENT_LIST_DIR}/../src/families/qwen/npu/kernels"
-  "${CMAKE_CURRENT_LIST_DIR}/../src/models/qwen3_asr/npu/kernels")
+  "${CMAKE_CURRENT_LIST_DIR}/../src/models/qwen3_asr/npu/kernels"
+  "${CMAKE_CURRENT_LIST_DIR}/../src/models/embedding_gemma2/npu/kernels")
 set(_gufo_npu_kernels)
 foreach(kernels IN LISTS GUFO_NPU_KERNELS)
   get_filename_component(kernels "${kernels}" ABSOLUTE)

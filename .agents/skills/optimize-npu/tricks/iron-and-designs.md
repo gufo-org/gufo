@@ -36,3 +36,11 @@ Choose the simplest design architecture that hits the target:
   - **Flush after direct reads:** Encrypted disks (`dm-crypt`) write through the CPU cache — explicitly flush/sync before NPU consumption.
 - **Split prefill row variants cleanly (`M = 128, 256, 512, 1024`):**
   - Keep a smaller prefill variant (e.g., `M = 128` or `256`) so short prompts do not pay full 1024-row padding; always rebuild *every* variant when changing shared schedules (stale variants silently break).
+- **Whole encoders of any length in one dispatch (`gemma2enc`):**
+  - All row variants share one xclbin and differ in their instruction streams, so changing the length is free. Let a core take any number of row sweeps (a counter, not a power of two): 15 variants instead of 11 took a 2,292-token text from 156 to 118 ms.
+  - Describe a phase's transfers while the phase before runs: the command processor needs longer for them than the cores for a short phase (25.3 → 24.0 ms at 512 rows).
+  - Give the memory tiles descriptors that send only the used part of a core's output. The array writes to memory at ~40 GB/s, so padding costs time (20.1 → 19.1 ms at 512 rows).
+  - In windowed attention, transfer only the band of keys that a row sweep can reach (4,096 rows: 220 → 169 ms, same bits).
+- **Masked is not absent:** a masked key's weight e^-87 is 2^-126, and 2^-126 × inf is NaN. Give rows past the text valid inputs, and never let bfp16 scratch of one variant lie where another variant reads bf16. A NaN written once stays in the buffers, so test variants in mixed order, long before short.
+- **Check a runtime sequence without the NPU:** run the design's Python with stand-ins for IRON's `Program`, FIFOs and tasks, record every buffer descriptor, and replay them in order. That finds reads of stale or half-written data, transfers that cross a buffer's end and wrong object counts in seconds; a hang on the device tells nothing.
+- **Fold a norm's factor into the next matrix only with balanced channels:** columns that share a bfp16 exponent lose the bits of the small ones (it doubled the loss for EmbeddingGemma 2). Else apply it on the core.

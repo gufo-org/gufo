@@ -262,23 +262,48 @@ No overall speedup is claimed and the initial flags are not discarded.
 
 ## NPU
 
-Measured on November 13, 2026 on the same Strix Halo with `gufo serve
-embedding --npu` (XDNA NPU, `HIP_VISIBLE_DEVICES=-1`) against the GPU on the
-same build, with `http_bench.py`. The rows are text. Golden-fixture cosine
-against float32 is at least 0.99931.
+Measured on December 25, 2026 on the same Strix Halo with `gufo serve embedding
+--npu` (XDNA NPU and CPU, no GPU) against the GPU on the same build, with
+`http_bench.py`: the median of a request, or the tokens per second of 16
+clients. "Before" is main on that day, which took about 190 NPU dispatches per
+text and ran norms and softmax on the CPU.
 
-| Concurrency × inputs × words | GPU | NPU | NPU / GPU |
+| Concurrency × inputs × words | GPU | NPU before | NPU |
 | --- | ---: | ---: | ---: |
-| 1 × 1 × 16 (40 tokens) | 6.4 ms | 26.8 ms | 24% |
-| 1 × 1 × 128 (404 tokens) | 12.8 ms | 85.6 ms | 15% |
-| 1 × 1 × 512 (1,940 tokens) | 56 ms | 291 ms | 19% |
-| 1 × 1 × 2100 (8,072 tokens) | 322 ms | 1,039 ms | 31% |
-| 1 × 32 × 128 (15,670 tokens) | 377 ms (41.5k tokens/s) | 1,255 ms (12.5k tokens/s) | 30% |
-| 16 × 8 × 128 (3,495 tokens) | 42.2k tokens/s | 12.5k tokens/s | 30% |
+| 1 × 1 × 4 (10 tokens) | 6.0 ms | 21.4 ms | 3.9 ms |
+| 1 × 1 × 16 (40 tokens) | 6.3 ms | 23.8 ms | 6.4 ms |
+| 1 × 1 × 128 (404 tokens) | 13.0 ms | 67.9 ms | 21.5 ms |
+| 1 × 1 × 512 (1,940 tokens) | 57 ms | 147 ms | 84 ms |
+| 1 × 1 × 1000 (3,886 tokens) | 126 ms | 314 ms | 179 ms |
+| 1 × 1 × 2100 (8,072 tokens) | 330 ms | 684 ms | 406 ms |
+| 1 × 32 × 16 (1,880 tokens) | 45 ms | 107 ms | 102 ms |
+| 1 × 32 × 128 (15,670 tokens) | 374 ms (41.8k tokens/s) | 779 ms (20.1k tokens/s) | 716 ms (21.9k tokens/s) |
+| 16 × 1 × 16 (40 tokens) | 27.3k tokens/s | 1.5k tokens/s | 14.8k tokens/s |
+| 16 × 8 × 128 (3,495 tokens) | 42.7k tokens/s | 17.7k tokens/s | 25.3k tokens/s |
 
-Matrix products run on `gufo::npu::BfpGemm`; norms, activations and the
-softmax on the CPU, which limits the NPU path: host memory traffic and about
-190 dependent NPU dispatches per request. See [the NPU notes](../../npu.md).
+Media, one request at a time, the server's decoding and preprocessing included:
+
+| Request | GPU | NPU before | NPU |
+| --- | ---: | ---: | ---: |
+| 640 × 480 image | 503 ms | 627 ms | 196 ms |
+| 8 images of 640 × 480 | 4,126 ms | 4,762 ms | 1,138 ms |
+| Spoken clip (254 tokens) | 97 ms | 132 ms | 105 ms |
+
+- A short text after nine idle seconds takes 4.0 ms, before 134 ms: it does not
+  wait for the NPU to wake.
+- Twelve-word queries beside two clients that send 32 texts of 512 words each
+  take 8.3 ms, before 8.4 s.
+- The first embedding after a start comes 0.7 s after the process, before 0.8.
+  Resident memory is 2.3 GiB after the start and 2.4 GiB after the requests of
+  the first table, before 2.8 and 5.8 GiB. The image and audio towers add 1.6 GiB
+  on first use.
+- Work moved from the CPU to the NPU for long texts and to the CPU for short
+  ones: a request of 8,072 tokens takes 0.3 s of CPU time, before 8.9, and 32
+  texts of 16 words 1.7 s, before 1.1.
+
+Cosine to the float32 reference over the golden fixture is at least 0.99965
+(before 0.99902), and on average 0.999962 (0.999737). See
+[experiments](EXPERIMENTS.md#npu) for what decides the speed.
 
 Images, audio and video also run on the NPU. On December 15, 2026, with v0.42.0
 on gpuworker03 and the GPU off, one request for each returned 200 and the same

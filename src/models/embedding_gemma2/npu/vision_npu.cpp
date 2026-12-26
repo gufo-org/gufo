@@ -1,6 +1,7 @@
 #include "src/models/embedding_gemma2/npu/vision_npu.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -8,10 +9,15 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <exception>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 #include "src/models/embedding_gemma2/loader.hpp"
+#include "src/models/embedding_gemma2/npu/patch_attention.hpp"
 #include "src/models/embedding_gemma2/tensor.hpp"
 
 namespace gufo::models::embedding_gemma2::npu {
@@ -21,6 +27,7 @@ namespace {
 
 constexpr std::size_t kWidth = 768, kHeads = 12, kHeadDim = 64, kFfn = 3072;
 constexpr std::size_t kLayers = 16, kText = 512, kTableRows = 10240;
+constexpr std::size_t kGates = 64;  // of a tile of outputs, then their factors
 constexpr float kEps = 1e-6f, kRopeTheta = 100.0f;
 // Attention scores held at once (floats): bounds the heads per pass.
 constexpr std::size_t kScoreBudget = std::size_t(96) << 20;
@@ -44,27 +51,15 @@ struct Layer {
 
 struct VisionTower::Impl {
   gufo::npu::BfpGemm& gemm;
-  gufo::npu::BfpGemm::Scratch scratch;
   int input, projection;
   std::vector<std::uint16_t> table;  // [2][10240][768] bf16
   std::vector<Layer> layers;
-  // Request buffers, kept across requests.
-  std::vector<float> pixels, state, normed, qkv, q, k, v, context, tmp, gate_up,
-      act, pooled, features;
-  std::vector<std::uint16_t> q16, scores16;
+  std::vector<std::unique_ptr<Pass>> passes;  // kept across requests
+  std::mutex attending;  // the cores do it for one image at a time
 
   explicit Impl(gufo::npu::BfpGemm& g) : gemm(g) {}
 
-  // GUFO_NPU_PROFILE: per-stage milliseconds of the last image.
   bool profile{std::getenv("GUFO_NPU_PROFILE") != nullptr};
-  double t_gemm{}, t_qk{}, t_soft{}, t_pv{}, t_host{};
-  using Clock = std::chrono::steady_clock;
-  // Process CPU seconds (every thread on Linux), for the profile.
-  static double Cpu() { return double(std::clock()) / CLOCKS_PER_SEC; }
-  double c_gemm{}, c_qk{}, c_soft{}, c_pv{};
-  static double Ms(Clock::time_point a) {
-    return std::chrono::duration<double, std::milli>(Clock::now() - a).count();
-  }
 
   void Load(const std::string& model_dir) {
     auto loaded = LoadModelDirectory(model_dir, true, false);
@@ -89,6 +84,19 @@ struct VisionTower::Impl {
       }
       return gemm.UploadBf16(n, k, rows);
     };
+    // Outputs [64 gates | their 64 up] and so on: an output tile holds both.
+    auto upload_gated = [&](const std::string& gate, const std::string& up) {
+      const Tensor* halves[] = {&find(gate), &find(up)};
+      const std::size_t outputs = halves[0]->shape[0], k = halves[0]->shape[1];
+      std::vector<std::uint16_t> rows(2 * outputs * k);
+      for (std::size_t o = 0; o < 2 * outputs; ++o)
+        std::memcpy(&rows[o * k],
+                    reinterpret_cast<const std::uint16_t*>(
+                        halves[o / kGates % 2]->data) +
+                        (o / (2 * kGates) * kGates + o % kGates) * k,
+                    k * 2);
+      return gemm.UploadBf16(int(2 * outputs), int(k), rows);
+    };
     input = upload({"vision_tower.patch_embedder.input_proj.weight"});
     projection = upload({"embed_vision.embedding_projection.weight"});
     const Tensor& t =
@@ -105,8 +113,8 @@ struct VisionTower::Impl {
                       p + "self_attn.k_proj.linear.weight",
                       p + "self_attn.v_proj.linear.weight"});
       l.o = upload({p + "self_attn.o_proj.linear.weight"});
-      l.gate_up = upload(
-          {p + "mlp.gate_proj.linear.weight", p + "mlp.up_proj.linear.weight"});
+      l.gate_up = upload_gated(p + "mlp.gate_proj.linear.weight",
+                               p + "mlp.up_proj.linear.weight");
       l.down = upload({p + "mlp.down_proj.linear.weight"});
       l.input_norm = ToFloat(find(p + "input_layernorm.weight"));
       l.post_attn_norm = ToFloat(find(p + "post_attention_layernorm.weight"));
@@ -116,7 +124,34 @@ struct VisionTower::Impl {
       l.k_norm = ToFloat(find(p + "self_attn.k_norm.weight"));
       layers.push_back(std::move(l));
     }
-    scratch = gemm.NewScratch(kScratchBytes);
+  }
+};
+
+// One image's way through the tower.
+struct VisionTower::Pass {
+  Impl& tower;
+  gufo::npu::BfpGemm& gemm;
+  // The attention on the CPU; none where it can't: on the NPU.
+  std::unique_ptr<PatchAttention> attention;
+  gufo::npu::BfpGemm::Scratch scratch;
+  std::vector<float> pixels, state, q, k, v, pooled;
+  std::vector<std::uint16_t> normed16, qkv16, context16, added16, act16, q16,
+      scores16;
+  explicit Pass(Impl& t) : tower(t), gemm(t.gemm) {
+    if (PatchAttention::Supported())
+      attention = std::make_unique<PatchAttention>();
+    else
+      scratch = gemm.NewScratch(kScratchBytes);
+  }
+
+  // GUFO_NPU_PROFILE: per-stage milliseconds of the last image.
+  double t_gemm{}, t_qk{}, t_soft{}, t_pv{}, t_host{};
+  using Clock = std::chrono::steady_clock;
+  // Process CPU seconds (every thread on Linux), for the profile.
+  static double Cpu() { return double(std::clock()) / CLOCKS_PER_SEC; }
+  double c_gemm{}, c_qk{}, c_soft{}, c_pv{};
+  static double Ms(Clock::time_point a) {
+    return std::chrono::duration<double, std::milli>(Clock::now() - a).count();
   }
 
   // Axial RoPE: per head, channels [0, 32) rotate by the patch's column and
@@ -160,6 +195,55 @@ struct VisionTower::Impl {
     });
   }
 
+  // Output tiles copied into rows `width` apart.
+  static gufo::npu::BfpGemm::Epilogue CopyTo(std::uint16_t* out,
+                                             std::size_t width) {
+    return [=](int r0, int rows, int n0, int w, const std::uint16_t* tile) {
+      for (int i = 0; i < rows; ++i)
+        std::memcpy(out + std::size_t(r0 + i) * width + std::size_t(n0),
+                    tile + std::size_t(i) * 128, std::size_t(w) * 2);
+    };
+  }
+  // act(gate) times what it gates, of tiles of both.
+  gufo::npu::BfpGemm::Epilogue Gated() {
+    return [out = act16.data()](int r0, int rows, int n0, int w,
+                                const std::uint16_t* tile) {
+      float both[2 * kGates], gated[kGates];
+      for (int i = 0; i < rows; ++i) {
+        host::Bf16ToFloat(tile + std::size_t(i) * 128, both, std::size_t(w));
+        host::GatedRows(both, 0, both + kGates, 0, gated, 0, 1, kGates,
+                        host::Activation::kGeluTanh);
+        host::FloatToBf16(
+            gated, out + std::size_t(r0 + i) * kFfn + std::size_t(n0) / 2,
+            kGates);
+      }
+    };
+  }
+  void Product(int matrix, const std::uint16_t* x, std::size_t rows,
+               const gufo::npu::BfpGemm::Epilogue& epilogue) {
+    const auto start = Clock::now();
+    const double cpu = Cpu();
+    gemm.Run(gufo::npu::BfpGemm::Call{matrix, nullptr, int(rows), nullptr, x,
+                                      &epilogue});
+    t_gemm += Ms(start);
+    c_gemm += Cpu() - cpu;
+  }
+  // state += norm(added), and the next product's input.
+  void Add(std::size_t n, const std::vector<float>& norm,
+           const std::vector<float>* next) {
+    host::ParallelFor(n, 16, [&](std::size_t b, std::size_t e) {
+      std::vector<float> row(kWidth);
+      for (std::size_t r = b; r < e; ++r) {
+        float* x = &state[r * kWidth];
+        host::Bf16ToFloat(&added16[r * kWidth], row.data(), kWidth);
+        host::AddNormRows(x, row.data(), 1, kWidth, norm.data(), kEps, 1.0f);
+        if (next)
+          host::RmsNormRowsBf16(x, &normed16[r * kWidth], 1, kWidth,
+                                next->data(), kEps);
+      }
+    });
+  }
+
   static void Grow16(std::vector<std::uint16_t>& v, std::size_t n) {
     if (v.size() < n)
       v.resize(n);
@@ -171,7 +255,28 @@ struct VisionTower::Impl {
 
   // Bidirectional attention over the image's patches, scale 1: per head,
   // scores = Q K^T and context = P V on the NPU, the softmax on the CPU.
-  void Attention(std::size_t n) {
+  void Attention(const Layer& l, std::size_t n, std::size_t columns) {
+    Grow(q, n * kWidth);
+    Grow(k, n * kWidth);
+    Grow(v, n * kWidth);
+    // Per-head norms (q, k weighted; v unweighted), then axial RoPE: the
+    // first 32 channels of a head rotate by x, the last 32 by y.
+    host::ParallelFor(n, 16, [&](std::size_t b, std::size_t e) {
+      std::vector<float> row(3 * kWidth);
+      for (std::size_t r = b; r < e; ++r) {
+        host::Bf16ToFloat(&qkv16[r * 3 * kWidth], row.data(), 3 * kWidth);
+        host::RmsNormRows(&row[0], &q[r * kWidth], kHeads, kHeadDim,
+                          l.q_norm.data(), kEps);
+        host::RmsNormRows(&row[kWidth], &k[r * kWidth], kHeads, kHeadDim,
+                          l.k_norm.data(), kEps);
+        host::RmsNormRows(&row[2 * kWidth], &v[r * kWidth], kHeads, kHeadDim,
+                          nullptr, kEps);
+      }
+    });
+    AxialRope(n, columns);
+    host::RoundBf16(q.data(), n * kWidth);
+    host::RoundBf16(k.data(), n * kWidth);
+    host::RoundBf16(v.data(), n * kWidth);
     const std::size_t per_head = n * n;
     // Scratch bytes per head: keys (n outputs x 64) and values (64 x n), as
     // BfpGemm pads them (1024-output groups, 512-input blocks).
@@ -238,18 +343,9 @@ struct VisionTower::Impl {
       });
       t_soft += Ms(t);
       c_soft += Cpu() - c;
-      // context = P V, written straight into the context rows as bf16 values.
-      for (std::size_t j = 0; j < hs; ++j) {
-        float* ctx = context.data() + (h0 + j) * kHeadDim;
-        epilogues[j] = [ctx](int r0, int rows, int n0, int w,
-                             const std::uint16_t* t) {
-          for (int i = 0; i < rows; ++i)
-            host::Bf16ToFloat(
-                t + std::size_t(i) * 128,
-                ctx + std::size_t(r0 + i) * kWidth + std::size_t(n0),
-                std::size_t(w));
-        };
-      }
+      // context = P V, written straight into the context rows.
+      for (std::size_t j = 0; j < hs; ++j)
+        epilogues[j] = CopyTo(&context16[(h0 + j) * kHeadDim], kWidth);
       calls.clear();
       for (std::size_t j = 0; j < hs; ++j)
         calls.push_back({values[j], nullptr, int(n), nullptr,
@@ -271,15 +367,11 @@ struct VisionTower::Impl {
       throw std::invalid_argument("embedding_gemma2: invalid image patches");
     Grow(pixels, n * kWidth);
     Grow(state, n * kWidth);
-    Grow(normed, n * kWidth);
-    Grow(qkv, n * 3 * kWidth);
-    Grow(q, n * kWidth);
-    Grow(k, n * kWidth);
-    Grow(v, n * kWidth);
-    Grow(context, n * kWidth);
-    Grow(tmp, n * kWidth);
-    Grow(gate_up, n * 2 * kFfn);
-    Grow(act, n * kFfn);
+    Grow16(normed16, n * kWidth);
+    Grow16(qkv16, n * 3 * kWidth);
+    Grow16(context16, n * kWidth);
+    Grow16(added16, n * kWidth);
+    Grow16(act16, n * kFfn);
 
     // Patch embedding: bf16(2 (p - 0.5)) x input_proj + x/y position rows.
     host::ParallelFor(n, 16, [&](std::size_t b, std::size_t e) {
@@ -287,12 +379,12 @@ struct VisionTower::Impl {
         pixels[i] = 2.0f * (image.pixels[i] - 0.5f);
       host::RoundBf16(pixels.data() + b * kWidth, (e - b) * kWidth);
     });
-    gemm.Run(input, pixels.data(), int(n), state.data());
+    gemm.Run(tower.input, pixels.data(), int(n), state.data());
     host::ParallelFor(n, 16, [&](std::size_t b, std::size_t e) {
       for (std::size_t p = b; p < e; ++p) {
-        const std::uint16_t* tx = table.data() + (p % columns) * kWidth;
+        const std::uint16_t* tx = tower.table.data() + (p % columns) * kWidth;
         const std::uint16_t* ty =
-            table.data() + (kTableRows + p / columns) * kWidth;
+            tower.table.data() + (kTableRows + p / columns) * kWidth;
         float* s = state.data() + p * kWidth;
         for (std::size_t c = 0; c < kWidth; ++c)
           s[c] += host::Bf16ToFloat(tx[c]) + host::Bf16ToFloat(ty[c]);
@@ -302,70 +394,35 @@ struct VisionTower::Impl {
     t_gemm = t_qk = t_soft = t_pv = 0;
     c_gemm = c_qk = c_soft = c_pv = 0;
     const double c0 = Cpu();
-    RopeTables(image.rows, columns);
+    if (attention)
+      attention->Begin(image.rows, columns, kRopeTheta);
+    else
+      RopeTables(image.rows, columns);
 
-    for (const Layer& l : layers) {
+    host::RmsNormRowsBf16(state.data(), normed16.data(), n, kWidth,
+                          tower.layers[0].input_norm.data(), kEps);
+    for (std::size_t i = 0; i < kLayers; ++i) {
+      const Layer& l = tower.layers[i];
       if (cancelled && cancelled())
         throw std::runtime_error("embedding_gemma2: request cancelled");
-      host::RmsNormRows(state.data(), normed.data(), n, kWidth,
-                        l.input_norm.data(), kEps);
-      host::RoundBf16(normed.data(), n * kWidth);
-      {
-        auto tg = Clock::now();
-        const double cg = Cpu();
-        gemm.Run(l.qkv, normed.data(), int(n), qkv.data());
-        t_gemm += Ms(tg);
-        c_gemm += Cpu() - cg;
+      Product(l.qkv, normed16.data(), n, CopyTo(qkv16.data(), 3 * kWidth));
+      if (attention) {
+        const auto start = Clock::now();
+        const double cpu = Cpu();
+        const std::lock_guard lock(tower.attending);
+        attention->Run(qkv16.data(), l.q_norm, l.k_norm, kEps,
+                       context16.data());
+        t_soft += Ms(start);
+        c_soft += Cpu() - cpu;
+      } else {
+        Attention(l, n, columns);
       }
-      // Per-head norms (q, k weighted; v unweighted), then axial RoPE: the
-      // first 32 channels of a head rotate by x, the last 32 by y.
-      host::ParallelFor(n, 16, [&](std::size_t b, std::size_t e) {
-        for (std::size_t r = b; r < e; ++r) {
-          const float* src = qkv.data() + r * 3 * kWidth;
-          host::RmsNormRows(src, q.data() + r * kWidth, kHeads, kHeadDim,
-                            l.q_norm.data(), kEps);
-          host::RmsNormRows(src + kWidth, k.data() + r * kWidth, kHeads,
-                            kHeadDim, l.k_norm.data(), kEps);
-          host::RmsNormRows(src + 2 * kWidth, v.data() + r * kWidth, kHeads,
-                            kHeadDim, nullptr, kEps);
-        }
-      });
-      AxialRope(n, columns);
-      host::RoundBf16(q.data(), n * kWidth);
-      host::RoundBf16(k.data(), n * kWidth);
-      host::RoundBf16(v.data(), n * kWidth);
-      Attention(n);
-      {
-        auto tg = Clock::now();
-        const double cg = Cpu();
-        gemm.Run(l.o, context.data(), int(n), tmp.data());
-        t_gemm += Ms(tg);
-        c_gemm += Cpu() - cg;
-      }
-      host::AddNormRows(state.data(), tmp.data(), n, kWidth,
-                        l.post_attn_norm.data(), kEps, 1.0f);
-      host::RmsNormRows(state.data(), normed.data(), n, kWidth,
-                        l.pre_ffn_norm.data(), kEps);
-      host::RoundBf16(normed.data(), n * kWidth);
-      {
-        auto tg = Clock::now();
-        const double cg = Cpu();
-        gemm.Run(l.gate_up, normed.data(), int(n), gate_up.data());
-        t_gemm += Ms(tg);
-        c_gemm += Cpu() - cg;
-      }
-      host::GatedRows(gate_up.data(), 2 * kFfn, gate_up.data() + kFfn, 2 * kFfn,
-                      act.data(), kFfn, n, kFfn, host::Activation::kGeluTanh);
-      host::RoundBf16(act.data(), n * kFfn);
-      {
-        auto tg = Clock::now();
-        const double cg = Cpu();
-        gemm.Run(l.down, act.data(), int(n), tmp.data());
-        t_gemm += Ms(tg);
-        c_gemm += Cpu() - cg;
-      }
-      host::AddNormRows(state.data(), tmp.data(), n, kWidth,
-                        l.post_ffn_norm.data(), kEps, 1.0f);
+      Product(l.o, context16.data(), n, CopyTo(added16.data(), kWidth));
+      Add(n, l.post_attn_norm, &l.pre_ffn_norm);
+      Product(l.gate_up, normed16.data(), n, Gated());
+      Product(l.down, act16.data(), n, CopyTo(added16.data(), kWidth));
+      Add(n, l.post_ffn_norm,
+          i + 1 < kLayers ? &tower.layers[i + 1].input_norm : nullptr);
     }
 
     // 3x3 average pool, x sqrt(768), unweighted RMS norm, bf16, projection.
@@ -388,9 +445,9 @@ struct VisionTower::Impl {
                       kEps);
     host::RoundBf16(pooled.data(), tokens * kWidth);
     std::vector<float> out(tokens * kText);
-    gemm.Run(projection, pooled.data(), int(tokens), out.data());
+    gemm.Run(tower.projection, pooled.data(), int(tokens), out.data());
     host::RoundBf16(out.data(), out.size());
-    if (profile) {
+    if (tower.profile) {
       const double total = Ms(t0);
       std::fprintf(stderr,
                    "embedding_gemma2 npu vision: %zu patches, %.1f ms: gemm "
@@ -411,9 +468,39 @@ VisionTower::VisionTower(gufo::npu::BfpGemm& gemm, const std::string& model_dir)
 
 VisionTower::~VisionTower() = default;
 
-std::vector<float> VisionTower::Run(const ImagePatches& image,
-                                    const std::function<bool()>& cancelled) {
-  return impl_->Run(image, cancelled);
+std::vector<std::vector<float>> VisionTower::Run(
+    std::span<const Image> images) {
+  Impl& m = *impl_;
+  std::vector<std::vector<float>> tokens(images.size());
+  // One's attention on the CPU overlaps the other's products on the NPU.
+  const std::size_t beside =
+      PatchAttention::Supported() ? std::min<std::size_t>(images.size(), 2) : 1;
+  while (m.passes.size() < beside)
+    m.passes.push_back(std::make_unique<Pass>(m));
+  std::atomic<std::size_t> next{0};
+  std::vector<std::exception_ptr> failures(beside);
+  const auto run = [&](std::size_t p) {
+    try {
+      std::optional<host::SharePool> share;
+      if (beside > 1)
+        share.emplace(unsigned(p), unsigned(beside));
+      for (std::size_t i; (i = next++) < images.size();)
+        tokens[i] = m.passes[p]->Run(*images[i].patches, images[i].cancelled);
+    } catch (...) {
+      failures[p] = std::current_exception();
+      next = images.size();
+    }
+  };
+  {
+    std::vector<std::jthread> others;
+    for (std::size_t p = 1; p < beside; ++p)
+      others.emplace_back(run, p);
+    run(0);
+  }
+  for (const std::exception_ptr& failure : failures)
+    if (failure)
+      std::rethrow_exception(failure);
+  return tokens;
 }
 
 }  // namespace gufo::models::embedding_gemma2::npu

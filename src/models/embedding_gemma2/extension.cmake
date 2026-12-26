@@ -76,11 +76,15 @@ gufo_extension_target(
     hip/blas.cpp
     hip/encoder_runtime.cpp
     npu/audio_npu.cpp
+    npu/encoder_cpu.cpp
+    npu/patch_attention.cpp
+    npu/encoder_layers.cpp
     npu/encoder_npu.cpp
     npu/vision_npu.cpp
     provider.cpp
   LINK_LIBRARIES
     gufo_embedding_gemma2
+    gufo_qwen_npu
     hip::host
     roc::hipblas
     roc::hipblaslt
@@ -100,4 +104,13 @@ if(TARGET gufo_embedding_gemma2_hip)
     ${GUFO_EXTENSION_BUILD_ROOT}/hip
   )
   target_compile_definitions(gufo_embedding_gemma2_hip PUBLIC ENGINE_ENABLE_HIP=1)
+  # AVX-512, checked at run time; x86-64 Linux only (a stub elsewhere).
+  if(NOT WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+    set_source_files_properties(
+      ${CMAKE_CURRENT_LIST_DIR}/npu/encoder_cpu.cpp
+      ${CMAKE_CURRENT_LIST_DIR}/npu/patch_attention.cpp
+      TARGET_DIRECTORY gufo_embedding_gemma2_hip
+      PROPERTIES COMPILE_OPTIONS
+        "-mavx2;-mfma;-mavx512f;-mavx512bw;-mavx512dq;-mavx512vl;-mavx512bf16;-O3")
+  endif()
 endif()

@@ -12,6 +12,7 @@ Empirically verified hardware constraints for AMD XDNA2 NPUs (8×4 AIE2P array, 
   - Inner wrap dimensions (`d0`, `d1`) are at most **1023**.
   - Iteration repeat count is at most **64** (`queue repeat = s3 - 1`).
   - Only the **outermost (iteration) dimension** may have stride `0`.
+  - A step is at most **2^20 words** (4 MiB): repeats that lie further apart fail when the instructions are generated, so split them into jobs.
   - Offsets are **int32 words**, keeping single buffers under **2 GiB** (use multi-buffer or 4 GiB arena addressing carefully where supported).
 
 ## 2. DRAM bandwidth, contiguous bursts, and firmware limits

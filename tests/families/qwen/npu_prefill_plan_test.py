@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Check the rolled schedules of the prefill and of the audio encoder against
-the layouts that their hosts read."""
+"""Check the rolled schedules of the prefill, of the audio encoder and of
+EmbeddingGemma 2's against the layouts that their hosts read."""
 
 import importlib.util
 from pathlib import Path
@@ -18,6 +18,7 @@ def load(name, path):
 
 PREFILL = load('prefill_plan', 'src/families/qwen/npu/kernels/qwen3pre')
 ENCODER = load('encoder_plan', 'src/models/qwen3_asr/npu/kernels/qwen3aud')
+EMBEDDING = load('embedding_plan', 'src/models/embedding_gemma2/npu/kernels/gemma2enc')
 
 
 def transfers(phases):
@@ -63,6 +64,29 @@ class PlanTest(unittest.TestCase):
                 self.check_weights(plan)
             layouts.append((plan.plan, plan.first_norm, plan.vectors, plan.b_size, plan.out))
         self.assertTrue(all(layout == layouts[0] for layout in layouts))
+
+    def test_embedding(self):
+        layouts, places = [], {}
+        for rows in EMBEDDING.VARIANTS:
+            plan = EMBEDDING.Plan(rows)
+            with self.subTest(rows=rows):
+                rolled = [phase for run in plan.schedule(range) for phase in run]
+                self.assertEqual(rolled, plan.phases[1:])
+                self.assertEqual(len(plan.codes()), 1 + 12 + 19)
+                # Each sweep of the context has every key of its queries' windows.
+                queries = plan.tile * EMBEDDING.COLS
+                for sweep, start in enumerate(plan.starts):
+                    first = sweep * queries
+                    self.assertLessEqual(start, max(0, first - EMBEDDING.WINDOW))
+                    self.assertGreaterEqual(start + plan.band,
+                                            min(rows, first + queries + EMBEDDING.WINDOW))
+            # The host writes the weights once for all variants, and what goes
+            # with the rows again when their places differ.
+            layouts.append((plan.plan, plan.first_norm, plan.vectors, plan.b_size))
+            layout = min(r for r in EMBEDDING.LAYOUTS if plan.room <= r)
+            places.setdefault(layout, []).append((plan.own, plan.qs))
+        self.assertTrue(all(layout == layouts[0] for layout in layouts))
+        self.assertTrue(all(place == same[0] for same in places.values() for place in same))
 
 
 if __name__ == '__main__':

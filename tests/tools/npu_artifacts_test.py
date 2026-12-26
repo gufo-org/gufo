@@ -161,7 +161,11 @@ class NpuArtifactsTest(unittest.TestCase):
             self.assertIn('qwen3pre/qwen3pre_256.bin.gz', names)
             self.assertIn('qwen3pre/qwen3pre_256.bin.sha256', names)
             self.assertNotIn('qwen3pre/qwen3pre_256.bin', names)
-            self.assertEqual(len(names), 57)
+            # The text encoder's variants share one program.
+            self.assertIn('gemma2enc/gemma2enc_8192.xclbin', names)
+            self.assertIn('gemma2enc/gemma2enc_256_plan.txt', names)
+            self.assertNotIn('gemma2enc/gemma2enc_256.xclbin', names)
+            self.assertEqual(len(names), 103)
             for name in names:
                 path = designs / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -175,7 +179,8 @@ class NpuArtifactsTest(unittest.TestCase):
             check_artifacts(installed, names)
             self.assertEqual(read_manifest(installed / 'npu-artifacts.txt'), names)
             self.assertFalse((installed / 'qwen3dec/debug.mlir').exists())
-            # Windows names the dispatch libraries for what they are: DLLs.
+            # Windows names the dispatch libraries for what they are: DLLs. It has
+            # no host part for the text encoder's layers.
             build = root / 'windows-manifest'
             with patch.dict(os.environ, {'PEANO_INSTALL_DIR': str(root), 'PYTHONPATH': str(root)}):
                 # A Linux runner has no clang-cl or cl to find; nothing compiles here.
@@ -183,7 +188,8 @@ class NpuArtifactsTest(unittest.TestCase):
                           f'-DGUFO_IRON_PYTHON={sys.executable}')
             windows_names = read_manifest(build / 'npu-artifacts.txt')
             self.assertEqual(sorted(windows_names), sorted(
-                name.replace('_dispatch.so', '_dispatch.dll') for name in names))
+                name.replace('_dispatch.so', '_dispatch.dll') for name in names
+                if not name.startswith('gemma2enc/')))
             designs = root / 'windows-designs'
             for name in windows_names:
                 path = designs / name

@@ -25,3 +25,25 @@
 | Independent Gemma4 frontend | Retained. Semicausal periodic-Hann magnitude/HTK features match the pinned official extractor within 4.77e-7, with exact masks and counts. Whisper/ASR preprocessing is not substituted. |
 | Lazy float32 audio tower and projector | Retained. BF16 checkpoint weights widen once; audio owns reusable bounded scratch and loads only when requested. Independent encoder/projector fixtures and ten final-vector probes pass. Isolated load allocation delta is 1.31 GiB; a one-second clip takes 146.9 ms including first load, then 28.3 and 27.8 ms. |
 | Strict audio attention horizon | Retained from pinned code. Its mask uses distance < 12 despite a 13-position left-context configuration; including distance 12 failed the longer independent fixture and was corrected. |
+
+## NPU
+
+Decided in December 2026 for `serve embedding --npu`. NPU times are of one
+dispatch with all of its rows in use.
+
+| Experiment | Decision / evidence |
+| --- | --- |
+| All layers in one dispatch (`gemma2enc`) | Retained. A dispatch per product left the NPU waiting for the CPU's norms and softmax about 190 times per text. With norms, rotations, softmax and GELU on the cores, 1,024 rows take 34.5 ms. |
+| Texts of up to 128 tokens on the CPU | Retained. AVX-512 BF16 products on the 16 cores take 2.5 ms for 10 tokens; the shortest NPU program takes 14.6 ms. They run beside the NPU's batches. |
+| The path follows from a text's own length | Retained. A text's vector is then the same, bit for bit, alone and in any batch. Splitting a batch of short texts between CPU and NPU would be faster but give two vectors for one text. |
+| Programs for 15 lengths from 256 to 8,192 rows, the instructions only | Retained. All share the program of the cores, so changing the length costs nothing. Going from 11 to 15, with whole tiles of 128 rows, took a text of 2,292 tokens from 156 to 118 ms and one of 5,782 from 341 to 292. Programs for 640 and 1,152 rows gained under 2%. |
+| Texts share a dispatch up to 1,024 rows | Retained. Every sixth layer attends to all rows, so its time grows with their square: 2,048 rows take 77.6 ms, twice 1,024 take 69. |
+| Only the keys within the window | Retained. The other layers see 512 rows to either side. Skipping the keys that no query of a sweep reaches took 4,096 rows from 220 to 169 ms and 2,048 from 80 to 78, with the same bits. |
+| Weights e^score without the maximum, divided by their sum after the product | Retained. The sums need no pass of their own over the scores. The last step of the scores stays fixed-point, as bf16 would round a weight by up to 4%. |
+| Transfers described before the phase before ends | Retained. The command processor takes longer to describe a phase's transfers than the cores to finish: 25.3 to 24.0 ms at 512 rows. |
+| Memory tiles that send only the useful part of an output | Retained. The padding took much of the 40 GB/s that the array can write: 20.1 to 19.1 ms at 512 rows. |
+| Scratch apart from what the host writes | Retained. The rows after a text are computed too. Where another length's scratch lay in their place, it could read as NaN, which reached the text, as no weight is quite zero. |
+| Residuals and norms inside the products | Rejected. Folding the norm's factor into the weights leaves their channels so uneven that bfp16 loses bits; fused sums between cores gained nothing. |
+| Float32 sums of the residual stream | Rejected. 9% slower, with the same distance to the reference. |
+| Deeper queues, buffers in other memory banks, one completion for all columns | Rejected. Under 2% each. |
+| The audio tower on the CPU | Rejected. Slower than its products on the NPU. |

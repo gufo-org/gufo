@@ -11,6 +11,9 @@
 | GPU versus Gufo float32 CPU reference | Cosine 0.999992 or better on four sequences |
 | Packing sequences in one batch versus alone | Cosine 0.999987 or better.  The tuned GEMM can choose a different algorithm for a different batch size |
 | Windowed attention beyond the 512-token radius | A 2,349-token probe matches the reference at cosine 0.999990 |
+| NPU (`--npu`, December 25, 2026) versus sentence-transformers float32 | Cosine 0.999656 worst of the probes, 0.999962 mean.  The layers' products run in bfp16 |
+| NPU versus GPU, 40 excerpts of 2,048 to 8,192 tokens | Cosine 0.99974 worst, 0.99980 mean |
+| NPU, a text in a batch versus alone | Bit-identical |
 
 The probes are English, Spanish, and Chinese queries and passages, code, emoji, whitespace runs, literal special-token text, and one long document.  They measure agreement with the reference implementation, not retrieval quality on a benchmark, and Gufo reports no MTEB score.  Activations stay float32 between BF16 matrix products, so Gufo is closer to the float32 reference than the model's BF16 execution is.
 
