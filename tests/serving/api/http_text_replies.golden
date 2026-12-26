@@ -28234,11 +28234,11 @@ INFO] [http] request=r1561 event=completed method=POST path=/v1/messages status=
 --- refused /v1/chat/completions
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=0
 INFO] [http] request=r1562 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-WARN] [http] request=r1562 event=completed method=POST path=/v1/chat/completions status=429 duration_ms=<time> outcome=completed  error_code=queue_full <memory>\n
+WARN] [http] request=r1562 event=completed method=POST path=/v1/chat/completions status=429 duration_ms=<time> outcome=completed error_code=queue_full <memory>\n
 --- refused stream /v1/chat/completions
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=1
 INFO] [http] request=r1563 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-WARN] [http] request=r1563 event=completed method=POST path=/v1/chat/completions status=429 duration_ms=<time> outcome=completed  error_code=queue_full <memory>\n
+WARN] [http] request=r1563 event=completed method=POST path=/v1/chat/completions status=429 duration_ms=<time> outcome=completed error_code=queue_full <memory>\n
 --- refused /v1/completions
 asked: prompt=hi tokens=0 logprobs=0 stream=0 ignore_eos=0 client=127.0.0.1 stops=0 progress=0 lora=0
 INFO] [http] request=r1564 event=received method=POST path=/v1/completions body_bytes=15\n
@@ -28266,7 +28266,7 @@ WARN] [http] request=r1569 event=completed method=POST path=/v1/messages status=
 --- fails at once /v1/chat/completions
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=0
 INFO] [http] request=r1570 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-ERROR] [http] request=r1570 event=completed method=POST path=/v1/chat/completions status=503 duration_ms=<time> outcome=completed  error_code=output_limit <memory>\n
+ERROR] [http] request=r1570 event=completed method=POST path=/v1/chat/completions status=503 duration_ms=<time> outcome=completed error_code=output_limit <memory>\n
 --- fails at once stream /v1/chat/completions
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=1
 INFO] [http] request=r1571 event=received method=POST path=/v1/chat/completions body_bytes=59\n
@@ -28303,7 +28303,7 @@ ERROR] [http] request=r1578 event=completed method=POST path=/v1/chat/completion
 --- fails late stream /v1/chat/completions
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=1
 INFO] [http] request=r1579 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-ERROR] [http] request=r1579 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
+ERROR] [http] request=r1579 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=stream_error error_code=generation_failed <memory>\n
 --- fails late /v1/completions
 asked: prompt=hi tokens=0 logprobs=0 stream=0 ignore_eos=0 client=127.0.0.1 stops=0 progress=0 lora=0
 INFO] [http] request=r1580 event=received method=POST path=/v1/completions body_bytes=15\n
@@ -28312,7 +28312,7 @@ ERROR] [http] request=r1580 event=completed method=POST path=/v1/completions sta
 --- fails late stream /v1/completions
 asked: prompt=hi tokens=0 logprobs=0 stream=1 ignore_eos=0 client=127.0.0.1 stops=0 progress=0 lora=0
 INFO] [http] request=r1581 event=received method=POST path=/v1/completions body_bytes=29\n
-ERROR] [http] request=r1581 event=completed method=POST path=/v1/completions status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
+ERROR] [http] request=r1581 event=completed method=POST path=/v1/completions status=200 duration_ms=<time> outcome=stream_error error_code=generation_failed <memory>\n
 --- fails late /v1/responses
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=0
 INFO] [http] request=r1582 event=received method=POST path=/v1/responses body_bytes=14\n
@@ -28321,7 +28321,7 @@ ERROR] [http] request=r1582 event=completed method=POST path=/v1/responses statu
 --- fails late stream /v1/responses
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=1
 INFO] [http] request=r1583 event=received method=POST path=/v1/responses body_bytes=28\n
-ERROR] [http] request=r1583 event=completed method=POST path=/v1/responses status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
+ERROR] [http] request=r1583 event=completed method=POST path=/v1/responses status=200 duration_ms=<time> outcome=stream_error error_code=generation_failed <memory>\n
 --- fails late /v1/messages
 asked: messages=1 tools=0 tokens=16 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=0
 INFO] [http] request=r1584 event=received method=POST path=/v1/messages body_bytes=61\n
@@ -28330,15 +28330,15 @@ ERROR] [http] request=r1584 event=completed method=POST path=/v1/messages status
 --- fails late stream /v1/messages
 asked: messages=1 tools=0 tokens=16 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=1
 INFO] [http] request=r1585 event=received method=POST path=/v1/messages body_bytes=75\n
-ERROR] [http] request=r1585 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
+ERROR] [http] request=r1585 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=stream_error error_code=generation_failed <memory>\n
 --- device lost /v1/chat/completions
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=0
 INFO] [http] request=r1586 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-ERROR] [http] request=r1586 event=completed method=POST path=/v1/chat/completions status=503 duration_ms=<time> outcome=completed  error_code=device_lost <memory>\n
+ERROR] [http] request=r1586 event=completed method=POST path=/v1/chat/completions status=503 duration_ms=<time> outcome=completed error_code=device_lost <memory>\n
 --- device lost stream /v1/chat/completions
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=1
 INFO] [http] request=r1587 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-ERROR] [http] request=r1587 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=stream_error  error_code=device_lost <memory>\n
+ERROR] [http] request=r1587 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=stream_error error_code=device_lost <memory>\n
 --- device lost /v1/completions
 asked: prompt=hi tokens=0 logprobs=0 stream=0 ignore_eos=0 client=127.0.0.1 stops=0 progress=0 lora=0
 INFO] [http] request=r1588 event=received method=POST path=/v1/completions body_bytes=15\n
@@ -28346,7 +28346,7 @@ ERROR] [http] request=r1588 event=completed method=POST path=/v1/completions sta
 --- device lost stream /v1/completions
 asked: prompt=hi tokens=0 logprobs=0 stream=1 ignore_eos=0 client=127.0.0.1 stops=0 progress=0 lora=0
 INFO] [http] request=r1589 event=received method=POST path=/v1/completions body_bytes=29\n
-ERROR] [http] request=r1589 event=completed method=POST path=/v1/completions status=200 duration_ms=<time> outcome=stream_error  error_code=device_lost <memory>\n
+ERROR] [http] request=r1589 event=completed method=POST path=/v1/completions status=200 duration_ms=<time> outcome=stream_error error_code=device_lost <memory>\n
 --- device lost /v1/responses
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=0
 INFO] [http] request=r1590 event=received method=POST path=/v1/responses body_bytes=14\n
@@ -28354,7 +28354,7 @@ ERROR] [http] request=r1590 event=completed method=POST path=/v1/responses statu
 --- device lost stream /v1/responses
 asked: messages=1 tools=0 tokens=0 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=1
 INFO] [http] request=r1591 event=received method=POST path=/v1/responses body_bytes=28\n
-ERROR] [http] request=r1591 event=completed method=POST path=/v1/responses status=200 duration_ms=<time> outcome=stream_error  error_code=device_lost <memory>\n
+ERROR] [http] request=r1591 event=completed method=POST path=/v1/responses status=200 duration_ms=<time> outcome=stream_error error_code=device_lost <memory>\n
 --- device lost /v1/messages
 asked: messages=1 tools=0 tokens=16 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=0
 INFO] [http] request=r1592 event=received method=POST path=/v1/messages body_bytes=61\n
@@ -28362,7 +28362,7 @@ ERROR] [http] request=r1592 event=completed method=POST path=/v1/messages status
 --- device lost stream /v1/messages
 asked: messages=1 tools=0 tokens=16 temperature=0 logprobs=0 format=0 effort=-1 enabled=0/0 progress=0 stream=1
 INFO] [http] request=r1593 event=received method=POST path=/v1/messages body_bytes=75\n
-ERROR] [http] request=r1593 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=stream_error  error_code=device_lost <memory>\n
+ERROR] [http] request=r1593 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=stream_error error_code=device_lost <memory>\n
 === corners ===
 --- offsets: POST /v1/completions
 asked: prompt=hi tokens=0 logprobs=1 stream=0 ignore_eos=0 client=127.0.0.1 stops=0 progress=0 lora=0

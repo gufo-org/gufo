@@ -15626,24 +15626,24 @@ INFO] [http] request=r7733 event=completed method=GET path=/v1/models status=200
 INFO] [http] request=r7734 event=received method=OPTIONS path=/v1/models body_bytes=0\n
 INFO] [http] request=r7734 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
 DEBUG] [http] request=r7735 event=received method=GET path=/missing body_bytes=0\n
-WARN] [http] request=r7735 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r7735 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed error_code=not_found <memory>\n
 INFO] [http] request=r7736 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r7736 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r7737 event=completed method=POST path=/tokenize status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+WARN] [http] request=r7736 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed error_code=not_found <memory>\n
+WARN] [http] request=r7737 event=completed method=POST path=/tokenize status=413 duration_ms=<time> outcome=completed error_code=payload_too_large <memory>\n
 INFO] [http] request=r7738 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r7738 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+ERROR] [http] request=r7738 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed error_code=not_implemented <memory>\n
 INFO] [http] request=r7739 event=received method=POST path=/completion body_bytes=15\n
 INFO] [http] request=r7739 event=completed method=POST path=/completion status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
 INFO] [http] request=r7740 event=received method=POST path=/completion body_bytes=12\n
-WARN] [http] request=r7740 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed  error_code=invalid_request <memory>\n
+WARN] [http] request=r7740 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed error_code=invalid_request <memory>\n
 INFO] [http] request=r7741 event=received method=POST path=/apply-template body_bytes=45\n
-ERROR] [http] request=r7741 event=completed method=POST path=/apply-template status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+ERROR] [http] request=r7741 event=completed method=POST path=/apply-template status=501 duration_ms=<time> outcome=completed error_code=not_implemented <memory>\n
 INFO] [http] request=r7742 event=received method=POST path=/v1/chat/completions body_bytes=45\n
 INFO] [http] request=r7742 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
 INFO] [http] request=r7743 event=received method=POST path=/v1/chat/completions body_bytes=59\n
 INFO] [http] request=r7743 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
 INFO] [http] request=r7744 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r7744 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+WARN] [http] request=r7744 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed error_code=parse_error <memory>\n
 INFO] [http] request=r7745 event=received method=POST path=/v1/messages body_bytes=74\n
 INFO] [http] request=r7745 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
 INFO] [http] request=r7746 event=received method=POST path=/v1/responses body_bytes=14\n
@@ -15655,19 +15655,19 @@ INFO] [http] request=r7748 event=completed method=GET path=/v1/models status=200
 INFO] [http] request=r7749 event=received method=OPTIONS path=/v1/models body_bytes=0\n
 INFO] [http] request=r7749 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
 DEBUG] [http] request=r7750 event=received method=GET path=/missing body_bytes=0\n
-WARN] [http] request=r7750 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r7750 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed error_code=not_found <memory>\n
 INFO] [http] request=r7751 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r7751 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r7752 event=completed method=POST path=/tokenize status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+WARN] [http] request=r7751 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed error_code=not_found <memory>\n
+WARN] [http] request=r7752 event=completed method=POST path=/tokenize status=413 duration_ms=<time> outcome=completed error_code=payload_too_large <memory>\n
 INFO] [http] request=r7753 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r7753 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+ERROR] [http] request=r7753 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed error_code=not_implemented <memory>\n
 INFO] [http] request=r7754 event=received method=POST path=/completion body_bytes=15\n
 ERROR] [http] request=r7754 event=server_exception reason=unspecified launch failure\n
 ERROR] [http] request=r7754 event=completed method=POST path=/completion status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
 INFO] [http] request=r7755 event=received method=POST path=/completion body_bytes=12\n
-WARN] [http] request=r7755 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed  error_code=invalid_request <memory>\n
+WARN] [http] request=r7755 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed error_code=invalid_request <memory>\n
 INFO] [http] request=r7756 event=received method=POST path=/apply-template body_bytes=45\n
-ERROR] [http] request=r7756 event=completed method=POST path=/apply-template status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+ERROR] [http] request=r7756 event=completed method=POST path=/apply-template status=501 duration_ms=<time> outcome=completed error_code=not_implemented <memory>\n
 INFO] [http] request=r7757 event=received method=POST path=/v1/chat/completions body_bytes=45\n
 ERROR] [http] request=r7757 event=server_exception reason=unspecified launch failure\n
 ERROR] [http] request=r7757 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
@@ -15675,7 +15675,7 @@ INFO] [http] request=r7758 event=received method=POST path=/v1/chat/completions 
 ERROR] [http] request=r7758 event=server_exception reason=unspecified launch failure\n
 ERROR] [http] request=r7758 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
 INFO] [http] request=r7759 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r7759 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+WARN] [http] request=r7759 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed error_code=parse_error <memory>\n
 INFO] [http] request=r7760 event=received method=POST path=/v1/messages body_bytes=74\n
 ERROR] [http] request=r7760 event=server_exception reason=unspecified launch failure\n
 ERROR] [http] request=r7760 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
@@ -15689,28 +15689,28 @@ INFO] [http] request=r7763 event=completed method=GET path=/v1/models status=200
 INFO] [http] request=r7764 event=received method=OPTIONS path=/v1/models body_bytes=0\n
 INFO] [http] request=r7764 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
 DEBUG] [http] request=r7765 event=received method=GET path=/missing body_bytes=0\n
-WARN] [http] request=r7765 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r7765 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed error_code=not_found <memory>\n
 INFO] [http] request=r7766 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r7766 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r7767 event=completed method=POST path=/tokenize status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+WARN] [http] request=r7766 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed error_code=not_found <memory>\n
+WARN] [http] request=r7767 event=completed method=POST path=/tokenize status=413 duration_ms=<time> outcome=completed error_code=payload_too_large <memory>\n
 INFO] [http] request=r7768 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r7768 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+ERROR] [http] request=r7768 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed error_code=not_implemented <memory>\n
 INFO] [http] request=r7769 event=received method=POST path=/completion body_bytes=15\n
 ERROR] [http] request=r7769 event=server_exception reason=context exceeded\n
 ERROR] [http] request=r7769 event=completed method=POST path=/completion status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
 INFO] [http] request=r7770 event=received method=POST path=/completion body_bytes=12\n
-WARN] [http] request=r7770 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed  error_code=invalid_request <memory>\n
+WARN] [http] request=r7770 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed error_code=invalid_request <memory>\n
 INFO] [http] request=r7771 event=received method=POST path=/apply-template body_bytes=45\n
-ERROR] [http] request=r7771 event=completed method=POST path=/apply-template status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+ERROR] [http] request=r7771 event=completed method=POST path=/apply-template status=501 duration_ms=<time> outcome=completed error_code=not_implemented <memory>\n
 INFO] [http] request=r7772 event=received method=POST path=/v1/chat/completions body_bytes=45\n
 ERROR] [http] request=r7772 event=server_exception reason=context exceeded\n
 ERROR] [http] request=r7772 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
 INFO] [http] request=r7773 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-ERROR] [http] request=r7773 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
+ERROR] [http] request=r7773 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=stream_error error_code=generation_failed <memory>\n
 INFO] [http] request=r7774 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r7774 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+WARN] [http] request=r7774 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed error_code=parse_error <memory>\n
 INFO] [http] request=r7775 event=received method=POST path=/v1/messages body_bytes=74\n
-ERROR] [http] request=r7775 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
+ERROR] [http] request=r7775 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=stream_error error_code=generation_failed <memory>\n
 INFO] [http] request=r7776 event=received method=POST path=/v1/responses body_bytes=14\n
 ERROR] [http] request=r7776 event=server_exception reason=context exceeded\n
 ERROR] [http] request=r7776 event=completed method=POST path=/v1/responses status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
@@ -15721,30 +15721,30 @@ INFO] [http] request=r7778 event=completed method=GET path=/v1/models status=200
 INFO] [http] request=r7779 event=received method=OPTIONS path=/v1/models body_bytes=0\n
 INFO] [http] request=r7779 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
 DEBUG] [http] request=r7780 event=received method=GET path=/missing body_bytes=0\n
-WARN] [http] request=r7780 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r7780 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed error_code=not_found <memory>\n
 INFO] [http] request=r7781 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r7781 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r7782 event=completed method=POST path=/tokenize status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+WARN] [http] request=r7781 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed error_code=not_found <memory>\n
+WARN] [http] request=r7782 event=completed method=POST path=/tokenize status=413 duration_ms=<time> outcome=completed error_code=payload_too_large <memory>\n
 INFO] [http] request=r7783 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r7783 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+ERROR] [http] request=r7783 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed error_code=not_implemented <memory>\n
 INFO] [http] request=r7784 event=received method=POST path=/completion body_bytes=15\n
-WARN] [http] request=r7784 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
+WARN] [http] request=r7784 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 INFO] [http] request=r7785 event=received method=POST path=/completion body_bytes=12\n
-WARN] [http] request=r7785 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed  error_code=invalid_request <memory>\n
+WARN] [http] request=r7785 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed error_code=invalid_request <memory>\n
 INFO] [http] request=r7786 event=received method=POST path=/apply-template body_bytes=45\n
-ERROR] [http] request=r7786 event=completed method=POST path=/apply-template status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+ERROR] [http] request=r7786 event=completed method=POST path=/apply-template status=501 duration_ms=<time> outcome=completed error_code=not_implemented <memory>\n
 INFO] [http] request=r7787 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-WARN] [http] request=r7787 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
+WARN] [http] request=r7787 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 INFO] [http] request=r7788 event=received method=POST path=/v1/chat/completions body_bytes=59\n
 ERROR] [http] request=r7788 event=server_exception reason=context exceeded\n
 ERROR] [http] request=r7788 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
 INFO] [http] request=r7789 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r7789 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+WARN] [http] request=r7789 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed error_code=parse_error <memory>\n
 INFO] [http] request=r7790 event=received method=POST path=/v1/messages body_bytes=74\n
 ERROR] [http] request=r7790 event=server_exception reason=context exceeded\n
 ERROR] [http] request=r7790 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
 INFO] [http] request=r7791 event=received method=POST path=/v1/responses body_bytes=14\n
-WARN] [http] request=r7791 event=completed method=POST path=/v1/responses status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
+WARN] [http] request=r7791 event=completed method=POST path=/v1/responses status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 --- level info
 INFO] [server] event=listening monotonic_us=<time> address=http://127.0.0.1:<port> max_connections=16 max_body_bytes=4096\n
 ERROR] [chat] context exceeded\n
@@ -15753,24 +15753,24 @@ INFO] [http] request=r7793 event=received method=GET path=/v1/models body_bytes=
 INFO] [http] request=r7793 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
 INFO] [http] request=r7794 event=received method=OPTIONS path=/v1/models body_bytes=0\n
 INFO] [http] request=r7794 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
-WARN] [http] request=r7795 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r7795 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed error_code=not_found <memory>\n
 INFO] [http] request=r7796 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r7796 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r7797 event=completed method=POST path=/tokenize status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+WARN] [http] request=r7796 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed error_code=not_found <memory>\n
+WARN] [http] request=r7797 event=completed method=POST path=/tokenize status=413 duration_ms=<time> outcome=completed error_code=payload_too_large <memory>\n
 INFO] [http] request=r7798 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r7798 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+ERROR] [http] request=r7798 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed error_code=not_implemented <memory>\n
 INFO] [http] request=r7799 event=received method=POST path=/completion body_bytes=15\n
 INFO] [http] request=r7799 event=completed method=POST path=/completion status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
 INFO] [http] request=r7800 event=received method=POST path=/completion body_bytes=12\n
-WARN] [http] request=r7800 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed  error_code=invalid_request <memory>\n
+WARN] [http] request=r7800 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed error_code=invalid_request <memory>\n
 INFO] [http] request=r7801 event=received method=POST path=/apply-template body_bytes=45\n
-ERROR] [http] request=r7801 event=completed method=POST path=/apply-template status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+ERROR] [http] request=r7801 event=completed method=POST path=/apply-template status=501 duration_ms=<time> outcome=completed error_code=not_implemented <memory>\n
 INFO] [http] request=r7802 event=received method=POST path=/v1/chat/completions body_bytes=45\n
 INFO] [http] request=r7802 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
 INFO] [http] request=r7803 event=received method=POST path=/v1/chat/completions body_bytes=59\n
 INFO] [http] request=r7803 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
 INFO] [http] request=r7804 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r7804 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+WARN] [http] request=r7804 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed error_code=parse_error <memory>\n
 INFO] [http] request=r7805 event=received method=POST path=/v1/messages body_bytes=74\n
 INFO] [http] request=r7805 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
 INFO] [http] request=r7806 event=received method=POST path=/v1/responses body_bytes=14\n
@@ -15779,19 +15779,19 @@ INFO] [http] request=r7808 event=received method=GET path=/v1/models body_bytes=
 INFO] [http] request=r7808 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
 INFO] [http] request=r7809 event=received method=OPTIONS path=/v1/models body_bytes=0\n
 INFO] [http] request=r7809 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
-WARN] [http] request=r7810 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r7810 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed error_code=not_found <memory>\n
 INFO] [http] request=r7811 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r7811 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r7812 event=completed method=POST path=/tokenize status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+WARN] [http] request=r7811 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed error_code=not_found <memory>\n
+WARN] [http] request=r7812 event=completed method=POST path=/tokenize status=413 duration_ms=<time> outcome=completed error_code=payload_too_large <memory>\n
 INFO] [http] request=r7813 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r7813 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+ERROR] [http] request=r7813 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed error_code=not_implemented <memory>\n
 INFO] [http] request=r7814 event=received method=POST path=/completion body_bytes=15\n
 ERROR] [http] request=r7814 event=server_exception reason=unspecified launch failure\n
 ERROR] [http] request=r7814 event=completed method=POST path=/completion status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
 INFO] [http] request=r7815 event=received method=POST path=/completion body_bytes=12\n
-WARN] [http] request=r7815 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed  error_code=invalid_request <memory>\n
+WARN] [http] request=r7815 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed error_code=invalid_request <memory>\n
 INFO] [http] request=r7816 event=received method=POST path=/apply-template body_bytes=45\n
-ERROR] [http] request=r7816 event=completed method=POST path=/apply-template status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+ERROR] [http] request=r7816 event=completed method=POST path=/apply-template status=501 duration_ms=<time> outcome=completed error_code=not_implemented <memory>\n
 INFO] [http] request=r7817 event=received method=POST path=/v1/chat/completions body_bytes=45\n
 ERROR] [http] request=r7817 event=server_exception reason=unspecified launch failure\n
 ERROR] [http] request=r7817 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
@@ -15799,7 +15799,7 @@ INFO] [http] request=r7818 event=received method=POST path=/v1/chat/completions 
 ERROR] [http] request=r7818 event=server_exception reason=unspecified launch failure\n
 ERROR] [http] request=r7818 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
 INFO] [http] request=r7819 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r7819 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+WARN] [http] request=r7819 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed error_code=parse_error <memory>\n
 INFO] [http] request=r7820 event=received method=POST path=/v1/messages body_bytes=74\n
 ERROR] [http] request=r7820 event=server_exception reason=unspecified launch failure\n
 ERROR] [http] request=r7820 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
@@ -15810,28 +15810,28 @@ INFO] [http] request=r7823 event=received method=GET path=/v1/models body_bytes=
 INFO] [http] request=r7823 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
 INFO] [http] request=r7824 event=received method=OPTIONS path=/v1/models body_bytes=0\n
 INFO] [http] request=r7824 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
-WARN] [http] request=r7825 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r7825 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed error_code=not_found <memory>\n
 INFO] [http] request=r7826 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r7826 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r7827 event=completed method=POST path=/tokenize status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+WARN] [http] request=r7826 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed error_code=not_found <memory>\n
+WARN] [http] request=r7827 event=completed method=POST path=/tokenize status=413 duration_ms=<time> outcome=completed error_code=payload_too_large <memory>\n
 INFO] [http] request=r7828 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r7828 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+ERROR] [http] request=r7828 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed error_code=not_implemented <memory>\n
 INFO] [http] request=r7829 event=received method=POST path=/completion body_bytes=15\n
 ERROR] [http] request=r7829 event=server_exception reason=context exceeded\n
 ERROR] [http] request=r7829 event=completed method=POST path=/completion status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
 INFO] [http] request=r7830 event=received method=POST path=/completion body_bytes=12\n
-WARN] [http] request=r7830 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed  error_code=invalid_request <memory>\n
+WARN] [http] request=r7830 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed error_code=invalid_request <memory>\n
 INFO] [http] request=r7831 event=received method=POST path=/apply-template body_bytes=45\n
-ERROR] [http] request=r7831 event=completed method=POST path=/apply-template status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+ERROR] [http] request=r7831 event=completed method=POST path=/apply-template status=501 duration_ms=<time> outcome=completed error_code=not_implemented <memory>\n
 INFO] [http] request=r7832 event=received method=POST path=/v1/chat/completions body_bytes=45\n
 ERROR] [http] request=r7832 event=server_exception reason=context exceeded\n
 ERROR] [http] request=r7832 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
 INFO] [http] request=r7833 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-ERROR] [http] request=r7833 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
+ERROR] [http] request=r7833 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=stream_error error_code=generation_failed <memory>\n
 INFO] [http] request=r7834 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r7834 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+WARN] [http] request=r7834 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed error_code=parse_error <memory>\n
 INFO] [http] request=r7835 event=received method=POST path=/v1/messages body_bytes=74\n
-ERROR] [http] request=r7835 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
+ERROR] [http] request=r7835 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=stream_error error_code=generation_failed <memory>\n
 INFO] [http] request=r7836 event=received method=POST path=/v1/responses body_bytes=14\n
 ERROR] [http] request=r7836 event=server_exception reason=context exceeded\n
 ERROR] [http] request=r7836 event=completed method=POST path=/v1/responses status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
@@ -15839,45 +15839,45 @@ INFO] [http] request=r7838 event=received method=GET path=/v1/models body_bytes=
 INFO] [http] request=r7838 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
 INFO] [http] request=r7839 event=received method=OPTIONS path=/v1/models body_bytes=0\n
 INFO] [http] request=r7839 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
-WARN] [http] request=r7840 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r7840 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed error_code=not_found <memory>\n
 INFO] [http] request=r7841 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r7841 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r7842 event=completed method=POST path=/tokenize status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+WARN] [http] request=r7841 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed error_code=not_found <memory>\n
+WARN] [http] request=r7842 event=completed method=POST path=/tokenize status=413 duration_ms=<time> outcome=completed error_code=payload_too_large <memory>\n
 INFO] [http] request=r7843 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r7843 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+ERROR] [http] request=r7843 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed error_code=not_implemented <memory>\n
 INFO] [http] request=r7844 event=received method=POST path=/completion body_bytes=15\n
-WARN] [http] request=r7844 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
+WARN] [http] request=r7844 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 INFO] [http] request=r7845 event=received method=POST path=/completion body_bytes=12\n
-WARN] [http] request=r7845 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed  error_code=invalid_request <memory>\n
+WARN] [http] request=r7845 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed error_code=invalid_request <memory>\n
 INFO] [http] request=r7846 event=received method=POST path=/apply-template body_bytes=45\n
-ERROR] [http] request=r7846 event=completed method=POST path=/apply-template status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+ERROR] [http] request=r7846 event=completed method=POST path=/apply-template status=501 duration_ms=<time> outcome=completed error_code=not_implemented <memory>\n
 INFO] [http] request=r7847 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-WARN] [http] request=r7847 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
+WARN] [http] request=r7847 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 INFO] [http] request=r7848 event=received method=POST path=/v1/chat/completions body_bytes=59\n
 ERROR] [http] request=r7848 event=server_exception reason=context exceeded\n
 ERROR] [http] request=r7848 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
 INFO] [http] request=r7849 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r7849 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+WARN] [http] request=r7849 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed error_code=parse_error <memory>\n
 INFO] [http] request=r7850 event=received method=POST path=/v1/messages body_bytes=74\n
 ERROR] [http] request=r7850 event=server_exception reason=context exceeded\n
 ERROR] [http] request=r7850 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
 INFO] [http] request=r7851 event=received method=POST path=/v1/responses body_bytes=14\n
-WARN] [http] request=r7851 event=completed method=POST path=/v1/responses status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
+WARN] [http] request=r7851 event=completed method=POST path=/v1/responses status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 --- rerank: wrong methods, then a client that leaves
 INFO] [server] event=listening monotonic_us=<time> address=http://127.0.0.1:<port> max_connections=16 max_body_bytes=134217728\n
 INFO] [http] request=r7852 event=received method=DELETE path=/v1/rerank body_bytes=0\n
-WARN] [http] request=r7852 event=completed method=DELETE path=/v1/rerank status=405 duration_ms=<time> outcome=completed  error_code=method_not_allowed <memory>\n
-WARN] [http] request=r7853 event=completed method=GET path=/v1/rerank status=405 duration_ms=<time> outcome=completed  error_code=method_not_allowed <memory>\n
+WARN] [http] request=r7852 event=completed method=DELETE path=/v1/rerank status=405 duration_ms=<time> outcome=completed error_code=method_not_allowed <memory>\n
+WARN] [http] request=r7853 event=completed method=GET path=/v1/rerank status=405 duration_ms=<time> outcome=completed error_code=method_not_allowed <memory>\n
 INFO] [http] request=r7854 event=received method=POST path=/v1/rerank body_bytes=31\n
-WARN] [http] request=r7854 event=completed method=POST path=/v1/rerank status=499 duration_ms=<time> outcome=disconnected  error_code=cancelled <memory>\n
+WARN] [http] request=r7854 event=completed method=POST path=/v1/rerank status=499 duration_ms=<time> outcome=disconnected error_code=cancelled <memory>\n
 --- transcription: a client that leaves, stream=false
 INFO] [server] event=listening monotonic_us=<time> address=http://127.0.0.1:<port> max_connections=16 max_body_bytes=134217728\n
 INFO] [http] request=r7855 event=received method=POST path=/v1/audio/transcriptions body_bytes=217\n
-WARN] [http] request=r7855 event=completed method=POST path=/v1/audio/transcriptions status=499 duration_ms=<time> outcome=disconnected  error_code=cancelled <memory>\n
+WARN] [http] request=r7855 event=completed method=POST path=/v1/audio/transcriptions status=499 duration_ms=<time> outcome=disconnected error_code=cancelled <memory>\n
 --- transcription: a client that leaves, stream=true
 INFO] [server] event=listening monotonic_us=<time> address=http://127.0.0.1:<port> max_connections=16 max_body_bytes=134217728\n
 INFO] [http] request=r7856 event=received method=POST path=/v1/audio/transcriptions body_bytes=216\n
-ERROR] [http] request=r7856 event=completed method=POST path=/v1/audio/transcriptions status=200 duration_ms=<time> outcome=stream_error  error_code=cancelled <memory>\n
+ERROR] [http] request=r7856 event=completed method=POST path=/v1/audio/transcriptions status=200 duration_ms=<time> outcome=stream_error error_code=cancelled <memory>\n
 --- text routes that fail
 asked: prompt=hé tokens=0 client=127.0.0.1 cache=111 temperature=0 top_k=0 top_p=1 min_p=0 seed=-1 repeat=1/64 frequency=0 presence=0 stops=
 tokenize: hi
@@ -15951,33 +15951,33 @@ INFO] [http] request=r7862 event=completed method=POST path=/v1/responses/input_
 INFO] [http] request=r7863 event=received method=POST path=/lora-adapters body_bytes=2\n
 INFO] [http] request=r7863 event=completed method=POST path=/lora-adapters status=200 duration_ms=<time> outcome=completed <memory>\n
 INFO] [http] request=r7864 event=received method=POST path=/completion body_bytes=20\n
-WARN] [http] request=r7864 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
+WARN] [http] request=r7864 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 INFO] [http] request=r7865 event=received method=POST path=/tokenize body_bytes=16\n
 ERROR] [http] request=r7865 event=server_exception reason=the "prompt" is too long\n
 ERROR] [http] request=r7865 event=completed method=POST path=/tokenize status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
 INFO] [http] request=r7866 event=received method=POST path=/apply-template body_bytes=45\n
-WARN] [http] request=r7866 event=completed method=POST path=/apply-template status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
+WARN] [http] request=r7866 event=completed method=POST path=/apply-template status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 INFO] [http] request=r7867 event=received method=POST path=/v1/chat/completions/input_tokens body_bytes=45\n
-WARN] [http] request=r7867 event=completed method=POST path=/v1/chat/completions/input_tokens status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
+WARN] [http] request=r7867 event=completed method=POST path=/v1/chat/completions/input_tokens status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 INFO] [http] request=r7868 event=received method=POST path=/v1/messages/count_tokens body_bytes=45\n
-WARN] [http] request=r7868 event=completed method=POST path=/v1/messages/count_tokens status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
+WARN] [http] request=r7868 event=completed method=POST path=/v1/messages/count_tokens status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 INFO] [http] request=r7869 event=received method=POST path=/v1/responses/input_tokens body_bytes=14\n
-WARN] [http] request=r7869 event=completed method=POST path=/v1/responses/input_tokens status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
+WARN] [http] request=r7869 event=completed method=POST path=/v1/responses/input_tokens status=400 duration_ms=<time> outcome=completed error_code=context_length_exceeded <memory>\n
 INFO] [http] request=r7870 event=received method=POST path=/lora-adapters body_bytes=2\n
 INFO] [http] request=r7870 event=completed method=POST path=/lora-adapters status=200 duration_ms=<time> outcome=completed <memory>\n
 INFO] [http] request=r7871 event=received method=POST path=/completion body_bytes=20\n
-WARN] [http] request=r7871 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed  error_code=invalid_prompt <memory>\n
+WARN] [http] request=r7871 event=completed method=POST path=/completion status=400 duration_ms=<time> outcome=completed error_code=invalid_prompt <memory>\n
 INFO] [http] request=r7872 event=received method=POST path=/tokenize body_bytes=16\n
 ERROR] [http] request=r7872 event=server_exception reason=the prompt is\x0ainvalid\n
 ERROR] [http] request=r7872 event=completed method=POST path=/tokenize status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
 INFO] [http] request=r7873 event=received method=POST path=/apply-template body_bytes=45\n
-WARN] [http] request=r7873 event=completed method=POST path=/apply-template status=400 duration_ms=<time> outcome=completed  error_code=invalid_prompt <memory>\n
+WARN] [http] request=r7873 event=completed method=POST path=/apply-template status=400 duration_ms=<time> outcome=completed error_code=invalid_prompt <memory>\n
 INFO] [http] request=r7874 event=received method=POST path=/v1/chat/completions/input_tokens body_bytes=45\n
-WARN] [http] request=r7874 event=completed method=POST path=/v1/chat/completions/input_tokens status=400 duration_ms=<time> outcome=completed  error_code=invalid_prompt <memory>\n
+WARN] [http] request=r7874 event=completed method=POST path=/v1/chat/completions/input_tokens status=400 duration_ms=<time> outcome=completed error_code=invalid_prompt <memory>\n
 INFO] [http] request=r7875 event=received method=POST path=/v1/messages/count_tokens body_bytes=45\n
-WARN] [http] request=r7875 event=completed method=POST path=/v1/messages/count_tokens status=400 duration_ms=<time> outcome=completed  error_code=invalid_prompt <memory>\n
+WARN] [http] request=r7875 event=completed method=POST path=/v1/messages/count_tokens status=400 duration_ms=<time> outcome=completed error_code=invalid_prompt <memory>\n
 INFO] [http] request=r7876 event=received method=POST path=/v1/responses/input_tokens body_bytes=14\n
-WARN] [http] request=r7876 event=completed method=POST path=/v1/responses/input_tokens status=400 duration_ms=<time> outcome=completed  error_code=invalid_prompt <memory>\n
+WARN] [http] request=r7876 event=completed method=POST path=/v1/responses/input_tokens status=400 duration_ms=<time> outcome=completed error_code=invalid_prompt <memory>\n
 INFO] [http] request=r7877 event=received method=POST path=/lora-adapters body_bytes=2\n
 INFO] [http] request=r7877 event=completed method=POST path=/lora-adapters status=200 duration_ms=<time> outcome=completed <memory>\n
 INFO] [http] request=r7878 event=received method=POST path=/completion body_bytes=20\n
@@ -15987,11 +15987,11 @@ ERROR] [http] request=r7879 event=completed method=POST path=/tokenize status=50
 INFO] [http] request=r7880 event=received method=POST path=/apply-template body_bytes=45\n
 ERROR] [http] request=r7880 event=completed method=POST path=/apply-template status=503 duration_ms=<time> outcome=failed error_code=insufficient_memory <memory>\n
 INFO] [http] request=r7881 event=received method=POST path=/v1/chat/completions/input_tokens body_bytes=45\n
-ERROR] [http] request=r7881 event=completed method=POST path=/v1/chat/completions/input_tokens status=503 duration_ms=<time> outcome=completed  error_code=insufficient_memory <memory>\n
+ERROR] [http] request=r7881 event=completed method=POST path=/v1/chat/completions/input_tokens status=503 duration_ms=<time> outcome=completed error_code=insufficient_memory <memory>\n
 INFO] [http] request=r7882 event=received method=POST path=/v1/messages/count_tokens body_bytes=45\n
 ERROR] [http] request=r7882 event=completed method=POST path=/v1/messages/count_tokens status=503 duration_ms=<time> outcome=failed error_code=insufficient_memory <memory>\n
 INFO] [http] request=r7883 event=received method=POST path=/v1/responses/input_tokens body_bytes=14\n
-ERROR] [http] request=r7883 event=completed method=POST path=/v1/responses/input_tokens status=503 duration_ms=<time> outcome=completed  error_code=insufficient_memory <memory>\n
+ERROR] [http] request=r7883 event=completed method=POST path=/v1/responses/input_tokens status=503 duration_ms=<time> outcome=completed error_code=insufficient_memory <memory>\n
 INFO] [http] request=r7884 event=received method=POST path=/lora-adapters body_bytes=2\n
 INFO] [http] request=r7884 event=completed method=POST path=/lora-adapters status=200 duration_ms=<time> outcome=completed <memory>\n
 INFO] [http] request=r7885 event=received method=POST path=/completion body_bytes=20\n
@@ -16055,11 +16055,11 @@ ERROR] [http] request=r7907 event=completed method=POST path=/tokenize status=50
 INFO] [http] request=r7908 event=received method=POST path=/apply-template body_bytes=45\n
 ERROR] [http] request=r7908 event=completed method=POST path=/apply-template status=503 duration_ms=<time> outcome=failed error_code=device_lost <memory>\n
 INFO] [http] request=r7909 event=received method=POST path=/v1/chat/completions/input_tokens body_bytes=45\n
-ERROR] [http] request=r7909 event=completed method=POST path=/v1/chat/completions/input_tokens status=503 duration_ms=<time> outcome=completed  error_code=device_lost <memory>\n
+ERROR] [http] request=r7909 event=completed method=POST path=/v1/chat/completions/input_tokens status=503 duration_ms=<time> outcome=completed error_code=device_lost <memory>\n
 INFO] [http] request=r7910 event=received method=POST path=/v1/messages/count_tokens body_bytes=45\n
 ERROR] [http] request=r7910 event=completed method=POST path=/v1/messages/count_tokens status=503 duration_ms=<time> outcome=failed error_code=device_lost <memory>\n
 INFO] [http] request=r7911 event=received method=POST path=/v1/responses/input_tokens body_bytes=14\n
-ERROR] [http] request=r7911 event=completed method=POST path=/v1/responses/input_tokens status=503 duration_ms=<time> outcome=completed  error_code=device_lost <memory>\n
+ERROR] [http] request=r7911 event=completed method=POST path=/v1/responses/input_tokens status=503 duration_ms=<time> outcome=completed error_code=device_lost <memory>\n
 INFO] [http] request=r7912 event=received method=POST path=/lora-adapters body_bytes=2\n
 INFO] [http] request=r7912 event=completed method=POST path=/lora-adapters status=200 duration_ms=<time> outcome=completed <memory>\n
 --- completion: a client that leaves
