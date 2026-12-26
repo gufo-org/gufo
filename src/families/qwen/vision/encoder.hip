@@ -455,7 +455,7 @@ std::size_t Encoder::ResidentBytes() const noexcept {
   return impl_->resident_bytes.load();
 }
 std::uint64_t Encoder::WeightBytes() const noexcept {
-  // As Upload() allocates them.
+  // As Upload() allocates them, also before it ran.
   return gufo::hip::DeviceHeapBytes(impl_->ResidentBytes());
 }
 void Encoder::Upload() {

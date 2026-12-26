@@ -11,6 +11,7 @@
 
 #include "src/runtime/hip/hip_utils.hpp"
 #include "src/families/qwen/kernels/ops/token.hpp"
+#include "src/runtime/hip/buffer_sink.hpp"
 
 namespace gufo::hip {
 namespace {
@@ -1157,13 +1158,41 @@ void LaunchBatchedGPUArgmax(const float* logits, std::uint32_t* out_tokens,
 std::size_t EstimateGpuSamplingWorkspaceBytes(std::size_t vocab_size,
                                               std::size_t penalty_capacity) {
   GpuSamplingWorkspace workspace;
-  workspace.vocab_size = vocab_size;
-  workspace.penalty_capacity = penalty_capacity;
-  HIP_CHECK(hipcub::DeviceRadixSort::SortPairsDescending(
-      nullptr, workspace.sort_temp_storage_bytes, workspace.adjusted_logits,
-      workspace.sorted_logits, workspace.token_ids, workspace.sorted_token_ids,
-      vocab_size));
+  CountingSink sink;
+  TakeGpuSamplingWorkspace(&workspace, vocab_size, penalty_capacity, sink);
   return workspace.SizeBytes();
+}
+
+void TakeGpuSamplingWorkspace(GpuSamplingWorkspace* workspace,
+                              std::size_t vocab_size,
+                              std::size_t penalty_capacity, BufferSink& sink) {
+  const auto take = [&sink](auto** pointer, std::size_t bytes) {
+    if (!sink.Loose(pointer, bytes, "sampling workspace", /*heap=*/true))
+      throw DeviceError("allocation of " + std::to_string(bytes) +
+                            " bytes for the GPU sampling workspace failed",
+                        false);
+  };
+  workspace->vocab_size = vocab_size;
+  workspace->penalty_capacity = penalty_capacity;
+  take(&workspace->adjusted_logits, vocab_size * sizeof(float));
+  take(&workspace->sorted_logits, vocab_size * sizeof(float));
+  take(&workspace->token_ids, vocab_size * sizeof(std::uint32_t));
+  take(&workspace->sorted_token_ids, vocab_size * sizeof(std::uint32_t));
+  if (penalty_capacity > 0) {
+    take(&workspace->penalties,
+         penalty_capacity * sizeof(sampling::TokenPenalty));
+    take(&workspace->draft_candidate_ids,
+         penalty_capacity * sizeof(std::uint32_t));
+    take(&workspace->draft_candidate_probabilities,
+         penalty_capacity * sizeof(float));
+  }
+  take(&workspace->speculative_accepted, sizeof(std::uint32_t));
+  // Only asks for the size: the keys and values are not read.
+  HIP_CHECK(hipcub::DeviceRadixSort::SortPairsDescending(
+      nullptr, workspace->sort_temp_storage_bytes, workspace->adjusted_logits,
+      workspace->sorted_logits, workspace->token_ids,
+      workspace->sorted_token_ids, vocab_size));
+  take(&workspace->sort_temp_storage, workspace->sort_temp_storage_bytes);
 }
 
 void AllocateGpuSamplingWorkspace(GpuSamplingWorkspace* workspace,
@@ -1173,32 +1202,11 @@ void AllocateGpuSamplingWorkspace(GpuSamplingWorkspace* workspace,
     throw std::invalid_argument("invalid GPU sampling workspace request");
   }
   FreeGpuSamplingWorkspace(workspace);
-  workspace->vocab_size = vocab_size;
-  workspace->penalty_capacity = penalty_capacity;
   try {
-    HIP_CHECK(
-        hipMalloc(&workspace->adjusted_logits, vocab_size * sizeof(float)));
-    HIP_CHECK(hipMalloc(&workspace->sorted_logits, vocab_size * sizeof(float)));
-    HIP_CHECK(
-        hipMalloc(&workspace->token_ids, vocab_size * sizeof(std::uint32_t)));
-    HIP_CHECK(hipMalloc(&workspace->sorted_token_ids,
-                        vocab_size * sizeof(std::uint32_t)));
-    if (penalty_capacity > 0) {
-      HIP_CHECK(hipMalloc(&workspace->penalties,
-                          penalty_capacity * sizeof(sampling::TokenPenalty)));
-      HIP_CHECK(hipMalloc(&workspace->draft_candidate_ids,
-                          penalty_capacity * sizeof(std::uint32_t)));
-      HIP_CHECK(hipMalloc(&workspace->draft_candidate_probabilities,
-                          penalty_capacity * sizeof(float)));
-    }
-    HIP_CHECK(
-        hipMalloc(&workspace->speculative_accepted, sizeof(std::uint32_t)));
-    HIP_CHECK(hipcub::DeviceRadixSort::SortPairsDescending(
-        nullptr, workspace->sort_temp_storage_bytes, workspace->adjusted_logits,
-        workspace->sorted_logits, workspace->token_ids,
-        workspace->sorted_token_ids, vocab_size));
-    HIP_CHECK(hipMalloc(&workspace->sort_temp_storage,
-                        workspace->sort_temp_storage_bytes));
+    std::vector<void*> none;
+    HostAllocations pinned;
+    AllocatingSink sink(none, pinned, nullptr);
+    TakeGpuSamplingWorkspace(workspace, vocab_size, penalty_capacity, sink);
   } catch (...) {
     FreeGpuSamplingWorkspace(workspace);
     throw;
