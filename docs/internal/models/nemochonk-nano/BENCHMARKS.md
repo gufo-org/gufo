@@ -120,6 +120,54 @@ AR, context capacity 133121 tokens on both servers.
 
 ![Memory occupation](artifacts/charts/memory.svg)
 
+## Images
+
+As of December 26, 2026, Strix Halo, the BF16 projector. "Before" is Gufo
+`12fc67413`. Encoding times are means of two runs of three with both versions
+in turn; decoding and resizing ran in turn without GPU work, medians of 15:
+
+| Image | Tokens | Decode and resize before | Now | Encode before | Now | Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 7 × 5 | 2 | 0 ms | 0 ms | 20 ms | 17 ms | 1.2x |
+| 224 × 224 | 72 | 1 ms | 1 ms | 55 ms | 22 ms | 2.5x |
+| 448 × 336 | 204 | 4 ms | 2 ms | 122 ms | 65 ms | 1.9x |
+| 640 × 480 | 432 | 8 ms | 3 ms | 249 ms | 137 ms | 1.8x |
+| 1,024 × 683 | 950 | 20 ms | 6 ms | 606 ms | 356 ms | 1.7x |
+| 1,024 × 1,024 | 1,406 | 32 ms | 10 ms | 965 ms | 577 ms | 1.7x |
+| 1,920 × 1,080 | 1,736 | 62 ms | 18 ms | 1,288 ms | 788 ms | 1.6x |
+| 4,032 × 3,024 | 2,352 | 330 ms | 112 ms | 1,899 ms | 1,193 ms | 1.6x |
+| 1,540 × 1,540 | 3,080 | 68 ms | 21 ms | 2,716 ms | 1,782 ms | 1.5x |
+
+The encoder runs at the chip's power limit: within a second the package falls
+from 158 to 140 W and the clock with it. In a loop that encodes without a
+break for minutes, it gets up to 6% slower; the encoder before did not.
+
+Time to the first token over HTTP, default settings with MTP, one request at a
+time, means of two servers each:
+
+| Request | Prompt tokens | Before | Now |
+| --- | ---: | ---: | ---: |
+| 400 × 600 | 376 | 0.49 s | 0.39 s |
+| 1,920 × 1,080 | 1,758 | 2.03 s | 1.49 s |
+| 3,200 × 2,400 | 2,374 | 2.86 s | 2.07 s |
+| 4,032 × 3,024 | 2,374 | 2.89 s | 2.09 s |
+| 4 images | 5,967 | 4.25 s | 3.22 s |
+| 8 images | 14,759 | 5.12 s | 4.34 s |
+| Text only | 29 | 0.13 s | 0.13 s |
+
+With two sessions, the longest pause of a text reply while another request's
+image is encoded:
+
+| Image | Before | Now |
+| --- | ---: | ---: |
+| 1,920 × 1,080 | 1.51 s | 0.29 s |
+| 1,900 × 1,200 | 1.73 s | 0.22 s |
+| 1,540 × 1,540 | 2.88 s | 0.19 s |
+
+One encode of the largest image allocates 328 instead of 735 MB beside the
+weights and the output. Over the requests above, the server's peak falls from
+70.6 to 70.1 GiB.
+
 ## Streamed experts
 
 As of December 26, 2026, UD-Q4_K_XL with the MTP sidecar on the Gorgon Halo host

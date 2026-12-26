@@ -4,17 +4,18 @@
 // vision_language_adapter, bit for bit).
 //
 // The graph is Mistral's vLLM fork (MistralLarge5ForConditionalGeneration,
-// pixtral.py) in BF16: patch_conv (14x14, no bias) and ln_pre, 30 blocks of
-// RMSNorm, attention with 2D RoPE (16 heads of 128), RMSNorm and a SiLU-gated
-// MLP, then pre_mm_projector_norm, the 2x2 patch merger (unfold order) and the
-// adapter w_out(gelu_tanh(w_in(x))). Every tensor the reference holds in BF16
-// is rounded to BF16 here as well; products accumulate in FP32.
+// pixtral.py): patch_conv (14x14, no bias) and ln_pre, 30 blocks of RMSNorm,
+// attention with 2D RoPE (16 heads of 128), RMSNorm and a SiLU-gated MLP, then
+// pre_mm_projector_norm, the 2x2 patch merger (unfold order) and the adapter
+// w_out(gelu_tanh(w_in(x))). The residual and the sums of products are FP32,
+// weights and activations FP16.
 #pragma once
 
 #include <hip/hip_runtime.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -41,14 +42,39 @@ public:
   [[nodiscard]] const std::string& identity() const;
   /// Device bytes of the weights.
   [[nodiscard]] std::size_t weight_bytes() const;
-  /// Device bytes one Encode of `grid` allocates beside the weights.
+  /// Bytes one Encode of `grid` allocates beside the weights and the output.
   [[nodiscard]] static std::size_t ScratchBytes(const ImageGrid& grid);
 
-  /// Encodes `pixels` (Preprocess's planar [3][h][w] float32 for `grid`) on
-  /// `stream` into `out` (device, grid.embeddings() rows of kOutputWidth
-  /// float32 holding BF16 values), in reading order. Synchronizes `stream`.
-  void Encode(std::span<const float> pixels, const ImageGrid& grid, float* out,
-              hipStream_t stream);
+  /// Samples of an image's pixels: planar [3][h][w], as Preprocess's.
+  [[nodiscard]] static std::size_t PixelFloats(const ImageGrid& grid) {
+    return std::size_t{3} * static_cast<std::size_t>(grid.width()) *
+           static_cast<std::size_t>(grid.height());
+  }
+  struct Input {
+    ImageGrid grid;
+    /// Device memory for grid.embeddings() rows of kOutputWidth float32, in
+    /// reading order.
+    float* out;
+    /// Writes the pixels where the GPU reads them.
+    std::function<void(std::span<float>)> fill;
+  };
+  /// Largest number of patches worth encoding together: larger images take as
+  /// long on their own.
+  static constexpr std::size_t kBatchPatches = 8192;
+  /// Called about every tenth of a second of work. If one throws, so does
+  /// Encode.
+  struct Hooks {
+    std::function<void()> check;
+    /// For other work on the device, which is idle meanwhile.
+    std::function<void()> yield;
+  };
+  /// Encodes images together, each exactly as on its own, and synchronizes
+  /// `stream`.
+  void Encode(std::span<const Input> images, hipStream_t stream,
+              const Hooks& hooks);
+  void Encode(std::span<const Input> images, hipStream_t stream) {
+    Encode(images, stream, {});
+  }
 
   struct Impl;
 

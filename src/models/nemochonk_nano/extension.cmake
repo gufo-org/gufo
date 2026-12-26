@@ -89,7 +89,6 @@ gufo_extension_target(
     gufo_ext_cache
     gufo_ext_hip
     hip::host
-    roc::hipblaslt
     Threads::Threads
 )
 if(TARGET gufo_nemochonk_nano_hip)
@@ -111,6 +110,7 @@ if(TARGET gufo_nemochonk_nano_hip)
       hip/nemochonk_prefill.hip
       hip/nemochonk_sparse_gemv.hip
       vision/nemochonk_vision_encoder.hip
+      vision/nemochonk_vision_kernels.hip
   )
   target_compile_options(gufo_nemochonk_nano_hip PRIVATE
     $<$<COMPILE_LANGUAGE:HIP>:${GUFO_CLANG_OPTION}-O3;-Wno-unused-command-line-argument>)
@@ -252,6 +252,22 @@ if(TARGET nemochonk_nano_activations_test)
   add_test(NAME nemochonk_nano.activations
            COMMAND nemochonk_nano_activations_test)
   set_tests_properties(nemochonk_nano.activations PROPERTIES
+    LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
+endif()
+
+# GPU test: the vision encoder's kernels against FP64 loops. Random weights, no
+# model.
+gufo_extension_target(
+  NAME nemochonk_nano_vision_kernels_test
+  SOURCES tests/nemochonk_vision_kernels_test.hip
+  LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
+)
+if(TARGET nemochonk_nano_vision_kernels_test)
+  gufo_extension_hip_sources(nemochonk_nano_vision_kernels_test
+    SOURCES tests/nemochonk_vision_kernels_test.hip)
+  add_test(NAME nemochonk_nano.vision_kernels
+           COMMAND nemochonk_nano_vision_kernels_test)
+  set_tests_properties(nemochonk_nano.vision_kernels PROPERTIES
     LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
 endif()
 
