@@ -163,8 +163,11 @@ bool TestPatchAttention() {
   }
   std::normal_distribution<float> normal;
   bool ok = true;
-  // Neither is a whole number of vectors; the smaller one reuses the buffers.
-  for (const auto& [rows, columns] : {std::pair{9, 21}, std::pair{6, 9}}) {
+  // None is a whole number of vectors; the last panel of keys has 4, 1, 3 and 2
+  // of them. The smaller ones reuse the buffers.
+  for (const auto& [rows, columns] :
+       {std::pair{9, 21}, std::pair{9, 15}, std::pair{9, 12}, std::pair{6, 9},
+        std::pair{6, 3}}) {
     const std::size_t patches = std::size_t(rows) * std::size_t(columns);
     std::vector<std::uint16_t> qkv(patches * 3 * kW), context(patches * kW);
     std::ranges::generate(qkv, [&] { return Bits(normal(rng)); });
