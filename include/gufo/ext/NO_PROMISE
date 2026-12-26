@@ -30,6 +30,7 @@ include/gufo/ext/experimental/state_memory.hpp
 include/gufo/ext/experimental/steering_device.hpp
 include/gufo/ext/experimental/steering_kernels.hpp
 include/gufo/ext/experimental/storage_medium.hpp
+include/gufo/ext/experimental/tensor_format.hpp
 include/gufo/ext/experimental/text_lora.hpp
 include/gufo/ext/experimental/text_tp.hpp
 include/gufo/ext/experimental/tp_communicator.hpp
@@ -164,4 +165,5 @@ src/runtime/mem/remap_barrier.hpp
 src/runtime/mem/shared_rows.hpp
 src/runtime/quant/ggml_dequant.hpp
 src/runtime/quant/ggml_gemm.hpp
+src/runtime/quant/tensor_format.hpp
 src/runtime/speculative/dflash2/dflash2_drafter.hpp
