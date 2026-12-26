@@ -235,8 +235,10 @@ struct Uploader {
     if (t.format_state != nullptr)
       return CopyFormat(t, hint);
     // The dense kernels decode neither Q6_K nor Q5_K (the model file's MTP
-    // block), and the routed ones do not decode BF16 (UD-Q8_K_XL's MTP
-    // block); re-encode those as Q8_0. Routed experts keep Q6_K.
+    // block) nor Q4_K (UD-IQ2_XXS's trunk projections), and the routed ones
+    // do not decode BF16 (UD-Q8_K_XL's MTP block); re-encode those as Q8_0.
+    // Routed experts keep Q4_K, Q5_K and Q6_K, and decode rows read the
+    // trunk's wide projections as stored beside the re-encoding (KeepStored).
     if (t.type == core::GgmlType::kBF16 && t.experts > 1) {
       if (t.cols % 32 != 0) {
         Fail(std::string(t.name) + ": BF16 experts need whole 32-wide blocks");
@@ -244,7 +246,8 @@ struct Uploader {
       }
       return CopyAsQ8_0(t, /*bf16=*/true);
     }
-    if ((t.type == core::GgmlType::kQ6_K || t.type == core::GgmlType::kQ5_K) &&
+    if ((t.type == core::GgmlType::kQ6_K || t.type == core::GgmlType::kQ5_K ||
+         t.type == core::GgmlType::kQ4_K) &&
         t.experts == 1)
       return CopyAsQ8_0(t);
     DeviceTensor d = Copy(t);
@@ -292,6 +295,46 @@ struct Uploader {
     }
     d.c12 = ptr;
     d.c12_side = side_ptr;
+  }
+
+  /// False while the draft block uploads: it keeps the re-encoding alone,
+  /// because its catch-up runs a prompt's rows through its projections (stock
+  /// files store them as Q5_K and Q6_K).
+  bool keep_stored{true};
+  /// A projection kept its stored rows (DeviceModel::stored_rows).
+  bool stored_rows{false};
+  /// The output head did.
+  bool stored_head{false};
+
+  /// Whether decode rows read a single-expert trunk projection of this format
+  /// as the file stores it (DeviceTensor::stored) rather than re-encoded as
+  /// Q8_0. `rows`: its own, or those of the stack it is part of (the stored
+  /// rows' GEMV takes 16 to a block).
+  bool StoredRows(const TensorRef& t, std::uint64_t rows) const {
+    return keep_stored &&
+           (t.type == core::GgmlType::kQ4_K ||
+            t.type == core::GgmlType::kQ5_K ||
+            t.type == core::GgmlType::kQ6_K) &&
+           t.format_state == nullptr && t.experts == 1 && t.cols % 256 == 0 &&
+           rows % 16 == 0;
+  }
+
+  /// DeviceTensor::stored of `d`, the Q8_0 re-encoding of `t`. Whether it
+  /// has them, also in the walk that only measures.
+  bool KeepStored(const TensorRef& t, DeviceTensor& d) {
+    if (!ok || t.empty() || !StoredRows(t, t.rows)) {
+      return false;
+    }
+    const DeviceTensor stored = Copy(t);
+    if (!ok) {
+      return false;
+    }
+    stored_rows = true;
+    if (!Measuring()) {
+      d.stored = stored.data;
+      d.stored_type = t.type;
+    }
+    return true;
   }
 
   DeviceTensor Copy(const TensorRef& t) {
@@ -387,7 +430,7 @@ struct Uploader {
     return UploadWidened(t);
   }
 
-  /// Re-encodes an IQ4_NL, Q5_K, Q6_K or BF16 tensor's rows as Q8_0 into
+  /// Re-encodes an IQ4_NL, Q4_K, Q5_K, Q6_K or BF16 tensor's rows as Q8_0 into
   /// `dst`, row `r` at `dst + r * (cols / 32) * 34`, spread over the host
   /// cores. Rows are independent, so this is a load-time choice, not a
   /// numeric one.
@@ -418,7 +461,9 @@ struct Uploader {
           }
           continue;
         }
-        if (t.type == core::GgmlType::kQ5_K) {
+        if (t.type == core::GgmlType::kQ4_K) {
+          quant::DequantizeQ4_K(in, values.data(), t.cols);
+        } else if (t.type == core::GgmlType::kQ5_K) {
           quant::DequantizeQ5_K(in, values.data(), t.cols);
         } else if (t.type == core::GgmlType::kBF16) {
           WidenBF16(reinterpret_cast<const std::uint16_t*>(in), values.data(),
@@ -461,15 +506,15 @@ struct Uploader {
   /// Q6_K output head or routed experts), re-encoded as Q8_0 on the
   /// host. IQ4_NL is exact in Q8_0: both are 32-element blocks with one F16
   /// scale, and the IQ4_NL code book is int8. Q6_K rounds once more, and so
-  /// does Q5_K. `bf16` re-encodes BF16 rows of whole 32-value blocks too (the
-  /// HC mixers, see Mixer(), and UD-Q8_K_XL's BF16 routed experts); other
+  /// do Q5_K and Q4_K. `bf16` re-encodes BF16 rows of whole 32-value blocks too
+  /// (the HC mixers, see Mixer(), and UD-Q8_K_XL's BF16 routed experts); other
   /// callers keep a BF16 tensor as stored.
   DeviceTensor CopyAsQ8_0(const TensorRef& t, bool bf16 = false) {
     if (t.empty() || !ok || RejectFormat(t)) {
       return {};
     }
     if (t.type != core::GgmlType::kIQ4_NL && t.type != core::GgmlType::kQ6_K &&
-        t.type != core::GgmlType::kQ5_K &&
+        t.type != core::GgmlType::kQ5_K && t.type != core::GgmlType::kQ4_K &&
         !(bf16 && t.type == core::GgmlType::kBF16 && t.cols % 32 == 0)) {
       return Copy(t);
     }
@@ -751,12 +796,13 @@ struct Uploader {
     std::size_t size = 0;
     const core::GgmlType type = (*parts.begin())->type;
     const bool widen = type == core::GgmlType::kBF16;
-    // A Q5_K or Q6_K stack (the draft block's query, key and value rows) is
-    // re-encoded as one Q8_0 tensor, which is what each part takes on its own.
-    // Stacking them lets the draft block keep the fused projection and its
-    // cache-only catch-up.
-    const bool k_stack =
-        type == core::GgmlType::kQ5_K || type == core::GgmlType::kQ6_K;
+    // A Q4_K, Q5_K or Q6_K stack (the draft block's query, key and value
+    // rows; the low-bit trunks' linear-attention projections) is re-encoded
+    // as one Q8_0 tensor, which is what each part takes on its own. Stacking
+    // them keeps the fused projection and the draft's cache-only catch-up.
+    const bool k_stack = type == core::GgmlType::kQ4_K ||
+                         type == core::GgmlType::kQ5_K ||
+                         type == core::GgmlType::kQ6_K;
     for (const TensorRef* t : parts) {
       if (RejectFormat(*t))
         return d;
@@ -765,8 +811,8 @@ struct Uploader {
            !k_stack && !widen) ||
           (k_stack && t->experts != 1)) {
         Fail(
-            "stacked upload needs F32, BF16, Q8_0 or single-expert Q5_K/Q6_K "
-            "tensors of one shape");
+            "stacked upload needs F32, BF16, Q8_0 or single-expert "
+            "Q4_K/Q5_K/Q6_K tensors of one shape");
         return d;
       }
       rows += t->rows;
@@ -779,15 +825,43 @@ struct Uploader {
       Fail("stacked tensor allocation failed");
       return d;
     }
+    // Decode rows read a K-quant stack as stored (DeviceTensor::stored).
+    std::size_t stored_size = 0;
+    void* stored = nullptr;
+    if (k_stack && StoredRows(**parts.begin(), rows)) {
+      for (const TensorRef* t : parts)
+        stored_size += t->SizeBytes();
+      if (Allocate(&stored, stored_size + kTailMargin) != hipSuccess) {
+        if (!Measuring())
+          allocations.push_back(ptr);
+        Fail("stacked tensor allocation failed");
+        return d;
+      }
+      stored_rows = true;
+    }
     if (!Measuring()) {
       allocations.push_back(ptr);
       bytes += size + kTailMargin;
+      if (stored != nullptr) {
+        allocations.push_back(stored);
+        bytes += stored_size + kTailMargin;
+        (void)hipMemset(static_cast<std::uint8_t*>(stored) + stored_size, 0,
+                        kTailMargin);
+      }
       std::size_t offset = 0;
+      std::size_t stored_offset = 0;
       for (const TensorRef* t : parts) {
         if (k_stack) {
           std::vector<std::uint8_t> host(t->rows * (t->cols / 32) * 34);
           EncodeRowsAsQ8(*t, host.data());
           ReleaseTensorPages(*t);
+          if (stored != nullptr &&
+              !Source(*t, t->SizeBytes(),
+                      static_cast<std::uint8_t*>(stored) + stored_offset)) {
+            Fail("upload failed for " + std::string(t->name));
+            return d;
+          }
+          stored_offset += t->SizeBytes();
           if (hipMemcpy(static_cast<std::uint8_t*>(ptr) + offset, host.data(),
                         host.size(), hipMemcpyHostToDevice) != hipSuccess) {
             Fail("upload failed for " + std::string(t->name));
@@ -819,9 +893,14 @@ struct Uploader {
         offset += t->SizeBytes();
       }
     }
-    return FinishStack(ptr, size, type,
-                       (type == core::GgmlType::kQ8_0 && !expand_q8) || k_stack,
-                       (*parts.begin())->cols, rows);
+    d = FinishStack(ptr, size, type,
+                    (type == core::GgmlType::kQ8_0 && !expand_q8) || k_stack,
+                    (*parts.begin())->cols, rows);
+    if (!d.empty() && stored != nullptr) {
+      d.stored = stored;
+      d.stored_type = type;
+    }
+    return d;
   }
 
   /// The tail of a stack whose `rows` rows of `cols` were copied to `ptr`
@@ -1269,11 +1348,13 @@ struct Uploader {
   DeviceMixer Mixer(const HcMixer& m) {
     // The fast mixer paths read Q8_0: the single-launch decode mixer
     // (FusedMixer) and the wide prefill route (W8A8 down, fused HC
-    // projection). Q5_K / Q6_K (the model file's MTP block) and BF16
-    // (llama.cpp's Q8_0 conversion keeps the mixers at BF16) are re-encoded to
-    // it; otherwise they would run as separate kernels.
+    // projection). Q5_K / Q6_K (the model file's MTP block), Q4_K
+    // (UD-IQ2_XXS's trunk mixers) and BF16 (llama.cpp's Q8_0 conversion keeps
+    // the mixers at BF16) are re-encoded to it; otherwise they would run as
+    // separate kernels.
     const auto dense = [&](const TensorRef& t) {
-      return t.type == core::GgmlType::kQ5_K ||
+      return t.type == core::GgmlType::kQ4_K ||
+                     t.type == core::GgmlType::kQ5_K ||
                      t.type == core::GgmlType::kQ6_K ||
                      t.type == core::GgmlType::kBF16
                  ? CopyAsQ8_0(t, /*bf16=*/true)
@@ -1313,12 +1394,13 @@ struct Uploader {
     d.hc_attn = Mixer(l.hc_attn);
     d.hc_ffn = Mixer(l.hc_ffn);
     // Projections of one input are stacked into one Q8_0 GEMV where the
-    // quantization allows; otherwise they stay separate. Q5_K / Q6_K parts
-    // (the draft block) are re-encoded as one Q8_0 stack.
+    // quantization allows; otherwise they stay separate. Q4_K / Q5_K / Q6_K
+    // parts are re-encoded as one Q8_0 stack.
     const auto stackable = [](std::initializer_list<const TensorRef*> parts) {
       const core::GgmlType type = (*parts.begin())->type;
-      const bool k_quant =
-          type == core::GgmlType::kQ5_K || type == core::GgmlType::kQ6_K;
+      const bool k_quant = type == core::GgmlType::kQ4_K ||
+                           type == core::GgmlType::kQ5_K ||
+                           type == core::GgmlType::kQ6_K;
       if (type != core::GgmlType::kQ8_0 && !k_quant) {
         return false;
       }
@@ -1351,6 +1433,7 @@ struct Uploader {
       d.ssm_a = Copy(l.ssm_a);
       d.ssm_norm = Copy(l.ssm_norm);
       d.ssm_out = DenseProjection(l.ssm_out);
+      KeepStored(l.ssm_out, d.ssm_out);
       if (!l.linear && stackable({&l.attn_q, &l.attn_k, &l.attn_v})) {
         d.attn_qkv = Stack({&l.attn_q, &l.attn_k, &l.attn_v});
       } else if (!l.linear && Halvable({&l.attn_q, &l.attn_k, &l.attn_v})) {
@@ -1361,6 +1444,7 @@ struct Uploader {
         d.attn_v = Projection(l.attn_v);
       }
       d.attn_out = DenseProjection(l.attn_out);
+      KeepStored(l.attn_out, d.attn_out);
     }
     d.attn_q_norm = Copy(l.attn_q_norm);
     d.attn_k_norm = Copy(l.attn_k_norm);
@@ -1421,6 +1505,9 @@ struct Uploader {
                : q6k_head && mtp == nullptr       ? u.output_q6k
                : w.output.format_state == nullptr ? CopyAsQ8_0(w.output)
                                                   : Projection(w.output);
+    if (!tied && !q6k_head) {
+      stored_head = KeepStored(w.output, u.output);
+    }
     u.hc_head = Mixer(w.hc_head);
     u.layers.reserve(w.layers.size());
     for (const auto& l : w.layers) {
@@ -1431,7 +1518,9 @@ struct Uploader {
     }
     if (mtp != nullptr) {
       shard_base = trunk_shards;
+      keep_stored = false;
       u.mtp = Layer(mtp->block, MixerHeads::All(w.config));
+      keep_stored = true;
     }
     return u;
   }
@@ -1636,6 +1725,7 @@ bool DeviceModel::SetDraftVocab(
     }
     draft_output_.data = q4k;
     draft_output_.type = core::GgmlType::kQ4_K;
+    draft_output_.stored = nullptr;
     // Greedy drafts find their argmax candidates in a two-bit sketch of
     // these rows and rescore only those (Executor::DraftLogits).
     if (head.cols <= 3072) {
@@ -1693,7 +1783,7 @@ bool DeviceModel::PlanarHeadEligible(std::string* error_msg) const {
   // files of one kind all convert.
   if (planned_)
     return !planned_tied_head_ && tp_world_size_ == 1 &&
-           head.format_state == nullptr &&
+           head.format_state == nullptr && head.stored == nullptr &&
            (head.type == core::GgmlType::kQ8_0 ||
             head.type == core::GgmlType::kQ6_K);
   if (!head_planar_ && !output_q6k_.empty())
@@ -1706,9 +1796,9 @@ bool DeviceModel::PlanarHeadEligible(std::string* error_msg) const {
   // the ones that read the planar layout.
   if (head_planar_ || head.empty() || head.type != core::GgmlType::kQ8_0 ||
       head.format_state != nullptr || !output_q6k_.empty() ||
-      head.f16_projection || head.c12 != nullptr || head.experts != 1 ||
-      tp_world_size_ != 1 || head.data == token_embd_.data ||
-      head.rows > (std::uint32_t{1} << 30))
+      head.stored != nullptr || head.f16_projection || head.c12 != nullptr ||
+      head.experts != 1 || tp_world_size_ != 1 ||
+      head.data == token_embd_.data || head.rows > (std::uint32_t{1} << 30))
     return false;
   const int status =
       qwen4exp_mmq_q8_0p_convertible(head.data, static_cast<int>(head.rows),
@@ -1907,7 +1997,10 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
       planned.planned_managed_bytes_ = managed ? measure.managed : 0;
       planned.max_half_cols_ = max_half_cols;
       planned.max_q8_cols_ = max_q8_cols;
+      planned.stored_rows_ = measure.stored_rows;
       planned.PlanHead(w, mtp != nullptr);
+      if (measure.stored_head)
+        planned.output_.stored = &planned_storage;
       on_measured(planned);
     }
   }
@@ -1937,6 +2030,7 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
   m->token_embd_ = uploaded.token_embd;
   m->output_ = uploaded.output;
   m->output_q6k_ = uploaded.output_q6k;
+  m->stored_rows_ = up.stored_rows;
   // The head may be re-encoded at upload (CopyAsQ8_0); count device bytes.
   m->output_bytes_ = uploaded.output.type == w.output.type
                          ? w.output.SizeBytes()

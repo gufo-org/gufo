@@ -4,7 +4,7 @@
 // gpu_probe --model FIRST_SHARD.gguf --prompt TEXT [--reference]
 //           [--batch T] [--context N] [--yarn-factor F] [--dump logits.bin]
 //           [--logit-rows N] [--nll nll.bin]
-//           [--kld-base base.kld --kld-out rows.bin]
+//           [--kld-base base.kld --kld-out rows.bin [--kld-decode]]
 // The dump holds the last 64 rows of the final prefill pass, or with
 // --logit-rows the last N rows of every pass in position order. --nll
 // writes each position's negative log likelihood of the next prompt token
@@ -13,7 +13,9 @@
 // llama-perplexity --kl-divergence does (fresh context per window, rows
 // n_ctx/2 .. n_ctx-2) and writes float32 [kl, nll, base nll, same top,
 // p diff] per row to --kld-out; pass --context >= its n_ctx (windows longer
-// than --batch prefill in several passes).
+// than --batch prefill in several passes). --kld-decode prefills only the
+// tokens before n_ctx/2 and feeds the scored ones one at a time through the
+// decode path, which reads other weights than prefill.
 // Independent predictor oracle: --mtp-model MTP.gguf --mtp-audit
 // Predictor cancellation and peer isolation: --mtp-model MTP.gguf
 // --mtp-cancellation MTP cost calibration: --mtp-model MTP.gguf --cost-audit C
@@ -110,6 +112,7 @@ int main(int argc, char** argv) {
   std::string nll_path;
   std::string kld_base;  ///< llama-perplexity --kl-divergence-base file
   std::string kld_out;
+  bool kld_decode = false;  ///< score the windows' decode rows
   std::string mtp_path;
   std::string decode_text;
   std::string decode_ids_path;
@@ -233,6 +236,8 @@ int main(int argc, char** argv) {
       kld_base = next();
     } else if (arg == "--kld-out") {
       kld_out = next();
+    } else if (arg == "--kld-decode") {
+      kld_decode = true;
     } else {
       std::fprintf(stderr, "unknown argument %s\n", arg.c_str());
       return 2;
@@ -254,12 +259,13 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "MTP audits require --mtp-model\n");
     return 2;
   }
-  if (kld_base.empty() != kld_out.empty() ||
+  if (kld_base.empty() != kld_out.empty() || (kld_decode && kld_base.empty()) ||
       (!kld_base.empty() &&
        (!nll_path.empty() || every_pass_rows != 0 || !dump_path.empty() ||
         reference || decode || cost_audit || mtp_audit))) {
     std::fprintf(stderr,
-                 "--kld-base needs --kld-out and no other probe options\n");
+                 "--kld-base needs --kld-out and no other probe options; "
+                 "--kld-decode needs both\n");
     return 2;
   }
   if (!nll_path.empty() && (every_pass_rows != 0 || !dump_path.empty())) {
@@ -458,8 +464,9 @@ int main(int argc, char** argv) {
       // tokens; each pass returns its rows at or past `first`, in order. A
       // window that fits one pass makes exactly the single call it did.
       std::vector<float> discard(n_vocab);
-      for (int p0 = 0; p0 < n_ctx; p0 += static_cast<int>(batch)) {
-        const int len = std::min(static_cast<int>(batch), n_ctx - p0);
+      const int prefilled = kld_decode ? first : n_ctx;
+      for (int p0 = 0; p0 < prefilled; p0 += static_cast<int>(batch)) {
+        const int len = std::min(static_cast<int>(batch), prefilled - p0);
         const int from = std::max(first, p0);
         const int rows = std::max(1, p0 + len - from);
         float* dst =
@@ -471,6 +478,16 @@ int main(int argc, char** argv) {
                 static_cast<std::uint32_t>(rows), dst,
                 q::rocm::Executor::ForwardMode::kPrefill, &error, {}, {})) {
           std::fprintf(stderr, "chunk %d failed at %d: %s\n", k, p0,
+                       error.c_str());
+          return 1;
+        }
+      }
+      for (int p = prefilled; p < n_ctx; ++p) {
+        if (!executor->Forward(
+                *s, std::span<const std::int32_t>(toks + p, 1), 1,
+                out.data() + static_cast<std::size_t>(p - first) * n_vocab,
+                q::rocm::Executor::ForwardMode::kDecode, &error)) {
+          std::fprintf(stderr, "chunk %d failed at %d: %s\n", k, p,
                        error.c_str());
           return 1;
         }

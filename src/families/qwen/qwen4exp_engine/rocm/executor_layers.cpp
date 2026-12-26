@@ -1,3 +1,6 @@
+#include <exception>
+
+#include "src/families/qwen/qwen4exp_engine/rocm/dflash2_kernels.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 
@@ -17,6 +20,31 @@ bool Executor::Dense(const DeviceTensor& w, const Q8Input& q, float* out,
     if (w.cols != q.k) {
       AssignError(error_msg, "quantized input width mismatch");
       return false;
+    }
+    if (w.stored != nullptr) {
+      // The rows as the file stores them, through the int8 WMMA GEMV: it
+      // reads the weights once for up to kStoredRows rows and gives a row
+      // the same outputs at every width, so the launches may split anywhere.
+      const auto* input = static_cast<const std::uint8_t*>(q.data);
+      const std::size_t stride = qwen4exp_mmq_q8_1_bytes(1, w.cols);
+      const int m = static_cast<int>(w.rows);
+      const int k = static_cast<int>(w.cols);
+      const void* weights = w.stored;
+      try {
+        for (std::uint32_t r0 = 0; r0 < q.n; r0 += kStoredRows) {
+          const int rows = static_cast<int>(std::min(kStoredRows, q.n - r0));
+          float* y = out + static_cast<std::size_t>(r0) * w.rows;
+          d2::QuantizedRows(stream_, input + r0 * stride, stride, rows, k,
+                            s_.stored_codes, s_.stored_scale, s_.stored_sum);
+          d2::GemvK(stream_, static_cast<int>(w.stored_type), 1, &weights, &m,
+                    k, nullptr, &y, rows, s_.stored_codes, s_.stored_scale,
+                    s_.stored_sum, nullptr, true, true);
+        }
+      } catch (const std::exception& e) {
+        AssignError(error_msg, e.what());
+        return false;
+      }
+      return true;
     }
     if ((PlanarHead(w)
              ? qwen4exp_mmq_q8_0p_dense_vec_preq(
@@ -472,6 +500,15 @@ bool Executor::Experts(const DeviceTensor& w, const float* x,
         rc = qwen4exp_mmq_q6_K_moe_raw(w.data, x, ids, out, M, K, T, E, U,
                                        stream_);
         break;
+      case GgmlType::kIQ2_XXS:
+      case GgmlType::kIQ2_XS:
+      case GgmlType::kIQ2_S:
+      case GgmlType::kIQ3_XXS:
+      case GgmlType::kIQ3_S:
+      case GgmlType::kIQ4_XS:
+        rc = qwen4exp_mmq_iq_moe_raw(static_cast<int>(w.type), w.data, x, ids,
+                                     out, M, K, T, E, U, stream_);
+        break;
       default:
         break;
     }
@@ -500,7 +537,10 @@ bool Executor::GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
                           a.cols == b.cols && a.experts == b.experts;
   if (!MatrixRows(n_tokens) && n_used <= 32 && same_shape &&
       (a.type == GgmlType::kQ4_K || a.type == GgmlType::kQ5_K ||
-       a.type == GgmlType::kQ6_K || a.type == GgmlType::kQ8_0)) {
+       a.type == GgmlType::kQ6_K || a.type == GgmlType::kQ8_0 ||
+       a.type == GgmlType::kIQ2_XXS || a.type == GgmlType::kIQ2_XS ||
+       a.type == GgmlType::kIQ2_S || a.type == GgmlType::kIQ3_XXS ||
+       a.type == GgmlType::kIQ3_S || a.type == GgmlType::kIQ4_XS)) {
     // The shared expert quantized the same rows (or their producer did).
     const void* ready = ReadyQ8(x, n_tokens, a.cols);
     if ((gate_groups_ != nullptr
@@ -733,7 +773,7 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
           c.rms_eps,
           1.0F / static_cast<float>(c.hc_count)};
       if (mix_next_ != nullptr && !mix_next_->empty()) {
-        mix.next = mix_next_->c12 != nullptr ? mix_next_->c12 : mix_next_->data;
+        mix.next = DecodeWeightData(*mix_next_);
         mix.next_bytes =
             std::min(kMixNextBytes, DecodeWeightBytes(*mix_next_)) / 16 * 16;
       }
@@ -2459,10 +2499,19 @@ std::size_t WeightBytes(const DeviceTensor& w) {
 }
 
 /// Bytes a decode step reads of a dense weight: decode widths read a BF16
-/// projection's 12.25-bit copy (SmallGemmC12).
+/// projection's 12.25-bit copy (SmallGemmC12) and a K-quant projection's
+/// stored rows.
 std::size_t DecodeWeightBytes(const DeviceTensor& w) {
-  return w.c12 != nullptr ? std::size_t{w.rows} * w.cols / 32 * kC12BlockBytes
-                          : WeightBytes(w);
+  if (w.c12 != nullptr)
+    return std::size_t{w.rows} * w.cols / 32 * kC12BlockBytes;
+  return w.stored != nullptr ? w.StoredBytes() : WeightBytes(w);
+}
+
+/// The rows DecodeWeightBytes counts.
+const void* DecodeWeightData(const DeviceTensor& w) {
+  if (w.c12 != nullptr)
+    return w.c12;
+  return w.stored != nullptr ? w.stored : w.data;
 }
 
 }  // namespace executor_detail
@@ -2484,7 +2533,7 @@ void Executor::Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
     bytes = std::min(bytes, DecodeWeightBytes(*w)) / 16 * 16;
     if (bytes == 0)
       continue;
-    ranges.data[ranges.count] = w->c12 != nullptr ? w->c12 : w->data;
+    ranges.data[ranges.count] = DecodeWeightData(*w);
     ranges.bytes[ranges.count++] = bytes;
   }
   if (ranges.count == 0)
@@ -2508,7 +2557,7 @@ void Executor::PrefetchStep() const {
     bytes = std::min(bytes, DecodeWeightBytes(*w)) / 16 * 16;
     if (bytes == 0)
       return;
-    ranges.data[ranges.count] = w->c12 != nullptr ? w->c12 : w->data;
+    ranges.data[ranges.count] = DecodeWeightData(*w);
     ranges.bytes[ranges.count++] = bytes;
   };
   add(&l.hc_attn.down, kStepPrefetchMixerBytes);

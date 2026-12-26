@@ -2568,15 +2568,8 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
     // Only K/V and pooled indexer keys survive this catch-up. Slice the
     // packed Q/gate/K/V weight without copying or changing its arithmetic.
     const MixerHeads& heads = l.heads;
-    auto kv = l.attn_qkv;
-    const TensorRef layout{.type = kv.type, .cols = kv.cols};
-    kv.data = static_cast<std::uint8_t*>(kv.data) +
-              std::size_t{2} * heads.AttentionQDim() * layout.RowBytes();
-    kv.rows = 2 * heads.AttentionKvDim();
-    // The 12.25-bit copy holds the packed rows from Q: the slice takes its
-    // F16 rows.
-    kv.c12 = nullptr;
-    kv.c12_side = nullptr;
+    const DeviceTensor kv =
+        l.attn_qkv.Slice(2 * heads.AttentionQDim(), 2 * heads.AttentionKvDim());
     if (!DenseBatch(kv, s_.mixed, s_.qg, n, error_msg) ||
         !PrepareAttention(s_.qg, kv.rows, nullptr, l.attn_k_norm.f32(), nullptr,
                           nullptr, attn.k_cache, attn.v_cache, n, 0,
