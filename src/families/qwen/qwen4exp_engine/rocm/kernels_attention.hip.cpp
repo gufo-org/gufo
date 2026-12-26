@@ -1027,13 +1027,15 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
   const std::uint32_t tail_block =
       ((start_pos + query_start + 1) / ratio);  // first always-visible block
   constexpr bool sparse = kPackHeads;
-  // Four 512-block selections plus their incomplete tail. The same LDS
-  // stores the union words of wider selections used by operator callers
-  // while they fit.
-  constexpr unsigned kListCapacity = 4 * 512 + 4;
   // A compact entry also carries which of the packed queries selected the
   // block, so the softmax reads its mask bits from the tile, not global.
   constexpr unsigned kMaskRows = kPackHeads ? kQueryRows : 1;
+  // Every row's full selection and the always-visible tail, at most two blocks
+  // for four queries (rounded up to whole tiles): a model's union always fits.
+  // Wider selections of operator callers keep the union's words in the same
+  // LDS while those fit.
+  static_assert(kWmmaRatio == Config::kCompressRatio);
+  constexpr unsigned kListCapacity = kMaskRows * Config::kSelectedBlocks + 4;
   // An entry keeps the low bits of its block; a page's first entry index gives
   // the rest, so four selections fit half the LDS and leave room for a fourth
   // block per WGP.
@@ -1166,12 +1168,13 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
       compact = selected <= kListCapacity;  // one pass is under 64 pages
       if (compact)
         emit_entries(prefix, false);
-      else
+      else if (words_in_lds)
         store_words();
     } else {
       // Count and emit in one read of the masks. Entries keep block order
-      // across passes, so the first kListCapacity are exact; an overflowing
-      // union is rewritten as words when they fit LDS.
+      // across passes, so the first kListCapacity are exact; the words of
+      // such an extent never fit LDS.
+      static_assert(kWordCapacity <= kWmmaPassWords);
       for (unsigned first = 0; first < word_count; first += kWmmaPassWords) {
         if (first != 0)
           __syncthreads();  // every wave has read wave_counts
@@ -1182,13 +1185,6 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
         selected += total;
       }
       compact = selected <= kListCapacity && page_count <= kListPages;
-      if (!compact && words_in_lds) {
-        __syncthreads();  // the dropped list is overwritten
-        for (unsigned first = 0; first < word_count; first += kWmmaPassWords) {
-          load_pass(first);
-          store_words();
-        }
-      }
     }
     __syncthreads();
   }

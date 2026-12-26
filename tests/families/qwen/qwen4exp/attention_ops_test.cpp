@@ -609,7 +609,8 @@ std::vector<double> Fp64Attention(
 /// cache and reports the worst absolute error of the gated context.
 double Compare(std::uint32_t n_tokens, std::uint32_t start_pos, bool masked,
                std::uint32_t seed, bool sparse = false, bool bounded = false,
-               std::uint32_t mask_words_override = 0) {
+               std::uint32_t mask_words_override = 0,
+               std::uint32_t union_blocks = 0) {
   const std::uint32_t n_kv = start_pos + n_tokens;
   const std::uint32_t max_blocks = (n_kv + kRatio - 1) / kRatio;
   const std::uint32_t mask_words =
@@ -620,7 +621,13 @@ double Compare(std::uint32_t n_tokens, std::uint32_t start_pos, bool masked,
   const auto qv = MakeValues(q_count, seed, 4.0F);
   const auto gate = MakeValues(q_count, seed ^ 0x5555U, 3.0F);
   const auto kf = MakeValues(kv_count, seed ^ 0xAAAAU, 1.0F);
-  const auto vf = MakeValues(kv_count, seed ^ 0x3333U, 1.0F);
+  auto vf = MakeValues(kv_count, seed ^ 0x3333U, 1.0F);
+  if (union_blocks != 0) {
+    // The last list entries carry the output: a lost one shows.
+    for (std::size_t i = kv_count - std::size_t{8} * kKvWidth; i < kv_count;
+         ++i)
+      vf[i] *= 20.0F;
+  }
   std::vector<__half> kh(kv_count);
   std::vector<__half> vh(kv_count);
   gufo::test::ParallelFor(kv_count, [&](std::size_t i) {
@@ -653,6 +660,21 @@ double Compare(std::uint32_t n_tokens, std::uint32_t start_pos, bool masked,
           ++selected;
         }
       }
+    }
+  }
+  if (union_blocks != 0) {
+    // Disjoint selections of one four-query group whose union with the
+    // always-visible tail has exactly this many blocks. The first half of the
+    // extent stays empty, whole pages of the list included.
+    std::fill(mask.begin(), mask.end(), 0);
+    const std::uint32_t tail = (start_pos + 1) / kRatio;
+    const std::uint32_t picked = union_blocks - (max_blocks - tail);
+    for (std::uint32_t i = 0; i < picked; ++i) {
+      const auto block =
+          tail / 2 + static_cast<std::uint32_t>(std::uint64_t{i} *
+                                                (tail - tail / 2) / picked);
+      mask[static_cast<std::size_t>(i % n_tokens) * mask_words + block / 32] |=
+          1U << (block % 32);
     }
   }
 
@@ -1545,17 +1567,17 @@ int main() {
     // live words the union mask is built in one pass; past it (2,049 words
     // at 262,141 + 4, then up to 3,200 at 409,600) in several. Budgeted rows
     // compact their union; one-in-sixteen random rows overflow the list and
-    // walk the union words, in LDS up to 2,052 words and recomputed from
-    // the rows' masks beyond.
+    // walk the union words, in LDS up to 1,026 words and recomputed from
+    // the rows' masks beyond (1,563 words at 200,000, still one pass).
     struct Wide {
       std::uint32_t n_tokens;
       std::uint32_t start_pos;
       bool bounded;
     };
     for (const Wide& c :
-         {Wide{5, 131069, true}, Wide{4, 262140, true}, Wide{4, 262141, true},
-          Wide{4, 262141, false}, Wide{7, 262141, true}, Wide{4, 397688, true},
-          Wide{7, 397688, true}, Wide{5, 409595, true},
+         {Wide{5, 131069, true}, Wide{4, 200000, false}, Wide{4, 262140, true},
+          Wide{4, 262141, true}, Wide{4, 262141, false}, Wide{7, 262141, true},
+          Wide{4, 397688, true}, Wide{7, 397688, true}, Wide{5, 409595, true},
           Wide{5, 409595, false}}) {
       const double worst =
           Compare(c.n_tokens, c.start_pos, true, seed++, true, c.bounded, 3200);
@@ -1563,6 +1585,20 @@ int main() {
                 << " stride=3200 " << (c.bounded ? "budgeted" : "sparse")
                 << " worst absolute error " << worst << '\n';
       ok = ok && worst < 2e-2;
+    }
+    // Union sizes around the list's capacity, past the extent whose words fit
+    // LDS: 2,050 blocks is the most a model's four queries reach, 2,052 fill
+    // the list, 2,053 overflow it.
+    for (const std::uint32_t heads : {24U, 16U}) {
+      kHeads = heads;
+      kQWidth = heads * kDim;
+      for (const std::uint32_t blocks : {2050U, 2052U, 2053U}) {
+        const double worst =
+            Compare(4, 200001, true, seed++, true, false, 0, blocks);
+        std::cout << "WMMA attention heads=" << heads << " union=" << blocks
+                  << " worst absolute error " << worst << '\n';
+        ok = ok && worst < 1e-3;
+      }
     }
     return ok ? 0 : 1;
   } catch (const std::exception& error) {
