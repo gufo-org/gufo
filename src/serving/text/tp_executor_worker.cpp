@@ -22,7 +22,6 @@
 #include "src/runtime/cache/ledger.hpp"
 #include "src/runtime/constraint/constraint_error.hpp"
 #include "src/runtime/logging/logging.hpp"
-#include "src/serving/text/component_text_cache.hpp"
 #include "src/serving/text/tp_executor.hpp"
 #include "src/serving/text/tp_executor_detail.hpp"
 
@@ -210,6 +209,13 @@ public:
     if (!socket_->Send({.kind = TpBulkKind::kCeiling, .first = ceiling}, {},
                        &error)) {
       throw std::runtime_error("TP bulk cache ceiling failed: " + error);
+    }
+  }
+  /// This rank can run calls (`TpBulkKind::kReady`).
+  void SendReady() {
+    std::string error;
+    if (!socket_->Send({.kind = TpBulkKind::kReady}, {}, &error)) {
+      throw std::runtime_error("TP bulk ready notice failed: " + error);
     }
   }
   void Start() {
@@ -768,9 +774,40 @@ TpExecutor::TpExecutor(
   // otherwise build its own inside the first constrained request, while rank 0
   // waits for it in the request's first exchange.
   (void)runner_->PrepareConstraintVocabulary();
+  if (claim.expert_cache.store) {
+    relief_thread_ = std::jthread(
+        [this, relief = ExpertCacheRelief(claim.expert_cache.store)](
+            std::stop_token stop) { RelieveExperts(std::move(stop), relief); });
+  }
+  if (peer_budget) {
+    bulk_->SendReady();
+  }
 }
 
 TpExecutor::~TpExecutor() = default;
+
+void TpExecutor::RelieveExperts(std::stop_token stop,
+                                ExpertCacheRelief relief) {
+  // The scheduler's idle interval on rank 0.
+  constexpr std::chrono::seconds kInterval{1};
+  std::condition_variable_any wake;
+  std::unique_lock<std::mutex> lock(execute_mutex_);
+  while (!stop.stop_requested()) {
+    (void)wake.wait_for(lock, stop, kInterval, [] { return false; });
+    if (stop.stop_requested() || !requests_.empty()) {
+      continue;
+    }
+    try {
+      auto sample = ext::SampleHostMemory();
+      if (const auto reserve = relief.Reserve(sample)) {
+        sample = relief.Sample(sample, *reserve);
+        relief.Relieve(sample, *reserve, ext::SampleHostMemory);
+      }
+    } catch (...) {
+      // Keeping that memory until the next interval is still correct.
+    }
+  }
+}
 
 bool TpExecutor::TakeIndex(const TpControlCommand& command,
                            std::string* error) {
@@ -856,6 +893,7 @@ bool TpExecutor::Execute(const TpControlCommand& command,
                          const Respond& respond, std::string* error) {
   // Anything that escapes a call's own handling breaks the pair, as a
   // protocol failure does: a caller cannot tell how far the command got.
+  const std::lock_guard<std::mutex> lock(execute_mutex_);
   try {
     return ExecuteCommand(command, respond, error);
   } catch (const std::exception& exception) {

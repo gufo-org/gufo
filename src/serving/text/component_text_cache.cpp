@@ -27,12 +27,10 @@
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/serving/text/component_cache_support.hpp"
+#include "src/serving/text/expert_cache.hpp"
 #include "src/serving/text/frontier_text.hpp"
 #include "src/serving/text/selection_partitions.hpp"
 #include "src/serving/text/text_model_runner.hpp"
-#if defined(ENGINE_ENABLE_HIP)
-#include "src/runtime/hip/expert_stream/store.hpp"
-#endif
 
 namespace gufo::server {
 namespace {
@@ -46,62 +44,6 @@ thread_local const ComponentTextCache::DiskClockTesting* disk_clock_testing{};
 // completion runs inside DiscardPending, here, only when it was discarded.
 thread_local std::uint64_t discarding_checkpoint{};
 }  // namespace
-
-void FitExpertCache(const TextRunnerExpertCacheClaim& claim,
-                    const ComponentCacheResources& resources,
-                    std::size_t backing_bytes, std::size_t budget) {
-  if (!claim.store)
-    return;
-#if defined(ENGINE_ENABLE_HIP)
-  // Commit the whole budget before the grant. Where registered pages are
-  // charged to the device heap, later growth must also leave the heap's
-  // dispatch reserve, which the filled expert cache does not leave: a
-  // budget kept back for that growth would stay unused by either cache.
-  const bool whole = resources.commit_backing && resources.prepare_capture &&
-                     backing_bytes > cache::kPreparedBackingBytes;
-  if (whole) {
-    resources.prepare_capture(backing_bytes);
-    if (resources.await_capture)
-      resources.await_capture();
-  }
-  std::size_t prepared = 0;
-  if (whole)
-    prepared = backing_bytes;
-  else if (resources.commit_backing)
-    prepared = std::min(backing_bytes, cache::kPreparedBackingBytes);
-  const std::uint64_t pending = backing_bytes - prepared;
-  const std::uint64_t committed = resources.committed_backing_bytes
-                                      ? resources.committed_backing_bytes()
-                                      : prepared;
-  const std::uint64_t cached = claim.store->GetStats().cache_bytes;
-  const std::uint64_t available = claim.store->AvailableBytes();
-  const std::uint64_t keep =
-      claim.headroom_bytes + (claim.store->InDeviceMemory() ? 0 : pending);
-  const std::uint64_t grant = available > keep
-                                  ? cached + (available - keep)
-                                  : cached - std::min(cached, keep - available);
-  Logger::Info(
-      "cache",
-      "schema=component-cache-v1 event=expert_cache_grant "
-      "cached_bytes=" +
-          std::to_string(cached) +
-          " available_bytes=" + std::to_string(available) +
-          " headroom_bytes=" + std::to_string(claim.headroom_bytes) +
-          " prompt_cache_budget_bytes=" + std::to_string(budget) +
-          " prompt_cache_committed_bytes=" + std::to_string(committed) +
-          " prompt_cache_pending_bytes=" + std::to_string(pending) +
-          " grant_bytes=" + std::to_string(grant));
-  if (!claim.store->Fit(grant))
-    Logger::Warn("cache",
-                 "schema=component-cache-v1 event=expert_cache_fit_failed "
-                 "grant_bytes=" +
-                     std::to_string(grant));
-#else
-  (void)resources;
-  (void)backing_bytes;
-  (void)budget;
-#endif
-}
 
 struct ComponentTextCache::Impl {
   struct Entry {
