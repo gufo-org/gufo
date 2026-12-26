@@ -54,14 +54,17 @@ void PackQkvWeights(const std::uint16_t* weight, const QkvLayout& layout,
 
 /// Bidirectional attention with scale 1. A row attends to the rows of its own
 /// sequence within `window` on either side, or to all of them if `window` is
-/// zero. `output` gets the rows of `chunk`, packed. Returns false for an
-/// unsupported geometry.
+/// zero. `output` gets the rows packed in chunks of `chunk_rows`, a multiple of
+/// 32, one behind the other. All rows share a launch, because the last blocks
+/// of a launch leave compute units idle. Returns false for an unsupported
+/// geometry.
 ///
 /// A sequence that begins at a multiple of 16 gives the same bits wherever it
 /// is in the batch.
 [[nodiscard]] bool LaunchAttention(const void* query, const void* key,
                                    const void* value, void* output,
-                                   const RowBounds* bounds, Chunk chunk,
+                                   const RowBounds* bounds, std::uint32_t rows,
+                                   std::uint32_t chunk_rows,
                                    const QkvLayout& layout,
                                    std::uint32_t window, hipStream_t stream);
 

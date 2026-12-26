@@ -204,14 +204,11 @@ struct EncoderRuntime::Impl {
 
   // Scratch, sized for kMaxSequenceTokens.
   DeviceBuffer token_ids, bounds, pool;
-  // Of the whole batch. The operands of one layer's attention are read while
-  // those of the next are written.
+  // Of the whole batch.
   DeviceBuffer state, embeddings_bf16, projected_f32, sums_f32;
-  struct {
-    DeviceBuffer query, key, value;
-  } operands[2];
+  DeviceBuffer query_bf16, key_bf16, value_bf16, context_bf16;
   // Of one chunk.
-  DeviceBuffer normed_bf16, context_bf16, temp_f32, act_bf16, ple_f32;
+  DeviceBuffer normed_bf16, temp_f32, act_bf16, ple_f32;
   // Target of the device probe that runs after a failed batch.
   DeviceBuffer probe;
   std::atomic<bool> lost{false};
@@ -526,15 +523,13 @@ void EncoderRuntime::Impl::Allocate(gufo::hip::BufferSink* counting) {
   pool = take(n * 2U * sizeof(std::uint32_t));
   state = take(n * hidden * sizeof(float));
   embeddings_bf16 = take(n * hidden * 2U);
-  for (auto& set : operands) {
-    set.query = take(n * query_width * 2U);
-    set.key = take(n * key_width * 2U);
-    set.value = take(n * key_width * 2U);
-  }
+  query_bf16 = take(n * query_width * 2U);
+  key_bf16 = take(n * key_width * 2U);
+  value_bf16 = take(n * key_width * 2U);
+  context_bf16 = take(n * query_width * 2U);
   projected_f32 = take(n * text.embedding_dim * sizeof(float));
   sums_f32 = take(n / 16U * text.embedding_dim * sizeof(float));
   normed_bf16 = take(kChunkRows * hidden * 2U);
-  context_bf16 = take(kChunkRows * query_width * 2U);
   temp_f32 = take(kChunkRows * hidden * sizeof(float));
   act_bf16 = take(kChunkRows * text.intermediate_size * 2U);
   ple_f32 = take(kChunkRows * per_layer * sizeof(float));
@@ -643,14 +638,13 @@ std::size_t EncoderRuntime::Impl::RunRows(
   const auto project = [&](std::size_t index, Chunk chunk) {
     const LayerWeights& layer = layers[index];
     const LayerGeometry& geometry = text.layers[index];
-    const auto& to = operands[index % 2];
     const DeviceBuffer& rotary =
         rope.at(std::make_pair(geometry.head_dim, geometry.rope_theta));
     if (!LaunchQkv(layer.qkv.get(), normed, layer.query_norm.get(),
                    layer.key_norm.get(), rotary.get<float>(),
-                   bounds.get<RowBounds>(), to.query.get(), to.key.get(),
-                   to.value.get(), chunk, layout_of(geometry), hidden, epsilon,
-                   stream)) {
+                   bounds.get<RowBounds>(), query_bf16.get(), key_bf16.get(),
+                   value_bf16.get(), chunk, layout_of(geometry), hidden,
+                   epsilon, stream)) {
       throw std::runtime_error("EmbeddingGemma 2 projection geometry");
     }
   };
@@ -663,18 +657,21 @@ std::size_t EncoderRuntime::Impl::RunRows(
     const LayerWeights& layer = layers[index];
     const LayerGeometry& geometry = text.layers[index];
     const QkvLayout layout = layout_of(geometry);
-    const auto& from = operands[index % 2];
     const bool full = geometry.type == LayerType::kFullAttention;
     const bool last = index + 1 == layers.size();
+    if (!LaunchAttention(query_bf16.get(), key_bf16.get(), value_bf16.get(),
+                         context_bf16.get(), bounds.get<RowBounds>(),
+                         static_cast<std::uint32_t>(rows), kChunkRows, layout,
+                         full ? 0U : text.sliding_window, stream)) {
+      throw std::runtime_error("EmbeddingGemma 2 attention geometry");
+    }
     for_chunks([&](Chunk chunk, float* residual, const std::uint16_t* packed) {
       const std::size_t count = chunk.count;
-      if (!LaunchAttention(from.query.get(), from.key.get(), from.value.get(),
-                           context_bf16.get(), bounds.get<RowBounds>(), chunk,
-                           layout, full ? 0U : text.sliding_window, stream)) {
-        throw std::runtime_error("EmbeddingGemma 2 attention geometry");
-      }
-      LaunchProjection(layer.output.get(), context_bf16.get(), count, temp,
-                       hidden, layout.num_heads * layout.head_dim, stream);
+      const std::uint16_t* const context =
+          context_bf16.get<std::uint16_t>() +
+          std::size_t{chunk.first} * layout.num_heads * layout.head_dim;
+      LaunchProjection(layer.output.get(), context, count, temp, hidden,
+                       layout.num_heads * layout.head_dim, stream);
       LaunchResidualNorm(temp, layer.post_attention_norm.get(), residual,
                          layer.pre_feedforward_norm.get(), normed, count,
                          hidden, epsilon, stream);

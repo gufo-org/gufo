@@ -171,20 +171,21 @@ std::vector<Bf16> RunAttention(const Operands& o, const Batch& batch,
   const Device<Bf16> dq(q), dk(k), dv(v);
   const Device<hip::RowBounds> bounds(batch.bounds);
   std::vector<Bf16> plain(std::size_t{rows} * 4 * head_dim);
-  for (std::uint32_t first = 0; first < rows; first += kChunk) {
-    const std::uint32_t count = std::min(rows - first, kChunk);
-    const std::uint32_t padded = hip::PaddedRows(count);
-    const Device<Bf16> out(
-        std::vector<Bf16>(std::size_t{padded} * 4 * head_dim, Bf16{0x7fc0}));
-    Check(hip::LaunchAttention(dq.get(), dk.get(), dv.get(), out.get(),
-                               bounds.get(), {rows, first, count},
-                               {4, 2, head_dim}, window, stream),
-          "supported geometry");
-    const std::vector<Bf16> packed = out.Read(stream);
-    for (std::uint32_t r = 0; r < count; ++r)
-      for (std::uint32_t c = 0; c < 4 * head_dim; ++c)
-        plain[std::size_t{first + r} * 4 * head_dim + c] =
-            packed[hip::PackedIndex(padded, r, c)];
+  const std::size_t width = std::size_t{4} * head_dim;
+  const Device<Bf16> out(
+      std::vector<Bf16>(hip::PaddedRows(rows) * width, Bf16{0x7fc0}));
+  Check(hip::LaunchAttention(dq.get(), dk.get(), dv.get(), out.get(),
+                             bounds.get(), rows, kChunk, {4, 2, head_dim},
+                             window, stream),
+        "supported geometry");
+  const std::vector<Bf16> packed = out.Read(stream);
+  for (std::uint32_t r = 0; r < rows; ++r) {
+    const std::uint32_t first = r / kChunk * kChunk;
+    const std::uint32_t padded =
+        hip::PaddedRows(std::min(rows - first, kChunk));
+    for (std::uint32_t c = 0; c < width; ++c)
+      plain[r * width + c] =
+          packed[first * width + hip::PackedIndex(padded, r - first, c)];
   }
   return plain;
 }

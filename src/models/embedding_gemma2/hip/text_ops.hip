@@ -205,8 +205,7 @@ template<int HD>
 __global__ __launch_bounds__(HD / 2) void Attention(
     const std::uint16_t* query, const std::uint16_t* key,
     const std::uint16_t* value, std::uint16_t* output, const RowBounds* bounds,
-    int rows, int offset, int count, int heads, int key_value_heads,
-    int window) {
+    int rows, int chunk_rows, int heads, int key_value_heads, int window) {
   constexpr int kColumns = 4, kGroups = 2, kWaves = HD / 64;
   constexpr float kLog2e = 1.4426950408889634F;
   // Queries of a wave, and the keys of a lane.
@@ -217,7 +216,7 @@ __global__ __launch_bounds__(HD / 2) void Attention(
   __shared__ float moved[kGroups * 16];
   const int lane = threadIdx.x % 32, slot = lane % 16, half = lane / 16;
   const int wave = __builtin_amdgcn_readfirstlane(threadIdx.x / 32);
-  const int first = offset + blockIdx.x * 32, head = blockIdx.y;
+  const int first = blockIdx.x * 32, head = blockIdx.y;
   const int kv_head = head / (heads / key_value_heads);
   const unsigned swizzled = Swizzle(slot);
 
@@ -374,14 +373,17 @@ __global__ __launch_bounds__(HD / 2) void Attention(
   SynchronizeShared();
 #pragma unroll
   for (int g = 0; g < kGroups; ++g) {
-    const int row = first + g * 16 + slot - offset;
-    if (row >= count)
+    const int row = first + g * 16 + slot;
+    if (row >= rows)
       continue;
+    const int chunk = row / chunk_rows * chunk_rows;
+    std::uint16_t* const packed = output + std::size_t(chunk) * heads * HD;
+    const unsigned padded = PaddedRows(min(rows - chunk, chunk_rows));
     // A row between sequences attends to nothing. Its zeros are never read.
     const float scale = moved[g * 16 + slot];
 #pragma unroll
     for (int c = 0; c < kColumns; ++c)
-      StorePacked(output, PaddedRows(count), row,
+      StorePacked(packed, padded, row - chunk,
                   head * HD + (wave * kColumns + c) * 16 + half * 8,
                   scale < INFINITY ? result[g][c] * scale : Sums{});
   }
@@ -541,20 +543,20 @@ bool LaunchQkv(const void* weight, const void* input, const void* query_norm,
 }
 
 bool LaunchAttention(const void* query, const void* key, const void* value,
-                     void* output, const RowBounds* bounds, Chunk chunk,
-                     const QkvLayout& layout, std::uint32_t window,
+                     void* output, const RowBounds* bounds, std::uint32_t rows,
+                     std::uint32_t chunk_rows, const QkvLayout& layout, std::uint32_t window,
                      hipStream_t stream) {
-  if (!Supported(layout) || !Supported(chunk))
+  if (!Supported(layout) || !Supported(Chunk{rows, 0, rows}) ||
+      chunk_rows == 0 || chunk_rows % 32 != 0)
     return false;
-  const dim3 grid(static_cast<unsigned>((chunk.count + 31) / 32), layout.num_heads);
+  const dim3 grid(static_cast<unsigned>((rows + 31) / 32), layout.num_heads);
   const auto launch = [&](auto width) {
     Attention<width><<<grid, unsigned{width() / 2}, 0, stream>>>(
         static_cast<const std::uint16_t*>(query),
         static_cast<const std::uint16_t*>(key),
         static_cast<const std::uint16_t*>(value),
         static_cast<std::uint16_t*>(output), bounds,
-        static_cast<int>(chunk.rows), static_cast<int>(chunk.first),
-        static_cast<int>(chunk.count),
+        static_cast<int>(rows), static_cast<int>(chunk_rows),
         static_cast<int>(layout.num_heads),
         static_cast<int>(layout.num_key_value_heads), static_cast<int>(window));
   };
