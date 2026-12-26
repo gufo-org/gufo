@@ -83,6 +83,9 @@ def main():
     for spec in ("x", "x:", ":1", "x:1y"):
         check(["serve", "image", "--model", "x", "--lora-default", spec], 2,
               "'--lora-default <NAME:SCALE>': must be NAME:SCALE")
+    for spec in ("x", "x:", ":1,0.5", "x:1,", "x:shift:", "x:1;0.5"):
+        check(["serve", "image", "--model", "x", "--lora-sigmas", spec], 2,
+              "must be NAME:[shift:]S,S,...")
     assert "--steps-default <N>" in text
     for steps in ("1", "101", "x"):
         check(["serve", "image", "--model", "x", "--steps-default", steps], 2,
@@ -93,6 +96,8 @@ def main():
           "must be 1-64 of [A-Za-z0-9._-]")
     check(["serve", "image", "--model", "/missing", "--lora", "a=/x",
            "--lora-default", "b:1"], 2, "--lora-default names unknown adapter")
+    check(["serve", "image", "--model", "/missing", "--lora", "a=/x",
+           "--lora-sigmas", "b:1,0.5"], 2, "--lora-sigmas names unknown adapter")
     check(["serve", "tts", "--lora", "a=b"], 2, "unexpected argument")
     text = check(["serve", "embedding", "--help"], 0, "--served-model-name")
     assert "--context" not in text and "--sessions" not in text

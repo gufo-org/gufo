@@ -1,5 +1,6 @@
 use super::*;
 use crate::options::provider::Declared;
+use gufo_image_service::Schedule;
 
 fn declared() -> Vec<Declared> {
     vec![Declared {
@@ -223,6 +224,12 @@ fn values_report_their_errors() {
             &["--lora-default", "a:"],
             "invalid value 'a:' for '--lora-default <NAME:SCALE>': must be NAME:SCALE",
         ),
+        (
+            "image",
+            &["--lora-sigmas", "a:1,"],
+            "invalid value 'a:1,' for '--lora-sigmas <NAME:SIGMAS>': \
+             must be NAME:[shift:]S,S,...",
+        ),
         ("rerank", &["-j", "1"], "unexpected argument '-j' found"),
         ("asr", &["--voice", "a=b"], "unexpected argument '--voice' found"),
         (
@@ -277,6 +284,15 @@ fn modality_defaults_set_by_the_command_line() {
     let config = image(&["--lora-default=a:b:0.5"]);
     assert_eq!(config.lora_defaults, [(b"a:b".to_vec(), 0.5)]);
     assert_eq!(config.steps_default, None);
+    let config = image(&["--lora-sigmas=a:shift:1,0.75", "--lora-sigmas", "b:1.0,0.5"]);
+    let schedule = |sigmas: [f32; 2], shift| Schedule { sigmas: sigmas.to_vec(), shift };
+    assert_eq!(
+        config.lora_sigmas,
+        [
+            (b"a".to_vec(), schedule([1.0, 0.75], true)),
+            (b"b".to_vec(), schedule([1.0, 0.5], false))
+        ]
+    );
     for (value, steps) in [("2", 2), ("20", 20), ("100", 100)] {
         assert_eq!(image(&["--steps-default", value]).steps_default, Some(steps));
     }

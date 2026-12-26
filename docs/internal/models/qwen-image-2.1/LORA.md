@@ -18,6 +18,16 @@ for `Qwen/Qwen-Image-2.1`, used as is:
 | --- | --- |
 | `--lora NAME=PATH` | Repeatable. Names are 1–64 characters of `A-Z a-z 0-9 . _ -`. Every file is parsed and checked against the transformer at startup; an unsupported file stops the server with `<file>: <tensor>: <reason>`. |
 | `--lora-default NAME:SCALE` | Repeatable. Adapters applied, in this order, to requests that omit `loras`. |
+| `--lora-sigmas NAME:[shift:]S,S,...` | Repeatable, once per adapter. The noise schedule a few-step adapter was distilled for: 2 to 100 values that decrease from 1 and stay above 0. |
+
+Requests that apply an adapter with a schedule (at a nonzero scale) run it
+instead of the checkpoint's: the values as given, or with `shift:` after the
+base model's resolution-dependent exponential shift. Neither is stretched to the
+base schedule's terminal 0.02, which few-step adapters are not trained for
+(Diffusers `shift_terminal` null). `steps` must be omitted or equal the number
+of values, `strength` runs the tail of the schedule, and adapters with different
+schedules cannot be combined. Turbo keeps its own schedule, so the server
+refuses to start. Values per published adapter: [LoRA](../../../lora.md#image-adapters).
 
 Generation JSON and edit multipart forms accept `loras`, a list applied in
 order (in multipart forms, the field value is this JSON text):

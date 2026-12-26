@@ -20,10 +20,10 @@ mod pixels;
 mod request;
 mod service;
 
-pub use adapters::{Adapter, Adapters, Listing};
+pub use adapters::{Adapter, Adapters, Listing, Schedule};
 pub use ffi::{
-    GufoImage, GufoImageAdapterInfo, GufoImageCancel, GufoImageHost, GufoImageLoraFn,
-    GufoImageMetrics, GufoImageModel, GufoImageOptions, GufoImagePixels,
+    GufoImage, GufoImageAdapter, GufoImageAdapterInfo, GufoImageCancel, GufoImageHost,
+    GufoImageLoraFn, GufoImageMetrics, GufoImageModel, GufoImageOptions, GufoImagePixels,
 };
 pub use generate::{Job, Label, Metrics, Rendered};
 pub use launch::{LaunchConfig, serve};
