@@ -94,3 +94,6 @@ dispatch with all of its rows in use.
 | The same: threads keep their rows from 256 instead of 384 on, in steps of four instead of eight | Retained. About 5% where the rows do not divide evenly. |
 | The same: the next panel's weights prefetched | Rejected. 640 rows took 50% longer, with either hint. |
 | NPU programs for 896, 1,280 and 1,792 rows | Rejected. 32.1 ms against 32.5 for 1,024 rows, 58.3 against 60 for 1,536 and 72.5 against 72.3 for 2,048. 896 rows as eight tiles of 112 hang, as a core then has 28 rows and works on eight at a time. |
+| Texts in an NPU dispatch begin at multiples of 32 instead of 64 rows | Rejected. Eight texts went from 178 to 161 ms and most other batches by 2% or less, but 8 of 108 texts had other bits than alone: the cores add up the keys in tiles of 64. |
+| Another choice of the texts that share an NPU dispatch | Rejected. A search over all of them, up to 2,048 rows, would save 0 to 3% on average for 2 to 32 texts of 130 to 1,000 tokens, computed from the programs' times. |
+| The layers' own inputs of a text for the NPU: a first layer for each thread, 32 rows at once | Rejected. 0.75 ms for 136 tokens and 1.4 for 404, as before. Stores past the cache save 0.1 to 0.2 ms, 1% of a request. |
