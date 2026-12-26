@@ -438,7 +438,7 @@ struct Scratch {
 }  // namespace
 
 struct VisionEncoder::Impl {
-  std::unique_ptr<core::GgufReader> reader;
+  std::shared_ptr<const core::GgufReader> reader;
   std::once_flag identity_once;
   std::string identity;
   std::mutex upload_mutex;
@@ -504,7 +504,13 @@ struct VisionEncoder::Impl {
       (void)hipFree(p);
   }
 
+  bool counting{false};  // Upload only adds up what it would take
+  std::size_t heap_bytes{0};  // of the allocations, with the runtime's rounding
+
   void* Alloc(std::size_t n) {
+    heap_bytes += gufo::hip::DeviceHeapBytes(n);
+    if (counting)
+      return nullptr;
     void* p = nullptr;
     Check(gufo::hip::AllocateDevice(&p, n), "weights");
     allocations.push_back(p);
@@ -515,6 +521,8 @@ struct VisionEncoder::Impl {
   /// registered with the GPU after the copy: migrating or reclaiming the
   /// file's pages would then evict every GPU queue of the process.
   void UploadFile(const std::string& name, void* dst, std::size_t n) {
+    if (counting)
+      return;
     std::string error;
     if (!file_upload->CopyMapped(reader->FindTensor(name)->data, n, dst,
                                  &error))
@@ -523,6 +531,8 @@ struct VisionEncoder::Impl {
   /// Copies computed host values, for the same reason through a staging
   /// buffer that compaction leaves alone.
   void UploadHost(void* dst, const void* src, std::size_t n) {
+    if (counting)
+      return;
     gufo::hip::HostAllocations storage;
     void* staging = nullptr;
     Check(storage.Allocate(&staging, n, hipHostMallocNonCoherent), "upload staging");
@@ -573,6 +583,15 @@ struct VisionEncoder::Impl {
     CheckBlas(hipblasCreate(&blas), "create");
     if (hipblasLtCreate(&lt) != HIPBLAS_STATUS_SUCCESS)
       lt = nullptr;
+    TakeWeights();
+    if (!file_upload->Finish(&error))
+      throw std::runtime_error("nemochonk vision: upload: " + error);
+    file_upload.reset();
+    uploaded = true;
+  }
+
+  /// Allocates and fills every weight; with `counting`, neither.
+  void TakeWeights() {
     for (unsigned il = 0; il < kLayers; ++il) {
       const std::string p = "v.blk." + std::to_string(il) + ".";
       Layer L{};
@@ -613,10 +632,6 @@ struct VisionEncoder::Impl {
     UploadHost(c, cols.data(), cols.size() * sizeof(float2));
     rope_rows = static_cast<const float2*>(r);
     rope_cols = static_cast<const float2*>(c);
-    if (!file_upload->Finish(&error))
-      throw std::runtime_error("nemochonk vision: upload: " + error);
-    file_upload.reset();
-    uploaded = true;
   }
 
   const LtPlan& Plan(unsigned rows, unsigned out, unsigned in) {
@@ -770,6 +785,14 @@ const std::string& VisionEncoder::identity() const {
     impl_->identity = core::GgufIdentityHex(*impl_->reader);
   });
   return impl_->identity;
+}
+
+std::size_t VisionEncoder::HeapBytes() const {
+  Impl counter;
+  counter.reader = impl_->reader;
+  counter.counting = true;
+  counter.TakeWeights();
+  return counter.heap_bytes;
 }
 
 std::size_t VisionEncoder::weight_bytes() const {

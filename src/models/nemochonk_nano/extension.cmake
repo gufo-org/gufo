@@ -48,6 +48,17 @@ if(TARGET nemochonk_nano_probe_test)
     LABELS "cpu;nemochonk-nano")
 endif()
 
+# Every load-time buffer is counted by the announced memory need.
+if(BUILD_TESTING)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME nemochonk_nano.uncounted_allocations
+    COMMAND ${Python3_EXECUTABLE}
+      ${PROJECT_SOURCE_DIR}/tests/runtime/hip/uncounted_allocations_test.py
+      ${CMAKE_CURRENT_LIST_DIR}/tests/uncounted_allocations.json)
+  set_tests_properties(nemochonk_nano.uncounted_allocations PROPERTIES
+    LABELS "cpu;repository;nemochonk-nano" TIMEOUT 30)
+endif()
+
 # Chat template goldens, Gufo request mapping and the tool-call dialect; with
 # --model MODEL.gguf also the prompt tokens.
 gufo_extension_target(
