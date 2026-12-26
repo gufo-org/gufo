@@ -6,11 +6,13 @@
 #include <cstring>
 #include <map>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include <gufo/ext/experimental/hip_utils.hpp>
 #include "audio_runtime.hpp"
+#include "exact.hip.hpp"
 #include "projections.hpp"
 #include "loader.hpp"
 
@@ -18,6 +20,7 @@ namespace gufo::models::embedding_gemma2::hip {
 namespace {
 constexpr std::size_t kMaxFrames = 2999;
 constexpr std::size_t kMaxTokens = (kMaxFrames + 3) / 4;
+constexpr std::size_t kPaddedTokens = (kMaxTokens + 63) / 64 * 64;
 struct Buffer {
   float* data{nullptr};
   Buffer() = default;
@@ -37,97 +40,207 @@ __device__ float Sum(float v) {
     v += __shfl_xor(v, d, 32);
   return v;
 }
-// One wave per row. LayerNorm is used only by the two subsampling blocks;
-// all other norms use RMS and the checkpoint scale directly (no +1).
-__global__ void Norm(const float* x, const float* weight, float* y, int width,
-                     bool centered, bool clipped = false) {
-  const int row = blockIdx.x, lane = threadIdx.x;
-  float mean = 0, variance = 0;
-  if (centered) {
-    for (int c = lane; c < width; c += 32)
-      mean += x[row * width + c];
-    mean = Sum(mean) / width;
+using Scalars = const __attribute__((address_space(4))) float*;
+
+__device__ __forceinline__ float Swish(float x) {
+  return x / (1 + expf(-x));
+}
+__device__ __forceinline__ float Clamp(float x, Range range) {
+  return fminf(fmaxf(x, range.low), range.high);
+}
+
+// Norms of a row that a wave has in registers, Runs numbers in each lane.
+template<int Runs>
+__device__ __forceinline__ void Normalize(float (&x)[Runs], const float* weight,
+                                          bool clipped) {
+  constexpr float kLimit = 1e10F;
+  float squares = 0;
+#pragma unroll
+  for (int i = 0; i < Runs; ++i) {
+    if (clipped)
+      x[i] = Clamp(x[i], {-kLimit, kLimit});
+    squares = fmaf(x[i], x[i], squares);
   }
-  for (int c = lane; c < width; c += 32) {
-    const float raw = x[row * width + c];
-    const float v = (clipped ? fminf(fmaxf(raw, -1e10F), 1e10F) : raw) - mean;
-    variance += v * v;
-  }
-  const float scale = rsqrtf(Sum(variance) / width + 1e-6F);
-  for (int c = lane; c < width; c += 32) {
-    const float raw = x[row * width + c];
-    float v =
-        ((clipped ? fminf(fmaxf(raw, -1e10F), 1e10F) : raw) - mean) * scale;
+  const float scale = rsqrtf(Sum(squares) / (Runs * 32) + 1e-6F);
+#pragma unroll
+  for (int i = 0; i < Runs; ++i) {
+    x[i] *= scale;
     if (weight)
-      v *= weight[c];
-    y[row * width + c] = centered ? fmaxf(v, 0.0F) : v;
+      x[i] *= weight[threadIdx.x % 32 + i * 32];
   }
 }
-__global__ void Activate(float* x, int count) {
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i < count)
-    x[i] = x[i] / (1 + expf(-x[i]));
+// The norm of the convolutions, which also has a mean, and is rectified.
+template<int Runs>
+__device__ __forceinline__ void NormalizeCentered(float (&x)[Runs],
+                                                  const float* weight) {
+  float mean = 0, squares = 0;
+#pragma unroll
+  for (int i = 0; i < Runs; ++i)
+    mean += x[i];
+  mean = Sum(mean) / (Runs * 32);
+#pragma unroll
+  for (int i = 0; i < Runs; ++i) {
+    x[i] -= mean;
+    squares = fmaf(x[i], x[i], squares);
+  }
+  const float scale = rsqrtf(Sum(squares) / (Runs * 32) + 1e-6F);
+#pragma unroll
+  for (int i = 0; i < Runs; ++i)
+    x[i] = fmaxf(x[i] * scale * weight[threadIdx.x % 32 + i * 32], 0.0F);
 }
-__global__ void Residual(float* state, const float* update, int count,
-                         float scale) {
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i < count)
-    state[i] += update[i] * scale;
+template<int Runs>
+__device__ __forceinline__ void LoadRow(const float* row, float (&x)[Runs]) {
+#pragma unroll
+  for (int i = 0; i < Runs; ++i)
+    x[i] = row[threadIdx.x % 32 + i * 32];
 }
-__global__ void Clip(const float* x, float* y, int count, float low,
-                     float high) {
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i < count)
-    y[i] = fminf(fmaxf(x[i], low), high);
+template<int Runs>
+__device__ __forceinline__ void StoreRowParts(const float (&x)[Runs],
+                                              std::uint16_t* parts, int rows,
+                                              int row, Range range) {
+#pragma unroll
+  for (int i = 0; i < Runs; ++i)
+    StoreExactLanes(parts, rows, row, Runs * 32, threadIdx.x % 32 + i * 32,
+                    Clamp(x[i], range));
 }
-// Subsample convolution in channels-last layout. Mask gates each input time
-// row; layer1 uses the already subsampled [::2] input mask.
-__global__ void Conv2d(const float* x, const float* w, float* y, int frames,
-                       int bins, int in_channels, int out_channels,
-                       int valid_frames) {
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  const int out_bins = (bins + 1) / 2, out_frames = (frames + 1) / 2;
-  if (i >= out_frames * out_bins * out_channels)
-    return;
-  const int oc = i % out_channels;
-  const int f = (i / out_channels) % out_bins, t = i / out_channels / out_bins;
-  float sum = 0;
-  for (int ic = 0; ic < in_channels; ++ic) {
+
+// What happens to a row of the residual stream between two products, in this
+// order. Null pointers and false leave a step out.
+struct RowStep {
+  const float* update;         // to add to the stream,
+  const float* update_weight;  // after a norm with this weight,
+  float update_scale;          // times this
+  const float* state_weight;   // norm of the stream itself
+  const float* next_weight;    // norm of the next product's input
+  bool next_clipped;
+  std::uint16_t* parts;  // the next product's input
+  Range range;
+};
+__global__ void Row(float* state, RowStep step, int rows) {
+  constexpr int kRuns = 32;
+  const int row = blockIdx.x;
+  float* const at = state + row * 1024;
+  float x[kRuns];
+  LoadRow(at, x);
+  if (step.update) {
+    float update[kRuns];
+    LoadRow(step.update + row * 1024, update);
+    if (step.update_weight)
+      Normalize(update, step.update_weight, true);
+#pragma unroll
+    for (int i = 0; i < kRuns; ++i)
+      x[i] = fmaf(update[i], step.update_scale, x[i]);
+  }
+  if (step.state_weight)
+    Normalize(x, step.state_weight, true);
+  if (step.update || step.state_weight) {
+#pragma unroll
+    for (int i = 0; i < kRuns; ++i)
+      at[threadIdx.x + i * 32] = x[i];
+  }
+  if (step.next_weight)
+    Normalize(x, step.next_weight, step.next_clipped);
+  StoreRowParts(x, step.parts, rows, row, step.range);
+}
+
+// Subsampling convolutions of 3 x 3 with stride two over [time][bin][channel],
+// with their norm. A wave has the output channels of one bin; `w` is
+// [input channel][time][bin][output channel]. Inputs outside, and those of the
+// frames after the valid ones, count as zero.
+template<int Inputs, int Runs, class Use>
+__device__ __forceinline__ void Convolve(const float* x, const float* w,
+                                         const float* norm, int frames,
+                                         int bins, int valid_frames, int time,
+                                         int bin, const Use& use) {
+  constexpr int kBlock = Inputs < 8 ? Inputs : 8;
+  const int limit = min(frames, valid_frames);
+  float sum[Runs]{};
+#pragma nounroll
+  for (int first = 0; first < Inputs; first += kBlock) {
+    float inputs[3][3][kBlock];
+#pragma unroll
     for (int dt = 0; dt < 3; ++dt) {
-      const int time = t * 2 + dt - 1;
-      if (time < 0 || time >= frames || time >= valid_frames)
-        continue;
+      const int t = time * 2 + dt - 1;
+#pragma unroll
       for (int df = 0; df < 3; ++df) {
-        const int bin = f * 2 + df - 1;
-        if (bin >= 0 && bin < bins)
-          sum += x[(time * bins + bin) * in_channels + ic] *
-                 w[((oc * in_channels + ic) * 3 + dt) * 3 + df];
+        const int f = bin * 2 + df - 1;
+        const bool inside = t >= 0 && t < limit && f >= 0 && f < bins;
+        const Scalars at =
+            (Scalars)(x + (inside ? (std::size_t(t) * bins + f) * Inputs + first
+                                  : 0));
+#pragma unroll
+        for (int i = 0; i < kBlock; ++i)
+          inputs[dt][df][i] = inside ? at[i] : 0.0F;
       }
     }
+#pragma unroll
+    for (int i = 0; i < kBlock; ++i)
+#pragma unroll
+      for (int tap = 0; tap < 9; ++tap)
+#pragma unroll
+        for (int run = 0; run < Runs; ++run)
+          sum[run] = fmaf(inputs[tap / 3][tap % 3][i],
+                          w[(((first + i) * 9 + tap) * Runs + run) * 32 +
+                            threadIdx.x % 32],
+                          sum[run]);
   }
-  y[i] = sum;
+  NormalizeCentered(sum, norm);
+  use(sum);
 }
-__global__ void Glu(const float* x, float* y, int rows) {
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i < rows * 1024) {
-    const int base = (i / 1024) * 2048 + i % 1024;
-    y[i] = x[base] / (1 + expf(-x[base + 1024]));
+constexpr int kConvolveWaves = 8;
+// One input channel, 128 output channels.
+__global__ __launch_bounds__(kConvolveWaves * 32) void FirstConvolution(
+    const float* x, const float* w, const float* norm, float* y, int frames,
+    int valid_frames) {
+  const int bin = blockIdx.x * kConvolveWaves +
+                  __builtin_amdgcn_readfirstlane(threadIdx.x / 32);
+  const int time = blockIdx.y;
+  Convolve<1, 4>(x, w, norm, frames, 128, valid_frames, time, bin,
+                 [&](const float(&sum)[4]) {
+#pragma unroll
+                   for (int run = 0; run < 4; ++run)
+                     y[(time * 64 + bin) * 128 + run * 32 +
+                       threadIdx.x % 32] = sum[run];
+                 });
+}
+// 128 input channels, 32 output channels. A row of the result has all bins.
+__global__ __launch_bounds__(kConvolveWaves * 32) void SecondConvolution(
+    const float* x, const float* w, const float* norm, std::uint16_t* parts,
+    int frames, int valid_frames, int rows) {
+  const int bin = blockIdx.x * kConvolveWaves +
+                  __builtin_amdgcn_readfirstlane(threadIdx.x / 32);
+  const int time = blockIdx.y;
+  Convolve<128, 1>(x, w, norm, frames, 64, valid_frames, time, bin,
+                   [&](const float(&sum)[1]) {
+                     StoreExactLanes(parts, rows, time, 1024,
+                                     bin * 32 + threadIdx.x % 32, sum[0]);
+                   });
+}
+
+// Causal convolution of each channel over five rows, norm and activation.
+__global__ void Depthwise(const float* x, const float* w, const float* norm,
+                          std::uint16_t* parts, int rows, Range range) {
+  constexpr int kRuns = 32;
+  const int row = blockIdx.x, lane = threadIdx.x;
+  float sum[kRuns]{};
+#pragma unroll
+  for (int tap = 0; tap < 5; ++tap) {
+    if (row + tap < 4)
+      continue;
+#pragma unroll
+    for (int i = 0; i < kRuns; ++i)
+      sum[i] = fmaf(x[(row + tap - 4) * 1024 + i * 32 + lane],
+                    w[tap * 1024 + i * 32 + lane], sum[i]);
   }
+  Normalize(sum, norm, true);
+#pragma unroll
+  for (int i = 0; i < kRuns; ++i)
+    sum[i] = Swish(sum[i]);
+  StoreRowParts(sum, parts, rows, row, range);
 }
-__global__ void Depthwise(const float* x, const float* w, float* y, int rows) {
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i >= rows * 1024)
-    return;
-  const int t = i / 1024, c = i % 1024;
-  float sum = 0;
-  for (int tap = 0; tap < 5; ++tap)
-    if (t + tap >= 4)
-      sum += x[(t + tap - 4) * 1024 + c] * w[c * 5 + tap];
-  y[i] = sum;
-}
-__global__ void Attention(const float* q, const float* k, const float* v,
-                          const float* relative, const float* dim_scale,
-                          float* output, int rows, int valid) {
+__global__ void Attention(const float* qkv, const float* relative, const float* dim_scale,
+                          std::uint16_t* parts, int rows, int valid,
+                          Range range) {
   const int t = blockIdx.x, head = blockIdx.y, lane = threadIdx.x;
   const int chunk_start = (t / 12) * 12;
   float scores[24];
@@ -138,7 +251,7 @@ __global__ void Attention(const float* q, const float* k, const float* v,
   for (int j = 0; j < 4; ++j) {
     const int d = lane + j * 32;
     query[j] =
-        q[t * 1024 + head * 128 + d] * qscale * log1pf(expf(dim_scale[d]));
+        qkv[t * 3072 + head * 128 + d] * qscale * log1pf(expf(dim_scale[d]));
   }
   for (int context = 0; context < 24; ++context) {
     const int key_t = chunk_start - 12 + context;
@@ -150,7 +263,7 @@ __global__ void Attention(const float* q, const float* k, const float* v,
     if (key_t >= 0 && key_t < rows) {
       for (int j = 0; j < 4; ++j) {
         const int d = head * 128 + lane + j * 32;
-        dot += query[j] * k[key_t * 1024 + d] * kscale;
+        dot += query[j] * qkv[key_t * 3072 + 1024 + d] * kscale;
       }
     }
     if (rel >= 0 && rel <= 12) {
@@ -174,15 +287,29 @@ __global__ void Attention(const float* q, const float* k, const float* v,
       const int key_t = chunk_start - 12 + context;
       if (key_t >= 0 && key_t < rows)
         sum += scores[context] / denom *
-               v[key_t * 1024 + head * 128 + lane + j * 32];
+               qkv[key_t * 3072 + 2048 + head * 128 + lane + j * 32];
     }
-    output[t * 1024 + head * 128 + lane + j * 32] = sum;
+    StoreExactLanes(parts, rows, t, 1024, head * 128 + lane + j * 32,
+                    Clamp(sum, range));
   }
 }
-__global__ void Bias(float* x, const float* bias, int rows) {
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i < rows * 1536)
-    x[i] += bias[i % 1536];
+// Bias, and the last norm for the rows that are tokens.
+__global__ void Project(float* x, const float* bias, std::uint16_t* parts,
+                        int rows) {
+  constexpr int kRuns = 48;
+  const int row = blockIdx.x;
+  float* const at = x + row * (kRuns * 32);
+  float values[kRuns];
+  LoadRow(at, values);
+#pragma unroll
+  for (int i = 0; i < kRuns; ++i) {
+    values[i] += bias[i * 32 + threadIdx.x];
+    at[i * 32 + threadIdx.x] = values[i];
+  }
+  if (row >= rows)
+    return;
+  Normalize(values, nullptr, false);
+  StoreRowParts(values, parts, rows, row, {});
 }
 }  // namespace
 
@@ -190,52 +317,42 @@ struct AudioRuntime::Impl {
   hipStream_t stream;
   std::map<std::string, Buffer> weights;
   std::map<std::string, float> scalars;
-  Buffer input{kMaxFrames * 128}, conv0{1500 * 64 * 128},
-      conv1{kMaxTokens * 32 * 32};
-  // Three BF16 numbers for each of up to 4,096 inputs of a row.
-  Buffer parts{(kMaxTokens + 63) / 64 * 64 * 4096 * 3 / 2};
-  Buffer state{kMaxTokens * 1024}, normed{kMaxTokens * 4096},
-      temp{kMaxTokens * 4096};
-  Buffer update{kMaxTokens * 2048}, q{kMaxTokens * 1024}, k{kMaxTokens * 1024},
-      v{kMaxTokens * 1024};
-  Buffer context{kMaxTokens * 1024}, relative{13 * 1024}, positions{13 * 1024};
+  Buffer input{kMaxFrames * 128}, conv{1500 * 64 * 128};
+  // Three BF16 numbers for each input of a row, of up to 1,536 and of 4,096.
+  Buffer parts{kPaddedTokens * 1536 * 3 / 2}, wide{kPaddedTokens * 4096 * 3 / 2};
+  Buffer state{kMaxTokens * 1024}, update{kMaxTokens * 1024},
+      qkv{kMaxTokens * 3072};
   Buffer projected{kMaxTokens * 1536}, features{kMaxTokens * 512};
   explicit Impl(hipStream_t supplied) : stream(supplied) {}
   const float* W(const std::string& name) const {
     return weights.at(name).data;
   }
-  void Project(const std::string& name, const float* x, float* y, int n, int m,
-               int width, Range input = {}, Range output = {}) {
-    LaunchExactProjection(W(name), x, parts.data, n, y, m, width, input, output,
-                          stream);
+  std::uint16_t* Parts(const Buffer& buffer) const {
+    return reinterpret_cast<std::uint16_t*>(buffer.data);
   }
-  void Linear(const std::string& name, const float* x, float* y, int n, int m,
-              int width) {
-    const auto range = [&](const char* side) {
-      return Range{scalars.at(name + side + "_min"),
-                   scalars.at(name + side + "_max")};
-    };
-    Project(name + ".linear.weight", x, y, n, m, width, range(".input"),
-            range(".output"));
+  Range Bounds(const std::string& name, const char* side) const {
+    return {scalars.at(name + side + "_min"), scalars.at(name + side + "_max")};
   }
-  void Normalize(const float* x, const std::string& weight, float* y, int n,
-                 int width = 1024, bool clipped = false) {
-    Norm<<<n, 32, 0, stream>>>(x, weight.empty() ? nullptr : W(weight), y,
-                               width, false, clipped);
+  Range Input(const std::string& name) const { return Bounds(name, ".input"); }
+  Range Output(const std::string& name) const {
+    return Bounds(name, ".output");
   }
-  void Add(const float* x, int n, float scale = 1) {
-    Residual<<<(n * 1024 + 255) / 256, 256, 0, stream>>>(state.data, x,
-                                                         n * 1024, scale);
+  void Project(ExactUse use, const std::string& weight, const Buffer& from,
+               void* to, int n, int m, int width, Range range = {},
+               Range next = {}) const {
+    LaunchExactProjection(use, W(weight), from.data, n, to, m, width, range,
+                          next, stream);
   }
-  void FeedForward(const std::string& p, int n) {
-    Normalize(state.data, p + "pre_layer_norm.weight", update.data, n, 1024,
-              true);
-    Linear(p + "ffw_layer_1", update.data, temp.data, n, 4096, 1024);
-    Activate<<<(n * 4096 + 255) / 256, 256, 0, stream>>>(temp.data, n * 4096);
-    Linear(p + "ffw_layer_2", temp.data, update.data, n, 1024, 4096);
-    Normalize(update.data, p + "post_layer_norm.weight", update.data, n, 1024,
-              true);
-    Add(update.data, n, 0.5F);
+  void Rows(const RowStep& step, int n) const {
+    Row<<<n, 32, 0, stream>>>(state.data, step, n);
+  }
+  // From the parts of its input to its update of the residual stream.
+  void FeedForward(const std::string& p, int n) const {
+    const std::string first = p + "ffw_layer_1", second = p + "ffw_layer_2";
+    Project(ExactUse::kSwish, first + ".linear.weight", parts, wide.data, n,
+            4096, 1024, Output(first), Input(second));
+    Project(ExactUse::kStore, second + ".linear.weight", wide, update.data, n,
+            1024, 4096, Output(second));
   }
 };
 
@@ -245,39 +362,47 @@ AudioRuntime::AudioRuntime(const std::string& model_dir, hipStream_t stream)
   if (!loaded.ok)
     throw std::runtime_error(loaded.error);
   auto& a = *impl_;
+  const auto upload = [&](const std::string& name, const auto& values) {
+    using Value = std::remove_cvref_t<decltype(values[0])>;
+    const auto it =
+        a.weights
+            .try_emplace(name, (values.size() * sizeof(Value) + 3) / 4)
+            .first;
+    HIP_CHECK(hipMemcpy(it->second.data, values.data(),
+                        values.size() * sizeof(Value), hipMemcpyHostToDevice));
+  };
+  // The matrices stay BF16, packed for the matrix cores.
+  const auto upload_matrix = [&](const std::string& name,
+                                 const std::vector<std::uint16_t>& plain,
+                                 std::int64_t inner, bool gated = false) {
+    std::vector<std::uint16_t> packed(plain.size());
+    PackWeights(plain.data(), static_cast<std::uint32_t>(plain.size() / inner),
+                static_cast<std::uint32_t>(inner), gated, packed.data());
+    upload(name, packed);
+  };
   for (const auto& expected : ExpectedAudioTensors()) {
     const auto* tensor = loaded.store->Find(expected.name);
-    const auto count = *tensor->NumElements();
-    std::vector<float> values(count);
-    for (std::size_t i = 0; i < count; ++i) {
-      std::uint16_t bits;
-      std::memcpy(&bits, tensor->data + i * 2, 2);
-      values[i] = std::bit_cast<float>(static_cast<std::uint32_t>(bits) << 16);
-    }
+    std::vector<std::uint16_t> plain(*tensor->NumElements());
+    std::memcpy(plain.data(), tensor->data, plain.size() * 2);
+    const auto widen = [](std::uint16_t bits) {
+      return std::bit_cast<float>(static_cast<std::uint32_t>(bits) << 16);
+    };
     if (expected.shape.empty()) {
-      a.scalars.emplace(expected.name, values[0]);
+      a.scalars.emplace(expected.name, widen(plain[0]));
+    } else if (expected.shape.size() == 2) {
+      // These come with their layer below.
+      if (expected.name.find(".self_attn.") == std::string::npos ||
+          expected.name.ends_with(".post.linear.weight"))
+        upload_matrix(expected.name, plain, expected.shape[1],
+                      expected.name.ends_with("linear_start.linear.weight"));
     } else {
-      // The matrices stay BF16, packed for the matrix cores.
-      const bool matrix = expected.shape.size() == 2;
-      std::vector<std::uint16_t> packed(matrix ? count : 0);
-      if (matrix) {
-        std::vector<std::uint16_t> plain(count);
-        std::memcpy(plain.data(), tensor->data, count * sizeof(std::uint16_t));
-        PackWeights(plain.data(), static_cast<std::uint32_t>(expected.shape[0]),
-                    static_cast<std::uint32_t>(expected.shape[1]), false,
-                    packed.data());
-      }
-      const std::size_t bytes =
-          count * (matrix ? sizeof(std::uint16_t) : sizeof(float));
-      const auto it =
-          a.weights
-              .try_emplace(expected.name,
-                           (bytes + sizeof(float) - 1) / sizeof(float))
-              .first;
-      const void* source = matrix ? static_cast<const void*>(packed.data())
-                                  : static_cast<const void*>(values.data());
-      HIP_CHECK(hipMemcpy(it->second.data, source, bytes,
-                          hipMemcpyHostToDevice));
+      // Convolutions get their output channels last.
+      const std::size_t outputs = expected.shape[0];
+      const std::size_t taps = plain.size() / outputs;
+      std::vector<float> values(plain.size());
+      for (std::size_t i = 0; i < plain.size(); ++i)
+        values[i % taps * outputs + i / taps] = widen(plain[i]);
+      upload(expected.name, values);
     }
   }
   std::vector<float> positions(13 * 1024);
@@ -291,8 +416,38 @@ AudioRuntime::AudioRuntime(const std::string& model_dir, hipStream_t stream)
       positions[t * 1024 + d + 512] = std::cos(angle);
     }
   }
-  HIP_CHECK(hipMemcpy(a.positions.data, positions.data(),
-                      positions.size() * sizeof(float), hipMemcpyHostToDevice));
+  upload("positions", positions);
+  LaunchSplit(a.W("positions"), a.parts.data, 13, 1024, {}, stream);
+  for (int layer = 0; layer < 12; ++layer) {
+    const std::string p =
+        "audio_tower.layers." + std::to_string(layer) + ".self_attn.";
+    // The queries, keys and values share the ranges of their input and output.
+    std::vector<std::uint16_t> qkv, relative(1024 * 1024);
+    for (const char* name : {"q_proj", "k_proj", "v_proj"}) {
+      const auto* tensor = loaded.store->Find(p + name + ".linear.weight");
+      const auto* data = reinterpret_cast<const std::uint16_t*>(tensor->data);
+      qkv.insert(qkv.end(), data, data + 1024 * 1024);
+      const Range in = a.Input(p + name), out = a.Output(p + name);
+      const Range first_in = a.Input(p + "q_proj"),
+                  first_out = a.Output(p + "q_proj");
+      if (in.low != first_in.low || in.high != first_in.high ||
+          out.low != first_out.low || out.high != first_out.high)
+        throw std::runtime_error("embedding_gemma2: audio attention ranges");
+    }
+    upload_matrix(p + "qkv", qkv, 1024);
+    // The part of the scores that depends on the distance is the same for every
+    // clip.
+    std::memcpy(relative.data(),
+                loaded.store->Find(p + "relative_k_proj.weight")->data,
+                relative.size() * 2);
+    upload_matrix("relative", relative, 1024);
+    const auto it = a.weights.try_emplace(p + "relative", 13 * 1024).first;
+    a.Project(ExactUse::kStore, "relative", a.parts, it->second.data, 13, 1024,
+              1024);
+    HIP_CHECK(hipStreamSynchronize(stream));
+  }
+  a.weights.erase("relative");
+  a.weights.erase("positions");
 }
 AudioRuntime::~AudioRuntime() = default;
 
@@ -311,71 +466,93 @@ const float* AudioRuntime::Run(const AudioFeatures& features,
   HIP_CHECK(hipMemcpyAsync(a.input.data, features.values.data(),
                            features.values.size() * sizeof(float),
                            hipMemcpyHostToDevice, a.stream));
-  const auto* s = "audio_tower.subsample_conv_projection.";
-  Conv2d<<<(n0 * 64 * 128 + 255) / 256, 256, 0, a.stream>>>(
-      a.input.data, a.W(std::string(s) + "layer0.conv.weight"), a.conv0.data,
-      frames, 128, 1, 128, valid_frames);
-  Norm<<<n0 * 64, 32, 0, a.stream>>>(a.conv0.data,
-                                     a.W(std::string(s) + "layer0.norm.weight"),
-                                     a.conv0.data, 128, true);
-  Conv2d<<<(n * 32 * 32 + 255) / 256, 256, 0, a.stream>>>(
-      a.conv0.data, a.W(std::string(s) + "layer1.conv.weight"), a.conv1.data,
-      n0, 64, 128, 32, (valid_frames + 1) / 2);
-  Norm<<<n * 32, 32, 0, a.stream>>>(a.conv1.data,
-                                    a.W(std::string(s) + "layer1.norm.weight"),
-                                    a.conv1.data, 32, true);
-  a.Project(std::string(s) + "input_proj_linear.weight", a.conv1.data,
-         a.state.data, n, 1024, 1024);
+  const std::string s = "audio_tower.subsample_conv_projection.";
+  std::uint16_t* const parts = a.Parts(a.parts);
+  FirstConvolution<<<dim3(64 / kConvolveWaves, n0), kConvolveWaves * 32, 0,
+                     a.stream>>>(a.input.data, a.W(s + "layer0.conv.weight"),
+                                 a.W(s + "layer0.norm.weight"), a.conv.data,
+                                 frames, valid_frames);
+  SecondConvolution<<<dim3(32 / kConvolveWaves, n), kConvolveWaves * 32, 0,
+                      a.stream>>>(a.conv.data, a.W(s + "layer1.conv.weight"),
+                                  a.W(s + "layer1.norm.weight"), parts, n0,
+                                  (valid_frames + 1) / 2, n);
+  a.Project(ExactUse::kStore, s + "input_proj_linear.weight", a.parts,
+            a.state.data, n, 1024, 1024);
   for (int layer = 0; layer < 12; ++layer) {
     const std::string p = "audio_tower.layers." + std::to_string(layer) + ".";
-    a.FeedForward(p + "feed_forward1.", n);
-    a.Normalize(a.state.data, p + "norm_pre_attn.weight", a.update.data, n,
-                1024, true);
-    a.Linear(p + "self_attn.q_proj", a.update.data, a.q.data, n, 1024, 1024);
-    a.Linear(p + "self_attn.k_proj", a.update.data, a.k.data, n, 1024, 1024);
-    a.Linear(p + "self_attn.v_proj", a.update.data, a.v.data, n, 1024, 1024);
-    a.Project(p + "self_attn.relative_k_proj.weight", a.positions.data,
-           a.relative.data, 13, 1024, 1024);
+    const std::string ff1 = p + "feed_forward1.", ff2 = p + "feed_forward2.";
+    const std::string attention = p + "self_attn.", conv = p + "lconv1d.";
+    if (layer == 0)
+      a.Rows({.next_weight = a.W(ff1 + "pre_layer_norm.weight"),
+              .next_clipped = true,
+              .parts = parts,
+              .range = a.Input(ff1 + "ffw_layer_1")},
+             n);
+    a.FeedForward(ff1, n);
+    a.Rows({.update = a.update.data,
+            .update_weight = a.W(ff1 + "post_layer_norm.weight"),
+            .update_scale = 0.5F,
+            .next_weight = a.W(p + "norm_pre_attn.weight"),
+            .next_clipped = true,
+            .parts = parts,
+            .range = a.Input(attention + "q_proj")},
+           n);
+    a.Project(ExactUse::kStore, attention + "qkv", a.parts, a.qkv.data, n, 3072,
+              1024, a.Output(attention + "q_proj"));
     Attention<<<dim3(n, 8), 32, 0, a.stream>>>(
-        a.q.data, a.k.data, a.v.data, a.relative.data,
-        a.W(p + "self_attn.per_dim_scale"), a.context.data, n, valid);
-    a.Linear(p + "self_attn.post", a.context.data, a.update.data, n, 1024,
-             1024);
-    a.Normalize(a.update.data, p + "norm_post_attn.weight", a.update.data, n,
-                1024, true);
-    a.Add(a.update.data, n);
-    a.Normalize(a.state.data, p + "lconv1d.pre_layer_norm.weight",
-                a.update.data, n);
-    a.Linear(p + "lconv1d.linear_start", a.update.data, a.temp.data, n, 2048,
-             1024);
-    Glu<<<(n * 1024 + 255) / 256, 256, 0, a.stream>>>(a.temp.data,
-                                                      a.context.data, n);
-    Depthwise<<<(n * 1024 + 255) / 256, 256, 0, a.stream>>>(
-        a.context.data, a.W(p + "lconv1d.depthwise_conv1d.weight"),
-        a.update.data, n);
-    a.Normalize(a.update.data, p + "lconv1d.conv_norm.weight", a.update.data, n,
-                1024, true);
-    Activate<<<(n * 1024 + 255) / 256, 256, 0, a.stream>>>(a.update.data,
-                                                           n * 1024);
-    a.Linear(p + "lconv1d.linear_end", a.update.data, a.temp.data, n, 1024,
-             1024);
-    a.Add(a.temp.data, n);
-    a.FeedForward(p + "feed_forward2.", n);
-    a.Normalize(a.state.data, p + "norm_out.weight", a.state.data, n, 1024,
-                true);
+        a.qkv.data, a.W(attention + "relative"),
+        a.W(attention + "per_dim_scale"), parts, n, valid,
+        a.Input(attention + "post"));
+    a.Project(ExactUse::kStore, attention + "post.linear.weight", a.parts,
+              a.update.data, n, 1024, 1024, a.Output(attention + "post"));
+    a.Rows({.update = a.update.data,
+            .update_weight = a.W(p + "norm_post_attn.weight"),
+            .update_scale = 1.0F,
+            .next_weight = a.W(conv + "pre_layer_norm.weight"),
+            .parts = parts,
+            .range = a.Input(conv + "linear_start")},
+           n);
+    a.Project(ExactUse::kGlu, conv + "linear_start.linear.weight", a.parts,
+              a.update.data, n, 2048, 1024, a.Output(conv + "linear_start"));
+    Depthwise<<<n, 32, 0, a.stream>>>(
+        a.update.data, a.W(conv + "depthwise_conv1d.weight"),
+        a.W(conv + "conv_norm.weight"), parts, n,
+        a.Input(conv + "linear_end"));
+    a.Project(ExactUse::kStore, conv + "linear_end.linear.weight", a.parts,
+              a.update.data, n, 1024, 1024, a.Output(conv + "linear_end"));
+    a.Rows({.update = a.update.data,
+            .update_scale = 1.0F,
+            .next_weight = a.W(ff2 + "pre_layer_norm.weight"),
+            .next_clipped = true,
+            .parts = parts,
+            .range = a.Input(ff2 + "ffw_layer_1")},
+           n);
+    a.FeedForward(ff2, n);
+    RowStep last{.update = a.update.data,
+                 .update_weight = a.W(ff2 + "post_layer_norm.weight"),
+                 .update_scale = 0.5F,
+                 .state_weight = a.W(p + "norm_out.weight"),
+                 .parts = parts};
+    if (layer < 11) {
+      const std::string next = "audio_tower.layers." +
+                               std::to_string(layer + 1) + ".feed_forward1.";
+      last.next_weight = a.W(next + "pre_layer_norm.weight");
+      last.next_clipped = true;
+      last.range = a.Input(next + "ffw_layer_1");
+    }
+    a.Rows(last, n);
     if (is_cancelled) {
       HIP_CHECK(hipStreamSynchronize(a.stream));
       if (is_cancelled())
         throw std::runtime_error("audio encoding cancelled");
     }
   }
-  a.Project("audio_tower.output_proj.weight", a.state.data, a.projected.data, n,
-         1536, 1024);
-  Bias<<<(n * 1536 + 255) / 256, 256, 0, a.stream>>>(
-      a.projected.data, a.W("audio_tower.output_proj.bias"), n);
-  a.Normalize(a.projected.data, "", a.normed.data, valid, 1536);
-  a.Project("embed_audio.embedding_projection.weight", a.normed.data,
-         a.features.data, valid, 512, 1536);
+  a.Project(ExactUse::kStore, "audio_tower.output_proj.weight", a.parts,
+            a.projected.data, n, 1536, 1024);
+  Project<<<n, 32, 0, a.stream>>>(
+      a.projected.data, a.W("audio_tower.output_proj.bias"), parts, valid);
+  a.Project(ExactUse::kStore, "embed_audio.embedding_projection.weight",
+            a.parts, a.features.data, valid, 512, 1536);
   HIP_CHECK(hipGetLastError());
   return a.features.data;
 }

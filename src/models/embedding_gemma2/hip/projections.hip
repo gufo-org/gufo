@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <type_traits>
 
+#include "exact.hip.hpp"
 #include "wmma.hip.hpp"
 
 namespace gufo::models::embedding_gemma2::hip {
@@ -100,31 +101,69 @@ __global__ __launch_bounds__(kTileThreads) void SmallProjection(
         total);
 }
 
-// A float32 number is the sum of three BF16 ones: the first has its upper eight
-// significant bits, and the others have eight of the remaining 16 each.
-constexpr int kExactParts = 3;
 // Input columns of a segment, whose sums the waves add up on their own.
 constexpr int kExactColumns = 128;
 
 __global__ __launch_bounds__(256) void Split(const float* input,
                                              std::uint16_t* parts, int rows,
-                                             int width, float low, float high) {
+                                             int width, Range range) {
   const int row = blockIdx.x;
-  for (int c = threadIdx.x; c < width; c += 256) {
-    float rest = fminf(fmaxf(input[std::size_t(row) * width + c], low), high);
+  for (int c = threadIdx.x; c < width; c += 256)
+    StoreExactLanes(
+        parts, rows, row, width, c,
+        fminf(fmaxf(input[std::size_t(row) * width + c], range.low),
+              range.high));
+}
+
+__device__ __forceinline__ Sums Clip(Sums x, Range range) {
 #pragma unroll
-    for (int p = 0; p < kExactParts; ++p) {
-      const unsigned upper = __float_as_uint(rest) & 0xffff0000U;
-      parts[PackedIndex(PaddedRows(rows), row, p * width + c)] =
-          static_cast<std::uint16_t>(upper >> 16);
-      rest -= __uint_as_float(upper);
+  for (int z = 0; z < 8; ++z)
+    x[z] = fminf(fmaxf(x[z], range.low), range.high);
+  return x;
+}
+
+// What becomes of the 64 channels of a tile, of which a lane has eight of each
+// 16.
+template<ExactUse Use>
+__device__ __forceinline__ void Finish(Sums (&own)[kTileFragments], int row,
+                                       int channel, int rows, int channels,
+                                       void* output, Range range, Range next) {
+#pragma unroll
+  for (int i = 0; i < kTileFragments; ++i)
+    own[i] = Clip(own[i], range);
+  if constexpr (Use == ExactUse::kStore) {
+#pragma unroll
+    for (int i = 0; i < kTileFragments; ++i)
+      Store(static_cast<float*>(output) + std::size_t(row) * channels +
+                channel + i * 16,
+            own[i]);
+  } else if constexpr (Use == ExactUse::kSwish) {
+#pragma unroll
+    for (int i = 0; i < kTileFragments; ++i) {
+#pragma unroll
+      for (int z = 0; z < 8; ++z)
+        own[i][z] = own[i][z] / (1 + expf(-own[i][z]));
+      StoreExact(static_cast<std::uint16_t*>(output), rows, row, channels,
+                 channel + i * 16, Clip(own[i], next));
+    }
+  } else {
+#pragma unroll
+    for (int i = 0; i < kTileFragments / 2; ++i) {
+      const Sums gate = own[i + kTileFragments / 2];
+#pragma unroll
+      for (int z = 0; z < 8; ++z)
+        own[i][z] = own[i][z] / (1 + expf(-gate[z]));
+      Store(static_cast<float*>(output) + std::size_t(row) * (channels / 2) +
+                (channel & ~63) / 2 + channel % 64 + i * 16,
+            own[i]);
     }
   }
 }
 
+template<ExactUse Use>
 __global__ __launch_bounds__(kTileThreads) void ExactProjection(
     const std::uint16_t* weight, const std::uint16_t* parts, int rows,
-    float* output, int channels, int inner, float low, float high) {
+    void* output, int channels, int inner, Range range, Range next) {
   const Tile tile = WaveTile();
   if (tile.row >= rows)
     return;
@@ -154,46 +193,75 @@ __global__ __launch_bounds__(kTileThreads) void ExactProjection(
     SynchronizeShared();
   }
   const int row = tile.row + tile.part * 16 + threadIdx.x % 16;
-  if (row >= rows)
-    return;
-#pragma unroll
-  for (int i = 0; i < kTileFragments; ++i) {
-#pragma unroll
-    for (int z = 0; z < 8; ++z)
-      own[i][z] = fminf(fmaxf(own[i][z], low), high);
-    Store(output + std::size_t(row) * channels + tile.channel + i * 16 +
-              threadIdx.x % 32 / 16 * 8,
-          own[i]);
-  }
+  if (row < rows)
+    Finish<Use>(own, row, tile.channel + threadIdx.x % 32 / 16 * 8, rows,
+                channels, output, range, next);
 }
 
 // The same for a single row. It leaves the matrix cores mostly idle, and is so
 // little work that float64 sums, which round once at the end, take no time.
+template<ExactUse Use>
 __global__ __launch_bounds__(256) void SingleRowProjection(
-    const std::uint16_t* weight, const float* input, float* output,
-    int channels, int inner, Range input_range, Range output_range) {
+    const std::uint16_t* weight, const std::uint16_t* parts, void* output,
+    int channels, int inner, Range range, Range next) {
   constexpr int kWaves = 8;
   __shared__ double shared[kWaves][32];
+  __shared__ float totals[64];
   const int lane = threadIdx.x % 32, wave = threadIdx.x / 32;
-  const int channel = blockIdx.x * 16 + lane % 16;
-  double sum = 0.0;
-  for (int k = wave * 16 + lane / 16 * 8; k < inner; k += kWaves * 16) {
-    const Sums w = LoadWeights(weight + PackedIndex(channels, channel, k));
-    const Sums x = LoadSums(input + k);
+  Sums own[kTileFragments];
+#pragma nounroll
+  for (int fragment = 0; fragment < kTileFragments; ++fragment) {
+    const int channel = blockIdx.x * 64 + fragment * 16 + lane % 16;
+    double sum = 0.0;
+    for (int k = wave * 16 + lane / 16 * 8; k < inner; k += kWaves * 16) {
+      const Sums w = LoadWeights(weight + PackedIndex(channels, channel, k));
+      Sums x = 0.0F;
+#pragma unroll
+      for (int p = kExactParts - 1; p >= 0; --p)
+        x += LoadWeights(parts + PackedIndex(PaddedRows(1), 0, p * inner + k));
+#pragma unroll
+      for (int z = 0; z < 8; ++z)
+        sum += static_cast<double>(w[z]) * x[z];
+    }
+    shared[wave][lane] = sum;
+    __syncthreads();
+    if (threadIdx.x < 16) {
+      double total = 0.0;
+#pragma unroll
+      for (int w = 0; w < kWaves; ++w)
+        total += shared[w][lane] + shared[w][lane + 16];
+      totals[fragment * 16 + lane] = static_cast<float>(total);
+    }
+    __syncthreads();
+  }
+  if (threadIdx.x >= 32 || lane % 16 != 0)
+    return;
+#pragma unroll
+  for (int i = 0; i < kTileFragments; ++i)
 #pragma unroll
     for (int z = 0; z < 8; ++z)
-      sum += static_cast<double>(w[z]) *
-             fminf(fmaxf(x[z], input_range.low), input_range.high);
-  }
-  shared[wave][lane] = sum;
-  __syncthreads();
-  if (threadIdx.x >= 16)
-    return;
-  double total = 0.0;
-  for (int w = 0; w < kWaves; ++w)
-    total += shared[w][lane] + shared[w][lane + 16];
-  output[channel] = fminf(fmaxf(static_cast<float>(total), output_range.low),
-                          output_range.high);
+      own[i][z] = totals[i * 16 + lane / 2 + z];
+  Finish<Use>(own, 0, blockIdx.x * 64 + lane / 2, 1, channels, output, range,
+              next);
+}
+
+template<ExactUse Use>
+void LaunchExact(const void* weight, const void* parts, std::size_t rows,
+                 void* output, std::uint32_t channels, std::uint32_t inner,
+                 Range range, Range next, hipStream_t stream) {
+  if (inner % kExactColumns != 0)
+    throw std::invalid_argument("EmbeddingGemma 2 exact projection width");
+  const auto* const w = static_cast<const std::uint16_t*>(weight);
+  const auto* const x = static_cast<const std::uint16_t*>(parts);
+  if (rows == 1)
+    SingleRowProjection<Use><<<channels / 64, 256, 0, stream>>>(
+        w, x, output, static_cast<int>(channels), static_cast<int>(inner),
+        range, next);
+  else
+    ExactProjection<Use><<<ProjectionGrid(rows, channels, inner), kTileThreads,
+                           0, stream>>>(w, x, static_cast<int>(rows), output,
+                                        static_cast<int>(channels),
+                                        static_cast<int>(inner), range, next);
 }
 
 // The first 32 channels of a tile gate the last 32.
@@ -324,30 +392,21 @@ void LaunchProjection(const void* weight, const void* input, std::size_t rows,
                          static_cast<int>(channels), static_cast<int>(inner));
 }
 
-void LaunchExactProjection(const void* weight, const float* input, void* parts,
-                           std::size_t rows, float* output,
-                           std::uint32_t channels, std::uint32_t inner,
-                           Range input_range, Range output_range,
-                           hipStream_t stream) {
-  if (inner % kExactColumns != 0)
-    throw std::invalid_argument("EmbeddingGemma 2 exact projection width");
-  if (rows == 1) {
-    SingleRowProjection<<<channels / 16, 256, 0, stream>>>(
-        static_cast<const std::uint16_t*>(weight), input, output,
-        static_cast<int>(channels), static_cast<int>(inner), input_range,
-        output_range);
-    return;
-  }
-  const int count = static_cast<int>(rows);
+void LaunchSplit(const float* input, void* parts, std::size_t rows,
+                 std::uint32_t width, Range range, hipStream_t stream) {
   Split<<<static_cast<unsigned>(rows), 256, 0, stream>>>(
-      input, static_cast<std::uint16_t*>(parts), count, static_cast<int>(inner),
-      input_range.low, input_range.high);
-  ExactProjection<<<ProjectionGrid(rows, channels, inner), kTileThreads, 0,
-                    stream>>>(static_cast<const std::uint16_t*>(weight),
-                              static_cast<const std::uint16_t*>(parts), count,
-                              output, static_cast<int>(channels),
-                              static_cast<int>(inner), output_range.low,
-                              output_range.high);
+      input, static_cast<std::uint16_t*>(parts), static_cast<int>(rows),
+      static_cast<int>(width), range);
+}
+
+void LaunchExactProjection(ExactUse use, const void* weight, const void* parts,
+                           std::size_t rows, void* output,
+                           std::uint32_t channels, std::uint32_t inner,
+                           Range range, Range next, hipStream_t stream) {
+  const auto launch = use == ExactUse::kStore   ? LaunchExact<ExactUse::kStore>
+                      : use == ExactUse::kSwish ? LaunchExact<ExactUse::kSwish>
+                                                : LaunchExact<ExactUse::kGlu>;
+  launch(weight, parts, rows, output, channels, inner, range, next, stream);
 }
 
 void LaunchGatedProjection(const void* gate_up, const void* input,

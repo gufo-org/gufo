@@ -244,8 +244,9 @@ void TestExactParts(hipStream_t stream) {
   const Device<float> x(input), y(std::vector<float>(input.size(), kNan));
   const Device<Bf16> w(PackedWeights(identity)),
       parts(std::vector<Bf16>(std::size_t{padded} * kWidth * 3));
-  hip::LaunchExactProjection(w.get(), x.get(), parts.get(), rows, y.get(),
-                             kWidth, kWidth, {}, {}, stream);
+  hip::LaunchSplit(x.get(), parts.get(), rows, kWidth, {}, stream);
+  hip::LaunchExactProjection(hip::ExactUse::kStore, w.get(), parts.get(), rows,
+                             y.get(), kWidth, kWidth, {}, {}, stream);
   const std::vector<float> product = y.Read(stream);
   const std::vector<Bf16> split = parts.Read(stream);
   for (std::size_t i = 0; i < input.size(); ++i) {
@@ -281,8 +282,9 @@ void TestExactProjection(std::uint32_t rows, std::uint32_t channels,
       y(std::vector<float>(std::size_t{rows + 1} * channels, 7.0F));
   // Both ranges cut some of the numbers off.
   const hip::Range in{-1.5F, 2.0F}, out{-2.0F, 1.5F};
-  hip::LaunchExactProjection(w.get(), x.get(), parts.get(), rows, y.get(),
-                             channels, inner, in, out, stream);
+  hip::LaunchSplit(x.get(), parts.get(), rows, inner, in, stream);
+  hip::LaunchExactProjection(hip::ExactUse::kStore, w.get(), parts.get(), rows,
+                             y.get(), channels, inner, out, {}, stream);
   const std::vector<float> actual = y.Read(stream);
   double worst = 0.0;
   for (std::uint32_t r = 0; r < rows; r += Step(rows)) {

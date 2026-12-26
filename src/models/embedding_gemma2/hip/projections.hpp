@@ -46,15 +46,26 @@ struct Range {
   float high{std::numeric_limits<float>::infinity()};
 };
 
-/// output = input * weight^T for a float32 `input` of [rows][inner], without
-/// rounding it: `parts` gets three BF16 matrices that add up to it exactly. It
-/// needs 3 * PaddedRows(rows) * inner numbers.
-/// A single row is added up in float64 instead and leaves `parts` alone.
-void LaunchExactProjection(const void* weight, const float* input, void* parts,
-                           std::size_t rows, float* output,
+/// Clamps a float32 `input` of [rows][width] and splits it into three packed
+/// BF16 matrices that add up to it exactly. `parts` needs 3 * PaddedRows(rows)
+/// * width numbers.
+void LaunchSplit(const float* input, void* parts, std::size_t rows,
+                 std::uint32_t width, Range range, hipStream_t stream);
+
+/// What an exact projection does with its sums x, clamped to `range`.
+enum class ExactUse {
+  kStore,  ///< float32 [rows][channels]
+  kSwish,  ///< x / (1 + e^-x), clamped to `next`, as the parts of an input
+  kGlu     ///< the first half of the channels times the sigmoid of the second,
+           ///< float32 [rows][channels / 2]; the weights are packed as gated
+};
+
+/// input * weight^T for a float32 input of [rows][inner] that is split into
+/// `parts`. A single row is added up in float64.
+void LaunchExactProjection(ExactUse use, const void* weight, const void* parts,
+                           std::size_t rows, void* output,
                            std::uint32_t channels, std::uint32_t inner,
-                           Range input_range, Range output_range,
-                           hipStream_t stream);
+                           Range range, Range next, hipStream_t stream);
 
 /// state = (state + RMS norm of `update` times `weight`) * scalar. Then, unless
 /// `output` is null, it gets the RMS norm of `state` times `next_weight`, or
