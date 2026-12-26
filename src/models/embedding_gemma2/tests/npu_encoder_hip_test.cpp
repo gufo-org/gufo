@@ -97,9 +97,9 @@ int main() {
   std::vector<EncoderSequence> sequences;
   // Up to 128 tokens on the CPU, then every variant of the layers' design.
   for (const std::size_t tokens :
-       {8,    60,   128,  129,  256,  300,  384,  500,  512,  513,
-        768,  900,  1024, 1300, 1536, 1900, 2048, 2300, 2560, 2561,
-        3072, 3400, 3900, 4097, 5000, 6144, 7000, 7168, 8192}) {
+       {8,    60,   128,  129,  256,  300,  384,  500,  512,  513,  570,
+        600,  640,  768,  900,  1024, 1300, 1536, 1900, 2048, 2300, 2560,
+        2561, 3072, 3400, 3900, 4097, 5000, 6144, 7000, 7168, 8192}) {
     EncoderSequence& s = sequences.emplace_back();
     s.tokens.push_back(words.front());
     // Each text starts elsewhere in the paragraph.
@@ -138,6 +138,28 @@ int main() {
     total += loss;
   }
   std::printf("mean %.6f\n", total / double(sequences.size()));
+
+  // Without shorter ones, which would take their places, three of these share a
+  // dispatch.
+  std::vector<std::size_t> which;
+  std::vector<EncoderSequence> thirds;
+  for (std::size_t i = 0; i < sequences.size(); ++i)
+    if (sequences[i].images.empty() && sequences[i].tokens.size() > 512 &&
+        sequences[i].tokens.size() <= 640) {
+      which.push_back(i);
+      thirds.push_back(sequences[i]);
+    }
+  Embeddings shared;
+  if (!npu->EmbedMultimodal(thirds, &shared, &error)) {
+    std::printf("FAIL: %s\n", error.c_str());
+    return 1;
+  }
+  for (std::size_t i = 0; i < which.size(); ++i)
+    if (shared[i] != together[which[i]]) {
+      std::printf("%zu tokens: another embedding among three\n",
+                  thirds[i].tokens.size());
+      ok = false;
+    }
 
   npu.reset();
   npu = embedding_gemma2::npu::Encoder::Create(model, &error,

@@ -63,6 +63,10 @@ constexpr std::size_t kTextBytes = std::size_t(576) << 20;
 // Rows that share a dispatch of all layers, whose attention grows with their
 // square: a longer text has one of its own.
 constexpr std::size_t kSharedRows = 1024;
+// Texts of over half of those cannot share them in pairs. Three of a request,
+// of up to so many rows, take the program for 2,048 instead: 73 ms, against 29
+// for each alone.
+constexpr std::size_t kThirdRows = 640;
 constexpr std::size_t kGateBlock = 64;  // gate rows per interleaved tile
 
 struct Layer {
@@ -370,10 +374,11 @@ struct Encoder::Impl {
   // one next to each other: each in the first with room for it, from the
   // longest on. The dispatches go to `first` and `second` in turn, so that the
   // one's are prepared while the other's run. Those with media follow in
-  // `first`, which has all of the texts at the start.
+  // `first`, which has all of the texts at the start. `thirds` gets those that
+  // share a dispatch in threes, next to each other as well.
   void Order(const std::vector<EncoderSequence>& sequences,
-             std::vector<std::size_t>* first,
-             std::vector<std::size_t>* second) const {
+             std::vector<std::size_t>* first, std::vector<std::size_t>* second,
+             std::vector<bool>* thirds) const {
     std::vector<std::size_t> texts, rest;
     for (const std::size_t q : *first) {
       const EncoderSequence& s = sequences[q];
@@ -399,6 +404,22 @@ struct Encoder::Impl {
       to->rows += rows;
       to->texts.push_back(q);
     }
+    std::vector<Dispatch*> alone;
+    for (Dispatch& d : dispatches)
+      if (d.texts.size() == 1 && d.rows > kSharedRows / 2 &&
+          d.rows <= kThirdRows)
+        alone.push_back(&d);
+    for (std::size_t i = 0; i + 3 <= alone.size(); i += 3)
+      for (std::size_t j = 0; j < 3; ++j) {
+        const std::size_t q = alone[i + j]->texts[0];
+        (*thirds)[q] = true;
+        if (j > 0) {
+          alone[i]->texts.push_back(q);
+          alone[i + j]->texts.clear();
+        }
+      }
+    std::erase_if(dispatches,
+                  [](const Dispatch& d) { return d.texts.empty(); });
     first->clear();
     for (std::size_t i = 0; i < dispatches.size(); ++i) {
       auto& to = i % 2 == 0 ? *first : *second;
@@ -462,7 +483,8 @@ struct Encoder::Impl {
       rows = 0;
     };
     for (std::size_t q = 0; q < sequences.size(); ++q) {
-      const std::size_t more = LayerRows(*sequences[q]);
+      const EncoderSequence& s = *sequences[q];
+      const std::size_t more = s.is_third ? kSharedRows / 3 : LayerRows(s);
       if (rows + more > kSharedRows)
         run();
       dispatch.push_back(q);
@@ -534,16 +556,18 @@ struct Encoder::Impl {
                        .count());
   }
 
-  // Of the kBatchTokens of a batch on the NPU: a full dispatch of all layers
-  // takes them all, as does a text for which the products do.
+  // Of the 3 * kBatchTokens of a batch on the NPU: a full dispatch of all
+  // layers takes them all, as does a text for which the products do.
   [[nodiscard]] std::size_t Cost(const EncoderSequence& s) const {
     const std::size_t n = s.tokens.size();
     if (!whole)
-      return n > kAloneTokens ? kBatchTokens : n;
+      return 3 * (n > kAloneTokens ? kBatchTokens : n);
+    if (s.is_third)
+      return kBatchTokens;
     const std::size_t cost =
         std::min(LayerRows(s), kSharedRows) * (kBatchTokens / kSharedRows);
     // The tower takes images in pairs.
-    return s.images.empty() ? cost : std::max(cost, kBatchTokens / 2);
+    return 3 * (s.images.empty() ? cost : std::max(cost, kBatchTokens / 2));
   }
 
   // One batch at a time on the CPU and one on the NPU, where a full one may
@@ -552,7 +576,7 @@ struct Encoder::Impl {
                                          Embeddings* embeddings, std::string*) {
                           return RunOnCpu(sequences, embeddings);
                         }};
-  BatchScheduler on_npu{kBatchTokens,
+  BatchScheduler on_npu{3 * kBatchTokens,
                         [this](const Sequences& sequences,
                                Embeddings* embeddings, std::string* error) {
                           return RunOnNpu(sequences, embeddings, error);
@@ -1359,14 +1383,18 @@ bool Encoder::EmbedMultimodal(const std::vector<EncoderSequence>& sequences,
     parts[!impl_->OnCpu(sequences[q])].which.push_back(q);
   if (!parts[1].which.empty())
     impl_->device.Wake();
-  impl_->Order(sequences, &parts[1].which, &parts[2].which);
+  std::vector<bool> thirds(sequences.size());
+  impl_->Order(sequences, &parts[1].which, &parts[2].which, &thirds);
   const auto run = [&](Part& part) {
     try {
       const bool whole = std::ranges::is_sorted(part.which) &&
-                         part.which.size() == sequences.size();
+                         part.which.size() == sequences.size() &&
+                         std::ranges::find(thirds, true) == thirds.end();
       if (!whole)
-        for (const std::size_t q : part.which)
+        for (const std::size_t q : part.which) {
           part.own.push_back(sequences[q]);
+          part.own.back().is_third = thirds[q];
+        }
       part.outcome =
           part.scheduler->Run(whole ? sequences : part.own, is_cancelled,
                               &part.embeddings, &part.error, &part.queue_ms);
