@@ -244,6 +244,17 @@ void FusedLayout(int32_t* routes) {
   Check(store != nullptr, "fused create");
   if (!store)
     return;
+  // What a load announces before there is a store: the prefetch rows are what
+  // the store says is still to come, the demand rows are bounded by the layer.
+  Policy demand = policy;
+  demand.prefetch_stage_rows = 0;
+  Check(gufo::expert_stream::StageBytes(m.layout, policy) -
+                gufo::expert_stream::StageBytes(m.layout, demand) ==
+            store->PendingStageBytes(),
+        "announced prefetch stage");
+  demand.demand_stage_rows = 1000;
+  Check(gufo::expert_stream::StageBytes(m.layout, demand) == 100 * (1280 + 640),
+        "announced demand stage");
   Check(FitEmpty(*store), "fused fit, then empty");
   Runner run{m, *store, routes};
   const std::vector<int32_t> first{0, 1, 2, 3, 4, 5, 6, 7};

@@ -2656,6 +2656,19 @@ bool Store::InDeviceMemory() const {
   return impl_->dedicated_heap;
 }
 
+uint64_t StageBytes(const Layout& layout, const Policy& policy) {
+  const uint64_t rows = std::min(layout.experts, policy.demand_stage_rows) +
+                        policy.prefetch_stage_rows;
+  uint64_t total = 0;
+  for (uint32_t p = 0; p < layout.pieces; ++p) {
+    uint64_t largest = 0;
+    for (const std::vector<Piece>& layer : layout.layers)
+      largest = std::max(largest, layer[p].bytes);
+    total += largest * rows + 2 * layout.read_margin_bytes;
+  }
+  return total;
+}
+
 uint64_t Store::PendingStageBytes() const {
   uint64_t total = 0;
   if (!impl_->stage_pairs)

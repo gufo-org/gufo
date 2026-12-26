@@ -51,6 +51,8 @@ public:
   /// SHA-256 of the whole sidecar, computed once.
   [[nodiscard]] const std::string& identity() const;
   [[nodiscard]] std::size_t ResidentBytes() const noexcept;
+  /// What Upload() will put on the device.
+  [[nodiscard]] std::size_t WeightBytes() const;
   /// Upload the weights now instead of in the first Encode. Repeated calls
   /// keep the existing upload.
   void Upload();

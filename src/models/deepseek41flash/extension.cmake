@@ -234,3 +234,14 @@ foreach(name IN ITEMS load_probe f16_bench gemv_bench vision_probe)
     add_dependencies(deepseek41flash_probes deepseek41flash_${name})
   endif()
 endforeach()
+
+if(BUILD_TESTING)
+  # Every load-time buffer is counted by the announced memory need.
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME deepseek41flash.uncounted_allocations
+    COMMAND ${Python3_EXECUTABLE}
+      ${PROJECT_SOURCE_DIR}/tests/runtime/hip/uncounted_allocations_test.py
+      ${CMAKE_CURRENT_LIST_DIR}/tests/uncounted_allocations.json)
+  set_tests_properties(deepseek41flash.uncounted_allocations PROPERTIES
+    LABELS "cpu;repository;deepseek41flash" TIMEOUT 30)
+endif()

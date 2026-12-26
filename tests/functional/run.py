@@ -144,6 +144,7 @@ def write_json(path, value):
 MEMORY_NEED_FILES = (
     (r"nemochonk", "src/models/nemochonk_nano/nemochonk_runner.cpp"),
     (r"inkling", "src/models/inkling2/runner.cpp"),
+    (r"deepseek", "src/models/deepseek41flash/runtime/model_data.cpp"),
     (r"qwen3\.8-27b", "src/models/qwen/runner.cpp"),
     (r"qwen(4|3\.8)", "src/families/qwen/qwen4exp_engine/engine.cpp"),
     # Services log no model name, so the kind of the server stands for it.
