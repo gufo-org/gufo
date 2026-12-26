@@ -920,6 +920,13 @@ All native handles exist before cache sizing, so acquisition cannot introduce
 an unaccounted later stream allocation. Other providers keep their existing
 exclusive-stream policy unless they opt into the session-aware factory.
 
+HIP runs all streams on a few hardware queues (two under `serve llm`), and a
+stream keeps its queue after an event wait. A decode of another session that
+queued up there then delayed the stream's next snapshot copy by a whole step.
+A drained lease therefore queries its stream, which makes HIP take the queue
+back, and the next copy goes to the emptiest one. HIP does not document this;
+`transfer_pool_queue_test` checks it on the GPU.
+
 Restores lease their own native streams at the highest stream priority.
 Restores beside running decoders instead copy on the GPU's SDMA copy engine
 (HSA async copy), outside every stream and compute queue, where the runtime has

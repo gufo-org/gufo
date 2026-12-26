@@ -139,10 +139,24 @@ struct TransferLease {
         }
       }
       if (event_recorded && !event_settled) {
-        if (hipEventSynchronize(Slot().event) == hipSuccess)
+        if (hipEventSynchronize(Slot().event) == hipSuccess) {
           event_settled = true;
-        else
+          // Give the stream's hardware queue back. HIP runs all streams on a
+          // few hardware queues, and an event wait leaves the stream on its
+          // queue: a decode that queued up there meanwhile then delays the
+          // next copy by a whole step. Querying an idle stream releases the
+          // queue, and the next copy takes the emptiest one. HIP does not
+          // document this; checked with ROCm 10.1 (HIP 7.16) and covered by
+          // transfer_pool_queue_test. Not ready means that another lease works
+          // on this stream; its own drain releases the queue. The query also
+          // takes the stream's pending error, so any other status must fail
+          // the lease here or it is lost.
+          const auto idle = hipStreamQuery(Stream());
+          if (idle != hipSuccess && idle != hipErrorNotReady)
+            Fail();
+        } else {
           Fail();
+        }
       }
       // An event error is not evidence that copies stopped. Quarantine first,
       // then drain the affected stream before any source owner can unwind.
