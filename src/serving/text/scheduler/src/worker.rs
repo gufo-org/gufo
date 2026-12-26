@@ -3,13 +3,18 @@
 
 use crate::abi::*;
 use crate::groups::{Groups, retire_stopped, take_compatible};
-use crate::host::QueueFlags;
+use crate::policy::{DecodeWork, Decoder, Prompt, Work, WorkQueues};
+use crate::prefill_rate::PrefillRate;
 use crate::request::Job;
 use crate::scheduler::Shared;
 use crate::sync::{elapsed_ms, lock, wait_until};
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+
+#[cfg(test)]
+#[path = "worker_tests.rs"]
+mod tests;
 
 type Jobs = VecDeque<Box<Job>>;
 
@@ -29,6 +34,7 @@ pub struct Core<'a> {
     /// the time they took, which their prompt's pass excludes.
     pub yield_rounds: usize,
     pub yield_ms: f64,
+    pub prefill_rate: PrefillRate,
     /// The last decode unit's time in microseconds and its batch size.
     last_unit: (u64, usize),
 }
@@ -63,8 +69,8 @@ pub struct Worker<'a> {
     pub core: Core<'a>,
     pub queues: Queues,
     // Reused by every decision.
-    prompts: Vec<GufoSchedulerPrompt>,
-    decoders: Vec<GufoSchedulerDecoder>,
+    prompts: Vec<Prompt>,
+    decoders: Vec<Decoder>,
 }
 
 impl Shared {
@@ -100,6 +106,7 @@ impl<'a> Worker<'a> {
                 prefilled_tokens: 0,
                 yield_rounds: 0,
                 yield_ms: 0.0,
+                prefill_rate: PrefillRate::default(),
                 last_unit: (0, 0),
             },
             queues: Queues::default(),
@@ -187,12 +194,7 @@ impl<'a> Worker<'a> {
 
     /// One decode work unit: a batch from the front of the decoders, in turn.
     /// `remaining` counts the unserved ones of a round between layer groups.
-    fn decode_unit(
-        &mut self,
-        grouped: bool,
-        work: &GufoSchedulerWork,
-        remaining: Option<&mut usize>,
-    ) {
+    fn decode_unit(&mut self, grouped: bool, work: DecodeWork, remaining: Option<&mut usize>) {
         let shared = self.core.shared;
         let decoding = &mut self.queues.decoding;
         let mut batch = if grouped {
@@ -250,16 +252,10 @@ impl<'a> Worker<'a> {
             }
             grouped = core.adapted_running > 0;
         }
-        self.decoders.clear();
-        self.decoders.extend(self.queues.decoding.iter().take(*remaining).map(|job| {
-            GufoSchedulerDecoder { due: job.decode_due, started: !job.tokens.is_empty() }
-        }));
-        let host = &self.core.shared.common.host;
-        let work = host.decide(DECIDE_BETWEEN_GROUPS, &[], &self.decoders, QueueFlags::default());
-        if work.decode {
-            self.decode_unit(grouped, &work, Some(remaining));
-        }
-        work.decode
+        let waiting = self.queues.decoding.len().min(*remaining);
+        let Some(work) = self.core.shared.policy.between_groups(waiting) else { return false };
+        self.decode_unit(grouped, work, Some(remaining));
+        true
     }
 
     /// Between two layer groups of a prompt pass, the prompt's request is in
@@ -311,9 +307,10 @@ impl<'a> Worker<'a> {
         };
         let rows = || queues.prefilling.iter().chain(&queues.decoding);
         let forming = if grouped {
-            let next =
-                host.decide(DECIDE_PROMPT, &self.prompts, &[], QueueFlags::default()).request;
-            let Some(chosen) = queues.prefilling.get(next) else { return false };
+            let next = shared.policy.next_prefill(&self.prompts);
+            let Some(chosen) = next.and_then(|at| queues.prefilling.get(at)) else {
+                return false;
+            };
             let groups = Groups::new(host, chosen, rows());
             let mut chosen_prepared = false;
             for job in rows() {
@@ -353,7 +350,7 @@ impl<'a> Worker<'a> {
         shared.common.advance();
         let prefilled = self.core.prefilled_tokens;
         self.prompts.clear();
-        self.prompts.extend(self.queues.prefilling.iter().map(|job| GufoSchedulerPrompt {
+        self.prompts.extend(self.queues.prefilling.iter().map(|job| Prompt {
             remaining_tokens: job.numbers.prompt_tokens - job.position,
             position: job.position,
             waited_tokens: prefilled - job.prefill_mark - job.numbers.prefill_tokens,
@@ -361,22 +358,26 @@ impl<'a> Worker<'a> {
         }));
         let forming_batch = self.prepare_batches(grouped);
         self.decoders.clear();
-        self.decoders.extend(self.queues.decoding.iter().map(|job| GufoSchedulerDecoder {
-            due: job.decode_due,
-            started: !job.tokens.is_empty(),
-        }));
+        self.decoders.extend(
+            self.queues
+                .decoding
+                .iter()
+                .map(|job| Decoder { due: job.decode_due, started: !job.tokens.is_empty() }),
+        );
         let held = self.queues.residents() + self.queues.waiting.len();
-        let flags = QueueFlags {
+        let queues = WorkQueues {
+            prefilling: &self.prompts,
+            decoding: &self.decoders,
             capturing: !self.queues.capturing.is_empty(),
             forming_batch,
             after_decode: self.core.consecutive_prefills == 0,
             admission_open: held < shared.common.options.capacity,
         };
-        let work = shared.common.host.decide(DECIDE_NEXT, &self.prompts, &self.decoders, flags);
-        if work.decode {
-            self.decode_unit(grouped, &work, None);
-            return;
-        }
+        let work = match shared.policy.next(&queues, &self.core.prefill_rate) {
+            Some(Work::Prefill(work)) => work,
+            Some(Work::Decode(work)) => return self.decode_unit(grouped, work, None),
+            None => return,
+        };
         let Some(mut job) = self.queues.prefilling.remove(work.request) else { return };
         self.step_prefill(&mut job, &work);
         if job.prefill_complete {

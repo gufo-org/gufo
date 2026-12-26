@@ -119,11 +119,8 @@ typedef struct GufoSchedulerPublication {
   uint64_t checkpoint_id;
   size_t available_tokens;
   size_t pending_tokens;
-  /* Longest worthwhile wait; negative without a measured prefill rate. */
-  double limit_ms;
-  /* The gain is worth waiting for, and the limit is the longest one allowed. */
+  /* The gain is worth waiting for. */
   bool worthwhile;
-  bool capped;
 } GufoSchedulerPublication;
 
 /* Runs one decode round of the other requests; false when none could step. */
@@ -164,54 +161,6 @@ typedef struct GufoSchedulerPrefill {
   bool decode_ready;
   bool prefill_complete;
 } GufoSchedulerPrefill;
-
-/* Mirrors sched::PrefillingRequest and sched::DecodingRequest. */
-typedef struct GufoSchedulerPrompt {
-  size_t remaining_tokens;
-  size_t position;
-  size_t waited_tokens;
-  uint64_t arrival;
-} GufoSchedulerPrompt;
-
-typedef struct GufoSchedulerDecoder {
-  bool due;
-  bool started;
-} GufoSchedulerDecoder;
-
-typedef enum GufoSchedulerDecision {
-  /* The next work unit. */
-  GUFO_SCHEDULER_DECIDE_NEXT = 0,
-  /* One decode step between two layer groups of a prompt pass. */
-  GUFO_SCHEDULER_DECIDE_BETWEEN_GROUPS = 1,
-  /* Only which prompt prefills next. */
-  GUFO_SCHEDULER_DECIDE_PROMPT = 2,
-} GufoSchedulerDecision;
-
-typedef struct GufoSchedulerQueues {
-  const GufoSchedulerPrompt* prefilling;
-  size_t prefilling_count;
-  const GufoSchedulerDecoder* decoding;
-  size_t decoding_count;
-  bool capturing;
-  bool forming_batch;
-  bool after_decode;
-  bool admission_open;
-} GufoSchedulerQueues;
-
-/* Mirrors sched::Work. */
-typedef struct GufoSchedulerWork {
-  bool decode;
-  /* Decode. */
-  size_t candidates;
-  bool due_only;
-  /* Prefill. */
-  size_t request;
-  bool beside_decoders;
-  bool peer_waiting;
-  bool whole_prompt;
-  size_t max_tokens;
-  size_t layer_groups;
-} GufoSchedulerWork;
 
 /* What decode does with each row. */
 typedef enum GufoSchedulerStep {
@@ -300,11 +249,6 @@ typedef struct GufoSchedulerHost {
   /* One prompt pass, with `round` run between its layer groups. */
   int32_t (*prefill)(void* lane, size_t max_tokens, size_t layer_groups,
                      GufoSchedulerRound round, GufoSchedulerPrefill* prefill);
-  /* A pass that started at `depth`; `alone` when nothing waited for it. */
-  void (*observe_prefill)(void* context, size_t tokens, size_t depth,
-                          double milliseconds, bool alone);
-  void (*decide)(void* context, GufoSchedulerDecision decision,
-                 const GufoSchedulerQueues* queues, GufoSchedulerWork* work);
   /* One decode unit. More than one row runs as a batch of `width`. On FAILED
    * every lane keeps the exception. */
   int32_t (*decode)(void* context, GufoSchedulerStep step,
@@ -376,12 +320,24 @@ typedef struct GufoSchedulerPlan {
   bool batched;
 } GufoSchedulerPlan;
 
+/* sched::TextSchedulingProfile of the runner. All but `shared_pass_tokens` are
+ * at least one. */
+typedef struct GufoSchedulerProfile {
+  /* The policy's prompt granularity. */
+  size_t unit_tokens;
+  size_t pass_tokens;
+  size_t max_layer_groups;
+  size_t max_yield_decode_width;
+  size_t shared_pass_tokens;
+} GufoSchedulerProfile;
+
 typedef struct GufoSchedulerOptions {
   const GufoSchedulerHost* host;
   const GufoSchedulerMetrics* metrics;
   /* One entry per session. */
   const GufoSchedulerSlotMetrics* slots;
   const GufoSchedulerPlan* plans;
+  GufoSchedulerProfile profile;
   size_t capacity;
   size_t max_pending_requests;
   size_t max_pending_requests_per_client;

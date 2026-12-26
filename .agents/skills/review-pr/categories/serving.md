@@ -40,9 +40,9 @@ The functional suites need a model.
   #1439, #1663). Measure what grammar-forced bans cost decode (#1440).
 - **Scheduler contracts.**
   - The policy sizes prefill passes so decoders wait no longer than
-    `kTargetDecoderWait` (`src/runtime/sched/policy.hpp`). A change that
-    widens a pass after the policy sized it must keep that bound. Measure the
-    maximum decoder gap on main and the PR (#1776).
+    `TARGET_DECODER_WAIT_MS` (`src/serving/text/scheduler/src/policy.rs`). A
+    change that widens a pass after the policy sized it must keep that bound.
+    Measure the maximum decoder gap on main and the PR (#1776).
   - A new kind of pass must not feed `PrefillRate` with times that mean
     something else (#1776).
   - A gate that bounds decoder wait from the `PrefillRate` estimate refuses

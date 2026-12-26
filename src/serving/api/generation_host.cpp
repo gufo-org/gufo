@@ -372,7 +372,7 @@ GufoApiStarted StartGeneration(TextGenerationBackend& backend,
   if (api == GUFO_API_BODY_CHAT) {
     generation->model = decoded.model.value_or(std::string());
     if (!decoded.max_tokens)
-      max_tokens = backend.sampling_defaults().max_tokens;
+      max_tokens = backend.served().settings().max_tokens;
   } else {
     if (decoded.model)
       generation->model = *decoded.model;

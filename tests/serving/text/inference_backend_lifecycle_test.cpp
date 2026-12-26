@@ -313,20 +313,54 @@ TEST_CASE("AdaptersChangeOnlyLaterRequests") {
 }
 
 // For the thread sanitizer: every setter against requests on every route.
+// The record that the routes read follows each setting on its own.
+TEST_CASE("EachSettingReachesTheRoutes") {
+  Serve serve;
+  serve.control->sampling_defaults =
+      gufo::sampling::TextSamplingDefaults{.thinking_unspecified = {.top_k = 1},
+                                           .thinking_enabled = {.top_k = 2},
+                                           .thinking_disabled = {.top_k = 3}};
+  serve.Start();
+  serve.backend->set_sampling_defaults(5, {}, {});
+  const auto props = [&serve](std::string_view text) {
+    const auto body = serve.Get("/props").body;
+    CAPTURE(body);
+    CAPTURE(text);
+    CHECK(body.find(text) != std::string::npos);
+  };
+  props(R"("top_k":1,)");
+  props(R"("max_tokens":5,)");
+  props(R"("vision":false)");
+  serve.backend->set_reasoning_defaults({.enabled = true});
+  props(R"("top_k":2,)");
+  serve.backend->set_reasoning_defaults({.enabled = false});
+  props(R"("top_k":3,)");
+  serve.backend->set_served_artifact("/models/a.gguf", "build-a");
+  props(R"("model_path":"/models/a.gguf","build_info":"build-a")");
+  serve.backend->set_model_ids({"named", "alias"});
+  props(R"("model":"named")");
+  CHECK(serve.Get("/v1/models").body.find("\"alias\"") != std::string::npos);
+}
+
 TEST_CASE("SettingsMayChangeAtAnyTime") {
   Serve serve;
   serve.Start({.sessions = 2, .lora = {{{"a", 1}}, false}});
+  const auto change = [&serve](bool odd) {
+    serve.backend->set_model_ids(
+        odd ? std::vector<std::string>{"scripted", "odd", "odd-alias"}
+            : std::vector<std::string>{"scripted", "even", "even-alias"});
+    serve.backend->set_sampling_defaults(odd ? 1 : 2, {});
+    serve.backend->set_served_artifact(odd ? "/odd" : "/even", "build");
+    serve.backend->set_reasoning_defaults({.enabled = odd});
+    const gufo::ext::TextLoraScale scale{0, odd ? 1.0F : 0.0F};
+    serve.backend->replace_lora(std::span(&scale, 1));
+  };
+  // The clients may ask before the thread runs.
+  change(false);
   std::atomic<bool> done{false};
   std::thread settings([&] {
-    for (std::size_t round = 0; !done; ++round) {
-      const bool odd = round % 2 == 1;
-      serve.backend->set_model_ids({"scripted", odd ? "odd" : "even"});
-      serve.backend->set_sampling_defaults(odd ? 1 : 2, {});
-      serve.backend->set_served_artifact(odd ? "/odd" : "/even", "build");
-      serve.backend->set_reasoning_defaults({.enabled = odd});
-      const gufo::ext::TextLoraScale scale{0, odd ? 1.0F : 0.0F};
-      serve.backend->replace_lora(std::span(&scale, 1));
-    }
+    for (bool odd = true; !done; odd = !odd)
+      change(odd);
   });
   std::vector<std::future<void>> clients;
   for (const auto& route : kTextRoutes) {
@@ -340,6 +374,32 @@ TEST_CASE("SettingsMayChangeAtAnyTime") {
       }
     }));
   }
+  // Each reply shows one version of a setting, never parts of two.
+  clients.push_back(std::async(std::launch::async, [&serve] {
+    const auto chat = [&serve](std::string_view model) {
+      return serve.Post("/v1/chat/completions",
+                        R"({"model":")" + std::string(model) +
+                            R"(","messages":[{"role":"user","content":"7"}]})");
+    };
+    for (std::size_t round = 0; round < 30; ++round) {
+      const auto models = serve.Get("/v1/models").body;
+      const auto lists = [&models](std::string_view name) {
+        return models.find("\"" + std::string(name) + "\"") !=
+               std::string::npos;
+      };
+      CHECK(lists("scripted"));
+      CHECK(lists("odd") == lists("odd-alias"));
+      CHECK(lists("even") == lists("even-alias"));
+      CHECK(lists("odd") != lists("even"));
+      const auto reply = chat("scripted");
+      REQUIRE(reply.status == 200);
+      const auto tokens =
+          reply.json().find("usage")->member_size("completion_tokens");
+      CHECK((tokens == 1 || tokens == 2));
+      const auto named = chat("odd-alias").status;
+      CHECK((named == 200 || named == 404));
+    }
+  }));
   for (auto& client : clients)
     client.get();
   done = true;

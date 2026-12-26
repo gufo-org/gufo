@@ -14,6 +14,7 @@ use crate::reply::Answer;
 use crate::text_model::{Caller, Refusal, Stop, TextModel};
 use gufo_chat_request::completion::{self, Api, Completion, Server};
 use gufo_chat_request::{Failure, GufoChatSampling, Outcome, Rejection, lora};
+use gufo_model_record::ModelRecord;
 
 const CLIENT: &str = "invalid_request_error";
 const INTERNAL: &str = "internal_error";
@@ -147,12 +148,13 @@ pub fn caller<'a>(call: &Call<'a>) -> Caller<'a> {
 /// What reading a body asks of the server. An exception waits in `raised`.
 struct Checks<'a> {
     model: TextModel<'a>,
+    served: &'a ModelRecord,
     stop: Option<Stop>,
 }
 
 impl Server for Checks<'_> {
     fn serves_model(&mut self, name: &str) -> Outcome<bool> {
-        Ok(self.model.serves(name))
+        Ok(self.served.names.serves(name.as_bytes()))
     }
 
     fn check_sampling(&mut self, options: &GufoChatSampling) -> Outcome<()> {
@@ -163,7 +165,7 @@ impl Server for Checks<'_> {
     }
 
     fn lora_count(&self) -> usize {
-        self.model.lora_count()
+        self.served.settings.lora_count
     }
 }
 
@@ -197,10 +199,11 @@ fn completed(request: &Completion, result: &GufoApiCompleted) -> Result<Answer, 
 /// A completion's body, or the answer that refuses it.
 pub fn read_completion(
     model: TextModel<'_>,
+    served: &ModelRecord,
     api: Api,
     body: &[u8],
 ) -> Result<Completion, Box<Result<Answer, Raised>>> {
-    let mut checks = Checks { model, stop: None };
+    let mut checks = Checks { model, served, stop: None };
     Completion::decode(body, api, &mut checks).map_err(|failure| {
         Box::new(match checks.stop {
             Some(Stop::Rejected { status, code, text }) => {
@@ -215,12 +218,15 @@ pub fn read_completion(
 /// llama-server's `/completion`: a raw prompt, continued.
 pub fn completion(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {
     posted(host, |model| {
-        let request = match read_completion(model, Api::LlamaServer, call.body) {
+        let served = model.served()?;
+        let request = match read_completion(model, &served, Api::LlamaServer, call.body) {
             Ok(request) => request,
             Err(refusal) => return *refusal,
         };
         model
-            .complete(caller(call), &request, call.cancel, |result| completed(&request, result))
+            .complete(caller(call), &request, &served, call.cancel, |result| {
+                completed(&request, result)
+            })
             .or_else(stopped)
     })
 }
@@ -313,7 +319,7 @@ pub fn lora_adapters(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {
         return host.text().map_or_else(|| Ok(missing()), list_lora);
     }
     posted(host, |model| {
-        let entries = match lora::decode(call.body, model.lora_count()) {
+        let entries = match lora::decode(call.body, model.served()?.settings.lora_count) {
             Ok(entries) => entries,
             Err(failure) => return rejected(failure),
         };

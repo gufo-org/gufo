@@ -38,11 +38,6 @@ pub const FINISH_STOP_SEQUENCE: GufoSchedulerFinishReason = 1;
 pub const FINISH_LENGTH: GufoSchedulerFinishReason = 2;
 pub const FINISH_CANCELLED: GufoSchedulerFinishReason = 3;
 
-pub type GufoSchedulerDecision = u32;
-pub const DECIDE_NEXT: GufoSchedulerDecision = 0;
-pub const DECIDE_BETWEEN_GROUPS: GufoSchedulerDecision = 1;
-pub const DECIDE_PROMPT: GufoSchedulerDecision = 2;
-
 pub type GufoSchedulerStep = u32;
 pub const STEP_PREVIEW: GufoSchedulerStep = 0;
 pub const STEP_SELECT: GufoSchedulerStep = 1;
@@ -122,9 +117,7 @@ pub struct GufoSchedulerPublication {
     pub checkpoint_id: u64,
     pub available_tokens: usize,
     pub pending_tokens: usize,
-    pub limit_ms: f64,
     pub worthwhile: bool,
-    pub capped: bool,
 }
 
 #[repr(C)]
@@ -166,49 +159,6 @@ pub struct GufoSchedulerPrefill {
     pub position: usize,
     pub decode_ready: bool,
     pub prefill_complete: bool,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoSchedulerPrompt {
-    pub remaining_tokens: usize,
-    pub position: usize,
-    pub waited_tokens: usize,
-    pub arrival: u64,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoSchedulerDecoder {
-    pub due: bool,
-    pub started: bool,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoSchedulerQueues {
-    pub prefilling: *const GufoSchedulerPrompt,
-    pub prefilling_count: usize,
-    pub decoding: *const GufoSchedulerDecoder,
-    pub decoding_count: usize,
-    pub capturing: bool,
-    pub forming_batch: bool,
-    pub after_decode: bool,
-    pub admission_open: bool,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct GufoSchedulerWork {
-    pub decode: bool,
-    pub candidates: usize,
-    pub due_only: bool,
-    pub request: usize,
-    pub beside_decoders: bool,
-    pub peer_waiting: bool,
-    pub whole_prompt: bool,
-    pub max_tokens: usize,
-    pub layer_groups: usize,
 }
 
 #[repr(C)]
@@ -296,19 +246,6 @@ pub struct GufoSchedulerHost {
         round: GufoSchedulerRound,
         prefill: *mut GufoSchedulerPrefill,
     ) -> i32,
-    pub observe_prefill: unsafe extern "C" fn(
-        context: *mut c_void,
-        tokens: usize,
-        depth: usize,
-        milliseconds: f64,
-        alone: bool,
-    ),
-    pub decide: unsafe extern "C" fn(
-        context: *mut c_void,
-        decision: u32,
-        queues: *const GufoSchedulerQueues,
-        work: *mut GufoSchedulerWork,
-    ),
     pub decode: unsafe extern "C" fn(
         context: *mut c_void,
         step: u32,
@@ -399,11 +336,22 @@ pub struct GufoSchedulerPlan {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
+pub struct GufoSchedulerProfile {
+    pub unit_tokens: usize,
+    pub pass_tokens: usize,
+    pub max_layer_groups: usize,
+    pub max_yield_decode_width: usize,
+    pub shared_pass_tokens: usize,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
 pub struct GufoSchedulerOptions {
     pub host: *const GufoSchedulerHost,
     pub metrics: *const GufoSchedulerMetrics,
     pub slots: *const GufoSchedulerSlotMetrics,
     pub plans: *const GufoSchedulerPlan,
+    pub profile: GufoSchedulerProfile,
     pub capacity: usize,
     pub max_pending_requests: usize,
     pub max_pending_requests_per_client: usize,

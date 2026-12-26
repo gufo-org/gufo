@@ -279,12 +279,12 @@ keywords, a few languages and rejections, and the C ABI.
 chosen image URLs, rejects chosen schemas and logs every call. Chat
 Completions, Responses and Messages bodies with every field the decoder reads,
 and one rejection per kind (parse errors, models, messages, images, tools,
-tool choices, reasoning, limits, sampling, stop and format fields, and the
-compatibility check), must give the expected request or rejection (status,
+tool choices, reasoning, limits, sampling, stop and format fields, and
+unsupported options), must give the expected request or rejection (status,
 code and message) and log, under three server settings. A rejected fragment
 leaves its request unchanged, where the 0.35.0 C++ decoders, retired after
 the port shipped in v0.37.0, filled part of it. It runs in the CPU suite; the
-crate's Rust tests cover the check order, the body view the C++ helpers get,
+crate's Rust tests cover the check order, the options each endpoint refuses,
 the C ABI and, under a failing allocator, `NO_MEMORY` instead of an abort for
 copies of large values.
 

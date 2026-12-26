@@ -156,6 +156,7 @@ public:
   [[nodiscard]] std::optional<PromptAdmissionBudget> prompt_admission_budget()
       const override;
   [[nodiscard]] ReasoningOptions reasoning_defaults() const override;
+  [[nodiscard]] ModelRecord served() const override;
   [[nodiscard]] InitialOutputState initial_output_state(
       const ChatRequest& request) const override;
   /// The first name is primary; the rest are additional served names.

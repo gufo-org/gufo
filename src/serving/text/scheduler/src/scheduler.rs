@@ -5,6 +5,7 @@ use crate::budget::{OutputBudget, PromptBudget};
 use crate::host::{Host, Lane, Settings};
 use crate::log::Level;
 use crate::metrics::{Metrics, SlotMetrics};
+use crate::policy::Policy;
 use crate::queue::Queue;
 use crate::request::{Job, Request, RequestOptions};
 use crate::stall::{Stop, monitor};
@@ -64,6 +65,7 @@ pub struct Shared {
     pub common: Arc<Common>,
     pub slots: Vec<SlotMetrics>,
     pub plans: Vec<GufoSchedulerPlan>,
+    pub policy: Policy,
     pub queue: Mutex<Queue>,
     /// The queue's length, so that the worker takes its lock only for work.
     pub queued: Arc<AtomicUsize>,
@@ -77,6 +79,44 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// `None` for an incomplete profile.
+    pub fn new(
+        host: Host,
+        options: Settings,
+        metrics: Metrics,
+        slots: Vec<SlotMetrics>,
+        plans: Vec<GufoSchedulerPlan>,
+    ) -> Option<Self> {
+        let policy = Policy::new(options.profile, options.incremental_prefill)?;
+        let capacity = options.capacity;
+        let queued = Arc::new(AtomicUsize::new(0));
+        Some(Self {
+            common: Arc::new(Common {
+                host,
+                output_budget: OutputBudget::new(options.max_buffered_output_bytes_total),
+                options,
+                metrics,
+                prompt_budget: PromptBudget::default(),
+                sessions: Mutex::new(vec![None; capacity]),
+                retained: Mutex::default(),
+                progress: AtomicU64::new(0),
+                stop: AtomicBool::new(false),
+            }),
+            slots,
+            plans,
+            policy,
+            queue: Mutex::new(Queue::new(Arc::clone(&queued), metrics.requests_deferred)),
+            queued,
+            arrived: Condvar::new(),
+            loop_working: AtomicBool::new(false),
+            state_waits: AtomicU64::new(0),
+            state_pauses: AtomicU64::new(0),
+            state_preemptions: AtomicU64::new(0),
+            device_lost: AtomicBool::new(false),
+            next_id: AtomicU64::new(1),
+        })
+    }
+
     pub fn device_lost(&self) -> bool {
         self.device_lost.load(Ordering::Acquire)
     }
@@ -265,7 +305,7 @@ pub struct Scheduler {
 }
 
 impl Scheduler {
-    /// `None` when a thread does not start.
+    /// `None` for an incomplete profile, or when a thread does not start.
     pub fn start(
         host: Host,
         options: Settings,
@@ -273,33 +313,8 @@ impl Scheduler {
         slots: Vec<SlotMetrics>,
         plans: Vec<GufoSchedulerPlan>,
     ) -> Option<Self> {
-        let capacity = options.capacity;
         let stall_timeout = Duration::from_millis(options.stall_timeout_ms);
-        let queued = Arc::new(AtomicUsize::new(0));
-        let shared = Arc::new(Shared {
-            common: Arc::new(Common {
-                host,
-                output_budget: OutputBudget::new(options.max_buffered_output_bytes_total),
-                options,
-                metrics,
-                prompt_budget: PromptBudget::default(),
-                sessions: Mutex::new(vec![None; capacity]),
-                retained: Mutex::default(),
-                progress: AtomicU64::new(0),
-                stop: AtomicBool::new(false),
-            }),
-            slots,
-            plans,
-            queue: Mutex::new(Queue::new(Arc::clone(&queued), metrics.requests_deferred)),
-            queued,
-            arrived: Condvar::new(),
-            loop_working: AtomicBool::new(false),
-            state_waits: AtomicU64::new(0),
-            state_pauses: AtomicU64::new(0),
-            state_preemptions: AtomicU64::new(0),
-            device_lost: AtomicBool::new(false),
-            next_id: AtomicU64::new(1),
-        });
+        let shared = Arc::new(Shared::new(host, options, metrics, slots, plans)?);
         // Dropped on a failure below, which ends the threads that did start.
         let mut scheduler = Self { shared, stall: Arc::default(), threads: Vec::new() };
         let shared = Arc::clone(&scheduler.shared);

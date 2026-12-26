@@ -200,21 +200,17 @@ std::int32_t PendingPublication(
     void* context, void* lane, std::uint64_t checkpoint_id,
     GufoSchedulerPublication* publication) noexcept {
   auto& self = Lane(lane);
-  auto& host = Host(context);
   return Status(self.failure, [&] {
-    const auto pending = host.pool->PendingPublication(
+    const auto pending = Host(context).pool->PendingPublication(
         self.prompt, self.CacheInputs(), checkpoint_id);
     if (!pending)
       return false;
-    const auto limit = host.prefill_rate.Limit(pending->Gain());
     *publication = {
         .checkpoint_id = pending->checkpoint_id,
         .available_tokens = pending->available_tokens,
         .pending_tokens = pending->pending_tokens,
-        .limit_ms = limit ? limit->count() : -1.0,
         .worthwhile =
             pending->Gain() > TextPendingPublication::kMinimumGainTokens,
-        .capped = limit && *limit == PublicationWaitEstimate::kMaximumWait,
     };
     return true;
   });
@@ -405,69 +401,6 @@ std::int32_t Prefill(void* lane, std::size_t max_tokens,
         .prefill_complete = self.runner_request.prefill_complete(),
     };
   });
-}
-
-void ObservePrefill(void* context, std::size_t tokens, std::size_t depth,
-                    double milliseconds, bool alone) noexcept {
-  auto& rate = Host(context).prefill_rate;
-  if (alone)
-    rate.Observe(tokens, milliseconds);
-  // A pass costs the same beside decoders, whose rounds between its groups are
-  // not counted in it.
-  rate.ObserveContext(tokens, depth, milliseconds);
-}
-
-GufoSchedulerWork ToWork(const sched::DecodeWork& decode) {
-  GufoSchedulerWork work{};
-  work.decode = true;
-  work.candidates = decode.candidates;
-  work.due_only = decode.due_only;
-  return work;
-}
-
-void Decide(void* context, GufoSchedulerDecision decision,
-            const GufoSchedulerQueues* queues,
-            GufoSchedulerWork* work) noexcept {
-  auto& host = Host(context);
-  *work = {};
-  host.prefilling.clear();
-  for (const auto& prompt :
-       std::span(queues->prefilling, queues->prefilling_count))
-    host.prefilling.push_back({.remaining_tokens = prompt.remaining_tokens,
-                               .position = prompt.position,
-                               .waited_tokens = prompt.waited_tokens,
-                               .arrival = prompt.arrival});
-  if (decision == GUFO_SCHEDULER_DECIDE_PROMPT) {
-    work->request = host.policy.NextPrefill(host.prefilling);
-    return;
-  }
-  host.decoding.clear();
-  for (const auto& decoder :
-       std::span(queues->decoding, queues->decoding_count))
-    host.decoding.push_back({.due = decoder.due, .started = decoder.started});
-  if (decision == GUFO_SCHEDULER_DECIDE_BETWEEN_GROUPS) {
-    if (const auto unit = host.policy.BetweenGroups(host.decoding))
-      *work = ToWork(*unit);
-    return;
-  }
-  const auto next = host.policy.Next({.prefilling = host.prefilling,
-                                      .decoding = host.decoding,
-                                      .capturing = queues->capturing,
-                                      .forming_batch = queues->forming_batch,
-                                      .after_decode = queues->after_decode,
-                                      .admission_open = queues->admission_open},
-                                     host.prefill_rate);
-  if (const auto* decode = std::get_if<sched::DecodeWork>(&next)) {
-    *work = ToWork(*decode);
-    return;
-  }
-  const auto& prefill = std::get<sched::PrefillWork>(next);
-  work->request = prefill.request;
-  work->beside_decoders = prefill.beside_decoders;
-  work->peer_waiting = prefill.peer_waiting;
-  work->whole_prompt = !prefill.max_tokens;
-  work->max_tokens = prefill.max_tokens.value_or(0);
-  work->layer_groups = prefill.layer_groups;
 }
 
 const void* Borrow(const std::optional<sampling::TokenLogprobs>& logprobs) {
@@ -776,8 +709,6 @@ GufoSchedulerHost SchedulerHost::Table() {
       .admit = Admit,
       .prepare_batch = PrepareBatch,
       .prefill = Prefill,
-      .observe_prefill = ObservePrefill,
-      .decide = Decide,
       .decode = Decode,
       .keep_logprobs = KeepLogprobs,
       .snapshot = Snapshot,

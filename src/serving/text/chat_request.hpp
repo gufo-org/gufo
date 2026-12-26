@@ -43,16 +43,9 @@ struct ChatDecodeEnvironment {
       read_image;
   /// Compiles a strict tool's parameters; throws std::exception.
   std::function<void(const json::Value&)> compile_schema;
-  /// Responses and Messages: ReadCompatibilityOptions (chat_decode_host.cpp) on
-  /// the body, with the thinking mode that resolves sampling defaults.
-  std::function<std::optional<RefusedRequest>(
-      ChatApi, const json::Value& body, std::optional<bool> thinking,
-      std::size_t* max_tokens, sampling::SamplingConfig* sampling)>
-      compatibility;
 };
 
-/// The backend's names, defaults, image reader and schema compiler, without
-/// a compatibility validator.
+/// The backend's names, defaults, image reader and schema compiler.
 ChatDecodeEnvironment ChatEnvironment(const TextGenerationBackend& backend);
 
 /// A decoded body: the request and the fields the endpoint handlers read.

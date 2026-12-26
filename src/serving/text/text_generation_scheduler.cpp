@@ -22,7 +22,6 @@
 #include "src/runtime/logging/trace.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/runtime/model/prompt_too_long.hpp"
-#include "src/runtime/sched/policy.hpp"
 #include "src/serving/text/generation_metrics.hpp"
 #include "src/serving/text/scheduler/cpp/scheduler_host.hpp"
 #include "src/serving/text/stop_sequences.hpp"
@@ -205,19 +204,28 @@ void PrepareStructuredOutput(const TextModelRunner& runner) {
   Logger::Info("loader", line.str());
 }
 
-// Every text runner declares a scheduling profile; the policy rejects one
-// that does not.
-sched::Policy SchedulingPolicy(const std::shared_ptr<TextRunnerPool>& pool,
-                               const TextSchedulerPolicy& scheduler_policy) {
+/// The runner's scheduling profile, which every text runner declares.
+GufoSchedulerProfile SchedulingProfile(
+    const std::shared_ptr<TextRunnerPool>& pool,
+    const TextSchedulerPolicy& scheduler_policy) {
   if (pool == nullptr) {
     throw std::invalid_argument(
         "text generation scheduler runner pool must not be null");
   }
-  const auto descriptor = pool->runner().Descriptor();
-  return sched::Policy(
-      {.profile = descriptor.scheduling,
-       .incremental_prefill = descriptor.capabilities.incremental_prefill,
-       .unit_tokens = scheduler_policy.prefill_unit_tokens});
+  const auto profile = pool->runner().Descriptor().scheduling;
+  if (scheduler_policy.prefill_unit_tokens == 0)
+    throw std::invalid_argument("prefill unit must be at least one token");
+  if (profile.pass_tokens == 0)
+    throw std::invalid_argument(
+        "text runner declares no scheduling profile "
+        "(TextRunnerDescriptor::scheduling)");
+  if (profile.max_layer_groups == 0 || profile.max_yield_decode_width == 0)
+    throw std::invalid_argument("invalid text scheduling profile");
+  return {.unit_tokens = scheduler_policy.prefill_unit_tokens,
+          .pass_tokens = profile.pass_tokens,
+          .max_layer_groups = profile.max_layer_groups,
+          .max_yield_decode_width = profile.max_yield_decode_width,
+          .shared_pass_tokens = profile.shared_pass_tokens};
 }
 
 GufoSchedulerMetrics SchedulerMetrics() {
@@ -400,7 +408,8 @@ struct TextGenerationScheduler::Impl {
        TextSchedulerPolicy model_scheduler_policy)
       : runner_pool(std::move(model_runner_pool)),
         scheduler_policy(model_scheduler_policy),
-        host(runner_pool, SchedulingPolicy(runner_pool, scheduler_policy)) {
+        profile(SchedulingProfile(runner_pool, scheduler_policy)),
+        host(runner_pool) {
     if (scheduler_policy.max_pending_requests_per_client >
             scheduler_policy.max_pending_requests ||
         scheduler_policy.max_output_bytes_per_request == 0 ||
@@ -442,6 +451,7 @@ struct TextGenerationScheduler::Impl {
         .metrics = &metrics,
         .slots = slots.data(),
         .plans = plans.data(),
+        .profile = profile,
         .capacity = capacity,
         .max_pending_requests = scheduler_policy.max_pending_requests,
         .max_pending_requests_per_client =
@@ -499,6 +509,7 @@ struct TextGenerationScheduler::Impl {
 
   std::shared_ptr<TextRunnerPool> runner_pool;
   TextSchedulerPolicy scheduler_policy;
+  const GufoSchedulerProfile profile;
   SchedulerHost host;
   bool incremental_text_is_exact{false};
   bool multi_token_decode{false};

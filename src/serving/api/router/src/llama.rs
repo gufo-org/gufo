@@ -5,18 +5,25 @@ use crate::ffi::{GufoApiProps, GufoApiSlot};
 use crate::host::{Host, Raised, bytes};
 use crate::json::{self, Json};
 use crate::reply::Answer;
+use crate::text::missing;
 use gufo_http::request::{Lookup, query_param};
+use gufo_model_record::ModelRecord;
 
-fn props_body(props: &GufoApiProps, requested: &[u8]) -> Result<Vec<u8>, Raised> {
-    let own = bytes(&props.model);
+fn props_body(
+    served: &ModelRecord,
+    props: &GufoApiProps,
+    requested: &[u8],
+) -> Result<Vec<u8>, Raised> {
+    let own = &served.names.primary;
+    let settings = &served.settings;
     json::object(|o| {
         o.key("model").string(if requested.is_empty() { own } else { requested });
         o.key("model_alias").string(own);
         o.key("template").string(b"");
         o.key("model_info").object(|_| {});
-        for (key, value) in [("model_path", &props.model_path), ("build_info", &props.build_info)] {
-            if value.len > 0 {
-                o.key(key).string(bytes(value));
+        for (key, value) in [("model_path", &served.path), ("build_info", &served.version)] {
+            if !value.is_empty() {
+                o.key(key).string(value);
             }
         }
         if props.slots > 0 {
@@ -29,32 +36,33 @@ fn props_body(props: &GufoApiProps, requested: &[u8]) -> Result<Vec<u8>, Raised>
         }
         // What a request without sampling fields gets.
         o.key("default_generation_settings").object(|generation| {
-            if props.context > 0 {
-                generation.key("n_ctx").count(props.context);
+            if settings.context > 0 {
+                generation.key("n_ctx").count(settings.context);
             }
             generation.key("params").object(|params| {
+                let sampling = served.default_sampling();
                 for (key, value) in [
-                    ("temperature", props.temperature),
-                    ("top_k", props.top_k),
-                    ("top_p", props.top_p),
-                    ("min_p", props.min_p),
-                    ("seed", props.seed),
-                    ("repeat_penalty", props.repeat_penalty),
-                    ("repeat_last_n", props.repeat_last_n),
-                    ("frequency_penalty", props.frequency_penalty),
-                    ("presence_penalty", props.presence_penalty),
+                    ("temperature", sampling.temperature.into()),
+                    ("top_k", sampling.top_k.into()),
+                    ("top_p", sampling.top_p.into()),
+                    ("min_p", sampling.min_p.into()),
+                    ("seed", sampling.seed as f64),
+                    ("repeat_penalty", sampling.repeat_penalty.into()),
+                    ("repeat_last_n", sampling.repeat_last_n as f64),
+                    ("frequency_penalty", sampling.frequency_penalty.into()),
+                    ("presence_penalty", sampling.presence_penalty.into()),
                 ] {
                     params.key(key).number(value);
                 }
                 // -1 means no default limit, as in llama-server, which reports
                 // both keys.
                 for key in ["max_tokens", "n_predict"] {
-                    limit(params.key(key), props.max_tokens > 0, props.max_tokens);
+                    limit(params.key(key), settings.max_tokens > 0, settings.max_tokens);
                 }
             });
         });
         o.key("modalities").object(|modalities| {
-            modalities.key("vision").bool(props.images);
+            modalities.key("vision").bool(settings.images);
             modalities.key("video").bool(false);
             modalities.key("audio").bool(false);
         });
@@ -79,8 +87,10 @@ pub fn props(host: &Host, request: &Call<'_>) -> Result<Answer, Raised> {
         Lookup::Missing => Vec::new(),
         Lookup::NoMemory => return Err(Raised(b"std::bad_alloc".to_vec())),
     };
+    let Some(model) = host.text() else { return Ok(missing()) };
+    let served = model.served()?;
     let mut body = Ok(Vec::new());
-    host.props(|props| body = props_body(props, &requested))?;
+    host.props(|props| body = props_body(&served, props, &requested))?;
     Ok(Answer::ok(body?))
 }
 

@@ -23,6 +23,7 @@
 #include "src/runtime/sampling/text_sampling_defaults.hpp"
 #include "src/serving/text/component_cache_metrics.hpp"
 #include "src/serving/text/logprobs.hpp"
+#include "src/serving/text/model_record/cpp/model_record.hpp"
 #include "src/serving/text/text_lora.hpp"
 
 namespace gufo::server {
@@ -345,10 +346,6 @@ public:
   [[nodiscard]] virtual std::vector<std::string> model_ids() const {
     return {model_id()};
   }
-  [[nodiscard]] bool serves_model(std::string_view name) const {
-    const auto names = model_ids();
-    return std::ranges::find(names, name) != names.end();
-  }
   [[nodiscard]] virtual bool ready() const = 0;
   /// True once a failed generation showed that the execution device can no
   /// longer run work, for example after a GPU reset. The loss is permanent.
@@ -404,6 +401,10 @@ public:
   [[nodiscard]] virtual ReasoningOptions reasoning_defaults() const {
     return {};
   }
+  /// The record of the served model, which the Rust routes read. This makes one
+  /// from the getters above; a backend whose settings change keeps one with
+  /// each version of them.
+  [[nodiscard]] virtual ModelRecord served() const;
   /// The loaded tokenizer's control tokens, or null when it owns none. The
   /// parser treats a pipe-wrapped spelling as call framing only when this trie
   /// knows it; every other lookalike stays literal argument data (#383).
@@ -503,6 +504,23 @@ public:
     return std::nullopt;
   }
 };
+
+inline ModelRecord TextGenerationBackend::served() const {
+  const auto capabilities = request_capabilities();
+  const auto defaults = sampling_defaults();
+  return ModelRecord({
+      .names = model_ids(),
+      .path = model_path(),
+      .version = build_info(),
+      .context = max_context(),
+      .images = capabilities.images,
+      .lora_count = capabilities.lora_count,
+      .max_tokens = defaults.max_tokens,
+      .reasoning = reasoning_defaults(),
+      .sampling = {defaults.Resolve({}), defaults.Resolve(false),
+                   defaults.Resolve(true)},
+  });
+}
 
 inline std::shared_ptr<TextGenerationBackend::GenerationRequest>
 TextGenerationBackend::start_complete(

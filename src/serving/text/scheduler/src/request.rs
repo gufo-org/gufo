@@ -5,9 +5,10 @@ use crate::abi::*;
 use crate::host::{Failure, Lane};
 use crate::metrics::SlotMetrics;
 use crate::output::{End, Output};
+use crate::prefill_rate::{MAXIMUM_WAIT_MS, PrefillRate};
 use crate::scheduler::Common;
 use crate::stops::StopFilter;
-use crate::sync::lock;
+use crate::sync::{elapsed_ms, lock};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Instant;
@@ -176,12 +177,51 @@ pub struct PublicationWait {
     pub publication: GufoSchedulerPublication,
     pub start: Option<Instant>,
     pub limit_ms: f64,
-    /// The limit is the longest wait allowed.
-    pub capped: bool,
     pub waiting: bool,
     /// The wait ran out: its write is not worth waiting for longer, so
     /// admission does not wait for it again.
     pub exhausted: bool,
+}
+
+impl PublicationWait {
+    /// The longest worthwhile wait for `pending`, in milliseconds; `None`
+    /// without a measured prefill rate.
+    fn limit(pending: &GufoSchedulerPublication, rate: &PrefillRate) -> Option<f64> {
+        rate.wait_limit(pending.pending_tokens.saturating_sub(pending.available_tokens))
+    }
+
+    /// Whether a wait for `pending` starts: not without a measured rate.
+    pub fn begin(&mut self, pending: GufoSchedulerPublication, rate: &PrefillRate) -> bool {
+        let limit = Self::limit(&pending, rate);
+        self.publication = pending;
+        if let Some(limit_ms) = limit {
+            self.limit_ms = limit_ms;
+            self.start = Some(Instant::now());
+            self.waiting = true;
+        }
+        limit.is_some()
+    }
+
+    /// Why the wait ends now, if it does, while the job is still `pending`.
+    pub fn update(
+        &mut self,
+        pending: GufoSchedulerPublication,
+        rate: &PrefillRate,
+    ) -> Option<&'static str> {
+        let limit = Self::limit(&pending, rate);
+        self.publication = pending;
+        if !self.publication.worthwhile {
+            return Some("available");
+        }
+        let Some(limit_ms) = limit else { return Some("no_estimate") };
+        // Better usable cache or faster recent prefill may shorten the original
+        // deadline. Neither slower samples nor a new disk job may extend it or
+        // restart this request's one publication wait.
+        self.limit_ms = self.limit_ms.min(limit_ms);
+        self.exhausted = self.start.is_some_and(|start| elapsed_ms(start) >= self.limit_ms);
+        let capped = self.limit_ms >= MAXIMUM_WAIT_MS;
+        self.exhausted.then_some(if capped { "cap" } else { "cost_bound" })
+    }
 }
 
 /// A request as the worker sees it. It is in one queue at a time, or held by

@@ -22,7 +22,11 @@ mod host;
 mod log;
 mod metrics;
 mod output;
+mod policy;
+#[cfg(test)]
+mod policy_tests;
 mod prefill;
+mod prefill_rate;
 mod queue;
 mod request;
 mod scheduler;

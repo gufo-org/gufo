@@ -129,9 +129,7 @@ CompletionOptions ReadCompletion(TextGenerationBackend& backend,
   if (const auto error =
           ReadSampling(backend, *request.sampling, &options.sampling))
     throw std::runtime_error(error->message);
-  options.max_tokens = request.max_tokens != 0
-                           ? request.max_tokens
-                           : backend.sampling_defaults().max_tokens;
+  options.max_tokens = request.max_tokens;
   options.stops.reserve(request.stops_len);
   for (const auto stop : std::span(request.stops, request.stops_len))
     options.stops.emplace_back(Text(stop));
@@ -143,13 +141,12 @@ GufoApiTextRunner TextHost(const TextHostContext& context) {
   GufoApiTextRunner runner{};
   // The callbacks take a pointer without const; they only read the context.
   runner.context = const_cast<TextHostContext*>(&context);
-  runner.lora_count = context.backend->request_capabilities().lora_count;
-  runner.serves_model = [](void* context, GufoHttpSliceView name) noexcept {
-    try {
-      return Of(context).backend->serves_model(Text(name)) ? 1 : 0;
-    } catch (...) {
-      return 0;
-    }
+  runner.served = [](void* context, const GufoModelRecord** record,
+                     GufoHttpBytesSink error, void* out) noexcept -> int {
+    return Ask(error, out, [&] {
+      *record = Of(context).backend->served().Share();
+      return true;
+    });
   };
   runner.check_sampling = [](void* context, const GufoChatSampling* options,
                              GufoApiTextEndedFn ended, void* out) noexcept {

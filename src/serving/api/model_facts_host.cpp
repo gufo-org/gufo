@@ -68,9 +68,7 @@ std::string LlamaMetrics(TextGenerationBackend& b) {
 
 }  // namespace
 
-/// Passes every served model to `add`, in listing order.
-void VisitModels(TextGenerationBackend* backend, const TtsService* tts,
-                 const AsrService* asr,
+void VisitModels(const TtsService* tts, const AsrService* asr,
                  const std::function<void(const GufoApiModel&)>& add) {
   const auto add_all =
       [&](const std::string& primary, const std::vector<std::string>& aliases,
@@ -84,19 +82,6 @@ void VisitModels(TextGenerationBackend* backend, const TtsService* tts,
                .gufo = {},
                .modalities = 0});
       };
-  if (backend != nullptr) {
-    const std::uint32_t modalities =
-        GUFO_API_TEXT |
-        (backend->request_capabilities().images ? GUFO_API_IMAGE : 0U);
-    for (const auto& id : backend->model_ids())
-      add({.id = Slice(id),
-           .owned_by = Slice("gufo"),
-           .context_length = backend->max_context(),
-           .root = {},
-           .capability = {},
-           .gufo = {},
-           .modalities = modalities});
-  }
   if (tts != nullptr && tts->ready())
     add_all(tts->model_id(), tts->model_aliases(), "operator-supplied-qwen",
             "audio_tts");
@@ -107,30 +92,10 @@ void VisitModels(TextGenerationBackend* backend, const TtsService* tts,
 
 void VisitProps(const TextGenerationBackend& b,
                 const std::function<void(const GufoApiProps&)>& visit) {
-  const std::string model = b.model_id();
-  const std::string path = b.model_path();
-  const std::string build = b.build_info();
   const auto shared = b.shared_state();
-  const auto defaults = b.sampling_defaults();
-  const auto sampling = defaults.Resolve(b.reasoning_defaults().enabled);
-  visit({.model = Slice(model),
-         .model_path = Slice(path),
-         .build_info = Slice(build),
-         .slots = b.session_states().size(),
+  visit({.slots = b.session_states().size(),
          .shared_state = shared.has_value(),
-         .max_prompt_tokens = shared ? shared->max_prompt_tokens : 0,
-         .context = b.max_context(),
-         .images = b.request_capabilities().images,
-         .temperature = sampling.temperature,
-         .top_k = static_cast<double>(static_cast<int>(sampling.top_k)),
-         .top_p = sampling.top_p,
-         .min_p = sampling.min_p,
-         .seed = static_cast<double>(static_cast<long long>(sampling.seed)),
-         .repeat_penalty = sampling.repeat_penalty,
-         .repeat_last_n = static_cast<double>(sampling.repeat_last_n),
-         .frequency_penalty = sampling.frequency_penalty,
-         .presence_penalty = sampling.presence_penalty,
-         .max_tokens = defaults.max_tokens});
+         .max_prompt_tokens = shared ? shared->max_prompt_tokens : 0});
 }
 
 void VisitSlots(const TextGenerationBackend& b,

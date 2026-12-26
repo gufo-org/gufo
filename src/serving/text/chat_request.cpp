@@ -11,7 +11,7 @@
 
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/runtime/constraint/json_constraint.hpp"
-#include "src/serving/api/responses_logprobs.hpp"
+#include "src/serving/text/reasoning_abi.hpp"
 #include "src/serving/text/response_format.hpp"
 #include "src/serving/text/sampling_request.hpp"
 
@@ -58,26 +58,6 @@ static_assert(static_cast<int>(ChatRequest::ToolChoice::kNone) ==
               GUFO_CHAT_TOOL_CHOICE_NONE);
 static_assert(static_cast<int>(ChatRequest::ToolChoice::kRequired) ==
               GUFO_CHAT_TOOL_CHOICE_REQUIRED);
-
-// Each enum value as the C ABI names it; -Wswitch flags a value added to the
-// C++ enum without one.
-GufoChatEffort ToC(ReasoningEffort effort) {
-  switch (effort) {
-    case ReasoningEffort::kMinimal:
-      return GUFO_CHAT_EFFORT_MINIMAL;
-    case ReasoningEffort::kLow:
-      return GUFO_CHAT_EFFORT_LOW;
-    case ReasoningEffort::kMedium:
-      return GUFO_CHAT_EFFORT_MEDIUM;
-    case ReasoningEffort::kHigh:
-      return GUFO_CHAT_EFFORT_HIGH;
-    case ReasoningEffort::kXHigh:
-      return GUFO_CHAT_EFFORT_XHIGH;
-    case ReasoningEffort::kMax:
-      return GUFO_CHAT_EFFORT_MAX;
-  }
-  throw std::logic_error("unknown reasoning effort");
-}
 
 ReasoningEffort EffortFrom(std::int64_t value) {
   switch (value) {
@@ -132,20 +112,6 @@ std::optional<bool> Thinking(std::int32_t argument) {
   if (argument == GUFO_CHAT_UNSET)
     return std::nullopt;
   return argument != 0;
-}
-
-GufoChatReasoning ToC(const ReasoningOptions& options) {
-  const auto flag = [](const std::optional<bool>& value) -> std::int32_t {
-    return value ? static_cast<std::int32_t>(*value) : GUFO_CHAT_UNSET;
-  };
-  return {
-      .enabled = flag(options.enabled),
-      .effort = options.effort ? static_cast<std::int32_t>(ToC(*options.effort))
-                               : GUFO_CHAT_UNSET,
-      .preserve_thinking = flag(options.preserve_thinking),
-      .has_budget = static_cast<std::uint8_t>(options.budget_tokens ? 1 : 0),
-      .budget_tokens = options.budget_tokens.value_or(0),
-  };
 }
 
 // One decode: the hooks, the request the helpers and the emitted steps
@@ -221,27 +187,6 @@ struct Decoder {
               ChatRejection(400, error.what(), "invalid_response_format"));
         }
         return GUFO_CHAT_HOST_OK;
-      case GUFO_CHAT_FIELD_RESPONSES_OPTIONS:
-      case GUFO_CHAT_FIELD_MESSAGES_OPTIONS: {
-        if (!environment.compatibility)
-          throw std::logic_error("chat decode needs a compatibility check");
-        std::size_t max_tokens = 0;
-        const auto api = field == GUFO_CHAT_FIELD_RESPONSES_OPTIONS
-                             ? ChatApi::kResponses
-                             : ChatApi::kMessages;
-        if (auto error =
-                environment.compatibility(api, *found, Thinking(argument),
-                                          &max_tokens, &pending.sampling))
-          return Reject(std::move(*error));
-        pending.max_tokens = max_tokens;
-        if (api == ChatApi::kResponses) {
-          if (const auto error =
-                  ParseResponsesLogprobs(*found, &pending.sampling))
-            return Reject(ChatRejection(400, UpToNul(error->message),
-                                        error->code.c_str()));
-        }
-        return GUFO_CHAT_HOST_OK;
-      }
       case GUFO_CHAT_FIELD_TEXT_FORMAT:
         try {
           chat.response_format = ParseResponseFormat(found, true);
@@ -545,17 +490,15 @@ RefusedRequest ChatRejection(int status, std::string message,
 }
 
 ChatDecodeEnvironment ChatEnvironment(const TextGenerationBackend& backend) {
-  const auto capabilities = backend.request_capabilities();
+  const auto served = backend.served();
   return {
-      .model_id = backend.model_id(),
-      .accepts_images = capabilities.images,
-      .lora_count = capabilities.lora_count,
+      .model_id = std::string(served.name()),
+      .accepts_images = served.settings().images,
+      .lora_count = served.settings().lora_count,
       .reasoning_defaults = backend.reasoning_defaults(),
       .sampling_defaults = backend.sampling_defaults(),
       .serves_model =
-          [&backend](std::string_view name) {
-            return backend.serves_model(name);
-          },
+          [served](std::string_view name) { return served.Serves(name); },
       .read_image =
           [](std::string_view url, core::ImageReadBudget& budget) {
             return core::ReadImageUrl(url, budget);
@@ -565,7 +508,6 @@ ChatDecodeEnvironment ChatEnvironment(const TextGenerationBackend& backend) {
               const json::Value& schema) mutable {
             (void)sampling::JsonConstraint::Compile(schema, true, false, &work);
           },
-      .compatibility = {},
   };
 }
 
@@ -580,6 +522,7 @@ std::optional<RefusedRequest> DecodeChatRequest(
       .model_id = {Bytes(environment.model_id), environment.model_id.size()},
       .reasoning = ToC(environment.reasoning_defaults),
       .lora_count = environment.lora_count,
+      .max_tokens = environment.sampling_defaults.max_tokens,
   };
   const GufoChatApi raw = api == ChatApi::kChat        ? GUFO_CHAT_API_CHAT
                           : api == ChatApi::kResponses ? GUFO_CHAT_API_RESPONSES

@@ -11,12 +11,12 @@ use crate::scheduler::{PromptMemory, Scheduler, Submission};
 use crate::stops::StopFilter;
 use gufo_metrics::{Kind, Registry, Value};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fault {
+pub enum Fault {
     None,
     Decode,
     Prefill,
@@ -31,9 +31,17 @@ enum Fault {
     /// No fault: prompts share their first six tokens, the first request
     /// continues a state of two, and its first pass is held.
     SharedPrefix,
+    /// No fault: a pass in several groups runs one round.
+    RoundInEachPass,
+    /// Each request has a token left to prefill, after `CACHED` ones, and the
+    /// pass takes longer than decoders should wait.
+    SlowShortPass,
 }
 
-struct Model {
+/// What the requests of `SlowShortPass` restored from the cache.
+const CACHED: [usize; 3] = [1000, 1, 1000];
+
+pub struct Model {
     fault: Fault,
     /// Steps return a draft count of which two overflow.
     overflow: AtomicBool,
@@ -42,24 +50,62 @@ struct Model {
     /// What a round returned after one had panicked.
     after_panic: Mutex<Vec<bool>>,
     decoded: AtomicUsize,
+    /// The names of the requests in each decode step.
+    pub batches: Mutex<Vec<Vec<char>>>,
     admissions: AtomicUsize,
-    prefills: AtomicUsize,
-    live: Arc<AtomicUsize>,
+    pub prefills: AtomicUsize,
+    /// Prompt tokens a pass reports.
+    pub pass_tokens: AtomicUsize,
+    /// Passes take this long, without the round they run between their groups.
+    pub pass_ms: AtomicU64,
+    /// Decode steps take this long.
+    pub step_ms: AtomicU64,
+    /// The layer groups of each pass.
+    layer_groups: Mutex<Vec<usize>>,
+    pub live: Arc<AtomicUsize>,
 }
 
 const NO_REASON: u32 = u32::MAX;
 
-struct FakeLane {
+pub struct FakeLane {
     live: Arc<AtomicUsize>,
     model: *const Model,
     reason: AtomicU32,
     cancelled: AtomicBool,
     token: GufoSchedulerToken,
+    pub name: char,
+    /// Requests with the same ones may share a step.
+    pub adapters: u32,
+    /// How many looks at its prompt snapshot still find it unfinished.
+    pub captures: AtomicUsize,
+    /// Its shared state cannot grow.
+    pub starved: AtomicBool,
+}
+
+impl FakeLane {
+    pub fn new(model: &Model, name: char) -> Self {
+        model.live.fetch_add(1, SeqCst);
+        Self {
+            live: Arc::clone(&model.live),
+            model: &raw const *model,
+            reason: AtomicU32::new(NO_REASON),
+            cancelled: AtomicBool::new(false),
+            token: GufoSchedulerToken {
+                piece: GufoSchedulerBytes::new(b"x"),
+                logprobs: std::ptr::null(),
+                token: 7,
+            },
+            name,
+            adapters: 0,
+            captures: AtomicUsize::new(0),
+            starved: AtomicBool::new(false),
+        }
+    }
 }
 
 /// The lane behind a pointer of the table.
 #[allow(unsafe_code)]
-fn lane<'a>(lane: *mut c_void) -> &'a FakeLane {
+pub fn lane<'a>(lane: *mut c_void) -> &'a FakeLane {
     // SAFETY: the scheduler passes lanes from `Run::submit` until `release`.
     unsafe { &*lane.cast::<FakeLane>() }
 }
@@ -68,6 +114,15 @@ fn lane<'a>(lane: *mut c_void) -> &'a FakeLane {
 fn model<'a>(context: *const c_void) -> &'a Model {
     // SAFETY: the context is the `Model` of `Run`, which outlives the lanes.
     unsafe { &*context.cast::<Model>() }
+}
+
+/// Its own function: a caller without optimization reserves the stack even if
+/// it takes another branch.
+#[inline(never)]
+fn use_stack() {
+    // Not a constant, which would live in static memory.
+    let state = [std::hint::black_box(1_u8); 6 << 20];
+    std::hint::black_box(&state);
 }
 
 /// Runs four rounds, of which the second panics. The other decoder could still
@@ -155,11 +210,11 @@ mod table {
     }
     pub unsafe extern "C" fn extend_state(
         _: *mut c_void,
-        _: *mut c_void,
+        raw: *mut c_void,
         _: usize,
         _: usize,
     ) -> i32 {
-        YES
+        if lane(raw).starved.load(SeqCst) { NO } else { YES }
     }
     pub unsafe extern "C" fn state_bytes(_: *mut c_void) -> u64 {
         0
@@ -174,7 +229,8 @@ mod table {
         unsafe {
             crate::ffi::gufo_scheduler_watch_free((*admit).watch);
             let model = model(context);
-            let third = model.admissions.fetch_add(1, SeqCst) == 2;
+            let earlier = model.admissions.fetch_add(1, SeqCst);
+            let third = earlier == 2;
             if third && model.fault == Fault::RoundInAdmission {
                 faulty_rounds(model, (*admit).round);
             }
@@ -182,6 +238,10 @@ mod table {
             if model.fault == Fault::SharedPrefix {
                 (*admission).position = 2;
                 (*admission).cached_prompt_tokens = 2;
+            }
+            if model.fault == Fault::SlowShortPass {
+                (*admission).position = CACHED[earlier];
+                (*admission).prompt_tokens = CACHED[earlier] + 1;
             }
         }
         YES
@@ -192,54 +252,53 @@ mod table {
     pub unsafe extern "C" fn prefill(
         raw: *mut c_void,
         _: usize,
-        _: usize,
+        layer_groups: usize,
         round: GufoSchedulerRound,
         prefill: *mut GufoSchedulerPrefill,
     ) -> i32 {
         let model = model(lane(raw).model.cast());
         if model.fault == Fault::DeepStack {
-            // Not a constant, which would live in static memory.
-            let state = [std::hint::black_box(1_u8); 6 << 20];
-            std::hint::black_box(&state);
+            use_stack();
         }
+        model.layer_groups.lock().unwrap().push(layer_groups);
         // The third request's pass overflows the total, or runs the rounds.
-        let pass = model.prefills.fetch_add(1, SeqCst);
-        let third = pass == 2;
-        let partial = pass == 0 && model.fault == Fault::SharedPrefix;
+        let earlier = model.prefills.fetch_add(1, SeqCst);
+        let third = earlier == 2;
+        let partial = earlier == 0 && model.fault == Fault::SharedPrefix;
         while partial && !model.released.load(SeqCst) {
             std::thread::yield_now();
         }
         if third && model.fault == Fault::RoundInPrefill {
             faulty_rounds(model, round);
         }
-        let consumed_tokens = if third && model.fault == Fault::Prefill { usize::MAX } else { 8 };
+        let mut consumed_tokens = if third && model.fault == Fault::Prefill {
+            usize::MAX
+        } else {
+            model.pass_tokens.load(SeqCst)
+        };
+        std::thread::sleep(Duration::from_millis(model.pass_ms.load(SeqCst)));
+        if model.fault == Fault::RoundInEachPass
+            && let Some(run) = round.run
+        {
+            // SAFETY: the round is callable during the call that lends it.
+            assert!(unsafe { run(round.context) });
+        }
+        let mut position = 8;
+        if model.fault == Fault::SlowShortPass {
+            std::thread::sleep(Duration::from_millis(300));
+            consumed_tokens = 1;
+            position = CACHED[earlier] + 1;
+        }
         // SAFETY: writable for the call.
         unsafe {
             *prefill = GufoSchedulerPrefill {
                 consumed_tokens,
-                position: if partial { 4 } else { 8 },
+                position: if partial { 4 } else { position },
                 decode_ready: !partial,
                 prefill_complete: !partial,
             };
         }
         YES
-    }
-    pub unsafe extern "C" fn observe_prefill(_: *mut c_void, _: usize, _: usize, _: f64, _: bool) {}
-    pub unsafe extern "C" fn decide(
-        _: *mut c_void,
-        decision: u32,
-        queues: *const GufoSchedulerQueues,
-        work: *mut GufoSchedulerWork,
-    ) {
-        // SAFETY: both are valid for the call.
-        let (queues, work) = unsafe { (&*queues, &mut *work) };
-        let decoders = queues.decoding_count;
-        // A new prompt runs first, beside whoever decodes.
-        work.decode = decision == DECIDE_BETWEEN_GROUPS || queues.prefilling_count == 0;
-        work.candidates = decoders;
-        work.beside_decoders = decoders > 0;
-        work.whole_prompt = true;
-        work.layer_groups = 2;
     }
     pub unsafe extern "C" fn decode(
         context: *mut c_void,
@@ -254,9 +313,12 @@ mod table {
         }
         model.decoded.fetch_add(1, SeqCst);
         // Real steps take time; the other requests arrive meanwhile.
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(model.step_ms.load(SeqCst)));
         // SAFETY: `count` rows, writable for the call.
-        for row in unsafe { std::slice::from_raw_parts_mut(rows, count) } {
+        let rows = unsafe { std::slice::from_raw_parts_mut(rows, count) };
+        let names = rows.iter().map(|row| lane(row.lane).name).collect();
+        model.batches.lock().unwrap().push(names);
+        for row in rows {
             let lane = lane(row.lane);
             match model.fault {
                 Fault::FailedStepOfCancelled => {
@@ -287,8 +349,11 @@ mod table {
     ) -> i32 {
         YES
     }
-    pub unsafe extern "C" fn snapshot(_: *mut c_void, _: bool) -> i32 {
-        YES
+    pub unsafe extern "C" fn snapshot(raw: *mut c_void, _: bool) -> i32 {
+        let looks = &lane(raw).captures;
+        let left = looks.load(SeqCst);
+        looks.store(left.saturating_sub(1), SeqCst);
+        if left > 0 { NO } else { YES }
     }
     pub unsafe extern "C" fn held_text(_: *mut c_void, _: *mut GufoSchedulerBytes) -> i32 {
         YES
@@ -312,8 +377,8 @@ mod table {
         _: f64,
     ) {
     }
-    pub unsafe extern "C" fn same(_: *mut c_void, _: *mut c_void) -> bool {
-        true
+    pub unsafe extern "C" fn same(a: *mut c_void, b: *mut c_void) -> bool {
+        lane(a).adapters == lane(b).adapters
     }
     pub unsafe extern "C" fn idle(_: *mut c_void) {}
     pub unsafe extern "C" fn poll_device_lost(_: *mut c_void) -> bool {
@@ -328,7 +393,7 @@ mod table {
     pub unsafe extern "C" fn log(_: u32, _: GufoSchedulerBytes, _: GufoSchedulerBytes) {}
 }
 
-fn host(model: &Model) -> GufoSchedulerHost {
+pub fn host(model: &Model) -> GufoSchedulerHost {
     GufoSchedulerHost {
         context: (&raw const *model).cast_mut().cast(),
         release: table::release,
@@ -348,8 +413,6 @@ fn host(model: &Model) -> GufoSchedulerHost {
         admit: table::admit,
         prepare_batch: table::prepare_batch,
         prefill: table::prefill,
-        observe_prefill: table::observe_prefill,
-        decide: table::decide,
         decode: table::decode,
         keep_logprobs: table::keep_logprobs,
         snapshot: table::snapshot,
@@ -375,7 +438,7 @@ fn series(registry: &Registry, kind: Kind, name: &str) -> &'static Value {
     &series.value
 }
 
-fn metrics() -> (Metrics, SlotMetrics) {
+pub fn metrics() -> (Metrics, SlotMetrics) {
     let registry = Registry::new();
     let count = |name| series(&registry, Kind::CounterU64, name);
     let seconds = |name| series(&registry, Kind::Histogram, name);
@@ -409,7 +472,7 @@ fn metrics() -> (Metrics, SlotMetrics) {
     (metrics, slot)
 }
 
-fn gauge(value: &Value) -> i64 {
+pub fn gauge(value: &Value) -> i64 {
     let Value::I64(value) = value else { panic!("not a signed gauge") };
     value.load(SeqCst)
 }
@@ -423,6 +486,67 @@ struct Ending {
     tokens: usize,
 }
 
+impl Model {
+    pub fn new(fault: Fault) -> Box<Self> {
+        Box::new(Self {
+            fault,
+            overflow: AtomicBool::new(false),
+            released: AtomicBool::new(false),
+            after_panic: Mutex::default(),
+            decoded: AtomicUsize::new(0),
+            batches: Mutex::default(),
+            admissions: AtomicUsize::new(0),
+            prefills: AtomicUsize::new(0),
+            pass_tokens: AtomicUsize::new(8),
+            pass_ms: AtomicU64::new(0),
+            step_ms: AtomicU64::new(1),
+            layer_groups: Mutex::default(),
+            live: Arc::default(),
+        })
+    }
+}
+
+/// Three sessions, and no timer that could hide a lost wake-up.
+pub fn options() -> GufoSchedulerOptions {
+    let hour = 3_600_000;
+    GufoSchedulerOptions {
+        host: std::ptr::null(),
+        metrics: std::ptr::null(),
+        slots: std::ptr::null(),
+        plans: std::ptr::null(),
+        // A prompt of 8 tokens beside decoders runs in two groups.
+        profile: GufoSchedulerProfile {
+            unit_tokens: 1,
+            pass_tokens: 8,
+            max_layer_groups: 2,
+            max_yield_decode_width: 3,
+            shared_pass_tokens: 0,
+        },
+        capacity: 3,
+        max_pending_requests: 8,
+        max_pending_requests_per_client: 8,
+        max_output_bytes_per_request: 1 << 20,
+        max_buffered_output_bytes_per_request: 1 << 20,
+        max_buffered_output_bytes_total: 1 << 20,
+        device_probe_interval_ms: hour,
+        idle_interval_ms: hour,
+        stall_timeout_ms: 4 * hour,
+        restore_beside_decoders_after_us: 0,
+        restore_beside_rounds: 0.0,
+        batched_multi_token_decode_max_width: 0,
+        shared_prefix_min_tokens: usize::MAX,
+        log_progress: false,
+        shared_state: false,
+        restores_beside_decode: true,
+        incremental_prefill: true,
+        skip_final_advance: false,
+        incremental_text_is_exact: true,
+        multi_token_decode: true,
+        constrained_multi_token_decode: false,
+        batched_multi_token_decode: true,
+    }
+}
+
 struct Run {
     scheduler: Option<Scheduler>,
     metrics: Metrics,
@@ -431,49 +555,8 @@ struct Run {
 }
 
 impl Run {
-    /// Three sessions, and no timer that could hide a lost wake-up.
-    #[allow(unsafe_code)]
     fn new(fault: Fault) -> Self {
-        let live = Arc::new(AtomicUsize::new(0));
-        let model = Box::new(Model {
-            fault,
-            overflow: AtomicBool::new(false),
-            released: AtomicBool::new(false),
-            after_panic: Mutex::default(),
-            decoded: AtomicUsize::new(0),
-            admissions: AtomicUsize::new(0),
-            prefills: AtomicUsize::new(0),
-            live: Arc::clone(&live),
-        });
-        let hour = 3_600_000;
-        let options = GufoSchedulerOptions {
-            host: std::ptr::null(),
-            metrics: std::ptr::null(),
-            slots: std::ptr::null(),
-            plans: std::ptr::null(),
-            capacity: 3,
-            max_pending_requests: 8,
-            max_pending_requests_per_client: 8,
-            max_output_bytes_per_request: 1 << 20,
-            max_buffered_output_bytes_per_request: 1 << 20,
-            max_buffered_output_bytes_total: 1 << 20,
-            device_probe_interval_ms: hour,
-            idle_interval_ms: hour,
-            stall_timeout_ms: 4 * hour,
-            restore_beside_decoders_after_us: 0,
-            restore_beside_rounds: 0.0,
-            batched_multi_token_decode_max_width: 0,
-            shared_prefix_min_tokens: usize::MAX,
-            log_progress: false,
-            shared_state: false,
-            restores_beside_decode: true,
-            incremental_prefill: true,
-            skip_final_advance: false,
-            incremental_text_is_exact: true,
-            multi_token_decode: true,
-            constrained_multi_token_decode: false,
-            batched_multi_token_decode: true,
-        };
+        let model = Model::new(fault);
         let (metrics, slot) = metrics();
         // Rounds step one request at a time, other steps all of them.
         let batched = fault == Fault::Decode;
@@ -482,7 +565,8 @@ impl Run {
             .collect();
         let host = Host::new(host(&model));
         let scheduler =
-            Scheduler::start(host, Settings::new(options), metrics, vec![slot; 3], plans);
+            Scheduler::start(host, Settings::new(options()), metrics, vec![slot; 3], plans);
+        let live = Arc::clone(&model.live);
         Self { scheduler, metrics, model, live }
     }
 
@@ -492,19 +576,12 @@ impl Run {
         deadline: Option<Duration>,
     ) -> Result<Client, GufoSchedulerRefusal> {
         let shared = &self.scheduler.as_ref().unwrap().shared;
-        self.live.fetch_add(1, SeqCst);
-        let raw = Box::into_raw(Box::new(FakeLane {
-            live: Arc::clone(&self.model.live),
-            model: &raw const *self.model,
-            reason: AtomicU32::new(NO_REASON),
-            cancelled: AtomicBool::new(false),
-            token: GufoSchedulerToken {
-                piece: GufoSchedulerBytes::new(b"x"),
-                logprobs: std::ptr::null(),
-                token: 7,
-            },
-        }));
+        let raw = Box::into_raw(Box::new(FakeLane::new(&self.model, 'r')));
         let now = Instant::now();
+        let prompt_tokens = match self.model.fault {
+            Fault::SlowShortPass => CACHED[self.model.admissions.load(SeqCst)] + 1,
+            _ => 8,
+        };
         let request = shared.submit(Submission {
             lane: shared.common.host.lane(raw.cast()),
             id: shared.next_id(),
@@ -522,7 +599,7 @@ impl Run {
                 publish_progress: false,
             },
             stops: StopFilter::new(Vec::new()),
-            prompt_tokens: 8,
+            prompt_tokens,
             token_limit,
             memory: PromptMemory { state_bytes: 0, budget_bytes: 0, host_shortfall: None },
         })?;
@@ -688,6 +765,25 @@ fn a_model_has_the_stack_of_a_cpp_thread() {
         let run = Run::new(Fault::DeepStack);
         let ending = run.submit(2, None).unwrap().wait();
         assert!(!ending.failed && ending.tokens == 2, "{ending:?}");
+        run.end();
+    });
+}
+
+#[test]
+fn a_short_pass_is_measured_at_the_depth_it_started_from() {
+    within_seconds(20, || {
+        let run = Run::new(Fault::SlowShortPass);
+        let running = run.submit(usize::MAX, None).unwrap();
+        run.until_decoding();
+        // Beside the decoder: near the start of its context, where the slow
+        // pass says little, and as deep as that pass.
+        for _ in 0..2 {
+            let ending = run.submit(1, None).unwrap().wait();
+            assert!(!ending.failed, "{ending:?}");
+        }
+        running.cancel();
+        assert!(running.wait().cancelled);
+        assert_eq!(*run.model.layer_groups.lock().unwrap(), [1, 1, 2]);
         run.end();
     });
 }

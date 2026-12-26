@@ -256,6 +256,21 @@ impl Host {
 
     /// Passes every served model to `visitor`, in listing order.
     pub fn models<F: FnMut(&GufoApiModel)>(&self, mut visitor: F) -> Result<(), Raised> {
+        if let Some(text) = self.text() {
+            let served = text.served()?;
+            let settings = &served.settings;
+            for id in std::iter::once(&served.names.primary).chain(&served.names.aliases) {
+                visitor(&GufoApiModel {
+                    id: view(id),
+                    owned_by: view(b"gufo"),
+                    context_length: settings.context,
+                    root: view(b""),
+                    capability: view(b""),
+                    gufo: view(b""),
+                    modalities: GUFO_API_TEXT | if settings.images { GUFO_API_IMAGE } else { 0 },
+                });
+            }
+        }
         if let Some(call) = self.table.models {
             let context = self.table.context;
             ask(&mut visitor, |error, out| {

@@ -18,6 +18,7 @@ use gufo_http_server::{
 };
 use gufo_image_service::GufoImageService;
 use gufo_media_service::GufoMediaService;
+use gufo_model_record::GufoModelRecord;
 use gufo_video_jobs::GufoVideoJobs;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use std::ffi::{c_int, c_void};
@@ -47,24 +48,9 @@ pub struct GufoApiModel {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct GufoApiProps {
-    pub model: GufoHttpSliceView,
-    pub model_path: GufoHttpSliceView,
-    pub build_info: GufoHttpSliceView,
     pub slots: usize,
     pub shared_state: bool,
     pub max_prompt_tokens: usize,
-    pub context: usize,
-    pub images: bool,
-    pub temperature: f64,
-    pub top_k: f64,
-    pub top_p: f64,
-    pub min_p: f64,
-    pub seed: f64,
-    pub repeat_penalty: f64,
-    pub repeat_last_n: f64,
-    pub frequency_penalty: f64,
-    pub presence_penalty: f64,
-    pub max_tokens: usize,
 }
 
 #[repr(C)]
@@ -328,7 +314,7 @@ pub type GufoApiLoraFn = extern "C" fn(out: *mut c_void, adapter: *const GufoApi
 #[derive(Clone, Copy)]
 pub struct GufoApiCompletion {
     pub prompt: GufoHttpSliceView,
-    pub max_tokens: u32,
+    pub max_tokens: usize,
     pub sampling: *const GufoChatSampling,
     pub stops: *const GufoHttpSliceView,
     pub stops_len: usize,
@@ -377,9 +363,14 @@ pub struct GufoApiCaller {
 #[derive(Clone, Copy)]
 pub struct GufoApiTextRunner {
     pub context: *mut c_void,
-    pub lora_count: usize,
-    pub serves_model:
-        Option<unsafe extern "C" fn(context: *mut c_void, name: GufoHttpSliceView) -> c_int>,
+    pub served: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            record: *mut *const GufoModelRecord,
+            error: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> c_int,
+    >,
     pub check_sampling: Option<
         unsafe extern "C" fn(
             context: *mut c_void,
@@ -607,8 +598,7 @@ impl GufoApiGenerated {
 impl GufoApiTextRunner {
     pub const NONE: Self = Self {
         context: std::ptr::null_mut(),
-        lora_count: 0,
-        serves_model: None,
+        served: None,
         check_sampling: None,
         complete: None,
         tokenize: None,

@@ -1,0 +1,12 @@
+[package]
+name = "gufo-model-record"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+gufo-chat-request = { path = "../../../protocol/chat_request" }
+gufo-ffi = { path = "../../../platform/ffi" }
+gufo-serve-host = { path = "../../launch/serve_host" }
