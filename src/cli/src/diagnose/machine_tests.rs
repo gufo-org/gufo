@@ -118,6 +118,7 @@ fn the_servers_are_summed_beside_the_real_memory() {
             need_bytes: 0,
             managed_bytes: 0,
             need_error_bytes: None,
+            later_bytes: if responding { 0 } else { 4 * GIB },
             releasable_bytes: responding.then_some(2 * GIB),
         };
         let mut peer = Peer::from(status);
@@ -138,7 +139,10 @@ fn the_servers_are_summed_beside_the_real_memory() {
         ("expectedBytes", "3221225472"),
         ("heldBytes", "91268055040"),
         ("llm a (7)", "ready, 80.0 GiB held, 2.0 GiB in caches, 3.0 GiB expected"),
-        ("llm b (7)", "not responding, 5.0 GiB held, 9.0 GiB expected"),
+        (
+            "llm b (7)",
+            "not responding, 5.0 GiB held, 9.0 GiB expected, 4.0 GiB more at the peak of a request",
+        ),
     ];
     assert_eq!(details(check), expected.map(|(key, value)| (key.to_owned(), value.to_owned())));
     let machine = Machine { servers: Some(Err("why".to_owned())), ..strix_halo() };

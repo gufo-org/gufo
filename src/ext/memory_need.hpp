@@ -35,7 +35,15 @@ struct MemoryNeed {
   std::uint64_t host_bytes{};
   /// Session state that is mapped only as conversations grow.
   std::uint64_t growth_bytes{};
-  /// How far gpu_bytes() may be from the GPU memory held at ready:
+  /// For a model that loads on demand: the peak of a default request beside
+  /// the ready part. A default request leaves every option at its default. The
+  /// peak has the weights and buffers of the stage that holds most, and no
+  /// memory that is only kept to save time and given back when it is short. A
+  /// request with more or larger inputs may take more. 0: a request takes no
+  /// more than its buffers.
+  std::uint64_t later_bytes{};
+  /// How far gpu_bytes() may be from the GPU memory held at ready, and
+  /// peak_bytes() from the most held in the first default request:
   /// kCountedNeedErrorBytes when the need qualifies for it. Empty: nothing may
   /// rely on the need.
   std::optional<std::uint64_t> error_bytes{};
@@ -44,7 +52,11 @@ struct MemoryNeed {
   [[nodiscard]] constexpr std::uint64_t gpu_bytes() const noexcept {
     return weight_bytes + buffer_bytes + state_bytes - managed_bytes;
   }
-  /// All the memory the need counts, whether the kernel does or not.
+  /// What the kernel will count at the peak of a default request.
+  [[nodiscard]] constexpr std::uint64_t peak_bytes() const noexcept {
+    return gpu_bytes() + later_bytes;
+  }
+  /// All the memory the need counts at ready, whether the kernel does or not.
   [[nodiscard]] constexpr std::uint64_t ready_bytes() const noexcept {
     return gpu_bytes() + managed_bytes + host_bytes;
   }

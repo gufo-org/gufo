@@ -19,6 +19,7 @@ fn server(name: &str, state: &str, held: u64, need: u64, caches: Option<u64>) ->
         need_bytes: need * GIB,
         managed_bytes: 0,
         need_error_bytes: Some(0),
+        later_bytes: 0,
         releasable_bytes: caches.map(|caches| caches * GIB),
     })
 }
@@ -36,6 +37,7 @@ fn own(need: u64) -> Memory {
             weight_bytes: 30 * GIB,
             state_bytes: 0,
             managed_bytes: 0,
+            later_bytes: 0,
         }),
         ..Memory::default()
     }
@@ -140,6 +142,32 @@ fn a_machine_with_a_hidden_file_cache_is_never_judged() {
 }
 
 /// What is missing, 0 for silence.
+#[test]
+fn a_model_that_loads_on_demand_counts_with_the_peak_of_a_request() {
+    let demand = with(own(1), |need| need.later_bytes = 44 * GIB);
+    assert_eq!(missing(&demand, &machine(45, 0), &[]), 0);
+    let found = check(&demand, &machine(40, 0), &[]).unwrap();
+    assert_eq!((found.need_bytes, found.missing_bytes), (45 * GIB, 5 * GIB));
+
+    // One that is ready and idle still takes it, one that has it does not.
+    let mut idle = server("video", "ready", 1, 1, Some(0));
+    assert_eq!(missing(&own(60), &machine(70, 1), &[idle.clone()]), 0);
+    idle.status.later_bytes = 44 * GIB;
+    let found = check(&own(60), &machine(70, 1), &[idle.clone()]).unwrap();
+    assert_eq!(found.missing_bytes, 34 * GIB);
+    assert!(found.text().contains("video (PID 7) 1.0 GiB and 44.0 GiB more for a request"));
+    idle.status.held_bytes = 45 * GIB;
+    assert_eq!(missing(&own(60), &machine(70, 45), &[idle.clone()]), 0);
+
+    // Silent, or without an error: nothing relies on it.
+    idle.status.held_bytes = GIB;
+    idle.status.need_error_bytes = None;
+    assert_eq!(missing(&own(60), &machine(70, 1), &[idle.clone()]), 0);
+    idle.status.need_error_bytes = Some(0);
+    idle.responding = false;
+    assert_eq!(missing(&own(60), &machine(70, 1), &[idle]), 0);
+}
+
 #[test]
 fn the_rule() {
     let unproven = with(own(90), |need| need.error_bytes = None);

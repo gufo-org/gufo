@@ -96,6 +96,7 @@ impl Bus {
             need_bytes: 0,
             managed_bytes: 0,
             need_error_bytes: None,
+            later_bytes: 0,
             releasable_bytes: Some(0),
         };
         let bus = Self {
@@ -149,8 +150,8 @@ impl Bus {
         // Once ready, the need has been corrected, and what is taken beside it
         // comes and goes.
         let taken = if state == State::Loading { memory.managed_bytes } else { 0 };
-        let (need, managed) = memory.need.map_or(((0, None), 0), |need| {
-            ((need.bytes, need.error_bytes), need.managed_bytes.max(taken))
+        let (need, managed) = memory.need.map_or(((0, None, 0), 0), |need| {
+            ((need.bytes, need.error_bytes, need.later_bytes), need.managed_bytes.max(taken))
         });
         self.own.send_if_modified(|own| {
             let moved = own.held_bytes.abs_diff(memory.held_bytes) >= STEP_BYTES
@@ -158,13 +159,13 @@ impl Bus {
                 || own.managed_bytes.abs_diff(managed) >= STEP_BYTES
                 || own.releasable_bytes.unwrap_or(0).abs_diff(memory.releasable_bytes)
                     >= STEP_BYTES;
-            let known = (own.need_bytes, own.need_error_bytes) == need;
+            let known = (own.need_bytes, own.need_error_bytes, own.later_bytes) == need;
             if own.state == state.name() && !moved && known {
                 return false;
             }
             state.name().clone_into(&mut own.state);
             (own.held_bytes, own.expected_bytes) = (memory.held_bytes, expected);
-            (own.need_bytes, own.need_error_bytes) = need;
+            (own.need_bytes, own.need_error_bytes, own.later_bytes) = need;
             own.managed_bytes = managed;
             own.releasable_bytes = Some(memory.releasable_bytes);
             true
@@ -292,7 +293,14 @@ async fn measure(bus: &Bus) {
         if *locked(&bus.state) == state {
             bus.tell(state, last);
         }
-        if !checked && state == State::Loading && bus.need_heard.load(Ordering::Acquire) {
+        // A model that loads on demand is ready at once, and most of what it
+        // needs is still to come.
+        let to_come = match state {
+            State::Loading => true,
+            State::Ready => last.need.is_some_and(|need| need.later_bytes > 0),
+            State::Stopping => false,
+        };
+        if !checked && to_come && bus.need_heard.load(Ordering::Acquire) {
             checked = true;
             bus.check_fit(last);
         }

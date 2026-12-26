@@ -150,6 +150,7 @@ impl CheckedHost<'_> {
                             .then_some(found.need_error_bytes),
                         weight_bytes: found.need_weight_bytes,
                         state_bytes: found.need_state_bytes,
+                        later_bytes: found.need_later_bytes,
                     }),
                     releasable_bytes: found.releasable_bytes(),
                 }

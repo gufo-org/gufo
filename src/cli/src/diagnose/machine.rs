@@ -523,12 +523,16 @@ fn servers_check(servers: &Result<Vec<Peer>, String>, machine: &Machine<'_>) -> 
         check.detail(
             format!("{} {} ({})", status.kind, status.model, status.pid),
             format!(
-                "{state}, {} GiB held{caches}, {} GiB expected{}",
+                "{state}, {} GiB held{caches}, {} GiB expected{}{}",
                 gib(status.held_bytes),
                 gib(status.expected_bytes),
                 match status.managed_bytes {
                     0 => String::new(),
                     bytes => format!(", {} GiB of its need in managed memory", gib(bytes)),
+                },
+                match status.later_bytes {
+                    0 => String::new(),
+                    bytes => format!(", {} GiB more at the peak of a request", gib(bytes)),
                 }
             ),
         );

@@ -16,6 +16,7 @@ pub struct GufoCliPeersMemory {
     pub need_error_bytes: u64,
     pub need_weight_bytes: u64,
     pub need_state_bytes: u64,
+    pub need_later_bytes: u64,
     pub cached_bytes: u64,
 }
 

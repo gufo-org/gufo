@@ -250,6 +250,7 @@ const GufoCliPeersHost& PeersHost() noexcept {
                     : std::numeric_limits<std::uint64_t>::max();
             found->need_weight_bytes = need ? need->weight_bytes : 0;
             found->need_state_bytes = need ? need->state_bytes : 0;
+            found->need_later_bytes = need ? need->later_bytes : 0;
             found->cached_bytes = mem::ReleasableMemory::Process().bytes();
           },
       .observe_need =

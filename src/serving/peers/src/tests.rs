@@ -35,6 +35,7 @@ fn status(id: &str) -> Status {
         need_bytes: 80 * GIB,
         managed_bytes: 30 * GIB,
         need_error_bytes: Some(GIB / 2),
+        later_bytes: 5 * GIB,
         releasable_bytes: Some(2 * GIB),
     }
 }
@@ -76,6 +77,7 @@ fn other_versions_are_understood() {
     // An older or odd one: what is missing or has another type is empty.
     let old = peer(r#"{"type":"status","id":"a","pid":"x","held_bytes":-5}"#).status;
     assert_eq!((old.pid, old.held_bytes, old.model.as_str()), (0, 0, ""));
+    assert_eq!(old.later_bytes, 0);
     // That its caches give nothing back is another answer than none.
     assert_eq!(old.releasable_bytes, None);
     let odd = peer(r#"{"type":"status","id":"a","releasable_bytes":"x"}"#).status;
@@ -157,7 +159,14 @@ fn weights_are_the_files_of_the_model() {
 
 fn need(gib: u64) -> Need {
     let bytes = gib * GIB;
-    Need { bytes, error_bytes: Some(0), weight_bytes: bytes, state_bytes: 0, managed_bytes: 0 }
+    Need {
+        bytes,
+        error_bytes: Some(0),
+        weight_bytes: bytes,
+        state_bytes: 0,
+        managed_bytes: 0,
+        later_bytes: 0,
+    }
 }
 
 /// A process on the bus, as a thread.
@@ -493,6 +502,13 @@ fn a_load_that_does_not_fit_is_warned_about_once() {
     shows(129, "ready");
     late.set_state(State::Stopping);
     shows(129, "stopping");
+    // Unless it loads on demand: then it is ready before anybody looks.
+    let alone = TempDir::new("peers");
+    let demand = Process::new(&alone, "demand", LONG);
+    models(&alone, 1);
+    demand.set_state(State::Ready);
+    demand.announce(Need { later_bytes: 129 * GIB, ..need(1) });
+    demand.logs(&["level=2", "needs 130.0 GiB, about 10.0 GiB more"]);
     // A third one, too large for the machine whatever the others do.
     let third = Process::new(&base, "third", LONG);
     models(&base, 4);
