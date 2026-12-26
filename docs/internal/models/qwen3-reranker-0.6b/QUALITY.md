@@ -121,7 +121,8 @@ arithmetic, that the padding rows of the input (NaN in the test) do not matter,
 and that nothing is written after the last row. The residual add with the row
 norm is checked on both sides of the token count where its kernels change: exact
 residual bits, the norm against fp64, and equal bits for the same rows at every
-batch size.
+batch size. In the qkv stage K and V must equal the plain GEMM followed by the
+separate epilogue kernel, and Q rows must have the same bits at every batch size.
 
 ## Against other rerankers
 

@@ -14,13 +14,18 @@
 //   - that nothing is written past the last row;
 //   - for the residual add with the row norm, on both sides of the token count
 //     where its kernels change: the residual bits, the norm against fp64, and
-//     that the first rows have the same bits at every token count.
+//     that the first rows have the same bits at every token count;
+//   - for the qkv stage, in blocks of 128 and 256 tokens: K and V equal the
+//     plain GEMM put through the separate epilogue kernel, and the first rows
+//     of Q have the same bits at every token count.
 #include <hip/hip_runtime.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <numeric>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -304,6 +309,60 @@ void CheckResidNorm(int kk, int tokens, NormRows& first) {
       name + ": first rows as in the smallest batch");
 }
 
+// The qkv stage on one sequence of `tokens` rows. `first` keeps the Q rows of
+// the first call.
+void CheckQkv(int tokens, std::vector<std::uint16_t>& first) {
+  constexpr int kK = 1024, kLd = kK + 64, kHeads = 16;
+  constexpr float kEps = 1e-6F;
+  const std::string name = "qkv tokens " + std::to_string(tokens);
+  std::mt19937 rng_w(1), rng_x(2), rng_n(3);
+  const Device<std::uint16_t> dw(Operand(rng_w, 4096, kK, kLd, 0, 0.05F));
+  const Device<std::uint16_t> dx(
+      Operand(rng_x, tokens, kK, kLd, Padding(tokens), 1.0F));
+  const Device<std::uint16_t> dn(
+      Operand(rng_n, 1, k::kHeadDim, k::kHeadDim, 0, 2.0F));
+  std::vector<float> inv(k::kHeadDim / 2);
+  for (std::size_t i = 0; i < inv.size(); ++i)
+    inv[i] = std::pow(1e6F, -static_cast<float>(i) / 64.0F);
+  const Device<float> di(inv);
+  std::vector<std::int32_t> pos(static_cast<std::size_t>(tokens));
+  std::iota(pos.begin(), pos.end(), 0);
+  const Device<std::int32_t> dp(pos);
+  const k::AttnPlan plan = k::BuildAttnPlan({{0, tokens, 0, 0, 0}}, tokens);
+  const Device<std::int32_t> off(plan.row_slot_off), slots(plan.row_slots),
+      qrs(plan.q_row_slot);
+  const std::vector<std::uint16_t> kv0(std::size_t{plan.nkt} * 8 * 8 * 256, 0);
+  const Device<std::uint16_t> kf(kv0), vf(kv0), kf2(kv0), vf2(kv0);
+  const Device<std::uint16_t> qf(std::vector<std::uint16_t>(
+      std::size_t{plan.ntiles} * kHeads * 8 * 256, 0));
+  k::GemmQkvPrep(dw.get(), dx.get(), tokens, kLd, kLd, dp.get(), dn.get(),
+                 dn.get(), di.get(), kEps, off.get(), slots.get(), kf.get(),
+                 vf.get(), plan.nkt, qf.get(), qrs.get(), nullptr);
+  const Device<float> dy(
+      std::vector<float>(static_cast<std::size_t>(tokens) * 2048));
+  k::Gemm(dw.get() + std::size_t{2048} * kLd, dx.get(), dy.get(), tokens, 2048,
+          kK, kLd, kLd, 2048, nullptr);
+  k::KvPrepFrag(dy.get(), 2048, dp.get(), dn.get(), di.get(), off.get(),
+                slots.get(), kf2.get(), vf2.get(), plan.nkt, tokens, kEps,
+                nullptr);
+  Expect(kf.Read() == kf2.Read(), name + ": K");
+  Expect(vf.Read() == vf2.Read(), name + ": V");
+
+  // Q back in rows: tile fragments of 16 queries x 16 dimensions.
+  const std::vector<std::uint16_t> frag = qf.Read();
+  std::vector<std::uint16_t> q;
+  for (const std::int32_t slot : plan.q_row_slot)
+    for (int d = 0; d < kHeads * k::kHeadDim; ++d)
+      q.push_back(frag[(static_cast<std::size_t>(slot / 16) * kHeads * 8 +
+                        static_cast<std::size_t>(d / 16)) *
+                           256 +
+                       static_cast<std::size_t>(slot % 16 * 16 + d % 16)]);
+  if (first.empty())
+    first = q;
+  Expect(std::equal(first.begin(), first.end(), q.begin()),
+         name + ": first Q rows as in the smallest batch");
+}
+
 }  // namespace
 
 int main() {
@@ -312,7 +371,8 @@ int main() {
     std::printf("no HIP device\n");
     return 77;
   }
-  for (const int tokens : {1, 15, 63, 64, 65, 255, 257, 1025})
+  // 385 tokens: gate/up in its full blocks, on every GPU.
+  for (const int tokens : {1, 15, 63, 64, 65, 255, 257, 385, 1025})
     CheckShape(1024, 1024, tokens);
   for (const int tokens : {1, 130, 300})
     CheckShape(1024, 2048, tokens);
@@ -325,6 +385,9 @@ int main() {
     for (const int tokens : {70, 257, 600, 1280, 1281, 1700})
       CheckResidNorm(kk, tokens, first);
   }
+  std::vector<std::uint16_t> first_q;
+  for (const int tokens : {70, 200, 300, 1300})
+    CheckQkv(tokens, first_q);
   std::printf(
       failures == 0 ? "all GEMM checks passed\n" : "%d GEMM checks FAILED\n",
       failures);
