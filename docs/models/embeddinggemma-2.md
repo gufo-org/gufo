@@ -115,6 +115,6 @@ in 196 ms. Texts of up to 128 tokens run on the CPU. These are speeds on Linux;
 Windows is slower. Vectors match the official float32 model at cosine 0.9996 or
 better for text.
 
-As of October 2026, vectors match the official float32 model at cosine 0.999985
-or better for text, 0.999957 for images, 0.9999687 for audio and 0.99997998 for
-video. Gufo hasn't re-measured Google's published retrieval accuracy ([quality report](../internal/models/embeddinggemma-2/QUALITY.md)).
+As of December 2026, GPU vectors match the official float32 model at cosine
+0.999984 or better for text, 0.99996 for images, 0.999968 for audio and 0.999978
+for video. Gufo hasn't re-measured Google's published retrieval accuracy ([quality report](../internal/models/embeddinggemma-2/QUALITY.md)).
