@@ -142,7 +142,8 @@ __global__ __launch_bounds__(kThreads) void AttendK(const float* query,
       weight = expf(score - top);
     }
     total += weight;
-#pragma unroll 8
+    // Whole, so that `sum` stays in registers.
+#pragma unroll
     for (int i = 0; i < kHeadWidth; ++i)
       sum[i] = fmaf(weight, value[base + i], sum[i]);
   }
