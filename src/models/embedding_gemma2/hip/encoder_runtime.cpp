@@ -263,9 +263,9 @@ struct EncoderRuntime::Impl {
 };
 
 void EncoderRuntime::Impl::AnnounceNeed() {
-  // Beside the counted buffers: the runtime's queues, kernel code and pools,
-  // and the library's plans after the warm-up (measured).
-  constexpr std::uint64_t kRuntimeBytes = std::uint64_t{310} << 20;
+  // Beside the counted buffers: the runtime's queues, kernel code and pools
+  // after the warm-up (measured).
+  constexpr std::uint64_t kRuntimeBytes = std::uint64_t{240} << 20;
   gufo::hip::CountingSink weights;
   gufo::hip::CountingSink buffers;
   Upload(&weights);
