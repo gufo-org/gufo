@@ -60,6 +60,10 @@ MAX_GROUPS = MAX_ROWS // 32        # of rows, that the plan has room for
 # head's context follows its scores.
 ALL_HEADS_ROWS = 4096
 COLS, ROWS = 8, 4
+# Up to so many rows the layers may also come in two dispatches, the first with so
+# many of them, so that the host can write the inputs of the rest meanwhile.
+MAX_PARTS_ROWS, FIRST_LAYERS = 1024, 3
+ALL_LAYERS, FIRST_PART, REST = range(3)
 
 PRODUCT, NORM, HEADS_ROWS, NOTHING = range(4)            # kinds of phases
 PLAIN, GATED, SCORES, CONTEXT, OWN_INPUTS = range(5)     # what ends a product
@@ -112,6 +116,7 @@ class Plan:
         rows = min(r for r in LAYOUTS if self.room <= r)
         self.own = [self._c(rows * H + OBJECT) for _ in range(LAYERS)]
         self.qs = [self._c((rows + 8) * g.row) for g in self.geometry]
+        self.rest_plan = self._c(OBJECT)
         room = self.room
         # Two sets of cores take the last sweep over an odd number of them: the
         # second has no rows left and reads a tile past them, which it does not keep.
@@ -126,6 +131,8 @@ class Plan:
         first = dict(kind=NORM, first=self.first_norm, normed=True)
         self.layers = [self._layer(l) for l in range(LAYERS)]
         self.phases = [first] + [ph for layer in self.layers for ph in layer]
+        first = 1 + sum(map(len, self.layers[:FIRST_LAYERS]))
+        self.part_phases = len(self.phases), first, len(self.phases) - first
         self.b_size, self.c_size, self.d_size = self.b_off, self.c_off, self.d_off
 
     def _layer(self, l):
@@ -170,14 +177,21 @@ class Plan:
         sweeps = -(-sweeps // sets)
         return width, sets, sweeps * column_sweeps, sweeps, column_sweeps, False
 
+    def stay(self, ph):
+        """Whether a product's weights or keys stay in the memory tiles for all its
+        sweeps over the rows. It pays where the memory is the limit: for the
+        products that write bfloat16 or read most, over at least 2,048 rows."""
+        return self.M >= 2048 and (ph.get("what") == "qkv" or ph["ends"] == SCORES and ph["full"])
+
     def groups(self):
         """The groups of 32 rows, of 512 and their gaps, that a column takes for
         the heads' rows."""
         return -(-ROWS * self.tile // (32 * COLS))
 
-    def schedule(self, loop):
-        """The phases of every layer in runs of one; `loop(n)` yields its integer
-        or staged indices. Only what the host writes advances between layers."""
+    def schedule(self, loop, part=ALL_LAYERS):
+        """The phases of every layer, or of those of a part, in runs of one, or of a period: nothing is
+        under way between two runs. `loop(n)` yields its integer or staged
+        indices. Only what the host writes advances between layers."""
         def run(layers, count):
             # layers: (first, the next one's index) for each loop around it
             for base, *nexts in zip(*(self.layers[l] for l in layers)):
@@ -188,15 +202,27 @@ class Plan:
                             ph[key] = ph[key] + index * (following[key] - base[key])
                 yield ph
 
-        for period in loop(LAYERS // PERIOD):
+        if part == FIRST_PART:
+            yield [ph for layer in self.layers[:FIRST_LAYERS] for ph in layer]
+            return
+        at = 0  # the first layer of the periods in the loop
+        if part == REST:
+            at = PERIOD
+            yield [ph for layer in self.layers[FIRST_LAYERS:PERIOD] for ph in layer]
+        for period in loop((LAYERS - at) // PERIOD):
+            full = run((at + PERIOD - 1, at + 2 * PERIOD - 1), (period,))
+            if self.M < 2048:  # where the end of a run costs more than 1%
+                yield [ph for layer in range(PERIOD - 1) for ph in run((at, at + PERIOD, at + 1), (period, layer))] + list(full)
+                continue
             for layer in loop(PERIOD - 1):
-                yield run((0, PERIOD, 1), (period, layer))
-            yield run((PERIOD - 1, 2 * PERIOD - 1), (period,))
+                yield run((at, at + PERIOD, at + 1), (period, layer))
+            yield full
 
     def codes(self):
-        """What enc_plan reads: a code per phase, first the initial one, then
-        those of the two kinds of layers (see enc_next)."""
-        out = []
+        """What enc_plan reads: the phases to run and the layer to begin with,
+        then a code per phase, first the initial one, then those of the two kinds
+        of layers (see enc_next)."""
+        out = [len(self.phases), 0]
         for ph in self.phases[:1] + self.layers[0] + self.layers[PERIOD - 1]:
             code = ph["kind"]
             if code == NOTHING:
@@ -224,6 +250,8 @@ class Plan:
         with open(path, "w") as f:
             f.write(f"M {self.M}\ntile {self.tile}\ngroups {MAX_GROUPS}\na_size {self.room * ROW + OBJECT}\nb_size {self.b_size}\nc_size {self.c_size}\nd_size {self.d_size}\n")
             f.write(f"plan {self.plan} {' '.join(map(str, self.codes() + self.starts + [0] * (MAX_STARTS - len(self.starts))))}\n")
+            if self.M <= MAX_PARTS_ROWS:
+                f.write(f"parts {self.rest_plan} {FIRST_LAYERS} {' '.join(map(str, self.part_phases[1:]))}\n")
             for g, at in zip(self.geometry, self.qs):
                 f.write(f"rotation {at} {g.row} {g.rotation} {g.kv_at + 2 * g.kv * g.dim} {g.q if g.full else -1}\n")
             f.write(f"first_norm {self.first_norm}\n")

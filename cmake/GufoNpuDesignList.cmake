@@ -19,11 +19,16 @@ set(text_rows 256 384 512 768 1024 1536 2048 2560 3072 3584 4096 5120 6144 7168 
 list(TRANSFORM text_rows REPLACE "(.+)"
   "gemma2enc_\\1.bin.gz;gemma2enc_\\1.bin.sha256;gemma2enc_\\1_plan.txt"
   OUTPUT_VARIABLE text_outputs)
+# Up to 1,024 rows also in two dispatches (plan.py's MAX_PARTS_ROWS).
+set(part_rows 256 384 512 768 1024)
+list(TRANSFORM part_rows REPLACE "(.+)"
+  "gemma2enc_\\1_first.bin.gz;gemma2enc_\\1_first.bin.sha256;gemma2enc_\\1_rest.bin.gz;gemma2enc_\\1_rest.bin.sha256"
+  OUTPUT_VARIABLE part_outputs)
 # Its host part needs instructions that Windows builds don't use yet
 # (src/models/embedding_gemma2/npu/encoder_cpu.hpp).
 if(NOT WIN32)
   gufo_npu_design(gemma2enc VARIANTS ${text_rows}
-    OUTPUTS gemma2enc_8192.xclbin ${text_outputs})
+    OUTPUTS gemma2enc_8192.xclbin ${text_outputs} ${part_outputs})
 endif()
 gufo_npu_design(bfpgemm PROGRAMS bfpgemm bfpgemm_s)
 

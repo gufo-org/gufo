@@ -55,14 +55,24 @@ public:
   struct Text {
     int first, last;
   };
-  /// Before the inputs: what the next run has.
-  void Begin(int set, std::span<const Text> texts);
+  /// Before the inputs: what the next run has. Returns how many layers' own
+  /// inputs it needs at its start: all, or `in_parts`, which takes two
+  /// dispatches where the length has them, those of the first.
+  int Begin(int set, std::span<const Text> texts, bool in_parts = false);
   /// Eight rows from `row` on (a multiple of 8) of the first layer's input and
   /// of a layer's own input, [8][512], zeros after a text. From any threads.
   void SetInput(int set, int row, const std::uint16_t* x);
   void SetOwnInput(int set, int layer, int row, const std::uint16_t* x);
-  /// One set at a time.
-  void Run(int set);
+  /// gufo::npu::Program::Enter.
+  void Enter() const;
+  /// One set at a time. Start needs the inputs that Begin asked for and Finish
+  /// all of them. A set that was started but not finished can Begin again.
+  void Start(int set);
+  void Finish(int set);
+  void Run(int set) {
+    Start(set);
+    Finish(set);
+  }
   /// Eight rows of the last layer's output, up to a factor. From any threads.
   void Output(int set, int row, std::uint16_t* x) const;
 

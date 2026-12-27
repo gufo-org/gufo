@@ -179,7 +179,12 @@ struct Program::Impl {
   void* program{};
   std::string kernel_name;
   std::shared_ptr<Awake> awake;
+  std::mutex enter;      // guards the two below
+  Instructions nothing;  // changes nothing, from the first Enter on
+  Run entering;          // the last one
   ~Impl() {
+    entering = {};
+    nothing = {};
     if (program)
       xrt->program_close(program);
   }
@@ -421,6 +426,26 @@ Instructions Program::LoadInstructions(
   out.buffer_ = LoadBuffer(file, kInstructionArgument, Memory::kCacheable);
   out.count_ = bytes / 4;
   return out;
+}
+
+void Program::Enter() const {
+  if (!impl_)
+    return;
+  const std::lock_guard<std::mutex> lock(impl_->enter);
+  try {
+    if (!impl_->nothing) {
+      // For an array of six rows and eight columns, one operation: a write to
+      // a memory tile's descriptor under an empty mask.
+      constexpr std::uint32_t kWords[] = {0x06040100, 0x108, 1, 11 * 4, 3,    0,
+                                          0x1a0204,   0,     0, 0,      7 * 4};
+      Instructions nothing = AllocateInstructions(std::size(kWords));
+      nothing.Assign(kWords);
+      impl_->nothing = std::move(nothing);
+    }
+    impl_->entering = {};  // waits for it
+    impl_->entering = Start(impl_->nothing, std::span<const Buffer* const>{});
+  } catch (const Error&) {  // as the next run will tell
+  }
 }
 
 Run Program::Start(const Instructions& instructions,

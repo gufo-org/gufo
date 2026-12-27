@@ -85,6 +85,12 @@ results are written. The memory tiles send only what a phase uses of each
 output, because the array writes to memory at about 40 GB/s, slower than the
 cores compute.
 
+Up to 1,024 rows `gemma2enc` also has its layers in two dispatches, the first
+three and the rest, so that an idle NPU begins while the host still writes the
+inputs of the later layers. The second is queued once they are written; it costs
+0.02 to 0.07 ms. Each dispatch starts with a plan of its own, which tells the cores how many
+phases to run: a first one whose second never comes leaves no core waiting.
+
 `gemma2enc` also computes the rows of a tile past the last text, and discards
 them. Their inputs must still be finite: a masked key has a weight of 2^-126, not
 0, and infinity times that spreads to the texts. The host therefore writes
@@ -102,8 +108,8 @@ The lowered streams still hold every layer, so they are stored as
 uncompressed output (`.bin.sha256`). `Open` inflates them with the Rust gzip
 decoder (`src/formats/gzip`), which checks the CRC32 and length; a missing,
 truncated or corrupt stream is an error naming the file. The seven prefill and
-six audio encoder streams take 2.5 MB together, and the 15 of `gemma2enc`
-14 MB, 236 MB inflated.
+six audio encoder streams take 2.5 MB together, and the 25 of `gemma2enc`
+16 MB, 246 MB inflated.
 `npu_prefill_stream_test` checks each inflated stream against its recorded
 hash; `npu_instruction_file_test` checks the loader's errors. Keeping the
 loop in the stream itself (a dispatch library, as `qwen3dec` does) does not
@@ -156,8 +162,10 @@ values written to runtime parameters, so one xclbin serves every matrix.
 - Jobs of one `Run` concatenate into one dispatch. Instruction streams are
   generated once per job shape and patched for the A, W and C offsets, which
   `dispatch_generate` writes linearly; the first use checks that.
-- Two threads may stage at once (two lanes of A/C buffers), so one thread's
-  packing, unpacking and CPU operators overlap the other's NPU time.
+- Up to six threads may stage at once (lanes of A/C buffers), so one thread's
+  packing, unpacking and CPU operators overlap the other's NPU time. The first
+  lane has 128 MiB from the start; the others take what their products need when
+  they first run, and grow.
 - `Scratch` regions hold per-request operands (attention keys and values).
 - `UseArena` puts the weights in the caller's memory. Direct file reads can
   fill it (they fail on XRT's own buffers), so packed weights load from disk
@@ -226,7 +234,8 @@ arrives, before its CPU work. Awake with programs loaded, the machine takes
   and a stride is at most 2^20 words.
 - Offsets are int32 words: buffers stay under 2 GiB.
 - Switching hardware contexts (xclbins) costs about 2-3 ms each way, so keep a
-  phase of work inside one program.
+  phase of work inside one program. Where a switch is due, `Program::Enter`
+  starts it beside CPU work.
 
 ## Testing
 
@@ -243,7 +252,9 @@ arrives, before its CPU work. Awake with programs loaded, the machine takes
   and `qwen3_tts_npu_encoders_hip_test`: a checkpoint's outputs against the
   GPU's. `embedding_gemma2_npu_encoder_hip_test` does so for texts of every
   program, long before short ones too, and checks that a vector is the same alone
-  and beside others.
+  and beside others. `embedding_gemma2_npu_encoder_layers_device_test <dir>`
+  needs no checkpoint: random weights give the same bits in one dispatch and in
+  two, also after a first one that was given up.
 - `GUFO_NPU_PROFILE=1` also prints what each part of a transcription and of a
   speech frame takes.
 - Timings are only meaningful while no other process uses the NPU: designs

@@ -133,6 +133,9 @@ public:
   };
   [[nodiscard]] Scratch NewScratch(std::size_t bytes);
 
+  /// Program::Enter for the program that a product of `rows` rows would use.
+  void Enter(int rows) const;
+
   /// Runs independent products in as few dispatches as the staging buffers
   /// allow.
   void Run(std::span<const Call> calls);

@@ -178,6 +178,9 @@ public:
           try {
             const auto bytes = core::ReadAudioUrl(part.value, budget);
             const auto waveform = DecodeAudio(bytes, is_cancelled);
+            if (npu_) {
+              npu_->ExpectMedia(waveform.size() / 640);  // 4 frames a row
+            }
             auto features = ProcessAudio(waveform, 0, is_cancelled);
             if (!features.soft_tokens()) {
               if (error) {
@@ -221,8 +224,11 @@ public:
           }
           try {
             const auto bytes = core::ReadImageUrl(part.value, budget);
-            auto patches = ProcessImage(core::DecodeImage(bytes),
-                                        request.image_soft_tokens);
+            const auto decoded = core::DecodeImage(bytes);
+            if (npu_) {
+              npu_->ExpectMedia(9 * std::size_t{request.image_soft_tokens});
+            }
+            auto patches = ProcessImage(decoded, request.image_soft_tokens);
             text += kBeginImageToken;
             for (std::size_t j = 0; j < patches.soft_tokens(); ++j) {
               text += kImageToken;

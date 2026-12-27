@@ -80,7 +80,7 @@ each model page recommends. A machine needs this much free memory per model.
 | Qwen3.8 27B | Medium dense | 36-39 GiB | Q4, 256K context; Q8 53-63 GiB |
 | Qwen4 35B-A3B | Medium MoE | 35-39 GiB | Q4, 128K context; Q8 51-56 GiB |
 | Inkling 2 Mini | Medium MoE | 32-34 GiB | Q4, 128K context |
-| EmbeddingGemma 2 | Companion | 1.1 GiB | One text request |
+| EmbeddingGemma 2 | Companion | 0.9 GiB | One text request |
 | Qwen3-Reranker 0.6B | Companion | 3.0 GiB | 40 documents |
 | Qwen3-ASR 1.7B | Companion | 7.1 GiB | 1,024-token context, one clip, on Windows |
 | Qwen3-TTS 1.7B | Companion | 7.9 GiB | 4,096-token context, one request with a cloned voice, on Windows |

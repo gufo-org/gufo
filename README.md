@@ -61,7 +61,7 @@ beside it; the table below gives each model's peak memory.
 | [Qwen3.8 27B](docs/models/qwen3.8-27b.md) | Medium dense | 36-39 GiB | Text and images | Apache 2.0 |
 | [Qwen4 35B-A3B](docs/models/qwen4-35b-a3b.md) | Medium MoE | 36-40 GiB | Text and images | Apache 2.0 |
 | [Inkling 2 Mini](docs/models/inkling-2-mini.md) | Medium MoE | 31-32 GiB | Text and images | Apache 2.0 |
-| [EmbeddingGemma 2](docs/models/embeddinggemma-2.md) | Embedding | 1.1 GiB | Embeddings for text, images, audio and video | Apache 2.0 |
+| [EmbeddingGemma 2](docs/models/embeddinggemma-2.md) | Embedding | 0.9 GiB | Embeddings for text, images, audio and video | Apache 2.0 |
 | [Qwen3-Reranker 0.6B](docs/models/qwen3-reranker-0.6b.md) | Reranking | 3.0 GiB | Reranking search results | Apache 2.0 |
 | [Qwen3-ASR 1.7B](docs/models/qwen3-asr.md) | Speech to text | 7.1 GiB | Speech to text | Apache 2.0 |
 | [Qwen3-TTS 1.7B](docs/models/qwen3-tts.md) | Text to speech | 7.9 GiB | Text to speech and voice cloning | Apache 2.0 |

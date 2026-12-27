@@ -21,6 +21,7 @@ using gufo::npu::AlignedArray;
 using gufo::npu::Bf16;
 using gufo::npu::CpuTeam;
 using gufo::npu::kBlockRows;
+using gufo::npu::kPanel;
 using gufo::npu::kVector;
 using gufo::npu::Product;
 
@@ -28,13 +29,74 @@ using gufo::npu::Product;
 // CPU time, and for more rows: at most one a core.
 constexpr int kFewThreads = 8, kManyThreads = 16, kFewRows = 64;
 // Blocks of rows per thread from which on each keeps its rows.
-constexpr int kKeptBlocks = 3;
+constexpr int kKeptBlocks = 2;
 
 inline __m512 Load(const Bf16* x) {
   return _mm512_castsi512_ps(_mm512_slli_epi32(
       _mm512_cvtepu16_epi32(
           _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x))),
       16));
+}
+
+// `kRows` rows of a panel's product, as Product::Run. A function of its own:
+// inlined, its loop is short of registers and takes half as many instructions
+// again.
+template<int kRows, int kVectors>
+[[gnu::noinline]] void PanelKernel(const Bf16* w, const Bf16* x,
+                                   std::ptrdiff_t in, float* y,
+                                   std::ptrdiff_t stride) {
+  __m512 sum[kRows][kVectors];
+  for (auto& row : sum)
+    for (auto& v : row)
+      v = _mm512_setzero_ps();
+  for (std::ptrdiff_t i = 0; i < in; i += 2) {
+    __m512bh c[kVectors];
+    for (int v = 0; v < kVectors; ++v)
+      c[v] = __m512bh(_mm512_load_si512(w + 32 * v));
+    w += 32 * kVectors;
+    const Bf16* from = x + i;
+    for (int r = 0; r < kRows; ++r) {
+      int pair;
+      std::memcpy(&pair, from, sizeof(pair));
+      from += in;
+      const __m512bh a = __m512bh(_mm512_set1_epi32(pair));
+      for (int v = 0; v < kVectors; ++v)
+        sum[r][v] = _mm512_dpbf16_ps(sum[r][v], c[v], a);
+    }
+  }
+  for (int r = 0; r < kRows; ++r)
+    for (int v = 0; v < kVectors; ++v)
+      _mm512_storeu_ps(y + r * stride + v * kVector, sum[r][v]);
+}
+
+template<int kVectors>
+void PanelRows(const Bf16* w, const Bf16* x, std::ptrdiff_t in, int rows,
+               float* y, std::ptrdiff_t stride) {
+  const auto step = [&]<int kRows>() {
+    for (; rows >= kRows; rows -= kRows) {
+      PanelKernel<kRows, kVectors>(w, x, in, y, stride);
+      x += kRows * in;
+      y += kRows * stride;
+    }
+  };
+  step.template operator()<kBlockRows>();
+  step.template operator()<4>();
+  step.template operator()<2>();
+  step.template operator()<1>();
+}
+
+// The outputs of panel `panel` for the rows from `x` on, at y[row * stride].
+void PanelRows(const Product& p, int panel, const Bf16* x, int rows, float* y,
+               std::ptrdiff_t stride) {
+  const Bf16* w = p.weights.data + std::ptrdiff_t(panel) * kPanel * p.in;
+  switch (std::min(kPanel, p.out - panel * kPanel) / kVector) {
+    case 1:
+      return PanelRows<1>(w, x, p.in, rows, y, stride);
+    case 2:
+      return PanelRows<2>(w, x, p.in, rows, y, stride);
+    default:
+      return PanelRows<3>(w, x, p.in, rows, y, stride);
+  }
 }
 
 // gelu_pytorch_tanh: x (1 + tanh z) / 2 = x / (1 + e^-2z).
@@ -90,7 +152,7 @@ struct Ones {
 constexpr Ones kOnes;
 
 struct Layer {
-  Product qkv, o, gate_up, down, ple_in, ple_gate, ple_proj;
+  Product qkv, o, gate, up, down, ple_in, ple_gate, ple_proj;
   std::vector<float> input_norm, post_attn_norm, pre_ffn_norm, post_ffn_norm,
       q_norm, k_norm, ple_norm;
   float scalar;
@@ -155,7 +217,7 @@ struct CpuEncoder::Impl {
       many{std::clamp(CpuTeam::Allowed() / 2, kFewThreads, kManyThreads)};
   // Per row, kept across calls.
   std::size_t capacity{};
-  std::vector<float> state, wide, side, out;
+  std::vector<float> state, wide, own, side, out;
   std::vector<float> keys, values;  // [head][row][dim]
   std::vector<Bf16> first16, in16, wide16;
   // Of the texts whose layers are on the NPU, which run beside the others.
@@ -189,7 +251,8 @@ struct CpuEncoder::Impl {
           {w.Join({p + "self_attn.q_proj.weight", p + "self_attn.k_proj.weight",
                    p + "self_attn.v_proj.weight"}),
            w.Join({p + "self_attn.o_proj.weight"}),
-           w.Join({p + "mlp.gate_proj.weight", p + "mlp.up_proj.weight"}),
+           w.Join({p + "mlp.gate_proj.weight"}),
+           w.Join({p + "mlp.up_proj.weight"}),
            w.Join({p + "mlp.down_proj.weight"}),
            w.Join({"ple.per_layer_model_projection.weight"}, int(l) * width,
                   width),
@@ -202,8 +265,11 @@ struct CpuEncoder::Impl {
            w.Vector(p + "self_attn.q_norm.weight"),
            w.Vector(p + "self_attn.k_norm.weight"),
            w.Vector(p + "ple_block.post_per_layer_input_norm.weight"),
-           w.Vector(p + "layer_scalar")[0], int(c.num_attention_heads),
-           int(g.num_key_value_heads), int(g.head_dim), &*rope});
+           w.Vector(p + "layer_scalar")[0],
+           int(c.num_attention_heads),
+           int(g.num_key_value_heads),
+           int(g.head_dim),
+           &*rope});
     }
   }
 
@@ -217,36 +283,66 @@ struct CpuEncoder::Impl {
       team.Part(t, rows, 1, begin, end);
       return;
     }
-    team.Part(t, (rows + kBlockRows - 1) / kBlockRows, 1, begin, end);
-    *begin *= kBlockRows;
-    *end = std::min(rows, *end * kBlockRows);
+    constexpr int kUnit = kBlockRows / 2;
+    team.Part(t, (rows + kUnit - 1) / kUnit, 1, begin, end);
+    *begin *= kUnit;
+    *end = std::min(rows, *end * kUnit);
   }
 
-  // Thread t's part of a product: its rows, or blocks of rows by panels of
-  // outputs.
-  static void Multiply(const CpuTeam& team, int t, const Product& p,
-                       const Bf16* x, int rows, float* y) {
-    const auto store = [&](int row, int o, __m512 v) {
-      _mm512_storeu_ps(y + std::size_t(row) * std::size_t(p.out) + o, v);
-    };
+  // Thread t's part of a product, as calls of work(panel, first row, last
+  // row): its rows, or blocks of rows by panels of outputs. Its rows' panels
+  // begin at one of its own: threads that all took the same one next would
+  // all wait for its weights.
+  template<typename Work>
+  static void Divide(const CpuTeam& team, int t, int panels, int rows,
+                     const Work& work) {
     if (Keeps(team, rows)) {
-      const std::ptrdiff_t offset = 0;
       int first, last;
       Rows(team, t, rows, &first, &last);
-      p.Run(x, &offset, first, last, 0, p.panels(), store);
+      const int start = panels * t / team.size();
+      for (int i = 0; i < panels; ++i)
+        work((start + i) % panels, first, last);
       return;
     }
     const int blocks = (rows + kBlockRows - 1) / kBlockRows;
     int at, end;
-    team.Part(t, blocks * p.panels(), 1, &at, &end);
-    const std::ptrdiff_t offset = 0;
+    team.Part(t, blocks * panels, 1, &at, &end);
     while (at < end) {
       const int panel = at / blocks, block = at % blocks;
       const int last = std::min(blocks, block + end - at);
-      p.Run(x, &offset, block * kBlockRows, std::min(rows, last * kBlockRows),
-            panel, panel + 1, store);
+      work(panel, block * kBlockRows, std::min(rows, last * kBlockRows));
       at += last - block;
     }
+  }
+  static void Multiply(const CpuTeam& team, int t, const Product& p,
+                       const Bf16* x, int rows, float* y) {
+    const std::ptrdiff_t in = p.in, out = p.out;
+    Divide(team, t, p.panels(), rows, [&](int panel, int first, int last) {
+      PanelRows(p, panel, x + first * in, last - first,
+                y + first * out + panel * kPanel, out);
+    });
+  }
+  // y = gelu(x gate) (x up), whose factors stay in the cache.
+  static void Feed(const CpuTeam& team, int t, const Layer& l, const Bf16* x,
+                   int rows, Bf16* y) {
+    const std::ptrdiff_t in = l.gate.in, out = l.gate.out;
+    Divide(team, t, l.gate.panels(), rows, [&](int panel, int first, int last) {
+      alignas(64) float gate[kBlockRows * kPanel], up[kBlockRows * kPanel];
+      const int width = std::min(kPanel, int(out) - panel * kPanel);
+      for (int r = first; r < last; r += kBlockRows) {
+        const int count = std::min(kBlockRows, last - r);
+        PanelRows(l.gate, panel, x + r * in, count, gate, kPanel);
+        PanelRows(l.up, panel, x + r * in, count, up, kPanel);
+        for (int i = 0; i < count; ++i)
+          for (int o = 0; o < width; o += kVector) {
+            const int at = i * kPanel + o;
+            gufo::npu::StoreBf16(
+                y + (r + i) * out + panel * kPanel + o,
+                _mm512_mul_ps(GeluTanh(_mm512_load_ps(gate + at)),
+                              _mm512_load_ps(up + at)));
+          }
+      }
+    });
   }
 
   // Rows [r, r + kRows) of one sequence [first, last) attend to it: their
@@ -341,10 +437,13 @@ struct CpuEncoder::Impl {
                       inner = config.intermediate_size;
     state.resize(rows * hidden);
     side.resize(rows * hidden);
-    wide.resize(rows * 2 * inner);
-    std::size_t kept = 0;
+    own.resize(rows * hidden);
+    std::size_t kept = 0, widest = 0;
     for (const LayerGeometry& g : config.layers)
       kept = std::max<std::size_t>(kept, g.num_key_value_heads * g.head_dim);
+    for (const Layer& l : layers)
+      widest = std::max(widest, std::size_t(l.qkv.out));
+    wide.resize(rows * widest);
     keys.resize(rows * kept);
     values.resize(rows * kept);
     out.resize(rows * std::size_t(projection.out));
@@ -388,8 +487,7 @@ struct CpuEncoder::Impl {
   void Encode(CpuTeam& team, std::span<const std::uint32_t> tokens,
               std::span<const std::size_t> starts,
               std::span<const std::size_t> sequence) {
-    const std::size_t hidden = config.hidden_size,
-                      inner = config.intermediate_size;
+    const std::size_t hidden = config.hidden_size;
     const int n = int(hidden), rows = int(tokens.size());
     const float eps = config.rms_norm_eps;
     team.Run([&](int t) {
@@ -473,15 +571,8 @@ struct CpuEncoder::Impl {
           add(r, l.post_attn_norm, 1.f);
           normed(r, l.pre_ffn_norm);
         });
-        product(l.gate_up, in16.data(), wide.data());
+        Feed(team, t, l, in16.data(), rows, wide16.data());
         team.Barrier();
-        each([&](std::size_t r) {
-          const float* g = &wide[r * 2 * inner];
-          for (std::size_t i = 0; i < inner; i += kVector)
-            gufo::npu::StoreBf16(&wide16[r * inner + i],
-                                 _mm512_mul_ps(GeluTanh(_mm512_loadu_ps(g + i)),
-                                               _mm512_loadu_ps(g + inner + i)));
-        });
         product(l.down, wide16.data(), side.data());
         team.Barrier();
         each([&](std::size_t r) {
@@ -489,10 +580,10 @@ struct CpuEncoder::Impl {
           gufo::npu::ToBf16(&state[r * hidden], &in16[r * hidden], n);
         });
         product(l.ple_gate, in16.data(), side.data());
-        product(l.ple_in, first16.data(), wide.data());
+        product(l.ple_in, first16.data(), own.data());
         team.Barrier();
         each([&](std::size_t r) {
-          OwnNorm(&wide[r * hidden], line);
+          OwnNorm(&own[r * hidden], line);
           const float* g = &side[r * hidden];
           for (std::size_t i = 0; i < hidden; i += kVector)
             gufo::npu::StoreBf16(&in16[r * hidden + i],
@@ -547,18 +638,15 @@ std::vector<std::vector<float>> CpuEncoder::Run(
 
 void CpuEncoder::Prepare(std::span<const std::int64_t> tokens,
                          std::span<const float* const> soft,
-                         EncoderLayers& layers, int set) {
+                         EncoderLayers& layers, int set, int first_layers,
+                         const std::function<void()>& start) {
   Impl& m = *impl_;
   const std::size_t hidden = m.config.hidden_size;
   const int n = int(hidden);
   CpuTeam& team = m.beside.team;
   if (m.beside.first16.size() < tokens.size() * hidden)
     m.beside.first16.resize(tokens.size() * hidden);
-  const std::function<void(int)> step = [&](int t) {
-    int first, last;
-    team.Part(t, int(tokens.size()), kBlockRows, &first, &last);
-    alignas(64) Bf16 rows[kBlockRows * 1024];
-    alignas(64) float wide[kBlockRows * 1024], line[1024];
+  const auto embed = [&](int first, int last) {
     for (int b = first; b < last; b += kBlockRows) {
       Bf16* x = &m.beside.first16[std::size_t(b) * hidden];
       for (std::size_t r = 0; r < std::size_t(kBlockRows); ++r) {
@@ -572,9 +660,17 @@ void CpuEncoder::Prepare(std::span<const std::int64_t> tokens,
       }
       layers.SetInput(set, b, reinterpret_cast<const std::uint16_t*>(x));
     }
-    for (std::size_t l = 0; l < m.layers.size(); ++l)
+  };
+  const auto own = [&](int t, int layer, int end) {
+    int first, last;
+    team.Part(t, int(tokens.size()), kBlockRows, &first, &last);
+    alignas(64) Bf16 rows[kBlockRows * 1024];
+    alignas(64) float wide[kBlockRows * 1024], line[1024];
+    if (layer == 0)
+      embed(first, last);
+    for (int l = layer; l < end; ++l)
       for (int b = first; b < last; b += kBlockRows) {
-        const Product& p = m.layers[l].ple_in;
+        const Product& p = m.layers[std::size_t(l)].ple_in;
         const std::ptrdiff_t offset = 0;
         p.Run(m.beside.first16.data(), &offset, b, b + kBlockRows, 0,
               p.panels(), [&](int row, int o, __m512 v) {
@@ -584,11 +680,23 @@ void CpuEncoder::Prepare(std::span<const std::int64_t> tokens,
           m.OwnNorm(wide + r * n, line);
           gufo::npu::ToBf16(line, rows + r * n, n);
         }
-        layers.SetOwnInput(set, int(l), b,
+        layers.SetOwnInput(set, l, b,
                            reinterpret_cast<const std::uint16_t*>(rows));
       }
   };
-  team.Session([&] { team.Run(step); });
+  const std::function<void(int)> before = [&](int t) {
+    own(t, 0, first_layers);
+  };
+  const std::function<void(int)> rest = [&](int t) {
+    own(t, first_layers, EncoderLayers::kLayers);
+  };
+  team.Session([&] {
+    team.Run(before);
+    if (start)
+      start();
+    if (first_layers < EncoderLayers::kLayers)
+      team.Run(rest);
+  });
 }
 
 std::vector<std::vector<float>> CpuEncoder::Collect(
@@ -651,7 +759,8 @@ std::vector<std::vector<float>> CpuEncoder::Run(std::span<const std::uint32_t>,
   return {};
 }
 void CpuEncoder::Prepare(std::span<const std::int64_t>,
-                         std::span<const float* const>, EncoderLayers&, int) {}
+                         std::span<const float* const>, EncoderLayers&, int,
+                         int, const std::function<void()>&) {}
 std::vector<std::vector<float>> CpuEncoder::Collect(
     std::span<const EncoderLayers::Text>, const EncoderLayers&, int) {
   return {};
