@@ -152,6 +152,31 @@
       ],
       "date": "2026-12-27",
       "host": "d0f7939099e0cd17d44ff2ff70e071d3883ed70a4aa59f0476128020155a8f46"
+    },
+    "gufo-2026-12-27-40163f29-loading": {
+      "engine": "gufo",
+      "version": "40163f294aee003b09bf92754c87c75408489bca",
+      "dirty": false,
+      "patch_id": "f81cfb905f877dd690a6064f07a5b567049c0bfe",
+      "build": "nix-release",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "34223",
+        "decision",
+        "--model",
+        "Clef-2-Q4_K_M.gguf",
+        "--served-model-name",
+        "bench",
+        "--mmproj",
+        "mmproj-Clef-2-BF16.gguf"
+      ],
+      "notes": [
+        "file cache dropped before each launch; readiness = HTTP 200 on /ready"
+      ],
+      "date": "2026-12-27",
+      "host": "d0f7939099e0cd17d44ff2ff70e071d3883ed70a4aa59f0476128020155a8f46"
     }
   },
   "suites": [
@@ -465,14 +490,28 @@
           "params": {
             "model_variant": "q8"
           },
-          "status": "todo"
+          "status": "measured",
+          "metrics": {
+            "load_ready_s": {
+              "value": 9.783468,
+              "digits": 2
+            }
+          },
+          "run": "gufo-2026-12-27-40163f29-loading"
         },
         {
           "engine": "gufo",
           "params": {
             "model_variant": "q4"
           },
-          "status": "todo"
+          "status": "measured",
+          "metrics": {
+            "load_ready_s": {
+              "value": 5.998778,
+              "digits": 2
+            }
+          },
+          "run": "gufo-2026-12-27-40163f29-loading"
         }
       ]
     },

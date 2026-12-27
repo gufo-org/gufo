@@ -35,8 +35,8 @@ tokens. Measured with `tools/bench/bench-model.py clef-2` (see
 <!-- bench:loading -->
 | Variant | Ready (s) |
 | --- | ---: |
-| Q8_0 | TODO |
-| Q4_K_M | TODO |
+| Q8_0 | 9.78 |
+| Q4_K_M | 6.00 |
 <!-- /bench -->
 
 ## Memory
