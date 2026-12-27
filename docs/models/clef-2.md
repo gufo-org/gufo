@@ -67,6 +67,10 @@ The prompt holds up to 16,384 tokens by default, as in the official
 implementation; `--context` changes this. A state that does not fit is cut at
 its end without an error. Questions that do not fit return 400.
 
+With Q8_0, short requests that arrive together share a pass: several clients
+get more answers per second, with the same answers. In a single burst of four,
+the slowest answer comes earlier, but the median one later.
+
 The model has no audio input, although `/v1/models` lists audio for every
 decision model that takes images.
 

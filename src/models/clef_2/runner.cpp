@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <exception>
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/families/qwen/models/flash_next/model.hpp>
 #include <gufo/ext/families/qwen/models/flash_next/stages.hpp>
@@ -15,6 +16,8 @@
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/image.hpp>
 #include <gufo/ext/sha256.hpp>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -61,35 +64,110 @@ void HashNumber(crypto::Sha256Hasher& hash, std::uint32_t value) {
   hash.Update(bytes);
 }
 
+/// Requests in one pass, chosen by measurement: more requests per pass serve
+/// steady clients faster, but delay the first answers of a burst.
+constexpr std::size_t kPackRequests = 4;
+/// The longest request that shares a pass, and the rows of all its requests.
+/// A pack saves about the same time for every further request, but each one
+/// waits for the rows of all: with longer requests the mean time of a small
+/// burst gets worse. Both limits are measured with Q8_0.
+constexpr std::size_t kPackRequestRows = 600;
+constexpr std::size_t kPackRows = 1750;
+
 class Runner final : public ext::DecisionRunner {
 public:
   Runner(std::unique_ptr<core::GgufReader> reader,
          std::shared_ptr<qwen4exp::Model> model,
          std::unique_ptr<qwen4exp::Session> session,
+         std::vector<std::unique_ptr<qwen4exp::Session>> more,
          std::unique_ptr<JointHead> head, std::uint32_t context)
       : reader_(std::move(reader)),
         model_(std::move(model)),
         session_(std::move(session)),
+        more_(std::move(more)),
         head_(std::move(head)),
         context_(context) {}
 
   json::Value Decide(const json::Value& request) override {
+    return Run(Prepare(request));
+  }
+
+  std::size_t MaxBatch() const override { return 1 + more_.size(); }
+
+  std::size_t DecideBatch(std::span<const json::Value* const> requests,
+                          const BatchAnswer& answer) override {
+    std::vector<Prepared> pack;
+    std::size_t rows = 0;
+    for (const auto* request : requests) {
+      if (!pack.empty() && pack.front().tokens.size() > kPackRequestRows)
+        break;
+      std::optional<Prepared> next;
+      try {
+        next = Prepare(*request);
+      } catch (...) {
+        if (!pack.empty())
+          break;  // it gets its answer when its turn comes
+        answer(0, {}, std::current_exception());
+        return 1;
+      }
+      const auto n = next->tokens.size();
+      // A short request does not wait for a much longer one, either.
+      if (!pack.empty() && (n > kPackRequestRows || rows + n > kPackRows ||
+                            2 * n > 3 * pack.front().tokens.size()))
+        break;
+      rows += n;
+      pack.push_back(std::move(*next));
+    }
+    if (pack.size() > 1) {
+      RunPack(pack, answer);
+      return pack.size();
+    }
+    json::Value value;
+    std::exception_ptr failure;
+    try {
+      value = Run(pack.front());
+    } catch (...) {
+      failure = std::current_exception();
+    }
+    answer(0, std::move(value), failure);
+    return 1;
+  }
+
+  bool Multimodal() const override {
+    return model_->VisionEncoder() != nullptr;
+  }
+  std::string ModelId() const override { return "clef-2"; }
+
+private:
+  /// A request up to the engine: its prompt and its images.
+  struct Prepared {
+    const json::Value* request;
+    std::shared_ptr<vision::Prompt> prompt;
+    EncodedRequest encoded;
+    std::vector<std::int32_t> tokens;
+  };
+
+  Prepared Prepare(const json::Value& request) {
     Validate(request);
     auto images = ReadImages(request);
     auto prompt = std::make_shared<vision::Prompt>();
     if (!images.empty())
       AddImages(std::move(images), prompt.get());
-    const auto encoded = Encode(request, tokenize_, prompt->tokens, context_);
+    auto encoded = Encode(request, tokenize_, prompt->tokens, context_);
     // From here on the engine wants the whole prompt.
     prompt->tokens = encoded.tokens;
-    session_->ConfigureVision(prompt->images.empty() ? nullptr : prompt);
+    std::vector<std::int32_t> tokens(encoded.tokens.begin(),
+                                     encoded.tokens.end());
+    return {&request, std::move(prompt), std::move(encoded), std::move(tokens)};
+  }
 
-    head_->Begin(encoded);
-    const std::vector<std::int32_t> tokens(encoded.tokens.begin(),
-                                           encoded.tokens.end());
+  json::Value Run(const Prepared& request) {
+    session_->ConfigureVision(request.prompt->images.empty() ? nullptr
+                                                             : request.prompt);
+    head_->Begin(request.encoded);
     std::string error;
     const bool ran = session_->Encode(
-        tokens,
+        request.tokens,
         [&](const qwen4exp::HiddenRows& rows, std::string*) {
           head_->Consume(rows.position, rows.rows, rows.data, rows.stream);
           return true;
@@ -99,15 +177,43 @@ public:
       throw std::runtime_error(std::string(kName) + ": " + error);
     const auto logits = head_->Finish();
     model_->ReleaseWidePasses();
-    return Answer(request, encoded, logits);
+    return Answer(*request.request, request.encoded, logits);
   }
 
-  bool Multimodal() const override {
-    return model_->VisionEncoder() != nullptr;
+  /// Runs `pack` in one pass. The heads follow one by one,
+  /// and each request is answered after its own.
+  void RunPack(std::span<const Prepared> pack, const BatchAnswer& answer) {
+    std::vector<char> answered(pack.size());
+    std::vector<qwen4exp::HiddenSink> sinks;
+    std::vector<qwen4exp::Session::EncodeItem> items;
+    sinks.reserve(pack.size());
+    for (std::size_t i = 0; i < pack.size(); ++i) {
+      const auto& request = pack[i];
+      auto& session = i == 0 ? *session_ : *more_[i - 1];
+      session.ConfigureVision(request.prompt->images.empty() ? nullptr
+                                                             : request.prompt);
+      sinks.push_back([&, i](const qwen4exp::HiddenRows& rows, std::string*) {
+        const auto& own = pack[i];
+        head_->Begin(own.encoded);
+        head_->Consume(rows.position, rows.rows, rows.data, rows.stream);
+        auto value = Answer(*own.request, own.encoded, head_->Finish());
+        answered[i] = 1;
+        answer(i, std::move(value), nullptr);
+        return true;
+      });
+      items.push_back({&session, request.tokens, &sinks[i]});
+    }
+    std::string error;
+    const bool ran = qwen4exp::Session::EncodePack(items, &error);
+    for (std::size_t i = 0; i < pack.size(); ++i) {
+      if (answered[i] == 0)
+        answer(
+            i, {},
+            std::make_exception_ptr(std::runtime_error(
+                std::string(kName) + ": " + (ran ? items[i].error : error))));
+    }
   }
-  std::string ModelId() const override { return "clef-2"; }
 
-private:
   /// Leaves the tokens between the prompt's head and the state in
   /// `prompt->tokens`, and the images at their positions in the whole prompt.
   void AddImages(std::vector<core::Image> images, vision::Prompt* prompt) {
@@ -156,6 +262,9 @@ private:
   std::unique_ptr<core::GgufReader> reader_;
   std::shared_ptr<qwen4exp::Model> model_;
   std::unique_ptr<qwen4exp::Session> session_;
+  /// Sessions of the further requests of a pack; none when the model's
+  /// experts do not allow packs.
+  std::vector<std::unique_ptr<qwen4exp::Session>> more_;
   std::unique_ptr<JointHead> head_;
   std::uint32_t context_;
   Tokenize tokenize_ = [this](std::string_view text) {
@@ -204,16 +313,30 @@ std::unique_ptr<ext::DecisionRunner> CreateRunner(
     auto head = JointHead::Load(*reader, context, &reason);
     if (!head)
       return fail(reason);
+    const auto pack_context =
+        std::min(context, static_cast<std::uint32_t>(kPackRequestRows));
     model->PlaceNgramTable(
         gufo::mem::HostFreeFloorBytes() + model->DeferredScratchBytes() +
-        model->SessionBytes(core::SessionMode::kAutoregressive, context));
+        model->SessionBytes(core::SessionMode::kAutoregressive, context) +
+        (model->CanPack()
+             ? (kPackRequests - 1) *
+                   model->SessionBytes(core::SessionMode::kAutoregressive,
+                                       pack_context)
+             : 0));
     auto session = model->CreateSession(core::SessionMode::kAutoregressive,
                                         context, &reason);
     if (!session)
       return fail(reason);
+    std::vector<std::unique_ptr<qwen4exp::Session>> more;
+    while (model->CanPack() && more.size() + 1 < kPackRequests) {
+      more.push_back(model->CreateSession(core::SessionMode::kAutoregressive,
+                                          pack_context, &reason));
+      if (!more.back())
+        return fail(reason);
+    }
     return std::make_unique<Runner>(std::move(reader), std::move(model),
-                                    std::move(session), std::move(head),
-                                    context);
+                                    std::move(session), std::move(more),
+                                    std::move(head), context);
   } catch (const std::exception& e) {
     return fail(e.what());
   }

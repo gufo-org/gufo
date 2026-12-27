@@ -279,7 +279,7 @@ int main(int argc, char** argv) {
   std::cout << (failures == 0 ? "PASS" : "FAIL") << ": " << packs << " packs, "
             << failures << " differences\n";
 
-  // Four equal prompts, one after another against together.
+  // Equal prompts, one after another against together.
   const qwen4exp::HiddenSink wait = [](const qwen4exp::HiddenRows& rows,
                                        std::string*) {
     return hipStreamSynchronize(static_cast<hipStream_t>(rows.stream)) ==
@@ -287,23 +287,29 @@ int main(int argc, char** argv) {
   };
   for (auto& session : sessions)
     session->ConfigureVision(nullptr);
-  for (const std::size_t length : {std::size_t{579}, std::size_t{1000}}) {
+  // {prompts, length}: 579 tokens at every pack size, and longer ones.
+  for (const auto& [count, length] :
+       {std::pair<std::size_t, std::size_t>{2, 579},
+        {3, 579},
+        {4, 579},
+        {7, 579},
+        {4, 1000}}) {
     std::vector<std::vector<std::int32_t>> prompts;
-    for (std::size_t i = 0; i < 4; ++i)
+    for (std::size_t i = 0; i < count; ++i)
       prompts.push_back(prompt({i * length, length}));
     for (int round = 0; round < 3; ++round) {
       auto start = Clock::now();
-      for (std::size_t i = 0; i < 4; ++i)
+      for (std::size_t i = 0; i < count; ++i)
         if (!sessions[i]->Encode(prompts[i], wait, &error))
           ++failures;
       const double serial = Milliseconds(start);
       std::vector<qwen4exp::Session::EncodeItem> items;
-      for (std::size_t i = 0; i < 4; ++i)
+      for (std::size_t i = 0; i < count; ++i)
         items.push_back({sessions[i].get(), prompts[i], &wait});
       start = Clock::now();
       if (!qwen4exp::Session::EncodePack(items, &error))
         ++failures;
-      std::cout << "4 x " << length << ": one by one " << serial
+      std::cout << count << " x " << length << ": one by one " << serial
                 << " ms, together " << Milliseconds(start) << " ms\n";
     }
   }

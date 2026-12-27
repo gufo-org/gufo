@@ -30,6 +30,26 @@ architecture `clef2`: the tensors of `qwen4exp` with its metadata under
    option is scored against its question.
 5. `request.cpp` turns the logits into the response.
 
+### Requests that arrive together
+
+Short requests that wait when the runner is free share one engine pass
+(`Runner::DecideBatch`, `qwen4exp::Session::EncodePack`), so that the experts'
+weights are read once for all of them. The heads follow one by one, oldest
+request first, and each request is answered after its own. A pack holds at most
+four requests of at most 600 tokens each and 1,750 together, and no request
+more than 1.5 times as long as the oldest. A request never waits for company.
+
+Every request keeps the bits it has alone, also when another one of its pack
+fails. That needs experts whose sums do not depend on a row's place among
+their rows, which holds for Q8_0 only: `Model::CanPack` is false for Q4_K_M,
+whose requests run one at a time.
+
+The limits come from measurement. A pass costs about as much as 500 tokens
+besides its own, which a pack saves for every further request, but all its
+requests wait for the tokens of all. In a burst of four the median time is
+therefore longer than one at a time, and the slowest shorter; with longer
+requests the mean gets worse too ([Experiments](EXPERIMENTS.md)).
+
 ## Head
 
 All head arithmetic is F32 on the GGUF's Q8_0 matrices (`hip/kernels.hip`).
@@ -59,6 +79,9 @@ the same path as before.
   F32. Needs `GUFO_CLEF_2_MODEL`.
 - `clef_2.decide`: whole requests against the official implementation in F32.
   Needs `GUFO_CLEF_2_MODEL`.
+- `clef_2_pack_check` compares prompts in a shared pass with each prompt alone,
+  bit for bit, with failing and cancelled requests among them. It takes the
+  model, and optionally the projector.
 - `clef_2_hidden_dump` writes the backbone's hidden states, for comparisons
   with `reference/run_official.py`.
 
