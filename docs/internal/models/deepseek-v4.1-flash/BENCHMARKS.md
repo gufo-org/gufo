@@ -271,27 +271,25 @@ reach 1,000,000 tokens; at that depth the pair prefills 669 tok/s and decodes
 Measured December 26-27, 2026 on a 128 GiB Strix Halo and a 192 GiB Gorgon Halo
 joined by two USB4 cables, against the 192 GiB host alone. Unsloth
 `UD-Q4_K_XL`, Lucebox's DSpark drafter, HTTP, greedy, `--context 65536
---sessions 1`, everything else at its default. The 192 GiB host holds its share
-of the experts in memory. The 128 GiB host caches 104.3 GiB of its share:
-15,281 of 15,360 experts with AR, 14,523 with DSpark, whose drafter loads on the
-other host. The one-host replies also carried log probabilities. Each prompt ran
-once, in this order after a short warm-up request; one host with AR ran three
-times, because its drive's speed varied. The pair's 3,331-token prompt takes
-2.8 to 3.3 s with DSpark, since it reads experts from the SSD. Values are prefill
-/ decode in tok/s, over 384 (code, story), 192 and 128 (longest) generated
-tokens.
+--sessions 1`, everything else at its default. Both of the pair's hosts hold
+their share of the experts in memory, and the drafter loads on the 192 GiB one.
+The one-host replies also carried log probabilities. Each prompt ran once, in
+this order after a short warm-up request; one host with AR ran three times,
+because its drive's speed varied. Values are prefill / decode in tok/s, over 384
+(code, story, rename), 192 and 128 (longest) generated tokens.
 
 | Prompt | One host, AR | One host, DSpark | Pair, AR | Pair, DSpark |
 | --- | ---: | ---: | ---: | ---: |
-| Code, 51 tokens | 4-9 / 5.3-9.7 | 3 / 5.3 | 141 / 34.9 | 113 / 42.5 |
-| Story, 43 tokens | 3-8 / 5.3-9.8 | 3 / 4.5 | 130 / 35.2 | 96 / 33.1 |
-| 3,331 tokens | 61-151 / 5.0-9.7 | 60 / 5.1 | 1,522 / 34.6 | 1,015 / 40.2 |
-| 12,152 tokens | 118-302 / 6.0-11.3 | 122 / 6.0 | 1,824 / 34.3 | 1,684 / 36.2 |
-| 38,896 tokens (8,192 cached) | 202-222 / 5.9-6.2 | 218 / 5.7 | 1,989 / 33.8 | 1,957 / 40.3 |
+| Code, 51 tokens | 4-9 / 5.3-9.7 | 3 / 5.3 | 160 / 36.3 | 158 / 51.3 |
+| Story, 43 tokens | 3-8 / 5.3-9.8 | 3 / 4.5 | 148 / 36.6 | 146 / 41.0 |
+| 3,331 tokens | 61-151 / 5.0-9.7 | 60 / 5.1 | 1,577 / 36.2 | 1,413 / 49.2 |
+| 12,152 tokens | 118-302 / 6.0-11.3 | 122 / 6.0 | 1,851 / 36.0 | 1,825 / 42.5 |
+| 38,896 tokens (8,192 cached) | 202-222 / 5.9-6.2 | 218 / 5.7 | 1,971 / 35.3 | 1,926 / 46.8 |
+| Rename in a given file, 408 tokens | - | - | 646 / 93.4 | 586 / 99.1 |
 
-Every reply above has one host's text and log probabilities, compared by hash.
-The 192 GiB host ran as rank 0. The pair is ready 136-220 s after a start with
-the files' digests cached.
+Every reply of the first five prompts has one host's text and log
+probabilities, compared by hash. The 192 GiB host ran as rank 0. The pair is
+ready 41-44 s after a start with the files' digests cached.
 
 ## Text LoRA overhead
 
