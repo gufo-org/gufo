@@ -9,6 +9,7 @@ add_library(gufo_qwen_kernels STATIC
   attention_tile.hip
   attention_wmma.hip
   attention_wmma_decode.hip
+  bf16_prefill_wave64.hip
   dflash_kernels.hip
   embed.hip
   fused.hip
@@ -61,6 +62,7 @@ target_link_libraries(gufo_qwen_kernels PUBLIC
 set_source_files_properties(
   ${CMAKE_CURRENT_SOURCE_DIR}/small_batch_wave64.hip
   ${CMAKE_CURRENT_SOURCE_DIR}/prefill_quant_wave64.hip
+  ${CMAKE_CURRENT_SOURCE_DIR}/bf16_prefill_wave64.hip
   TARGET_DIRECTORY gufo_qwen_kernels
   PROPERTIES COMPILE_OPTIONS -mwavefrontsize64)
 # Iterative ILP improves Q4/Q5 groups of sixteen without changing arithmetic.
@@ -73,10 +75,11 @@ set_source_files_properties(
   "-mwavefrontsize64;-gline-tables-only;-Xarch_device;-mllvm=-amdgpu-sched-strategy=iterative-ilp")
 # SLP vectorization puts the K-quant scales and offsets of the blocked
 # prefill GEMMs into wide register tuples. With clang 23, the Q3_K and Q6_K
-# 128x128 tiles then spill. Disable SLP for the two units on all compilers.
+# 128x128 tiles then spill. Disable SLP for these units on all compilers.
 set_property(
   SOURCE
     ${CMAKE_CURRENT_SOURCE_DIR}/prefill_quant_gemm.hip
     ${CMAKE_CURRENT_SOURCE_DIR}/prefill_quant_wave64.hip
+    ${CMAKE_CURRENT_SOURCE_DIR}/bf16_prefill_wave64.hip
   TARGET_DIRECTORY gufo_qwen_kernels
   APPEND PROPERTY COMPILE_OPTIONS ${GUFO_CLANG_OPTION}-fno-slp-vectorize)
