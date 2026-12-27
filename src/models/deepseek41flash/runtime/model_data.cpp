@@ -947,6 +947,40 @@ static bool accelerator_cache_model_tensors(const ds41_model* m, const ds41_weig
   return true;
 }
 
+/* Packs the Q8_0 matrices of the matvecs whose values came from FP8 weights: the
+ * same floats in 28 bytes instead of 34 (DS41_V41_Q8_LEVELS), so a token reads
+ * less memory. Their tensors then describe the device copy; the file's bytes
+ * are not read again. A matrix with any other value stays Q8_0. */
+static bool pack_q8_matrices(const ds41_model* m, ds41_weights* w) {
+  static_assert(DS41_TENSOR_Q8_LEVELS == DS41_V41_Q8_LEVELS);
+  const double t0 = ds41_now_seconds();
+  uint64_t before = 0, after = 0;
+  for (ds41_layer_weights& l : w->layer) {
+    for (ds41_tensor* t : {l.attn_q_a, l.attn_kv, l.attn_q_b, l.attn_output_a, l.attn_output_b,
+                           l.engram_kv, l.ffn_gate_shexp, l.ffn_up_shexp, l.ffn_down_shexp}) {
+      if (!t || t->type != DS41_TENSOR_Q8_0) continue;
+      const uint64_t k = t->dim[0], rows = t->elements / k;
+      /* The shapes that only ds41_v41_gemv and ds41_v41_dense_f16 compute. */
+      if (k % 256 != 0 || rows % (ds41_tensor_is_slice(t) ? 128 : 256) != 0) continue;
+      auto* p = const_cast<void*>(ds41_gpu_model_ptr(m, t->abs_offset, t->bytes));
+      uint64_t bytes = 0;
+      const int packed = p ? ds41_v41_pack_q8_0(p, (uint32_t)rows, (uint32_t)k, &bytes) : -1;
+      if (packed < 0) return false;
+      if (packed == 0) continue;
+      before += t->bytes;
+      t->type = DS41_TENSOR_Q8_LEVELS;
+      t->bytes = bytes;
+      after += t->bytes;
+    }
+  }
+  if (before != 0)
+    gufo::server::Logger::LogFormatted(
+        gufo::server::LogLevel::kInfo, "ds41",
+        "packed %.2f GiB of Q8_0 matrices into %.2f GiB without loss in %.3fs",
+        (double)before / 1073741824.0, (double)after / 1073741824.0, ds41_now_seconds() - t0);
+  return true;
+}
+
 /* =========================================================================
  * Fixed Weight Binding and Model Validation.
  * =========================================================================
@@ -2328,6 +2362,12 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
     }
     if (!accelerator_cache_model_tensors(e->model, e->weights, streaming)) {
       fprintf(stderr, "ds41: ROCm failed to prepare startup model cache\n");
+      ds41_engine_close(e);
+      *out = NULL;
+      return 1;
+    }
+    if (!pack_q8_matrices(e->model, e->weights)) {
+      fprintf(stderr, "ds41: failed to pack the Q8_0 matrices\n");
       ds41_engine_close(e);
       *out = NULL;
       return 1;

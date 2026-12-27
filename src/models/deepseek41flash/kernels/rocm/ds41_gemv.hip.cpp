@@ -34,8 +34,9 @@ constexpr int kWaves = 8;
  * kSwiGLU, w_up holds a second matrix of the same shape whose rows are taken
  * in the same pass, and row r stores silu(min(gate, limit)) * clamp(up,
  * +-limit). Each lane decodes its weights once for all tokens; every token
- * sees the FMA order of a single-token pass. */
-template<int kType, int S, bool kSwiGLU, int kCols>
+ * sees the FMA order of a single-token pass. kParts slices share a wave
+ * (one token's plain Q8_0 rows): the sums are those of S waves. */
+template<int kType, int S, bool kSwiGLU, int kCols, int kParts = 1>
 __device__ __forceinline__ void gemv_rows(
     uint32_t block, const uint8_t* __restrict__ w,
     const uint8_t* __restrict__ w_up, float limit, const float* __restrict__ x,
@@ -44,23 +45,26 @@ __device__ __forceinline__ void gemv_rows(
     float* __restrict__ y2, uint32_t m1, uint32_t n) {
   using F = Format<kType>;
   constexpr int kRowsPerWave = kWave / F::kTasks;
-  constexpr int kGroups = kWaves / S;
-  __shared__ float partial[S > 1 ? kCols : 1][kWaves][kWave];
+  static_assert(kParts == 1 || (kCols == 1 && kIsQ8<kType> && !kSwiGLU &&
+                                S % kParts == 0 && S > kParts));
+  constexpr int kRowWaves = S / kParts;
+  constexpr int kGroups = kWaves / kRowWaves;
+  __shared__ float partial[S > 1 ? kCols * kParts : 1][kWaves][kWave];
   __shared__ float partial_up[S > 1 && kSwiGLU ? kCols : 1][kWaves][kWave];
   const int lane = threadIdx.x % kWave;
   const int wave = threadIdx.x / kWave;
-  const int group = wave / S;
-  const int slice = wave % S;
+  const int group = wave / kRowWaves;
+  const int slice = wave % kRowWaves;
   const int t = lane % F::kTasks;
   const uint32_t row =
       (block * kGroups + group) * kRowsPerWave + lane / F::kTasks;
   const uint32_t blocks_per_row = k / 256;
-  float acc[kCols] = {};
+  float acc[kCols * kParts] = {};
   float acc_up[kCols] = {};
   const bool second = row >= m1;
   if (row < m) {
     const uint64_t offset =
-        (uint64_t)(second ? row - m1 : row) * blocks_per_row * F::kBlockBytes;
+        (uint64_t)(second ? row - m1 : row) * RowBytes<kType>(k);
     const uint8_t* base = (second ? w2 : w) + offset;
     const float* xr = x + (uint64_t)(row / rows_per_x) * k;
     if constexpr (kCols > 1 && requires { typename F::Raw; }) {
@@ -96,7 +100,7 @@ __device__ __forceinline__ void gemv_rows(
                   F::Dot(acc_up[c], wv, t, xr + c * x_stride + blk * 256);
         }
       }
-    } else if constexpr (kCols > 1 && kType == 8) {
+    } else if constexpr (kCols > 1 && kIsQ8<kType>) {
       /* Multi-row Q8_0 (plain n=2, fused SwiGLU n=2..4): software-pipeline
        * the next block's weight loads ahead of decoding and FMAs. */
       const uint8_t* base_up = kSwiGLU ? w_up + offset : nullptr;
@@ -130,19 +134,19 @@ __device__ __forceinline__ void gemv_rows(
                   F::Dot(acc_up[c], wv, t, xr + c * x_stride + blk * 256);
         }
       }
-    } else if constexpr (kCols == 1 && kType == 8) {
+    } else if constexpr (kCols == 1 && kIsQ8<kType>) {
       /* Single-row Q8_0: a lane has U blocks of weight loads in flight, then
        * decodes and accumulates them in block order. With SwiGLU it reads all
        * of its gate blocks before its up blocks: DRAM serves few long reads
        * faster than many side by side. For the same reason two blocks beat
        * four where eight waves share a row (o_a, o_b and gate/up 3-5%). */
       using RawT = typename F::SplitRaw;
-      const auto row_sum = [&](const uint8_t* matrix) {
+      const auto row_sum = [&](const uint8_t* matrix, int first) {
         const OnceRead weights(matrix);
         const auto row_at = (uint32_t)offset;
         constexpr int U = S == 8 ? 2 : 4;
         float sum = 0.0f;
-        uint32_t blk = slice;
+        uint32_t blk = first;
         for (; blk + (U - 1) * S < blocks_per_row; blk += U * S) {
           RawT r[U];
 #pragma unroll
@@ -164,9 +168,11 @@ __device__ __forceinline__ void gemv_rows(
         }
         return sum;
       };
-      acc[0] = row_sum(second ? w2 : w);
+#pragma unroll
+      for (int part = 0; part < kParts; ++part)
+        acc[part] = row_sum(second ? w2 : w, slice + part * kRowWaves);
       if constexpr (kSwiGLU)
-        acc_up[0] = row_sum(w_up);
+        acc_up[0] = row_sum(w_up, slice);
     } else
 #pragma unroll 2
       for (uint32_t blk = slice; blk < blocks_per_row; blk += S) {
@@ -187,7 +193,7 @@ __device__ __forceinline__ void gemv_rows(
       }
   }
 #pragma unroll
-  for (int c = 0; c < kCols; ++c) {
+  for (int c = 0; c < kCols * kParts; ++c) {
 #pragma unroll
     for (int offset = F::kTasks / 2; offset > 0; offset >>= 1) {
       acc[c] += __shfl_xor(acc[c], offset, kWave);
@@ -197,7 +203,7 @@ __device__ __forceinline__ void gemv_rows(
   }
   if constexpr (S > 1) {
 #pragma unroll
-    for (int c = 0; c < kCols; ++c) {
+    for (int c = 0; c < kCols * kParts; ++c) {
       partial[c][wave][lane] = acc[c];
       if constexpr (kSwiGLU)
         partial_up[c][wave][lane] = acc_up[c];
@@ -213,7 +219,7 @@ __device__ __forceinline__ void gemv_rows(
       for (int c = 0; c < kCols; ++c) {
 #pragma unroll
         for (int s = 1; s < S; ++s) {
-          acc[c] += partial[c][wave + s][lane];
+          acc[c] += partial[c + s / kRowWaves][wave + s % kRowWaves][lane];
           if constexpr (kSwiGLU)
             acc_up[c] += partial_up[c][wave + s][lane];
         }
@@ -242,7 +248,7 @@ __device__ __forceinline__ void gemv_rows(
   }
 }
 
-template<int kType, int S, bool kSwiGLU, int kCols>
+template<int kType, int S, bool kSwiGLU, int kCols, int kParts = 1>
 __global__ void __launch_bounds__(kWave* kWaves)
     gemv_kernel(const uint8_t* __restrict__ w, const uint8_t* __restrict__ w_up,
                 float limit, const float* __restrict__ x, uint64_t x_stride,
@@ -255,9 +261,9 @@ __global__ void __launch_bounds__(kWave* kWaves)
       ds41_ticket_wait(after, count);
     ds41_meter_add(meter);
   }
-  gemv_rows<kType, S, kSwiGLU, kCols>(blockIdx.x, w, w_up, limit, x, x_stride,
-                                      y, y_stride, m, k, rows_per_x, w2, y2, m1,
-                                      n);
+  gemv_rows<kType, S, kSwiGLU, kCols, kParts>(blockIdx.x, w, w_up, limit, x,
+                                              x_stride, y, y_stride, m, k,
+                                              rows_per_x, w2, y2, m1, n);
 }
 
 /* One launch's counters of gemv_chain_kernel, a cache line. */
@@ -372,7 +378,7 @@ __global__ void __launch_bounds__(kWave* kWaves)
   // m1 is a multiple of 32, so a workgroup's rows come from one matrix.
   const bool second = row0 >= m1;
   const uint64_t offset =
-      (uint64_t)(second ? row - m1 : row) * blocks_per_row * F::kBlockBytes;
+      (uint64_t)(second ? row - m1 : row) * RowBytes<kType>(k);
   const uint8_t* base[kMats];
   base[0] = (second ? w2 : w) + offset;
   if constexpr (kSwiGLU)
@@ -562,14 +568,15 @@ struct Tokens {
   const ds41_v41_ticket* after = nullptr;
 };
 
-template<int kType, int S, int kCols>
+template<int kType, int S, int kCols, int kParts = 1>
 void launch(const void* w, const void* w_up, float limit, const float* x,
             float* y, uint32_t m, uint32_t k, uint32_t rows_per_x,
             Second second, Tokens tokens) {
-  constexpr uint32_t kRows = (kWave / Format<kType>::kTasks) * (kWaves / S);
+  constexpr uint32_t kRows =
+      (kWave / Format<kType>::kTasks) * (kWaves / S) * kParts;
   const uint32_t blocks = (m + kRows - 1) / kRows;
   const auto* w2 = static_cast<const uint8_t*>(second.w);
-  if constexpr ((kType == 13 || kType == 12 || kType == 8 || kType == 14) &&
+  if constexpr ((kType == 13 || kType == 12 || kIsQ8<kType> || kType == 14) &&
                 kCols > 1) {
     /* Plain Q5_K and Q4_K rows from 2 tokens, plain and paired Q6_K/Q8_0 rows
      * from 4, the fused SwiGLU from 6; below those the lane layout is as fast
@@ -599,14 +606,13 @@ void launch(const void* w, const void* w_up, float limit, const float* x,
     }
   }
   const ds41_read_meter meter =
-      kCols == 1 ? ds41_meter_launch(blocks, (uint64_t)kRows * (k / 256) *
-                                                 Format<kType>::kBlockBytes *
-                                                 (w_up ? 2 : 1))
+      kCols == 1 ? ds41_meter_launch(
+                       blocks, kRows * RowBytes<kType>(k) * (w_up ? 2 : 1))
                  : ds41_read_meter{};
   if (kCols == 1 && tokens.after)
     (void)ds41_launch_unordered(
         w_up ? gemv_kernel<kType, S, true, kCols>
-             : gemv_kernel<kType, S, false, kCols>,
+             : gemv_kernel<kType, S, false, kCols, kParts>,
         dim3(blocks), dim3(kWave * kWaves), static_cast<const uint8_t*>(w),
         static_cast<const uint8_t*>(w_up), w_up ? limit : 0.0f, x,
         tokens.x_stride, y, tokens.y_stride, m, k, rows_per_x, w2, second.y,
@@ -617,7 +623,7 @@ void launch(const void* w, const void* w_up, float limit, const float* x,
         limit, x, tokens.x_stride, y, tokens.y_stride, m, k, rows_per_x, w2,
         second.y, second.m1, tokens.n, nullptr, 0, meter);
   else
-    gemv_kernel<kType, S, false, kCols><<<blocks, kWave * kWaves>>>(
+    gemv_kernel<kType, S, false, kCols, kParts><<<blocks, kWave * kWaves>>>(
         static_cast<const uint8_t*>(w), nullptr, 0.0f, x, tokens.x_stride, y,
         tokens.y_stride, m, k, rows_per_x, w2, second.y, second.m1, tokens.n,
         nullptr, 0, meter);
@@ -638,6 +644,14 @@ bool dispatch_slices(const void* w, const void* w_up, float limit,
                               tokens);
       return true;
     case 4:
+      /* Four waves on a row of up to seven blocks (q_b: five) wait for the
+       * one or more with two: two waves take two slices each. */
+      if constexpr (kCols == 1 && kIsQ8<kType>)
+        if (k <= 7 * 256 && !w_up) {
+          launch<kType, 4, kCols, 2>(w, w_up, limit, x, y, m, k, rows_per_x,
+                                     second, tokens);
+          return true;
+        }
       launch<kType, 4, kCols>(w, w_up, limit, x, y, m, k, rows_per_x, second,
                               tokens);
       return true;
@@ -705,6 +719,9 @@ int run(int type, const void* w, const void* w_up, float limit, const float* x,
     case 8:
       return dispatch<8>(w, w_up, limit, x, y, m, k, rows_per_x, slices, second,
                          tokens);
+    case DS41_V41_Q8_LEVELS:
+      return dispatch<DS41_V41_Q8_LEVELS>(w, w_up, limit, x, y, m, k,
+                                          rows_per_x, slices, second, tokens);
     case 12:
       return dispatch<12>(w, w_up, limit, x, y, m, k, rows_per_x, slices,
                           second, tokens);
@@ -718,16 +735,17 @@ int run(int type, const void* w, const void* w_up, float limit, const float* x,
 
 /* Weight bytes of an m x k matrix of a run() type. */
 uint64_t matrix_bytes(int type, uint32_t m, uint32_t k) {
-  const uint64_t blocks = (uint64_t)m * (k / 256);
   switch (type) {
     case 13:
-      return blocks * Format<13>::kBlockBytes;
+      return m * RowBytes<13>(k);
     case 8:
-      return blocks * Format<8>::kBlockBytes;
+      return m * RowBytes<8>(k);
+    case DS41_V41_Q8_LEVELS:
+      return m * RowBytes<DS41_V41_Q8_LEVELS>(k);
     case 12:
-      return blocks * Format<12>::kBlockBytes;
+      return m * RowBytes<12>(k);
     case 14:
-      return blocks * Format<14>::kBlockBytes;
+      return m * RowBytes<14>(k);
     default:
       return 0;
   }
@@ -806,11 +824,9 @@ int launch_chain(const void* wa, const void* wa_up, float limit, const float* x,
         states + (chain_turn + 2) % kChainStates,
         ticket ? ticket->done : nullptr, after ? after->done : nullptr,
         after ? after->count : 0,
-        ds41_meter_launch(tiles_a, (uint64_t)kRowsA * (ka / 256) *
-                                       Format<kType>::kBlockBytes *
-                                       (kSwiGLU ? 2 : 1)),
-        ds41_meter_launch(tiles_b, (uint64_t)kRowsB * (ma / 256) *
-                                       Format<kType>::kBlockBytes));
+        ds41_meter_launch(tiles_a,
+                          kRowsA * RowBytes<kType>(ka) * (kSwiGLU ? 2 : 1)),
+        ds41_meter_launch(tiles_b, kRowsB * RowBytes<kType>(ma)));
   const hipError_t err = hipGetLastError();
   if (err != hipSuccess) {
     fprintf(stderr, "ds41: gemv chain launch failed: %s\n",
@@ -841,16 +857,149 @@ extern "C" int ds41_v41_gemv_chain(int type, const void* wa, const void* wa_up,
   if (type == 8 && !wa_up && slices_b == 8)
     rc = launch_chain<8, 8, false, 8>(wa, nullptr, 0.0f, x, y1, ma, ka,
                                       rows_per_x, wb, y2, mb, ticket, after);
+  else if (type == DS41_V41_Q8_LEVELS && !wa_up && slices_b == 8)
+    rc = launch_chain<DS41_V41_Q8_LEVELS, 8, false, 8>(wa, nullptr, 0.0f, x, y1,
+                                                       ma, ka, rows_per_x, wb,
+                                                       y2, mb, ticket, after);
   else if (type == 14 && !wa_up && slices_b == 8)
     rc = launch_chain<14, 8, false, 8>(wa, nullptr, 0.0f, x, y1, ma, ka,
                                        rows_per_x, wb, y2, mb, ticket, after);
   else if (type == 8 && wa_up && slices_b == 4)
     rc = launch_chain<8, 8, true, 4>(wa, wa_up, limit, x, y1, ma, ka,
                                      rows_per_x, wb, y2, mb, ticket, after);
+  else if (type == DS41_V41_Q8_LEVELS && wa_up && slices_b == 4)
+    rc = launch_chain<DS41_V41_Q8_LEVELS, 8, true, 4>(
+        wa, wa_up, limit, x, y1, ma, ka, rows_per_x, wb, y2, mb, ticket, after);
   else if (type == 14 && wa_up && slices_b == 2)
     rc = launch_chain<14, 8, true, 2>(wa, wa_up, limit, x, y1, ma, ka,
                                       rows_per_x, wb, y2, mb, ticket, after);
   return rc;
+}
+
+namespace {
+
+/* Packs `count` blocks of a Q8_0 matrix with `row_blocks` to a row, from a
+ * row's first, into `out`; with a null out, only counts the blocks whose floats
+ * the levels do not hold. */
+constexpr uint32_t kPackThreads = 256, kNoLevel = 0xFFu;
+__global__ void __launch_bounds__(kPackThreads)
+    pack_q8_kernel(const uint8_t* __restrict__ w, uint8_t* __restrict__ out,
+                   uint32_t row_blocks, uint32_t count, uint32_t* bad) {
+  namespace levels = ds41_q8_levels;
+  /* The lowest level of each Q8_0 magnitude, for each mantissa. */
+  __shared__ uint32_t level_of[8][128];
+  for (uint32_t i = threadIdx.x; i < 8 * 128; i += kPackThreads)
+    level_of[i / 128][i % 128] = kNoLevel;
+  __syncthreads();
+  for (uint32_t i = threadIdx.x; i < 8 * levels::kLevels; i += kPackThreads) {
+    const uint32_t mantissa = i / levels::kLevels, level = i % levels::kLevels;
+    const float half = static_cast<float>(
+        levels::Round(level << 7, levels::ScaleOf(mantissa)).x);
+    const auto q = static_cast<uint32_t>(2.0f * (half - 768.0f));
+    if (q < 128)
+      atomicMin(&level_of[mantissa][q], level);
+  }
+  __syncthreads();
+  for (uint32_t i = blockIdx.x * kPackThreads + threadIdx.x; i < count;
+       i += gridDim.x * kPackThreads) {
+    const uint8_t* src = w + (uint64_t)i * 34;
+    const float scale = Half(src);
+    int q[32];
+#pragma unroll
+    for (int v = 0; v < 32; ++v)
+      q[v] = reinterpret_cast<const int8_t*>(src + 2)[v];
+    /* The largest value's code is the one nearest 127 scale. */
+    const int near = (static_cast<int>(__float_as_uint(127.0f * scale)) -
+                      (111 << 23) + (1 << 19)) >>
+                     20;
+    const uint32_t code = near < 0 ? 0u : near > 255 ? 255u : near;
+    uint32_t r[7] = {}, digits[4][2] = {};
+    bool held = true;
+    for (int v = 0; v < 32; ++v) {
+      const int p = v % 16, side = v / 16;
+      const uint32_t magnitude = q[v] < 0 ? -q[v] : q[v];
+      const uint32_t level =
+          magnitude < 128 ? level_of[code & 7u][magnitude] : kNoLevel;
+      held = held && level != kNoLevel;
+      const uint32_t trit = (level >> 4) & 3u;
+      r[p / 4] |= (level & 15u) << (4 * (p % 4) + 16 * side);
+      r[4] |= (q[v] < 0 ? 1u : 0u) << (p + 16 * side);
+      const int byte = p == 15 ? 3 : p % 8 >= 5 ? 2 : p / 8;
+      digits[byte][side] = digits[byte][side] * 3 + trit;
+    }
+    const auto fraction = [](uint32_t five) {
+      return (five * 256 + 242) / 243;
+    };
+#pragma unroll
+    for (int side = 0; side < 2; ++side) {
+      r[5] |= fraction(digits[0][side]) << (16 * side);
+      r[5] |= fraction(digits[2][side]) << (16 * side + 8);
+      r[6] |= fraction(digits[1][side]) << (16 * side);
+      r[6] |= digits[3][side] << (16 * side + 8);
+    }
+    r[6] |= (code & 7u) << 10 | (code >> 3) << 26;
+    if (out) {
+      auto* const dst = reinterpret_cast<uint32_t*>(
+          out + (uint64_t)(i / row_blocks) * levels::RowBytes(32 * row_blocks) +
+          i % row_blocks * levels::kBlockBytes);
+#pragma unroll
+      for (int word = 0; word < 7; ++word)
+        dst[word] = r[word];
+      continue;
+    }
+    float decoded[32];
+    Format<DS41_V41_Q8_LEVELS>::DecodeSplit(
+        {{r[0], r[1], r[2], r[3], r[4], r[5], r[6]}}, 0, decoded);
+#pragma unroll
+    for (int v = 0; v < 32; ++v)
+      held = held && __float_as_uint(decoded[v]) ==
+                         __float_as_uint(scale * static_cast<float>(q[v]));
+    if (!held)
+      atomicAdd(bad, 1u);
+  }
+}
+
+}  // namespace
+
+extern "C" int ds41_v41_pack_q8_0(void* w, uint32_t m, uint32_t k,
+                                  uint64_t* packed_bytes) {
+  if (!w || m == 0 || k == 0 || k % 256 != 0)
+    return -1;
+  auto* const bytes = static_cast<uint8_t*>(w);
+  const uint32_t row_blocks = k / 32;
+  const uint64_t to = ds41_q8_levels::RowBytes(k), from = row_blocks * 34ull;
+  /* Rows packed at a time: they end before the Q8_0 rows not yet read. */
+  const uint32_t step = std::min(m, std::max(1u, (1u << 20) / row_blocks));
+  constexpr uint64_t kCount = 64;  // bytes before the rows, for the count
+  uint8_t* scratch = nullptr;
+  if (hipMalloc(&scratch, kCount + step * to) != hipSuccess)
+    return -1;
+  auto* const count = reinterpret_cast<uint32_t*>(scratch);
+  uint32_t bad = 0;
+  const auto run = [&](bool write) {
+    for (uint32_t row = 0; row < m; row += step) {
+      const uint32_t rows = std::min(step, m - row), blocks = rows * row_blocks;
+      pack_q8_kernel<<<(blocks + kPackThreads - 1) / kPackThreads,
+                       kPackThreads>>>(bytes + row * from,
+                                       write ? scratch + kCount : nullptr,
+                                       row_blocks, blocks, count);
+      if (write && hipMemcpyAsync(bytes + row * to, scratch + kCount, rows * to,
+                                  hipMemcpyDeviceToDevice, 0) != hipSuccess)
+        return false;
+    }
+    return hipGetLastError() == hipSuccess;
+  };
+  bool ok =
+      hipMemsetAsync(scratch, 0, kCount + step * to, 0) == hipSuccess &&
+      run(false) &&
+      hipMemcpy(&bad, count, sizeof(bad), hipMemcpyDeviceToHost) == hipSuccess;
+  if (ok && bad == 0)
+    ok = run(true) && hipDeviceSynchronize() == hipSuccess;
+  (void)hipFree(scratch);
+  if (!ok || bad != 0)
+    return ok ? 0 : -1;
+  *packed_bytes = m * to;
+  return 1;
 }
 
 extern "C" int ds41_v41_gemv_pair(int type, const void* w1, float* y1,

@@ -94,6 +94,15 @@ int ds41_v41_matmul_f32(const float* w, const float* x, float* out,
                         uint32_t rows, uint32_t k, uint32_t n,
                         ds41_v41_ticket* ticket = nullptr);
 
+/* A type of ours beside the GGUF's: Q8_0 values that came from FP8 weights, in
+ * 28 bytes per block of 32 instead of 34 (ds41_q8_levels.hpp). The matvecs and
+ * ds41_v41_dense_f16 take it wherever they take Q8_0, with the same results. */
+#define DS41_V41_Q8_LEVELS 108
+/* Turns the m x k Q8_0 matrix at w into that type, in place and in
+ * *packed_bytes bytes, rows evenly apart. Returns 1, or 0 with the matrix as it
+ * was if any of its values is not of that kind, or -1. */
+int ds41_v41_pack_q8_0(void* w, uint32_t m, uint32_t k, uint64_t* packed_bytes);
+
 /* Decode projections y[c, r] = W[r] . x_c for Q5_K (13) or Q8_0 (8) W
  * ([m][k] in GGUF blocks, k % 256 == 0) and FP32 activations, for n tokens
  * (1 to DS41_V41_GEMV_MAX_TOKENS) read once per weight: row r of token c

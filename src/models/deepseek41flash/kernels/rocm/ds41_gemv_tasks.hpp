@@ -42,6 +42,11 @@ public:
         uint4, __builtin_amdgcn_raw_buffer_load_b128(
                    resource_, static_cast<int>(at), 0, kNoAllocate));
   }
+  __device__ __forceinline__ uint3 Words3(std::uint32_t at) const {
+    const auto v = __builtin_amdgcn_raw_buffer_load_b96(
+        resource_, static_cast<int>(at), 0, kNoAllocate);
+    return {v[0], v[1], v[2]};
+  }
   __device__ __forceinline__ std::uint32_t Word(std::uint32_t at) const {
     return __builtin_amdgcn_raw_buffer_load_b32(resource_, static_cast<int>(at),
                                                 0, kNoAllocate);

@@ -381,6 +381,13 @@
       ],
       "role": "test"
     },
+    "deepseek41flash_q8_levels_test": {
+      "requires": [
+        "testing",
+        "hip"
+      ],
+      "role": "test"
+    },
     "deepseek41flash_text_lora_test": {
       "requires": [
         "testing",
