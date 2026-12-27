@@ -23,6 +23,8 @@ public:
 
   [[nodiscard]] static std::unique_ptr<SpeechDecoderNpuRuntime> Create(
       const std::string& model_root, std::string* error = nullptr);
+  /// What Create takes on the NPU: nothing where the CPU decodes.
+  [[nodiscard]] static std::uint64_t NpuBytes();
 
   [[nodiscard]] bool Decode(std::span<const std::uint32_t> codes,
                             std::size_t frames,

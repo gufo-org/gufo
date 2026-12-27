@@ -39,6 +39,9 @@ public:
   /// Tells that a call with images, video or audio comes soon.
   void Wake() const;
 
+  /// Tells that it comes in a few milliseconds, with `rows` rows in the tower.
+  void ExpectMedia(std::size_t rows) const;
+
   /// Pooled, L2-normalized embeddings, as hip::EncoderRuntime::
   /// EmbedMultimodal; images, video frames and audio clips go through the
   /// NPU towers (vision_npu.hpp, audio_npu.hpp) first. Concurrent calls share

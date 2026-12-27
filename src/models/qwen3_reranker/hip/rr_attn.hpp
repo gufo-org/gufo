@@ -59,46 +59,46 @@ __device__ __forceinline__ v16h LoadF(const uint16_t* p) {
 }
 __device__ __forceinline__ uint16_t F2Bf(float f) {
   uint32_t u = __float_as_uint(f);
-  if ((u & 0x7fffffffu) > 0x7f800000u)
-    return (uint16_t)((u >> 16) | 0x40u);
-  return (uint16_t)((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
+  const uint32_t r = (u + 0x7fffu + ((u >> 16) & 1u)) >> 16;
+  // a select, not a branch per value
+  return (uint16_t)(__builtin_unpredictable((u & 0x7fffffffu) > 0x7f800000u)
+                        ? ((u >> 16) | 0x40u)
+                        : r);
+}
+// The value of lane ^ 16. Every lane is active at each use; `fi` saves a copy
+// of the unused old value.
+__device__ __forceinline__ uint32_t Swap16u(uint32_t v) {
+  return __builtin_amdgcn_permlanex16(0U, v, 0x76543210u, 0xfedcba98u, true,
+                                      false);
 }
 __device__ __forceinline__ float Swap16(float v) {
-  return __uint_as_float(
-      __builtin_amdgcn_permlanex16(__float_as_uint(v), __float_as_uint(v),
-                                   0x76543210u, 0xfedcba98u, false, false));
-}
-__device__ __forceinline__ uint32_t Swap16u(uint32_t v) {
-  return __builtin_amdgcn_permlanex16(v, v, 0x76543210u, 0xfedcba98u, false,
-                                      false);
+  return __uint_as_float(Swap16u(__float_as_uint(v)));
 }
 constexpr float kLog2e = 1.4426950408889634f;
 
 // ---- LDS-staged variant: the block's 4 waves (2 tiles x 2 q heads of one kv
-// head) share each 32-key chunk through LDS ------ K/V chunks are staged global
-// -> registers -> LDS with a double buffer (one barrier per chunk), so no wave
-// ever waits on a global load that was issued just before its use. Tiles come
-// in pairs inside one sequence (BuildPlan pads odd counts with q_count == 0).
-__device__ __forceinline__ v16h
-LoadFH(const uint16_t* p,
-       int hi) {  // 16 B per lane + lane^16 exchange (half the LDS traffic)
-  const uint4 own = *reinterpret_cast<const uint4*>(p + hi * 8);
-  uint4 peer;
-  peer.x = __builtin_amdgcn_permlanex16(own.x, own.x, 0x76543210u, 0xfedcba98u,
-                                        false, false);
-  peer.y = __builtin_amdgcn_permlanex16(own.y, own.y, 0x76543210u, 0xfedcba98u,
-                                        false, false);
-  peer.z = __builtin_amdgcn_permlanex16(own.z, own.z, 0x76543210u, 0xfedcba98u,
-                                        false, false);
-  peer.w = __builtin_amdgcn_permlanex16(own.w, own.w, 0x76543210u, 0xfedcba98u,
-                                        false, false);
-  union {
-    v16h f;
-    uint4 u[2];
-  } c;
-  c.u[0] = hi ? peer : own;
-  c.u[1] = hi ? own : peer;
-  return c.f;
+// head) share each 32-key chunk through LDS. A chunk has two phases, the scores
+// (which read K) and the products (which read V). K and V are staged in turn:
+// while one is read, the next one goes global -> registers -> LDS, so no wave
+// waits on a global load that was issued just before its use, and LDS holds one
+// chunk of each. Tiles come in pairs inside one sequence (BuildPlan pads odd
+// counts with q_count == 0).
+//
+// K and V fragments are WMMA A operands, and a WMMA reads row r of A from one
+// half-wave only: an even row from lane r, an odd row from lane r + 16. Only
+// those lanes load (`reads` in the kernel); the operand of the others is never
+// used. LDS serves half a wave in half the time.
+struct FragPair {
+  v16h a, b;
+};
+__device__ __forceinline__ FragPair LoadPair(const uint16_t* p, int sl,
+                                             bool reads) {
+  FragPair f;
+  if (reads) {
+    f.a = LoadF(p + sl * 16);
+    f.b = LoadF(p + 256 + sl * 16);
+  }
+  return f;
 }
 template<int TPB, int QM>  // QM 0: fp32 Q rows, 1: f16 pre-scaled Q rows, 2:
                            // f16 pre-scaled Q in the tile fragment layout
@@ -108,11 +108,12 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
     uint16_t* __restrict__ out, const Tile* __restrict__ tiles, uint32_t ntiles,
     uint32_t nkt, uint32_t ldo) {
   __shared__ __align__(16)
-      uint16_t sk[2][2 * 8 * 256];  // [buf][h(2)][c(8)][key16][dd16]
+      uint16_t sk[2 * 8 * 256];  // [h(2)][c(8)][key16][dd16]
   __shared__ __align__(16)
-      uint16_t sv[2][8 * 2 * 256];  // [buf][dt(8)][h(2)][dd16][m16]
+      uint16_t sv[8 * 2 * 256];  // [dt(8)][h(2)][dd16][m16]
   const int tid = threadIdx.x, lane = tid & 31, wave = tid >> 5, sl = lane & 15,
             hi = lane >> 4;
+  const bool reads = ((sl ^ hi) & 1) == 0;
   const uint32_t kvh = blockIdx.y, head = kvh * 2 + (wave & 1);
   constexpr int NT = 64 * TPB,
                 NL =
@@ -132,30 +133,29 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
   const int qpos = (int)t.pos0 + sl;
   v8f o[8] = {};
   float mx = -INFINITY, sum = 0.f;
-  uint4 rk[NL], rv[NL];
-#define RRA_GLOAD(J)                                                    \
+  uint4 rg[NL];  // the chunk of K or V on its way to LDS
+#define RRA_LOAD_K(J)                                              \
+  do {                                                             \
+    const uint16_t* ks_ =                                          \
+        kf + ((size_t)(kvh * nkt + kt0 + 2 * (J)) * 8) * 256;      \
+    _Pragma("unroll") for (int i = 0; i < NL; ++i) rg[i] =         \
+        *reinterpret_cast<const uint4*>(ks_ + (tid + NT * i) * 8); \
+  } while (0)
+#define RRA_LOAD_V(J)                                                   \
   do {                                                                  \
-    const uint16_t* ks_ =                                               \
-        kf + ((size_t)(kvh * nkt + kt0 + 2 * (J)) * 8) * 256;           \
-    _Pragma("unroll") for (int i = 0; i < NL; ++i) rk[i] =              \
-        *reinterpret_cast<const uint4*>(ks_ + (tid + NT * i) * 8);      \
     _Pragma("unroll") for (int i = 0; i < NL; ++i) {                    \
       const int idx = tid + NT * i, dt = idx >> 6, o8 = idx & 63;       \
-      rv[i] = *reinterpret_cast<const uint4*>(                          \
+      rg[i] = *reinterpret_cast<const uint4*>(                          \
           vf + ((size_t)((kvh * 8 + dt) * nkt + kt0 + 2 * (J))) * 256 + \
           o8 * 8);                                                      \
     }                                                                   \
   } while (0)
-#define RRA_LSTORE(B)                                                 \
-  do {                                                                \
-    _Pragma("unroll") for (int i = 0; i < NL; ++i) *                  \
-        reinterpret_cast<uint4*>(&sk[B][(tid + NT * i) * 8]) = rk[i]; \
-    _Pragma("unroll") for (int i = 0; i < NL; ++i) {                  \
-      const int idx = tid + NT * i, dt = idx >> 6, o8 = idx & 63;     \
-      *reinterpret_cast<uint4*>(&sv[B][dt * 512 + o8 * 8]) = rv[i];   \
-    }                                                                 \
+#define RRA_STORE(S)                                                \
+  do {                                                              \
+    _Pragma("unroll") for (int i = 0; i < NL; ++i) *                \
+        reinterpret_cast<uint4*>(&(S)[(tid + NT * i) * 8]) = rg[i]; \
   } while (0)
-  RRA_GLOAD(0);  // the chunk-0 loads are in flight while Q is read
+  RRA_LOAD_K(0);  // the chunk-0 loads are in flight while Q is read
   v16h qf[8];
 #pragma unroll
   for (int c = 0; c < 8; ++c) {
@@ -195,23 +195,24 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
                  : "+v"(qf[c]));  // pin the Q loads before the first barrier
                                   // (otherwise the compiler sinks them to the
                                   // first QK^T and exposes their latency)
-  RRA_LSTORE(0);
+  RRA_STORE(sk);
   __syncthreads();
   for (int j = 0; j < nch; ++j) {
-    const int cur = j & 1;
-    RRA_GLOAD(min(j + 1, nch - 1));  // branch-free (arrays under a conditional
-                                     // were demoted to scratch)
+    RRA_LOAD_V(j);
+    v16h pf[2] = {}, pd = {};
+    float corr = 1.f;
+    bool dj = false, anyd = false;
     if (j < mynch) {
       v8f s[2] = {};
 #pragma unroll
       for (int h = 0; h < 2; ++h)
 #pragma unroll
-        for (int c = 0; c < 8; ++c)
-          s[h] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
-              ((c & 1) == 0)
-                  ? LoadF(&sk[cur][(h * 8 + c) * 256 + sl * 16])
-                  : LoadFH(&sk[cur][(h * 8 + c) * 256 + sl * 16], hi),
-              qf[c], s[h]);
+        for (int c = 0; c < 8; c += 2) {
+          const FragPair k = LoadPair(&sk[(h * 8 + c) * 256], sl, reads);
+          s[h] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(k.a, qf[c], s[h]);
+          s[h] =
+              __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(k.b, qf[c + 1], s[h]);
+        }
       float tot[16], nmx = mx;
       // wave-uniform (scalar) condition: only the chunks that reach the tile's
       // diagonal, or a partial tile, need the mask
@@ -238,9 +239,8 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
         nmx = fmaxf(nmx, tot[i]);
       nmx = fmaxf(nmx, Swap16(nmx));
       const float shifted = nmx == -INFINITY ? 0.f : nmx;
-      const float corr = __builtin_amdgcn_exp2f(mx - shifted);
+      corr = __builtin_amdgcn_exp2f(mx - shifted);
       float sub = 0.f;
-      v16h pf[2];
       // Causal bit-invariance: a v_wmma 16-key sum is not neutral to a
       // zero-probability key (its V changes the rounding of the other terms),
       // so a query must never share a WMMA group with masked keys that carry
@@ -248,9 +248,8 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
       // position, unless it is the group's last key) is therefore taken out of
       // the WMMA (its P column is zeroed: an all-zero column leaves the
       // accumulator exact) and added on the VALU in a fixed order.
-      const bool dj = qvalid && (qpos >> 5) == j && (qpos & 15) != 15;
-      const bool anyd = __any(dj);
-      v16h pd = {};
+      dj = qvalid && (qpos >> 5) == j && (qpos & 15) != 15;
+      anyd = __any(dj);
 #pragma unroll
       for (int h = 0; h < 2; ++h) {
         uint32_t own[4];
@@ -290,6 +289,12 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
       sub += Swap16(sub);
       sum = sum * corr + sub;
       mx = nmx;
+    }
+    RRA_STORE(sv);
+    __syncthreads();
+    RRA_LOAD_K(min(j + 1, nch - 1));  // branch-free (arrays under a conditional
+                                      // were demoted to scratch)
+    if (j < mynch) {
       // o *= corr is the identity when corr is exactly 1 (the row maximum did
       // not move); lanes without a query are never stored.
       if (!__all(corr == 1.0f || !qvalid)) {
@@ -301,18 +306,21 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
       }
 #pragma unroll
       for (int dt = 0; dt < 8; ++dt) {
+        const FragPair v = LoadPair(&sv[dt * 2 * 256], sl, reads);
+        o[dt] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(v.a, pf[0], o[dt]);
+        o[dt] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(v.b, pf[1], o[dt]);
+      }
+      // Diagonal group on the VALU: O[d] += sum_kk P[kk] * V[kk][d] in fixed kk
+      // order (pd is zero for lanes without one). A loop of its own: a branch
+      // between two WMMA steps keeps the loads of the next one behind it.
+      if (anyd) {
+        const int hd = (qpos >> 4) & 1;
 #pragma unroll
-        for (int h = 0; h < 2; ++h)
-          o[dt] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
-              LoadF(&sv[cur][(dt * 2 + h) * 256 + sl * 16]), pf[h], o[dt]);
-        if (anyd) {  // diagonal group on the VALU: O[d] += sum_kk P[kk] *
-                     // V[kk][d] in fixed kk order (pd is zero for lanes without
-                     // one)
-          const int hd = (qpos >> 4) & 1;
+        for (int dt = 0; dt < 8; ++dt)
 #pragma unroll
           for (int e = 0; e < 8; ++e) {
             const uint4* vp = reinterpret_cast<const uint4*>(
-                &sv[cur][(dt * 2 + hd) * 256 + (2 * e + hi) * 16]);
+                &sv[(dt * 2 + hd) * 256 + (2 * e + hi) * 16]);
             union {
               uint4 u[2];
               _Float16 f[16];
@@ -325,17 +333,16 @@ __global__ __launch_bounds__(64 * TPB) void AttnKernelL(
               acc = __builtin_fmaf((float)pd[kk], (float)vv.f[kk], acc);
             o[dt][e] = acc;
           }
-        }
       }
     }
-    if (cur)
-      RRA_LSTORE(0);
-    else
-      RRA_LSTORE(1);
+    if (j + 1 >= nch)
+      break;
+    RRA_STORE(sk);
     __syncthreads();
   }
-#undef RRA_GLOAD
-#undef RRA_LSTORE
+#undef RRA_LOAD_K
+#undef RRA_LOAD_V
+#undef RRA_STORE
   if (qvalid) {
     const float inv = 1.0f / sum;
     uint16_t* op =

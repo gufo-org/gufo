@@ -64,6 +64,13 @@ if(GUFO_NPU_DESIGNS_AVAILABLE)
   set_tests_properties(npu_qwen3pre_device_test PROPERTIES LABELS "cpu;npu" SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
 endif()
 
+# Every order of steps of the protocol by which workgroups wait for each other.
+add_executable(qwen_waiting_kernels_model_test waiting_kernels_model_test.cpp)
+target_include_directories(qwen_waiting_kernels_model_test PRIVATE ${PROJECT_SOURCE_DIR})
+add_test(NAME qwen_waiting_kernels_model_test COMMAND qwen_waiting_kernels_model_test)
+set_tests_properties(qwen_waiting_kernels_model_test PROPERTIES
+  LABELS "cpu;families;qwen" TIMEOUT 120)
+
 # The BF16 kernels Qwen3-TTS, Qwen3-ASR and YuE2 share, against the arithmetic
 # of the reference kernels.
 if(TARGET gufo_qwen_eager)
@@ -72,6 +79,14 @@ if(TARGET gufo_qwen_eager)
   target_link_libraries(qwen_eager_kernels_hip_test PRIVATE gufo_qwen_eager)
   add_test(NAME qwen_eager_kernels_hip_test COMMAND qwen_eager_kernels_hip_test)
   set_tests_properties(qwen_eager_kernels_hip_test PROPERTIES
+    LABELS "families;qwen;hip;gpu;rdna35;quality;exact"
+    SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 300)
+
+  # The programs whose workgroups wait for each other, stopped at every stage.
+  add_executable(qwen_eager_program_hip_test eager_program_hip_test.cpp)
+  target_link_libraries(qwen_eager_program_hip_test PRIVATE gufo_qwen_eager)
+  add_test(NAME qwen_eager_program_hip_test COMMAND qwen_eager_program_hip_test)
+  set_tests_properties(qwen_eager_program_hip_test PROPERTIES
     LABELS "families;qwen;hip;gpu;rdna35;quality;exact"
     SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 300)
 endif()

@@ -18,8 +18,10 @@ namespace gufo::server {
 // host memory, the prompt-cache budget still to commit (`pending`, logged
 // with what the backing committed, which may be less than it prepared).
 // `resources` holds the `backing_bytes`; `budget` is the prompt cache's, for
-// the log. Both ranks of a TP pair do this for their own store.
-void FitExpertCache(const ext::TextRunnerExpertCacheClaim& claim,
+// the log. Both ranks of a TP pair do this for their own store. Throws when
+// filling the cache cost `runner` its GPU (CheckExpertFit).
+void FitExpertCache(const ext::TextModelRunner& runner,
+                    const ext::TextRunnerExpertCacheClaim& claim,
                     const cache::ComponentCacheResources& resources,
                     std::size_t backing_bytes, std::size_t budget);
 

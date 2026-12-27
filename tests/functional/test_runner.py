@@ -1485,14 +1485,12 @@ class FunctionalRunnerTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no announced peak"):
                 functional.check_memory_peak("log", incomplete, 30300)
 
-    def test_npu_server_must_not_announce_a_need(self):
-        loaded = "[loader] event=load_completed kind=asr model=m"
-        functional.check_no_memory_need("log", [loaded])
-        with self.assertRaisesRegex(ValueError, "leaves its NPU memory out"):
-            functional.check_no_memory_need(
-                "log", [loaded, "[loader] event=model_need kind=asr announced_mib=1"])
-        with self.assertRaisesRegex(ValueError, "no completed load"):
-            functional.check_no_memory_need("log", [])
+    def test_npu_server_names_the_engine_that_counts_its_npu_memory(self):
+        line = ("[loader] event=model_need kind=asr announced_mib=5400 held_mib={} "
+                "difference_mib={} npu_mib=5400 error_mib=1024")
+        functional.check_memory_need("log", [line.format(5410, 10)])
+        with self.assertRaisesRegex(ValueError, "qwen3_asr/npu/runtime.cpp"):
+            functional.check_memory_need("log", [line.format(6000, 600)])
 
     def test_memory_need_files_are_the_engines_that_announce(self):
         root = Path(functional.__file__).resolve().parents[2]

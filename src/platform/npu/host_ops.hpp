@@ -144,6 +144,11 @@ void SoftmaxRowBf16(std::uint16_t* x, std::size_t n, std::size_t lo,
 /// Dot product and y += a x, vectorized.
 [[nodiscard]] float Dot(const float* a, const float* b, std::size_t n);
 void Axpy(float a, const float* x, float* y, std::size_t n);
+/// Axpy(a[p][i], x[i], y[p], n) for every i < rows in order, with the same
+/// bits, for `points` rows y[p] of n values; a[p] starts at a + p * a_stride.
+/// On the calling thread.
+void AxpyRows(const float* a, std::size_t a_stride, const float* x,
+              std::size_t rows, float* y, std::size_t n, std::size_t points);
 /// y[r] = x . w[r] for the rows of a bf16 matrix [rows][n], on the calling
 /// thread.
 void DotRowsBf16(const float* x, const std::uint16_t* w, std::size_t rows,

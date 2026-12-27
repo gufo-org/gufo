@@ -743,7 +743,7 @@ TpExecutor::TpExecutor(
                          std::to_string(store.ram_bytes) + " disk_mirror=" +
                          (store.disk_directory.empty() ? "off" : "on"));
   // Rank 0's cache does the same for its own experts, if it streams them.
-  FitExpertCache(claim.expert_cache, *resources_, store.ram_bytes,
+  FitExpertCache(*runner_, claim.expert_cache, *resources_, store.ram_bytes,
                  store.ram_bytes);
   const bool disk_tier = !store.disk_directory.empty();
   store_ = std::make_unique<cache::TpPeerStore>(resources_->allocate,

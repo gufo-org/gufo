@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 
@@ -61,6 +62,22 @@ int main() {
               name + " official feature mismatch at " + std::to_string(i) +
                   ": " + std::to_string(error));
       }
+    }
+    // Frames are transformed side by side. A frame has the same bits in every
+    // place, and whatever its neighbours are.
+    const auto noise = Waveform(16000, "noise");
+    const auto whole = model::ProcessAudio(noise);
+    for (std::size_t skipped = 1; skipped <= 9; ++skipped) {
+      const auto later =
+          model::ProcessAudio(std::span(noise).subspan(skipped * 160));
+      const std::size_t frames = later.soft_tokens() * 4 - 4;
+      Check(frames > 80, "shifted waveform is too short");
+      // The first frame begins before the waveform.
+      for (std::size_t i = model::kAudioMelBins;
+           i < frames * model::kAudioMelBins; ++i)
+        Check(
+            later.values[i] == whole.values[skipped * model::kAudioMelBins + i],
+            "a frame's features depend on its place");
     }
     for (const auto& waveform :
          {std::vector<float>{}, std::vector<float>(model::kMaxAudioSamples + 1),

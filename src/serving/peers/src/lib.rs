@@ -66,6 +66,9 @@ pub struct Machine {
     pub available_bytes: u64,
     /// GPU memory of all processes.
     pub gpu_used_bytes: u64,
+    /// The part of `gpu_used_bytes` that has no pages yet, so it still counts as
+    /// available. 0 where the kernel does not tell.
+    pub gpu_pending_bytes: u64,
     /// What is left of what the driver lets the GPU have.
     pub gpu_free_bytes: u64,
     /// A file cache can be given back that `available_bytes` leaves out.
@@ -75,7 +78,10 @@ pub struct Machine {
 /// The memory of this process.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Memory {
+    /// By the kernel's count, on the GPU and the NPU.
     pub held_bytes: u64,
+    /// The part of it on the NPU, which is not in the GPU memory of [`Machine`].
+    pub npu_bytes: u64,
     /// Managed memory it has taken, which the kernel does not count above.
     pub managed_bytes: u64,
     /// Promised to sessions and the prompt cache, and not taken yet.
@@ -93,6 +99,8 @@ pub struct Need {
     pub bytes: u64,
     /// The part of it that is managed memory.
     pub managed_bytes: u64,
+    /// The part of it on the NPU.
+    pub npu_bytes: u64,
     /// The largest error of the number measured in this setup; none when it was
     /// never measured.
     pub error_bytes: Option<u64>,

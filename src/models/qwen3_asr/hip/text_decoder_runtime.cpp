@@ -1482,12 +1482,15 @@ struct TextDecoderHipRuntime::Impl {
       EnsureBatchedLogits(batch);
       out_logits = batched_logits.get();
     }
-    LaunchHead(programmed ? static_cast<const hip_bfloat16*>(
-                                decode_program.normalized())
-                          : bfloat16_scratch.get(),
-               out_logits, batch);
-    Choose(out_logits, batch);
-    const std::vector<TextChoice> chosen = ReadChoices(batch);
+    std::vector<TextChoice> chosen;
+    do {
+      LaunchHead(programmed ? static_cast<const hip_bfloat16*>(
+                                  decode_program.normalized())
+                            : bfloat16_scratch.get(),
+                 out_logits, batch);
+      Choose(out_logits, batch);
+      chosen = ReadChoices(batch);
+    } while (programmed && decode_program.Continue(stream));
     std::ranges::transform(chosen, next_tokens.begin(), &TextChoice::token);
 
     for (std::size_t b = 0U; b < batch; ++b) {

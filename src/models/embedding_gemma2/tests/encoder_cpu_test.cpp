@@ -124,12 +124,13 @@ bool TestEncoder() {
   const Model model;
   const gemma::reference::CpuEncoder reference(model.config, model.store);
   gemma::npu::CpuEncoder encoder(model.config, model.store);
-  // One row, odd ones, and with the last more rows than a thread's block each.
+  // One row, odd ones, and together so many that each thread keeps its rows,
+  // a number that is no multiple of theirs.
   std::vector<std::uint32_t> tokens;
   std::vector<std::size_t> starts{0};
   std::uniform_int_distribution<std::uint32_t> any(0,
                                                    model.config.vocab_size - 1);
-  for (const std::size_t length : {1, 2, 13, 40, 100}) {
+  for (const std::size_t length : {1, 2, 13, 40, 100, 128, 31, 120}) {
     for (std::size_t i = 0; i < length; ++i)
       tokens.push_back(any(rng));
     starts.push_back(tokens.size());
@@ -163,8 +164,11 @@ bool TestPatchAttention() {
   }
   std::normal_distribution<float> normal;
   bool ok = true;
-  // Neither is a whole number of vectors; the smaller one reuses the buffers.
-  for (const auto& [rows, columns] : {std::pair{9, 21}, std::pair{6, 9}}) {
+  // None is a whole number of vectors; the last panel of keys has 4, 1, 3 and 2
+  // of them. The smaller ones reuse the buffers.
+  for (const auto& [rows, columns] :
+       {std::pair{9, 21}, std::pair{9, 15}, std::pair{9, 12}, std::pair{6, 9},
+        std::pair{6, 3}}) {
     const std::size_t patches = std::size_t(rows) * std::size_t(columns);
     std::vector<std::uint16_t> qkv(patches * 3 * kW), context(patches * kW);
     std::ranges::generate(qkv, [&] { return Bits(normal(rng)); });

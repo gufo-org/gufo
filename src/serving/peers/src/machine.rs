@@ -17,6 +17,8 @@ struct Meminfo {
     cma_total: u64,
     /// The page cache, active and inactive.
     file: u64,
+    /// The pages that GPU memory has, from Linux 7.1 on.
+    gpu_active: Option<u64>,
 }
 
 /// The unsigned number `word` starts with; `None` without one or beyond 64 bits.
@@ -40,6 +42,7 @@ impl Meminfo {
                 "MemAvailable:" => available = Some(kib),
                 "CmaFree:" => found.cma_free = kib,
                 "CmaTotal:" => found.cma_total = kib,
+                "GPUActive:" => found.gpu_active = Some(kib),
                 "Active(file):" | "Inactive(file):" => found.file = found.file.saturating_add(kib),
                 _ => {}
             }
@@ -90,10 +93,15 @@ fn describe(mountinfo: &str, meminfo: &str, cards: &[Gtt], hidden_cache: bool) -
     if largest.vram_bytes >= largest.total_bytes {
         return None;
     }
+    let used = cards.iter().fold(0u64, |used, card| used.wrapping_add(card.used_bytes));
     Some(Machine {
         total_bytes: bytes(memory.total),
         available_bytes: memory.available_bytes(),
-        gpu_used_bytes: cards.iter().fold(0, |used, card| used.wrapping_add(card.used_bytes)),
+        gpu_used_bytes: used,
+        // The driver books a buffer as a whole and then takes its pages, which
+        // can last seconds. Memory booked after the first text was read counts
+        // as pending, which is how that text shows it.
+        gpu_pending_bytes: memory.gpu_active.map_or(0, |pages| used.saturating_sub(bytes(pages))),
         gpu_free_bytes: largest.total_bytes.saturating_sub(largest.used_bytes),
         hidden_cache,
     })
@@ -192,10 +200,18 @@ mod tests {
                 total_bytes: 128 * GIB,
                 available_bytes: 100 * GIB,
                 gpu_used_bytes: 21 * GIB,
+                gpu_pending_bytes: 0,
                 gpu_free_bytes: 100 * GIB,
                 hidden_cache: true,
             })
         );
+        // 15 of the 21 GiB have pages; more pages than booked leave nothing.
+        let pending = |pages: u64| {
+            let meminfo = format!("{meminfo}GPUActive: {} kB\nGPUReclaim: 8 kB\n", pages << 20);
+            let cards = [card(16, 1, 8), card(120, 20, 1)];
+            describe(HOST, &meminfo, &cards, false).unwrap().gpu_pending_bytes
+        };
+        assert_eq!((pending(15), pending(30)), (6 * GIB, 0));
         // The first of two equal cards.
         assert_eq!(found(&[card(64, 4, 0), card(64, 9, 0)]).unwrap().gpu_free_bytes, 60 * GIB);
         assert_eq!(found(&[card(8, 9, 0)]).unwrap().gpu_free_bytes, 0);

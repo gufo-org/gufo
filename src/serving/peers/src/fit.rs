@@ -57,23 +57,27 @@ pub(crate) enum Step {
 /// were at most 400 MiB for each session where measured, which the reserve
 /// covers. Weights in
 /// managed memory are left out: the kernel does not count them for a process, so
-/// nobody can tell how many are there already.
+/// nobody can tell how many are there already. So is what is needed on the NPU:
+/// it is gone from the available memory as soon as it is taken, no number of the
+/// machine shows it, and a server tells it up to a second later.
 fn rest(peer: &Peer) -> (u64, u64) {
     let status = &peer.status;
     match status.need_error_bytes {
-        Some(error)
-            if peer.responding
-                && (status.state == "loading"
-                    || (status.state == "ready" && status.later_bytes != 0)) =>
-        {
+        Some(error) if peer.responding && status.takes_more() => {
             let counted = status
                 .need_bytes
                 .saturating_sub(status.managed_bytes)
+                .saturating_sub(status.need_npu_bytes)
                 .saturating_add(status.later_bytes);
-            (counted.saturating_sub(status.held_bytes), error)
+            (counted.saturating_sub(on_gpu(status)), error)
         }
         _ => (0, 0),
     }
+}
+
+/// What the kernel counts for a server as GPU memory.
+fn on_gpu(status: &Status) -> u64 {
+    status.held_bytes.saturating_sub(status.npu_bytes)
 }
 
 /// What a server takes, with what the kernel does not count for it once that is
@@ -122,11 +126,12 @@ pub(crate) fn shortage<'a>(
     let mut wanted = peak.saturating_sub(mine);
     let mut returned = 0u64;
     // By the kernel's count, to compare with its count for the machine.
-    let mut held = own.held_bytes;
+    let mut held = own.held_bytes.saturating_sub(own.npu_bytes);
     let mut used = mine;
     let mut users = Vec::new();
     // What stopping each server brings that `room` does not have already.
     let mut gains = Vec::new();
+    let mut coming = 0u64;
     for peer in others {
         let status = &peer.status;
         // An older version: its caches may give back anything.
@@ -145,28 +150,39 @@ pub(crate) fn shortage<'a>(
         };
         let (rest_bytes, rest_error) = rest(peer);
         wanted = wanted.saturating_add(rest_bytes);
+        coming = coming.saturating_add(rest_bytes);
         error = error.saturating_add(rest_error);
         returned = returned.saturating_add(returns);
-        held = held.saturating_add(status.held_bytes);
+        let on_gpu = on_gpu(status);
+        held = held.saturating_add(on_gpu);
         used = used.saturating_add(taken);
         let name = name(status);
         let gain = taken.saturating_sub(returns).saturating_add(rest_bytes);
         // The GPU gets only what the kernel counts.
-        gains.push((name.clone(), gain, status.held_bytes.saturating_sub(returns)));
+        gains.push((name.clone(), gain, on_gpu.saturating_sub(returns)));
         users.push(User { name, held_bytes: taken, rest_bytes, ready: status.state == "ready" });
     }
     // GPU memory of processes that are not on the bus. One may be a server of
     // another user, whose caches nobody tells. This also evens out what a
     // server took since it last told: that is missing from the available
-    // memory already and still counted in its rest.
-    returned = returned.saturating_add(machine.gpu_used_bytes.saturating_sub(held));
+    // memory already and still counted in its rest. What has no pages yet is not
+    // missing there, so it must not come back on top. It is left in as far as it
+    // cannot belong to the servers that still take memory: a driver may book memory that
+    // never gets pages of its own.
+    let unlisted = machine.gpu_used_bytes.saturating_sub(held);
+    returned =
+        returned.saturating_add(unlisted - unlisted.min(machine.gpu_pending_bytes).min(coming));
     let in_machine = wanted.saturating_sub(machine.available_bytes.saturating_add(returned));
     // Beside managed weights the rest still has to find room on the GPU. Without
     // them there was room for all, or it goes to managed memory piece by piece.
     let on_gpu = if need.managed_bytes == 0 {
         0
     } else {
-        let rest = peak.saturating_sub(need.managed_bytes).saturating_sub(own.held_bytes);
+        // What it needs on the NPU is no matter of the GPU.
+        let rest = peak
+            .saturating_sub(need.managed_bytes)
+            .saturating_sub(need.npu_bytes)
+            .saturating_sub(own.held_bytes.saturating_sub(own.npu_bytes));
         rest.saturating_sub(machine.gpu_free_bytes.saturating_add(returned))
     };
     let missing = in_machine.max(on_gpu);

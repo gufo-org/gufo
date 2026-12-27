@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "src/ext/host_budget.hpp"
+#include "src/platform/os/pages.hpp"
 #include "src/runtime/cache/checkpoint_events.hpp"
 #include "src/runtime/cache/component_resources.hpp"
 #include "src/runtime/cache/disk_catalog.hpp"
@@ -747,6 +748,29 @@ inline void LogDeferredBacking(const cache::ComponentCacheResources& resources,
           ext::DescribeHostMemory(ext::SampleHostMemory()) +
           ", the cache grows once the host frees memory; use "
           "--cache-ram-bytes off to disable it");
+}
+
+// Called once the expert cache was filled up to `grant` bytes. After a failed
+// fill the model still serves, reading its misses as they come, but not without
+// the GPU, which a fill can cost on Windows. Losing it before the first
+// allocation leaves an empty cache and no failure, so this always asks.
+inline void CheckExpertFit(const TextModelRunner& runner, std::uint64_t grant,
+                           bool fitted) {
+  if (!fitted)
+    Logger::Warn(
+        "cache",
+        "schema=component-cache-v1 event=expert_cache_fit_failed grant_bytes=" +
+            std::to_string(grant));
+  if (runner.DeviceUsable())
+    return;
+  const std::string_view more =
+      platform::DevicePagesUseHostMemory()
+          ? ""
+          : ", or raise Variable Graphics Memory in AMD Software";
+  throw std::runtime_error(
+      "the GPU was lost while the expert cache was filled (granted " +
+      std::to_string(grant) + " bytes): use a smaller --expert-cache-bytes" +
+      std::string(more));
 }
 
 inline void LogRestoreFailure(std::size_t tokens,

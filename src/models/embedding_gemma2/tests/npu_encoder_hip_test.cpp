@@ -5,13 +5,17 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "src/models/embedding_gemma2/audio_processor.hpp"
 #include "src/models/embedding_gemma2/hip/encoder_runtime.hpp"
 #include "src/models/embedding_gemma2/npu/encoder_npu.hpp"
 #include "src/models/embedding_gemma2/tokenizer.hpp"
@@ -24,8 +28,9 @@ using Embeddings = std::vector<std::vector<float>>;
 namespace {
 
 // 1 - the cosine to the GPU's, with room for the noise of bfp16: rounding
-// anything differently moves a text's by a third. Images are more sensitive.
-constexpr double kWorstText = 7e-4, kWorstImage = 2.5e-3;
+// anything differently moves a text's by a third. Images and sounds are more
+// sensitive.
+constexpr double kWorstText = 7e-4, kWorstImage = 2.5e-3, kWorstAudio = 5e-3;
 // A dispatch per product rounds every one's input and output to bf16.
 constexpr double kWorstPerProduct = 1.5e-3;
 
@@ -66,6 +71,30 @@ EncoderSequence ImageText(const embedding_gemma2::Tokenizer& tokenizer,
   return sequence;
 }
 
+// Tones that come and go, as a clip of `samples` in a text.
+EncoderSequence AudioText(const embedding_gemma2::Tokenizer& tokenizer,
+                          std::size_t samples) {
+  std::vector<float> waveform(samples);
+  for (std::size_t i = 0; i < samples; ++i) {
+    const float t = float(i) / 16000.0F;
+    waveform[i] = 0.3F * std::sin(1380.0F * t) * std::sin(9.0F * t) +
+                  0.2F * std::sin(5200.0F * t * (1.0F + 0.1F * t));
+  }
+  auto features = embedding_gemma2::ProcessAudio(waveform);
+  EncoderSequence sequence{.tokens = tokenizer.Encode("a sound: "),
+                           .images = {},
+                           .audio = {},
+                           .is_cancelled = {}};
+  const std::uint32_t end = sequence.tokens.back();
+  const std::size_t offset = sequence.tokens.size() - 1;
+  sequence.tokens.resize(offset);
+  sequence.tokens.resize(offset + features.soft_tokens(),
+                         embedding_gemma2::kAudioTokenId);
+  sequence.tokens.push_back(end);
+  sequence.audio.push_back({.offset = offset, .features = std::move(features)});
+  return sequence;
+}
+
 }  // namespace
 
 int main() {
@@ -97,9 +126,9 @@ int main() {
   std::vector<EncoderSequence> sequences;
   // Up to 128 tokens on the CPU, then every variant of the layers' design.
   for (const std::size_t tokens :
-       {8,    60,   128,  129,  256,  300,  384,  500,  512,  513,
-        768,  900,  1024, 1300, 1536, 1900, 2048, 2300, 2560, 2561,
-        3072, 3400, 3900, 4097, 5000, 6144, 7000, 7168, 8192}) {
+       {8,    60,   128,  129,  256,  300,  384,  500,  512,  513,  570,
+        600,  640,  768,  900,  1024, 1300, 1536, 1900, 2048, 2300, 2560,
+        2561, 3072, 3400, 3900, 4097, 5000, 6144, 7000, 7168, 8192}) {
     EncoderSequence& s = sequences.emplace_back();
     s.tokens.push_back(words.front());
     // Each text starts elsewhere in the paragraph.
@@ -109,6 +138,12 @@ int main() {
   }
   sequences.push_back(ImageText(*tokenizer, 48, 48));
   sequences.push_back(ImageText(*tokenizer, 12, 21));
+
+  const std::size_t image = sequences.size() - 2;
+  // A frame, some, more than a band of the NPU's rows, and lengths that leave
+  // padded frames at the end.
+  for (const std::size_t samples : {161, 16000, 57000, 351234})
+    sequences.push_back(AudioText(*tokenizer, samples));
 
   Embeddings expected, together;
   if (!gpu->EmbedMultimodal(sequences, &expected, &error) ||
@@ -131,13 +166,75 @@ int main() {
     const bool same = alone[0] == together[i];
     std::printf("%5zu tokens%s: 1 - cosine %.6f%s\n",
                 sequences[i].tokens.size(),
-                sequences[i].images.empty() ? "" : " with an image", loss,
-                same ? "" : ", another embedding alone");
+                !sequences[i].images.empty()  ? " with an image"
+                : !sequences[i].audio.empty() ? " with a sound"
+                                              : "",
+                loss, same ? "" : ", another embedding alone");
     ok = ok && same &&
-         loss < (sequences[i].images.empty() ? kWorstText : kWorstImage);
+         loss < (!sequences[i].images.empty()  ? kWorstImage
+                 : !sequences[i].audio.empty() ? kWorstAudio
+                                               : kWorstText);
     total += loss;
   }
   std::printf("mean %.6f\n", total / double(sequences.size()));
+
+  // An image that is given up between two layers leaves nothing behind for the
+  // next one.
+  EncoderSequence stopped = sequences[image];
+  int layers = 5;
+  stopped.is_cancelled = [&] { return --layers < 0; };
+  Embeddings none, after;
+  if (npu->EmbedMultimodal({stopped}, &none, &error) || layers >= 0 ||
+      !npu->EmbedMultimodal({sequences[image]}, &after, &error) ||
+      after[0] != together[image]) {
+    std::printf("an image after a cancelled one: another embedding\n");
+    ok = false;
+  }
+
+  // Texts, which begin with some layers when the NPU is idle, an image and a
+  // sound at the same time.
+  std::vector<std::thread> clients;
+  std::atomic<int> wrong{};
+  for (const std::size_t i :
+       {std::size_t{3}, std::size_t{7}, std::size_t{15}, image + 1, image + 2})
+    clients.emplace_back([&, i] {
+      for (int round = 0; round < 8; ++round) {
+        Embeddings one;
+        std::string failure;
+        if (!npu->EmbedMultimodal({sequences[i]}, &one, &failure) ||
+            one[0] != together[i])
+          ++wrong;
+        std::this_thread::sleep_for(std::chrono::milliseconds(i % 5 * 4));
+      }
+    });
+  for (std::thread& client : clients)
+    client.join();
+  if (wrong > 0) {
+    std::printf("%d other embeddings beside other requests\n", wrong.load());
+    ok = false;
+  }
+
+  // Without shorter ones, which would take their places, three of these share a
+  // dispatch.
+  std::vector<std::size_t> which;
+  std::vector<EncoderSequence> thirds;
+  for (std::size_t i = 0; i < sequences.size(); ++i)
+    if (sequences[i].images.empty() && sequences[i].audio.empty() &&
+        sequences[i].tokens.size() > 512 && sequences[i].tokens.size() <= 640) {
+      which.push_back(i);
+      thirds.push_back(sequences[i]);
+    }
+  Embeddings shared;
+  if (!npu->EmbedMultimodal(thirds, &shared, &error)) {
+    std::printf("FAIL: %s\n", error.c_str());
+    return 1;
+  }
+  for (std::size_t i = 0; i < which.size(); ++i)
+    if (shared[i] != together[which[i]]) {
+      std::printf("%zu tokens: another embedding among three\n",
+                  thirds[i].tokens.size());
+      ok = false;
+    }
 
   npu.reset();
   npu = embedding_gemma2::npu::Encoder::Create(model, &error,
@@ -148,7 +245,7 @@ int main() {
   }
   double worst = 0;
   for (std::size_t i = 0; i < sequences.size(); ++i)
-    if (sequences[i].images.empty())
+    if (sequences[i].images.empty() && sequences[i].audio.empty())
       worst = std::max(worst, Loss(together[i], expected[i]));
   std::printf("a dispatch per product: 1 - cosine up to %.6f\n%s\n", worst,
               ok && worst < kWorstPerProduct ? "PASS" : "FAIL");

@@ -16,6 +16,10 @@ struct GpuLocalBudget {
   /// such as Variable Graphics Memory), which the host does not see. 0 when
   /// unknown.
   std::uint64_t dedicated_bytes{0};
+  /// The most host RAM the adapter may use beside it (DXGI's
+  /// SharedSystemMemory), over all processes: half of the RAM Windows sees.
+  /// 0 when unknown.
+  std::uint64_t shared_bytes{0};
 };
 
 /// Budget and current usage of the local memory segment group of the GPU

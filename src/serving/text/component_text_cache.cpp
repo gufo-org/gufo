@@ -937,7 +937,7 @@ struct ComponentTextCache::Impl {
       ledger.ConstrainLimits({ram + staging, ram, staging, ram});
     }
     budget = ram_enabled ? ram : 0;
-    FitExpertCache(experts, *resources, ram, budget);
+    FitExpertCache(*this->runner, experts, *resources, ram, budget);
     if (options) {
       const auto* testing = disk_metadata_testing;
       disk_metadata_allowance = testing ? testing->allowance_bytes

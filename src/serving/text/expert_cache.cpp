@@ -5,6 +5,7 @@
 #include <string>
 
 #include "src/runtime/logging/logging.hpp"
+#include "src/serving/text/component_cache_support.hpp"
 #include "src/serving/text/component_text_cache.hpp"
 #if defined(ENGINE_ENABLE_HIP)
 #include "src/runtime/hip/expert_stream/store.hpp"
@@ -12,7 +13,8 @@
 
 namespace gufo::server {
 
-void FitExpertCache(const ext::TextRunnerExpertCacheClaim& claim,
+void FitExpertCache(const ext::TextModelRunner& runner,
+                    const ext::TextRunnerExpertCacheClaim& claim,
                     const cache::ComponentCacheResources& resources,
                     std::size_t backing_bytes, std::size_t budget) {
   if (!claim.store)
@@ -39,7 +41,7 @@ void FitExpertCache(const ext::TextRunnerExpertCacheClaim& claim,
                                       ? resources.committed_backing_bytes()
                                       : prepared;
   const std::uint64_t cached = claim.store->GetStats().cache_bytes;
-  const std::uint64_t available = claim.store->AvailableBytes();
+  const std::uint64_t available = claim.store->AvailableBytes(committed);
   const std::uint64_t keep =
       claim.headroom_bytes + (claim.store->InDeviceMemory() ? 0 : pending);
   const std::uint64_t grant = available > keep
@@ -56,12 +58,10 @@ void FitExpertCache(const ext::TextRunnerExpertCacheClaim& claim,
           " prompt_cache_committed_bytes=" + std::to_string(committed) +
           " prompt_cache_pending_bytes=" + std::to_string(pending) +
           " grant_bytes=" + std::to_string(grant));
-  if (!claim.store->Fit(grant))
-    Logger::Warn("cache",
-                 "schema=component-cache-v1 event=expert_cache_fit_failed "
-                 "grant_bytes=" +
-                     std::to_string(grant));
+  component_cache_detail::CheckExpertFit(runner, grant,
+                                         claim.store->Fit(grant));
 #else
+  (void)runner;
   (void)resources;
   (void)backing_bytes;
   (void)budget;

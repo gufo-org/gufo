@@ -42,7 +42,7 @@ std::atomic<unsigned> event_waits{}, event_records{};
 int fail_native_creation{-1};
 bool fail_event_record{};
 std::atomic<bool> fail_copy_after_submission{}, fail_event_wait{};
-std::atomic<bool> fail_stream_wait{}, fail_event_query{};
+std::atomic<bool> fail_stream_wait{}, fail_event_query{}, fail_stream_query{};
 
 // HIP calls enqueue bounded work here. Waiting for an event advances only its
 // recorded prefix, so a whole-stream drain cannot masquerade as a lease fence.
@@ -837,7 +837,7 @@ void SharedTransferConcurrentDrain() {
 
 void SharedTransferFailures() {
   using namespace gufo;
-  for (unsigned failure = 0; failure < 5; ++failure) {
+  for (unsigned failure = 0; failure < 6; ++failure) {
     native_creations = 0;
     hip::TransferPool pool(4, 2);
     auto failing = pool.TryAcquire();
@@ -855,6 +855,8 @@ void SharedTransferFailures() {
     fail_event_wait = failure == 2;
     fail_stream_wait = failure == 3;
     fail_event_query = failure == 4;
+    // An asynchronous stream error, which only the query reports.
+    fail_stream_query = failure == 5;
     try {
       auto done = failing->Copy(destination.data(), source.data(), 4,
                                 hip::CopyDirection::kDeviceToHost, 4);
@@ -866,7 +868,7 @@ void SharedTransferFailures() {
     }
     fail_event_record = false;
     fail_copy_after_submission = fail_event_wait = false;
-    fail_stream_wait = fail_event_query = false;
+    fail_stream_wait = fail_event_query = fail_stream_query = false;
     assert(failed && destination == source && peer_copy == source);
     assert(peer_done.Wait() == cache::TransferResult::kFailed);
     failing.reset();
@@ -1002,6 +1004,8 @@ hipError_t hipStreamSynchronize(hipStream_t stream) {
   return fail_stream_wait.exchange(false) ? hipErrorOutOfMemory : hipSuccess;
 }
 hipError_t hipStreamQuery(hipStream_t stream) {
+  if (fail_stream_query.exchange(false))
+    return hipErrorOutOfMemory;
   auto& native = *static_cast<NativeStream*>(stream);
   const std::lock_guard lock(native.mutex);
   return native.completed == native.submitted ? hipSuccess : hipErrorNotReady;

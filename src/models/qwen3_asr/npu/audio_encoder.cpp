@@ -165,10 +165,8 @@ AudioEncoderLayers AudioEncoderLayers::Open(gufo::npu::Device& device,
     if (!m.programs.contains(v.runs_on))
       m.programs[v.runs_on] =
           gufo::npu::Program::Load(device, stem(v.runs_on) + ".xclbin");
-    const auto words =
-        gufo::npu::ReadCompressedInstructions(stem(v.M) + ".bin.gz");
-    v.ins = m.programs[v.runs_on].AllocateInstructions(words.size());
-    v.ins.Assign(words);
+    v.ins = gufo::npu::LoadCompressedInstructions(device, m.programs[v.runs_on],
+                                                  stem(v.M) + ".bin.gz");
     m.variants.push_back(std::move(v));
   }
   if (m.variants.empty())

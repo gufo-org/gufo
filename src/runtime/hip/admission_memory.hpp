@@ -82,6 +82,25 @@ namespace gufo::hip {
   return hip_free > shared ? hip_free - shared : 0;
 }
 
+/// Host RAM a cache in managed memory may still grow into on such a GPU, where
+/// `held` bytes are managed or pinned already. Windows lets the GPU use only
+/// `local.shared_bytes` of the RAM, and a cache granted more lost the device
+/// instead of failing to allocate (#2609). The budget left also counts what
+/// spilled out of the dedicated memory, and `host_margin` keeps RAM for the OS.
+[[nodiscard]] inline std::uint64_t SharedFreeBytes(
+    const platform::GpuLocalBudget& local, std::uint64_t held,
+    std::uint64_t host_available, std::uint64_t host_margin) noexcept {
+  const auto left = [](std::uint64_t value, std::uint64_t amount) {
+    return value > amount ? value - amount : std::uint64_t{0};
+  };
+  const std::uint64_t free =
+      std::min(left(host_available, host_margin),
+               left(local.budget_bytes, local.usage_bytes));
+  return local.shared_bytes == 0
+             ? free
+             : std::min(free, left(local.shared_bytes, held));
+}
+
 /// Host RAM kept out of the state capacity on such a GPU. On a Strix Halo under
 /// Windows, a Flash-Next session costs about its state and lazy scratch, so one
 /// admitted at the limit leaves the OS about this much, more than the 4 GiB an

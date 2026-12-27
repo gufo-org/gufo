@@ -27,6 +27,8 @@ struct EncoderSequence {
   std::vector<SequenceImage> images;
   std::vector<SequenceAudio> audio;
   std::function<bool()> is_cancelled;
+  /// Set by the NPU encoder: one of three texts that share a dispatch.
+  bool is_third{false};
 };
 
 /// Packs the token sequences of concurrent text callers into shared device

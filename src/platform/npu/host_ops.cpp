@@ -569,6 +569,55 @@ void Axpy(float a, const float* x, float* y, std::size_t n) {
     y[i] += a * x[i];
 }
 
+#ifdef GUFO_NPU_HOST_AVX2
+namespace {
+
+// AxpyRows for kPoints rows of kVectors * 8 values, whose sums stay in
+// registers.
+template<int kPoints, int kVectors>
+void AxpyRowsBlock(const float* a, std::size_t a_stride, const float* x,
+                   std::size_t rows, float* y, std::size_t n) {
+  __m256 sums[kPoints][kVectors];
+  for (int p = 0; p < kPoints; ++p)
+    for (int v = 0; v < kVectors; ++v)
+      sums[p][v] = _mm256_loadu_ps(y + std::size_t(p) * n + v * 8);
+  for (std::size_t i = 0; i < rows; ++i)
+    for (int p = 0; p < kPoints; ++p) {
+      const __m256 factor =
+          _mm256_broadcast_ss(a + std::size_t(p) * a_stride + i);
+      for (int v = 0; v < kVectors; ++v)
+        sums[p][v] = _mm256_fmadd_ps(factor, _mm256_loadu_ps(x + i * n + v * 8),
+                                     sums[p][v]);
+    }
+  for (int p = 0; p < kPoints; ++p)
+    for (int v = 0; v < kVectors; ++v)
+      _mm256_storeu_ps(y + std::size_t(p) * n + v * 8, sums[p][v]);
+}
+
+}  // namespace
+#endif
+
+void AxpyRows(const float* a, std::size_t a_stride, const float* x,
+              std::size_t rows, float* y, std::size_t n, std::size_t points) {
+  std::size_t p = 0;
+#ifdef GUFO_NPU_HOST_AVX2
+  if (n % 32 == 0) {
+    // At most 12 of the 16 registers, and enough for two sums a cycle.
+    for (; p + 3 <= points; p += 3)
+      for (std::size_t c = 0; c < n; c += 32)
+        AxpyRowsBlock<3, 4>(a + p * a_stride, a_stride, x + c, rows,
+                            y + p * n + c, n);
+    for (; p < points; ++p)
+      for (std::size_t c = 0; c < n; c += 32)
+        AxpyRowsBlock<1, 4>(a + p * a_stride, a_stride, x + c, rows,
+                            y + p * n + c, n);
+  }
+#endif
+  for (; p < points; ++p)
+    for (std::size_t i = 0; i < rows; ++i)
+      Axpy(a[p * a_stride + i], x + i * n, y + p * n, n);
+}
+
 void RmsNormRows(const float* x, float* y, std::size_t rows, std::size_t dim,
                  const float* weight, float eps, float offset) {
   ParallelFor(rows,

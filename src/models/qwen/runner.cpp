@@ -708,8 +708,23 @@ public:
 
   [[nodiscard]] std::unique_ptr<ComponentCacheResources>
   CreateComponentCacheResources(cache::ResourceLedger& ledger,
-                                std::size_t ram) const override {
-    (void)ram;
+                                std::size_t /*ram*/) const override {
+    return MakeResources(ledger, std::nullopt);
+  }
+  [[nodiscard]] std::unique_ptr<ComponentCacheResources>
+  CreateComponentCacheResourcesForSessions(
+      cache::ResourceLedger& ledger, std::size_t /*ram*/,
+      std::size_t sessions) const override {
+    return MakeResources(ledger, hip::PlanComponentTransfers(sessions));
+  }
+  [[nodiscard]] std::unique_ptr<ComponentCacheResources> MakeResources(
+      cache::ResourceLedger& ledger,
+      std::optional<hip::ComponentTransferPlan> transfers) const {
+    auto hooks = HipComponentCacheHooks();
+    if (transfers) {
+      hooks.transfer_streams = transfers->native_streams;
+      hooks.transfer_leases = transfers->leases;
+    }
     auto resources = hip::CreateHipComponentCacheResources(
         std::make_unique<models::qwen::ContinuationAdapter>(
             model_, max_context_, component_identity_, execution_policy_,
@@ -720,7 +735,7 @@ public:
                 .policy = dflash_policy_,
                 .max_copy_rows = copy_rows_},
             &ledger),
-        ledger, HipComponentCacheHooks());
+        ledger, std::move(hooks));
     // Qwen's 256-row chunks are small. Preserve a bounded group before
     // waiting, instead of synchronizing every half-MiB range individually.
     resources->reassignment_batch_size = 16;
@@ -1576,7 +1591,7 @@ std::uint64_t AnnounceNeed(
       {.weight_bytes = shards.device_bytes + drafter.bytes() +
                        (vision ? vision->WeightBytes() : 0),
        .buffer_bytes = kRuntimeBytes + sessions * kSessionRuntimeBytes +
-                       hip::ComponentCacheHooks{}.transfer_streams *
+                       hip::PlanComponentTransfers(sessions).native_streams *
                            hip::kTransferStreamBytes,
        .state_bytes = sessions * (session.bytes() + (grows ? 0 : rows)),
        .host_bytes =
