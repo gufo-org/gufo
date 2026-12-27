@@ -240,6 +240,18 @@ bool HcCombineMoeF16(
     std::uint16_t* res16 = nullptr, bool res16_in = false,
     const hip::SteeringTerm& steer = {}, std::size_t xn_pad = 0,
     std::size_t expert_stride = 0);
+/// The same for F32 expert rows.
+bool HcCombineMoeF32(
+    float* res, const float* expert_out, const float* weights,
+    const float* shared_out, const float* gate, std::uint32_t gate_stride,
+    std::uint32_t used, const float* inject, std::uint32_t inject_parts,
+    const float* gamma, __half* xn, void* xn_q8, std::uint32_t n_tokens,
+    std::uint32_t hidden, std::uint32_t streams, float eps, hipStream_t stream,
+    const float* prior_out = nullptr, const float* prior_w = nullptr,
+    float* inject_out = nullptr, const float* inject_w = nullptr,
+    std::uint16_t* res16 = nullptr, bool res16_in = false,
+    const hip::SteeringTerm& steer = {}, std::size_t xn_pad = 0,
+    std::size_t expert_stride = 0);
 
 /// x[i] = silu(x[i] * scale), in place over `count` floats.
 void SiluScale(float* x, float scale, std::size_t count, hipStream_t stream);

@@ -1,3 +1,5 @@
+#include <utility>
+
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 
@@ -622,19 +624,27 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
     // The MoE epilogue was deferred to this combine (see Moe), and with it
     // the previous combine's residual update when that was deferred too.
     moe_pending_ = false;
+    const bool f32 = std::exchange(moe_pending_f32_, false);
     const auto* down = reinterpret_cast<const __half*>(s_.down_e);
     const float* fused_w = deferred ? fused_inject : nullptr;
-    std::uint16_t* res16 = res16_ok_ && res == s_.res ? s_.res16 : nullptr;
+    // Beside F32 expert rows the residual keeps its precision, too.
+    std::uint16_t* res16 =
+        res16_ok_ && !f32 && res == s_.res ? s_.res16 : nullptr;
     if (res16 == nullptr)
       EnsureRes32(n_tokens);
+    const auto combine = [&](auto launch, const auto* rows,
+                             std::size_t stride) {
+      return launch(res, rows, s_.weights, s_.shexp_out,
+                    s_.router + c.num_experts, c.num_experts + 1,
+                    c.num_experts_used, s_.inject, inject_parts_, gamma,
+                    s_.xn_half, s_.xn_q8t, n_tokens, c.hidden_size, c.hc_count,
+                    c.rms_eps, stream_, deferred ? s_.block_out : nullptr,
+                    deferred ? s_.hc_defer_w : nullptr, s_.inject, fused_w,
+                    res16, res16_live_, steer, XnHalfPad(), stride);
+    };
     if (wide_mixer_ && MatrixRows(n_tokens) &&
-        HcCombineMoeF16(
-            res, down, s_.weights, s_.shexp_out, s_.router + c.num_experts,
-            c.num_experts + 1, c.num_experts_used, s_.inject, inject_parts_,
-            gamma, s_.xn_half, s_.xn_q8t, n_tokens, c.hidden_size, c.hc_count,
-            c.rms_eps, stream_, deferred ? s_.block_out : nullptr,
-            deferred ? s_.hc_defer_w : nullptr, s_.inject, fused_w, res16,
-            res16_live_, steer, XnHalfPad(), expert_stride_)) {
+        (f32 ? combine(&HcCombineMoeF32, s_.down_e, 0)
+             : combine(&HcCombineMoeF16, down, expert_stride_))) {
       inject_fused_ = fused_w;
       if (res16 != nullptr)
         res16_live_ = true;
@@ -645,10 +655,16 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
       HcApplyDeferred(res, s_.block_out, s_.hc_defer_w, n_tokens, c.hidden_size,
                       stream_);
     }
-    MoeEpilogueVec4F16(down, s_.weights, s_.shexp_out,
-                       s_.router + c.num_experts, c.num_experts + 1,
-                       s_.block_out, n_tokens, c.num_experts_used,
-                       c.hidden_size, stream_, expert_stride_);
+    if (f32)
+      MoeEpilogueVec4(s_.down_e, s_.weights, s_.shexp_out,
+                      s_.router + c.num_experts, c.num_experts + 1,
+                      s_.block_out, n_tokens, c.num_experts_used, c.hidden_size,
+                      stream_);
+    else
+      MoeEpilogueVec4F16(down, s_.weights, s_.shexp_out,
+                         s_.router + c.num_experts, c.num_experts + 1,
+                         s_.block_out, n_tokens, c.num_experts_used,
+                         c.hidden_size, stream_, expert_stride_);
   }
   const bool defer_now = xn_half_ && defer && c.hc_count == 4;
   // A deferring F16 combine only reads the residual: it may stay BF16.
@@ -2897,6 +2913,11 @@ void Executor::MoeEpilogueRows(float* out, std::uint32_t n_tokens,
                          c.num_experts + 1, out, n_tokens, used, c.hidden_size,
                          stream_, expert_stride_);
     }
+  } else if (routed_int8_tiles_ != 0 && !KeepsOutputs() &&
+             MatrixRows(n_tokens) && out == s_.block_out) {
+    // As above, with F32 rows.
+    moe_pending_ = true;
+    moe_pending_f32_ = true;
   } else if (MatrixRows(n_tokens)) {
     MoeEpilogueVec4(s_.down_e, s_.weights, s_.shexp_out,
                     s_.router + c.num_experts, c.num_experts + 1, out, n_tokens,
@@ -2917,40 +2938,6 @@ void Executor::PendingMoeEpilogue(std::uint32_t n_tokens) const {
   MoeEpilogue(s_.down_e, s_.weights, s_.shexp_out, s_.router + c.num_experts,
               c.num_experts + 1, s_.block_out, n_tokens, c.num_experts_used,
               c.hidden_size, stream_);
-}
-
-bool Executor::KeepHiddenRow(Session& session, std::uint32_t row,
-                             std::string* error_msg) const {
-  if (!session.mtp_enabled_ || session.owner_ != this ||
-      row >= std::max(options_.max_speculative, max_copy_rows())) {
-    AssignError(error_msg, "invalid kept trunk hidden row");
-    return false;
-  }
-  if (row == 0)
-    return true;
-  const auto dim = std::size_t{config().HcDim()};
-  return Check(
-      hipMemcpyAsync(session.mtp_.target_hidden,
-                     session.mtp_.target_hidden + row * dim,
-                     dim * sizeof(float), hipMemcpyDeviceToDevice, stream_),
-      "kept hidden row", error_msg);
-}
-
-bool Executor::CopyTrunkHidden(const Session& session, std::span<float> hidden,
-                               std::string* error_msg) const {
-  if (!session.mtp_enabled_ || session.owner_ != this ||
-      session.position_ == 0 || hidden.empty() ||
-      hidden.size() % config().HcDim() != 0 ||
-      hidden.size() / config().HcDim() >
-          std::min(session.position_, options_.max_speculative)) {
-    AssignError(error_msg, "invalid trunk hidden diagnostic input");
-    return false;
-  }
-  return Check(hipMemcpyAsync(hidden.data(), session.mtp_.target_hidden,
-                              hidden.size_bytes(), hipMemcpyDeviceToHost,
-                              stream_),
-               "trunk hidden download", error_msg) &&
-         Drained("trunk hidden", error_msg);
 }
 
 bool Executor::MtpHead(const DeviceMixer& head, const float* res, bool token,

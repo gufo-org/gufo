@@ -2086,6 +2086,8 @@ private:
   bool wide_mixer_{false};
   /// Set by Moe when its epilogue is left for the combine that follows.
   mutable bool moe_pending_{false};
+  /// The pending epilogue has the F32 rows of the routed Q4_K kernel.
+  mutable bool moe_pending_f32_{false};
   /// A wide prefill layer may keep its residual as BF16 (s_.res16): the
   /// combines read and write it there; any other reader first expands it
   /// (EnsureRes32). res16_live_: s_.res16, not s_.res, holds the residual.

@@ -126,6 +126,7 @@ struct Executor::PinnedInputGuard {
       executor->defer_residual_ = false;
       executor->res_deferred_ = false;
       executor->moe_pending_ = false;
+      executor->moe_pending_f32_ = false;
       executor->DropReadyQ8();
     }
   }
@@ -1053,7 +1054,8 @@ bool Executor::FfnOutput(const DeviceLayer& l, std::uint32_t rows,
   // experts) and the shared expert's tiled Q8 rows, or its F16 rows
   // too when its projections are BF16 ones uploaded as F16 (Q8_K_XL):
   // then the mixer writes F16 rows alone. Custom MoeFfn stages and
-  // shared gate and up updates can read the F32 rows directly.
+  // shared gate and up updates can read the F32 rows directly, and the
+  // routed Q4_K kernel's quantizer does.
   const bool shexp_half =
       l.shexp_gate.f16_projection && l.shexp_up.f16_projection &&
       l.shexp_down.f16_projection && DenseF16Route(l.shexp_gate, rows) &&
@@ -1064,7 +1066,7 @@ bool Executor::FfnOutput(const DeviceLayer& l, std::uint32_t rows,
                       ((l.shexp_gate.type == GgmlType::kQ8_0 &&
                         l.shexp_up.type == GgmlType::kQ8_0) ||
                        shexp_half) &&
-                      !HasSharedInputLora(l);
+                      !HasSharedInputLora(l) && !Int8Experts(l);
   Combine(s_.res, l.hc_ffn.norm.f32(), rows, InjectWeights(l.hc_ffn),
           &l.hc_ffn);
   mix_next_ = &l.router;
@@ -1077,6 +1079,40 @@ bool Executor::FfnOutput(const DeviceLayer& l, std::uint32_t rows,
   if (!ok)
     moe_vec_pending_ = false;
   return ok;
+}
+
+bool Executor::KeepHiddenRow(Session& session, std::uint32_t row,
+                             std::string* error_msg) const {
+  if (!session.mtp_enabled_ || session.owner_ != this ||
+      row >= std::max(options_.max_speculative, max_copy_rows())) {
+    AssignError(error_msg, "invalid kept trunk hidden row");
+    return false;
+  }
+  if (row == 0)
+    return true;
+  const auto dim = std::size_t{config().HcDim()};
+  return Check(
+      hipMemcpyAsync(session.mtp_.target_hidden,
+                     session.mtp_.target_hidden + row * dim,
+                     dim * sizeof(float), hipMemcpyDeviceToDevice, stream_),
+      "kept hidden row", error_msg);
+}
+
+bool Executor::CopyTrunkHidden(const Session& session, std::span<float> hidden,
+                               std::string* error_msg) const {
+  if (!session.mtp_enabled_ || session.owner_ != this ||
+      session.position_ == 0 || hidden.empty() ||
+      hidden.size() % config().HcDim() != 0 ||
+      hidden.size() / config().HcDim() >
+          std::min(session.position_, options_.max_speculative)) {
+    AssignError(error_msg, "invalid trunk hidden diagnostic input");
+    return false;
+  }
+  return Check(hipMemcpyAsync(hidden.data(), session.mtp_.target_hidden,
+                              hidden.size_bytes(), hipMemcpyDeviceToHost,
+                              stream_),
+               "trunk hidden download", error_msg) &&
+         Drained("trunk hidden", error_msg);
 }
 
 const float* Executor::NextNorm(std::uint32_t il) const {
