@@ -20,9 +20,6 @@
 #include "src/runtime/mem/account.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/serving/text/component_text_cache.hpp"
-#if defined(ENGINE_ENABLE_HIP)
-#include "src/runtime/hip/expert_stream/store.hpp"
-#endif
 
 namespace gufo::server {
 
@@ -482,12 +479,9 @@ struct TextRunnerPool::Impl {
   // reserve applies.
   std::optional<std::uint64_t> ExpertReserve(
       const ext::HostMemorySample& sample) const {
-#if defined(ENGINE_ENABLE_HIP)
     if (const auto* store = validated.resources.expert_cache.store;
         store && !store->InDeviceMemory())
       return std::max<std::uint64_t>(sample.cma_free, store->FloorBytes());
-#endif
-    (void)sample;
     return std::nullopt;
   }
 
@@ -498,15 +492,11 @@ struct TextRunnerPool::Impl {
   // restore. The cgroup has no CMA pages: it is held to the floor itself.
   ext::HostMemorySample ExpertSample(ext::HostMemorySample sample,
                                      std::uint64_t reserve) const {
-#if defined(ENGINE_ENABLE_HIP)
     const auto floor = validated.resources.expert_cache.store->FloorBytes();
     const auto extra = reserve - std::min(reserve, floor);
     if (sample.cgroup_available <
         sample.available - std::min(sample.available, extra))
       sample.available = sample.cgroup_available + extra;
-#else
-    (void)reserve;
-#endif
     return sample;
   }
 
@@ -516,7 +506,6 @@ struct TextRunnerPool::Impl {
   // free again: more than the floor, the released bytes and a margin are
   // available. Updates `sample` after a release.
   void RelieveExperts(ext::HostMemorySample& sample, std::uint64_t reserve) {
-#if defined(ENGINE_ENABLE_HIP)
     auto* store = validated.resources.expert_cache.store;
     const std::uint64_t relief = ComponentTextCache::kHostPressureReliefBytes;
     if (sample.available < reserve) {
@@ -528,9 +517,9 @@ struct TextRunnerPool::Impl {
             "cache",
             "schema=component-cache-v1 event=expert_cache_release "
             "shortfall_bytes=" +
-                std::to_string(shortfall) + " released_bytes=" +
-                std::to_string(released) + " cache_bytes=" +
-                std::to_string(store->GetStats().cache_bytes) + " ms=" +
+                std::to_string(shortfall) +
+                " released_bytes=" + std::to_string(released) +
+                " cache_bytes=" + std::to_string(store->CacheBytes()) + " ms=" +
                 std::to_string(std::chrono::duration<double, std::milli>(
                                    std::chrono::steady_clock::now() - start)
                                    .count()) +
@@ -552,10 +541,6 @@ struct TextRunnerPool::Impl {
                      "raised_bytes=" +
                          std::to_string(raised) + " " +
                          ext::DescribeHostMemory(sample));
-#else
-    (void)sample;
-    (void)reserve;
-#endif
   }
   bool expert_pressure_reported{};
   static constexpr std::uint64_t kExpertRestoreMarginBytes = std::uint64_t{256}

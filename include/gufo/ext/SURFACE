@@ -215,6 +215,7 @@ src/runtime/cache/completion.hpp
 src/runtime/cache/component_resources.hpp
 src/runtime/cache/cost.hpp
 src/runtime/cache/disk.hpp
+src/runtime/cache/expert_cache.hpp
 src/runtime/cache/identity.hpp
 src/runtime/cache/ledger.hpp
 src/runtime/cache/slot.hpp
@@ -228,6 +229,7 @@ src/runtime/distributed/pair_communicator.hpp
 src/runtime/distributed/tp_all_reduce.hpp
 src/runtime/distributed/tp_communicator.hpp
 src/runtime/distributed/tp_exchange_kernels.hpp
+src/runtime/hip/address_space.hpp
 src/runtime/hip/admission_memory.hpp
 src/runtime/hip/admission_query.hpp
 src/runtime/hip/arch.hpp
@@ -245,6 +247,7 @@ src/runtime/hip/heap_placement.hpp
 src/runtime/hip/hip_utils.hpp
 src/runtime/hip/host_allocations.hpp
 src/runtime/hip/managed_alloc.hpp
+src/runtime/hip/remap_barrier_device.hpp
 src/runtime/hip/rocblas_gemm.hpp
 src/runtime/hip/scratch_arena.hpp
 src/runtime/hip/session_state.hpp
@@ -265,6 +268,7 @@ src/runtime/lora/steering_kernels.hpp
 src/runtime/lora/text_adapter.hpp
 src/runtime/mem/account.hpp
 src/runtime/mem/ledger.hpp
+src/runtime/mem/releasable.hpp
 src/runtime/mem/remap_barrier.hpp
 src/runtime/mem/shared_rows.hpp
 src/runtime/mem/state_declaration.hpp
