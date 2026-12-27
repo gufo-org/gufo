@@ -717,7 +717,10 @@ int ds41_v41_draw_rows(const float* logits, uint32_t n, uint32_t rows,
  * only the logits that can be selected: a two-bit sketch of the head, built
  * once, bounds the others. bounds holds n rows of floats; scratch is zeroed
  * before its first use. Every selected logit equals ds41_v41_gemv's (eight
- * slices). sketch_bytes is 0 for a head without a sketch. */
+ * slices). sketch_bytes is 0 for a head without a sketch.
+ * The head's rows are the tokens from `first` on. With `keys` in place of
+ * `tokens` each selection keeps its score, so the larger key of two halves of
+ * a head is the whole head's selection (ds41_v41_key_token). */
 #define DS41_V41_HEAD_SCREEN_SCRATCH_BYTES (128u * 1024u)
 uint64_t ds41_v41_head_sketch_bytes(int type, uint32_t rows, uint32_t k);
 int ds41_v41_head_sketch(int type, const void* w, uint32_t rows, uint32_t k,
@@ -725,7 +728,11 @@ int ds41_v41_head_sketch(int type, const void* w, uint32_t rows, uint32_t k,
 int ds41_v41_head_select(int type, const void* w, const void* sketch,
                          const float* x, uint32_t rows, uint32_t n,
                          const struct ds41_v41_draws* draws, float* bounds,
-                         void* scratch, int32_t* tokens);
+                         void* scratch, int32_t* tokens, uint32_t first,
+                         uint64_t* keys);
+static inline int32_t ds41_v41_key_token(uint64_t key) {
+  return key != 0 ? (int32_t)(0xFFFFFFFFu - (uint32_t)key) : -1;
+}
 /* tokens[index] = the first index of the largest finite x[v] + bias[v]
  * (bias may be NULL), or -1 when none is finite. */
 int ds41_v41_argmax_bias(const float* x, const float* bias, uint32_t n,

@@ -491,6 +491,9 @@ int ds41_decoder_eval_joint(ds41_decoder* const* decoders,
 /* Keeps the first `keep` (1 to n) tokens of the pending speculative batch,
  * leaving the state of an evaluation of exactly those tokens. */
 int ds41_decoder_commit(ds41_decoder* decoder, uint32_t keep);
+/* Whether the last evaluation selected its tokens without computing their
+ * logits; reading a row computes them. */
+bool ds41_decoder_selected_only(const ds41_decoder* decoder);
 
 /* Request LoRA. A layer's adapted projections; site = layer *
  * DS41_N_LORA_SITES + one of these. The output-LoRA names elsewhere
@@ -562,6 +565,9 @@ void ds41_session_set_write_hook(ds41_session* session,
 ds41_decoder* ds41_session_decoder(ds41_session* session);
 /* Whether the session holds evaluated state (false after a failed step). */
 bool ds41_session_valid(const ds41_session* session);
+/* Whether the frontier has logits to select from. The last step of a TP2 pair
+ * leaves none when it selected its token without them. */
+bool ds41_session_has_logits(const ds41_session* session);
 /* The evaluated tokens and the frontier logits (vocabulary floats). */
 const int* ds41_session_tokens(const ds41_session* session);
 float* ds41_session_logits(ds41_session* session);

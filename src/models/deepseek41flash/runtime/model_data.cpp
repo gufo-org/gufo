@@ -2333,7 +2333,14 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
       return 1;
     }
     /* Without a sketch every selection computes the whole head. */
-    (void)ds41_engine_prepare_head_sketch(e);
+    if (!ds41_engine_prepare_head_sketch(e) && e->tp &&
+        ds41_engine_head_sketch_bytes(e) != 0) {
+      /* The ranks of a pair select alike, or their exchanges would differ. */
+      fprintf(stderr, "ds41: failed to prepare the TP output head\n");
+      ds41_engine_close(e);
+      *out = NULL;
+      return 1;
+    }
     if (e->dspark) {
       if (!ds41_dspark_upload(e->dspark)) {
         fprintf(stderr, "ds41: DSpark drafter upload failed\n");

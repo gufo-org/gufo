@@ -4338,32 +4338,84 @@ bool replay_boundary(ds41_decoder* d, uint32_t il, int prev, uint32_t skip,
   return true;
 }
 
-/* Queues the selections of the n rows of d->xn into row_argmax (the draws
- * from row `at` on), without their logits where the head has a sketch. */
+/* The vocabulary projection of n rows. A TP2 rank projects its rows of the
+ * vocabulary and gathers the rest. */
+bool project(ds41_decoder* d, const float* x, float* logits, uint32_t n) {
+  const ds41_tensor* w = d->engine->weights->output;
+  if (!d->engine->tp)
+    return linear(d, w, x, logits, n);
+  float* own = static_cast<float*>(tp_own(d));
+  return linear(d, w, x, own, n) &&
+         tp_gather(d, own, logits, n, DS41_N_VOCAB, ds41_tp_split::kVocabRows,
+                   sizeof(float));
+}
+
+/* Whether selections take the head's sketch in place of its logits. */
+bool head_screened(const ds41_decoder* d) {
+  return d->engine->head_sketch && !d->lora;
+}
+
+/* A selection's key on a TP2 pair, in 32-bit words (ds41_v41_key_token). */
+constexpr uint32_t kKeyWords = sizeof(uint64_t) / sizeof(uint32_t);
+
+/* Queues the selections of the n rows of d->xn into row_argmax, without their
+ * logits where the head has a sketch. */
 bool head_select(ds41_decoder* d, const ds41_v41_draws& draws, uint32_t n) {
   const ds41_engine* e = d->engine;
   const ds41_tensor* w = e->weights->output;
-  if (e->head_sketch && !d->lora) {
+  if (head_screened(d)) {
     d->shared->selected_rows = n;
-    return ds41_v41_head_select((int)w->type, dev(d, w), e->head_sketch, d->xn,
-                                DS41_N_VOCAB, n, &draws, d->logits,
-                                e->head_scratch, d->row_argmax) == 0;
+    if (!e->tp)
+      return ds41_v41_head_select((int)w->type, dev(d, w), e->head_sketch,
+                                  d->xn, DS41_N_VOCAB, n, &draws, d->logits,
+                                  e->head_scratch, d->row_argmax, 0,
+                                  nullptr) == 0;
+    /* A TP2 rank selects among its vocabulary rows; read_selections takes the
+     * better of the two. */
+    auto* keys = static_cast<uint64_t*>(tp_own(d));
+    return ds41_v41_head_select(
+               (int)w->type, dev(d, w), e->head_sketch, d->xn,
+               (uint32_t)(w->elements / w->dim[0]), n, &draws, d->logits,
+               e->head_scratch, nullptr,
+               (uint32_t)ds41_tp_first(ds41_tp_split::kVocabRows, e->tp->rank),
+               keys) == 0 &&
+           tp_gather(d, keys, d->row_argmax, n, 2 * kKeyWords, kKeyWords,
+                     sizeof(uint32_t));
   }
-  return linear(d, w, d->xn, d->logits, n) &&
+  return project(d, d->xn, d->logits, n) &&
          ds41_v41_draw_rows(d->logits, DS41_N_VOCAB, n, &draws,
                             d->row_argmax) == 0;
 }
 
-/* The logits of an evaluation that only selected its tokens. */
+/* Waits for head_select's n tokens. */
+bool read_selections(ds41_decoder* d, uint32_t n, int32_t* tokens) {
+  if (!d->engine->tp || !d->shared->selected_rows)
+    return hipMemcpy(tokens, d->row_argmax, n * sizeof(int32_t),
+                     hipMemcpyDeviceToHost) == hipSuccess;
+  uint64_t keys[kLogitRows][2];
+  if (hipMemcpy(keys, d->row_argmax, n * sizeof(keys[0]),
+                hipMemcpyDeviceToHost) != hipSuccess)
+    return false;
+  for (uint32_t r = 0; r < n; r++)
+    tokens[r] = ds41_v41_key_token(std::max(keys[r][0], keys[r][1]));
+  return true;
+}
+
+/* The logits of an evaluation that only selected its tokens. Both ranks of a
+ * TP2 pair compute them together, within the call that evaluated the rows. */
 bool whole_logits(ds41_decoder* d) {
   const uint32_t n = std::exchange(d->shared->selected_rows, 0u);
   const Activations& v = d->shared->views;
   for (uint32_t r = 0; r < n; r += kDecodeRows)
-    if (!linear(d, d->engine->weights->output, v.xn + (uint64_t)r * kDim,
-                v.logits + (uint64_t)r * DS41_N_VOCAB,
-                std::min(kDecodeRows, n - r)))
+    if (!project(d, v.xn + (uint64_t)r * kDim,
+                 v.logits + (uint64_t)r * DS41_N_VOCAB,
+                 std::min(kDecodeRows, n - r)))
       return false;
-  return true;
+  ds41_tp* tp = d->engine->tp;
+  if (!tp || n == 0)
+    return true;
+  return hipDeviceSynchronize() == hipSuccess &&
+         tp->communicator->CheckQueued(&tp->error);
 }
 
 /* Evaluates n tokens; the decoder layers run the positions from keep_from
@@ -4601,19 +4653,14 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
                                    d->pre[prev] + (uint64_t)first * kHc,
                                    f32(d, w->output_norm), d->xn, kHc, kDim,
                                    DS41_RMS_EPS, logit_rows) == 0;
-    const bool select = d->draws && d->argmax_out && !logits && !d->engine->tp;
+    const bool select = d->draws && d->argmax_out && !logits;
     if (ok && select)
       ok = head_select(d, *d->draws, logit_rows) &&
            lora_queue_check(d, logit_rows,
                             reinterpret_cast<uint32_t*>(d->row_argmax));
     for (uint32_t r = 0; r < logit_rows && ok && !select; r += kLogitRows) {
       const uint32_t rows = std::min(kLogitRows, logit_rows - r);
-      /* A TP2 rank projects its vocabulary rows and gathers the rest. */
-      float* own = d->engine->tp ? static_cast<float*>(tp_own(d)) : d->logits;
-      ok = linear(d, w->output, d->xn + (uint64_t)r * kDim, own, rows) &&
-           (!d->engine->tp ||
-            tp_gather(d, own, d->logits, rows, DS41_N_VOCAB,
-                      ds41_tp_split::kVocabRows, sizeof(float)));
+      ok = project(d, d->xn + (uint64_t)r * kDim, d->logits, rows);
       if (ok && d->argmax_out) {
         ok = (d->draws ? ds41_v41_draw_rows(d->logits, DS41_N_VOCAB, rows,
                                             d->draws, d->row_argmax)
@@ -4632,8 +4679,7 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
         ok = lora_read_status(d, rows);
     }
     if (ok && d->argmax_out) {
-      ok = hipMemcpy(d->argmax_out, d->row_argmax, logit_rows * sizeof(int32_t),
-                     hipMemcpyDeviceToHost) == hipSuccess;
+      ok = read_selections(d, logit_rows, d->argmax_out);
       if (ok && d->lora &&
           std::any_of(d->argmax_out, d->argmax_out + logit_rows,
                       [](int32_t id) { return id < 0; })) {
@@ -4731,10 +4777,12 @@ void* ds41_decoder_capture_window(const ds41_decoder* d, uint32_t index,
              : nullptr;
 }
 
-/* The device rows for row_argmax, allocated on first use. */
+/* The device rows for row_argmax, allocated on first use: a token each, or on
+ * a TP2 pair both ranks' keys. */
 static bool ensure_row_argmax(ds41_decoder* d) {
   if (!d->row_argmax)
-    d->row_argmax = alloc<int32_t>(d->allocations, kLogitRows);
+    d->row_argmax =
+        alloc<int32_t>(d->allocations, (uint64_t)kLogitRows * 2 * kKeyWords);
   return d->row_argmax != nullptr;
 }
 
@@ -5022,6 +5070,10 @@ void ds41_decoder_clear_lora_nonfinite(ds41_decoder* d) {
     d->lora_nonfinite = false;
 }
 
+bool ds41_decoder_selected_only(const ds41_decoder* d) {
+  return d && d->shared->selected_rows != 0;
+}
+
 int ds41_decoder_commit(ds41_decoder* d, uint32_t keep) {
   if (!d || !d->spec_n || keep == 0 || keep > d->spec_n)
     return 1;
@@ -5206,10 +5258,16 @@ bool ds41_decoder_output_head(const ds41_decoder* d, const float* x,
 uint64_t ds41_engine_head_sketch_bytes(const ds41_engine* engine) {
   const ds41_tensor* w =
       engine && engine->weights ? engine->weights->output : nullptr;
-  if (!w || engine->tp || w->dim[0] == 0 ||
-      w->elements / w->dim[0] != DS41_N_VOCAB)
+  if (!w || w->dim[0] == 0)
     return 0;
-  return ds41_v41_head_sketch_bytes((int)w->type, DS41_N_VOCAB,
+  /* A TP2 rank sketches its vocabulary rows. */
+  const uint64_t rows = engine->tp
+                            ? ds41_tp_count(ds41_tp_split::kVocabRows,
+                                            DS41_N_VOCAB, engine->tp->rank)
+                            : DS41_N_VOCAB;
+  if (w->elements / w->dim[0] != rows)
+    return 0;
+  return ds41_v41_head_sketch_bytes((int)w->type, (uint32_t)rows,
                                     (uint32_t)w->dim[0]);
 }
 

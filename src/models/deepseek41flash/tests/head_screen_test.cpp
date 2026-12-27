@@ -113,6 +113,18 @@ void Selections(int type, uint32_t rows, bool timings) {
   Upload(w, head.bytes);
   auto* sketch = Device<uint8_t>(ds41_v41_head_sketch_bytes(type, rows, kDim));
   Check(ds41_v41_head_sketch(type, w, rows, kDim, sketch) == 0, "sketch");
+  // Two uneven parts of the head, as the ranks of a TP2 pair hold them.
+  const uint32_t upper = rows / 2 + 128;
+  const std::array<uint32_t, 2> firsts{0, upper}, counts{upper, rows - upper};
+  std::array<uint8_t*, 2> parts{};
+  for (int i = 0; i < 2; ++i) {
+    parts[i] =
+        Device<uint8_t>(ds41_v41_head_sketch_bytes(type, counts[i], kDim));
+    Check(ds41_v41_head_sketch(type, w + firsts[i] * head.row_bytes, counts[i],
+                               kDim, parts[i]) == 0,
+          "part sketch");
+  }
+  auto* keys = Device<uint64_t>(2 * kTokens);
   auto* x = Device<float>(kTokens * kDim);
   auto* logits = Device<float>(kTokens * rows);
   auto* bounds = Device<float>(kTokens * rows);
@@ -170,14 +182,26 @@ void Selections(int type, uint32_t rows, bool timings) {
       }
       std::vector<int32_t> a(n, -2), b(n, -3);
       Check(ds41_v41_head_select(type, w, sketch, x, rows, n, &draws, bounds,
-                                 scratch, screened) == 0 &&
+                                 scratch, screened, 0, nullptr) == 0 &&
                 ds41_v41_draw_rows(logits, rows, n, &draws, whole) == 0 &&
                 hipMemcpy(a.data(), screened, n * 4, hipMemcpyDeviceToHost) ==
                     hipSuccess &&
                 hipMemcpy(b.data(), whole, n * 4, hipMemcpyDeviceToHost) ==
                     hipSuccess,
             "selection launches");
+      std::vector<uint64_t> k(2 * kTokens);
+      for (int i = 0; i < 2; ++i)
+        Check(
+            ds41_v41_head_select(type, w + firsts[i] * head.row_bytes, parts[i],
+                                 x, counts[i], n, &draws, bounds, scratch,
+                                 nullptr, firsts[i], keys + i * kTokens) == 0,
+            "part selection");
+      Check(hipMemcpy(k.data(), keys, k.size() * 8, hipMemcpyDeviceToHost) ==
+                hipSuccess,
+            "part keys");
       for (uint32_t t = 0; t < n; ++t) {
+        Check(ds41_v41_key_token(std::max(k[t], k[kTokens + t])) == b[t],
+              "the parts' selection");
         if (a[t] != b[t])
           std::fprintf(stderr, "type %d n %u row %u: %d, whole head %d\n", type,
                        n, t, a[t], b[t]);
@@ -193,7 +217,7 @@ void Selections(int type, uint32_t rows, bool timings) {
     ds41_v41_draws greedy{};
     std::vector<float> bound(8 * rows), logit(8 * rows);
     Check(ds41_v41_head_select(type, w, sketch, x, rows, 8, &greedy, bounds,
-                               scratch, screened) == 0 &&
+                               scratch, screened, 0, nullptr) == 0 &&
               hipMemcpy(bound.data(), bounds, bound.size() * 4,
                         hipMemcpyDeviceToHost) == hipSuccess &&
               hipMemcpy(logit.data(), logits, logit.size() * 4,
@@ -219,7 +243,7 @@ void Selections(int type, uint32_t rows, bool timings) {
     ds41_v41_draws greedy{};
     std::vector<int32_t> a(7);
     Check(ds41_v41_head_select(type, w, sketch, x, rows, 7, &greedy, bounds,
-                               scratch, screened) == 0 &&
+                               scratch, screened, 0, nullptr) == 0 &&
               hipMemcpy(a.data(), screened, 28, hipMemcpyDeviceToHost) ==
                   hipSuccess,
           "greedy launches");
@@ -240,7 +264,7 @@ void Selections(int type, uint32_t rows, bool timings) {
                           kDim, rows) == 0 &&
             ds41_v41_draw_rows(logits, rows, 3, &greedy, whole) == 0 &&
             ds41_v41_head_select(type, w, sketch, x, rows, 3, &greedy, bounds,
-                                 scratch, screened) == 0 &&
+                                 scratch, screened, 0, nullptr) == 0 &&
             hipMemcpy(a.data(), screened, 12, hipMemcpyDeviceToHost) ==
                 hipSuccess &&
             hipMemcpy(b.data(), whole, 12, hipMemcpyDeviceToHost) == hipSuccess,
@@ -275,14 +299,16 @@ void Selections(int type, uint32_t rows, bool timings) {
       });
       time("screened", n, [&] {
         ds41_v41_head_select(type, w, sketch, x, rows, n, &draws, bounds,
-                             scratch, screened);
+                             scratch, screened, 0, nullptr);
       });
     }
   }
   for (void* p : {static_cast<void*>(w), static_cast<void*>(sketch),
-                  static_cast<void*>(x), static_cast<void*>(logits),
-                  static_cast<void*>(bounds), static_cast<void*>(scratch),
-                  static_cast<void*>(screened), static_cast<void*>(whole)})
+                  static_cast<void*>(parts[0]), static_cast<void*>(parts[1]),
+                  static_cast<void*>(keys), static_cast<void*>(x),
+                  static_cast<void*>(logits), static_cast<void*>(bounds),
+                  static_cast<void*>(scratch), static_cast<void*>(screened),
+                  static_cast<void*>(whole)})
     (void)hipFree(p);
 }
 

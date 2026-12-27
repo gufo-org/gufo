@@ -196,6 +196,13 @@ uint32_t replay_from(uint32_t prompt_end) {
              : 0;
 }
 
+/* The first logit of a frontier without logits: a NaN no kernel makes, which
+ * a checkpoint of the frontier keeps. */
+constexpr uint32_t kNoLogits = 0x7FC0D541u;
+bool has_host_logits(const ds41_session* s) {
+  return memcmp(s->logits.data(), &kNoLogits, sizeof(kNoLogits)) != 0;
+}
+
 void untrack_dirty_logits(const ds41_session* s) {
   if (!s)
     return;
@@ -214,6 +221,13 @@ void untrack_dirty_logits(const ds41_session* s) {
 void track_dirty_logits(ds41_session* s, uint32_t row) {
   if (!s || !s->engine)
     return;
+  if (s->engine->tp && ds41_decoder_selected_only(s->decoder)) {
+    /* The ranks of a pair can compute a selected row's logits only together,
+     * within the step: the frontier has none, also in a checkpoint of it. */
+    untrack_dirty_logits(s);
+    memcpy(s->logits.data(), &kNoLogits, sizeof(kNoLogits));
+    return;
+  }
   s->logits_dirty = true;
   s->logits_row = row;
   ds41_engine* e = s->engine;
@@ -226,7 +240,7 @@ void track_dirty_logits(ds41_session* s, uint32_t row) {
 
 bool materialize_logits(const ds41_session* s) {
   if (!s || !s->logits_dirty)
-    return true;
+    return !s || has_host_logits(s);
   const bool ok =
       ds41_decoder_copy_logits(s->decoder, s->logits_row, s->logits.data());
   untrack_dirty_logits(s);
@@ -591,9 +605,10 @@ int ds41_session_eval(ds41_session* s, int token, char* error,
   }
   /* The logits stay on the device until read: a device draw
    * (ds41_session_draw) never downloads them. */
-  /* An adapter's nonfinite rows fail at selection, as without the hint. */
+  /* An adapter's nonfinite rows fail at selection, as without the hint. On a
+   * TP2 pair only rank 0 selects, from the logits. */
   const bool selects = (s->greedy || s->draw_temperature > 0.0f) &&
-                       !ds41_decoder_lora(s->decoder);
+                       !ds41_decoder_lora(s->decoder) && !s->engine->tp;
   ds41_v41_draws draws{};
   draws.temperature[0] = s->draw_temperature;
   draws.key[0] = s->draw_key;
@@ -1829,6 +1844,10 @@ void ds41_session_set_write_hook(ds41_session* s,
 
 ds41_decoder* ds41_session_decoder(ds41_session* s) {
   return s ? s->decoder : nullptr;
+}
+
+bool ds41_session_has_logits(const ds41_session* s) {
+  return s && s->valid && (s->logits_dirty || has_host_logits(s));
 }
 
 bool ds41_session_valid(const ds41_session* s) {

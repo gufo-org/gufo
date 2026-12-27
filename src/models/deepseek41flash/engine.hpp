@@ -195,6 +195,8 @@ public:
   /// a state synced to part of a longer prompt lacks the decoder rows that
   /// a shorter prompt's replay reads (see Sync).
   [[nodiscard]] bool CanContinue(std::size_t prompt_end) const;
+  /// Whether the next token can be selected from the state as it is.
+  [[nodiscard]] bool HasLogits() const;
   /// Runs one speculative cycle; a sampler makes it a sampled cycle. A cycle
   /// verifies prompt-lookup copies where the context repeats earlier tokens,
   /// otherwise the drafter's block; without either it is a plain step. Also
