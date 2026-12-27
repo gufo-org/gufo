@@ -1,9 +1,13 @@
 #pragma once
 
 #include <cstddef>
+#include <exception>
+#include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "gufo/ext/options.hpp"
 #include "src/formats/json/cpp/json.hpp"
@@ -32,6 +36,31 @@ public:
   /// Throws std::invalid_argument for a request the model rejects; other
   /// exceptions are failures. Calls are serialized by the host.
   [[nodiscard]] virtual json::Value Decide(const json::Value& request) = 0;
+  /// The most requests DecideBatch answers faster together. The host then
+  /// passes it the requests that wait when the runner is free; no request
+  /// waits for company. With 1 every request goes through Decide.
+  [[nodiscard]] virtual std::size_t MaxBatch() const { return 1; }
+  /// Receives the answer of request `index`, or why it has none, as Decide
+  /// would throw it. Called once per request.
+  using BatchAnswer = std::function<void(std::size_t index, json::Value answer,
+                                         std::exception_ptr failure)>;
+  /// Answers the oldest of at most MaxBatch() requests, each as soon as it is
+  /// done, and returns how many it took: at least one. The host offers the
+  /// others again, so a runner leaves what does not fit. The host may free a
+  /// request once it has its answer. Every request gets the answer that Decide
+  /// gives it, whatever happens to the others. Serialized with Decide.
+  virtual std::size_t DecideBatch(std::span<const json::Value* const> requests,
+                                  const BatchAnswer& answer) {
+    json::Value value;
+    std::exception_ptr failure;
+    try {
+      value = Decide(*requests.front());
+    } catch (...) {
+      failure = std::current_exception();
+    }
+    answer(0, std::move(value), failure);
+    return 1;
+  }
   /// Accepts image and audio inputs besides text.
   [[nodiscard]] virtual bool Multimodal() const { return false; }
   /// Public model ID when the service names none.

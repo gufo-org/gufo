@@ -153,6 +153,10 @@ typedef struct GufoApiDecision GufoApiDecision;
 #define GUFO_API_DECIDE_INVALID_REQUEST 2
 #define GUFO_API_DECIDE_FAILED 3
 
+/* Gets the outcome and the text of request `index` of a batch, once. */
+typedef void (*GufoApiDecisionSink)(void* answered, size_t index, int outcome,
+                                    const uint8_t* text, size_t len);
+
 /* The Rust service of a decision model, and its runner. */
 typedef struct GufoApiDecisionRunner {
   /* NULL without a decision model. */
@@ -174,6 +178,15 @@ typedef struct GufoApiDecisionRunner {
   int (*decide)(void* context, const GufoApiDecision* request,
                 GufoHttpSliceView model, double* milliseconds,
                 GufoHttpBytesSink reply, GufoHttpBytesSink error, void* out);
+  /* The most requests `decide_batch` takes. With 1 or less every request goes
+     through `decide`, one at a time. */
+  size_t max_batch;
+  /* Answers the oldest of `count` requests, each with an outcome and a text as
+     from `decide`, and returns how many it took. A request may be freed as
+     soon as it has its answer. */
+  size_t (*decide_batch)(void* context, const GufoApiDecision* const* requests,
+                         size_t count, GufoHttpSliceView model,
+                         GufoApiDecisionSink answer, void* answered);
 } GufoApiDecisionRunner;
 
 /* The kinds of a change in the prompt cache. */

@@ -1,12 +1,32 @@
 //! The service around one loaded model.
 
+use crate::batches::Batches;
 use gufo_serve_host::ServedNames;
+use std::ffi::c_void;
 use std::sync::{Mutex, PoisonError};
+
+/// A parsed request of the runner. Its owner keeps it alive until the queue
+/// gives the request back.
+#[derive(Clone, Copy)]
+pub struct RequestHandle(pub *const c_void);
+
+// SAFETY: the runner may read a request from any thread, and only the thread
+// that leads its batch does.
+#[allow(unsafe_code)]
+unsafe impl Send for RequestHandle {}
+// SAFETY: as for `Send`; nothing changes through the handle.
+#[allow(unsafe_code)]
+unsafe impl Sync for RequestHandle {}
+
+/// The outcome of a request and its text.
+pub type Reply = (i32, Vec<u8>);
 
 pub struct Service {
     names: ServedNames,
     /// Held by the request that runs: a runner takes one at a time.
     turn: Mutex<()>,
+    /// The requests of a runner that takes several, instead of `turn`.
+    batches: Batches<RequestHandle, Reply>,
 }
 
 impl Service {
@@ -15,11 +35,16 @@ impl Service {
         if names.primary.is_empty() {
             names.primary = runner_name;
         }
-        Self { names, turn: Mutex::new(()) }
+        Self { names, turn: Mutex::new(()), batches: Batches::default() }
     }
 
     pub fn names(&self) -> &ServedNames {
         &self.names
+    }
+
+    /// The queue of a runner that answers several requests in one call.
+    pub fn batches(&self) -> &Batches<RequestHandle, Reply> {
+        &self.batches
     }
 
     /// Calls `decide` once no other request runs.
