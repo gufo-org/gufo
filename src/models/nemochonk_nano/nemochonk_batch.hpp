@@ -1,4 +1,4 @@
-// Host bookkeeping shared by decode and speculative verification. No HIP.
+// Host bookkeeping for grouped experts, decode and verification. No HIP.
 #pragma once
 
 #include <algorithm>
@@ -9,6 +9,16 @@
 #include <vector>
 
 namespace gufo::models::nemochonk {
+
+// Expert adapters use the grouped decode kernels even for a wide prompt.
+// Keep all slots of a token together, in the original token order.
+inline constexpr int kExpertChunkRows = 16;
+
+template<class Run>
+void ForEachExpertChunk(int rows, Run&& run) {
+  for (int first = 0; first < rows; first += kExpertChunkRows)
+    run(first, std::min(rows - first, kExpertChunkRows));
+}
 
 // A lane keeps its original offset in the device log even if another lane
 // fails or is accepted first.

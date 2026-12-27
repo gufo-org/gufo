@@ -412,6 +412,10 @@ void Attention(hipStream_t s, const float* q, int ldq, const __half* k_cache,
 void RouterSelect(hipStream_t s, const float* logits, const float* bias,
                   float scale, std::int32_t* ids, float* weights, int rows);
 
+/// Maximum number of (row, slot) pairs in one MoeUp or MoeDownSlots
+/// launch. MoeGroupEntries scans only this many entries, even in prefill.
+inline constexpr int kMoeEntries = 160;
+
 /// h[t][j][n] = relu2(W_up[ids[t][j]] latent[t]) for the 10 slots. Streamed
 /// experts (Mxfp4Experts::table) skip the slots whose id is -1, here and in
 /// MoeDownSlots: launches over disjoint slots fill the rows one launch over

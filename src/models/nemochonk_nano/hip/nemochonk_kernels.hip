@@ -2310,9 +2310,6 @@ constexpr int kMoeUpWaves = 2, kMoeUpGroupWaves = 1, kMoeDownWaves = 16;
 /// Most (row, slot) entries of one expert a grouped MoE block runs.
 constexpr int kMoeGroup = 8;
 
-/// Most entries of a grouped MoE launch: kUsed experts of 16 rows.
-constexpr int kMoeEntries = 160;
-
 /// The entries of ids[0..n) (n <= kMoeEntries) a grouped MoE block runs, to
 /// `entry` (LDS): block `y` leads when entry y is occurrence 0, kMoeGroup,
 /// 2 kMoeGroup, ... of its expert, and then takes that occurrence and the
@@ -3796,20 +3793,19 @@ void MoeUp(hipStream_t s, const Mxfp4Experts& up, const float* latent,
     const auto grp = [&]<int M>() {
       if (up.table != nullptr)
         MoeUpGroupKernel<M, false, true, kRelu>
-            <<<dim3(kExpertFf / kWave, kUsed * rows),
-               kMoeUpGroupWaves * kWave, 0, s>>>(
-                nullptr, nullptr, nullptr, latent, ids, kUsed * rows, h,
-                up.table);
+            <<<dim3(kExpertFf / kWave, kUsed * rows), kMoeUpGroupWaves * kWave,
+               0, s>>>(nullptr, nullptr, nullptr, latent, ids, kUsed * rows, h,
+                       up.table);
       else if (up.e2 != nullptr)
         MoeUpGroupKernel<M, true, false, kRelu>
-            <<<dim3(kExpertFf / kWave, kUsed * rows),
-               kMoeUpGroupWaves * kWave, 0, s>>>(
-                up.qs, up.e, up.e2, latent, ids, kUsed * rows, h, nullptr);
+            <<<dim3(kExpertFf / kWave, kUsed * rows), kMoeUpGroupWaves * kWave,
+               0, s>>>(up.qs, up.e, up.e2, latent, ids, kUsed * rows, h,
+                       nullptr);
       else
         MoeUpGroupKernel<M, false, false, kRelu>
-            <<<dim3(kExpertFf / kWave, kUsed * rows),
-               kMoeUpGroupWaves * kWave, 0, s>>>(
-                up.qs, up.e, nullptr, latent, ids, kUsed * rows, h, nullptr);
+            <<<dim3(kExpertFf / kWave, kUsed * rows), kMoeUpGroupWaves * kWave,
+               0, s>>>(up.qs, up.e, nullptr, latent, ids, kUsed * rows, h,
+                       nullptr);
     };
     switch (rows) {
       case 0:

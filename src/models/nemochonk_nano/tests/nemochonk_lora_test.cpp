@@ -335,6 +335,23 @@ TEST_CASE("NemoChonk LoRA binds complete pairs and rejects invalid GGUFs") {
   rejects("nemochonk", missing_b, "blk.2.ffn_down.weight.lora_b is missing");
 }
 
+TEST_CASE("NemoChonk expert LoRA covers every slot within the group scan") {
+  // Five 32-bit ballots. A 32-row chunk used to leave slots 160..319
+  // unwritten. Include a partial final chunk, as in the 110-row prompt.
+  constexpr int kScanSlots = 5 * 32;
+  for (int rows : {1, 16, 17, 32, 33, 110}) {
+    CAPTURE(rows);
+    int next = 0;
+    ForEachExpertChunk(rows, [&](int first, int n) {
+      CHECK(first == next);
+      CHECK(n > 0);
+      CHECK(n * Config::kExpertsUsed <= kScanSlots);
+      next += n;
+    });
+    CHECK(next == rows);
+  }
+}
+
 TEST_CASE("NemoChonk verification failures preserve other lane offsets") {
   // Three sessions with unequal verification lengths. Check every possible
   // set of bad rows, including a failed last row and all lanes failing.

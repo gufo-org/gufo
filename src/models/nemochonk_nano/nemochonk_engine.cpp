@@ -2139,11 +2139,10 @@ void Engine::ExpertSlots(hipStream_t st, const hipk::Mxfp4Experts& up,
   // The prompt GEMMs keep h in packed, bucket-ordered halves. An expert
   // adapter needs F32 rows in token/slot order instead. Reuse a small slice
   // of h, keeping the grouping scan bounded and the scratch size unchanged.
-  constexpr int kChunk = 32;
-  static_assert(2 * kChunk <= kNarrowPassRows);
-  const int chunk = sc.prefill ? kChunk : rows;
-  for (int first = 0; first < rows; first += chunk) {
-    const int n = std::min(rows - first, chunk);
+  static_assert(kMaxBatchRows <= kExpertChunkRows);
+  static_assert(kExpertChunkRows * C::kExpertsUsed <= hipk::kMoeEntries);
+  static_assert(2 * kExpertChunkRows <= kNarrowPassRows);
+  ForEachExpertChunk(rows, [&](int first, int n) {
     const int pairs = n * C::kExpertsUsed;
     const std::size_t offset = first * C::kExpertsUsed;
     const auto* ids = sc.ids + offset;
@@ -2159,7 +2158,7 @@ void Engine::ExpertSlots(hipStream_t st, const hipk::Mxfp4Experts& up,
     // The combine applies the router weight once to the complete slot.
     if (update_down)
       ApplyExpertDownLora(lora->sites[down_site], sc.h, slots, pairs, ids, st);
-  }
+  });
 }
 
 void Engine::RunExperts(const DeviceBlock& b, Scratch& sc, int rows,
