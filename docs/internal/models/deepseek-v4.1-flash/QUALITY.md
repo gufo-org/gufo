@@ -124,6 +124,11 @@ gate. Measured December 15-16, 2026 with `UD-Q2_K_XL`, greedy:
 - **One host.** The 128-slot routed tiles also run on one host. Against `main`,
   alternated main / branch / main / branch with a 90 GiB expert cache, both long
   prompts and all 12 greedy prompts gave identical hashes on every leg.
+- **Unequal pair.** On December 27, 2026, with `UD-Q4_K_XL` on a 128 and a
+  192 GiB host, nine replies of 16 to 384 tokens after prompts of up to 38,896
+  had the text and the log probabilities of the 192 GiB host alone, eight greedy
+  and one seeded. With DSpark, eight more replies drawn at temperature 1 had the
+  text they have without it.
 - **Tests.** `distributed_tp_queue_gather_test` runs both ranks in one process
   over a loopback and checks queued multi-block gathers and two started
   gathers in flight byte for byte; `mmq_typed` checks the routed kernel at both
