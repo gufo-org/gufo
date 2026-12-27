@@ -165,7 +165,10 @@ class NpuArtifactsTest(unittest.TestCase):
             self.assertIn('gemma2enc/gemma2enc_8192.xclbin', names)
             self.assertIn('gemma2enc/gemma2enc_256_plan.txt', names)
             self.assertNotIn('gemma2enc/gemma2enc_256.xclbin', names)
-            self.assertEqual(len(names), 103)
+            # Up to 1,024 rows the layers also come in two parts.
+            self.assertIn('gemma2enc/gemma2enc_1024_rest.bin.gz', names)
+            self.assertNotIn('gemma2enc/gemma2enc_1536_rest.bin.gz', names)
+            self.assertEqual(len(names), 123)
             for name in names:
                 path = designs / name
                 path.parent.mkdir(parents=True, exist_ok=True)

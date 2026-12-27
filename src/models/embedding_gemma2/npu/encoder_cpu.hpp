@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <vector>
@@ -39,10 +40,12 @@ public:
   /// What the CPU does for the layers on the NPU: before them every row's
   /// embedding, of its token (none: -1) unless `soft` has the row, and each
   /// layer's own input; after them the texts' embeddings. Calls run one at a
-  /// time.
+  /// time. `start`, if there is one, is called between the inputs of the first
+  /// layers (EncoderLayers::Begin) and those of the others.
   void Prepare(std::span<const std::int64_t> tokens,
                std::span<const float* const> soft, EncoderLayers& layers,
-               int set);
+               int set, int first_layers = EncoderLayers::kLayers,
+               const std::function<void()>& start = {});
   [[nodiscard]] std::vector<std::vector<float>> Collect(
       std::span<const EncoderLayers::Text> texts, const EncoderLayers& layers,
       int set);

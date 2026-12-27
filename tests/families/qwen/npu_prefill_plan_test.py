@@ -72,7 +72,12 @@ class PlanTest(unittest.TestCase):
             with self.subTest(rows=rows):
                 rolled = [phase for run in plan.schedule(range) for phase in run]
                 self.assertEqual(rolled, plan.phases[1:])
-                self.assertEqual(len(plan.codes()), 1 + 12 + 19)
+                self.assertEqual(len(plan.codes()), 2 + 1 + 12 + 19)
+                # Two dispatches run the same phases as one.
+                first, rest = ([phase for run in plan.schedule(range, part) for phase in run]
+                               for part in (EMBEDDING.FIRST_PART, EMBEDDING.REST))
+                self.assertEqual(first + rest, plan.phases[1:])
+                self.assertEqual(plan.part_phases, (len(plan.phases), 1 + len(first), len(rest)))
                 # Each sweep of the context has every key of its queries' windows.
                 queries = plan.tile * EMBEDDING.COLS
                 for sweep, start in enumerate(plan.starts):

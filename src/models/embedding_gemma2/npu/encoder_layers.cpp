@@ -56,6 +56,13 @@ struct Variant {
   std::vector<std::array<std::size_t, 4>> vectors;
   std::vector<std::size_t> own;  // each layer's own input
   gufo::npu::Instructions ins;
+  // The same in two dispatches, if there are such for its length: the layers of
+  // the first, where the plan of the second is, and the phases of both.
+  struct Parts {
+    int layers{}, phases[2]{};
+    std::size_t rest_plan{};
+    gufo::npu::Instructions first, rest;
+  } parts;
 };
 
 Variant ReadPlan(const std::filesystem::path& file) {
@@ -86,6 +93,9 @@ Variant ReadPlan(const std::filesystem::path& file) {
       s >> v.plan;
       for (std::int32_t code; s >> code;)
         v.codes.push_back(code);
+    } else if (key == "parts") {
+      auto& p = v.parts;
+      s >> p.rest_plan >> p.layers >> p.phases[0] >> p.phases[1];
     } else if (key == "rotation") {
       auto& r = v.rotations.emplace_back();
       s >> r.at >> r.stride >> r.columns >> r.first >> r.second;
@@ -118,8 +128,10 @@ struct EncoderLayers::Impl {
   struct Set {
     gufo::npu::Buffer a, c, d;
     int max_rows{};
-    const Variant* now{};        // of the next run
-    int rows{};                  // the last one with a text, and one
+    const Variant* now{};  // of the next run
+    int rows{};            // the last one with a text, and one
+    bool in_parts{};
+    gufo::npu::Run run;          // the first part, or all
     std::vector<int> positions;  // of the rows whose rotations are written
 
     // Where a row is, with the gaps between the tiles.
@@ -232,20 +244,26 @@ EncoderLayers EncoderLayers::Open(gufo::npu::Device& device,
         v.plan != most.plan || v.first_norm != most.first_norm ||
         v.vectors != most.vectors)
       throw Error("EncoderLayers: variants disagree on the layout");
+  std::vector<std::pair<gufo::npu::Instructions*, std::filesystem::path>> files;
+  for (Variant& v : m.variants) {
+    files.emplace_back(&v.ins, file(v, ".bin.gz"));
+    if (v.parts.layers > 0) {
+      files.emplace_back(&v.parts.first, file(v, "_first.bin.gz"));
+      files.emplace_back(&v.parts.rest, file(v, "_rest.bin.gz"));
+    }
+  }
   if (device.counting()) {
-    for (Variant& v : m.variants)
-      v.ins = gufo::npu::LoadCompressedInstructions(device, m.program,
-                                                    file(v, ".bin.gz"));
+    for (const auto& [to, path] : files)
+      *to = gufo::npu::LoadCompressedInstructions(device, m.program, path);
   } else {
     std::vector<std::future<std::vector<std::uint32_t>>> streams;
-    for (const Variant& v : m.variants)
-      streams.push_back(std::async(std::launch::async,
-                                   gufo::npu::ReadCompressedInstructions,
-                                   file(v, ".bin.gz")));
+    for (const auto& [to, path] : files)
+      streams.push_back(std::async(
+          std::launch::async, gufo::npu::ReadCompressedInstructions, path));
     for (std::size_t i = 0; i < streams.size(); ++i) {
       const std::vector<std::uint32_t> words = streams[i].get();
-      m.variants[i].ins = m.program.AllocateInstructions(words.size());
-      m.variants[i].ins.Assign(words);
+      *files[i].first = m.program.AllocateInstructions(words.size());
+      files[i].first->Assign(words);
     }
   }
   m.b = m.program.Allocate(most.b_size * kDenseBlockBytes, kArgB);
@@ -328,9 +346,11 @@ void EncoderLayers::SetLayer(int layer, const Layer& w) {
   m.scale *= double(w.scale);
 }
 
-void EncoderLayers::Begin(int index, std::span<const Text> texts) {
+int EncoderLayers::Begin(int index, std::span<const Text> texts,
+                         bool in_parts) {
   auto& m = *impl_;
   Impl::Set& set = m.sets[index];
+  set.run = {};  // waits for one that a failure left behind
   const auto v = std::ranges::find_if(m.variants, [&](const Variant& variant) {
     return !texts.empty() && variant.M >= texts.back().last;
   });
@@ -364,8 +384,20 @@ void EncoderLayers::Begin(int index, std::span<const Text> texts) {
     for (int row = t.first; row < end; row += 32)
       plan.insert(plan.end(), {t.first, t.last});
   }
-  std::memcpy(set.C(v->plan), plan.data(), plan.size() * 4);
-  set.c.ToDevice(v->plan * 2, plan.size() * 4);
+  // Each dispatch has a plan of its own, whose first two numbers are its phases
+  // and its first layer: none leaves the cores waiting for another.
+  const auto write = [&](std::size_t at) {
+    std::memcpy(set.C(at), plan.data(), plan.size() * 4);
+    set.c.ToDevice(at * 2, plan.size() * 4);
+  };
+  set.in_parts = in_parts && v->parts.layers > 0;
+  if (set.in_parts) {
+    plan[0] = v->parts.phases[1], plan[1] = v->parts.layers;
+    write(v->parts.rest_plan);
+    plan[0] = v->parts.phases[0], plan[1] = 0;
+  }
+  write(v->plan);
+  return set.in_parts ? v->parts.layers : kLayers;
 }
 
 void EncoderLayers::SetInput(int index, int row, const std::uint16_t* x) {
@@ -399,10 +431,21 @@ void EncoderLayers::Enter() const {
   impl_->program.Enter();
 }
 
-void EncoderLayers::Run(int index) {
+void EncoderLayers::Start(int index) {
   auto& m = *impl_;
   Impl::Set& set = m.sets[index];
-  m.program.Start(set.now->ins, {&set.a, &m.b, &set.c, &set.d}).Wait();
+  set.run = m.program.Start(set.in_parts ? set.now->parts.first : set.now->ins,
+                            {&set.a, &m.b, &set.c, &set.d});
+}
+
+void EncoderLayers::Finish(int index) {
+  auto& m = *impl_;
+  Impl::Set& set = m.sets[index];
+  gufo::npu::Run rest;
+  if (set.in_parts)
+    rest = m.program.Start(set.now->parts.rest, {&set.a, &m.b, &set.c, &set.d});
+  set.run.Wait();
+  rest.Wait();
   set.a.FromDevice(0, (set.Place(set.rows - 1) + 1) * kRowStride * 2);
 }
 

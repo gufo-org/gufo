@@ -556,15 +556,23 @@ struct Encoder::Impl {
     const int set = own ? second : 0;
     if (!own)
       own = std::unique_lock(sets[0]);
+    // An NPU without work begins with the first layers while the CPU prepares
+    // the rest. Otherwise that is ready before its turn, and one dispatch will
+    // do.
+    std::unique_lock turn(npu, std::defer_lock);
+    const bool idle = media.empty() && turn.try_lock();
     {
       const std::lock_guard lock(host_work);
-      whole->Begin(set, texts);
-      cpu->Prepare(rows, soft, *whole, set);
+      const int first = whole->Begin(set, texts, idle);
+      cpu->Prepare(rows, soft, *whole, set, first,
+                   idle ? [&] { whole->Start(set); } : std::function<void()>{});
     }
-    {
-      const std::lock_guard lock(npu);
-      whole->Run(set);
+    if (!idle) {
+      turn.lock();
+      whole->Start(set);
     }
+    whole->Finish(set);
+    turn.unlock();
     const std::lock_guard lock(host_work);
     auto vectors = cpu->Collect(texts, *whole, set);
     for (std::size_t i = 0; i < which.size(); ++i)

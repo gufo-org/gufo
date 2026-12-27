@@ -5,11 +5,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "src/models/embedding_gemma2/audio_processor.hpp"
@@ -185,6 +188,29 @@ int main() {
       !npu->EmbedMultimodal({sequences[image]}, &after, &error) ||
       after[0] != together[image]) {
     std::printf("an image after a cancelled one: another embedding\n");
+    ok = false;
+  }
+
+  // Texts, which begin with some layers when the NPU is idle, an image and a
+  // sound at the same time.
+  std::vector<std::thread> clients;
+  std::atomic<int> wrong{};
+  for (const std::size_t i :
+       {std::size_t{3}, std::size_t{7}, std::size_t{15}, image + 1, image + 2})
+    clients.emplace_back([&, i] {
+      for (int round = 0; round < 8; ++round) {
+        Embeddings one;
+        std::string failure;
+        if (!npu->EmbedMultimodal({sequences[i]}, &one, &failure) ||
+            one[0] != together[i])
+          ++wrong;
+        std::this_thread::sleep_for(std::chrono::milliseconds(i % 5 * 4));
+      }
+    });
+  for (std::thread& client : clients)
+    client.join();
+  if (wrong > 0) {
+    std::printf("%d other embeddings beside other requests\n", wrong.load());
     ok = false;
   }
 

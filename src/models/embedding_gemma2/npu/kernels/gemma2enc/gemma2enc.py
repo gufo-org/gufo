@@ -53,7 +53,7 @@ RING_BDS, BLOCK_BDS = (28, 29), ((30, 31, 32, 33), (34, 35, 36, 37))
 
 
 @iron.jit(aiecc_flags=["--dynamic-objFifos"], source_files=[_KERNEL_SRC])
-def encoder(A: InOut, B: In, C: InOut, D: InOut, *, M: CompileTime[int] = 512):
+def encoder(A: InOut, B: In, C: InOut, D: InOut, *, M: CompileTime[int] = 512, layers: CompileTime[int] = P.ALL_LAYERS):
     plan = P.Plan(M)
     m, k, n = P.M_TILE, P.K_TILE, P.N_TILE
     room, tile_rows = plan.room, plan.tile
@@ -69,7 +69,7 @@ def encoder(A: InOut, B: In, C: InOut, D: InOut, *, M: CompileTime[int] = 512):
 
     def ext(name, args):
         return ExternalFunction(name, source_file=str(_KERNEL_SRC), arg_types=args, object_file_name="gemma2enc.o")
-    fns = [ext("enc_plan", [B_ty, np.int32, np.int32]),
+    fns = [ext("enc_plan", [B_ty, np.int32, np.int32, cnt_ty]),
            ext("enc_next", [cnt_ty]),
            ext("enc_vectors", [B_ty]),
            ext("enc_start", [C_l1_ty]),
@@ -124,8 +124,8 @@ def encoder(A: InOut, B: In, C: InOut, D: InOut, *, M: CompileTime[int] = 512):
                     fn(x)
                     fifo.release(1)
 
-            each(in_b, 1, lambda x: read_plan(x, row, col))
-            for _ in range_(len(plan.phases)):
+            each(in_b, 1, lambda x: read_plan(x, row, col, cnt))
+            for _ in range_(cnt[0]):
                 nxt(cnt)
                 each(in_b, cnt[0], vectors)
                 each(in_a, cnt[1], lambda xa: None)
@@ -474,12 +474,13 @@ def encoder(A: InOut, B: In, C: InOut, D: InOut, *, M: CompileTime[int] = 512):
 
         tg = TaskGroup()
         feed([[col, way, bd, 1] for col in range(COLS) for way, bd in zip((INTO, OUT), RING_BDS)])
-        object_first(plan.plan, tg)
+        object_first(plan.rest_plan if layers == P.REST else plan.plan, tg)
         tg.finish()
-        run(plan.phases[:1])
+        if layers != P.REST:
+            run(plan.phases[:1])
         # The schedule repeats with the kinds of layers, only what the host
         # writes advances: it stays rolled while IRON builds and verifies it.
-        for phases in plan.schedule(range_):
+        for phases in plan.schedule(range_, layers):
             run(phases)
 
     rt = Runtime(sequence, types + [[f.prod(tile=Tile(2 * row, 0)) for row, f in enumerate(A_l3l2)]])
@@ -492,12 +493,16 @@ def encoder(A: InOut, B: In, C: InOut, D: InOut, *, M: CompileTime[int] = 512):
 
 def build(out, M):
     iron.set_current_device(from_name("npu2", n_cols=None))
-    stem = os.path.join(out, f"gemma2enc_{M}")
-    encoder.specialize(M=M).compile(xclbin_path=stem + ".xclbin", inst_path=stem + ".bin")
-    P.Plan(M).write(stem + "_plan.txt")
-    store_compressed(stem + ".bin")
-    if M != P.MAX_ROWS:  # the variants differ in their instructions only
-        os.remove(stem + ".xclbin")
+    P.Plan(M).write(os.path.join(out, f"gemma2enc_{M}_plan.txt"))
+    parts = {P.ALL_LAYERS: ""}
+    if M <= P.MAX_PARTS_ROWS:
+        parts |= {P.FIRST_PART: "_first", P.REST: "_rest"}
+    for part, suffix in parts.items():
+        stem = os.path.join(out, f"gemma2enc_{M}{suffix}")
+        encoder.specialize(M=M, layers=part).compile(xclbin_path=stem + ".xclbin", inst_path=stem + ".bin")
+        store_compressed(stem + ".bin")
+        if M != P.MAX_ROWS:  # the variants differ in their instructions only
+            os.remove(stem + ".xclbin")
 
 
 def store_compressed(path):

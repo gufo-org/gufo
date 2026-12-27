@@ -408,11 +408,14 @@ FAST void Transpose(bfloat16* tile) {
 extern "C" {
 
 // The first object of a dispatch: its plan.
-void enc_plan(const bfloat16* __restrict object, int32_t row, int32_t col) {
+void enc_plan(const bfloat16* __restrict object, int32_t row, int32_t col, int32_t* __restrict cnt) {
   aie::set_rounding(aie::rounding_mode::conv_even);  // the default is floor
   aie::set_saturation(aie::saturation_mode::saturate);
-  part = row, column = col, phase_at = -1, layer_at = 0;
+  part = row, column = col;
   const int32_t* in = reinterpret_cast<const int32_t*>(object);
+  cnt[0] = *in++;  // the phases of this dispatch
+  const int32_t first_layer = *in++;
+  phase_at = first_layer ? 0 : -1, layer_at = first_layer;  // within the first period
   for (int32_t& code : codes)
     code = *in++;
   for (int i = 0; i < kGroups * 2; ++i)

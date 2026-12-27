@@ -639,18 +639,15 @@ std::vector<std::vector<float>> CpuEncoder::Run(
 
 void CpuEncoder::Prepare(std::span<const std::int64_t> tokens,
                          std::span<const float* const> soft,
-                         EncoderLayers& layers, int set) {
+                         EncoderLayers& layers, int set, int first_layers,
+                         const std::function<void()>& start) {
   Impl& m = *impl_;
   const std::size_t hidden = m.config.hidden_size;
   const int n = int(hidden);
   CpuTeam& team = m.beside.team;
   if (m.beside.first16.size() < tokens.size() * hidden)
     m.beside.first16.resize(tokens.size() * hidden);
-  const std::function<void(int)> step = [&](int t) {
-    int first, last;
-    team.Part(t, int(tokens.size()), kBlockRows, &first, &last);
-    alignas(64) Bf16 rows[kBlockRows * 1024];
-    alignas(64) float wide[kBlockRows * 1024], line[1024];
+  const auto embed = [&](int first, int last) {
     for (int b = first; b < last; b += kBlockRows) {
       Bf16* x = &m.beside.first16[std::size_t(b) * hidden];
       for (std::size_t r = 0; r < std::size_t(kBlockRows); ++r) {
@@ -664,9 +661,17 @@ void CpuEncoder::Prepare(std::span<const std::int64_t> tokens,
       }
       layers.SetInput(set, b, reinterpret_cast<const std::uint16_t*>(x));
     }
-    for (std::size_t l = 0; l < m.layers.size(); ++l)
+  };
+  const auto own = [&](int t, int layer, int end) {
+    int first, last;
+    team.Part(t, int(tokens.size()), kBlockRows, &first, &last);
+    alignas(64) Bf16 rows[kBlockRows * 1024];
+    alignas(64) float wide[kBlockRows * 1024], line[1024];
+    if (layer == 0)
+      embed(first, last);
+    for (int l = layer; l < end; ++l)
       for (int b = first; b < last; b += kBlockRows) {
-        const Product& p = m.layers[l].ple_in;
+        const Product& p = m.layers[std::size_t(l)].ple_in;
         const std::ptrdiff_t offset = 0;
         p.Run(m.beside.first16.data(), &offset, b, b + kBlockRows, 0,
               p.panels(), [&](int row, int o, __m512 v) {
@@ -676,11 +681,23 @@ void CpuEncoder::Prepare(std::span<const std::int64_t> tokens,
           m.OwnNorm(wide + r * n, line);
           gufo::npu::ToBf16(line, rows + r * n, n);
         }
-        layers.SetOwnInput(set, int(l), b,
+        layers.SetOwnInput(set, l, b,
                            reinterpret_cast<const std::uint16_t*>(rows));
       }
   };
-  team.Session([&] { team.Run(step); });
+  const std::function<void(int)> before = [&](int t) {
+    own(t, 0, first_layers);
+  };
+  const std::function<void(int)> rest = [&](int t) {
+    own(t, first_layers, EncoderLayers::kLayers);
+  };
+  team.Session([&] {
+    team.Run(before);
+    if (start)
+      start();
+    if (first_layers < EncoderLayers::kLayers)
+      team.Run(rest);
+  });
 }
 
 std::vector<std::vector<float>> CpuEncoder::Collect(
@@ -743,7 +760,8 @@ std::vector<std::vector<float>> CpuEncoder::Run(std::span<const std::uint32_t>,
   return {};
 }
 void CpuEncoder::Prepare(std::span<const std::int64_t>,
-                         std::span<const float* const>, EncoderLayers&, int) {}
+                         std::span<const float* const>, EncoderLayers&, int,
+                         int, const std::function<void()>&) {}
 std::vector<std::vector<float>> CpuEncoder::Collect(
     std::span<const EncoderLayers::Text>, const EncoderLayers&, int) {
   return {};
