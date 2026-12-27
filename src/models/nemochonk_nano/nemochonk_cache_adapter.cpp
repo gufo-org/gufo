@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <gufo/ext/experimental/hip_utils.hpp>
 #include <gufo/ext/transfer_pool.hpp>
 #include <stdexcept>
 #include <string>
@@ -131,12 +132,7 @@ NemoChonkSlot& NemoChonkCacheAdapter::AsSlot(cache::Slot& slot) const {
 }
 
 void NemoChonkCacheAdapter::SettleEngine() const {
-  const hipError_t e = hipStreamSynchronize(access_->engine->stream());
-  if (e != hipSuccess) {
-    (void)hipGetLastError();
-    throw std::runtime_error(std::string("nemochonk: engine stream: ") +
-                             hipGetErrorString(e));
-  }
+  HIP_CHECK(hipStreamSynchronize(access_->engine->stream()));
 }
 
 std::unique_ptr<cache::Slot> NemoChonkCacheAdapter::CreateSlot(
@@ -387,17 +383,22 @@ void NemoChonkCacheAdapter::BeginRestore(
   // Guard every range that will be replaced while the old state is still
   // readable.
   s.GuardAll();
-  {
+  // The guard can still capture the old frontier. Once page replacement
+  // starts, only a successful Validate or a reset can make it usable again.
+  s.has_logits = false;
+  s.restoring = true;
+  try {
+    s.expected = std::move(ordered);
+    s.coverage.assign(descriptors_.size(), {});
+    s.meta = StateMeta{};
+    s.meta.version = 0;  // unset until the metadata component is loaded
     const std::lock_guard lock(access_->mutex);
     SettleEngine();
     SessionStateAccess::PrepareRestore(s.session(), target);
+  } catch (...) {
+    s.failed = true;
+    throw;
   }
-  s.expected = std::move(ordered);
-  s.coverage.assign(descriptors_.size(), {});
-  s.meta = StateMeta{};
-  s.meta.version = 0;  // unset until the metadata component is loaded
-  s.has_logits = false;
-  s.restoring = true;
 }
 
 cache::Completion NemoChonkCacheAdapter::CopyRowsIn(
@@ -516,22 +517,28 @@ bool NemoChonkCacheAdapter::Validate(
   return true;
 }
 
+void NemoChonkCacheAdapter::ResetSlot(cache::Slot& slot) {
+  auto& s = AsSlot(slot);
+  s.ReleaseAll();
+  // Keep the slot unusable on every exceptional exit, including a failed
+  // stream drain. Never expose the previous selection's logits.
+  s.failed = true;
+  s.has_logits = false;
+  {
+    const std::lock_guard lock(access_->mutex);
+    SettleEngine();
+    SessionStateAccess::ResetRecurrent(s.session(), access_->engine->stream());
+  }
+  s.restoring = false;
+  s.expected.clear();
+  s.coverage.clear();
+  s.guard_.AfterReset();
+  s.failed = false;
+}
+
 bool NemoChonkCacheAdapter::Invalidate(cache::Slot& slot) noexcept {
   try {
-    auto& s = AsSlot(slot);
-    s.ReleaseAll();
-    {
-      const std::lock_guard lock(access_->mutex);
-      SettleEngine();
-      SessionStateAccess::ResetRecurrent(s.session(),
-                                         access_->engine->stream());
-    }
-    s.has_logits = false;
-    s.failed = false;
-    s.restoring = false;
-    s.expected.clear();
-    s.coverage.clear();
-    s.guard_.AfterReset();
+    ResetSlot(slot);
     return true;
   } catch (...) {
     return false;

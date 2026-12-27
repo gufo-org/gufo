@@ -107,6 +107,7 @@ public:
   std::optional<float> decode_screen;
   void Invalidate() noexcept override {
     pending.reset();
+    decode_screen.reset();
     (void)adapter_->Invalidate(*slot_);
   }
   [[nodiscard]] NemoChonkSlot& slot() const { return *slot_; }
@@ -243,6 +244,27 @@ const NemoChonkState& Require(const g::TextRunnerState& s) {
   return Require(const_cast<g::TextRunnerState&>(s));
 }
 
+// A fused pass uses the first lane's plan. If the host groups stock and
+// adapted requests, or two scales, let the host's per-lane implementation
+// handle selection and error isolation instead. Check before any lane writes.
+template<class Request>
+bool CanShareLoraPlan(std::span<const Request> requests) {
+  if (requests.empty())
+    return true;
+  try {
+    const auto* first = Require(requests.front().state.get()).session().lora();
+    for (const auto& request : requests.subspan(1)) {
+      const auto* plan = Require(request.state.get()).session().lora();
+      if (!hip::DeviceLoraPlan::Compatible(first, plan))
+        return false;
+    }
+    return true;
+  } catch (const std::invalid_argument&) {
+    // The fallback reports an invalid state to that request only.
+    return false;
+  }
+}
+
 /// One image of a request: its decoded pixels and, once a prefill needs
 /// them, its encoder rows (both shared through the runner's ImageCache).
 struct ImageEntry {
@@ -354,7 +376,8 @@ struct NemoChonkPromptContext final : g::TextPromptContext {
   }
 };
 
-class NemoChonkRunner final : public g::HipTextModelRunner {
+class NemoChonkRunner final : public g::HipTextModelRunner,
+                              public g::TextLoraCapability {
 public:
   NemoChonkRunner(std::shared_ptr<EngineAccess> access,
                   std::unique_ptr<nt::Tokenizer> tok, std::uint32_t max_context,
@@ -439,8 +462,10 @@ public:
   [[nodiscard]] g::TextRunnerResourceClaim ResourceClaim() const override {
     const Engine& e = engine();
     g::TextRunnerResourceClaim c;
-    // The trunk's and the MTP head's (zero without the sidecar).
-    c.resident_weights_bytes = e.weight_bytes() + e.mtp_weight_bytes();
+    // The trunk's and the MTP head's (zero without the sidecar), plus the
+    // registered adapter factors.
+    c.resident_weights_bytes =
+        e.weight_bytes() + e.mtp_weight_bytes() + factors_.Bytes();
     // Per session: its K/V/indexer rows (demand-mapped over max_context),
     // recurrent state, conv histories and logits. Scratch is the engine's.
     c.per_request_state_bytes = e.session_bytes();
@@ -480,6 +505,40 @@ public:
       plans.push_back({.kind = g::TextExecutionPlanKind::kBatched,
                        .physical_width = static_cast<std::size_t>(w)});
     return plans;
+  }
+
+  // ---- text LoRA ----
+  g::TextLoraCapability* TextLora() override { return this; }
+  g::TextLoraRegistration Register(const std::string& path) override {
+    // A fused pass has one plan. Let Gufo group equal selections instead of
+    // advertising mixed-scale passes and then decoding every lane separately.
+    return factors_.Track([&] { return access_->engine->RegisterLora(path); });
+  }
+  g::TextLoraRegistration RegisterSteering(const std::string& path,
+                                           g::TextAdapterKind kind) override {
+    return factors_.Track(
+        [&] { return access_->engine->RegisterSteering(path, kind); });
+  }
+  void Install(
+      g::TextRunnerState& state,
+      std::shared_ptr<const g::TextLoraSelection> selection) const override {
+    auto& st = Require(state);
+    bool changed = false;
+    {
+      const std::lock_guard lock(access_->mutex);
+      changed =
+          access_->engine->InstallLora(st.session(), std::move(selection));
+    }
+    if (!changed)
+      return;
+    if (st.verifier)
+      st.verifier->BeginRequest();
+    st.decode_screen.reset();
+    if (st.session().position() != 0 || st.pending || st.slot().has_logits) {
+      st.pending.reset();
+      // Unlike noexcept cleanup, installation must surface a reset failure.
+      st.adapter().ResetSlot(st.slot());
+    }
   }
 
   // ---- text front-end ----
@@ -676,10 +735,8 @@ public:
   }
   /// A new request on a reused prefix: a selection the last request made
   /// (with its own sampler) is not this one's, and the draft policy starts
-  /// over. A restore leaves the session's token history as its last request
-  /// left it, and a whole restored prompt runs no prefill that would set it:
-  /// the prefix is the history, so that a restored session finds the draft
-  /// lookups of one that never left the prompt.
+  /// over. A restore clears the history. An exact cache hit can go straight
+  /// to decoding without another prefill pass to rebuild it.
   void PreparePrefixReuse(
       g::TextRunnerState& state,
       std::span<const g::TextRunnerToken> prefix) const override {
@@ -687,6 +744,7 @@ public:
     st.session().SetHistory(
         std::vector<std::int32_t>(prefix.begin(), prefix.end()));
     st.pending.reset();
+    st.decode_screen.reset();
     if (st.verifier)
       st.verifier->BeginRequest();
   }
@@ -784,7 +842,8 @@ public:
       std::span<const g::TextRunnerAdvance> advances) const override {
     auto& e = *access_->engine;
     if (advances.size() < 2 ||
-        advances.size() > static_cast<std::size_t>(Engine::kMaxDecodeBatch)) {
+        advances.size() > static_cast<std::size_t>(Engine::kMaxDecodeBatch) ||
+        !CanShareLoraPlan(advances)) {
       g::TextModelRunner::AdvanceBatch(advances);
       return;
     }
@@ -792,6 +851,13 @@ public:
     std::vector<Session*> sessions;
     std::vector<std::int32_t> ids;
     std::vector<std::exception_ptr*> failures;
+    // Allocate before touching any session. An allocation failure between
+    // pushes must not leave the parallel lane arrays out of step.
+    states.reserve(advances.size());
+    sessions.reserve(advances.size());
+    ids.reserve(advances.size());
+    failures.reserve(advances.size());
+    std::array<bool, Engine::kMaxDecodeBatch> lora_failed{};
     // One margin for the pass: the widest the sessions need.
     std::optional<float> screen = 0.0F;
     const auto fail = [](const g::TextRunnerAdvance& a) {
@@ -807,7 +873,6 @@ public:
         if (pos >= max_context_)
           throw std::runtime_error("NemoChonk context is full");
         st.slot().BeforeWrite(pos, pos + 1);
-        st.slot().has_logits = false;
         states.push_back(&st);
         sessions.push_back(&session);
         ids.push_back(static_cast<std::int32_t>(a.token));
@@ -822,22 +887,39 @@ public:
     }
     if (sessions.empty())
       return;
+    for (auto* st : states)
+      st->slot().has_logits = false;
     try {
       const std::lock_guard lock(access_->mutex);
-      e.DecodeBatch(sessions, ids, screen);
+      e.DecodeBatch(sessions, ids, screen,
+                    std::span<bool>(lora_failed.data(), states.size()));
       e.Synchronize("batched decode");
     } catch (...) {
       SettleEngine();
-      for (std::size_t i = 0; i < states.size(); ++i) {
-        states[i]->Invalidate();
-        if (failures[i] == nullptr)
-          throw;
-        *failures[i] = std::current_exception();
-      }
+      // A caller without an error slot still needs every written lane reset.
+      for (auto* st : states)
+        st->Invalidate();
+      for (auto* failure : failures)
+        if (failure)
+          *failure = std::current_exception();
+      if (std::ranges::find(failures, nullptr) != failures.end())
+        throw;
       return;
     }
-    for (auto* st : states)
-      st->slot().has_logits = true;
+    bool unhandled = false;
+    for (std::size_t i = 0; i < states.size(); ++i) {
+      if (lora_failed[i]) {
+        states[i]->Invalidate();
+        if (failures[i] == nullptr)
+          unhandled = true;
+        else
+          hip::ReportNonfiniteLora(failures[i]);
+      } else {
+        states[i]->slot().has_logits = true;
+      }
+    }
+    if (unhandled)
+      hip::ReportNonfiniteLora(nullptr);
   }
 
   /// Several MTP sessions at once: each step is DecodeStep's, and the
@@ -846,7 +928,7 @@ public:
   /// pass).
   [[nodiscard]] std::vector<g::TextDecodeStep> DecodeBatch(
       std::span<const g::TextRunnerDecode> decodes) const override {
-    if (!spec_ || decodes.size() < 2)
+    if (!spec_ || decodes.size() < 2 || !CanShareLoraPlan(decodes))
       return g::TextModelRunner::DecodeBatch(decodes);
     const std::size_t n = decodes.size();
     std::vector<g::TextDecodeStep> steps(n);
@@ -917,16 +999,15 @@ public:
       }
       std::vector<speculative::SpeculativeVerifier::StepResult> results;
       try {
-        const std::lock_guard lock(access_->mutex);
-        spec_->SetBatchSessions(group.size());
-        results = speculative::SpeculativeVerifier::VerifyBatch(requests);
-        spec_->SettleAll();
+        WithVerificationLock([&] {
+          spec_->SetBatchSessions(group.size());
+          results = speculative::SpeculativeVerifier::VerifyBatch(requests);
+          spec_->SettleAll();
+        });
       } catch (...) {
-        spec_->Abandon();
         SettleEngine();
         for (const std::size_t i : group) {
           auto& st = Require(decodes[i].state.get());
-          st.pending.reset();
           st.Invalidate();
           steps[i].failure = std::current_exception();
         }
@@ -936,7 +1017,6 @@ public:
         const std::size_t i = group[k];
         auto& st = Require(decodes[i].state.get());
         if (failures[i]) {
-          st.pending.reset();
           st.Invalidate();
           steps[i].failure = failures[i];
           continue;
@@ -978,41 +1058,41 @@ public:
             static_cast<sampling::TokenId>(step.selections.front().token)};
         speculative::SpeculativeVerifier::StepResult result;
         try {
-          const std::lock_guard lock(access_->mutex);
-          spec_->SetBatchSessions(1);
-          std::optional<speculative::SpeculativeVerifier::StepResult> tree;
-          // Coupled sampling verifies like greedy decoding, with each row's
-          // coupled pick as its prediction (the tree included).
-          const auto coupled = NemoChonkCoupled(working, tok_->VocabSize());
-          const auto guided = NemoChonkGuided(working, tok_->VocabSize());
-          st.executor->SetCoupled(coupled);
-          st.executor->SetGuided(guided, working);
-          st.drafter->SetCoupled(coupled);
-          st.drafter->SetGuided(guided, working);
-          // The tree reports no logprobs.
-          if (((coupled || guided) && !working.config().logprobs) ||
-              (working.config().can_use_unmodified_argmax() &&
-               !working.config().logprobs))
-            tree = st.executor->TryVerifyGreedyTree(
-                current[0], static_cast<std::uint32_t>(budget),
-                st.drafter->guide());
-          if (tree.has_value()) {
-            result = std::move(*tree);
-          } else {
-            st.executor->SetSampled(NemoChonkReadsRows(working),
-                                    NemoChonkSampledScreen(working),
-                                    MakeFilteredRows(working.config()));
-            auto greedy = CoupledVerifierSampler(working.config().logprobs);
-            result = st.verifier->VerifyStep(
-                current, static_cast<std::uint32_t>(st.session().position()),
-                current[0], tok_->eos_id(), static_cast<std::uint32_t>(budget),
-                coupled || guided ? greedy : working);
-            spec_->SettleAll();
-          }
+          WithVerificationLock([&] {
+            spec_->SetBatchSessions(1);
+            std::optional<speculative::SpeculativeVerifier::StepResult> tree;
+            // Coupled sampling verifies like greedy decoding, with each row's
+            // coupled pick as its prediction (the tree included).
+            const auto coupled = NemoChonkCoupled(working, tok_->VocabSize());
+            const auto guided = NemoChonkGuided(working, tok_->VocabSize());
+            st.executor->SetCoupled(coupled);
+            st.executor->SetGuided(guided, working);
+            st.drafter->SetCoupled(coupled);
+            st.drafter->SetGuided(guided, working);
+            // The tree reports no logprobs.
+            if (((coupled || guided) && !working.config().logprobs) ||
+                (working.config().can_use_unmodified_argmax() &&
+                 !working.config().logprobs))
+              tree = st.executor->TryVerifyGreedyTree(
+                  current[0], static_cast<std::uint32_t>(budget),
+                  st.drafter->guide());
+            if (tree.has_value()) {
+              result = std::move(*tree);
+            } else {
+              st.executor->SetSampled(NemoChonkReadsRows(working),
+                                      NemoChonkSampledScreen(working),
+                                      MakeFilteredRows(working.config()));
+              auto greedy = CoupledVerifierSampler(working.config().logprobs);
+              result = st.verifier->VerifyStep(
+                  current, static_cast<std::uint32_t>(st.session().position()),
+                  current[0], tok_->eos_id(),
+                  static_cast<std::uint32_t>(budget),
+                  coupled || guided ? greedy : working);
+              spec_->SettleAll();
+            }
+          });
         } catch (...) {
-          spec_->Abandon();
           SettleEngine();
-          st.pending.reset();
           st.Invalidate();
           throw;
         }
@@ -1024,6 +1104,20 @@ public:
   }
 
 private:
+  // Pending verifications belong to the shared engine. Abandon them under
+  // the same lock as the pass. Callers invalidate slots after unlocking:
+  // ResetSlot takes this mutex and can wait for cache readers.
+  template<class Run>
+  void WithVerificationLock(Run run) const {
+    const std::lock_guard lock(access_->mutex);
+    try {
+      run();
+    } catch (...) {
+      spec_->Abandon();
+      throw;
+    }
+  }
+
   [[nodiscard]] const Engine& engine() const { return *access_->engine; }
 
   /// After a failed step (the engine lock not held): nothing of it reaches
@@ -1448,6 +1542,7 @@ private:
   }
 
   std::shared_ptr<EngineAccess> access_;
+  mutable hip::ResidentLoraFactors factors_;
   std::unique_ptr<nt::Tokenizer> tok_;
   std::uint32_t max_context_;
   cache::Identity identity_;
