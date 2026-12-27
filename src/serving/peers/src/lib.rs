@@ -82,7 +82,8 @@ pub struct Memory {
     pub held_bytes: u64,
     /// The part of it on the NPU, which is not in the GPU memory of [`Machine`].
     pub npu_bytes: u64,
-    /// Managed memory it has taken, which the kernel does not count above.
+    /// Managed memory it has taken for its need, which the kernel does not count
+    /// above.
     pub managed_bytes: u64,
     /// Promised to sessions and the prompt cache, and not taken yet.
     pub promised_bytes: u64,

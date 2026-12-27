@@ -50,9 +50,36 @@ hipError_t hipGetLastError() {
   return hipSuccess;
 }
 
+namespace {
+
+namespace hip = gufo::hip;
+namespace ext = gufo::ext;
+
+// As expert_stream::Store grows its cache before the load completes.
+void CacheBesideTheNeed() {
+  heap_free = 60 * kGiB;
+  ext::AnnounceNeed({.weight_bytes = 40 * kGiB, .buffer_bytes = 2 * kGiB});
+  const hip::WeightAllocator weights(40 * kGiB);
+  void* pointer = nullptr;
+  Expect(weights.Allocate(&pointer, 40 * kGiB) == hipSuccess && managed == 0,
+         "the weights go to the heap");
+  bool cached = true;
+  for (int chunk = 0; chunk < 240; ++chunk)
+    cached &= hip::AllocateUncountedManaged(&pointer, 128 << 20) == hipSuccess;
+  Expect(cached && managed == 30 * kGiB, "the cache is in managed memory");
+
+  ext::CorrectManaged(hip::ManagedBytes());
+  const auto corrected = ext::AnnouncedNeed();
+  Expect(corrected && corrected->managed_bytes == 0 &&
+             corrected->gpu_bytes() == 42 * kGiB,
+         "the cache is no managed part of the need");
+  managed = 0;
+}
+
+}  // namespace
+
 int main() {
-  namespace hip = gufo::hip;
-  namespace ext = gufo::ext;
+  CacheBesideTheNeed();
   heap_free = 60 * kGiB;
   const hip::WeightAllocator weights(40 * kGiB);
   Expect(weights.placement() == hip::Placement::kMalloc,
@@ -91,5 +118,16 @@ int main() {
   hip::CountManaged(1);
   hip::UncountManaged(4096);
   Expect(hip::ManagedBytes() == 30 * kGiB, "managed memory takes whole pages");
+
+  heap_free = 10 * kGiB;
+  const hip::WeightAllocator managed_weights(40 * kGiB);
+  Expect(managed_weights.placement() == hip::Placement::kManaged &&
+             managed_weights.Allocate(&pointer, 8 * kGiB) == hipSuccess &&
+             hip::ManagedBytes() == 38 * kGiB,
+         "weights placed in managed memory are counted");
+  heap_free = hip::kDispatchReserve;
+  Expect(hip::AllocateDevice(&pointer, kGiB) == hipSuccess &&
+             hip::ManagedBytes() == 39 * kGiB,
+         "state that finds the heap short is counted");
   return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }
