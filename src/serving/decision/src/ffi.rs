@@ -24,8 +24,8 @@ impl GufoDecisionService {
 
 /// The modality of a decision launch's `GufoServeHost`.
 #[repr(C)]
-struct GufoDecisionLaunch {
-    context_tokens: usize,
+pub(crate) struct GufoDecisionLaunch {
+    pub(crate) context_tokens: usize,
 }
 
 /// The longest prompt of the runner `host` opened; 0 without a modality.
