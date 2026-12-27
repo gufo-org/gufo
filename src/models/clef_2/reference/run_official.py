@@ -193,11 +193,12 @@ def main():
     import joint_schema_model as official
     from PIL import Image
     from transformers import AutoProcessor
-    processor = AutoProcessor.from_pretrained(args.checkpoint)
+    processor = AutoProcessor.from_pretrained(
+        args.checkpoint, trust_remote_code=True)
     dtype = torch.float32 if args.dtype == "f32" else torch.bfloat16
     clef = load(args.checkpoint, official, dtype,
                 Gguf(args.gguf) if args.gguf else None)
-    trunk = clef.backbone.model.language_model
+    trunk = clef.language_model.model.language_model
     keep = {}
     trunk.register_forward_hook(lambda _, __, out: keep.update(
         hidden=out.last_hidden_state[0].float().contiguous()))

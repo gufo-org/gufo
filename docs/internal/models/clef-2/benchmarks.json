@@ -10,7 +10,6 @@
     "format": "GGUF Q8_0 and Q4_K_M (ggml-org/Clef-2-GGUF, revision 0f829642)",
     "sources": [
       "src/models/clef_2/**",
-      "src/models/qwen4_35b_a3b/**",
       "src/families/qwen/qwen4exp_engine/**"
     ],
     "variants": {
