@@ -325,8 +325,8 @@ std::unique_ptr<ext::DecisionRunner> CreateRunner(
             .ops = &qwen4_35b_a3b::rocm::Ops(),
         },
         nullptr,
-        ext::qwen::qwen4exp::CreateGgufWeightSource(std::string(kName),
-                                                    std::string(kArchitecture)),
+        ext::qwen::qwen4exp::CreateGgufWeightSource(
+            std::string(kName), std::string(kArchitecture), false),
         &reason);
     if (!model)
       return fail(reason);
