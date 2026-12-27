@@ -253,6 +253,8 @@ public:
   /// and calls `yield` between them, where other sessions may decode. One
   /// group, or an empty `yield`, restores unsplit passes.
   void SetPrefillYield(std::size_t groups, std::function<void()> yield) const;
+  /// Whether Session::EncodePack can run prompts of this model together.
+  [[nodiscard]] bool CanPack() const;
   [[nodiscard]] const std::shared_ptr<qwen::vision::Encoder>& VisionEncoder()
       const noexcept {
     return vision_;
@@ -404,6 +406,20 @@ public:
   [[nodiscard]] bool Encode(std::span<const std::int32_t> prompt,
                             const HiddenSink& sink,
                             std::string* error_msg = nullptr);
+  struct EncodeItem {
+    Session* session;
+    std::span<const std::int32_t> prompt;
+    const HiddenSink* sink;
+    /// Why this prompt alone failed (cancelled, its image or its sink); empty
+    /// when it is done. Its sink may have run.
+    std::string error{};
+  };
+  /// Encode for several sessions of one model in one shared pass: up to eight
+  /// prompts of one narrow batch (4,096 rows) together, without adapters, on
+  /// a model that CanPack(). Every sink receives the bits Encode gives it,
+  /// also when another prompt fails. False when the whole pass failed.
+  [[nodiscard]] static bool EncodePack(std::span<EncodeItem> items,
+                                       std::string* error_msg = nullptr);
   [[nodiscard]] bool Evaluate(std::int32_t token,
                               std::string* error_msg = nullptr);
   /// Announces that the caller evaluates `token` next and selects from its

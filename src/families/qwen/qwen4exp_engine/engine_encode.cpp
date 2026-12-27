@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
@@ -54,6 +56,57 @@ bool Session::Encode(std::span<const std::int32_t> prompt,
     done = end;
   }
   return true;
+}
+
+bool Model::CanPack() const {
+  return executor_->CanPack();
+}
+
+bool Session::EncodePack(std::span<EncodeItem> items, std::string* error_msg) {
+  const auto fail = [&](const char* message) {
+    if (error_msg)
+      *error_msg = message;
+    return false;
+  };
+  if (items.empty() || items.size() > rocm::Executor::kMaxPackItems)
+    return fail("a pack holds one to eight prompts");
+  const auto* first = items.front().session;
+  if (first == nullptr || !first->model_->CanPack())
+    return fail("this model cannot pack prompts");
+  // Nothing is reset before every prompt is accepted.
+  std::size_t rows = 0;
+  for (const auto& item : items) {
+    const auto* session = item.session;
+    if (session == nullptr || session->model_ != first->model_ ||
+        session->continuation_hooks_ || session->MtpEnabled() ||
+        session->D2Enabled())
+      return fail("a pack needs autoregressive sessions of one model");
+    if (std::ranges::count(items, session, &EncodeItem::session) != 1)
+      return fail("a session can hold one packed prompt");
+    if (item.sink == nullptr || !*item.sink || item.prompt.empty())
+      return fail("hidden states need a prompt and a sink");
+    if (item.prompt.size() > session->ContextSize())
+      return fail("prompt exceeds the session context");
+    rows += item.prompt.size();
+  }
+  rocm::Executor& exec = *first->model_->executor_;
+  if (rows > exec.narrow_batch())
+    return fail("the packed prompts exceed one batch");
+  std::vector<rocm::Executor::PackItem> pack;
+  for (const auto& item : items) {
+    auto& session = *item.session;
+    session.Reset();
+    session.valid_ = false;  // as in Encode
+    if (exec.DynamicYarn() &&
+        !exec.SetYarnFactor(*session.session_,
+                            exec.YarnLevelFor(item.prompt.size()), error_msg))
+      return false;
+    pack.push_back({session.session_.get(), item.prompt, item.sink});
+  }
+  const bool done = exec.ForwardPack(pack, error_msg);
+  for (std::size_t i = 0; i < items.size(); ++i)
+    items[i].error = std::move(pack[i].error);
+  return done;
 }
 
 }  // namespace gufo::models::qwen4exp

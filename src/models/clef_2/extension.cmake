@@ -88,6 +88,16 @@ if(TARGET clef_2_hidden_dump)
   target_compile_definitions(clef_2_hidden_dump PRIVATE ENGINE_ENABLE_HIP=1)
 endif()
 
+# Developer tool: prompts in a shared pass against each prompt alone.
+gufo_extension_target(
+  NAME clef_2_pack_check
+  SOURCES tests/pack_check.cpp
+  LINK_LIBRARIES gufo_clef_2_hip hip::host
+)
+if(TARGET clef_2_pack_check)
+  target_compile_definitions(clef_2_pack_check PRIVATE ENGINE_ENABLE_HIP=1)
+endif()
+
 # Whole requests against the official implementation.
 gufo_extension_target(
   NAME clef_2_decide_test

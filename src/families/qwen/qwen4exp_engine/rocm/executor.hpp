@@ -697,6 +697,26 @@ public:
     bool can_mix_{true};
   };
 
+  /// A whole prompt of a packed pass, in a session at position zero.
+  struct PackItem {
+    Session* session;
+    std::span<const std::int32_t> tokens;
+    const HiddenSink* hidden;  ///< receives the prompt's rows
+    /// Why this prompt alone failed (cancelled, its image or its sink); empty
+    /// when it is done. Its sink may have run.
+    std::string error{};
+  };
+  static constexpr std::size_t kMaxPackItems = 8;
+  /// Whether prompts can share a pass: the bits of a row must not depend on
+  /// the other rows of its experts. True for Q8_0 experts; the Q4_K kernels
+  /// sum in an order that follows a row's place among them.
+  [[nodiscard]] bool CanPack() const;
+  /// One prefill pass over up to kMaxPackItems prompts of narrow_batch() rows
+  /// together, for their hidden rows alone. Every prompt gets the bits of a
+  /// Forward of its own, also when another one fails. False when the whole
+  /// pass failed: then no session keeps a frontier.
+  [[nodiscard]] bool ForwardPack(std::span<PackItem> items,
+                                 std::string* error_msg) const;
   struct BatchItem {
     Session* session;
     std::span<const std::int32_t> tokens;
@@ -1416,6 +1436,10 @@ private:
   /// The grouped norm layer `il + 1`'s mixer starts with, which layer `il`'s
   /// last combine computes; null for the last layer and before a PLE layer.
   [[nodiscard]] const float* NextNorm(std::uint32_t il) const;
+  /// Starts the n-gram read of a packed pass: every prompt's rows, hashed
+  /// from its own history.
+  [[nodiscard]] bool ReadPackNgrams(std::span<const PackItem> items,
+                                    std::string* error_msg) const;
   struct PairLane;
   /// Rows of the first batch of a TP=2 prompt pass of `tokens` rows from
   /// `position`, or zero when the pass runs as one batch: the batches are

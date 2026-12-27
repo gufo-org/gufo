@@ -62,6 +62,7 @@ add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   rocm/device_model.cpp
   rocm/executor.cpp
   rocm/executor_layers.cpp
+  rocm/executor_pack.cpp
   rocm/executor_pair.cpp
   rocm/executor_passes.cpp
   rocm/executor_screen.cpp

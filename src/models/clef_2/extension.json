@@ -129,6 +129,13 @@
       ],
       "role": "test"
     },
+    "clef_2_pack_check": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
     "clef_2_decide_test": {
       "requires": [
         "hip",
