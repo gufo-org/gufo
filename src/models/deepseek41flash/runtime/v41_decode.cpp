@@ -1520,15 +1520,16 @@ bool mix_in_exchange(const ds41_decoder* d, uint32_t n) {
 }
 
 /* Whether a pass of n rows reads weights ahead (ds41_v41_read_on): one whose
- * matvecs are all on the meter. */
-bool reads_on(uint32_t n) {
-  return n <= kDecodeRows;
+ * matvecs are all on the meter. Without a pair's exchanges three rows' matvecs
+ * leave the memory no time for it, and lost 4-6% to it. */
+bool reads_on(const ds41_decoder* d, uint32_t n) {
+  return n <= (d->engine->tp ? kDecodeRows : 2);
 }
 
 /* The experts of a layer that a pair reads before its router has run
  * (ds41_v41_guess_routes). */
 uint32_t route_guesses(const ds41_decoder* d, uint32_t n) {
-  return d->engine->route_guesses && reads_on(n)
+  return d->engine->route_guesses && reads_on(d, n)
              ? std::min(n + 2, (uint32_t)DS41_V41_ROUTE_GUESSES)
              : 0;
 }
@@ -1543,7 +1544,7 @@ bool fill_exchange(ds41_decoder* d, const ds41_v41_ticket* arrived, uint32_t n,
                    int router = -1) {
   if (!start_mix(d))
     return false;
-  if (!arrived || reads_on(n))
+  if (!arrived || reads_on(d, n))
     return true;
   ds41_v41_read_list list{};
   const auto add = [&](const void* w, uint64_t bytes) {
@@ -3356,7 +3357,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   } else {
     return false;  // the loader admits only gate/up types the FP16 kernel takes
   }
-  if (reads_on(n) && !read_on(d, il, n, down))
+  if (reads_on(d, n) && !read_on(d, il, n, down))
     return false;
   const bool mid_done = (n == 1 && fused_pair) ||
                         (grouped && gate_type == up_type) ||
@@ -5018,7 +5019,7 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
     const bool select = d->draws && d->argmax_out && !logits;
     if (ok && select)
       ok = head_select(d, *d->draws, logit_rows) &&
-           (!reads_on(n) ||
+           (!reads_on(d, n) ||
             (d->follower.count ? ds41_v41_read_on(&d->follower) == 0
                                : read_on_pass(d, d->pos + n))) &&
            lora_queue_check(d, logit_rows,

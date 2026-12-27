@@ -123,8 +123,9 @@ with or without a drafter:
    row, and a confidence head. A selection screens the vocabulary with the
    sketch's scores and a 4-bit copy of the Markov table, then scores 256
    candidates with the exact rows of both. The tokens are its only host round
-   trip. One session's block has five rows only while its last blocks were
-   accepted that far; several sessions in one pass always take five.
+   trip. On a pair, one session's block has five rows only while its last
+   blocks were accepted that far; one host's, and several sessions in one pass,
+   always take five.
 3. **Evaluate** (`runtime/v41_decode.cpp`). One row, several speculative rows
    with single-token arithmetic per row, or several sessions jointly. Per
    layer: HC mix and collapse, attention (split into 10 partials and
@@ -142,7 +143,8 @@ request's sampler, and the first rejected draw becomes the next token.
 **Read-ahead.** While a step for one session runs, a kernel on a low-priority
 stream reads the weights of the coming matvecs into the last level cache
 (`ds41_v41_read_on`), up to 24 MiB ahead, so the memory stays busy while small
-kernels run. Every matvec adds the bytes it starts to read to a counter, and
+kernels run. A pair does so for up to eight rows, one host for up to two: with
+more, its matvecs leave the memory no time for it. Every matvec adds the bytes it starts to read to a counter, and
 the kernel paces itself by it. `ReadOn` in `v41_decode.cpp` lists those
 matvecs in launch order: a counted matvec that is missing from the list, or out
 of place, puts the kernel off its position for the rest of the layer. The list

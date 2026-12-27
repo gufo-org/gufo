@@ -104,13 +104,15 @@ struct ds41_session {
   static constexpr float kTrialLead = 1.05f, kRequestLead = 1.25f;
   /* The tokens of a learned cycle before a request has any. */
   static constexpr float kRecentPrior = 2.5f;
+  static constexpr float kPairMs[DS41_DSPARK_BLOCK + 1] = {28.6f, 39.1f, 47.0f,
+                                                           55.8f, 64.0f, 72.2f};
   /* Draft length policy: drafts per cycle maximize the expected emitted
    * tokens over the cycle's time. accept[k] estimates P(draft k + 1 is
    * accepted | the drafts before it were), verify_ms[w] is the time to verify
    * w drafts (verify_ms[0]: a plain step) and draft_ms the drafter pass. The
-   * times start from gfx1151 measurements and follow the session; estimates of
-   * positions past the drafted ones relax toward the prior, so longer drafts
-   * are retried.
+   * times start from gfx1151 measurements, of one host or a pair (kPairMs), and
+   * follow the session; estimates of positions past the drafted ones relax
+   * toward the prior, so longer drafts are retried.
    *
    * Learned cycles draft first and know each block's own chances. They verify
    * the drafts whose expected tokens are worth their time at the rate the
@@ -121,8 +123,8 @@ struct ds41_session {
   struct {
     float accept[DS41_DSPARK_BLOCK] = {kAcceptPrior, kAcceptPrior, kAcceptPrior,
                                        kAcceptPrior, kAcceptPrior};
-    float verify_ms[DS41_DSPARK_BLOCK + 1] = {28.6f, 39.1f, 47.0f,
-                                              55.8f, 64.0f, 72.2f};
+    float verify_ms[DS41_DSPARK_BLOCK + 1] = {46.8f, 57.3f, 69.1f,
+                                              77.7f, 85.9f, 93.1f};
     float draft_ms = 4.6f;
     float tokens = 0.0f, time_ms = 0.0f;
     float recent = kRecentPrior;  // `tokens` over the last few cycles
@@ -364,6 +366,9 @@ int ds41_session_create(ds41_session** out, ds41_engine* engine,
   auto* s = new ds41_session();
   s->engine = engine;
   s->context = context_size;
+  if (engine->tp)
+    std::copy(std::begin(ds41_session::kPairMs),
+              std::end(ds41_session::kPairMs), s->policy.verify_ms);
   s->decoder = ds41_decoder_create(engine, (uint32_t)context_size);
   s->tp_dspark = use_dspark && !engine->dspark && ds41_engine_tp_drafts(engine);
   if (s->decoder && use_dspark && !s->tp_dspark)
@@ -745,8 +750,11 @@ void learn_time(ds41_session* s, uint32_t w, float time_ms) {
 /* The rows of a learned cycle's block. Its first drafts are accepted almost as
  * often without the rows behind them (0.736 and 0.701 of three rows' against
  * 0.739 and 0.706 of five), whose experts take the drafter a sixth of its time;
- * the last rows only pay while blocks are accepted that far. */
+ * the last rows only pay while blocks are accepted that far. One host's
+ * verifications take so much longer that all rows pay. */
 uint32_t block_rows(const ds41_session* s) {
+  if (!s->engine->tp)
+    return DS41_DSPARK_BLOCK;
   const float recent = s->policy.recent;
   return recent > 2.0f ? DS41_DSPARK_BLOCK : recent > 1.6f ? 4 : 3;
 }
