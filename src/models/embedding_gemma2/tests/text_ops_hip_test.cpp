@@ -255,6 +255,10 @@ void TestAttention(std::uint32_t head_dim, std::uint32_t window, float scale,
             << " of the bound, relative L2 " << std::sqrt(squared / power)
             << '\n';
   Check(worst < 1.0, "attention differs from the oracle");
+  // The largest weight of a query must be exactly 1. If it is rounded as well,
+  // the cases with 2,032 rows have 2.1e-3 to 2.3e-3 instead of at most 2.0e-3.
+  Check(std::sqrt(squared / power) < 2.05e-3,
+        "attention is less exact than one rounding of the weights allows");
 
   // Every sequence alone gives the same bits.
   for (std::size_t s = 0; s < lengths.size(); ++s) {

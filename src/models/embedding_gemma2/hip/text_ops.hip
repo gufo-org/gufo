@@ -200,7 +200,8 @@ __global__ __launch_bounds__(HD) void Qkv(
 //
 // The softmax runs in one pass over the keys. A key weighs 2^(score - base),
 // rounded to BF16, and the denominator sums the rounded weights. A query's base
-// is its first tile's largest score, and only moves if the weights grow large.
+// is its largest score so far, so that the key with the most weight has exactly
+// 1 and no rounding error.
 template<int HD>
 __global__ __launch_bounds__(HD / 2) void Attention(
     const std::uint16_t* query, const std::uint16_t* key,
@@ -352,7 +353,7 @@ __global__ __launch_bounds__(HD / 2) void Attention(
     float scale = 1.0F;
     if (base == -INFINITY) {
       base = top;
-    } else if (top - base > 60.0F) {
+    } else if (top > base) {
       scale = __builtin_amdgcn_exp2f(base - top);
       base = top;
       total *= scale;
