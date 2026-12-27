@@ -566,7 +566,10 @@ __device__ __forceinline__ const __half* RoutedInput(
 // not depend on the tile height or on the other rows in the pass.
 //
 // grid (ceil(m / 128), tiles): `tiles[y]` is expert | (128-token tile << 16).
-template<WeightType kType>
+// NVFP4 uses the Q8 tile schedule. For a fused gate/up tile each wave
+// computes eight rows from each projection and writes eight SwiGLU rows.
+template<WeightType kType, bool nv = false, bool pair = false,
+         bool nv_panel = false>
 __launch_bounds__(256) __global__
     void RoutedDownF16Kernel(const void* __restrict__ w,
                              const __half* __restrict__ x,
@@ -576,7 +579,8 @@ __launch_bounds__(256) __global__
                              const std::int32_t* __restrict__ rows_out,
                              __half* __restrict__ out, std::size_t m,
                              std::size_t k, std::size_t x_stride,
-                             std::size_t out_stride) {
+                             std::size_t out_stride, const float* globals,
+                             const void* second, const float* second_scale) {
   constexpr int BN = 128;
   constexpr int BK = 2;  // K32 blocks per stage
   constexpr int kTokTiles = BN / 16;
@@ -593,7 +597,7 @@ __launch_bounds__(256) __global__
   constexpr int kActBytes = BK * 4 * kActStride * 16;
   // Epilogue: half the tile's F16 results at a time, rows padded to keep
   // 16-byte alignment and spread the 2-byte writes across banks.
-  constexpr int kOutStride = 128 + 8;
+  constexpr int kOutStride = pair ? 72 : 136;
   constexpr int kEpiTokens = 64;
   constexpr int kEpiBytes = kEpiTokens * kOutStride * 2;
   constexpr int kLdsBytes = kActBytes > kEpiBytes ? kActBytes : kEpiBytes;
@@ -609,7 +613,8 @@ __launch_bounds__(256) __global__
       std::min(kTokTiles, (bucket_rows - t_local + 15) / 16);
   const int num_kb = static_cast<int>(k / 32);
   const int m_i = static_cast<int>(m);
-  const std::size_t row_bytes = kQ5K   ? (k / 256) * kQ5KBlockBytes
+  const std::size_t row_bytes = nv     ? k / 64 * 36
+                                : kQ5K ? (k / 256) * kQ5KBlockBytes
                                 : kQ6K ? (k / 256) * kQ6KBlockBytes
                                        : (k / 32) * kBlockBytes;
 
@@ -618,14 +623,15 @@ __launch_bounds__(256) __global__
   const int lane_id = tid & 31;
   const int sub_lane = lane_id & 15;
   const int half_id = lane_id >> 4;
-  const int r_block = static_cast<int>(blockIdx.x) * 128;
+  const int r_block = static_cast<int>(blockIdx.x) * (pair ? 64 : 128);
   // The K16 half this lane decodes: lo where the WMMA reads A, hi in the
   // partner lane.
   const int f_c = half_id ^ (sub_lane & 1);
-  const int row = r_block + (wave_id * 16) + sub_lane;
+  const int row =
+      r_block + (pair ? wave_id * 8 + (sub_lane & 7) : wave_id * 16 + sub_lane);
   const bool row_live = row < m_i;
   const std::uint8_t* w_row =
-      static_cast<const std::uint8_t*>(w) +
+      static_cast<const std::uint8_t*>(pair && sub_lane >= 8 ? second : w) +
       (static_cast<std::size_t>(expert) * m +
        static_cast<std::size_t>(row_live ? row : m_i - 1)) *
           row_bytes;
@@ -667,7 +673,21 @@ __launch_bounds__(256) __global__
   for (int i = 0; i < kActFetch; ++i)
     a_data[i] = make_uint4(0u, 0u, 0u, 0u);
   const auto fetch_stage = [&]<int S>(int kb0) {
-    if constexpr (kQ5K) {
+    if constexpr (nv) {
+      // Each lane fetches the two 16-value subblocks it will decode.
+      const auto* blk = w_row + (kb0 / 2) * 36;
+#pragma unroll
+      for (int j = 0; j < BK; ++j) {
+        const int offset = 2 * j + f_c;
+        __builtin_memcpy(&w_codes[S][j], blk + 4 + 8 * offset, 8);
+        if constexpr (nv_panel) {
+          unsigned header;
+          __builtin_memcpy(&header, blk, 4);
+          w_head[S][j] = (header >> (8 * offset)) & 255;
+        } else
+          w_head[S][j] = blk[offset];
+      }
+    } else if constexpr (kQ5K) {
       // Superblock: d, dmin, 12 scale/min bytes | 32 high-bit bytes |
       // 128 code bytes; kb0 and kb0 + 1 share the same 32-byte nibble group.
       const int sb32 = kb0 % 8;
@@ -729,7 +749,40 @@ __launch_bounds__(256) __global__
       std::uint32_t scale_bias;
       std::uint32_t q5k_high = 0;
       uint4 c;
-      if constexpr (kQ5K) {
+      if constexpr (nv) {
+        // Scale the doubled E2M1 code by half the UE4M3 amplitude.
+        const unsigned d = w_head[S][kb] & 127u;
+        if constexpr (nv_panel) {
+          // Half the UE4M3 amplitude in the low half; keep exact subnormal
+          // handling.
+          scale_bias = d < 8 ? __builtin_bit_cast(
+                                   std::uint32_t,
+                                   __floats2half2_rn(d * (1.0f / 1024.0f), 0))
+                       : d >= 127 ? 0u
+                                  : (7u << 10) + (d << 7);
+        } else {
+          const float scale =
+              d < 8      ? d * (1.0f / 1024.0f)
+              : d >= 127 ? 0.0f
+                         : __builtin_bit_cast(float, (119u << 23) + (d << 20));
+          scale_bias =
+              __builtin_bit_cast(std::uint32_t, __floats2half2_rn(scale, 0));
+        }
+        const auto decode = [](unsigned q) {
+          const unsigned select = q & 0x07070707u;
+          const unsigned pos = __builtin_amdgcn_perm(
+              nv_panel ? 0x8c888684u : 0x0c080604u,
+              nv_panel ? 0x83828180u : 0x03020100u, select);
+          const unsigned neg = __builtin_amdgcn_perm(
+              nv_panel ? 0x74787a7cu : 0xf4f8fafcu,
+              nv_panel ? 0x7d7e7f80u : 0xfdfeff00u, select);
+          return __builtin_amdgcn_perm(neg, pos,
+                                       0x03020100u | ((q & 0x08080808u) >> 1));
+        };
+        const uint4& raw = w_codes[S][kb];
+        c = make_uint4(decode(raw.x), decode(raw.y), decode(raw.x >> 4),
+                       decode(raw.y >> 4));
+      } else if constexpr (kQ5K) {
         const int sb32 = (kb0 % 8) + kb;
         const uint4 h = q5k_h[S];
         const uint4 qh = q5k_qh[S];
@@ -803,7 +856,7 @@ __launch_bounds__(256) __global__
         } else if constexpr (kQ6K) {
           nib = words[i];
         } else {
-          nib = words[i] ^ 0x80808080U;
+          nib = words[i] ^ ((nv && nv_panel) ? 0u : 0x80808080U);
         }
         CodesToHalves(nib, magic, scale2, bias2, h[2 * i], h[2 * i + 1]);
       }
@@ -859,6 +912,7 @@ __launch_bounds__(256) __global__
 
   // Lane (token n, rows 2i + half) holds acc[j][i]: stage F16 values per
   // half tile, then store each token's 128 rows as 16-byte chunks.
+  const float global = nv ? globals[expert] : 1.0f;
   __half* scratch = reinterpret_cast<__half*>(lds);
 #pragma unroll
   for (int part = 0; part < BN / kEpiTokens; ++part) {
@@ -869,26 +923,43 @@ __launch_bounds__(256) __global__
 #pragma unroll
     for (int jj = 0; jj < kEpiTokens / 16; ++jj) {
       const int j = part * (kEpiTokens / 16) + jj;
+      if constexpr (nv && nv_panel) {
+        if (j >= live_tok_tiles)
+          continue;
+      }
 #pragma unroll
-      for (int i = 0; i < 8; ++i)
-        scratch[((jj * 16) + sub_lane) * kOutStride + (wave_id * 16) + (2 * i) +
-                half_id] = __float2half(acc[j][i]);
+      for (int i = 0; i < (pair ? 4 : 8); ++i) {
+        const float v = acc[j][i] * global;
+        __half value = __float2half(v);
+        if constexpr (pair) {
+          const float gate = __half2float(value);
+          const float up =
+              __half2float(__float2half(acc[j][i + 4] * second_scale[expert]));
+          value = __float2half((gate / (1 + __expf(-gate))) * up);
+        }
+        scratch[((jj * 16) + sub_lane) * kOutStride +
+                wave_id * (pair ? 8 : 16) + 2 * i + half_id] = value;
+      }
     }
     __syncthreads();
 #pragma unroll
-    for (int unit = 0; unit < kEpiTokens * 16 / 256; ++unit) {
+    for (int unit = 0; unit < kEpiTokens * (pair ? 8 : 16) / 256; ++unit) {
       const int flat = (unit * 256) + tid;
-      const int tr = flat / 16;
-      const int chunk = flat % 16;
+      const int tr = flat / (pair ? 8 : 16);
+      const int chunk = flat % (pair ? 8 : 16);
       const int t = t_local + (part * kEpiTokens) + tr;
       const int r = r_block + (chunk * 8);
       if (t >= bucket_rows || r >= m_i)
         continue;
-      const std::int32_t dst = rows_out[bucket_begin + t];
+      const std::int32_t dst =
+          pair && !rows_out ? 0 : rows_out[bucket_begin + t];
       if (dst < 0)
         continue;
       const __half* src = scratch + (tr * kOutStride) + (chunk * 8);
-      __half* o = out + (static_cast<std::size_t>(dst) * out_stride) + r;
+      __half* o = out + (pair && !rows_out
+                             ? RoutedPanelAt(bucket_begin, bucket_rows, t_local,
+                                             t - t_local, r, m)
+                             : static_cast<std::size_t>(dst) * out_stride + r);
       if (m % 8 == 0) {
         *reinterpret_cast<uint4*>(o) = *reinterpret_cast<const uint4*>(src);
       } else {
@@ -1203,6 +1274,72 @@ __launch_bounds__(256) __global__
 
 }  // namespace
 
+static __global__ void NvActivate(const __half* g, __half* u) {
+  const int i = blockIdx.x * 256 + threadIdx.x;
+  const float v = __half2float(g[i]);
+  u[i] = __float2half((v / (1 + __expf(-v))) * __half2float(u[i]));
+}
+
+static bool NvShortPrefill(const void* gate, const void* up, const void* down,
+                           const float* gs, const float* us, const float* ds,
+                           const __half* x, const std::int32_t* tiles,
+                           std::uint32_t ntiles, const std::int32_t* bounds,
+                           const std::int32_t* tokens,
+                           const std::int32_t* slots, __half* g, __half* u,
+                           __half* y, std::size_t count, std::size_t stride,
+                           hipStream_t stream) {
+  if (!gs || !us || !ds || !ntiles)
+    return false;
+  // All matrices have dimensions divisible by 128. Scatter the two
+  // projections into slot order, then read the result in that order.
+  const auto launch = [&](const void* w, const float* scales, const __half* in,
+                          const std::int32_t* ids, __half* out, int m, int k,
+                          std::size_t pitch) {
+    hipLaunchKernelGGL((RoutedDownF16Kernel<WeightType::kQ8_0, true>),
+                       dim3(m / 128, ntiles), dim3(256), 0, stream, w, in,
+                       tiles, bounds, ids, slots, out, m, k, pitch, m, scales,
+                       nullptr, nullptr);
+    return hipGetLastError() == hipSuccess;
+  };
+  if (!launch(gate, gs, x, tokens, g, 512, 2048, stride) ||
+      !launch(up, us, x, tokens, u, 512, 2048, stride))
+    return false;
+  hipLaunchKernelGGL(NvActivate, dim3(count * 2), dim3(256), 0, stream, g, u);
+  return hipGetLastError() == hipSuccess &&
+         launch(down, ds, u, slots, y, 2048, 512, 512);
+}
+
+bool NvPrefill(const void* gate, const void* up, const void* down,
+               const float* gs, const float* us, const float* ds,
+               const __half* x, const std::int32_t* tiles, std::uint32_t ntiles,
+               const std::int32_t* bounds, const std::int32_t* tokens,
+               const std::int32_t* slots, __half* g, __half* u, __half* y,
+               std::size_t count, std::size_t stride, std::size_t pitch_y,
+               bool compact, hipStream_t stream) {
+  if (count < 512 * 8)
+    return NvShortPrefill(gate, up, down, gs, us, ds, x, tiles, ntiles, bounds,
+                          tokens, slots, g, u, y, count, stride, stream);
+  if (!gs || !us || !ds || !ntiles)
+    return false;
+  // The fused kernel may keep its intermediate in compact expert order.
+  // Down always scatters back to token/slot order.
+  const auto launch = [&](const void* w, const float* scales, const __half* in,
+                          const std::int32_t* ids, __half* out, int m, int k,
+                          std::size_t pitch) {
+    hipLaunchKernelGGL(
+        (RoutedDownF16Kernel<WeightType::kQ8_0, true, false, true>),
+        dim3(m / 128, ntiles), dim3(256), 0, stream, w, in, tiles, bounds, ids,
+        slots, out, m, k, pitch, pitch_y, scales, nullptr, nullptr);
+    return hipGetLastError() == hipSuccess;
+  };
+  hipLaunchKernelGGL((RoutedDownF16Kernel<WeightType::kQ8_0, true, true, true>),
+                     dim3(8, ntiles), dim3(256), 0, stream, gate, x, tiles,
+                     bounds, tokens, compact ? nullptr : slots, u, 512, 2048,
+                     stride, 512, gs, up, us);
+  return hipGetLastError() == hipSuccess &&
+         launch(down, ds, u, compact ? nullptr : slots, y, 2048, 512, 512);
+}
+
 std::size_t RoutedCompactRows(std::size_t slots, std::size_t n_experts) {
   return slots + (n_experts * (kRoutedTileTokens - 1));
 }
@@ -1291,7 +1428,7 @@ bool RoutedF16Gemm(const void* w, WeightType type, const __half* x,
         return false;
       hipLaunchKernelGGL(kernel, grid, dim3(kThreads), 0, stream, w, x, tiles,
                          pad_bounds, rows_in, rows_out, out_half, m, k,
-                         x_stride, out_stride);
+                         x_stride, out_stride, nullptr, nullptr, nullptr);
       return true;
     }
     default:

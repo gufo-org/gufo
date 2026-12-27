@@ -622,18 +622,12 @@ static __device__ __forceinline__ float ggml_hip_ue4m3_to_fp32(uint8_t x) {
     const __hip_fp8_e4m3_fnuz xf = *reinterpret_cast<const __hip_fp8_e4m3_fnuz *>(&bits);
     return static_cast<float>(xf) / 2;
 #else
-    if (x == 0 || (x == 0x7F && x != 0xFF)) { // Convert NaN to 0.0f
-        return 0.0f;
-    }
-    const int exp = (x >> 3) & 0xF;
-    const int man = x & 0x7;
-    float raw;
-    if (exp == 0) {
-        raw = ldexpf((float) man, -9);
-    } else {
-        raw = ldexpf(1.0f + (float) man / 8.0f, exp - 7);
-    }
-    return static_cast<float>(raw / 2);
+    // E4M3 positive normal: rebase exponent to FP32 and halve for the
+    // doubled E2M1 table. Subnormals are exact multiples of 2^-10.
+    const unsigned d = x & 127u;
+    if (d == 127) return 0.0f;
+    if (d < 8) return d * (1.0f / 1024.0f);
+    return __builtin_bit_cast(float, (119u << 23) + (d << 20));
 #endif // defined(CDNA3) && defined(FP8_AVAILABLE) && HIP_VERSION >= 60200000
 }
 

@@ -14,6 +14,15 @@ constexpr bool qwen4exp_mmq_moe_down_view(int k) {
 extern "C" {
 int qwen4exp_mmq_init(int device);
 
+int qwen4exp_nv_short(const void* gate, const void* up,
+    const float* gs, const float* us, const float* x, const void* ready,
+    const int32_t* ids, float* out, void* scratch, int slots, int experts,
+    hipStream_t stream);
+
+int qwen4exp_nvfp4_scale(float* out, const float* up, const int32_t* ids,
+                         const float* scale, const float* up_scale,
+                         int rows, int slots, int experts, hipStream_t stream);
+
 // Frees the scratch arena of a stream about to be destroyed (waits for its queued work).
 void qwen4exp_mmq_release_stream(hipStream_t stream);
 
@@ -288,6 +297,11 @@ int qwen4exp_mmq_q8_0_moe_raw(
     hipStream_t stream);
 
 int qwen4exp_mmq_q4_K_moe_raw(
+    const void * W, const float * X_f32, const int32_t * ids, float * out,
+    int M, int K, int n_tokens, int n_experts, int n_expert_used,
+    hipStream_t stream);
+
+int qwen4exp_mmq_nvfp4_moe_raw(
     const void * W, const float * X_f32, const int32_t * ids, float * out,
     int M, int K, int n_tokens, int n_experts, int n_expert_used,
     hipStream_t stream);

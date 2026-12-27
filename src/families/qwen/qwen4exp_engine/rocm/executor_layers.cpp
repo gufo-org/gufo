@@ -460,6 +460,10 @@ bool Executor::Experts(const DeviceTensor& w, const float* x,
         rc = qwen4exp_mmq_q5_K_moe_raw(w.data, x, ids, out, M, K, T, E, U,
                                        stream_);
         break;
+      case GgmlType::kNVFP4:
+        rc = qwen4exp_mmq_nvfp4_moe_raw(w.data, x, ids, out, M, K, T, E, U,
+                                        stream_);
+        break;
       case GgmlType::kQ5_1:
         rc = qwen4exp_mmq_q5_1_moe_raw(w.data, x, ids, out, M, K, T, E, U,
                                        stream_);
@@ -550,6 +554,14 @@ bool Executor::GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
              !Experts(b, x, ids, s_.up_e, n_tokens, n_used, n_tokens,
                       error_msg)) {
     return false;
+  }
+  if (a.type == GgmlType::kNVFP4) {
+    if (qwen4exp_nvfp4_scale(out, s_.up_e, ids, a.expert_scale, b.expert_scale,
+                             a.rows, n_tokens * n_used, a.experts, stream_)) {
+      AssignError(error_msg, "NVFP4 gate/up scaling failed");
+      return false;
+    }
+    return true;
   }
   Swiglu(out, s_.up_e, static_cast<std::size_t>(n_tokens) * n_used * a.rows,
          stream_);
@@ -2669,6 +2681,13 @@ bool Executor::JoinSide(std::string* error_msg) const {
 
 bool Executor::WmmaExperts(const DeviceLayer& l, std::uint32_t n_tokens) const {
   const Config& c = config();
+  if (routed_wide_tiles_ && l.ffn_gate_exps.rows == 512 && default_stages_ &&
+      prefill_phase && n_tokens >= 512 && ExpertMatrixRows(n_tokens) &&
+      c.num_experts_used == 8 && c.hidden_size == 2048 && c.expert_ff == 512 &&
+      l.ffn_gate_exps.type == GgmlType::kNVFP4 &&
+      l.ffn_up_exps.type == GgmlType::kNVFP4 &&
+      l.ffn_down_exps.type == GgmlType::kNVFP4 && !LoraAt(l, kLoraRoutedDown))
+    return true;
   // Q8_0 gate/up (UD-Q8_K_XL, llama.cpp's Q8_0 conversion) pair only on
   // the 128-token tiles of prefill passes (RoutedPairQ8F16Kernel).
   const bool q8_0 = prefill_phase && l.ffn_gate_exps.type == GgmlType::kQ8_0 &&
@@ -2709,8 +2728,22 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
   // Tiled batches take the WMMA route: assignments compacted by expert
   // into 16-row padded buckets, token rows narrowed to F16 once, then the
   // F16 matrix-core GEMM per (expert, row tile).
-  const bool wmma_experts = WmmaExperts(l, n_tokens);
-  if (wmma_experts) {
+  const bool nv_wide = prefill_phase && routed_wide_tiles_ &&
+                       l.ffn_gate_exps.type == GgmlType::kNVFP4 && !lora &&
+                       used == 8 && c.hidden_size == 2048 && expert_ff == 512 &&
+                       n_tokens > 8;
+  const bool wmma_experts =
+      nv_wide ||
+      (l.ffn_gate_exps.type != GgmlType::kNVFP4 && WmmaExperts(l, n_tokens));
+  const bool nv_short = l.ffn_gate_exps.type == GgmlType::kNVFP4 &&
+                        n_tokens <= 8 && used == 8 && c.hidden_size == 2048 &&
+                        expert_ff == 512 && !gated_ready_ && !down_ready_;
+  if (nv_short || nv_wide) {
+    if (!Nvfp4Experts(l, x, n_tokens, nv_wide, error_msg))
+      return false;
+    if (lora)
+      AddLoraSlots(*lora, s_.gate_e, s_.down_e, slots, s_.ids);
+  } else if (wmma_experts) {
     RoutedCompact(s_.ids, s_.expert_counts, s_.routed_bounds, s_.routed_cursors,
                   s_.rows_token, s_.rows_slot, n_tokens, used, c.num_experts,
                   stream_);
@@ -2827,6 +2860,13 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
       }
     } else if (!down_ready_ && !Experts(down, s_.gate_e, s_.ids, s_.down_e,
                                         slots, 1, n_tokens, error_msg)) {
+      return false;
+    }
+    if (down.type == GgmlType::kNVFP4 &&
+        qwen4exp_nvfp4_scale(s_.down_e, nullptr, s_.ids, down.expert_scale,
+                             nullptr, down.rows, slots, down.experts,
+                             stream_)) {
+      AssignError(error_msg, "NVFP4 down scaling failed");
       return false;
     }
     if (lora)

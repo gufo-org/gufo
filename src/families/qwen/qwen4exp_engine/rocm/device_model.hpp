@@ -46,6 +46,7 @@ struct DeviceTensor {
   /// allow it.
   void* c12{nullptr};
   void* c12_side{nullptr};
+  const float* expert_scale{nullptr};
 
   [[nodiscard]] bool empty() const noexcept { return data == nullptr; }
   [[nodiscard]] const float* f32() const noexcept {

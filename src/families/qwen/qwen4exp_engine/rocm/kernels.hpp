@@ -93,6 +93,14 @@ void RestoreGdnState(float* state, RollbackRows snapshots, std::uint32_t keep,
                      hipStream_t stream);
 
 /// GGUF type ids the runtime accepts for the small-matrix and lookup paths.
+bool NvPrefill(const void* gate, const void* up, const void* down,
+               const float* gs, const float* us, const float* ds,
+               const __half* x, const std::int32_t* tiles, std::uint32_t ntiles,
+               const std::int32_t* bounds, const std::int32_t* tokens,
+               const std::int32_t* slots, __half* g, __half* u, __half* y,
+               std::size_t count, std::size_t stride, std::size_t pitch_y,
+               bool compact, hipStream_t stream);
+
 enum class WeightType : std::uint32_t {
   kF32 = 0,
   kF16 = 1,

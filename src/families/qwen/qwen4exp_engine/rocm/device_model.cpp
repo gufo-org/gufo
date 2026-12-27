@@ -1385,6 +1385,11 @@ struct Uploader {
       d.ffn_up_exps = Projection(l.ffn_up_exps);
       d.ffn_down_exps = Projection(l.ffn_down_exps);
     }
+    if (!l.gate_scale.empty()) {
+      d.ffn_gate_exps.expert_scale = Copy(l.gate_scale).f32();
+      d.ffn_up_exps.expert_scale = Copy(l.up_scale).f32();
+      d.ffn_down_exps.expert_scale = Copy(l.down_scale).f32();
+    }
     if (!split || !SplitSharedExpert(l, d)) {
       d.shexp_gate = DenseProjection(l.shexp_gate, kShared);
       d.shexp_up = DenseProjection(l.shexp_up, kShared);

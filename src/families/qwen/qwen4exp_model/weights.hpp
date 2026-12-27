@@ -77,6 +77,10 @@ struct TensorRef {
   }
 };
 
+/// One positive finite F32 multiplier per routed expert.
+[[nodiscard]] bool ValidNvfp4Scales(const TensorRef& scales,
+                                    std::size_t experts) noexcept;
+
 /// Two hyper-connection mixers per layer plus the output head mixer share
 /// this shape; `inject` is absent on the head mixer.
 struct HcMixer {
@@ -123,7 +127,8 @@ struct LayerWeights {
   TensorRef ple_conv1d;      ///< [conv_kernel, hc_dim]
 
   // Mixture of experts.
-  TensorRef router;          ///< [hidden -> num_experts] F32
+  TensorRef router;  ///< [hidden -> num_experts] F32 or BF16 for NVFP4
+  TensorRef gate_scale, up_scale, down_scale;
   TensorRef ffn_gate_exps;   ///< [hidden -> expert_ff] x experts
   TensorRef ffn_up_exps;     ///< [hidden -> expert_ff] x experts
   TensorRef ffn_down_exps;   ///< [expert_ff -> hidden] x experts

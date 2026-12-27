@@ -1339,6 +1339,9 @@ private:
                        bool half_down) const;
   /// The F32 epilogue MoeEpilogueRows left to the combine, into s_.block_out.
   void PendingMoeEpilogue(std::uint32_t n_tokens) const;
+  bool Nvfp4Experts(const DeviceLayer& l, const float* x,
+                    std::uint32_t n_tokens, bool wide,
+                    std::string* error_msg) const;
   /// Whether MoeExperts takes the routed F16 WMMA route, whose epilogue the
   /// following combine absorbs (see Moe).
   bool WmmaExperts(const DeviceLayer& l, std::uint32_t n_tokens) const;

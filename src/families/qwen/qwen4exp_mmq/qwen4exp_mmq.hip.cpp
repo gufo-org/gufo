@@ -13,7 +13,106 @@ namespace qwen4exp_mmq {
 // sharing this tier in one process never see each other's hints.
 static thread_local int g_routed_max_expert_rows = 0;
 static thread_local int g_routed_tile_cols = 0;
+// Decode and short verification on the 2048 x 512 Qwen4 trunk.
+// Gate/up share activation loads. A half-wave covers one down row.
+template<bool gate>
+static __global__ void nv_short(const block_nvfp4* a, const block_nvfp4* b,
+    const float* as, const float* bs, const block_q8_1* x, const int32_t* ids,
+    float* out, int experts) {
+  constexpr int M = gate ? 512 : 2048, K = gate ? 2048 : 512;
+  constexpr int width = gate ? 32 : 16;
+  const int slot = blockIdx.y, id = ids[slot];
+  // Interleave slots by stripe so repeated experts hit the same cache lines.
+  const int block = blockIdx.x + blockIdx.z * gridDim.x;
+  const int row0 = (block * (blockDim.x / width) + threadIdx.x / width);
+  const int lane = threadIdx.x % width;
+  if (uint32_t(id) >= uint32_t(experts)) {
+    if (!lane) out[slot * M + row0] = 0;
+    return;
+  }
+  x += (gate ? slot / 8 : slot) * (K / 32);
+  float g = 0, u = 0;
+#pragma unroll
+  for (int j = lane; j < K / 32; j += width) {
+    const int i = (id * M + row0) * (K / 64) + j / 2;
+    g += vec_dot_nvfp4_q8_1(a, x + (j & ~1), i, 4 * (j & 1));
+    if constexpr (gate)
+      u += vec_dot_nvfp4_q8_1(b, x + (j & ~1), i, 4 * (j & 1));
+  }
+  float v = warp_reduce_sum<width>(g) * as[id];
+  if constexpr (gate) {
+    const float up = warp_reduce_sum<width>(u) * bs[id];
+    v = v / (1.0f + __expf(-v)) * up;
+  }
+  if (!lane) out[slot * M + row0] = v;
+}
+
+extern "C" int qwen4exp_nv_short(const void* gate, const void* up,
+    const float* gs, const float* us, const float* x, const void* ready,
+    const int32_t* ids, float* out, void* scratch, int slots, int experts,
+    hipStream_t stream) {
+  if (!gs || (up && !us) || !scratch || slots % 8) return -1;
+  const int k = up ? 2048 : 512, n = up ? slots / 8 : slots;
+  if (!ready) {
+    quantize_row_q8_1_hip(x, nullptr, scratch, GGML_TYPE_NVFP4, k, k, k, k*n,
+                          k, 1, n, 1, stream);
+    if (hipGetLastError() != hipSuccess) return -2;
+    ready = scratch;
+  }
+  const int z = slots > 8 ? 8 : 1;
+  const auto* a = static_cast<const block_nvfp4*>(gate);
+  const auto* b = static_cast<const block_nvfp4*>(up);
+  const auto* q = static_cast<const block_q8_1*>(ready);
+  if (up)
+    nv_short<true><<<dim3(128/z,slots,z),128,0,stream>>>(
+        a,b,gs,us,q,ids,out,experts);
+  else
+    nv_short<false><<<dim3(1024/z,slots,z),32,0,stream>>>(
+        a,b,gs,us,q,ids,out,experts);
+  return hipGetLastError() == hipSuccess ? 0 : -3;
+}
+
 static int prepare_decode_kernels();
+
+// The matrix kernels scatter into token/slot order. Apply the FP32 globals
+// here, before SiLU for gate/up and before the router reduction for down.
+template<bool gated>
+static __global__ void nvfp4_scale_slots(float* out, const float* up,
+    const int32_t* ids, const float* scale, const float* up_scale,
+    int rows, int experts) {
+  // Prefill can exceed the 65535-block limit on grid.y.
+  const int slot = blockIdx.x;
+  const int row = blockIdx.y * blockDim.x + threadIdx.x;
+  if (row >= rows) return;
+  const int i = slot * rows + row;
+  const int id = ids[slot];
+  if (uint32_t(id) >= uint32_t(experts)) {
+    out[i] = 0.0f;
+    return;
+  }
+  const float v = out[i] * scale[id];
+  if constexpr (gated) {
+    out[i] = (v / (1.0f + __expf(-v))) * (up[i] * up_scale[id]);
+  } else {
+    out[i] = v;
+  }
+}
+
+extern "C" int qwen4exp_nvfp4_scale(float* out, const float* up,
+    const int32_t* ids, const float* scale, const float* up_scale,
+    int rows, int slots, int experts, hipStream_t stream) {
+  if (!out || !ids || !scale || bool(up) != bool(up_scale) ||
+      rows <= 0 || slots <= 0 || rows > 65535 * 256 || slots > INT32_MAX / rows) return -1;
+  const dim3 grid(slots, (rows + 255) / 256);
+  if (up)
+    nvfp4_scale_slots<true><<<grid, 256, 0, stream>>>(
+        out, up, ids, scale, up_scale, rows, experts);
+  else
+    nvfp4_scale_slots<false><<<grid, 256, 0, stream>>>(
+        out, up, ids, scale, up_scale, rows, experts);
+  return hipGetLastError() == hipSuccess ? 0 : -3;
+}
+
 extern "C" int qwen4exp_mmq_init(int device) {
     if (device < 0) {
         fprintf(stderr, "qwen4exp_mmq_init: invalid device %d\n", device);
@@ -363,7 +462,7 @@ static int moe_vector_projection(int weight_type, const void* W,
   constexpr const char* tag = "qwen4exp_mmq_moe_vec";
   const auto type = static_cast<ggml_type>(weight_type);
   if (type != GGML_TYPE_Q4_K && type != GGML_TYPE_Q5_K &&
-      type != GGML_TYPE_Q5_1 && type != GGML_TYPE_Q6_K &&
+      type != GGML_TYPE_NVFP4 && type != GGML_TYPE_Q5_1 && type != GGML_TYPE_Q6_K &&
       type != GGML_TYPE_Q8_0) {
     fprintf(stderr, "%s: unsupported weight type %d\n", tag, weight_type);
     return -1;
@@ -791,6 +890,15 @@ extern "C" int qwen4exp_mmq_q4_K_moe_raw(
                                             nullptr, nullptr);
 }
 
+extern "C" int qwen4exp_mmq_nvfp4_moe_raw(
+        const void * W, const float * X, const int32_t * ids, float * out,
+        int M, int K, int n_tokens, int n_experts, int n_expert_used,
+        hipStream_t stream) {
+    return qwen4exp_mmq_moe_impl<GGML_TYPE_NVFP4>("qwen4exp_mmq_nvfp4_moe_raw", W, X, ids, out, M, K,
+                                            n_tokens, n_experts, n_expert_used, stream,
+                                            nullptr, nullptr);
+}
+
 extern "C" int qwen4exp_mmq_q5_1_moe_raw(
         const void * W, const float * X, const int32_t * ids, float * out,
         int M, int K, int n_tokens, int n_experts, int n_expert_used,
@@ -1003,6 +1111,9 @@ template void mul_mat_q_case<GGML_TYPE_Q8_0>(
     ggml_backend_hip_context&, const mmq_args&, hipStream_t);
 template void mul_mat_q_case<GGML_TYPE_Q4_K>(
     ggml_backend_hip_context&, const mmq_args&, hipStream_t);
+template void mul_mat_q_case<GGML_TYPE_NVFP4>(
+    ggml_backend_hip_context&, const mmq_args&, hipStream_t);
+
 template void mul_mat_q_case<GGML_TYPE_Q5_1>(
     ggml_backend_hip_context&, const mmq_args&, hipStream_t);
 template void mul_mat_q_case<GGML_TYPE_Q5_K>(

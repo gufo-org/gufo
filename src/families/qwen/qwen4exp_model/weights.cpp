@@ -1,6 +1,7 @@
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <initializer_list>
 #include <string>
 #include <utility>
@@ -28,6 +29,8 @@ struct Format {
       return {1, 2};
     case GgmlType::kQ8_0:
       return {32, 34};
+    case GgmlType::kNVFP4:
+      return {64, 36};
     case GgmlType::kQ5_0:
       return {32, 22};
     case GgmlType::kQ5_1:
@@ -185,8 +188,9 @@ struct Binder {
                         GgmlType::kBF16, GgmlType::kF16,  GgmlType::kF32};
     // BF16 routed experts (UD-Q8_K_XL ships them in its MTP block) are
     // re-encoded as Q8_0 at upload, in any layer.
-    const auto experts = {GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K,
-                          GgmlType::kQ5_1, GgmlType::kQ8_0, GgmlType::kBF16};
+    const auto experts = {GgmlType::kNVFP4, GgmlType::kQ4_K, GgmlType::kQ5_K,
+                          GgmlType::kQ6_K,  GgmlType::kQ5_1, GgmlType::kQ8_0,
+                          GgmlType::kBF16};
 
     l.hc_attn = Mixer(p + "hc_attn", c, true);
     l.hc_ffn = Mixer(p + "hc_ffn", c, true);
@@ -263,16 +267,41 @@ struct Binder {
                          {GgmlType::kF32, GgmlType::kF16, GgmlType::kBF16});
     }
 
-    l.router = Get(p + "ffn_gate_inp.weight", hidden, c.num_experts, 1,
-                   {GgmlType::kF32});
     l.ffn_gate_exps = Get(p + "ffn_gate_exps.weight", hidden, c.expert_ff,
                           c.num_experts, experts);
     l.ffn_up_exps = Get(p + "ffn_up_exps.weight", hidden, c.expert_ff,
                         c.num_experts, experts);
     l.ffn_down_exps = Get(p + "ffn_down_exps.weight", c.expert_ff, hidden,
                           c.num_experts, experts);
+    const bool nvfp4 = l.ffn_gate_exps.type == GgmlType::kNVFP4 ||
+                       l.ffn_up_exps.type == GgmlType::kNVFP4 ||
+                       l.ffn_down_exps.type == GgmlType::kNVFP4;
+    if (nvfp4) {
+      if (hidden != 2048 || c.expert_ff != 512 || c.num_experts_used != 8) {
+        Fail("unsupported NVFP4 expert geometry at " + p);
+        return l;
+      }
+      auto scale = [&](const TensorRef& weight, const char* projection) {
+        const auto name = p + "ffn_" + projection + "_exps.scale";
+        if (weight.type != GgmlType::kNVFP4) {
+          Fail("mixed NVFP4 experts at " + name);
+          return TensorRef{};
+        }
+        auto t = Get(name, c.num_experts, 1, 1, {GgmlType::kF32});
+        if (!t.empty() && !ValidNvfp4Scales(t, c.num_experts))
+          Fail("invalid expert scale in " + name);
+        return t;
+      };
+      l.gate_scale = scale(l.ffn_gate_exps, "gate");
+      l.up_scale = scale(l.ffn_up_exps, "up");
+      l.down_scale = scale(l.ffn_down_exps, "down");
+    }
+    l.router = Get(
+        p + "ffn_gate_inp.weight", hidden, c.num_experts, 1,
+        nvfp4 ? std::initializer_list<GgmlType>{GgmlType::kF32, GgmlType::kBF16}
+              : std::initializer_list<GgmlType>{GgmlType::kF32});
     l.shexp_gate_inp =
-        Get(p + "ffn_gate_inp_shexp.weight", hidden, 1, 1, {GgmlType::kF32});
+        Get(p + "ffn_gate_inp_shexp.weight", hidden, 1, 1, {l.router.type});
     l.shexp_gate =
         Get(p + "ffn_gate_shexp.weight", hidden, c.shared_expert_ff, 1, dense);
     l.shexp_up =
@@ -294,6 +323,21 @@ struct Binder {
 };
 
 }  // namespace
+
+bool ValidNvfp4Scales(const TensorRef& scales, std::size_t experts) noexcept {
+  if (!scales.data || scales.type != GgmlType::kF32 || !experts ||
+      scales.cols != experts || scales.rows != 1 || scales.experts != 1)
+    return false;
+  // Check IEEE bits so fast-math cannot fold away non-finite checks.
+  for (std::size_t i = 0; i < experts; ++i) {
+    std::uint32_t bits;
+    std::memcpy(&bits, static_cast<const char*>(scales.data) + i * sizeof(bits),
+                sizeof(bits));
+    if (!bits || bits >= 0x7f800000u)
+      return false;
+  }
+  return true;
+}
 
 std::size_t TensorRef::RowBytes() const noexcept {
   const Format f = FormatOf(type);

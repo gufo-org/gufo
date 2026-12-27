@@ -42,9 +42,38 @@ struct TempDir {
   }
 };
 
+void Nvfp4Experts() {
+  namespace q = gufo::models::qwen4exp;
+  q::TensorRef w;
+  w.type = gufo::core::GgmlType::kNVFP4;
+  w.cols = 2048;
+  w.rows = 512;
+  w.experts = 256;
+  Require(w.RowBytes() == 1152 && w.SizeBytes() == 150994944, "NVFP4 gate/up");
+  w.cols = 512;
+  w.rows = 2048;
+  Require(w.RowBytes() == 288 && w.SizeBytes() == 150994944, "NVFP4 down");
+
+  std::uint32_t values[] = {0x3f800000u, 0x40000000u};
+  q::TensorRef scale;
+  scale.cols = 2;
+  Require(!q::ValidNvfp4Scales(scale, 2), "missing scales");
+  scale.data = values;
+  Require(q::ValidNvfp4Scales(scale, 2), "positive scales");
+  Require(!q::ValidNvfp4Scales(scale, 3), "wrong scale count");
+  scale.type = gufo::core::GgmlType::kBF16;
+  Require(!q::ValidNvfp4Scales(scale, 2), "wrong scale type");
+  scale.type = gufo::core::GgmlType::kF32;
+  for (auto bits : {0u, 0x80000000u, 0xbf800000u, 0x7f800000u, 0x7fc00000u}) {
+    values[1] = bits;
+    Require(!q::ValidNvfp4Scales(scale, 2), "invalid second scale");
+  }
+}
+
 }  // namespace
 
 int main() {
+  Nvfp4Experts();
   namespace q = gufo::models::qwen4exp;
   TempDir temp;
   const auto trunk = temp.path / "trunk.gguf";
