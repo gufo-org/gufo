@@ -16,7 +16,7 @@ inline constexpr int kHeadWidth = kWidth / kHeads;
 inline constexpr int kQ8Block = 32;
 inline constexpr float kNormEps = 1e-5F;
 
-/// `rows` rows of `columns` values; both are multiples of 32.
+/// `rows` rows of `columns` values: multiples of 256 and of 128.
 struct Matrix {
   const std::int8_t* values;
   /// One per 32 values of a row.

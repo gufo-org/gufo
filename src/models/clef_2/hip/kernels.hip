@@ -9,7 +9,11 @@ namespace {
 
 constexpr int kThreads = 256;
 constexpr int kWaves = kThreads / 32;
-constexpr int kTile = 32;
+constexpr int kWideRows = 256;
+constexpr int kWideOutputs = 128;
+constexpr int kFewRows = 8;
+/// Up to here MultiplyFewK is the faster one.
+constexpr int kFewLimit = 48;
 
 /// Sum over the block: a butterfly in each wave, then the waves in order.
 __device__ __forceinline__ float BlockSum(float value, float* shared) {
@@ -48,61 +52,216 @@ __global__ __launch_bounds__(kThreads) void LayerNormK(const float* in,
     out[base + i] = (in[base + i] - mean) * scale * weight[i] + bias[i];
 }
 
-// One block computes a tile of 32 x 32 outputs, a thread 4 of a row. Per step
-// it stages 32 inputs of each row and one Q8_0 block of each matrix row.
 template<Output kOutput>
-__global__ __launch_bounds__(kThreads) void MultiplyK(Matrix matrix,
-                                                      const float* in,
-                                                      float* out, int rows) {
-  __shared__ float inputs[kTile][kQ8Block];
-  __shared__ float4 weights[kQ8Block][kTile / 4];
-  const int lane = threadIdx.x & 31;
-  const int group = threadIdx.x >> 5;
-  const int row = blockIdx.y * kTile + lane;
-  const int column = blockIdx.x * kTile;
-  const bool live = row < rows;
-  const float* input = in + static_cast<std::size_t>(row) * matrix.columns;
-  const std::size_t weight_row = column + lane;
-  const std::int8_t* values =
-      matrix.values + weight_row * matrix.columns + group * 4;
-  const float* scales =
-      matrix.scales + weight_row * (matrix.columns / kQ8Block);
-  float* staged = reinterpret_cast<float*>(weights);
-  float sum[4] = {0, 0, 0, 0};
-  for (int k = 0; k < matrix.columns; k += kQ8Block) {
-    const float scale = scales[k / kQ8Block];
+__device__ __forceinline__ float Finish(float y, const float& output) {
+  if constexpr (kOutput == Output::kGelu)
+    y = 0.5F * y * erfcf(-y * 0.70710678118654752F);
+  if constexpr (kOutput == Output::kAdd)
+    y += output;
+  return y;
+}
+
+// One block computes 256 rows of 128 outputs, a thread 16 rows of 8 of them,
+// all in registers: a value from shared memory then serves 8 or 16 products.
+// Every output is one chain of fused products in the order of the columns, in
+// MultiplyFewK too, so the bits do not depend on the number of rows. A step's
+// inputs are loaded during the step before it.
+template<Output kOutput>
+__global__ __launch_bounds__(kThreads) void MultiplyWideK(Matrix matrix,
+                                                          const float* in,
+                                                          float* out,
+                                                          int rows) {
+  constexpr int kStep = 16;  // columns
+  constexpr int kRows = 16;  // of a thread
+  constexpr int kOutputs = 8;
+  constexpr int kInputLoads = kWideRows * kStep / 4 / kThreads;
+  constexpr int kWeightLoads = kWideOutputs * kStep / 4 / kThreads;
+  __shared__ float4 inputs[kStep][kWideRows / 4];
+  __shared__ float4 weights[kStep][kWideOutputs / 4];
+  const int tid = threadIdx.x;
+  const int first_row = blockIdx.y * kWideRows;
+  const int first_output = blockIdx.x * kWideOutputs;
+  float* staged_inputs = reinterpret_cast<float*>(inputs);
+  float* staged_weights = reinterpret_cast<float*>(weights);
+
+  // A load takes four columns of one row.
+  const auto input_row = [&](int i) { return (tid + i * kThreads) / 4; };
+  const auto weight_row = [&](int i) { return (tid + i * kThreads) / 4; };
+  const int group = tid % 4;
+  float4 next_inputs[kInputLoads];
+  std::uint32_t next_weights[kWeightLoads];
+  float next_scales[kWeightLoads];
+  const auto fetch = [&](int k) {
 #pragma unroll
-    for (int i = 0; i < 4; ++i) {
-      inputs[lane][group * 4 + i] = live ? input[k + group * 4 + i] : 0.0F;
-      staged[(group * 4 + i) * kTile + lane] =
-          scale * static_cast<float>(values[k + i]);
+    for (int i = 0; i < kInputLoads; ++i) {
+      const int row = first_row + input_row(i);
+      next_inputs[i] =
+          row < rows ? *reinterpret_cast<const float4*>(
+                           in + static_cast<std::size_t>(row) * matrix.columns +
+                           k + group * 4)
+                     : make_float4(0, 0, 0, 0);
     }
-    __syncthreads();
 #pragma unroll
-    for (int i = 0; i < kQ8Block; ++i) {
-      const float x = inputs[lane][i];
-      const float4 w = weights[i][group];
-      sum[0] = fmaf(x, w.x, sum[0]);
-      sum[1] = fmaf(x, w.y, sum[1]);
-      sum[2] = fmaf(x, w.z, sum[2]);
-      sum[3] = fmaf(x, w.w, sum[3]);
+    for (int i = 0; i < kWeightLoads; ++i) {
+      const std::size_t row = first_output + weight_row(i);
+      next_weights[i] = *reinterpret_cast<const std::uint32_t*>(
+          matrix.values + row * matrix.columns + k + group * 4);
+      next_scales[i] =
+          matrix.scales[row * (matrix.columns / kQ8Block) + k / kQ8Block];
+    }
+  };
+  const auto commit = [&] {
+#pragma unroll
+    for (int i = 0; i < kInputLoads; ++i) {
+      const float4 x = next_inputs[i];
+      const float values[4] = {x.x, x.y, x.z, x.w};
+#pragma unroll
+      for (int j = 0; j < 4; ++j)
+        staged_inputs[(group * 4 + j) * kWideRows + input_row(i)] = values[j];
+    }
+#pragma unroll
+    for (int i = 0; i < kWeightLoads; ++i) {
+#pragma unroll
+      for (int j = 0; j < 4; ++j)
+        staged_weights[(group * 4 + j) * kWideOutputs + weight_row(i)] =
+            next_scales[i] * static_cast<float>(static_cast<std::int8_t>(
+                                 next_weights[i] >> (8 * j)));
+    }
+  };
+
+  const int row_tile = tid / (kWideOutputs / kOutputs);
+  const int output_tile = tid % (kWideOutputs / kOutputs);
+  float sum[kRows][kOutputs];
+#pragma unroll
+  for (int r = 0; r < kRows; ++r)
+#pragma unroll
+    for (int o = 0; o < kOutputs; ++o)
+      sum[r][o] = 0;
+  fetch(0);
+  for (int k = 0; k < matrix.columns; k += kStep) {
+    commit();
+    __syncthreads();
+    if (k + kStep < matrix.columns)
+      fetch(k + kStep);
+#pragma unroll 1
+    for (int i = 0; i < kStep; ++i) {
+      float4 x4[kRows / 4];
+      float4 w4[kOutputs / 4];
+#pragma unroll
+      for (int j = 0; j < kRows / 4; ++j)
+        x4[j] = inputs[i][row_tile * (kRows / 4) + j];
+#pragma unroll
+      for (int j = 0; j < kOutputs / 4; ++j)
+        w4[j] = weights[i][output_tile * (kOutputs / 4) + j];
+#pragma unroll
+      for (int r = 0; r < kRows; ++r) {
+        const float4 q = x4[r / 4];
+        const float x = r % 4 == 0   ? q.x
+                        : r % 4 == 1 ? q.y
+                        : r % 4 == 2 ? q.z
+                                     : q.w;
+#pragma unroll
+        for (int j = 0; j < kOutputs / 4; ++j) {
+          sum[r][j * 4] = fmaf(x, w4[j].x, sum[r][j * 4]);
+          sum[r][j * 4 + 1] = fmaf(x, w4[j].y, sum[r][j * 4 + 1]);
+          sum[r][j * 4 + 2] = fmaf(x, w4[j].z, sum[r][j * 4 + 2]);
+          sum[r][j * 4 + 3] = fmaf(x, w4[j].w, sum[r][j * 4 + 3]);
+        }
+      }
     }
     __syncthreads();
   }
-  if (!live)
-    return;
-  float* output = out + static_cast<std::size_t>(row) * matrix.rows + column +
-                  group * 4;
+  const int column = first_output + output_tile * kOutputs;
 #pragma unroll
-  for (int i = 0; i < 4; ++i) {
-    float y = sum[i];
+  for (int r = 0; r < kRows; ++r) {
+    const int row = first_row + row_tile * kRows + r;
+    if (row >= rows)
+      break;
+    float* output = out + static_cast<std::size_t>(row) * matrix.rows + column;
+#pragma unroll
+    for (int o = 0; o < kOutputs; ++o) {
+      float y = sum[r][o];
+      if (matrix.bias != nullptr)
+        y += matrix.bias[column + o];
+      output[o] = Finish<kOutput>(y, output[o]);
+    }
+  }
+}
+
+// The same sums for few rows. A thread computes one output of up to eight
+// rows and reads its matrix row straight from memory, some blocks ahead, so
+// that the many short products of the decoder layers wait for the weights once
+// instead of once per step. The inputs are the same for the whole block.
+template<Output kOutput>
+__global__ __launch_bounds__(kThreads) void MultiplyFewK(
+    Matrix matrix, const float* __restrict__ in, float* __restrict__ out,
+    int rows) {
+  constexpr int kLoad = 16;  // weights
+  const int first_row = blockIdx.y * kFewRows;
+  const int live = min(rows - first_row, kFewRows);
+  const int column = blockIdx.x * kThreads + threadIdx.x;
+  const auto* values = reinterpret_cast<const uint4*>(
+      matrix.values + static_cast<std::size_t>(column) * matrix.columns);
+  const float* scales = matrix.scales + static_cast<std::size_t>(column) *
+                                            (matrix.columns / kQ8Block);
+  const float* input = in + static_cast<std::size_t>(first_row) * matrix.columns;
+  float sum[kFewRows];
+#pragma unroll
+  for (float& s : sum)
+    s = 0;
+  constexpr int kAhead = 8;  // loads of a batch
+  uint4 codes[kAhead];
+  float scale[kAhead / 2];
+  const auto fetch = [&](int k) {
+#pragma unroll
+    for (int i = 0; i < kAhead; ++i)
+      codes[i] = values[k / kLoad + i];
+#pragma unroll
+    for (int i = 0; i < kAhead / 2; ++i)
+      scale[i] = scales[k / kQ8Block + i];
+  };
+  fetch(0);
+  for (int k = 0; k < matrix.columns; k += kAhead * kLoad) {
+    uint4 now[kAhead];
+    float now_scale[kAhead / 2];
+#pragma unroll
+    for (int i = 0; i < kAhead; ++i)
+      now[i] = codes[i];
+#pragma unroll
+    for (int i = 0; i < kAhead / 2; ++i)
+      now_scale[i] = scale[i];
+    if (k + kAhead * kLoad < matrix.columns)
+      fetch(k + kAhead * kLoad);
+#pragma unroll
+    for (int i = 0; i < kAhead; ++i) {
+      const std::uint32_t words[4] = {now[i].x, now[i].y, now[i].z, now[i].w};
+      float w[kLoad];
+#pragma unroll
+      for (int j = 0; j < kLoad; ++j)
+        w[j] = now_scale[i / 2] * static_cast<float>(static_cast<std::int8_t>(
+                                      words[j / 4] >> (8 * (j % 4))));
+#pragma unroll
+      for (int r = 0; r < kFewRows; ++r) {
+        if (r >= live)
+          break;
+        const float* x = input + static_cast<std::size_t>(r) * matrix.columns +
+                         k + i * kLoad;
+#pragma unroll
+        for (int j = 0; j < kLoad; ++j)
+          sum[r] = fmaf(x[j], w[j], sum[r]);
+      }
+    }
+  }
+#pragma unroll
+  for (int r = 0; r < kFewRows; ++r) {
+    if (r >= live)
+      break;
+    float y = sum[r];
     if (matrix.bias != nullptr)
-      y += matrix.bias[column + group * 4 + i];
-    if constexpr (kOutput == Output::kGelu)
-      y = 0.5F * y * erfcf(-y * 0.70710678118654752F);
-    if constexpr (kOutput == Output::kAdd)
-      y += output[i];
-    output[i] = y;
+      y += matrix.bias[column];
+    float& output =
+        out[static_cast<std::size_t>(first_row + r) * matrix.rows + column];
+    output = Finish<kOutput>(y, output);
   }
 }
 
@@ -213,21 +372,32 @@ hipError_t LayerNorm(const float* in, const float* weight, const float* bias,
   return Launched();
 }
 
+template<Output kOutput>
+void LaunchMultiply(const Matrix& matrix, const float* in, float* out, int rows,
+                    hipStream_t stream) {
+  if (rows <= kFewLimit) {
+    const dim3 grid(matrix.rows / kThreads, (rows + kFewRows - 1) / kFewRows);
+    MultiplyFewK<kOutput>
+        <<<grid, kThreads, 0, stream>>>(matrix, in, out, rows);
+  } else {
+    const dim3 grid(matrix.rows / kWideOutputs,
+                    (rows + kWideRows - 1) / kWideRows);
+    MultiplyWideK<kOutput>
+        <<<grid, kThreads, 0, stream>>>(matrix, in, out, rows);
+  }
+}
+
 hipError_t Multiply(const Matrix& matrix, const float* in, float* out, int rows,
                     Output output, hipStream_t stream) {
-  const dim3 grid(matrix.rows / kTile, (rows + kTile - 1) / kTile);
   switch (output) {
     case Output::kStore:
-      MultiplyK<Output::kStore>
-          <<<grid, kThreads, 0, stream>>>(matrix, in, out, rows);
+      LaunchMultiply<Output::kStore>(matrix, in, out, rows, stream);
       break;
     case Output::kGelu:
-      MultiplyK<Output::kGelu>
-          <<<grid, kThreads, 0, stream>>>(matrix, in, out, rows);
+      LaunchMultiply<Output::kGelu>(matrix, in, out, rows, stream);
       break;
     case Output::kAdd:
-      MultiplyK<Output::kAdd>
-          <<<grid, kThreads, 0, stream>>>(matrix, in, out, rows);
+      LaunchMultiply<Output::kAdd>(matrix, in, out, rows, stream);
       break;
   }
   return Launched();

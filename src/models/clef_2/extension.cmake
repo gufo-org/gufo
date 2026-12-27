@@ -64,6 +64,19 @@ if(TARGET clef_2_head_test)
     SKIP_RETURN_CODE 77)
 endif()
 
+# The head's matrix product on synthetic weights. Needs a GPU, no model.
+gufo_extension_target(
+  NAME clef_2_multiply_test
+  SOURCES tests/multiply_test.cpp
+  LINK_LIBRARIES gufo_clef_2_hip hip::host
+)
+if(TARGET clef_2_multiply_test)
+  add_test(NAME clef_2.multiply COMMAND clef_2_multiply_test)
+  set_tests_properties(clef_2.multiply PROPERTIES
+    LABELS "gpu;hip;rdna35;clef-2-gpu"
+    SKIP_RETURN_CODE 77)
+endif()
+
 # Developer tool: the backbone's hidden states, to compare with the official
 # implementation's.
 gufo_extension_target(

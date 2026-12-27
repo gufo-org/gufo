@@ -33,6 +33,8 @@ architecture `clef2`: the tensors of `qwen4exp` with its metadata under
 ## Head
 
 All head arithmetic is F32 on the GGUF's Q8_0 matrices (`hip/kernels.hip`).
+Every value of a matrix product is one chain of fused products in column order,
+so the kernel for many rows and the one for few give the same bits.
 Vectors that exist once per question or option (norms before the scorer,
 cosines, the option summary) are computed on the host. The output embeddings of
 the option tokens are read from the mapped GGUF.
@@ -51,6 +53,8 @@ the same path as before.
 
 - `clef_2.request`: prompt, spans, answers and errors against the official code
   with a byte tokenizer. No model or GPU.
+- `clef_2.multiply`: the head's matrix product, bit for bit against the same
+  chain on the host and within its rounding bound of F64; needs no model.
 - `clef_2.head`: the head on given hidden states against the official head in
   F32. Needs `GUFO_CLEF_2_MODEL`.
 - `clef_2.decide`: whole requests against the official implementation in F32.

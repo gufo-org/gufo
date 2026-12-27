@@ -115,6 +115,13 @@
       ],
       "role": "test"
     },
+    "clef_2_multiply_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
     "clef_2_hidden_dump": {
       "requires": [
         "hip",
