@@ -289,7 +289,10 @@ because its drive's speed varied. Values are prefill / decode in tok/s, over 384
 
 Every reply of the first five prompts has one host's text and log
 probabilities, compared by hash. The 192 GiB host ran as rank 0. The pair is
-ready 41-44 s after a start with the files' digests cached.
+ready 41-44 s after a start with the files' digests cached. At the default
+context of 1,048,576 tokens with DSpark, the 128 GiB host holds 15,110 of its
+15,360 experts and streams the rest. The pair is then ready after 108 s and
+decodes as fast (code 51-53, story 40-41 tok/s over 400 tokens).
 
 ## Text LoRA overhead
 

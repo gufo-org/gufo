@@ -32,16 +32,16 @@ all of them in memory.
 The machines may differ in memory. As of December 27, 2026, a 128 GiB Strix
 Halo and a 192 GiB Gorgon Halo serve DeepSeek V4.1 Flash `UD-Q4_K_XL`, whose
 weights take 277 GiB without the Engram table. The larger machine takes more of
-the experts, so nearly all of them stay in memory. Greedy, one user, five
-prompts of 43 to 38,896 tokens, against the 192 GiB machine alone, whose drive
-varied in speed between runs:
+the experts, so all of them stay in memory. Greedy, one user, five prompts of 43
+to 38,896 tokens with `--context 65536`, against the 192 GiB machine alone,
+whose drive varied in speed between runs:
 
 | Workload | One machine | Pair |
 | --- | ---: | ---: |
-| Decode, AR | 5.0-11.3 tokens/s | 33.8-35.2 tokens/s |
-| Decode, DSpark | 4.5-6.0 tokens/s | 33.1-42.5 tokens/s |
-| Prefill, 3,331 tokens, AR | 61-151 tokens/s | 1,522 tokens/s |
-| Prefill, 12,152 tokens, AR | 118-302 tokens/s | 1,824 tokens/s |
+| Decode, AR | 5.0-11.3 tokens/s | 35.3-36.6 tokens/s |
+| Decode, DSpark | 4.5-6.0 tokens/s | 41.0-51.3 tokens/s |
+| Prefill, 3,331 tokens, AR | 61-151 tokens/s | 1,577 tokens/s |
+| Prefill, 12,152 tokens, AR | 118-302 tokens/s | 1,851 tokens/s |
 
 Qwen3.8-Flash-Next fits one machine; on a pair, as of the same date, one user
 decodes 36 tokens/s against 31 with AR and 61 against 45 with MTP, and prompts
@@ -155,7 +155,10 @@ device memory per machine.
 **Loading.** When both machines hold their whole share, the one that would load
 longer gets part of its share from the other's SSD over the link. A 192 GiB and
 a 128 GiB machine load `UD-Q4_K_XL` (270 GiB of experts) in about 40 s from SSDs
-that read 6.6 GB/s and 1.4-3.3 GB/s.
+that read 6.6 GB/s and 1.4-3.3 GB/s. This needs a context that leaves room for
+the experts: with DSpark, `--context 524288` does on this pair. At the default
+1,048,576 tokens the smaller machine streams a few experts, each machine reads
+its own share, and the pair is ready after 108 s.
 
 **Uneven memory.** When a machine can't hold its half of DeepSeek V4.1 Flash,
 the other takes over part of its experts, up to two thirds of their largest
