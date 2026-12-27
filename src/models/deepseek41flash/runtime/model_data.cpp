@@ -960,6 +960,7 @@ static bool pack_q8_matrices(const ds41_model* m, ds41_weights* w) {
                            l.engram_kv, l.ffn_gate_shexp, l.ffn_up_shexp, l.ffn_down_shexp}) {
       if (!t || t->type != DS41_TENSOR_Q8_0) continue;
       const uint64_t k = t->dim[0], rows = t->elements / k;
+      if (rows == 0) continue;  // a TP2 rank may take none of the shared expert
       /* The shapes that only ds41_v41_gemv and ds41_v41_dense_f16 compute. */
       if (k % 256 != 0 || rows % (ds41_tensor_is_slice(t) ? 128 : 256) != 0) continue;
       auto* p = const_cast<void*>(ds41_gpu_model_ptr(m, t->abs_offset, t->bytes));
@@ -1121,8 +1122,8 @@ void ds41_tensor_take_rank_rows(ds41_tensor* t, uint32_t rank,
   const uint64_t rows = t->dim[1];
   const uint64_t experts = t->ndim == 3 ? t->dim[2] : 1;
   if (!info || t->dim[0] % info->block_elems != 0 || t->full_rows != 0 ||
-      rank > 1 || t->ndim < 2 || t->ndim > 3 || !experts || rank0_rows == 0 ||
-      rank0_rows >= rows || rows > UINT32_MAX)
+      rank > 1 || t->ndim < 2 || t->ndim > 3 || !experts || rows == 0 ||
+      rank0_rows > rows || rows > UINT32_MAX)
     throw std::runtime_error("ds41: tensor rows do not split over two ranks");
   const uint64_t row_bytes = (t->dim[0] / info->block_elems) * info->block_bytes;
   if (rows * row_bytes * experts != t->bytes)
@@ -2132,13 +2133,24 @@ static bool plan_tp_ranks(ds41_engine* e, const ds41_engine_options* opt,
   const auto of_token = [&](uint64_t experts) {
     return experts / w->n_expert * DS41_N_EXPERT_USED;
   };
+  /* What a token reads of the dense Q8_0 matrices once they are packed
+   * (pack_q8_matrices). The ranks must plan alike, before either packed its
+   * own, so this takes the usual case: a matrix that stays only leaves their
+   * work less even. */
+  const auto packed = [](const ds41_tensor* t, uint64_t bytes) {
+    return t->type == DS41_TENSOR_Q8_0
+               ? bytes / 34 * DS41_V41_Q8_LEVELS_BLOCK_BYTES
+               : bytes;
+  };
+  const ds41_layer_weights& l0 = w->layer[0];
   e->tp->rows = ds41_tp_split_rows(
       room[0].headroom, room[1].headroom,
       {.routed_memory = routed / ds41_tp_split::kFfRows,
        .down_memory = (down + shared_down) / DS41_N_EMBD,
        .routed_token = of_token(routed) / ds41_tp_split::kFfRows,
-       .down_token = (of_token(down) + shared_down) / DS41_N_EMBD,
-       .shared_token = shared / ds41_tp_split::kFfRows});
+       .down_token = (of_token(down) + packed(l0.ffn_down_shexp, shared_down)) /
+                     DS41_N_EMBD,
+       .shared_token = packed(l0.ffn_gate_shexp, shared) / ds41_tp_split::kFfRows});
   const ds41_tp_rows& rows = e->tp->rows;
   weights_take_ff_rows(w, e->tp->rank, rows);
   /* One token's largest exchange but its logits: the SwiGLU rows. */

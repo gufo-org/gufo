@@ -272,15 +272,24 @@ void CheckRankRows() {
   ds41_tensor whole = make({5120, 2304});
   Expect(!ds41_tensor_is_slice(&whole) && ds41_tensor_full_rows(&whole) == 2304,
          "a whole tensor is no slice");
-  for (uint64_t rank0_rows : {uint64_t{0}, uint64_t{2304}}) {
+  for (uint32_t rank = 0; rank < 2; ++rank) {
+    ds41_tensor none = make({5120, 2304}), all = none;
+    ds41_tensor_take_rank_rows(&none, rank, rank == 0 ? 0 : 2304);
+    ds41_tensor_take_rank_rows(&all, rank, rank == 0 ? 2304 : 0);
+    Expect(none.dim[1] == 0 && none.bytes == 0 && none.elements == 0 &&
+               ds41_tensor_full_rows(&none) == 2304 && all.dim[1] == 2304 &&
+               all.bytes == 2304 * row && all.abs_offset == 1000,
+           "rank " + std::to_string(rank) + " may take no row or all");
+  }
+  {
     ds41_tensor t = make({5120, 2304});
     bool refused = false;
     try {
-      ds41_tensor_take_rank_rows(&t, 0, rank0_rows);
+      ds41_tensor_take_rank_rows(&t, 0, 2305);
     } catch (const std::runtime_error&) {
       refused = true;
     }
-    Expect(refused, "a split leaving a rank no rows is refused");
+    Expect(refused, "a split of more rows than there are is refused");
   }
   ds41_tensor twice = make({5120, 2304});
   ds41_tensor_take_rank_rows(&twice, 1, 1152);

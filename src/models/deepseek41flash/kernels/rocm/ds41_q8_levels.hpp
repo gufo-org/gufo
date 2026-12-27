@@ -26,12 +26,14 @@
 
 #include <cstdint>
 
+#include "ds41_v41.h"
+
 namespace ds41_q8_levels {
 
 typedef _Float16 half2 __attribute__((ext_vector_type(2)));
 
 constexpr int kLevels = 48;
-constexpr uint32_t kBlockBytes = 28;
+constexpr uint32_t kBlockBytes = DS41_V41_Q8_LEVELS_BLOCK_BYTES;
 constexpr uint32_t kTritByte = 0x07F807F8u;  // a byte of trits, from bit 3
 constexpr uint32_t kTritDigit = 0x18001800u;
 

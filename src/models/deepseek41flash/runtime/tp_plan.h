@@ -39,8 +39,9 @@ inline uint64_t ds41_tp_count(uint64_t rank0, uint64_t rows, uint32_t rank) {
 
 /* The expert rows rank 0 computes. The routed experts are nearly all of the
  * model, so a pair with unequal memory moves their rows to the larger rank
- * instead of reading them from the smaller one's SSD, and shared expert rows
- * the other way, which keeps both ranks' decode work even. */
+ * instead of reading them from the smaller one's SSD, and shared expert rows,
+ * up to all of them, the other way, which keeps both ranks' decode work even.
+ */
 struct ds41_tp_rows {
   /* Gate and up, of the routed experts and of the shared one. */
   uint64_t routed = ds41_tp_split::kHalfFfRows;
@@ -179,8 +180,7 @@ inline ds41_tp_rows ds41_tp_split_rows(int64_t headroom0, int64_t headroom1,
   if (token == 0 || bytes.shared_token == 0)
     return {};
   const uint64_t back = std::min<uint64_t>(
-      kHalf - kBlock,
-      (token / bytes.shared_token + kBlock / 2) / kBlock * kBlock);
+      kHalf, (token / bytes.shared_token + kBlock / 2) / kBlock * kBlock);
   constexpr uint64_t kDown = ds41_tp_split::kDimRows;
   return to_rank0
              ? ds41_tp_rows{kHalf + moved, kHalf - back, kDown + down_moved}

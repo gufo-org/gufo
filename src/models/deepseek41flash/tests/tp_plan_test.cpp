@@ -125,15 +125,16 @@ int main() {
     Check(is(rows(-5, 60), 1024, 1536), "one block covers 5 GiB");
     Check(is(rows(60, -5), 1280, 768), "and the other way round");
     Check(is(rows(-15, 60), 896, 1920), "two blocks cover 15 GiB");
-    Check(is(rows(-29, 34), 768, 2176), "three blocks at most");
-    Check(is(rows(-90, 90), 768, 2176), "a third of the rows stays");
+    Check(is(rows(-29, 34), 768, 2304),
+          "three blocks at most, for all shared rows");
+    Check(is(rows(-90, 90), 768, 2304), "a third of the rows stays");
     Check(is(rows(-29, 28), 896, 1920), "the larger rank keeps its own share");
     Check(is(rows(-30, 5), 1024, 1536),
           "it may lack less than the smaller one");
     Check(is(rows(-10, -5), 1152, 1152), "no move that only swaps the ranks");
     Check(is(rows(-20, -20), 1152, 1152), "equal ranks keep halves");
     const ds41_tp_rows wide = rows(-29, 34);
-    Check(wide.widest_routed() == 1536 && wide.widest_shared() == 2176,
+    Check(wide.widest_routed() == 1536 && wide.widest_shared() == 2304,
           "exchange blocks take the wider rank's rows");
   }
   {
@@ -151,13 +152,13 @@ int main() {
              r.down == want.down;
     };
     Check(is(5, 60, {1152, 1152, 2560}), "nothing lacks, nothing moves");
-    Check(is(-31, 33, {768, 2176, 2432}), "a down block covers the last GiB");
-    Check(is(33, -31, {1536, 128, 2688}), "and the other way round");
-    Check(is(-31, 31, {768, 2176, 2560}),
+    Check(is(-31, 33, {768, 2304, 2432}), "a down block covers the last GiB");
+    Check(is(33, -31, {1536, 0, 2688}), "and the other way round");
+    Check(is(-31, 31, {768, 2304, 2560}),
           "down rows never make the larger rank stream");
     Check(is(-24, 25, {896, 2048, 2304}),
           "down rows cover what a gate and up block would not fit");
-    Check(is(-90, 90, {768, 2176, 2176}), "three down blocks at most");
+    Check(is(-90, 90, {768, 2304, 2176}), "three down blocks at most");
     Check(is(-1, 5, {1152, 1280, 2432}), "a small gap moves down rows only");
   }
   {

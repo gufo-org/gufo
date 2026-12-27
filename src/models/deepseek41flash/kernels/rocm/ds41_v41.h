@@ -98,6 +98,7 @@ int ds41_v41_matmul_f32(const float* w, const float* x, float* out,
  * 28 bytes per block of 32 instead of 34 (ds41_q8_levels.hpp). The matvecs and
  * ds41_v41_dense_f16 take it wherever they take Q8_0, with the same results. */
 #define DS41_V41_Q8_LEVELS 108
+#define DS41_V41_Q8_LEVELS_BLOCK_BYTES 28
 /* Turns the m x k Q8_0 matrix at w into that type, in place and in
  * *packed_bytes bytes, rows evenly apart. Returns 1, or 0 with the matrix as it
  * was if any of its values is not of that kind, or -1. */

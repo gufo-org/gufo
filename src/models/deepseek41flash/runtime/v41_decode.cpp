@@ -1532,7 +1532,7 @@ bool fill_exchange(ds41_decoder* d, const ds41_v41_ticket* arrived, uint32_t n,
     add(w->router_bf16 + router * router_floats,
         router_floats * sizeof(uint16_t));
   for (const ds41_tensor* t : next)
-    if (const void* p = dev(d, t))
+    if (const void* p = t->bytes ? dev(d, t) : nullptr)
       add(p, t->bytes);
   return ds41_v41_read_ahead(&list, arrived) == 0;
 }
@@ -2298,8 +2298,10 @@ bool shared_moe(ds41_decoder* d, const ds41_layer_weights* l, uint32_t n,
   float* sm = tp ? static_cast<float*>(tp_own(d)) : d->sm;
   const uint32_t k = (uint32_t)sg->dim[0];
   const uint32_t m = (uint32_t)(sg->elements / k);
-  /* A TP2 rank's 1152 rows end in a 128-row block. */
-  if (x16 && dense_f16_pair(sg, su, n, tp != nullptr)) {
+  if (m == 0) {
+    /* The other rank computes all rows. The router's launch has seen the
+     * waiting mix's input complete. */
+  } else if (x16 && dense_f16_pair(sg, su, n, tp != nullptr)) {
     if (!run_dense_f16_pair(d, sg, d->sg, su, d->su, x16, n,
                             DS41_V41_DENSE_X_HALF) ||
         ds41_v41_swiglu(d->sg, d->su, nullptr, sm, n, m, kSwigluLimit))
@@ -2557,7 +2559,7 @@ bool read_on(ds41_decoder* d, uint32_t il, const void* down_exps) {
   };
   const auto add = [&](const ds41_tensor* t, const ds41_tensor* up = nullptr) {
     // Other types take kernels the meter does not count.
-    if (gemv_type(t->type))
+    if (t->bytes && gemv_type(t->type))
       add_bytes(dev(d, t), t->bytes, up ? dev(d, up) : nullptr);
   };
   /* A pair's shared down projection follows the routed gate and up, on whose
