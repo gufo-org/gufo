@@ -281,6 +281,12 @@ Rejected or not taken:
   72% of them right nothing, with 41% slower.
 - **The routed down projection unordered behind the shared one**: 665 → 670
   and 644 → 649 us per layer on the two hosts.
+- **Keeping the link's interrupt CPUs out of deep idle.** They wake about 5,900
+  times a second in a decode and spend 96% of the time between in C2 (18 us to
+  leave, by its ACPI entry). With threads that sleep 25 us at a time on them,
+  C2 was never entered, and two requests ran at 35.62 and 35.56 tok/s against
+  35.56 and 35.38 without. Threads that kept those CPUs busy instead
+  (`SCHED_IDLE`, `mwaitx`) cost a third of the speed, 35 → 22 tok/s.
 - **Lane-parallel Sinkhorn in the small HC mix**: 12.2 → 8.1 µs at `-O3`,
   but the release build's `-ffast-math` serial loop is already 7.2 µs, and the
   lane version was slower and not bit-identical.

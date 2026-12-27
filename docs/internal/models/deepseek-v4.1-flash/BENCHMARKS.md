@@ -268,29 +268,30 @@ reach 1,000,000 tokens; at that depth the pair prefills 669 tok/s and decodes
 
 ### Unequal pair
 
-Measured December 26, 2026 on a 128 GiB Strix Halo and a 192 GiB Gorgon Halo
+Measured December 26-27, 2026 on a 128 GiB Strix Halo and a 192 GiB Gorgon Halo
 joined by two USB4 cables, against the 192 GiB host alone. Unsloth
 `UD-Q4_K_XL`, Lucebox's DSpark drafter, HTTP, greedy, `--context 65536
 --sessions 1`, everything else at its default. The 192 GiB host holds its share
 of the experts in memory. The 128 GiB host caches 104.3 GiB of its share:
-15,315 of 15,360 experts with AR, 14,550 with DSpark, whose drafter loads on the
-other host. The Engram table was dropped from both page caches before each pair
-run. Each prompt ran once, in this order after a short warm-up request; one
-host with AR ran three times, because its drive's speed varied. Values are
-prefill / decode in tok/s, over 384 (code, story), 192 and 128 (longest)
-generated tokens.
+15,281 of 15,360 experts with AR, 14,523 with DSpark, whose drafter loads on the
+other host. The one-host replies also carried log probabilities. Each prompt ran
+once, in this order after a short warm-up request; one host with AR ran three
+times, because its drive's speed varied. The pair's 3,331-token prompt takes
+2.8 to 3.3 s with DSpark, since it reads experts from the SSD. Values are prefill
+/ decode in tok/s, over 384 (code, story), 192 and 128 (longest) generated
+tokens.
 
 | Prompt | One host, AR | One host, DSpark | Pair, AR | Pair, DSpark |
 | --- | ---: | ---: | ---: | ---: |
-| Code, 51 tokens | 4-9 / 5.3-9.7 | 3 / 5.3 | 135 / 23.7 | 114 / 38.5 |
-| Story, 43 tokens | 3-8 / 5.3-9.8 | 3 / 4.5 | 119 / 23.7 | 83 / 27.1 |
-| 3,331 tokens | 61-151 / 5.0-9.7 | 60 / 5.1 | 1,479 / 23.3 | 1,194 / 34.8 |
-| 12,152 tokens | 118-302 / 6.0-11.3 | 122 / 6.0 | 1,804 / 23.3 | 1,654 / 30.0 |
-| 38,896 tokens (8,192 cached) | 202-222 / 5.9-6.2 | 218 / 5.7 | 1,982 / 22.5 | 1,958 / 35.6 |
+| Code, 51 tokens | 4-9 / 5.3-9.7 | 3 / 5.3 | 141 / 34.9 | 113 / 42.5 |
+| Story, 43 tokens | 3-8 / 5.3-9.8 | 3 / 4.5 | 130 / 35.2 | 96 / 33.1 |
+| 3,331 tokens | 61-151 / 5.0-9.7 | 60 / 5.1 | 1,522 / 34.6 | 1,015 / 40.2 |
+| 12,152 tokens | 118-302 / 6.0-11.3 | 122 / 6.0 | 1,824 / 34.3 | 1,684 / 36.2 |
+| 38,896 tokens (8,192 cached) | 202-222 / 5.9-6.2 | 218 / 5.7 | 1,989 / 33.8 | 1,957 / 40.3 |
 
 Every reply above has one host's text and log probabilities, compared by hash.
-AR ran with the 128 GiB host as rank 0, DSpark with the 192 GiB host. The pair
-is ready 136-220 s after a start with the files' digests cached.
+The 192 GiB host ran as rank 0. The pair is ready 136-220 s after a start with
+the files' digests cached.
 
 ## Text LoRA overhead
 

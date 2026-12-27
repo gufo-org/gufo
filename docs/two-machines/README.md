@@ -29,7 +29,7 @@ greedy, one user, both machines at the same power limits:
 One machine streams most of this model's experts from its SSD. The pair keeps
 all of them in memory.
 
-The machines may differ in memory. As of December 26, 2026, a 128 GiB Strix
+The machines may differ in memory. As of December 27, 2026, a 128 GiB Strix
 Halo and a 192 GiB Gorgon Halo serve DeepSeek V4.1 Flash `UD-Q4_K_XL`, whose
 weights take 277 GiB without the Engram table. The larger machine takes more of
 the experts, so nearly all of them stay in memory. Greedy, one user, five
@@ -38,10 +38,10 @@ varied in speed between runs:
 
 | Workload | One machine | Pair |
 | --- | ---: | ---: |
-| Decode, AR | 5.0-11.3 tokens/s | 22.5-23.7 tokens/s |
-| Decode, DSpark | 4.5-6.0 tokens/s | 27.1-38.5 tokens/s |
-| Prefill, 3,331 tokens, AR | 61-151 tokens/s | 1,479 tokens/s |
-| Prefill, 12,152 tokens, AR | 118-302 tokens/s | 1,804 tokens/s |
+| Decode, AR | 5.0-11.3 tokens/s | 33.8-35.2 tokens/s |
+| Decode, DSpark | 4.5-6.0 tokens/s | 33.1-42.5 tokens/s |
+| Prefill, 3,331 tokens, AR | 61-151 tokens/s | 1,522 tokens/s |
+| Prefill, 12,152 tokens, AR | 118-302 tokens/s | 1,824 tokens/s |
 
 Qwen3.8-Flash-Next fits one machine; on a pair, as of the same date, one user
 decodes 36 tokens/s against 31 with AR and 61 against 45 with MTP, and prompts
