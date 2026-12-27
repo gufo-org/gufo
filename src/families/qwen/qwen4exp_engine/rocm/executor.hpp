@@ -1197,7 +1197,10 @@ private:
   void RoutedHints(const DeviceTensor& w, std::uint32_t n_tokens) const;
   /// Reads the routing of the current batch back and derives the tile
   /// hints for its expert GEMMs (tiled batches only).
-  bool RouteHints(std::uint32_t n_tokens, std::string* error_msg) const;
+  /// `layer`: the layer whose experts follow, when its kernels take tiles of
+  /// their own (Int8Experts).
+  bool RouteHints(std::uint32_t n_tokens, std::string* error_msg,
+                  const DeviceLayer* layer = nullptr) const;
   /// The host wait of RouteHints alone (expert counts of a wide pass).
   bool WaitCounts(std::uint32_t n_tokens, std::string* error_msg) const;
   /// Routed gate/up projections followed by SwiGLU.
@@ -1347,6 +1350,10 @@ private:
   /// Whether MoeExperts takes the routed F16 WMMA route, whose epilogue the
   /// following combine absorbs (see Moe).
   bool WmmaExperts(const DeviceLayer& l, std::uint32_t n_tokens) const;
+  /// Whether the pass runs the layer's all-Q4_K experts with RoutedInt8Q4K.
+  /// Only passes that return hidden rows do (Session::Encode): no text model
+  /// at hand has Q4_K down experts to qualify it on.
+  [[nodiscard]] bool Int8Experts(const DeviceLayer& l) const;
   /// Runs routed experts after the router and shared expert are ready.
   bool MoeExperts(const DeviceLayer& l, const float* x, float* out,
                   std::uint32_t n_tokens, std::string* error_msg) const;
@@ -2008,10 +2015,14 @@ private:
   std::uint32_t* counts_host_{nullptr};
   /// Token rows the last expert-count download covers.
   mutable std::uint32_t counts_tokens_{0};
+  /// The pass returns its hidden rows (Forward).
+  mutable bool hidden_pass_{false};
+
   std::int32_t* tiles_host_{nullptr};           ///< routed tile map staging
   std::size_t tiles_host_capacity_{0};          ///< entries of tiles_host_
   mutable std::uint32_t routed_max_rows_{0};    ///< 0 = no readback yet
   mutable std::uint32_t routed_n_tiles_{0};     ///< routed_tile_rows_ tiles
+  mutable std::uint32_t routed_int8_tiles_{0};  ///< prefill Q4_K tiles
   mutable std::uint32_t routed_wide_tiles_{0};  ///< prefill 128-row tiles
   /// A narrower pass's 128-row tiles, after its routed_n_tiles_: the Q6_K
   /// down projection takes only RoutedDownF16Kernel, so a row's value does

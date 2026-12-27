@@ -352,8 +352,8 @@ bool Executor::WaitCounts(std::uint32_t n_tokens,
          Check(hipEventSynchronize(counts_ready_), "expert counts", error_msg);
 }
 
-bool Executor::RouteHints(std::uint32_t n_tokens,
-                          std::string* error_msg) const {
+bool Executor::RouteHints(std::uint32_t n_tokens, std::string* error_msg,
+                          const DeviceLayer* layer) const {
   // Every column tile past an expert's bucket still costs a dispatch and a
   // full shared-memory reservation, so the grid is cut to the real largest
   // bucket. Counts are downloaded before the shared expert; wait only for
@@ -362,6 +362,7 @@ bool Executor::RouteHints(std::uint32_t n_tokens,
   const Config& c = config();
   routed_max_rows_ = 0;
   routed_n_tiles_ = 0;
+  routed_int8_tiles_ = 0;
   routed_wide_tiles_ = 0;
   routed_down_tiles_ = 0;
   if (!ExpertMatrixRows(n_tokens)) {
@@ -406,7 +407,12 @@ bool Executor::RouteHints(std::uint32_t n_tokens,
       }
     }
   };
-  if (prefill_phase) {
+  routed_tile_cols_ = qwen4exp_mmq_routed_tile_cols_for_counts(
+      counts_host_, static_cast<int>(c.num_experts));
+  if (layer != nullptr && Int8Experts(*layer)) {
+    append(RoutedInt8TileRows(static_cast<std::uint32_t>(routed_tile_cols_)));
+    routed_int8_tiles_ = n_tiles;
+  } else if (prefill_phase) {
     // Prefill batches: one map of 128-token tiles serves the paired gate/up
     // and the down projections.
     append(128);
@@ -417,8 +423,6 @@ bool Executor::RouteHints(std::uint32_t n_tokens,
     append(128);
     routed_down_tiles_ = n_tiles - routed_n_tiles_;
   }
-  routed_tile_cols_ = qwen4exp_mmq_routed_tile_cols_for_counts(
-      counts_host_, static_cast<int>(c.num_experts));
   return n_tiles == 0 || Check(hipMemcpyAsync(s_.routed_tiles, tiles_host_,
                                               n_tiles * sizeof(std::int32_t),
                                               hipMemcpyHostToDevice, stream_),
@@ -2687,6 +2691,15 @@ bool Executor::WmmaExperts(const DeviceLayer& l, std::uint32_t n_tokens) const {
           l.ffn_gate_exps.rows % 256 == 0);
 }
 
+bool Executor::Int8Experts(const DeviceLayer& l) const {
+  const auto q4k = [](const DeviceTensor& w) {
+    return w.format_state == nullptr && w.type == GgmlType::kQ4_K &&
+           w.rows % 256 == 0 && w.cols % 256 == 0;
+  };
+  return hidden_pass_ && prefill_phase && !gated_ready_ && !down_ready_ &&
+         q4k(l.ffn_gate_exps) && q4k(l.ffn_up_exps) && q4k(l.ffn_down_exps);
+}
+
 bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
                           std::uint32_t n_tokens,
                           std::string* error_msg) const {
@@ -2695,7 +2708,7 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
   const std::uint32_t slots = n_tokens * used;
   // This rank's share of each expert under TP=2; the draft block's whole.
   const std::uint32_t expert_ff = l.ffn_gate_exps.rows;
-  if (!RouteHints(n_tokens, error_msg)) {
+  if (!RouteHints(n_tokens, error_msg, &l)) {
     const auto index = LayerHandle(l).index();
     if (error_msg)
       *error_msg += index == ext::qwen::qwen4exp::Layer::kMtp
@@ -2789,6 +2802,37 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
            LoraRegime(n_tokens),
            {s_.routed_bounds, c.num_experts, s_.rows_slot}},
           stream_);
+  } else if (routed_int8_tiles_ != 0) {
+    // The mmq arithmetic of the branch below in tiles of up to 128 rows.
+    // Every row is quantized once: a token's for all of its experts, then a
+    // slot's SwiGLU. up_e holds both tables (16 KiB per token; 2.25 and 4.5).
+    const auto quantized = [](std::size_t values) {
+      return values / 128 * 144;
+    };
+    auto* x_q8 = reinterpret_cast<std::uint8_t*>(s_.up_e);
+    auto* mid_q8 = x_q8 + n_tokens * quantized(c.hidden_size);
+    if (qwen4exp_mmq_routed_rows(s_.ids, s_.routed_bounds, s_.rows_token,
+                                 s_.rows_slot, static_cast<int>(n_tokens),
+                                 static_cast<int>(c.num_experts),
+                                 static_cast<int>(used), stream_) != 0 ||
+        qwen4exp_mmq_quantize_rows(x, x_q8, static_cast<int>(c.hidden_size),
+                                   static_cast<int>(n_tokens), stream_) != 0 ||
+        !RoutedInt8Q4K(l.ffn_gate_exps.data, l.ffn_up_exps.data, x_q8,
+                       s_.routed_tiles, routed_int8_tiles_, s_.routed_bounds,
+                       s_.rows_token, s_.rows_slot, s_.gate_e, expert_ff,
+                       c.hidden_size, routed_tile_cols_, stream_) ||
+        qwen4exp_mmq_quantize_rows(s_.gate_e, mid_q8,
+                                   static_cast<int>(expert_ff),
+                                   static_cast<int>(slots), stream_) != 0 ||
+        !RoutedInt8Q4K(l.ffn_down_exps.data, nullptr, mid_q8, s_.routed_tiles,
+                       routed_int8_tiles_, s_.routed_bounds, s_.rows_slot,
+                       s_.rows_slot, s_.down_e, c.hidden_size, expert_ff,
+                       routed_tile_cols_, stream_)) {
+      AssignError(error_msg, "routed Q4_K GEMM failed");
+      return false;
+    }
+    if (lora)
+      AddLoraSlots(*lora, s_.gate_e, s_.down_e, slots, s_.ids);
   } else if (const void* ready = ReadyQ8(x, n_tokens, c.hidden_size);
              n_tokens == 1 && !gated_ready_ && ready != nullptr &&
              FusedDownInput(l)) {

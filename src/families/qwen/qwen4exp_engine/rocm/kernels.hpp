@@ -477,6 +477,23 @@ bool RoutedGatedF16Gemm(const void* gate, const void* up, WeightType type,
                         std::size_t m, std::size_t k, hipStream_t stream,
                         std::size_t x_stride = 0);
 
+/// Token rows of RoutedInt8Q4K's tiles for mmq tiles of `mmq_cols` columns.
+std::uint32_t RoutedInt8TileRows(std::uint32_t mmq_cols);
+
+/// Routed Q4_K products of a prompt pass with the integer arithmetic of
+/// qwen4exp_mmq_q4_K_moe_raw, bit for bit. `tiles` (expert | tile << 16) cut
+/// the buckets of qwen4exp_mmq_routed_rows into RoutedInt8TileRows rows, and
+/// `x` rows come from qwen4exp_mmq_quantize_rows. With `w_up`, `w` is the gate
+/// and the output the SwiGLU of the two (m % 128 == 0, otherwise m % 256 == 0).
+/// F32 output rows [rows_out][m]. `mmq_cols` is the tile width the mmq launch
+/// would take (qwen4exp_mmq_set_routed_tile_cols): the order of its float sums
+/// depends on it.
+bool RoutedInt8Q4K(const void* w, const void* w_up, const void* x,
+                   const std::int32_t* tiles, std::uint32_t n_tiles,
+                   const std::int32_t* bounds, const std::int32_t* rows_in,
+                   const std::int32_t* rows_out, float* out, std::size_t m,
+                   std::size_t k, std::uint32_t mmq_cols, hipStream_t stream);
+
 /// A BF16 projection whose K is whole 2048-wide chunks, in 12.25 bits per
 /// weight (DeviceTensor::c12): per row, per 2048-weight chunk, 2048 code
 /// bytes (seven mantissa bits above the sign bit), 1024 bytes of 4-bit
