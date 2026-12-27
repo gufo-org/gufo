@@ -2,7 +2,7 @@
 
 use crate::host::Raised;
 use crate::json;
-use gufo_http_server::GufoWsSession;
+use gufo_http_server::{Delivered, GufoWsSession};
 use std::borrow::Cow;
 use std::fmt::{Debug, Formatter};
 use std::fs::File;
@@ -107,6 +107,7 @@ pub struct Answered<'a> {
     pub error_code: Option<Cow<'static, str>>,
     /// The model gave the request up, which the log tells from a refusal.
     pub failed: bool,
+    pub delivered: Option<Delivered>,
 }
 
 #[cfg(test)]
@@ -114,7 +115,7 @@ impl Answered<'_> {
     /// The answer of a route that does not stream.
     pub fn whole(self) -> Answer {
         assert!(self.stream.is_none());
-        let Self { status, headers, body, file, details, error_code, failed, .. } = self;
+        let Self { status, headers, body, file, details, error_code, failed, delivered, .. } = self;
         Answered {
             status,
             headers,
@@ -125,6 +126,7 @@ impl Answered<'_> {
             details,
             error_code,
             failed,
+            delivered,
         }
     }
 }
@@ -141,6 +143,7 @@ impl Answer {
             details: Vec::new(),
             error_code: None,
             failed: false,
+            delivered: None,
         }
     }
 

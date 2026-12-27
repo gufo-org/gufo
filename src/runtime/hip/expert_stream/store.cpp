@@ -749,7 +749,8 @@ struct Store::Impl {
           (void)hipGetLastError();
           return false;
         }
-      } else if (gufo::hip::AllocateManaged(&allocation, bytes) != hipSuccess) {
+      } else if (gufo::hip::AllocateUncountedManaged(&allocation, bytes) !=
+                 hipSuccess) {
         return false;
       }
       chunk.base = static_cast<uint8_t*>(allocation);
@@ -2655,6 +2656,10 @@ uint64_t Store::Restore() {
 
 uint64_t Store::ReleasedBytes() const {
   return impl_->released;
+}
+
+uint64_t Store::CacheBytes() const {
+  return impl_->stats.cache_bytes;
 }
 
 uint64_t Store::FloorBytes() const {

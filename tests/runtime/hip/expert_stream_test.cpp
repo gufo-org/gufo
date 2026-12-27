@@ -19,6 +19,7 @@
 #include "src/platform/os/os_info.hpp"
 #include "src/runtime/hip/address_space.hpp"
 #include "src/runtime/hip/expert_stream/store.hpp"
+#include "src/runtime/hip/heap_placement.hpp"
 #include "src/runtime/hip/remap_barrier_device.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/runtime/mem/releasable.hpp"
@@ -1048,12 +1049,16 @@ void TeardownSettlesReleasedRanges() {
   if (!store)
     return;
   const uint64_t stage = uint64_t{3000} * policy.prefetch_stage_rows;
+  const uint64_t managed = gufo::hip::ManagedBytes();
   Check(store->Fit(stage + 2 * m.Slot(0)) && store->GetStats().cache_bytes > 0,
         "teardown fit");
   // What the servers tell each other follows the cached experts.
   const auto& releasable = gufo::mem::ReleasableMemory::Process();
   Check(releasable.bytes() >= store->GetStats().cache_bytes,
         "the cached experts count as releasable");
+  Check(DevicePages() || store->InDeviceMemory() ||
+            gufo::hip::ManagedBytes() == managed,
+        "the cached experts are no managed memory of the need");
   Check(store->Release(1) > 0 && store->GetStats().cache_bytes == 0,
         "teardown release frees the cache");
   Check(releasable.bytes() == 0, "a released cache is not releasable again");

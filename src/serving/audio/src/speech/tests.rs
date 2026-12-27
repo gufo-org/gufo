@@ -45,6 +45,8 @@ struct Model {
     asked: Mutex<Vec<Asked>>,
     /// The rate it answers with, or its failure.
     answer: Result<u32, (u32, &'static str)>,
+    taking: Duration,
+    sample: f32,
 }
 
 #[allow(unsafe_code)]
@@ -91,12 +93,20 @@ unsafe extern "C" fn speak(
         streamed: events.on_audio.is_some(),
         live,
     });
+    std::thread::sleep(model.taking);
     match model.answer {
         Ok(sample_rate) => {
-            let samples = [0.5_f32; 24];
+            let samples = [model.sample; 24];
+            let mut count = samples.len();
+            if let Some(on_audio) = events.on_audio {
+                // SAFETY: as above.
+                unsafe { on_audio(events.call, samples.as_ptr(), samples.len()) };
+                // A streaming runner's result has no samples.
+                count = 0;
+            }
             let audio = GufoSpeechAudio {
                 samples: samples.as_ptr(),
-                sample_count: samples.len(),
+                sample_count: count,
                 sample_rate,
                 codec_steps: 7,
             };
@@ -114,7 +124,7 @@ unsafe extern "C" fn speak(
 }
 
 fn model(answer: Result<u32, (u32, &'static str)>) -> Model {
-    Model { asked: Mutex::default(), answer }
+    Model { asked: Mutex::default(), answer, taking: Duration::ZERO, sample: 0.5 }
 }
 
 /// The table of `model`, which the caller keeps longer than the service.
@@ -147,6 +157,10 @@ fn table(model: &Model) -> TtsModel {
 /// A cloning model with the presets "it", which knows its text and language,
 /// and "bare", which knows neither.
 fn service(model: Option<TtsModel>) -> Synthesis {
+    service_in(model, true)
+}
+
+fn service_in(model: Option<TtsModel>, concurrent: bool) -> Synthesis {
     let preset = |sample, text: &str, language: &str| {
         Arc::new(Preset {
             audio: Audio { sample_rate: 16_000, channels: 2, samples: vec![sample; 4] },
@@ -172,7 +186,7 @@ fn service(model: Option<TtsModel>) -> Synthesis {
             (b"it".to_vec(), preset(0.25, "ciao", "italian")),
             (b"bare".to_vec(), preset(0.75, "", "")),
         ]),
-        concurrent: true,
+        concurrent,
         text_streaming: true,
         model: model.map(Arc::new),
     };
@@ -188,6 +202,27 @@ fn clone_body(members: &str) -> String {
     format!(r#"{{"model":"tts","input":"hi","reference_audio":"{audio}"{members}}}"#)
 }
 
+fn whole_for(speech: &Speech<'_>, cancelled: bool) -> Result<Spoken, Fault> {
+    let flight = speech.admit();
+    let spoken = speech.whole(&flight, &|| cancelled);
+    flight.delivered(spoken.is_ok());
+    spoken
+}
+
+fn stream_for(speech: &Speech<'_>) -> Result<Streamed, Fault> {
+    let flight = speech.admit();
+    let streamed = speech.stream(&flight, &|| false, &mut |_| true);
+    flight.delivered(streamed.is_ok());
+    streamed
+}
+
+fn live_for(speech: &Speech<'_>, listener: &dyn Listener) -> Result<(), Fault> {
+    let flight = speech.admit();
+    let spoken = speech.run_live(&flight, listener);
+    flight.delivered(spoken.is_ok());
+    spoken
+}
+
 fn preset_body(voice: &str, members: &str) -> String {
     format!(r#"{{"model":"tts","input":"hi","voice":"{voice}"{members}}}"#)
 }
@@ -197,7 +232,7 @@ fn asked(body: &str) -> Asked {
     let model = model(Ok(RATE));
     let service = service(Some(table(&model)));
     let speech = Speaker::of(&service).unwrap().read(body.as_bytes()).unwrap();
-    let spoken = speech.whole(&|| false).unwrap();
+    let spoken = whole_for(&speech, false).unwrap();
     assert_eq!((spoken.codec_steps, spoken.audio_ms, spoken.wav.len()), (7, 1, 44 + 48));
     model.asked.lock().unwrap().pop().unwrap()
 }
@@ -321,7 +356,7 @@ fn a_live_request_takes_its_text_from_the_listener_alone() {
     let model = model(Ok(RATE));
     let service = service(Some(table(&model)));
     let speech = Speaker::of(&service).unwrap().read_live(preset_body("it", "").as_bytes());
-    speech.unwrap().run_live(&Typist(Mutex::new(Some("later".into())))).unwrap();
+    live_for(&speech.unwrap(), &Typist(Mutex::new(Some("later".into())))).unwrap();
     let asked = model.asked.lock().unwrap().pop().unwrap();
     assert_eq!((asked.text.as_str(), asked.live.as_deref()), ("", Some("later")));
     assert!(asked.streamed);
@@ -333,7 +368,7 @@ fn a_failure_keeps_its_kind() {
         let model = model(answer);
         let service = service(Some(table(&model)));
         let speech = Speaker::of(&service).unwrap().read(preset_body("it", "").as_bytes());
-        speech.unwrap().whole(&|| false).map(drop)
+        whole_for(&speech.unwrap(), false).map(drop)
     };
     let failed = |code, message: &str| Err(Fault::Failed { code, message: message.into() });
     assert_eq!(end(Ok(16_000)), failed("invalid_audio", WRONG_RATE));
@@ -345,4 +380,218 @@ fn a_failure_keeps_its_kind() {
 #[test]
 fn a_service_without_a_model_does_not_speak() {
     assert!(Speaker::of(&service(None)).is_none());
+}
+
+fn sample(service: &Synthesis, name: &str) -> Option<f64> {
+    let metrics = service.render_metrics();
+    let line = metrics.lines().find(|line| line.strip_prefix(name).is_some())?;
+    line.rsplit(' ').next()?.parse().ok()
+}
+
+fn outcomes(service: &Synthesis) -> [Option<f64>; 3] {
+    ["ok", "error", "cancelled"]
+        .map(|status| sample(service, &format!("gufo_tts_requests_total{{status=\"{status}\"}}")))
+}
+
+#[test]
+fn a_request_counts_once_by_its_outcome() {
+    let end = |answer, cancelled: bool| {
+        let model = model(answer);
+        let service = service(Some(table(&model)));
+        let speech = Speaker::of(&service).unwrap().read(preset_body("it", "").as_bytes());
+        let _ = whole_for(&speech.unwrap(), cancelled);
+        service
+    };
+    let service = end(Ok(RATE), false);
+    assert_eq!(outcomes(&service), [Some(1.0), Some(0.0), Some(0.0)]);
+    assert_eq!(sample(&service, "gufo_tts_input_characters_total "), Some(2.0));
+    assert_eq!(sample(&service, "gufo_tts_audio_seconds_total "), Some(0.001));
+    assert_eq!(sample(&service, "gufo_tts_real_time_factor_count "), Some(1.0));
+    assert_eq!(sample(&service, "gufo_tts_request_seconds_count "), Some(1.0));
+    assert_eq!(sample(&service, "gufo_tts_requests_in_flight "), Some(0.0));
+    let service = end(Err((REFUSED, "busy")), false);
+    assert_eq!(outcomes(&service), [Some(0.0), Some(1.0), Some(0.0)]);
+    let service = end(Ok(16_000), false);
+    assert_eq!(outcomes(&service), [Some(0.0), Some(1.0), Some(0.0)]);
+    let service = end(Err((REFUSED, "gone")), true);
+    assert_eq!(outcomes(&service), [Some(0.0), Some(0.0), Some(1.0)]);
+    assert_eq!(sample(&service, "gufo_tts_input_characters_total "), Some(0.0));
+    assert_eq!(sample(&service, "gufo_tts_audio_seconds_total "), Some(0.0));
+    assert_eq!(sample(&service, "gufo_tts_real_time_factor_count "), Some(0.0));
+}
+
+struct Probe<'a> {
+    service: &'a Synthesis,
+    seen: Mutex<Option<String>>,
+}
+
+impl Listener for Probe<'_> {
+    fn cancelled(&self) -> bool {
+        false
+    }
+    fn on_audio(&self, _: &[f32]) -> bool {
+        *self.seen.lock().unwrap() = Some(self.service.render_metrics());
+        true
+    }
+}
+
+#[test]
+fn a_request_in_flight_is_counted_until_it_ends() {
+    let model = model(Ok(RATE));
+    let service = service(Some(table(&model)));
+    let speech = Speaker::of(&service).unwrap().read(preset_body("it", "").as_bytes()).unwrap();
+    let probe = Probe { service: &service, seen: Mutex::default() };
+    speech.run(&speech.admit(), &probe, true).unwrap();
+    let during = probe.seen.lock().unwrap().take().unwrap();
+    assert!(during.contains("gufo_tts_requests_in_flight 1\n"), "{during}");
+    assert_eq!(sample(&service, "gufo_tts_requests_in_flight "), Some(0.0));
+    assert_eq!(sample(&service, "gufo_tts_time_to_first_audio_seconds_count "), Some(1.0));
+}
+
+#[test]
+fn only_a_streamed_request_has_a_first_audio() {
+    let model = model(Ok(RATE));
+    let service = service(Some(table(&model)));
+    let speaker = Speaker::of(&service).unwrap();
+    whole_for(&speaker.read(preset_body("it", "").as_bytes()).unwrap(), false).unwrap();
+    assert_eq!(sample(&service, "gufo_tts_time_to_first_audio_seconds_count "), Some(0.0));
+    let body = preset_body("it", r#","response_format":"pcm""#);
+    stream_for(&speaker.read(body.as_bytes()).unwrap()).unwrap();
+    assert_eq!(sample(&service, "gufo_tts_time_to_first_audio_seconds_count "), Some(1.0));
+    assert_eq!(sample(&service, "gufo_tts_requests_total{status=\"ok\"} "), Some(2.0));
+    assert_eq!(sample(&service, "gufo_tts_audio_seconds_total "), Some(0.002));
+    assert_eq!(sample(&service, "gufo_tts_real_time_factor_count "), Some(2.0));
+}
+
+#[test]
+fn text_that_arrives_while_speaking_counts_and_has_no_real_time_factor() {
+    let model = model(Ok(RATE));
+    let service = service(Some(table(&model)));
+    let speech = Speaker::of(&service).unwrap().read_live(preset_body("it", "").as_bytes());
+    live_for(&speech.unwrap(), &Typist(Mutex::new(Some("héllo".into())))).unwrap();
+    assert_eq!(sample(&service, "gufo_tts_input_characters_total "), Some(5.0));
+    assert_eq!(sample(&service, "gufo_tts_audio_seconds_total "), Some(0.001));
+    assert_eq!(sample(&service, "gufo_tts_real_time_factor_count "), Some(0.0));
+}
+
+#[test]
+fn a_request_behind_another_waits_in_the_queue_and_a_concurrent_runner_has_none() {
+    const TAKING: Duration = Duration::from_millis(200);
+    let run = |concurrent| {
+        let mut slow = model(Ok(RATE));
+        slow.taking = TAKING;
+        let service = service_in(Some(table(&slow)), concurrent);
+        let speaker = Speaker::of(&service).unwrap();
+        let speak = || {
+            let body = preset_body("it", "");
+            whole_for(&speaker.read(body.as_bytes()).unwrap(), false).unwrap();
+        };
+        std::thread::scope(|threads| {
+            threads.spawn(speak);
+            while slow.asked.lock().unwrap().is_empty() {
+                std::thread::yield_now();
+            }
+            speak();
+        });
+        service
+    };
+    let queued = run(false);
+    assert_eq!(sample(&queued, "gufo_tts_queue_seconds_count "), Some(2.0));
+    assert!(sample(&queued, "gufo_tts_queue_seconds_sum ").unwrap() >= TAKING.as_secs_f64() / 2.0);
+    assert_eq!(sample(&run(true), "gufo_tts_queue_seconds_count "), Some(0.0));
+}
+
+#[test]
+fn a_reply_is_in_flight_and_uncounted_until_its_client_has_all_of_it() {
+    let model = model(Ok(RATE));
+    let service = service(Some(table(&model)));
+    let speech = Speaker::of(&service).unwrap().read(preset_body("it", "").as_bytes()).unwrap();
+    let flight = speech.admit();
+    let delivery = flight.clone();
+    speech.whole(&flight, &|| false).unwrap();
+    drop(flight);
+    assert_eq!(sample(&service, "gufo_tts_requests_in_flight "), Some(1.0));
+    assert_eq!(outcomes(&service), [Some(0.0), Some(0.0), Some(0.0)]);
+    delivery.delivered(true);
+    assert_eq!(sample(&service, "gufo_tts_requests_in_flight "), Some(1.0));
+    drop(delivery);
+    assert_eq!(sample(&service, "gufo_tts_requests_in_flight "), Some(0.0));
+    assert_eq!(outcomes(&service), [Some(1.0), Some(0.0), Some(0.0)]);
+    assert_eq!(sample(&service, "gufo_tts_audio_seconds_total "), Some(0.001));
+}
+
+#[test]
+fn a_reply_that_did_not_reach_its_client_is_not_counted_ok() {
+    let outcome = |deliver: &dyn Fn(&Flight)| {
+        let model = model(Ok(RATE));
+        let service = service(Some(table(&model)));
+        let speech = Speaker::of(&service).unwrap().read(preset_body("it", "").as_bytes());
+        let speech = speech.unwrap();
+        let flight = speech.admit();
+        speech.whole(&flight, &|| false).unwrap();
+        deliver(&flight);
+        drop(flight);
+        assert_eq!(sample(&service, "gufo_tts_requests_in_flight "), Some(0.0));
+        assert_eq!(sample(&service, "gufo_tts_audio_seconds_total "), Some(0.0));
+        outcomes(&service)
+    };
+    assert_eq!(outcome(&|flight| flight.delivered(false)), [Some(0.0), Some(0.0), Some(1.0)]);
+    assert_eq!(outcome(&|_| {}), [Some(0.0), Some(1.0), Some(0.0)]);
+    assert_eq!(
+        outcome(&|flight| {
+            flight.failed();
+            flight.delivered(true);
+        }),
+        [Some(0.0), Some(1.0), Some(0.0)]
+    );
+}
+
+#[test]
+fn audio_that_cannot_be_encoded_is_an_error_after_the_model_succeeded() {
+    let model = Model { sample: f32::NAN, ..model(Ok(RATE)) };
+    let service = service(Some(table(&model)));
+    let speaker = Speaker::of(&service).unwrap();
+    let speech = speaker.read(preset_body("it", "").as_bytes()).unwrap();
+    assert!(whole_for(&speech, false).is_err());
+    assert_eq!(outcomes(&service), [Some(0.0), Some(1.0), Some(0.0)]);
+    let body = preset_body("it", r#","response_format":"pcm""#);
+    let speech = speaker.read(body.as_bytes()).unwrap();
+    let flight = speech.admit();
+    speech.stream(&flight, &|| false, &mut |_| true).unwrap();
+    flight.delivered(true);
+    drop(flight);
+    assert_eq!(outcomes(&service), [Some(0.0), Some(2.0), Some(0.0)]);
+}
+
+#[test]
+fn a_stream_the_client_left_counts_as_cancelled() {
+    let model = model(Ok(RATE));
+    let service = service(Some(table(&model)));
+    let body = preset_body("it", r#","response_format":"pcm""#);
+    let speech = Speaker::of(&service).unwrap().read(body.as_bytes()).unwrap();
+    let flight = speech.admit();
+    speech.stream(&flight, &|| false, &mut |_| false).unwrap();
+    flight.delivered(true);
+    drop(flight);
+    assert_eq!(outcomes(&service), [Some(0.0), Some(0.0), Some(1.0)]);
+}
+
+#[test]
+fn a_stream_whose_end_event_is_not_sent_counts_as_cancelled() {
+    let model = model(Ok(RATE));
+    let service = service(Some(table(&model)));
+    let body = preset_body("it", r#","response_format":"pcm","stream_format":"sse""#);
+    let speech = Speaker::of(&service).unwrap().read(body.as_bytes()).unwrap();
+    let flight = speech.admit();
+    let mut sent = 0;
+    speech
+        .stream(&flight, &|| false, &mut |piece| {
+            sent += 1;
+            !piece.starts_with(b"event: speech.audio.done")
+        })
+        .unwrap();
+    assert_eq!(sent, 2, "one audio event and the end event");
+    flight.delivered(true);
+    drop(flight);
+    assert_eq!(outcomes(&service), [Some(0.0), Some(0.0), Some(1.0)]);
 }

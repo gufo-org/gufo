@@ -1468,6 +1468,12 @@ endfunction()
   set_tests_properties(asr_metrics_test PROPERTIES
     LABELS "cpu;server;http;correctness" TIMEOUT 30)
 
+  add_executable(tts_metrics_test tests/serving/audio/tts_metrics_test.cpp)
+  target_link_libraries(tts_metrics_test PRIVATE gufo_test_text)
+  add_test(NAME tts_metrics_test COMMAND tts_metrics_test)
+  set_tests_properties(tts_metrics_test PROPERTIES
+    LABELS "cpu;server;http;correctness" TIMEOUT 30)
+
   add_executable(embedding_metrics_test tests/serving/embed/embedding_metrics_test.cpp)
   target_link_libraries(embedding_metrics_test PRIVATE gufo_test_text)
   add_test(NAME embedding_metrics_test COMMAND embedding_metrics_test)

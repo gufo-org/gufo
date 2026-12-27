@@ -525,8 +525,12 @@ mod tests {
     fn a_handle_answers_for_its_kind() {
         let (hears, speaks) = (asr(&OPTIONS, &ASR), tts(&TTS));
         assert_eq!(read(hears, TEXT_MODEL_ID).as_deref(), Some(&b"qwen3-asr-1.7b"[..]));
-        assert!(read(hears, TEXT_METRICS).is_some_and(|text| text.starts_with(b"# HELP ")));
-        assert_eq!(read(speaks, TEXT_METRICS), None, "speech has no metrics");
+        assert!(
+            read(hears, TEXT_METRICS).is_some_and(|text| text.starts_with(b"# HELP gufo_asr_"))
+        );
+        assert!(
+            read(speaks, TEXT_METRICS).is_some_and(|text| text.starts_with(b"# HELP gufo_tts_"))
+        );
         assert_eq!(read(hears, 9), None, "an unknown text");
         assert_eq!(read(null(), TEXT_MODEL_ID), None);
         // SAFETY: the handles are live until they are freed here, once.

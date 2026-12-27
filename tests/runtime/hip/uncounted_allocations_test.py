@@ -22,7 +22,7 @@ LISTS = [Path(argument) for argument in sys.argv[1:]]
 
 CALL = re.compile(
     r"\b(?:hipMalloc\w*|hipHostMalloc|hipHostAlloc|hipHostRegister|"
-    r"hipExtMallocWithFlags|hipMemCreate|hipMemAlloc\w*|AllocateDevice\w*|AllocDevice|AllocateManaged)\s*\(|"
+    r"hipExtMallocWithFlags|hipMemCreate|hipMemAlloc\w*|AllocateDevice\w*|AllocDevice|Allocate\w*Managed)\s*\(|"
     r"\b(?:\w*allocations_|\w*storage_|host_)\s*\.\s*Allocate\s*\(|"
     r"(?<![.\w])Alloc<[^;()]*>\s*\(")
 NAME = (r"(?![\s/#}]|(?:return|using|if|for|while|switch|else|static_assert)\b)"
@@ -90,10 +90,11 @@ class UncountedAllocations(unittest.TestCase):
             "}\n"
             "void Executor::Pass() {\n"
             "  (void)host_allocations_.Allocate(&p, 2);  // hipMalloc(\n"
+            "  (void)hip::AllocateUncountedManaged(&q, 4);\n"
             "}\n")
-        self.assertEqual(allocations(text), {"Create": 2, "Pass": 1})
+        self.assertEqual(allocations(text), {"Create": 2, "Pass": 2})
         self.assertEqual(allocations(text, counting=("Alloc",)),
-                         {"Create": 1, "Pass": 1})
+                         {"Create": 1, "Pass": 2})
 
 
 if __name__ == "__main__":

@@ -704,7 +704,8 @@ typedef struct GufoCliPeersMemory {
   uint64_t held_bytes;
   /* The part of it on the NPU, which is no GPU memory. */
   uint64_t npu_bytes;
-  /* Managed memory it has taken, which the kernel does not count above. */
+  /* Managed memory it has taken for its need, which the kernel does not count
+     above. */
   uint64_t managed_bytes;
   /* `mem::StateMemoryTotals`: promised to its sessions but not taken yet,
      made ahead of use, and lent by the prompt cache, with the cache's grant. */

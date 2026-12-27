@@ -511,7 +511,7 @@ cache snapshots. HTTP handlers do not implement model kernels.
 | `POST` | `/v1/completions` | Optional legacy text completion adapter |
 | `GET` | `/health` | Process liveness and GPU context (aliases: `/v1/health`, `/healthz`, `/`) |
 | `GET` | `/ready` | Model and backend readiness (aliases: `/v1/ready`, `/readyz`) |
-| `GET` | `/metrics` | Prometheus-format operational metrics (text LLM, embedding, ASR and rerank serving) |
+| `GET` | `/metrics` | Prometheus-format operational metrics (text LLM, embedding, ASR, TTS and rerank serving) |
 
 ### Other model services
 
@@ -2277,9 +2277,9 @@ for C++ by `src/serving/metrics/cpp/metrics.hpp`) in the Prometheus text format.
 serves one model class, and the server answers `GET /metrics` and
 `GET /v1/metrics` from that class's registry. `Host::metrics` in
 `src/serving/api/router/src/host.rs` picks the registry, from the text backend, then the
-embedding service, then the ASR service, then the rerank service. A server
-with none of them, such as the TTS, image, video and decision servers, answers
-404.
+embedding service, then the ASR or TTS service, then the rerank service. A
+server with none of them, such as the image, video and decision servers,
+answers 404.
 
 The text server registers its families once, in `TextMetrics`
 (`src/serving/text/scheduler/src/metrics.rs`), and the scheduler and request paths
@@ -2362,6 +2362,50 @@ The service returns each realtime session wrapped in an object that holds the
 gauge for the session's lifetime, so every path that destroys the session
 releases it. The ASR path does not detect a lost device, so an ASR server
 exports no `gufo_device_lost_total`.
+
+The TTS service owns its registry the same way, built in `SpeechMetrics`
+(`src/serving/audio/src/speech_metrics.rs`) when the service is constructed. A
+request is admitted by `Speech::admit`, which returns a `Flight`. Every holder of
+a clone keeps the request in flight, and the last holder to drop it counts the
+request. `Speech::run_with`, which every speech request goes through, records how
+the runner left it. The code that sends the reply records whether the client got
+all of it. The HTTP route, the speech WebSocket and extension callers therefore
+count alike. The counters cover requests that reach the service. The readiness
+gate (503), the routes' rejections of a malformed request body, and the
+WebSocket's own message errors run before the service, so those answers count
+nowhere.
+
+A request counts once, as:
+
+- `ok`, when the runner succeeded and the client got all of the reply.
+- `cancelled`, when the runner failed and the caller's cancellation check is true
+  afterwards, or when the client left before it got all of the reply.
+- `error`, otherwise. This includes a service that is not ready, a full queue,
+  audio at a rate other than the service's, audio that has no encoding, and a
+  reply that nobody reported as sent.
+
+The client has all of a reply at these points:
+
+| Reply | Point |
+|---|---|
+| HTTP WAV, PCM and server-sent events | hyper has taken the last frame of the body, which `Delivered` in `gufo-http-server` reports. A WAV body goes to hyper in pieces of 64 KiB, and hyper takes the next piece only while its write buffer has room. What stays unsent is what hyper and the socket hold. `GufoHttpServer::stop` still writes an answer that is finished. |
+| WebSocket `synthesize` | the `audio.done` event was sent, after the audio (`Audio::on_delivered` in `gufo-speech-stream`). |
+| WebSocket dual track | the `audio.done` event of the utterance was sent (`Host::dual_track_sent`). |
+
+| Family | Type | Meaning |
+|---|---|---|
+| `gufo_tts_requests_total{status}` | counter | Requests by `ok`, `error` or `cancelled`. |
+| `gufo_tts_input_characters_total` | counter | Unicode characters of text in successful requests, counted as the runner takes the text, so text that arrives while the speech plays is included. Bytes stand in for text that is not UTF-8. |
+| `gufo_tts_audio_seconds_total` | counter | Seconds of audio in each successful request, at the service's sample rate: the samples of the runner's final result, or those it streamed when the final result holds none. |
+| `gufo_tts_request_seconds` | histogram | Wall time from admission to the last byte of the reply, in buckets from 50 ms to 120 s. It includes time queued behind other requests and, for a request whose text arrives while it plays, time spent waiting for that text. |
+| `gufo_tts_queue_seconds` | histogram | Time from admission until the runner starts, in buckets from 1 ms to 1,200 s. Observed for every request that reaches the runner, but only when the runner takes one request at a time. A runner that admits overlapping requests has no queue in the service, so it observes nothing. |
+| `gufo_tts_time_to_first_audio_seconds` | histogram | Time from admission to the first audio the runner hands over, in buckets from 50 ms to 120 s. Observed only for requests that stream their audio (`pcm` and server-sent events over HTTP, and the WebSocket's non-WAV formats), whatever their outcome, and never for a request that returns one WAV file. It includes queue time and, when the text arrives while the speech plays, the wait for that text. |
+| `gufo_tts_real_time_factor` | histogram | Seconds from admission to the last byte of the reply of a successful request, less its queue wait, divided by the seconds of audio, in buckets from 0.05 to 5. The time includes writing the audio to the client. Not observed when the text arrives while the speech plays, because the wall time then includes waits for text. |
+| `gufo_tts_requests_in_flight` | gauge | Requests admitted and not yet delivered. A request that waits for its text counts until it ends. A live session that gets no text holds the gauge until its socket closes, which happens after 120 s without a client message or sent audio. Pings do not count. |
+
+The runner reports no timings of its own,
+so every time is the service's wall clock. The TTS path does not detect a lost device, so a TTS server exports no
+`gufo_device_lost_total`.
 
 The rerank service owns its registry the same way, built in the same module when
 the service is constructed, and
@@ -2668,8 +2712,9 @@ count, and for a load that streams its experts, which makes itself fit. If the
 difference is larger, the line ends with a `note`; the model serves as usual.
 `managed_mib` is the part of the weights that takes managed memory, because the
 device heap has no room for it. The kernel does not count it for the process:
-`announced_mib` and `held_mib` leave it out, `weights_mib` includes it. The line is
-information, however large the difference.
+`announced_mib` and `held_mib` leave it out, `weights_mib` includes it. The cache
+of streamed experts is not in it. The line is information, however large the
+difference.
 
 A server with `--npu` holds its memory in buffers of the NPU driver. The kernel
 counts them as shared memory of the process (`RssShmem`, and `Shmem` in

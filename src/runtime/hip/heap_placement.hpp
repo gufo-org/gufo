@@ -32,8 +32,8 @@ inline constexpr std::uint64_t kDispatchReserve = 4ull << 30;
 
 inline std::atomic<std::uint64_t> managed_bytes{0};
 
-/// Notes a managed allocation of `bytes`. The kernel does not count it as GPU
-/// memory of the process.
+/// Notes a managed allocation of `bytes` for the memory need. The kernel does
+/// not count it as GPU memory of the process.
 inline void CountManaged(std::uint64_t bytes) noexcept {
   managed_bytes.fetch_add(ManagedMemoryBytes(bytes), std::memory_order_relaxed);
 }
@@ -44,7 +44,8 @@ inline void UncountManaged(std::uint64_t bytes) noexcept {
   managed_bytes.fetch_sub(ManagedMemoryBytes(bytes), std::memory_order_relaxed);
 }
 
-/// The managed memory this process has taken.
+/// The managed memory this process has taken for its memory need. A cache is
+/// not in it: mem::ReleasableMemory tells that.
 [[nodiscard]] inline std::uint64_t ManagedBytes() noexcept {
   return managed_bytes.load(std::memory_order_relaxed);
 }
