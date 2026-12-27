@@ -558,9 +558,10 @@ struct Encoder::Impl {
       own = std::unique_lock(sets[0]);
     // An NPU without work begins with the first layers while the CPU prepares
     // the rest. Otherwise that is ready before its turn, and one dispatch will
-    // do.
+    // do, as for more rows, which have no program in two.
     std::unique_lock turn(npu, std::defer_lock);
-    const bool idle = media.empty() && turn.try_lock();
+    const bool idle =
+        media.empty() && rows.size() <= kSharedRows && turn.try_lock();
     {
       const std::lock_guard lock(host_work);
       const int first = whole->Begin(set, texts, idle);
