@@ -20,7 +20,7 @@
 #include "src/runtime/mem/account.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/serving/text/component_text_cache.hpp"
-#include "src/serving/text/expert_cache.hpp"
+#include "src/serving/text/expert_cache_grant.hpp"
 
 namespace gufo::server {
 

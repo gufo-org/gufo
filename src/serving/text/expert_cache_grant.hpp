@@ -1,5 +1,5 @@
-#ifndef GUFO_SERVER_EXPERT_CACHE_HPP_
-#define GUFO_SERVER_EXPERT_CACHE_HPP_
+#ifndef GUFO_SERVER_EXPERT_CACHE_GRANT_HPP_
+#define GUFO_SERVER_EXPERT_CACHE_GRANT_HPP_
 
 #include <cstddef>
 #include <cstdint>
@@ -66,4 +66,4 @@ private:
 
 }  // namespace gufo::server
 
-#endif  // GUFO_SERVER_EXPERT_CACHE_HPP_
+#endif  // GUFO_SERVER_EXPERT_CACHE_GRANT_HPP_

@@ -741,7 +741,7 @@ add_library(gufo_serving STATIC
   src/serving/text/selection_partitions.cpp
   src/serving/text/text_lora.cpp
   src/serving/text/component_text_cache.cpp
-  src/serving/text/expert_cache.cpp
+  src/serving/text/expert_cache_grant.cpp
   src/serving/text/device_identity.cpp
   src/serving/text/frontier_text.cpp
   src/serving/text/text_model_runner.cpp

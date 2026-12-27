@@ -27,7 +27,7 @@
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/serving/text/component_cache_support.hpp"
-#include "src/serving/text/expert_cache.hpp"
+#include "src/serving/text/expert_cache_grant.hpp"
 #include "src/serving/text/frontier_text.hpp"
 #include "src/serving/text/selection_partitions.hpp"
 #include "src/serving/text/text_model_runner.hpp"

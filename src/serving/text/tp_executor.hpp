@@ -23,7 +23,7 @@
 
 #include "src/ext/text_tp.hpp"
 #include "src/runtime/cache/tp_peer_store.hpp"
-#include "src/serving/text/expert_cache.hpp"
+#include "src/serving/text/expert_cache_grant.hpp"
 #include "src/serving/text/text_model_runner.hpp"
 #include "src/serving/text/tp_bulk.hpp"
 #include "src/serving/text/tp_control.hpp"
