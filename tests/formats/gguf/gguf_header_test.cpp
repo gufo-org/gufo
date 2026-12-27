@@ -494,6 +494,17 @@ void Tensors() {
   }
   Require(reader->FindTensor("missing") == nullptr, "a missing tensor found");
 
+  // Use the on-disk tag and independent dimensions to check block geometry.
+  const auto nv = Writer::Header(1, 0)
+                      .Tensor("experts", {128, 3, 2}, 40, 0)
+                      .Data(32, 432)
+                      .bytes;
+  const auto nv_reader = Opens(nv, "NVFP4");
+  const auto& expert = nv_reader->GetTensors()[0];
+  Require(expert.type == GgmlType::kNVFP4 && expert.sized &&
+              expert.size_bytes == 432 && ToString(expert.type) == "NVFP4",
+          "NVFP4 tensor differs");
+
   // A storage type core cannot size spans the bytes up to the end, and opens
   // only on request.
   const auto unknown = Writer::Header(2, 0)
@@ -600,6 +611,9 @@ void Rejections() {
       // Q8_0 rows must be whole 32-element blocks.
       {"partial block",
        Writer::Header(1, 0).Tensor("t", {33}, 8, 0).Data(32, 64).bytes,
+       "Invalid GGUF tensor shape or unsupported storage type: t", true},
+      {"partial NVFP4 row",
+       Writer::Header(1, 0).Tensor("t", {32, 2}, 40, 0).Data(32, 36).bytes,
        "Invalid GGUF tensor shape or unsupported storage type: t", true},
       {"duplicate tensor",
        Writer::Header(2, 0)
