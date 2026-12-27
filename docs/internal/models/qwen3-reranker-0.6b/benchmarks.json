@@ -50,17 +50,17 @@
     }
   },
   "runs": {
-    "gufo-2026-12-19-ad4b485e-requests": {
+    "gufo-2026-12-26-252a582c-requests": {
       "engine": "gufo",
-      "version": "ad4b485e542c6da31b68afa6160def7b4c51c31e",
-      "dirty": true,
-      "patch_id": "e64f31e78f5a290b71538738a6795fa68306ce76",
+      "version": "252a582c46dc111c8276c6d915c7add28b4ef6a9",
+      "dirty": false,
+      "patch_id": "ef14dcaed6d86255982b8420198539d94ade0298",
       "build": "nix-release",
       "command": [
         "gufo",
         "serve",
         "--port",
-        "48541",
+        "48293",
         "rerank",
         "--model",
         "qwen3-reranker-0.6b",
@@ -70,20 +70,20 @@
       "notes": [
         "query 'how do I enable prefix caching and what does it cost in memory' and the first N 600-word sections of docs/*.md at 194db882; 1 warm-up then 3 timed rounds per cell"
       ],
-      "date": "2026-12-19",
+      "date": "2026-12-26",
       "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6"
     },
-    "gufo-2026-12-19-ad4b485e-memory": {
+    "gufo-2026-12-26-252a582c-memory": {
       "engine": "gufo",
-      "version": "ad4b485e542c6da31b68afa6160def7b4c51c31e",
-      "dirty": true,
-      "patch_id": "e64f31e78f5a290b71538738a6795fa68306ce76",
+      "version": "252a582c46dc111c8276c6d915c7add28b4ef6a9",
+      "dirty": false,
+      "patch_id": "ef14dcaed6d86255982b8420198539d94ade0298",
       "build": "nix-release",
       "command": [
         "gufo",
         "serve",
         "--port",
-        "57851",
+        "49751",
         "rerank",
         "--model",
         "qwen3-reranker-0.6b",
@@ -93,20 +93,20 @@
       "notes": [
         "peak device-global hipMemGetInfo used (total - free), sampled every 100 ms, minus the 2.38 GiB in use before the server started"
       ],
-      "date": "2026-12-19",
+      "date": "2026-12-26",
       "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6"
     },
-    "gufo-2026-12-19-ad4b485e-loading": {
+    "gufo-2026-12-26-252a582c-loading": {
       "engine": "gufo",
-      "version": "ad4b485e542c6da31b68afa6160def7b4c51c31e",
-      "dirty": true,
-      "patch_id": "e64f31e78f5a290b71538738a6795fa68306ce76",
+      "version": "252a582c46dc111c8276c6d915c7add28b4ef6a9",
+      "dirty": false,
+      "patch_id": "ef14dcaed6d86255982b8420198539d94ade0298",
       "build": "nix-release",
       "command": [
         "gufo",
         "serve",
         "--port",
-        "37085",
+        "40249",
         "rerank",
         "--model",
         "qwen3-reranker-0.6b",
@@ -116,7 +116,7 @@
       "notes": [
         "file cache dropped before each launch; readiness = HTTP 200 on /ready"
       ],
-      "date": "2026-12-19",
+      "date": "2026-12-26",
       "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6"
     }
   },
@@ -150,15 +150,15 @@
           "status": "measured",
           "metrics": {
             "wall_s": {
-              "value": 1.266421,
+              "value": 1.065053,
               "digits": 3
             },
             "input_tok_s": {
-              "value": 33761.272216,
+              "value": 40145.691436,
               "digits": 0
             }
           },
-          "run": "gufo-2026-12-19-ad4b485e-requests"
+          "run": "gufo-2026-12-26-252a582c-requests"
         },
         {
           "engine": "llama.cpp",
@@ -178,15 +178,15 @@
           "status": "measured",
           "metrics": {
             "wall_s": {
-              "value": 0.281725,
+              "value": 0.232937,
               "digits": 3
             },
             "input_tok_s": {
-              "value": 31299.469339,
+              "value": 37862.633745,
               "digits": 0
             }
           },
-          "run": "gufo-2026-12-19-ad4b485e-requests"
+          "run": "gufo-2026-12-26-252a582c-requests"
         },
         {
           "engine": "gufo",
@@ -197,15 +197,15 @@
           "status": "measured",
           "metrics": {
             "wall_s": {
-              "value": 0.704172,
+              "value": 0.591236,
               "digits": 3
             },
             "input_tok_s": {
-              "value": 31332.58342,
+              "value": 37434.76489,
               "digits": 0
             }
           },
-          "run": "gufo-2026-12-19-ad4b485e-requests"
+          "run": "gufo-2026-12-26-252a582c-requests"
         }
       ]
     },
@@ -228,11 +228,11 @@
           "status": "measured",
           "metrics": {
             "load_ready_s": {
-              "value": 1.4744,
+              "value": 1.570141,
               "digits": 2
             }
           },
-          "run": "gufo-2026-12-19-ad4b485e-loading"
+          "run": "gufo-2026-12-26-252a582c-loading"
         }
       ]
     },
@@ -255,10 +255,10 @@
           "status": "measured",
           "metrics": {
             "peak_device_memory_bytes": {
-              "value": 3191427072.0
+              "value": 3191209984
             }
           },
-          "run": "gufo-2026-12-19-ad4b485e-memory"
+          "run": "gufo-2026-12-26-252a582c-memory"
         }
       ]
     }

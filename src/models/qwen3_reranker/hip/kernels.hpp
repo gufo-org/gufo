@@ -19,10 +19,13 @@ constexpr int kKvWidth = kKvHeads * kHeadDim;  // 1024
 // Row pitch of the fp32 residual stream (floats). A pitch that is a multiple of
 // 4 KB aliases in the memory system (like the GEMM operands).
 constexpr int kLdR = kHidden + 32;
+// A GEMM reads its input rows in tiles of this many; the input buffer must
+// reach the end of the last tile. What the extra rows hold does not matter.
+constexpr int kRowPad = 64;
 
 // y[tok][n] = sum_k x[tok][k] * w[n][k], fp32 accumulate, bf16 inputs (raw
 // uint16 bits), fp32 output (row pitch ldy). Batch-invariant: strictly
-// increasing 16-wide WMMA steps over k, no split-K, one tile configuration for
+// increasing 16-wide WMMA steps over k, no split-K, one 64 x 64 wave tile for
 // every `tokens`. n % 128 == 0, k % 32 == 0; ldw and ldx are row pitches in
 // elements (multiples of 8). Pitches of k + 64 avoid a 2 KB aliasing penalty in
 // the memory system (see docs/internal/models/qwen3-reranker-0.6b/FORWARD.md).
@@ -38,7 +41,7 @@ void GemmResid(const std::uint16_t* w, const std::uint16_t* x, float* resid,
 // GemmResid followed by the row norm: xn_out[t] = bf16(rmsnorm(resid[t]) *
 // norm_w) for every row; bit-identical to GemmResid then AddNorm(delta =
 // nullptr). n = 1024, k % 64 == 0. counters: ceil(tokens / 256) ints, zero on
-// entry, left zero.
+// entry, left zero. A short batch runs as those two kernels.
 void GemmResidNorm(const std::uint16_t* w, const std::uint16_t* x, float* resid,
                    int tokens, int n, int k, int ldw, int ldx, int ldr,
                    int* counters, const std::uint16_t* norm_w,

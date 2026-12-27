@@ -83,10 +83,13 @@ rows with the arithmetic and summation order of the separate row-norm kernel
 (thread T of 256 sums elements T + 256 i with fma in order i, a xor butterfly
 over each 32-lane wave, the eight wave sums added in order). One wave takes
 one row; its lanes carry the same 256 chains.
+In a batch of up to 1,280 tokens (two GEMM blocks per WGP) no other block is left
+to run beside that norm, so the stage runs as two kernels with the same bits.
 
 **GEMM schedule.** A block is 128 features × 256 tokens; blocks run in groups
 of feature tiles over all token tiles, the group sized by the weights it keeps
-resident (8 MiB, 32 tiles at k = 1,024). Group, prefetch depth and the
+resident (8 MiB, 32 tiles at k = 1,024). Token rows are read in tiles of 64, so
+the input buffers reach the end of the last tile. Group, prefetch and the
 micro-batch budget change which block runs when and what is packed together,
 never what one output element sums.
 

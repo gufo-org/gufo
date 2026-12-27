@@ -54,6 +54,12 @@ gufo_extension_target(
   SOURCES tests/engine_test.cpp
   LINK_LIBRARIES gufo_qwen3_reranker_hip gufo_test_source_path
 )
+# The BF16 GEMMs against an fp64 reference; needs a GPU but no model.
+gufo_extension_target(
+  NAME qwen3_reranker_gemm_ops_test
+  SOURCES tests/gemm_ops_test.cpp
+  LINK_LIBRARIES gufo_qwen3_reranker_hip hip::host
+)
 gufo_extension_target(
   NAME qwen3_reranker_bench
   SOURCES tests/bench/bench.cpp
@@ -77,6 +83,12 @@ if(TARGET qwen3_reranker_prompt_test)
   add_test(NAME qwen3_reranker.prompt COMMAND qwen3_reranker_prompt_test)
   set_tests_properties(qwen3_reranker.prompt PROPERTIES
     LABELS "cpu;qwen3-reranker;qwen3-reranker-gpu")
+endif()
+if(TARGET qwen3_reranker_gemm_ops_test)
+  add_test(NAME qwen3_reranker.gemm_ops COMMAND qwen3_reranker_gemm_ops_test)
+  set_tests_properties(qwen3_reranker.gemm_ops PROPERTIES
+    LABELS "gpu;hip;rdna35;qwen3-reranker-gpu"
+    SKIP_RETURN_CODE 77)
 endif()
 if(TARGET qwen3_reranker_engine_test)
   add_test(NAME qwen3_reranker.engine COMMAND qwen3_reranker_engine_test --full)
