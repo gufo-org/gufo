@@ -25,9 +25,22 @@ pub struct Audio {
     /// Chunks for a client that wants them as one message.
     buffered: Vec<u8>,
     sent: bool,
+    delivered: Option<Box<dyn FnOnce(bool) + Send>>,
 }
 
 impl Audio {
+    /// Tells `report` whether the client got all of the audio and the event that
+    /// ends it, or false when this is dropped first.
+    pub fn on_delivered(&mut self, report: impl FnOnce(bool) + Send + 'static) {
+        self.delivered = Some(Box::new(report));
+    }
+
+    fn delivered(&mut self, whole: bool) {
+        if let Some(report) = self.delivered.take() {
+            report(whole);
+        }
+    }
+
     /// Takes the next piece; false stops the speech.
     pub fn take(
         &mut self,
@@ -49,6 +62,12 @@ impl Audio {
     }
 }
 
+impl Drop for Audio {
+    fn drop(&mut self) {
+        self.delivered(false);
+    }
+}
+
 /// The socket and the speech service. Methods take `&self` because audio
 /// is sent while `synthesize` runs.
 pub trait Host {
@@ -64,6 +83,9 @@ pub trait Host {
     fn dual_track_start(&self, body: &str) -> Call;
     fn dual_track_push(&self, text: &str) -> Call;
     fn dual_track_finish(&self) -> Call;
+    /// The utterance that `dual_track_finish` ended was sent, or the client
+    /// left before it was.
+    fn dual_track_sent(&self, whole: bool);
 }
 
 /// Close codes `handle` returns: keep reading, end the session (on
@@ -224,20 +246,23 @@ impl Session {
         if !host.send_text(&start) {
             return Err(Stop::Close(FAILED));
         }
-        let mut audio =
-            Audio { chunked: false, streaming: config.streaming, buffered: Vec::new(), sent: true };
+        let mut audio = Audio {
+            chunked: false,
+            streaming: config.streaming,
+            buffered: Vec::new(),
+            sent: true,
+            delivered: None,
+        };
         checked(host, host.synthesize(&body, &mut audio))?;
         self.sentence += 1;
         let done = format!(
             r#"{{"type":"audio.done","utterance_index":{utterance},"sentence_index":{sentence}}}"#
         );
-        if !audio.sent
-            || (audio.chunked && !audio.streaming && !host.send_binary(&audio.buffered))
-            || !host.send_text(&done)
-        {
-            return Err(Stop::Close(FAILED));
-        }
-        Ok(())
+        let whole = audio.sent
+            && !(audio.chunked && !audio.streaming && !host.send_binary(&audio.buffered))
+            && host.send_text(&done);
+        audio.delivered(whole);
+        if whole { Ok(()) } else { Err(Stop::Close(FAILED)) }
     }
 
     fn push_dual_track(&mut self, host: &dyn Host, text: &str) -> Result<(), Stop> {
@@ -281,10 +306,9 @@ impl Session {
         let utterance = self.utterance;
         let done =
             format!(r#"{{"type":"audio.done","utterance_index":{utterance},"sentence_index":0}}"#);
-        if !host.send_text(&done) {
-            return Err(Stop::Close(FAILED));
-        }
-        Ok(())
+        let sent = host.send_text(&done);
+        host.dual_track_sent(sent);
+        if sent { Ok(()) } else { Err(Stop::Close(FAILED)) }
     }
 }
 

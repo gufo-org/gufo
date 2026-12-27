@@ -44,6 +44,13 @@ impl GufoAudioService {
         }
     }
 
+    pub(crate) fn render_metrics(&self) -> String {
+        match &self.service {
+            Started::Transcription(service) => service.render_metrics(),
+            Started::Synthesis(service) => service.render_metrics(),
+        }
+    }
+
     pub(crate) fn transcription(&self) -> Option<&Transcription> {
         match &self.service {
             Started::Transcription(service) => Some(service),
@@ -214,7 +221,7 @@ pub unsafe extern "C" fn gufo_audio_service_text(
         let text: Cow<'_, [u8]> = match text {
             TEXT_MODEL_ID => Cow::Borrowed(&core.names.primary),
             TEXT_ERROR => Cow::Borrowed(core.ready().err().unwrap_or_default()),
-            TEXT_METRICS => Cow::Owned(service.transcription()?.render_metrics().into_bytes()),
+            TEXT_METRICS => Cow::Owned(service.render_metrics().into_bytes()),
             _ => return None,
         };
         // SAFETY: the caller's callback and context, with a live range.

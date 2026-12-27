@@ -3,6 +3,7 @@
 use crate::core::Core;
 use crate::gate::Gate;
 use crate::request::{Outcome, Raised, Request};
+use crate::speech_metrics::SpeechMetrics;
 use crate::voices::Presets;
 use gufo_audio_model::TtsModel;
 use gufo_serve_host::ServedNames;
@@ -99,6 +100,7 @@ pub struct Synthesis {
     text_streaming: bool,
     conditioning: Conditioning,
     presets: Presets,
+    metrics: SpeechMetrics,
     model: Option<Arc<TtsModel>>,
 }
 
@@ -123,6 +125,7 @@ impl Synthesis {
             text_streaming: runner.text_streaming && runner.concurrent,
             conditioning: runner.conditioning,
             presets: runner.presets,
+            metrics: SpeechMetrics::new(),
             model: runner.model,
         }
     }
@@ -147,6 +150,18 @@ impl Synthesis {
 
     pub(crate) fn presets(&self) -> &Presets {
         &self.presets
+    }
+
+    pub(crate) fn metrics(&self) -> &SpeechMetrics {
+        &self.metrics
+    }
+
+    pub(crate) fn has_queue(&self) -> bool {
+        self.core.gate.is_some()
+    }
+
+    pub fn render_metrics(&self) -> String {
+        self.metrics.render()
     }
 
     pub(crate) fn model(&self) -> Option<&TtsModel> {

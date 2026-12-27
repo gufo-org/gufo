@@ -103,9 +103,10 @@ Each session's decode speed is
 and its draft acceptance the same ratio of `gufo_slot_draft_accepted_tokens_total`
 to `gufo_slot_draft_tokens_total`.
 
-Embedding, ASR and rerank servers export `gufo_embedding_*`, `gufo_asr_*` and
-`gufo_rerank_*` instead: requests by outcome, latency, queue wait, requests in
-flight and the work done (tokens, audio seconds, documents). Other servers
+Embedding, ASR, TTS and rerank servers export `gufo_embedding_*`, `gufo_asr_*`,
+`gufo_tts_*` and `gufo_rerank_*` instead: requests by outcome, latency, queue
+wait, requests in flight and the work done (tokens, audio seconds, characters,
+documents). Other servers
 answer `/metrics` with 404. See the [GPUStack Grafana
 setup](../../examples/gpustack/README.md) for dashboards.
 

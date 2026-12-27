@@ -37,7 +37,7 @@ ApiHost::ApiHost(ServedModels models, const ApiLimits& limits,
       on_device_lost_(std::move(on_device_lost)),
       image_budget_bytes_(
           RequestImageBudgetBytes(limits.max_request_body_bytes)),
-      metrics_(MetricsEndpoint(models_.asr)) {
+      metrics_(MetricsEndpoint(models_.tts, models_.asr)) {
   // Experimental (--cache-events).
   if (auto log = cache::CheckpointEventLog::Active();
       models_.text != nullptr && log)

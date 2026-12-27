@@ -23,6 +23,9 @@ use crate::websocket::{GufoWsSession, IDLE_TIMEOUT, WsHandler, run_websocket_ses
 const STREAM_CHANNEL_CAPACITY: usize = 4;
 
 const SSE_PING: &[u8] = b": ping\n\n";
+/// A watched body goes to hyper in pieces of at most this size, so that hyper
+/// stops taking it while the client does not read.
+const WATCHED_PIECE_BYTES: usize = 64 * 1024;
 
 /// Shared cancellation flag. The transport and its observers own Arc refs.
 pub struct GufoHttpCancel {
@@ -102,6 +105,47 @@ impl SentCallback {
     }
 }
 
+/// Told once hyper is done with a response body: true when it took the body to
+/// its end, false when the response never got that far. Told false too when it
+/// is dropped before any response was made.
+pub struct Delivered(Option<Box<dyn FnOnce(bool) + Send>>);
+
+impl Delivered {
+    pub fn new(report: impl FnOnce(bool) + Send + 'static) -> Self {
+        Self(Some(Box::new(report)))
+    }
+
+    fn report(&mut self, whole: bool) {
+        if let Some(report) = self.0.take() {
+            report(whole);
+        }
+    }
+}
+
+impl fmt::Debug for Delivered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Delivered")
+    }
+}
+
+impl Drop for Delivered {
+    fn drop(&mut self) {
+        self.report(false);
+    }
+}
+
+pub struct Watched {
+    body: ResponseBody,
+    ended: bool,
+    delivered: Delivered,
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        self.delivered.report(self.ended);
+    }
+}
+
 /// Error returned from `ResponseBody::poll_frame` when a streaming response
 /// fails mid-stream and must remain unterminated (e.g. raw PCM audio).
 #[derive(Debug)]
@@ -125,6 +169,7 @@ pub enum StreamItem {
 pub enum ResponseBody {
     Empty,
     Full(Option<Bytes>),
+    Watched(Box<Watched>),
     Stream {
         rx: mpsc::Receiver<StreamItem>,
         heartbeat: Option<Pin<Box<Sleep>>>,
@@ -135,6 +180,18 @@ pub enum ResponseBody {
         yielded_chunk: bool,
         pending_abort: bool,
     },
+}
+
+impl ResponseBody {
+    fn watched(self, delivered: Option<Delivered>) -> Self {
+        match delivered {
+            Some(delivered) => {
+                let ended = self.is_end_stream();
+                Self::Watched(Box::new(Watched { body: self, ended, delivered }))
+            }
+            None => self,
+        }
+    }
 }
 
 impl Drop for ResponseBody {
@@ -162,6 +219,23 @@ impl Body for ResponseBody {
                 Some(bytes) if !bytes.is_empty() => Poll::Ready(Some(Ok(Frame::data(bytes)))),
                 _ => Poll::Ready(None),
             },
+            Self::Watched(watched) => {
+                if let ResponseBody::Full(Some(bytes)) = &mut watched.body
+                    && bytes.len() > WATCHED_PIECE_BYTES
+                {
+                    let piece = bytes.split_to(WATCHED_PIECE_BYTES);
+                    return Poll::Ready(Some(Ok(Frame::data(piece))));
+                }
+                let polled = Pin::new(&mut watched.body).poll_frame(cx);
+                // hyper does not poll again once the body says it is at its end.
+                match &polled {
+                    Poll::Ready(None) => watched.ended = true,
+                    Poll::Ready(Some(Ok(_))) => watched.ended = watched.body.is_end_stream(),
+                    Poll::Ready(Some(Err(_))) => watched.ended = false,
+                    Poll::Pending => {}
+                }
+                polled
+            }
             Self::Stream {
                 rx,
                 heartbeat,
@@ -246,6 +320,7 @@ impl Body for ResponseBody {
         match self {
             Self::Empty => true,
             Self::Full(opt) => opt.as_ref().is_none_or(Bytes::is_empty),
+            Self::Watched(watched) => watched.body.is_end_stream(),
             Self::Stream { done, .. } => *done,
         }
     }
@@ -255,6 +330,7 @@ impl Body for ResponseBody {
             Self::Empty => SizeHint::with_exact(0),
             Self::Full(Some(bytes)) => SizeHint::with_exact(bytes.len() as u64),
             Self::Full(None) => SizeHint::with_exact(0),
+            Self::Watched(watched) => watched.body.size_hint(),
             Self::Stream { .. } => SizeHint::default(),
         }
     }
@@ -270,6 +346,7 @@ pub struct GufoHttpResponder {
     is_head: bool,
     force_close: bool,
     sse_heartbeat_interval: Duration,
+    delivered: Option<Delivered>,
 }
 
 impl GufoHttpResponder {
@@ -293,7 +370,12 @@ impl GufoHttpResponder {
             is_head,
             force_close,
             sse_heartbeat_interval,
+            delivered: None,
         }
+    }
+
+    pub fn on_delivered(&mut self, delivered: Delivered) {
+        self.delivered = Some(delivered);
     }
 
     pub(crate) fn has_responded(&self) -> bool {
@@ -342,7 +424,8 @@ impl GufoHttpResponder {
             ResponseBody::Empty
         } else {
             ResponseBody::Full(Some(body))
-        };
+        }
+        .watched(self.delivered.take());
         let Ok(response) = builder.body(resp_body) else {
             return false;
         };
@@ -426,6 +509,7 @@ impl GufoHttpResponder {
             heartbeat_interval,
             on_sent: on_sent.clone(),
             cancel: Arc::clone(&self.cancel),
+            delivered: self.delivered.take(),
         };
 
         let mut stream = GufoHttpStream {
@@ -509,6 +593,7 @@ struct PendingStreamHead {
     heartbeat_interval: Duration,
     on_sent: Option<SharedSent>,
     cancel: Arc<GufoHttpCancel>,
+    delivered: Option<Delivered>,
 }
 
 /// Active streaming response handle owned by the C++ handler during
@@ -572,7 +657,8 @@ impl GufoHttpStream {
             done: false,
             yielded_chunk: false,
             pending_abort: false,
-        };
+        }
+        .watched(head.delivered);
         let Ok(response) = builder.body(body) else {
             self.connected = false;
             return;
@@ -688,6 +774,86 @@ mod tests {
         let sent = answered.await.unwrap().into_body().collect().await.unwrap().to_bytes();
         assert_eq!(handler.join().unwrap(), Ok(true));
         assert_eq!(sent, reported.lock().unwrap().as_slice());
+    }
+
+    fn responder_with_hook(
+        runtime: Handle,
+    ) -> (
+        GufoHttpResponder,
+        oneshot::Receiver<Response<ResponseBody>>,
+        std::sync::mpsc::Receiver<bool>,
+    ) {
+        let (answer, answered) = oneshot::channel();
+        let (_stop, shutdown) = watch::channel(false);
+        let cancel = Arc::new(GufoHttpCancel::new(shutdown.clone()));
+        let mut responder = GufoHttpResponder::new(
+            answer,
+            None,
+            runtime,
+            shutdown,
+            cancel,
+            false,
+            false,
+            Duration::ZERO,
+        );
+        let (told, heard) = std::sync::mpsc::channel();
+        responder.on_delivered(Delivered::new(move |whole| told.send(whole).unwrap()));
+        (responder, answered, heard)
+    }
+
+    #[tokio::test]
+    async fn a_buffered_body_is_delivered_once_hyper_took_its_only_frame() {
+        for taken in [true, false] {
+            let (mut responder, answered, heard) = responder_with_hook(Handle::current());
+            responder.respond_buffered(200, Vec::new(), Bytes::from_static(b"audio"));
+            let mut body = answered.await.unwrap().into_body();
+            assert!(heard.try_recv().is_err(), "told before hyper was done");
+            if taken {
+                assert!(body.frame().await.unwrap().unwrap().is_data());
+            }
+            drop(body);
+            assert_eq!(heard.try_recv(), Ok(taken));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_large_buffered_body_goes_to_hyper_in_pieces_and_is_delivered_after_the_last() {
+        const SIZE: usize = 3 * WATCHED_PIECE_BYTES + 5;
+        let (mut responder, answered, heard) = responder_with_hook(Handle::current());
+        responder.respond_buffered(200, Vec::new(), Bytes::from(vec![b'x'; SIZE]));
+        let mut body = answered.await.unwrap().into_body();
+        let mut sizes = Vec::new();
+        while !body.is_end_stream() {
+            let frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
+            sizes.push(frame.len());
+            assert!(heard.try_recv().is_err(), "told before the last piece");
+        }
+        assert_eq!(sizes, [WATCHED_PIECE_BYTES, WATCHED_PIECE_BYTES, WATCHED_PIECE_BYTES, 5]);
+        drop(body);
+        assert_eq!(heard.try_recv(), Ok(true));
+    }
+
+    #[tokio::test]
+    async fn a_streamed_body_is_delivered_only_when_it_ended_whole() {
+        for whole in [true, false] {
+            let (mut responder, answered, heard) = responder_with_hook(Handle::current());
+            let handler = std::thread::spawn(move || {
+                responder.respond_stream(200, Vec::new(), false, |write| write(b"piece") && whole)
+            });
+            let mut body = answered.await.unwrap().into_body();
+            while let Some(Ok(_)) = body.frame().await {}
+            assert!(heard.try_recv().is_err(), "told before hyper was done");
+            drop(body);
+            handler.join().unwrap();
+            assert_eq!(heard.recv(), Ok(whole));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_hook_of_a_response_never_made_is_told_it_was_not_delivered() {
+        let (responder, _answered, heard) = responder_with_hook(Handle::current());
+        drop(responder);
+        assert_eq!(heard.recv(), Ok(false));
     }
 
     /// The connection still holds the stream, so only the stop tells.

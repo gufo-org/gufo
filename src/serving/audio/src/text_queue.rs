@@ -53,6 +53,10 @@ impl TextQueue {
         self.changed.notify_all();
     }
 
+    pub fn is_cancelled(&self) -> bool {
+        self.lock().cancelled
+    }
+
     /// Whether words are queued that nobody read.
     pub fn holds_words(&self) -> bool {
         self.lock().texts.iter().any(|text| has_words(text))
