@@ -1787,6 +1787,10 @@ int main(int argc, char** argv) {
   ok = ExpertGemvCase(kMxfp4, 5120, 2304, true, rng) && ok;
   for (const int n : {2, 3, 4, 5, 6, 7, 8, 12, 16})
     ok = ExpertTokensCase(kMxfp4, 512, 2304, n, rng) && ok;
+  /* The width of gate and up, whose fused launch reads a row a wave: against
+   * the grouped launch's eight rows a wave, bit for bit. */
+  for (const int n : {1, 2})
+    ok = ExpertTokensCase(kMxfp4, 260, 5120, n, rng) && ok;
   ok = SwigluCase(kMxfp4, 2304, 5120, rng) && ok;
   for (const int n_experts : {16, 384}) {
     ok = RoutedF16Case(kMxfp4, 256, 1024, 200, n_experts, 6, true, rng) && ok;
