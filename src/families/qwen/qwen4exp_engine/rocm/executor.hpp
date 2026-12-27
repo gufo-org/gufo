@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "src/families/qwen/kernels/ops/token.hpp"
+#include "src/families/qwen/qwen4exp_engine/hidden_rows.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
 #include "src/families/qwen/qwen4exp_engine/qwen4exp_continuation_hooks.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/blaslt.hpp"
@@ -600,13 +601,17 @@ public:
   /// `logits` as it is. ScreenedPass then names the pass, ReadScreenedRow
   /// returns its rows and FullHeadRow a row's full logits; nothing else
   /// reads them.
+  ///
+  /// `hidden` (a kPrefill pass without checkpoints, logits or MTP) receives
+  /// every row's output head input before the pass ends.
   [[nodiscard]] bool Forward(
       Session& session, std::span<const std::int32_t> tokens,
       std::uint32_t n_logits, float* logits, ForwardMode mode,
       std::string* error_msg,
       std::span<PrefillCheckpoint* const> checkpoints = {},
       std::span<const std::int32_t> next = {},
-      const ScreenPlan* screen = nullptr) const;
+      const ScreenPlan* screen = nullptr,
+      const HiddenSink* hidden = nullptr) const;
   /// The number of `session`'s last pass if its logit rows were screened, else
   /// 0. A prefill pass runs peers' passes between its layer groups
   /// (PrefillYield), so another session's pass may have ended last.
@@ -1390,7 +1395,8 @@ private:
                    std::string* error_msg,
                    std::span<PrefillCheckpoint* const> checkpoints = {},
                    bool embeddings_ready = false,
-                   float* shared_logits = nullptr) const;
+                   float* shared_logits = nullptr,
+                   const HiddenSink* hidden = nullptr) const;
   /// Trunk layer `il`'s mixer input: the residual mixed into s_.mixed.
   /// `sparse`: the pass's attention layers select their key blocks.
   bool MixerInput(const DeviceLayer& l, std::uint32_t il, std::uint32_t rows,

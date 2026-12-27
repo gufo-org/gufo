@@ -15,7 +15,8 @@ namespace gufo::ext {
 struct DecisionRunnerOptions {
   std::string model_root;
   std::string projector_path;
-  /// Longest complete decision prompt.
+  /// Longest complete decision prompt. The host passes the command line's
+  /// --context, or else the provider's default_context_tokens.
   std::size_t maximum_context_tokens{8192};
   /// The explicit command-line values of the options the provider declares
   /// for this command (see TextRunnerOptions::provider_options).
@@ -48,6 +49,8 @@ struct DecisionProvider {
   DecisionProbe probe = nullptr;
   DecisionArtifactResolver resolve = nullptr;
   DecisionRunnerFactory create = nullptr;
+  /// maximum_context_tokens when the command line sets no --context.
+  std::size_t default_context_tokens{8192};
 };
 
 void RegisterDecisionProvider(DecisionProvider provider);

@@ -43,7 +43,7 @@ second that does the job differently.
 | Companion | Reranking | Qwen3-Reranker 0.6B | Any class but Frontier |
 | Companion | Speech to text | Qwen3-ASR 1.7B | Any class but Frontier |
 | Companion | Text to speech | Qwen3-TTS 1.7B | Any class but Frontier |
-| Companion | Decision | Work in progress; see [extensions](../extensions.md) | Any class but Frontier |
+| Companion | Decision | Clef-2; see also [extensions](../extensions.md) | Any class but Frontier |
 | Studio | Image | Qwen-Image-2.1 and its Turbo variant | Usually runs on its own |
 | Studio | Video | MiniMax H3 | Usually runs on its own |
 | Studio | Music | YuE2 3B | Usually runs on its own |

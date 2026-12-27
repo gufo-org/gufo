@@ -119,12 +119,13 @@ impl LaunchHost for Server {
 fn start(
     server: Server,
     model: &str,
-    context_tokens: usize,
+    context_tokens: Option<usize>,
     served: &[&str],
 ) -> (Result<String, Exit>, Vec<String>) {
     let config =
         LaunchConfig { model: model.as_bytes(), served_model_names: names(served), context_tokens };
-    let started = launch(&server, config).map(|service| text(&service.names().primary));
+    let started = launch(&server, config, || context_tokens.unwrap_or(16384))
+        .map(|service| text(&service.names().primary));
     (started, server.log.into_inner().into_iter().skip(2).collect())
 }
 
@@ -133,22 +134,22 @@ fn a_launch_stops_at_the_first_failed_check() {
     const REQUIRED: &str =
         "Error: --model and a positive --context are required for decision server";
     let options = Server { options_fail: true, ..Server::default() };
-    assert_eq!(start(options, "", 0, &[]), (Err(Exit::USAGE), vec![]));
+    assert_eq!(start(options, "", Some(0), &[]), (Err(Exit::USAGE), vec![]));
     let server = Server { server_fails: true, ..Server::default() };
-    assert_eq!(start(server, "", 0, &[]), (Err(Exit::USAGE), vec![]));
-    for (model, context) in [("", 1), ("m", 0)] {
+    assert_eq!(start(server, "", Some(0), &[]), (Err(Exit::USAGE), vec![]));
+    for (model, context) in [("", Some(1)), ("", None), ("m", Some(0))] {
         let check = Server { check_only: true, ..Server::default() };
         let expected = (Err(Exit::USAGE), vec![REQUIRED.to_owned()]);
         assert_eq!(start(check, model, context, &[]), expected);
     }
     let check = Server { check_only: true, ..Server::default() };
-    assert_eq!(start(check, "m", 1, &[]), (Err(Exit::CHECKED), vec![]));
+    assert_eq!(start(check, "m", None, &[]), (Err(Exit::CHECKED), vec![]));
 }
 
 #[test]
 fn a_launch_names_the_model() {
     for (served, name) in [(&[][..], "runner"), (&["", "b"], "runner"), (&["a", "b"], "a")] {
-        let (started, log) = start(Server::default(), "m", 64, served);
+        let (started, log) = start(Server::default(), "m", Some(64), served);
         assert_eq!(started, Ok(name.to_owned()));
         let completed = format!("completed model={name} context_tokens=64");
         assert_eq!(log, ["started decision m", "open", &completed]);
@@ -156,14 +157,21 @@ fn a_launch_names_the_model() {
 }
 
 #[test]
+fn a_launch_without_a_context_logs_the_models_own() {
+    let (started, log) = start(Server::default(), "m", None, &[]);
+    assert_eq!(started, Ok("runner".to_owned()));
+    assert_eq!(log[2..], ["completed model=runner context_tokens=16384"]);
+}
+
+#[test]
 fn a_launch_reports_a_refusal_and_an_exception() {
     let refused =
         Server { runner: Some(OpenFailure::Refused(b"no weights".to_vec())), ..Server::default() };
-    let (started, log) = start(refused, "m", 1, &[]);
+    let (started, log) = start(refused, "m", Some(1), &[]);
     assert_eq!(started, Err(Exit::FAILED));
     assert_eq!(log[2..], ["Error loading decision model: no weights"]);
     let threw = Server { runner: Some(OpenFailure::Threw(b"hip".to_vec())), ..Server::default() };
-    let (started, log) = start(threw, "m", 1, &[]);
+    let (started, log) = start(threw, "m", Some(1), &[]);
     assert_eq!(started, Err(Exit::FAILED));
     assert_eq!(log[2..], ["Error loading decision model: hip"]);
 }

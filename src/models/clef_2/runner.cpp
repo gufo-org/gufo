@@ -1,0 +1,222 @@
+// Clef-2: the Qwen4-35B-A3B engine run once over the prompt for its hidden
+// states, then the joint schema head. Nothing is sampled.
+#include "src/models/clef_2/runner.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <gufo/ext/experimental/state_memory.hpp>
+#include <gufo/ext/families/qwen/models/flash_next/model.hpp>
+#include <gufo/ext/families/qwen/models/flash_next/stages.hpp>
+#include <gufo/ext/families/qwen/models/flash_next/weight_source.hpp>
+#include <gufo/ext/families/qwen/models/qwen4_35b_a3b/traits.hpp>
+#include <gufo/ext/families/qwen/vision/encoder.hpp>
+#include <gufo/ext/families/qwen/vision/prompt.hpp>
+#include <gufo/ext/gguf_reader.hpp>
+#include <gufo/ext/image.hpp>
+#include <gufo/ext/sha256.hpp>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
+
+#include "src/models/clef_2/head.hpp"
+#include "src/models/clef_2/request.hpp"
+
+namespace gufo::models::clef_2 {
+namespace {
+
+namespace vision = models::qwen::vision;
+
+constexpr std::string_view kArchitecture = "clef2";
+constexpr std::string_view kName = "Clef-2";
+
+/// The files of `images`: base64 data URLs only, because requests are answered
+/// one after another and a download would hold up all of them.
+std::vector<core::Image> ReadImages(const json::Value& request) {
+  const auto* videos = request.find("videos");
+  if (videos != nullptr && !videos->is_null() && !videos->empty())
+    throw std::invalid_argument("videos are not supported");
+  const auto* images = request.find("images");
+  std::vector<core::Image> out;
+  if (images == nullptr || images->is_null())
+    return out;
+  if (!images->is_array())
+    throw std::invalid_argument("images must be an array");
+  core::ImageReadBudget budget;
+  for (const auto& image : images->items()) {
+    if (!image.is_string() || !image.str().starts_with("data:"))
+      throw std::invalid_argument("images must be base64 data URLs");
+    out.push_back(vision::ResizeImage(
+        core::DecodeImage(core::ReadImageUrl(image.str(), budget)),
+        tokenization::ChatMessage::ImageDetail::kAuto));
+  }
+  return out;
+}
+
+void HashNumber(crypto::Sha256Hasher& hash, std::uint32_t value) {
+  const std::array<std::uint8_t, 4> bytes{
+      static_cast<std::uint8_t>(value), static_cast<std::uint8_t>(value >> 8),
+      static_cast<std::uint8_t>(value >> 16),
+      static_cast<std::uint8_t>(value >> 24)};
+  hash.Update(bytes);
+}
+
+class Runner final : public ext::DecisionRunner {
+public:
+  Runner(std::unique_ptr<core::GgufReader> reader,
+         std::shared_ptr<qwen4exp::Model> model,
+         std::unique_ptr<qwen4exp::Session> session,
+         std::unique_ptr<JointHead> head, std::uint32_t context)
+      : reader_(std::move(reader)),
+        model_(std::move(model)),
+        session_(std::move(session)),
+        head_(std::move(head)),
+        context_(context) {}
+
+  json::Value Decide(const json::Value& request) override {
+    Validate(request);
+    auto images = ReadImages(request);
+    auto prompt = std::make_shared<vision::Prompt>();
+    if (!images.empty())
+      AddImages(std::move(images), prompt.get());
+    const auto encoded = Encode(request, tokenize_, prompt->tokens, context_);
+    // From here on the engine wants the whole prompt.
+    prompt->tokens = encoded.tokens;
+    session_->ConfigureVision(prompt->images.empty() ? nullptr : prompt);
+
+    head_->Begin(encoded);
+    const std::vector<std::int32_t> tokens(encoded.tokens.begin(),
+                                           encoded.tokens.end());
+    std::string error;
+    const bool ran = session_->Encode(
+        tokens,
+        [&](const qwen4exp::HiddenRows& rows, std::string*) {
+          head_->Consume(rows.position, rows.rows, rows.data, rows.stream);
+          return true;
+        },
+        &error);
+    if (!ran)
+      throw std::runtime_error(std::string(kName) + ": " + error);
+    const auto logits = head_->Finish();
+    model_->ReleaseWidePasses();
+    return Answer(request, encoded, logits);
+  }
+
+  bool Multimodal() const override {
+    return model_->VisionEncoder() != nullptr;
+  }
+  std::string ModelId() const override { return "clef-2"; }
+
+private:
+  /// Leaves the tokens between the prompt's head and the state in
+  /// `prompt->tokens`, and the images at their positions in the whole prompt.
+  void AddImages(std::vector<core::Image> images, vision::Prompt* prompt) {
+    const auto& encoder = model_->VisionEncoder();
+    if (encoder == nullptr)
+      throw std::invalid_argument(
+          "image input requires the model's matching mmproj");
+    const auto start = tokenize_("<|vision_start|>");
+    const auto end = tokenize_("<|vision_end|>");
+    const auto offset = tokenize_(PromptHead()).size();
+    auto& tokens = prompt->tokens;
+    crypto::Sha256Hasher identity;
+    const auto& encoder_identity = encoder->identity();
+    identity.Update(
+        {reinterpret_cast<const std::uint8_t*>(encoder_identity.data()),
+         encoder_identity.size()});
+    constexpr auto kSide = vision::kPatchSize * vision::kMergeSize;
+    for (auto& image : images) {
+      tokens.insert(tokens.end(), start.begin(), start.end());
+      const vision::ImageGrid grid{
+          static_cast<std::uint32_t>(offset + tokens.size()),
+          image.height / kSide, image.width / kSide};
+      const auto count = std::size_t{grid.height} * grid.width;
+      if (count > context_ || tokens.size() > context_ - count)
+        throw std::invalid_argument("the images exceed the context of " +
+                                    std::to_string(context_) + " tokens");
+      tokens.insert(tokens.end(), count, vision::kImageToken);
+      tokens.insert(tokens.end(), end.begin(), end.end());
+      HashNumber(identity, grid.offset);
+      HashNumber(identity, grid.height);
+      HashNumber(identity, grid.width);
+      identity.Update(image.pixels);
+      prompt->rope.images.push_back(grid);
+      prompt->images.push_back(
+          {std::make_shared<const core::Image>(std::move(image)), grid,
+           identity.Digest()});
+    }
+    const auto newline = tokenize_("\n");
+    tokens.insert(tokens.end(), newline.begin(), newline.end());
+    const auto digest = identity.Finish();
+    prompt->cache_identity.assign(digest.begin(), digest.end());
+    prompt->encoder_identity = encoder_identity;
+  }
+
+  /// Holds the output embeddings that the head reads on the host.
+  std::unique_ptr<core::GgufReader> reader_;
+  std::shared_ptr<qwen4exp::Model> model_;
+  std::unique_ptr<qwen4exp::Session> session_;
+  std::unique_ptr<JointHead> head_;
+  std::uint32_t context_;
+  Tokenize tokenize_ = [this](std::string_view text) {
+    return model_->tokenizer().Encode(text);
+  };
+};
+
+}  // namespace
+
+std::unique_ptr<ext::DecisionRunner> CreateRunner(
+    const ext::DecisionRunnerOptions& options, std::string* error) {
+  const auto fail = [error](const std::string& reason) {
+    if (error != nullptr)
+      *error = "Failed to load " + std::string(kName) + ": " + reason;
+    return nullptr;
+  };
+  try {
+    std::string reason;
+    auto reader = core::GgufReader::OpenFile(options.model_root, &reason);
+    if (!reader)
+      return fail(reason);
+    const auto trained =
+        reader->GetMetadataUint32("clef2.context_length").value_or(0);
+    if (options.maximum_context_tokens == 0 ||
+        options.maximum_context_tokens > trained)
+      return fail("the context must be between 1 and " +
+                  std::to_string(trained) + " tokens");
+    const auto context =
+        static_cast<std::uint32_t>(options.maximum_context_tokens);
+    auto model = qwen4exp::Model::Load(
+        options.model_root,
+        qwen4exp::ModelOptions{
+            .max_context = context,
+            .vision_model_path = options.projector_path,
+            .companion_bytes = JointHead::DeviceBytes(context),
+            .traits = &qwen4_35b_a3b::Traits(),
+            .ops = &qwen4_35b_a3b::rocm::Ops(),
+        },
+        nullptr,
+        ext::qwen::qwen4exp::CreateGgufWeightSource(std::string(kName),
+                                                    std::string(kArchitecture)),
+        &reason);
+    if (!model)
+      return fail(reason);
+    vision::PrepareForServing(model->VisionEncoder());
+    auto head = JointHead::Load(*reader, context, &reason);
+    if (!head)
+      return fail(reason);
+    model->PlaceNgramTable(
+        gufo::mem::HostFreeFloorBytes() + model->DeferredScratchBytes() +
+        model->SessionBytes(core::SessionMode::kAutoregressive, context));
+    auto session = model->CreateSession(core::SessionMode::kAutoregressive,
+                                        context, &reason);
+    if (!session)
+      return fail(reason);
+    return std::make_unique<Runner>(std::move(reader), std::move(model),
+                                    std::move(session), std::move(head),
+                                    context);
+  } catch (const std::exception& e) {
+    return fail(e.what());
+  }
+}
+
+}  // namespace gufo::models::clef_2

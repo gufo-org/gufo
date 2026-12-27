@@ -317,8 +317,9 @@ bool HadamardFoldedOrUnreadable(const std::string& path, bool& unreadable) {
 }
 
 std::optional<ModelWeights> ModelWeights::Bind(const core::GgufReader& reader,
-                                               std::string* error_msg) {
-  auto config = Config::FromGguf(reader, true, error_msg);
+                                               std::string* error_msg,
+                                               std::string_view architecture) {
+  auto config = Config::FromGguf(reader, true, error_msg, architecture);
   if (!config.has_value()) {
     return std::nullopt;
   }

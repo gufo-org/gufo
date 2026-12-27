@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "name": "clef_2",
+  "target": "gufo_clef_2",
+  "kind": "static",
+  "purpose": "Clef-2's host tier (probe, prompt encoding and answers) under its runner and joint schema head in gufo_clef_2_hip.",
+  "consumers": []
+}

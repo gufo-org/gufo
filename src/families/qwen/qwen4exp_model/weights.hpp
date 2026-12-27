@@ -162,7 +162,8 @@ struct ModelWeights {
   /// Binds and validates the trunk artifact. Tensor payloads stay mapped and
   /// untouched; only headers are read.
   [[nodiscard]] static std::optional<ModelWeights> Bind(
-      const core::GgufReader& reader, std::string* error_msg = nullptr);
+      const core::GgufReader& reader, std::string* error_msg = nullptr,
+      std::string_view architecture = kGgufArchitecture);
 };
 
 /// The MTP draft block from the `shared-*` sidecar: one attention layer with

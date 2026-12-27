@@ -15,7 +15,7 @@ pub(crate) struct Config {
     #[arg(long = "served-model-name", value_name = "NAME", value_parser = text())]
     #[arg(help_heading = "Model")]
     pub served_model_names: Vec<Bytes>,
-    /// Longest complete decision prompt (default: 8192)
+    /// Longest complete decision prompt (default: the model's, usually 8192)
     #[arg(short, long, value_name = "N", help_heading = "Model")]
     pub context: Option<u64>,
 }

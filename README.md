@@ -43,8 +43,7 @@ weight for every token, mixtures of experts (MoE) only a few billion. The class
 decides its speed and how much memory it leaves for other models, such as a
 **companion** that adds voice or search to a text model. Each class has slots
 of at most two models: one for a text class, one per task for companions
-(embedding, reranking, speech to text, text to speech, and decision, which is
-in progress) and studio models
+(embedding, reranking, speech to text, text to speech, and decision) and studio models
 (image, video, music, and 3D, which is in progress).
 
 [Models](docs/models/README.md#choose-a-model) defines each class and what fits

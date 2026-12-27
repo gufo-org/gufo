@@ -79,6 +79,7 @@ list by configuring again with a new value.
 | `inkling2` | Inkling 2 Mini | Nothing |
 | `nemochonk_nano` | NemoChonk Nano 95B-A7B | Nothing |
 | `loom` | [Loom packages](../models/loom.md) | The Loom runtime, `lib/gufo/libloom_text_embed.so`: built from its pinned release with CMake 3.26+, Python 3.12+ and network access, unless pkg-config finds `loom-text-embed` |
+| `clef_2` | Clef-2 | Nothing |
 | `embedding_gemma2` | EmbeddingGemma 2 | The FFmpeg libraries `libavformat`, `libavcodec`, `libavutil` and `libswscale`, for video input |
 | `qwen3_reranker` | Qwen3-Reranker 0.6B | Nothing |
 | `qwen3_asr` | Qwen3-ASR 1.7B | Nothing |

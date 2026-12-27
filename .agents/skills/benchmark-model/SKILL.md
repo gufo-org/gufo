@@ -608,7 +608,7 @@ results with a `reason`; never a guessed number.
 | --- | --- | --- | --- |
 | `embedding` | `embeddinggemma-2` | `requests`, `loading`, `memory` | llama.cpp (TODO) |
 | `reranker` | `qwen3-reranker-0.6b` | `requests`, `loading`, `memory` | llama.cpp `--reranking` |
-| `decision` | none in-tree (extensions: d1-Omni-2B, Clef) | `requests`, `loading`, `memory` | none yet |
+| `decision` | `clef-2` (extensions: d1-Omni-2B, Clef-Flash) | `requests`, `loading`, `memory` | none yet |
 | `asr` | `qwen3-asr` | `single-request`, `multi-request`, `loading`, `memory` | audio.cpp |
 | `tts` | `qwen3-tts` | `single-request`, `multi-request`, `loading`, `memory` | audio.cpp |
 | `music` | `yue2` | `single-request`, `loading`, `memory` | none yet |

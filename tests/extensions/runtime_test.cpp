@@ -204,6 +204,7 @@ void TestDecisionProviders() {
   Require(ProbeDecisionProvider("other.gguf") == nullptr, "decision probe");
   const auto* provider = ProbeDecisionProvider("fixed.gguf");
   Require(provider != nullptr && provider->id == "fixed", "decision claim");
+  Require(provider->default_context_tokens == 8192, "decision context");
   std::string error;
   Require(!provider->create({.model_root = "fixed.gguf",
                              .projector_path = {},

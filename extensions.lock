@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "extensions": [
+    "clef_2",
     "deepseek41flash",
     "embedding_gemma2",
     "inkling2",

@@ -18,8 +18,9 @@ namespace {
 /// sidecar, bound from their headers and uploaded from their mappings.
 class GgufWeightSource final : public WeightSource {
 public:
-  explicit GgufWeightSource(std::string fallback_name)
-      : fallback_name_(std::move(fallback_name)) {}
+  GgufWeightSource(std::string fallback_name, std::string architecture)
+      : fallback_name_(std::move(fallback_name)),
+        architecture_(std::move(architecture)) {}
 
   [[nodiscard]] bool Probe(const std::string& model_path) const override {
     std::error_code ec;
@@ -48,7 +49,7 @@ public:
   }
 
   bool BindTrunk(ModelWeights* weights, std::string* error) override {
-    auto bound = ModelWeights::Bind(*reader_, error);
+    auto bound = ModelWeights::Bind(*reader_, error, architecture_);
     if (!bound)
       return false;
     *weights = std::move(*bound);
@@ -100,6 +101,7 @@ public:
 
 private:
   std::string fallback_name_;
+  std::string architecture_;
   std::unique_ptr<core::GgufReader> reader_;
   std::unique_ptr<core::GgufReader> mtp_reader_;
   bool same_file_mtp_{false};
@@ -107,9 +109,10 @@ private:
 
 }  // namespace
 
-std::unique_ptr<WeightSource> CreateGgufWeightSource(
-    std::string fallback_name) {
-  return std::make_unique<GgufWeightSource>(std::move(fallback_name));
+std::unique_ptr<WeightSource> CreateGgufWeightSource(std::string fallback_name,
+                                                     std::string architecture) {
+  return std::make_unique<GgufWeightSource>(std::move(fallback_name),
+                                            std::move(architecture));
 }
 
 }  // namespace gufo::ext::qwen::qwen4exp

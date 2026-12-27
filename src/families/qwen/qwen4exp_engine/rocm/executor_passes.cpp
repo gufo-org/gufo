@@ -136,7 +136,8 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
                        std::string* error_msg,
                        std::span<PrefillCheckpoint* const> checkpoints,
                        std::span<const std::int32_t> next,
-                       const ScreenPlan* plan_rows) const {
+                       const ScreenPlan* plan_rows,
+                       const HiddenSink* hidden) const {
   // s_.logits holds this pass's rows from here on (ScreenedPass).
   screened_rows_ = 0;
   session.screen_pass_ = 0;
@@ -222,6 +223,12 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
       AssignError(error_msg, "token out of range");
       return false;
     }
+  }
+  if (hidden != nullptr &&
+      (mode != ForwardMode::kPrefill || lead != 0 || n_logits != 0 ||
+       !checkpoints.empty() || session.mtp_enabled_)) {
+    AssignError(error_msg, "this pass cannot return its hidden rows");
+    return false;
   }
   const std::uint32_t start_pos = session.position_;
   if (!session.CheckCancellation(error_msg))
@@ -412,7 +419,7 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
     return ForwardBody(session, n, n_logits, logits != nullptr, speculative,
                        sparse, start_pos, graph ? graph_pool_grid : pool_grid,
                        first_layer, c.num_layers, error_msg, checkpoints, graph,
-                       shared ? session.mapped_frontier_ : nullptr) &&
+                       shared ? session.mapped_frontier_ : nullptr, hidden) &&
            (plan == nullptr || n_logits == 0 ||
             ReadLoraStatus(s_.logits, n_logits, error_msg));
   };
@@ -720,7 +727,8 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
                            std::uint32_t first_layer, std::uint32_t end_layer,
                            std::string* error_msg,
                            std::span<PrefillCheckpoint* const> checkpoints,
-                           bool embeddings_ready, float* shared_logits) const {
+                           bool embeddings_ready, float* shared_logits,
+                           const HiddenSink* hidden) const {
   UseYarn(session);
   const Config& c = config();
   if (first_layer == 0) {
@@ -781,7 +789,7 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
     // Preserve all K/V/indexer rows and the final query's original tile.
     const bool last_attention = prefill_phase && !session.mtp_enabled_ &&
                                 il + 1 == c.num_layers && n_logits == 1 &&
-                                checkpoints.empty();
+                                checkpoints.empty() && hidden == nullptr;
     if (l.linear) {
       GdnCheckpoint capture;
       for (const auto* checkpoint : checkpoints) {
@@ -810,7 +818,8 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
     // Keep aligned tiles and at least 96 rows to retain the wide arithmetic.
     const auto needed = std::max(96U, n_logits);
     const auto skipped = prefill_phase && !session.mtp_enabled_ &&
-                                 il + 1 == c.num_layers && n > needed
+                                 hidden == nullptr && il + 1 == c.num_layers &&
+                                 n > needed
                              ? (n - needed) / 128 * 128
                              : 0U;
     // Each row window's FFN combine reads the mixer write: give every one
@@ -888,6 +897,12 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
   EnsureRes32(n);
   if (end_layer < c.num_layers) {
     return true;
+  }
+  if (hidden != nullptr) {
+    return HcMix(model_->hc_head(), s_.res, false, s_.mixed, nullptr, n,
+                 error_msg) &&
+           (*hidden)({start_pos, n, c.hidden_size, s_.mixed, stream_},
+                     error_msg);
   }
   // The checkpoints' last rows and the requested tail share one head pass:
   // the head is bound by its 400 MB of weights, and each row's logits do

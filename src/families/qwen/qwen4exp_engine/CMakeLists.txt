@@ -50,6 +50,7 @@ add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   engine.cpp
   engine_batch.cpp
   engine_draft_vocabulary.cpp
+  engine_encode.cpp
   engine_lora.cpp
   engine_plan.cpp
   engine_screen.cpp

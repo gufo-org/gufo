@@ -12,7 +12,7 @@ mod ffi;
 mod launch;
 mod service;
 
-pub use ffi::GufoDecisionService;
+pub use ffi::{GufoDecisionService, loaded_context};
 pub use launch::{LaunchConfig, launch};
 pub use service::Service;
 

@@ -21,6 +21,7 @@
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
 #include "src/families/qwen/qwen4exp_engine/dflash2.hpp"
 #include "src/families/qwen/qwen4exp_engine/dflash2_policy.hpp"
+#include "src/families/qwen/qwen4exp_engine/hidden_rows.hpp"
 #include "src/families/qwen/qwen4exp_engine/mask_builder.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_policy.hpp"
 #include "src/families/qwen/qwen4exp_engine/screened_row.hpp"
@@ -88,6 +89,9 @@ struct ModelOptions {
   /// Whether the server registers adapters once the model is loaded, which
   /// the announced memory need does not count.
   bool adapters = false;
+  /// Device memory the caller allocates beside this model, for the announced
+  /// memory need only.
+  std::uint64_t companion_bytes = 0;
   /// Static YaRN scaling, derived by the caller (serve, bench) from the
   /// requested context via `RopeScalingForContext`. Empty leaves the
   /// artifact's own setting, which is always off: no GGUF metadata key sets
@@ -393,6 +397,13 @@ public:
       std::span<const std::uint32_t> boundaries,
       std::vector<std::unique_ptr<SessionSnapshot>>* checkpoints,
       std::string* error_msg = nullptr, double* capture_ms = nullptr);
+  /// Runs `prompt` from position zero for its hidden states alone: `sink`
+  /// receives every row, in order, one call per pass, and no output head
+  /// runs. For autoregressive sessions on one host. It leaves the session
+  /// without a frontier: the next Sync starts over.
+  [[nodiscard]] bool Encode(std::span<const std::int32_t> prompt,
+                            const HiddenSink& sink,
+                            std::string* error_msg = nullptr);
   [[nodiscard]] bool Evaluate(std::int32_t token,
                               std::string* error_msg = nullptr);
   /// Announces that the caller evaluates `token` next and selects from its

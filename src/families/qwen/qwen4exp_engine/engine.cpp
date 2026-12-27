@@ -379,7 +379,8 @@ void Model::Announce(rocm::DeviceModel& planned,
   ext::MemoryNeed announced{
       .weight_bytes = planned.held_bytes() + drafter.bytes() + vision_bytes,
       .managed_bytes = planned.planned_managed_bytes(),
-      .buffer_bytes = need.buffer_bytes + kRuntimeBytes,
+      .buffer_bytes =
+          need.buffer_bytes + kRuntimeBytes + options_.companion_bytes,
       .state_bytes = sessions * (need.session_bytes + drafter_state.bytes()),
       .host_bytes = need.host_bytes + drafter.host_bytes() +
                     sessions * need.session_host_bytes,

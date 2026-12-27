@@ -164,9 +164,12 @@ public:
 
 /// The GGUF trunk shards plus the `shared-*` MTP sidecar.
 /// ModelName() reports `general.name`, else `fallback_name` (the model's
-/// display name).
+/// display name). `architecture` is the trunk's `general.architecture` and
+/// metadata prefix.
 [[nodiscard]] std::unique_ptr<WeightSource> CreateGgufWeightSource(
-    std::string fallback_name);
+    std::string fallback_name,
+    std::string architecture =
+        std::string(::gufo::models::qwen4exp::kGgufArchitecture));
 
 }  // namespace gufo::ext::qwen::qwen4exp
 
