@@ -130,47 +130,40 @@ __device__ __forceinline__ void gemv_rows(
         }
       }
     } else if constexpr (kCols == 1 && kType == 8) {
-      /* Single-row Q8_0: keep U blocks of weight loads in flight per lane
-       * before decoding and accumulating in exact block order. */
-      constexpr int U = kSwiGLU ? 2 : 4;
-      const uint8_t* base_up = kSwiGLU ? w_up + offset : nullptr;
+      /* Single-row Q8_0: a lane has U blocks of weight loads in flight, then
+       * decodes and accumulates them in block order. With SwiGLU it reads all
+       * of its gate blocks before its up blocks: DRAM serves few long reads
+       * faster than many side by side. For the same reason two blocks beat
+       * four where eight waves share a row (o_a, o_b and gate/up 3-5%). */
       using RawT = typename F::SplitRaw;
-      uint32_t blk = slice;
-      for (; blk + (U - 1) * S < blocks_per_row; blk += U * S) {
-        RawT r[U];
-        RawT r_up[kSwiGLU ? U : 1];
+      const auto row_sum = [&](const uint8_t* matrix) {
+        constexpr int U = S == 8 ? 2 : 4;
+        float sum = 0.0f;
+        uint32_t blk = slice;
+        for (; blk + (U - 1) * S < blocks_per_row; blk += U * S) {
+          RawT r[U];
 #pragma unroll
-        for (int u = 0; u < U; ++u) {
-          r[u] =
-              F::LoadSplit(base + (uint64_t)(blk + u * S) * F::kBlockBytes, t);
-          if constexpr (kSwiGLU)
-            r_up[u] = F::LoadSplit(
-                base_up + (uint64_t)(blk + u * S) * F::kBlockBytes, t);
-        }
+          for (int u = 0; u < U; ++u)
+            r[u] = F::LoadSplit(
+                matrix + (uint64_t)(blk + u * S) * F::kBlockBytes, t);
 #pragma unroll
-        for (int u = 0; u < U; ++u) {
-          float wv[32];
-          F::DecodeSplit(r[u], t, wv);
-          acc[0] = F::Dot(acc[0], wv, t, xr + (blk + u * S) * 256);
-          if constexpr (kSwiGLU) {
-            F::DecodeSplit(r_up[u], t, wv);
-            acc_up[0] = F::Dot(acc_up[0], wv, t, xr + (blk + u * S) * 256);
+          for (int u = 0; u < U; ++u) {
+            float wv[32];
+            F::DecodeSplit(r[u], t, wv);
+            sum = F::Dot(sum, wv, t, xr + (blk + u * S) * 256);
           }
         }
-      }
-      for (; blk < blocks_per_row; blk += S) {
-        const RawT r = F::LoadSplit(base + (uint64_t)blk * F::kBlockBytes, t);
-        RawT r_up{};
-        if constexpr (kSwiGLU)
-          r_up = F::LoadSplit(base_up + (uint64_t)blk * F::kBlockBytes, t);
-        float wv[32];
-        F::DecodeSplit(r, t, wv);
-        acc[0] = F::Dot(acc[0], wv, t, xr + blk * 256);
-        if constexpr (kSwiGLU) {
-          F::DecodeSplit(r_up, t, wv);
-          acc_up[0] = F::Dot(acc_up[0], wv, t, xr + blk * 256);
+        for (; blk < blocks_per_row; blk += S) {
+          float wv[32];
+          F::DecodeSplit(
+              F::LoadSplit(matrix + (uint64_t)blk * F::kBlockBytes, t), t, wv);
+          sum = F::Dot(sum, wv, t, xr + blk * 256);
         }
-      }
+        return sum;
+      };
+      acc[0] = row_sum(base);
+      if constexpr (kSwiGLU)
+        acc_up[0] = row_sum(w_up + offset);
     } else
 #pragma unroll 2
       for (uint32_t blk = slice; blk < blocks_per_row; blk += S) {
