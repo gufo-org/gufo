@@ -49,121 +49,121 @@
     }
   },
   "runs": {
-    "gufo-2026-12-27-57df43d7-requests-q8": {
+    "gufo-2026-12-27-51d72e50-requests-q8": {
       "engine": "gufo",
-      "version": "57df43d7a841cf3c222b18233da32a645fdc47fe",
-      "dirty": true,
-      "patch_id": "e2e21a3ac8bf74064f47df05f755ac7f63fe9247",
-      "build": "nix-release",
-      "command": [
-        "gufo",
-        "serve",
-        "--port",
-        "34261",
-        "decision",
-        "--model",
-        "Clef-2-Q8_0.gguf",
-        "--served-model-name",
-        "bench",
-        "--mmproj",
-        "mmproj-Clef-2-BF16.gguf"
-      ],
-      "notes": [
-        "requests of tools/gufo/model_bench/decision, a different ticket number in each; one at a time, median of 10 after 1 warm-up per row",
-        "input tokens per request (usage.input_tokens): text, 32 words, 1 question: 185; text, 512 words, 1 question: 708; text, 4096 words, 1 question: 4609; text, 512 words, 16 questions: 2016; image, 32 words, 1 question: 1217"
-      ],
-      "date": "2026-12-27",
-      "host": "d0f7939099e0cd17d44ff2ff70e071d3883ed70a4aa59f0476128020155a8f46"
-    },
-    "gufo-2026-12-27-57df43d7-requests-q4": {
-      "engine": "gufo",
-      "version": "57df43d7a841cf3c222b18233da32a645fdc47fe",
-      "dirty": true,
-      "patch_id": "e2e21a3ac8bf74064f47df05f755ac7f63fe9247",
-      "build": "nix-release",
-      "command": [
-        "gufo",
-        "serve",
-        "--port",
-        "44675",
-        "decision",
-        "--model",
-        "Clef-2-Q4_K_M.gguf",
-        "--served-model-name",
-        "bench",
-        "--mmproj",
-        "mmproj-Clef-2-BF16.gguf"
-      ],
-      "notes": [
-        "requests of tools/gufo/model_bench/decision, a different ticket number in each; one at a time, median of 10 after 1 warm-up per row",
-        "input tokens per request (usage.input_tokens): text, 32 words, 1 question: 185; text, 512 words, 1 question: 708; text, 4096 words, 1 question: 4609; text, 512 words, 16 questions: 2016; image, 32 words, 1 question: 1217"
-      ],
-      "date": "2026-12-27",
-      "host": "d0f7939099e0cd17d44ff2ff70e071d3883ed70a4aa59f0476128020155a8f46"
-    },
-    "gufo-2026-12-27-57df43d7-memory-q8": {
-      "engine": "gufo",
-      "version": "57df43d7a841cf3c222b18233da32a645fdc47fe",
-      "dirty": true,
-      "patch_id": "2e53d0341bfb53fdbf34b5eba7dac06124d021f4",
-      "build": "nix-release",
-      "command": [
-        "gufo",
-        "serve",
-        "--port",
-        "53549",
-        "decision",
-        "--model",
-        "Clef-2-Q8_0.gguf",
-        "--served-model-name",
-        "bench",
-        "--mmproj",
-        "mmproj-Clef-2-BF16.gguf"
-      ],
-      "notes": [
-        "peak device-global hipMemGetInfo used (total - free), sampled every 100 ms, minus the use before each row's server started (GiB: text 3.97, image 3.97)",
-        "text is three rounds of 4,096 words with 1 question and 512 words with 16 questions; image and audio are three requests each"
-      ],
-      "date": "2026-12-27",
-      "host": "d0f7939099e0cd17d44ff2ff70e071d3883ed70a4aa59f0476128020155a8f46"
-    },
-    "gufo-2026-12-27-57df43d7-memory-q4": {
-      "engine": "gufo",
-      "version": "57df43d7a841cf3c222b18233da32a645fdc47fe",
-      "dirty": true,
-      "patch_id": "2e53d0341bfb53fdbf34b5eba7dac06124d021f4",
-      "build": "nix-release",
-      "command": [
-        "gufo",
-        "serve",
-        "--port",
-        "35313",
-        "decision",
-        "--model",
-        "Clef-2-Q4_K_M.gguf",
-        "--served-model-name",
-        "bench",
-        "--mmproj",
-        "mmproj-Clef-2-BF16.gguf"
-      ],
-      "notes": [
-        "peak device-global hipMemGetInfo used (total - free), sampled every 100 ms, minus the use before each row's server started (GiB: text 3.97, image 3.97)",
-        "text is three rounds of 4,096 words with 1 question and 512 words with 16 questions; image and audio are three requests each"
-      ],
-      "date": "2026-12-27",
-      "host": "d0f7939099e0cd17d44ff2ff70e071d3883ed70a4aa59f0476128020155a8f46"
-    },
-    "gufo-2026-12-27-40163f29-loading": {
-      "engine": "gufo",
-      "version": "40163f294aee003b09bf92754c87c75408489bca",
+      "version": "51d72e50a26a979057e0d396e3f43717b32d0da5",
       "dirty": false,
-      "patch_id": "f81cfb905f877dd690a6064f07a5b567049c0bfe",
+      "patch_id": "907b26b3c94b4e6c015ca0a98a64d359c78e633b",
       "build": "nix-release",
       "command": [
         "gufo",
         "serve",
         "--port",
-        "34223",
+        "41393",
+        "decision",
+        "--model",
+        "Clef-2-Q8_0.gguf",
+        "--served-model-name",
+        "bench",
+        "--mmproj",
+        "mmproj-Clef-2-BF16.gguf"
+      ],
+      "notes": [
+        "requests of tools/gufo/model_bench/decision, a different ticket number in each; one at a time, median of 10 after 1 warm-up per row",
+        "input tokens per request (usage.input_tokens): text, 32 words, 1 question: 185; text, 512 words, 1 question: 708; text, 4096 words, 1 question: 4609; text, 512 words, 16 questions: 2016; image, 32 words, 1 question: 1217"
+      ],
+      "date": "2026-12-27",
+      "host": "d0f7939099e0cd17d44ff2ff70e071d3883ed70a4aa59f0476128020155a8f46"
+    },
+    "gufo-2026-12-27-51d72e50-requests-q4": {
+      "engine": "gufo",
+      "version": "51d72e50a26a979057e0d396e3f43717b32d0da5",
+      "dirty": false,
+      "patch_id": "907b26b3c94b4e6c015ca0a98a64d359c78e633b",
+      "build": "nix-release",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "59633",
+        "decision",
+        "--model",
+        "Clef-2-Q4_K_M.gguf",
+        "--served-model-name",
+        "bench",
+        "--mmproj",
+        "mmproj-Clef-2-BF16.gguf"
+      ],
+      "notes": [
+        "requests of tools/gufo/model_bench/decision, a different ticket number in each; one at a time, median of 10 after 1 warm-up per row",
+        "input tokens per request (usage.input_tokens): text, 32 words, 1 question: 185; text, 512 words, 1 question: 708; text, 4096 words, 1 question: 4609; text, 512 words, 16 questions: 2016; image, 32 words, 1 question: 1217"
+      ],
+      "date": "2026-12-27",
+      "host": "d0f7939099e0cd17d44ff2ff70e071d3883ed70a4aa59f0476128020155a8f46"
+    },
+    "gufo-2026-12-27-51d72e50-memory-q8": {
+      "engine": "gufo",
+      "version": "51d72e50a26a979057e0d396e3f43717b32d0da5",
+      "dirty": false,
+      "patch_id": "907b26b3c94b4e6c015ca0a98a64d359c78e633b",
+      "build": "nix-release",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "45385",
+        "decision",
+        "--model",
+        "Clef-2-Q8_0.gguf",
+        "--served-model-name",
+        "bench",
+        "--mmproj",
+        "mmproj-Clef-2-BF16.gguf"
+      ],
+      "notes": [
+        "peak device-global hipMemGetInfo used (total - free), sampled every 100 ms, minus the use before each row's server started (GiB: text 3.97, image 3.97)",
+        "text is three rounds of 4,096 words with 1 question and 512 words with 16 questions; image and audio are three requests each"
+      ],
+      "date": "2026-12-27",
+      "host": "d0f7939099e0cd17d44ff2ff70e071d3883ed70a4aa59f0476128020155a8f46"
+    },
+    "gufo-2026-12-27-51d72e50-memory-q4": {
+      "engine": "gufo",
+      "version": "51d72e50a26a979057e0d396e3f43717b32d0da5",
+      "dirty": false,
+      "patch_id": "907b26b3c94b4e6c015ca0a98a64d359c78e633b",
+      "build": "nix-release",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "39049",
+        "decision",
+        "--model",
+        "Clef-2-Q4_K_M.gguf",
+        "--served-model-name",
+        "bench",
+        "--mmproj",
+        "mmproj-Clef-2-BF16.gguf"
+      ],
+      "notes": [
+        "peak device-global hipMemGetInfo used (total - free), sampled every 100 ms, minus the use before each row's server started (GiB: text 3.97, image 3.97)",
+        "text is three rounds of 4,096 words with 1 question and 512 words with 16 questions; image and audio are three requests each"
+      ],
+      "date": "2026-12-27",
+      "host": "d0f7939099e0cd17d44ff2ff70e071d3883ed70a4aa59f0476128020155a8f46"
+    },
+    "gufo-2026-12-27-51d72e50-loading": {
+      "engine": "gufo",
+      "version": "51d72e50a26a979057e0d396e3f43717b32d0da5",
+      "dirty": true,
+      "patch_id": "907b26b3c94b4e6c015ca0a98a64d359c78e633b",
+      "build": "nix-release",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "32895",
         "decision",
         "--model",
         "Clef-2-Q4_K_M.gguf",
@@ -208,18 +208,18 @@
           "status": "measured",
           "metrics": {
             "request_median_s": {
-              "value": 0.164014
+              "value": 0.151414
             },
             "decisions_per_s": {
-              "value": 6.097045,
+              "value": 6.604391,
               "digits": 1
             },
             "input_tok_s": {
-              "value": 1127.953259,
+              "value": 1221.812299,
               "digits": 0
             }
           },
-          "run": "gufo-2026-12-27-57df43d7-requests-q8"
+          "run": "gufo-2026-12-27-51d72e50-requests-q8"
         },
         {
           "engine": "gufo",
@@ -231,18 +231,18 @@
           "status": "measured",
           "metrics": {
             "request_median_s": {
-              "value": 0.30462
+              "value": 0.277667
             },
             "decisions_per_s": {
-              "value": 3.282778,
+              "value": 3.601433,
               "digits": 1
             },
             "input_tok_s": {
-              "value": 2324.20656,
+              "value": 2549.814535,
               "digits": 0
             }
           },
-          "run": "gufo-2026-12-27-57df43d7-requests-q8"
+          "run": "gufo-2026-12-27-51d72e50-requests-q8"
         },
         {
           "engine": "gufo",
@@ -254,18 +254,18 @@
           "status": "measured",
           "metrics": {
             "request_median_s": {
-              "value": 1.303849
+              "value": 1.162286
             },
             "decisions_per_s": {
-              "value": 0.76696,
+              "value": 0.860373,
               "digits": 1
             },
             "input_tok_s": {
-              "value": 3534.918147,
+              "value": 3965.460713,
               "digits": 0
             }
           },
-          "run": "gufo-2026-12-27-57df43d7-requests-q8"
+          "run": "gufo-2026-12-27-51d72e50-requests-q8"
         },
         {
           "engine": "gufo",
@@ -277,18 +277,18 @@
           "status": "measured",
           "metrics": {
             "request_median_s": {
-              "value": 0.637616
+              "value": 0.571793
             },
             "decisions_per_s": {
-              "value": 25.093467,
+              "value": 27.982166,
               "digits": 1
             },
             "input_tok_s": {
-              "value": 3161.776786,
+              "value": 3525.752898,
               "digits": 0
             }
           },
-          "run": "gufo-2026-12-27-57df43d7-requests-q8"
+          "run": "gufo-2026-12-27-51d72e50-requests-q8"
         },
         {
           "engine": "gufo",
@@ -300,18 +300,18 @@
           "status": "measured",
           "metrics": {
             "request_median_s": {
-              "value": 0.441965
+              "value": 0.401948
             },
             "decisions_per_s": {
-              "value": 2.262624,
+              "value": 2.487887,
               "digits": 1
             },
             "input_tok_s": {
-              "value": 2753.613811,
+              "value": 3027.758589,
               "digits": 0
             }
           },
-          "run": "gufo-2026-12-27-57df43d7-requests-q8"
+          "run": "gufo-2026-12-27-51d72e50-requests-q8"
         },
         {
           "engine": "gufo",
@@ -322,7 +322,7 @@
           },
           "status": "unsupported",
           "reason": "the model has no audio input",
-          "run": "gufo-2026-12-27-57df43d7-requests-q8"
+          "run": "gufo-2026-12-27-51d72e50-requests-q8"
         }
       ],
       "description": "One request at a time; the words are those of the text beside the questions, and a picture or a recording adds to them."
@@ -355,18 +355,18 @@
           "status": "measured",
           "metrics": {
             "request_median_s": {
-              "value": 0.153707
+              "value": 0.122133
             },
             "decisions_per_s": {
-              "value": 6.505878,
+              "value": 8.187783,
               "digits": 1
             },
             "input_tok_s": {
-              "value": 1203.587467,
+              "value": 1514.739812,
               "digits": 0
             }
           },
-          "run": "gufo-2026-12-27-57df43d7-requests-q4"
+          "run": "gufo-2026-12-27-51d72e50-requests-q4"
         },
         {
           "engine": "gufo",
@@ -378,18 +378,18 @@
           "status": "measured",
           "metrics": {
             "request_median_s": {
-              "value": 0.355573
+              "value": 0.268395
             },
             "decisions_per_s": {
-              "value": 2.812365,
+              "value": 3.725847,
               "digits": 1
             },
             "input_tok_s": {
-              "value": 1991.154745,
+              "value": 2637.899911,
               "digits": 0
             }
           },
-          "run": "gufo-2026-12-27-57df43d7-requests-q4"
+          "run": "gufo-2026-12-27-51d72e50-requests-q4"
         },
         {
           "engine": "gufo",
@@ -401,18 +401,18 @@
           "status": "measured",
           "metrics": {
             "request_median_s": {
-              "value": 1.832388
+              "value": 1.371842
             },
             "decisions_per_s": {
-              "value": 0.545736,
+              "value": 0.728947,
               "digits": 1
             },
             "input_tok_s": {
-              "value": 2515.296411,
+              "value": 3359.715734,
               "digits": 0
             }
           },
-          "run": "gufo-2026-12-27-57df43d7-requests-q4"
+          "run": "gufo-2026-12-27-51d72e50-requests-q4"
         },
         {
           "engine": "gufo",
@@ -424,18 +424,18 @@
           "status": "measured",
           "metrics": {
             "request_median_s": {
-              "value": 0.874942
+              "value": 0.628581
             },
             "decisions_per_s": {
-              "value": 18.286923,
+              "value": 25.45417,
               "digits": 1
             },
             "input_tok_s": {
-              "value": 2304.152298,
+              "value": 3207.225462,
               "digits": 0
             }
           },
-          "run": "gufo-2026-12-27-57df43d7-requests-q4"
+          "run": "gufo-2026-12-27-51d72e50-requests-q4"
         },
         {
           "engine": "gufo",
@@ -447,18 +447,18 @@
           "status": "measured",
           "metrics": {
             "request_median_s": {
-              "value": 0.551426
+              "value": 0.41861
             },
             "decisions_per_s": {
-              "value": 1.813479,
+              "value": 2.388857,
               "digits": 1
             },
             "input_tok_s": {
-              "value": 2207.003535,
+              "value": 2907.238619,
               "digits": 0
             }
           },
-          "run": "gufo-2026-12-27-57df43d7-requests-q4"
+          "run": "gufo-2026-12-27-51d72e50-requests-q4"
         },
         {
           "engine": "gufo",
@@ -469,7 +469,7 @@
           },
           "status": "unsupported",
           "reason": "the model has no audio input",
-          "run": "gufo-2026-12-27-57df43d7-requests-q4"
+          "run": "gufo-2026-12-27-51d72e50-requests-q4"
         }
       ],
       "description": "One request at a time; the words are those of the text beside the questions, and a picture or a recording adds to them."
@@ -493,11 +493,11 @@
           "status": "measured",
           "metrics": {
             "load_ready_s": {
-              "value": 9.783468,
+              "value": 9.034038,
               "digits": 2
             }
           },
-          "run": "gufo-2026-12-27-40163f29-loading"
+          "run": "gufo-2026-12-27-51d72e50-loading"
         },
         {
           "engine": "gufo",
@@ -507,11 +507,11 @@
           "status": "measured",
           "metrics": {
             "load_ready_s": {
-              "value": 5.998778,
+              "value": 5.956096,
               "digits": 2
             }
           },
-          "run": "gufo-2026-12-27-40163f29-loading"
+          "run": "gufo-2026-12-27-51d72e50-loading"
         }
       ]
     },
@@ -535,10 +535,10 @@
           "status": "measured",
           "metrics": {
             "peak_device_memory_bytes": {
-              "value": 43178246144
+              "value": 42630922240
             }
           },
-          "run": "gufo-2026-12-27-57df43d7-memory-q8"
+          "run": "gufo-2026-12-27-51d72e50-memory-q8"
         },
         {
           "engine": "gufo",
@@ -548,10 +548,10 @@
           "status": "measured",
           "metrics": {
             "peak_device_memory_bytes": {
-              "value": 41747161088
+              "value": 41208545280
             }
           },
-          "run": "gufo-2026-12-27-57df43d7-memory-q8"
+          "run": "gufo-2026-12-27-51d72e50-memory-q8"
         },
         {
           "engine": "gufo",
@@ -560,7 +560,7 @@
           },
           "status": "unsupported",
           "reason": "the model has no audio input",
-          "run": "gufo-2026-12-27-57df43d7-memory-q8"
+          "run": "gufo-2026-12-27-51d72e50-memory-q8"
         }
       ],
       "description": "Peak device memory of the server over its longest canonical text request, the 16-question one, or one with a picture or a recording."
@@ -585,10 +585,10 @@
           "status": "measured",
           "metrics": {
             "peak_device_memory_bytes": {
-              "value": 27209203712
+              "value": 26524745728
             }
           },
-          "run": "gufo-2026-12-27-57df43d7-memory-q4"
+          "run": "gufo-2026-12-27-51d72e50-memory-q4"
         },
         {
           "engine": "gufo",
@@ -598,10 +598,10 @@
           "status": "measured",
           "metrics": {
             "peak_device_memory_bytes": {
-              "value": 25640849408
+              "value": 25102163968
             }
           },
-          "run": "gufo-2026-12-27-57df43d7-memory-q4"
+          "run": "gufo-2026-12-27-51d72e50-memory-q4"
         },
         {
           "engine": "gufo",
@@ -610,7 +610,7 @@
           },
           "status": "unsupported",
           "reason": "the model has no audio input",
-          "run": "gufo-2026-12-27-57df43d7-memory-q4"
+          "run": "gufo-2026-12-27-51d72e50-memory-q4"
         }
       ],
       "description": "Peak device memory of the server over its longest canonical text request, the 16-question one, or one with a picture or a recording."
