@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <gufo/ext/json.hpp>
+#include <memory>
 #include <numbers>
 #include <sstream>
 #include <stdexcept>
@@ -149,13 +150,20 @@ struct Complex {
   }
 }
 
+// The arrays Analyze works in. They are not on its stack: clang for Windows
+// places them there 8 bytes off the alignment that its vector stores need.
+struct Room {
+  std::array<Complex, kFft> spectrum;
+  std::array<Lanes, kAudioMelBins> mel;
+};
+
 // The features of up to eight frames from `first` on.
 [[gnu::always_inline]] inline void Analyze(const Frontend& frontend,
                                            std::span<const float> waveform,
                                            std::size_t first,
-                                           std::size_t frames,
+                                           std::size_t frames, Room& room,
                                            float* features) {
-  std::array<Complex, kFft> spectrum;
+  auto& [spectrum, mel] = room;
   for (std::size_t j = 0; j < kFft; ++j) {
     Lanes& samples = spectrum[frontend.places[j]].real;
     samples = Lanes{};
@@ -169,7 +177,7 @@ struct Complex {
     }
   }
   Transform(frontend.roots, spectrum.data());
-  std::array<Lanes, kAudioMelBins> mel{};
+  mel.fill(Lanes{});
   for (std::size_t f = 0; f <= kFft / 2; ++f) {
     Lanes magnitude;
     Magnitude(spectrum[f], magnitude);
@@ -187,13 +195,14 @@ struct Complex {
 // The same operations, and so the same features, in fewer instructions.
 __attribute__((target("avx512f"))) void AnalyzeAvx512(
     const Frontend& frontend, std::span<const float> waveform,
-    std::size_t first, std::size_t frames, float* features) {
-  Analyze(frontend, waveform, first, frames, features);
+    std::size_t first, std::size_t frames, Room& room, float* features) {
+  Analyze(frontend, waveform, first, frames, room, features);
 }
 #endif
 void AnalyzeAny(const Frontend& frontend, std::span<const float> waveform,
-                std::size_t first, std::size_t frames, float* features) {
-  Analyze(frontend, waveform, first, frames, features);
+                std::size_t first, std::size_t frames, Room& room,
+                float* features) {
+  Analyze(frontend, waveform, first, frames, room, features);
 }
 }  // namespace
 
@@ -279,10 +288,11 @@ AudioFeatures ProcessAudio(std::span<const float> waveform,
   const std::size_t valid =
       std::min(frames, (waveform.size() + kHop - 1 - kFrame / 2) / kHop);
   std::fill_n(result.mask.begin(), valid, 1);
+  const auto room = std::make_unique<Room>();
   for (std::size_t first = 0; first < valid; first += kLanes) {
     if (is_cancelled && is_cancelled())
       throw std::runtime_error("embedding audio preprocessing cancelled");
-    analyze(frontend, waveform, first, std::min(kLanes, valid - first),
+    analyze(frontend, waveform, first, std::min(kLanes, valid - first), *room,
             result.values.data() + first * kAudioMelBins);
   }
   return result;
