@@ -183,9 +183,18 @@ struct Format<8> {  // Q8_0, eight 34-byte blocks per 256 values
                                                        int t) {
     const auto* words =
         reinterpret_cast<const uint32_t*>(b + 34 * t - (t & 1 ? 2 : 0));
+    return Words(*reinterpret_cast<const uint4*>(words),
+                 *reinterpret_cast<const uint4*>(words + 4), words[8]);
+  }
+  /* The same words of the block at byte `at` of `w`. */
+  static __device__ __forceinline__ SplitRaw LoadSplit(const OnceRead& w,
+                                                       uint32_t at, int t) {
+    at += 34 * t - (t & 1 ? 2 : 0);
+    return Words(w.Words4(at), w.Words4(at + 16), w.Word(at + 32));
+  }
+  static __device__ __forceinline__ SplitRaw Words(uint4 v0, uint4 v1,
+                                                   uint32_t last) {
     SplitRaw r;
-    const uint4 v0 = *reinterpret_cast<const uint4*>(words);
-    const uint4 v1 = *reinterpret_cast<const uint4*>(words + 4);
     r.r[0] = v0.x;
     r.r[1] = v0.y;
     r.r[2] = v0.z;
@@ -194,7 +203,7 @@ struct Format<8> {  // Q8_0, eight 34-byte blocks per 256 values
     r.r[5] = v1.y;
     r.r[6] = v1.z;
     r.r[7] = v1.w;
-    r.r[8] = words[8];
+    r.r[8] = last;
     return r;
   }
   static __device__ __forceinline__ void DecodeSplit(const SplitRaw& raw, int t,

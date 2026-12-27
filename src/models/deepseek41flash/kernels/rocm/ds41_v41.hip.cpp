@@ -4249,83 +4249,116 @@ extern "C" int ds41_v41_read_ahead(const ds41_v41_read_list* list,
   return launch_ok("read ahead");
 }
 
-/* ds41_v41_read_on: kOnBlocks workgroups take the listed weights' 32 KiB
- * pieces in turn, a word of every cache line, and hold each until the matvecs
- * have started within kOnLead bytes of it. The lead is what the 32 MiB cache
- * keeps beside the bytes just read (from 17 MiB the pieces evict each other
- * before their use). Pieces the matvecs reach within kOnMargin are left to
- * them. More workgroups take DRAM from the matvecs, which then finish later
- * than the pieces are worth: 8 were the fastest of 4 to 32. */
-constexpr uint32_t kOnBlocks = 8, kOnThreads = 256, kOnLine = 128;
-constexpr int64_t kOnPiece = (int64_t)kOnThreads * kOnLine;
-constexpr int64_t kOnLead = 12ll << 20, kOnMargin = 1ll << 20;
+/* ds41_v41_read_on: the waves of kOnTeams workgroups take parts of the listed
+ * weights in turn, a word of every cache line. They start one only while no
+ * matvec takes further rows (two looks at the meter agree), so they fill the
+ * gaps between matvecs and leave DRAM to them otherwise, and only within
+ * kOnLead bytes of the last row started, which is what the 32 MiB cache keeps
+ * beside the rest. They leave out the last of every kOnOf chunks: the matvec
+ * then has DRAM to read beside the cache and passes both rates. Parts a matvec
+ * has reached are left to it. Reading every chunk, 3 of 4 or 1 of 2 was slower.
+ */
+constexpr uint32_t kOnTeams = 12, kOnThreads = 256, kOnLine = 128;
+constexpr uint32_t kOnChunk = kOnThreads * kOnLine;
+constexpr uint32_t kOnPart = 32 * kOnLine;  // one wave's
+constexpr uint32_t kOnTake = 2, kOnOf = 3;
+constexpr int64_t kOnLead = 20ll << 20;
 /* Looks at the meter, about a microsecond each, without a change until the
  * launch gives up: the host then waits for an expert's read or for the peer. */
 constexpr uint32_t kOnPatience = 4096;
+
+/* The bytes of `next` a matvec reads, all its slots together. */
+__device__ __forceinline__ int64_t read_on_bytes(const ds41_v41_weights& next) {
+  return (int64_t)next.bytes * (next.up ? 2 : 1) * (next.ids ? next.slots : 1);
+}
+
 __global__ void __launch_bounds__(kOnThreads)
     read_on_kernel(ds41_v41_read_on_list list, const uint64_t* started,
                    uint64_t launched) {
+  const uint32_t part = __builtin_amdgcn_readfirstlane(threadIdx.x / 32);
+  const uint32_t lane = threadIdx.x % 32;
   int64_t seen = INT64_MIN / 2;  // started bytes, from `launched`
-  const auto look = [&] {
-    const uint64_t now =
-        __hip_atomic_load(started, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT) -
-        launched;
-    seen = (int64_t)(((uint64_t)__builtin_amdgcn_readfirstlane(
-                          (uint32_t)(now >> 32))
-                      << 32) |
-                     __builtin_amdgcn_readfirstlane((uint32_t)now));
+  int64_t reached = seen;        // the same without the entries not read
+  bool still = false;            // the last two looks agree
+  const auto ask = [&] {
+    return __hip_atomic_load(started, __ATOMIC_RELAXED,
+                             __HIP_MEMORY_SCOPE_AGENT);
   };
-  look();
+  const auto take = [&](uint64_t answer) {
+    const uint64_t now = answer - launched;
+    const auto to = (int64_t)(((uint64_t)__builtin_amdgcn_readfirstlane(
+                                   (uint32_t)(now >> 32))
+                               << 32) |
+                              __builtin_amdgcn_readfirstlane((uint32_t)now));
+    still = to == seen;
+    if (still)
+      return;
+    seen = to;
+    reached = to < 0 ? to : 0;
+    int64_t at = 0;
+    for (uint32_t e = 0; e < list.count && at < to; e++) {
+      const int64_t bytes = read_on_bytes(list.next[e]);
+      if (list.next[e].w || list.next[e].table)
+        reached += to - at < bytes ? to - at : bytes;
+      at += bytes;
+    }
+  };
+  take(ask());
   int64_t at = 0;  // where the entry starts among the bytes after `launched`
+  int64_t listed = 0;  // the same without the entries not read
   uint32_t turn = 0;
   for (uint32_t e = 0; e < list.count; e++) {
     const ds41_v41_weights& next = list.next[e];
-    const uint32_t ways = next.up ? 2 : 1;
-    const uint32_t slots = next.ids ? next.slots : 1;
-    const int64_t matrix = (int64_t)next.bytes * ways;
+    const int64_t bytes = read_on_bytes(next);
     if (next.w || next.table) {
-      const uint32_t pieces = (uint32_t)(next.bytes / kOnPiece) * ways;
-      for (uint32_t s = 0; s < slots; s++, turn += pieces) {
-        const uint8_t* w = static_cast<const uint8_t*>(next.w);
-        bool known = !next.ids;
-        for (uint32_t p =
-                 (blockIdx.x + kOnBlocks - turn % kOnBlocks) % kOnBlocks;
-             p < pieces; p += kOnBlocks) {
-          const int64_t from = at + s * matrix + p * kOnPiece;
-          for (uint32_t same = 0; from >= seen + kOnLead;) {
-            const int64_t before = seen;
-            __builtin_amdgcn_s_sleep(2);
-            look();
-            same = seen == before ? same + 1 : 0;
+      const uint32_t ways = next.up ? 2 : 1;
+      const uint32_t slots = next.ids ? next.slots : 1;
+      const uint32_t chunks = (uint32_t)(next.bytes / kOnChunk) * ways;
+      for (uint32_t s = 0; s < slots; s++, turn += chunks) {
+        const uint8_t* w =
+            next.ids ? nullptr : static_cast<const uint8_t*>(next.w);
+        for (uint32_t c = 0; c < chunks; c++) {
+          const uint32_t nth = turn + c;
+          if (nth % kOnOf >= kOnTake ||
+              (nth / kOnOf * kOnTake + nth % kOnOf) % kOnTeams != blockIdx.x)
+            continue;
+          const int64_t in = s * (int64_t)next.bytes * ways + c * kOnChunk;
+          const auto passed = [&] { return at + in + kOnChunk <= seen; };
+          uint32_t same = 0;
+          while (!passed() && !(still && listed + in < reached + kOnLead)) {
+            __builtin_amdgcn_s_sleep(1);
+            take(ask());
+            same = still ? same + 1 : 0;
             if (same == kOnPatience)
               return;
           }
-          if (from + kOnPiece <= seen + kOnMargin) {
-            look();
+          if (passed())
             continue;
-          }
-          if (!known) {
+          if (!w) {
             const int32_t id = __builtin_amdgcn_readfirstlane(__hip_atomic_load(
                 next.ids + s, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT));
             if (id < 0)
               break;
-            w = next.table ? static_cast<const uint8_t*>(next.table[id])
-                           : w + (uint64_t)id * next.bytes;
-            known = true;
+            w = next.table
+                    ? static_cast<const uint8_t*>(next.table[id])
+                    : static_cast<const uint8_t*>(next.w) + id * next.bytes;
+            if (!w)
+              break;
           }
-          if (!w)
-            break;
-          const uint8_t* const piece =
-              (p % ways ? static_cast<const uint8_t*>(next.up) : w) +
-              p / ways * kOnPiece;
-          const uint32_t v = __hip_atomic_load(
-              reinterpret_cast<const uint32_t*>(piece + threadIdx.x * kOnLine),
+          const uint8_t* const from =
+              (c % ways ? static_cast<const uint8_t*>(next.up) : w) +
+              (uint64_t)(c / ways) * kOnChunk + part * kOnPart;
+          const uint32_t word = __hip_atomic_load(
+              reinterpret_cast<const uint32_t*>(from + lane * kOnLine),
               __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_WAVEFRONT);
-          asm volatile("" : : "v"(v));
+          const uint64_t answer = ask();
+          asm volatile("" : : "v"(word));
+          take(answer);
         }
       }
+      listed += bytes;
     }
-    at += matrix * slots;
+    at += bytes;
   }
 }
 
@@ -4355,8 +4388,8 @@ extern "C" int ds41_v41_read_on(const ds41_v41_read_on_list* list) {
   uint64_t* const started = ds41_meter_started();
   if (!stream || !started || list->count == 0)
     return 0;
-  read_on_kernel<<<kOnBlocks, kOnThreads, 0, stream>>>(*list, started,
-                                                       ds41_meter_launched());
+  read_on_kernel<<<kOnTeams, kOnThreads, 0, stream>>>(*list, started,
+                                                      ds41_meter_launched());
   return launch_ok("read on");
 }
 

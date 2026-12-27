@@ -138,6 +138,8 @@ __device__ __forceinline__ void gemv_rows(
        * four where eight waves share a row (o_a, o_b and gate/up 3-5%). */
       using RawT = typename F::SplitRaw;
       const auto row_sum = [&](const uint8_t* matrix) {
+        const OnceRead weights(matrix);
+        const auto row_at = (uint32_t)offset;
         constexpr int U = S == 8 ? 2 : 4;
         float sum = 0.0f;
         uint32_t blk = slice;
@@ -145,8 +147,8 @@ __device__ __forceinline__ void gemv_rows(
           RawT r[U];
 #pragma unroll
           for (int u = 0; u < U; ++u)
-            r[u] = F::LoadSplit(
-                matrix + (uint64_t)(blk + u * S) * F::kBlockBytes, t);
+            r[u] = F::LoadSplit(weights,
+                                row_at + (blk + u * S) * F::kBlockBytes, t);
 #pragma unroll
           for (int u = 0; u < U; ++u) {
             float wv[32];
@@ -157,14 +159,14 @@ __device__ __forceinline__ void gemv_rows(
         for (; blk < blocks_per_row; blk += S) {
           float wv[32];
           F::DecodeSplit(
-              F::LoadSplit(matrix + (uint64_t)blk * F::kBlockBytes, t), t, wv);
+              F::LoadSplit(weights, row_at + blk * F::kBlockBytes, t), t, wv);
           sum = F::Dot(sum, wv, t, xr + blk * 256);
         }
         return sum;
       };
-      acc[0] = row_sum(base);
+      acc[0] = row_sum(second ? w2 : w);
       if constexpr (kSwiGLU)
-        acc_up[0] = row_sum(w_up + offset);
+        acc_up[0] = row_sum(w_up);
     } else
 #pragma unroll 2
       for (uint32_t blk = slice; blk < blocks_per_row; blk += S) {

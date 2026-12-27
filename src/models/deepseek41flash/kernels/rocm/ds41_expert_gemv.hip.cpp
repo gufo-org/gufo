@@ -1056,6 +1056,19 @@ struct Format<39> {
 #pragma unroll
     for (int i = 0; i < 5; ++i)
       w[i] = a[i];
+    return Unpack(w, off);
+  }
+  /* The same words of the block at byte `at` of `w`. */
+  static __device__ __forceinline__ Raw
+  Load(const ds41_gemv_tasks::OnceRead& weights, uint32_t at, int t) {
+    const int off = 17 * t;
+    at += off & ~3;
+    const uint4 a = weights.Words4(at);
+    const uint32_t w[5] = {a.x, a.y, a.z, a.w, weights.Word(at + 16)};
+    return Unpack(w, off);
+  }
+  static __device__ __forceinline__ Raw Unpack(const uint32_t (&w)[5],
+                                               int off) {
     const uint32_t lead = static_cast<uint32_t>(off & 3);
     Raw r;
     r.e = (w[0] >> (8 * lead)) & 0xFFu;
@@ -1253,6 +1266,8 @@ __global__ void __launch_bounds__(kWave* kWaves)
             ? (kTable ? table_row(w_up_table, id) + row_bytes : w_up + offset)
         : kPair ? base + 4 * row_stride
                 : nullptr;
+    const ds41_gemv_tasks::OnceRead weights(
+        kTable ? table_row(w_table, id) : w + (uint64_t)id * expert_bytes);
     float acc = 0.0f;
     float acc_up = 0.0f;
     uint32_t blk = 0;
@@ -1261,7 +1276,11 @@ __global__ void __launch_bounds__(kWave* kWaves)
       typename F::Raw raw_up[kTwo ? U : 1];
 #pragma unroll
       for (int u = 0; u < U; ++u) {
-        raw[u] = F::Load(base + (uint64_t)(blk + u) * F::kBlockBytes, t);
+        if constexpr (kType == 39 && !kTwo)
+          raw[u] = F::Load(weights,
+                           (uint32_t)row_bytes + (blk + u) * F::kBlockBytes, t);
+        else
+          raw[u] = F::Load(base + (uint64_t)(blk + u) * F::kBlockBytes, t);
         if constexpr (kTwo)
           raw_up[u] =
               F::Load(base_up + (uint64_t)(blk + u) * F::kBlockBytes, t);
@@ -1403,21 +1422,20 @@ __global__ void __launch_bounds__(kWave* kWaves) expert_row_pair_kernel(
   const int t = lane % 8;
   const uint32_t block = lane / 8;
   const uint32_t blocks_per_row = k / 256;
-  const uint64_t offset = (uint64_t)row * blocks_per_row * F::kBlockBytes;
+  const uint32_t offset = row * blocks_per_row * F::kBlockBytes;
   const float* xt = x + (uint64_t)(slot / slots_per_x) * x_slot + 32 * t;
   const Iq2Tab tab{nullptr, nullptr};
   float sum[2];
 #pragma unroll
   for (int s = 0; s < 2; ++s) {
-    const uint8_t* base =
-        (kTable ? table_row(s ? w_up_table : w_table, id)
-                : (s ? w_up : w) + (uint64_t)id * expert_bytes) +
-        offset;
+    const ds41_gemv_tasks::OnceRead weights(
+        kTable ? table_row(s ? w_up_table : w_table, id)
+               : (s ? w_up : w) + (uint64_t)id * expert_bytes);
     float acc = 0.0f;
     for (uint32_t b = block; b < blocks_per_row; b += kRowBlocks) {
 #pragma clang fp reassociate(off)
       const float p =
-          F::Acc(0.0f, F::Load(base + (uint64_t)b * F::kBlockBytes, t), t,
+          F::Acc(0.0f, F::Load(weights, offset + b * F::kBlockBytes, t), t,
                  xt + b * 256, nullptr, tab);
       const float p1 = XorLane<8>(p);
       acc += p;
