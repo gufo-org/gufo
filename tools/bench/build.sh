@@ -77,6 +77,7 @@ for t in "${targets[@]}"; do
         "$src" -ef tools/qwen27b/prefill_gemm_bench.hip ]]; then
     native_sources+=(src/families/qwen/kernels/small_batch_wave64.hip)
     native_sources+=(src/families/qwen/kernels/small_batch_quant16_wave64.hip)
+    native_sources+=(src/families/qwen/kernels/bf16_prefill_wave64.hip)
   fi
   if [[ "$src" -ef tools/qwen27b/prefill_gemm_bench.hip ]]; then
     native_sources+=(src/families/qwen/kernels/prefill_quant_wave64.hip)
@@ -93,6 +94,8 @@ for t in "${targets[@]}"; do
         native_extra=()
         if [[ "$unit" == src/families/qwen/kernels/small_batch_quant16_wave64.hip ]]; then
           native_extra+=(-Xarch_device -mllvm=-amdgpu-sched-strategy=iterative-ilp)
+        elif [[ "$unit" == src/families/qwen/kernels/bf16_prefill_wave64.hip ]]; then
+          native_extra+=(-fno-slp-vectorize)
         fi
         "${compile[@]}" -DENGINE_ENABLE_HIP=1 -mwavefrontsize64 \
           "${native_extra[@]}" \
