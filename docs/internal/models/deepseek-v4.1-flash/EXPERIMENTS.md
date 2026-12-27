@@ -46,7 +46,6 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Decode | `Q8_0` matrices whose values all came from FP8 weights are packed at load to 28 bytes per 32 values instead of 34 (`DS41_V41_Q8_LEVELS`). The loader decodes every value again and keeps `Q8_0` where one differs. Rows whose length is a multiple of 512 bytes are 32 bytes apart, since their first lines fell on the same memory channels | Every large `Q8_0` matrix of `UD-Q4_K_XL` packs without loss, so one token reads 18% fewer bytes of them; `q8_levels` checks the kernels bit for bit against `Q8_0` |
 | Decode | A kernel on a low-priority stream reads the next weights into the last level cache, at most 24 MiB ahead and three of every five 32 KiB chunks, while the main stream waits or runs small kernels. It paces itself by a count of the weight bytes that matvecs have started, so its list must name every counted matvec in launch order; it stops when that count stands still | Reads fill the gaps that earlier prefetches could not, because those ran at fixed places and pushed out what the matvecs needed. The list covers the experts' routes, the Engram projections, the index layers, the head's sketch and the next token's first layer |
 | Decode | On the layers that build or query the index, the compressor's and indexer's small kernels run beside `q_b`: they wait for each other on the device (`ds41_v41_ticket`) and `q_b` is launched behind them without the stream's barrier | Pair, extra time over a plain layer: KV and index layers ~150 → ~75 us, index layers ~90 → ~35 us |
-| DSpark | Q2_S64 draft head: accumulator columns unrolled (a runtime column loop kept 20 accumulators in scratch) and columns past n repeat the last token instead of a per-column guard | Bit-identical at every width 2-20 (new test); 129280 x 5120: n=4 1.07 → 0.89 ms, n=8 1.45 → 1.16, n=16 2.12 → 1.65, n=20 4.22 → 1.87 |
 | Streaming | Expert reads are 1 MiB tasks cut at 4 KiB file offsets over 16 workers, not 32 MiB tasks over 8: a missed expert's piece was one worker's single-stream read (3 MB through dm-crypt: 4.2 ms whole, 2.0 ms as three parallel reads). Pinned bounce buffers 256 → 16 MiB | Same bytes (store tests pass). UD-IQ2_XXS, 32 GiB cache, two alternated pairs: tg128 7.40/7.29 → 8.71/8.78 tok/s, pp2048 225/226 → 233/242, host wait 97/99 → 82/81 ms per token; 96 GiB cache: seed read 33.5 → 28.0 s, tg256 16.71 → 17.44 |
 | Summed routed LoRA updates | Prefill adds a token's six expert updates to the shared output in one write | 252 → 90 ms per 8.5K-token prefill, rank 1; prefill cost −3.8% → −1.7% |
 | Decode | After a launch that streams at least 14 MiB, an empty kernel launched with `hipExtAnyOrderLaunch`: the next ordered kernel starts ~4 us sooner after a long one (6.5 us gap, 10.6 us after ms-long kernels, against 1.8 us normally). Smaller launches skip it, where the packet costs 0.2-1.8 us | Bit-identical (greedy output hash). `UD-Q2_K_XL` tg128 19.26/19.22/19.34 → 19.45/19.55/19.58 tok/s |
@@ -93,7 +92,7 @@ Replies are identical throughout.
 | DSpark | Drafts verified with decode numerics: output never changes | Greedy +21% on a document, +61-67% on code (M5) |
 | DSpark | Greedy width from the learned plain-step and draft cost, reset per request | Streamed chat +4-7% (E87, E99) |
 | DSpark | Greedy and keyed cycles estimate each draft's acceptance from the confidence head and the draft's lead over the runner-up | Logistic fit over 1,792 full-width cycles of eight kinds of text; separate greedy and sampled fits agree |
-| DSpark | Draft-only `Q2_S64` head, MALL-resident `Q4_M256` Markov selection reranked against the target head's top 128 | E139 |
+| DSpark | The draft head is one bit a weight with a mean magnitude per 256 weights, and takes its inputs as 4-bit integers (`ds41_draft_head.hip.cpp`). Its scores and a 4-bit Markov table choose 256 candidates, which the exact head and Markov rows decide | Reads 88 MB instead of 186. The two hosts of the unequal pair, us at 1 / 5 / 10 / 20 rows: 831 / 978 / 1,107 / 1,417 → 386 / 417 / 568 / 830, and 809 / 904 / 1,008 / 1,293 → 380 / 414 / 536 / 794. 16,774 draft rows against the tokens that came: 73.19% accepted before, 73.44% now, 73.43% with the whole exact head |
 | Prompt lookup | Up to 15 copied tokens verified in one 16-row batch | Repeated-source rename 58.5 → 67.6 tok/s (E15) |
 | Concurrency | One joint verification and one drafter pass for concurrent sessions | Mixed text C8 44.7 → 57.8 tok/s (E27, E42) |
 | Sampling | Device draws for verification, top-p totals and grammar-masked selections | E12, E88, E131 |
@@ -189,6 +188,10 @@ setup is in [ROCM.md](ROCM.md#tp2-pair).
 | Decode | Each rank selects its best token, or its best draw, from its half of the output head and the ranks exchange only those keys, instead of gathering 517 KB of logits | A plain draw uses the noise of one host, so a pair's sampled text is one host's, with and without DSpark |
 | Link | The device is touched every 25 us while a rank waits for the other, on the exchanges and on the control link: the USB4 controller sleeps after ~60 us without traffic, and the next send then takes 15-22 us longer | Rank 1 polls the control link for up to 2 ms before it sleeps on it, since the next step usually arrives ~100 us after the last |
 | Link | Each connection sends one 64 KiB message each way before the ranks load. The USB4 driver allocates 2 MiB of contiguous memory per cable and direction at the first message that needs it, and a message up to 4 KiB uses one cable only | Without it, a streaming rank 0 broke the pair at its first 3,331-token prompt (`page allocation failure: order:9` in `tbv_dmabuf_tx_work`, then `Work Request Flushed Error`); with it, the same prompts up to 38,896 tokens ran on both role assignments |
+| Decode | Small matvecs are read ahead whole, and so are the experts that the layer's own input suggests before the router has run, for one row and for a verification's | December 27, unequal pair, plain: +2.8% together (+2.0% and +0.9%) |
+| DSpark | A verification's small kernels run beside its matvecs, as a plain step's do: the compressor's and indexer's rows in one launch each beside `q_b`, the exchange's columns over several workgroups | December 27, unequal pair, 400 greedy tokens: code 42.6-46.1 → 49.0-51.5, story 33.3-37.0 → 37.2-39.6 tok/s, same text |
+| DSpark | The drafter's pass: the one-bit head, one kernel per Markov selection instead of two, the new features projected and stored in five launches instead of thirteen, and a read-ahead of its own that starts at the end of the verification | December 27: 4.60 → 4.10 ms |
+| DSpark | One session's block has three rows, four or five while its last blocks were accepted that far. A block's attention is not causal, so the first drafts lose a little without the rows behind them | December 27, 28 texts: draft 1 / 2 accepted 73.9 / 70.6% with five rows, 73.6 / 70.1% with three. Drafter median 4.10 → 3.70 ms; story 36.8-39.9 → 37.9-41.2 tok/s, code unchanged (49.0-52.7) |
 | Prefill | A prompt's first pass keeps the pair's full 8,192 rows. A cap of 2,048 rows, meant for one host waiting for Engram rows, split a 2,821-token prompt into 2,048 + 773 rows and a 7,943-token one into 2,048 + 5,895, and a pass costs about the same whatever its rows | With the cap (another pair, warm repeats): 1.64 → 1.78 s and 3.79 → 3.91 s, so 120-140 ms at either length. The cap is gone for a pair, not yet timed on one. The dense FP16 kernels of the same change are not slower at a rank's halved shapes: 5-8% less time per layer at 2,821, 7,943 and 8,192 rows on one GPU, `Q8_0` and `Q6_K`, same hashes |
 | Link | The communicator's device blocks in its host waits instead of spinning (`hipDeviceScheduleBlockingSync`): HIP's spinning host waits held off the per-CPU work that completes USB4 transfers | Pipelined ≤ 64 KiB exchanges, p99 1-8 ms → 80-350 µs; p50 unchanged at 17-40 µs |
 | Link | Every message up to 32 KiB travels at 32 KiB: the USB4 driver keeps its receive credit only for a send of the previous send's length, and a length change costs a release, a handshake round trip and a 1-2 ms sleep when the peer is busy | Decode 18-19 → 23.5-24.1 tok/s |
@@ -287,6 +290,21 @@ Rejected or not taken:
   C2 was never entered, and two requests ran at 35.62 and 35.56 tok/s against
   35.56 and 35.38 without. Threads that kept those CPUs busy instead
   (`SCHED_IDLE`, `mwaitx`) cost a third of the speed, 35 → 22 tok/s.
+- **Other read-ahead settings** (plain decode or verification, December 27): a
+  lead of 32 MiB, four of five chunks, longer runs of chunks, more workgroups,
+  a lead counted in bytes actually read, or reads only while no matvec runs:
+  equal or slower. A reader beside every matvec: 29-33 tok/s. Reading on past
+  the experts: nothing. A reader that measures its patience with the wall clock
+  slows every kernel five to seven times; one that counts its own iterations
+  gives up too early beside a loaded memory.
+- **Whole-line reads in the several-row expert kernels**, as in the one-row
+  ones: slower, with and without non-temporal loads.
+- **Guessed experts of several rows** read one row's after the other's, or on
+  the larger host only: at most 1%.
+- **The whole attention half as one chain of waiting launches**: no gain.
+- **Rows of `o_b` moved to the larger host**: at most 0.5%.
+- **Entropy coding of the weights**: FP8 levels need 6.1 bits against the 6.4
+  that a fixed code reaches, `MXFP4` codes 3.89 of their 4.
 - **Lane-parallel Sinkhorn in the small HC mix**: 12.2 → 8.1 µs at `-O3`,
   but the release build's `-ffast-math` serial loop is already 7.2 µs, and the
   lane version was slower and not bit-identical.
@@ -667,6 +685,16 @@ Exact options not taken:
   draft accepted 72%. Draft trees, several drafts per position and pipelined
   drafting (surveyed: SpecTr, traversal verification, DDTree, PEARL) all
   spend rows below that bar or a drafter pass that is 7% of a cycle.
+- DSpark drafter, by what 16,774 recorded draft rows would have proposed
+  (December 27, 2026): a draft vocabulary of the 24,000 to 65,000 most frequent
+  tokens loses 4-13% of the accepted drafts; a one-bit head over the 3,840,
+  3,072, 2,560 or 2,048 strongest columns accepts 73.3, 72.8, 72.1 or 70.7%
+  against 73.4% with all 5,120; candidates chosen without the Markov bias lose
+  more; 3-bit inputs lose 0.05 points. 8-bit inputs make the one-bit head slower
+  than the two-bit one at 20 rows, since it then waits for its arithmetic.
+  Keeping the drafts left over from a rejected block, dropping a verification's
+  rows once an earlier one is known to fail, and refitting the acceptance
+  estimate gain at most 1%.
 - Direction adapters (E97) are not part of the core engine.
 - Routed gate/up prefill kernel variants, all bit-identical and slower at
   8,192 tokens (`IQ2_XXS` 60.5 ms): a branch-free body for tiles with all

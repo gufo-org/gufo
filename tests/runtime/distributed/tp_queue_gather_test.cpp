@@ -311,12 +311,15 @@ int Run() {
       QueueGatherCase(&shared, {{3, 6, 4, 2}, {2, 333, 7, 4}, {2, 1, 3, 2}}) !=
           0 ||
       // One launch per exchange: decode's F32 blocks, split unevenly, a block
-      // one rank sends alone, and one past the size of a single launch.
+      // one rank sends alone, and rows that take several workgroups; then one
+      // past the size of a single launch.
       QueueGatherCase(&shared, {{1, 2176, 128, 4}, {6, 768, 1536, 4}}) != 0 ||
       QueueGatherCase(&shared, {{1, 2560, 2560, 4}}) != 0 ||
       QueueGatherCase(&shared, {{2, 6144, 0, 4}}) != 0 ||
       QueueGatherCase(&shared, {{3, 0, 333, 4}, {5, 7, 1, 4}}) != 0 ||
-      QueueGatherCase(&shared, {{1, 64768, 64512, 4}}) != 0) {
+      QueueGatherCase(&shared, {{6, 4096, 4096, 4}, {6, 2560, 2560, 4}}) != 0 ||
+      QueueGatherCase(&shared, {{1, 64768, 64512, 4}}) != 0 ||
+      QueueGatherCase(&shared, {{2, 70000, 70000, 4}}) != 0) {
     return 1;
   }
   // A prefill pass's halves in flight together: attention output rows of

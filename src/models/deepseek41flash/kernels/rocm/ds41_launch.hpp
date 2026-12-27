@@ -70,6 +70,17 @@ __device__ __forceinline__ void ds41_ticket_wait(const uint32_t* done,
   __builtin_amdgcn_s_dcache_inv();
 }
 
+/* `p`, for data that nothing writes from here to the end of the kernel: a
+ * wave's uniform loads of it stay scalar. Behind an atomic (a wait, the meter)
+ * the compiler otherwise takes them all by vector loads, since the atomic may
+ * have changed them. */
+template<typename T>
+__device__ __forceinline__ const T* ds41_settled(const T* p) {
+  auto at = reinterpret_cast<uintptr_t>(p);
+  asm volatile("" : "+s"(at));  // no load moves ahead of the atomics before it
+  return (const T*)(const __attribute__((address_space(4))) T*)at;
+}
+
 /* What a kernel does for a ticket: waits until `done` has counted `count` steps
  * (null: its launch waited), then counts its workgroups into `post` (null: no
  * ticket). */
@@ -87,23 +98,36 @@ __device__ __forceinline__ void ds41_steps_post(const ds41_launch_steps& s) {
     ds41_ticket_post_group(s.post);
 }
 
-/* An ordinary launch of a kernel whose last parameter is its steps, or with a
- * ticket an unordered one behind the ticket's steps, to which it adds its own.
+/* An ordinary launch of a kernel whose last parameter is its steps, or with
+ * `after` an unordered one behind that ticket's steps. It adds its own to
+ * `post`, if set. A ticket counts whichever steps end first: launches beside
+ * each other that post wait for all the steps posted before them. */
+template<typename... Params, typename... Args>
+void ds41_launch_steps_between(const ds41_v41_ticket* after,
+                               ds41_v41_ticket* post, void (*kernel)(Params...),
+                               dim3 grid, dim3 block, Args... args) {
+  const ds41_launch_steps steps{after ? after->done : nullptr,
+                                after ? after->count : 0,
+                                post ? post->done : nullptr};
+  if (after)
+    (void)ds41_launch_unordered(kernel, grid, block, args..., steps);
+  else
+    kernel<<<grid, block>>>(args..., steps);
+  if (post && hipPeekAtLastError() == hipSuccess)
+    post->count += grid.x * grid.y * grid.z;
+}
+
+/* An ordinary launch, or with a ticket one behind its steps that adds to them.
  */
 template<typename... Params, typename... Args>
 void ds41_launch_steps_on(ds41_v41_ticket* ticket, void (*kernel)(Params...),
                           dim3 grid, dim3 block, Args... args) {
-  if (ticket)
-    (void)ds41_launch_ticket(
-        ticket, grid.x * grid.y * grid.z, kernel, grid, block, args...,
-        ds41_launch_steps{ticket->done, ticket->count, ticket->done});
-  else
-    kernel<<<grid, block>>>(args..., ds41_launch_steps{});
+  ds41_launch_steps_between(ticket, ticket, kernel, grid, block, args...);
 }
 
-/* The meter ds41_v41_read_on paces itself by: the weight bytes that one-token
- * matvecs have started to read. Every workgroup of such a launch adds its
- * share, whether it has rows to compute or not. */
+/* The meter ds41_v41_read_on paces itself by: the weight bytes that the matvecs
+ * of a few tokens have started to read. Every workgroup of such a launch adds
+ * its share, whether it has rows to compute or not. */
 struct ds41_read_meter {
   uint64_t* started;
   uint32_t group_bytes;

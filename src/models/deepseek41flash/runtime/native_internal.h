@@ -48,7 +48,7 @@ struct ds41_engine {
    * (ds41_engine_prepare_head_sketch). */
   void* head_sketch;
   void* head_scratch;
-  /* A resident TP2 rank's route sketches, one after the other by layer, and
+  /* A TP2 rank's route sketches, one after the other by layer, and
    * [layer][DS41_V41_ROUTE_GUESSES] guessed experts, or NULL
    * (ds41_engine_prepare_route_guesses). */
   void* route_sketches;

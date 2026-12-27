@@ -1044,6 +1044,70 @@ bool OverlappedChainCase(const TypeCase& t, int slices_b, std::mt19937& rng) {
   return ok;
 }
 
+/* Matvecs of several tokens beside each other, each with an area of its own,
+ * and one behind them that reads what they wrote, against the same matvecs one
+ * after the other. */
+bool BesideCase(const TypeCase& t, int tokens, std::mt19937& rng) {
+  constexpr int kBeside = DS41_V41_GEMV_AREAS - 1, kRounds = 40;
+  constexpr int kIn = 1024, kOut = 512;
+  const auto weights = [&](int m, int k) {
+    return Device(
+        RandomBlocks(t, static_cast<std::size_t>(m) * k / t.block_values, rng));
+  };
+  std::normal_distribution<float> normal;
+  std::vector<float> x(static_cast<std::size_t>(tokens) * kIn);
+  for (auto& v : x)
+    v = normal(rng);
+  float* dx = Device(x);
+  uint8_t *first = weights(kIn, kIn), *w[kBeside] = {};
+  float *mid = nullptr, *y[2] = {};
+  const std::size_t total = static_cast<std::size_t>(kBeside) * tokens * kOut;
+  ds41_v41_ticket ticket{};
+  bool ok = dx && first &&
+            Alloc(&mid, sizeof(float) * tokens * kIn) == hipSuccess &&
+            Alloc(&y[0], sizeof(float) * total) == hipSuccess &&
+            Alloc(&y[1], sizeof(float) * total) == hipSuccess &&
+            Alloc(&ticket.done, sizeof(uint32_t)) == hipSuccess &&
+            hipMemset(ticket.done, 0, sizeof(uint32_t)) == hipSuccess;
+  for (auto& matrix : w)
+    ok = (matrix = weights(kOut, kIn)) && ok;
+  int wrong = 0;
+  for (int round = 0; ok && round < kRounds; ++round) {
+    for (const bool beside : {false, true}) {
+      // The last round's inputs are gone before the matvecs read this one's.
+      ok = ok &&
+           hipMemset(mid, round, sizeof(float) * tokens * kIn) == hipSuccess &&
+           ds41_v41_gemv(t.type, first, dx, mid, kIn, kIn, 0, 8, tokens, kIn,
+                         kIn, nullptr, beside ? &ticket : nullptr) == 0;
+      const ds41_v41_ticket after = ticket;
+      for (int b = 0; ok && b < kBeside; ++b)
+        ok = ds41_v41_gemv(
+                 t.type, w[b], mid,
+                 y[beside] + static_cast<std::size_t>(b) * tokens * kOut, kOut,
+                 kIn, 0, 8, tokens, kIn, kOut, beside ? &after : nullptr,
+                 beside ? &ticket : nullptr, beside ? b + 1 : 0) == 0;
+    }
+    if (ok) {
+      const auto want = Host(y[0], total), got = Host(y[1], total);
+      wrong += std::memcmp(want.data(), got.data(), sizeof(float) * total) != 0;
+    }
+  }
+  uint32_t counted = 0;
+  ok = ok && wrong == 0 &&
+       hipMemcpy(&counted, ticket.done, sizeof(counted),
+                 hipMemcpyDeviceToHost) == hipSuccess &&
+       counted == ticket.count;
+  std::printf("%d matvecs beside each other %-6s n=%d: %d rounds differ: %s\n",
+              kBeside, t.name, tokens, wrong, ok ? "identical" : "DIFFERENT");
+  for (auto* matrix : w)
+    (void)hipFree(matrix);
+  for (void* p : {static_cast<void*>(dx), static_cast<void*>(first),
+                  static_cast<void*>(mid), static_cast<void*>(y[0]),
+                  static_cast<void*>(y[1]), static_cast<void*>(ticket.done)})
+    (void)hipFree(p);
+  return ok;
+}
+
 bool DenseF16Case(const TypeCase& t, int M, int N, int K, int groups,
                   std::mt19937& rng) {
   const auto w = RandomBlocks(
@@ -1456,184 +1520,218 @@ bool RoutedF16Case(const TypeCase& t, int M, int K, int n_tokens, int n_experts,
   return e < 2e-3 && e16 < 2e-3 && ranged;
 }
 
-/* Every Q2_S64 token width against its single-token columns, bit for bit:
- * each width's kernel (2, 4, 5, 8, 10, 16, 20 columns, partial or exact)
- * keeps the n = 1 reduction order. */
-bool Q2S64TokensCase(const TypeCase& t, int M, int K, std::mt19937& rng) {
+/* The draft head's scores against the sketch's definition on the decoded
+ * weights, and every width against its single-input columns, bit for bit. */
+bool DraftHeadCase(const TypeCase& t, int M, int K, std::mt19937& rng) {
+  constexpr int kMax = static_cast<int>(DS41_V41_DRAFT_HEAD_INPUTS);
+  constexpr int kSuper = 256;
   const auto w =
       RandomBlocks(t, static_cast<std::size_t>(M) * K / t.block_values, rng);
-  constexpr int kMax = static_cast<int>(DS41_V41_Q2S64_MAX_TOKENS);
+  std::vector<float> values(static_cast<std::size_t>(M) * K);
+  bool ok = DequantizeRow(t.type, w.data(), values.data(), M * K);
   std::normal_distribution<float> normal;
   std::vector<float> x(static_cast<std::size_t>(kMax) * K);
   for (auto& v : x)
     v = normal(rng);
   auto* dw = Device(w);
   auto* dx = Device(x);
-  uint8_t* dq2 = nullptr;
+  uint8_t* sketch = nullptr;
   float *yn = nullptr, *y1 = nullptr;
-  bool ok = dw && dx &&
-            Alloc(&dq2, static_cast<std::size_t>(M) * (K / 256) *
-                            DS41_V41_Q2S64_BLOCK_BYTES) == hipSuccess &&
-            Alloc(&yn, static_cast<std::size_t>(M) * kMax * 4) == hipSuccess &&
-            Alloc(&y1, static_cast<std::size_t>(M) * kMax * 4) == hipSuccess &&
-            ds41_v41_quantize_q2s64(t.type, dw, dq2, M, K) == 0;
+  ok = ok && dw && dx &&
+       Alloc(&sketch, ds41_v41_draft_head_bytes(M, K)) == hipSuccess &&
+       Alloc(&yn, static_cast<std::size_t>(M) * kMax * 4) == hipSuccess &&
+       Alloc(&y1, static_cast<std::size_t>(M) * kMax * 4) == hipSuccess &&
+       ds41_v41_draft_head_encode(t.type, dw, sketch, M, K) == 0;
   for (int c = 0; ok && c < kMax; ++c)
     ok =
-        ds41_v41_gemv_q2s64(dq2, dx + static_cast<std::size_t>(c) * K,
+        ds41_v41_draft_head(sketch, dx + static_cast<std::size_t>(c) * K,
                             y1 + static_cast<std::size_t>(c) * M, M, K, 1) == 0;
   const auto one =
       ok ? Host(y1, static_cast<std::size_t>(M) * kMax) : std::vector<float>{};
-  for (const int n : {2, 3, 4, 5, 7, 8, 10, 13, 16, 17, 20}) {
-    bool same = ok && ds41_v41_gemv_q2s64(dq2, dx, yn, M, K, n) == 0;
+  double error = 0.0, size = 0.0;
+  for (int c = 0; ok && c < 2; ++c)
+    for (int r = 0; r < M; ++r) {
+      double want = 0.0;
+      for (int b = 0; b < K; b += kSuper) {
+        const float* wb = &values[static_cast<std::size_t>(r) * K + b];
+        const float* xb = &x[static_cast<std::size_t>(c) * K + b];
+        double magnitude = 0.0, top = 0.0, dot = 0.0;
+        for (int i = 0; i < kSuper; ++i) {
+          magnitude += std::fabs(wb[i]) / kSuper;
+          top = std::max<double>(top, std::fabs(xb[i]));
+        }
+        for (int i = 0; i < kSuper; ++i)
+          dot += (wb[i] >= 0.0f ? 1.0 : -1.0) * std::rint(xb[i] * 7.0 / top);
+        want += magnitude * top / 7.0 * dot;
+      }
+      error = std::max(
+          error, std::fabs(want - one[static_cast<std::size_t>(c) * M + r]));
+      size = std::max(size, std::fabs(want));
+    }
+  // FP16 scales, and inputs that round either way at a tie.
+  ok = ok && error < 5e-3 * size;
+  std::printf("draft head %-6s M=%d K=%d error %.2e of %.2e %s\n", t.name, M, K,
+              error, size, ok ? "ok" : "FAIL");
+  for (const int n : {2, 3, 5, 6, 10, 13, 20}) {
+    bool same = ok && ds41_v41_draft_head(sketch, dx, yn, M, K, n) == 0;
     if (same) {
       const auto got = Host(yn, static_cast<std::size_t>(M) * n);
       same = std::memcmp(got.data(), one.data(), got.size() * 4) == 0;
     }
-    std::printf("q2s64 tokens %-6s M=%d K=%d n=%d %s\n", t.name, M, K, n,
+    std::printf("draft head %-6s M=%d K=%d n=%d %s\n", t.name, M, K, n,
                 same ? "exact" : "DIFF");
     ok = same && ok;
   }
-  for (void* p :
-       {static_cast<void*>(dw), static_cast<void*>(dx), static_cast<void*>(dq2),
-        static_cast<void*>(yn), static_cast<void*>(y1)})
+  for (void* p : {static_cast<void*>(dw), static_cast<void*>(dx),
+                  static_cast<void*>(sketch), static_cast<void*>(yn),
+                  static_cast<void*>(y1)})
     if (p)
       (void)hipFree(p);
   return ok;
 }
 
-// Tests Q2_S64 head quantization, bit-invariance across n = 1..10, Q4_M256
-// Markov W2 quantization, and top-128 exact target-head reranking.
-bool Q2S64MarkovQ4Case(const TypeCase& t, int M, int K, std::mt19937& rng) {
+/* The draft rows' selection: the draft head and the 4-bit Markov W2 screen the
+ * vocabulary, alone and for two rows at once, and the exact rows decide. Two
+ * rows of each input stand out, as a model's best tokens do: the screen keeps
+ * the best two of 128 interleaved parts of the vocabulary, and would lose the
+ * best of rows that are all alike. */
+bool DraftSelectCase(const TypeCase& t, int M, int K, std::mt19937& rng) {
   const auto w =
       RandomBlocks(t, static_cast<std::size_t>(M) * K / t.block_values, rng);
   std::normal_distribution<float> normal;
-  constexpr int N = 5;
-  std::vector<float> x(static_cast<std::size_t>(N) * K);
+  constexpr int N = 2, R = 256;
+  std::vector<float> x(static_cast<std::size_t>(N) * K), mx(N * R);
   for (auto& v : x)
     v = normal(rng);
-  constexpr int R = 256;
-  std::vector<uint16_t> w2_h(static_cast<std::size_t>(M) * R);
-  std::vector<float> w2_f(static_cast<std::size_t>(M) * R);
-  for (std::size_t i = 0; i < w2_f.size(); ++i) {
-    const uint16_t h = RandomHalf(rng);
-    w2_h[i] = h;
-    const uint32_t sign = static_cast<uint32_t>(h & 0x8000u) << 16;
-    const uint32_t exp = (h >> 10) & 0x1fu;
-    const uint32_t mant = h & 0x3ffu;
-    const uint32_t bits = sign | ((exp + 112u) << 23) | (mant << 13);
-    std::memcpy(&w2_f[i], &bits, 4);
+  std::vector<float> values(static_cast<std::size_t>(M) * K);
+  bool ok = DequantizeRow(t.type, w.data(), values.data(), M * K);
+  for (int row = 0; row < 2 * N; ++row) {
+    const float* best = &values[static_cast<std::size_t>(rng() % M) * K];
+    double norm = 0.0;
+    for (int i = 0; i < K; ++i)
+      norm += static_cast<double>(best[i]) * best[i] / K;
+    for (int i = 0; i < K; ++i)
+      x[static_cast<std::size_t>(row / 2) * K + i] +=
+          best[i] / static_cast<float>(std::sqrt(norm));
   }
-  std::vector<float> mx(R);
   for (auto& v : mx)
     v = normal(rng);
+  std::vector<uint16_t> w2(static_cast<std::size_t>(M) * R);
+  for (auto& v : w2)
+    v = RandomHalf(rng);
+  const auto value = [](uint16_t h) {
+    _Float16 v;
+    std::memcpy(&v, &h, 2);
+    return static_cast<float>(v);
+  };
   auto* dw = Device(w);
   auto* dx = Device(x);
-  auto* dw2 = Device(w2_h);
+  auto* dw2 = Device(w2);
   auto* dmx = Device(mx);
-  uint8_t* dq2 = nullptr;
+  auto* d_draw = Device(std::vector<uint64_t>{4194304u, 41u});
+  uint8_t *sketch = nullptr, *scratch = nullptr;
   uint32_t* d_qs = nullptr;
-  uint64_t* d_draw = nullptr;
   uint16_t* d_sc = nullptr;
-  float *y_exact = nullptr, *y_approx5 = nullptr, *y_approx1 = nullptr;
+  float *y_exact = nullptr, *y = nullptr, *d_next = nullptr;
   int32_t* d_tok = nullptr;
   ds41_v41_proposal* d_prop = nullptr;
-  void* d_scratch = nullptr;
-  const std::size_t q2_bytes =
-      static_cast<std::size_t>(M) * (K / 256) * DS41_V41_Q2S64_BLOCK_BYTES;
-  const std::vector<uint64_t> draw_vec = {4194304u, 41u};
-  bool ok =
-      dw && dx && dw2 && dmx && Alloc(&dq2, q2_bytes) == hipSuccess &&
-      Alloc(&d_qs, static_cast<std::size_t>(M) * 32 * 4) == hipSuccess &&
-      Alloc(&d_sc, static_cast<std::size_t>(M) * 8 * 2) == hipSuccess &&
-      Alloc(&y_exact, static_cast<std::size_t>(M) * N * 4) == hipSuccess &&
-      Alloc(&y_approx5, static_cast<std::size_t>(M) * N * 4) == hipSuccess &&
-      Alloc(&y_approx1, static_cast<std::size_t>(M) * 4) == hipSuccess &&
-      Alloc(&d_tok, 4 * sizeof(int32_t)) == hipSuccess &&
-      Alloc(&d_prop, sizeof(ds41_v41_proposal)) == hipSuccess &&
-      Alloc(&d_scratch, DS41_V41_MARKOV_RERANK_SCRATCH_BYTES) == hipSuccess &&
-      (d_draw = Device(draw_vec)) != nullptr;
-  ok = ok && ds41_v41_quantize_q2s64(t.type, dw, dq2, M, K) == 0 &&
+  constexpr std::size_t kScratch = DS41_V41_MARKOV_RERANK_SCRATCH_BYTES;
+  ok = ok && dw && dx && dw2 && dmx && d_draw &&
+       Alloc(&sketch, ds41_v41_draft_head_bytes(M, K)) == hipSuccess &&
+       Alloc(&scratch, N * kScratch) == hipSuccess &&
+       Alloc(&d_qs, static_cast<std::size_t>(M) * 32 * 4) == hipSuccess &&
+       Alloc(&d_sc, static_cast<std::size_t>(M) * 8 * 2) == hipSuccess &&
+       Alloc(&y_exact, static_cast<std::size_t>(M) * N * 4) == hipSuccess &&
+       Alloc(&y, static_cast<std::size_t>(M) * N * 4) == hipSuccess &&
+       Alloc(&d_next, R * 4) == hipSuccess &&
+       Alloc(&d_tok, sizeof(int32_t)) == hipSuccess &&
+       Alloc(&d_prop, sizeof(ds41_v41_proposal)) == hipSuccess &&
+       ds41_v41_draft_head_encode(t.type, dw, sketch, M, K) == 0 &&
        ds41_v41_quantize_markov_q4(dw2, d_qs, d_sc, M) == 0 &&
        ds41_v41_gemv(t.type, dw, dx, y_exact, M, K, 0, 8, N, K, M) == 0 &&
-       ds41_v41_gemv_q2s64(dq2, dx, y_approx5, M, K, N) == 0 &&
-       ds41_v41_gemv_q2s64(dq2, dx + 2 * K, y_approx1, M, K, 1) == 0;
-  bool exact_bit_ok = false, greedy_ok = false, stoch_ok = false,
-       keyed_ok = false;
-  if (ok) {
-    const auto exact = Host(y_exact, static_cast<std::size_t>(M) * N);
-    const auto approx5 = Host(y_approx5, static_cast<std::size_t>(M) * N);
-    const auto approx1 = Host(y_approx1, static_cast<std::size_t>(M));
-    exact_bit_ok = std::memcmp(approx5.data() + static_cast<std::size_t>(2) * M,
-                               approx1.data(), M * sizeof(float)) == 0;
-    // Reference exact_logits[0] + W2_f16 @ mx
-    int32_t ref_arg = 0;
-    float ref_best = -INFINITY;
+       ds41_v41_draft_head(sketch, dx, y, M, K, N) == 0;
+  const auto exact = ok ? Host(y_exact, static_cast<std::size_t>(M) * N)
+                        : std::vector<float>{};
+  /* Selects row `row` from the candidates in scratch slot `slot`. */
+  const auto select = [&](int row, int slot, int selection,
+                          const uint64_t* draw, float temperature,
+                          int32_t* token, ds41_v41_proposal* proposal) {
+    return ds41_v41_markov_q4_finish(
+               t.type, dw, dx + static_cast<std::size_t>(row) * K, K, dw2,
+               dmx + row * R, selection, draw, temperature,
+               scratch + slot * kScratch, d_prop, d_tok, dw2, DS41_V41_ROW_F16,
+               d_next) == 0 &&
+           hipDeviceSynchronize() == hipSuccess &&
+           hipMemcpy(token, d_tok, 4, hipMemcpyDeviceToHost) == hipSuccess &&
+           hipMemcpy(proposal, d_prop, sizeof(*proposal),
+                     hipMemcpyDeviceToHost) == hipSuccess;
+  };
+  const auto screen = [&](std::vector<uint32_t> rows) {
+    ds41_v41_markov_screen_batch desc{};
+    for (const uint32_t r : rows)
+      desc.logit_row[desc.count++] = r;
+    return ds41_v41_markov_q4_screen(d_qs, d_sc, dmx + rows[0] * R, y, M, desc,
+                                     scratch) == 0;
+  };
+  for (int row = 0; row < N && ok; ++row) {
+    int32_t want = 0;
+    float best = -INFINITY;
     for (int r = 0; r < M; ++r) {
-      double b = 0.0;
+      double bias = 0.0;
       for (int c = 0; c < R; ++c)
-        b += static_cast<double>(w2_f[static_cast<std::size_t>(r) * R + c]) *
-             mx[c];
-      const float s = exact[r] + static_cast<float>(b);
-      if (s > ref_best) {
-        ref_best = s;
-        ref_arg = r;
+        bias += static_cast<double>(
+                    value(w2[static_cast<std::size_t>(r) * R + c])) *
+                mx[row * R + c];
+      const float s = exact[static_cast<std::size_t>(row) * M + r] +
+                      static_cast<float>(bias);
+      if (s > best) {
+        best = s;
+        want = r;
       }
     }
-    int32_t got_g = -1, got_s = -1;
+    int32_t token = -1;
     ds41_v41_proposal prop{};
-    if (ds41_v41_markov_q4_rerank(d_qs, d_sc, dmx, y_approx5, t.type, dw, dx, M,
-                                  K, 0, nullptr, 1.0f, d_scratch, nullptr,
-                                  d_tok, 1) == 0 &&
-        ds41_v41_markov_q4_rerank(d_qs, d_sc, dmx, y_approx5, t.type, dw, dx, M,
-                                  K, 1, d_draw, 1.0f, d_scratch, d_prop, d_tok,
-                                  2) == 0) {
-      (void)hipDeviceSynchronize();
-      int32_t toks[4] = {};
-      (void)hipMemcpy(toks, d_tok, sizeof(toks), hipMemcpyDeviceToHost);
-      (void)hipMemcpy(&prop, d_prop, sizeof(prop), hipMemcpyDeviceToHost);
-      got_g = toks[1];
-      got_s = toks[2];
-      greedy_ok = (got_g == ref_arg);
-      stoch_ok =
-          (prop.token >= 0 && prop.token == got_s && prop.ids[0] == ref_arg);
-      // A keyed row without noise (temperature 0, a greedy request), or with
-      // too little to reorder the candidates, proposes the argmax; its lead is
-      // a score.
-      keyed_ok = true;
-      for (const float temperature : {0.0f, 1e-6f}) {
-        int32_t keyed = -1;
-        float lead = -1.0f;
-        keyed_ok = keyed_ok &&
-                   ds41_v41_markov_q4_rerank(
-                       d_qs, d_sc, dmx, y_approx5, t.type, dw, dx, M, K,
-                       DS41_V41_SELECT_KEYED, d_draw + 1, temperature,
-                       d_scratch, d_prop, d_tok, 3) == 0 &&
-                   hipMemcpy(&keyed, d_tok + 3, 4, hipMemcpyDeviceToHost) ==
-                       hipSuccess &&
-                   hipMemcpy(&prop, d_prop, sizeof(prop),
-                             hipMemcpyDeviceToHost) == hipSuccess;
-        std::memcpy(&lead, &prop.masses[1], sizeof(lead));
-        keyed_ok = keyed_ok && keyed == ref_arg && prop.token == ref_arg &&
-                   lead > 0.0f &&
-                   (temperature == 0.0f || prop.masses[0] == 1u << 24);
-      }
+    // Alone, then as one of two rows screened together.
+    for (const bool alone : {true, false}) {
+      ok = ok &&
+           screen(alone ? std::vector<uint32_t>{static_cast<uint32_t>(row)}
+                        : std::vector<uint32_t>{0, 1}) &&
+           select(row, alone ? 0 : row, DS41_V41_SELECT_ARGMAX, nullptr, 0.0f,
+                  &token, &prop) &&
+           token == want;
+      const auto next = Host(d_next, R);
+      for (int c = 0; c < R && ok; ++c)
+        ok = next[c] == value(w2[static_cast<std::size_t>(want) * R + c]);
+    }
+    ok = ok && screen({static_cast<uint32_t>(row)});
+    ok =
+        ok &&
+        select(row, 0, DS41_V41_SELECT_PROPOSAL, d_draw, 1.0f, &token, &prop) &&
+        prop.token >= 0 && prop.token == token && prop.ids[0] == want;
+    // A keyed row without noise (temperature 0, a greedy request), or with too
+    // little to reorder the candidates, proposes the argmax; its lead is a
+    // score.
+    for (const float temperature : {0.0f, 1e-6f}) {
+      float lead = -1.0f;
+      ok = ok && select(row, 0, DS41_V41_SELECT_KEYED, d_draw + 1, temperature,
+                        &token, &prop);
+      std::memcpy(&lead, &prop.masses[1], sizeof(lead));
+      ok = ok && token == want && prop.token == want && lead > 0.0f &&
+           (temperature == 0.0f || prop.masses[0] == 1u << 24);
     }
   }
-  std::printf(
-      "q2s64+markovq4 %-6s M=%d K=%d bit=%s greedy=%s stoch=%s "
-      "keyed=%s\n",
-      t.name, M, K, exact_bit_ok ? "exact" : "DIFF", greedy_ok ? "ok" : "FAIL",
-      stoch_ok ? "ok" : "FAIL", keyed_ok ? "ok" : "FAIL");
-  for (void* p :
-       {static_cast<void*>(dw), static_cast<void*>(dx), static_cast<void*>(dw2),
-        static_cast<void*>(dmx), static_cast<void*>(dq2),
-        static_cast<void*>(d_qs), static_cast<void*>(d_sc),
-        static_cast<void*>(y_exact), static_cast<void*>(y_approx5),
-        static_cast<void*>(y_approx1), static_cast<void*>(d_tok),
-        static_cast<void*>(d_prop), static_cast<void*>(d_draw), d_scratch})
+  std::printf("draft selection %-6s M=%d K=%d %s\n", t.name, M, K,
+              ok ? "ok" : "FAIL");
+  for (void* p : {static_cast<void*>(dw), static_cast<void*>(dx),
+                  static_cast<void*>(dw2), static_cast<void*>(dmx),
+                  static_cast<void*>(d_draw), static_cast<void*>(sketch),
+                  static_cast<void*>(scratch), static_cast<void*>(d_qs),
+                  static_cast<void*>(d_sc), static_cast<void*>(y_exact),
+                  static_cast<void*>(y), static_cast<void*>(d_next),
+                  static_cast<void*>(d_tok), static_cast<void*>(d_prop)})
     if (p)
       (void)hipFree(p);
-  return ok && exact_bit_ok && greedy_ok && stoch_ok && keyed_ok;
+  return ok;
 }
 
 }  // namespace
@@ -1686,6 +1784,8 @@ int main(int argc, char** argv) {
     ok =
         ChainCase(t, 2304, 5120, 0, 5120, true, t.type == 8 ? 4 : 2, rng) && ok;
     ok = OverlappedChainCase(t, t.type == 8 ? 4 : 2, rng) && ok;
+    for (const int tokens : {1, 2, 3, 6, 16})
+      ok = BesideCase(t, tokens, rng) && ok;
   }
   ok = GemvCase(kQ4K, 300, 1280, 0, rng) && ok;
   ok = GemvCase(kQ4K, 256, 5120, 0, rng) && ok;
@@ -1713,8 +1813,10 @@ int main(int argc, char** argv) {
         ok = GemvTokensCase(t, 320, 1280, 0, n, rng) && ok;
       }
       ok = SwigluCase(t, 2304, 5120, rng) && ok;
-      ok = Q2S64MarkovQ4Case(t, 1024, 5120, rng) && ok;
-      ok = Q2S64TokensCase(t, 300, 1280, rng) && ok;
+      // Q5_K's random minima would make every row of a block look alike.
+      if (t.type != 13)
+        ok = DraftSelectCase(t, 16384, 1280, rng) && ok;
+      ok = DraftHeadCase(t, 320, 1280, rng) && ok;
     }
     if (t.type != 8 && t.type != 13 && t.type != 14) {
       ok = ExpertGemvCase(t, 2304, 5120, false, rng) && ok;

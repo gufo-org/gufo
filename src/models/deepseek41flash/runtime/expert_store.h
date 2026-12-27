@@ -76,6 +76,11 @@ bool ds41_expert_store_prepare(
     uint32_t route_width = 0,
     const gufo::expert_stream::LandingRoutes* landing = nullptr);
 
+/* The gate (0), up (1) or down (2) table the layer's last prepare returned, for
+ * reading its weights ahead (Store::LastTable), or null. */
+const void* const* ds41_expert_store_last_table(const ds41_expert_store* store,
+                                                uint32_t layer, uint32_t piece);
+
 /* Queue a background read of the given uncached experts of `layer` into the
  * stage set the layer's next prepare consumes, without displacing anything.
  * The reads run only while no demand phase does; the next prepare for the

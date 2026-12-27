@@ -1437,22 +1437,24 @@ __device__ __forceinline__ float AddSharedBlock(float acc, const uint4* lds,
   return __builtin_fmaf(F::Scale(raw.e), dot, acc);
 }
 
-/* This workgroup's expert of `ids`, or a negative id; waits for the ticket. */
-__device__ __forceinline__ int32_t SlotExpert(const int32_t* ids,
+/* The expert of `slot`, or a negative id; waits for the ticket. */
+__device__ __forceinline__ int32_t SlotExpert(const int32_t* ids, uint32_t slot,
                                               const uint32_t* done,
                                               uint32_t count) {
   if (!done)
-    return ids[blockIdx.y];
+    return ids[slot];
   ds41_ticket_wait(done, count);
   return __builtin_amdgcn_readfirstlane(__hip_atomic_load(
-      ids + blockIdx.y, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT));
+      ids + slot, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT));
 }
 
 /* The fused gate and up (k = kPairK): a wave takes one row, four blocks at a
  * time over its 32 lanes, all of the gate row and then all of the up row. A
  * row's sum runs over its blocks in order, per sub-block t. The scale is a
  * power of two, so scale * dot is exact, and lane (0, t) adds the four blocks'
- * products in turn. */
+ * products in turn. The experts take turns workgroup by workgroup: DRAM then
+ * works on some while the last level cache serves those that
+ * ds41_v41_guess_routes had read ahead. */
 constexpr uint32_t kPairK = 5120, kPairBlocks = 4;
 template<bool kTable>
 __global__ void __launch_bounds__(kWave* kWaves)
@@ -1473,12 +1475,12 @@ __global__ void __launch_bounds__(kWave* kWaves)
   static_assert(kBytes % kLine == 0);
   __shared__ uint4 rows[(kBytes + kLine) / 16];
   __shared__ float4 xs[kPairK / 4];
-  const uint32_t slot = blockIdx.y;
-  const int32_t id = SlotExpert(ids, done, count);
+  const uint32_t slot = blockIdx.x, tile = blockIdx.y;
+  const int32_t id = SlotExpert(ids, slot, done, count);
   ds41_meter_add(meter);
   const uint32_t lane = threadIdx.x % kWave;
   const uint32_t wave = threadIdx.x / kWave;
-  y += (uint64_t)slot * m + blockIdx.x * kWaves + wave;
+  y += (uint64_t)slot * m + tile * kWaves + wave;
   if (id < 0) {  // dropped slot, or one a grouped launch computes
     if (zero_dropped && id != kSkipSlot && lane == 0)
       *y = 0.0f;
@@ -1492,7 +1494,7 @@ __global__ void __launch_bounds__(kWave* kWaves)
 #pragma unroll
   for (uint32_t s = 0; s < kSteps; ++s)
     xs[s * 256 + wave * kWave + lane] = from[s * 256 + lane * 8 + wave];
-  const uint64_t at = (uint64_t)blockIdx.x * kBytes;
+  const uint64_t at = (uint64_t)tile * kBytes;
   float sum[2];
 #pragma unroll
   for (int part = 0; part < 2; ++part) {
@@ -1559,7 +1561,7 @@ __global__ void __launch_bounds__(kWave* kDownWaves)
   __shared__ uint4 rows[(kBytes / kLine + 2) * (kLine / 16)];
   __shared__ float4 xs[kDownK / 4];
   const uint32_t slot = blockIdx.y;
-  const int32_t id = SlotExpert(ids, done, count);
+  const int32_t id = SlotExpert(ids, slot, done, count);
   ds41_meter_add(meter);
   const uint32_t t = threadIdx.x % 8;
   y += (uint64_t)slot * m + blockIdx.x * kDownRows + threadIdx.x / 8;
@@ -1596,7 +1598,8 @@ __global__ void __launch_bounds__(kWave* kDownWaves)
  * `ids` by expert. plan[0] is the group count; group g, at plan + 1 + g *
  * kPlanGroup, holds the expert id, the slot count and the slots in ascending
  * order. The `slots` ints after the groups repeat each slot's expert id when no
- * other slot shares it (or it is dropped) and hold kSkipSlot otherwise. */
+ * other slot shares it (or it is dropped) and hold kSkipSlot otherwise; the
+ * `slots` ints after those are ds41_v41_plan_experts. */
 constexpr int kPlanCols = DS41_V41_EXPERT_PLAN_COLS;
 constexpr int kPlanGroup = 2 + kPlanCols;
 constexpr int kPlanSlots = DS41_V41_EXPERT_PLAN_SLOTS;
@@ -1650,16 +1653,161 @@ __global__ void expert_plan_kernel(const int32_t* __restrict__ ids,
     if (col < kPlanCols)
       g[2 + col] = (int32_t)s;
     plan[1 + slots * kPlanGroup + s] = count == 1 || id < 0 ? id : kSkipSlot;
-    if (s == slots - 1) {
-      int32_t groups = 0;
-      for (uint32_t o = 0; o < slots; ++o)
-        groups += first_of[o] == (int32_t)o;
+    int32_t* const experts = plan + 1 + slots * (kPlanGroup + 1);
+    if (first == (int32_t)s)
+      experts[group_of[s]] = id;
+    int32_t groups = 0;
+    for (uint32_t o = 0; o < slots; ++o)
+      groups += first_of[o] == (int32_t)o;
+    if ((int32_t)s >= groups)
+      experts[s] = -1;
+    if (s == slots - 1)
       plan[0] = groups;
-    }
   }
   if (done) {
     ds41_ticket_post_group(done);
   }
+}
+
+/* Group `g` of `plan`, or null past the last one. */
+__device__ __forceinline__ const int32_t* PlanGroup(const int32_t* plan,
+                                                    uint32_t g) {
+  return (int32_t)g < plan[0] ? plan + 1 + g * kPlanGroup : nullptr;
+}
+
+/* expert_row_pair_kernel for a plan's groups: the workgroup reads its rows once
+ * and takes the group's slots in turn, each slot's activations in LDS while the
+ * rows stay there. */
+template<bool kTable>
+__global__ void __launch_bounds__(kWave* kWaves)
+    expert_group_pair_kernel(const uint8_t* __restrict__ w,
+                             const uint8_t* __restrict__ w_up,
+                             const uint8_t* const* __restrict__ w_table,
+                             const uint8_t* const* __restrict__ w_up_table,
+                             const float* __restrict__ route_w, float limit,
+                             const float* __restrict__ x, float* __restrict__ y,
+                             uint32_t m, const int32_t* __restrict__ plan,
+                             uint64_t expert_bytes, uint32_t x_slot,
+                             uint32_t slots_per_x, int zero_dropped,
+                             ds41_launch_steps steps, ds41_read_meter meter) {
+  ds41_steps_wait(steps);
+  plan = ds41_settled(plan);
+  constexpr uint32_t kRowBytes = kPairK / 256 * Format<39>::kBlockBytes;
+  constexpr uint32_t kBytes = kWaves * kRowBytes;
+  constexpr uint32_t kSteps = kPairK / 256 / kPairBlocks;
+  constexpr int kCols = 8;
+  __shared__ uint4 rows[(kBytes + kLine) / 16];
+  __shared__ float4 xs[kPairK / 4];
+  ds41_meter_add(meter);
+  const int32_t* const g = PlanGroup(plan, blockIdx.x);
+  if (!g)
+    return;
+  const int32_t id = g[0];
+  const int cols = min(g[1], kCols);
+  const uint32_t lane = threadIdx.x % kWave;
+  const uint32_t wave = threadIdx.x / kWave;
+  y += blockIdx.y * kWaves + wave;
+  if (id < 0) {
+    if (zero_dropped && lane == 0)
+      for (int c = 0; c < cols; ++c)
+        y[(uint64_t)g[2 + c] * m] = 0.0f;
+    return;
+  }
+  const auto stage = [&](int c) {
+    const auto* const from = reinterpret_cast<const float4*>(
+        x + (uint64_t)((uint32_t)g[2 + c] / slots_per_x) * x_slot);
+#pragma unroll
+    for (uint32_t s = 0; s < kSteps; ++s)
+      xs[s * 256 + wave * kWave + lane] = from[s * 256 + lane * 8 + wave];
+  };
+  stage(0);
+  const uint64_t at = (uint64_t)blockIdx.y * kBytes;
+  float sum[2][kCols];
+#pragma unroll
+  for (int part = 0; part < 2; ++part) {
+    if (part)
+      __syncthreads();
+    const uint32_t row =
+        wave * kRowBytes +
+        ShareLines<kWave * kWaves, kBytes>(
+            (kTable ? table_row(part ? w_up_table : w_table, id)
+                    : (part ? w_up : w) + (uint64_t)id * expert_bytes) +
+                at,
+            rows);
+    for (int i = 0; i < cols; ++i) {
+      /* The up rows take the slots backwards, from the staged one. */
+      const int c = part ? cols - 1 - i : i;
+      if (i) {
+        __syncthreads();
+        stage(c);
+      }
+      __syncthreads();
+      float acc = 0.0f;
+      for (uint32_t s = 0; s < kSteps; ++s) {
+#pragma clang fp reassociate(off)
+        const float p = AddSharedBlock<kWave>(
+            0.0f, rows,
+            row + s * kPairBlocks * Format<39>::kBlockBytes + 17 * lane,
+            xs + s * 256 + lane);
+        const float p1 = XorLane<8>(p);
+        acc += p;
+        acc += p1;
+        acc += XorLane<16>(p);
+        acc += XorLane<16>(p1);
+      }
+#pragma unroll
+      for (int o = 4; o > 0; o >>= 1)
+        acc += __shfl_xor(acc, o, kWave);
+      sum[part][c] = acc;
+    }
+  }
+  if (lane != 0)
+    return;
+  for (int c = 0; c < cols; ++c) {
+    float gv = sum[0][c];
+    float uv = sum[1][c];
+    if (limit > 0.0f) {
+      uv = fminf(fmaxf(uv, -limit), limit);
+      gv = fminf(gv, limit);
+    }
+    const float h = gv / (1.0f + expf(-gv)) * uv;
+    y[(uint64_t)g[2 + c] * m] = route_w ? route_w[g[2 + c]] * h : h;
+  }
+}
+
+/* It for an MXFP4 plan of up to 8 tokens; false for other shapes. */
+bool launch_group_pair(const void* w, const void* w_up,
+                       const void* const* w_table,
+                       const void* const* w_up_table, const float* route_w,
+                       float limit, uint64_t expert_bytes, const int32_t* plan,
+                       uint32_t groups, uint32_t cols, const float* x,
+                       uint32_t x_slot, uint32_t slots_per_x, float* y,
+                       uint32_t m, uint32_t k, int zero_dropped, bool unordered,
+                       const ds41_v41_ticket* after) {
+  if (!w_up || cols > 8 || k != kPairK || m % kWaves != 0)
+    return false;
+  const auto* table = reinterpret_cast<const uint8_t* const*>(w_table);
+  const auto* table_up = reinterpret_cast<const uint8_t* const*>(w_up_table);
+  const dim3 blocks(groups, m / kWaves);
+  const ds41_read_meter meter = ds41_meter_launch(
+      (uint64_t)blocks.x * blocks.y,
+      2ull * kWaves * (kPairK / 256) * Format<39>::kBlockBytes);
+  const auto start = [&](auto kernel, auto... args) {
+    if (unordered || after)
+      (void)ds41_launch_unordered(kernel, blocks, dim3(kWave * kWaves),
+                                  args...);
+    else
+      kernel<<<blocks, kWave * kWaves>>>(args...);
+  };
+  start(
+      table ? expert_group_pair_kernel<true> : expert_group_pair_kernel<false>,
+      static_cast<const uint8_t*>(w), static_cast<const uint8_t*>(w_up), table,
+      table_up, route_w, limit, x, y, m, plan, expert_bytes, x_slot,
+      slots_per_x, zero_dropped,
+      ds41_launch_steps{after ? after->done : nullptr, after ? after->count : 0,
+                        nullptr},
+      meter);
+  return true;
 }
 
 /* Accumulate a decoded block across columns [0, cols); unrolled up to 8
@@ -1695,16 +1843,21 @@ __device__ __forceinline__ void AccCols(float (&acc)[kCols],
  * Every slot matches expert_gemv_kernel bit for bit. */
 template<int kType, int U, bool kSwiGLU, int kCols, bool kTable,
          bool kHoist = false>
-__global__ void __launch_bounds__(kWave* kWaves) expert_group_lane_kernel(
-    const uint8_t* __restrict__ w, const uint8_t* __restrict__ w_up,
-    const uint8_t* const* __restrict__ w_table,
-    const uint8_t* const* __restrict__ w_up_table,
-    const float* __restrict__ route_w, float limit, const float* __restrict__ x,
-    float* __restrict__ y, uint32_t m, uint32_t k,
-    const int32_t* __restrict__ plan, uint64_t expert_bytes, uint32_t x_slot,
-    uint32_t slots_per_x, int zero_dropped, int32_t min_count) {
+__global__ void __launch_bounds__(kWave* kWaves)
+    expert_group_lane_kernel(const uint8_t* __restrict__ w,
+                             const uint8_t* __restrict__ w_up,
+                             const uint8_t* const* __restrict__ w_table,
+                             const uint8_t* const* __restrict__ w_up_table,
+                             const float* __restrict__ route_w, float limit,
+                             const float* __restrict__ x, float* __restrict__ y,
+                             uint32_t m, uint32_t k,
+                             const int32_t* __restrict__ plan,
+                             uint64_t expert_bytes, uint32_t x_slot,
+                             uint32_t slots_per_x, int zero_dropped,
+                             int32_t min_count, ds41_read_meter meter) {
   using F = Format<kType>;
   constexpr uint32_t kRows = 4 * kWaves;
+  ds41_meter_add(meter);
   __shared__ uint32_t grid[F::kIq1Grid ? NGRID_IQ1S : 1];
   __shared__ uint32_t iq2_words[F::kIq2Words ? F::kIq2Words : 1];
   __shared__ uint8_t iq2_signs[F::kIq2Words ? 128 : 1];
@@ -2042,25 +2195,29 @@ int launch_group_impl(const void* w, const void* w_up,
                                        k, plan, expert_bytes, x_slot,
                                        slots_per_x, zero_dropped, min_count);
   } else {
+    const ds41_read_meter meter =
+        ds41_meter_launch((uint64_t)blocks.x * blocks.y,
+                          (uint64_t)kRows * (k / 256) *
+                              Format<kType>::kBlockBytes * (kSwiGLU ? 2 : 1));
     if (unordered)
       (void)ds41_launch_unordered(
           expert_group_lane_kernel<kType, U, kSwiGLU, kCols, kTable, kHoist>,
           blocks, dim3(kWave * kWaves), static_cast<const uint8_t*>(w),
           static_cast<const uint8_t*>(w_up), table, table_up, route_w, limit, x,
           y, m, k, plan, expert_bytes, x_slot, slots_per_x, zero_dropped,
-          min_count);
+          min_count, meter);
     else if constexpr (kSwiGLU)
       expert_group_lane_kernel<kType, U, true, kCols, kTable, kHoist>
           <<<blocks, kWave * kWaves>>>(
               static_cast<const uint8_t*>(w), static_cast<const uint8_t*>(w_up),
               table, table_up, route_w, limit, x, y, m, k, plan, expert_bytes,
-              x_slot, slots_per_x, zero_dropped, min_count);
+              x_slot, slots_per_x, zero_dropped, min_count, meter);
     else
       expert_group_lane_kernel<kType, U, false, kCols, kTable, kHoist>
-          <<<blocks, kWave * kWaves>>>(static_cast<const uint8_t*>(w), nullptr,
-                                       table, table_up, nullptr, 0.0f, x, y, m,
-                                       k, plan, expert_bytes, x_slot,
-                                       slots_per_x, zero_dropped, min_count);
+          <<<blocks, kWave * kWaves>>>(
+              static_cast<const uint8_t*>(w), nullptr, table, table_up, nullptr,
+              0.0f, x, y, m, k, plan, expert_bytes, x_slot, slots_per_x,
+              zero_dropped, min_count, meter);
   }
   const hipError_t err = hipGetLastError();
   if (err == hipSuccess)
@@ -2214,7 +2371,7 @@ int launch(const void* w, const void* w_up, const void* const* w_table,
     lines = w_up ? k == kPairK && m % kWaves == 0
                  : k == kDownK && m % kDownRows == 0;
   if (lines && w_up) {
-    const dim3 blocks(m / kWaves, slots);
+    const dim3 blocks(slots, m / kWaves);
     start(expert_row_pair_kernel<kTable>, blocks, dim3(kWave * kWaves),
           static_cast<const uint8_t*>(w), static_cast<const uint8_t*>(w_up),
           table, table_up, route_w, limit, x, y, m, ids, expert_bytes, x_slot,
@@ -2408,7 +2565,7 @@ int grouped_impl(int type, const void* w, const void* w_up,
                  const float* x, uint32_t x_slot, uint32_t slots_per_x,
                  float* y, uint32_t m, uint32_t k, const void* const* w_table,
                  const void* const* w_up_table, int zero_dropped,
-                 bool unordered) {
+                 bool unordered, const ds41_v41_ticket* after) {
   if (!plan || slots == 0 || slots > DS41_V41_EXPERT_PLAN_SLOTS || cols == 0 ||
       cols > kPlanCols || slots_per_x == 0 || m == 0 || k % 256 != 0 ||
       (unordered && (cols > 8 || !w_up)))
@@ -2424,6 +2581,16 @@ int grouped_impl(int type, const void* w, const void* w_up,
       return 1;
     if (cols == 1)
       return 0;
+  }
+  if (type == 39 &&
+      launch_group_pair(w, w_up, w_table, w_up_table, route_w, limit,
+                        expert_bytes, plan, slots, cols, x, x_slot, slots_per_x,
+                        y, m, k, zero_dropped, unordered, after)) {
+    const hipError_t err = hipGetLastError();
+    if (err != hipSuccess)
+      fprintf(stderr, "ds41: grouped expert gemv launch failed: %s\n",
+              hipGetErrorString(err));
+    return err != hipSuccess;
   }
   const int32_t min_cols = peel_single ? 2 : 1;
   switch (type) {
@@ -2488,10 +2655,12 @@ extern "C" int ds41_v41_gemv_experts_grouped(
     float limit, uint64_t expert_bytes, const int32_t* plan, uint32_t slots,
     uint32_t cols, const float* x, uint32_t x_slot, uint32_t slots_per_x,
     float* y, uint32_t m, uint32_t k, const void* const* w_table,
-    const void* const* w_up_table, int zero_dropped, int unordered) {
-  const int rc = grouped_impl(
-      type, w, w_up, route_w, limit, expert_bytes, plan, slots, cols, x, x_slot,
-      slots_per_x, y, m, k, w_table, w_up_table, zero_dropped, unordered != 0);
+    const void* const* w_up_table, int zero_dropped, int unordered,
+    const ds41_v41_ticket* after) {
+  const int rc =
+      grouped_impl(type, w, w_up, route_w, limit, expert_bytes, plan, slots,
+                   cols, x, x_slot, slots_per_x, y, m, k, w_table, w_up_table,
+                   zero_dropped, unordered != 0, after);
   /* At most `slots` distinct experts: the bridge's estimate. */
   if (rc == 0)
     ds41_v41_bridge((w_up ? 2 : 1) * slots * expert_bytes);

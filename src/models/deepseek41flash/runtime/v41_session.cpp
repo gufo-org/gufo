@@ -96,30 +96,37 @@ struct ds41_session {
    * depends only on q, never on timing, so seeded replay is unaffected. */
   static constexpr float kConfidentDraft = 0.6f;
   /* Plain steps before a one-draft cycle re-measures acceptance: from the
-   * first, doubling while the policy keeps returning to plain steps. Learned
-   * cycles probe the same way while drafting does not pay (gain_ms). */
+   * first, doubling while the policy keeps returning to plain steps. */
   static constexpr uint32_t kProbeFirst = 4, kProbeMax = 64;
-  /* A learned cycle's drafting benefit before the request has any: high
-   * enough that its first cycles draft and measure it. */
-  static constexpr float kGainPrior = 50.0f;
+  /* The same between tries of learned cycles, which start a little ahead of
+   * plain steps, and a request further. */
+  static constexpr uint32_t kTrialFirst = 8, kTrialMax = 128;
+  static constexpr float kTrialLead = 1.05f, kRequestLead = 1.25f;
+  /* The tokens of a learned cycle before a request has any. */
+  static constexpr float kRecentPrior = 2.5f;
   /* Draft length policy: drafts per cycle maximize the expected emitted
    * tokens over the cycle's time. accept[k] estimates P(draft k + 1 is
-   * accepted | the drafts before it were); cycle_ms[w] is a cycle of w drafts
-   * (draft plus verification), cycle_ms[0] a plain step without a draft
-   * and draft_ms the drafter pass alone. All start from gfx1151
-   * measurements at 2K context and follow the session; estimates of
+   * accepted | the drafts before it were), verify_ms[w] is the time to verify
+   * w drafts (verify_ms[0]: a plain step) and draft_ms the drafter pass. The
+   * times start from gfx1151 measurements and follow the session; estimates of
    * positions past the drafted ones relax toward the prior, so longer drafts
-   * are retried. gain_ms estimates the time a learned cycle's draft saves
-   * (zero when it verifies none); learned cycles draft while it exceeds
-   * draft_ms. */
+   * are retried.
+   *
+   * Learned cycles draft first and know each block's own chances. They verify
+   * the drafts whose expected tokens are worth their time at the rate the
+   * request runs at, tokens / time_ms over its recent drafted cycles:
+   * the best rate of each cycle alone would cut the good blocks short. While
+   * that rate is below plain steps' (`trial` counts the steps to the next try)
+   * they do not draft. */
   struct {
     float accept[DS41_DSPARK_BLOCK] = {kAcceptPrior, kAcceptPrior, kAcceptPrior,
                                        kAcceptPrior, kAcceptPrior};
-    /* Verification time alone for w drafts (verify_ms[0] is a plain step). */
-    float verify_ms[DS41_DSPARK_BLOCK + 1] = {42.4f, 61.6f, 75.6f,
-                                              87.5f, 98.1f, 109.2f};
-    float draft_ms = 5.5f;
-    float gain_ms = kGainPrior;
+    float verify_ms[DS41_DSPARK_BLOCK + 1] = {28.6f, 39.1f, 47.0f,
+                                              55.8f, 64.0f, 72.2f};
+    float draft_ms = 4.6f;
+    float tokens = 0.0f, time_ms = 0.0f;
+    float recent = kRecentPrior;  // `tokens` over the last few cycles
+    uint32_t trial = 0, trial_steps = kTrialFirst;
     uint32_t plain = 0;  // plain steps since the last cycle
     uint32_t probe =
         kProbeFirst;  // plain steps before a one-draft cycle re-measures
@@ -640,7 +647,11 @@ void ds41_session_begin_request(ds41_session* s) {
             ds41_session::kAcceptPrior);
   s->policy.plain = 0;
   s->policy.probe = ds41_session::kProbeFirst;
-  s->policy.gain_ms = ds41_session::kGainPrior;
+  s->policy.tokens = ds41_session::kRequestLead;
+  s->policy.recent = ds41_session::kRecentPrior;
+  s->policy.time_ms = s->policy.verify_ms[0];
+  s->policy.trial = 0;
+  s->policy.trial_steps = ds41_session::kTrialFirst;
   s->lookup.BeginRequest();
   reset_think_close_cache(s);
   s->next = -1;
@@ -651,35 +662,50 @@ namespace {
 /* A cycle's time also moves the other widths' estimates by kPolicyShift of
  * its error: widths the policy rarely picks otherwise keep their prior. */
 constexpr float kPolicyRate = 0.1f, kPolicyRelax = 0.02f, kPolicyShift = 0.05f;
-/* gain_ms follows the request's drafts smoothly across rejection runs. */
-constexpr float kGainRate = 0.12f;
+/* Of a learned cycle in the request's rate. */
+constexpr float kRequestRate = 0.03f;
+/* Of a learned cycle in the tokens that choose the next blocks' rows. */
+constexpr float kRecentRate = 0.7f;
+/* The least a further row adds to a verification. */
+constexpr float kRowMs = 4.0f;
 
 /* The drafts per cycle that maximize the expected emitted tokens over the
- * cycle's time; accept[k] estimates P(draft k + 1 is accepted | the drafts
- * before it were). A cycle that has already drafted (drafted) compares the
- * widths' remaining time, without the draft. *gain, when set, receives the
- * time the chosen width saves against plain steps emitting as many tokens. */
-uint32_t best_width(const ds41_session* s, const float* accept, uint32_t limit,
-                    bool drafted = false, float* gain = nullptr) {
+ * cycle's time. */
+uint32_t best_width(const ds41_session* s, uint32_t limit) {
   const auto& p = s->policy;
-  const float add_draft = drafted ? 0.0f : p.draft_ms;
   uint32_t best_w = 0;
-  float best = 1.0f / std::max(p.verify_ms[0], 1.0f), best_expected = 1.0f,
-        expected = 1.0f, reach = 1.0f;
+  float best = 1.0f / std::max(p.verify_ms[0], 1.0f), expected = 1.0f,
+        reach = 1.0f;
   for (uint32_t w = 1; w <= limit; w++) {
-    reach *= accept[w - 1];
+    reach *= p.accept[w - 1];
     expected += reach;
-    const float cost = std::max(p.verify_ms[w] + add_draft, 1.0f);
-    if (expected / cost > best) {
-      best = expected / cost;
+    const float rate = expected / std::max(p.verify_ms[w] + p.draft_ms, 1.0f);
+    if (rate > best) {
+      best = rate;
       best_w = w;
-      best_expected = expected;
     }
   }
-  if (gain)
-    *gain = best_w ? std::max(0.0f, best_expected * p.verify_ms[0] -
-                                        (p.verify_ms[best_w] + add_draft))
-                   : 0.0f;
+  return best_w;
+}
+
+/* The drafts to verify of a block that has them, where accept[k] estimates
+ * P(draft k + 1 is accepted | the drafts before it were): the most expected
+ * tokens beyond those the request emits in the same time. */
+uint32_t learned_width(const ds41_session* s, const float* accept,
+                       uint32_t limit) {
+  const auto& p = s->policy;
+  const float rate = std::max(p.tokens / std::max(p.time_ms, 1.0f),
+                              1.0f / std::max(p.verify_ms[0], 1.0f));
+  uint32_t best_w = 0;
+  float best = 0.0f, gain = 0.0f, reach = 1.0f;
+  for (uint32_t w = 1; w <= limit; w++) {
+    reach *= accept[w - 1];
+    gain += reach - rate * (p.verify_ms[w] - p.verify_ms[w - 1]);
+    if (gain > best) {
+      best = gain;
+      best_w = w;
+    }
+  }
   return best_w;
 }
 
@@ -696,18 +722,52 @@ float acceptance(float confidence, float margin) {
   return 1.0f / (1.0f + std::exp(-z));
 }
 
-/* Whether a learned cycle drafts: while a draft is expected to save more
- * time than it costs, and otherwise on probes that re-measure the saving. */
+/* The time a verification of w drafts took. A stall (a slow read of an expert,
+ * or a pair's link) counts as half more than expected: in full it kept the
+ * policy off for hundreds of cycles, as the widths it then avoids are not
+ * measured again. */
+void learn_time(ds41_session* s, uint32_t w, float time_ms) {
+  auto& verify = s->policy.verify_ms;
+  const float error =
+      std::clamp(time_ms / std::max(verify[w], 1.0f), 0.5f, 1.5f) - 1.0f;
+  for (uint32_t i = 0; i <= DS41_DSPARK_BLOCK; i++)
+    verify[i] = std::max(
+        1.0f,
+        verify[i] * (1.0f + (i == w ? kPolicyRate : kPolicyShift) * error));
+  /* More rows never take less time: without a bound from above, a plain step's
+   * time measured on a colder cache kept drafts that verified nothing looking
+   * profitable. */
+  verify[0] = std::min(verify[0], std::max(verify[w] - w * kRowMs, 1.0f));
+  for (uint32_t i = 1; i <= DS41_DSPARK_BLOCK; i++)
+    verify[i] = std::max(verify[i], verify[i - 1] + kRowMs);
+}
+
+/* The rows of a learned cycle's block. Its first drafts are accepted almost as
+ * often without the rows behind them (0.736 and 0.701 of three rows' against
+ * 0.739 and 0.706 of five), whose experts take the drafter a sixth of its time;
+ * the last rows only pay while blocks are accepted that far. */
+uint32_t block_rows(const ds41_session* s) {
+  const float recent = s->policy.recent;
+  return recent > 2.0f ? DS41_DSPARK_BLOCK : recent > 1.6f ? 4 : 3;
+}
+
+/* Whether a learned cycle drafts. */
 bool learned_drafts(ds41_session* s) {
   auto& p = s->policy;
-  if (p.gain_ms > p.draft_ms || ++p.plain >= p.probe)
+  if (p.trial == 0)
     return true;
+  if (--p.trial == 0) {
+    p.trial_steps = std::min(2 * p.trial_steps, ds41_session::kTrialMax);
+    p.tokens = ds41_session::kTrialLead;
+    p.time_ms = p.verify_ms[0];
+    return true;
+  }
   return false;
 }
 
 uint32_t draft_width(ds41_session* s, uint32_t limit) {
   auto& p = s->policy;
-  uint32_t best_w = best_width(s, p.accept, limit);
+  uint32_t best_w = best_width(s, limit);
   if (best_w > 0) {
     p.probe = ds41_session::kProbeFirst;
   } else if (limit > 0 && ++p.plain >= p.probe) {
@@ -835,10 +895,8 @@ struct Cycle {
   float temperature = 0.0f;
   ds41_v41_draws draws{};
   /* A drafter pass this cycle waits for (draft), its learned width policy,
-   * whether a learned cycle drafted and the saving its width predicts, and
-   * the drafter's outputs. */
+   * whether a learned cycle drafted, and the drafter's outputs. */
   bool draft = false, learned = false, drafted = false;
-  float gain = 0.0f;
   float top[DS41_DSPARK_BLOCK] = {}, margin[DS41_DSPARK_BLOCK] = {},
         confidence[DS41_DSPARK_BLOCK] = {};
   std::chrono::steady_clock::time_point t0, t1;
@@ -994,13 +1052,19 @@ int prepare(Cycle& c, char* error, size_t capacity) {
   return 0;
 }
 
-/* The drafter's request for a cycle that drafts. */
-ds41_dspark_draft_request draft_request(Cycle& c) {
+/* The drafter's request for a cycle that drafts, `alone` in its pass or with
+ * others. */
+ds41_dspark_draft_request draft_request(Cycle& c, bool alone) {
   ds41_dspark_draft_request r;
   r.state = c.item->session->dspark;
   r.anchor = c.block[0];
   r.drafts = c.block + 1;
   r.count = c.tail;
+  r.verifier = c.item->session->decoder;
+  if (c.learned && alone) {
+    r.rows = block_rows(c.item->session);
+    r.count = c.tail = std::min(c.tail, r.rows);
+  }
   r.sampler = c.stochastic ? c.item->sampler : nullptr;
   r.draws = c.stochastic ? nullptr : &c.draws;
   r.top = c.top;
@@ -1009,30 +1073,18 @@ ds41_dspark_draft_request draft_request(Cycle& c) {
   return r;
 }
 
-/* After a learned cycle that drafted: gain_ms follows the time its draft
- * saved, the emitted tokens' time as plain steps minus the cycle's time after
- * the draft (zero when it verified none). A joint cycle's time is not its
- * own, so it counts the saving its width predicted. A probe (a draft while
- * gain_ms did not exceed draft_ms) sets gain_ms to its own saving: averaged
- * into the stale estimate, a probe that paid lifted it only to about
- * draft_ms, and steps 1 ms slower kept drafting off. A draft that did not pay
- * starts or doubles the probe interval; one that did resets it. */
-void learned_outcome(ds41_session* s, const Cycle& c, uint32_t emitted,
-                     std::chrono::steady_clock::time_point t2) {
+/* After a learned cycle that drafted: the request's rate, with the time such a
+ * cycle takes, whatever stalled this one or shared it. */
+void learned_outcome(ds41_session* s, const Cycle& c, uint32_t emitted) {
   auto& p = s->policy;
-  float gain = 0.0f;
-  if (c.tail != 0)
-    gain = c.shared ? c.gain : emitted * p.verify_ms[0] - ms(c.t1, t2);
-  if (p.gain_ms > p.draft_ms)
-    ema(p.gain_ms, gain, kGainRate);
-  else
-    p.gain_ms = gain;
-  if (p.gain_ms > p.draft_ms) {
-    p.probe = ds41_session::kProbeFirst;
-  } else if (p.plain >= p.probe) {
-    p.probe = std::min(2 * p.probe, ds41_session::kProbeMax);
-  }
-  p.plain = 0;
+  ema(p.tokens, (float)emitted, kRequestRate);
+  ema(p.recent, (float)emitted, kRecentRate);
+  ema(p.time_ms, p.draft_ms + p.verify_ms[c.tail], kRequestRate);
+  const float plain_tokens = p.time_ms / std::max(p.verify_ms[0], 1.0f);
+  if (p.tokens < plain_tokens)
+    p.trial = p.trial_steps;
+  else if (p.tokens > ds41_session::kRequestLead * plain_tokens)
+    p.trial_steps = ds41_session::kTrialFirst;
 }
 
 /* After the drafter pass: the cycle's width from its drafts. */
@@ -1049,7 +1101,7 @@ void finish_draft(Cycle& c, bool drafted) {
     float accept[DS41_DSPARK_BLOCK] = {};
     for (uint32_t i = 0; i < c.tail; i++)
       accept[i] = acceptance(c.confidence[i], c.margin[i]);
-    c.tail = best_width(s, accept, c.tail, true, &c.gain);
+    c.tail = learned_width(s, accept, c.tail);
   } else if (c.learned) {
     c.tail = 0;
   } else if (c.stochastic) {
@@ -1450,23 +1502,20 @@ int finish_cycle(Cycle& c, char* error, size_t capacity,
   const auto t2 = std::chrono::steady_clock::now();
   auto& p = s->policy;
   if (c.drafted)
-    learned_outcome(s, c, accepted, t2);
+    learned_outcome(s, c, accepted);
   if (trace && c.learned)
     fprintf(stderr,
             "ds41: learned pos=%u drafted=%d width=%u emitted=%u "
             "conf=%.3f,%.3f,%.3f,%.3f,%.3f draft=%.1fms "
-            "verify=%.1fms gain_ms=%.1f draft_ms=%.1f plain_ms=%.1f\n",
+            "verify=%.1fms rate=%.1f draft_ms=%.1f plain_ms=%.1f\n",
             c.first, c.drafted, c.tail, accepted, c.confidence[0],
             c.confidence[1], c.confidence[2], c.confidence[3], c.confidence[4],
             c.drafted ? ms(c.t0, c.t1) : 0.0f, ms(c.drafted ? c.t1 : c.t0, t2),
-            p.gain_ms, p.draft_ms, p.verify_ms[0]);
+            1000.0f * p.tokens / p.time_ms, p.draft_ms, p.verify_ms[0]);
   if (m == 1) {
     /* A plain step's time; after a discarded draft, the part after it. */
-    if (!c.shared && (c.plain || c.learned)) {
-      ema(p.verify_ms[0], ms(c.plain ? c.t0 : c.t1, t2));
-      for (uint32_t w = 1; w <= DS41_DSPARK_BLOCK; w++)
-        p.verify_ms[w] = std::max(p.verify_ms[w], p.verify_ms[w - 1] + 8.0f);
-    }
+    if (!c.shared && (c.plain || c.learned))
+      learn_time(s, 0, ms(c.plain ? c.t0 : c.t1, t2));
     return 0;
   }
   auto& st = s->stats;
@@ -1494,30 +1543,8 @@ int finish_cycle(Cycle& c, char* error, size_t capacity,
     ema(p.accept[k], k + 1 < accepted ? 1.0f : 0.0f);
   for (uint32_t k = c.tail; k < DS41_DSPARK_BLOCK; k++)
     ema(p.accept[k], ds41_session::kAcceptPrior, kPolicyRelax);
-  if (!c.shared) {
-    /* Proportional clamped update + monotonic per-row floor prevents cold
-     * expert-miss spikes at width w from inverting verify_ms[w] >
-     * verify_ms[w+1] and ratcheting the policy onto w = 5. */
-    const float ratio =
-        std::clamp(ms(c.t1, t2) / std::max(p.verify_ms[c.tail], 1.0f), 0.5f,
-                   2.0f) -
-        1.0f;
-    for (uint32_t w = 0; w <= DS41_DSPARK_BLOCK; w++)
-      p.verify_ms[w] = std::max(
-          1.0f,
-          p.verify_ms[w] *
-              (1.0f + (w == c.tail ? kPolicyRate : kPolicyShift) * ratio));
-    /* Verifying the drafts evaluates more rows than a plain step, so it
-     * bounds one from above. A session that drafts takes no plain steps to
-     * correct a plain-step time measured on a colder cache, and the floor
-     * below holds every width above it: without this bound a stale plain
-     * step kept drafts that verified nothing looking profitable. */
-    const float measured = ms(c.t1, t2);
-    if (measured < p.verify_ms[0])
-      ema(p.verify_ms[0], measured);
-    for (uint32_t w = 1; w <= DS41_DSPARK_BLOCK; w++)
-      p.verify_ms[w] = std::max(p.verify_ms[w], p.verify_ms[w - 1] + 8.0f);
-  }
+  if (!c.shared)
+    learn_time(s, c.tail, ms(c.t1, t2));
   if (trace)
     fprintf(stderr,
             "ds41: DSpark pos=%u drafted=%u accepted=%u draft=%.1fms "
@@ -1600,7 +1627,7 @@ int ds41_sessions_dspark_step_batch(const ds41_session_dspark_batch_item* items,
         (uint32_t)std::min<size_t>(DS41_DSPARK_MAX_BATCH, drafting.size() - i);
     ds41_dspark_draft_request requests[DS41_DSPARK_MAX_BATCH];
     for (uint32_t j = 0; j < n; j++)
-      requests[j] = draft_request(*drafting[i + j]);
+      requests[j] = draft_request(*drafting[i + j], n == 1);
     /* A failed pass leaves its cycles plain, as a failed draft did. */
     const bool ok = ds41_dspark_draft_batch(requests, n);
     for (uint32_t j = 0; j < n; j++)

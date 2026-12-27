@@ -1938,10 +1938,12 @@ static uint64_t model_resident_bytes(const ds41_model* m, const ds41_weights* we
   return bytes;
 }
 
-/* Match ds41_dspark_upload's widened F16 allocation for the placement plan. */
-static uint64_t dspark_resident_bytes(const ds41_dspark_model* dspark) {
+/* What ds41_dspark_upload and ds41_dspark_prepare_head allocate for the
+ * placement plan. */
+static uint64_t dspark_resident_bytes(const ds41_engine* e) {
+  const ds41_dspark_model* dspark = e->dspark;
   if (!dspark) return 0;
-  uint64_t total = 0;
+  uint64_t total = ds41_dspark_head_bytes(e);
   for (const ds41_dspark_source& source : dspark->sources) {
     const bool widen = source.src->type == DS41_TENSOR_F16 && source.dst != &dspark->markov_w1 &&
                        source.dst != &dspark->markov_w2;
@@ -1950,14 +1952,10 @@ static uint64_t dspark_resident_bytes(const ds41_dspark_model* dspark) {
                        source.dst->k == DS41_DSPARK_MARKOV_RANK &&
                        source.dst->rows == DS41_N_VOCAB;
     const uint64_t bytes =
-        q4_w2 ? (((uint64_t)DS41_N_VOCAB * 128 + 255) / 256 * 256 +
-                 (uint64_t)DS41_N_VOCAB * 16)
-              : (widen ? source.src->elements * sizeof(float)
-                       : source.src->bytes);
+        (q4_w2 ? DS41_DSPARK_MARKOV_Q4_BYTES : 0) +
+        (widen ? source.src->elements * sizeof(float) : source.src->bytes);
     total += (bytes + 255) / 256 * 256;
   }
-  total +=
-      (uint64_t)DS41_N_VOCAB * (DS41_N_EMBD / 256) * DS41_V41_Q2S64_BLOCK_BYTES;
   return total;
 }
 
@@ -1978,7 +1976,7 @@ static void announce_need(ds41_engine* e, const ds41_engine_options& opt,
   if (!ds41_decoder_count(e, opt.context, streaming, count)) return;
   uint64_t weights = resident + opt.beside_bytes;
   if (e->dspark) {
-    weights += dspark_resident_bytes(e->dspark) + (e->tp ? ds41_dspark_head_bytes(e) : 0);
+    weights += dspark_resident_bytes(e);
     ds41_dspark_count(count);
   }
   const uint64_t sessions = std::max(1u, opt.sessions);
@@ -2020,8 +2018,7 @@ static uint64_t tp_rank_reserve(ds41_engine* e, const ds41_engine_options& opt) 
 static uint64_t tp_drafter_bytes(ds41_engine* e, const ds41_engine_options& opt) {
   gufo::hip::LoadCount count;
   ds41_dspark_count(count);
-  return dspark_resident_bytes(e->dspark) + ds41_dspark_head_bytes(e) +
-         counted_bytes(count, opt.sessions);
+  return dspark_resident_bytes(e) + counted_bytes(count, opt.sessions);
 }
 
 /* Random Engram rows this host's drive reads per second, with a prompt's
@@ -2324,7 +2321,7 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
                                  : kSessionReserve;
     uint64_t needed = resident +
                       (e->tp && e->dspark ? tp_drafter_bytes(e, *opt)
-                                          : dspark_resident_bytes(e->dspark)) +
+                                          : dspark_resident_bytes(e)) +
                       reserve;
     if (!streaming) {
       const auto decision = gufo::expert_stream::DecideResidency(
@@ -2397,7 +2394,7 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
       *out = NULL;
       return 1;
     }
-    if (!streaming) ds41_engine_prepare_route_guesses(e);
+    ds41_engine_prepare_route_guesses(e);
     if (e->dspark) {
       if (!ds41_dspark_upload(e->dspark)) {
         fprintf(stderr, "ds41: DSpark drafter upload failed\n");

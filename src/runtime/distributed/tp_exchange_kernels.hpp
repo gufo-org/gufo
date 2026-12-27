@@ -42,6 +42,7 @@ struct ExchangeColumnsJob {
   const float4* own{nullptr};
   float4* send{nullptr};
   const float4* peer{nullptr};
+  std::uint32_t* arrivals{nullptr};  ///< as StagePartial's
   std::uint64_t* ready{nullptr};
   const std::uint64_t* arrived{nullptr};
   std::uint64_t value{0};

@@ -49,45 +49,44 @@ int main(int argc, char** argv) {
   if (ds41_mmq_init(0) != 0)
     return 1;
   Dense dense = {13, 176, 256, 0};
-  if (argc > 1 && std::strcmp(argv[1], "Q2_S64") == 0) {
-    /* The DSpark draft head (129280 x 5120, quantized from random Q8_0) at
-     * every token width the runtime launches. */
+  if (argc > 1 && std::strcmp(argv[1], "draft_head") == 0) {
+    /* The DSpark draft head (129280 x 5120, sketched from random Q8_0) at the
+     * widths its kernel has. */
     constexpr uint32_t m = 129280, k = 5120;
     std::mt19937 rng(7);
     std::vector<uint8_t> q8(static_cast<std::size_t>(m) * k / 32 * 34);
     for (std::size_t i = 0; i < q8.size(); ++i)
       q8[i] =
           static_cast<uint8_t>(i % 34 < 2 ? (i % 34 ? 0x20 : rng()) : rng());
-    const std::size_t q2_bytes =
-        static_cast<std::size_t>(m) * (k / 256) * DS41_V41_Q2S64_BLOCK_BYTES;
-    void *src = nullptr, *q2 = nullptr;
+    const std::size_t head_bytes = ds41_v41_draft_head_bytes(m, k);
+    void *src = nullptr, *head = nullptr;
     float *x = nullptr, *y = nullptr;
-    const uint32_t widths[] = {1, 2, 4, 5, 8, 10, 16, 20};
+    const uint32_t widths[] = {1, 5, 10, 20};
     (void)hipMalloc(&src, q8.size());
-    (void)hipMalloc(&q2, q2_bytes);
+    (void)hipMalloc(&head, head_bytes);
     (void)hipMalloc(&x, 20ull * k * 4);
     (void)hipMalloc(&y, 20ull * m * 4);
     (void)hipMemset(x, 0, 20ull * k * 4);
     (void)hipMemcpy(src, q8.data(), q8.size(), hipMemcpyHostToDevice);
-    if (ds41_v41_quantize_q2s64(8, src, q2, m, k) != 0)
+    if (ds41_v41_draft_head_encode(8, src, head, m, k) != 0)
       return 1;
     for (const uint32_t n : widths) {
       for (int r = 0; r < 4; ++r)
-        ds41_v41_gemv_q2s64(q2, x, y, m, k, n);
+        (void)ds41_v41_draft_head(head, x, y, m, k, n);
       hipEvent_t a, b;
       (void)hipEventCreate(&a);
       (void)hipEventCreate(&b);
       constexpr int kReps = 32;
       (void)hipEventRecord(a, 0);
       for (int r = 0; r < kReps; ++r)
-        ds41_v41_gemv_q2s64(q2, x, y, m, k, n);
+        (void)ds41_v41_draft_head(head, x, y, m, k, n);
       (void)hipEventRecord(b, 0);
       (void)hipEventSynchronize(b);
       float ms = 0;
       (void)hipEventElapsedTime(&ms, a, b);
       const double us = ms * 1000.0 / kReps;
-      std::printf("q2s64 head n=%-2u %8.1f us %6.1f GB/s\n", n, us,
-                  q2_bytes / us / 1e3);
+      std::printf("draft head n=%-2u %8.1f us %6.1f GB/s\n", n, us,
+                  head_bytes / us / 1e3);
     }
     return 0;
   }

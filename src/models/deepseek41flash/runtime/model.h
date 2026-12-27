@@ -460,6 +460,16 @@ int ds41_decoder_set_lookahead(ds41_decoder* decoder, const int* tokens,
  * the token's embedding. */
 void ds41_decoder_set_images(ds41_decoder* decoder,
                              const ds41_image_span* images, size_t n_images);
+/* Brings the first weights of the decoder's next evaluation, of a few tokens,
+ * into the last level cache behind the matvecs launched so far
+ * (ds41_v41_read_on). False when the launch failed. */
+bool ds41_decoder_read_ahead(ds41_decoder* decoder);
+struct ds41_v41_read_on_list;
+/* The weights that matvecs on the same stream read after each evaluation of a
+ * few tokens and before the next one, whose first weights
+ * ds41_decoder_read_ahead then brings: the evaluation reads these ahead. */
+void ds41_decoder_follow(ds41_decoder* decoder,
+                         const ds41_v41_read_on_list* next);
 /* Rows a speculative batch may hold. With `argmax`, the evaluations also
  * leave each row's ds41_sample_argmax there, computed on the device, or with
  * `draws` too (and no host logits) each row's selection (ds41_v41_draws):

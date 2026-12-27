@@ -283,9 +283,11 @@ __global__ void __launch_bounds__(kGroup* kScreenWaves)
     screen_kernel(const void* __restrict__ sketch,
                   const Unit* __restrict__ units, Scratch* __restrict__ sc,
                   float* __restrict__ bounds, uint32_t rows, uint32_t first,
-                  ds41_v41_draws draws, ds41_read_meter meter) {
-  if constexpr (kRows == 1)
-    ds41_meter_add(meter);
+                  ds41_v41_draws draws, uint64_t* __restrict__ started,
+                  uint32_t group_bytes) {
+  /* `started` is an argument of its own: after an atomic that may alias the
+   * units the compiler takes no scalar loads of them. */
+  ds41_meter_add({started, group_bytes});
   static_assert(kRows <= kScreenWaves && kUnits % kScreenWaves == 0);
   __shared__ float part[kScreenWaves][kRows][2][kGroup];
   __shared__ unsigned long long block_best[kRows];
@@ -582,11 +584,10 @@ template<int kRows>
 void screen(const void* sketch, Scratch* sc, float* bounds, uint32_t rows,
             uint32_t first, const ds41_v41_draws& draws) {
   const ds41_read_meter meter =
-      kRows == 1
-          ? ds41_meter_launch(rows / kGroup, kUnits * kGroup * sizeof(uint4))
-          : ds41_read_meter{};
+      ds41_meter_launch(rows / kGroup, kUnits * kGroup * sizeof(uint4));
   screen_kernel<kRows><<<rows / kGroup, kGroup * kScreenWaves>>>(
-      sketch, sc->units[0], sc, bounds, rows, first, draws, meter);
+      sketch, sc->units[0], sc, bounds, rows, first, draws, meter.started,
+      meter.group_bytes);
 }
 
 }  // namespace

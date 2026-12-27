@@ -90,6 +90,7 @@ if(TARGET gufo_deepseek41flash_hip)
   gufo_extension_hip_sources(gufo_deepseek41flash_hip
     SOURCES
       kernels/rocm/backend.hip.cpp
+      kernels/rocm/ds41_draft_head.hip.cpp
       kernels/rocm/ds41_expert_gemv.hip.cpp
       kernels/rocm/ds41_gemv.hip.cpp
       kernels/rocm/ds41_head_screen.hip.cpp
@@ -200,7 +201,7 @@ _deepseek41flash_test(tokenizer "hip;tokenization"
 _deepseek41flash_test(checkpoint_size "hip;cache"
   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
 foreach(name IN ITEMS attention candidate_mask draft_sampling expert_store
-                      hc_state_pass head_screen mmq_typed q8_levels)
+                      fused_rows hc_state_pass head_screen mmq_typed q8_levels)
   _deepseek41flash_test(${name} "hip;gpu;rdna35;quality;deepseek41flash-gpu"
     LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
 endforeach()

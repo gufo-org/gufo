@@ -2574,6 +2574,17 @@ bool Store::Prepare(uint32_t layer, const int32_t* routes, uint32_t n_tokens,
                  overlap_context, routes_ready, stream, route_width, landing);
 }
 
+const void* const* Store::LastTable(uint32_t layer, uint32_t piece) const {
+  const Impl& store = *impl_;
+  if (layer >= store.n_layer || piece >= store.n_pieces)
+    return nullptr;
+  const uint64_t at = uint64_t{layer} * store.table_stride;
+  // The mirror is null until the table is uploaded (shrink_to, abandon).
+  return store.table_host[piece][at]
+             ? reinterpret_cast<const void* const*>(store.table[piece] + at)
+             : nullptr;
+}
+
 bool Store::Prefetch(uint32_t layer, const int32_t* experts, uint32_t count,
                      bool wide) {
   return prefetch(impl_.get(), layer, experts, count, wide);

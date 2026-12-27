@@ -78,7 +78,7 @@ bool PlanExchangeColumns(const void* own, std::span<const GatherBlock> blocks,
                          std::size_t bytes, std::uint32_t rank,
                          const TpCommunicator::QueuedPartial& queued,
                          ExchangeColumnsJob* job) {
-  constexpr std::size_t kMaxBytes = std::size_t{64} << 10;
+  constexpr std::size_t kMaxBytes = std::size_t{512} << 10;
   constexpr std::size_t kVector = sizeof(float4);
   const auto aligned = [](const void* p) {
     return reinterpret_cast<std::uintptr_t>(p) % kVector == 0;
@@ -91,6 +91,7 @@ bool PlanExchangeColumns(const void* own, std::span<const GatherBlock> blocks,
       .own = static_cast<const float4*>(own),
       .send = reinterpret_cast<float4*>(queued.send),
       .peer = reinterpret_cast<const float4*>(queued.peer),
+      .arrivals = queued.arrivals,
       .ready = queued.ready,
       .arrived = queued.arrived,
       .value = queued.value,

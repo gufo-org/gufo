@@ -227,6 +227,12 @@ bool ds41_expert_store_prepare(
   return true;
 }
 
+const void* const* ds41_expert_store_last_table(const ds41_expert_store* store,
+                                                uint32_t layer,
+                                                uint32_t piece) {
+  return store ? store->store->LastTable(layer, piece) : nullptr;
+}
+
 bool ds41_expert_store_prefetch(ds41_expert_store* store, uint32_t layer,
                                 const int32_t* experts, uint32_t count,
                                 bool wide) {

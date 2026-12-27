@@ -75,29 +75,40 @@ __global__ void WaitValueKernel(const std::uint64_t* flag, std::uint64_t value,
   SpinUntil(flag, value, ticks, timed_out);
 }
 
-// StagePartial, WaitValue and GatherColumns in one launch of one block: a
-// single thread polls the host's flag, and no counter joins the blocks.
+// StagePartial, WaitValue and GatherColumns in one launch, whose blocks all fit
+// the device at once: each waits for the ones that still stage. The low half
+// of `arrivals` counts the blocks that have staged, the high half those that
+// have stored their rows; the last of these clears it.
 constexpr unsigned kExchangeThreads = 1024;
 __global__ void __launch_bounds__(kExchangeThreads)
     ExchangeColumnsKernel(ExchangeColumnsJob job) {
+  constexpr std::uint32_t kStored = 1U << 16U;
   __shared__ bool failed;
   const std::uint32_t thread = threadIdx.x;
+  const std::uint32_t blocks = gridDim.x;
+  const std::uint32_t first = blockIdx.x * kExchangeThreads + thread;
+  const std::uint32_t stride = blocks * kExchangeThreads;
   if (thread == 0) {
     failed = Failed(job.arrived);
   }
   __syncthreads();
   if (!failed) {
-    for (std::uint32_t i = thread; i < job.vectors; i += kExchangeThreads) {
+    for (std::uint32_t i = first; i < job.vectors; i += stride) {
       job.send[i] = job.own[i];
     }
     __threadfence_system();
     __syncthreads();
-    if (thread == 0) {
+  }
+  if (thread == 0) {
+    // A communicator that failed stays so: the last block sees it too.
+    const bool last = blocks == 1 || (__hip_atomic_fetch_add(
+                                          job.arrivals, 1u, __ATOMIC_ACQ_REL,
+                                          __HIP_MEMORY_SCOPE_SYSTEM) %
+                                      kStored) == blocks - 1;
+    if (last && !failed && (blocks == 1 || !Failed(job.arrived))) {
       __hip_atomic_store(job.ready, job.value, __ATOMIC_RELEASE,
                          __HIP_MEMORY_SCOPE_SYSTEM);
     }
-  }
-  if (thread == 0) {
     SpinUntil(job.arrived, job.value, job.wait_ticks, job.timed_out);
   }
   __syncthreads();
@@ -111,7 +122,7 @@ __global__ void __launch_bounds__(kExchangeThreads)
         (job.rank == 0 ? job.peer : job.own) + block.offset1;
     const std::uint32_t line = block.cols0 + block.cols1;
     const std::uint32_t count = block.rows * line;
-    for (std::uint32_t i = thread; i < count; i += kExchangeThreads) {
+    for (std::uint32_t i = first; i < count; i += stride) {
       const std::uint32_t row = i / line;
       const std::uint32_t column = i - row * line;
       block.out[i] = column < block.cols0
@@ -119,14 +130,28 @@ __global__ void __launch_bounds__(kExchangeThreads)
                          : columns1[row * block.cols1 + (column - block.cols0)];
     }
   }
-  if (job.done != nullptr) {
-    // Each wave completes its own stores: the barrier orders only the waves.
-    __scoped_atomic_thread_fence(__ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
-    __syncthreads();
-    if (thread == 0) {
-      __hip_atomic_fetch_add(job.done, 1u, __ATOMIC_RELEASE,
-                             __HIP_MEMORY_SCOPE_AGENT);
+  if (blocks == 1 && job.done == nullptr) {
+    return;
+  }
+  // Each wave completes its own stores: the barrier orders only the waves.
+  __scoped_atomic_thread_fence(__ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
+  __syncthreads();
+  if (thread != 0) {
+    return;
+  }
+  if (blocks != 1) {
+    if (__hip_atomic_fetch_add(job.arrivals, kStored, __ATOMIC_ACQ_REL,
+                               __HIP_MEMORY_SCOPE_SYSTEM) /
+            kStored !=
+        blocks - 1) {
+      return;
     }
+    __hip_atomic_store(job.arrivals, 0u, __ATOMIC_RELAXED,
+                       __HIP_MEMORY_SCOPE_SYSTEM);
+  }
+  if (job.done != nullptr) {
+    __hip_atomic_fetch_add(job.done, 1u, __ATOMIC_RELEASE,
+                           __HIP_MEMORY_SCOPE_AGENT);
   }
 }
 
@@ -164,8 +189,12 @@ __global__ void GatherColumnsKernel(const std::uint16_t* __restrict__ block0,
 }  // namespace
 
 void ExchangeColumns(const ExchangeColumnsJob& job, hipStream_t stream) {
-  hipLaunchKernelGGL(ExchangeColumnsKernel, dim3(1), dim3(kExchangeThreads), 0,
-                     stream, job);
+  // 64 KiB, a token's largest exchange, take one block as long as two.
+  constexpr std::uint32_t kBlockVectors = (64U << 10U) / sizeof(float4);
+  hipLaunchKernelGGL(
+      ExchangeColumnsKernel,
+      dim3((std::max(job.vectors, 1U) + kBlockVectors - 1) / kBlockVectors),
+      dim3(kExchangeThreads), 0, stream, job);
 }
 
 void GatherColumns(const void* own, const void* peer, void* out,

@@ -360,6 +360,13 @@
       ],
       "role": "test"
     },
+    "deepseek41flash_fused_rows_test": {
+      "requires": [
+        "testing",
+        "hip"
+      ],
+      "role": "test"
+    },
     "deepseek41flash_hc_state_pass_test": {
       "requires": [
         "testing",

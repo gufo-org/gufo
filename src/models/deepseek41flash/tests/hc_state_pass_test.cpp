@@ -343,25 +343,26 @@ bool ExpandCollapseCase(uint32_t n, int rows, std::mt19937& rng) {
   return ok && same;
 }
 
-// The guessed experts are the router's own choice for an input that is the
-// guess's, but for the norms' weights, when three experts stand out.
+// The guessed experts are the router's own choice for inputs that are the
+// guess's, but for the norms' weights, when three experts stand out for each
+// token: the likeliest of every token first, and none twice.
 bool RouteGuessCase(std::mt19937& rng) {
-  constexpr uint32_t kExperts = 384;
-  constexpr uint32_t kGuesses = DS41_V41_ROUTE_GUESSES;
+  constexpr uint32_t kExperts = 384, kTokens = 2;
   const uint64_t bytes = ds41_v41_route_sketch_bytes(kExperts, kDim);
   if (bytes == 0 || ds41_v41_route_sketch_bytes(kExperts, kDim - 256) != 0)
     return false;
-  const auto x = Random(kDim, -1.0f, 1.0f, rng);
+  const auto x = Random(kTokens * kDim, -1.0f, 1.0f, rng);
   const auto from = Random(kDim, 0.5f, 1.5f, rng);
   const auto to = Random(kDim, 0.5f, 1.5f, rng);
   const auto bias = Random(kExperts, -0.2f, 0.2f, rng);
   auto w = Random((std::size_t)kExperts * kDim, -0.1f, 0.1f, rng);
   // The likeliest first; none a multiple of 128 rows from another.
-  const std::vector<int32_t> want = {383, 5, 200};
-  for (std::size_t g = 0; g < want.size(); ++g)
-    for (uint32_t i = 0; i < kDim; ++i)
-      w[(std::size_t)want[g] * kDim + i] +=
-          std::copysign(0.06f - 0.015f * (float)g, x[i]);
+  const int32_t planted[kTokens][3] = {{383, 5, 200}, {17, 5, 301}};
+  for (uint32_t t = 0; t < kTokens; ++t)
+    for (std::size_t g = 0; g < 3; ++g)
+      for (uint32_t i = 0; i < kDim; ++i)
+        w[(std::size_t)planted[t][g] * kDim + i] +=
+            std::copysign(0.06f - 0.015f * (float)g, x[t * kDim + i]);
   std::vector<uint16_t> narrow(w.size());
   for (std::size_t i = 0; i < w.size(); ++i) {
     uint32_t bits = 0;
@@ -371,23 +372,28 @@ bool RouteGuessCase(std::mt19937& rng) {
   uint16_t* d_w = nullptr;
   void* sketch = nullptr;
   int32_t* ids = nullptr;
-  bool ok = hipMalloc(&d_w, narrow.size() * sizeof(uint16_t)) == hipSuccess &&
-            hipMemcpy(d_w, narrow.data(), narrow.size() * sizeof(uint16_t),
-                      hipMemcpyHostToDevice) == hipSuccess &&
-            hipMalloc(&sketch, bytes) == hipSuccess &&
-            hipMalloc(&ids, kGuesses * sizeof(int32_t)) == hipSuccess;
+  bool ok =
+      hipMalloc(&d_w, narrow.size() * sizeof(uint16_t)) == hipSuccess &&
+      hipMemcpy(d_w, narrow.data(), narrow.size() * sizeof(uint16_t),
+                hipMemcpyHostToDevice) == hipSuccess &&
+      hipMalloc(&sketch, bytes) == hipSuccess &&
+      hipMalloc(&ids, DS41_V41_ROUTE_GUESSES * sizeof(int32_t)) == hipSuccess;
   float *d_x = Device(x), *d_from = Device(from), *d_to = Device(to),
         *d_bias = Device(bias);
   ok = ok &&
        ds41_v41_route_sketch(d_w, d_from, d_to, kExperts, kDim, sketch) == 0;
-  // Twice: the kernel leaves its words ready for the next launch.
-  for (int pass = 0; pass < 2 && ok; ++pass) {
-    std::vector<int32_t> got(kGuesses, -1);
-    ok = hipMemset(ids, 0xff, kGuesses * sizeof(int32_t)) == hipSuccess &&
+  const std::vector<int32_t> wants[] = {
+      {383, 5, 200}, {383, 17, 5, 200, 301}, {383, 5, 200}};
+  // In turn: the kernel leaves its words ready for the next launch.
+  for (const std::vector<int32_t>& want : wants) {
+    std::vector<int32_t> got(want.size(), -1);
+    ok = ok &&
+         hipMemset(ids, 0xff, want.size() * sizeof(int32_t)) == hipSuccess &&
          hipDeviceSynchronize() == hipSuccess &&
-         ds41_v41_guess_routes(sketch, d_x, d_bias, ids, kExperts, kDim) == 0 &&
+         ds41_v41_guess_routes(sketch, d_x, want.size() > 3 ? kTokens : 1,
+                               d_bias, ids, want.size(), kExperts, kDim) == 0 &&
          hipDeviceSynchronize() == hipSuccess &&
-         hipMemcpy(got.data(), ids, kGuesses * sizeof(int32_t),
+         hipMemcpy(got.data(), ids, got.size() * sizeof(int32_t),
                    hipMemcpyDeviceToHost) == hipSuccess &&
          got == want;
   }

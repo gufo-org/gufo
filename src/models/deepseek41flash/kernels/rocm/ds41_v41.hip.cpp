@@ -578,7 +578,9 @@ __global__ void init_hc_kernel(const float* __restrict__ src,
 }
 
 /* Copy blockIdx.y of the list; values move as bits. */
-__global__ void copy_list_kernel(ds41_v41_copy_list list) {
+__global__ void copy_list_kernel(ds41_v41_copy_list list,
+                                 ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
   const ds41_v41_copy c = list.copy[blockIdx.y];
   const uint32_t* s = reinterpret_cast<const uint32_t*>(c.src);
   uint32_t* d = reinterpret_cast<uint32_t*>(c.dst);
@@ -775,6 +777,43 @@ __global__ void __launch_bounds__(kQkvThreads)
                  batch.inv_freq[job], batch.pos0[job] + local_t, 0);
 }
 
+/* Block (part, token): one token's row of a part, normed, roped and rounded as
+ * q_kv_norm_kernel's KV row, in its slot of the part's ring. */
+__global__ void __launch_bounds__(kQkvThreads)
+    ring_rows_kernel(ds41_v41_ring_rows_desc d, uint32_t pos0, float eps) {
+  const uint32_t part = blockIdx.x, token = blockIdx.y, n = d.dim;
+  const float* r = d.x + ((uint64_t)part * d.part_rows + token) * n;
+  float ss = 0.0f;
+  for (uint32_t i = threadIdx.x; i < n; i += blockDim.x)
+    ss += r[i] * r[i];
+  const float scale = rsqrtf(block_sum(ss) / (float)n + eps);
+  __shared__ float row[kQkvMaxKv];
+  for (uint32_t i = threadIdx.x; i < n; i += blockDim.x)
+    row[i] = d.weight[part][i] * (r[i] * scale);
+  __syncthreads();
+  const uint32_t col = threadIdx.x * 32, pos = pos0 + token;
+  if (col >= n)
+    return;
+  float b[32];
+#pragma unroll
+  for (int i = 0; i < 32; i++)
+    b[i] = row[col + i];
+  rope_fp8_block(
+      b, d.ring + ((uint64_t)part * d.window + pos % d.window) * n + col, col,
+      n, d.rope_dim, d.inv_freq, pos, 0);
+}
+
+/* The scale of an FP4 block with the largest magnitude amax. */
+__device__ __forceinline__ float fp4_scale(float amax, bool e4m3_scale) {
+  return e4m3_scale ? round_e4m3(fmaxf(amax, 6.0f * 0.001953125f) / 6.0f)
+                    : pow2_ceil(fmaxf(amax, 6.0f * 1.1754943508e-38f) / 6.0f);
+}
+__device__ __forceinline__ uint8_t fp4_scale_code(float scale,
+                                                  bool e4m3_scale) {
+  return (uint8_t)(e4m3_scale ? e4m3_byte(scale)
+                              : __float_as_uint(scale) >> 23);
+}
+
 /* With codes set, the quantized values are packed there (ds41_fp4_rows) and
  * x is left unchanged. */
 __global__ void fp4_fake_quant_kernel(float* x, uint8_t* codes, uint8_t* scales,
@@ -787,12 +826,9 @@ __global__ void fp4_fake_quant_kernel(float* x, uint8_t* codes, uint8_t* scales,
   float amax = 0.0f;
   for (uint32_t i = 0; i < block; i++)
     amax = fmaxf(amax, fabsf(v[i]));
-  const float scale =
-      e4m3_scale ? round_e4m3(fmaxf(amax, 6.0f * 0.001953125f) / 6.0f)
-                 : pow2_ceil(fmaxf(amax, 6.0f * 1.1754943508e-38f) / 6.0f);
+  const float scale = fp4_scale(amax, e4m3_scale);
   if (codes)
-    scales[b] =
-        (uint8_t)(e4m3_scale ? e4m3_byte(scale) : __float_as_uint(scale) >> 23);
+    scales[b] = fp4_scale_code(scale, e4m3_scale);
   for (uint32_t i = 0; i < block; i += 2) {
     const float r0 = round_e2m1(fminf(fmaxf(v[i] / scale, -6.0f), 6.0f));
     const float r1 = round_e2m1(fminf(fmaxf(v[i + 1] / scale, -6.0f), 6.0f));
@@ -806,14 +842,17 @@ __global__ void fp4_fake_quant_kernel(float* x, uint8_t* codes, uint8_t* scales,
   }
 }
 
-/* An index query's rotation (rope_tail_kernel) and FP4 rounding
+/* The index queries' rotation (rope_tail_kernel) and FP4 rounding
  * (fp4_fake_quant_kernel with a power-of-two scale), a thread per 32 values. */
 __global__ void rope_fp4_kernel(float* x, uint32_t blocks, uint32_t row_dim,
                                 uint32_t rope_dim, const float* inv_freq,
-                                uint32_t pos, ds41_launch_steps steps) {
+                                uint32_t pos0, uint32_t rows_per_pos,
+                                ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
   const uint32_t b = blockIdx.x * blockDim.x + threadIdx.x;
   if (b < blocks) {
     const uint32_t col = b % (row_dim / 32) * 32;
+    const uint32_t pos = pos0 + b / (row_dim / 32) / rows_per_pos;
     float* p = x + (uint64_t)b * 32;
     float v[32];
 #pragma unroll
@@ -825,11 +864,77 @@ __global__ void rope_fp4_kernel(float* x, uint32_t blocks, uint32_t row_dim,
 #pragma unroll
     for (int i = 0; i < 32; i++)
       amax = fmaxf(amax, fabsf(v[i]));
-    const float scale = pow2_ceil(fmaxf(amax, 6.0f * 1.1754943508e-38f) / 6.0f);
+    const float scale = fp4_scale(amax, false);
 #pragma unroll
     for (int i = 0; i < 32; i++)
       p[i] = round_e2m1(fminf(fmaxf(v[i] / scale, -6.0f), 6.0f)) * scale;
   }
+  ds41_steps_post(steps);
+}
+
+/* One row of n values that the workgroup holds in shared memory:
+ * rms_norm_kernel (also into `out`, if set), then rope_tail_kernel at pos and
+ * fp4_fake_quant_kernel into codes, a thread per 32 values. */
+template<uint32_t kBlock, bool kE4m3Scale>
+__device__ __forceinline__ void norm_fp4_row(float* row, uint32_t n,
+                                             const float* weight, float eps,
+                                             float* out, uint32_t rope_dim,
+                                             const float* inv_freq,
+                                             uint32_t pos, uint8_t* codes,
+                                             uint8_t* scales) {
+  float ss = 0.0f;
+  for (uint32_t i = threadIdx.x; i < n; i += blockDim.x)
+    ss += row[i] * row[i];
+  const float norm = rsqrtf(block_sum(ss) / (float)n + eps);
+  for (uint32_t i = threadIdx.x; i < n; i += blockDim.x) {
+    const float v = weight[i] * (row[i] * norm);
+    row[i] = v;
+    if (out)
+      out[i] = v;
+  }
+  __syncthreads();
+  const uint32_t col = threadIdx.x * 32;
+  if (col < n) {
+    float v[32];
+#pragma unroll
+    for (int i = 0; i < 32; i++)
+      v[i] = row[col + i];
+    if (col >= n - rope_dim)
+      rope_block(v, (col - (n - rope_dim)) / 2, inv_freq, pos, 0);
+    for (uint32_t b = 0; b < 32; b += kBlock) {
+      float amax = 0.0f;
+#pragma unroll
+      for (uint32_t i = 0; i < kBlock; i++)
+        amax = fmaxf(amax, fabsf(v[b + i]));
+      const float scale = fp4_scale(amax, kE4m3Scale);
+      scales[(col + b) / kBlock] = fp4_scale_code(scale, kE4m3Scale);
+#pragma unroll
+      for (uint32_t i = b; i < b + kBlock; i += 2)
+        codes[(col + i) / 2] =
+            (uint8_t)(e2m1_code(
+                          round_e2m1(fminf(fmaxf(v[i] / scale, -6.0f), 6.0f))) |
+                      e2m1_code(round_e2m1(
+                          fminf(fmaxf(v[i + 1] / scale, -6.0f), 6.0f)))
+                          << 4);
+    }
+  }
+  __syncthreads();
+}
+
+/* The index keys of a few compressed rows, one per workgroup. */
+__global__ void __launch_bounds__(kThreads)
+    index_keys_kernel(const float* x, const float* weight, uint32_t n,
+                      float eps, uint32_t rope_dim, const float* inv_freq,
+                      uint32_t pos0, uint32_t pos_step, uint8_t* codes,
+                      uint8_t* scales, ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
+  __shared__ float row[kQkvMaxKv];
+  const uint64_t r = blockIdx.x;
+  for (uint32_t i = threadIdx.x; i < n; i += blockDim.x)
+    row[i] = x[r * n + i];
+  norm_fp4_row<32, false>(row, n, weight, eps, nullptr, rope_dim, inv_freq,
+                          pos0 + blockIdx.x * pos_step, codes + r * n / 2,
+                          scales + r * n / 32);
   ds41_steps_post(steps);
 }
 
@@ -1904,6 +2009,54 @@ __global__ void compress_pool_kernel(const float* kv, const float* score,
   }
 }
 
+/* compress_pool_kernel (from ratio 2 on) and what the rows it completes go
+ * through, for a few tokens in one workgroup. */
+__global__ void __launch_bounds__(kThreads)
+    compress_rows_kernel(const float* kv, const float* score, float* state_kv,
+                         float* state_score, uint32_t pos0, uint32_t n,
+                         uint32_t ratio, const float* weight, float eps,
+                         float* latent, uint32_t dim, uint32_t rope_dim,
+                         const float* inv_freq, uint8_t* codes, uint8_t* scales,
+                         ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
+  __shared__ float row[kQkvMaxKv];
+  uint64_t emitted = 0;
+  for (uint32_t t = 0; t < n; t++) {
+    const uint32_t pos = pos0 + t;
+    if (ratio == 1) {
+      for (uint32_t i = threadIdx.x; i < dim; i += blockDim.x)
+        row[i] = kv[(uint64_t)t * dim + i];
+    } else {
+      const uint32_t slot = pos % ratio;
+      for (uint32_t i = threadIdx.x; i < dim; i += blockDim.x) {
+        state_kv[(uint64_t)slot * dim + i] = kv[(uint64_t)t * dim + i];
+        state_score[(uint64_t)slot * dim + i] = score[(uint64_t)t * dim + i];
+      }
+      if ((pos + 1) % ratio != 0)
+        continue;
+      for (uint32_t i = threadIdx.x; i < dim; i += blockDim.x) {
+        float m = -INFINITY;
+        for (uint32_t s = 0; s < ratio; s++)
+          m = fmaxf(m, state_score[(uint64_t)s * dim + i]);
+        float sum = 0.0f;
+        float acc = 0.0f;
+        for (uint32_t s = 0; s < ratio; s++) {
+          const float e = expf(state_score[(uint64_t)s * dim + i] - m);
+          sum += e;
+          acc += e * state_kv[(uint64_t)s * dim + i];
+        }
+        row[i] = acc / sum;
+      }
+    }
+    norm_fp4_row<16, true>(row, dim, weight, eps, latent + emitted * dim,
+                           rope_dim, inv_freq, pos / ratio * ratio,
+                           codes + emitted * dim / 2,
+                           scales + emitted * dim / 16);
+    emitted++;
+  }
+  ds41_steps_post(steps);
+}
+
 /* Block (key tile, token); one thread per key; the query heads live in shared
  * memory. */
 __global__ void indexer_score_kernel(const float* q, ds41_fp4_rows keys,
@@ -2452,43 +2605,49 @@ __global__ __launch_bounds__(kTopkThreads) void topk_kernel(
 
 /* The candidate mask holds one bit per block (bit b % 32 of word b / 32). */
 __global__ void clear_mask_kernel(uint32_t* mask, uint64_t stride,
-                                  uint32_t pos0, uint32_t ratio,
-                                  uint32_t block) {
+                                  uint32_t pos0, uint32_t ratio, uint32_t block,
+                                  ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
   const uint32_t token = blockIdx.y;
   const uint32_t w = blockIdx.x * blockDim.x + threadIdx.x;
   if (w < ((comp_len(pos0 + token, ratio) + block - 1) / block + 31) / 32)
     mask[token * stride + w] = 0u;
+  ds41_steps_post(steps);
 }
 
 __global__ void block_max_kernel(const float* score, uint64_t score_stride,
                                  float* blocks, uint64_t block_stride,
-                                 uint32_t pos0, uint32_t ratio,
-                                 uint32_t block) {
+                                 uint32_t pos0, uint32_t ratio, uint32_t block,
+                                 ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
   const uint32_t token = blockIdx.y;
   const uint32_t n = comp_len(pos0 + token, ratio);
   const uint32_t nb = (n + block - 1) / block;
   const uint32_t b = blockIdx.x * blockDim.x + threadIdx.x;
-  if (b >= nb)
-    return;
-  const float* s = score + token * score_stride;
-  float m = -INFINITY;
-  for (uint32_t i = b * block; i < min(n, (b + 1) * block); i++)
-    m = fmaxf(m, s[i]);
-  blocks[token * block_stride + b] = b == nb - 1 ? INFINITY : m;
+  if (b < nb) {
+    const float* s = score + token * score_stride;
+    float m = -INFINITY;
+    for (uint32_t i = b * block; i < min(n, (b + 1) * block); i++)
+      m = fmaxf(m, s[i]);
+    blocks[token * block_stride + b] = b == nb - 1 ? INFINITY : m;
+  }
+  ds41_steps_post(steps);
 }
 
 /* Thread per selected block, grid.y per token. */
 __global__ void fill_mask_kernel(uint32_t* mask, uint64_t stride,
                                  const uint32_t* selected, uint32_t k_max,
-                                 uint32_t pos0, uint32_t ratio,
-                                 uint32_t block) {
+                                 uint32_t pos0, uint32_t ratio, uint32_t block,
+                                 ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
   const uint32_t token = blockIdx.y;
   const uint32_t n = comp_len(pos0 + token, ratio);
   const uint32_t j = blockIdx.x * blockDim.x + threadIdx.x;
-  if (j >= min(k_max, (n + block - 1) / block))
-    return;
-  const uint32_t b = selected[(uint64_t)token * k_max + j];
-  atomicOr(&mask[token * stride + b / 32], 1u << (b % 32));
+  if (j < min(k_max, (n + block - 1) / block)) {
+    const uint32_t b = selected[(uint64_t)token * k_max + j];
+    atomicOr(&mask[token * stride + b / 32], 1u << (b % 32));
+  }
+  ds41_steps_post(steps);
 }
 
 __global__ void apply_mask_kernel(float* score, uint64_t stride,
@@ -2511,7 +2670,9 @@ __global__ void compact_candidate_blocks_kernel(const uint32_t* mask,
                                                 uint64_t mask_stride,
                                                 uint32_t* out,
                                                 uint32_t out_stride,
-                                                uint32_t pos0, uint32_t ratio) {
+                                                uint32_t pos0, uint32_t ratio,
+                                                ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
   const uint32_t token = blockIdx.x;
   const uint32_t blocks = (comp_len(pos0 + token, ratio) + 7) / 8;
   const uint32_t words = (blocks + 31) / 32;
@@ -2533,14 +2694,18 @@ __global__ void compact_candidate_blocks_kernel(const uint32_t* mask,
       bits &= bits - 1;
     }
   }
+  ds41_steps_post(steps);
 }
 
 __global__ void clear_index_scores_kernel(float* score, uint64_t stride,
-                                          uint32_t pos0, uint32_t ratio) {
+                                          uint32_t pos0, uint32_t ratio,
+                                          ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
   const uint32_t token = blockIdx.y;
   const uint32_t key = blockIdx.x * blockDim.x + threadIdx.x;
   if (key < comp_len(pos0 + token, ratio))
     score[(uint64_t)token * stride + key] = -INFINITY;
+  ds41_steps_post(steps);
 }
 
 /* Block (head, token). Scores for every key are kept in shared memory. */
@@ -3099,6 +3264,7 @@ __global__ __launch_bounds__(512) void attention_split_kernel(
     uint32_t floor, ds41_fp4_rows comp, const uint32_t* all_idx, uint32_t k,
     uint32_t ratio, float* partial, uint32_t pos0, uint32_t heads, float scale,
     const float* inv_freq, ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
   typedef _Float16 half2_t __attribute__((ext_vector_type(2)));
   constexpr uint32_t DIM = 512, STAGE = 16;
   const uint32_t token = blockIdx.z;
@@ -3314,6 +3480,7 @@ __global__ void attention_combine_kernel(const float* partial,
         acc += factor[s] * part[s * kAttnPartial + 4 + d];
       row[d] = acc / den;
     }
+    ds41_steps_post(steps);
     return;
   }
   const uint32_t d0 = 4 * threadIdx.x;
@@ -3352,6 +3519,7 @@ __global__ void attention_combine_kernel(const float* partial,
   for (uint32_t i = 0; i < 4; i++)
     row[d0 + i] =
         round_e4m3(fminf(fmaxf(v[i] / scale, -448.0f), 448.0f)) * scale;
+  ds41_steps_post(steps);
 }
 
 /* Block (head, token): the DSpark block attention. Keys are the ring rows of
@@ -3728,11 +3896,7 @@ __global__ void gather_row_kernel(const void* table, int format,
                                   float* out, uint32_t rank) {
   const uint64_t row = (uint64_t)tokens[index] * rank;
   for (uint32_t d = threadIdx.x; d < rank; d += blockDim.x)
-    out[d] = format == DS41_V41_ROW_BF16
-                 ? bf16_to_f32(((const uint16_t*)table)[row + d])
-             : format == DS41_V41_ROW_F16
-                 ? (float)((const _Float16*)table)[row + d]
-                 : ((const float*)table)[row + d];
+    out[d] = ds41_gemv_tasks::TableValue(table, format, row + d);
 }
 
 /* tokens[index] = argmax over finite x[v] + bias[v], the first on ties; -1 when
@@ -4328,13 +4492,28 @@ constexpr uint32_t kOnPart = 32 * kOnLine;  // one wave's
 constexpr uint32_t kOnTake = 3, kOnOf = 5;
 constexpr int64_t kOnLead = 24ll << 20;
 constexpr int64_t kOnSmall = 8ll << 20;
-/* Looks at the meter, about a microsecond each, without a change until the
- * launch gives up: the host then waits for an expert's read or for the peer. */
-constexpr uint32_t kOnPatience = 4096;
+/* The shader cycles without a change of the meter, some 8 ms, after which the
+ * launch gives up. A pair's rank waits that long for its peer's draft: while
+ * this kernel stays, so does the GPU's clock, which falls to a fifth within
+ * 2.5 ms without work and takes the next layer to recover. */
+constexpr uint32_t kOnPatience = 23'000'000;
+
+/* The wave's cycle count, 20 bits. (A wall clock is a message of which the
+ * whole GPU handles one at a time: waves that keep asking stop the others.) */
+__device__ __forceinline__ uint32_t shader_cycles() {
+  uint32_t now;
+  asm volatile("s_getreg_b32 %0, hwreg(HW_REG_SHADER_CYCLES, 0, 20)"
+               : "=s"(now));
+  return now;
+}
 
 /* The bytes of `next` a matvec reads, all its slots together. */
+__device__ __forceinline__ uint32_t read_on_ways(const ds41_v41_weights& next) {
+  return next.up || next.up_table ? 2 : 1;
+}
+
 __device__ __forceinline__ int64_t read_on_bytes(const ds41_v41_weights& next) {
-  return (int64_t)next.bytes * (next.up ? 2 : 1) * (next.ids ? next.slots : 1);
+  return (int64_t)next.bytes * read_on_ways(next) * (next.ids ? next.slots : 1);
 }
 
 __global__ void __launch_bounds__(kOnThreads)
@@ -4378,14 +4557,18 @@ __global__ void __launch_bounds__(kOnThreads)
   for (uint32_t e = 0; e < list.count; e++) {
     const ds41_v41_weights& next = list.next[e];
     const int64_t bytes = read_on_bytes(next);
-    const uint32_t picked = bytes < kOnSmall ? kOnOf : kOnTake;
+    const uint32_t ways = read_on_ways(next);
+    /* Guessed experts too are read whole: their matvec keeps DRAM busy with the
+     * others. */
+    const bool guessed = next.ids && ways == 2;
+    const uint32_t picked = bytes < kOnSmall || guessed ? kOnOf : kOnTake;
     if (next.w || next.table) {
-      const uint32_t ways = next.up ? 2 : 1;
       const uint32_t slots = next.ids ? next.slots : 1;
       const uint32_t chunks = (uint32_t)(next.bytes / kOnChunk) * ways;
       for (uint32_t s = 0; s < slots; s++, turn += chunks) {
         const uint8_t* w =
             next.ids ? nullptr : static_cast<const uint8_t*>(next.w);
+        const uint8_t* up = static_cast<const uint8_t*>(next.up);
         for (uint32_t c = 0; c < chunks; c++) {
           const uint32_t nth = turn + c;
           if (nth % kOnOf >= picked ||
@@ -4393,13 +4576,15 @@ __global__ void __launch_bounds__(kOnThreads)
             continue;
           const int64_t in = s * (int64_t)next.bytes * ways + c * kOnChunk;
           const auto passed = [&] { return at + in + kOnChunk <= seen; };
-          uint32_t same = 0;
+          uint32_t waited = 0, last = shader_cycles();
           while (!passed() &&
                  !((still || cached) && listed + in < reached + kOnLead)) {
             __builtin_amdgcn_s_sleep(1);
             take(ask());
-            same = still ? same + 1 : 0;
-            if (same == kOnPatience)
+            const uint32_t now = shader_cycles();
+            waited = still ? waited + (now - last) % (1u << 20) : 0;
+            last = now;
+            if (waited > kOnPatience)
               return;
           }
           if (passed())
@@ -4412,12 +4597,16 @@ __global__ void __launch_bounds__(kOnThreads)
             w = next.table
                     ? static_cast<const uint8_t*>(next.table[id])
                     : static_cast<const uint8_t*>(next.w) + id * next.bytes;
-            if (!w)
+            if (next.up_table)
+              up = static_cast<const uint8_t*>(next.up_table[id]);
+            else if (up)
+              up += id * next.bytes;
+            if (!w || (ways == 2 && !up))
               break;
           }
-          const uint8_t* const from =
-              (c % ways ? static_cast<const uint8_t*>(next.up) : w) +
-              (uint64_t)(c / ways) * kOnChunk + part * kOnPart;
+          const uint8_t* const from = (c % ways ? up : w) +
+                                      (uint64_t)(c / ways) * kOnChunk +
+                                      part * kOnPart;
           const uint32_t word = __hip_atomic_load(
               reinterpret_cast<const uint32_t*>(from + lane * kOnLine),
               __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_WAVEFRONT);
@@ -4469,21 +4658,27 @@ extern "C" void ds41_v41_read_on_finish(void) {
 }
 
 /* A route sketch: n_experts rows of kGuessDim / 2 bytes, two weights a byte, a
- * scale for each row, and the kernel's words. */
+ * scale for each row, and the words of the kernel's launches. */
 constexpr uint32_t kGuessDim = 5120, kGuessThreads = 128;
 constexpr uint32_t kGuessRow = kGuessDim / 2;
+constexpr uint32_t kGuessTokens = DS41_V41_ROUTE_GUESS_TOKENS;
 constexpr uint32_t kGuessRows = kGuessThreads / 32;  // of a workgroup
 struct GuessView {
   uint8_t* codes;
   float* scales;
-  float* logits;
-  uint32_t* done;  // workgroups whose logits are stored
+  float* logits;     // of each token
+  int32_t* best;     // [token][DS41_V41_ROUTE_GUESSES]
+  uint32_t* done;    // each token's workgroups whose logits are stored
+  uint32_t* ranked;  // tokens whose best are stored
   __host__ __device__ GuessView(void* sketch, uint32_t n_experts)
       : codes(static_cast<uint8_t*>(sketch)),
         scales(
             reinterpret_cast<float*>(codes + (uint64_t)n_experts * kGuessRow)),
         logits(scales + n_experts),
-        done(reinterpret_cast<uint32_t*>(logits + n_experts)) {}
+        best(reinterpret_cast<int32_t*>(logits + kGuessTokens * n_experts)),
+        done(reinterpret_cast<uint32_t*>(best + kGuessTokens *
+                                                    DS41_V41_ROUTE_GUESSES)),
+        ranked(done + kGuessTokens) {}
 };
 
 /* One row a workgroup. The step is the best of 16 for normal weights. */
@@ -4518,20 +4713,27 @@ __global__ void __launch_bounds__(256)
   if (threadIdx.x == 0) {
     view.scales[row] = step;
     if (row == 0)
-      *view.done = 0;
+      for (uint32_t i = 0; i <= kGuessTokens; i++)
+        view.done[i] = 0;
   }
 }
 
-/* A wave computes a row's logit; the last workgroup ranks them. All loads of a
- * row leave at once: this has to end within the attention it runs beside. */
+/* A wave computes a row's logit for the token blockIdx.y, whose last workgroup
+ * ranks them; the last of these merges the tokens' ranks. All loads of a row
+ * leave at once: this has to end within the attention it runs beside. */
 __global__ void __launch_bounds__(kGuessThreads)
     guess_routes_kernel(void* sketch, const float4* x, const float* bias,
-                        int32_t* ids, uint32_t n_experts) {
+                        int32_t* ids, uint32_t guesses, uint32_t n_experts,
+                        ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
   constexpr uint32_t kStep = 256;  // fours of activations a wave takes at once
   constexpr uint32_t kSteps = kGuessDim / 4 / kStep;
   constexpr uint32_t kLoads = kSteps * kStep / kGuessThreads;
   static_assert(kGuessDim % (4 * kStep) == 0);
   const GuessView view(sketch, n_experts);
+  const uint32_t token = blockIdx.y;
+  x += token * (kGuessDim / 4);
+  float* const logits = view.logits + token * n_experts;
   __shared__ float4 xs[kSteps * kStep];
   __shared__ bool last;
   const uint32_t lane = threadIdx.x % 32;
@@ -4568,13 +4770,13 @@ __global__ void __launch_bounds__(kGuessThreads)
   for (int o = 16; o > 0; o >>= 1)
     sum += __shfl_xor(sum, o);
   if (lane == 0)
-    view.logits[row] = sum * view.scales[row];
+    logits[row] = sum * view.scales[row];
   __threadfence();
   __syncthreads();
   if (threadIdx.x == 0) {
-    last = atomicAdd(view.done, 1u) == gridDim.x - 1u;
+    last = atomicAdd(view.done + token, 1u) == gridDim.x - 1u;
     if (last)
-      *view.done = 0;
+      view.done[token] = 0;
   }
   __syncthreads();
   if (!last)
@@ -4586,7 +4788,7 @@ __global__ void __launch_bounds__(kGuessThreads)
   float best = -INFINITY;
   int32_t expert = 0;
   for (uint32_t e = threadIdx.x; e < n_experts; e += kGuessThreads) {
-    const float logit = __hip_atomic_load(view.logits + e, __ATOMIC_RELAXED,
+    const float logit = __hip_atomic_load(logits + e, __ATOMIC_RELAXED,
                                           __HIP_MEMORY_SCOPE_AGENT);
     const float softplus = logit > 20.0f ? logit : log1pf(expf(logit));
     const float choice = sqrtf(softplus) + bias[e];
@@ -4604,7 +4806,27 @@ __global__ void __launch_bounds__(kGuessThreads)
     better += (o.x > best) + (o.y > best) + (o.z > best) + (o.w > best);
   }
   if (better < DS41_V41_ROUTE_GUESSES)
-    ids[better] = expert;
+    view.best[token * DS41_V41_ROUTE_GUESSES + better] = expert;
+  __threadfence();
+  __syncthreads();
+  if (threadIdx.x != 0 || atomicAdd(view.ranked, 1u) != gridDim.y - 1u)
+    return;
+  *view.ranked = 0;
+  __threadfence();
+  uint32_t count = 0;
+  for (uint32_t i = 0;
+       i < DS41_V41_ROUTE_GUESSES * gridDim.y && count < guesses; i++) {
+    const int32_t id = __hip_atomic_load(
+        view.best + i % gridDim.y * DS41_V41_ROUTE_GUESSES + i / gridDim.y,
+        __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+    bool known = false;
+    for (uint32_t k = 0; k < count; k++)
+      known = known || ids[k] == id;
+    if (!known)
+      ids[count++] = id;
+  }
+  for (; count < guesses; count++)
+    ids[count] = -1;
 }
 
 extern "C" uint64_t ds41_v41_route_sketch_bytes(uint32_t n_experts,
@@ -4613,7 +4835,7 @@ extern "C" uint64_t ds41_v41_route_sketch_bytes(uint32_t n_experts,
       n_experts % kGuessRows != 0)
     return 0;
   const GuessView view(nullptr, n_experts);
-  return (reinterpret_cast<uintptr_t>(view.done + 1) + 255) / 256 * 256;
+  return (reinterpret_cast<uintptr_t>(view.ranked + 1) + 255) / 256 * 256;
 }
 
 extern "C" int ds41_v41_route_sketch(const uint16_t* w, const float* from,
@@ -4626,14 +4848,19 @@ extern "C" int ds41_v41_route_sketch(const uint16_t* w, const float* from,
 }
 
 extern "C" int ds41_v41_guess_routes(const void* sketch, const float* x,
-                                     const float* bias, int32_t* ids,
-                                     uint32_t n_experts, uint32_t dim) {
-  if (ds41_v41_route_sketch_bytes(n_experts, dim) == 0)
+                                     uint32_t n, const float* bias,
+                                     int32_t* ids, uint32_t guesses,
+                                     uint32_t n_experts, uint32_t dim,
+                                     const ds41_v41_ticket* after) {
+  if (ds41_v41_route_sketch_bytes(n_experts, dim) == 0 || n == 0 ||
+      n > kGuessTokens || guesses > DS41_V41_ROUTE_GUESSES)
     return 1;
-  (void)ds41_launch_unordered(guess_routes_kernel, dim3(n_experts / kGuessRows),
-                              dim3(kGuessThreads), const_cast<void*>(sketch),
-                              reinterpret_cast<const float4*>(x), bias, ids,
-                              n_experts);
+  (void)ds41_launch_unordered(
+      guess_routes_kernel, dim3(n_experts / kGuessRows, n), dim3(kGuessThreads),
+      const_cast<void*>(sketch), reinterpret_cast<const float4*>(x), bias, ids,
+      guesses, n_experts,
+      ds41_launch_steps{after ? after->done : nullptr, after ? after->count : 0,
+                        nullptr});
   return launch_ok("guess routes");
 }
 
@@ -4730,7 +4957,8 @@ extern "C" int ds41_v41_init_hc(const float* src, float* h, float* pre,
   return launch_ok("init hc");
 }
 
-extern "C" int ds41_v41_copy_many(const ds41_v41_copy_list* list) {
+extern "C" int ds41_v41_copy_many(const ds41_v41_copy_list* list,
+                                  const ds41_v41_ticket* after) {
   if (list->count == 0)
     return 0;
   if (list->count > DS41_V41_COPY_LIST)
@@ -4738,9 +4966,13 @@ extern "C" int ds41_v41_copy_many(const ds41_v41_copy_list* list) {
   uint32_t most = 0;
   for (uint32_t i = 0; i < list->count; i++)
     most = std::max(most, list->copy[i].count);
-  copy_list_kernel<<<dim3(std::max(1u, (most + kThreads - 1) / kThreads),
-                          list->count),
-                     kThreads>>>(*list);
+  const dim3 grid(std::max(1u, (most + kThreads - 1) / kThreads), list->count);
+  if (after)
+    (void)ds41_launch_unordered(
+        copy_list_kernel, grid, dim3(kThreads), *list,
+        ds41_launch_steps{after->done, after->count, nullptr});
+  else
+    copy_list_kernel<<<grid, kThreads>>>(*list, ds41_launch_steps{});
   return launch_ok("copy list");
 }
 
@@ -4767,20 +4999,35 @@ extern "C" int ds41_v41_rope_tail(float* x, uint32_t rows, uint32_t row_dim,
 
 extern "C" int ds41_v41_rope_fp4(float* x, uint32_t rows, uint32_t row_dim,
                                  uint32_t rope_dim, const float* inv_freq,
-                                 uint32_t pos, ds41_v41_ticket* ticket) {
+                                 uint32_t pos0, uint32_t rows_per_pos,
+                                 const ds41_v41_ticket* after,
+                                 ds41_v41_ticket* post) {
   if (row_dim % 32 != 0 || rope_dim % 32 != 0 || rope_dim > row_dim)
     return 1;
   if (rows == 0)
     return 0;
-  const uint32_t blocks = rows * (row_dim / 32), groups = blocks_for(blocks);
-  rope_fp4_kernel<<<groups, kThreads>>>(
-      x, blocks, row_dim, rope_dim, inv_freq, pos,
-      ds41_launch_steps{nullptr, 0, ticket ? ticket->done : nullptr});
-  if (launch_ok("rope fp4 quant") != 0)
+  const uint32_t blocks = rows * (row_dim / 32);
+  ds41_launch_steps_between(after, post, rope_fp4_kernel,
+                            dim3(blocks_for(blocks)), dim3(kThreads), x, blocks,
+                            row_dim, rope_dim, inv_freq, pos0, rows_per_pos);
+  return launch_ok("rope fp4 quant");
+}
+
+extern "C" int ds41_v41_index_keys(const float* x, const float* weight,
+                                   uint32_t rows, uint32_t n, float eps,
+                                   uint32_t rope_dim, const float* inv_freq,
+                                   uint32_t pos0, uint32_t pos_step,
+                                   uint8_t* codes, uint8_t* scales,
+                                   const ds41_v41_ticket* after,
+                                   ds41_v41_ticket* post) {
+  if (n > kQkvMaxKv || n % 32 != 0 || rope_dim % 32 != 0 || rope_dim > n)
     return 1;
-  if (ticket)
-    ticket->count += groups;
-  return 0;
+  if (rows == 0)
+    return 0;
+  ds41_launch_steps_between(after, post, index_keys_kernel, dim3(rows),
+                            dim3(kThreads), x, weight, n, eps, rope_dim,
+                            inv_freq, pos0, pos_step, codes, scales);
+  return launch_ok("index keys");
 }
 
 extern "C" int ds41_v41_rope_fp8(float* x, uint32_t rows, uint32_t row_dim,
@@ -4815,6 +5062,22 @@ extern "C" int ds41_v41_q_kv_norm(const float* qa, const float* q_weight,
                        q_dim, kv, kv_weight, kvn, kv_dim, rope_dim, inv_freq,
                        pos0, eps);
   return launch_ok("q kv norm");
+}
+
+extern "C" int ds41_v41_ring_rows(const ds41_v41_ring_rows_desc* desc,
+                                  uint32_t pos0, uint32_t n, float eps) {
+  ds41_v41_ring_rows_desc d = *desc;
+  if (d.dim > kQkvMaxKv || d.dim % 32 != 0 || d.rope_dim % 32 != 0 ||
+      d.rope_dim > d.dim || d.parts > DS41_V41_RING_PARTS || d.window == 0)
+    return 1;
+  if (n == 0 || d.parts == 0)
+    return 0;
+  // Only the last `window` rows stay.
+  const uint32_t skip = n > d.window ? n - d.window : 0;
+  d.x += (uint64_t)skip * d.dim;
+  ring_rows_kernel<<<dim3(d.parts, n - skip), kQkvThreads>>>(d, pos0 + skip,
+                                                             eps);
+  return launch_ok("ring rows");
 }
 
 extern "C" int ds41_v41_q_kv_norm_batch(
@@ -5008,8 +5271,8 @@ extern "C" int ds41_v41_dspark_confidence(const float* h, const float* pre,
                                           const float* bias, uint32_t dim,
                                           uint32_t rank, uint32_t row,
                                           float* out) {
-  dspark_confidence_kernel<<<1, kCollapseThreads>>>(h, pre, markov_x, w, bias,
-                                                    dim, rank, row, out);
+  (void)ds41_launch_unordered(dspark_confidence_kernel, 1, kCollapseThreads, h,
+                              pre, markov_x, w, bias, dim, rank, row, out);
   return launch_ok("dspark confidence");
 }
 
@@ -5106,6 +5369,22 @@ extern "C" int ds41_v41_compress_pool(const float* kv, const float* score,
   return launch_ok("compressor pool");
 }
 
+extern "C" int ds41_v41_compress_rows(
+    const float* kv, const float* score, float* state_kv, float* state_score,
+    uint32_t pos0, uint32_t n, uint32_t ratio, const float* weight, float eps,
+    float* latent, uint32_t dim, uint32_t rope_dim, const float* inv_freq,
+    uint8_t* codes, uint8_t* scales, const ds41_v41_ticket* after,
+    ds41_v41_ticket* post) {
+  if (ratio == 0 || dim > kQkvMaxKv || dim % 32 != 0 || rope_dim % 32 != 0 ||
+      rope_dim > dim)
+    return 1;
+  ds41_launch_steps_between(after, post, compress_rows_kernel, dim3(1),
+                            dim3(kThreads), kv, score, state_kv, state_score,
+                            pos0, n, ratio, weight, eps, latent, dim, rope_dim,
+                            inv_freq, codes, scales);
+  return launch_ok("compressed rows");
+}
+
 extern "C" int ds41_v41_indexer_score(const float* q, ds41_fp4_rows keys,
                                       const float* w, float w_scale,
                                       float* score, uint64_t score_stride,
@@ -5168,20 +5447,25 @@ extern "C" int ds41_v41_indexer_score_candidates(
     const float* q, ds41_fp4_rows keys, const float* w, float w_scale,
     float* score, uint64_t score_stride, const uint32_t* mask,
     uint64_t mask_stride, uint32_t* candidates, uint32_t candidate_stride,
-    uint32_t pos0, uint32_t n, uint32_t ratio) {
+    uint32_t pos0, uint32_t n, uint32_t ratio, ds41_v41_ticket* ticket) {
   if (n == 0 || n > kScoreSmallTokens || candidate_stride == 0)
     return 1;
   const uint32_t len = max_comp_len(pos0, n, ratio);
-  compact_candidate_blocks_kernel<<<n, 256>>>(mask, mask_stride, candidates,
-                                              candidate_stride, pos0, ratio);
-  clear_index_scores_kernel<<<dim3(blocks_for(len), n), kThreads>>>(
-      score, score_stride, pos0, ratio);
-  indexer_score_small_kernel<true>
-      <<<dim3((min((len + 7) / 8, candidate_stride) * 8 + kScoreKeys - 1) /
-                  kScoreKeys,
-              n),
-         256>>>(q, keys, w, w_scale, score, score_stride, pos0, ratio,
-                candidates, candidate_stride, ds41_launch_steps{});
+  const ds41_v41_ticket start = ticket ? *ticket : ds41_v41_ticket{};
+  const ds41_v41_ticket* const after = ticket ? &start : nullptr;
+  ds41_launch_steps_between(after, ticket, compact_candidate_blocks_kernel,
+                            dim3(n), dim3(256), mask, mask_stride, candidates,
+                            candidate_stride, pos0, ratio);
+  ds41_launch_steps_between(after, ticket, clear_index_scores_kernel,
+                            dim3(blocks_for(len), n), dim3(kThreads), score,
+                            score_stride, pos0, ratio);
+  ds41_launch_steps_on(
+      ticket, indexer_score_small_kernel<true>,
+      dim3((min((len + 7) / 8, candidate_stride) * 8 + kScoreKeys - 1) /
+               kScoreKeys,
+           n),
+      dim3(256), q, keys, w, w_scale, score, score_stride, pos0, ratio,
+      candidates, candidate_stride);
   return launch_ok("candidate indexer score");
 }
 
@@ -5200,23 +5484,29 @@ extern "C" int ds41_v41_candidate_mask(
     const float* score, uint64_t score_stride, uint32_t* mask,
     uint64_t mask_stride, float* block_scratch, uint64_t block_stride,
     uint32_t* select_scratch, uint32_t pos0, uint32_t n, uint32_t ratio,
-    uint32_t block, uint32_t topk_blocks) {
+    uint32_t block, uint32_t topk_blocks, ds41_v41_ticket* ticket) {
   const uint32_t len = max_comp_len(pos0, n, ratio);
   if (len == 0)
     return 0;
   const uint32_t nb = (len + block - 1) / block;
-  clear_mask_kernel<<<dim3(blocks_for((nb + 31) / 32), n), kThreads>>>(
-      mask, mask_stride, pos0, ratio, block);
-  block_max_kernel<<<dim3(blocks_for(nb), n), kThreads>>>(
+  const ds41_v41_ticket start = ticket ? *ticket : ds41_v41_ticket{};
+  const ds41_v41_ticket* const after = ticket ? &start : nullptr;
+  ds41_launch_steps_between(after, ticket, clear_mask_kernel,
+                            dim3(blocks_for((nb + 31) / 32), n), dim3(kThreads),
+                            mask, mask_stride, pos0, ratio, block);
+  ds41_launch_steps_between(
+      after, ticket, block_max_kernel, dim3(blocks_for(nb), n), dim3(kThreads),
       score, score_stride, block_scratch, block_stride, pos0, ratio, block);
   if (launch_ok("candidate block max"))
     return 1;
   /* Every block is kept while there are at most topk_blocks of them. */
   if (ds41_v41_topk(block_scratch, block_stride, select_scratch, topk_blocks,
-                    pos0, n, ratio, block))
+                    pos0, n, ratio, block, ticket))
     return 1;
-  fill_mask_kernel<<<dim3(blocks_for(topk_blocks), n), kThreads>>>(
-      mask, mask_stride, select_scratch, topk_blocks, pos0, ratio, block);
+  ds41_launch_steps_on(ticket, fill_mask_kernel,
+                       dim3(blocks_for(topk_blocks), n), dim3(kThreads), mask,
+                       mask_stride, select_scratch, topk_blocks, pos0, ratio,
+                       block);
   return launch_ok("candidate mask");
 }
 
@@ -5239,7 +5529,8 @@ extern "C" int ds41_v41_attention(
     uint32_t ratio, const float* sinks, float* out, uint16_t* out_half,
     float* partial, uint32_t pos0, uint32_t n, uint32_t heads,
     uint32_t head_dim, float scale, const float* inv_freq, uint32_t rope_dim,
-    float* rope_scratch, float* ring_store, ds41_v41_ticket* ticket) {
+    float* rope_scratch, float* ring_store, ds41_v41_ticket* ticket,
+    const ds41_v41_ticket* after) {
   static_assert(DS41_V41_ATTN_PARTIAL_PER_HEAD == kAttnSplits * kAttnPartial,
                 "partial layout");
   if (inv_freq && (rope_dim % 32 != 0 || rope_dim > head_dim))
@@ -5286,27 +5577,27 @@ extern "C" int ds41_v41_attention(
         ds41_v41_rope_tail(q, n * heads, head_dim, rope_dim, inv_freq, pos0,
                            heads, 1, 0))
       return 1;
-    attention_split_kernel<<<dim3(heads / kAttnSplitHeads, kAttnSplits, n),
-                             32 * kAttnSplitHeads>>>(
-        q, ring, chunk, window, floor, comp, idx, k, ratio, partial, pos0,
-        heads, scale, freq,
-        ds41_launch_steps{nullptr, 0, ticket ? ticket->done : nullptr});
+    const auto split_rows = [&](auto... args) {
+      const dim3 grid(heads / kAttnSplitHeads, kAttnSplits, n);
+      constexpr uint32_t kSplitThreads = 32 * kAttnSplitHeads;
+      const ds41_launch_steps steps{after ? after->done : nullptr,
+                                    after ? after->count : 0,
+                                    ticket ? ticket->done : nullptr};
+      if (after)
+        (void)ds41_launch_unordered(attention_split_kernel, grid,
+                                    dim3(kSplitThreads), args..., steps);
+      else
+        attention_split_kernel<<<grid, kSplitThreads>>>(args..., steps);
+    };
+    split_rows(q, ring, chunk, window, floor, comp, idx, k, ratio, partial,
+               pos0, heads, scale, freq);
     if (launch_ok("attention split"))
       return 1;
-    ds41_launch_steps after{};
-    if (ticket) {
+    if (ticket)
       ticket->count += heads / kAttnSplitHeads * kAttnSplits * n;
-      after = {ticket->done, ticket->count, nullptr};
-    }
-    const auto combine = [&](auto... args) {
-      if (ticket)
-        (void)ds41_launch_unordered(attention_combine_kernel, dim3(heads, n),
-                                    dim3(128), args...);
-      else
-        attention_combine_kernel<<<dim3(heads, n), 128>>>(args...);
-    };
-    combine(partial, sinks, out, heads, freq, pos0, ring_store, chunk, window,
-            after);
+    ds41_launch_steps_on(ticket, attention_combine_kernel, dim3(heads, n),
+                         dim3(128), partial, sinks, out, heads, freq, pos0,
+                         ring_store, chunk, window);
     if (launch_ok("attention combine"))
       return 1;
     if (freq)
@@ -5881,7 +6172,10 @@ template<uint32_t kBatch>
 __global__ void __launch_bounds__(kRouteMaxExperts)
     router_bf16_logits_kernel(const uint16_t* w, const float* x,
                               float* all_logits, uint32_t n_experts,
-                              uint32_t dim, uint32_t n_tokens, uint32_t* done) {
+                              uint32_t dim, uint32_t n_tokens,
+                              ds41_launch_steps steps, ds41_read_meter meter) {
+  ds41_steps_wait(steps);
+  ds41_meter_add(meter);
   const uint32_t t0 = blockIdx.y * kBatch;
   const uint32_t nt = min(kBatch, n_tokens - t0);
   const uint32_t waves = blockDim.x / warpSize;
@@ -5944,9 +6238,7 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
       }
     }
   }
-  if (done) {
-    ds41_ticket_post_group(done);
-  }
+  ds41_steps_post(steps);
 }
 
 }  // namespace
@@ -6012,8 +6304,7 @@ extern "C" int ds41_v41_router_bf16_route(
   if (n > DS41_V41_ROUTER_FUSED_MAX_TOKENS || n_experts == 0 ||
       n_experts > kRouteMaxExperts || k == 0 || k > kRouteMaxK ||
       (dim % 8) != 0 || (ranked && (ranks <= k || ranks > kRouteMaxK)) ||
-      (ticket && (stream || landed)) || (after && (n != 1 || !ticket)) ||
-      (landed && !ranked))
+      (ticket && stream) || (after && !ticket) || (landed && !ranked))
     return 1;
   if (n == 1) {
     const uint32_t gx = (n_experts + 3u) / 4u;
@@ -6035,22 +6326,30 @@ extern "C" int ds41_v41_router_bf16_route(
   const uint32_t waves = threads / 32u;
   const uint32_t gx = (n_experts + waves - 1u) / waves;
   const uint32_t gy = n <= 4 ? 1 : (n + 7u) / 8u;
+  const ds41_read_meter meter =
+      ds41_meter_launch((uint64_t)gx * gy, waves * dim * sizeof(uint16_t));
   if (ticket) {
     const auto kernel =
         n <= 4 ? router_bf16_logits_kernel<4> : router_bf16_logits_kernel<8>;
-    if (!ds41_launch_ticket(ticket, gx * gy, kernel, dim3(gx, gy),
-                            dim3(threads), w, x, logits, n_experts, dim, n,
-                            ticket->done))
+    if (!ds41_launch_ticket(
+            ticket, gx * gy, kernel, dim3(gx, gy), dim3(threads), w, x, logits,
+            n_experts, dim, n,
+            ds41_launch_steps{after ? after->done : nullptr,
+                              after ? after->count : 0, ticket->done},
+            meter))
       return launch_ok("router bf16 logits");
-    return ds41_v41_route(logits, bias, ids, weights, n_experts, k, route_scale,
-                          n, ranked, ranks, ticket);
+    (void)ds41_launch_ticket(ticket, n, route_kernel, dim3(n), dim3(threads),
+                             logits, bias, ids, weights, n_experts, k,
+                             route_scale, ranked, ranks, ticket->done,
+                             ticket->count, landed);
+    return launch_ok("router bf16 route");
   }
   if (n <= 4)
     router_bf16_logits_kernel<4><<<dim3(gx, gy), threads, 0, stream>>>(
-        w, x, logits, n_experts, dim, n, nullptr);
+        w, x, logits, n_experts, dim, n, ds41_launch_steps{}, meter);
   else
     router_bf16_logits_kernel<8><<<dim3(gx, gy), threads, 0, stream>>>(
-        w, x, logits, n_experts, dim, n, nullptr);
+        w, x, logits, n_experts, dim, n, ds41_launch_steps{}, meter);
   route_kernel<<<n, threads, 0, stream>>>(logits, bias, ids, weights, n_experts,
                                           k, route_scale, ranked, ranks,
                                           nullptr, 0, landed);

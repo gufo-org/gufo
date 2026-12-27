@@ -935,15 +935,19 @@ struct ds41_decoder : Activations {
   hipEvent_t router_start = nullptr;
   /* The pass before was one token's and read this one's first layer ahead. */
   bool passes_read_on = false;
+  /* What runs after a pass and before the next one, if anything
+   * (ds41_decoder_follow). */
+  ds41_v41_read_on_list follower{};
   /* Orders a resident decode layer's router, route plan and routed gate/up,
    * which run beside the shared expert. */
   ds41_v41_ticket route_ticket{};
   /* The attention's output (on a TP2 rank, also the FFN's) comes from a launch
    * the ticket counts, the last one so far. */
   bool out_chained = false;
-  /* The FFN's input comes from an unordered expand: the ticket right after it,
-   * for the launches that read it. */
+  /* The FFN's and the next attention's input come from unordered expands: the
+   * ticket right after each, for the launches that read it. */
   ds41_v41_ticket ffn_ready{};
+  ds41_v41_ticket attn_ready{};
   /* The mix hc_mix left for start_mix; n = 0 for none. */
   struct Mix {
     const float *fn = nullptr, *h = nullptr, *scale = nullptr, *base = nullptr;
@@ -1187,7 +1191,8 @@ bool run_dense_f16_pair(const ds41_decoder* d, const ds41_tensor* w1,
 bool linear_raw(uint32_t type, const void* p, uint32_t rows, uint32_t k,
                 const float* x, float* out, uint32_t n,
                 uint32_t decode_rows = kDecodeRows, uint32_t slice_rows = 0,
-                const ds41_v41_ticket* after = nullptr) {
+                const ds41_v41_ticket* after = nullptr,
+                ds41_v41_ticket* post = nullptr, uint32_t area = 0) {
   if (!p)
     return false;
   switch (type) {
@@ -1214,7 +1219,7 @@ bool linear_raw(uint32_t type, const void* p, uint32_t rows, uint32_t k,
         return ds41_v41_gemv(
                    (int)type, p, x, out, rows, k, 0,
                    gemv_slices(type, slice_rows ? slice_rows : rows, k), n, k,
-                   rows, n == 1 ? after : nullptr) == 0;
+                   rows, after, post, area) == 0;
       /* A TP2 rank's rows may end in a 128-row block. */
       if (dense_f16(type, rows, k, n, slice_rows > rows))
         return ds41_v41_dense_f16((int)type, p, x, out, rows, n, k, 1, 0) == 0;
@@ -1229,14 +1234,17 @@ bool linear_raw(uint32_t type, const void* p, uint32_t rows, uint32_t k,
   }
 }
 
-/* `after`: x is ready at that ticket (one token's matvec then waits for it
- * alone; other launches wait for every launch before them). */
+/* `after`: x is ready at that ticket (a decode batch's matvec then waits for it
+ * alone; other launches wait for every launch before them). `post`: such a
+ * matvec counts its steps there. `area`: another for each of those beside each
+ * other (ds41_v41_gemv). */
 bool linear(const ds41_decoder* d, const ds41_tensor* w, const float* x,
-            float* out, uint32_t n, const ds41_v41_ticket* after = nullptr) {
+            float* out, uint32_t n, const ds41_v41_ticket* after = nullptr,
+            ds41_v41_ticket* post = nullptr, uint32_t area = 0) {
   const uint32_t k = (uint32_t)w->dim[0];
   return linear_raw(w->type, dev(d, w), (uint32_t)(w->elements / k), k, x, out,
                     n, d->decode_rows, (uint32_t)ds41_tensor_full_rows(w),
-                    after);
+                    after, post, area);
 }
 
 /* out1 = W1 x and out2 = W2 x; FP16 batches of one type take one launch. */
@@ -1511,17 +1519,31 @@ bool mix_in_exchange(const ds41_decoder* d, uint32_t n) {
   return d->engine->tp && n <= kDecodeRows;
 }
 
+/* Whether a pass of n rows reads weights ahead (ds41_v41_read_on): one whose
+ * matvecs are all on the meter. */
+bool reads_on(uint32_t n) {
+  return n <= kDecodeRows;
+}
+
+/* The experts of a layer that a pair reads before its router has run
+ * (ds41_v41_guess_routes). */
+uint32_t route_guesses(const ds41_decoder* d, uint32_t n) {
+  return d->engine->route_guesses && reads_on(n)
+             ? std::min(n + 2, (uint32_t)DS41_V41_ROUTE_GUESSES)
+             : 0;
+}
+
 /* While a small exchange crosses the link the GPU has no ordered work: the
  * waiting mix runs then (start_mix), and the heads of the weights the next
  * launches read (layer `router`'s router rows, then `next`) come into the last
- * level cache until the exchange's rows are there. One token's weights are
- * already on their way (read_on). */
+ * level cache until the exchange's rows are there. A few tokens' weights are
+ * already on their way (reads_on). */
 bool fill_exchange(ds41_decoder* d, const ds41_v41_ticket* arrived, uint32_t n,
                    std::initializer_list<const ds41_tensor*> next,
                    int router = -1) {
   if (!start_mix(d))
     return false;
-  if (!arrived || n == 1)
+  if (!arrived || reads_on(n))
     return true;
   ds41_v41_read_list list{};
   const auto add = [&](const void* w, uint64_t bytes) {
@@ -1556,8 +1578,8 @@ struct CopyQueue {
       flush();
     list.copy[list.count++] = {dst, src, (uint32_t)count};
   }
-  bool flush() {
-    ok = ok && ds41_v41_copy_many(&list) == 0;
+  bool flush(const ds41_v41_ticket* after = nullptr) {
+    ok = ok && ds41_v41_copy_many(&list, after) == 0;
     list.count = 0;
     return ok;
   }
@@ -1835,6 +1857,88 @@ bool output_overlapped(ds41_decoder* d, const ds41_tensor* wo_a,
     FinishGather(out[i], nullptr);
   return true;
 }
+/* Whether the chains of layer l's compressor and indexer run on the ticket
+ * beside q_b (compress_beside). */
+bool compresses_beside(const ds41_decoder* d, const ds41_layer_weights* l,
+                       uint32_t n) {
+  if (n > kDecodeRows || !d->route_ticket.done)
+    return false;
+  for (const ds41_tensor* w :
+       {l->attn_q_b, l->indexer_attn_q_b, l->indexer_proj,
+        l->attn_compressor_kv, l->attn_compressor_gate, l->indexer_attn_k})
+    if (w && !gemv_type(w->type))
+      return false;
+  return true;
+}
+
+/* The compressor of layer il for a decode batch and its indexer up to the index
+ * queries, unordered on the ticket in stages: what runs beside each other waits
+ * for the same steps. They follow the normed rows' steps, `normed`, or the last
+ * launch: then the first one is ordinary, and so waits for it. */
+bool compress_beside(ds41_decoder* d, uint32_t il, uint32_t n,
+                     const ds41_v41_ticket* normed) {
+  const ds41_layer_weights* l = &d->engine->weights->layer[il];
+  LayerState& s = d->layer[il];
+  const uint32_t ratio = ds41_layer_compress_ratio(il);
+  const float* freq = layer_freq(d, il);
+  ds41_v41_ticket* const chain = &d->route_ticket;
+  const bool index_source = ds41_layer_is_index_source(il);
+  ds41_v41_ticket start = *chain;
+  uint32_t area = 0;  // q_b, beside them all, takes the first
+  const auto matvec = [&](const ds41_tensor* w, const float* x, float* out) {
+    return linear(d, w, x, out, n, std::exchange(normed, &start), chain,
+                  ++area);
+  };
+  if (index_source && (!matvec(l->indexer_attn_q_b, d->qr, d->iq) ||
+                       !matvec(l->indexer_proj, d->xn, d->iw)))
+    return false;
+  if (!ds41_layer_is_kv_source(il)) {
+    start = *chain;
+    return ds41_v41_rope_fp4(d->iq, n * DS41_N_INDEXER_HEAD,
+                             DS41_N_INDEXER_HEAD_DIM, kRot, freq, d->pos,
+                             DS41_N_INDEXER_HEAD, &start, chain) == 0;
+  }
+  if (!matvec(l->attn_compressor_kv, d->xn, d->ckv) ||
+      (ratio > 1 && !matvec(l->attn_compressor_gate, d->xn, d->cscore)))
+    return false;
+  start = *chain;
+  if (ratio > 1 && d->spec_eval) {
+    CopyQueue pending;
+    pending.add(spec_rows(d, d->spec_pool, il, 0), d->ckv,
+                (uint64_t)n * kHeadDim);
+    pending.add(spec_rows(d, d->spec_pool, il, 1), d->cscore,
+                (uint64_t)n * kHeadDim);
+    if (!pending.flush(&start))
+      return false;
+  }
+  /* Compressed rows r0 .. r0 + emitted - 1 complete inside this batch. */
+  const uint32_t r0 = d->pos / ratio, emitted = (d->pos + n) / ratio - r0;
+  if ((index_source &&
+       ds41_v41_rope_fp4(d->iq, n * DS41_N_INDEXER_HEAD,
+                         DS41_N_INDEXER_HEAD_DIM, kRot, freq, d->pos,
+                         DS41_N_INDEXER_HEAD, &start, chain)) ||
+      ds41_v41_compress_rows(
+          d->ckv, d->cscore, s.pool_kv, s.pool_score, d->pos, n, ratio,
+          f32(d, l->attn_compressor_norm), DS41_RMS_EPS, d->latent, kHeadDim,
+          kRot, freq, s.comp + (uint64_t)r0 * kCompCodeBytes,
+          s.comp_scale + (uint64_t)r0 * kCompScaleBytes, &start, chain))
+    return false;
+  d->comp_layer = (int)il;
+  if (!index_source || emitted == 0)
+    return true;
+  start = *chain;
+  if (!linear(d, l->indexer_attn_k, d->latent, d->ik, emitted, &start, chain,
+              ++area))
+    return false;
+  start = *chain;
+  return ds41_v41_index_keys(d->ik, f32(d, l->indexer_k_norm), emitted,
+                             DS41_N_INDEXER_HEAD_DIM, DS41_RMS_EPS, kRot, freq,
+                             r0 * ratio, ratio,
+                             s.index_k + (uint64_t)r0 * kIndexCodeBytes,
+                             s.index_scale + (uint64_t)r0 * kIndexScaleBytes,
+                             &start, chain) == 0;
+}
+
 bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   d->out_chained = false;
   const ds41_layer_weights* l = &d->engine->weights->layer[il];
@@ -1855,18 +1959,22 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   const ds41_tensor* wkv = l->attn_kv;
   const bool pair = n <= d->decode_rows && wqa->type == wkv->type &&
                     wqa->dim[0] == wkv->dim[0] && gemv_type(wqa->type);
-  /* The small launch after one token's matvec or attention waits for the steps
-   * those count on the ticket: an ordinary launch starts some microseconds
-   * after the last store it needs. Adapters add launches between them. */
+  /* The small launch after a decode batch's matvec or attention waits for the
+   * steps those count on the ticket: an ordinary launch starts some
+   * microseconds after the last store it needs. Adapters add launches between
+   * them. */
   ds41_v41_ticket* const steps =
-      n == 1 && !joint && !d->lora && d->route_ticket.done ? &d->route_ticket
-                                                           : nullptr;
+      n <= kDecodeRows && !joint && !d->lora && d->route_ticket.done
+          ? &d->route_ticket
+          : nullptr;
+  const ds41_v41_ticket input = std::exchange(d->attn_ready, {});
+  const ds41_v41_ticket* const ready = steps && input.done ? &input : nullptr;
   if (pair) {
     const uint32_t k = (uint32_t)wqa->dim[0];
     const uint32_t m = (uint32_t)((wqa->elements + wkv->elements) / k);
     if (ds41_v41_gemv_pair((int)wqa->type, dev(d, wqa), d->qa, DS41_N_LORA_Q,
                            dev(d, wkv), d->kv, kHeadDim, d->xn, k,
-                           gemv_slices(wqa->type, m, k), n, steps))
+                           gemv_slices(wqa->type, m, k), n, ready, steps))
       return false;
   } else if (n > d->decode_rows && dense_f16_pair(wqa, wkv, n)) {
     /* FP16 rows of xn (rounded as the kernel would stage them), half the
@@ -1885,7 +1993,7 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   } else if (!linear_pair(d, wqa, d->qa, wkv, d->kv, d->xn, n)) {
     return false;
   }
-  if (!mix_in_exchange(d, n) && !start_mix(d))
+  if (!mix_in_exchange(d, n) && !start_mix(d, ready))
     return false;
   /* A single batch on the matrix cores also gets qr as FP16 rows for q_b
    * (rounded as the dense kernel would stage them), in o: idle until the
@@ -1908,36 +2016,38 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
                    freq, e->pos, m, eps, pair ? steps : nullptr) == 0;
       }))
     return false;
-  /* The compressor and the indexer are chains of small launches that do not
-   * read q, and little of the GPU's work: for one token q_b follows them
-   * unordered and runs beside the last ones (`chain`), and so do their own
-   * matvecs beside each other. Launches unordered behind `now`, whose steps are
-   * past, only need what the last ordinary launch waited for. */
   const bool kv_source = ratio && ds41_layer_is_kv_source(il),
              index_source = ratio && ds41_layer_is_index_source(il);
-  const bool beside = (kv_source || index_source) && n == 1 && !joint &&
-                      d->route_ticket.done && gemv_type(wqb->type);
+  const bool beside =
+      (kv_source || index_source) && !joint && compresses_beside(d, l, n);
   const ds41_v41_ticket now = d->route_ticket;
-  const ds41_v41_ticket* const with = beside ? &now : nullptr;
-  if (beside && index_source &&
-      (!linear(d, l->indexer_attn_q_b, d->qr, d->iq, n) ||
-       !linear(d, l->indexer_proj, d->xn, d->iw, n, with)))
-    return false;
+  /* What reads only the normed rows waits for them alone. So does an attention
+   * for them and q_b, unless this layer writes the rows or picks it reads. */
+  const ds41_v41_ticket* const normed = pair && steps ? &now : nullptr;
+  const bool chained_q =
+      normed && !kv_source && !index_source && gemv_type(wqb->type);
   if (!beside &&
       (qr16 ? !dev(d, wqb) || ds41_v41_dense_f16(
                                   (int)wqb->type, dev(d, wqb), qr16, d->q,
                                   qb_rows, n, qb_k, 1,
                                   DS41_V41_DENSE_X_HALF |
                                       (q_rope ? DS41_V41_DENSE_OUT_QROPE : 0))
-            : !linear(d, wqb, d->qr, d->q, n)))
+            : !linear(d, wqb, d->qr, d->q, n, normed,
+                      chained_q ? steps : nullptr)))
+    return false;
+  const ds41_v41_ticket projected = d->route_ticket;
+  /* The compressor and the indexer are chains of small launches that do not
+   * read q, and little of the GPU's work: a decode batch's follow each other on
+   * the ticket (`chain`), and q_b runs beside them. */
+  ds41_v41_ticket* const chain = beside ? &d->route_ticket : nullptr;
+  if (beside && !compress_beside(d, il, n, normed))
     return false;
 
-  if (kv_source) {
+  if (kv_source && !beside) {
     CopyQueue pending;
-    if (!linear(d, l->attn_compressor_kv, d->xn, d->ckv, n,
-                index_source ? with : nullptr) ||
+    if (!linear(d, l->attn_compressor_kv, d->xn, d->ckv, n) ||
         (ratio > 1 &&
-         !linear(d, l->attn_compressor_gate, d->xn, d->cscore, n, with)) ||
+         !linear(d, l->attn_compressor_gate, d->xn, d->cscore, n)) ||
         !each([&](ds41_decoder* e, uint32_t m) {
           LayerState& s = e->layer[il];
           /* Compressed rows r0 .. r0 + emitted - 1 complete inside this batch.
@@ -1972,29 +2082,16 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   if (index_source) {
     const float w_scale = 1.0f / sqrtf((float)DS41_N_INDEXER_HEAD_DIM) /
                           sqrtf((float)DS41_N_INDEXER_HEAD);
-    // The candidates' kernels take no ticket.
-    const bool compact_blocks = il > DS41_CANDIDATE_SOURCE_LAYER &&
-                                d->pos / ratio >= DS41_CANDIDATE_TOPK_BLOCKS *
-                                                      DS41_CANDIDATE_BLOCK_SIZE;
-    ds41_v41_ticket* const chain =
-        beside && il != DS41_CANDIDATE_SOURCE_LAYER && !compact_blocks
-            ? &d->route_ticket
-            : nullptr;
-    if (beside) {
-      if (ds41_v41_rope_fp4(d->iq, DS41_N_INDEXER_HEAD, DS41_N_INDEXER_HEAD_DIM,
-                            kRot, freq, d->pos, chain))
-        return false;
-    } else if (!linear(d, l->indexer_attn_q_b, d->qr, d->iq, n) ||
-               !each([&](ds41_decoder* e, uint32_t m) {
-                 return ds41_v41_rope_tail(e->iq, m * DS41_N_INDEXER_HEAD,
-                                           DS41_N_INDEXER_HEAD_DIM, kRot, freq,
-                                           e->pos, DS41_N_INDEXER_HEAD, 1,
-                                           0) == 0;
-               }) ||
-               ds41_v41_fp4_fake_quant(d->iq, n * kIndexQDim, 32, 0) ||
-               !linear(d, l->indexer_proj, d->xn, d->iw, n)) {
+    if (!beside && (!linear(d, l->indexer_attn_q_b, d->qr, d->iq, n) ||
+                    !each([&](ds41_decoder* e, uint32_t m) {
+                      return ds41_v41_rope_tail(e->iq, m * DS41_N_INDEXER_HEAD,
+                                                DS41_N_INDEXER_HEAD_DIM, kRot,
+                                                freq, e->pos,
+                                                DS41_N_INDEXER_HEAD, 1, 0) == 0;
+                    }) ||
+                    ds41_v41_fp4_fake_quant(d->iq, n * kIndexQDim, 32, 0) ||
+                    !linear(d, l->indexer_proj, d->xn, d->iw, n)))
       return false;
-    }
     const bool scored = each([&](ds41_decoder* e, uint32_t n) {
       const LayerState& source = e->layer[e->comp_layer];
       // Verification retains the FP32 score/reduction used by serial decode.
@@ -2015,7 +2112,8 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
                   {source.index_k, source.index_scale},
                   e->iw + (uint64_t)t0 * DS41_N_INDEXER_HEAD, w_scale,
                   e->scores, e->score_stride, mask, e->mask_words,
-                  e->block_select, DS41_CANDIDATE_TOPK_BLOCKS, p0, m, ratio))
+                  e->block_select, DS41_CANDIDATE_TOPK_BLOCKS, p0, m, ratio,
+                  chain))
             return false;
         } else if (il > DS41_CANDIDATE_SOURCE_LAYER &&
                    DS41_CANDIDATE_BLOCK_SIZE == 8) {
@@ -2039,7 +2137,7 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
                                         e->mask_words, e->block_scores,
                                         e->block_stride, e->block_select, p0, m,
                                         ratio, DS41_CANDIDATE_BLOCK_SIZE,
-                                        DS41_CANDIDATE_TOPK_BLOCKS))
+                                        DS41_CANDIDATE_TOPK_BLOCKS, chain))
               return false;
           } else if (il > DS41_CANDIDATE_SOURCE_LAYER &&
                      ds41_v41_apply_mask(e->scores, e->score_stride, mask,
@@ -2078,6 +2176,7 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   /* Speculative window rows wait for the commit; the ring keeps the rows
    * that rejected positions would overwrite. */
   CopyQueue windows;
+  const uint32_t counted = d->route_ticket.count;
   if (!joint && !d->spec_eval && !keep_captures(d, il, n))
     return false;
   if (!each([&](ds41_decoder* e, uint32_t m) {
@@ -2108,7 +2207,8 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
                          o_half ? reinterpret_cast<uint16_t*>(e->o) : nullptr,
                          partial, e->pos, m, heads, kHeadDim,
                          1.0f / sqrtf((float)kHeadDim), freq, kRot, e->rope,
-                         ring_store ? s.window : nullptr, steps);
+                         ring_store ? s.window : nullptr, steps,
+                         chained_q ? &projected : nullptr);
         return attn_rc == 0 &&
                (e->spec_eval
                     ? (windows.add(spec_rows(e, e->spec_window, il, 0), e->kvn,
@@ -2117,18 +2217,21 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
                     : (ring_store ||
                        (queue_window(windows, s, e->kvn, e->pos, m), true)));
       }) ||
-      !windows.flush())
+      !windows.flush(normed))
     return false;
+  const ds41_v41_ticket* const attended =
+      steps && steps->count != counted ? steps : nullptr;
   /* Beside the attention, which leaves DRAM idle: the experts that the
    * read-ahead takes for this layer (ReadOn::add_layer). */
-  if (const ds41_engine* e = d->engine; n == 1 && !joint && e->route_guesses) {
+  const uint32_t guesses = joint ? 0 : route_guesses(d, n);
+  if (const ds41_engine* e = d->engine; guesses) {
     const uint32_t experts = e->weights->n_expert;
     const uint64_t sketch = ds41_v41_route_sketch_bytes(experts, kDim);
     if (ds41_v41_guess_routes(
-            static_cast<const char*>(e->route_sketches) + il * sketch, d->xn,
+            static_cast<const char*>(e->route_sketches) + il * sketch, d->xn, n,
             f32(d, l->ffn_exp_probs_b),
-            e->route_guesses + (uint64_t)il * DS41_V41_ROUTE_GUESSES, experts,
-            kDim))
+            e->route_guesses + (uint64_t)il * DS41_V41_ROUTE_GUESSES, guesses,
+            experts, kDim, normed))
       return false;
   }
 
@@ -2196,7 +2299,7 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
           kGroupDim, DS41_N_LORA_O, slices_a, wo_b_dev, d->attn_out, b_rows,
           gemv_slices(wo_b->type, (uint32_t)ds41_tensor_full_rows(wo_b),
                       oa_rows),
-          chained);
+          chained, attended);
       if (rc >= 0) {
         /* A mix still to start would not be ahead of an ordinary launch. */
         d->out_chained = rc == 0 && chained && d->mix.n == 0;
@@ -2204,7 +2307,7 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
       }
     }
     if (ds41_v41_gemv((int)wo_a->type, wo_a_dev, d->o, oa, oa_rows, kGroupDim,
-                      DS41_N_LORA_O, slices_a, n, qd, oa_rows))
+                      DS41_N_LORA_O, slices_a, n, qd, oa_rows, attended))
       return false;
     return gather_oa(false) && output_b(false);
   }
@@ -2595,11 +2698,18 @@ bool head_screened(const ds41_decoder* d) {
   return d->engine->head_sketch && !d->lora;
 }
 
-/* The weights of the one-token matvecs to come, in launch order
+/* The weights of the matvecs to come for n rows, in launch order
  * (ds41_v41_read_on). */
 struct ReadOn {
   const ds41_decoder* d;
+  uint32_t n;
   ds41_v41_read_on_list list{};
+
+  /* A pair's shared down projection follows the routed gate and up. Those of
+   * several tokens run long enough for the read-ahead launched behind them to
+   * bring it; the one before would wait for them to end, and keep that one from
+   * the routed down projection. */
+  bool down_follows() const { return d->engine->tp && n > 1; }
 
   /* Null weights: bytes that a matvec reads and this does not. */
   void add_bytes(const void* weights, uint64_t bytes,
@@ -2607,6 +2717,7 @@ struct ReadOn {
     list.next[list.count++] = {.w = weights,
                                .up = up,
                                .table = nullptr,
+                               .up_table = nullptr,
                                .ids = nullptr,
                                .bytes = bytes,
                                .slots = 1};
@@ -2616,9 +2727,8 @@ struct ReadOn {
     if (t->bytes && gemv_type(t->type))
       add_bytes(dev(d, t), t->bytes, up ? dev(d, up) : nullptr);
   }
-  /* Layer il up to its shared down projection, for the token at `pos`. The
-   * routed experts are not known yet: a rank that holds them all reads the
-   * likeliest (guess_routes). */
+  /* Layer il up to its shared down projection, for the tokens from `pos`. The
+   * routed experts are not known yet: a pair reads the likeliest. */
   void add_layer(uint32_t il, uint32_t pos) {
     const ds41_weights* w = d->engine->weights;
     const ds41_layer_weights* l = &w->layer[il];
@@ -2642,12 +2752,13 @@ struct ReadOn {
       add(l->attn_compressor_kv);
       if (ratio > 1)
         add(l->attn_compressor_gate);
-      if (index_source && (pos + 1) % ratio == 0)
+      if (index_source && (pos + n) / ratio != pos / ratio)
         add(l->indexer_attn_k);
     }
-    for (const ds41_tensor* t :
-         {l->attn_q_b, l->attn_output_a, l->attn_output_b})
-      add(t);
+    // It follows the small matvecs of the compressor and the indexer.
+    add(l->attn_q_b);
+    add(l->attn_output_a);
+    add(l->attn_output_b);
     if (w->router_bf16) {
       const uint64_t floats = (uint64_t)w->n_expert * DS41_N_EMBD;
       add_bytes(w->router_bf16 + il * floats, floats * sizeof(uint16_t));
@@ -2657,37 +2768,47 @@ struct ReadOn {
       const uint64_t bytes = l->ffn_gate_exps->dim[0] *
                              l->ffn_gate_exps->dim[1] / 256 *
                              expert_block_bytes((int)l->ffn_gate_exps->type);
-      const uint32_t guesses = e->route_guesses ? DS41_V41_ROUTE_GUESSES : 0;
+      /* A rank with an expert store finds them where the layer's last pass
+       * did. */
+      const void* const* tables[2] = {};
+      if (e->expert_store)
+        for (uint32_t p = 0; p < 2; p++)
+          tables[p] = ds41_expert_store_last_table(e->expert_store, il, p);
+      const uint32_t guesses =
+          e->expert_store && !tables[0] ? 0 : route_guesses(d, n);
       if (guesses)
         list.next[list.count++] = {
-            .w = dev(d, l->ffn_gate_exps),
-            .up = dev(d, l->ffn_up_exps),
-            .table = nullptr,
+            .w = e->expert_store ? nullptr : dev(d, l->ffn_gate_exps),
+            .up = e->expert_store ? nullptr : dev(d, l->ffn_up_exps),
+            .table = tables[0],
+            .up_table = tables[1],
             .ids = e->route_guesses + (uint64_t)il * DS41_V41_ROUTE_GUESSES,
             .bytes = bytes,
             .slots = guesses};
-      add_bytes(nullptr, 2 * (DS41_N_EXPERT_USED - guesses) * bytes);
+      add_bytes(nullptr, 2 * (n * DS41_N_EXPERT_USED - guesses) * bytes);
     }
-    add(l->ffn_down_shexp);
+    if (!down_follows())
+      add(l->ffn_down_shexp);
   }
   bool launch() const { return ds41_v41_read_on(&list) == 0; }
 };
 
-/* Once one token's routed gate and up are launched: brings the weights of the
+/* Once a pass's routed gate and up are launched: brings the weights of the
  * matvecs after them into the last level cache ahead of each (this layer's
  * routed down projection, then the next layer with its shared expert, or the
  * head), so that DRAM stays busy through the small kernels and exchanges
  * between them. */
-bool read_on(ds41_decoder* d, uint32_t il, const void* down_exps) {
+bool read_on(ds41_decoder* d, uint32_t il, uint32_t n, const void* down_exps) {
   const ds41_engine* e = d->engine;
   const ds41_layer_weights* l = &e->weights->layer[il];
   const bool tp = e->tp != nullptr;
-  ReadOn on{d};
-  /* A pair's shared down projection follows the routed gate and up, on whose
-   * launch it is too late to read much of it: the layer before did, or for
-   * the first layer the pass before (read_on_pass). One host takes the shared
-   * expert whole, ahead of them. */
-  if (tp && il == 0 && !std::exchange(d->passes_read_on, false))
+  const uint32_t slots = n * DS41_N_EXPERT_USED;
+  ReadOn on{d, n};
+  /* For one token of a pair it is too late to read much of the shared down
+   * projection: the layer before did, or for the first layer the pass before
+   * (read_on_pass). One host takes the shared expert whole, ahead of them. */
+  const bool first = il == 0 && !std::exchange(d->passes_read_on, false);
+  if (tp && (first || on.down_follows()))
     on.add(l->ffn_down_shexp);
   else if (tp && gemv_type(l->ffn_down_shexp->type))
     on.add_bytes(nullptr, l->ffn_down_shexp->bytes);
@@ -2698,9 +2819,11 @@ bool read_on(ds41_decoder* d, uint32_t il, const void* down_exps) {
       .w = streamed ? nullptr : down_exps,
       .up = nullptr,
       .table = streamed ? static_cast<const void* const*>(down_exps) : nullptr,
-      .ids = d->route_ids,
+      .up_table = nullptr,
+      .ids =
+          n == 1 ? d->route_ids : ds41_v41_plan_experts(d->expert_plan, slots),
       .bytes = down->dim[0] * down->dim[1] / 256 * block,
-      .slots = DS41_N_EXPERT_USED};
+      .slots = slots};
   if (il + 1 < DS41_N_LAYER) {
     on.add_layer(il + 1, d->pos);
   } else if (d->draws && head_screened(d)) {
@@ -2715,14 +2838,12 @@ bool read_on(ds41_decoder* d, uint32_t il, const void* down_exps) {
   return on.launch();
 }
 
-/* Behind the head of a pass of one token: the first layer of the next one,
- * whose token the host still has to read. */
-bool read_on_pass(ds41_decoder* d, uint32_t n) {
-  d->passes_read_on = n == 1;
-  if (n != 1)
-    return true;
-  ReadOn on{d};
-  on.add_layer(0, d->pos + 1);
+/* The first layer of the next pass, whose tokens the host does not have yet,
+ * taken to be one: more only read more of its experts. */
+bool read_on_pass(ds41_decoder* d, uint32_t pos) {
+  d->passes_read_on = true;
+  ReadOn on{d, 1};
+  on.add_layer(0, pos);
   return on.launch();
 }
 
@@ -2779,6 +2900,13 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   const ds41_v41_ticket ready = std::exchange(d->ffn_ready, {});
   const ds41_v41_ticket* const after =
       beside_router && n == 1 && ready.done ? &ready : nullptr;
+  /* A pair's router, routes and plan wait for each other the same way, and
+   * beside them its shared expert for its input. */
+  const ds41_v41_ticket* const input =
+      tp && fused_router && small && !d->tracing && ready.done &&
+              !(il + 1 == DS41_N_LAYER && d->last_ffn_rows < n)
+          ? &ready
+          : nullptr;
   /* Ranked rows for the store, written beside the routes by the same kernel
    * (routes and weights unchanged); not when image rows reroute or the last
    * layer drops rows after routing, which the ranked rows would not see. */
@@ -2803,14 +2931,16 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
         (hipEventRecord(d->router_start, nullptr) != hipSuccess ||
          hipStreamWaitEvent(stream, d->router_start, 0) != hipSuccess))
       return false;
-    ds41_v41_ticket* const ticket = beside_router ? &d->route_ticket : nullptr;
+    ds41_v41_ticket* const ticket =
+        beside_router || input ? &d->route_ticket : nullptr;
     const auto route = [&] {
       return ds41_v41_router_bf16_route(
                  w->router_bf16 + (uint64_t)il * n_expert(d) * DS41_N_EMBD,
                  d->xn, d->router, f32(d, l->ffn_exp_probs_b), d->route_ids,
                  d->route_w, n_expert(d), DS41_N_EMBD, used,
                  DS41_EXPERT_WEIGHT_SCALE, n, stream, ranked, ranks, ticket,
-                 after, landing ? landing->count : nullptr) == 0 &&
+                 input ? input : after,
+                 landing ? landing->count : nullptr) == 0 &&
              (!ticket || !grouped ||
               ds41_v41_expert_plan(d->route_ids, (uint32_t)rows, d->expert_plan,
                                    ticket) == 0);
@@ -3051,7 +3181,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     if ((small || tp) && (d->routes_ready || landing)) {
       if ((!side_router && !landing &&
            hipEventRecord(d->routes_ready, nullptr) != hipSuccess) ||
-          !shared_moe(d, l, n, shared_x16, tp != nullptr))
+          !shared_moe(d, l, n, shared_x16, tp != nullptr, nullptr, input))
         return false;
       work.shared_done = true;
     } else if (tp) {
@@ -3083,7 +3213,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     /* A TP2 rank's shared SwiGLU rows join the routed rows' gather, or
      * leave first in a prefill pass. */
     if (tp) {
-      if (!shared_moe(d, l, n, shared_x16, true))
+      if (!shared_moe(d, l, n, shared_x16, true, nullptr, input))
         return false;
       work.shared_done = true;
       if (overlap && !start_shared_gather())
@@ -3104,7 +3234,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   const void* const* down_table =
       d->engine->expert_store ? static_cast<const void* const*>(down) : nullptr;
   const int32_t* small_plan = d->expert_plan;
-  if (grouped && !beside_router) {
+  if (grouped && !beside_router && !input) {
     const int32_t* plan_ids =
         work.gate_up_done ? work.info.miss_ids : d->route_ids;
     int32_t* plan_dst =
@@ -3123,14 +3253,14 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
           uint32_t k, const void* const* w_table = nullptr,
           const void* const* w_up_table = nullptr,
           const int32_t* plan = nullptr, int zero_dropped = 1,
-          int unordered = 0) {
+          int unordered = 0, const ds41_v41_ticket* ready = nullptr) {
         return ds41_v41_gemv_experts_grouped(
                    type, w, w_up, w_up ? d->route_w : nullptr,
                    w_up ? kSwigluLimit : 0.0f,
                    (uint64_t)m * k / 256 * expert_block_bytes(type),
                    plan ? plan : d->expert_plan, (uint32_t)rows, n, x, x_slot,
                    slots_per_x, y, m, k, w_table, w_up_table, zero_dropped,
-                   unordered) == 0;
+                   unordered, ready) == 0;
       };
   const int32_t* plan_rows = d->routed_plan;
   int32_t* plan_bounds = d->routed_plan + rows;
@@ -3174,8 +3304,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   } else if (grouped && gate_type == up_type) {
     /* Beside the shared down projection, whose launch waited for the plan. */
     if (!grouped_gemv(gate_type, gate, up, d->xn, kDim, used, mid, ff, kDim,
-                      gate_table, up_table, nullptr, 1,
-                      beside_router && n <= 8))
+                      gate_table, up_table, nullptr, 1, beside_router && n <= 8,
+                      input ? &d->route_ticket : nullptr))
       return false;
   } else if (grouped) {
     if (!grouped_gemv(gate_type, gate, nullptr, d->xn, kDim, used, d->g6, ff,
@@ -3189,7 +3319,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
             (uint64_t)ff * kDim / 256 * expert_block_bytes(gate_type),
             d->route_ids, used, d->xn, 0, 1, d->route_w, kSwigluLimit, mid, ff,
             kDim, nullptr, nullptr, 1,
-            beside_router ? &d->route_ticket : nullptr))
+            beside_router || input ? &d->route_ticket : nullptr))
       return false;
   } else if (small) {
     int status = 0;
@@ -3224,7 +3354,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   } else {
     return false;  // the loader admits only gate/up types the FP16 kernel takes
   }
-  if (n == 1 && !read_on(d, il, down))
+  if (reads_on(n) && !read_on(d, il, n, down))
     return false;
   const bool mid_done = (n == 1 && fused_pair) ||
                         (grouped && gate_type == up_type) ||
@@ -3561,6 +3691,8 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n,
     *mixed = true;
     return true;
   }
+  if (!entered)
+    d->attn_ready = {};
   /* Attention uses the pre-mix of the previous FFN (shifted mHC). When
    * `entered` is set, the previous layer's fused close already wrote d->xn. */
   if (!hc_mix(d, l->hc_attn_fn, l->hc_attn_scale, l->hc_attn_base, d->h,
@@ -3594,6 +3726,7 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n,
                             d->ffn_post, d->ffn_comb, d->h, d->pre[prev],
                             f32(d, then->attn_norm), d->xn, kHc, kDim, eps, n))
       return false;
+    d->attn_ready = summed ? d->route_ticket : ds41_v41_ticket{};
     *mixed = true;
     return true;
   }
@@ -4883,7 +5016,10 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
                                    DS41_RMS_EPS, logit_rows) == 0;
     const bool select = d->draws && d->argmax_out && !logits;
     if (ok && select)
-      ok = head_select(d, *d->draws, logit_rows) && read_on_pass(d, n) &&
+      ok = head_select(d, *d->draws, logit_rows) &&
+           (!reads_on(n) ||
+            (d->follower.count ? ds41_v41_read_on(&d->follower) == 0
+                               : read_on_pass(d, d->pos + n))) &&
            lora_queue_check(d, logit_rows,
                             reinterpret_cast<uint32_t*>(d->row_argmax));
     for (uint32_t r = 0; r < logit_rows && ok && !select; r += kLogitRows) {
@@ -5026,6 +5162,14 @@ int ds41_decoder_eval_argmax(ds41_decoder* d, const int* tokens, uint32_t n,
   d->argmax_out = nullptr;
   d->draws = nullptr;
   return rc;
+}
+
+bool ds41_decoder_read_ahead(ds41_decoder* d) {
+  return read_on_pass(d, d->pos);
+}
+
+void ds41_decoder_follow(ds41_decoder* d, const ds41_v41_read_on_list* next) {
+  d->follower = *next;
 }
 
 int ds41_decoder_eval_speculative(ds41_decoder* d, const int* tokens,

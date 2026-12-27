@@ -9,10 +9,22 @@
 
 #include <cstdint>
 
+#include "ds41_v41.h"
+
 namespace ds41_gemv_tasks {
 
 __device__ __forceinline__ float Half(const std::uint8_t* p) {
   return __half2float(*reinterpret_cast<const __half*>(p));
+}
+
+/* Value `at` of an F32, BF16 or F16 table (DS41_V41_ROW_*). */
+__device__ __forceinline__ float TableValue(const void* table, int format,
+                                            std::uint64_t at) {
+  if (format == DS41_V41_ROW_F32)
+    return ((const float*)table)[at];
+  const std::uint32_t bits = ((const std::uint16_t*)table)[at];
+  return format == DS41_V41_ROW_BF16 ? __uint_as_float(bits << 16)
+                                     : (float)((const _Float16*)table)[at];
 }
 
 __device__ __forceinline__ float HalfBits(std::uint32_t bits) {

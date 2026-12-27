@@ -117,10 +117,14 @@ with or without a drafter:
    then verifies as many drafts as their confidence and margin support.
    Requests sampled by temperature alone do the same; other sampled requests
    draft at full width.
-2. **Draft** (`runtime/v41_dspark.cpp`). Three drafter stages, a draft-only
-   `Q2_S64` LM head, five sequential `Q4_M256` Markov selections reranked
-   against the target head's top 128, and a confidence head. The tokens are
-   its only host round trip.
+2. **Draft** (`runtime/v41_dspark.cpp`). Three drafter stages over a block of
+   three to five rows, a one-bit sketch of the LM head
+   (`kernels/rocm/ds41_draft_head.hip.cpp`), a sequential Markov selection per
+   row, and a confidence head. A selection screens the vocabulary with the
+   sketch's scores and a 4-bit copy of the Markov table, then scores 256
+   candidates with the exact rows of both. The tokens are its only host round
+   trip. One session's block has five rows only while its last blocks were
+   accepted that far; several sessions in one pass always take five.
 3. **Evaluate** (`runtime/v41_decode.cpp`). One row, several speculative rows
    with single-token arithmetic per row, or several sessions jointly. Per
    layer: HC mix and collapse, attention (split into 10 partials and
@@ -135,13 +139,17 @@ with or without a drafter:
 Drafts never change the output: the target draws every row with the
 request's sampler, and the first rejected draw becomes the next token.
 
-**Read-ahead.** While one token decodes, a kernel on a low-priority stream reads
-the weights of the coming matvecs into the last level cache
+**Read-ahead.** While a step for one session runs, a kernel on a low-priority
+stream reads the weights of the coming matvecs into the last level cache
 (`ds41_v41_read_on`), up to 24 MiB ahead, so the memory stays busy while small
 kernels run. Every matvec adds the bytes it starts to read to a counter, and
 the kernel paces itself by it. `ReadOn` in `v41_decode.cpp` lists those
 matvecs in launch order: a counted matvec that is missing from the list, or out
-of place, puts the kernel off its position for the rest of the layer.
+of place, puts the kernel off its position for the rest of the layer. The list
+goes on with the experts that the layer's input suggests, before the router
+has chosen (`ds41_v41_guess_routes`). The drafter keeps a list of its own, and
+the end of each pass reads ahead for the next one: a verification for the
+drafter's first stage, the drafter for the verification's first layer.
 
 **Packed `Q8_0`.** The loader packs a `Q8_0` matrix whose values came from FP8
 weights into 28 bytes per 32 values (`DS41_V41_Q8_LEVELS`,
@@ -285,9 +293,9 @@ rank drafts each block and sends it over the link; both verify the same rows.
 A sampled block is accepted on the drafting rank alone, which sends the other
 rank the outcome (32 bytes, one more transfer per sampled cycle that drafts),
 so the pair gives one host's tokens ([exactness](QUALITY.md#tp2-exactness)).
-The drafter pass, 4.9-5.8 ms per cycle, is the only work the other rank waits
-for. Verification takes the rest: 51.9 ms with one draft and 79.2 ms with
-five, against 39.5 ms for a plain step. With the drafter on rank 0 (the
+The drafter pass, 3.4-4.1 ms per cycle on an unequal pair, is the only work the
+other rank waits for. Verification takes the rest: 37 ms with one draft and
+71 ms with five, against 28 ms for a plain step. With the drafter on rank 0 (the
 rank with more free memory on this pair), rank 0's automatic 8.05 GB became
 rank 1's 5.46-5.71 GB. When rank 1 holds the drafter it keeps about 4 GiB of
 host memory free and backs at most 3 GB of prompt cache, which rank 0 then

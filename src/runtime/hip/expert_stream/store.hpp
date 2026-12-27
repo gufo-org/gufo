@@ -291,6 +291,12 @@ public:
                uint32_t route_width = 0,
                const LandingRoutes* landing = nullptr);
 
+  /* The device table of `layer` for one piece as its last Prepare left it, to
+   * read weights ahead of the next one: an expert's entry may meanwhile hold
+   * another one's bytes, but always bytes the store owns. Null when the cache
+   * shrank since. */
+  const void* const* LastTable(uint32_t layer, uint32_t piece) const;
+
   /* Queue a background read of the given uncached experts of `layer` into
    * the stage set the layer's next Prepare consumes, without displacing
    * anything. The reads run only while no demand phase does; the next
