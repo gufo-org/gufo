@@ -12,6 +12,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "ds41_gemv_tasks.hpp"
 #include "ds41_launch.hpp"
 
 namespace {
@@ -4316,12 +4317,17 @@ extern "C" int ds41_v41_read_ahead(const ds41_v41_read_list* list,
  * beside the rest. They leave out the last ones of every kOnOf chunks: the
  * matvec then has DRAM to read beside the cache and passes both rates. Parts a
  * matvec has reached are left to it. Reading every chunk, 3 of 4 or 1 of 2 was
- * slower. */
+ * slower.
+ *
+ * Matvecs under kOnSmall bytes take as long from the cache as from DRAM. Of
+ * their weights every chunk is read, and since they then leave DRAM idle, the
+ * waves read on beside them. */
 constexpr uint32_t kOnTeams = 12, kOnThreads = 256, kOnLine = 128;
 constexpr uint32_t kOnChunk = kOnThreads * kOnLine;
 constexpr uint32_t kOnPart = 32 * kOnLine;  // one wave's
 constexpr uint32_t kOnTake = 3, kOnOf = 5;
 constexpr int64_t kOnLead = 24ll << 20;
+constexpr int64_t kOnSmall = 8ll << 20;
 /* Looks at the meter, about a microsecond each, without a change until the
  * launch gives up: the host then waits for an expert's read or for the peer. */
 constexpr uint32_t kOnPatience = 4096;
@@ -4339,6 +4345,7 @@ __global__ void __launch_bounds__(kOnThreads)
   int64_t seen = INT64_MIN / 2;  // started bytes, from `launched`
   int64_t reached = seen;        // the same without the entries not read
   bool still = false;            // the last two looks agree
+  bool cached = false;           // the last matvec started is a small one
   const auto ask = [&] {
     return __hip_atomic_load(started, __ATOMIC_RELAXED,
                              __HIP_MEMORY_SCOPE_AGENT);
@@ -4353,12 +4360,14 @@ __global__ void __launch_bounds__(kOnThreads)
     if (still)
       return;
     seen = to;
+    cached = false;
     reached = to < 0 ? to : 0;
     int64_t at = 0;
     for (uint32_t e = 0; e < list.count && at < to; e++) {
       const int64_t bytes = read_on_bytes(list.next[e]);
       if (list.next[e].w || list.next[e].table)
         reached += to - at < bytes ? to - at : bytes;
+      cached = bytes < kOnSmall;
       at += bytes;
     }
   };
@@ -4369,6 +4378,7 @@ __global__ void __launch_bounds__(kOnThreads)
   for (uint32_t e = 0; e < list.count; e++) {
     const ds41_v41_weights& next = list.next[e];
     const int64_t bytes = read_on_bytes(next);
+    const uint32_t picked = bytes < kOnSmall ? kOnOf : kOnTake;
     if (next.w || next.table) {
       const uint32_t ways = next.up ? 2 : 1;
       const uint32_t slots = next.ids ? next.slots : 1;
@@ -4378,13 +4388,14 @@ __global__ void __launch_bounds__(kOnThreads)
             next.ids ? nullptr : static_cast<const uint8_t*>(next.w);
         for (uint32_t c = 0; c < chunks; c++) {
           const uint32_t nth = turn + c;
-          if (nth % kOnOf >= kOnTake ||
-              (nth / kOnOf * kOnTake + nth % kOnOf) % kOnTeams != blockIdx.x)
+          if (nth % kOnOf >= picked ||
+              (nth / kOnOf * picked + nth % kOnOf) % kOnTeams != blockIdx.x)
             continue;
           const int64_t in = s * (int64_t)next.bytes * ways + c * kOnChunk;
           const auto passed = [&] { return at + in + kOnChunk <= seen; };
           uint32_t same = 0;
-          while (!passed() && !(still && listed + in < reached + kOnLead)) {
+          while (!passed() &&
+                 !((still || cached) && listed + in < reached + kOnLead)) {
             __builtin_amdgcn_s_sleep(1);
             take(ask());
             same = still ? same + 1 : 0;
@@ -4455,6 +4466,175 @@ extern "C" int ds41_v41_read_on(const ds41_v41_read_on_list* list) {
 extern "C" void ds41_v41_read_on_finish(void) {
   if (hipStream_t const stream = read_on_stream())
     (void)hipStreamSynchronize(stream);
+}
+
+/* A route sketch: n_experts rows of kGuessDim / 2 bytes, two weights a byte, a
+ * scale for each row, and the kernel's words. */
+constexpr uint32_t kGuessDim = 5120, kGuessThreads = 128;
+constexpr uint32_t kGuessRow = kGuessDim / 2;
+constexpr uint32_t kGuessRows = kGuessThreads / 32;  // of a workgroup
+struct GuessView {
+  uint8_t* codes;
+  float* scales;
+  float* logits;
+  uint32_t* done;  // workgroups whose logits are stored
+  __host__ __device__ GuessView(void* sketch, uint32_t n_experts)
+      : codes(static_cast<uint8_t*>(sketch)),
+        scales(
+            reinterpret_cast<float*>(codes + (uint64_t)n_experts * kGuessRow)),
+        logits(scales + n_experts),
+        done(reinterpret_cast<uint32_t*>(logits + n_experts)) {}
+};
+
+/* One row a workgroup. The step is the best of 16 for normal weights. */
+__global__ void __launch_bounds__(256)
+    route_sketch_kernel(const uint16_t* w, const float* from, const float* to,
+                        uint32_t n_experts, void* sketch) {
+  const GuessView view(sketch, n_experts);
+  const uint32_t row = blockIdx.x;
+  __shared__ float squares[256];
+  const auto weight = [&](uint32_t i) {
+    const float v =
+        __uint_as_float((uint32_t)w[(uint64_t)row * kGuessDim + i] << 16) *
+        (to[i] / from[i]);
+    return isfinite(v) ? v : 0.0f;
+  };
+  float sum = 0.0f;
+  for (uint32_t i = threadIdx.x; i < kGuessDim; i += 256)
+    sum += weight(i) * weight(i);
+  squares[threadIdx.x] = sum;
+  __syncthreads();
+  sum = 0.0f;
+  for (uint32_t i = 0; i < 256; i++)
+    sum += squares[i];
+  const float step = 0.335f * sqrtf(sum / kGuessDim);
+  const auto code = [&](uint32_t i) {
+    const float q = step > 0.0f ? weight(i) / step : 0.0f;
+    return (uint32_t)(int32_t)rintf(fminf(fmaxf(q, -8.0f), 7.0f)) & 15u;
+  };
+  for (uint32_t i = threadIdx.x; i < kGuessRow; i += 256)
+    view.codes[(uint64_t)row * kGuessRow + i] =
+        (uint8_t)(code(2 * i) | code(2 * i + 1) << 4);
+  if (threadIdx.x == 0) {
+    view.scales[row] = step;
+    if (row == 0)
+      *view.done = 0;
+  }
+}
+
+/* A wave computes a row's logit; the last workgroup ranks them. All loads of a
+ * row leave at once: this has to end within the attention it runs beside. */
+__global__ void __launch_bounds__(kGuessThreads)
+    guess_routes_kernel(void* sketch, const float4* x, const float* bias,
+                        int32_t* ids, uint32_t n_experts) {
+  constexpr uint32_t kStep = 256;  // fours of activations a wave takes at once
+  constexpr uint32_t kSteps = kGuessDim / 4 / kStep;
+  constexpr uint32_t kLoads = kSteps * kStep / kGuessThreads;
+  static_assert(kGuessDim % (4 * kStep) == 0);
+  const GuessView view(sketch, n_experts);
+  __shared__ float4 xs[kSteps * kStep];
+  __shared__ bool last;
+  const uint32_t lane = threadIdx.x % 32;
+  const uint32_t row = blockIdx.x * kGuessRows + threadIdx.x / 32;
+  const ds41_gemv_tasks::OnceRead codes(view.codes + (uint64_t)row * kGuessRow);
+  uint4 c[kSteps];
+  float4 v[kLoads];
+#pragma unroll
+  for (uint32_t s = 0; s < kSteps; s++)
+    c[s] = codes.Words4(s * kStep * 2 + lane * 16);
+  /* The k-th four of a step's lane l at k * 32 + l: a wave's lanes then read
+   * banks of their own. */
+#pragma unroll
+  for (uint32_t s = 0; s < kLoads; s++) {
+    const uint32_t at = s * kGuessThreads + threadIdx.x;
+    v[s] = x[at / kStep * kStep + at % 32 * 8 + at % kStep / 32];
+  }
+#pragma unroll
+  for (uint32_t s = 0; s < kLoads; s++)
+    xs[s * kGuessThreads + threadIdx.x] = v[s];
+  __syncthreads();
+  float sum = 0.0f;
+#pragma unroll
+  for (uint32_t s = 0; s < kSteps; s++) {
+    const uint32_t words[4] = {c[s].x, c[s].y, c[s].z, c[s].w};
+#pragma unroll
+    for (uint32_t k = 0; k < 8; k++) {
+      const float4 f = xs[s * kStep + k * 32 + lane];
+      const auto q = (int32_t)(k % 2 ? words[k / 2] : words[k / 2] << 16);
+      sum += (float)(q << 12 >> 28) * f.x + (float)(q << 8 >> 28) * f.y +
+             (float)(q << 4 >> 28) * f.z + (float)(q >> 28) * f.w;
+    }
+  }
+  for (int o = 16; o > 0; o >>= 1)
+    sum += __shfl_xor(sum, o);
+  if (lane == 0)
+    view.logits[row] = sum * view.scales[row];
+  __threadfence();
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    last = atomicAdd(view.done, 1u) == gridDim.x - 1u;
+    if (last)
+      *view.done = 0;
+  }
+  __syncthreads();
+  if (!last)
+    return;
+  __threadfence();
+  /* A thread's best expert, ranked by the threads that have a better one. Of
+   * two likely experts a multiple of kGuessThreads apart one is lost, which is
+   * a guess's right. */
+  float best = -INFINITY;
+  int32_t expert = 0;
+  for (uint32_t e = threadIdx.x; e < n_experts; e += kGuessThreads) {
+    const float logit = __hip_atomic_load(view.logits + e, __ATOMIC_RELAXED,
+                                          __HIP_MEMORY_SCOPE_AGENT);
+    const float softplus = logit > 20.0f ? logit : log1pf(expf(logit));
+    const float choice = sqrtf(softplus) + bias[e];
+    if (choice > best) {
+      best = choice;
+      expert = (int32_t)e;
+    }
+  }
+  reinterpret_cast<float*>(xs)[threadIdx.x] = best;
+  __syncthreads();
+  uint32_t better = 0;
+#pragma unroll
+  for (uint32_t i = 0; i < kGuessThreads / 4; i++) {
+    const float4 o = xs[(threadIdx.x + i) % (kGuessThreads / 4)];
+    better += (o.x > best) + (o.y > best) + (o.z > best) + (o.w > best);
+  }
+  if (better < DS41_V41_ROUTE_GUESSES)
+    ids[better] = expert;
+}
+
+extern "C" uint64_t ds41_v41_route_sketch_bytes(uint32_t n_experts,
+                                                uint32_t dim) {
+  if (dim != kGuessDim || n_experts < kGuessThreads ||
+      n_experts % kGuessRows != 0)
+    return 0;
+  const GuessView view(nullptr, n_experts);
+  return (reinterpret_cast<uintptr_t>(view.done + 1) + 255) / 256 * 256;
+}
+
+extern "C" int ds41_v41_route_sketch(const uint16_t* w, const float* from,
+                                     const float* to, uint32_t n_experts,
+                                     uint32_t dim, void* sketch) {
+  if (ds41_v41_route_sketch_bytes(n_experts, dim) == 0)
+    return 1;
+  route_sketch_kernel<<<n_experts, 256>>>(w, from, to, n_experts, sketch);
+  return launch_ok("route sketch");
+}
+
+extern "C" int ds41_v41_guess_routes(const void* sketch, const float* x,
+                                     const float* bias, int32_t* ids,
+                                     uint32_t n_experts, uint32_t dim) {
+  if (ds41_v41_route_sketch_bytes(n_experts, dim) == 0)
+    return 1;
+  (void)ds41_launch_unordered(guess_routes_kernel, dim3(n_experts / kGuessRows),
+                              dim3(kGuessThreads), const_cast<void*>(sketch),
+                              reinterpret_cast<const float4*>(x), bias, ids,
+                              n_experts);
+  return launch_ok("guess routes");
 }
 
 extern "C" void ds41_v41_bridge(uint64_t bytes) {

@@ -69,7 +69,7 @@ typedef struct {
   uint64_t bytes;
   uint32_t slots;
 } ds41_v41_weights;
-#define DS41_V41_READ_ON_MAX 20
+#define DS41_V41_READ_ON_MAX 24
 typedef struct {
   ds41_v41_weights next[DS41_V41_READ_ON_MAX];
   uint32_t count;
@@ -85,6 +85,22 @@ typedef struct {
 int ds41_v41_read_on(const ds41_v41_read_on_list* list);
 /* Waits until every ds41_v41_read_on has ended: before weights are freed. */
 void ds41_v41_read_on_finish(void);
+
+/* Guesses a layer's experts from the input of its attention, so that
+ * ds41_v41_read_on can fetch the likeliest before the router has run on the
+ * input of the experts. The sketch is the router w in four bits a weight, each
+ * column times to / from: the weights of the norms ahead of the router and of
+ * the attention, whose output is x. Of the first, second and third guess 96,
+ * 89 and 79% are among the six routed experts. */
+#define DS41_V41_ROUTE_GUESSES 3
+/* The sketch's bytes, 0 for a shape without one. */
+uint64_t ds41_v41_route_sketch_bytes(uint32_t n_experts, uint32_t dim);
+int ds41_v41_route_sketch(const uint16_t* w, const float* from, const float* to,
+                          uint32_t n_experts, uint32_t dim, void* sketch);
+/* Writes the DS41_V41_ROUTE_GUESSES likeliest experts, the likeliest first.
+ * Launched unordered: x must be complete before the last ordinary launch. */
+int ds41_v41_guess_routes(const void* sketch, const float* x, const float* bias,
+                          int32_t* ids, uint32_t n_experts, uint32_t dim);
 
 /* F16 weights, the same per-row sums as F32 weights (the conversion is exact).
  */

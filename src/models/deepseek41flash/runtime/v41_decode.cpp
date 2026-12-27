@@ -2119,6 +2119,18 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
       }) ||
       !windows.flush())
     return false;
+  /* Beside the attention, which leaves DRAM idle: the experts that the
+   * read-ahead takes for this layer (ReadOn::add_layer). */
+  if (const ds41_engine* e = d->engine; n == 1 && !joint && e->route_guesses) {
+    const uint32_t experts = e->weights->n_expert;
+    const uint64_t sketch = ds41_v41_route_sketch_bytes(experts, kDim);
+    if (ds41_v41_guess_routes(
+            static_cast<const char*>(e->route_sketches) + il * sketch, d->xn,
+            f32(d, l->ffn_exp_probs_b),
+            e->route_guesses + (uint64_t)il * DS41_V41_ROUTE_GUESSES, experts,
+            kDim))
+      return false;
+  }
 
   /* Grouped LoRA output: group g maps head slice g of every token. A TP2
    * rank holds the groups of its heads: it writes their rows of oa packed in
@@ -2604,8 +2616,9 @@ struct ReadOn {
     if (t->bytes && gemv_type(t->type))
       add_bytes(dev(d, t), t->bytes, up ? dev(d, up) : nullptr);
   }
-  /* Layer il up to its routed gate and up, for the token at `pos`. Those run
-   * at DRAM speed on their own, and the experts are not known yet. */
+  /* Layer il up to its shared down projection, for the token at `pos`. The
+   * routed experts are not known yet: a rank that holds them all reads the
+   * likeliest (guess_routes). */
   void add_layer(uint32_t il, uint32_t pos) {
     const ds41_weights* w = d->engine->weights;
     const ds41_layer_weights* l = &w->layer[il];
@@ -2640,10 +2653,21 @@ struct ReadOn {
       add_bytes(w->router_bf16 + il * floats, floats * sizeof(uint16_t));
     }
     add(l->ffn_gate_shexp, l->ffn_up_shexp);
-    if (d->engine->tp)
-      add_bytes(nullptr, 2 * DS41_N_EXPERT_USED * l->ffn_gate_exps->dim[0] *
+    if (const ds41_engine* e = d->engine; e->tp) {
+      const uint64_t bytes = l->ffn_gate_exps->dim[0] *
                              l->ffn_gate_exps->dim[1] / 256 *
-                             expert_block_bytes((int)l->ffn_gate_exps->type));
+                             expert_block_bytes((int)l->ffn_gate_exps->type);
+      const uint32_t guesses = e->route_guesses ? DS41_V41_ROUTE_GUESSES : 0;
+      if (guesses)
+        list.next[list.count++] = {
+            .w = dev(d, l->ffn_gate_exps),
+            .up = dev(d, l->ffn_up_exps),
+            .table = nullptr,
+            .ids = e->route_guesses + (uint64_t)il * DS41_V41_ROUTE_GUESSES,
+            .bytes = bytes,
+            .slots = guesses};
+      add_bytes(nullptr, 2 * (DS41_N_EXPERT_USED - guesses) * bytes);
+    }
     add(l->ffn_down_shexp);
   }
   bool launch() const { return ds41_v41_read_on(&list) == 0; }
@@ -5495,6 +5519,47 @@ bool ds41_engine_prepare_head_sketch(ds41_engine* engine) {
   engine->head_sketch = sketch;
   engine->head_scratch = scratch;
   return true;
+}
+
+uint64_t ds41_engine_route_guess_bytes(const ds41_engine* engine) {
+  const ds41_weights* w = engine->weights;
+  if (!engine->tp)
+    return 0;
+  const uint64_t sketch = ds41_v41_route_sketch_bytes(w->n_expert, DS41_N_EMBD);
+  return sketch ? DS41_N_LAYER *
+                      (sketch + DS41_V41_ROUTE_GUESSES * sizeof(int32_t))
+                : 0;
+}
+
+void ds41_engine_prepare_route_guesses(ds41_engine* engine) {
+  const ds41_weights* w = engine->weights;
+  const uint64_t bytes = ds41_engine_route_guess_bytes(engine);
+  if (bytes == 0 || !w->router_bf16)
+    return;
+  uint8_t* sketches = nullptr;
+  bool ok = hipMalloc(&sketches, bytes) == hipSuccess &&
+            hipMemset(sketches, 0, bytes) == hipSuccess;
+  const uint64_t each = ds41_v41_route_sketch_bytes(w->n_expert, DS41_N_EMBD);
+  const auto norm = [&](const ds41_tensor* t) {
+    return static_cast<const float*>(
+        ds41_gpu_model_ptr(engine->model, t->abs_offset, t->bytes));
+  };
+  for (uint32_t il = 0; ok && il < DS41_N_LAYER; il++) {
+    const float *from = norm(w->layer[il].attn_norm),
+                *to = norm(w->layer[il].ffn_norm);
+    ok = from && to &&
+         ds41_v41_route_sketch(
+             w->router_bf16 + (uint64_t)il * w->n_expert * DS41_N_EMBD, from,
+             to, w->n_expert, DS41_N_EMBD, sketches + il * each) == 0;
+  }
+  if (!ok) {
+    (void)hipGetLastError();
+    (void)hipFree(sketches);
+    return;
+  }
+  engine->route_sketches = sketches;
+  engine->route_guesses =
+      reinterpret_cast<int32_t*>(sketches + DS41_N_LAYER * each);
 }
 
 bool ds41_engine_output_weight(const ds41_engine* engine, uint32_t* type,

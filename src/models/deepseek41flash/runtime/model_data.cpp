@@ -2307,7 +2307,9 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
     const std::vector<uint16_t> routers = narrow_f32_routers(e->weights, e->model);
     uint64_t available = ds41_expert_available_memory();
     const uint64_t router_bytes = routers.size() * sizeof(uint16_t);
-    const uint64_t other_bytes = router_bytes + ds41_engine_head_sketch_bytes(e);
+    const uint64_t guess_bytes = ds41_engine_route_guess_bytes(e);
+    const uint64_t other_bytes =
+        router_bytes + ds41_engine_head_sketch_bytes(e) + guess_bytes;
     if (e->tp) e->prefill_batch = DS41_TP_PREFILL_BATCH;
     if (e->tp && !plan_tp_ranks(e, opt, available, other_bytes)) {
       ds41_engine_close(e);
@@ -2338,7 +2340,9 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
             gufo::expert_stream::DescribeResidency(decision).c_str());
     }
     if (streaming) {
-      resident = model_resident_bytes(e->model, e->weights, streaming) + other_bytes;
+      /* A rank that streams its experts guesses none. */
+      resident = model_resident_bytes(e->model, e->weights, streaming) +
+                 other_bytes - guess_bytes;
     }
     if (streaming) {
       gufo::server::Logger::LogFormatted(
@@ -2393,6 +2397,7 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
       *out = NULL;
       return 1;
     }
+    if (!streaming) ds41_engine_prepare_route_guesses(e);
     if (e->dspark) {
       if (!ds41_dspark_upload(e->dspark)) {
         fprintf(stderr, "ds41: DSpark drafter upload failed\n");
@@ -2513,6 +2518,8 @@ void ds41_engine_close(ds41_engine* e) {
     (void)hipFree(e->head_sketch);
     (void)hipFree(e->head_scratch);
   }
+  if (e->route_sketches)
+    (void)hipFree(e->route_sketches);
   if (e->weights && e->weights->router_bf16)
     (void)hipFree(e->weights->router_bf16);
   ds41_expert_store_log(e->expert_store);

@@ -211,6 +211,10 @@ bool ds41_decoder_draw(ds41_decoder* d, uint32_t row, const float* host_row,
  * false where there is none: a TP2 rank, or a head format without one. */
 uint64_t ds41_engine_head_sketch_bytes(const ds41_engine* engine);
 bool ds41_engine_prepare_head_sketch(ds41_engine* engine);
+/* What a TP2 rank guesses its coming experts with (ds41_v41_guess_routes).
+ * Decoding goes on without it. */
+uint64_t ds41_engine_route_guess_bytes(const ds41_engine* engine);
+void ds41_engine_prepare_route_guesses(ds41_engine* engine);
 /* Device features [rows][3 * dim] of positions [*pos0, *pos0 + *rows). */
 const float* ds41_decoder_features(const ds41_decoder* d, uint32_t* pos0,
                                    uint32_t* rows);
