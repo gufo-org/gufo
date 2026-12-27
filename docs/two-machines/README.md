@@ -147,10 +147,15 @@ the tensor exchanges need the link.
 
 ## Memory
 
-With DeepSeek V4.1 Flash, each machine loads about 93 GiB of weights, about 43 s
-from a warm page cache. About 106-108 GiB of device memory is in use after
-loading. The Engram table stays on disk on both. Qwen3.8-Flash-Next uses about
-49 GiB of device memory per machine.
+With DeepSeek V4.1 Flash `UD-Q2_K_XL`, each machine loads about 93 GiB of
+weights and has about 106-108 GiB of device memory in use after loading. The
+Engram table stays on disk on both. Qwen3.8-Flash-Next uses about 49 GiB of
+device memory per machine.
+
+**Loading.** When both machines hold their whole share, the one that would load
+longer gets part of its share from the other's SSD over the link. A 192 GiB and
+a 128 GiB machine load `UD-Q4_K_XL` (270 GiB of experts) in about 40 s from SSDs
+that read 6.6 GB/s and 1.4-3.3 GB/s.
 
 **Uneven memory.** When a machine can't hold its half of DeepSeek V4.1 Flash,
 the other takes over part of its experts, up to two thirds of their largest

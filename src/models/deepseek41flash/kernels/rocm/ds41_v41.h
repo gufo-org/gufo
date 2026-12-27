@@ -124,6 +124,27 @@ int ds41_v41_matmul_f32(const float* w, const float* x, float* out,
  * *packed_bytes bytes, rows evenly apart. Returns 1, or 0 with the matrix as it
  * was if any of its values is not of that kind, or -1. */
 int ds41_v41_pack_q8_0(void* w, uint32_t m, uint32_t k, uint64_t* packed_bytes);
+/* Another: MXFP4 rows of up to DS41_V41_MXFP4_ROWS_K values with their blocks'
+ * exponents in three bits (ds41_mxfp4_rows.hpp), DS41_V41_MXFP4_ROW_BYTES(k)
+ * instead of k / 32 * 17 bytes a row. The routed experts' kernels take it
+ * wherever they take MXFP4, with the same results. */
+#define DS41_V41_MXFP4_ROWS 139
+#define DS41_V41_MXFP4_ROWS_K 5120
+#define DS41_V41_MXFP4_ROW_BYTES(k) ((k) / 2 + ((k) > 2304 ? 64 : 32))
+/* It holds a row whose exponent bytes lie between these two. */
+constexpr bool ds41_v41_mxfp4_row_fits(uint32_t lowest, uint32_t highest) {
+  return lowest >= 112 && lowest < 128 && highest - lowest < 8;
+}
+/* Queues the packing of `rows` MXFP4 rows of k values from w to `out` in that
+ * type, adding to *misfits (device memory) the number of rows that it does not
+ * hold; their packed ones are of no use. */
+int ds41_v41_pack_mxfp4(const void* w, void* out, uint64_t rows, uint32_t k,
+                        uint32_t* misfits, hipStream_t stream);
+/* A checksum of up to 4 GiB, whole 16 bytes, that tells any one changed or two
+ * exchanged 32-bit words. *device_sum is scratch in device memory. Waits for
+ * the stream. */
+int ds41_v41_checksum(const void* data, uint64_t bytes, uint64_t* device_sum,
+                      uint64_t* sum, hipStream_t stream);
 
 /* Decode projections y[c, r] = W[r] . x_c for Q5_K (13) or Q8_0 (8) W
  * ([m][k] in GGUF blocks, k % 256 == 0) and FP32 activations, for n tokens

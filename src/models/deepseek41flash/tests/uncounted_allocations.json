@@ -17,6 +17,9 @@
     "kernels/rocm/mmq/ds41_mmq.hip.cpp": {
       "ds41_mmq_check_sign_helpers": [1, "eight bytes, freed before the function returns"]
     },
+    "runtime/expert_load.cpp": {
+      "Device": [1, "at most 576 MiB of staging while the experts load, freed before the sessions' buffers are made"]
+    },
     "runtime/model_data.cpp": {
       "upload_routers": [1, "announce_need gets their bytes with the resident weights"],
       "ds41_engine_enable_image_routing": [1, "one float for each expert of each layer"]

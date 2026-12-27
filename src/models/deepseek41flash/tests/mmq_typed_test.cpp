@@ -1520,6 +1520,173 @@ bool RoutedF16Case(const TypeCase& t, int M, int K, int n_tokens, int n_experts,
   return e < 2e-3 && e16 < 2e-3 && ranged;
 }
 
+/* Packs MXFP4 rows; how many did not fit, or -1. */
+int PackRows(const void* from, void* to, uint64_t rows, int k) {
+  auto* count = Device(std::vector<uint32_t>(1));
+  uint32_t misfits = 0;
+  const bool ok = ds41_v41_pack_mxfp4(from, to, rows, static_cast<uint32_t>(k),
+                                      count, nullptr) == 0 &&
+                  hipMemcpy(&misfits, count, sizeof(misfits),
+                            hipMemcpyDeviceToHost) == hipSuccess;
+  (void)hipFree(count);
+  return ok ? static_cast<int>(misfits) : -1;
+}
+
+/* The checksum of rows on the pair's link against its definition, and with a
+ * changed bit and two exchanged words. */
+bool ChecksumCase(std::mt19937& rng) {
+  std::vector<uint32_t> data(300000);
+  for (auto& word : data)
+    word = static_cast<uint32_t>(rng());
+  auto* scratch = Device(std::vector<uint64_t>(1));
+  const auto sum = [&] {
+    auto* rows = Device(data);
+    uint64_t of_kernel = 0, by_hand = 0;
+    for (std::size_t i = 0; i < data.size(); ++i)
+      by_hand += data[i] * (2 * i + 1);
+    const bool ok = ds41_v41_checksum(rows, data.size() * 4, scratch,
+                                      &of_kernel, nullptr) == 0;
+    (void)hipFree(rows);
+    return ok && of_kernel == by_hand ? of_kernel : 0;
+  };
+  const uint64_t whole = sum();
+  data[262144] ^= 1u << 31;
+  const uint64_t changed = sum();
+  data[262144] ^= 1u << 31;
+  std::swap(data[5], data[299999]);
+  const uint64_t exchanged = sum();
+  (void)hipFree(scratch);
+  const bool ok = whole && changed && exchanged && whole != changed &&
+                  whole != exchanged && changed != exchanged;
+  std::printf("rows checksum: %s\n", ok ? "ok" : "WRONG");
+  return ok;
+}
+
+/* MXFP4 rows with their exponents packed (DS41_V41_MXFP4_ROWS) against the same
+ * rows as MXFP4 in every kernel that takes routed experts, bit for bit. */
+bool PackedRowsCase(int M, int K, int n, std::mt19937& rng) {
+  constexpr int kExperts = 40, kUsed = 6;
+  constexpr float kLimit = 10.0f;
+  const bool pair = K > 2304;  // gate and up, over an input per token
+  const uint32_t slots = static_cast<uint32_t>(n * kUsed);
+  const std::size_t rows = static_cast<std::size_t>(kExperts) * M;
+  const std::size_t bytes[2] = {
+      static_cast<std::size_t>(M) * K / 32 * 17,
+      static_cast<std::size_t>(M) * DS41_V41_MXFP4_ROW_BYTES(K)};
+  const int types[2] = {39, DS41_V41_MXFP4_ROWS};
+  std::normal_distribution<float> normal;
+  std::vector<float> x(static_cast<std::size_t>(pair ? n : slots) * K);
+  for (auto& v : x)
+    v = normal(rng);
+  std::vector<float> route(slots);
+  for (auto& v : route)
+    v = std::fabs(normal(rng));
+  std::vector<int32_t> ids(slots);
+  for (int c = 0; c < n; ++c)
+    for (int j = 0; j < kUsed; ++j)
+      ids[c * kUsed + j] = (j * 6 + static_cast<int>(rng() % 6)) % kExperts;
+  if (n > 1)
+    ids[1] = -1;
+  void* w[2][2] = {};
+  bool ok = true;
+  for (int part = 0; part < 1 + pair; ++part) {
+    w[0][part] = Device(RandomBlocks(kMxfp4, rows * K / 256, rng));
+    ok = ok && Alloc(&w[1][part], kExperts * bytes[1]) == hipSuccess &&
+         PackRows(w[0][part], w[1][part], rows, K) == 0;
+  }
+  auto* dx = Device(x);
+  auto* dids = Device(ids);
+  auto* droute = Device(route);
+  const std::size_t n_out = static_cast<std::size_t>(M) * slots;
+  constexpr int kWays = 4;
+  float* y[2][kWays] = {};
+  uint16_t* x16 = nullptr;
+  int32_t *plan = nullptr, *tiles = nullptr;
+  ok = Alloc(&x16, sizeof(uint16_t) * x.size()) == hipSuccess &&
+       Alloc(&plan, sizeof(int32_t) * DS41_V41_EXPERT_PLAN_INTS(
+                                          DS41_V41_EXPERT_PLAN_SLOTS)) ==
+           hipSuccess &&
+       Alloc(&tiles, sizeof(int32_t) * (2 * slots + 2 * kExperts + 1)) ==
+           hipSuccess &&
+       ok && ds41_v41_to_half(dx, x16, x.size()) == 0 &&
+       ds41_v41_expert_plan(dids, slots, plan) == 0;
+  std::string ways;
+  for (int way = 0; ok && way < kWays; ++way) {
+    const uint32_t tile = way == 2 ? 64 : 128;
+    if (way >= 2)
+      ok = ds41_v41_routed_plan_device(dids, slots, kExperts, tiles,
+                                       tiles + slots,
+                                       tiles + slots + kExperts + 1, tile) == 0;
+    for (int i = 0; ok && i < 2; ++i) {
+      ok = Alloc(&y[i][way], sizeof(float) * n_out) == hipSuccess;
+      if (!ok)
+        break;
+      (void)hipMemsetAsync(y[i][way], 0, sizeof(float) * n_out, 0);
+      const uint32_t x_slot = K, per_x = pair ? kUsed : 1;
+      if (way == 0 && pair)
+        ok = ds41_v41_gemv_experts_swiglu(types[i], w[i][0], w[i][1], bytes[i],
+                                          dids, slots, dx, x_slot, per_x,
+                                          droute, kLimit, y[i][way], M, K) == 0;
+      else if (way == 0)
+        ok = ds41_v41_gemv_experts(types[i], w[i][0], bytes[i], dids, slots, dx,
+                                   x_slot, per_x, y[i][way], M, K) == 0;
+      else if (way == 1)
+        ok = ds41_v41_gemv_experts_grouped(
+                 types[i], w[i][0], w[i][1], pair ? droute : nullptr,
+                 pair ? kLimit : 0.0f, bytes[i], plan, slots, n, dx, x_slot,
+                 per_x, y[i][way], M, K) == 0;
+      else
+        ok = ds41_v41_routed_f16(
+                 types[i], w[i][0], w[i][1], bytes[i], x16, per_x, tiles,
+                 tiles + slots, tiles + slots + kExperts + 1,
+                 slots / tile + kExperts, tile, pair ? droute : nullptr,
+                 pair ? kLimit : 0.0f, y[i][way], 0, M, K) == 0;
+    }
+    if (!ok)
+      break;
+    const auto a = Host(y[0][way], n_out), b = Host(y[1][way], n_out);
+    const bool same =
+        std::memcmp(a.data(), b.data(), n_out * sizeof(float)) == 0 &&
+        std::any_of(a.begin(), a.end(), [](float v) { return v != 0.0f; });
+    ways += same ? " exact" : " DIFF";
+    ok = same;
+  }
+  std::printf("packed rows M=%d K=%d n=%d:%s\n", M, K, n, ways.c_str());
+  for (void* p : {w[0][0], w[0][1], w[1][0], w[1][1], static_cast<void*>(dx),
+                  static_cast<void*>(dids), static_cast<void*>(droute),
+                  static_cast<void*>(x16), static_cast<void*>(plan),
+                  static_cast<void*>(tiles)})
+    (void)hipFree(p);
+  for (auto& type : y)
+    for (float* p : type)
+      (void)hipFree(p);
+  return ok;
+}
+
+/* The type holds rows whose exponents span seven steps from 112 on: no others,
+ * and no wider rows. */
+bool PackedRowsLimitsCase() {
+  constexpr int M = 3, K = 512;
+  const auto held = [&](int low, int high, int k) {
+    std::vector<uint8_t> w(static_cast<std::size_t>(M) * k / 32 * 17);
+    for (std::size_t i = 0; i < w.size(); i += 17)
+      w[i] = static_cast<uint8_t>(low);
+    w[w.size() - 17] = static_cast<uint8_t>(high);
+    auto* from = Device(w);
+    void* to = nullptr;
+    const int rc =
+        Alloc(&to, w.size()) == hipSuccess ? PackRows(from, to, M, k) : -1;
+    (void)hipFree(from);
+    (void)hipFree(to);
+    return rc;
+  };
+  const bool ok = held(112, 119, K) == 0 && held(127, 134, K) == 0 &&
+                  held(112, 120, K) == 1 && held(111, 112, K) == M &&
+                  held(128, 128, K) == M && held(120, 120, 5376) == -1;
+  std::printf("packed rows limits: %s\n", ok ? "ok" : "WRONG");
+  return ok;
+}
+
 /* The draft head's scores against the sketch's definition on the decoded
  * weights, and every width against its single-input columns, bit for bit. */
 bool DraftHeadCase(const TypeCase& t, int M, int K, std::mt19937& rng) {
@@ -1901,6 +2068,14 @@ int main(int argc, char** argv) {
   ok = RoutedF16Case(kMxfp4, 5120, 2304, 300, 384, 6, false, rng) && ok;
   ok = RoutedF16Case(kMxfp4, 33, 256, 33, 16, 6, true, rng) && ok;
   ok = RoutedF16Case(kMxfp4, 33, 256, 33, 16, 6, false, rng) && ok;
+  ok = PackedRowsLimitsCase() && ok;
+  ok = ChecksumCase(rng) && ok;
+  for (const int n : {1, 2, 3, 5, 8, 16}) {
+    ok = PackedRowsCase(256, 5120, n, rng) && ok;
+    ok = PackedRowsCase(384, 2304, n, rng) && ok;
+  }
+  ok = PackedRowsCase(33, 2560, 2, rng) && ok;
+  ok = PackedRowsCase(33, 256, 2, rng) && ok;
   ds41_mmq_cleanup();
   if (g_failed_allocations > 0)
     std::printf(

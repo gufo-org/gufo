@@ -156,6 +156,12 @@ weights into 28 bytes per 32 values (`DS41_V41_Q8_LEVELS`,
 `kernels/rocm/ds41_q8_levels.hpp`), after it has checked that every value stays
 the same. The kernels take it wherever they take `Q8_0`.
 
+**Packed `MXFP4`.** A resident `MXFP4` expert is packed while it loads
+(`DS41_V41_MXFP4_ROWS`, `kernels/rocm/ds41_mxfp4_rows.hpp`): a row keeps its
+codes and stores its blocks' exponents in three bits each instead of a byte,
+3.5% less memory. The loader checks every row; a matrix with one that does not
+fit stays `MXFP4`. An expert store keeps the file's format.
+
 A decoded token reads about 10 GB (6.3 GB dense projections, 2.5 GB routed
 experts, 1.2 GB head and the rest), about 42 ms at the 240 GB/s read ceiling.
 Resident `UD-IQ2_XXS` runs at 44.7 ms per token (December 2026).
@@ -246,8 +252,15 @@ other half of its rows; the routed mid gather goes in parts of the
 expert-sorted rows, each part's gate/up and down running beside the other
 parts' transfers.
 
-**Memory per rank.** Each rank uploads about 93 GiB at load (43 s from a warm
-page cache) and has about 106-108 GiB of device memory in use after loading.
+**Loading.** A rank reads only its own rows. Ranks that both hold all their
+experts read them together (`runtime/tp_load.h`): each has the whole file, so
+the rank that would need longer asks its peer for batches of its rows and gets
+them over the link, each with a checksum. The ranks compare what is left
+at the rate their SSDs read just then, so both finish at about the same time
+even when a hot SSD slows down. A drafter loads meanwhile.
+
+**Memory per rank.** With `UD-Q2_K_XL` each rank holds about 93 GiB of weights
+and has about 106-108 GiB of device memory in use after loading.
 With the 8,192-row passes, rank 1 keeps about 10 GiB of host memory free and
 rank 0 about 19 GiB; the Engram table stays on disk on both. Rank 1 holds
 half of each of rank 0's checkpoints, so it sends rank 0 its cache ceiling

@@ -2366,7 +2366,7 @@ bool routed_f16_type(int type) {
   return type == (int)DS41_TENSOR_IQ1_S || type == (int)DS41_TENSOR_IQ1_M ||
          type == (int)DS41_TENSOR_IQ2_XXS || type == (int)DS41_TENSOR_IQ2_XS ||
          type == (int)DS41_TENSOR_IQ2_S || type == (int)DS41_TENSOR_IQ3_XXS ||
-         type == (int)DS41_TENSOR_MXFP4;
+         type == (int)DS41_TENSOR_MXFP4 || type == (int)DS41_TENSOR_MXFP4_ROWS;
 }
 
 /* Down projections also take IQ3_S and Q2_K (the Unsloth Dynamic builds). */
@@ -2387,8 +2387,8 @@ uint64_t routed_plan_ints(uint64_t cap) {
   return slots + (DS41_MAX_EXPERT + 1) + (slots / 64 + DS41_MAX_EXPERT);
 }
 
-uint64_t expert_block_bytes(int type) {
-  switch ((uint32_t)type) {
+uint64_t expert_block_bytes(uint32_t type) {
+  switch (type) {
     case DS41_TENSOR_IQ1_S:
       return 50;
     case DS41_TENSOR_IQ1_M:
@@ -2412,6 +2412,14 @@ uint64_t expert_block_bytes(int type) {
   }
 }
 
+/* Bytes of an [m][k] matrix of one of the routed experts' types that the
+ * expert GEMVs take, 0 for the others. */
+uint64_t expert_bytes_of(int type, uint64_t m, uint64_t k) {
+  return type == (int)DS41_TENSOR_MXFP4_ROWS
+             ? m * DS41_V41_MXFP4_ROW_BYTES(k)
+             : m * k / 256 * expert_block_bytes((uint32_t)type);
+}
+
 /* Single-token expert projection through the FP32-activation expert GEMV
  * where it measured faster than mmvq: IQ1 always, IQ2 with one input per slot
  * (down). Returns false to fall back to mmvq. */
@@ -2419,14 +2427,14 @@ bool expert_gemv(int type, const void* w, const int32_t* ids, uint32_t slots,
                  const float* x, bool per_slot, float* y, uint32_t m,
                  uint32_t k, int* status, const void* const* w_table = nullptr,
                  int zero_dropped = 1) {
-  const uint64_t block = expert_block_bytes(type);
+  const uint64_t expert_bytes = expert_bytes_of(type, m, k);
   const bool iq1 =
       type == (int)DS41_TENSOR_IQ1_S || type == (int)DS41_TENSOR_IQ1_M;
-  if (block == 0 || (!per_slot && !iq1))
+  if (expert_bytes == 0 || (!per_slot && !iq1))
     return false;
-  *status = ds41_v41_gemv_experts(type, w, (uint64_t)m * k / 256 * block, ids,
-                                  slots, x, per_slot ? k : 0, 1, y, m, k,
-                                  w_table, zero_dropped);
+  *status = ds41_v41_gemv_experts(type, w, expert_bytes, ids, slots, x,
+                                  per_slot ? k : 0, 1, y, m, k, w_table,
+                                  zero_dropped);
   return true;
 }
 
@@ -2765,9 +2773,9 @@ struct ReadOn {
     }
     add(l->ffn_gate_shexp, l->ffn_up_shexp);
     if (const ds41_engine* e = d->engine; e->tp) {
-      const uint64_t bytes = l->ffn_gate_exps->dim[0] *
-                             l->ffn_gate_exps->dim[1] / 256 *
-                             expert_block_bytes((int)l->ffn_gate_exps->type);
+      const uint64_t bytes =
+          expert_bytes_of((int)l->ffn_gate_exps->type, l->ffn_gate_exps->dim[1],
+                          l->ffn_gate_exps->dim[0]);
       /* A rank with an expert store finds them where the layer's last pass
        * did. */
       const void* const* tables[2] = {};
@@ -2813,7 +2821,6 @@ bool read_on(ds41_decoder* d, uint32_t il, uint32_t n, const void* down_exps) {
   else if (tp && gemv_type(l->ffn_down_shexp->type))
     on.add_bytes(nullptr, l->ffn_down_shexp->bytes);
   const ds41_tensor* down = l->ffn_down_exps;
-  const uint64_t block = expert_block_bytes((int)down->type);
   const bool streamed = e->expert_store != nullptr;
   on.list.next[on.list.count++] = {
       .w = streamed ? nullptr : down_exps,
@@ -2822,7 +2829,7 @@ bool read_on(ds41_decoder* d, uint32_t il, uint32_t n, const void* down_exps) {
       .up_table = nullptr,
       .ids =
           n == 1 ? d->route_ids : ds41_v41_plan_experts(d->expert_plan, slots),
-      .bytes = down->dim[0] * down->dim[1] / 256 * block,
+      .bytes = expert_bytes_of((int)down->type, down->dim[1], down->dim[0]),
       .slots = slots};
   if (il + 1 < DS41_N_LAYER) {
     on.add_layer(il + 1, d->pos);
@@ -2875,9 +2882,10 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
    * a type (the IQ2 types too: the pair runs as fast as two mmvq launches;
    * MXFP4's is 5% slower, but the streamed store's read overlap needs it). */
   const bool fused_pair = gate_type == up_type && routed_f16_type(gate_type);
-  const bool grouped =
-      n > 1 && n <= d->decode_rows && expert_block_bytes(gate_type) &&
-      expert_block_bytes(up_type) && expert_block_bytes(down_type);
+  const bool grouped = n > 1 && n <= d->decode_rows &&
+                       expert_bytes_of(gate_type, ff, kDim) &&
+                       expert_bytes_of(up_type, ff, kDim) &&
+                       expert_bytes_of(down_type, dim_out, DS41_N_FF_EXP);
   const bool small = n == 1 || grouped;
   const bool fused_router = w->router_bf16 && n <= d->decode_rows &&
                             n <= DS41_V41_ROUTER_FUSED_MAX_TOKENS &&
@@ -3100,7 +3108,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     w.info = *info;
     w.gate_up_done = true;
     const uint64_t expert_bytes =
-        (uint64_t)DS41_N_FF_EXP * kDim / 256 * expert_block_bytes(w.gate_type);
+        expert_bytes_of(w.gate_type, DS41_N_FF_EXP, kDim);
     if (w.f16) {
       /* The resident experts' gate+up and down run while the reads stream:
        * the plan and launches go into the routed plan buffer the batch's own
@@ -3112,8 +3120,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
           ds41_v41_routed_tile_slots(w.rows, n_expert(w.d));
       const uint32_t n_tiles =
           std::min<uint32_t>(w.rows, w.rows / tile_slots + n_expert(w.d));
-      const uint64_t down_bytes = (uint64_t)DS41_N_FF_EXP * kDim / 256 *
-                                  expert_block_bytes(w.down_type);
+      const uint64_t down_bytes =
+          expert_bytes_of(w.down_type, kDim, DS41_N_FF_EXP);
       const auto* down_table = static_cast<const void* const*>(info->table[2]);
       return ds41_v41_routed_plan_device(info->hit_ids, w.rows, n_expert(w.d),
                                          plan_rows, plan_bounds, plan_tiles,
@@ -3139,11 +3147,10 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
               static_cast<const void* const*>(info->table[0]),
               static_cast<const void* const*>(info->table[1]), 0))
         return false;
-      const uint64_t down_block = expert_block_bytes(w.down_type);
-      if (!down_block)
-        return true;
       const uint64_t down_bytes =
-          (uint64_t)kDim * DS41_N_FF_EXP / 256 * down_block;
+          expert_bytes_of(w.down_type, kDim, DS41_N_FF_EXP);
+      if (!down_bytes)
+        return true;
       w.down_done = true;
       return ds41_v41_gemv_experts(
                  w.down_type, info->table[2], down_bytes, info->hit_ids, w.used,
@@ -3158,11 +3165,10 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
             static_cast<const void* const*>(info->table[0]),
             static_cast<const void* const*>(info->table[1]), 0))
       return false;
-    const uint64_t down_block = expert_block_bytes(w.down_type);
-    if (!down_block)
-      return true;
     const uint64_t down_bytes =
-        (uint64_t)kDim * DS41_N_FF_EXP / 256 * down_block;
+        expert_bytes_of(w.down_type, kDim, DS41_N_FF_EXP);
+    if (!down_bytes)
+      return true;
     w.down_done = true;
     return ds41_v41_gemv_experts_grouped(
                w.down_type, info->table[2], nullptr, nullptr, 0.0f, down_bytes,
@@ -3256,8 +3262,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
           int unordered = 0, const ds41_v41_ticket* ready = nullptr) {
         return ds41_v41_gemv_experts_grouped(
                    type, w, w_up, w_up ? d->route_w : nullptr,
-                   w_up ? kSwigluLimit : 0.0f,
-                   (uint64_t)m * k / 256 * expert_block_bytes(type),
+                   w_up ? kSwigluLimit : 0.0f, expert_bytes_of(type, m, k),
                    plan ? plan : d->expert_plan, (uint32_t)rows, n, x, x_slot,
                    slots_per_x, y, m, k, w_table, w_up_table, zero_dropped,
                    unordered, ready) == 0;
@@ -3287,8 +3292,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
    * overlapped launch left. A batch without reads keeps one full pass. */
   const bool streamed = d->engine->expert_store != nullptr;
   if (streamed && small && fused_pair) {
-    const uint64_t expert_bytes =
-        (uint64_t)ff * kDim / 256 * expert_block_bytes(gate_type);
+    const uint64_t expert_bytes = expert_bytes_of(gate_type, ff, kDim);
     const int32_t* ids = work.gate_up_done ? work.info.miss_ids : d->route_ids;
     if (n == 1) {
       if (ds41_v41_gemv_experts_swiglu(gate_type, gate, up, expert_bytes, ids,
@@ -3315,8 +3319,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       return false;
   } else if (n == 1 && fused_pair) {
     if (ds41_v41_gemv_experts_swiglu(
-            gate_type, gate, up,
-            (uint64_t)ff * kDim / 256 * expert_block_bytes(gate_type),
+            gate_type, gate, up, expert_bytes_of(gate_type, ff, kDim),
             d->route_ids, used, d->xn, 0, 1, d->route_w, kSwigluLimit, mid, ff,
             kDim, nullptr, nullptr, 1,
             beside_router || input ? &d->route_ticket : nullptr))
@@ -3342,8 +3345,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   } else if (f16_gate && overlap) {
     mid_half = true;  // the overlapped gathers below run the projections
   } else if (f16_gate) {
-    const uint64_t expert_bytes =
-        (uint64_t)ff * kDim / 256 * expert_block_bytes(gate_type);
+    const uint64_t expert_bytes = expert_bytes_of(gate_type, ff, kDim);
     if (ds41_v41_routed_f16(gate_type, gate, up, expert_bytes, x16,
                             (uint32_t)used, plan_rows, plan_bounds, plan_tiles,
                             n_tiles, tile_slots, d->route_w, kSwigluLimit,
@@ -3385,10 +3387,9 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     uint32_t bound[kMaxParts + 1];
     for (uint32_t i = 0; i <= parts; i++)
       bound[i] = (uint32_t)((uint64_t)rows * i / parts);
-    const uint64_t gu_bytes =
-        (uint64_t)ff * kDim / 256 * expert_block_bytes(gate_type);
+    const uint64_t gu_bytes = expert_bytes_of(gate_type, ff, kDim);
     const uint64_t down_bytes =
-        (uint64_t)dim_out * DS41_N_FF_EXP / 256 * expert_block_bytes(down_type);
+        expert_bytes_of(down_type, dim_out, DS41_N_FF_EXP);
     gufo::distributed::StartedGather chunk[kMaxParts];
     bool finished[kMaxParts] = {};
     for (uint32_t i = 0; i < parts; i++) {
@@ -3481,7 +3482,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       return false;
   } else if (f16_down) {
     const uint64_t expert_bytes =
-        (uint64_t)dim_out * DS41_N_FF_EXP / 256 * expert_block_bytes(down_type);
+        expert_bytes_of(down_type, dim_out, DS41_N_FF_EXP);
     if (ds41_v41_routed_f16(down_type, down, nullptr, expert_bytes, mid16, 1,
                             plan_rows, plan_bounds, plan_tiles, n_tiles,
                             tile_slots, nullptr, 0.0f, d->down6, 0, dim_out,

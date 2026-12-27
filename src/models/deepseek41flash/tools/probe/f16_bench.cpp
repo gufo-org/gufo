@@ -5,13 +5,13 @@
  * prefill), or are drawn at random. Weights are random blocks, larger than
  * the caches, so the reads stay DRAM-cold.
  *
- * Gate/up types: IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, MXFP4. The
- * output is checked against the FP32-activation expert GEMV on the first
- * slots. --tokens sets the batch (2048 by default). --down-type gives the down
- * projection its own type, as the Unsloth Dynamic builds do (also IQ3_S 21
- * and Q2_K 10).
+ * Gate/up types: IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, MXFP4, and
+ * the same MXFP4 weights packed (139, DS41_V41_MXFP4_ROWS). The output is
+ * checked against the FP32-activation expert GEMV on the first slots. --tokens
+ * sets the batch (2048 by default). --down-type gives the down projection its
+ * own type, as the Unsloth Dynamic builds do (also IQ3_S 21 and Q2_K 10).
  *
- *   ds41_f16_bench [--type 19|29|16|17|22|18|39] [--counts FILE] [--line N]
+ *   ds41_f16_bench [--type 19|29|16|17|22|18|39|139] [--counts FILE] [--line N]
  *                  [--reps N] [--tokens N] [--down-type 18|10|...]
  *                  [--tile-slots 64|128]
  *   ds41_f16_bench --type 13|14|8 --dense M,K[,GROUPS] [--tokens N] [--reps N]
@@ -57,7 +57,8 @@ int BlockBytes(int type) {
     case 21:
       return 110;
     case 39:
-      return 136;
+    case DS41_V41_MXFP4_ROWS:
+      return 136;  // in the file
     case 10:
       return 84;
     default:
@@ -102,6 +103,29 @@ void* RandomWeights(int type, std::size_t bytes, std::mt19937& rng) {
                     std::min(pattern.size(), bytes - at),
                     hipMemcpyHostToDevice);
   return p;
+}
+
+std::size_t ExpertBytes(int type, std::size_t m, std::size_t k) {
+  return type == DS41_V41_MXFP4_ROWS ? m * DS41_V41_MXFP4_ROW_BYTES(k)
+                                     : m * k / 256 * BlockBytes(type);
+}
+
+/* Every expert's [m, k] matrix. */
+void* RandomExperts(int type, std::size_t m, std::size_t k, std::mt19937& rng) {
+  if (type != DS41_V41_MXFP4_ROWS)
+    return RandomWeights(type, ExpertBytes(type, m, k) * kExperts, rng);
+  void* const file = RandomWeights(39, ExpertBytes(39, m, k) * kExperts, rng);
+  void* packed = nullptr;
+  uint32_t* misfits = nullptr;
+  const bool ok =
+      file && !hipMalloc(&packed, ExpertBytes(type, m, k) * kExperts) &&
+      !hipMalloc(&misfits, sizeof(*misfits)) &&
+      !ds41_v41_pack_mxfp4(file, packed, m * kExperts, static_cast<uint32_t>(k),
+                           misfits, nullptr) &&
+      !hipDeviceSynchronize();
+  (void)hipFree(misfits);
+  (void)hipFree(file);
+  return ok ? packed : nullptr;
 }
 
 std::vector<unsigned int> Counts(const char* path, int line, int tokens,
@@ -286,13 +310,11 @@ int main(int argc, char** argv) {
   uint16_t *x16 = nullptr, *mid16 = nullptr;
   (void)hipMalloc(&x16, static_cast<std::size_t>(tokens) * kDim * 2);
   (void)hipMalloc(&mid16, static_cast<std::size_t>(tokens) * kUsed * kFf * 2);
-  const std::size_t expert_bytes =
-      static_cast<std::size_t>(kFf) * kDim / 256 * BlockBytes(type);
-  void* gate = RandomWeights(type, expert_bytes * kExperts, rng);
-  void* up = RandomWeights(type, expert_bytes * kExperts, rng);
-  const std::size_t down_bytes =
-      static_cast<std::size_t>(kFf) * kDim / 256 * BlockBytes(down_type);
-  void* down = RandomWeights(down_type, down_bytes * kExperts, rng);
+  const std::size_t expert_bytes = ExpertBytes(type, kFf, kDim);
+  void* gate = RandomExperts(type, kFf, kDim, rng);
+  void* up = RandomExperts(type, kFf, kDim, rng);
+  const std::size_t down_bytes = ExpertBytes(down_type, kDim, kFf);
+  void* down = RandomExperts(down_type, kDim, kFf, rng);
   std::normal_distribution<float> normal;
   std::vector<float> x(static_cast<std::size_t>(tokens) * kDim),
       w(static_cast<std::size_t>(tokens) * kUsed, 0.25f);

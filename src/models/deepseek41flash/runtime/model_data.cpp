@@ -22,6 +22,8 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -32,6 +34,7 @@
 
 #include "../kernels/rocm/resident_api.h"
 #include "engram_row_cache.h"
+#include "expert_load.h"
 #include "expert_store.h"
 #include "model.h"
 #include "model_data_internal.h"
@@ -811,6 +814,45 @@ static bool tensor_device_resident(const ds41_tensor* t, const ds41_weights* wei
   return true;
 }
 
+/* Whether a resident tensor is one of the routed experts' that
+ * accelerator_load_experts packs. */
+static bool tensor_packs_rows(const ds41_tensor* t, const ds41_weights* weights, bool streaming) {
+  return weights && weights->pack_experts && !streaming && t->ndim == 3 &&
+         t->type == DS41_TENSOR_MXFP4;
+}
+
+/* Bytes of a tensor on the device. */
+static uint64_t tensor_device_bytes(const ds41_tensor* t, const ds41_weights* weights,
+                                    bool streaming) {
+  return tensor_packs_rows(t, weights, streaming)
+             ? t->elements / t->dim[0] * DS41_V41_MXFP4_ROW_BYTES(t->dim[0])
+             : t->bytes;
+}
+
+/* Whether DS41_V41_MXFP4_ROWS is likely to hold the MXFP4 experts: it does a
+ * few rows of each. Loading then packs them, and keeps those it does not hold
+ * as they are. */
+static bool experts_fit_packed_rows(const ds41_model* m, const ds41_weights* w) {
+  bool any = false;
+  for (const ds41_layer_weights& l : w->layer)
+    for (const ds41_tensor* t : {l.ffn_gate_exps, l.ffn_up_exps, l.ffn_down_exps}) {
+      if (t->type != DS41_TENSOR_MXFP4) continue;
+      const uint64_t blocks = t->dim[0] / 32, rows = t->elements / t->dim[0];
+      if (t->dim[0] % 256 != 0 || t->dim[0] > DS41_V41_MXFP4_ROWS_K) return false;
+      for (const uint64_t row : {uint64_t{0}, rows / 3, rows / 3 * 2, rows - 1}) {
+        const uint8_t* p = ds41_model_bytes(m, t->abs_offset) + row * blocks * 17;
+        uint8_t low = 255, high = 0;
+        for (uint64_t b = 0; b < blocks; b++) {
+          low = std::min(low, p[17 * b]);
+          high = std::max(high, p[17 * b]);
+        }
+        if (!ds41_v41_mxfp4_row_fits(low, high)) return false;
+      }
+      any = true;
+    }
+  return any;
+}
+
 static uint64_t router_elements(const ds41_weights* w) {
   return (uint64_t)DS41_N_EMBD * w->n_expert;
 }
@@ -849,13 +891,80 @@ static bool upload_routers(ds41_weights* w, const std::vector<uint16_t>& narrow)
   return true;
 }
 
+/* Whether a resident tensor is loaded by accelerator_load_experts. */
+static bool tensor_loads_as_expert(const ds41_tensor* t, const ds41_weights* weights,
+                                   bool streaming) {
+  return t->ndim == 3 && (ds41_tensor_is_slice(t) || tensor_packs_rows(t, weights, streaming));
+}
+
+/* Loads the resident experts, MXFP4 ones packed as DS41_V41_MXFP4_ROWS. Their
+ * tensors then describe the device copy; the file's bytes are not read again.
+ * Gate and up, whose kernels take one type, stay MXFP4 when either does not
+ * fit. A pair whose ranks both hold all their experts reads them together.
+ * Calls `allocated` as soon as their memory is. */
+static bool accelerator_load_experts(const ds41_model* m, ds41_weights* w, bool streaming,
+                                     const ds41_tp* tp, const std::function<void()>& allocated) {
+  static_assert(DS41_TENSOR_MXFP4_ROWS == DS41_V41_MXFP4_ROWS);
+  gufo::distributed::TpCommunicator* peer = nullptr;
+  if (tp) {
+    const uint64_t resident = !streaming;
+    uint64_t peer_resident = 0;
+    std::string error;
+    if (!tp->communicator->TransferBulk(&resident, sizeof resident, false, &peer_resident,
+                                        sizeof peer_resident, false, nullptr, &error)) {
+      fprintf(stderr, "ds41: the TP ranks could not load together: %s\n", error.c_str());
+      return false;
+    }
+    if (resident && peer_resident) peer = tp->communicator.get();
+  }
+  std::vector<ds41_tensor*> tensors;
+  std::vector<ds41_expert_matrix> matrices;
+  uint32_t groups = 0;
+  const auto add = [&](std::initializer_list<ds41_tensor*> group) {
+    const bool pack = std::all_of(group.begin(), group.end(), [&](const ds41_tensor* t) {
+      return tensor_packs_rows(t, w, false);
+    });
+    for (ds41_tensor* t : group) {
+      if (!tensor_loads_as_expert(t, w, false)) continue;
+      matrices.push_back({.rows = {.offset = t->abs_offset,
+                                   .experts = t->dim[2],
+                                   .stride = ds41_tensor_expert_stride(t),
+                                   .bytes = t->bytes / t->dim[2]},
+                          .k = pack ? (uint32_t)t->dim[0] : 0,
+                          .group = groups});
+      tensors.push_back(t);
+    }
+    groups++;
+  };
+  if (!streaming)
+    for (ds41_layer_weights& l : w->layer) {
+      add({l.ffn_gate_exps, l.ffn_up_exps});
+      add({l.ffn_down_exps});
+    }
+  if (tensors.empty()) {
+    allocated();
+    return true;
+  }
+  if (!ds41_load_experts(m, &matrices, peer, allocated)) return false;
+  std::vector<ds41_expert_matrix> unpacked;
+  for (size_t i = 0; i < tensors.size(); i++) {
+    if (!matrices[i].loaded) {
+      matrices[i].k = 0;
+      unpacked.push_back(matrices[i]);
+    } else if (matrices[i].k) {
+      tensors[i]->bytes = tensor_device_bytes(tensors[i], w, false);
+      tensors[i]->type = DS41_TENSOR_MXFP4_ROWS;
+    }
+  }
+  return unpacked.empty() || ds41_load_experts(m, &unpacked, nullptr, [] {});
+}
+
 static bool accelerator_cache_model_tensor_spans(const ds41_model* m,
                                                  const ds41_weights* weights,
                                                  bool streaming,
                                                  uint64_t* cached_out) {
   std::vector<accelerator_tensor_span> spans;
   spans.reserve(static_cast<size_t>(m->n_tensors));
-  uint64_t packed = 0;
   for (uint64_t i = 0; i < m->n_tensors; i++) {
     const ds41_tensor* t = &m->tensors[i];
     if (t->bytes == 0 || !tensor_device_resident(t, weights, streaming))
@@ -863,23 +972,7 @@ static bool accelerator_cache_model_tensor_spans(const ds41_model* m,
     if (t->abs_offset > m->size || t->bytes > m->size - t->abs_offset) {
       return false;
     }
-    /* A TP2 rank's rows of every expert lie a whole expert apart in the
-     * file: they upload packed, one expert after the next. */
-    if (ds41_tensor_is_slice(t) && t->ndim == 3) {
-      const uint64_t row_bytes = t->bytes / t->dim[2];
-      const uint64_t column = (uint64_t)t->first_row * (row_bytes / t->dim[1]);
-      char label[96];
-      snprintf(label, sizeof(label), "tensor-rows:%" PRIu64, i);
-      if (ds41_gpu_cache_model_rows(m, m->size, t->abs_offset - column, t->dim[2],
-                                    ds41_tensor_expert_stride(t), column, row_bytes,
-                                    label) == 0) {
-        fprintf(stderr, "ds41: accelerator failed to cache the rank rows of tensor %" PRIu64 "\n",
-                i);
-        return false;
-      }
-      packed += t->bytes;
-      continue;
-    }
+    if (tensor_loads_as_expert(t, weights, streaming)) continue;
     spans.push_back(
         accelerator_tensor_span{t->abs_offset, t->abs_offset + t->bytes});
   }
@@ -890,7 +983,7 @@ static bool accelerator_cache_model_tensor_spans(const ds41_model* m,
             });
 
   const uint64_t max_span = accelerator_rocm_preload_span_bytes(m);
-  uint64_t cached = packed;
+  uint64_t cached = 0;
   uint64_t merged = 0;
   for (size_t i = 0; i < spans.size();) {
     uint64_t off = spans[i].off;
@@ -926,13 +1019,17 @@ static bool accelerator_cache_model_tensor_spans(const ds41_model* m,
   return true;
 }
 
-static bool accelerator_cache_model_tensors(const ds41_model* m, const ds41_weights* weights, bool streaming) {
+/* Uploads the resident tensors. Calls `allocated` once their memory is, while
+ * most may still be read. */
+static bool accelerator_cache_model_tensors(const ds41_model* m, ds41_weights* weights, bool streaming,
+                                            const ds41_tp* tp, const std::function<void()>& allocated) {
   if (!m || m->n_shards == 0 || m->size == 0)
     return false;
 
   const double t0 = ds41_now_seconds();
   uint64_t cached = 0;
-  const bool cache_ok = accelerator_cache_model_tensor_spans(m, weights, streaming, &cached);
+  const bool cache_ok = accelerator_cache_model_tensor_spans(m, weights, streaming, &cached) &&
+                        accelerator_load_experts(m, weights, streaming, tp, allocated);
   const bool upload_ok = ds41_gpu_release_model_staging() != 0;
   if (!cache_ok || !upload_ok)
     return false;
@@ -1934,7 +2031,7 @@ static uint64_t model_resident_bytes(const ds41_model* m, const ds41_weights* we
   uint64_t bytes = 0;
   for (uint64_t i = 0; i < m->n_tensors; i++)
     if (tensor_device_resident(&m->tensors[i], weights, streaming))
-      bytes += m->tensors[i].bytes;
+      bytes += tensor_device_bytes(&m->tensors[i], weights, streaming);
   return bytes;
 }
 
@@ -2054,6 +2151,8 @@ static uint64_t engram_read_rate(const ds41_engram_tables* e) {
 struct ds41_tp_offer {
   ds41_tp_rank_room room;
   uint64_t engram_reads = 0;
+  /* Its experts take their packed size (ds41_weights::pack_experts). */
+  uint64_t packed_experts = 0;
 };
 
 /* The ranks of a TP2 pair trade their free memory once, so both decide alike
@@ -2066,12 +2165,17 @@ static bool plan_tp_ranks(ds41_engine* e, const ds41_engine_options* opt,
                           uint64_t available, uint64_t other) {
   ds41_weights* w = e->weights;
   uint64_t routed = 0, down = 0, shared = 0, shared_down = 0;
-  for (const ds41_layer_weights& l : w->layer) {
-    routed += l.ffn_gate_exps->bytes + l.ffn_up_exps->bytes;
-    down += l.ffn_down_exps->bytes;
-    shared += l.ffn_gate_shexp->bytes + l.ffn_up_shexp->bytes;
-    shared_down += l.ffn_down_shexp->bytes;
-  }
+  const auto count = [&] {
+    routed = down = shared = shared_down = 0;
+    for (const ds41_layer_weights& l : w->layer) {
+      routed += tensor_device_bytes(l.ffn_gate_exps, w, false) +
+                tensor_device_bytes(l.ffn_up_exps, w, false);
+      down += tensor_device_bytes(l.ffn_down_exps, w, false);
+      shared += l.ffn_gate_shexp->bytes + l.ffn_up_shexp->bytes;
+      shared_down += l.ffn_down_shexp->bytes;
+    }
+  };
+  count();
   /* Both ranks' halves, before either took its rows. */
   const uint64_t resident = model_resident_bytes(e->model, w) -
                             (routed + down + shared + shared_down) / 2 + other;
@@ -2085,7 +2189,8 @@ static bool plan_tp_ranks(ds41_engine* e, const ds41_engine_options* opt,
   ds41_tp_offer own{
       .room = {beside(resident),
                opt->stream_experts == false ? 0 : beside(dense)},
-      .engram_reads = engram_read_rate(e->engram)};
+      .engram_reads = engram_read_rate(e->engram),
+      .packed_experts = w->pack_experts};
   if (opt->expert_cache_bytes)
     own.room.headroom =
         std::min(own.room.headroom, (int64_t)opt->expert_cache_bytes -
@@ -2127,6 +2232,12 @@ static bool plan_tp_ranks(ds41_engine* e, const ds41_engine_options* opt,
     }
   }
 
+  /* The ranks must split alike: packed sizes when both pack. */
+  if (own.packed_experts != peer.packed_experts) {
+    w->pack_experts = false;
+    count();
+    w->pack_experts = own.packed_experts != 0;
+  }
   const auto of_token = [&](uint64_t experts) {
     return experts / w->n_expert * DS41_N_EXPERT_USED;
   };
@@ -2301,6 +2412,8 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
     /* Stream when asked to, or when the whole model does not fit. A TP2
      * rank decides for its own rows of the experts: its peer may differ. */
     bool streaming = opt->stream_experts == true || opt->expert_cache_bytes != 0;
+    /* The expert store reads its experts as the file has them. */
+    e->weights->pack_experts = !streaming && experts_fit_packed_rows(e->model, e->weights);
     const std::vector<uint16_t> routers = narrow_f32_routers(e->weights, e->model);
     uint64_t available = ds41_expert_available_memory();
     const uint64_t router_bytes = routers.size() * sizeof(uint16_t);
@@ -2373,7 +2486,13 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
       *out = NULL;
       return 1;
     }
-    if (!accelerator_cache_model_tensors(e->model, e->weights, streaming)) {
+    /* The drafter loads beside the experts, but takes its memory after them. */
+    std::future<bool> drafter;
+    const bool cached = accelerator_cache_model_tensors(e->model, e->weights, streaming, e->tp, [&] {
+      if (e->dspark) drafter = std::async(std::launch::async, ds41_dspark_upload, e->dspark);
+    });
+    const bool drafts = !drafter.valid() || drafter.get();
+    if (!cached) {
       fprintf(stderr, "ds41: ROCm failed to prepare startup model cache\n");
       ds41_engine_close(e);
       *out = NULL;
@@ -2395,13 +2514,13 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
       return 1;
     }
     ds41_engine_prepare_route_guesses(e);
+    if (!drafts) {
+      fprintf(stderr, "ds41: DSpark drafter upload failed\n");
+      ds41_engine_close(e);
+      *out = NULL;
+      return 1;
+    }
     if (e->dspark) {
-      if (!ds41_dspark_upload(e->dspark)) {
-        fprintf(stderr, "ds41: DSpark drafter upload failed\n");
-        ds41_engine_close(e);
-        *out = NULL;
-        return 1;
-      }
       (void)ds41_dspark_prepare_head(e);
       gufo::server::Logger::LogFormatted(
           gufo::server::LogLevel::kInfo, "ds41",
