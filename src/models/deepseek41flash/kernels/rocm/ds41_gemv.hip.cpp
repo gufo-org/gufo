@@ -9,6 +9,7 @@
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -246,10 +247,12 @@ __global__ void __launch_bounds__(kWave* kWaves)
                 float* __restrict__ y, uint32_t y_stride, uint32_t m,
                 uint32_t k, uint32_t rows_per_x, const uint8_t* __restrict__ w2,
                 float* __restrict__ y2, uint32_t m1, uint32_t n,
-                const uint32_t* after, uint32_t count) {
-  if constexpr (kCols == 1)
+                const uint32_t* after, uint32_t count, ds41_read_meter meter) {
+  if constexpr (kCols == 1) {
     if (after)
       ds41_ticket_wait(after, count);
+    ds41_meter_add(meter);
+  }
   gemv_rows<kType, S, kSwiGLU, kCols>(blockIdx.x, w, w_up, limit, x, x_stride,
                                       y, y_stride, m, k, rows_per_x, w2, y2, m1,
                                       n);
@@ -284,7 +287,8 @@ __global__ void __launch_bounds__(kWave* kWaves)
                       const uint8_t* __restrict__ wb, float* __restrict__ y2,
                       uint32_t mb, uint32_t tiles_a, uint32_t tiles_b,
                       ChainState* state, ChainState* other, uint32_t* posted,
-                      const uint32_t* after, uint32_t count) {
+                      const uint32_t* after, uint32_t count,
+                      ds41_read_meter meter_a, ds41_read_meter meter_b) {
   if (after)
     ds41_ticket_wait(after, count);
   __shared__ uint32_t tile;
@@ -305,6 +309,7 @@ __global__ void __launch_bounds__(kWave* kWaves)
     const uint32_t block = tile;
     if (block >= tiles_a)
       break;
+    ds41_meter_add(meter_a);
     gemv_rows<kType, SA, kSwiGLU, 1>(block, wa, wa_up, limit, x, 0, y1, 0, ma,
                                      ka, rows_per_x, nullptr, nullptr, ma, 1);
   }
@@ -322,6 +327,7 @@ __global__ void __launch_bounds__(kWave* kWaves)
     const uint32_t block = tile;
     if (block >= tiles_b)
       break;
+    ds41_meter_add(meter_b);
     gemv_rows<kType, SB, false, 1>(block, wb, nullptr, 0.0f, y1, 0, y2, 0, mb,
                                    ma, mb, nullptr, nullptr, mb, 1);
   }
@@ -506,6 +512,38 @@ const SplitScratch& split_scratch() {
   return scratch;
 }
 
+std::atomic<uint64_t> meter_launched{0};
+
+}  // namespace
+
+uint64_t* ds41_meter_started() {
+  static uint64_t* const started = [] {
+    uint64_t* p = nullptr;
+    if (hipMalloc(&p, sizeof(*p)) != hipSuccess ||
+        hipMemset(p, 0, sizeof(*p)) != hipSuccess ||
+        hipDeviceSynchronize() != hipSuccess) {
+      (void)hipGetLastError();
+      p = nullptr;
+    }
+    return p;
+  }();
+  return started;
+}
+
+uint64_t ds41_meter_launched() {
+  return meter_launched.load(std::memory_order_relaxed);
+}
+
+ds41_read_meter ds41_meter_launch(uint64_t groups, uint64_t group_bytes) {
+  uint64_t* const started = ds41_meter_started();
+  if (!started)
+    return {};
+  meter_launched.fetch_add(groups * group_bytes, std::memory_order_relaxed);
+  return {started, (uint32_t)group_bytes};
+}
+
+namespace {
+
 /* The second matrix of a pair (w2, y2 from row m1), or none (m1 = m). */
 struct Second {
   const void* w;
@@ -558,6 +596,11 @@ void launch(const void* w, const void* w_up, float limit, const float* x,
       }
     }
   }
+  const ds41_read_meter meter =
+      kCols == 1 ? ds41_meter_launch(blocks, (uint64_t)kRows * (k / 256) *
+                                                 Format<kType>::kBlockBytes *
+                                                 (w_up ? 2 : 1))
+                 : ds41_read_meter{};
   if (kCols == 1 && tokens.after)
     (void)ds41_launch_unordered(
         w_up ? gemv_kernel<kType, S, true, kCols>
@@ -565,17 +608,17 @@ void launch(const void* w, const void* w_up, float limit, const float* x,
         dim3(blocks), dim3(kWave * kWaves), static_cast<const uint8_t*>(w),
         static_cast<const uint8_t*>(w_up), w_up ? limit : 0.0f, x,
         tokens.x_stride, y, tokens.y_stride, m, k, rows_per_x, w2, second.y,
-        second.m1, tokens.n, tokens.after->done, tokens.after->count);
+        second.m1, tokens.n, tokens.after->done, tokens.after->count, meter);
   else if (w_up)
     gemv_kernel<kType, S, true, kCols><<<blocks, kWave * kWaves>>>(
         static_cast<const uint8_t*>(w), static_cast<const uint8_t*>(w_up),
         limit, x, tokens.x_stride, y, tokens.y_stride, m, k, rows_per_x, w2,
-        second.y, second.m1, tokens.n, nullptr, 0);
+        second.y, second.m1, tokens.n, nullptr, 0, meter);
   else
     gemv_kernel<kType, S, false, kCols><<<blocks, kWave * kWaves>>>(
         static_cast<const uint8_t*>(w), nullptr, 0.0f, x, tokens.x_stride, y,
         tokens.y_stride, m, k, rows_per_x, w2, second.y, second.m1, tokens.n,
-        nullptr, 0);
+        nullptr, 0, meter);
 }
 
 template<int kType, int kCols>
@@ -745,6 +788,8 @@ int launch_chain(const void* wa, const void* wa_up, float limit, const float* x,
    * one two before it. */
   std::lock_guard<std::mutex> lock(chain_mutex);
   const auto kernel = gemv_chain_kernel<kType, SA, kSwiGLU, SB>;
+  const uint32_t tiles_a = (ma + kRowsA - 1) / kRowsA;
+  const uint32_t tiles_b = (mb + kRowsB - 1) / kRowsB;
   const auto start = [&](auto&&... args) {
     if (after)
       (void)ds41_launch_unordered(kernel, dim3(kChainBlocks),
@@ -755,10 +800,15 @@ int launch_chain(const void* wa, const void* wa_up, float limit, const float* x,
   };
   start(static_cast<const uint8_t*>(wa), static_cast<const uint8_t*>(wa_up),
         limit, x, y1, ma, ka, rows_per_x, static_cast<const uint8_t*>(wb), y2,
-        mb, (ma + kRowsA - 1) / kRowsA, (mb + kRowsB - 1) / kRowsB,
-        states + chain_turn, states + (chain_turn + 2) % kChainStates,
+        mb, tiles_a, tiles_b, states + chain_turn,
+        states + (chain_turn + 2) % kChainStates,
         ticket ? ticket->done : nullptr, after ? after->done : nullptr,
-        after ? after->count : 0);
+        after ? after->count : 0,
+        ds41_meter_launch(tiles_a, (uint64_t)kRowsA * (ka / 256) *
+                                       Format<kType>::kBlockBytes *
+                                       (kSwiGLU ? 2 : 1)),
+        ds41_meter_launch(tiles_b, (uint64_t)kRowsB * (ma / 256) *
+                                       Format<kType>::kBlockBytes));
   const hipError_t err = hipGetLastError();
   if (err != hipSuccess) {
     fprintf(stderr, "ds41: gemv chain launch failed: %s\n",
@@ -767,7 +817,7 @@ int launch_chain(const void* wa, const void* wa_up, float limit, const float* x,
   }
   chain_turn = (chain_turn + 1) % kChainStates;
   if (ticket)
-    ticket->count += (mb + kRowsB - 1) / kRowsB;
+    ticket->count += tiles_b;
   return 0;
 }
 

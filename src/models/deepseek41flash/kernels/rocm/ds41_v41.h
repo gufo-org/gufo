@@ -56,6 +56,36 @@ typedef struct {
 int ds41_v41_read_ahead(const ds41_v41_read_list* list,
                         const ds41_v41_ticket* until);
 
+/* One matrix, or routed experts' matrices, that a coming one-token matvec
+ * reads: `bytes` at w and, for a gate and up pair, as many at `up` beside
+ * them. With ids, that many for each of `slots` experts: at w + id * bytes, or
+ * at table[id]. A null w (and table) is not worth reading ahead: it only keeps
+ * the place of what follows. */
+typedef struct {
+  const void* w;
+  const void* up;
+  const void* const* table;
+  const int32_t* ids;
+  uint64_t bytes;
+  uint32_t slots;
+} ds41_v41_weights;
+#define DS41_V41_READ_ON_MAX 12
+typedef struct {
+  ds41_v41_weights next[DS41_V41_READ_ON_MAX];
+  uint32_t count;
+} ds41_v41_read_on_list;
+/* Reads the weights of the one-token matvecs launched after this call, listed
+ * in launch order, into the last level cache a few megabytes ahead of them, so
+ * that DRAM stays busy while small kernels run and an exchange crosses the
+ * link. It runs beside the null stream on a queue of its own and paces itself
+ * by the bytes the matvecs have started to read. It writes nothing, waits for
+ * nothing that is not already launched for more than a few milliseconds, and
+ * a list that differs from the launches costs time, not results. The ids must
+ * hold the listed experts by the time the matvec before them starts. */
+int ds41_v41_read_on(const ds41_v41_read_on_list* list);
+/* Waits until every ds41_v41_read_on has ended: before weights are freed. */
+void ds41_v41_read_on_finish(void);
+
 /* F16 weights, the same per-row sums as F32 weights (the conversion is exact).
  */
 int ds41_v41_matmul_f16(const uint16_t* w, const float* x, float* out,
@@ -577,16 +607,17 @@ int ds41_v41_route(const float* logits, const float* bias, int32_t* ids,
 /* Decode BF16 router matvec + top-k route for n <= 32 tokens and
  * n_experts <= 512. Writes logits as matmul_bf16_vec8 and selects ids/weights
  * (and ranked) bit-identically to ds41_v41_route. Runs on `stream`;
- * a ticket (null stream only, may be NULL) launches it unordered. */
+ * a ticket (null stream only, may be NULL) launches it unordered. With
+ * `landed`, `ranked` and it are host memory the device writes coherently:
+ * each token adds one to it once its ranked row is there, so the host reads
+ * the routes without waiting for the kernel to retire. */
 #define DS41_V41_ROUTER_FUSED_MAX_TOKENS 32
-int ds41_v41_router_bf16_route(const uint16_t* w, const float* x, float* logits,
-                               const float* bias, int32_t* ids, float* weights,
-                               uint32_t n_experts, uint32_t dim, uint32_t k,
-                               float route_scale, uint32_t n,
-                               hipStream_t stream, int32_t* ranked,
-                               uint32_t ranks,
-                               ds41_v41_ticket* ticket = nullptr,
-                               const ds41_v41_ticket* after = nullptr);
+int ds41_v41_router_bf16_route(
+    const uint16_t* w, const float* x, float* logits, const float* bias,
+    int32_t* ids, float* weights, uint32_t n_experts, uint32_t dim, uint32_t k,
+    float route_scale, uint32_t n, hipStream_t stream, int32_t* ranked,
+    uint32_t ranks, ds41_v41_ticket* ticket = nullptr,
+    const ds41_v41_ticket* after = nullptr, uint32_t* landed = nullptr);
 
 /* out[s, i] = weight[s] * silu(min(gate, limit)) * clamp(up, -limit, limit);
  * weight may be NULL. */

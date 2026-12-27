@@ -891,6 +891,12 @@ struct ds41_decoder : Activations {
   int32_t* pred_ids = nullptr;       // device [capacity][DS41_N_EXPERT_USED]
   float* pred_w = nullptr;           // device [capacity][DS41_N_EXPERT_USED]
   int32_t* ranked_routes = nullptr;  // device [kRankedRows][kRankedWidth]
+  /* A decode batch's ranked rows go to host memory instead, where the store
+   * reads them as soon as the router has written them: the rows, and the
+   * device's count of them (alone in its cache line). `landing.whole` counts
+   * the rows launched. */
+  int32_t* landed_routes = nullptr;  // host [kRankedRows][kRankedWidth]
+  gufo::expert_stream::LandingRoutes landing;
   int32_t* pred_pinned =
       nullptr;  // pinned [DS41_N_LAYER][capacity][DS41_N_EXPERT_USED]
   hipEvent_t pred_events[DS41_N_LAYER] = {};
@@ -1496,13 +1502,14 @@ bool mix_in_exchange(const ds41_decoder* d, uint32_t n) {
 /* While a small exchange crosses the link the GPU has no ordered work: the
  * waiting mix runs then (start_mix), and the heads of the weights the next
  * launches read (layer `router`'s router rows, then `next`) come into the last
- * level cache until the exchange's rows are there. */
-bool fill_exchange(ds41_decoder* d, const ds41_v41_ticket* arrived,
+ * level cache until the exchange's rows are there. One token's weights are
+ * already on their way (read_on). */
+bool fill_exchange(ds41_decoder* d, const ds41_v41_ticket* arrived, uint32_t n,
                    std::initializer_list<const ds41_tensor*> next,
                    int router = -1) {
   if (!start_mix(d))
     return false;
-  if (!arrived)
+  if (!arrived || n == 1)
     return true;
   ds41_v41_read_list list{};
   const auto add = [&](const void* w, uint64_t bytes) {
@@ -2079,7 +2086,7 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
                      (uint64_t)DS41_N_OUT_GROUP * DS41_N_LORA_O,
                      ds41_tp_split::kOutputARows,
                      half ? sizeof(uint16_t) : sizeof(float), &arrived) &&
-               fill_exchange(d, arrived, {wo_b});
+               fill_exchange(d, arrived, n, {wo_b});
   };
   /* o_b on the full oa (FP16 rows with oa_half), into attn_out. */
   const auto output_b = [&](bool half) {
@@ -2099,7 +2106,7 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
       return ok;
     ok = tp_gather(d, out, d->attn_out, n, kDim, ds41_tp_split::kDimRows,
                    sizeof(float), &arrived) &&
-         fill_exchange(d, arrived, {l->ffn_gate_shexp, l->ffn_up_shexp},
+         fill_exchange(d, arrived, n, {l->ffn_gate_shexp, l->ffn_up_shexp},
                        (int)il);
     d->out_chained = ok && arrived && d->mix.n == 0;
     return ok;
@@ -2518,6 +2525,60 @@ bool predict_first_layer(ds41_decoder* d, uint32_t n) {
   return true;
 }
 
+/* Once one token's routed gate and up are launched: brings the weights of the
+ * matvecs after them into the last level cache ahead of each (this layer's
+ * down projections, then the next layer up to its shared expert), so that DRAM
+ * stays busy through the small kernels and exchanges between them. The next
+ * layer's routed gate and up run at DRAM speed on their own, and its experts
+ * are not known yet. */
+bool read_on(ds41_decoder* d, uint32_t il, const void* down_exps) {
+  const ds41_layer_weights* l = &d->engine->weights->layer[il];
+  const bool tp = d->engine->tp != nullptr;
+  ds41_v41_read_on_list list{};
+  const auto add = [&](const ds41_tensor* t, const ds41_tensor* up = nullptr) {
+    // Other types take kernels the meter does not count.
+    if (gemv_type(t->type))
+      list.next[list.count++] = {.w = dev(d, t),
+                                 .up = up ? dev(d, up) : nullptr,
+                                 .table = nullptr,
+                                 .ids = nullptr,
+                                 .bytes = t->bytes,
+                                 .slots = 1};
+  };
+  // One host takes the shared expert whole, ahead of the routed gate and up.
+  if (tp)
+    add(l->ffn_down_shexp);
+  const ds41_tensor* down = l->ffn_down_exps;
+  const uint64_t block = expert_block_bytes((int)down->type);
+  const bool streamed = d->engine->expert_store != nullptr;
+  list.next[list.count++] = {
+      .w = streamed ? nullptr : down_exps,
+      .up = nullptr,
+      .table = streamed ? static_cast<const void* const*>(down_exps) : nullptr,
+      .ids = d->route_ids,
+      .bytes = down->dim[0] * down->dim[1] / 256 * block,
+      .slots = DS41_N_EXPERT_USED};
+  if (il + 1 < DS41_N_LAYER) {
+    const ds41_layer_weights* next = l + 1;
+    for (const ds41_tensor* t : {next->attn_q_a, next->attn_kv, next->attn_q_b,
+                                 next->attn_output_a, next->attn_output_b})
+      add(t);
+    if (const ds41_weights* w = d->engine->weights; w->router_bf16) {
+      const uint64_t floats = (uint64_t)w->n_expert * DS41_N_EMBD;
+      list.next[list.count++] = {.w = w->router_bf16 + (il + 1) * floats,
+                                 .up = nullptr,
+                                 .table = nullptr,
+                                 .ids = nullptr,
+                                 .bytes = floats * sizeof(uint16_t),
+                                 .slots = 1};
+    }
+    add(next->ffn_gate_shexp, next->ffn_up_shexp);
+    if (!tp)
+      add(next->ffn_down_shexp);
+  }
+  return ds41_v41_read_on(&list) == 0;
+}
+
 bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   const ds41_weights* w = d->engine->weights;
   const ds41_layer_weights* l = &w->layer[il];
@@ -2574,12 +2635,20 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   /* Ranked rows for the store, written beside the routes by the same kernel
    * (routes and weights unchanged); not when image rows reroute or the last
    * layer drops rows after routing, which the ranked rows would not see. */
-  int32_t* const ranked =
-      d->engine->expert_store && d->ranked_routes && n <= kRankedRows &&
-              d->image_runs.empty() &&
-              !(il + 1 == DS41_N_LAYER && d->last_ffn_rows < n)
-          ? d->ranked_routes
-          : nullptr;
+  int32_t* ranked = d->engine->expert_store && d->ranked_routes &&
+                            n <= kRankedRows && d->image_runs.empty() &&
+                            !(il + 1 == DS41_N_LAYER && d->last_ffn_rows < n)
+                        ? d->ranked_routes
+                        : nullptr;
+  /* Where the shared expert runs while the store reads the routes, it reads
+   * them from host memory. */
+  const gufo::expert_stream::LandingRoutes* landing = nullptr;
+  if (ranked && fused_router && small && d->landed_routes) {
+    ranked = d->landed_routes;
+    d->landing.whole += n;
+    d->landing.stream = side_router ? d->router_stream : nullptr;
+    landing = &d->landing;
+  }
   const uint32_t ranks = ranked ? kRankedWidth : 0;
   if (fused_router) {
     hipStream_t stream = side_router ? d->router_stream : nullptr;
@@ -2594,7 +2663,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
                  d->xn, d->router, f32(d, l->ffn_exp_probs_b), d->route_ids,
                  d->route_w, n_expert(d), DS41_N_EMBD, used,
                  DS41_EXPERT_WEIGHT_SCALE, n, stream, ranked, ranks, ticket,
-                 after) == 0 &&
+                 after, landing ? landing->count : nullptr) == 0 &&
              (!ticket || !grouped ||
               ds41_v41_expert_plan(d->route_ids, (uint32_t)rows, d->expert_plan,
                                    ticket) == 0);
@@ -2602,7 +2671,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     if (beside_router ? !shared_moe(d, l, n, nullptr, false, route, after)
                       : !route())
       return false;
-    if (side_router && hipEventRecord(d->routes_ready, stream) != hipSuccess)
+    if (side_router && !landing &&
+        hipEventRecord(d->routes_ready, stream) != hipSuccess)
       return false;
   } else {
     if (!router_logits(d, il, n) ||
@@ -2831,8 +2901,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
      * small next to its reads. */
     /* A TP2 rank always runs it here, so both ranks gather its rows at the
      * same point. */
-    if ((small || tp) && d->routes_ready) {
-      if ((!side_router &&
+    if ((small || tp) && (d->routes_ready || landing)) {
+      if ((!side_router && !landing &&
            hipEventRecord(d->routes_ready, nullptr) != hipSuccess) ||
           !shared_moe(d, l, n, shared_x16, tp != nullptr))
         return false;
@@ -2848,7 +2918,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     if (!ds41_expert_store_prepare(
             d->engine->expert_store, il, ranked ? ranked : d->route_ids, n,
             &gate, &up, &down, streamed_overlap, &work,
-            work.shared_done ? d->routes_ready : nullptr, ranks))
+            work.shared_done ? d->routes_ready : nullptr, ranks, landing))
       return false;
     for (uint32_t slot = 0; d->tracing && slot < kTraceSlots; ++slot) {
       uint32_t& rows_pred = d->trace_rows[il][slot];
@@ -3007,6 +3077,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   } else {
     return false;  // the loader admits only gate/up types the FP16 kernel takes
   }
+  if (n == 1 && !read_on(d, il, down))
+    return false;
   const bool mid_done = (n == 1 && fused_pair) ||
                         (grouped && gate_type == up_type) ||
                         (!small && gate_type == up_type);
@@ -3104,7 +3176,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
                         sizeof(float)) &&
                   tp_gather(d, mid, mid_out, rows, DS41_N_FF_EXP,
                             tp->rows.routed, mid_bytes);
-    if (!gathered || !fill_exchange(d, arrived, {l->ffn_down_shexp}) ||
+    if (!gathered || !fill_exchange(d, arrived, n, {l->ffn_down_shexp}) ||
         !linear(d, l->ffn_down_shexp, d->sm, d->sd, n, arrived))
       return false;
   }
@@ -3177,7 +3249,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       return false;
     /* The next layer's input projections, unless its Engram rows come first. */
     if (il + 1 < DS41_N_LAYER && ds41_layer_engram_slot(il + 1) < 0 &&
-        !fill_exchange(d, arrived,
+        !fill_exchange(d, arrived, n,
                        {w->layer[il + 1].attn_q_a, w->layer[il + 1].attn_kv}))
       return false;
     d->out_chained = arrived && d->mix.n == 0 && !d->state_read;
@@ -3863,6 +3935,17 @@ ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context) {
     // Without it, the store sees the routed experts alone (route_width 0).
     d->ranked_routes =
         alloc<int32_t>(d->allocations, (uint64_t)kRankedRows * kRankedWidth);
+    // Without them, routes_ready shows the routes.
+    constexpr size_t kCountBytes = 64;
+    void* landed = nullptr;
+    if (hipHostMalloc(
+            &landed,
+            kCountBytes + (size_t)kRankedRows * kRankedWidth * sizeof(int32_t),
+            hipHostMallocCoherent) == hipSuccess) {
+      d->landing.count = new (landed) uint32_t{0};
+      d->landed_routes = reinterpret_cast<int32_t*>(
+          static_cast<uint8_t*>(landed) + kCountBytes);
+    }
     if (ok) {
       const uint64_t joint = DS41_DECODER_MAX_JOINT;
       d->next_mix =
@@ -3900,6 +3983,7 @@ ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context) {
 }
 
 void ds41_decoder_destroy(ds41_decoder* d) {
+  ds41_v41_read_on_finish();
   if (!d)
     return;
   if (d->shared && d->shared->ahead.owner == d)
@@ -3921,6 +4005,8 @@ void ds41_decoder_destroy(ds41_decoder* d) {
     (void)hipHostFree(d->pred_pinned);
   if (d->trace_pinned)
     (void)hipHostFree(d->trace_pinned);
+  if (d->landing.count)
+    (void)hipHostFree(d->landing.count);
   d->lora.reset();  // waits for the plans' last launches
   d->lora_retired.reset();
   for (void* p : d->allocations)

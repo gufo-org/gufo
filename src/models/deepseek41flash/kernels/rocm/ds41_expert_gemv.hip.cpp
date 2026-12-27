@@ -1188,7 +1188,8 @@ __global__ void __launch_bounds__(kWave* kWaves)
                        uint32_t m, uint32_t k, const int32_t* __restrict__ ids,
                        uint64_t expert_bytes, uint32_t x_slot,
                        uint32_t slots_per_x, int zero_dropped,
-                       const uint32_t* done, uint32_t count) {
+                       const uint32_t* done, uint32_t count,
+                       ds41_read_meter meter) {
   using F = Format<kType>;
   /* kPair: a lane group takes rows r and r + 4 of one matrix through the
    * fused pass's second stream, so x loads once for both. */
@@ -1205,6 +1206,7 @@ __global__ void __launch_bounds__(kWave* kWaves)
   } else {
     id = ids[blockIdx.y];
   }
+  ds41_meter_add(meter);
   y += (uint64_t)blockIdx.y * m;
   if (id < 0) {  // dropped slot, or one a grouped launch computes
     if (zero_dropped && id != kSkipSlot) {
@@ -1368,18 +1370,15 @@ __device__ __forceinline__ float XorLane(float value) {
  * products in turn. */
 constexpr uint32_t kRowBlocks = 4;
 template<bool kTable>
-__global__ void __launch_bounds__(kWave* kWaves)
-    expert_row_pair_kernel(const uint8_t* __restrict__ w,
-                           const uint8_t* __restrict__ w_up,
-                           const uint8_t* const* __restrict__ w_table,
-                           const uint8_t* const* __restrict__ w_up_table,
-                           const float* __restrict__ route_w, float limit,
-                           const float* __restrict__ x, float* __restrict__ y,
-                           uint32_t m, uint32_t k,
-                           const int32_t* __restrict__ ids,
-                           uint64_t expert_bytes, uint32_t x_slot,
-                           uint32_t slots_per_x, int zero_dropped,
-                           const uint32_t* done, uint32_t count) {
+__global__ void __launch_bounds__(kWave* kWaves) expert_row_pair_kernel(
+    const uint8_t* __restrict__ w, const uint8_t* __restrict__ w_up,
+    const uint8_t* const* __restrict__ w_table,
+    const uint8_t* const* __restrict__ w_up_table,
+    const float* __restrict__ route_w, float limit, const float* __restrict__ x,
+    float* __restrict__ y, uint32_t m, uint32_t k,
+    const int32_t* __restrict__ ids, uint64_t expert_bytes, uint32_t x_slot,
+    uint32_t slots_per_x, int zero_dropped, const uint32_t* done,
+    uint32_t count, ds41_read_meter meter) {
   using F = Format<39>;
   const uint32_t slot = blockIdx.y;
   int32_t id;
@@ -1390,6 +1389,7 @@ __global__ void __launch_bounds__(kWave* kWaves)
   } else {
     id = ids[slot];
   }
+  ds41_meter_add(meter);
   const int lane = threadIdx.x % kWave;
   const uint32_t row = blockIdx.x * kWaves + threadIdx.x / kWave;
   if (row >= m)
@@ -2048,6 +2048,13 @@ int launch(const void* w, const void* w_up, const void* const* w_table,
   constexpr uint32_t kRows = (kPair ? 8 : 4) * kWaves;
   const auto* table = reinterpret_cast<const uint8_t* const*>(w_table);
   const auto* table_up = reinterpret_cast<const uint8_t* const*>(w_up_table);
+  /* A workgroup reads group_rows rows, of the gate and the up matrix when the
+   * launch takes both. */
+  const auto metered = [&](const dim3& blocks, uint32_t group_rows) {
+    return ds41_meter_launch((uint64_t)blocks.x * blocks.y,
+                             (uint64_t)group_rows * (k / 256) *
+                                 Format<kType>::kBlockBytes * (w_up ? 2 : 1));
+  };
   bool rows = false;
   if constexpr (kType == 39)
     rows = w_up && k % (256 * kRowBlocks) == 0;
@@ -2055,39 +2062,41 @@ int launch(const void* w, const void* w_up, const void* const* w_table,
     const dim3 blocks((m + kWaves - 1) / kWaves, slots), block(kWave * kWaves);
     const auto* gate = static_cast<const uint8_t*>(w);
     const auto* up = static_cast<const uint8_t*>(w_up);
+    const ds41_read_meter meter = metered(blocks, kWaves);
     if (done)
-      (void)ds41_launch_unordered(expert_row_pair_kernel<kTable>, blocks, block,
-                                  gate, up, table, table_up, route_w, limit, x,
-                                  y, m, k, ids, expert_bytes, x_slot,
-                                  slots_per_x, zero_dropped, done, count);
+      (void)ds41_launch_unordered(
+          expert_row_pair_kernel<kTable>, blocks, block, gate, up, table,
+          table_up, route_w, limit, x, y, m, k, ids, expert_bytes, x_slot,
+          slots_per_x, zero_dropped, done, count, meter);
     else
       expert_row_pair_kernel<kTable><<<blocks, block>>>(
           gate, up, table, table_up, route_w, limit, x, y, m, k, ids,
-          expert_bytes, x_slot, slots_per_x, zero_dropped, nullptr, 0);
+          expert_bytes, x_slot, slots_per_x, zero_dropped, nullptr, 0, meter);
   } else if (w_up) {
     constexpr int kTiles = kType == 19 ? 2 : 1;
     const dim3 blocks((m + kRows * kTiles - 1) / (kRows * kTiles), slots);
+    const ds41_read_meter meter = metered(blocks, kRows * kTiles);
     if (done)
       (void)ds41_launch_unordered(
           expert_gemv_kernel<kType, U, true, kTable, false, kTiles>, blocks,
           dim3(kWave * kWaves), static_cast<const uint8_t*>(w),
           static_cast<const uint8_t*>(w_up), table, table_up, route_w, limit, x,
           y, m, k, ids, expert_bytes, x_slot, slots_per_x, zero_dropped, done,
-          count);
+          count, meter);
     else
       expert_gemv_kernel<kType, U, true, kTable, false, kTiles>
           <<<blocks, kWave * kWaves>>>(
               static_cast<const uint8_t*>(w), static_cast<const uint8_t*>(w_up),
               table, table_up, route_w, limit, x, y, m, k, ids, expert_bytes,
-              x_slot, slots_per_x, zero_dropped, nullptr, 0);
+              x_slot, slots_per_x, zero_dropped, nullptr, 0, meter);
   } else {
     constexpr int kTiles = kPair ? 2 : 1;
     const dim3 blocks((m + kRows * kTiles - 1) / (kRows * kTiles), slots);
     expert_gemv_kernel<kType, U, false, kTable, kPair, kTiles>
-        <<<blocks, kWave * kWaves>>>(static_cast<const uint8_t*>(w), nullptr,
-                                     table, table_up, nullptr, 0.0f, x, y, m, k,
-                                     ids, expert_bytes, x_slot, slots_per_x,
-                                     zero_dropped, nullptr, 0);
+        <<<blocks, kWave * kWaves>>>(
+            static_cast<const uint8_t*>(w), nullptr, table, table_up, nullptr,
+            0.0f, x, y, m, k, ids, expert_bytes, x_slot, slots_per_x,
+            zero_dropped, nullptr, 0, metered(blocks, kRows * kTiles));
   }
   const hipError_t err = hipGetLastError();
   if (err == hipSuccess)

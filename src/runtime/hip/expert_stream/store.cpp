@@ -1434,7 +1434,8 @@ namespace {
 bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
              uint32_t n_tokens, const void** tables,
              bool (*overlap)(void*, const Overlap*), void* overlap_context,
-             hipEvent_t routes_ready, hipStream_t stream, uint32_t route_width);
+             hipEvent_t routes_ready, hipStream_t stream, uint32_t route_width,
+             const LandingRoutes* landing);
 bool prefetch(Store::Impl* store, uint32_t layer, const int32_t* experts,
               uint32_t count, bool wide, bool decode = false);
 std::array<uint32_t, kMaxPieces> piece_order(const Store::Impl* store,
@@ -1988,11 +1989,28 @@ void trace_snapshot(Store::Impl* store) {
     }
 }
 
+/* Spins until the routes are whole. False when the stream ran dry or failed
+ * without them. */
+bool await_landing(const LandingRoutes& landing) {
+  const std::atomic_ref<uint32_t> count(*landing.count);
+  const auto whole = [&] {
+    return static_cast<int32_t>(count.load(std::memory_order_acquire) -
+                                landing.whole) >= 0;
+  };
+  /* The stream is asked now and then only: a query may lock it. */
+  constexpr uint32_t kLooks = 1u << 20;
+  for (uint32_t looks = 1; !whole(); ++looks)
+    if (looks % kLooks == 0 &&
+        hipStreamQuery(landing.stream) != hipErrorNotReady)
+      return whole();
+  return true;
+}
+
 bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
              uint32_t n_tokens, const void** tables,
              bool (*overlap)(void*, const Overlap*), void* overlap_context,
-             hipEvent_t routes_ready, hipStream_t stream,
-             uint32_t route_width) {
+             hipEvent_t routes_ready, hipStream_t stream, uint32_t route_width,
+             const LandingRoutes* landing) {
   const uint32_t n_expert = store->n_expert;
   const uint32_t n_pieces = store->n_pieces;
   const uint32_t top_k = store->top_k;
@@ -2022,7 +2040,11 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
   }
   const size_t n_read = static_cast<size_t>(n_tokens) * width;
   std::vector<int32_t> ids(n_read);
-  if (routes_ready) {
+  if (landing) {
+    if (!await_landing(*landing))
+      return false;
+    std::copy_n(routes, n_read, ids.begin());
+  } else if (routes_ready) {
     if (!store->routes_stream &&
         hipStreamCreateWithFlags(&store->routes_stream, hipStreamNonBlocking) !=
             hipSuccess)
@@ -2537,9 +2559,10 @@ bool prefetch(Store::Impl* store, uint32_t layer, const int32_t* experts,
 bool Store::Prepare(uint32_t layer, const int32_t* routes, uint32_t n_tokens,
                     const void** tables, bool (*overlap)(void*, const Overlap*),
                     void* overlap_context, hipEvent_t routes_ready,
-                    hipStream_t stream, uint32_t route_width) {
+                    hipStream_t stream, uint32_t route_width,
+                    const LandingRoutes* landing) {
   return prepare(impl_.get(), layer, routes, n_tokens, tables, overlap,
-                 overlap_context, routes_ready, stream, route_width);
+                 overlap_context, routes_ready, stream, route_width, landing);
 }
 
 bool Store::Prefetch(uint32_t layer, const int32_t* experts, uint32_t count,

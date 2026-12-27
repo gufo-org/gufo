@@ -170,6 +170,15 @@ struct Overlap {
   const void* const* table = nullptr;  // [pieces] device tables
 };
 
+/* Routes that kernels on `stream` write straight to host memory (coherent, as
+ * the count is): whole once *count, which the device adds to, has reached
+ * `whole`. */
+struct LandingRoutes {
+  uint32_t* count = nullptr;
+  uint32_t whole = 0;
+  hipStream_t stream = nullptr;
+};
+
 /* Device memory a store holds beside its cache: the rows its reads land in, of
  * the demand stage and of the prefetch stage. Small tables are left out. */
 uint64_t StageBytes(const Layout& layout, const Policy& policy);
@@ -266,13 +275,19 @@ public:
    * ordering. With routes_ready, an event recorded on `stream` once the
    * routes are written, the routes are read without waiting for work queued
    * after it; that work must not touch the expert stage, slots or tables.
-   * An overlap callback queues its work on `stream` too. */
+   * An overlap callback queues its work on `stream` too.
+   *
+   * With `landing`, `routes` is host memory and routes_ready is not used: the
+   * routes are read as soon as they are whole, some 20 us before an event
+   * after the kernel that writes them would show. As with the event, only
+   * work that touches no stage, slot or table may be queued meanwhile. */
   bool Prepare(uint32_t layer, const int32_t* routes, uint32_t n_tokens,
                const void** tables,
                bool (*overlap)(void*, const Overlap*) = nullptr,
                void* overlap_context = nullptr,
                hipEvent_t routes_ready = nullptr, hipStream_t stream = nullptr,
-               uint32_t route_width = 0);
+               uint32_t route_width = 0,
+               const LandingRoutes* landing = nullptr);
 
   /* Queue a background read of the given uncached experts of `layer` into
    * the stage set the layer's next Prepare consumes, without displacing

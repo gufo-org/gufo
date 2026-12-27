@@ -4018,11 +4018,18 @@ __device__ __forceinline__ bool route_better(float v, uint32_t a, float bv,
 }
 constexpr uint32_t kRouteMaxExperts = 512, kRouteMaxK = 16,
                    kRouteWaves = kRouteMaxExperts / 32;
+/* Shows the host that a token's ranked routes, in its own memory, are whole:
+ * by the thread that wrote them. */
+__device__ __forceinline__ void land_routes(uint32_t* landed) {
+  if (landed)
+    __hip_atomic_fetch_add(landed, 1u, __ATOMIC_RELEASE,
+                           __HIP_MEMORY_SCOPE_SYSTEM);
+}
 __global__ void __launch_bounds__(kRouteMaxExperts)
     route_kernel(const float* all_logits, const float* bias, int32_t* all_ids,
                  float* all_weights, uint32_t n_experts, uint32_t k,
                  float route_scale, int32_t* all_ranked, uint32_t ranks,
-                 uint32_t* done, uint32_t count) {
+                 uint32_t* done, uint32_t count, uint32_t* landed) {
   if (done)
     ds41_ticket_wait(done, count);
   __shared__ float cand_v[kRouteWaves][kRouteMaxK];
@@ -4130,6 +4137,7 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
       sum += picked[s];
     for (uint32_t s = 0; s < k; s++)
       weights[s] = picked[s] / (sum + 1.0e-20f) * route_scale;
+    land_routes(landed);
     if (done)
       ds41_ticket_post(done);
   }
@@ -4239,6 +4247,122 @@ extern "C" int ds41_v41_read_ahead(const ds41_v41_read_list* list,
                                 dim3(kAheadThreads), *list, pieces, until->done,
                                 until->count);
   return launch_ok("read ahead");
+}
+
+/* ds41_v41_read_on: kOnBlocks workgroups take the listed weights' 32 KiB
+ * pieces in turn, a word of every cache line, and hold each until the matvecs
+ * have started within kOnLead bytes of it. The lead is what the 32 MiB cache
+ * keeps beside the bytes just read (from 17 MiB the pieces evict each other
+ * before their use). Pieces the matvecs reach within kOnMargin are left to
+ * them. More workgroups take DRAM from the matvecs, which then finish later
+ * than the pieces are worth: 8 were the fastest of 4 to 32. */
+constexpr uint32_t kOnBlocks = 8, kOnThreads = 256, kOnLine = 128;
+constexpr int64_t kOnPiece = (int64_t)kOnThreads * kOnLine;
+constexpr int64_t kOnLead = 12ll << 20, kOnMargin = 1ll << 20;
+/* Looks at the meter, about a microsecond each, without a change until the
+ * launch gives up: the host then waits for an expert's read or for the peer. */
+constexpr uint32_t kOnPatience = 4096;
+__global__ void __launch_bounds__(kOnThreads)
+    read_on_kernel(ds41_v41_read_on_list list, const uint64_t* started,
+                   uint64_t launched) {
+  int64_t seen = INT64_MIN / 2;  // started bytes, from `launched`
+  const auto look = [&] {
+    const uint64_t now =
+        __hip_atomic_load(started, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT) -
+        launched;
+    seen = (int64_t)(((uint64_t)__builtin_amdgcn_readfirstlane(
+                          (uint32_t)(now >> 32))
+                      << 32) |
+                     __builtin_amdgcn_readfirstlane((uint32_t)now));
+  };
+  look();
+  int64_t at = 0;  // where the entry starts among the bytes after `launched`
+  uint32_t turn = 0;
+  for (uint32_t e = 0; e < list.count; e++) {
+    const ds41_v41_weights& next = list.next[e];
+    const uint32_t ways = next.up ? 2 : 1;
+    const uint32_t slots = next.ids ? next.slots : 1;
+    const int64_t matrix = (int64_t)next.bytes * ways;
+    if (next.w || next.table) {
+      const uint32_t pieces = (uint32_t)(next.bytes / kOnPiece) * ways;
+      for (uint32_t s = 0; s < slots; s++, turn += pieces) {
+        const uint8_t* w = static_cast<const uint8_t*>(next.w);
+        bool known = !next.ids;
+        for (uint32_t p =
+                 (blockIdx.x + kOnBlocks - turn % kOnBlocks) % kOnBlocks;
+             p < pieces; p += kOnBlocks) {
+          const int64_t from = at + s * matrix + p * kOnPiece;
+          for (uint32_t same = 0; from >= seen + kOnLead;) {
+            const int64_t before = seen;
+            __builtin_amdgcn_s_sleep(2);
+            look();
+            same = seen == before ? same + 1 : 0;
+            if (same == kOnPatience)
+              return;
+          }
+          if (from + kOnPiece <= seen + kOnMargin) {
+            look();
+            continue;
+          }
+          if (!known) {
+            const int32_t id = __builtin_amdgcn_readfirstlane(__hip_atomic_load(
+                next.ids + s, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT));
+            if (id < 0)
+              break;
+            w = next.table ? static_cast<const uint8_t*>(next.table[id])
+                           : w + (uint64_t)id * next.bytes;
+            known = true;
+          }
+          if (!w)
+            break;
+          const uint8_t* const piece =
+              (p % ways ? static_cast<const uint8_t*>(next.up) : w) +
+              p / ways * kOnPiece;
+          const uint32_t v = __hip_atomic_load(
+              reinterpret_cast<const uint32_t*>(piece + threadIdx.x * kOnLine),
+              __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_WAVEFRONT);
+          asm volatile("" : : "v"(v));
+        }
+      }
+    }
+    at += matrix * slots;
+  }
+}
+
+/* A low-priority stream: HIP gives each priority hardware queues of its own,
+ * so the launch never sits in the null stream's queue, ahead of the matvecs it
+ * paces itself by. */
+hipStream_t read_on_stream() {
+  static const hipStream_t stream = [] {
+    hipStream_t s = nullptr;
+    int least = 0, greatest = 0;
+    if (hipDeviceGetStreamPriorityRange(&least, &greatest) != hipSuccess ||
+        least == 0 ||
+        hipStreamCreateWithPriority(&s, hipStreamNonBlocking, least) !=
+            hipSuccess) {
+      (void)hipGetLastError();
+      s = nullptr;
+    }
+    return s;
+  }();
+  return stream;
+}
+
+extern "C" int ds41_v41_read_on(const ds41_v41_read_on_list* list) {
+  if (list->count > DS41_V41_READ_ON_MAX)
+    return 1;
+  hipStream_t const stream = read_on_stream();
+  uint64_t* const started = ds41_meter_started();
+  if (!stream || !started || list->count == 0)
+    return 0;
+  read_on_kernel<<<kOnBlocks, kOnThreads, 0, stream>>>(*list, started,
+                                                       ds41_meter_launched());
+  return launch_ok("read on");
+}
+
+extern "C" void ds41_v41_read_on_finish(void) {
+  if (hipStream_t const stream = read_on_stream())
+    (void)hipStreamSynchronize(stream);
 }
 
 extern "C" void ds41_v41_bridge(uint64_t bytes) {
@@ -4931,10 +5055,11 @@ extern "C" int ds41_v41_route(const float* logits, const float* bias,
     (void)ds41_launch_ticket(ticket, n, route_kernel, dim3(n), dim3(threads),
                              logits, bias, ids, weights, n_experts, k,
                              route_scale, ranked, ranks, ticket->done,
-                             ticket->count);
+                             ticket->count, nullptr);
   else
     route_kernel<<<n, threads>>>(logits, bias, ids, weights, n_experts, k,
-                                 route_scale, ranked, ranks, nullptr, 0);
+                                 route_scale, ranked, ranks, nullptr, 0,
+                                 nullptr);
   return launch_ok("route");
 }
 
@@ -5265,9 +5390,11 @@ __global__ void __launch_bounds__(128) router_bf16_route_single_kernel(
     const uint16_t* w, const float* x, float* logits, const float* bias,
     int32_t* ids, float* weights, uint32_t n_experts, uint32_t dim, uint32_t k,
     float route_scale, int32_t* ranked, uint32_t ranks, uint32_t* done,
-    const uint32_t* after, uint32_t count) {
+    const uint32_t* after, uint32_t count, uint32_t* landed,
+    ds41_read_meter meter) {
   if (after)
     ds41_ticket_wait(after, count);
+  ds41_meter_add(meter);
   constexpr uint32_t kThreads = 128;
   constexpr uint32_t kWaves = kThreads / 32;
   constexpr uint32_t kPerT = (kRouteMaxExperts + kThreads - 1u) / kThreads;
@@ -5281,7 +5408,7 @@ __global__ void __launch_bounds__(128) router_bf16_route_single_kernel(
     float acc = 0.0f;
 #pragma unroll 4
     for (uint32_t i = lane; i < dim / 8; i += warpSize) {
-      const u32x4 packed = __builtin_nontemporal_load(r + i);
+      const u32x4 packed = r[i];
       const uint32_t words[4] = {packed[0], packed[1], packed[2], packed[3]};
       float wv[8];
 #pragma unroll
@@ -5425,6 +5552,7 @@ __global__ void __launch_bounds__(128) router_bf16_route_single_kernel(
       sum += picked[s];
     for (uint32_t s = 0; s < k; s++)
       weights[s] = picked[s] / (sum + 1.0e-20f) * route_scale;
+    land_routes(landed);
     if (done)
       ds41_ticket_post(done);
   }
@@ -5566,26 +5694,30 @@ extern "C" int ds41_v41_router_bf16_route(
     const uint16_t* w, const float* x, float* logits, const float* bias,
     int32_t* ids, float* weights, uint32_t n_experts, uint32_t dim, uint32_t k,
     float route_scale, uint32_t n, hipStream_t stream, int32_t* ranked,
-    uint32_t ranks, ds41_v41_ticket* ticket, const ds41_v41_ticket* after) {
+    uint32_t ranks, ds41_v41_ticket* ticket, const ds41_v41_ticket* after,
+    uint32_t* landed) {
   if (n == 0)
     return 0;
   if (n > DS41_V41_ROUTER_FUSED_MAX_TOKENS || n_experts == 0 ||
       n_experts > kRouteMaxExperts || k == 0 || k > kRouteMaxK ||
       (dim % 8) != 0 || (ranked && (ranks <= k || ranks > kRouteMaxK)) ||
-      (ticket && stream) || (after && (n != 1 || !ticket)))
+      (ticket && (stream || landed)) || (after && (n != 1 || !ticket)) ||
+      (landed && !ranked))
     return 1;
   if (n == 1) {
     const uint32_t gx = (n_experts + 3u) / 4u;
+    const ds41_read_meter meter =
+        ds41_meter_launch(gx, 4 * dim * sizeof(uint16_t));
     if (ticket)
       (void)ds41_launch_ticket(
           ticket, 1, router_bf16_route_single_kernel, dim3(gx), dim3(128), w, x,
           logits, bias, ids, weights, n_experts, dim, k, route_scale, ranked,
           ranks, ticket->done, after ? after->done : nullptr,
-          after ? after->count : 0);
+          after ? after->count : 0, landed, meter);
     else
       router_bf16_route_single_kernel<<<gx, 128, 0, stream>>>(
           w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale,
-          ranked, ranks, nullptr, nullptr, 0);
+          ranked, ranks, nullptr, nullptr, 0, landed, meter);
     return launch_ok("router bf16 route");
   }
   const uint32_t threads = (n_experts + 31u) / 32u * 32u;
@@ -5610,6 +5742,6 @@ extern "C" int ds41_v41_router_bf16_route(
         w, x, logits, n_experts, dim, n, nullptr);
   route_kernel<<<n, threads, 0, stream>>>(logits, bias, ids, weights, n_experts,
                                           k, route_scale, ranked, ranks,
-                                          nullptr, 0);
+                                          nullptr, 0, landed);
   return launch_ok("router bf16 route");
 }

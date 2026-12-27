@@ -70,4 +70,27 @@ __device__ __forceinline__ void ds41_ticket_wait(const uint32_t* done,
   __builtin_amdgcn_s_dcache_inv();
 }
 
+/* The meter ds41_v41_read_on paces itself by: the weight bytes that one-token
+ * matvecs have started to read. Every workgroup of such a launch adds its
+ * share, whether it has rows to compute or not. */
+struct ds41_read_meter {
+  uint64_t* started;
+  uint32_t group_bytes;
+};
+
+/* The meter for a launch of `groups` workgroups that read `group_bytes` each,
+ * which the host's count of launched bytes then includes. */
+ds41_read_meter ds41_meter_launch(uint64_t groups, uint64_t group_bytes);
+/* The device's count (null when it could not be allocated), and its value once
+ * every launch so far has run. */
+uint64_t* ds41_meter_started();
+uint64_t ds41_meter_launched();
+
+/* Counts this workgroup's share. */
+__device__ __forceinline__ void ds41_meter_add(const ds41_read_meter& meter) {
+  if (threadIdx.x == 0 && meter.started)
+    __hip_atomic_fetch_add(meter.started, (uint64_t)meter.group_bytes,
+                           __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+}
+
 #endif  // DS41_LAUNCH_HPP_
