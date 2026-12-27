@@ -69,7 +69,7 @@ typedef struct {
   uint64_t bytes;
   uint32_t slots;
 } ds41_v41_weights;
-#define DS41_V41_READ_ON_MAX 12
+#define DS41_V41_READ_ON_MAX 14
 typedef struct {
   ds41_v41_weights next[DS41_V41_READ_ON_MAX];
   uint32_t count;

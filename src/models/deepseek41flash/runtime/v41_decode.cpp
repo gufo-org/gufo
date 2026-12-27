@@ -1408,23 +1408,35 @@ bool engram_tail_matches(const int64_t* tail,
  * pair computes half of each part's rows, and the first part crosses the link
  * while the second runs; a prompt's rows would take longer to gather than to
  * compute. */
-bool engram_project(ds41_decoder* d, const ds41_tensor* w, uint32_t n) {
-  ds41_tp* tp = d->engine->tp;
-  if (!tp || n > kDecodeRows || !gemv_type(w->type))
-    return linear(d, w, d->engram_in, d->engram_kv, n);
-  constexpr uint32_t kParts = 2, kPart = kEngramOut / kParts, kHalf = kPart / 2;
-  static_assert(kHalf % 256 == 0);
+constexpr uint32_t kEngramParts = 2, kEngramPart = kEngramOut / kEngramParts;
+bool engram_in_parts(const ds41_decoder* d, const ds41_tensor* w, uint32_t n) {
+  return d->engine->tp && n <= kDecodeRows && gemv_type(w->type);
+}
+
+/* This rank's rows of part i. */
+const uint8_t* engram_part(const ds41_decoder* d, const ds41_tensor* w,
+                           uint32_t i) {
   const auto* weights = static_cast<const uint8_t*>(dev(d, w));
-  gufo::distributed::StartedGather started[kParts];
-  for (uint32_t i = 0; i < kParts; i++) {
+  const uint64_t first =
+      (uint64_t)i * kEngramPart + d->engine->tp->rank * (kEngramPart / 2);
+  return weights ? weights + first * (w->bytes / kEngramOut) : nullptr;
+}
+
+bool engram_project(ds41_decoder* d, const ds41_tensor* w, uint32_t n) {
+  if (!engram_in_parts(d, w, n))
+    return linear(d, w, d->engram_in, d->engram_kv, n);
+  ds41_tp* tp = d->engine->tp;
+  constexpr uint32_t kHalf = kEngramPart / 2;
+  static_assert(kHalf % 256 == 0);
+  gufo::distributed::StartedGather started[kEngramParts];
+  for (uint32_t i = 0; i < kEngramParts; i++) {
     float* own = static_cast<float*>(tp_own(d)) + (uint64_t)i * n * kHalf;
-    const uint64_t first = (uint64_t)i * kPart + tp->rank * kHalf;
+    const uint8_t* weights = engram_part(d, w, i);
     if (!weights ||
-        !linear_raw(w->type, weights + first * (w->bytes / kEngramOut), kHalf,
-                    kEngramIn, d->engram_in, own, n, d->decode_rows,
-                    kEngramOut) ||
+        !linear_raw(w->type, weights, kHalf, kEngramIn, d->engram_in, own, n,
+                    d->decode_rows, kEngramOut) ||
         !gufo::distributed::StartGather(*tp->communicator, own,
-                                        {.out = d->engram_kv + i * kPart,
+                                        {.out = d->engram_kv + i * kEngramPart,
                                          .rows = n,
                                          .cols0 = kHalf,
                                          .cols1 = kHalf,
@@ -2527,27 +2539,36 @@ bool predict_first_layer(ds41_decoder* d, uint32_t n) {
 
 /* Once one token's routed gate and up are launched: brings the weights of the
  * matvecs after them into the last level cache ahead of each (this layer's
- * down projections, then the next layer up to its shared expert), so that DRAM
- * stays busy through the small kernels and exchanges between them. The next
- * layer's routed gate and up run at DRAM speed on their own, and its experts
- * are not known yet. */
+ * routed down projection, then the next layer with its shared expert), so that
+ * DRAM stays busy through the small kernels and exchanges between them. The
+ * next layer's routed gate and up run at DRAM speed on their own, and its
+ * experts are not known yet. */
 bool read_on(ds41_decoder* d, uint32_t il, const void* down_exps) {
   const ds41_layer_weights* l = &d->engine->weights->layer[il];
   const bool tp = d->engine->tp != nullptr;
   ds41_v41_read_on_list list{};
+  // Null weights: bytes that a matvec reads and this does not.
+  const auto add_bytes = [&](const void* weights, uint64_t bytes,
+                             const void* up = nullptr) {
+    list.next[list.count++] = {.w = weights,
+                               .up = up,
+                               .table = nullptr,
+                               .ids = nullptr,
+                               .bytes = bytes,
+                               .slots = 1};
+  };
   const auto add = [&](const ds41_tensor* t, const ds41_tensor* up = nullptr) {
     // Other types take kernels the meter does not count.
     if (gemv_type(t->type))
-      list.next[list.count++] = {.w = dev(d, t),
-                                 .up = up ? dev(d, up) : nullptr,
-                                 .table = nullptr,
-                                 .ids = nullptr,
-                                 .bytes = t->bytes,
-                                 .slots = 1};
+      add_bytes(dev(d, t), t->bytes, up ? dev(d, up) : nullptr);
   };
-  // One host takes the shared expert whole, ahead of the routed gate and up.
-  if (tp)
+  /* A pair's shared down projection follows the routed gate and up, on whose
+   * launch it is too late to read much of it: the layer before did, but for
+   * the pass's first. One host takes the shared expert whole, ahead of them. */
+  if (tp && il == 0)
     add(l->ffn_down_shexp);
+  else if (tp && gemv_type(l->ffn_down_shexp->type))
+    add_bytes(nullptr, l->ffn_down_shexp->bytes);
   const ds41_tensor* down = l->ffn_down_exps;
   const uint64_t block = expert_block_bytes((int)down->type);
   const bool streamed = d->engine->expert_store != nullptr;
@@ -2560,21 +2581,28 @@ bool read_on(ds41_decoder* d, uint32_t il, const void* down_exps) {
       .slots = DS41_N_EXPERT_USED};
   if (il + 1 < DS41_N_LAYER) {
     const ds41_layer_weights* next = l + 1;
+    if (ds41_layer_engram_slot(il + 1) >= 0) {
+      const ds41_tensor* w = next->engram_kv;
+      if (!engram_in_parts(d, w, 1))
+        add(w);
+      else
+        for (uint32_t i = 0; i < kEngramParts; i++)
+          add_bytes(engram_part(d, w, i), w->bytes / kEngramParts / 2);
+    }
     for (const ds41_tensor* t : {next->attn_q_a, next->attn_kv, next->attn_q_b,
                                  next->attn_output_a, next->attn_output_b})
       add(t);
     if (const ds41_weights* w = d->engine->weights; w->router_bf16) {
       const uint64_t floats = (uint64_t)w->n_expert * DS41_N_EMBD;
-      list.next[list.count++] = {.w = w->router_bf16 + (il + 1) * floats,
-                                 .up = nullptr,
-                                 .table = nullptr,
-                                 .ids = nullptr,
-                                 .bytes = floats * sizeof(uint16_t),
-                                 .slots = 1};
+      add_bytes(w->router_bf16 + (il + 1) * floats, floats * sizeof(uint16_t));
     }
     add(next->ffn_gate_shexp, next->ffn_up_shexp);
-    if (!tp)
-      add(next->ffn_down_shexp);
+    if (tp)
+      add_bytes(nullptr,
+                2 * DS41_N_EXPERT_USED * next->ffn_gate_exps->dim[0] *
+                    next->ffn_gate_exps->dim[1] / 256 *
+                    expert_block_bytes((int)next->ffn_gate_exps->type));
+    add(next->ffn_down_shexp);
   }
   return ds41_v41_read_on(&list) == 0;
 }
