@@ -489,8 +489,8 @@
 /models | GET 200 | HEAD 404 empty | POST,PUT,DELETE,PATCH 404 not_found | OPTIONS 204 empty
 /v1/models | GET 200 | HEAD 404 empty | POST,PUT,DELETE,PATCH 404 not_found | OPTIONS 204 empty
 /v1/models/test | GET,POST,PUT,DELETE,PATCH 404 not_found | HEAD 404 empty | OPTIONS 204 empty
-/metrics | GET,POST,PUT,DELETE,PATCH 404 not_found | HEAD 404 empty | OPTIONS 204 empty
-/v1/metrics | GET,POST,PUT,DELETE,PATCH 404 not_found | HEAD 404 empty | OPTIONS 204 empty
+/metrics | GET 200 | HEAD 404 empty | POST,PUT,DELETE,PATCH 404 not_found | OPTIONS 204 empty
+/v1/metrics | GET 200 | HEAD 404 empty | POST,PUT,DELETE,PATCH 404 not_found | OPTIONS 204 empty
 /voice | GET,POST,PUT,DELETE,PATCH 404 not_found | HEAD 404 empty | OPTIONS 204 empty
 /props | GET,POST,PUT,DELETE,PATCH 404 not_found | HEAD 404 empty | OPTIONS 204 empty
 /slots | GET,POST,PUT,DELETE,PATCH 404 not_found | HEAD 404 empty | OPTIONS 204 empty

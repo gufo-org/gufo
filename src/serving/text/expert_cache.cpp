@@ -7,9 +7,6 @@
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/text/component_cache_support.hpp"
 #include "src/serving/text/component_text_cache.hpp"
-#if defined(ENGINE_ENABLE_HIP)
-#include "src/runtime/hip/expert_stream/store.hpp"
-#endif
 
 namespace gufo::server {
 
@@ -19,7 +16,6 @@ void FitExpertCache(const ext::TextModelRunner& runner,
                     std::size_t backing_bytes, std::size_t budget) {
   if (!claim.store)
     return;
-#if defined(ENGINE_ENABLE_HIP)
   // Commit the whole budget before the grant. Where registered pages are
   // charged to the device heap, later growth must also leave the heap's
   // dispatch reserve, which the filled expert cache does not leave: a
@@ -40,7 +36,7 @@ void FitExpertCache(const ext::TextModelRunner& runner,
   const std::uint64_t committed = resources.committed_backing_bytes
                                       ? resources.committed_backing_bytes()
                                       : prepared;
-  const std::uint64_t cached = claim.store->GetStats().cache_bytes;
+  const std::uint64_t cached = claim.store->CacheBytes();
   const std::uint64_t available = claim.store->AvailableBytes(committed);
   const std::uint64_t keep =
       claim.headroom_bytes + (claim.store->InDeviceMemory() ? 0 : pending);
@@ -60,42 +56,28 @@ void FitExpertCache(const ext::TextModelRunner& runner,
           " grant_bytes=" + std::to_string(grant));
   component_cache_detail::CheckExpertFit(runner, grant,
                                          claim.store->Fit(grant));
-#else
-  (void)runner;
-  (void)resources;
-  (void)backing_bytes;
-  (void)budget;
-#endif
 }
 
 std::optional<std::uint64_t> ExpertCacheRelief::Reserve(
     const ext::HostMemorySample& sample) const {
-#if defined(ENGINE_ENABLE_HIP)
   if (store_ && !store_->InDeviceMemory())
     return std::max<std::uint64_t>(sample.cma_free, store_->FloorBytes());
-#endif
-  (void)sample;
   return std::nullopt;
 }
 
 ext::HostMemorySample ExpertCacheRelief::Sample(ext::HostMemorySample sample,
                                                 std::uint64_t reserve) const {
-#if defined(ENGINE_ENABLE_HIP)
   const auto floor = store_->FloorBytes();
   const auto extra = reserve - std::min(reserve, floor);
   if (sample.cgroup_available <
       sample.available - std::min(sample.available, extra))
     sample.available = sample.cgroup_available + extra;
-#else
-  (void)reserve;
-#endif
   return sample;
 }
 
 void ExpertCacheRelief::Relieve(ext::HostMemorySample& sample,
                                 std::uint64_t reserve,
                                 const HostSampler& host_sample) {
-#if defined(ENGINE_ENABLE_HIP)
   const std::uint64_t relief = ComponentTextCache::kHostPressureReliefBytes;
   if (sample.available < reserve) {
     const auto shortfall = reserve - sample.available;
@@ -107,8 +89,8 @@ void ExpertCacheRelief::Relieve(ext::HostMemorySample& sample,
           "schema=component-cache-v1 event=expert_cache_release "
           "shortfall_bytes=" +
               std::to_string(shortfall) +
-              " released_bytes=" + std::to_string(released) + " cache_bytes=" +
-              std::to_string(store_->GetStats().cache_bytes) + " ms=" +
+              " released_bytes=" + std::to_string(released) +
+              " cache_bytes=" + std::to_string(store_->CacheBytes()) + " ms=" +
               std::to_string(std::chrono::duration<double, std::milli>(
                                  std::chrono::steady_clock::now() - start)
                                  .count()) +
@@ -130,11 +112,6 @@ void ExpertCacheRelief::Relieve(ext::HostMemorySample& sample,
                    "raised_bytes=" +
                        std::to_string(raised) + " " +
                        ext::DescribeHostMemory(sample));
-#else
-  (void)sample;
-  (void)reserve;
-  (void)host_sample;
-#endif
 }
 
 }  // namespace gufo::server

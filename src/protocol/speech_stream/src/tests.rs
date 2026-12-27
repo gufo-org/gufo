@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 
 use crate::config::Service;
 use crate::session::{Audio, Call, END, FAILED, Host, KEEP_READING, Session};
@@ -27,6 +28,8 @@ struct Fake {
     /// Sends succeed while this is nonzero.
     sends_left: Cell<usize>,
     cancelled: Cell<bool>,
+    delivered: Arc<Mutex<Vec<bool>>>,
+    dual_sent: RefCell<Vec<bool>>,
 }
 
 impl Fake {
@@ -68,6 +71,8 @@ impl Host for Fake {
         self.validation.borrow_mut().pop_front().unwrap_or(Call::Ok)
     }
     fn synthesize(&self, _: &str, audio: &mut Audio) -> Call {
+        let delivered = Arc::clone(&self.delivered);
+        audio.on_delivered(move |whole| delivered.lock().unwrap().push(whole));
         match self.outcomes.borrow_mut().pop_front().unwrap_or(Outcome::Chunks(vec![b"a", b"b"])) {
             Outcome::Chunks(chunks) => {
                 audio.chunked = true;
@@ -98,6 +103,9 @@ impl Host for Fake {
     fn dual_track_finish(&self) -> Call {
         self.dual_finished.set(self.dual_finished.get() + 1);
         self.dual_finish.borrow_mut().pop_front().unwrap_or(Call::Ok)
+    }
+    fn dual_track_sent(&self, whole: bool) {
+        self.dual_sent.borrow_mut().push(whole);
     }
 }
 
@@ -395,4 +403,44 @@ fn a_raised_call_ends_the_session_without_an_event() {
     host.validation.borrow_mut().push_back(Call::Raised);
     assert_eq!(s.handle(&host, br#"{"type":"input.text","text":"One. Two."}"#), END);
     assert!(host.take().is_empty());
+}
+
+/// Sends before the end event: the start, two chunks.
+const BEFORE_DONE: usize = 3;
+
+#[test]
+fn a_segment_is_delivered_once_its_end_event_is_sent() {
+    for (sends_left, outcome) in [(usize::MAX, true), (BEFORE_DONE, false)] {
+        let host = Fake::new();
+        let mut s = session();
+        s.handle(&host, STREAM.as_bytes());
+        host.sends_left.set(sends_left);
+        s.handle(&host, br#"{"type":"input.text","text":"Hi. "}"#);
+        assert_eq!(*host.delivered.lock().unwrap(), [outcome], "{sends_left}");
+    }
+}
+
+#[test]
+fn a_segment_the_service_failed_is_not_delivered() {
+    let host = Fake::new();
+    let mut s = session();
+    s.handle(&host, STREAM.as_bytes());
+    host.outcomes.borrow_mut().push_back(Outcome::Fail("no"));
+    s.handle(&host, br#"{"type":"input.text","text":"Hi. "}"#);
+    assert_eq!(*host.delivered.lock().unwrap(), [false]);
+}
+
+#[test]
+fn a_live_utterance_is_sent_once_its_end_event_is() {
+    const LIVE: &[u8] = br#"{"type":"session.config","response_format":"pcm","stream_audio":true}"#;
+    for (sends_left, outcome) in [(usize::MAX, true), (2, false)] {
+        let host = Fake::new();
+        let mut s = session();
+        s.handle(&host, LIVE);
+        host.sends_left.set(sends_left);
+        s.handle(&host, br#"{"type":"input.text","text":"Hello "}"#);
+        assert!(host.dual_sent.borrow().is_empty(), "sent before it ended");
+        s.handle(&host, br#"{"type":"input.done"}"#);
+        assert_eq!(*host.dual_sent.borrow(), [outcome], "{sends_left}");
+    }
 }

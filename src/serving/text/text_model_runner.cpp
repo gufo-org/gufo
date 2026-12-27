@@ -21,9 +21,6 @@
 #include "src/runtime/mem/ledger.hpp"
 #include "src/serving/text/component_text_cache.hpp"
 #include "src/serving/text/expert_cache.hpp"
-#if defined(ENGINE_ENABLE_HIP)
-#include "src/runtime/hip/expert_stream/store.hpp"
-#endif
 
 namespace gufo::server {
 

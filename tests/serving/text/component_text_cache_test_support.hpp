@@ -42,6 +42,7 @@
 #include "src/serving/text/text_model_runner.hpp"
 #include "tests/runtime/cache/fake_adapter.hpp"
 #include "tests/serving/text/fake_cache_resources.hpp"
+#include "tests/serving/text/fake_expert_cache.hpp"
 #include "tests/support/temporary_directory.hpp"
 // Thread state the operator new replacement (component_text_cache_test.cpp)
 // and the cases of every source share, so it has external linkage.

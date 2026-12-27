@@ -15,8 +15,10 @@ class AudioService;
 /// routes add the text model and the models whose Rust service they ask.
 void VisitModels(const AudioService* tts, const AudioService* asr,
                  const std::function<void(const GufoApiModel&)>& add);
-/// Renders /metrics of the speech recognition model; empty without one.
+/// Renders /metrics of the speech recognition or speech synthesis model; empty
+/// without one.
 std::function<std::string()> MetricsEndpoint(
+    const std::shared_ptr<AudioService>& tts,
     const std::shared_ptr<AudioService>& asr);
 
 }  // namespace gufo::server

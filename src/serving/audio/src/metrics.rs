@@ -6,15 +6,15 @@ use gufo_metrics::{Family, Kind, Registry, Series};
 use std::sync::Arc;
 use std::time::Instant;
 
-const REQUEST_SECONDS: [f64; 12] =
+pub(crate) const REQUEST_SECONDS: [f64; 12] =
     [0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0];
 /// As gufo_request_queue_seconds: a request can wait behind long uploads.
-const QUEUE_SECONDS: [f64; 16] = [
+pub(crate) const QUEUE_SECONDS: [f64; 16] = [
     0.001, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1200.0,
 ];
 const REAL_TIME_FACTOR: [f64; 8] = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0];
 
-type Cell = Arc<Series>;
+pub(crate) type Cell = Arc<Series>;
 
 struct Sessions {
     open: Cell,
@@ -38,11 +38,17 @@ pub(crate) struct Metrics {
 }
 
 /// A family whose name and help are constants, so that a refusal is a bug.
-fn family(registry: &Registry, kind: Kind, name: &str, help: &str, bounds: &[f64]) -> Arc<Family> {
+pub(crate) fn family(
+    registry: &Registry,
+    kind: Kind,
+    name: &str,
+    help: &str,
+    bounds: &[f64],
+) -> Arc<Family> {
     registry.add_family(kind, name, help, bounds).expect("a valid, unregistered family")
 }
 
-fn series(family: &Family, labels: &[(&str, &str)]) -> Cell {
+pub(crate) fn series(family: &Family, labels: &[(&str, &str)]) -> Cell {
     family.add_series(labels).expect("valid, unregistered labels")
 }
 

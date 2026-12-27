@@ -4,6 +4,8 @@ use crate::audio_file::{Audio, Unread, decode_base64_wav};
 use crate::ffi::GufoAudioService;
 use crate::pcm::{self, Refused};
 use crate::request::{Outcome, Raised, Report, Request};
+pub use crate::speech_metrics::Flight;
+use crate::speech_metrics::{Ran, Spoke, Timing};
 use crate::synthesis::{Mode, Synthesis};
 use crate::text_queue::Input;
 use crate::voices::Preset;
@@ -18,7 +20,7 @@ use gufo_speech_stream::Service;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -366,25 +368,63 @@ impl Speech<'_> {
         }
     }
 
+    pub fn admit(&self) -> Flight {
+        self.speaker.service.metrics().admit()
+    }
+
     /// Runs the model in its turn. `on_audio` gets samples as they are made,
     /// `on_result` all of them.
-    pub(crate) fn run(&self, listener: &dyn Listener, streamed: bool) -> Result<(), Fault> {
-        self.run_with(listener, streamed, false)
+    pub(crate) fn run(
+        &self,
+        flight: &Flight,
+        listener: &dyn Listener,
+        streamed: bool,
+    ) -> Result<(), Fault> {
+        self.run_with(flight, listener, streamed, false)
     }
 
     /// As `run`, streamed, with the text that `listener` hands over.
-    pub(crate) fn run_live(&self, listener: &dyn Listener) -> Result<(), Fault> {
-        self.run_with(listener, true, true)
+    pub(crate) fn run_live(&self, flight: &Flight, listener: &dyn Listener) -> Result<(), Fault> {
+        self.run_with(flight, listener, true, true)
     }
 
-    fn run_with(&self, listener: &dyn Listener, streamed: bool, live: bool) -> Result<(), Fault> {
-        let call = Running { speech: self, listener, streamed, live, failure: Cell::new(None) };
+    fn run_with(
+        &self,
+        flight: &Flight,
+        listener: &dyn Listener,
+        streamed: bool,
+        live: bool,
+    ) -> Result<(), Fault> {
+        let service = self.speaker.service;
+        let call = Running {
+            speech: self,
+            listener,
+            streamed,
+            live,
+            failure: Cell::new(None),
+            tally: Tally::default(),
+        };
         let failure = |code: &'static str| match call.failure.take() {
             Some(Failure::Failed(message)) => Fault::Failed { code, message },
             Some(failure) => failure.into(),
             None => Fault::Raised,
         };
-        match self.speaker.service.run(&call) {
+        let outcome = service.run(&call);
+        let tally = &call.tally;
+        let queue_ended = tally.ran.get().copied().filter(|_| service.has_queue());
+        let timing = Timing { queue_ended, first_audio: tally.first_audio.get().copied() };
+        let ran = match (outcome, tally.audio.get()) {
+            (Outcome::Ok, Some(&(rate, samples))) => Ran::Spoke(Spoke {
+                audio_seconds: samples.max(tally.streamed.load(Ordering::Acquire)) as f64
+                    / f64::from(rate),
+                characters: tally.characters.load(Ordering::Acquire),
+                live,
+            }),
+            _ if listener.cancelled() => Ran::Cancelled,
+            _ => Ran::Failed,
+        };
+        flight.ran(ran, timing);
+        match outcome {
             Outcome::Ok => Ok(()),
             Outcome::InvalidResult => {
                 Err(Fault::Failed { code: "invalid_audio", message: WRONG_RATE.into() })
@@ -394,20 +434,27 @@ impl Speech<'_> {
     }
 
     /// Speaks to the end, then gives the audio as a WAV file.
-    pub fn whole(&self, cancelled: &(dyn Fn() -> bool + Sync)) -> Result<Spoken, Fault> {
+    pub fn whole(
+        &self,
+        flight: &Flight,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Spoken, Fault> {
         let started = Instant::now();
         let whole = Whole { cancelled, made: Mutex::default() };
-        match self.run(&whole, false) {
+        match self.run(flight, &whole, false) {
             Ok(()) => {}
             Err(Fault::Failed { .. }) if cancelled() => return Err(Fault::Cancelled),
             Err(fault) => return Err(fault),
         }
         let made = whole.made.into_inner().unwrap_or_else(PoisonError::into_inner);
         let Some(Made { wav, audio_ms, codec_steps }) = made else { return Err(Fault::Raised) };
-        let wav = wav.map_err(|refused| match refused {
-            Refused::NoMemory => Fault::Threw(NO_MEMORY.into()),
-            Refused::Invalid => {
-                Fault::Failed { code: "invalid_audio", message: INVALID_AUDIO.into() }
+        let wav = wav.map_err(|refused| {
+            flight.failed();
+            match refused {
+                Refused::NoMemory => Fault::Threw(NO_MEMORY.into()),
+                Refused::Invalid => {
+                    Fault::Failed { code: "invalid_audio", message: INVALID_AUDIO.into() }
+                }
             }
         })?;
         Ok(Spoken { wav, codec_steps, audio_ms, synthesis_ms: started.elapsed().as_millis() })
@@ -416,6 +463,7 @@ impl Speech<'_> {
     /// Speaks into `write`, which returns false once the client has left.
     pub fn stream(
         &self,
+        flight: &Flight,
         cancelled: &(dyn Fn() -> bool + Sync),
         write: &mut Write<'_>,
     ) -> Result<Streamed, Fault> {
@@ -430,15 +478,20 @@ impl Speech<'_> {
             refused: Mutex::default(),
         };
         let mut end = Streamed::default();
-        let ended = self.run(&stream, true);
+        let ended = self.run(flight, &stream, true);
         let refused = *stream.refused.lock().unwrap_or_else(PoisonError::into_inner);
         if refused == Some(Refused::NoMemory) {
+            flight.failed();
             return Err(Fault::Threw(NO_MEMORY.into()));
+        }
+        if refused.is_some() {
+            flight.failed();
         }
         match ended {
             Ok(()) if events => {
-                stream
-                    .write(b"event: speech.audio.done\ndata: {\"type\":\"speech.audio.done\"}\n\n");
+                let done = b"event: speech.audio.done\ndata: {\"type\":\"speech.audio.done\"}\n\n";
+                let sent = stream.write(done);
+                stream.disconnected.fetch_or(!sent, Ordering::AcqRel);
             }
             Ok(()) => {}
             Err(Fault::Failed { code, message }) => {
@@ -456,6 +509,9 @@ impl Speech<'_> {
                 }
             }
             Err(fault) => return Err(fault),
+        }
+        if stream.disconnected.load(Ordering::Acquire) {
+            flight.left();
         }
         end.audio_ms =
             duration_ms(stream.samples.load(Ordering::Acquire), self.speaker.service.sample_rate());
@@ -580,6 +636,25 @@ impl Listener for Stream<'_, '_> {
     }
 }
 
+#[derive(Default)]
+struct Tally {
+    /// When the model started, which ends the wait for its turn.
+    ran: OnceLock<Instant>,
+    first_audio: OnceLock<Instant>,
+    audio: OnceLock<(u32, usize)>,
+    /// Samples handed over as they were made. A runner that streams leaves its
+    /// final result without samples.
+    streamed: AtomicUsize,
+    characters: AtomicU64,
+}
+
+impl Tally {
+    fn add_characters(&self, text: &[u8]) {
+        let count = std::str::from_utf8(text).map_or(text.len(), |text| text.chars().count());
+        self.characters.fetch_add(count as u64, Ordering::AcqRel);
+    }
+}
+
 /// One running call of a request.
 struct Running<'c, 'a> {
     speech: &'c Speech<'a>,
@@ -587,6 +662,7 @@ struct Running<'c, 'a> {
     streamed: bool,
     live: bool,
     failure: Cell<Option<Failure>>,
+    tally: Tally,
 }
 
 impl Request for Running<'_, '_> {
@@ -596,8 +672,10 @@ impl Request for Running<'_, '_> {
 
     #[allow(unsafe_code)]
     fn run(&self) -> Result<Report, Raised> {
-        let Speech { speaker: Speaker { model, .. }, .. } = self.speech;
-        let hearing = Hearing { listener: self.listener, rate: OnceLock::new() };
+        let Speech { speaker: Speaker { model, .. }, strings, .. } = self.speech;
+        self.tally.ran.get_or_init(Instant::now);
+        self.tally.add_characters(&strings.text);
+        let hearing = Hearing { listener: self.listener, tally: &self.tally };
         let events = GufoSpeechEvents {
             call: (&raw const hearing).cast_mut().cast(),
             cancelled,
@@ -621,7 +699,7 @@ impl Request for Running<'_, '_> {
                 return Err(Raised);
             }
         }
-        let rate = hearing.rate.get();
+        let rate = self.tally.audio.get().map(|&(rate, _)| rate);
         Ok(Report {
             ok,
             invalid: false,
@@ -629,7 +707,7 @@ impl Request for Running<'_, '_> {
             queue_ms: -1.0,
             total_ms: 0.0,
             audio_samples: 0,
-            sample_rate: rate.copied().unwrap_or_default(),
+            sample_rate: rate.unwrap_or_default(),
         })
     }
 
@@ -642,8 +720,7 @@ impl Request for Running<'_, '_> {
 /// What the callbacks of a running call reach.
 struct Hearing<'c> {
     listener: &'c dyn Listener,
-    /// That of the finished audio.
-    rate: OnceLock<u32>,
+    tally: &'c Tally,
 }
 
 // SAFETY (the four callbacks): `call` is the `Hearing` of the running call,
@@ -660,6 +737,8 @@ unsafe extern "C" fn on_audio(call: *mut c_void, samples: *const f32, sample_cou
         // SAFETY: see above.
         let (hearing, samples) =
             unsafe { (call.cast::<Hearing>().as_ref()?, input(samples, sample_count)?) };
+        hearing.tally.first_audio.get_or_init(Instant::now);
+        hearing.tally.streamed.fetch_add(samples.len(), Ordering::AcqRel);
         Some(hearing.listener.on_audio(samples))
     })
 }
@@ -676,6 +755,7 @@ unsafe extern "C" fn next_text(
         let hearing = unsafe { call.cast::<Hearing>().as_ref()? };
         Some(match hearing.listener.next_text(Duration::from_millis(wait_ms)) {
             Input::Text(text) => {
+                hearing.tally.add_characters(text.as_bytes());
                 // SAFETY: the model's callback, valid with its context during
                 // the call; the range outlives it.
                 unsafe { write(write_ctx, text.as_ptr(), text.len()) };
@@ -693,7 +773,7 @@ unsafe extern "C" fn on_result(call: *mut c_void, audio: *const GufoSpeechAudio)
     guard_or((), || {
         // SAFETY: see above.
         let (hearing, audio) = unsafe { (call.cast::<Hearing>().as_ref()?, audio.as_ref()?) };
-        let _ = hearing.rate.set(audio.sample_rate);
+        let _ = hearing.tally.audio.set((audio.sample_rate, audio.sample_count));
         // SAFETY: see above.
         let samples = unsafe { input(audio.samples, audio.sample_count) }?;
         hearing.listener.on_result(samples, audio.sample_rate, audio.codec_steps);

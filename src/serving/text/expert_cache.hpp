@@ -9,13 +9,14 @@
 #include "gufo/ext/text.hpp"
 #include "src/ext/host_budget.hpp"
 #include "src/runtime/cache/component_resources.hpp"
+#include "src/runtime/cache/expert_cache.hpp"
 
 namespace gufo::server {
 
 // Sizes a streamed model's expert cache once the sessions exist and the
 // prompt cache committed its backing: what the cache holds plus the memory it
-// may grow into (Store::AvailableBytes), less the runner's headroom and, in
-// host memory, the prompt-cache budget still to commit (`pending`, logged
+// may grow into (ExpertCache::AvailableBytes), less the runner's headroom and,
+// in host memory, the prompt-cache budget still to commit (`pending`, logged
 // with what the backing committed, which may be less than it prepared).
 // `resources` holds the `backing_bytes`; `budget` is the prompt cache's, for
 // the log. Both ranks of a TP pair do this for their own store. Throws when
@@ -30,7 +31,7 @@ void FitExpertCache(const ext::TextModelRunner& runner,
 class ExpertCacheRelief {
 public:
   using HostSampler = std::function<ext::HostMemorySample()>;
-  explicit ExpertCacheRelief(expert_stream::Store* store) : store_(store) {}
+  explicit ExpertCacheRelief(cache::ExpertCache* store) : store_(store) {}
 
   // A streamed model's expert cache fills the host down to its own floor on
   // purpose, so below the host reserve is its steady state, not pressure.
@@ -59,7 +60,7 @@ public:
 
 private:
   static constexpr std::uint64_t kRestoreMarginBytes = std::uint64_t{256} << 20;
-  expert_stream::Store* store_;
+  cache::ExpertCache* store_;
   bool pressure_reported_{false};
 };
 

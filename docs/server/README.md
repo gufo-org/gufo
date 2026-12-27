@@ -69,7 +69,7 @@ behind [llama-swap](#llama-swap):
 | `gufo serve audio-generation`, `frame-postprocess`, `object-generation` | Music, sound effects, upscaling, interpolation, 3D | [Media jobs](media.md#media-jobs), experimental |
 
 Every server answers `GET /health`, `GET /ready` and `GET /v1/models`; text,
-embedding, ASR and rerank servers also answer `GET /metrics`. See
+embedding, ASR, TTS and rerank servers also answer `GET /metrics`. See
 [health, limits and metrics](operations.md).
 
 ## Model names

@@ -1155,9 +1155,7 @@ struct Format<39> {
 /* MXFP4 with a row's exponents after its codes (ds41_mxfp4_rows.hpp): the same
  * blocks, which RowReader loads. */
 template<>
-struct Format<DS41_V41_MXFP4_ROWS> : Format<39> {
-  static constexpr int kBlockBytes = 128;
-};
+struct Format<DS41_V41_MXFP4_ROWS> : Format<39> {};
 
 /* Task t's blocks of a row, and the bytes from one row to the next. */
 template<int kType>

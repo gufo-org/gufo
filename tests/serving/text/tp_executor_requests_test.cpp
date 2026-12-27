@@ -1,3 +1,4 @@
+#include "tests/serving/text/fake_expert_cache.hpp"
 #include "tests/serving/text/tp_executor_test_support.hpp"
 #include "tests/support/doctest.hpp"
 
@@ -456,10 +457,8 @@ TEST_CASE("StreamingRankOffersItsAutomaticCache") {
   claim.expert_cache.prompt_cache_share_per_session_bytes = 1U << 20;
   Require(gufo::server::PeerCacheOffer(claim, 2) == 20U << 20,
           "a rank with resident experts offers its whole ceiling");
-  // The store is incomplete here; only its address is compared, never used.
-  std::byte storage{};
-  claim.expert_cache.store =
-      reinterpret_cast<gufo::expert_stream::Store*>(&storage);
+  FakeExpertCache experts;
+  claim.expert_cache.store = &experts;
   Require(gufo::server::PeerCacheOffer(claim, 2) == 2U << 20,
           "a streaming rank offers its share per session");
   claim.retained_snapshot_ceiling_bytes = 1U << 20;
