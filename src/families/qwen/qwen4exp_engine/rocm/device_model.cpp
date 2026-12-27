@@ -234,9 +234,9 @@ struct Uploader {
       return {};
     if (t.format_state != nullptr)
       return CopyFormat(t, hint);
-    // The dense kernels decode neither Q6_K nor Q5_K (the model file's MTP
-    // block), and the routed ones do not decode BF16 (UD-Q8_K_XL's MTP
-    // block); re-encode those as Q8_0. Routed experts keep Q6_K.
+    // The dense kernels decode neither Q4_K, Q5_K nor Q6_K (mixed K-quant
+    // conversions), and the routed ones do not decode BF16 (UD-Q8_K_XL's MTP
+    // block); re-encode those as Q8_0. Routed experts keep their format.
     if (t.type == core::GgmlType::kBF16 && t.experts > 1) {
       if (t.cols % 32 != 0) {
         Fail(std::string(t.name) + ": BF16 experts need whole 32-wide blocks");
@@ -244,7 +244,8 @@ struct Uploader {
       }
       return CopyAsQ8_0(t, /*bf16=*/true);
     }
-    if ((t.type == core::GgmlType::kQ6_K || t.type == core::GgmlType::kQ5_K) &&
+    if ((t.type == core::GgmlType::kQ4_K || t.type == core::GgmlType::kQ5_K ||
+         t.type == core::GgmlType::kQ6_K) &&
         t.experts == 1)
       return CopyAsQ8_0(t);
     DeviceTensor d = Copy(t);
@@ -387,9 +388,9 @@ struct Uploader {
     return UploadWidened(t);
   }
 
-  /// Re-encodes an IQ4_NL, Q5_K, Q6_K or BF16 tensor's rows as Q8_0 into
-  /// `dst`, row `r` at `dst + r * (cols / 32) * 34`, spread over the host
-  /// cores. Rows are independent, so this is a load-time choice, not a
+  /// Re-encodes an IQ4_NL, Q4_K, Q5_K, Q6_K or BF16 tensor's rows as Q8_0
+  /// into `dst`, row `r` at `dst + r * (cols / 32) * 34`, spread over the
+  /// host cores. Rows are independent, so this is a load-time choice, not a
   /// numeric one.
   void EncodeRowsAsQ8(const TensorRef& t, std::uint8_t* dst) const {
     constexpr std::size_t kBlock = 32;
@@ -418,7 +419,9 @@ struct Uploader {
           }
           continue;
         }
-        if (t.type == core::GgmlType::kQ5_K) {
+        if (t.type == core::GgmlType::kQ4_K) {
+          quant::DequantizeQ4_K(in, values.data(), t.cols);
+        } else if (t.type == core::GgmlType::kQ5_K) {
           quant::DequantizeQ5_K(in, values.data(), t.cols);
         } else if (t.type == core::GgmlType::kBF16) {
           WidenBF16(reinterpret_cast<const std::uint16_t*>(in), values.data(),
@@ -458,18 +461,19 @@ struct Uploader {
   }
 
   /// A tensor in a format the kernels do not decode (IQ4_NL token embedding,
-  /// Q6_K output head or routed experts), re-encoded as Q8_0 on the
-  /// host. IQ4_NL is exact in Q8_0: both are 32-element blocks with one F16
-  /// scale, and the IQ4_NL code book is int8. Q6_K rounds once more, and so
-  /// does Q5_K. `bf16` re-encodes BF16 rows of whole 32-value blocks too (the
-  /// HC mixers, see Mixer(), and UD-Q8_K_XL's BF16 routed experts); other
-  /// callers keep a BF16 tensor as stored.
+  /// Q4_K/Q5_K dense projections, Q6_K output head or routed experts),
+  /// re-encoded as Q8_0 on the host. IQ4_NL is exact in Q8_0: both are
+  /// 32-element blocks with one F16 scale, and the IQ4_NL code book is int8.
+  /// Q4_K rounds once more, and so do Q5_K and Q6_K. `bf16` re-encodes BF16
+  /// rows of whole 32-value blocks too (the HC mixers, see Mixer(), and
+  /// UD-Q8_K_XL's BF16 routed experts); other callers keep a BF16 tensor as
+  /// stored.
   DeviceTensor CopyAsQ8_0(const TensorRef& t, bool bf16 = false) {
     if (t.empty() || !ok || RejectFormat(t)) {
       return {};
     }
-    if (t.type != core::GgmlType::kIQ4_NL && t.type != core::GgmlType::kQ6_K &&
-        t.type != core::GgmlType::kQ5_K &&
+    if (t.type != core::GgmlType::kIQ4_NL && t.type != core::GgmlType::kQ4_K &&
+        t.type != core::GgmlType::kQ5_K && t.type != core::GgmlType::kQ6_K &&
         !(bf16 && t.type == core::GgmlType::kBF16 && t.cols % 32 == 0)) {
       return Copy(t);
     }
