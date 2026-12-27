@@ -487,8 +487,7 @@ struct CpuEncoder::Impl {
   void Encode(CpuTeam& team, std::span<const std::uint32_t> tokens,
               std::span<const std::size_t> starts,
               std::span<const std::size_t> sequence) {
-    const std::size_t hidden = config.hidden_size,
-                      inner = config.intermediate_size;
+    const std::size_t hidden = config.hidden_size;
     const int n = int(hidden), rows = int(tokens.size());
     const float eps = config.rms_norm_eps;
     team.Run([&](int t) {
