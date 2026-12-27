@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import io
 import json
+import re
 import socket
 import socketserver
 import sys
@@ -344,11 +345,12 @@ with running() as server:
     check(report["model"]["id"] == "test-model", "served model not recorded")
     for leaked in ("127.0.0.1", "hello", '"abc"', "basePath"):
         check(leaked not in serialized, f"artifact leaks {leaked!r}")
-    # The port's digits can turn up inside a timing float, so look for it
-    # only in strings and as a whole number.
+    # The port's digits can turn up inside a timing float or a digest, so look
+    # for it only in strings, as a separate number, and as a whole number.
     port = server.server_address[1]
+    port_text = re.compile(rf"(?<![0-9A-Za-z]){port}(?![0-9A-Za-z])")
     for value in json_scalars(report):
-        check(not (isinstance(value, str) and str(port) in value)
+        check(not (isinstance(value, str) and port_text.search(value))
               and not (type(value) is int and value == port),
               f"artifact leaks port {port}: {value!r}")
     check(report["endpoint"] == {"tls": False, "hasBasePath": False},
