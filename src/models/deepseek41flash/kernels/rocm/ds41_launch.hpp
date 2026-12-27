@@ -70,6 +70,37 @@ __device__ __forceinline__ void ds41_ticket_wait(const uint32_t* done,
   __builtin_amdgcn_s_dcache_inv();
 }
 
+/* What a kernel does for a ticket: waits until `done` has counted `count` steps
+ * (null: its launch waited), then counts its workgroups into `post` (null: no
+ * ticket). */
+struct ds41_launch_steps {
+  const uint32_t* done;
+  uint32_t count;
+  uint32_t* post;
+};
+__device__ __forceinline__ void ds41_steps_wait(const ds41_launch_steps& s) {
+  if (s.done)
+    ds41_ticket_wait(s.done, s.count);
+}
+__device__ __forceinline__ void ds41_steps_post(const ds41_launch_steps& s) {
+  if (s.post)
+    ds41_ticket_post_group(s.post);
+}
+
+/* An ordinary launch of a kernel whose last parameter is its steps, or with a
+ * ticket an unordered one behind the ticket's steps, to which it adds its own.
+ */
+template<typename... Params, typename... Args>
+void ds41_launch_steps_on(ds41_v41_ticket* ticket, void (*kernel)(Params...),
+                          dim3 grid, dim3 block, Args... args) {
+  if (ticket)
+    (void)ds41_launch_ticket(
+        ticket, grid.x * grid.y * grid.z, kernel, grid, block, args...,
+        ds41_launch_steps{ticket->done, ticket->count, ticket->done});
+  else
+    kernel<<<grid, block>>>(args..., ds41_launch_steps{});
+}
+
 /* The meter ds41_v41_read_on paces itself by: the weight bytes that one-token
  * matvecs have started to read. Every workgroup of such a launch adds its
  * share, whether it has rows to compute or not. */

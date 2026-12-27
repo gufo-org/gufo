@@ -69,7 +69,7 @@ typedef struct {
   uint64_t bytes;
   uint32_t slots;
 } ds41_v41_weights;
-#define DS41_V41_READ_ON_MAX 14
+#define DS41_V41_READ_ON_MAX 20
 typedef struct {
   ds41_v41_weights next[DS41_V41_READ_ON_MAX];
   uint32_t count;
@@ -382,6 +382,12 @@ int ds41_v41_rope_fp8(float* x, uint32_t rows, uint32_t row_dim,
                       uint32_t rows_per_pos, uint32_t pos_step, int inverse);
 int ds41_v41_fp4_fake_quant(float* x, uint32_t n, uint32_t block,
                             int e4m3_scale);
+/* ds41_v41_rope_tail of rows at one position and then ds41_v41_fp4_fake_quant
+ * with a power-of-two scale per 32 values, in one ordinary launch. Launches
+ * given `ticket` afterwards may start behind it. */
+int ds41_v41_rope_fp4(float* x, uint32_t rows, uint32_t row_dim,
+                      uint32_t rope_dim, const float* inv_freq, uint32_t pos,
+                      ds41_v41_ticket* ticket);
 /* FP4 rows: E2M1 codes two per byte (even value in the low nibble), dim / 2
  * bytes per row, and one scale byte per `block` values: the E4M3FN encoding
  * (e4m3_scale) or the float exponent field of a power-of-two scale. The
@@ -522,11 +528,14 @@ int ds41_v41_compress_pool(const float* kv, const float* score, float* state_kv,
 
 /* score[t, j] = sum_h relu(q[t, h] . k_j) * w[t, h] * w_scale for the
  * j < (pos0 + t + 1) / ratio compressed rows (FP4 index-K rows); rows have
- * score_stride floats. */
+ * score_stride floats. With a ticket, here and in the mask and top-k below,
+ * the launches are unordered and run one behind the other after the ticket's
+ * steps; returns 1 for a batch whose kernels cannot. */
 int ds41_v41_indexer_score(const float* q, ds41_fp4_rows keys, const float* w,
                            float w_scale, float* score, uint64_t score_stride,
                            uint32_t pos0, uint32_t n, uint32_t ratio,
-                           uint32_t heads, uint32_t head_dim);
+                           uint32_t heads, uint32_t head_dim,
+                           ds41_v41_ticket* ticket = nullptr);
 /* Masked WMMA indexer scoring for candidate-filtered layers (block size 8):
  * skips zero-mask tiles/waves and writes -inf for masked-out positions. */
 int ds41_v41_indexer_score_masked(const float* q, ds41_fp4_rows keys,
@@ -534,7 +543,8 @@ int ds41_v41_indexer_score_masked(const float* q, ds41_fp4_rows keys,
                                   uint64_t score_stride, const uint32_t* mask,
                                   uint64_t mask_stride, uint32_t pos0,
                                   uint32_t n, uint32_t ratio, uint32_t heads,
-                                  uint32_t head_dim);
+                                  uint32_t head_dim,
+                                  ds41_v41_ticket* ticket = nullptr);
 /* Small-batch (1-4 rows), 32-head, D128 scores restricted to 8-row
  * candidate blocks. The mask must select min(candidate_stride, visible
  * blocks) blocks. Scratch holds n * candidate_stride uint32 block ids.
@@ -559,12 +569,12 @@ int ds41_v41_candidate_mask(const float* score, uint64_t score_stride,
 int ds41_v41_apply_mask(float* score, uint64_t score_stride,
                         const uint32_t* mask, uint64_t mask_stride,
                         uint32_t pos0, uint32_t n, uint32_t ratio,
-                        uint32_t block);
+                        uint32_t block, ds41_v41_ticket* ticket = nullptr);
 /* out[t, 0:k_t] = indices of the k_t = min(k, len_t) largest scores of token
  * t, len_t = ceil(((pos0 + t + 1) / ratio) / div); rows of out hold k. */
 int ds41_v41_topk(const float* score, uint64_t score_stride, uint32_t* out,
                   uint32_t k, uint32_t pos0, uint32_t n, uint32_t ratio,
-                  uint32_t div);
+                  uint32_t div, ds41_v41_ticket* ticket = nullptr);
 
 /* Sparse attention for n queries. Token t at p = pos0 + t attends the window
  * positions max(0, p - window + 1, min(floor, p)) .. p, read from `ring`
@@ -766,6 +776,10 @@ int ds41_v41_draw_rows(const float* logits, uint32_t n, uint32_t rows,
 uint64_t ds41_v41_head_sketch_bytes(int type, uint32_t rows, uint32_t k);
 int ds41_v41_head_sketch(int type, const void* w, uint32_t rows, uint32_t k,
                          void* sketch);
+/* The sketch's codes, which one selection's screen reads as a matvec reads its
+ * weights (ds41_v41_read_on): their address, and *bytes of them. */
+const void* ds41_v41_head_sketch_codes(const void* sketch, uint32_t rows,
+                                       uint64_t* bytes);
 int ds41_v41_head_select(int type, const void* w, const void* sketch,
                          const float* x, uint32_t rows, uint32_t n,
                          const struct ds41_v41_draws* draws, float* bounds,

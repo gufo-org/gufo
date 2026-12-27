@@ -139,40 +139,42 @@ __device__ __forceinline__ void gemv_rows(
        * decodes and accumulates them in block order. With SwiGLU it reads all
        * of its gate blocks before its up blocks: DRAM serves few long reads
        * faster than many side by side. For the same reason two blocks beat
-       * four where eight waves share a row (o_a, o_b and gate/up 3-5%). */
+       * four where eight waves share a row (o_a, o_b and gate/up 3-5%). A wave
+       * with two slices takes their blocks in turn, one of each in flight
+       * (q_b 41.8 us from the cache, 44.2 one slice after the other). */
       using RawT = typename F::SplitRaw;
-      const auto row_sum = [&](const uint8_t* matrix, int first) {
+      static_assert(kParts <= 2);
+      const auto row_sum = [&](const uint8_t* matrix, float* sum) {
         const OnceRead weights(matrix);
         const auto row_at = (uint32_t)offset;
-        constexpr int U = S == 8 ? 2 : 4;
-        float sum = 0.0f;
-        uint32_t blk = first;
-        for (; blk + (U - 1) * S < blocks_per_row; blk += U * S) {
+        constexpr int U = kParts > 1 ? kParts : S == 8 ? 2 : 4;
+        uint32_t blk = slice;
+        for (; blk + (U - 1) * kRowWaves < blocks_per_row;
+             blk += U * kRowWaves) {
           RawT r[U];
 #pragma unroll
           for (int u = 0; u < U; ++u)
-            r[u] = F::LoadSplit(weights,
-                                row_at + (blk + u * S) * F::kBlockBytes, t);
+            r[u] = F::LoadSplit(
+                weights, row_at + (blk + u * kRowWaves) * F::kBlockBytes, t);
 #pragma unroll
           for (int u = 0; u < U; ++u) {
             float wv[32];
             F::DecodeSplit(r[u], t, wv);
-            sum = F::Dot(sum, wv, t, xr + (blk + u * S) * 256);
+            float& part = sum[u % kParts];
+            part = F::Dot(part, wv, t, xr + (blk + u * kRowWaves) * 256);
           }
         }
-        for (; blk < blocks_per_row; blk += S) {
+        // With two slices one block at most is left, the first one's.
+        for (; blk < blocks_per_row; blk += kRowWaves) {
           float wv[32];
           F::DecodeSplit(
               F::LoadSplit(weights, row_at + blk * F::kBlockBytes, t), t, wv);
-          sum = F::Dot(sum, wv, t, xr + blk * 256);
+          sum[0] = F::Dot(sum[0], wv, t, xr + blk * 256);
         }
-        return sum;
       };
-#pragma unroll
-      for (int part = 0; part < kParts; ++part)
-        acc[part] = row_sum(second ? w2 : w, slice + part * kRowWaves);
+      row_sum(second ? w2 : w, acc);
       if constexpr (kSwiGLU)
-        acc_up[0] = row_sum(w_up, slice);
+        row_sum(w_up, acc_up);
     } else
 #pragma unroll 2
       for (uint32_t blk = slice; blk < blocks_per_row; blk += S) {

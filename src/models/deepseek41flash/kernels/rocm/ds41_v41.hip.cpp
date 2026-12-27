@@ -619,6 +619,22 @@ __global__ void rope_tail_kernel(float* x, uint32_t rows, uint32_t row_dim,
   p[1] = re * s + im * c;
 }
 
+/* The rope_tail rotation of the 16 pairs in v, from the row's pair0 on. */
+__device__ __forceinline__ void rope_block(float (&v)[32], uint32_t pair0,
+                                           const float* inv_freq, uint32_t pos,
+                                           int inverse) {
+#pragma unroll
+  for (int k = 0; k < 16; k++) {
+    const float angle = (float)pos * inv_freq[pair0 + k];
+    const float c = cosf(angle);
+    const float s = inverse ? -sinf(angle) : sinf(angle);
+    const float re = v[2 * k];
+    const float im = v[2 * k + 1];
+    v[2 * k] = re * c - im * s;
+    v[2 * k + 1] = re * s + im * c;
+  }
+}
+
 /* The 32 values at column col of a row at position pos: the rope_tail
  * rotation of their pairs when they lie in the rope tail, then the FP8 fake
  * quantization, stored to out. */
@@ -627,19 +643,8 @@ __device__ __forceinline__ void rope_fp8_block(float (&v)[32], float* out,
                                                uint32_t rope_dim,
                                                const float* inv_freq,
                                                uint32_t pos, int inverse) {
-  if (col >= row_dim - rope_dim) {
-    const uint32_t pair0 = (col - (row_dim - rope_dim)) / 2;
-#pragma unroll
-    for (int k = 0; k < 16; k++) {
-      const float angle = (float)pos * inv_freq[pair0 + k];
-      const float c = cosf(angle);
-      const float s = inverse ? -sinf(angle) : sinf(angle);
-      const float re = v[2 * k];
-      const float im = v[2 * k + 1];
-      v[2 * k] = re * c - im * s;
-      v[2 * k + 1] = re * s + im * c;
-    }
-  }
+  if (col >= row_dim - rope_dim)
+    rope_block(v, (col - (row_dim - rope_dim)) / 2, inv_freq, pos, inverse);
   float amax = 0.0f;
 #pragma unroll
   for (int i = 0; i < 32; i++)
@@ -795,6 +800,33 @@ __global__ void fp4_fake_quant_kernel(float* x, uint8_t* codes, uint8_t* scales,
       v[i + 1] = r1 * scale;
     }
   }
+}
+
+/* An index query's rotation (rope_tail_kernel) and FP4 rounding
+ * (fp4_fake_quant_kernel with a power-of-two scale), a thread per 32 values. */
+__global__ void rope_fp4_kernel(float* x, uint32_t blocks, uint32_t row_dim,
+                                uint32_t rope_dim, const float* inv_freq,
+                                uint32_t pos, ds41_launch_steps steps) {
+  const uint32_t b = blockIdx.x * blockDim.x + threadIdx.x;
+  if (b < blocks) {
+    const uint32_t col = b % (row_dim / 32) * 32;
+    float* p = x + (uint64_t)b * 32;
+    float v[32];
+#pragma unroll
+    for (int i = 0; i < 32; i++)
+      v[i] = p[i];
+    if (col >= row_dim - rope_dim)
+      rope_block(v, (col - (row_dim - rope_dim)) / 2, inv_freq, pos, 0);
+    float amax = 0.0f;
+#pragma unroll
+    for (int i = 0; i < 32; i++)
+      amax = fmaxf(amax, fabsf(v[i]));
+    const float scale = pow2_ceil(fmaxf(amax, 6.0f * 1.1754943508e-38f) / 6.0f);
+#pragma unroll
+    for (int i = 0; i < 32; i++)
+      p[i] = round_e2m1(fminf(fmaxf(v[i] / scale, -6.0f), 6.0f)) * scale;
+  }
+  ds41_steps_post(steps);
 }
 
 /* Block (mix, token). */
@@ -1909,7 +1941,7 @@ constexpr uint32_t kScoreHeads = 32;
 constexpr uint32_t kScoreSmallTokens = 4;
 constexpr uint32_t kScoreKeys = 64;
 template<bool Compact>
-__global__ __launch_bounds__(256) void indexer_score_small_kernel(
+__device__ __forceinline__ void indexer_score_small(
     const float* q, ds41_fp4_rows keys, const float* w, float w_scale,
     float* score, uint64_t score_stride, uint32_t pos0, uint32_t ratio,
     const uint32_t* candidates, uint32_t candidate_stride) {
@@ -1973,6 +2005,17 @@ __global__ __launch_bounds__(256) void indexer_score_small_kernel(
   const uint32_t dest = source_key(key0 + key);
   if (dest < len)
     score[token * score_stride + dest] = acc;
+}
+template<bool Compact>
+__global__ __launch_bounds__(256) void indexer_score_small_kernel(
+    const float* q, ds41_fp4_rows keys, const float* w, float w_scale,
+    float* score, uint64_t score_stride, uint32_t pos0, uint32_t ratio,
+    const uint32_t* candidates, uint32_t candidate_stride,
+    ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
+  indexer_score_small<Compact>(q, keys, w, w_scale, score, score_stride, pos0,
+                               ratio, candidates, candidate_stride);
+  ds41_steps_post(steps);
 }
 
 /* The same scores on the matrix cores, after the V4 engine's
@@ -2267,9 +2310,10 @@ __device__ __forceinline__ uint32_t lower_bound(const uint32_t* v, uint32_t n,
   return lo;
 }
 
-__global__ __launch_bounds__(kTopkThreads) void topk_kernel(
-    const float* all_score, uint64_t score_stride, uint32_t* all_out,
-    uint32_t k_max, uint32_t pos0, uint32_t ratio, uint32_t div) {
+__device__ __forceinline__ void topk(const float* all_score,
+                                     uint64_t score_stride, uint32_t* all_out,
+                                     uint32_t k_max, uint32_t pos0,
+                                     uint32_t ratio, uint32_t div) {
   __shared__ uint32_t hist[kTopkBins];  // then the bin's selected indices
   __shared__ uint32_t above[kTopkCap];
   __shared__ uint32_t cand_key[kTopkCap], cand_idx[kTopkCap];
@@ -2394,6 +2438,13 @@ __global__ __launch_bounds__(kTopkThreads) void topk_kernel(
   for (uint32_t i = tid; i < n_sel; i += kTopkThreads)
     out[i + lower_bound(above, a_count, sel[i])] = sel[i];
 }
+__global__ __launch_bounds__(kTopkThreads) void topk_kernel(
+    const float* score, uint64_t score_stride, uint32_t* out, uint32_t k,
+    uint32_t pos0, uint32_t ratio, uint32_t div, ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
+  topk(score, score_stride, out, k, pos0, ratio, div);
+  ds41_steps_post(steps);
+}
 
 /* The candidate mask holds one bit per block (bit b % 32 of word b / 32). */
 __global__ void clear_mask_kernel(uint32_t* mask, uint64_t stride,
@@ -2438,14 +2489,16 @@ __global__ void fill_mask_kernel(uint32_t* mask, uint64_t stride,
 
 __global__ void apply_mask_kernel(float* score, uint64_t stride,
                                   const uint32_t* mask, uint64_t mask_stride,
-                                  uint32_t pos0, uint32_t ratio,
-                                  uint32_t block) {
+                                  uint32_t pos0, uint32_t ratio, uint32_t block,
+                                  ds41_launch_steps steps) {
+  ds41_steps_wait(steps);
   const uint32_t token = blockIdx.y;
   const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
   const uint32_t b = i / block;
   if (i < comp_len(pos0 + token, ratio) &&
       !((mask[token * mask_stride + b / 32] >> (b % 32)) & 1u))
     score[token * stride + i] = -INFINITY;
+  ds41_steps_post(steps);
 }
 
 /* Stable block compaction keeps physical key order, including the newest
@@ -4526,6 +4579,24 @@ extern "C" int ds41_v41_rope_tail(float* x, uint32_t rows, uint32_t row_dim,
   return launch_ok("rope");
 }
 
+extern "C" int ds41_v41_rope_fp4(float* x, uint32_t rows, uint32_t row_dim,
+                                 uint32_t rope_dim, const float* inv_freq,
+                                 uint32_t pos, ds41_v41_ticket* ticket) {
+  if (row_dim % 32 != 0 || rope_dim % 32 != 0 || rope_dim > row_dim)
+    return 1;
+  if (rows == 0)
+    return 0;
+  const uint32_t blocks = rows * (row_dim / 32), groups = blocks_for(blocks);
+  rope_fp4_kernel<<<groups, kThreads>>>(
+      x, blocks, row_dim, rope_dim, inv_freq, pos,
+      ds41_launch_steps{nullptr, 0, ticket ? ticket->done : nullptr});
+  if (launch_ok("rope fp4 quant") != 0)
+    return 1;
+  if (ticket)
+    ticket->count += groups;
+  return 0;
+}
+
 extern "C" int ds41_v41_rope_fp8(float* x, uint32_t rows, uint32_t row_dim,
                                  uint32_t rope_dim, const float* inv_freq,
                                  uint32_t pos0, uint32_t rows_per_pos,
@@ -4851,18 +4922,22 @@ extern "C" int ds41_v41_indexer_score(const float* q, ds41_fp4_rows keys,
                                       const float* w, float w_scale,
                                       float* score, uint64_t score_stride,
                                       uint32_t pos0, uint32_t n, uint32_t ratio,
-                                      uint32_t heads, uint32_t head_dim) {
+                                      uint32_t heads, uint32_t head_dim,
+                                      ds41_v41_ticket* ticket) {
   if (heads > 64)
     return 1;
   const uint32_t len = max_comp_len(pos0, n, ratio);
   if (len == 0)
     return 0;
   if (head_dim == 128 && heads == kScoreHeads && n <= kScoreSmallTokens) {
-    indexer_score_small_kernel<false>
-        <<<dim3((len + kScoreKeys - 1) / kScoreKeys, n), 256>>>(
-            q, keys, w, w_scale, score, score_stride, pos0, ratio, nullptr, 0);
+    ds41_launch_steps_on(ticket, indexer_score_small_kernel<false>,
+                         dim3((len + kScoreKeys - 1) / kScoreKeys, n),
+                         dim3(256), q, keys, w, w_scale, score, score_stride,
+                         pos0, ratio, nullptr, 0u);
     return launch_ok("indexer score");
   }
+  if (ticket)
+    return 1;
   if (head_dim == 128 && heads <= 32) {
     indexer_score_wmma_kernel<false>
         <<<dim3((len + kScoreWmmaRows - 1) / kScoreWmmaRows,
@@ -4881,7 +4956,7 @@ extern "C" int ds41_v41_indexer_score_masked(
     const float* q, ds41_fp4_rows keys, const float* w, float w_scale,
     float* score, uint64_t score_stride, const uint32_t* mask,
     uint64_t mask_stride, uint32_t pos0, uint32_t n, uint32_t ratio,
-    uint32_t heads, uint32_t head_dim) {
+    uint32_t heads, uint32_t head_dim, ds41_v41_ticket* ticket) {
   if (heads > 64)
     return 1;
   const uint32_t len = max_comp_len(pos0, n, ratio);
@@ -4896,9 +4971,9 @@ extern "C" int ds41_v41_indexer_score_masked(
     return launch_ok("indexer score masked");
   }
   return ds41_v41_indexer_score(q, keys, w, w_scale, score, score_stride, pos0,
-                                n, ratio, heads, head_dim) ||
+                                n, ratio, heads, head_dim, ticket) ||
          ds41_v41_apply_mask(score, score_stride, mask, mask_stride, pos0, n,
-                             ratio, 8);
+                             ratio, 8, ticket);
 }
 
 extern "C" int ds41_v41_indexer_score_candidates(
@@ -4918,17 +4993,18 @@ extern "C" int ds41_v41_indexer_score_candidates(
                   kScoreKeys,
               n),
          256>>>(q, keys, w, w_scale, score, score_stride, pos0, ratio,
-                candidates, candidate_stride);
+                candidates, candidate_stride, ds41_launch_steps{});
   return launch_ok("candidate indexer score");
 }
 
 extern "C" int ds41_v41_topk(const float* score, uint64_t score_stride,
                              uint32_t* out, uint32_t k, uint32_t pos0,
-                             uint32_t n, uint32_t ratio, uint32_t div) {
+                             uint32_t n, uint32_t ratio, uint32_t div,
+                             ds41_v41_ticket* ticket) {
   if (k == 0 || k > kTopkCap || div == 0)
     return 1;
-  topk_kernel<<<n, kTopkThreads>>>(score, score_stride, out, k, pos0, ratio,
-                                   div);
+  ds41_launch_steps_on(ticket, topk_kernel, dim3(n), dim3(kTopkThreads), score,
+                       score_stride, out, k, pos0, ratio, div);
   return launch_ok("topk");
 }
 
@@ -4959,12 +5035,13 @@ extern "C" int ds41_v41_candidate_mask(
 extern "C" int ds41_v41_apply_mask(float* score, uint64_t score_stride,
                                    const uint32_t* mask, uint64_t mask_stride,
                                    uint32_t pos0, uint32_t n, uint32_t ratio,
-                                   uint32_t block) {
+                                   uint32_t block, ds41_v41_ticket* ticket) {
   const uint32_t len = max_comp_len(pos0, n, ratio);
   if (len == 0)
     return 0;
-  apply_mask_kernel<<<dim3(blocks_for(len), n), kThreads>>>(
-      score, score_stride, mask, mask_stride, pos0, ratio, block);
+  ds41_launch_steps_on(ticket, apply_mask_kernel, dim3(blocks_for(len), n),
+                       dim3(kThreads), score, score_stride, mask, mask_stride,
+                       pos0, ratio, block);
   return launch_ok("apply mask");
 }
 

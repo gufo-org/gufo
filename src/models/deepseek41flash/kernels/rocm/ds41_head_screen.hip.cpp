@@ -46,6 +46,7 @@
 
 #include "ds41_draw.hpp"
 #include "ds41_gemv_formats.hpp"
+#include "ds41_launch.hpp"
 #include "ds41_v41.h"
 
 namespace {
@@ -282,7 +283,9 @@ __global__ void __launch_bounds__(kGroup* kScreenWaves)
     screen_kernel(const void* __restrict__ sketch,
                   const Unit* __restrict__ units, Scratch* __restrict__ sc,
                   float* __restrict__ bounds, uint32_t rows, uint32_t first,
-                  ds41_v41_draws draws) {
+                  ds41_v41_draws draws, ds41_read_meter meter) {
+  if constexpr (kRows == 1)
+    ds41_meter_add(meter);
   static_assert(kRows <= kScreenWaves && kUnits % kScreenWaves == 0);
   __shared__ float part[kScreenWaves][kRows][2][kGroup];
   __shared__ unsigned long long block_best[kRows];
@@ -578,8 +581,12 @@ void rescore(const void* w, const float* x, const float* bounds, Scratch* sc,
 template<int kRows>
 void screen(const void* sketch, Scratch* sc, float* bounds, uint32_t rows,
             uint32_t first, const ds41_v41_draws& draws) {
+  const ds41_read_meter meter =
+      kRows == 1
+          ? ds41_meter_launch(rows / kGroup, kUnits * kGroup * sizeof(uint4))
+          : ds41_read_meter{};
   screen_kernel<kRows><<<rows / kGroup, kGroup * kScreenWaves>>>(
-      sketch, sc->units[0], sc, bounds, rows, first, draws);
+      sketch, sc->units[0], sc, bounds, rows, first, draws, meter);
 }
 
 }  // namespace
@@ -590,6 +597,13 @@ extern "C" uint64_t ds41_v41_head_sketch_bytes(int type, uint32_t rows,
       rows % kGroup != 0)
     return 0;
   return sizeof(Header) + (uint64_t)rows * kUnits * (16 + 2);
+}
+
+extern "C" const void* ds41_v41_head_sketch_codes(const void* sketch,
+                                                  uint32_t rows,
+                                                  uint64_t* bytes) {
+  *bytes = (uint64_t)rows * kUnits * sizeof(uint4);
+  return static_cast<const Header*>(sketch) + 1;
 }
 
 extern "C" int ds41_v41_head_sketch(int type, const void* w, uint32_t rows,
