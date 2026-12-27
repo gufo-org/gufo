@@ -5,7 +5,9 @@
     "kernels/rocm/ds41_gemv.hip.cpp": {
       "split_scratch": [2, "kernel scratch, made by the first use"],
       "chain_states": [1, "kernel scratch, made by the first use"],
-      "q2s64_xh_scratch": [1, "kernel scratch, made by the first use"]
+      "q2s64_xh_scratch": [1, "kernel scratch, made by the first use"],
+      "ds41_meter_started": [1, "a counter of eight bytes, made by the first use"],
+      "ds41_v41_pack_q8_0": [1, "about 28 MiB while a matrix is packed at load, freed before the function returns"]
     },
     "kernels/rocm/mmq/ds41_ggml_stubs.hip.cpp": {
       "ds41_pool_set_stream": [1, "the kernels' temporaries, from the pool during a pass"]
@@ -21,7 +23,7 @@
       "engram_columns": [1, "AliasPool::Map, whose bytes the count takes from the pool's plan; more only while a long prompt runs"],
       "alloc": [1, "the counted path itself: it adds up instead when asked to count"],
       "alloc_pinned": [1, "the counted path itself: it adds up instead when asked to count"],
-      "ds41_decoder_create": [1, "the routes of a trace, made only when one is requested"],
+      "ds41_decoder_create": [2, "the routes of a trace, made only when one is requested; a streaming decoder's routes as the host reads them, a few KiB"],
       "ds41_decoder_map_wide": [2, "held only while a long prompt runs"],
       "ds41_engine_prepare_head_sketch": [2, "the sketch, in the resident weights; and 128 KiB for its screen"]
     },
